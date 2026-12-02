@@ -635,6 +635,48 @@ const MIGRATIONS: string[] = [
     updated_at INTEGER NOT NULL
   ) STRICT;
   `,
+  // 12: 큐 작업(바깥 CLI 작업자)의 학습. 교훈의 쓰임을 대화 세션 없이도 남기고(어느 작업 · 어느 실행), 교훈이 어느 작업들에서 나왔는지 적고,
+  //     리뷰 권고를 처리했음/버림으로 표시한다. lesson_uses는 session_id가 NOT NULL이라 새로 만들어 옮긴다(기존 행은 그대로).
+  `
+  CREATE TABLE lesson_uses_v11 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    lesson_id TEXT NOT NULL REFERENCES lessons(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+    task_id TEXT,
+    run_id TEXT,
+    verdict TEXT,
+    verdict_reason TEXT,
+    created_at INTEGER NOT NULL,
+    judged_at INTEGER
+  ) STRICT;
+  INSERT INTO lesson_uses_v11 (id, lesson_id, revision, session_id, task_id, run_id, verdict, verdict_reason, created_at, judged_at)
+    SELECT id, lesson_id, revision, session_id, task_id, NULL, verdict, verdict_reason, created_at, judged_at FROM lesson_uses;
+  DROP TABLE lesson_uses;
+  ALTER TABLE lesson_uses_v11 RENAME TO lesson_uses;
+  CREATE INDEX lesson_uses_session ON lesson_uses(session_id);
+  CREATE INDEX lesson_uses_lesson ON lesson_uses(lesson_id);
+  CREATE INDEX lesson_uses_task ON lesson_uses(task_id);
+
+  -- "도움 됐을 수 있음"(약한 신호). helped와 따로 센다.
+  ALTER TABLE lessons ADD COLUMN maybe_helped INTEGER NOT NULL DEFAULT 0;
+
+  -- 교훈이 어느 작업의 어느 지적에서 나왔는지(처음 만든 작업 + 되풀이된 작업). 취소된 작업의 교훈을 가릴 때 쓴다.
+  CREATE TABLE lesson_origins (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    lesson_id TEXT NOT NULL REFERENCES lessons(id) ON DELETE CASCADE,
+    task_id TEXT NOT NULL,
+    finding_id TEXT,
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX lesson_origins_lesson ON lesson_origins(lesson_id);
+  CREATE INDEX lesson_origins_task ON lesson_origins(task_id);
+
+  -- 리뷰 권고(severity='advisory')의 처리 표시. status: open | done(처리함) | dropped(버림)
+  ALTER TABLE findings ADD COLUMN handled_by TEXT;
+  ALTER TABLE findings ADD COLUMN handled_note TEXT;
+  ALTER TABLE findings ADD COLUMN handled_at INTEGER;
+  `,
 ];
 
 function migrate(db: Db): void {

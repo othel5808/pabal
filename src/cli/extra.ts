@@ -138,17 +138,29 @@ export function lessonCmd(db: Db, x: Cli): void {
   if (!sub || sub === 'list') {
     const rows = tk.listLessons(db).filter((l) => x.a.flags.all || l.status !== 'retired');
     return x.out(rows, () => {
-      x.table(['ID', '상태', '종류', '범위', '적용', '도움/해로움/무효', '내용', '근거'], rows.map((l) => [
+      x.table(['ID', '상태', '종류', '범위', '적용', '도움(약)/해로움/무효', '내용', '근거'], rows.map((l) => [
         l.id, l.status === 'active' ? STATUS_KO.active! : x.c('33', STATUS_KO[l.status] ?? l.status), KIND_KO[l.kind] ?? l.kind, [l.project_name, l.profile_name].filter(Boolean).join('×') || '공통', String(l.applied),
-        `${l.helped}/${l.hurt ? x.c('31', String(l.hurt)) : 0}/${l.no_effect}`, x.clip(l.text, 50), l.evidence ? x.clip(l.evidence, 28) : x.c('33', '근거 없음'),
+        `${l.helped}${l.maybe_helped ? `(+${l.maybe_helped})` : ''}/${l.hurt ? x.c('31', String(l.hurt)) : 0}/${l.no_effect}`, x.clip(l.text, 50), l.evidence ? x.clip(l.evidence, 28) : x.c('33', '근거 없음'),
       ]));
-      console.log(x.dim('\n자세히: iris lesson show <id>   승인: iris lesson approve <id>   끄기: iris lesson retire <id>   꺼진 것까지: --all'));
+      console.log(x.dim('\n적용: 대화 세션과 큐 작업의 실행에 실린 횟수. 도움(약): 실린 작업이 리뷰 1회차에 같은 지적 없이 통과한 횟수(약한 신호, 도움 됨으로 세지 않음).'));
+      console.log(x.dim('자세히: iris lesson show <id>   승인: iris lesson approve <id>   끄기: iris lesson retire <id>   취소된 작업의 교훈 정리: iris lesson cleanup   꺼진 것까지: --all'));
     });
   }
   if (sub === 'add') {
     if (!ref) throw new IrisError('bad_args', '내용을 주세요.');
     const l = tk.addLesson(db, { scope: flag(x, 'scope') ?? 'global', profile: flag(x, 'profile'), project: flag(x, 'project'), text: ref, kind: flag(x, 'kind'), cue: flag(x, 'cue'), evidence: flag(x, 'evidence') ?? '사용자가 직접 정함', expected: flag(x, 'expected'), source: flag(x, 'source') ?? '사용자 입력' }, x.actor);
     return x.out(l ?? { duplicate: true }, () => console.log(l ? `학습을 추가했습니다: ${l.id}` : '같은 내용이 이미 있습니다.'));
+  }
+  if (sub === 'cleanup') {
+    // 취소된 작업에서만 나온 교훈을 끈다. 먼저 무엇이 꺼질지 보여 주고, --apply를 줘야 실제로 끈다.
+    const apply = Boolean(x.a.flags.apply);
+    const rows = apply ? tk.retireCancelledTaskLessons(db, x.actor) : tk.cancelledTaskLessons(db);
+    return x.out({ applied: apply, lessons: rows }, () => {
+      if (!rows.length) return console.log('취소된 작업에서만 나온 교훈이 없습니다.');
+      console.log(apply ? `${rows.length}건을 껐습니다(지우지 않음 — iris lesson restore <id>로 다시 켤 수 있습니다).` : `취소된 작업에서만 나온 교훈 ${rows.length}건 — 아래를 끕니다:`);
+      x.table(['ID', '상태', '나온 작업', '내용'], rows.map((l) => [l.id, apply ? STATUS_KO.retired! : STATUS_KO[l.status] ?? l.status, l.origin_tasks ?? '-', x.clip(l.text, 70)]));
+      if (!apply) console.log(x.dim('\n실제로 끄려면: iris lesson cleanup --apply   (다른 작업에서 되풀이된 교훈, 사람이 고치거나 켠 교훈은 대상이 아닙니다)'));
+    });
   }
   if (!ref) throw new IrisError('bad_args', '학습 ID를 주세요.');
   if (sub === 'show') {
@@ -158,8 +170,14 @@ export function lessonCmd(db: Db, x: Cli): void {
     return x.out({ ...l, ...h }, () => {
       console.log(`${x.bold(l.text)}\n${x.dim(`${l.id} · ${STATUS_KO[l.status] ?? l.status} · ${KIND_KO[l.kind] ?? l.kind} · ${[l.project_name, l.profile_name].filter(Boolean).join(' × ') || '공통'} · ${l.revision}판`)}`);
       console.log(`적용 조건: ${l.cue || '-'}\n근거: ${l.evidence || x.c('33', '근거 없음')}\n기대 효과: ${l.expected || '-'}\n출처: ${l.source}`);
-      console.log(`적용 ${l.applied}번 — 도움 ${l.helped} · 해로움 ${l.hurt} · 효과 없음 ${l.no_effect} · 되풀이 ${l.recurred}`);
-      for (const u of h.uses.filter((u: Row) => u.verdict)) console.log(x.dim(`  ${fmtTime(u.judged_at).slice(5, 16)} [${VERDICT_LABEL[u.verdict as keyof typeof VERDICT_LABEL]}] ${u.verdict_reason ?? ''} (${u.session_title ?? u.session_id})`));
+      const taskUses = h.uses.filter((u: Row) => u.task_id && !u.session_id).length;
+      console.log(`적용 ${l.applied}번${taskUses ? ` (최근 50건 중 큐 작업 실행 ${taskUses}건)` : ''} — 도움 ${l.helped} · 도움 됐을 수 있음 ${l.maybe_helped ?? 0} · 해로움 ${l.hurt} · 효과 없음 ${l.no_effect} · 되풀이 ${l.recurred}`);
+      if (h.origins.length) console.log(`나온 작업: ${h.origins.map((o: Row) => `${o.task_id}${o.finding_id ? `(${o.finding_id})` : ''}${o.task_status === 'cancelled' ? ' 취소됨' : ''}`).join(', ')}`);
+      for (const u of h.uses) {
+        const where = u.session_id ? `대화 ${u.session_title ?? u.session_id}` : `작업 ${u.task_id}${u.task_title ? ` ${x.clip(u.task_title, 30)}` : ''} · 실행 ${u.run_id ?? '-'}`;
+        const v = u.verdict ? `[${VERDICT_LABEL[u.verdict as keyof typeof VERDICT_LABEL] ?? u.verdict}] ${u.verdict_reason ?? ''}` : '[판정 없음]';
+        console.log(x.dim(`  ${fmtTime(u.judged_at ?? u.created_at).slice(5, 16)} ${u.revision}판 ${v} (${where})`));
+      }
       for (const ch of h.changes) console.log(x.dim(`  ${fmtTime(ch.ts).slice(5, 16)} ${ch.actor} ${ch.action}: ${ch.reason}`));
     });
   }

@@ -108,6 +108,8 @@ export function transition(db: Db, taskId: string, tr: Transition): boolean {
       message: `${t.status}/${t.stage} → ${tr.status}/${stage}: ${tr.reason}`,
       data: { from: { status: t.status, stage: t.stage }, to: { status: tr.status, stage }, reason: tr.reason },
     });
+    // 취소된 작업에서만 나온 교훈은 끈다(지우지 않는다). 다른 작업에서 되풀이된 교훈은 남는다.
+    if (tr.status === 'cancelled' && t.status !== 'cancelled') retireCancelledTaskLessons(db, tr.actor, taskId);
     return true;
   });
 }
@@ -198,6 +200,7 @@ export function retryTask(db: Db, taskId: string, note: string | undefined, acto
   if (t.status === 'cancelled' && t.merged_sha) throw new IrisError('bad_state', '이미 반영된 작업입니다.', 409);
   db.tx(() => {
     db.run("UPDATE inbox SET status='resolved', resolution='retry', resolved_by=?, resolved_at=? WHERE task_id=? AND status='pending'", actor, now(), taskId);
+    if (t.status === 'cancelled') restoreCancelledTaskLessons(db, taskId, actor);
     transition(db, taskId, { status: 'queued', stage: 'work', reason: `다시 실행 (${actor})${note ? `: ${note}` : ''}`, actor, set: { attempt: 0, review_round: 0, feedback: note ?? t.feedback } });
   });
 }
@@ -440,6 +443,93 @@ export function lessonsFor(db: Db, projectId: string, profileId: string): Row[] 
     )
     .sort((a, b) => order[a.scope]! - order[b.scope]! || a.created_at - b.created_at);
 }
+
+// ───────────────────────── 취소된 작업의 교훈 ─────────────────────────
+
+const CANCEL_REASON = '취소된 작업에서만 나온 교훈';
+const RESTORE_REASON = '작업 다시 실행';
+
+/**
+ * 취소된 작업에서만 나온 교훈(켜져 있거나 승인 대기). 교훈이 나온 작업 = 처음 만든 작업(origin_task_id) + 같은 지적이 되풀이된 작업(lesson_origins).
+ * 그 작업들이 모두 취소됐을 때만 후보다. 작업에서 나오지 않은 교훈(사람이 적은 것 · 대화에서 기억한 것)과,
+ * 사람이 손댄 교훈(본문 수정, 직접 켬)은 건드리지 않는다. taskId를 주면 그 작업에서 나온 것만 본다.
+ */
+export function cancelledTaskLessons(db: Db, taskId?: string): Row[] {
+  return db.all(
+    `WITH o AS (SELECT id AS lesson_id, origin_task_id AS task_id FROM lessons WHERE origin_task_id IS NOT NULL UNION SELECT lesson_id, task_id FROM lesson_origins)
+     SELECT l.*, (SELECT group_concat(DISTINCT o.task_id) FROM o WHERE o.lesson_id = l.id) AS origin_tasks FROM lessons l
+     WHERE l.status IN ('active','proposed')
+       AND EXISTS (SELECT 1 FROM o WHERE o.lesson_id = l.id AND (? IS NULL OR o.task_id = ?))
+       AND NOT EXISTS (SELECT 1 FROM o LEFT JOIN tasks t ON t.id = o.task_id WHERE o.lesson_id = l.id AND (t.status IS NULL OR t.status != 'cancelled'))
+       AND NOT EXISTS (SELECT 1 FROM lesson_changes c WHERE c.lesson_id = l.id AND (c.action = 'edit' OR (c.action = 'status' AND c.after = 'active' AND c.reason NOT LIKE '${RESTORE_REASON}%')))
+     ORDER BY l.created_at`,
+    taskId ?? null, taskId ?? null,
+  );
+}
+
+/** cancelledTaskLessons의 후보를 끈다(지우지 않는다 — 이력이 남고 restore로 다시 켤 수 있다). 끈 교훈을 돌려준다. */
+export function retireCancelledTaskLessons(db: Db, actor: string, taskId?: string): Row[] {
+  const rows = cancelledTaskLessons(db, taskId);
+  db.tx(() => {
+    for (const l of rows) setLessonStatus(db, l.id, 'retired', actor, `${CANCEL_REASON} (${l.origin_tasks})`);
+  });
+  return rows;
+}
+
+/** 취소한 작업을 다시 돌리면, 그 취소 때문에 꺼졌던 교훈을 다시 켠다. */
+function restoreCancelledTaskLessons(db: Db, taskId: string, actor: string): void {
+  const rows = db.all(
+    `SELECT l.id FROM lessons l WHERE l.status = 'retired'
+       AND (l.origin_task_id = ? OR EXISTS (SELECT 1 FROM lesson_origins o WHERE o.lesson_id = l.id AND o.task_id = ?))
+       AND (SELECT c.reason FROM lesson_changes c WHERE c.lesson_id = l.id AND c.action = 'status' ORDER BY c.id DESC LIMIT 1) LIKE '${CANCEL_REASON}%'`,
+    taskId, taskId,
+  );
+  for (const l of rows) setLessonStatus(db, l.id, 'active', actor, `${RESTORE_REASON} (${taskId}) — 취소로 꺼졌던 교훈을 다시 켬`);
+}
+
+// ───────────────────────── 리뷰 권고 ─────────────────────────
+
+/** 다음 작업 지시에 싣는 앞 작업 리뷰 권고의 개수 상한. 한 건의 길이 상한은 지시문을 만드는 쪽(prompt.ts)에 있다. */
+export const ADVISORY_LIMIT = 5;
+export const ADVISORY_STATUSES = ['open', 'done', 'dropped'] as const;
+
+/**
+ * 같은 프로젝트에서 반영된(done) 작업의 마지막 리뷰 회차에 나온 권고 중 아직 처리하지 않은 것, 최근 작업부터.
+ * 앞 회차의 권고는 다음 회차에서 고쳐졌을 수 있어 싣지 않는다(작업 기록에는 남는다).
+ */
+export function recentAdvisories(db: Db, projectId: string, excludeTaskId: string | null, limit = ADVISORY_LIMIT): Row[] {
+  return db.all(
+    `SELECT f.*, t.title AS task_title FROM findings f JOIN tasks t ON t.id = f.task_id
+     WHERE t.project_id = ? AND t.status = 'done' AND t.id != ? AND f.severity = 'advisory' AND f.status = 'open' AND f.round = t.review_round
+     ORDER BY t.finished_at DESC, f.created_at, f.rowid LIMIT ?`,
+    projectId, excludeTaskId ?? '', limit,
+  );
+}
+
+/** 처리하지 않은 권고 전체(한 프로젝트 또는 전부). CLI 목록용. */
+export function listAdvisories(db: Db, o: { project?: string | null; all?: boolean } = {}): Row[] {
+  const projectId = o.project ? resolveRef(db, 'projects', o.project, '프로젝트').id : null;
+  return db.all(
+    `SELECT f.*, t.title AS task_title, t.project_id, t.status AS task_status, t.review_round FROM findings f JOIN tasks t ON t.id = f.task_id
+     WHERE f.severity = 'advisory' AND (? IS NULL OR t.project_id = ?) AND (? OR (f.status = 'open' AND t.status = 'done' AND f.round = t.review_round))
+     ORDER BY t.finished_at DESC, f.created_at, f.rowid`,
+    projectId, projectId, o.all ? 1 : 0,
+  );
+}
+
+/** 권고를 처리했음(done) / 버림(dropped)으로 표시한다. open으로 되돌릴 수도 있다. 표시한 권고는 다음 작업 지시에 실리지 않는다. */
+export function setAdvisoryStatus(db: Db, findingId: string, status: (typeof ADVISORY_STATUSES)[number], note: string | undefined, actor: string): Row {
+  if (!ADVISORY_STATUSES.includes(status)) throw new IrisError('bad_args', `상태는 ${ADVISORY_STATUSES.join(' | ')} 중 하나여야 합니다.`);
+  const f = db.get('SELECT f.*, t.project_id FROM findings f JOIN tasks t ON t.id = f.task_id WHERE f.id = ?', findingId);
+  if (!f) throw new IrisError('not_found', `리뷰 권고를 찾을 수 없습니다: ${findingId}`, 404);
+  if (f.severity !== 'advisory') throw new IrisError('bad_args', '막는 결함은 리뷰가 해결 여부를 정합니다. 권고만 표시할 수 있습니다.');
+  const open = status === 'open';
+  db.run('UPDATE findings SET status = ?, handled_by = ?, handled_note = ?, handled_at = ? WHERE id = ?', status, open ? null : actor, open ? null : note?.trim() || null, open ? null : now(), findingId);
+  emit(db, { type: 'advisory.status', actor, task_id: f.task_id, project_id: f.project_id, message: `리뷰 권고 ${ADVISORY_LABEL[status]}: ${f.text.slice(0, 80)}${note ? ` (${note})` : ''}`, data: { finding_id: findingId, status } });
+  return db.get('SELECT * FROM findings WHERE id = ?', findingId)!;
+}
+
+export const ADVISORY_LABEL: Record<string, string> = { open: '열림', done: '처리함', dropped: '버림' };
 
 // ───────────────────────── 요약 ─────────────────────────
 

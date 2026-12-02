@@ -10,7 +10,7 @@ import { emit } from '../core/events.ts';
 import { getProject, inflateProfile, setAccountState } from '../core/config.ts';
 import { pickAccount, recordMove, markLimited, markAuthBlocked, clearProbes, waitText, type Route } from '../core/routing.ts';
 import {
-  getTask, transition, setTaskFields, startRun, finishRun, noteRunProgress, addEvidence, openBlockingFindings, askUser, lessonsFor,
+  getTask, transition, setTaskFields, startRun, finishRun, noteRunProgress, addEvidence, openBlockingFindings, askUser, lessonsFor, recentAdvisories,
   type Stage, type TaskStatus, type InboxOption,
 } from '../core/tasks.ts';
 import { fireDueSchedules } from '../core/schedules.ts';
@@ -32,7 +32,7 @@ import { nativeRunner } from './runners/native.ts';
 import { SessionRunner, routedCall } from '../agent/runner.ts';
 import { reflectSession } from '../agent/loop.ts';
 import { recoverProcs, stopProcs } from '../agent/procs.ts';
-import { addJournal, hasSignal, learnFromFailure, noteRecurrence, type Signals } from '../core/learning.ts';
+import { addJournal, hasSignal, judgeTaskEnd, learnFromReview, noteRecurrence, recordTaskUses, type Signals } from '../core/learning.ts';
 import { getSession } from '../core/sessions.ts';
 
 export interface EngineOptions {
@@ -344,7 +344,7 @@ export class Engine {
     return path;
   }
 
-  private async runAgent(t: Row, project: Row, profile: Row, mode: 'work' | 'review', cwd: string, prompt: string, signal: AbortSignal): Promise<{ res: RunResult; account: Row | null } | null> {
+  private async runAgent(t: Row, project: Row, profile: Row, mode: 'work' | 'review', cwd: string, prompt: string, signal: AbortSignal, onStart?: (runId: string) => void): Promise<{ res: RunResult; account: Row | null } | null> {
     const model = (mode === 'work' ? t.model : null) ?? profile.model ?? null;
     const got = this.acquire(t, profile, model);
     if (!got) return null;
@@ -355,6 +355,7 @@ export class Engine {
     mkdirSync(logDir, { recursive: true });
     const logPath = join(logDir, `${mode}-${seq}.log`);
     const runId = startRun(this.db, { task_id: t.id, stage: mode, attempt: seq, profile_id: profile.id, account_requested: got.requested?.id ?? null, account_used: got.account?.id ?? null, model, log_path: logPath });
+    onStart?.(runId);
     // 프로젝트에 숨길 경로가 있으면 CLI를 샌드박스 안에서 돌린다. 못 돌리는 경우에는 숨기지 않고 돌리는 대신 실패로 끝낸다.
     const hide: string[] = (project.hide_paths as string[] | undefined) ?? [];
     let sandbox: string | undefined;
@@ -428,9 +429,11 @@ export class Engine {
     if (!profile) throw new Error('담당 프로필이 삭제됐습니다.');
     const cwd = this.workspace(t, project);
     const comments = this.db.all('SELECT * FROM comments WHERE task_id = ? AND consumed_at IS NULL ORDER BY created_at', t.id);
-    // native 작업자는 교훈을 시스템 프롬프트로 받는다(적용 기록도 거기서 남는다). 바깥 CLI 작업자에게는 지시문에 붙인다.
-    const prompt = buildWorkPrompt({ task: t, project, profile, lessons: profile.runner === 'native' ? [] : lessonsFor(this.db, project.id, profile.id), comments, isGit: project.kind === 'git' });
-    const out = await this.runAgent(t, project, profile, 'work', cwd, prompt, signal);
+    // native 작업자는 교훈을 시스템 프롬프트로 받는다(적용 기록도 거기서 남는다). 바깥 CLI 작업자에게는 지시문에 붙이고, 실행이 시작되면 쓰임을 남긴다.
+    const lessons = profile.runner === 'native' ? [] : lessonsFor(this.db, project.id, profile.id);
+    const advisories = recentAdvisories(this.db, project.id, t.id);
+    const prompt = buildWorkPrompt({ task: t, project, profile, lessons, advisories, comments, isGit: project.kind === 'git' });
+    const out = await this.runAgent(t, project, profile, 'work', cwd, prompt, signal, lessons.length ? (runId) => recordTaskUses(this.db, t.id, runId, lessons) : undefined);
     if (!out) return;
     const { res } = out;
     if (comments.length) this.db.run(`UPDATE comments SET consumed_at = ? WHERE id IN (${comments.map(() => '?').join(',')})`, now(), ...comments.map((c) => c.id));
@@ -631,13 +634,14 @@ export class Engine {
       return;
     }
 
-    const added: string[] = [];
+    const added: { id: string; text: string }[] = [];
     this.db.tx(() => {
       for (const id of verdict.resolved) this.db.run("UPDATE findings SET status = 'resolved', resolved_round = ? WHERE id = ? AND task_id = ? AND status = 'open'", round, id, t.id);
       if (verdict.verdict === 'pass') this.db.run("UPDATE findings SET status = 'resolved', resolved_round = ? WHERE task_id = ? AND severity = 'blocking' AND status = 'open'", round, t.id);
       else for (const text of verdict.blocking) {
-        this.db.run('INSERT INTO findings (id, task_id, round, severity, text, created_at) VALUES (?,?,?,?,?,?)', newId('f'), t.id, round, 'blocking', text, now());
-        added.push(text);
+        const id = newId('f');
+        this.db.run('INSERT INTO findings (id, task_id, round, severity, text, created_at) VALUES (?,?,?,?,?,?)', id, t.id, round, 'blocking', text, now());
+        added.push({ id, text });
       }
       for (const text of verdict.advisory) this.db.run('INSERT INTO findings (id, task_id, round, severity, text, created_at) VALUES (?,?,?,?,?,?)', newId('f'), t.id, round, 'advisory', text, now());
     });
@@ -652,11 +656,12 @@ export class Engine {
       return;
     }
     // 리뷰에서 적발된 실수(N-10). native 작업자는 작업이 끝난 뒤 회고에서 되풀이될 만한 것만 교훈으로 만든다 —
-    // 여기서는 "이미 교훈이 있었는데 또 나왔는지"만 본다. 회고를 돌릴 수 없는 바깥 CLI 작업자는 지적을 그대로 교훈으로 쌓는다.
+    // 여기서는 "이미 교훈이 있었는데 또 나왔는지"만 본다. 회고를 돌릴 수 없는 바깥 CLI 작업자는 지적을 줄인 모양으로 교훈을 만들거나
+    // 실렸던 교훈의 되풀이로 센다(learnFromReview).
     const ws = this.workerSession(t);
-    for (const text of added) {
-      if (ws) noteRecurrence(this.db, ws.id, text, `reviewer:${reviewer.name}`);
-      else learnFromFailure(this.db, null, { scope: 'project_profile', profile: t.profile_id, project: project.id, text, kind: 'pitfall', evidence: `작업 ${t.id} 독립 리뷰 ${round}회차에서 ${reviewer.name}이(가) 반영을 막은 결함`, expected: '같은 지적이 다시 나오지 않는다', source: `리뷰 ${t.id} ${round}회차 (${reviewer.name})`, task_id: t.id }, `reviewer:${reviewer.name}`);
+    for (const f of added) {
+      if (ws) noteRecurrence(this.db, ws.id, f.text, `reviewer:${reviewer.name}`);
+      else learnFromReview(this.db, { task: t, projectId: project.id, round, reviewer: reviewer.name, findingId: f.id, text: f.text }, `reviewer:${reviewer.name}`);
     }
     const feedback = `독립 리뷰(${round}회차, ${reviewer.name})에서 반영을 막는 결함이 나왔습니다. 모두 고쳐라.\n${remaining.map((f) => `- ${f.text}`).join('\n')}`;
     if (round >= project.max_review_rounds) {
@@ -752,6 +757,7 @@ export class Engine {
       project_id: project.id, session_id: ws?.id ?? null, task_id: t.id, profile_id: t.profile_id, title: `[작업] ${t.title}`,
       outcome: `${reason.split(' (')[0]}${verifyFailed || blocked ? ` · 도중 검증 실패 ${verifyFailed}번·리뷰 지적 ${blocked}건` : ''}`, summary: task.result ?? '', files,
     });
+    if (!ws) judgeTaskEnd(db, t.id);
     if (!ws || getSettings(db).learning === 'off') return;
     const signals: Signals = { ...(ws.state.turn?.signals ?? {}), verify_failed: verifyFailed, review_blocked: blocked };
     if (!hasSignal(signals)) return;

@@ -10,9 +10,11 @@ import { now, parseJson } from './util.ts';
 import { emit } from './events.ts';
 import { addInbox, addLesson, type LessonInput } from './tasks.ts';
 
-export type Verdict = 'helped' | 'hurt' | 'no_effect' | 'confounded';
+/** maybe_helped는 하네스가 큐 작업에서만 남기는 약한 신호다(교훈이 실렸고 리뷰 1회차에 같은 지적 없이 통과). helped로 세지 않는다. */
+export type Verdict = 'helped' | 'hurt' | 'no_effect' | 'confounded' | 'maybe_helped';
+/** 회고(모델)가 낼 수 있는 판정. 약한 신호는 회고가 내지 않는다. */
 export const VERDICTS: Verdict[] = ['helped', 'hurt', 'no_effect', 'confounded'];
-export const VERDICT_LABEL: Record<Verdict, string> = { helped: '도움 됨', hurt: '해로움', no_effect: '효과 없음', confounded: '판단 불가' };
+export const VERDICT_LABEL: Record<Verdict, string> = { helped: '도움 됨', hurt: '해로움', no_effect: '효과 없음', confounded: '판단 불가', maybe_helped: '도움 됐을 수 있음' };
 
 /** 시스템 프롬프트에 넣는 교훈의 글자 수 상한. 넘치는 것은 요청과 관련 있을 때만 그때그때 붙인다. */
 export const LESSON_BUDGET = 6000;
@@ -97,6 +99,25 @@ export function recordApplied(db: Db, session: Row, lessons: Row[]): void {
   }
 }
 
+/**
+ * 큐 작업(바깥 CLI 작업자)의 지시문에 실린 교훈을 남긴다. 대화 세션이 없으므로 작업 · 실행으로 묶는다.
+ * 작업자 실행마다 한 번씩 남는다(다시 작업할 때마다 교훈을 새로 골라 싣기 때문). 쓰임 횟수(applied)도 실행마다 센다.
+ */
+export function recordTaskUses(db: Db, taskId: string, runId: string, lessons: Row[]): void {
+  for (const l of lessons) {
+    if (db.get('SELECT 1 FROM lesson_uses WHERE lesson_id = ? AND run_id = ?', l.id, runId)) continue;
+    db.run('INSERT INTO lesson_uses (lesson_id, revision, session_id, task_id, run_id, created_at) VALUES (?,?,?,?,?,?)', l.id, l.revision, null, taskId, runId, now());
+    db.run('UPDATE lessons SET applied = applied + 1 WHERE id = ?', l.id);
+  }
+}
+
+/** 작업의 마지막 작업자 실행에 실렸던 교훈(그 실행의 결과가 지금 검증 · 리뷰를 받는다). */
+export function taskAppliedLessons(db: Db, taskId: string): Row[] {
+  const run = db.get("SELECT id FROM runs WHERE task_id = ? AND stage = 'work' ORDER BY started_at DESC, rowid DESC LIMIT 1", taskId);
+  if (!run) return [];
+  return db.all('SELECT l.*, u.id AS use_id, u.verdict FROM lesson_uses u JOIN lessons l ON l.id = u.lesson_id WHERE u.run_id = ? ORDER BY u.id', run.id);
+}
+
 export function appliedLessons(db: Db, sessionId: string): Row[] {
   return db.all('SELECT l.*, u.id AS use_id, u.verdict FROM lesson_uses u JOIN lessons l ON l.id = u.lesson_id WHERE u.session_id = ? ORDER BY u.id', sessionId);
 }
@@ -106,11 +127,18 @@ export function appliedLessons(db: Db, sessionId: string): Row[] {
 /** 적용된 교훈 하나에 판정을 남긴다. 해롭다는 판정이 쌓이면 되돌리기를 제안한다(자동으로 끄지 않는다). */
 export function judge(db: Db, sessionId: string, lessonId: string, verdict: Verdict, reason: string, actor = 'engine'): boolean {
   const use = db.get('SELECT * FROM lesson_uses WHERE session_id = ? AND lesson_id = ?', sessionId, lessonId);
+  return use ? judgeUse(db, use.id, verdict, reason, actor) : false;
+}
+
+/** 쓰임 하나(대화 세션 또는 큐 작업의 실행)에 판정을 남긴다. 한 쓰임에 판정은 한 번이다. */
+export function judgeUse(db: Db, useId: number, verdict: Verdict, reason: string, actor = 'engine'): boolean {
+  const use = db.get('SELECT * FROM lesson_uses WHERE id = ?', useId);
   if (!use || use.verdict) return false;
+  const lessonId = use.lesson_id as string;
   const l = db.get('SELECT * FROM lessons WHERE id = ?', lessonId)!;
   db.run('UPDATE lesson_uses SET verdict = ?, verdict_reason = ?, judged_at = ? WHERE id = ?', verdict, reason.slice(0, 500), now(), use.id);
   db.run(`UPDATE lessons SET ${verdict} = ${verdict} + 1 WHERE id = ?`, lessonId);
-  emit(db, { type: 'lesson.judged', actor, project_id: l.project_id, message: `학습 판정 [${VERDICT_LABEL[verdict]}] ${l.text.slice(0, 60)} — ${reason.slice(0, 100)}`, data: { lesson_id: lessonId, session_id: sessionId, verdict } });
+  emit(db, { type: 'lesson.judged', actor, task_id: use.task_id ?? null, project_id: l.project_id, message: `학습 판정 [${VERDICT_LABEL[verdict]}] ${l.text.slice(0, 60)} — ${reason.slice(0, 100)}`, data: { lesson_id: lessonId, session_id: use.session_id, run_id: use.run_id, verdict } });
   if (verdict === 'hurt' && l.hurt + 1 >= HURT_LIMIT && l.hurt + 1 > l.helped) {
     addInbox(db, {
       kind: 'lesson_revert', project_id: l.project_id, title: `학습 되돌리기 제안: ${l.text.slice(0, 60)}`, dedupe_key: `lesson_revert:${l.id}`, payload: { lesson_id: l.id },
@@ -130,11 +158,24 @@ export function judge(db: Db, sessionId: string, lessonId: string, verdict: Verd
  * 돌려주는 값은 그렇게 되풀이된 교훈들 — 호출한 쪽은 같은 교훈을 새로 만들지 않는다.
  */
 export function noteRecurrence(db: Db, sessionId: string, failure: string, actor = 'engine'): Row[] {
+  return recur(db, appliedLessons(db, sessionId), failure, failure, actor);
+}
+
+/**
+ * noteRecurrence의 큐 작업판. 이 작업의 마지막 작업자 실행에 실렸던 교훈과 견준다(그 실행의 결과가 지적을 받았다).
+ * 경로 · 줄 번호는 걷어 낸 글로 견준다 — 교훈도 그렇게 줄여 저장되기 때문이다.
+ */
+export function noteTaskRecurrence(db: Db, taskId: string, failure: string, actor = 'engine'): Row[] {
+  const c = condenseFinding(failure);
+  return recur(db, taskAppliedLessons(db, taskId), c.text || failure, failure, actor);
+}
+
+function recur(db: Db, applied: Row[], probe: string, failure: string, actor: string): Row[] {
   const hits: Row[] = [];
-  for (const l of appliedLessons(db, sessionId)) {
-    if (similarity(failure, `${l.cue} ${l.text}`) < 0.45) continue;
+  for (const l of applied) {
+    if (similarity(probe, `${l.cue} ${l.text}`) < 0.45) continue;
     hits.push(l);
-    judge(db, sessionId, l.id, 'no_effect', `교훈이 적용됐는데 같은 실패가 다시 나옴: ${failure.slice(0, 200)}`, actor);
+    judgeUse(db, l.use_id, 'no_effect', `교훈이 적용됐는데 같은 실패가 다시 나옴: ${failure.slice(0, 200)}`, actor);
     const recurred = l.recurred + 1;
     db.run('UPDATE lessons SET recurred = ? WHERE id = ?', recurred, l.id);
     if (recurred >= RECUR_LIMIT) {
@@ -159,6 +200,113 @@ export function learnFromFailure(db: Db, sessionId: string | null, input: Lesson
   const dup = db.all("SELECT * FROM lessons WHERE status != 'retired' AND (project_id IS ? OR scope = 'global')", projectId).find((l) => similarity(l.text, input.text) >= 0.7);
   if (dup) return null;
   return addLesson(db, input, actor);
+}
+
+// ───────────────────────── 큐 작업: 리뷰 지적 → 교훈 ─────────────────────────
+
+/** 교훈 한 건의 길이 상한(글자). */
+export const CONDENSED_MAX = 200;
+const CONDENSE_MIN_WORDS = 3;
+const MARK = '\u0001';
+const EXT = '(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|json|jsonc|md|mdx|css|scss|less|html|vue|svelte|py|rs|go|java|kt|swift|rb|php|c|h|cc|cpp|hpp|cs|sh|zsh|bash|yml|yaml|toml|ini|sql|txt|lock|env|xml|gradle)';
+const LOC = '(?::\\d+(?:[:\\-]\\d+)*|#L\\d+(?:-L?\\d+)?)?';
+/** 그 작업에만 맞는 위치 표시: 경로 · 파일 이름(뒤의 :줄:칸 포함), 줄 번호 표현. */
+const LOCATION_RES: RegExp[] = [
+  new RegExp(`(?:\\.{1,2}/|/|~/)?(?:[\\w@.+-]+/)+[\\w@.+-]*\\.${EXT}${LOC}(?![\\w])`, 'gi'),
+  new RegExp(`(?<![\\w/])(?!(?:node|next|nuxt|deno|vue|react|express|three|chart|d3)\\.js\\b)[\\w@+-]+(?:\\.[\\w-]+)*\\.${EXT}${LOC}(?![\\w])`, 'gi'),
+  /\b(?:lines?|ln)\.?\s*\d+(?:\s*[-~–]\s*\d+)?/gi,
+  /\bL\d+(?:\s*[-~–]\s*L?\d+)?\b/g,
+  /\d+(?:\s*[-~–]\s*\d+)?\s*(?:번째\s*)?(?:줄|행)째?/g,
+  /(?<![가-힣])(?:줄|행)\s*(?:번호\s*)?\d+(?:\s*[-~–]\s*\d+)?/g,
+];
+
+/**
+ * 리뷰의 막는 지적을 교훈 모양으로 줄인다(모델을 부르지 않는다).
+ *   1. 경로 · 파일 이름 · 줄 번호를 걷어 내고, 그 자리에 남은 "에서 · 의 · 에" 같은 토씨와 빈 괄호를 정리한다.
+ *   2. 앞의 두 문장까지만, 200자까지만 남긴다.
+ *   3. 걷어 낸 글에서 코드 조각(`...`)과 따옴표 속 값까지 빼고 남는 낱말이 3개보다 적으면 "그 작업만의 지적"으로 보고 교훈으로 만들지 않는다(ok=false).
+ * 한계: 낱말 수로만 가리므로, 위치 없이도 그 파일만의 일(예: "이 함수 이름이 틀림")은 걸러지지 않고,
+ * 짧지만 일반적인 지적(예: "결함 A")은 걸러진다. 뜻을 바꿔 쓰지는 못한다 — 원문의 첫 문장들을 그대로 쓴다.
+ */
+export function condenseFinding(raw: string): { ok: boolean; text: string; reason: string } {
+  let s = raw.replace(/\s+/g, ' ').trim();
+  for (const re of LOCATION_RES) s = s.replace(re, MARK);
+  s = s
+    .replace(new RegExp(`\\b(?:in|at|on|of|see|from)\\s+(?=[\\s(\`]*${MARK})`, 'gi'), '')
+    .replace(new RegExp(`${MARK}[\\s,:;]*(?:(?:에서는|에서|에는|에|의|은|는)(?=[\\s,:;)]|$))?[\\s,:;]*`, 'g'), ' ')
+    .replace(/`\s*`/g, '')
+    .replace(/[(\[{]\s*[,:;·]?\s*[)\]}]/g, '')
+    .replace(/\s+([,.:;)])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s,:;·\-–—>]+/, '')
+    .trim();
+  const sentences = s.split(/(?<=[.!?。])\s+/).filter(Boolean);
+  let text = sentences.slice(0, 2).join(' ');
+  if (text.length > CONDENSED_MAX) text = `${text.slice(0, CONDENSED_MAX - 1).replace(/\s+\S*$/, '')}…`;
+  const bare = text.replace(/`[^`]*`/g, ' ').replace(/"[^"]*"|“[^”]*”|‘[^’]*’|'[^']*'/g, ' ');
+  const words = bare.split(/[^\p{L}\p{N}_]+/u).filter((w) => !STOP.has(w.toLowerCase()) && (/[가-힣]/.test(w) ? w.length >= 2 : w.length >= 3 && /\p{L}/u.test(w)));
+  if (words.length < CONDENSE_MIN_WORDS)
+    return { ok: false, text, reason: `경로 · 줄 번호 · 코드 조각 · 따옴표 속 값을 빼면 남는 낱말이 ${words.length}개(${CONDENSE_MIN_WORDS}개 미만) — 그 작업에만 맞는 지적으로 봄` };
+  return { ok: true, text, reason: '' };
+}
+
+/**
+ * 큐 작업(바깥 CLI 작업자)의 리뷰에서 나온 막는 지적 하나를 학습에 반영한다. 모델을 부르지 않는다.
+ *   - 이 작업의 지시에 실렸던 교훈과 같은 지적이면: 그 교훈은 "효과 없음" + 되풀이(noteRecurrence와 같은 규칙). 새로 만들지 않는다.
+ *   - 줄인 모양이 그 작업에만 맞으면: 만들지 않는다(사건으로 남긴다).
+ *   - 같은 뜻의 교훈이 이미 있으면(실리지 않았던 것): 그 교훈의 되풀이로 센다.
+ *   - 아니면 줄인 모양으로 새 교훈을 만들고, 원문은 근거(작업 · 지적 id)로만 연결한다.
+ */
+export function learnFromReview(db: Db, o: { task: Row; projectId: string; round: number; reviewer: string; findingId: string; text: string }, actor: string): { outcome: 'recurred' | 'skipped' | 'duplicate' | 'added'; lessons: Row[]; reason?: string } {
+  const { task } = o;
+  const origin = (l: Row) => {
+    if (!db.get('SELECT 1 FROM lesson_origins WHERE lesson_id = ? AND task_id = ? AND finding_id IS ?', l.id, task.id, o.findingId))
+      db.run('INSERT INTO lesson_origins (lesson_id, task_id, finding_id, created_at) VALUES (?,?,?,?)', l.id, task.id, o.findingId, now());
+  };
+  const hits = noteTaskRecurrence(db, task.id, o.text, actor);
+  if (hits.length) {
+    hits.forEach(origin);
+    return { outcome: 'recurred', lessons: hits };
+  }
+  const c = condenseFinding(o.text);
+  if (!c.ok) {
+    emit(db, { type: 'lesson.skipped', actor, task_id: task.id, project_id: o.projectId, message: `교훈으로 만들지 않음: ${o.text.slice(0, 80)} — ${c.reason}`, data: { finding_id: o.findingId, reason: c.reason } });
+    return { outcome: 'skipped', lessons: [], reason: c.reason };
+  }
+  const dup = db.all("SELECT * FROM lessons WHERE status != 'retired' AND (project_id IS ? OR scope = 'global')", o.projectId).find((l) => similarity(l.text, c.text) >= 0.7);
+  if (dup) {
+    db.run('UPDATE lessons SET recurred = recurred + 1 WHERE id = ?', dup.id);
+    db.run('INSERT INTO lesson_changes (lesson_id, ts, actor, action, after, reason) VALUES (?,?,?,?,?,?)', dup.id, now(), actor, 'recur', c.text, `작업 ${task.id} 리뷰 ${o.round}회차 지적 ${o.findingId}에서 같은 내용이 또 나옴(이 교훈이 실리지 않은 실행)`);
+    emit(db, { type: 'lesson.recurred', actor, task_id: task.id, project_id: o.projectId, message: `같은 교훈의 되풀이: ${dup.text.slice(0, 80)}`, data: { lesson_id: dup.id, finding_id: o.findingId } });
+    origin(dup);
+    return { outcome: 'duplicate', lessons: [dup] };
+  }
+  const made = addLesson(db, {
+    scope: 'project_profile', profile: task.profile_id, project: o.projectId, text: c.text, kind: 'pitfall',
+    evidence: `작업 ${task.id} 독립 리뷰 ${o.round}회차의 막는 지적 ${o.findingId} (${o.reviewer}) — 원문: iris task show ${task.id}`,
+    expected: '같은 종류의 지적이 다시 나오지 않는다', source: `리뷰 ${task.id} ${o.round}회차 (${o.reviewer})`, task_id: task.id,
+  }, actor);
+  if (!made) return { outcome: 'duplicate', lessons: [] };
+  origin(made);
+  return { outcome: 'added', lessons: [made] };
+}
+
+/**
+ * 큐 작업이 반영된 뒤의 판정. 근거가 있는 것만 남긴다.
+ *   - 교훈이 실린 실행의 결과가 리뷰 1회차에서 막는 지적 없이 통과했으면 "도움 됐을 수 있음"(약한 신호 — 원래 안 났을 지적일 수 있다).
+ *   - 같은 종류의 지적이 나온 경우의 "효과 없음"은 리뷰 때 이미 남겼다(noteTaskRecurrence).
+ *   - 그 밖(2회차 이후 통과, 리뷰 없음)은 판정하지 않는다.
+ */
+export function judgeTaskEnd(db: Db, taskId: string, actor = 'engine'): number {
+  const t = db.get('SELECT * FROM tasks WHERE id = ?', taskId);
+  if (!t || t.status !== 'done' || t.review_round !== 1) return 0;
+  if (db.get("SELECT 1 FROM findings WHERE task_id = ? AND severity = 'blocking'", taskId)) return 0;
+  if (!db.get("SELECT 1 FROM evidence WHERE task_id = ? AND kind = 'review' AND passed = 1", taskId)) return 0;
+  let n = 0;
+  for (const l of taskAppliedLessons(db, taskId)) {
+    if (judgeUse(db, l.use_id, 'maybe_helped', '교훈이 실린 실행이 리뷰 1회차에 막는 지적 없이 통과함(약한 신호: 원래 안 났을 지적일 수 있다)', actor)) n++;
+  }
+  return n;
 }
 
 // ───────────────────────── 회고 ─────────────────────────
@@ -279,6 +427,7 @@ export function recentJournal(db: Db, projectId: string | null, excludeSession: 
 export function lessonHistory(db: Db, id: string): Row {
   return {
     changes: db.all('SELECT * FROM lesson_changes WHERE lesson_id = ? ORDER BY id', id),
-    uses: db.all('SELECT u.*, s.title AS session_title FROM lesson_uses u LEFT JOIN sessions s ON s.id = u.session_id WHERE u.lesson_id = ? ORDER BY u.id DESC LIMIT 50', id),
+    uses: db.all('SELECT u.*, s.title AS session_title, t.title AS task_title FROM lesson_uses u LEFT JOIN sessions s ON s.id = u.session_id LEFT JOIN tasks t ON t.id = u.task_id WHERE u.lesson_id = ? ORDER BY u.id DESC LIMIT 50', id),
+    origins: db.all('SELECT o.*, t.title AS task_title, t.status AS task_status FROM lesson_origins o LEFT JOIN tasks t ON t.id = o.task_id WHERE o.lesson_id = ? ORDER BY o.id', id),
   };
 }

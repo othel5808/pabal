@@ -2,7 +2,10 @@ import type { Row } from '../core/db.ts';
 
 const SCOPE_LABEL: Record<string, string> = { global: '공통', profile: '프로필', project: '프로젝트', project_profile: '프로젝트×프로필' };
 
-export function buildWorkPrompt(o: { task: Row; project: Row; profile: Row; lessons: Row[]; comments: Row[]; isGit: boolean }): string {
+/** 앞 작업 리뷰의 권고 한 건을 지시문에 실을 때의 길이 상한(글자). 개수 상한은 recentAdvisories(ADVISORY_LIMIT)가 정한다. */
+const ADVISORY_CLIP = 200;
+
+export function buildWorkPrompt(o: { task: Row; project: Row; profile: Row; lessons: Row[]; advisories?: Row[]; comments: Row[]; isGit: boolean }): string {
   const { task, project, profile } = o;
   const parts: string[] = [];
   if (profile.instructions) parts.push(profile.instructions.trim());
@@ -23,6 +26,10 @@ export function buildWorkPrompt(o: { task: Row; project: Row; profile: Row; less
   parts.push(`## 작업 규칙\n${rules.map((r) => `- ${r}`).join('\n')}`);
 
   if (o.lessons.length) parts.push(`## 지침 (이전 작업에서 배운 것)\n${o.lessons.map((l) => `- [${SCOPE_LABEL[l.scope]}] ${l.text}`).join('\n')}`);
+  if (o.advisories?.length) {
+    const clip = (s: string) => { const t = s.replace(/\s+/g, ' ').trim(); return t.length > ADVISORY_CLIP ? `${t.slice(0, ADVISORY_CLIP - 1)}…` : t; };
+    parts.push(`## 앞 작업 리뷰의 권고 (참고)\n같은 프로젝트의 앞 작업이 반영될 때 리뷰가 남긴 권고다. 이 작업의 범위에 들어가는 것만 참고하고, 범위 밖이면 손대지 않는다.\n${o.advisories.map((f) => `- ${clip(f.text)} (작업 ${f.task_id})`).join('\n')}`);
+  }
   if (task.feedback) parts.push(`## 이전 시도에서 돌아온 것 (${task.attempt + 1}번째 시도)\n이 폴더에는 이전 시도의 변경이 그대로 있다. 아래 문제를 고쳐라.\n\n${task.feedback}`);
   if (o.comments.length) parts.push(`## 사용자 추가 지시\n${o.comments.map((c) => `- ${c.body}`).join('\n')}`);
   return parts.join('\n\n');

@@ -205,6 +205,7 @@ ${bold('작업')}
   iris task list [--project <p>] [--status <s>] [--all]
   iris task show <id> | diff <id> | logs <id> [--run <run id>] [-f]
   iris task say <id> "<추가 지시>" | cancel <id> [--reason <사유>] | retry <id> [--note <지시>]
+  iris task advice [--project <p>] [--all] | advice done|drop|open <권고 id> [--note <메모>]     반영된 작업의 리뷰 권고(다음 작업 지시에 참고로 실림)
 
 ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
   iris inbox [--all]
@@ -213,6 +214,7 @@ ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
 
 ${bold('그 밖')}
   iris lesson list [--all] | show <id> | approve <id> | retire <id> | restore <id> | rm <id>
+  iris lesson cleanup [--apply]     취소된 작업에서만 나온 교훈을 끈다(먼저 보여 주고, --apply로 실제로 끈다)
   iris lesson add --scope global|profile|project|project_profile [--profile p] [--project p] [--kind rule|pitfall|fact] [--expected "<기대 효과>"] "<내용>"
   iris usage [--days 30] [--project p] [--all]      하네스 기능이 실제로 얼마나 쓰였는지
   iris schedule list | add --name <이름> --project <p> --cron "<분 시 일 월 요일>|@every 30m" "<작업 제목>" [--body <글>] [--profile p] | on|off|rm <일정>
@@ -395,7 +397,11 @@ function showTask(d: Row): void {
   }
   if (d.findings.length) {
     console.log(`\n${dim('── 리뷰 지적')}`);
-    for (const f of d.findings) console.log(`  ${f.severity === 'blocking' ? c('31', '막는 결함') : dim('권고')} ${f.round}회차 ${f.status === 'resolved' ? c('32', `(해결 ${f.resolved_round}회차)`) : f.severity === 'blocking' ? c('33', '(열림)') : ''} ${f.text}`);
+    for (const f of d.findings) {
+      const adv = f.severity === 'advisory' ? (f.status === 'open' ? (d.status === 'done' && f.round === d.review_round ? '(다음 작업에 참고로 실림)' : '') : `(${tk.ADVISORY_LABEL[f.status] ?? f.status}${f.handled_note ? `: ${f.handled_note}` : ''})`) : '';
+      console.log(`  ${f.severity === 'blocking' ? c('31', '막는 결함') : dim('권고')} ${f.round}회차 ${f.status === 'resolved' ? c('32', `(해결 ${f.resolved_round}회차)`) : f.severity === 'blocking' ? c('33', '(열림)') : dim(adv)} ${f.text}${f.severity === 'advisory' ? dim(` [${f.id}]`) : ''}`);
+    }
+    if (d.findings.some((f: Row) => f.severity === 'advisory' && f.status === 'open')) console.log(dim('  권고 처리 표시: iris task advice done|drop <권고 id> [--note <메모>]'));
   }
   if (d.runs.length) {
     console.log(`\n${dim('── 실행 기록')}`);
@@ -460,6 +466,21 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
       if (r.duplicate) console.log(c('33', `같은 작업이 이미 있습니다: ${r.task.id} (${STATUS_KO[r.task.status]}). 새로 만들지 않았습니다. 그래도 만들려면 --force`));
       else console.log(`작업을 큐에 넣었습니다: ${bold(r.task.id)}`);
       if (!engineStatus(db).running) warn(['엔진이 꺼져 있습니다. `iris serve` 를 실행해야 작업이 진행됩니다.']);
+    });
+  }
+  if (sub === 'advice') {
+    // 반영된 작업의 리뷰 권고. 처리했음/버림으로 표시하면 다음 작업 지시에 실리지 않는다. 사용자의 할 일로 넣지는 않는다.
+    if (ref) {
+      if (!['done', 'drop', 'open'].includes(ref)) throw new IrisError('bad_args', '사용법: iris task advice done|drop|open <권고 id> [--note <메모>]');
+      if (!extra) throw new IrisError('bad_args', '권고 ID를 주세요(iris task show <작업>에 [f_...]로 보입니다).');
+      const f = tk.setAdvisoryStatus(db, extra, ref === 'drop' ? 'dropped' : (ref as 'done' | 'open'), str(a, 'note'), ACTOR);
+      return out(a, f, () => console.log(`권고를 "${tk.ADVISORY_LABEL[f.status]}"(으)로 표시했습니다.${f.status === 'open' ? '' : ' 다음 작업 지시에 실리지 않습니다.'}`));
+    }
+    const rows = tk.listAdvisories(db, { project: str(a, 'project'), all: Boolean(a.flags.all) });
+    return out(a, rows, () => {
+      if (!rows.length) return console.log(a.flags.all ? '리뷰 권고가 없습니다.' : '처리하지 않은 권고가 없습니다(반영된 작업의 마지막 리뷰 기준). 전부 보려면 --all');
+      table(['ID', '상태', '작업', '회차', '권고'], rows.map((f) => [f.id, tk.ADVISORY_LABEL[f.status] ?? f.status, `${f.task_id} ${clip(f.task_title, 20)}`, String(f.round), clip(f.text, 70)]));
+      console.log(dim(`\n같은 프로젝트의 다음 작업 지시에 최근 ${tk.ADVISORY_LIMIT}건까지 참고로 실립니다. 표시: iris task advice done|drop <id> [--note <메모>]`));
     });
   }
   if (!ref) throw new IrisError('bad_args', '작업 ID를 주세요.');

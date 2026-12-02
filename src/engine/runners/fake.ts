@@ -49,6 +49,8 @@ export const fakeRunner: Runner = {
     const steps = req.mode === 'review' ? script.review : script.work;
     const step = steps[Math.min(req.seq - 1, steps.length - 1)]!;
     log(`[fake] mode=${req.mode} seq=${req.seq} account=${req.account?.name ?? '-'} step=${JSON.stringify(step)}`);
+    // 받은 지시문을 남긴다(시험에서 무엇이 실렸는지 본다). shell 실행기와 같은 자리다.
+    writeFileSync(`${req.logPath}.prompt.txt`, req.prompt);
     req.onSpawn?.(process.pid);
     if (step.sleep) await sleep(step.sleep, req.signal);
     if (req.signal.aborted) return { ok: false, exitCode: null, finalText: '', failureClass: 'cancelled', failureDetail: '취소됨' };

@@ -75,6 +75,17 @@ Hermes 사용 기록(세션 1,419개)을 집계해 보니 도구 호출의 81%�
 - **문구로 안 막히면 가드로 올린다.** 교훈이 적용돼 있었는데도 같은 실패가 두 번 되풀이되면, 그 교훈을 프로젝트의 검증 명령(시스템이 직접 돌리는 확인)으로 올리자고 제안한다.
 - **자동으로 생기는 교훈은 프로젝트 범위까지.** 공통 범위는 사람이 올린다. `iris settings --learning auto|propose|off` 로 바로 적용 / 승인 뒤 적용 / 끄기를 고른다.
 
+### 큐 작업(바깥 CLI 작업자)의 학습
+
+`claude` · `codex` · `agy` 같은 바깥 CLI 작업자는 대화 세션이 없어 회고를 돌리지 않는다. 대신 리뷰의 막는 지적을 모델 없이 다룬다.
+
+- **교훈의 모양.** 막는 지적에서 경로 · 파일 이름 · 줄 번호를 걷어 내고 앞의 두 문장(200자까지)만 교훈으로 남긴다. 원문은 근거에 "작업 · 지적 id"로만 연결한다(`iris task show <작업>`에 원문이 있다). 걷어 낸 뒤 코드 조각과 따옴표 속 값을 빼고 남는 낱말이 3개보다 적으면(예: `src/a.ts:3 오타: "recieve"`) 그 작업만의 지적으로 보고 교훈을 만들지 않는다 — 사건 기록(`lesson.skipped`)에 사유가 남는다. 뜻을 바꿔 쓰지는 못하고, 낱말 수로만 가리므로 위치 없이 적힌 그 파일만의 지적은 걸러지지 않는다.
+- **쓰임 기록.** 작업자 지시의 "지침" 절에 교훈을 실으면 어느 교훈의 몇 번째 판이 어느 작업 · 어느 실행에 실렸는지 남긴다. 다시 작업할 때마다 새 실행으로 센다. `iris lesson list`의 적용 횟수와 `iris lesson show`의 이력에 큐 작업의 쓰임이 보인다.
+- **판정.** 실렸던 교훈과 같은 종류의 지적(글자 겹침 0.45 이상)이 그 실행의 리뷰에서 또 나오면 "효과 없음" + 되풀이로 세고(대화 세션과 같은 규칙, 두 번이면 가드 후보), 새 교훈을 만들지 않는다. 실렸고 리뷰 1회차에 막는 지적 없이 반영되면 "도움 됐을 수 있음"(약한 신호)만 남긴다 — "도움 됨"으로 세지 않는다. 그 밖은 판정하지 않는다.
+- **같은 뜻의 교훈.** 실리지 않았던 교훈과 같은 뜻(글자 겹침 0.7 이상)이면 새로 만들지 않고 그 교훈의 되풀이로 센다.
+- **취소된 작업.** 작업이 취소되면 그 작업에서만 나온 교훈(다른 작업에서 되풀이되지 않은 것)을 끈다. 지우지 않고 이력이 남으며, 그 작업을 다시 돌리면 다시 켠다. 사람이 고치거나 직접 켠 교훈은 건드리지 않는다. 예전에 쌓인 것은 `iris lesson cleanup`으로 먼저 보고 `--apply`로 끈다.
+- **리뷰 권고.** 막지 않는 권고는 작업 기록에 남는다(`iris task show`). 반영된 작업의 마지막 리뷰 권고 중 처리하지 않은 것을 같은 프로젝트의 다음 작업 지시에 "앞 작업 리뷰의 권고 (참고)"로 최근 5건까지, 한 건 200자까지 싣는다. `iris task advice`로 목록을 보고 `iris task advice done|drop <권고 id>`로 처리했음 / 버림을 표시하면 더 실리지 않는다. 사용자의 할 일로 자동으로 넣지는 않는다.
+
 ## 스킬 마켓
 
 ```bash
@@ -162,14 +173,14 @@ iris status ; iris inbox ; iris inbox resolve <id> approve
 | | |
 |---|---|
 | `iris chat` / `iris session list · show · stop · rm` | 대화와 세션 |
-| `iris task add · list · show · diff · logs -f · say · cancel · retry` | 큐 작업. 도는 중에는 `show`와 웹의 작업 목록 · 상세에 **지금 하는 일 · 도구 호출 수 · 마지막 활동 시각**이 보인다. `logs`는 CLI가 낸 JSON 줄을 읽을 수 있는 글로 바꿔 보여 준다(원본은 `--raw`) |
+| `iris task add · list · show · diff · logs -f · say · cancel · retry · advice` | 큐 작업. `advice`는 반영된 작업의 리뷰 권고 목록과 처리 표시. 도는 중에는 `show`와 웹의 작업 목록 · 상세에 **지금 하는 일 · 도구 호출 수 · 마지막 활동 시각**이 보인다. `logs`는 CLI가 낸 JSON 줄을 읽을 수 있는 글로 바꿔 보여 준다(원본은 `--raw`) |
 | `iris todo add · list · show · edit · done · reopen · drop` | 사용자의 할 일. `add "<제목>" --due 2026-12-03` 또는 `--due "2026-12-03 14:30"` · `내일 9:00`, `list --due today|week`(밀린 것 포함), `list --all`(끝낸 것 · 버린 것까지) |
 | `iris connect add · list · show · set · rm · secret` | 연결 계정(여러 개). `add --name <이름> --preset naver\|gmail\|custom [--user <아이디>] [--mail on\|off] [--calendar on\|off] [--auth app-password\|oauth] [--imap <호스트>[:<포트>]] [--imap-security tls\|starttls\|none]`(`--smtp` · `--caldav`도 같다) `[--perm <동작>=auto\|approve\|deny]…`, `set <이름> [--name <새 이름>] [--enabled on\|off] [--perm default]`, `rm <이름>`(키체인 항목도 지움), `secret <이름> [--clear]`(비밀값을 화면에 보이지 않게 받아 키체인에 넣는다. 인자로는 받지 않는다) |
 | `iris inbox · inbox show · inbox resolve` | 확인함(도구 승인, 에이전트의 질문, 반영 승인 …) |
 | `iris account · profile · project · schedule · settings` | 구성 |
 | `iris account usage` | 계정별 사용량·하루 예산·남은 한도 |
 | `iris skill list · search · inspect · install · update · audit · rm` | 스킬과 스킬 마켓 |
-| `iris lesson list · show · add · approve · retire · restore · rm` | 학습(교훈, 근거, 판정 기록) |
+| `iris lesson list · show · add · approve · retire · restore · rm · cleanup` | 학습(교훈, 근거, 쓰임 · 판정 기록). `cleanup [--apply]`: 취소된 작업에서만 나온 교훈 끄기 |
 | `iris discord setup · bind · unbind · dm · on · off · status` | Discord 연동 |
 | `iris usage` | 하네스 기능이 실제로 얼마나 쓰였는지 |
 | `iris events -f` · `iris status` · `iris doctor` | 기록·상태·점검 |
