@@ -9,7 +9,7 @@ import { checkSecret, type SecretStore } from './secrets.ts';
 
 export type Security = 'tls' | 'starttls' | 'none';
 export interface Server { host: string; port: number; security: Security }
-export type PresetName = 'naver' | 'gmail' | 'custom';
+export type PresetName = 'naver' | 'gmail' | 'custom' | 'fake';
 export interface Preset {
   label: string;
   imap?: Server;
@@ -42,6 +42,8 @@ export const PRESETS: Record<PresetName, Preset> = {
     caldavOAuthOnly: true,
   },
   custom: { label: '직접 입력' },
+  // 가짜 서버(src/connect/fake.ts): 어떤 서버에도 접속하지 않는다. 테스트와 화면 확인용이다. 서버 주소가 필요 없고, 캘린더만 쓴다.
+  fake: { label: '가짜(시험용)' },
 };
 export const PRESET_NAMES = Object.keys(PRESETS) as PresetName[];
 
@@ -172,7 +174,7 @@ type Fields = Record<`${Kind}_${'host' | 'port' | 'security'}`, any> & { mail: b
 /** 켠 기능에 필요한 서버가 다 있는지, 보안 방식이 맞는지. */
 function validate(f: Fields): void {
   if (!f.mail && !f.calendar) throw new IrisError('bad_connection', '메일과 캘린더 중 하나는 켜야 합니다(--mail on 또는 --calendar on).');
-  const need: Kind[] = [...(f.mail ? (['imap', 'smtp'] as Kind[]) : []), ...(f.calendar ? (['caldav'] as Kind[]) : [])];
+  const need: Kind[] = f.preset === 'fake' ? [] : [...(f.mail ? (['imap', 'smtp'] as Kind[]) : []), ...(f.calendar ? (['caldav'] as Kind[]) : [])];
   for (const k of need) {
     if (!f[`${k}_host`]) throw new IrisError('bad_connection', `${KIND_LABEL[k]} 서버 주소가 필요합니다(--${k} <호스트>[:<포트>]).`);
     if (!f[`${k}_port`]) throw new IrisError('bad_connection', `${KIND_LABEL[k]} 포트가 필요합니다(--${k}-port <포트>).`);
@@ -230,7 +232,7 @@ export function addConnection(db: Db, store: SecretStore, input: ConnectionInput
   const auth = (input.auth ?? 'app_password') as AuthMethod;
   // Gmail처럼 CalDAV가 OAuth만 받는 곳은, 앱 비밀번호로 만들 때 캘린더를 기본으로 끈다.
   const calendar = input.calendar ?? !(p.caldavOAuthOnly && auth !== 'oauth');
-  const f = { preset, auth, mail: input.mail ?? true, calendar } as Fields;
+  const f = { preset, auth, mail: input.mail ?? preset !== 'fake', calendar } as Fields;
   for (const k of KINDS) {
     const host = cleanHost((input as Row)[`${k}_host`], k);
     f[`${k}_host`] = host ?? p[k]?.host ?? null;

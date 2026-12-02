@@ -16,7 +16,7 @@ import {Page, Time} from '../ui';
 
 const KIND: Record<string, string> = {
   merge_approval: '반영 승인', attempts_exhausted: '시도 상한', protected_paths: '보호 경로', baseline_broken: '기준 실패', review_limit: '리뷰 상한',
-  review_unparsable: '리뷰 판정 없음', merge_blocked: '반영 막힘', account_auth: '계정 인증', config_error: '오류',
+  review_unparsable: '리뷰 판정 없음', merge_blocked: '반영 막힘', account_auth: '계정 인증', config_error: '오류', calendar_login: '캘린더 로그인',
 };
 
 /** 줄바꿈이 있는 글을 문단·줄 단위로 그대로 보여 준다. */

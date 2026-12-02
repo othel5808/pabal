@@ -677,6 +677,73 @@ const MIGRATIONS: string[] = [
   ALTER TABLE findings ADD COLUMN handled_note TEXT;
   ALTER TABLE findings ADD COLUMN handled_at INTEGER;
   `,
+  // 13: 공통 일정 모델(공급자와 무관한 한 가지 모양)과 계정별 동기화 상태. 비밀값은 여기에도 없다.
+  `
+  CREATE TABLE calendars (
+    id TEXT PRIMARY KEY,
+    connection_id TEXT NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+    -- 서버 쪽 식별자(주소)
+    href TEXT NOT NULL,
+    name TEXT NOT NULL,
+    color TEXT,
+    read_only INTEGER NOT NULL DEFAULT 0,
+    -- 화면에 보일지(켜고 끔). 꺼 두면 조회에서 빠지고 동기화도 건너뛴다.
+    visible INTEGER NOT NULL DEFAULT 1,
+    -- 다음 증분에 넘길 표식(없으면 전체를 받는다)
+    sync_token TEXT,
+    last_sync_at INTEGER,
+    -- ok | 오류 글
+    last_sync_result TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (connection_id, href)
+  ) STRICT;
+  CREATE TABLE calendar_events (
+    id TEXT PRIMARY KEY,
+    calendar_id TEXT NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
+    -- 서버 쪽 식별자: 주소 · UID · 판 표식(etag)
+    href TEXT NOT NULL,
+    uid TEXT,
+    etag TEXT,
+    title TEXT NOT NULL DEFAULT '',
+    location TEXT,
+    description TEXT,
+    all_day INTEGER NOT NULL DEFAULT 0,
+    -- 시각 일정: UTC ms. 종일 일정: 날짜(YYYY-MM-DD, 끝 날짜는 그날을 포함하지 않는다) — 시간대로 옮기지 않는다.
+    start_at INTEGER,
+    end_at INTEGER,
+    start_date TEXT,
+    end_date TEXT,
+    -- 시작 시각의 시간대: IANA 이름 | UTC | NULL(떠 있는 시각 · 종일)
+    tz TEXT,
+    -- 되풀이 규칙 원문(RRULE 값 그대로). 회차는 조회 때 원문(raw)에서 푼다.
+    rrule TEXT,
+    recurring INTEGER NOT NULL DEFAULT 0,
+    -- 되풀이 규칙을 다 풀지 못함(지원하지 않는 규칙 → 첫 회차만 보인다)
+    recurrence_incomplete INTEGER NOT NULL DEFAULT 0,
+    -- 참석자(JSON): [{name, email, status}]
+    attendees TEXT NOT NULL DEFAULT '[]',
+    organizer TEXT,
+    organizer_is_me INTEGER NOT NULL DEFAULT 1,
+    -- confirmed | tentative | cancelled
+    status TEXT NOT NULL DEFAULT 'confirmed',
+    -- 기간 거르기용(ms). range_end가 NULL이면 끝이 없다(되풀이).
+    range_start INTEGER,
+    range_end INTEGER,
+    -- iCalendar 글 그대로(고쳐 쓸 때 잃는 것이 없게)
+    raw TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (calendar_id, href)
+  ) STRICT;
+  CREATE INDEX calendar_events_range ON calendar_events(calendar_id, range_start, range_end);
+  -- 계정별 동기화 상태: 일시적 오류의 연속 횟수와 다음 시도 때(간격을 늘린다), 마지막 동기화, 로그인 실패를 알렸는지(한 번만 알린다).
+  ALTER TABLE connections ADD COLUMN sync_failures INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE connections ADD COLUMN sync_next_at INTEGER;
+  ALTER TABLE connections ADD COLUMN last_sync_at INTEGER;
+  ALTER TABLE connections ADD COLUMN last_sync_error TEXT;
+  ALTER TABLE connections ADD COLUMN login_notified INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 function migrate(db: Db): void {

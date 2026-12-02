@@ -29,10 +29,12 @@ export interface Settings {
   mailbox_roster: boolean;
   /** 대화의 에이전트가 먼저 쓰는 편지. ask: 확인함에서 승인한 뒤 보낸다 | auto: 바로 보낸다 */
   mailbox_send: 'ask' | 'auto';
+  /** 연결 계정의 캘린더를 동기화하는 간격(분). 서버(iris serve)가 돌 때 켜 둔 계정을 이 간격으로 돈다. */
+  calendar_sync_min: number;
 }
 
 export const LEARNING_MODES = ['auto', 'propose', 'off'] as const;
-const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask' };
+const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10 };
 
 export function getSettings(db: Db): Settings {
   const row = db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'settings'");
@@ -42,7 +44,7 @@ export function getSettings(db: Db): Settings {
 export function updateSettings(db: Db, patch: Partial<Settings>, actor: string): Settings {
   const before = getSettings(db);
   const next = { ...before };
-  for (const k of ['max_parallel', 'limit_wait_min'] as const) {
+  for (const k of ['max_parallel', 'limit_wait_min', 'calendar_sync_min'] as const) {
     if (patch[k] === undefined) continue;
     const n = Number(patch[k]);
     if (!Number.isInteger(n) || n < 1 || n > (k === 'max_parallel' ? 16 : 1440)) throw new IrisError('bad_value', `${k} 값이 올바르지 않습니다: ${patch[k]}`);

@@ -13,6 +13,7 @@ import * as tk from '../core/tasks.ts';
 import * as sch from '../core/schedules.ts';
 import * as td from '../core/todos.ts';
 import * as cn from '../connect/accounts.ts';
+import * as cal from '../connect/calendar.ts';
 import { defaultSecretStore, type SecretStore } from '../connect/secrets.ts';
 import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
 import { diffText, diffStat, revParse } from '../engine/git.ts';
@@ -340,6 +341,14 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('DELETE', '/api/connections/:id', ({ params }) => (cn.removeConnection(db, secrets, params[0]!, ACTOR), { ok: true }));
   route('PUT', '/api/connections/:id/secret', ({ params, body }) => cn.setConnectionSecret(db, secrets, params[0]!, body.secret, ACTOR));
   route('DELETE', '/api/connections/:id/secret', ({ params }) => cn.clearConnectionSecret(db, secrets, params[0]!, ACTOR));
+  // 캘린더(공통 일정 모델): 목록 · 켜고 끔 · 지금 동기화 · 기간의 일정(되풀이는 회차로 풀어, 꺼 둔 캘린더 제외).
+  route('GET', '/api/calendars', ({ query }) => cal.listCalendars(db, { connection: query.get('account') }));
+  route('PATCH', '/api/calendars/:id', ({ params, body }) => cal.setCalendarVisible(db, params[0]!, body.visible, ACTOR));
+  route('POST', '/api/calendars/sync', ({ body }) => cal.syncNow(db, secrets, body.account ? String(body.account) : null, { actor: ACTOR }));
+  route('GET', '/api/calendar-events', ({ query }) => {
+    const { from, to } = cal.parseRange(query.get('from'), query.get('to'));
+    return cal.listOccurrences(db, { from, to, connection: query.get('account'), calendar: query.get('calendar') });
+  });
   route('GET', '/api/events', ({ query }) => listEvents(db, { after: query.has('after') ? Number(query.get('after')) : undefined, task_id: query.get('task') ?? undefined, limit: Number(query.get('limit') ?? 200), newestFirst: query.get('order') !== 'asc' }));
 
   function authorized(req: IncomingMessage): boolean {

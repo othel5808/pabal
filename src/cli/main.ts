@@ -21,6 +21,9 @@ import { skillCmd, usageCmd, lessonCmd, discordCmd, onOff, type Cli } from './ex
 import { mcpCmd, serviceCmd, mailboxCmd } from './more.ts';
 import { todoCmd } from './todo.ts';
 import { connectCmd } from './connect.ts';
+import { calendarCmd } from './calendar.ts';
+import { startCalendarSync } from '../connect/calendar.ts';
+import { defaultSecretStore } from '../connect/secrets.ts';
 import { startMailbox } from '../gateway/mailbox.ts';
 import { startOsNotifier } from '../core/osnotify.ts';
 import { closeMcp } from '../agent/mcp.ts';
@@ -162,7 +165,7 @@ ${bold('구성')}
                    상호 검토: [--description "<다른 에이전트에게 보일 한 줄 소개>"] [--reviewer <검토 프로필>] [--auto-review on|off]
   iris account usage                계정별 사용량(오늘·7일·30일), 하루 예산, 공급자가 알려 준 남은 한도
                    단가·예산(account add/set): [--price-in <$/100만 토큰>] [--price-out <$>] [--daily-tokens <토큰>] [--daily-budget <$>]  (지우려면 none)
-  iris settings [--max-parallel N] [--limit-wait-min N] [--learning auto|propose|off] [--search auto|off] [--searxng-url <주소>|none] [--os-notify off|inbox|all] [--media-url <주소>|none]
+  iris settings [--max-parallel N] [--limit-wait-min N] [--learning auto|propose|off] [--search auto|off] [--searxng-url <주소>|none] [--os-notify off|inbox|all] [--media-url <주소>|none] [--calendar-sync-min N]
 
 ${bold('스킬')} (Hermes 스킬 마켓과 같은 형식)
   iris skill list | show <이름> | audit
@@ -193,12 +196,18 @@ ${bold('할 일')} (내가 직접 할 일을 적어 두는 곳 — 적기만 하
   iris todo show <id> | edit <id> [--title <글>] [--note <글>] [--due <기한>|none] | done <id> | reopen <id> | drop <id>
 
 ${bold('연결 계정')} (캘린더 · 메일 서버에 붙을 계정, 여러 개 — IMAP · SMTP · CalDAV. 지금은 저장만 하고 접속하지 않는다)
-  iris connect add --name <이름> --preset naver|gmail|custom [--user <아이디>] [--mail on|off] [--calendar on|off] [--auth app-password|oauth]
+  iris connect add --name <이름> --preset naver|gmail|custom|fake(가짜 서버, 시험용) [--user <아이디>] [--mail on|off] [--calendar on|off] [--auth app-password|oauth]
                    [--imap <호스트>[:<포트>]] [--imap-port N] [--imap-security tls|starttls|none]   (--smtp · --caldav 도 같다. caldav는 tls|none)
                    [--perm <동작>=auto|approve|deny]...   동작: event_create · event_update · event_invite · event_delete · mail_draft · mail_send · mail_delete
   iris connect list | show <이름> | rm <이름>(키체인의 비밀값도 지움)
   iris connect set <이름> [--name <새 이름>] [--enabled on|off] [--perm default] [add와 같은 옵션…]
   iris connect secret <이름> [--clear]   비밀값(앱 비밀번호)을 화면에 보이지 않게 받아 키체인에 넣는다. 인자로는 받지 않는다(터미널이 아니면 표준 입력 한 줄)
+
+${bold('캘린더')} (연결 계정들의 캘린더를 한 목록으로 — 지금 동기화되는 것은 미리 설정 fake인 가짜 계정뿐, CalDAV는 다음 단계)
+  iris calendar list [--account <계정>]        계정별 캘린더 · 켜짐 · 마지막 동기화
+  iris calendar show|hide <캘린더>              켜고 끔(캘린더 ID, 이름, 또는 "계정/캘린더")
+  iris calendar sync [<계정>]                   지금 동기화(계정을 안 주면 켜 둔 계정 모두). serve 중에는 설정 calendar_sync_min(기본 10분)마다 돈다
+  iris calendar events [--from <날짜>] [--to <날짜>] [--account <계정>] [--calendar <캘린더>]   기본: 오늘부터 7일. 날짜는 2026-12-03 · "2026-12-03 14:30" · 오늘 · 내일
 
 ${bold('작업')}
   iris task add --project <프로젝트> "<제목>" [--body <글>|@파일] [--profile <프로필>] [--kind change|report] [--key <멱등키>] [--model <m>] [--priority N] [--fixes-baseline]
@@ -712,6 +721,8 @@ async function serveCmd(db: Db, a: Args): Promise<void> {
   const stopNotifier = startOsNotifier(db);
   // AI 비서와 주고받는 우편함: 연결돼 있으면 1분마다 확인한다. 나중에 연결해도 다시 시작 없이 잡힌다.
   const stopMailbox = startMailbox(db);
+  // 연결 계정의 캘린더: 켜 둔 계정을 설정 calendar_sync_min(기본 10분) 간격으로 동기화한다.
+  const stopCalendar = startCalendarSync(db, defaultSecretStore());
   const addr = await app.listen();
   console.log(`${bold('iris')} ${appVersion()}`);
   console.log(`웹 화면: ${bold(`http://${isLoopback(addr.host) ? '127.0.0.1' : addr.host}:${addr.port}`)}${token ? '  (접근 토큰 필요)' : ''}`);
@@ -727,6 +738,7 @@ async function serveCmd(db: Db, a: Args): Promise<void> {
     console.log('\n종료하는 중…');
     stopNotifier();
     stopMailbox();
+    stopCalendar();
     await discord.bridge?.stop();
     await engine?.stop();
     closeMcp(db.home);
@@ -832,6 +844,7 @@ export async function main(argv: string[]): Promise<void> {
       else if (cmd === 'inbox') inboxCmd(db, a);
       else if (cmd === 'todo' || cmd === 'todos') todoCmd(db, cli(a));
       else if (cmd === 'connect') await connectCmd(db, cli(a));
+      else if (cmd === 'calendar' || cmd === 'calendars') await calendarCmd(db, cli(a));
       else if (cmd === 'chat') await chatCmd(db, { profile: str(a, 'profile'), project: str(a, 'project'), resume: str(a, 'resume'), mode: str(a, 'mode'), message: a._.slice(1).join(' ') || undefined, images: [...(list(a, 'image') ?? []), ...(list(a, 'file') ?? [])] });
       else if (cmd === 'mcp') await mcpCmd(db, cli(a));
       else if (cmd === 'service') serviceCmd(db, cli(a));
@@ -852,8 +865,8 @@ export async function main(argv: string[]): Promise<void> {
       else if (cmd === 'settings') {
         const su = str(a, 'searxng-url');
         const mu = str(a, 'media-url');
-        const s = updateSettings(db, { max_parallel: num(a, 'max-parallel'), limit_wait_min: num(a, 'limit-wait-min'), learning: str(a, 'learning') as any, search: str(a, 'search') as any, searxng_url: su === undefined ? undefined : su === 'none' ? null : su, os_notify: str(a, 'os-notify') as any, media_url: mu === undefined ? undefined : mu === 'none' ? null : mu }, ACTOR);
-        out(a, s, () => console.log(`동시 실행 ${s.max_parallel}개 · 한도 해제 시각을 모를 때 대기 ${s.limit_wait_min}분 · 회고 학습 ${s.learning} · 웹 검색 ${s.search === 'off' ? '끔' : s.searxng_url ? `검색 서버 ${s.searxng_url}` : '계정 공급자의 내장 검색(Anthropic 계정일 때만)'} · OS 알림 ${s.os_notify === 'off' ? '끔' : s.os_notify === 'inbox' ? '확인이 필요할 때만' : '확인 필요 + 끝났을 때'} · 미디어 생성 ${s.media_url ? `켬(${s.media_url})` : '끔'}`));
+        const s = updateSettings(db, { max_parallel: num(a, 'max-parallel'), limit_wait_min: num(a, 'limit-wait-min'), learning: str(a, 'learning') as any, search: str(a, 'search') as any, searxng_url: su === undefined ? undefined : su === 'none' ? null : su, os_notify: str(a, 'os-notify') as any, media_url: mu === undefined ? undefined : mu === 'none' ? null : mu, calendar_sync_min: num(a, 'calendar-sync-min') }, ACTOR);
+        out(a, s, () => console.log(`동시 실행 ${s.max_parallel}개 · 한도 해제 시각을 모를 때 대기 ${s.limit_wait_min}분 · 회고 학습 ${s.learning} · 웹 검색 ${s.search === 'off' ? '끔' : s.searxng_url ? `검색 서버 ${s.searxng_url}` : '계정 공급자의 내장 검색(Anthropic 계정일 때만)'} · OS 알림 ${s.os_notify === 'off' ? '끔' : s.os_notify === 'inbox' ? '확인이 필요할 때만' : '확인 필요 + 끝났을 때'} · 미디어 생성 ${s.media_url ? `켬(${s.media_url})` : '끔'} · 캘린더 동기화 ${s.calendar_sync_min}분마다`));
       } else throw new IrisError('bad_args', `모르는 명령: ${cmd}. iris help 를 보세요.`);
     } finally {
       try {
