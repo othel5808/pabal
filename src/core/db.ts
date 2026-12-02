@@ -588,6 +588,28 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE projects ADD COLUMN hide_paths TEXT NOT NULL DEFAULT '[]';
   `,
+  // 10: 사용자의 할 일. 적어 두기만 하는 목록이다(실행되는 작업 큐 tasks와 다르다). 지우지 않고 "버림"으로 둔다.
+  `
+  CREATE TABLE todos (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    -- 기한: 사용자의 지역 시간대 기준 벽시계 값. 날짜만(due_time NULL)과 날짜+시각을 구별한다.
+    due_date TEXT,
+    due_time TEXT,
+    status TEXT NOT NULL DEFAULT 'open',
+    -- 누가 적었는지: user | agent. actor는 호출 경로(user:cli · user:web · agent:<프로필>).
+    created_by TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    -- 에이전트가 적었으면 어느 대화에서, 왜.
+    session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+    reason TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    done_at INTEGER
+  ) STRICT;
+  CREATE INDEX todos_status_due ON todos(status, due_date, due_time);
+  `,
 ];
 
 function migrate(db: Db): void {

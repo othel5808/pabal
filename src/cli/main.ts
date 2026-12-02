@@ -19,6 +19,7 @@ import { listSessions, sessionDetail, cancelTurns, deleteSession } from '../core
 
 import { skillCmd, usageCmd, lessonCmd, discordCmd, onOff, type Cli } from './extra.ts';
 import { mcpCmd, serviceCmd, mailboxCmd } from './more.ts';
+import { todoCmd } from './todo.ts';
 import { startMailbox } from '../gateway/mailbox.ts';
 import { startOsNotifier } from '../core/osnotify.ts';
 import { closeMcp } from '../agent/mcp.ts';
@@ -184,6 +185,11 @@ ${bold('우편함')} (AI 비서와 깃 저장소로 편지 주고받기 — pick
   iris mailbox setup <받아 둔 저장소 폴더> [--auto on|off] [--roster on|off] [--send ask|auto]
   iris mailbox [status] | pull | show <편지> | ack <편지> | forward <편지> <대화> | trust | off
   iris mailbox send --subject <제목> --body <글> [--reply-to <편지>]
+
+${bold('할 일')} (내가 직접 할 일을 적어 두는 곳 — 적기만 하고 실행되지 않는다. 에이전트에게 맡길 일은 작업)
+  iris todo add "<제목>" [--due <날짜|날짜 시각>] [--note <글>]     기한 예: 2026-12-03 · "2026-12-03 14:30" · 내일 · "내일 9:00"
+  iris todo list [--all] [--due today|week]      기한이 가까운 순, 지난 것은 표시. today · week는 밀린 것 포함
+  iris todo show <id> | edit <id> [--title <글>] [--note <글>] [--due <기한>|none] | done <id> | reopen <id> | drop <id>
 
 ${bold('작업')}
   iris task add --project <프로젝트> "<제목>" [--body <글>|@파일] [--profile <프로필>] [--kind change|report] [--key <멱등키>] [--model <m>] [--priority N] [--fixes-baseline]
@@ -794,6 +800,7 @@ export async function main(argv: string[]): Promise<void> {
       else if (cmd === 'project' || cmd === 'projects') projectCmd(db, a);
       else if (cmd === 'task' || cmd === 'tasks') await taskCmd(db, a);
       else if (cmd === 'inbox') inboxCmd(db, a);
+      else if (cmd === 'todo' || cmd === 'todos') todoCmd(db, cli(a));
       else if (cmd === 'chat') await chatCmd(db, { profile: str(a, 'profile'), project: str(a, 'project'), resume: str(a, 'resume'), mode: str(a, 'mode'), message: a._.slice(1).join(' ') || undefined, images: [...(list(a, 'image') ?? []), ...(list(a, 'file') ?? [])] });
       else if (cmd === 'mcp') await mcpCmd(db, cli(a));
       else if (cmd === 'service') serviceCmd(db, cli(a));

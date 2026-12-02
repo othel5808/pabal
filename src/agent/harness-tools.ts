@@ -1,4 +1,4 @@
-// 하네스 기능을 모델이 쓰는 통로: 할 일 목록 · 과거 대화 검색 · 백그라운드 실행 · 상호 검토 · 큐에 올리기 · 스킬.
+// 하네스 기능을 모델이 쓰는 통로: 진행 단계 목록(todo) · 사용자의 할 일(user_todo) · 과거 대화 검색 · 백그라운드 실행 · 상호 검토 · 큐에 올리기 · 스킬.
 // 도구는 얇다. 실제 동작은 루프가 넣어 주는 hooks(세션·DB를 아는 쪽)에 있다.
 import type { Row } from '../core/db.ts';
 import { capResult, classifyCommand, commandGuard, type Tool } from './tools.ts';
@@ -9,7 +9,7 @@ const todo: Tool = {
   spec: {
     name: 'todo',
     description:
-      '할 일 목록을 통째로 갱신한다. 세 단계 이상 걸리는 일은 시작할 때 목록을 만들고, 한 항목을 끝낼 때마다 다시 호출해 상태를 바꾼다. 목록은 대화가 요약돼도 남고 사용자 화면에 보인다. status: pending | doing | done | blocked(사용자 결정이 필요해 멈춘 것 — text에 이유를 적는다). doing은 한 번에 하나만 둔다.',
+      '내가(에이전트가) 이번 요청에서 밟는 진행 단계 목록을 통째로 갱신한다. 사용자의 할 일(사용자가 직접 할 일 · 일정)이 아니다 — 그것은 user_todo. 세 단계 이상 걸리는 일은 시작할 때 목록을 만들고, 한 항목을 끝낼 때마다 다시 호출해 상태를 바꾼다. 목록은 대화가 요약돼도 남고 사용자 화면에 보인다. status: pending | doing | done | blocked(사용자 결정이 필요해 멈춘 것 — text에 이유를 적는다). doing은 한 번에 하나만 둔다.',
     input_schema: {
       type: 'object',
       properties: { items: { type: 'array', items: { type: 'object', properties: { text: { type: 'string' }, status: { type: 'string', enum: ['pending', 'doing', 'done', 'blocked'] } }, required: ['text', 'status'] } } },
@@ -23,6 +23,34 @@ const todo: Tool = {
   async run(input, ctx) {
     if (!ctx.hooks.todo) throw new Error('이 세션에서는 할 일 목록을 쓸 수 없습니다.');
     return ctx.hooks.todo(Array.isArray(input.items) ? (input.items as Row[]) : []);
+  },
+};
+
+const userTodo: Tool = {
+  spec: {
+    name: 'user_todo',
+    description:
+      '사용자가 직접 할 일(사용자의 할 일 목록 — 일정 · 해야 할 일)을 읽고 · 적고 · 고치고 · 끝냄 처리한다. 내가 이번 요청에서 밟는 단계를 적는 todo와 다르다. 적어 두기만 하는 목록이라 적었다고 무엇이 실행되지 않는다. 사용자가 "할 일에 넣어 줘"라고 하거나 사용자의 일정에 관해 적어 둘 것이 생겼을 때 add(reason에 왜 적는지), "할 일에 있는 그거 해 줘"라고 하면 먼저 list로 찾는다. 사용자가 시키지 않은 항목을 함부로 끝냄 · 버림 처리하지 않는다. action: list(status: open 기본 | done | dropped | all, due: today | week — 밀린 것 포함) | show(id) | add(title 필수 · 한 줄, note, due, reason 필수) | update(id, title · note · due — due를 ""로 주면 기한을 지운다) | done(id) | reopen(id) | drop(id, 지우지 않고 버림으로 둔다). due는 사용자 지역 시간 기준 "2026-12-03" 또는 "2026-12-03 14:30"(또는 "오늘" · "내일" 뒤에 시각).',
+    input_schema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'show', 'add', 'update', 'done', 'reopen', 'drop'] },
+        id: { type: 'string' },
+        title: { type: 'string' },
+        note: { type: 'string' },
+        due: { type: 'string', description: '"2026-12-03" | "2026-12-03 14:30" | "내일 9:00". list에서는 today | week' },
+        reason: { type: 'string', description: 'add에서 왜 적는지(예: 사용자가 "할 일에 넣어 줘"라고 함)' },
+        status: { type: 'string', enum: ['open', 'done', 'dropped', 'all'] },
+      },
+      required: ['action'],
+    },
+  },
+  classify(input) {
+    return { kind: 'read', summary: `사용자의 할 일 ${str(input.action)}${input.title ? `: ${str(input.title).slice(0, 80)}` : input.id ? ` ${str(input.id)}` : ''}` };
+  },
+  async run(input, ctx) {
+    if (!ctx.hooks.userTodo) throw new Error('이 세션에서는 사용자의 할 일을 쓸 수 없습니다.');
+    return capResult(ctx.hooks.userTodo(input), 12_000);
   },
 };
 
@@ -135,4 +163,4 @@ const saveSkill: Tool = {
   },
 };
 
-export const HARNESS_TOOLS: Tool[] = [todo, recall, processTool, requestReview, proposeTask, proposeSchedule, saveSkill];
+export const HARNESS_TOOLS: Tool[] = [todo, userTodo, recall, processTool, requestReview, proposeTask, proposeSchedule, saveSkill];

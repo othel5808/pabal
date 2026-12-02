@@ -11,6 +11,7 @@ import { listEvents, lastEventId } from '../core/events.ts';
 import * as cfg from '../core/config.ts';
 import * as tk from '../core/tasks.ts';
 import * as sch from '../core/schedules.ts';
+import * as td from '../core/todos.ts';
 import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
 import { diffText, diffStat, revParse } from '../engine/git.ts';
 import * as ss from '../core/sessions.ts';
@@ -293,6 +294,15 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('POST', '/api/schedules', ({ body }) => sch.addSchedule(db, body as any, ACTOR));
   route('PATCH', '/api/schedules/:id', ({ params, body }) => (sch.setScheduleEnabled(db, params[0]!, Boolean(body.enabled), ACTOR), { ok: true }));
   route('DELETE', '/api/schedules/:id', ({ params }) => (sch.removeSchedule(db, params[0]!, ACTOR), { ok: true }));
+  // 사용자의 할 일(적어 두기만 하는 목록). 바뀌면 이벤트(todo.*)가 남아 실시간 알림(/api/stream)으로 화면에 전해진다.
+  route('GET', '/api/todos', ({ query }) => {
+    const u = query.get('undated');
+    return td.listTodos(db, { status: (query.get('status') || undefined) as td.TodoQuery['status'], due: (query.get('due') || undefined) as td.TodoQuery['due'], from: query.get('from') || undefined, to: query.get('to') || undefined, undated: u === null ? undefined : u === '1' || u === 'true' });
+  });
+  route('POST', '/api/todos', ({ body }) => td.addTodo(db, { title: String(body.title ?? ''), note: body.note === undefined ? undefined : String(body.note), due: body.due ?? null }, ACTOR));
+  route('GET', '/api/todos/:id', ({ params }) => td.getTodo(db, params[0]!));
+  route('PATCH', '/api/todos/:id', ({ params, body }) => td.editTodo(db, params[0]!, { title: body.title === undefined ? undefined : String(body.title), note: body.note === undefined ? undefined : String(body.note ?? ''), due: body.due === undefined ? undefined : body.due || null }, ACTOR));
+  route('POST', '/api/todos/:id/status', ({ params, body }) => td.setTodoStatus(db, params[0]!, String(body.status ?? '') as td.TodoStatus, ACTOR));
   route('GET', '/api/events', ({ query }) => listEvents(db, { after: query.has('after') ? Number(query.get('after')) : undefined, task_id: query.get('task') ?? undefined, limit: Number(query.get('limit') ?? 200), newestFirst: query.get('order') !== 'asc' }));
 
   function authorized(req: IncomingMessage): boolean {

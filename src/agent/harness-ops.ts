@@ -1,10 +1,11 @@
-// 하네스 기능의 실제 동작: 할 일 목록 · 과거 기록 찾기 · 기억 · 큐에 올리기 제안 · 일정 제안.
+// 하네스 기능의 실제 동작: 진행 단계 목록(todo) · 사용자의 할 일(user_todo) · 과거 기록 찾기 · 기억 · 큐에 올리기 제안 · 일정 제안.
 // 하네스 본체의 대화(loop.ts)와 공식 CLI로 하는 대화(cli-approve.ts의 도구 서버)가 같은 함수를 쓴다.
 import type { Db, Row } from '../core/db.ts';
 import { fmtTime, now, sha256 } from '../core/util.ts';
 import { getSession, patchSession } from '../core/sessions.ts';
 import { addInbox, addLesson } from '../core/tasks.ts';
 import { nextRun } from '../core/schedules.ts';
+import { addTodo, editTodo, getTodo, listTodos, setTodoStatus, todoLine, type TodoQuery } from '../core/todos.ts';
 import { renderRecall, searchHistory } from './recall.ts';
 
 export interface TodoItem { text: string; status: 'pending' | 'doing' | 'done' | 'blocked' }
@@ -61,4 +62,47 @@ export function proposeSchedule(db: Db, s: Row, profileName: string, i: Schedule
     options: [{ id: 'approve', label: '일정 만들기', effect: '일정을 만듭니다. 메모에 주기 식(cron)을 적으면 제안된 주기 대신 그것을 씁니다.' }, { id: 'reject', label: '만들지 않음', effect: '일정을 만들지 않습니다.' }],
   }, `agent:${profileName}`);
   return { added: Boolean(id), first };
+}
+
+/**
+ * 사용자의 할 일(core/todos.ts)을 대화에서 읽고 · 적고 · 고치고 · 끝냄 처리한다.
+ * 에이전트가 적은 항목에는 이 대화(세션 id)와 이유가 남는다. 적기만 한다 — 적었다고 무엇이 실행되지는 않는다.
+ */
+export function userTodoOp(db: Db, s: Row, profileName: string, a: Row): string {
+  const actor = `agent:${profileName}`;
+  const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+  const id = str(a.id).trim();
+  const need = () => {
+    if (!id) throw new Error('id가 비어 있습니다. 먼저 action "list"로 목록을 보고 id를 고르세요.');
+    return id;
+  };
+  switch (str(a.action)) {
+    case 'list': {
+      const status = (str(a.status) || 'open') as TodoQuery['status'];
+      const due = (str(a.due) || undefined) as TodoQuery['due'];
+      const rows = listTodos(db, { status, due });
+      if (!rows.length) return '해당하는 할 일이 없습니다.';
+      return `사용자의 할 일 ${rows.length}건(기한 가까운 순, 오늘 ${fmtTime(now()).slice(0, 10)}):\n${rows.map(todoLine).join('\n')}`;
+    }
+    case 'show':
+      return todoLine(getTodo(db, need()));
+    case 'add': {
+      if (!str(a.reason).trim()) throw new Error('reason이 비어 있습니다. 왜 적는지(예: 사용자가 "할 일에 넣어 줘"라고 함, 사용자 일정에 관해) 한 줄로 적으세요.');
+      const t = addTodo(db, { title: str(a.title), note: str(a.note), due: str(a.due) || null, agent: { session_id: s.id, reason: str(a.reason) } }, actor);
+      return `사용자의 할 일에 적었습니다(실행되지 않고 목록에만 남습니다):\n${todoLine(t)}`;
+    }
+    case 'update': {
+      const t = editTodo(db, need(), { title: a.title === undefined ? undefined : str(a.title), note: a.note === undefined ? undefined : str(a.note), due: a.due === undefined ? undefined : str(a.due) || null }, actor);
+      return `고쳤습니다:\n${todoLine(t)}`;
+    }
+    case 'done':
+    case 'reopen':
+    case 'drop': {
+      const to = ({ done: 'done', reopen: 'open', drop: 'dropped' } as const)[str(a.action) as 'done' | 'reopen' | 'drop'];
+      const t = setTodoStatus(db, need(), to, actor);
+      return `바꿨습니다:\n${todoLine(t)}`;
+    }
+    default:
+      throw new Error('action은 list | show | add | update | done | reopen | drop 중 하나입니다.');
+  }
 }

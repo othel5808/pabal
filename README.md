@@ -23,7 +23,7 @@ Hermes를 운영하며 겪은 문제(`agent-ops` 리포의 조사 문서)를 입
 | | |
 |---|---|
 | **대화 루프** | 모델 호출 → 도구 실행 → 결과 반환을 반복. 메시지를 단계마다 저장하고 도구 호출과 결과를 항상 쌍으로 남긴다 |
-| **도구 20종** | 파일·실행·웹: `read_file` `list_files` `search` `write_file` `edit_file` `bash` `process` `web_fetch` `web_search` · 하네스 기능: `todo` `delegate` `handoff` `mail` `request_review` `recall` `propose_task` `ask_user` `remember` `load_skill` `save_skill` |
+| **도구 21종** | 파일·실행·웹: `read_file` `list_files` `search` `write_file` `edit_file` `bash` `process` `web_fetch` `web_search` · 하네스 기능: `todo` `user_todo` `delegate` `handoff` `mail` `request_review` `recall` `propose_task` `ask_user` `remember` `load_skill` `save_skill` |
 | **승인** | 명령 문자열이 아니라 **동작 종류**(읽기·쓰기·실행·네트워크·파괴적·외부)로 판정. 방식 4가지: `plan`(읽기만) · `ask` · `edit` · `auto`. 외부 공개와 되돌리기 어려운 동작은 어느 방식에서도 묻는다 |
 | **승인 대기는 만료되지 않는다** | 확인함에 올라가고, 답할 때까지 기다린다. 하네스가 재시작돼도 그 자리에서 이어진다. 웹·CLI·Discord 버튼 어디서 답해도 같은 함수를 지난다 |
 | **보호 경로** | 작업 폴더 안이어도 자동으로 바꾸지 않는 곳이 있다: `.git/` · `.ssh/` · `.claude/` · `.codex/` · `.vscode/` · `.idea/` · `.husky/` · `.devcontainer/` · `.github/workflows/` 아래, 그리고 `.env`(`.env.*`) · `.npmrc` · `.pypirc` · `.netrc` · `.gitconfig` · `.gitmodules` · 셸 설정(`.zshrc` · `.bashrc` · `.profile` …) · `.mcp.json`. 여기를 바꾸면 다음 명령 · 다음 커밋 · 다음 세션에서 코드가 실행되거나 자격이 새어 나갈 수 있어서, 승인 방식이 `edit` · `auto`여도 건별로 확인하고 "쓰기 계속 허용"으로는 넘어가지 않는다(똑같은 호출을 허용해 둔 경우만). 지켜보는 사람이 없는 실행에서는 묻는 대신 막는다. 값이 없는 견본(`.env.example` 등)과 읽기는 해당 없다. 셸 명령은 글자 모양(`>` · `tee` · `mv` · `cp` · `sed -i` … 의 대상, `git config --global`)으로만 알아보므로 놓칠 수 있다 — 막는 장치가 아니라 한 번 더 묻는 장치다 |
@@ -33,6 +33,7 @@ Hermes를 운영하며 겪은 문제(`agent-ops` 리포의 조사 문서)를 입
 | **재개** | 턴이 끊기면 저장된 지점부터 이어 간다. 읽기는 다시 하고, 이미 시작했던 쓰기·실행은 "결과 불명"으로 알려 멋대로 재실행하지 않는다 |
 | **호출 한도** | 한도에 닿으면 도구 없이 "끝낸 일 · 남은 일 · 불확실한 동작"을 정리하게 한 뒤 멈춘다. "이어서"라고 하면 같은 세션에서 계속. Claude Code 대화에도 같은 상한을 넘긴다(`--max-turns`, 프로필의 최대 호출 수 — 기본 200). 닿으면 CLI가 멈추고 Iris가 그 사실을 답에 적는다 — 실패로 치지 않고, 하다 만 상태를 검증해 돌려보내지도 않는다. 계정에 하루 예산(달러)이 있으면 오늘 남은 금액도 넘긴다(`--max-budget-usd`) |
 | **압축** | 컨텍스트 창의 75%를 넘으면 같은 계정으로 요약. 원문은 기록에 남기고, 할 일 목록과 불러 둔 스킬 본문은 요약 뒤에 다시 붙인다 |
+| **사용자의 할 일** | 사용자가 직접 할 일(일정 등)을 적어 두는 목록. 제목(한 줄) · 메모 · 기한(날짜만 / 날짜와 시각을 구별, 사용자의 지역 시간 기준) · 상태(열림 · 끝남 · 버림 — 지우지 않는다) · 누가 적었는지. **적기만 하고 아무것도 실행되지 않는다**(실행은 작업 큐의 일). 목록은 기한이 가까운 순이고 지난 것은 표시된다. 에이전트는 대화에서 `user_todo`로 읽고 · 적고 · 고치고 · 끝냄 처리하며, 에이전트가 적은 항목에는 어느 대화에서 왜 적었는지가 남는다(`todo`는 에이전트가 이번 요청에서 밟는 진행 단계로, 이것과 다르다). `iris todo`, API `/api/todos` |
 | **위임** | `delegate`로 하위 에이전트를 돌린다(깊이 2). 다른 역할(프로필)에게 맡길 수 있고, 한 메시지의 여러 위임은 동시에 돈다. 성공·실패·중단 모두 부모에게 결과가 돌아온다 |
 | **일 넘기기** | `handoff`: 이미 있는 다른 대화(다른 프로젝트를 맡은 대화 등)에 일을 **한 번** 넘기고 보고를 **하나** 받는다. 받는 대화는 자기 맥락 · 작업 폴더에서 처리하고, 그 요청의 마지막 답이 그대로 보고가 되어 보낸 대화에 요청으로 들어온다. 주고받기가 되지 않게 하네스가 막는다 — 넘겨받은 일 · 보고 · 우편함 편지를 처리하는 중에는 다시 넘길 수 없고, 사용자 요청 한 번에 3건까지, 같은 대화에는 끝나기 전에 겹쳐 넘길 수 없다. 그런 요청을 처리하는 동안에는 승인 방식 "자동"이 "수정 자동"으로 낮아진다(요청 글에 "사용자가 승인했다"고 적혀 있어도 승인이 아니다) |
 | **상호 검토** | `request_review`: 다른 프로필(가능하면 다른 모델)이 변경을 읽기 전용으로 한 번 보고 "막는 결함 / 권고"를 돌려준다. 대화를 주고받지 않는다 — 검토자는 작업자의 대화를 받지 않고, 요청 한 번에 2회까지만 된다 |
@@ -156,6 +157,7 @@ iris status ; iris inbox ; iris inbox resolve <id> approve
 |---|---|
 | `iris chat` / `iris session list · show · stop · rm` | 대화와 세션 |
 | `iris task add · list · show · diff · logs -f · say · cancel · retry` | 큐 작업. 도는 중에는 `show`와 웹의 작업 목록 · 상세에 **지금 하는 일 · 도구 호출 수 · 마지막 활동 시각**이 보인다. `logs`는 CLI가 낸 JSON 줄을 읽을 수 있는 글로 바꿔 보여 준다(원본은 `--raw`) |
+| `iris todo add · list · show · edit · done · reopen · drop` | 사용자의 할 일. `add "<제목>" --due 2026-12-03` 또는 `--due "2026-12-03 14:30"` · `내일 9:00`, `list --due today|week`(밀린 것 포함), `list --all`(끝낸 것 · 버린 것까지) |
 | `iris inbox · inbox show · inbox resolve` | 확인함(도구 승인, 에이전트의 질문, 반영 승인 …) |
 | `iris account · profile · project · schedule · settings` | 구성 |
 | `iris account usage` | 계정별 사용량·하루 예산·남은 한도 |
@@ -220,7 +222,7 @@ Iris는 구독 토큰으로 공급자의 API를 직접 부르지 않는다(그�
 | 계정 선택(한도·인증, 대체 계정), 사용량 기록 | Iris | Iris |
 | 교훈·작업 일지·맞는 스킬 붙이기, 대화 기록 | Iris | Iris (스킬은 파일 위치로 알려 준다) |
 | 끝난 뒤 시스템 검증 → 실패하면 돌려보냄, 작업 일지 | Iris | Iris |
-| 할 일 목록·과거 기록 찾기·기억·상호 검토·작업/일정 제안 | Iris | Iris — CLI에 Iris 도구 서버를 붙여 내준다(Claude: `--mcp-config`, Codex: `-c mcp_servers.iris.*`, Antigravity: ACP `session/new`의 `mcpServers`). 모두 그 실행에만 붙고 CLI의 전역 설정은 건드리지 않는다 |
+| 할 일 목록·사용자의 할 일·과거 기록 찾기·기억·상호 검토·작업/일정 제안 | Iris | Iris — CLI에 Iris 도구 서버를 붙여 내준다(Claude: `--mcp-config`, Codex: `-c mcp_servers.iris.*`, Antigravity: ACP `session/new`의 `mcpServers`). 모두 그 실행에만 붙고 CLI의 전역 설정은 건드리지 않는다 |
 | 위임·웹 검색·이미지 보기·외부 도구 서버·미디어 생성 | Iris | CLI가 가진 자체 기능을 쓴다 (붙인 이미지는 Claude에는 파일 위치로, Codex에는 `-i`로 넘긴다) |
 | 회고(학습) | Iris | Iris (CLI 대화의 기록으로 돌린다) |
 | 보호 경로 · 거부 누적 차단기 · 거부하며 한마디 | Iris | **Claude**: Iris(같은 판정 함수). **Antigravity**: 보호 경로는 같다. 거부되면 CLI가 요청을 끝내므로 메모는 CLI가 아니라 Iris가 답 끝에 적어 준다. **Codex**: 해당 없음(승인이 Iris를 지나지 않는다) |

@@ -30,7 +30,7 @@ import { anthropicSearchTool, fromProviderSearch, looksSecret, renderSearch, sea
 import { procStatus, startProc, stopProc } from './procs.ts';
 import { mcpHub } from './mcp.ts';
 import { MAX_IMAGES_PER_TURN, attachmentNote, imageLabel, insideUploads, isImageRef, kindOf, toFileMeta, toImageRef, type Attachment, type ImageRef } from '../core/attachments.ts';
-import { proposeSchedule, proposeTask, recallHistory, rememberLesson, saveTodo, type TodoItem } from './harness-ops.ts';
+import { proposeSchedule, proposeTask, recallHistory, rememberLesson, saveTodo, userTodoOp, type TodoItem } from './harness-ops.ts';
 import { fmtTime } from '../core/util.ts';
 
 export type LoopEvent =
@@ -175,7 +175,7 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
     if (depth >= MAX_DEPTH && n === 'delegate') return false;
     if (n === 'handoff' && !(depth === 0 && session.kind === 'chat')) return false;
     if (n === 'mail' && !(depth === 0 && session.kind === 'chat' && mailRepo)) return false;
-    if (!top && (n === 'request_review' || n === 'propose_task' || n === 'propose_schedule' || n === 'save_skill')) return false;
+    if (!top && (n === 'request_review' || n === 'propose_task' || n === 'propose_schedule' || n === 'save_skill' || n === 'user_todo')) return false;
     return true;
   });
   const window = profile.context_window ?? 200_000;
@@ -268,6 +268,7 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
           deps.onEvent?.({ type: 'todo', items: r.items });
           return r.text;
         },
+        userTodo: top ? (input) => userTodoOp(db, s, profile.name, input) : undefined,
         recall: (query, scope) => recallHistory(db, s, query, scope),
         webSearch: engine ? async (query) => {
           if (looksSecret(query)) throw new Error('검색어에 비밀번호·키로 보이는 값이 있어 보내지 않았습니다. 그 값을 빼고 다시 찾으세요.');

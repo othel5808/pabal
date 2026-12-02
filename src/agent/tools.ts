@@ -34,6 +34,8 @@ export interface ToolContext {
     loadSkill?: (name: string, file: string | null) => string;
     saveSkill?: (name: string, description: string, body: string) => string;
     todo?: (items: Row[]) => string;
+    /** 사용자의 할 일(core/todos.ts)을 읽고 · 적고 · 고친다. */
+    userTodo?: (input: Row) => string;
     recall?: (query: string, scope: string) => string;
     proc?: { start(command: string): string; status(id: string | null, lines: number): string; stop(id: string): string };
     review?: (focus: string, reviewer: string | null) => Promise<string>;
