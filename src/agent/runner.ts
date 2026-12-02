@@ -2,15 +2,19 @@
 // 대화 창이 닫혀도, 엔진이 재시작돼도 턴은 저장소에 남아 이어진다(X7).
 import { EventEmitter } from 'node:events';
 import type { Db, Row } from '../core/db.ts';
-import { now } from '../core/util.ts';
+import { now, parseJson } from '../core/util.ts';
+import type { Attachment } from '../core/attachments.ts';
 import { emit } from '../core/events.ts';
 import { inflateProfile } from '../core/config.ts';
 import { pickAccount, recordMove, markLimited, markAuthBlocked, clearProbes, waitText } from '../core/routing.ts';
 import { claimTurn, finishTurn, getSession, setSessionStatus } from '../core/sessions.ts';
+import { settleHandoff, sweepHandoffs } from '../core/handoff.ts';
+import { settleMail } from '../gateway/mailbox.ts';
 import { providerFor } from './providers/index.ts';
 import { checkBudget, recordModelCall } from '../core/usage.ts';
 import { ProviderError, type ModelRequest } from './types.ts';
 import { runTurn, type ApprovalChoice, type LoopEvent, type ModelCall, type TurnResult } from './loop.ts';
+import { CliWait, isCliChat, runCliTurn } from './cli-turn.ts';
 
 /** 쓸 수 있는 계정이 없어 기다려야 할 때. 실패가 아니다. */
 export class WaitAccount extends Error {
@@ -120,6 +124,7 @@ export class SessionRunner {
   }
 
   tick(): void {
+    try { sweepHandoffs(this.db); } catch {}
     // 밖에서 멈춘 턴은 실행을 중단한다. DB가 정본이다.
     for (const [turnId, ac] of this.active) {
       const st = this.db.get<{ status: string }>('SELECT status FROM turns WHERE id = ?', turnId)?.status;
@@ -164,22 +169,29 @@ export class SessionRunner {
     };
     // 이어 가는 턴이면(이미 입력이 기록돼 있으면) 입력을 다시 넣지 않는다.
     const resumed = Boolean(turn.started_at);
+    const attachments = parseJson<Attachment[]>(turn.attachments, []);
     try {
-      const r = await runTurn(
+      // CLI 실행기 프로필이면 공식 CLI가 루프를 돌린다(구독 요금제로 대화하는 길).
+      const runnerKind = this.db.get<{ runner: string }>('SELECT runner FROM profiles WHERE id = ?', s.profile_id)?.runner ?? 'native';
+      const r = isCliChat(runnerKind)
+        ? await runCliTurn(this.db, s.id, resumed ? null : turn.input, { signal: ac.signal, onEvent: publish, busy: (id) => (inflight.get(id) ?? 0) > 0, attachments })
+        : await runTurn(
         {
           db: this.db, signal: ac.signal, onEvent: publish, approve: this.opts.approve ? (req) => this.opts.approve!(s.id, req) : undefined,
           call: routedCall(this.db, s.profile_id, { session_id: s.id, project_id: s.project_id, task_id: s.task_id }, this.opts.backoff),
           // 다른 역할(위임 대상·검토자)은 그 프로필의 계정 정책으로 부른다.
           callFor: (profileId, sessionId) => routedCall(this.db, profileId, { session_id: sessionId, project_id: s.project_id, task_id: s.task_id }, this.opts.backoff),
         },
-        s.id, resumed ? null : turn.input,
+        s.id, resumed ? null : turn.input, attachments,
       );
       const cancelled = r.stop === 'cancelled';
       if (this.db.get<{ status: string }>('SELECT status FROM turns WHERE id = ?', turn.id)?.status === 'running') finishTurn(this.db, turn.id, cancelled ? 'cancelled' : 'done', { stop_reason: r.stop });
+      // 다른 대화가 넘긴 일이었으면 마지막 답을 보고로 돌려준다. 우편함 편지였으면 답장으로 보낸다.
+      this.settle(turn.id, cancelled ? 'cancelled' : 'done', r.text ?? '', null);
       emit(this.db, { type: 'turn.done', actor: 'engine', project_id: s.project_id, task_id: s.task_id, message: cancelled ? '요청 멈춤' : `응답 완료${r.stop !== 'end_turn' ? ` (${r.stop})` : ''}`, data: { session_id: s.id, turn_id: turn.id, stop: r.stop } });
       return r;
     } catch (e) {
-      if (e instanceof WaitAccount) {
+      if (e instanceof WaitAccount || e instanceof CliWait) {
         finishTurn(this.db, turn.id, 'waiting', { wait_until: e.until, error: e.message });
         this.db.run('UPDATE turns SET started_at = coalesce(started_at, ?) WHERE id = ?', now(), turn.id);
         setSessionStatus(this.db, s.id, 'waiting_account', e.message);
@@ -189,12 +201,25 @@ export class SessionRunner {
       }
       const msg = e instanceof Error ? e.message : String(e);
       finishTurn(this.db, turn.id, 'failed', { error: msg });
+      this.settle(turn.id, 'failed', '', msg);
       setSessionStatus(this.db, s.id, 'error', msg.slice(0, 500));
       emit(this.db, { type: 'turn.failed', actor: 'engine', project_id: s.project_id, task_id: s.task_id, message: `요청 실패: ${msg.slice(0, 200)}`, data: { session_id: s.id, turn_id: turn.id } });
       publish({ type: 'status', text: `오류: ${msg}` });
       return null;
     } finally {
       this.active.delete(turn.id);
+    }
+  }
+
+  /** 사용자가 아닌 곳에서 온 요청이 끝났을 때의 뒷일. 여기서 난 오류가 턴의 결과를 바꾸지 않게 삼킨다(다음 tick의 sweep이 다시 본다). */
+  private settle(turnId: string, status: 'done' | 'failed' | 'cancelled', text: string, error: string | null): void {
+    try {
+      const turn = this.db.get('SELECT * FROM turns WHERE id = ?', turnId);
+      if (!turn?.origin) return;
+      settleHandoff(this.db, turn, { status, text, error });
+      settleMail(this.db, turn, { status, text, error });
+    } catch (e) {
+      emit(this.db, { type: 'turn.settle_failed', actor: 'engine', message: `요청 뒷일 실패: ${(e as Error).message.slice(0, 200)}`, data: { turn_id: turnId } });
     }
   }
 

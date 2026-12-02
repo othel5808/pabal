@@ -1,4 +1,4 @@
-// 스킬 · 기능 사용 · 작업 일지 · Discord. 하네스 기능이 실제로 쓰이는지 보고, 쓰이게 만드는 화면들.
+// 스킬 · 외부 도구 서버 · 기능 사용 · 작업 일지 · Discord. 하네스 기능이 실제로 쓰이는지 보고, 쓰이게 만드는 화면들.
 import {useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
@@ -155,6 +155,129 @@ export function SkillsPage() {
       {install && <InstallDialog key={install} identifier={install} onClose={() => setInstall(null)} onDone={skills.reload} />}
       <FormDialog title={view?.name ?? ''} isOpen={Boolean(view)} width={760} onClose={() => setView(null)} submitLabel="닫기" onSubmit={async () => undefined}>
         <Prose text={view?.body ?? ''} />
+      </FormDialog>
+    </Page>
+  );
+}
+
+// ───────────────────────── 외부 도구 서버(MCP) ─────────────────────────
+
+const MCP_STATE: Record<string, {label: string; variant: 'success' | 'warning' | 'error' | 'neutral'}> = {
+  off: {label: '꺼 둠', variant: 'neutral'},
+  idle: {label: '아직 연결 안 함', variant: 'neutral'},
+  ready: {label: '연결됨', variant: 'success'},
+  failed: {label: '연결 실패', variant: 'error'},
+};
+const MCP_KIND: Record<string, string> = {network: '읽기(바깥)', exec: '실행 — 승인 방식에 따라 물음', destructive: '되돌리기 어려움 — 늘 물음'};
+
+export function McpPage() {
+  const mcp = useData<Row>('/api/mcp');
+  const [isAdding, setAdding] = useState(false);
+  const [name, setName] = useState('');
+  const [command, setCommand] = useState('');
+  const [url, setUrl] = useState('');
+  const [env, setEnv] = useState('');
+  const [authEnv, setAuthEnv] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const servers = (mcp.data?.servers ?? []) as Row[];
+  const presets = (mcp.data?.presets ?? []) as Row[];
+  const act = async (f: () => Promise<unknown>, done?: (r: unknown) => string) => {
+    setError(null);
+    setNote(null);
+    try {
+      const r = await f();
+      if (done) setNote(done(r));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      mcp.reload();
+    }
+  };
+  const columns: TableColumn<Row>[] = [
+    {key: 'name', header: '서버', width: pixel(150), renderCell: s => <Text weight="semibold">{s.name}</Text>},
+    {key: 'transport', header: '연결', renderCell: s => (
+      <VStack gap={0.5}>
+        <Mono>{s.transport === 'http' ? s.url : [s.command, ...s.args].join(' ')}</Mono>
+        {(s.env.length > 0 || s.auth_env) && <Text type="supporting" color="secondary">{`넘기는 환경 변수: ${[...s.env, s.auth_env].filter(Boolean).join(', ')}`}</Text>}
+      </VStack>
+    )},
+    {key: 'state', header: '상태', width: pixel(240), renderCell: s => (
+      <VStack gap={0.5}>
+        <HStack gap={2} vAlign="center">
+          <Badge variant={MCP_STATE[s.state]?.variant ?? 'neutral'} label={MCP_STATE[s.state]?.label ?? s.state} />
+          {s.state === 'ready' && <Text type="supporting" color="secondary">{`도구 ${s.tools.length}개`}</Text>}
+        </HStack>
+        {s.error && <Text type="supporting" color="secondary" maxLines={3}>{s.error}</Text>}
+      </VStack>
+    )},
+    {key: 'id', header: '', width: pixel(230), align: 'end', renderCell: s => (
+      <HStack gap={1} hAlign="end">
+        <Button size="sm" variant="secondary" label="연결 시험" clickAction={() => act(() => api<Row>('POST', `/api/mcp/${s.id}/test`, {}), r => `${s.name}: 연결됐습니다 — 도구 ${(r as Row).tools.length}개`)} />
+        <Button size="sm" variant="ghost" label={s.enabled ? '끄기' : '켜기'} clickAction={() => act(() => api('PATCH', `/api/mcp/${s.id}`, {enabled: !s.enabled}))} />
+        <Button size="sm" variant="ghost" label="삭제" clickAction={() => act(() => api('DELETE', `/api/mcp/${s.id}`))} />
+      </HStack>
+    )},
+  ];
+  const tools: Row[] = servers.flatMap(s => (s.tools as Row[]).map(t => ({...t, server: s.name})));
+  const toolColumns: TableColumn<Row>[] = [
+    {key: 'tool', header: '도구', width: pixel(300), renderCell: t => <Mono>{t.tool}</Mono>},
+    {key: 'kind', header: '승인', width: pixel(230), renderCell: t => <Text type="supporting">{MCP_KIND[t.kind] ?? t.kind}</Text>},
+    {key: 'description', header: '설명', renderCell: t => <Text type="supporting" color="secondary" maxLines={2}>{t.description}</Text>},
+  ];
+  return (
+    <Page
+      title="외부 도구"
+      description="MCP 서버를 붙여 에이전트의 도구를 늘립니다(브라우저 조작 등). 붙인 서버의 도구도 다른 도구와 같은 승인 판정을 지나고, 서버가 돌려준 글은 지시가 아니라 자료로 다룹니다."
+      error={mcp.error}
+      actions={<Button label="서버 추가" variant="primary" onClick={() => setAdding(true)} />}>
+      {error && <Banner status="error" title={error} />}
+      {note && <Banner status="success" title={note} />}
+      <Block title={`서버 ${servers.length}개`} hint="켜 둔 서버는 대화가 시작될 때 연결합니다. 연결에 실패한 서버는 그 대화에서 빠지고 1분 뒤 다시 시도합니다.">
+        <Table data={servers} columns={columns} idKey="id" verticalAlign="top" emptyState={<EmptyState title="붙인 서버가 없습니다" description="‘서버 추가’에서 묶음을 고르거나 명령·주소를 적으세요." isCompact />} />
+      </Block>
+      {presets.length > 0 && (
+        <Block title="바로 붙일 수 있는 묶음">
+          <VStack gap={2}>
+            {presets.map(p => (
+              <HStack key={p.name} gap={3} vAlign="center">
+                <StackItem size="fill">
+                  <VStack gap={0.5}>
+                    <Text weight="semibold">{p.name}</Text>
+                    <Text type="supporting" color="secondary">{p.about}</Text>
+                    <Mono>{p.command}</Mono>
+                  </VStack>
+                </StackItem>
+                <Button label={servers.some(s => s.name === p.name) ? '붙어 있음' : '붙이기'} variant="secondary" isDisabled={servers.some(s => s.name === p.name)} clickAction={() => act(() => api('POST', '/api/mcp', {name: p.name, preset: p.name}), () => `${p.name} 서버를 붙였습니다. ‘연결 시험’으로 확인하세요(처음에는 받느라 시간이 걸립니다).`)} />
+              </HStack>
+            ))}
+          </VStack>
+        </Block>
+      )}
+      <Block title={`쓸 수 있는 도구 ${tools.length}개`} hint="연결된 서버가 내놓은 도구입니다. 서버가 ‘읽기 전용’이라고 밝힌 도구만 묻지 않고 쓰고, 나머지는 명령 실행과 같게 다룹니다.">
+        <Table data={tools} columns={toolColumns} idKey="tool" verticalAlign="top" emptyState={<EmptyState title="연결된 도구가 없습니다" description="서버를 붙이고 ‘연결 시험’을 누르면 여기에 나옵니다." isCompact />} />
+      </Block>
+      <FormDialog
+        title="도구 서버 추가"
+        subtitle="이 컴퓨터에서 띄우는 명령이나, 원격 서버의 주소 가운데 하나를 적습니다."
+        isOpen={isAdding}
+        width={620}
+        onClose={() => setAdding(false)}
+        submitLabel="추가"
+        onSubmit={async () => {
+          await api('POST', '/api/mcp', {name: name.trim(), command: command.trim() || undefined, url: url.trim() || undefined, env: lines(env), auth_env: authEnv.trim() || undefined});
+          setName('');
+          setCommand('');
+          setUrl('');
+          setEnv('');
+          setAuthEnv('');
+          mcp.reload();
+        }}>
+        <TextInput label="이름" value={name} onChange={setName} description="영문 소문자·숫자·하이픈. 도구 이름 앞에 붙습니다(mcp__이름__도구)." placeholder="browser" />
+        <TextInput label="명령" isOptional value={command} onChange={setCommand} description="이 컴퓨터에서 띄울 서버의 명령 한 줄. 셸을 거치지 않고 그대로 실행합니다." placeholder="npx -y @playwright/mcp@latest" />
+        <TextInput label="주소" isOptional value={url} onChange={setUrl} description="원격 서버(HTTP)를 쓸 때. 명령과 주소 중 하나만 적습니다." placeholder="https://example.com/mcp" />
+        <TextArea label="서버에 넘길 환경 변수 이름" isOptional value={env} onChange={setEnv} description="한 줄에 하나, 이름만 적습니다(값은 적지 않습니다). iris serve 를 띄운 셸에 있는 값이 서버 프로세스로 넘어갑니다. 적지 않은 변수는 넘어가지 않습니다." placeholder="GITHUB_TOKEN" />
+        <TextInput label="인증 토큰이 든 환경 변수 이름" isOptional value={authEnv} onChange={setAuthEnv} description="주소 방식에서 Authorization 머리에 실을 토큰. 이름만 적습니다. Iris는 토큰을 저장하지 않습니다." placeholder="EXAMPLE_MCP_TOKEN" />
       </FormDialog>
     </Page>
   );

@@ -103,6 +103,22 @@ const proposeTask: Tool = {
   },
 };
 
+const proposeSchedule: Tool = {
+  spec: {
+    name: 'propose_schedule',
+    description:
+      '되풀이해서 돌릴 일을 일정으로 만들자고 제안한다(예: 사용자가 "매일 아침 이거 확인해 줘", "매주 의존성 점검해 줘"라고 했을 때). 사용자가 확인함에서 승인하면, 정한 시각마다 작업이 큐에 만들어져 지켜보지 않아도 진행된다. cron은 "분 시 일 월 요일" 다섯 칸(이 컴퓨터의 시간대) 또는 "@every 30m" 꼴. body에는 매번 할 일을 이 대화를 모르는 작업자가 읽어도 되게 적는다.',
+    input_schema: { type: 'object', properties: { name: { type: 'string', description: '일정 이름(짧게)' }, cron: { type: 'string', description: '예: "0 9 * * 1-5"(평일 9시), "@every 6h"' }, title: { type: 'string', description: '매번 만들어질 작업의 제목' }, body: { type: 'string' }, profile: { type: 'string', description: '맡길 프로필 이름(선택)' } }, required: ['name', 'cron', 'title', 'body'] },
+  },
+  classify(input) {
+    return { kind: 'read', summary: `일정 제안: ${str(input.name)} (${str(input.cron)})` };
+  },
+  async run(input, ctx) {
+    if (!ctx.hooks.proposeSchedule) throw new Error('이 세션은 프로젝트에 속하지 않아 일정을 제안할 수 없습니다.');
+    return ctx.hooks.proposeSchedule({ name: str(input.name), cron: str(input.cron), title: str(input.title), body: str(input.body), profile: str(input.profile) || null });
+  },
+};
+
 const saveSkill: Tool = {
   spec: {
     name: 'save_skill',
@@ -119,4 +135,4 @@ const saveSkill: Tool = {
   },
 };
 
-export const HARNESS_TOOLS: Tool[] = [todo, recall, processTool, requestReview, proposeTask, saveSkill];
+export const HARNESS_TOOLS: Tool[] = [todo, recall, processTool, requestReview, proposeTask, proposeSchedule, saveSkill];

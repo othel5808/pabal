@@ -17,7 +17,12 @@ import { chatCmd } from './chat.ts';
 import { listSessions, sessionDetail, cancelTurns, deleteSession } from '../core/sessions.ts';
 
 import { skillCmd, usageCmd, lessonCmd, discordCmd, onOff, type Cli } from './extra.ts';
+import { mcpCmd, serviceCmd, mailboxCmd } from './more.ts';
+import { startMailbox } from '../gateway/mailbox.ts';
+import { startOsNotifier } from '../core/osnotify.ts';
+import { closeMcp } from '../agent/mcp.ts';
 import { accountUsage } from '../core/usage.ts';
+import { serveApprove } from '../agent/cli-approve.ts';
 import { createDiscordBridge } from '../gateway/discord.ts';
 const ACTOR = 'user:cli';
 
@@ -26,8 +31,8 @@ interface Args {
   flags: Record<string, string | boolean | string[]>;
 }
 
-const MULTI = new Set(['verify', 'protect', 'fallback', 'arg', 'user']);
-const BOOL = new Set(['json', 'help', 'force', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply']);
+const MULTI = new Set(['verify', 'protect', 'fallback', 'arg', 'user', 'env', 'image', 'file']);
+const BOOL = new Set(['json', 'help', 'force', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only']);
 
 function parseArgs(argv: string[]): Args {
   const out: Args = { _: [], flags: {} };
@@ -129,11 +134,13 @@ ${bold('시작하기')}
 ${bold('대화')} (하네스 본체로 직접 일하기)
   iris chat [--project <p>] [--profile <p>] [--mode plan|ask|edit|auto] ["한 번만 보낼 메시지"]
   iris chat --resume <세션 id>
+  iris chat --image <이미지 파일>... "이 화면에서 뭐가 잘못됐어?"     이미지를 붙여 보내기(대화 중에는 /image <파일>)
+  iris chat --file <파일>... "이 녹음 내용 정리해 줘"               오디오 · 영상 · 문서 붙이기(대화 중에는 /file <파일>). 모델에는 파일 위치가 전달된다
   iris session list [--all] | show <id> | stop <id> | rm <id>
 
 ${bold('구성')}
   iris account add --name <이름> --runner native --provider anthropic|openai [--base-url <주소>] [--key-env <환경 변수 이름>]
-  iris account add --name <이름> --runner claude|codex|shell|fake [--config-dir <폴더>] [--command <셸 명령>] [--identity <실제 계정 ID>]
+  iris account add --name <이름> --runner claude|codex|agy|shell|fake [--config-dir <폴더>] [--command <셸 명령>] [--identity <실제 계정 ID>]
   iris account list | rename <계정> <새 이름> | set <계정> [...] | rm <계정> | clear <계정> [--model <m>] [--reason <사유>]
   iris profile add --name <이름> --runner <실행기> [--account <계정>] [--fallback <계정>]... [--model <모델>] [--instructions <글>|@파일] [--arg <실행기 인자>]...
                    native 전용: [--mode plan|ask|edit|auto] [--max-turns N] [--context-window <토큰>] [--effort low|medium|high|xhigh|max]
@@ -144,7 +151,7 @@ ${bold('구성')}
                    상호 검토: [--description "<다른 에이전트에게 보일 한 줄 소개>"] [--reviewer <검토 프로필>] [--auto-review on|off]
   iris account usage                계정별 사용량(오늘·7일·30일), 하루 예산, 공급자가 알려 준 남은 한도
                    단가·예산(account add/set): [--price-in <$/100만 토큰>] [--price-out <$>] [--daily-tokens <토큰>] [--daily-budget <$>]  (지우려면 none)
-  iris settings [--max-parallel N] [--limit-wait-min N] [--learning auto|propose|off] [--search auto|off] [--searxng-url <주소>|none]
+  iris settings [--max-parallel N] [--limit-wait-min N] [--learning auto|propose|off] [--search auto|off] [--searxng-url <주소>|none] [--os-notify off|inbox|all] [--media-url <주소>|none]
 
 ${bold('스킬')} (Hermes 스킬 마켓과 같은 형식)
   iris skill list | show <이름> | audit
@@ -153,10 +160,21 @@ ${bold('스킬')} (Hermes 스킬 마켓과 같은 형식)
   iris skill install <식별자> [--force]  official/<분류>/<이름> · <owner>/<repo>/<경로> · skills-sh/… · clawhub/<slug> · hermes/<이름> · https://…/SKILL.md
   iris skill update [<이름>] [--apply] | rm <이름>
 
+${bold('외부 도구 서버')} (MCP — 브라우저, 사내 도구 등 바깥 도구를 에이전트에게 연결)
+  iris mcp list | test <이름> | on|off <이름> | rm <이름>
+  iris mcp add <이름> [--env <넘겨줄 환경 변수 이름>]... -- <명령> [인자…]
+  iris mcp add <이름> --url <주소> [--auth-env <토큰이 든 환경 변수 이름>]
+  iris mcp add browser --preset browser      브라우저 도구(Playwright MCP)
+
 ${bold('Discord')}
   iris discord setup --user <내 사용자 ID>... [--token-env DISCORD_BOT_TOKEN] [--notify-channel <채널 ID>]
   iris discord bind --channel <채널 ID> --project <프로젝트> [--profile <프로필>] | unbind --channel <채널 ID>
   iris discord dm --project <프로젝트> [--profile <프로필>] | on | off | status
+
+${bold('우편함')} (AI 비서와 깃 저장소로 편지 주고받기 — pickle-claude-bridge 형식)
+  iris mailbox setup <받아 둔 저장소 폴더> [--auto on|off] [--roster on|off] [--send ask|auto]
+  iris mailbox [status] | pull | show <편지> | ack <편지> | forward <편지> <대화> | trust | off
+  iris mailbox send --subject <제목> --body <글> [--reply-to <편지>]
 
 ${bold('작업')}
   iris task add --project <프로젝트> "<제목>" [--body <글>|@파일] [--profile <프로필>] [--kind change|report] [--key <멱등키>] [--model <m>] [--priority N] [--fixes-baseline]
@@ -175,6 +193,7 @@ ${bold('그 밖')}
   iris usage [--days 30] [--project p] [--all]      하네스 기능이 실제로 얼마나 쓰였는지
   iris schedule list | add --name <이름> --project <p> --cron "<분 시 일 월 요일>|@every 30m" "<작업 제목>" [--body <글>] [--profile p] | on|off|rm <일정>
   iris events [--task <id>] [--limit N] [-f]
+  iris service install [--port 4747] [--host <주소>] | uninstall | status | print     로그인할 때 iris serve 자동 시작(macOS)
 
 공통: --json (기계가 읽는 출력), --home <폴더> 또는 IRIS_HOME (기본 ~/.iris)
 `;
@@ -202,11 +221,13 @@ function accountUsageCmd(db: Db, a: Args): void {
   const rows = accountUsage(db);
   out(a, rows, () => {
     const cost = (v: number | null) => (v == null ? '' : ` ($${v.toFixed(2)})`);
+    // 구독 계정(claude·codex CLI)은 대화(호출 기록)와 작업 실행(실행 기록)이 따로 쌓인다 — 둘 다 보여 준다.
+    const viaCli = (p: Row, runs?: Row) => [`대화 ${p.calls}회 · ${kTok(p.tokens)}`, runs?.n ? `작업 ${runs.n}건${cost(runs.cost)}` : ''].filter(Boolean).join(' + ');
     table(['계정', '오늘', '7일', '30일', '하루 예산', '공급자가 알려 준 한도', '상태'], rows.map((r) => [
       r.name,
-      r.runner === 'native' ? `${r.today.calls}회 · ${kTok(r.today.tokens)}${cost(r.today.cost)}` : `실행 ${r.cli_runs.today.n}건${cost(r.cli_runs.today.cost)}`,
-      r.runner === 'native' ? `${kTok(r.week.tokens)}${cost(r.week.cost)}` : '-',
-      r.runner === 'native' ? `${kTok(r.month.tokens)}${cost(r.month.cost)}` : `실행 ${r.cli_runs.month.n}건${cost(r.cli_runs.month.cost)}`,
+      r.runner === 'native' ? `${r.today.calls}회 · ${kTok(r.today.tokens)}${cost(r.today.cost)}` : viaCli(r.today, r.cli_runs.today),
+      r.runner === 'native' ? `${kTok(r.week.tokens)}${cost(r.week.cost)}` : viaCli(r.week),
+      r.runner === 'native' ? `${kTok(r.month.tokens)}${cost(r.month.cost)}` : viaCli(r.month, r.cli_runs.month),
       r.daily_tokens != null ? `${kTok(r.daily_tokens)} 토큰 · ${r.budget_used}% 씀` : r.daily_budget_usd != null ? `$${r.daily_budget_usd} · ${r.budget_used}% 씀` : dim('없음'),
       r.limits
         ? [r.limits.requests_remaining != null ? `요청 ${r.limits.requests_remaining}/${r.limits.requests_limit ?? '?'}` : '', r.limits.tokens_remaining != null ? `토큰 ${kTok(r.limits.tokens_remaining)}/${r.limits.tokens_limit != null ? kTok(r.limits.tokens_limit) : '?'}` : '', r.limits.tokens_reset ? `리셋 ${r.limits.tokens_reset}` : ''].filter(Boolean).join(' · ')
@@ -236,6 +257,7 @@ function accountCmd(db: Db, a: Args): void {
       warn(r.warnings);
       if (r.account.runner === 'claude') console.log(dim(`로그인은 CLI에서 직접 합니다: ${r.account.config_dir ? `CLAUDE_CONFIG_DIR="${r.account.config_dir}" ` : ''}claude  →  /login`));
       if (r.account.runner === 'codex') console.log(dim(`로그인은 CLI에서 직접 합니다: ${r.account.config_dir ? `CODEX_HOME="${r.account.config_dir}" ` : ''}codex login`));
+      if (r.account.runner === 'agy') console.log(dim('로그인은 CLI에서 직접 합니다: 터미널에서 agy 를 한 번 실행해 Google 계정으로 로그인. 계정별 로그인 폴더는 지원하지 않습니다(CLI의 기본 로그인 하나를 씁니다).'));
     });
   }
   if (!ref) throw new IrisError('bad_args', '계정 이름이나 ID를 주세요.');
@@ -581,7 +603,7 @@ function doctorCmd(db: Db, a: Args): void {
   const git = ver('git', ['--version']);
   checks.push({ name: 'git', ok: Boolean(git), detail: git ?? '없음 — git 프로젝트를 쓸 수 없습니다' });
   const need = new Set(cfg.listProfiles(db).map((p) => p.runner));
-  for (const [cmd, label] of [['claude', 'Claude Code CLI'], ['codex', 'Codex CLI']] as const) {
+  for (const [cmd, label] of [['claude', 'Claude Code CLI'], ['codex', 'Codex CLI'], ['agy', 'Antigravity CLI']] as const) {
     const v = ver(cmd, ['--version']);
     checks.push({ name: label, ok: Boolean(v) || !need.has(cmd), detail: v ?? (need.has(cmd) ? '없음 — 이 실행기를 쓰는 프로필이 있습니다' : '없음 (이 실행기를 쓰는 프로필 없음)') });
   }
@@ -625,11 +647,16 @@ async function serveCmd(db: Db, a: Args): Promise<void> {
   const discord = createDiscordBridge(db);
   discordRef = discord.bridge;
   if (discord.bridge) await discord.bridge.start();
+  // 이 컴퓨터의 알림: 내 결정이 필요한 일이 생기면 띄운다(설정 os_notify).
+  const stopNotifier = startOsNotifier(db);
+  // AI 비서와 주고받는 우편함: 연결돼 있으면 1분마다 확인한다. 나중에 연결해도 다시 시작 없이 잡힌다.
+  const stopMailbox = startMailbox(db);
   const addr = await app.listen();
   console.log(`${bold('iris')} ${appVersion()}`);
   console.log(`웹 화면: ${bold(`http://${isLoopback(addr.host) ? '127.0.0.1' : addr.host}:${addr.port}`)}${token ? '  (접근 토큰 필요)' : ''}`);
   console.log(`데이터 홈: ${db.home}`);
   console.log(engine ? `엔진: 실행 중 (동시 ${getSettings(db).max_parallel}개)` : c('33', '엔진: 끔(--no-engine) — 작업은 진행되지 않습니다'));
+  if (getSettings(db).mailbox_repo) console.log(`우편함: ${getSettings(db).mailbox_repo} (1분마다 확인)`);
   console.log(`Discord: ${discord.bridge ? '연결 중 — 연결 상태는 웹의 시스템 화면에서' : discord.reason}`);
   console.log(dim('멈추려면 Ctrl+C. 실행 중이던 단계는 다음 시작 때 이어집니다.'));
   let closing = false;
@@ -637,8 +664,11 @@ async function serveCmd(db: Db, a: Args): Promise<void> {
     if (closing) return;
     closing = true;
     console.log('\n종료하는 중…');
+    stopNotifier();
+    stopMailbox();
     await discord.bridge?.stop();
     await engine?.stop();
+    closeMcp(db.home);
     await app.close();
     db.close();
     process.exit(0);
@@ -739,18 +769,28 @@ export async function main(argv: string[]): Promise<void> {
       else if (cmd === 'project' || cmd === 'projects') projectCmd(db, a);
       else if (cmd === 'task' || cmd === 'tasks') await taskCmd(db, a);
       else if (cmd === 'inbox') inboxCmd(db, a);
-      else if (cmd === 'chat') await chatCmd(db, { profile: str(a, 'profile'), project: str(a, 'project'), resume: str(a, 'resume'), mode: str(a, 'mode'), message: a._.slice(1).join(' ') || undefined });
+      else if (cmd === 'chat') await chatCmd(db, { profile: str(a, 'profile'), project: str(a, 'project'), resume: str(a, 'resume'), mode: str(a, 'mode'), message: a._.slice(1).join(' ') || undefined, images: [...(list(a, 'image') ?? []), ...(list(a, 'file') ?? [])] });
+      else if (cmd === 'mcp') await mcpCmd(db, cli(a));
+      else if (cmd === 'service') serviceCmd(db, cli(a));
       else if (cmd === 'session' || cmd === 'sessions') sessionCmd(db, a);
       else if (cmd === 'lesson' || cmd === 'lessons') lessonCmd(db, cli(a));
       else if (cmd === 'skill' || cmd === 'skills') await skillCmd(db, cli(a));
       else if (cmd === 'usage') usageCmd(db, cli(a));
       else if (cmd === 'discord') discordCmd(db, cli(a));
+      else if (cmd === 'mailbox' || cmd === 'mail') await mailboxCmd(db, cli(a));
+      else if (cmd === 'mcp-approve') {
+        // 내부용: Claude Code가 띄우는 승인 도구 서버. 사람이 직접 실행하는 명령이 아니다.
+        const sid = str(a, 'session');
+        if (!sid) throw new IrisError('bad_args', 'mcp-approve --session <세션 id>');
+        await serveApprove(db, sid, { input: process.stdin, write: (l) => process.stdout.write(l), approve: !a.flags['tools-only'] });
+      }
       else if (cmd === 'schedule' || cmd === 'schedules') scheduleCmd(db, a);
       else if (cmd === 'events') await eventsCmd(db, a);
       else if (cmd === 'settings') {
         const su = str(a, 'searxng-url');
-        const s = updateSettings(db, { max_parallel: num(a, 'max-parallel'), limit_wait_min: num(a, 'limit-wait-min'), learning: str(a, 'learning') as any, search: str(a, 'search') as any, searxng_url: su === undefined ? undefined : su === 'none' ? null : su }, ACTOR);
-        out(a, s, () => console.log(`동시 실행 ${s.max_parallel}개 · 한도 해제 시각을 모를 때 대기 ${s.limit_wait_min}분 · 회고 학습 ${s.learning} · 웹 검색 ${s.search === 'off' ? '끔' : s.searxng_url ? `검색 서버 ${s.searxng_url}` : '계정 공급자의 내장 검색(Anthropic 계정일 때만)'}`));
+        const mu = str(a, 'media-url');
+        const s = updateSettings(db, { max_parallel: num(a, 'max-parallel'), limit_wait_min: num(a, 'limit-wait-min'), learning: str(a, 'learning') as any, search: str(a, 'search') as any, searxng_url: su === undefined ? undefined : su === 'none' ? null : su, os_notify: str(a, 'os-notify') as any, media_url: mu === undefined ? undefined : mu === 'none' ? null : mu }, ACTOR);
+        out(a, s, () => console.log(`동시 실행 ${s.max_parallel}개 · 한도 해제 시각을 모를 때 대기 ${s.limit_wait_min}분 · 회고 학습 ${s.learning} · 웹 검색 ${s.search === 'off' ? '끔' : s.searxng_url ? `검색 서버 ${s.searxng_url}` : '계정 공급자의 내장 검색(Anthropic 계정일 때만)'} · OS 알림 ${s.os_notify === 'off' ? '끔' : s.os_notify === 'inbox' ? '확인이 필요할 때만' : '확인 필요 + 끝났을 때'} · 미디어 생성 ${s.media_url ? `켬(${s.media_url})` : '끔'}`));
       } else throw new IrisError('bad_args', `모르는 명령: ${cmd}. iris help 를 보세요.`);
     } finally {
       try {

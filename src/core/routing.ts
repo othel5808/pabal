@@ -68,6 +68,7 @@ export function recordMove(db: Db, route: { account: Row | null; requested: Row 
 export function loginHint(account: Row): string {
   if (account.runner === 'claude') return account.config_dir ? `CLAUDE_CONFIG_DIR="${account.config_dir}" claude  →  /login` : 'claude  →  /login';
   if (account.runner === 'codex') return account.config_dir ? `CODEX_HOME="${account.config_dir}" codex login` : 'codex login';
+  if (account.runner === 'agy') return 'agy  (터미널에서 한 번 실행해 Google 계정으로 로그인)';
   if (account.runner === 'native') return account.key_env ? `환경 변수 ${account.key_env} 의 키를 확인하고 iris를 다시 시작` : account.provider === 'anthropic' ? 'ANTHROPIC_API_KEY 를 설정하거나 `ant auth login`' : '공급자의 키 설정을 확인';
   return '해당 도구의 로그인 절차';
 }

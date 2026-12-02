@@ -5,9 +5,12 @@ import { IrisError, now, parseJson } from './util.ts';
 import { emit } from './events.ts';
 import { createTask, setLessonStatus } from './tasks.ts';
 import { approvePendingSkill, dropPendingSkill } from '../agent/skills.ts';
+import { addSchedule } from './schedules.ts';
+import { applyMailEffect } from '../gateway/mailbox.ts';
 
 export function applyInboxEffect(db: Db, item: Row, choice: string, note: string | undefined, actor: string): boolean {
   const p: Row = item.payload ?? {};
+  if (String(item.kind).startsWith('mail_')) return applyMailEffect(db, item, choice, note, actor);
   switch (item.kind) {
     case 'task_proposal': {
       if (choice !== 'approve') return true;
@@ -15,6 +18,14 @@ export function applyInboxEffect(db: Db, item: Row, choice: string, note: string
       // 제안한 대화가 어디였는지 남겨, 작업자가 필요하면 recall로 찾을 수 있게 한다.
       const { task } = createTask(db, { project: p.project_id, title: p.title, body: `${body}\n\n(대화 ${item.session_id ?? '-'}에서 제안됨)`, profile: p.profile || null }, actor);
       emit(db, { type: 'task.proposed_approved', actor, task_id: task.id, project_id: task.project_id, message: `제안된 작업을 큐에 넣음: ${task.title}`, data: { session_id: item.session_id ?? null } });
+      return true;
+    }
+    case 'schedule_proposal': {
+      if (choice !== 'approve') return true;
+      // 메모에 cron 식을 적으면 제안된 주기 대신 그것을 쓴다.
+      const cron = note?.trim() || p.cron;
+      const s = addSchedule(db, { name: p.name, project: p.project_id, profile: p.profile || null, title: p.title, body: `${p.body}\n\n(대화 ${item.session_id ?? '-'}에서 제안된 일정)`, cron }, actor);
+      emit(db, { type: 'schedule.proposed_approved', actor, project_id: s.project_id, message: `제안된 일정을 만듦: ${s.name} (${s.cron})`, data: { schedule_id: s.id, session_id: item.session_id ?? null } });
       return true;
     }
     case 'skill_proposal': {

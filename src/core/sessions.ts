@@ -2,7 +2,8 @@
 import type { Db, Row } from './db.ts';
 import { IrisError, newId, now, parseJson } from './util.ts';
 import { emit } from './events.ts';
-import { resolveRef } from './config.ts';
+import { CHAT_RUNNERS, resolveRef } from './config.ts';
+import { MAX_FILES_PER_TURN, MAX_IMAGES_PER_TURN, findMediaRefs, kindOf, mediaKindOf, type Attachment, type MediaRef } from './attachments.ts';
 
 export type SessionKind = 'chat' | 'task' | 'review' | 'sub';
 export type SessionStatus = 'idle' | 'running' | 'waiting_approval' | 'waiting_account' | 'error';
@@ -34,7 +35,8 @@ export interface SessionInput {
 
 export function createSession(db: Db, input: SessionInput, actor: string): Row {
   const profile = resolveRef(db, 'profiles', input.profile, '프로필');
-  if (profile.runner !== 'native') throw new IrisError('bad_session', `대화 세션은 native 실행기 프로필로만 만들 수 있습니다("${profile.name}"은 ${profile.runner}).`);
+  // 대화는 하네스 본체(native)로 하거나, 공식 CLI(claude·codex)에게 루프를 맡겨서 한다. 그 밖의 실행기(shell·fake)는 큐 작업 전용이다.
+  if (!(CHAT_RUNNERS as readonly string[]).includes(profile.runner)) throw new IrisError('bad_session', `대화 세션은 native · claude · codex · agy 실행기 프로필로만 만들 수 있습니다("${profile.name}"은 ${profile.runner}).`);
   const project = input.project ? resolveRef(db, 'projects', input.project, '프로젝트') : null;
   const cwd = input.cwd ?? project?.path ?? `${db.home}/workspace`;
   const id = newId('s');
@@ -114,11 +116,16 @@ export function allMessages(db: Db, sessionId: string, afterId = 0): Row[] {
 // ───────────────────────── 턴 ─────────────────────────
 
 /** 사용자의 요청을 큐에 넣는다. 실행은 엔진(또는 iris chat)이 맡는다. */
-export function enqueueTurn(db: Db, sessionId: string, input: string, actor: string): Row {
+export function enqueueTurn(db: Db, sessionId: string, input: string, actor: string, attachments: Attachment[] = [], origin: Row | null = null): Row {
   const s = getSession(db, sessionId);
+  if (attachments.filter((a) => kindOf(a) === 'image').length > MAX_IMAGES_PER_TURN) throw new IrisError('bad_turn', `이미지는 한 번에 ${MAX_IMAGES_PER_TURN}장까지 붙일 수 있습니다.`);
+  if (attachments.length > MAX_FILES_PER_TURN) throw new IrisError('bad_turn', `파일은 한 번에 ${MAX_FILES_PER_TURN}개까지 붙일 수 있습니다.`);
+  // 파일만 보낸 요청에는 글이 없다. 기록과 제목에 쓸 한 줄을 넣는다.
+  if (!input?.trim() && attachments.length) input = attachments.every((a) => kindOf(a) === 'image') ? '(이미지를 봐 주세요)' : '(붙인 파일을 봐 주세요)';
   if (!input?.trim()) throw new IrisError('bad_turn', '메시지가 비어 있습니다.');
   const id = newId('turn');
-  db.run('INSERT INTO turns (id, session_id, status, input, created_by, created_at) VALUES (?,?,?,?,?,?)', id, sessionId, 'queued', input, actor, now());
+  // origin: 사용자가 아닌 곳(다른 대화의 에이전트, 우편함)에서 온 요청이면 그 출처. 승인 방식과 다시 넘기기 제한이 이것을 본다(core/handoff.ts).
+  db.run('INSERT INTO turns (id, session_id, status, input, attachments, created_by, created_at, origin) VALUES (?,?,?,?,?,?,?,?)', id, sessionId, 'queued', input, JSON.stringify(attachments), actor, now(), origin ? JSON.stringify(origin) : null);
   if (s.title === '새 대화') db.run('UPDATE sessions SET title = ? WHERE id = ?', input.trim().replace(/\s+/g, ' ').slice(0, 60), sessionId);
   emit(db, { type: 'turn.queued', actor, project_id: s.project_id, task_id: s.task_id, message: `요청: ${input.trim().replace(/\s+/g, ' ').slice(0, 80)}`, data: { session_id: sessionId, turn_id: id } });
   return db.get('SELECT * FROM turns WHERE id = ?', id)!;
@@ -141,7 +148,39 @@ export function cancelTurns(db: Db, sessionId: string, actor: string): number {
     const s = getSession(db, sessionId);
     emit(db, { type: 'turn.cancelled', actor, project_id: s.project_id, task_id: s.task_id, message: `세션 멈춤: ${s.title}`, data: { session_id: sessionId } });
   }
+  // 계정을 기다리던 요청은 실행기가 잡고 있지 않아, 멈춘 뒤 상태를 돌려놓을 곳이 여기뿐이다.
+  db.run("UPDATE sessions SET status = 'idle', status_reason = '' WHERE id = ? AND status = 'waiting_account' AND NOT EXISTS (SELECT 1 FROM turns WHERE session_id = ? AND status IN ('queued','running','waiting'))", sessionId, sessionId);
   return n;
+}
+
+/**
+ * 에이전트가 만들거나 가리킨 미디어(이미지 · 오디오 · 영상 · HTML · PDF)를 메시지마다 찾아 붙인다.
+ * 화면이 경로 글자만 보여 주고 끝내지 않고 그 자리에서 보고 재생하게 하려는 것이다. 지금 실제로 있는 파일만 싣는다.
+ */
+function withMedia(cwd: string, messages: Row[]): Row[] {
+  const PREVIEW_TOOLS = new Set(['write_file', 'edit_file', 'media_generate']);
+  // 도구 결과는 다음 메시지에 있다. 결과에서 찾은 파일은 그 도구를 부른 답 쪽에 붙인다.
+  const owner = new Map<string, number>();
+  const found = new Map<number, MediaRef[]>();
+  const add = (idx: number, refs: MediaRef[]) => {
+    if (!refs.length) return;
+    const cur = found.get(idx) ?? [];
+    for (const r of refs) if (!cur.some((c) => c.rel === r.rel) && cur.length < 8) cur.push(r);
+    found.set(idx, cur);
+  };
+  const from = Math.max(0, messages.length - 300);
+  for (let i = from; i < messages.length; i++) {
+    const m = messages[i]!;
+    for (const b of m.content as Row[]) {
+      if (m.role === 'assistant' && b.type === 'text') add(i, findMediaRefs(cwd, String(b.text ?? '')));
+      else if (m.role === 'assistant' && b.type === 'tool_use' && PREVIEW_TOOLS.has(b.name)) {
+        owner.set(b.id, i);
+        const p = typeof b.input?.path === 'string' ? b.input.path : '';
+        if (p && mediaKindOf(p)) add(i, findMediaRefs(cwd, ` ${p} `));
+      } else if (b.type === 'tool_result' && owner.has(b.tool_use_id) && !b.is_error) add(owner.get(b.tool_use_id)!, findMediaRefs(cwd, typeof b.content === 'string' ? b.content : ''));
+    }
+  }
+  return found.size ? messages.map((m, i) => (found.has(i) ? { ...m, media: found.get(i) } : m)) : messages;
 }
 
 export function sessionDetail(db: Db, id: string): Row {
@@ -151,9 +190,42 @@ export function sessionDetail(db: Db, id: string): Row {
     system: undefined,
     profile: db.get('SELECT id, name, runner, model FROM profiles WHERE id = ?', s.profile_id),
     project: s.project_id ? db.get('SELECT id, name, path FROM projects WHERE id = ?', s.project_id) : null,
-    messages: allMessages(db, id),
+    messages: withMedia(s.cwd, allMessages(db, id)),
     turns: db.all('SELECT * FROM turns WHERE session_id = ? ORDER BY created_at', id),
     children: db.all('SELECT id, title, status, status_reason FROM sessions WHERE parent_id = ? ORDER BY created_at', id),
     inbox: db.all("SELECT * FROM inbox WHERE session_id = ? AND status = 'pending' ORDER BY created_at", id).map((i) => ({ ...i, options: parseJson(i.options, []), payload: parseJson(i.payload, {}) })),
   };
+}
+
+/** 보드에 올릴 세션 수(한 화면에서 한눈에 볼 수 있는 만큼). */
+export const BOARD_MAX = 9;
+
+/**
+ * 여러 대화를 한 화면에 나란히 볼 때 쓰는 요약: 상태 · 할 일 · 마지막 요청과 답 · 걸려 있는 확인 요청.
+ * 전체 기록은 싣지 않는다. 지워진 세션은 missing으로 돌려줘 화면이 빼라고 안내하게 한다.
+ */
+export function boardPanes(db: Db, ids: string[]): Row[] {
+  const text = (m: Row | undefined) => (m ? (parseJson<Row[]>(m.content, []) as Row[]).filter((b) => b.type === 'text').map((b) => String(b.text ?? '')).join('\n') : '');
+  return [...new Set(ids)].slice(0, BOARD_MAX).map((id) => {
+    const row = db.get('SELECT * FROM sessions WHERE id = ?', id);
+    if (!row) return { id, missing: true };
+    const s = inflateSession(row);
+    const recent = db.all('SELECT id, role, content, created_at FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT 40', id);
+    const answer = recent.find((m) => m.role === 'assistant' && text(m).trim());
+    // 하네스가 붙인 안내와 환경 설명은 빼고, 사람이 쓴 말만 보여 준다.
+    const request = recent.map((m) => (m.role === 'user' ? text(m).replace(/^<환경>[\s\S]*?<\/환경>\s*/, '').replace(/\s*<하네스 안내>[\s\S]*?<\/하네스 안내>\s*/, '').trim() : '')).find((t) => t && !t.startsWith('[하네스]'));
+    return {
+      id, title: s.title, kind: s.kind, status: s.status, status_reason: s.status_reason, permission_mode: s.permission_mode, model: s.model, updated_at: s.updated_at,
+      profile_name: db.get<{ name: string }>('SELECT name FROM profiles WHERE id = ?', s.profile_id)?.name ?? null,
+      project_name: s.project_id ? db.get<{ name: string }>('SELECT name FROM projects WHERE id = ?', s.project_id)?.name ?? null : null,
+      todo: s.state?.todo ?? [],
+      last_request: (request ?? '').slice(0, 600),
+      // 답은 결론이 앞에 오므로 앞부분을 싣는다. 전체는 대화 화면에서 본다.
+      last_answer: answer ? text(answer).trim().slice(0, 1500) : '',
+      last_answer_cut: answer ? text(answer).trim().length > 1500 : false,
+      last_answer_at: answer?.created_at ?? null,
+      queued: db.get<{ n: number }>("SELECT count(*) AS n FROM turns WHERE session_id = ? AND status IN ('queued','running')", id)!.n,
+      inbox: db.all("SELECT * FROM inbox WHERE session_id = ? AND status = 'pending' ORDER BY created_at", id).map((i) => ({ ...i, options: parseJson(i.options, []), payload: parseJson(i.payload, {}) })),
+    };
+  });
 }

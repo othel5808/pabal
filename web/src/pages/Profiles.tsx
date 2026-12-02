@@ -94,7 +94,7 @@ function ProfileDialog({profile, accounts, profiles, onClose, onSaved}: {profile
         <CheckboxInput label="대화에서 파일을 바꾸고 끝낼 때 자동으로 한 번 검토받기" description="기본은 꺼짐입니다. 켜면 턴마다 검토자 호출이 한 번 더 나가 토큰을 씁니다. 꺼 두어도 에이전트가 필요하다고 판단하면 요청합니다(요청 한 번에 2회까지)." value={autoReview} onChange={setAutoReview} />
       )}
       <TextArea label="지침" isOptional value={instructions} onChange={setInstructions} description="이 프로필이 맡는 모든 작업의 프롬프트 맨 앞에 붙습니다." placeholder="예: 변경은 최소로. 기존 코드 스타일을 따른다." />
-      {(runner === 'claude' || runner === 'codex') && (
+      {(runner === 'claude' || runner === 'codex' || runner === 'agy') && (
         <TextArea label="실행기 추가 인자" isOptional value={args} onChange={setArgs} description="한 줄에 하나씩. 작업 실행에만 붙습니다(리뷰는 읽기 전용으로 고정)." placeholder={runner === 'claude' ? '--permission-mode\nacceptEdits' : '--config\nmodel_reasoning_effort="high"'} />
       )}
     </FormDialog>

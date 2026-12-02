@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Db, Row } from './db.ts';
 import { IrisError, now, parseJson } from './util.ts';
@@ -17,10 +17,22 @@ export interface Settings {
   search: 'auto' | 'off';
   /** 직접 띄운 SearXNG의 주소(예: http://127.0.0.1:8888). 비우면 공급자 내장 검색만 쓴다. */
   searxng_url: string | null;
+  /** 이 컴퓨터의 알림. off: 끔 | inbox: 내 결정이 필요한 일이 생겼을 때만 | all: 대화·작업이 끝났을 때도 */
+  os_notify: 'off' | 'inbox' | 'all';
+  /** 이 컴퓨터에서 도는 미디어 생성 서버(mlx-serve)의 주소(예: http://127.0.0.1:11234). 비우면 미디어 생성 도구를 내주지 않는다. */
+  media_url: string | null;
+  /** AI 비서와 편지를 주고받는 깃 우편함(pickle-claude-bridge 형식)을 받아 둔 폴더. 비우면 우편함을 쓰지 않는다. */
+  mailbox_repo: string | null;
+  /** 받는 대화가 적힌 편지를 그 대화에 자동으로 전달할지. 끄면 모든 편지가 확인함으로 온다. */
+  mailbox_auto: boolean;
+  /** 대화 명단(이름·id·프로젝트)을 우편함 저장소에 올릴지. 비서가 누구에게 보낼지 알려면 필요하다. */
+  mailbox_roster: boolean;
+  /** 대화의 에이전트가 먼저 쓰는 편지. ask: 확인함에서 승인한 뒤 보낸다 | auto: 바로 보낸다 */
+  mailbox_send: 'ask' | 'auto';
 }
 
 export const LEARNING_MODES = ['auto', 'propose', 'off'] as const;
-const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null };
+const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask' };
 
 export function getSettings(db: Db): Settings {
   const row = db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'settings'");
@@ -44,10 +56,44 @@ export function updateSettings(db: Db, patch: Partial<Settings>, actor: string):
     if (patch.search !== 'auto' && patch.search !== 'off') throw new IrisError('bad_value', 'search 값은 auto | off 중 하나여야 합니다.');
     next.search = patch.search;
   }
+  if (patch.os_notify !== undefined) {
+    if (!['off', 'inbox', 'all'].includes(patch.os_notify)) throw new IrisError('bad_value', 'os_notify 값은 off | inbox | all 중 하나여야 합니다.');
+    next.os_notify = patch.os_notify;
+  }
   if (patch.searxng_url !== undefined) {
     const u = patch.searxng_url ? String(patch.searxng_url).trim().replace(/\/+$/, '') : null;
     if (u && !/^https?:\/\//.test(u)) throw new IrisError('bad_value', '검색 서버 주소는 http(s) 주소여야 합니다.');
     next.searxng_url = u;
+  }
+  if (patch.media_url !== undefined) {
+    const u = patch.media_url ? String(patch.media_url).trim() : '';
+    if (!u) next.media_url = null;
+    else {
+      // 이 컴퓨터 자신의 주소만 받는다(지시문이 밖으로 나가지 않게).
+      const h = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\/?$/.exec(u);
+      if (!h) throw new IrisError('bad_value', '생성 서버는 이 컴퓨터에서 도는 것만 쓸 수 있습니다. http://127.0.0.1:11234 같은 주소를 적으세요.');
+      next.media_url = u.replace(/\/+$/, '');
+    }
+  }
+  if (patch.mailbox_repo !== undefined) {
+    const p = patch.mailbox_repo ? String(patch.mailbox_repo).trim().replace(/\/+$/, '') : '';
+    if (!p) next.mailbox_repo = null;
+    else {
+      if (!isAbsolute(p)) throw new IrisError('bad_value', '우편함 폴더는 전체 경로로 적으세요(예: /Users/me/pickle-claude-bridge).');
+      if (!existsSync(join(p, '.git'))) throw new IrisError('bad_value', `깃 저장소가 아닙니다: ${p}. 우편함 저장소를 먼저 이 컴퓨터에 받아 두세요(git clone).`);
+      const real = realpathSync(p);
+      if (real === realpathSync(db.home) || real.startsWith(`${realpathSync(db.home)}/`)) throw new IrisError('bad_value', '하네스의 데이터 폴더 안은 우편함으로 쓸 수 없습니다.');
+      next.mailbox_repo = real;
+    }
+  }
+  for (const k of ['mailbox_auto', 'mailbox_roster'] as const) {
+    if (patch[k] === undefined) continue;
+    if (typeof patch[k] !== 'boolean') throw new IrisError('bad_value', `${k} 값은 true | false 중 하나여야 합니다.`);
+    next[k] = patch[k];
+  }
+  if (patch.mailbox_send !== undefined) {
+    if (patch.mailbox_send !== 'ask' && patch.mailbox_send !== 'auto') throw new IrisError('bad_value', 'mailbox_send 값은 ask | auto 중 하나여야 합니다.');
+    next.mailbox_send = patch.mailbox_send;
   }
   if (JSON.stringify(before) === JSON.stringify(next)) return before;
   db.run("INSERT INTO meta (key, value) VALUES ('settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", JSON.stringify(next));

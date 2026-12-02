@@ -14,7 +14,7 @@ import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {
-  ChatBubbleLeftRightIcon, QueueListIcon, InboxIcon, FolderIcon, UserGroupIcon, KeyIcon, AcademicCapIcon, ClockIcon, BoltIcon, Cog6ToothIcon, EyeIcon, PuzzlePieceIcon, ChartBarIcon, ChatBubbleOvalLeftEllipsisIcon,
+  ChatBubbleLeftRightIcon, EnvelopeIcon, QueueListIcon, InboxIcon, FolderIcon, UserGroupIcon, KeyIcon, AcademicCapIcon, ClockIcon, BoltIcon, Cog6ToothIcon, EyeIcon, PuzzlePieceIcon, ChartBarIcon, ChatBubbleOvalLeftEllipsisIcon, WrenchScrewdriverIcon,
 } from '@heroicons/react/24/outline';
 import {api, authStore, connectLive, reconnectLive, useAuthRequired, useData, useLive, useRoute, type Row} from './api';
 import {ChatPage} from './pages/Chat';
@@ -24,7 +24,9 @@ import {ProjectsPage} from './pages/Projects';
 import {ProfilesPage} from './pages/Profiles';
 import {AccountsPage} from './pages/Accounts';
 import {LessonsPage, SchedulesPage, EventsPage, SystemPage} from './pages/Others';
-import {DiscordPage, SkillsPage, UsagePage} from './pages/Harness';
+import {DiscordPage, McpPage, SkillsPage, UsagePage} from './pages/Harness';
+import {BoardPage} from './pages/Board';
+import {MailboxPage} from './pages/Mailbox';
 
 function Login() {
   const [token, setToken] = useState('');
@@ -72,7 +74,7 @@ export function App() {
   const engineOn = Boolean(s?.engine?.running);
   const count = (n: number | undefined) => (n ? <Badge label={String(n)} variant="purple" /> : undefined);
   const nav = (id: string, label: string, icon: typeof QueueListIcon, endContent?: React.ReactNode) => (
-    <SideNavItem key={id} label={label} icon={icon} href={`#/${id}`} isSelected={page === id} endContent={endContent} />
+    <SideNavItem key={id} label={label} icon={icon} href={`#/${id}`} isSelected={page === id || (id === 'chat' && page === 'board')} endContent={endContent} />
   );
 
   return (
@@ -111,9 +113,11 @@ export function App() {
             {nav('profiles', '프로필', UserGroupIcon)}
             {nav('accounts', '계정', KeyIcon, summary?.accounts_blocked ? <Badge label={`막힘 ${summary.accounts_blocked}`} variant="error" /> : undefined)}
             {nav('skills', '스킬', PuzzlePieceIcon)}
+            {nav('mcp', '외부 도구', WrenchScrewdriverIcon)}
             {nav('lessons', '학습', AcademicCapIcon)}
             {nav('schedules', '일정', ClockIcon)}
             {nav('discord', 'Discord', ChatBubbleOvalLeftEllipsisIcon)}
+            {nav('mailbox', '우편함', EnvelopeIcon)}
           </SideNavSection>
           <SideNavSection title="기록">
             {nav('usage', '기능 사용', ChartBarIcon)}
@@ -123,6 +127,8 @@ export function App() {
         </SideNav>
       }>
       {page === 'chat' && <ChatPage sessionId={route[1] ?? null} />}
+      {page === 'board' && <BoardPage spec={route[1] ?? null} />}
+      {page === 'mcp' && <McpPage />}
       {page === 'tasks' && <TasksPage taskId={route[1] ?? null} summary={summary} />}
       {page === 'inbox' && <InboxPage />}
       {page === 'projects' && <ProjectsPage />}
@@ -132,6 +138,7 @@ export function App() {
       {page === 'skills' && <SkillsPage />}
       {page === 'usage' && <UsagePage />}
       {page === 'discord' && <DiscordPage />}
+      {page === 'mailbox' && <MailboxPage />}
       {page === 'schedules' && <SchedulesPage />}
       {page === 'events' && <EventsPage />}
       {page === 'system' && <SystemPage state={s} reload={state.reload} />}

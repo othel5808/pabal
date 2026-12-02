@@ -2,15 +2,27 @@
 // 하네스의 블록 형식을 이 규격의 메시지로 바꿔 보내고, 스트림 조각을 다시 블록으로 모은다.
 import type { Row } from '../../core/db.ts';
 import { ProviderError, type Block, type ModelRequest, type ModelResponse, type Msg, type Provider, type RateLimits, type StopReason } from '../types.ts';
+import { imageLabel, isImageRef, readImageBase64 } from '../../core/attachments.ts';
 
-function toWire(system: string, messages: Msg[]): Row[] {
+/** images=false면 이미지를 자리 표시 글로 바꿔 보낸다(이미지를 받지 못하는 모델). */
+export function toWire(system: string, messages: Msg[], images = true): Row[] {
   const out: Row[] = [{ role: 'system', content: system }];
   for (const m of messages) {
     if (m.role === 'user') {
       const results = m.content.filter((b) => b.type === 'tool_result') as Row[];
       for (const r of results) out.push({ role: 'tool', tool_call_id: r.tool_use_id, content: r.is_error ? `[오류] ${r.content}` : r.content });
       const text = m.content.filter((b) => b.type === 'text').map((b) => (b as Row).text).join('\n');
-      if (text) out.push({ role: 'user', content: text });
+      const imgs = (m.content as Row[]).filter((b) => isImageRef(b));
+      if (imgs.length) {
+        // 이미지가 있으면 내용을 조각 배열로 보낸다(글 + 이미지 주소). 이미지는 보낼 때 파일에서 읽는다.
+        const parts: Row[] = text ? [{ type: 'text', text }] : [];
+        for (const b of imgs) {
+          const data = images ? readImageBase64(b) : null;
+          if (data) parts.push({ type: 'image_url', image_url: { url: `data:${b.media_type};base64,${data}` } });
+          else parts.push({ type: 'text', text: `${imageLabel(b)} (${images ? '파일이 없어져 보내지 못함' : '이 모델은 이미지를 받지 못해 보내지 않음'})` });
+        }
+        out.push({ role: 'user', content: parts });
+      } else if (text) out.push({ role: 'user', content: text });
     } else {
       const text = m.content.filter((b) => b.type === 'text').map((b) => (b as Row).text).join('\n');
       const calls = (m.content.filter((b) => b.type === 'tool_use') as Row[]).map((b) => ({ id: b.id, type: 'function', function: { name: b.name, arguments: JSON.stringify(b.input ?? {}) } }));
@@ -28,24 +40,34 @@ export function openaiProvider(account: Row): Provider {
       if (req.serverTools?.length) throw new ProviderError('bad_request', `계정 "${account.name}"의 공급자에는 내장 웹 검색이 없습니다.`);
       const key = account.key_env ? process.env[account.key_env] : undefined;
       if (account.key_env && !key) throw new ProviderError('auth', `환경 변수 ${account.key_env} 가 비어 있습니다. 계정 "${account.name}"의 키를 이 셸에 설정하세요.`);
-      const body = {
-        model: req.model,
-        messages: toWire(req.system, req.messages),
-        ...(req.tools.length ? { tools: req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.input_schema } })) } : {}),
-        max_tokens: req.maxTokens,
-        stream: true,
-        stream_options: { include_usage: true },
+      const hasImages = req.messages.some((m) => (m.content as Row[]).some((b) => isImageRef(b)));
+      const notes: string[] = [];
+      const post = async (images: boolean): Promise<Response> => {
+        const body = {
+          model: req.model,
+          messages: toWire(req.system, req.messages, images),
+          ...(req.tools.length ? { tools: req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.input_schema } })) } : {}),
+          max_tokens: req.maxTokens,
+          stream: true,
+          stream_options: { include_usage: true },
+        };
+        try {
+          return await fetch(`${base}/chat/completions`, {
+            method: 'POST', signal: req.signal,
+            headers: { 'content-type': 'application/json', ...(key ? { authorization: `Bearer ${key}` } : {}) },
+            body: JSON.stringify(body),
+          });
+        } catch (e) {
+          if ((e as Error).name === 'AbortError') throw e;
+          throw new ProviderError('network', `${base} 에 연결하지 못했습니다: ${(e as Error).message}`);
+        }
       };
-      let res: Response;
-      try {
-        res = await fetch(`${base}/chat/completions`, {
-          method: 'POST', signal: req.signal,
-          headers: { 'content-type': 'application/json', ...(key ? { authorization: `Bearer ${key}` } : {}) },
-          body: JSON.stringify(body),
-        });
-      } catch (e) {
-        if ((e as Error).name === 'AbortError') throw e;
-        throw new ProviderError('network', `${base} 에 연결하지 못했습니다: ${(e as Error).message}`);
+      let res = await post(true);
+      // 이미지를 받지 못하는 모델이면 400으로 거절한다. 대화가 거기서 막히지 않게 이미지를 자리 표시 글로 바꿔 한 번 더 보낸다.
+      if (res.status === 400 && hasImages) {
+        const why = (await res.text().catch(() => '')).slice(0, 200);
+        res = await post(false);
+        if (res.ok) notes.push(`모델 ${req.model}이(가) 이미지를 받지 못해 이미지 없이 보냈습니다${why ? ` (${why.replace(/\s+/g, ' ')})` : ''}`);
       }
       if (!res.ok) {
         const text = (await res.text().catch(() => '')).slice(0, 600);
@@ -137,7 +159,7 @@ export function openaiProvider(account: Row): Provider {
       }
       const hasCalls = content.some((b) => b.type === 'tool_use');
       const stopReason: StopReason = hasCalls ? 'tool_use' : finish === 'length' ? 'max_tokens' : finish === 'content_filter' ? 'refusal' : 'end_turn';
-      return { content, stopReason, model, usage, ...(limits ? { limits } : {}) };
+      return { content, stopReason, model, usage, ...(limits ? { limits } : {}), ...(notes.length ? { notes } : {}) };
     },
   };
 }

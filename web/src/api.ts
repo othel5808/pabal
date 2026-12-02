@@ -66,7 +66,16 @@ export function connectLive(): void {
   source = new EventSource('/api/stream');
   source.onopen = () => liveStore.set('live');
   source.onerror = () => liveStore.set('offline');
-  source.onmessage = () => {
+  source.onmessage = e => {
+    // 어느 대화의 일인지 알면 그 대화만 다시 읽게 알린다(보드의 창들이 남의 일로 다시 읽지 않도록).
+    try {
+      const ev = JSON.parse(e.data);
+      const sid = ev?.data?.session_id;
+      if (typeof sid === 'string') notifySession(sid);
+      else if (/^(inbox|session)\./.test(String(ev?.type))) notifySession(null);
+    } catch {
+      // 모르는 모양의 이벤트는 전체 갱신에만 쓴다
+    }
     if (timer) return;
     timer = setTimeout(() => {
       timer = null;
@@ -74,6 +83,94 @@ export function connectLive(): void {
     }, 250);
   };
 }
+
+// ── 대화 하나를 따라 읽기 ──
+
+const sessionSubs = new Map<string, Set<() => void>>();
+
+/** 그 대화를 보고 있는 화면에 "다시 읽어라"를 알린다. id가 null이면 모두에게. */
+export function notifySession(id: string | null): void {
+  if (id === null) for (const set of sessionSubs.values()) set.forEach(f => f());
+  else sessionSubs.get(id)?.forEach(f => f());
+}
+
+export interface SessionData extends Data<Row> {
+  /** 서버가 그 대화를 거절했다(지워졌거나 없는 대화). 연결 실패와 구분한다. */
+  isMissing: boolean;
+}
+
+/**
+ * 대화 하나의 상세. 그 대화에 일이 있을 때만 다시 읽는다(전체 이벤트마다 읽지 않는다).
+ * 늦게 온 옛 응답은 새 상태를 덮지 않는다.
+ */
+export function useSession(id: string): SessionData {
+  const [state, setState] = useState<{data: Row | undefined; error: string | null; isMissing: boolean}>({data: undefined, error: null, isMissing: false});
+  const seq = useRef(0);
+  const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const load = useCallback(() => {
+    const mine = ++seq.current;
+    api<Row>('GET', `/api/sessions/${encodeURIComponent(id)}`).then(
+      data => mine === seq.current && setState({data, error: null, isMissing: false}),
+      (e: Error) => mine === seq.current && setState(prev => ({data: prev.data, error: e.message, isMissing: e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 401})),
+    );
+  }, [id]);
+  useEffect(() => {
+    load();
+    // 같은 대화의 알림이 몰려 와도 읽기는 한 번으로 모은다.
+    const soon = () => {
+      if (pending.current) return;
+      pending.current = setTimeout(() => {
+        pending.current = null;
+        load();
+      }, 200);
+    };
+    let set = sessionSubs.get(id);
+    if (!set) sessionSubs.set(id, (set = new Set()));
+    set.add(soon);
+    const slow = setInterval(load, 30_000);
+    return () => {
+      set.delete(soon);
+      if (set.size === 0) sessionSubs.delete(id);
+      clearInterval(slow);
+      if (pending.current) clearTimeout(pending.current);
+      pending.current = null;
+    };
+  }, [id, load]);
+  return {...state, reload: load};
+}
+
+// ── 파일 올리기 ──
+
+export interface Uploaded {
+  file: string;
+  name: string;
+  kind: 'image' | 'audio' | 'video' | 'document';
+  media_type: string;
+  bytes: number;
+}
+
+/** 파일 하나를 그 대화의 첨부로 올린다. 본문을 그대로 보낸다(큰 오디오·영상을 글자로 바꾸지 않는다). */
+export async function uploadFile(sessionId: string, file: File): Promise<Uploaded> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/uploads?name=${encodeURIComponent(file.name || '붙여넣은 파일')}`, {
+    method: 'POST',
+    headers: {'content-type': 'application/octet-stream'},
+    body: file,
+    credentials: 'same-origin',
+  });
+  let json: Row = {};
+  try {
+    json = await res.json();
+  } catch {
+    // 본문이 없는 응답
+  }
+  if (!res.ok) {
+    if (res.status === 401) authStore.set(true);
+    throw new ApiError(json.error?.code ?? 'error', json.error?.message ?? `올리지 못했습니다 (HTTP ${res.status})`, res.status);
+  }
+  return json as Uploaded;
+}
+
+export const fmtBytes = (n: number): string => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)}MB` : n >= 1024 ? `${Math.round(n / 1024)}KB` : `${n}B`);
 
 export function reconnectLive(): void {
   source?.close();
@@ -128,6 +225,106 @@ export function useRoute(): string[] {
   return r ? r.split('/') : [];
 }
 
+/** 다른 화면으로 옮긴다. 기록에 한 칸 남는다(뒤로 가기로 돌아온다). */
 export function go(path: string): void {
   window.location.hash = `#/${path}`;
+}
+
+/** 지금 칸의 주소만 고친다(자동 정리처럼 사용자가 한 일이 아닌 고침). 기록을 늘리지 않는다. */
+export function replaceRoute(path: string): void {
+  window.history.replaceState(null, '', `#/${path}`);
+  routeStore.set(readRoute().join('/'));
+}
+
+// ── 대화 보드 ──
+// 보드에 무엇을 올렸는지는 주소가 정본이다(#/board/<id>,<id>). 마지막으로 본 보드만 이 브라우저에 기억해 둔다.
+
+const BOARD_KEY = 'iris.board';
+
+export function lastBoard(): string[] {
+  try {
+    return (localStorage.getItem(BOARD_KEY) ?? '').split(',').filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+export function rememberBoard(ids: string[]): void {
+  try {
+    localStorage.setItem(BOARD_KEY, ids.join(','));
+  } catch {
+    // 저장소를 못 쓰는 브라우저에서는 기억하지 않는다
+  }
+}
+
+export const BOARD_MAX = 9;
+const SESSION_ID = /^s_[0-9a-z]{4,32}$/;
+
+/**
+ * 주소의 보드 조각을 창 목록으로 읽는다. 주소는 밖에서 들어오는 값이다:
+ * 세션 id 모양이 아닌 조각·빈 조각·되풀이된 id·10번째부터는 버리고, 버린 것이 있었는지 알려 준다.
+ */
+export function parseBoard(spec: string | null): {ids: string[]; dropped: number} {
+  const parts = (spec ?? '').split(',').map(x => x.trim());
+  const ids: string[] = [];
+  let dropped = 0;
+  for (const p of parts) {
+    if (!p) continue;
+    if (!SESSION_ID.test(p) || ids.includes(p) || ids.length >= BOARD_MAX) dropped++;
+    else ids.push(p);
+  }
+  return {ids, dropped};
+}
+
+export const boardPath = (ids: string[]): string => (ids.length ? `board/${ids.join(',')}` : 'board');
+
+// 목록에서 끌어다 놓기: Iris 목록에서 시작한 끌기만 받는다(파일 끌어놓기와 섞이지 않게 전용 종류를 쓴다).
+export const ITEM_TYPE = 'application/x-iris-item';
+export interface DragItem {
+  type: 'session' | 'project';
+  id: string;
+}
+
+export function startItemDrag(e: {dataTransfer: DataTransfer | null}, item: DragItem): void {
+  if (!e.dataTransfer) return;
+  e.dataTransfer.setData(ITEM_TYPE, JSON.stringify(item));
+  e.dataTransfer.effectAllowed = 'copy';
+}
+
+export const hasItem = (dt: DataTransfer | null): boolean => Boolean(dt && [...dt.types].includes(ITEM_TYPE));
+export const hasFiles = (dt: DataTransfer | null): boolean => Boolean(dt && [...dt.types].includes('Files'));
+
+export function readItem(dt: DataTransfer | null): DragItem | null {
+  if (!dt) return null;
+  try {
+    const v = JSON.parse(dt.getData(ITEM_TYPE));
+    return (v?.type === 'session' || v?.type === 'project') && typeof v.id === 'string' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 마지막 보드에 대화 하나를 더한 주소 조각을 돌려준다. */
+// 한 대화 보기에서 마지막으로 본 대화. 보드에서 "한 대화"로 돌아갈 때만 쓴다.
+const CHAT_KEY = 'iris.chat';
+
+export function lastChat(): string | null {
+  try {
+    return localStorage.getItem(CHAT_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function rememberChat(id: string): void {
+  try {
+    localStorage.setItem(CHAT_KEY, id);
+  } catch {
+    // 저장소를 못 쓰는 브라우저에서는 기억하지 않는다
+  }
+}
+
+export function addToBoard(id: string, max = 9): string {
+  const ids = lastBoard().filter(x => x !== id);
+  return [...ids.slice(-(max - 1)), id].join(',');
 }

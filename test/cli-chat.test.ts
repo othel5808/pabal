@@ -1,0 +1,337 @@
+// CLI 실행기로 하는 대화: 공식 CLI(claude · codex)가 루프를 돌리고 Iris가 바깥(계정·지침·기록·검증·사용량)을 맡는다.
+// 실제 CLI 대신, 받은 인자와 입력을 적어 두고 정해 둔 이벤트를 내보내는 대역 스크립트를 PATH 앞에 둔다.
+import { test } from 'node:test';
+import { saveImage } from '../src/core/attachments.ts';
+import assert from 'node:assert/strict';
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmp, world, type World } from './helpers.ts';
+import type { Row } from '../src/core/db.ts';
+import { addAccount, addProfile, listAccounts, updateProfile } from '../src/core/config.ts';
+import { createSession, enqueueTurn, allMessages, getSession } from '../src/core/sessions.ts';
+import { addLesson, listInbox } from '../src/core/tasks.ts';
+import { recentJournal } from '../src/core/learning.ts';
+import { accountUsage } from '../src/core/usage.ts';
+import { listEvents } from '../src/core/events.ts';
+import { SessionRunner } from '../src/agent/runner.ts';
+import { spawn } from 'node:child_process';
+import { resolveInbox } from '../src/core/tasks.ts';
+import { classifyCliTool, decideCliTool, irisCliToolNames } from '../src/agent/cli-approve.ts';
+
+const STUB = `#!/bin/sh
+# 대역 CLI: 인자·입력·환경을 적고, 정해 둔 동작과 출력을 낸다.
+d=$(dirname "$0"); me=$(basename "$0")
+n=$(cat "$d/$me.n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$d/$me.n"
+printf '%s\\n' "$@" > "$d/$me.args.$n"
+cat > "$d/$me.stdin.$n"
+echo "\${CLAUDE_CONFIG_DIR}\${CODEX_HOME}" > "$d/$me.env.$n"
+[ -f "$d/$me.do.$n" ] && sh "$d/$me.do.$n"
+[ -f "$d/$me.out.$n" ] && cat "$d/$me.out.$n"
+exit $(cat "$d/$me.exit.$n" 2>/dev/null || echo 0)
+`;
+
+interface H extends World { bin: string; runner: SessionRunner; plan: (cli: string, n: number, step: { events?: Row[]; do?: string; exit?: number }) => void; read: (cli: string, what: string, n: number) => string; until: (cond: () => boolean) => Promise<void>; settle: () => Promise<void>; restore: () => void }
+
+function setup(project: Row = { verify: [] }): H {
+  const w = world(project);
+  const bin = tmp('bin');
+  for (const cli of ['claude', 'codex']) {
+    writeFileSync(join(bin, cli), STUB);
+    chmodSync(join(bin, cli), 0o755);
+  }
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  const runner = new SessionRunner(w.db, { owner: 'test', backoff: [1, 1, 1] });
+  const until = async (cond: () => boolean) => {
+    const end = Date.now() + 10_000;
+    while (!cond()) {
+      if (Date.now() > end) throw new Error('조건이 충족되지 않음(시간 초과)');
+      runner.tick();
+      await new Promise((r) => setTimeout(r, 15));
+    }
+  };
+  return {
+    ...w, bin, runner, until,
+    plan: (cli, n, step) => {
+      if (step.events) writeFileSync(join(bin, `${cli}.out.${n}`), `${step.events.map((e) => JSON.stringify(e)).join('\n')}\n`);
+      if (step.do) writeFileSync(join(bin, `${cli}.do.${n}`), step.do);
+      if (step.exit) writeFileSync(join(bin, `${cli}.exit.${n}`), String(step.exit));
+    },
+    read: (cli, what, n) => (existsSync(join(bin, `${cli}.${what}.${n}`)) ? readFileSync(join(bin, `${cli}.${what}.${n}`), 'utf8') : ''),
+    settle: () => until(() => runner.active.size === 0 && w.db.get<{ n: number }>("SELECT count(*) AS n FROM turns WHERE status IN ('queued','running')")!.n === 0),
+    restore: () => { process.env.PATH = path; for (const ac of runner.active.values()) ac.abort(); w.cleanup(); },
+  };
+}
+
+const result = (text: string, session = 'cs-1', extra: Row = {}) => ({ type: 'result', subtype: 'success', is_error: false, result: text, session_id: session, total_cost_usd: 0.012, usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 900, cache_creation_input_tokens: 0 }, ...extra });
+
+test('Claude CLI 대화: CLI가 루프를 돌리고, Iris는 지침을 붙이고 기록을 남기고 끝난 뒤 검증을 직접 돌려 실패하면 돌려보낸다', async () => {
+  const h = setup({ verify: ['test -f ok.txt'] });
+  try {
+    const prof = addProfile(h.db, { name: 'max', runner: 'claude', permission_mode: 'auto', instructions: '변경은 최소로.' }, 't');
+    addLesson(h.db, { scope: 'project', project: 'demo', text: '파일을 추가할 때는 ok.txt도 함께 둔다', source: 't' }, 't');
+    h.plan('claude', 1, {
+      do: 'echo 1 > a.txt',
+      events: [
+        { type: 'system', subtype: 'init', session_id: 'cs-1' },
+        { type: 'assistant', message: { model: 'claude-opus-5-5', content: [{ type: 'text', text: '만들겠습니다.' }, { type: 'tool_use', id: 'tu1', name: 'Write', input: { file_path: 'a.txt', content: '1' } }] } },
+        { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'File created' }] } },
+        result('a.txt를 만들었고 검증도 통과했습니다.'),
+      ],
+    });
+    h.plan('claude', 2, { do: 'echo 1 > ok.txt', events: [{ type: 'assistant', message: { model: 'claude-opus-5-5', content: [{ type: 'text', text: 'ok.txt를 추가했습니다.' }] } }, result('ok.txt를 추가했습니다.')] });
+
+    const s = createSession(h.db, { profile: prof.id, project: 'demo' }, 'user:test');
+    const turn = enqueueTurn(h.db, s.id, 'a.txt를 만들어줘', 'user:test');
+    await h.settle();
+
+    // 첫 호출: 새 대화, Iris의 승인 방식이 CLI 권한으로 번역되고, 지침(역할·교훈·검증 안내)이 붙는다. push 통로는 막는다.
+    const a1 = h.read('claude', 'args', 1).split('\n');
+    assert.ok(!a1.includes('--resume'));
+    // 승인 방식이 무엇이든 CLI의 권한은 "기본"으로 두고, 승인이 필요한 호출을 Iris의 승인 도구에 묻게 한다. 미리 허용하는 도구 목록을 주지 않는다.
+    assert.equal(a1[a1.indexOf('--permission-mode') + 1], 'default');
+    assert.equal(a1[a1.indexOf('--permission-prompt-tool') + 1], 'mcp__iris__approve');
+    assert.ok(!a1.includes('bypassPermissions') && !a1.includes('--dangerously-skip-permissions'), '권한 검사를 끄거나 건너뛰지 않는다');
+    // 미리 허용하는 것은 하네스 자신의 도구(할 일 목록 등)뿐이다. 쓰기·실행 도구는 하나도 미리 허용하지 않는다.
+    assert.deepEqual(a1.slice(a1.indexOf('--allowedTools') + 1, a1.indexOf('--disallowedTools')), irisCliToolNames());
+    assert.ok(irisCliToolNames().every((n) => n.startsWith('mcp__iris__')) && !irisCliToolNames().includes('mcp__iris__approve'));
+    const mcp = JSON.parse(a1[a1.indexOf('--mcp-config') + 1]!).mcpServers.iris;
+    assert.deepEqual(mcp.args.slice(1), ['mcp-approve', '--session', s.id]);
+    assert.equal(mcp.env.IRIS_HOME, h.db.home);
+    assert.ok(a1.includes('Bash(git push:*)'));
+    const sys = h.read('claude', 'args', 1);
+    assert.match(sys, /변경은 최소로\.[\s\S]*ok\.txt도 함께 둔다/);
+    assert.match(sys, /하네스가 검증 명령\(`test -f ok\.txt`\)을 직접 돌린다/);
+    assert.equal(h.read('claude', 'stdin', 1), 'a.txt를 만들어줘');
+
+    // 자기보고("통과했습니다")와 무관하게 하네스가 검증을 돌렸고, 실패해서 같은 CLI 대화로 돌려보냈다
+    const a2 = h.read('claude', 'args', 2).split('\n');
+    assert.equal(a2[a2.indexOf('--resume') + 1], 'cs-1', 'CLI의 대화를 이어 간다');
+    assert.match(h.read('claude', 'stdin', 2), /검증 명령을 직접 돌렸고 실패[\s\S]*test -f ok\.txt/);
+    assert.deepEqual(h.db.all("SELECT passed FROM evidence WHERE session_id = ? AND kind = 'chat_verify' ORDER BY created_at", s.id).map((e) => e.passed), [0, 1]);
+    assert.equal(h.db.get('SELECT status FROM turns WHERE id = ?', turn.id)!.status, 'done');
+
+    // 기록: CLI가 한 일이 Iris의 대화 기록에 블록으로 남는다
+    const kinds = allMessages(h.db, s.id).map((m) => `${m.role}:${(m.content as Row[]).map((b) => b.type).join('+')}${m.kind === 'harness' ? '(하네스)' : ''}`);
+    assert.deepEqual(kinds, ['user:text', 'assistant:text+tool_use', 'user:tool_result', 'user:text(하네스)', 'assistant:text']);
+    const st = getSession(h.db, s.id);
+    assert.deepEqual(st.state.cli_session, { runner: 'claude', id: 'cs-1' });
+    assert.equal(st.state.last_verify.passed, true);
+    assert.equal(st.status, 'idle');
+    const j = recentJournal(h.db, h.project.id, null);
+    assert.deepEqual([j.length, j[0]!.outcome, j[0]!.files.sort().join(',')], [1, '완료·검증 통과', 'a.txt,ok.txt']);
+    // 사용량: 계정이 없는 프로필(CLI 기본 로그인)도 호출과 토큰이 남는다
+    const calls = h.db.all('SELECT model, input, output, cache_read, ok FROM model_calls WHERE session_id = ? ORDER BY id', s.id);
+    assert.deepEqual(calls.map((c) => [c.model, c.input, c.output, c.cache_read, c.ok]), [['claude-opus-5-5', 100, 20, 900, 1], ['claude-opus-5-5', 100, 20, 900, 1]]);
+    assert.equal(h.db.get<{ n: number }>('SELECT count(*) AS n FROM lesson_uses WHERE session_id = ?', s.id)!.n, 1, '어느 교훈이 들어갔는지 남는다');
+
+    // 다음 요청은 같은 CLI 대화를 이어 가고, 승인 방식을 계획으로 바꾸면 읽기 전용으로 넘어간다
+    h.db.run("UPDATE sessions SET permission_mode = 'plan' WHERE id = ?", s.id);
+    h.plan('claude', 3, { events: [result('파일은 두 개입니다.')] });
+    enqueueTurn(h.db, s.id, '파일이 몇 개야?', 'user:test');
+    await h.settle();
+    const a3 = h.read('claude', 'args', 3).split('\n');
+    assert.deepEqual([a3[a3.indexOf('--resume') + 1], a3[a3.indexOf('--permission-mode') + 1]], ['cs-1', 'plan']);
+    assert.ok(!a3.includes('--permission-prompt-tool'), '계획 방식은 읽기만이라 물을 일이 없다');
+  } finally {
+    h.restore();
+  }
+});
+
+test('Claude CLI 대화: 로그인이 풀렸으면 계정을 막고 재로그인을 요청하며, 대체 계정이 있으면 그쪽으로 옮긴다. 계정이 없으면 어떻게 로그인하는지 알려 준다', async () => {
+  const h = setup();
+  try {
+    const { account: a } = addAccount(h.db, { name: 'max-1', runner: 'claude', config_dir: join(h.bin, 'cfg1') }, 't');
+    const { account: b } = addAccount(h.db, { name: 'max-2', runner: 'claude', config_dir: join(h.bin, 'cfg2') }, 't');
+    const prof = addProfile(h.db, { name: 'max', runner: 'claude', account: a.id, fallback_accounts: [b.id] }, 't');
+    h.plan('claude', 1, { exit: 1, events: [{ type: 'result', subtype: 'error', is_error: true, result: 'Invalid API key · Please run /login', session_id: 'x' }] });
+    h.plan('claude', 2, { events: [result('안녕하세요.', 'cs-2')] });
+    const s = createSession(h.db, { profile: prof.id, project: 'demo' }, 'user:test');
+    const turn = enqueueTurn(h.db, s.id, '안녕', 'user:test');
+    await h.settle();
+    assert.equal(h.db.get('SELECT status FROM turns WHERE id = ?', turn.id)!.status, 'done');
+    assert.deepEqual([h.read('claude', 'env', 1).trim(), h.read('claude', 'env', 2).trim()], [join(h.bin, 'cfg1'), join(h.bin, 'cfg2')], '계정마다 그 계정의 로그인 폴더로 CLI를 띄운다');
+    assert.equal(listAccounts(h.db).find((x) => x.id === a.id)!.states[0]!.status, 'auth_blocked');
+    const item = listInbox(h.db)[0]!;
+    assert.equal(item.kind, 'account_auth');
+    assert.match(item.body, /CLAUDE_CONFIG_DIR=.*cfg1.* claude {2}→ {2}\/login/);
+    assert.ok(listEvents(h.db).some((e) => e.type === 'account.moved'));
+    assert.deepEqual(accountUsage(h.db).filter((u) => u.name.startsWith('max')).map((u) => [u.name, u.today.calls, u.failed_today]), [['max-1', 0, 1], ['max-2', 1, 0]]);
+
+    // 계정을 등록하지 않은 프로필(CLI 기본 로그인): 실패 이유와 로그인 방법을 그대로 알려 준다
+    const bare = addProfile(h.db, { name: 'bare', runner: 'claude' }, 't');
+    h.plan('claude', 3, { exit: 1, events: [{ type: 'result', is_error: true, result: 'Not logged in · Please run /login' }] });
+    const s2 = createSession(h.db, { profile: bare.id, project: 'demo' }, 'user:test');
+    const t2 = enqueueTurn(h.db, s2.id, '안녕', 'user:test');
+    await h.until(() => h.db.get('SELECT status FROM turns WHERE id = ?', t2.id)!.status === 'failed');
+    assert.match(h.db.get('SELECT error FROM turns WHERE id = ?', t2.id)!.error, /claude CLI가 로그인돼 있지 않습니다[\s\S]*claude {2}→ {2}\/login/);
+
+    // 대체 계정도 없이 막히면 실패가 아니라 기다린다
+    updateProfile(h.db, prof.id, { fallback_accounts: [] }, 't');
+    const t3 = enqueueTurn(h.db, s.id, '또', 'user:test');
+    await h.until(() => h.db.get('SELECT status FROM turns WHERE id = ?', t3.id)!.status === 'waiting');
+    assert.match(h.db.get('SELECT status_reason FROM sessions WHERE id = ?', s.id)!.status_reason, /max-1: 인증 막힘/);
+  } finally {
+    h.restore();
+  }
+});
+
+test('Codex CLI 대화: 지침은 첫 지시 앞에 붙이고, 명령 실행과 답을 기록하며, 다음 요청은 같은 스레드를 이어 간다', async () => {
+  const h = setup();
+  try {
+    const { account } = addAccount(h.db, { name: 'chatgpt', runner: 'codex' }, 't');
+    const prof = addProfile(h.db, { name: 'gpt', runner: 'codex', account: account.id, model: 'gpt-x', permission_mode: 'edit' }, 't');
+    h.plan('codex', 1, {
+      events: [
+        { type: 'thread.started', thread_id: 'th-9' }, { type: 'turn.started' },
+        { type: 'error', message: 'Reconnecting... 1/5' },
+        { type: 'item.completed', item: { id: 'i0', type: 'reasoning', text: '생각' } },
+        { type: 'item.completed', item: { id: 'i1', type: 'command_execution', command: 'ls', aggregated_output: 'README.md\n', exit_code: 0, status: 'completed' } },
+        { type: 'item.completed', item: { id: 'i2', type: 'agent_message', text: 'README.md 하나가 있습니다.' } },
+        { type: 'turn.completed', usage: { input_tokens: 5000, cached_input_tokens: 4000, output_tokens: 60 } },
+      ],
+    });
+    h.plan('codex', 2, { events: [{ type: 'item.completed', item: { id: 'i3', type: 'agent_message', text: '네.' } }, { type: 'turn.completed', usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 1 } }] });
+    const s = createSession(h.db, { profile: prof.id, project: 'demo' }, 'user:test');
+    enqueueTurn(h.db, s.id, '파일 목록 알려줘', 'user:test');
+    await h.settle();
+    const a1 = h.read('codex', 'args', 1).split('\n');
+    assert.deepEqual(a1.slice(0, 3), ['exec', '-C', h.repo]);
+    assert.ok(a1.includes('--json') && a1.includes('sandbox_mode="workspace-write"') && a1[a1.indexOf('-m') + 1] === 'gpt-x');
+    assert.ok(!a1.some((x) => x.includes('dangerously')));
+    assert.ok(a1.some((x) => x.startsWith('mcp_servers.iris.command=')) && a1.some((x) => x.startsWith('mcp_servers.iris.args=') && x.includes('--tools-only') && x.includes(s.id)) && a1.some((x) => x.startsWith('mcp_servers.iris.env={IRIS_HOME=')), '하네스 도구 서버를 붙인다(승인 도구는 빼고)');
+    assert.match(h.read('codex', 'stdin', 1), /^\[Iris 하네스의 지침[\s\S]*---\n\n파일 목록 알려줘$/);
+    const blocks = allMessages(h.db, s.id).flatMap((m) => (m.content as Row[]).map((b) => `${m.role}:${b.type}`));
+    assert.deepEqual(blocks, ['user:text', 'assistant:tool_use', 'user:tool_result', 'assistant:text'], '재접속 알림과 생각은 기록하지 않는다');
+    assert.deepEqual(accountUsage(h.db).find((u) => u.name === 'chatgpt')!.today, { calls: 1, input: 1000, output: 60, cache_read: 4000, cache_write: 0, tokens: 5060, cost: null }, '캐시에서 읽은 입력은 따로 센다');
+
+    // 붙인 이미지는 -i 로 직접 넘긴다
+    const img = saveImage(h.db.home, s.id, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64'), 'a.png');
+    enqueueTurn(h.db, s.id, '고마워', 'user:test', [img]);
+    await h.settle();
+    const a2 = h.read('codex', 'args', 2).split('\n');
+    assert.deepEqual(a2.slice(0, 5), ['exec', 'resume', 'th-9', '-i', img.path]);
+    assert.equal(h.read('codex', 'stdin', 2), '고마워', '지침은 대화를 시작할 때 한 번만 붙인다');
+
+    // 대화가 되는 실행기는 native · claude · codex 뿐이다
+    const sh = addProfile(h.db, { name: 'sh', runner: 'fake' }, 't');
+    assert.throws(() => createSession(h.db, { profile: sh.id, project: 'demo' }, 't'), /native · claude · codex/);
+  } finally {
+    h.restore();
+  }
+});
+
+test('CLI 승인 다리: Claude Code의 도구 호출을 하네스 본체와 같은 규칙으로 판정하고, 물어야 하면 확인함에서 답을 기다린다', async () => {
+  const h = setup();
+  try {
+    const prof = addProfile(h.db, { name: 'max', runner: 'claude', permission_mode: 'edit' }, 't');
+    const s = createSession(h.db, { profile: prof.id, project: 'demo' }, 'user:test');
+    const cwd = h.repo;
+    assert.deepEqual([classifyCliTool('Bash', { command: 'git status' }, cwd).kind, classifyCliTool('Bash', { command: 'npm test' }, cwd).kind, classifyCliTool('Bash', { command: 'git push origin main' }, cwd).kind, classifyCliTool('Bash', { command: 'rm -rf build' }, cwd).kind], ['read', 'exec', 'external', 'destructive']);
+    assert.deepEqual([classifyCliTool('Edit', { file_path: 'a.ts' }, cwd).kind, classifyCliTool('Write', { file_path: '/etc/hosts' }, cwd).outside, classifyCliTool('WebFetch', { url: 'https://x' }, cwd).kind, classifyCliTool('mcp__x__y', {}, cwd).kind], ['write', '/etc/hosts', 'network', 'exec']);
+
+    const quick = (tool: string, input: Row, id: string) => decideCliTool(h.db, s.id, tool, input, id, { pollMs: 5 });
+    // 수정 자동: 파일 수정과 읽기 전용 명령은 묻지 않는다
+    assert.deepEqual(await quick('Edit', { file_path: 'a.ts', old_string: 'x', new_string: 'y' }, 't1'), { behavior: 'allow', updatedInput: { file_path: 'a.ts', old_string: 'x', new_string: 'y' } });
+    assert.equal((await quick('Bash', { command: 'git status' }, 't2')).behavior, 'allow');
+    assert.equal(listInbox(h.db).length, 0);
+
+    // 명령 실행은 묻는다: 확인함에 올라가고, 답할 때까지 기다린다
+    let done: Row | null = null;
+    const pending = quick('Bash', { command: 'npm test' }, 't3').then((d) => (done = d));
+    await h.until(() => listInbox(h.db).length === 1);
+    assert.equal(done, null);
+    const item = listInbox(h.db)[0]!;
+    assert.deepEqual([item.kind, item.session_id], ['tool_approval', s.id]);
+    assert.match(item.body, /명령을 실행합니다[\s\S]*\$ npm test/);
+    assert.equal(getSession(h.db, s.id).status, 'waiting_approval');
+    resolveInbox(h.db, item.id, 'allow_always', undefined, 'user:discord:1');
+    await pending;
+    assert.equal(done!.behavior, 'allow');
+    assert.equal((await quick('Bash', { command: 'npm run build' }, 't4')).behavior, 'allow', '"이 세션에서 계속 허용"은 같은 종류의 다음 호출에 적용된다');
+
+    // 외부 공개는 계속 허용과 무관하게 다시 묻고, 거부하면 이유가 CLI에게 간다
+    const p2 = quick('Bash', { command: 'git push origin main' }, 't5');
+    await h.until(() => listInbox(h.db).length === 1);
+    assert.match(listInbox(h.db)[0]!.body, /외부에 공개/);
+    resolveInbox(h.db, listInbox(h.db)[0]!.id, 'deny', '지금은 안 돼', 'user:web');
+    assert.deepEqual(await p2, { behavior: 'deny', message: '사용자가 거부했습니다: 지금은 안 돼. 다른 방법을 찾거나, 왜 필요한지 설명하고 사용자의 지시를 기다리세요.' });
+
+    // 하네스 데이터 폴더는 어느 방식에서도 막힌다. 계획 방식은 쓰기를 묻지 않고 막는다
+    assert.match(((await quick('Read', { file_path: join(h.db.home, 'iris.db') }, 't6')) as Row).message, /데이터 폴더는 에이전트가/);
+    h.db.run("UPDATE sessions SET permission_mode = 'plan' WHERE id = ?", s.id);
+    assert.match(((await quick('Write', { file_path: 'b.ts', content: 'x' }, 't7')) as Row).message, /계획 모드/);
+    assert.equal(listInbox(h.db).length, 0);
+    assert.deepEqual(h.db.all("SELECT tool, outcome FROM tool_calls WHERE session_id = ? ORDER BY id", s.id).map((r) => `${r.tool}:${r.outcome}`), ['cli:Edit:ok', 'cli:Bash:ok', 'cli:Bash:ok', 'cli:Bash:ok', 'cli:Bash:denied', 'cli:Read:denied', 'cli:Write:denied'], '기능 사용 집계에 잡힌다');
+  } finally {
+    h.restore();
+  }
+});
+
+test('CLI 승인 다리: MCP 서버로 떠서 초기화·도구 목록·호출에 답하고, 결과를 글 블록 하나의 JSON으로 돌려준다', async () => {
+  const h = setup();
+  try {
+    const prof = addProfile(h.db, { name: 'max', runner: 'claude', permission_mode: 'ask' }, 't');
+    const s = createSession(h.db, { profile: prof.id, project: 'demo' }, 'user:test');
+    const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(import.meta.dirname, '..', 'bin', 'iris.mjs'), 'mcp-approve', '--session', s.id], { env: { ...process.env, IRIS_HOME: h.db.home }, stdio: ['pipe', 'pipe', 'pipe'] });
+    const got: Row[] = [];
+    let buf = '';
+    child.stdout.on('data', (d) => {
+      buf += d;
+      for (let i = buf.indexOf('\n'); i >= 0; i = buf.indexOf('\n')) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        if (line.trim()) got.push(JSON.parse(line));
+      }
+    });
+    const send = (m: Row) => child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`);
+    const reply = async (id: number) => { await h.until(() => got.some((g) => g.id === id)); return got.find((g) => g.id === id)!; };
+    send({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: 'x' } } });
+    const init = await reply(1);
+    assert.deepEqual([init.result.protocolVersion, init.result.serverInfo.name, Object.keys(init.result.capabilities)], ['2025-06-18', 'iris', ['tools']]);
+    send({ method: 'notifications/initialized' });
+    send({ id: 2, method: 'tools/list' });
+    assert.deepEqual((await reply(2)).result.tools.map((t: Row) => t.name), ['approve', 'todo', 'recall', 'remember', 'request_review', 'propose_task', 'propose_schedule', 'handoff', 'mail'], 'Claude Code에서는 mcp__iris__<이름>이 된다');
+
+    // 읽기 전용 명령은 바로 허용
+    send({ id: 3, method: 'tools/call', params: { name: 'approve', arguments: { tool_name: 'Bash', input: { command: 'ls -la' }, tool_use_id: 'toolu_a' } } });
+    const r3 = (await reply(3)).result;
+    assert.deepEqual(Object.keys(r3), ['content'], '구조화 결과를 따로 붙이지 않는다');
+    assert.deepEqual(r3.content.map((c: Row) => c.type), ['text']);
+    assert.deepEqual(JSON.parse(r3.content[0].text), { behavior: 'allow', updatedInput: { command: 'ls -la' } });
+
+    // 쓰기는 묻는다(묻기 방식): 다른 프로세스(웹·CLI·Discord)가 확인함에 답하면 그 답이 돌아간다
+    send({ id: 4, method: 'tools/call', params: { name: 'approve', arguments: { tool_name: 'Write', input: { file_path: 'x.txt', content: 'hi' }, tool_use_id: 'toolu_b' } } });
+    await h.until(() => listInbox(h.db).length === 1);
+    assert.equal(got.some((g) => g.id === 4), false, '답이 올 때까지 기다린다');
+    resolveInbox(h.db, listInbox(h.db)[0]!.id, 'deny', undefined, 'user:web');
+    assert.deepEqual(JSON.parse((await reply(4)).result.content[0].text).behavior, 'deny');
+
+    send({ id: 5, method: 'tools/call', params: { name: 'nope', arguments: {} } });
+    assert.equal((await reply(5)).error.code, -32602);
+
+    // 하네스 도구: CLI 안의 모델이 할 일 목록·기억·일정 제안을 쓰면 하네스 본체의 대화와 같은 곳에 남는다
+    send({ id: 6, method: 'tools/call', params: { name: 'todo', arguments: { items: [{ text: '설계', status: 'done' }, { text: '구현', status: 'doing' }] } } });
+    assert.match((await reply(6)).result.content[0].text, /완료 1\/2.*다음: 구현/);
+    assert.deepEqual(getSession(h.db, s.id).state.todo, [{ text: '설계', status: 'done' }, { text: '구현', status: 'doing' }]);
+    send({ id: 7, method: 'tools/call', params: { name: 'remember', arguments: { text: '배포 전에는 반드시 마이그레이션을 먼저 돌린다', kind: 'rule' } } });
+    assert.match((await reply(7)).result.content[0].text, /저장했습니다/);
+    assert.equal(h.db.get<{ n: number }>("SELECT count(*) AS n FROM lessons WHERE text LIKE '%마이그레이션%' AND origin_session_id = ?", s.id)!.n, 1);
+    send({ id: 8, method: 'tools/call', params: { name: 'propose_schedule', arguments: { name: '아침 점검', cron: '0 9 * * 1-5', title: '의존성 점검', body: '오래된 의존성을 찾아 보고한다.' } } });
+    assert.match((await reply(8)).result.content[0].text, /일정 제안을 올렸습니다/);
+    const prop = listInbox(h.db).find((i) => i.kind === 'schedule_proposal')!;
+    assert.equal(prop.session_id, s.id);
+    // 틀린 주기 식은 사용자에게 올리기 전에 오류로 돌려보낸다
+    send({ id: 9, method: 'tools/call', params: { name: 'propose_schedule', arguments: { name: '엉터리', cron: '매일 아침', title: 't', body: 'b' } } });
+    assert.equal((await reply(9)).result.isError, true);
+    // 승인하면 일정이 실제로 생긴다
+    resolveInbox(h.db, prop.id, 'approve', undefined, 'user:web');
+    assert.deepEqual(h.db.all('SELECT name, cron, title FROM schedules').map((r) => ({ ...r })), [{ name: '아침 점검', cron: '0 9 * * 1-5', title: '의존성 점검' }]);
+    // 기능 사용 집계에는 하네스 본체와 같은 이름으로 남는다
+    assert.deepEqual(h.db.all<{ tool: string }>("SELECT tool FROM tool_calls WHERE session_id = ? AND tool NOT LIKE 'cli:%' AND outcome = 'ok' ORDER BY id", s.id).map((r) => r.tool), ['todo', 'remember', 'propose_schedule']);
+    child.stdin.end();
+    await new Promise((r) => child.once('exit', r));
+  } finally {
+    h.restore();
+  }
+});

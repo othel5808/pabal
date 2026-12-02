@@ -18,6 +18,7 @@ const RUNNER_HINT: Record<string, string> = {
   native: '하네스 본체가 모델 API를 직접 부릅니다(대화·도구·승인·압축을 Iris가 맡음). Anthropic API 또는 OpenAI 호환 주소(OpenAI·Ollama·OpenRouter 등).',
   claude: 'Claude Code CLI의 로그인을 씁니다. 여러 계정을 쓰려면 계정마다 설정 폴더(CLAUDE_CONFIG_DIR)를 따로 지정합니다.',
   codex: 'Codex CLI의 로그인을 씁니다. 여러 계정을 쓰려면 계정마다 설정 폴더(CODEX_HOME)를 따로 지정합니다.',
+  agy: 'Antigravity CLI(agy)의 로그인을 씁니다(Google 구독). 계정별 로그인 폴더는 지원하지 않아 CLI의 기본 로그인 하나를 씁니다.',
   shell: '직접 지정한 셸 명령을 작업자로 씁니다. 프롬프트는 표준 입력과 IRIS_PROMPT_FILE로 넘어갑니다.',
   fake: '시험·시연용. 작업 본문의 대본대로 움직이며 외부 호출이 없습니다.',
 };
@@ -25,6 +26,7 @@ const RUNNER_HINT: Record<string, string> = {
 function loginHint(a: Row): string | null {
   if (a.runner === 'claude') return `${a.config_dir ? `CLAUDE_CONFIG_DIR="${a.config_dir}" ` : ''}claude  →  /login`;
   if (a.runner === 'codex') return `${a.config_dir ? `CODEX_HOME="${a.config_dir}" ` : ''}codex login`;
+  if (a.runner === 'agy') return 'agy  (터미널에서 한 번 실행해 로그인)';
   return null;
 }
 
@@ -112,7 +114,10 @@ export function AccountsPage() {
   const usage = useData<Row[]>('/api/accounts/usage');
   const tok = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
   const period = (u: Row, p: Row, runs?: Row) =>
-    u.runner === 'native' ? `${p.calls}회 · ${tok(p.tokens)}${p.cost != null ? ` · $${p.cost.toFixed(2)}` : ''}` : runs ? `실행 ${runs.n}건${runs.cost != null ? ` · $${runs.cost.toFixed(2)}` : ''}` : '-';
+    u.runner === 'native'
+      ? `${p.calls}회 · ${tok(p.tokens)}${p.cost != null ? ` · $${p.cost.toFixed(2)}` : ''}`
+      // 구독 계정(claude·codex CLI)은 대화와 작업 실행이 따로 쌓인다 — 둘 다 보여 준다.
+      : [`대화 ${p.calls}회 · ${tok(p.tokens)}`, runs?.n ? `작업 ${runs.n}건${runs.cost != null ? ` · $${runs.cost.toFixed(2)}` : ''}` : ''].filter(Boolean).join(' + ');
   const usageColumns: TableColumn<Row>[] = [
     {key: 'name', header: '계정', renderCell: u => <Text weight="semibold">{u.name}</Text>},
     {key: 'today', header: '오늘', renderCell: u => (

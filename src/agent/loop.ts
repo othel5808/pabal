@@ -10,7 +10,7 @@ import type { Db, Row } from '../core/db.ts';
 import { now, sha256, tail } from '../core/util.ts';
 import { emit } from '../core/events.ts';
 import { activeMessages, addMessage, getSession, patchSession, setSessionStatus, createSession } from '../core/sessions.ts';
-import { addEvidence, addInbox, addLesson } from '../core/tasks.ts';
+import { addEvidence, addInbox } from '../core/tasks.ts';
 import { getSettings } from '../core/settings.ts';
 import { recordHarness, recordToolCall } from '../core/usage.ts';
 import { addJournal, appliedLessons, applyReflection, hasSignal, looksLikeCorrection, noteRecurrence, parseReflection, recordApplied, reflectPrompt, REFLECT_SYSTEM, type Signals } from '../core/learning.ts';
@@ -19,13 +19,19 @@ import { workerEnv } from '../engine/guard.ts';
 import { parseVerdict } from '../engine/prompt.ts';
 import { ProviderError, isToolUse, textOf, type Block, type ModelRequest, type ModelResponse, type Msg, type ToolResultBlock, type ToolUseBlock } from './types.ts';
 import { insideHome, validateInput, type Tool, type ToolContext } from './tools.ts';
+import { generateMedia } from './media.ts';
 import { ALL_TOOLS } from './toolset.ts';
+import { effectiveMode, requestHandoff, runningOrigin } from '../core/handoff.ts';
+import { requestMail } from '../gateway/mailbox.ts';
 import { allowKey, decide } from './permissions.ts';
 import { readSkill, writePendingSkill } from './skills.ts';
 import { buildSystem, peersOf, reviewerFor, turnHints } from './system.ts';
-import { renderRecall, searchHistory } from './recall.ts';
 import { anthropicSearchTool, fromProviderSearch, looksSecret, renderSearch, searxng } from './websearch.ts';
 import { procStatus, startProc, stopProc } from './procs.ts';
+import { mcpHub } from './mcp.ts';
+import { MAX_IMAGES_PER_TURN, attachmentNote, imageLabel, insideUploads, isImageRef, kindOf, toFileMeta, toImageRef, type Attachment, type ImageRef } from '../core/attachments.ts';
+import { proposeSchedule, proposeTask, recallHistory, rememberLesson, saveTodo, type TodoItem } from './harness-ops.ts';
+import { fmtTime } from '../core/util.ts';
 
 export type LoopEvent =
   | { type: 'text'; delta: string }
@@ -35,7 +41,7 @@ export type LoopEvent =
   | { type: 'todo'; items: TodoItem[] }
   | { type: 'status'; text: string };
 
-export interface TodoItem { text: string; status: 'pending' | 'doing' | 'done' | 'blocked' }
+export type { TodoItem } from './harness-ops.ts';
 
 export type ApprovalChoice = 'allow' | 'allow_always' | 'deny';
 
@@ -76,7 +82,7 @@ const PROPOSAL_BUDGET = 3;
 const SEARCH_BUDGET = 10;
 const VERIFY_ROUNDS = 2;
 /** 검토자 세션이 쓸 수 있는 도구(읽기만). */
-const REVIEW_TOOLS = new Set(['read_file', 'list_files', 'search', 'bash', 'web_fetch']);
+const REVIEW_TOOLS = new Set(['read_file', 'list_files', 'search', 'bash', 'web_fetch', 'view_image']);
 /** 한 메시지에 여러 번 나오면 동시에 돌리는 도구. */
 const PARALLEL = new Set(['delegate', 'request_review']);
 
@@ -140,7 +146,7 @@ function danglingToolUses(rows: Row[]): ToolUseBlock[] {
   return (last.content as Block[]).filter(isToolUse);
 }
 
-export async function runTurn(deps: LoopDeps, sessionId: string, input: string | null): Promise<TurnResult> {
+export async function runTurn(deps: LoopDeps, sessionId: string, input: string | null, attachments: Attachment[] = []): Promise<TurnResult> {
   const { db } = deps;
   const depth = deps.depth ?? 0;
   let session = getSession(db, sessionId);
@@ -148,20 +154,27 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
   const project = (session.project_id ? db.get('SELECT * FROM projects WHERE id = ?', session.project_id) : null) ?? null;
   if (!session.system) {
     // 시스템 프롬프트는 세션을 시작할 때 한 번 조립해 고정한다. 도중에 다시 만들면 캐시가 깨진다.
-    const sys = buildSystem(db, session, profile, project, { search: Boolean(searchEngineFor(db, profile)) });
+    const sys = buildSystem(db, session, profile, project, { search: Boolean(searchEngineFor(db, profile)), media: Boolean(getSettings(db).media_url) && session.kind !== 'review', mail: Boolean(getSettings(db).mailbox_repo) && depth === 0, mcp: session.kind === 'review' ? [] : db.all<{ name: string }>('SELECT name FROM mcp_servers WHERE enabled = 1 ORDER BY created_at').map((r) => r.name) });
     patchSession(db, sessionId, { system: sys.text });
     recordApplied(db, session, sys.lessons);
     session = getSession(db, sessionId);
   }
   const top = depth === 0 && (session.kind === 'chat' || session.kind === 'task');
   const engine = searchEngineFor(db, profile);
-  const tools = (deps.tools ?? ALL_TOOLS).filter((t) => {
+  const mediaUrl = getSettings(db).media_url;
+  const mailRepo = getSettings(db).mailbox_repo;
+  // 사용자가 추가한 외부 도구 서버(MCP)의 도구. 연결에 실패한 서버는 빠지고 그 사실이 기록에 남는다. 검토자에게는 주지 않는다.
+  const external = session.kind === 'review' ? [] : await mcpHub(db.home).tools(db).catch(() => [] as Tool[]);
+  const tools = [...(deps.tools ?? ALL_TOOLS), ...external].filter((t) => {
     const n = t.spec.name;
     // 쓸 수 없는 도구는 내주지 않는다. 불러 봐야 실패할 도구로 호출을 낭비하게 하지 않는다.
     if (n === 'web_search' && !engine) return false;
+    if (n === 'media_generate' && !mediaUrl) return false;
     if (session.kind === 'review') return REVIEW_TOOLS.has(n);
     if (depth >= MAX_DEPTH && n === 'delegate') return false;
-    if (!top && (n === 'request_review' || n === 'propose_task' || n === 'save_skill')) return false;
+    if (n === 'handoff' && !(depth === 0 && session.kind === 'chat')) return false;
+    if (n === 'mail' && !(depth === 0 && session.kind === 'chat' && mailRepo)) return false;
+    if (!top && (n === 'request_review' || n === 'propose_task' || n === 'propose_schedule' || n === 'save_skill')) return false;
     return true;
   });
   const window = profile.context_window ?? 200_000;
@@ -184,16 +197,24 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
         if (hints.skills.length) recordHarness(db, session, '스킬 안내');
         if (hints.lessons.length) recordHarness(db, session, '관련 교훈 붙임');
       }
-      if (!first && session.kind === 'chat' && looksLikeCorrection(input)) bump(db, sessionId, 'corrections');
+      // 다른 에이전트나 우편함에서 온 요청은 사용자의 교정으로 세지 않는다.
+      if (!first && session.kind === 'chat' && !runningOrigin(db, sessionId) && looksLikeCorrection(input)) bump(db, sessionId, 'corrections');
     }
     void prev;
-    addMessage(db, sessionId, 'user', [{ type: 'text', text }]);
+    // 이미지는 모델이 직접 본다. 그 밖의 파일(오디오 · 영상 · 문서)은 위치와, 짧은 글 문서면 내용을 요청 글에 적어 준다.
+    const images = attachments.filter((a) => kindOf(a) === 'image').slice(0, MAX_IMAGES_PER_TURN);
+    const files = attachments.filter((a) => kindOf(a) !== 'image');
+    if (files.length) text = `${text}\n\n${attachmentNote(files)}`;
+    addMessage(db, sessionId, 'user', [{ type: 'text', text }, ...images.map(toImageRef)], files.length ? { meta: { files: files.map(toFileMeta) } } : {});
   }
   setSessionStatus(db, sessionId, 'running', '응답을 만드는 중');
 
   const check = () => {
     if (deps.signal.aborted) throw abortError();
   };
+
+  // 도구가 모델에게 보여 주려고 붙인 이미지. 그 도구들의 결과 메시지 뒤에 함께 실린다.
+  let attached: ImageRef[] = [];
 
   // ── 도구 한 개 실행(승인 포함) ──
   const runTool = async (use: ToolUseBlock, resumed: boolean): Promise<ToolResultBlock> => {
@@ -219,16 +240,13 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
     const repo = project?.kind === 'git' ? project.path : null;
     const ctx: ToolContext = {
       cwd: s.cwd, home: db.home, repo, signal: deps.signal, session: s,
+      attach: (img) => { if (attached.length < MAX_IMAGES_PER_TURN) attached.push(img); },
       hooks: {
         delegate: depth < MAX_DEPTH ? (task, title, to) => delegate(deps, s, task, title, to, depth) : undefined,
+        handoff: depth === 0 && s.kind === 'chat' ? (to, task) => requestHandoff(db, s, to, task) : undefined,
+        mail: depth === 0 && s.kind === 'chat' && mailRepo ? (subject, body) => requestMail(db, s, subject, body) : undefined,
         askUser: s.unattended ? undefined : (q, options) => askUser(deps, s, use.id, q, options),
-        remember: (text, scope, lessonKind) => {
-          const global = scope === 'global';
-          const base = { text, kind: lessonKind, session_id: s.id, task_id: s.task_id ?? null };
-          const l = addLesson(db, global ? { ...base, scope: 'global', source: `에이전트 제안 (세션 ${s.id})`, status: 'proposed' } : s.project_id ? { ...base, scope: 'project_profile', profile: s.profile_id, project: s.project_id, source: `에이전트 (세션 ${s.id})` } : { ...base, scope: 'profile', profile: s.profile_id, source: `에이전트 (세션 ${s.id})` }, `agent:${profile.name}`);
-          if (!l) return '이미 같은 내용이 저장돼 있습니다.';
-          return global ? '공통 범위로 제안했습니다. 사용자가 학습 화면에서 승인하면 모든 프로젝트에 적용됩니다.' : '저장했습니다. 다음 세션부터 적용됩니다.';
-        },
+        remember: (text, scope, lessonKind) => rememberLesson(db, s, profile.name, text, scope, lessonKind),
         loadSkill: (name, file) => {
           const body = readSkill(db.home, project?.path ?? null, name, file);
           const st = getSession(db, sessionId).state;
@@ -245,20 +263,11 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
           return '스킬을 제안했습니다. 사용자가 확인함에서 승인하면 목록에 나타납니다. 기다리지 말고 하던 일을 계속하세요.';
         },
         todo: (items) => {
-          const clean: TodoItem[] = items.map((i) => ({ text: String(i.text ?? '').trim().slice(0, 300), status: (['pending', 'doing', 'done', 'blocked'].includes(i.status) ? i.status : 'pending') as TodoItem['status'] })).filter((i) => i.text).slice(0, 40);
-          const st = getSession(db, sessionId).state;
-          patchSession(db, sessionId, { state: { ...st, todo: clean } });
-          deps.onEvent?.({ type: 'todo', items: clean });
-          const done = clean.filter((i) => i.status === 'done').length;
-          const next = clean.find((i) => i.status === 'doing') ?? clean.find((i) => i.status === 'pending');
-          return `할 일 목록을 저장했습니다(완료 ${done}/${clean.length}).${next ? ` 다음: ${next.text}` : ' 남은 항목이 없습니다.'}`;
+          const r = saveTodo(db, sessionId, items);
+          deps.onEvent?.({ type: 'todo', items: r.items });
+          return r.text;
         },
-        recall: (query, scope) => {
-          const pid = scope === 'all' ? null : s.project_id;
-          const words = query.split(/\s+/).filter((w) => w.length >= 2).slice(0, 6);
-          const journal = words.length ? db.all(`SELECT * FROM journal WHERE ${words.map(() => "(title LIKE ? OR summary LIKE ?)").join(' AND ')}${pid ? ' AND project_id = ?' : ''} ORDER BY id DESC LIMIT 5`, ...words.flatMap((w) => [`%${w}%`, `%${w}%`]), ...(pid ? [pid] : [])) : [];
-          return renderRecall(db, query, searchHistory(db, query, { project_id: pid, exclude_session: s.id }), journal);
-        },
+        recall: (query, scope) => recallHistory(db, s, query, scope),
         webSearch: engine ? async (query) => {
           if (looksSecret(query)) throw new Error('검색어에 비밀번호·키로 보이는 값이 있어 보내지 않았습니다. 그 값을 빼고 다시 찾으세요.');
           if (turnState(getSession(db, sessionId)).searches >= SEARCH_BUDGET) throw new Error(`이번 요청에서 할 수 있는 웹 검색(${SEARCH_BUDGET}회)을 다 썼습니다. 지금까지 찾은 것으로 답하고, 못 찾은 것은 그렇게 적으세요.`);
@@ -271,19 +280,23 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
           }, 'search');
           return renderSearch(query, fromProviderSearch(res));
         } : undefined,
+        media: mediaUrl ? async (input) => {
+          const r = await generateMedia(db, mediaUrl, input, { cwd: s.cwd, session_id: sessionId, signal: deps.signal });
+          return { path: r.path, image: input.kind !== 'music', text: `만들었습니다: ${r.rel} (${r.detail}).` };
+        } : undefined,
         proc: { start: (command) => startProc(db, s, command, workerEnv(db.home, repo)), status: (id, lines) => procStatus(db, s, id, lines), stop: (id) => stopProc(db, id) },
         review: top ? (focus, reviewer) => peerReview(deps, s, focus, reviewer, false).then((r) => r.text) : undefined,
         proposeTask: top && s.project_id ? (title, body, to) => {
-          if (!title.trim() || !body.trim()) throw new Error('title과 body를 모두 적으세요.');
-          if (turnState(getSession(db, sessionId)).proposals >= PROPOSAL_BUDGET) throw new Error(`한 요청에서 제안할 수 있는 작업은 ${PROPOSAL_BUDGET}건까지입니다. 나머지는 보고에 적으세요.`);
-          const id = addInbox(db, {
-            kind: 'task_proposal', session_id: s.id, project_id: s.project_id, title: `작업 제안: ${title.slice(0, 80)}`, dedupe_key: `task_proposal:${s.project_id}:${sha256(title + body).slice(0, 16)}`,
-            payload: { project_id: s.project_id, title: title.trim(), body: body.trim(), profile: to },
-            body: `에이전트(${profile.name})가 이 일을 작업 큐에 올리자고 제안했습니다. 승인하면 전용 작업 폴더에서 실행 → 시스템 검증 → 독립 리뷰 → 반영 순서로 진행됩니다.\n\n제목: ${title}\n${to ? `맡길 프로필: ${to}\n` : ''}\n${body}`,
-            options: [{ id: 'approve', label: '큐에 넣기', effect: '작업을 만들어 큐에 넣습니다. 메모를 적으면 추가 지시로 붙습니다.' }, { id: 'reject', label: '넣지 않음', effect: '작업을 만들지 않습니다.' }],
-          }, `agent:${profile.name}`);
+          if (turnState(getSession(db, sessionId)).proposals >= PROPOSAL_BUDGET) throw new Error(`한 요청에서 제안할 수 있는 작업·일정은 ${PROPOSAL_BUDGET}건까지입니다. 나머지는 보고에 적으세요.`);
+          const added = proposeTask(db, s, profile.name, title, body, to);
           patchTurn(db, sessionId, (t) => { t.proposals++; });
-          return id ? '확인함에 제안을 올렸습니다. 사용자가 승인하면 큐에서 진행됩니다. 승인을 기다리지 말고 지금 대화의 일을 계속하세요.' : '같은 제안이 이미 확인함에 올라가 있습니다.';
+          return added ? '확인함에 제안을 올렸습니다. 사용자가 승인하면 큐에서 진행됩니다. 승인을 기다리지 말고 지금 대화의 일을 계속하세요.' : '같은 제안이 이미 확인함에 올라가 있습니다.';
+        } : undefined,
+        proposeSchedule: top && s.project_id ? (i) => {
+          if (turnState(getSession(db, sessionId)).proposals >= PROPOSAL_BUDGET) throw new Error(`한 요청에서 제안할 수 있는 작업·일정은 ${PROPOSAL_BUDGET}건까지입니다. 나머지는 보고에 적으세요.`);
+          const r = proposeSchedule(db, s, profile.name, i);
+          patchTurn(db, sessionId, (t) => { t.proposals++; });
+          return r.added ? `확인함에 일정 제안을 올렸습니다(주기 ${i.cron}, 승인되면 첫 실행 ${fmtTime(r.first).slice(0, 16)}). 승인을 기다리지 말고 지금 대화의 일을 계속하세요.` : '같은 이름의 일정 제안이 이미 확인함에 올라가 있습니다.';
         } : undefined,
       },
     };
@@ -293,8 +306,10 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
     if (resumed && cls.kind !== 'read' && db.get("SELECT 1 FROM events WHERE type = 'tool.started' AND data LIKE ?", `%"tool_use_id":"${use.id}"%`)) {
       return fail('이 도구 호출은 실행 도중 하네스가 재시작돼 결과를 알 수 없습니다. 현재 상태를 직접 확인한 뒤 필요하면 다시 실행하세요.');
     }
+    // 이 대화에 붙인 파일은 데이터 홈 안에 있지만 읽게 둔다(사용자가 보라고 준 파일이다).
+    if (cls.kind === 'read' && cls.outside && insideUploads(db.home, s.id, cls.outside)) cls.outside = undefined;
     const exact = `${use.name}:${JSON.stringify(use.input)}`;
-    let d = decide({ mode: s.permission_mode, unattended: Boolean(s.unattended), tool: use.name, kind: cls.kind, outside: cls.outside, touchesHome: Boolean(cls.outside && insideHome(ctx, cls.outside)), allow: s.state.allow ?? [], exact });
+    let d = decide({ mode: effectiveMode(db, s), unattended: Boolean(s.unattended), tool: use.name, kind: cls.kind, outside: cls.outside, touchesHome: Boolean(cls.outside && insideHome(ctx, cls.outside)), allow: s.state.allow ?? [], exact });
     if (d.action === 'ask') {
       const choice = await requestApproval(deps, s, use, cls.summary, d.reason);
       check();
@@ -333,6 +348,7 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
 
   const runTools = async (uses: ToolUseBlock[], resumed: boolean): Promise<void> => {
     const results: (ToolResultBlock | undefined)[] = new Array(uses.length);
+    attached = [];
     try {
       // 순서대로 실행하되, 위임·검토처럼 서로 독립인 호출이 이어지면 그 묶음은 동시에 돌린다. 결과는 한 메시지에 모두 담는다.
       for (let i = 0; i < uses.length; ) {
@@ -353,7 +369,9 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
       addMessage(db, sessionId, 'user', results as ToolResultBlock[]);
       throw e;
     }
-    addMessage(db, sessionId, 'user', results as ToolResultBlock[]);
+    // 도구가 붙인 이미지는 결과들 뒤에 싣는다(결과 블록이 메시지 맨 앞에 와야 한다).
+    addMessage(db, sessionId, 'user', [...(results as ToolResultBlock[]), ...attached]);
+    attached = [];
   };
 
   // ── 모델 호출(넘치면 압축 후 한 번 더) ──
@@ -401,35 +419,10 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
       return `[하네스] 할 일 목록에 끝나지 않은 항목이 ${open.length}개 남아 있다:\n${open.map((i) => `- ${i.text}`).join('\n')}\n실제로 끝냈으면 todo로 완료 처리하고, 남았으면 이어서 하라. 사용자의 결정이 있어야 진행할 수 있는 항목은 blocked로 바꾸고 답에 이유를 적어라.`;
     }
     if (session.kind !== 'chat' || depth !== 0 || !project) return null;
-    const tree = project.kind === 'git' ? treeHash(s.cwd) : null;
-    const changed = tree !== null && tree !== t.tree;
-    if (changed && project.chat_verify && verifyCmds.length && tree !== s.state.verified_tree) {
-      deps.onEvent?.({ type: 'status', text: `시스템 검증: ${verifyCmds.join(' · ')}` });
-      setSessionStatus(db, sessionId, 'running', '시스템이 검증 명령을 돌리는 중');
-      const started = now();
-      let failed: { cmd: string; code: number | null; output: string } | null = null;
-      for (const cmd of verifyCmds) {
-        const outPath = join(db.home, 'evidence', sessionId, `${now()}.log`);
-        const r = await sh(cmd, { cwd: s.cwd, env: workerEnv(db.home, project.path), outPath, timeoutMs: project.stage_timeout_min * 60_000, signal: deps.signal });
-        if (r.aborted) throw abortError();
-        const passed = r.code === 0 && !r.timedOut;
-        addEvidence(db, { task_id: null, project_id: project.id, session_id: sessionId, kind: 'chat_verify', command: cmd, cwd: s.cwd, exit_code: r.code, passed, output_sha256: r.sha256, output_path: outPath, duration_ms: r.durationMs, note: r.timedOut ? '제한 시간 초과' : (r.spawnError ?? null) });
-        emit(db, { type: 'verify.result', actor: 'engine', project_id: project.id, message: `검증 \`${cmd}\` → ${passed ? '통과' : `실패(종료 코드 ${r.code})`} (대화 ${s.title.slice(0, 40)})`, data: { passed, exit_code: r.code, session_id: sessionId } });
-        if (!passed) { failed = { cmd, code: r.code, output: r.output }; break; }
-      }
-      recordHarness(db, s, '시스템 검증', failed ? 'error' : 'ok', now() - started);
-      verified = { passed: !failed, commands: verifyCmds };
-      const st = getSession(db, sessionId).state;
-      patchSession(db, sessionId, { state: { ...st, last_verify: { passed: !failed, commands: verifyCmds, at: now() }, ...(failed ? {} : { verified_tree: tree }) } });
-      deps.onEvent?.({ type: 'status', text: failed ? `시스템 검증 실패: ${failed.cmd}` : '시스템 검증 통과' });
-      if (failed) {
-        bump(db, sessionId, 'verify_failed');
-        if (t.verify_rounds < VERIFY_ROUNDS) {
-          patchTurn(db, sessionId, (x) => { x.verify_rounds++; });
-          return `[하네스] 답을 끝내기 전에 시스템이 이 프로젝트의 검증 명령을 직접 돌렸고 실패했다.\n명령: ${failed.cmd}\n종료 코드: ${failed.code}\n출력(끝부분):\n${tail(failed.output, 4000)}\n\n고쳐라. 네 변경과 무관하게 원래 실패하던 것이라면 고치지 말고 그렇게 판단한 근거를 답에 적어라.`;
-        }
-      }
-    }
+    const v = await chatVerify(db, sessionId, project, deps.signal, deps.onEvent);
+    const changed = v.changed;
+    if (v.ran) verified = { passed: v.passed, commands: verifyCmds };
+    if (v.back) return v.back;
     if (changed && profile.auto_review && t.reviews === 0 && deps.callFor && reviewerFor(db, profile, project, null)) {
       const r = await peerReview(deps, getSession(db, sessionId), `사용자 요청: ${t.input}\n\n에이전트의 마지막 보고:\n${textOf((activeMessages(db, sessionId).filter((m) => m.role === 'assistant').at(-1)?.content ?? []) as Block[]).slice(0, 3000)}`, null, true).catch((e) => ({ text: '', blocking: [] as string[], error: (e as Error).message }));
       if (r.blocking.length) return `[하네스] 답을 끝내기 전에 독립 검토를 받았다.\n${r.text}\n\n막는 결함을 고쳐라. 동의하지 않는 지적은 고치지 말고 이유를 답에 적어라. 다시 검토를 요청하지 않아도 된다.`;
@@ -489,6 +482,45 @@ function done(deps: LoopDeps, sessionId: string, stop: TurnStop, text: string): 
   const reason: Record<TurnStop, string> = { end_turn: '', budget: '호출 한도에 도달해 정리하고 멈춤', refusal: '모델이 요청을 거절함', max_tokens: '출력 한도에서 잘림', cancelled: '멈춤' };
   setSessionStatus(deps.db, sessionId, 'idle', reason[stop]);
   return { stop, text };
+}
+
+// ───────────────────────── 대화 중 시스템 검증 ─────────────────────────
+
+export { treeHash, changedFiles, turnState, patchTurn };
+
+/**
+ * 대화에서 작업 폴더가 바뀌었으면 프로젝트의 검증 명령을 하네스가 직접 돌린다. 하네스 본체의 대화와 CLI 실행기의 대화가 같이 쓴다.
+ * 실패했고 아직 돌려보낼 횟수가 남았으면 에이전트에게 돌려줄 글(back)을 준다.
+ */
+export async function chatVerify(db: Db, sessionId: string, project: Row, signal: AbortSignal, onEvent?: (ev: LoopEvent) => void): Promise<{ changed: boolean; ran: boolean; passed: boolean; back: string | null }> {
+  const s = getSession(db, sessionId);
+  const t = turnState(s);
+  const verifyCmds: string[] = Array.isArray(project.verify) ? project.verify : JSON.parse(project.verify ?? '[]');
+  const tree = project.kind === 'git' ? treeHash(s.cwd) : null;
+  const changed = tree !== null && tree !== t.tree;
+  if (!(changed && project.chat_verify && verifyCmds.length && tree !== s.state.verified_tree)) return { changed, ran: false, passed: false, back: null };
+  onEvent?.({ type: 'status', text: `시스템 검증: ${verifyCmds.join(' · ')}` });
+  setSessionStatus(db, sessionId, 'running', '시스템이 검증 명령을 돌리는 중');
+  const started = now();
+  let failed: { cmd: string; code: number | null; output: string } | null = null;
+  for (const cmd of verifyCmds) {
+    const outPath = join(db.home, 'evidence', sessionId, `${now()}.log`);
+    const r = await sh(cmd, { cwd: s.cwd, env: workerEnv(db.home, project.path), outPath, timeoutMs: project.stage_timeout_min * 60_000, signal });
+    if (r.aborted) throw abortError();
+    const passed = r.code === 0 && !r.timedOut;
+    addEvidence(db, { task_id: null, project_id: project.id, session_id: sessionId, kind: 'chat_verify', command: cmd, cwd: s.cwd, exit_code: r.code, passed, output_sha256: r.sha256, output_path: outPath, duration_ms: r.durationMs, note: r.timedOut ? '제한 시간 초과' : (r.spawnError ?? null) });
+    emit(db, { type: 'verify.result', actor: 'engine', project_id: project.id, message: `검증 \`${cmd}\` → ${passed ? '통과' : `실패(종료 코드 ${r.code})`} (대화 ${s.title.slice(0, 40)})`, data: { passed, exit_code: r.code, session_id: sessionId } });
+    if (!passed) { failed = { cmd, code: r.code, output: r.output }; break; }
+  }
+  recordHarness(db, s, '시스템 검증', failed ? 'error' : 'ok', now() - started);
+  const st = getSession(db, sessionId).state;
+  patchSession(db, sessionId, { state: { ...st, last_verify: { passed: !failed, commands: verifyCmds, at: now() }, ...(failed ? {} : { verified_tree: tree }) } });
+  onEvent?.({ type: 'status', text: failed ? `시스템 검증 실패: ${failed.cmd}` : '시스템 검증 통과' });
+  if (!failed) return { changed, ran: true, passed: true, back: null };
+  bump(db, sessionId, 'verify_failed');
+  if (t.verify_rounds >= VERIFY_ROUNDS) return { changed, ran: true, passed: false, back: null };
+  patchTurn(db, sessionId, (x) => { x.verify_rounds++; });
+  return { changed, ran: true, passed: false, back: `[하네스] 답을 끝내기 전에 시스템이 이 프로젝트의 검증 명령을 직접 돌렸고 실패했다.\n명령: ${failed.cmd}\n종료 코드: ${failed.code}\n출력(끝부분):\n${tail(failed.output, 4000)}\n\n고쳐라. 네 변경과 무관하게 원래 실패하던 것이라면 고치지 말고 그렇게 판단한 근거를 답에 적어라.` };
 }
 
 // ───────────────────────── 턴 마무리: 작업 일지와 회고 ─────────────────────────
@@ -625,7 +657,7 @@ async function delegate(deps: LoopDeps, parent: Row, task: string, title: string
  * 대화가 아니다: 검토자는 이 세션의 기록을 보지 않고, 요청·변경 내용·검증 결과만 받아 판정 하나를 돌려준다.
  * 요청 한 번에 쓸 수 있는 횟수가 정해져 있다(REVIEW_BUDGET).
  */
-async function peerReview(deps: LoopDeps, s: Row, focus: string, named: string | null, auto: boolean): Promise<{ text: string; blocking: string[] }> {
+export async function peerReview(deps: LoopDeps, s: Row, focus: string, named: string | null, auto: boolean): Promise<{ text: string; blocking: string[] }> {
   const { db } = deps;
   const profile = db.get('SELECT * FROM profiles WHERE id = ?', s.profile_id)!;
   const project = s.project_id ? db.get('SELECT * FROM projects WHERE id = ?', s.project_id) ?? null : null;
@@ -702,6 +734,7 @@ function render(rows: Row[], budget: number): string {
       if (b.type === 'text') parts.push(`[${r.role === 'user' ? '사용자' : '에이전트'}] ${(b as Row).text}`);
       else if (b.type === 'tool_use') parts.push(`[도구 호출 ${(b as Row).name}] ${JSON.stringify((b as Row).input).slice(0, 1500)}`);
       else if (b.type === 'tool_result') parts.push(`[도구 결과${(b as Row).is_error ? ' · 오류' : ''}] ${String((b as Row).content).slice(0, 2500)}`);
+      else if (isImageRef(b as Row)) parts.push(`[${r.role === 'user' ? '사용자' : '에이전트'}] ${imageLabel(b as Row)}`);
     }
   }
   let text = parts.join('\n\n');

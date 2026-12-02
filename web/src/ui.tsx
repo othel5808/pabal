@@ -24,7 +24,9 @@ export const STATUS: Record<string, {label: string; variant: BadgeVariant}> = {
 };
 
 export const STAGE: Record<string, string> = {work: '작업', verify: '검증', review: '리뷰', merge: '반영'};
-export const RUNNERS = ['native', 'claude', 'codex', 'shell', 'fake'];
+export const RUNNERS = ['native', 'claude', 'codex', 'agy', 'shell', 'fake'];
+/** 대화를 할 수 있는 실행기. */
+export const CHAT_RUNNERS = ['native', 'claude', 'codex', 'agy'];
 export const MERGE_POLICY: Record<string, string> = {auto: '자동 반영', approval: '승인 후 반영', none: '반영 안 함'};
 export const SCOPE: Record<string, string> = {global: '공통', profile: '프로필', project: '프로젝트', project_profile: '프로젝트×프로필'};
 export const ACCOUNT_STATE: Record<string, {label: string; variant: BadgeVariant}> = {

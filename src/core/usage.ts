@@ -46,7 +46,7 @@ export function usageReport(db: Db, features: Record<string, string>, opts: Usag
   );
   const byFeature = new Map<string, { feature: string; calls: number; tools: string[] }>();
   for (const t of tools) {
-    const f = t.tool.startsWith('harness:') ? `하네스 자동: ${t.tool.slice(8)}` : features[t.tool];
+    const f = t.tool.startsWith('harness:') ? `하네스 자동: ${t.tool.slice(8)}` : t.tool.startsWith('mcp__') ? '외부 도구(MCP)' : features[t.tool];
     if (!f) continue;
     const e = byFeature.get(f) ?? { feature: f, calls: 0, tools: [] };
     e.calls += t.calls;

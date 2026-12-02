@@ -24,6 +24,7 @@ import { buildWorkPrompt, buildReviewPrompt, parseVerdict } from './prompt.ts';
 import type { Runner, RunResult } from './runners/types.ts';
 import { claudeRunner } from './runners/claude.ts';
 import { codexRunner } from './runners/codex.ts';
+import { agyRunner } from './runners/agy.ts';
 import { shellRunner } from './runners/shell.ts';
 import { fakeRunner } from './runners/fake.ts';
 import { nativeRunner } from './runners/native.ts';
@@ -62,7 +63,7 @@ export class Engine {
     this.db = db;
     this.home = db.home;
     this.tickMs = opts.tickMs ?? 1000;
-    this.runners = { native: nativeRunner(db), claude: claudeRunner, codex: codexRunner, shell: shellRunner, fake: fakeRunner, ...(opts.runners ?? {}) };
+    this.runners = { native: nativeRunner(db), claude: claudeRunner, codex: codexRunner, agy: agyRunner, shell: shellRunner, fake: fakeRunner, ...(opts.runners ?? {}) };
     this.sessions = new SessionRunner(db, { owner: this.owner });
   }
 

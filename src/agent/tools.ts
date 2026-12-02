@@ -8,6 +8,7 @@ import { sh } from '../engine/exec.ts';
 import { workerEnv } from '../engine/guard.ts';
 import type { ToolSpec } from './types.ts';
 import { untrusted } from './websearch.ts';
+import { saveImageFile, toImageRef, type ImageRef } from '../core/attachments.ts';
 
 /** 동작 종류: read(읽기) < write(작업 폴더 안 쓰기) < exec(임의 실행) < network(외부 읽기) < destructive(되돌리기 어려움) / external(외부에 쓰기·공개) */
 export type ActionKind = 'read' | 'write' | 'exec' | 'network' | 'destructive' | 'external';
@@ -19,9 +20,15 @@ export interface ToolContext {
   repo: string | null;
   signal: AbortSignal;
   session: Row;
+  /** 도구가 이미지를 모델에게 보여 줄 때 쓴다. 이미지는 이 도구들의 결과 메시지 뒤에 붙는다. 이미지를 붙일 수 없는 실행에는 없다. */
+  attach?: (img: ImageRef) => void;
   /** 하위 에이전트 실행·사용자에게 묻기·학습 저장·스킬 불러오기는 루프가 넣어 준다. */
   hooks: {
     delegate?: (task: string, title: string, profile: string | null) => Promise<string>;
+    /** 이미 있는 다른 대화에 일을 한 번 넘긴다(core/handoff.ts). to가 비면 넘길 수 있는 대화 목록을 돌려준다. */
+    handoff?: (to: string, task: string) => string;
+    /** 사용자의 AI 비서에게 우편함으로 편지를 쓴다(gateway/mailbox.ts). 우편함이 연결돼 있을 때만 있다. */
+    mail?: (subject: string, body: string) => string;
     askUser?: (question: string, options: string[]) => Promise<string>;
     remember?: (text: string, scope: string, kind: string) => string;
     loadSkill?: (name: string, file: string | null) => string;
@@ -31,7 +38,10 @@ export interface ToolContext {
     proc?: { start(command: string): string; status(id: string | null, lines: number): string; stop(id: string): string };
     review?: (focus: string, reviewer: string | null) => Promise<string>;
     proposeTask?: (title: string, body: string, profile: string | null) => string;
+    proposeSchedule?: (i: { name: string; cron: string; title: string; body: string; profile: string | null }) => string;
     webSearch?: (query: string) => Promise<string>;
+    /** 로컬 미디어 생성. 만든 파일의 위치와 결과 글을 돌려준다. 설정에서 켠 실행에만 있다. */
+    media?: (input: Row) => Promise<{ path: string; text: string; image: boolean }>;
   };
 }
 
@@ -157,6 +167,61 @@ const readFile: Tool = {
     const body = slice.map((l, i) => `${String(start + i).padStart(5)}\t${l}`).join('\n');
     const more = start - 1 + limit < lines.length ? `\n…(${lines.length}줄 중 ${start}~${start + slice.length - 1}줄. offset으로 이어서 읽으라)` : '';
     return capResult(body + more);
+  },
+};
+
+const viewImage: Tool = {
+  spec: {
+    name: 'view_image',
+    description: '이미지 파일(PNG · JPEG · GIF · WebP)을 직접 본다. 화면 갈무리, 도표, 디자인 시안, 만든 그림처럼 글로는 확인할 수 없는 것을 볼 때 쓴다. 이미지는 이 결과 바로 뒤에 붙는다. 한 번에 한 장.',
+    input_schema: { type: 'object', properties: { path: { type: 'string', description: '작업 폴더 기준 상대 경로 또는 절대 경로' } }, required: ['path'] },
+  },
+  classify(input, ctx) {
+    const r = resolvePath(ctx, str(input.path));
+    return { kind: 'read', outside: r.outside ? r.abs : undefined, summary: `이미지 보기 ${input.path}` };
+  },
+  async run(input, ctx) {
+    if (!ctx.attach) throw new Error('이 실행에서는 이미지를 볼 수 없습니다.');
+    const { abs } = resolvePath(ctx, str(input.path));
+    const a = saveImageFile(ctx.home, ctx.session.id, abs);
+    ctx.attach(toImageRef(a));
+    return `이미지를 붙였다: ${a.name} (${a.media_type}, ${Math.max(1, Math.round(a.bytes / 1024))}KB). 이 결과 바로 뒤에서 볼 수 있다. 이 모델이 이미지를 받지 못하면 자리 표시 글만 보인다 — 그때는 보지 못했다고 보고하라.`;
+  },
+};
+
+const mediaGenerate: Tool = {
+  spec: {
+    name: 'media_generate',
+    description: '이 컴퓨터에서 도는 생성 서버로 이미지나 음악을 만든다(밖으로 나가는 것은 없다). 사용자가 그림·삽화·배경 음악처럼 새로 만든 미디어를 원할 때 쓴다. 한 번에 하나만 만들 수 있고, 이미지는 수십 초~몇 분, 음악은 더 걸린다. 만든 파일은 작업 폴더의 generated/ 아래에 저장된다. 셸의 curl·python으로 생성 서버를 직접 부르지 않는다.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['image', 'music'] },
+        prompt: { type: 'string', description: '무엇을 만들지. 이미지는 장면·구도·화풍을, 음악은 장르·분위기·악기를 적는다. 영어로 적으면 대체로 더 잘 나온다.' },
+        name: { type: 'string', description: '파일 이름에 쓸 짧은 이름(선택)' },
+        size: { type: 'string', enum: ['512x512', '768x768', '1024x1024', '1024x768', '768x1024'], description: '이미지 크기(기본 1024x1024)' },
+        duration_seconds: { type: 'number', description: '음악 길이(10~120초, 기본 30초)' },
+        lyrics: { type: 'string', description: '음악의 가사(선택). 비우면 연주곡.' },
+        seed: { type: 'number', description: '같은 결과를 다시 얻고 싶을 때(선택)' },
+      },
+      required: ['kind', 'prompt'],
+    },
+  },
+  classify(input) {
+    return { kind: 'write', summary: `${input.kind === 'music' ? '음악' : '이미지'} 생성: ${str(input.prompt).replace(/\s+/g, ' ').slice(0, 120)}` };
+  },
+  async run(input, ctx) {
+    if (!ctx.hooks.media) throw new Error('이 실행에서는 미디어 생성을 쓸 수 없습니다(설정에서 꺼져 있습니다).');
+    const r = await ctx.hooks.media(input);
+    if (!r.image) return `${r.text}\n들어 보지 않았으니 품질은 사용자가 판단해야 한다. 그 사실과 파일 위치를 사용자에게 알려라.`;
+    // 만든 그림은 직접 보고 요청과 맞는지 확인하게 한다.
+    try {
+      if (!ctx.attach) throw new Error('이 실행에서는 이미지를 붙일 수 없다');
+      ctx.attach(toImageRef(saveImageFile(ctx.home, ctx.session.id, r.path)));
+      return `${r.text}\n만든 이미지를 이 결과 바로 뒤에 붙였다. 직접 보고 요청과 맞는지 확인한 뒤 사용자에게 파일 위치와 함께 알려라. 이미지가 보이지 않으면 보지 못했다고 적는다.`;
+    } catch (e) {
+      return `${r.text}\n이미지를 붙이지 못했다(${(e as Error).message}). 보지 않았으니 품질은 사용자가 판단해야 한다고 알려라.`;
+    }
   },
 };
 
@@ -324,6 +389,21 @@ const webSearch: Tool = {
   },
 };
 
+const handoff: Tool = {
+  spec: {
+    name: 'handoff',
+    description: '이미 있는 다른 대화(예: 다른 프로젝트를 맡은 대화)에 일을 한 번 넘긴다. 그 대화는 자기 맥락과 작업 폴더에서 처리하고, 끝나면 보고가 이 대화에 한 번 들어온다 — 이 호출은 접수만 하고 바로 돌아오니 기다리지 않는다. 받는 대화는 이 대화를 모르므로 task에 목표 · 관련 파일 · 끝난 상태의 기준을 완결되게 적는다. to는 대화 id나 정확한 제목이다. to를 비우면 넘길 수 있는 대화 목록을 돌려준다. 맥락이 필요 없는 새 일은 delegate를 쓴다. 넘겨받은 요청이나 보고를 처리하는 중에는 쓸 수 없다.',
+    input_schema: { type: 'object', properties: { to: { type: 'string', description: '받는 대화의 id 또는 정확한 제목. 비우면 목록을 돌려준다.' }, task: { type: 'string', description: '받는 대화에 줄 완결된 지시' } }, required: ['to'] },
+  },
+  classify(input) {
+    return { kind: 'read', summary: str(input.to).trim() ? `일 넘기기 → ${str(input.to).slice(0, 60)}` : '넘길 수 있는 대화 목록' };
+  },
+  async run(input, ctx) {
+    if (!ctx.hooks.handoff) throw new Error('이 세션에서는 일을 넘길 수 없습니다(사용자와 하는 대화에서만 됩니다).');
+    return capResult(ctx.hooks.handoff(str(input.to), str(input.task)));
+  },
+};
+
 const delegate: Tool = {
   spec: {
     name: 'delegate',
@@ -384,7 +464,22 @@ const loadSkill: Tool = {
   },
 };
 
-export const BUILTIN_TOOLS: Tool[] = [readFile, listFiles, search, writeFile, editFile, bash, webFetch, webSearch, delegate, askUser, remember, loadSkill];
+const mail: Tool = {
+  spec: {
+    name: 'mail',
+    description: '사용자의 AI 비서(우편함으로 연결된 다른 에이전트)에게 편지를 한 통 쓴다. 실시간 대화가 아니라 몇 분 단위로 오가는 편지다 — 이 호출은 접수만 하고 바로 돌아오며, 답장은 나중에 이 대화에 요청으로 들어온다. 사용자가 비서에게 전하거나 물어보라고 했을 때만 쓴다. 비서는 이 대화를 모르므로 body를 완결되게 적고, 비밀번호 · 토큰 같은 값은 적지 않는다. 설정에 따라 사용자 승인을 거친 뒤에 간다.',
+    input_schema: { type: 'object', properties: { subject: { type: 'string', description: '편지 제목(한 줄)' }, body: { type: 'string', description: '편지 본문' } }, required: ['subject', 'body'] },
+  },
+  classify(input) {
+    return { kind: 'read', summary: `비서에게 편지: ${str(input.subject).slice(0, 80)}` };
+  },
+  async run(input, ctx) {
+    if (!ctx.hooks.mail) throw new Error('이 세션에서는 편지를 쓸 수 없습니다(우편함이 연결된 사용자 대화에서만 됩니다).');
+    return capResult(ctx.hooks.mail(str(input.subject), str(input.body)));
+  },
+};
+
+export const BUILTIN_TOOLS: Tool[] = [readFile, listFiles, search, writeFile, editFile, bash, viewImage, mediaGenerate, webFetch, webSearch, delegate, handoff, mail, askUser, remember, loadSkill];
 
 /** 도구 입력이 스키마의 필수 항목과 기본 타입을 지키는지 본다. 깨진 입력으로 도구를 돌리지 않는다. */
 export function validateInput(spec: ToolSpec, input: unknown): string | null {

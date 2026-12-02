@@ -2,8 +2,10 @@
 import { createInterface } from 'node:readline/promises';
 import type { Db, Row } from '../core/db.ts';
 import { IrisError } from '../core/util.ts';
-import { PERMISSION_MODES, resolveRef } from '../core/config.ts';
+import { CHAT_RUNNERS_SQL, PERMISSION_MODES, resolveRef } from '../core/config.ts';
 import { cancelTurns, createSession, enqueueTurn, getSession, patchSession, allMessages } from '../core/sessions.ts';
+import { fmtBytes, kindLabel, kindOf, saveAnyFile, type Attachment } from '../core/attachments.ts';
+import { closeMcp } from '../agent/mcp.ts';
 import { ensureShims } from '../engine/guard.ts';
 import { SessionRunner } from '../agent/runner.ts';
 import { MODE_LABEL } from '../agent/permissions.ts';
@@ -20,6 +22,8 @@ export interface ChatOptions {
   resume?: string;
   mode?: string;
   message?: string;
+  /** 첫 메시지에 붙일 이미지 파일들. */
+  images?: string[];
 }
 
 export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
@@ -29,14 +33,16 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
     session = getSession(db, o.resume);
     if (o.mode) patchSession(db, session.id, { permission_mode: checkMode(o.mode) });
   } else {
-    const profiles = db.all("SELECT * FROM profiles WHERE runner = 'native' ORDER BY created_at");
+    // 프로필을 지정하지 않으면 하네스 본체(native) 프로필을 먼저, 없으면 공식 CLI(claude·codex) 프로필을 쓴다.
+    const profiles = db.all(`SELECT * FROM profiles WHERE runner IN (${CHAT_RUNNERS_SQL}) ORDER BY (runner != 'native'), created_at`);
     const project = o.project ? resolveRef(db, 'projects', o.project, '프로젝트') : null;
     const profileRef = o.profile ?? (project?.default_profile_id && profiles.some((p) => p.id === project.default_profile_id) ? project.default_profile_id : profiles[0]?.id);
-    if (!profileRef) throw new IrisError('no_profile', 'native 실행기 프로필이 없습니다. 먼저 만드세요:\n  iris account add --name local --runner native --provider openai --base-url http://127.0.0.1:11434/v1\n  iris profile add --name agent --runner native --account local --model <모델 이름>');
+    if (!profileRef) throw new IrisError('no_profile', '대화에 쓸 프로필이 없습니다. 먼저 만드세요.\n  로컬 모델:  iris account add --name local --runner native --provider openai --base-url http://127.0.0.1:11434/v1  →  iris profile add --name agent --runner native --account local --model <모델 이름>\n  구독(공식 CLI):  iris profile add --name claude --runner claude   또는   iris profile add --name codex --runner codex');
     session = createSession(db, { profile: profileRef, project: project?.id ?? null, permission_mode: o.mode ? checkMode(o.mode) : undefined }, 'user:cli');
   }
   session = getSession(db, session.id);
-  const profile = db.get('SELECT name, model FROM profiles WHERE id = ?', session.profile_id)!;
+  const profile = db.get('SELECT name, model, runner FROM profiles WHERE id = ?', session.profile_id)!;
+  const cliRunner: string | null = profile.runner === 'native' ? null : profile.runner;
 
   const interactive = Boolean(process.stdin.isTTY) && !o.message;
   const rl = interactive ? createInterface({ input: process.stdin, output: process.stdout }) : null;
@@ -85,8 +91,12 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
     process.exit(0);
   });
 
+  // 다음에 보낼 메시지에 붙일 파일(--image·--file 또는 /image·/file). 이미지는 모델이 직접 보고, 그 밖의 파일은 위치로 전달된다.
+  let pendingImages: Attachment[] = (o.images ?? []).map((f) => saveAnyFile(db.home, session.id, f));
+
   const send = async (text: string): Promise<void> => {
-    const turn = enqueueTurn(db, session.id, text, 'user:cli');
+    const turn = enqueueTurn(db, session.id, text, 'user:cli', pendingImages);
+    pendingImages = [];
     let abort = false;
     const onSigint = () => {
       abort = true;
@@ -117,14 +127,17 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
 
   if (!rl) {
     const text = o.message ?? (await new Promise<string>((res) => { let b = ''; process.stdin.on('data', (d) => (b += d)); process.stdin.on('end', () => res(b)); }));
-    if (!text.trim()) throw new IrisError('bad_args', '메시지가 비어 있습니다.');
+    if (!text.trim() && !pendingImages.length) throw new IrisError('bad_args', '메시지가 비어 있습니다.');
     await send(text);
+    closeMcp(db.home);
     console.error(dim(`세션 ${session.id} — 이어 가려면: iris chat --resume ${session.id}`));
     return;
   }
 
-  console.log(`${c('1', 'iris chat')}  ${profile.name} · ${session.model ?? profile.model}  ${dim(`세션 ${session.id}`)}`);
-  console.log(dim(`작업 폴더 ${session.cwd}\n승인 방식: ${MODE_LABEL[session.permission_mode]}   /mode <plan|ask|edit|auto> · /compact · /exit`));
+  console.log(`${c('1', 'iris chat')}  ${profile.name} · ${session.model ?? profile.model ?? `${cliRunner} 기본 모델`}  ${dim(`세션 ${session.id}`)}`);
+  console.log(dim(`작업 폴더 ${session.cwd}\n승인 방식: ${MODE_LABEL[session.permission_mode]}   /mode <plan|ask|edit|auto> · /file <파일> · /compact · /exit`));
+  if (cliRunner === 'agy') console.log(dim('이 대화는 Antigravity CLI(agy)가 루프와 도구를 돌립니다(Google 구독 로그인 사용). 승인이 필요한 동작은 건별로 Iris에 물어 오므로 승인 방식(계획 · 묻기 · 수정 자동 · 자동)이 그대로 적용되고, 하네스 도구(할 일 목록 · 일 넘기기 등)도 붙습니다.'));
+  else if (cliRunner) console.log(dim(cliRunner === 'claude' ? '이 대화는 claude CLI가 루프와 도구를 돌립니다(구독 로그인 사용). 승인이 필요한 도구 호출은 Iris 확인함으로 옵니다 — 답하려면 다른 터미널에서 `iris inbox`, 또는 웹·Discord.' : '이 대화는 codex CLI가 루프와 도구를 돌립니다(구독 로그인 사용). Codex에는 승인을 넘겨받는 통로가 없어 승인 방식이 샌드박스로 번역됩니다: plan·ask → 읽기만, edit·auto → 작업 폴더 안 쓰기·실행.'));
   const prior = allMessages(db, session.id).filter((m) => m.active && m.role === 'assistant').at(-1);
   if (prior) console.log(dim(`(이어 가는 세션 — 마지막 답: ${JSON.stringify(prior.content).slice(0, 120)}…)`));
   for (;;) {
@@ -149,6 +162,24 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
       }
       continue;
     }
+    if (line.startsWith('/image') || line.startsWith('/file')) {
+      const f = line.replace(/^\/(?:image|file)/, '').trim().replace(/^['"]|['"]$/g, '');
+      if (!f) console.log(pendingImages.length ? `붙일 파일 ${pendingImages.length}개: ${pendingImages.map((a) => a.name).join(', ')}` : '쓰는 법: /file <파일> — 다음에 보내는 메시지에 붙습니다(이미지 · 오디오 · 영상 · 문서).');
+      else {
+        try {
+          const a = saveAnyFile(db.home, session.id, f.replace(/^~(?=\/)/, process.env.HOME ?? '~'));
+          pendingImages.push(a);
+          console.log(dim(`붙였습니다: ${a.name} (${kindLabel(kindOf(a))}, ${fmtBytes(a.bytes)}) — 다음 메시지와 함께 갑니다.`));
+        } catch (e) {
+          console.log(c('31', (e as Error).message));
+        }
+      }
+      continue;
+    }
+    if (line === '/compact' && cliRunner) {
+      console.log(dim(`대화 요약은 ${cliRunner} CLI가 스스로 합니다.`));
+      continue;
+    }
     if (line === '/compact') {
       const s = getSession(db, session.id);
       await compact({ db, call: routedCall(db, s.profile_id, { session_id: s.id, project_id: s.project_id }), signal: new AbortController().signal }, s.id, s.model, '사용자가 요청함');
@@ -156,11 +187,12 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
       continue;
     }
     if (line.startsWith('/')) {
-      console.log(dim('명령: /mode <plan|ask|edit|auto> · /compact · /exit'));
+      console.log(dim('명령: /mode <plan|ask|edit|auto> · /file <파일> · /compact · /exit'));
       continue;
     }
     await send(line);
   }
+  closeMcp(db.home);
   rl.close();
 }
 

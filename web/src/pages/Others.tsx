@@ -221,6 +221,9 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
   const [learning, setLearning] = useState<string | null>(null);
   const [search, setSearch] = useState<string | null>(null);
   const [searxng, setSearxng] = useState<string | null>(null);
+  const [notify, setNotify] = useState<string | null>(null);
+  const [mediaUrl, setMediaUrl] = useState<string | null>(null);
+  const media = useData<Row>('/api/media');
   if (!state) return <Page title="시스템">{null}</Page>;
   const engine = state.engine;
   const p = parallel ?? state.settings.max_parallel;
@@ -228,7 +231,9 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
   const lm = learning ?? state.settings.learning;
   const sm = search ?? state.settings.search;
   const sx = searxng ?? state.settings.searxng_url ?? '';
-  const dirty = p !== state.settings.max_parallel || w !== state.settings.limit_wait_min || lm !== state.settings.learning || sm !== state.settings.search || sx !== (state.settings.searxng_url ?? '');
+  const nm = notify ?? state.settings.os_notify;
+  const mu = mediaUrl ?? state.settings.media_url ?? '';
+  const dirty = p !== state.settings.max_parallel || w !== state.settings.limit_wait_min || lm !== state.settings.learning || sm !== state.settings.search || sx !== (state.settings.searxng_url ?? '') || nm !== state.settings.os_notify || mu !== (state.settings.media_url ?? '');
   return (
     <Page title="시스템" description="지금 실제로 돌고 있는 것이 무엇인지 보여 줍니다." width={860}>
       <Block title="실행 중인 버전">
@@ -295,13 +300,42 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
             />
             <TextInput label="검색 서버 주소 (SearXNG)" isOptional value={sx} onChange={setSearxng} placeholder="http://127.0.0.1:8888" description="직접 띄운 SearXNG의 주소. 로컬 모델만 쓸 때 검색을 쓰려면 필요합니다. 새 외부 키는 필요 없습니다." />
           </HStack>
+          <Pick
+            label="이 컴퓨터의 알림"
+            description="서버가 도는 Mac의 알림 센터에 띄웁니다(다른 앱에서 일하는 동안 놓치지 않게). 확인함이 정본이고 알림은 사본입니다."
+            options={[
+              {value: 'inbox', label: '내 결정이 필요할 때만', description: '승인·질문 등 확인 요청이 생겼을 때'},
+              {value: 'all', label: '끝난 일도', description: '대화 응답이 끝났을 때와 작업이 완료됐을 때도 알립니다'},
+              {value: 'off', label: '끄기'},
+            ]}
+            value={nm}
+            onChange={setNotify}
+          />
+          <TextInput label="미디어 생성 서버 주소" isOptional value={mu} onChange={setMediaUrl} placeholder="http://127.0.0.1:11234" description="이 컴퓨터에서 도는 생성 서버(mlx-serve)의 주소. 적으면 에이전트가 이미지·음악을 만들 수 있습니다. 이 컴퓨터 자신의 주소만 받습니다 — 지시문이 밖으로 나가지 않습니다. 비우면 끕니다." />
+          {state.settings.media_url && media.data && (
+            <HStack gap={2} vAlign="center" wrap="wrap">
+              <Badge variant={media.data.ok ? 'success' : 'warning'} label={media.data.ok ? '생성 서버 연결됨' : '생성 서버에 닿지 못함'} />
+              <Text type="supporting" color="secondary">
+                {media.data.ok ? `이미지 모델 ${media.data.image.length}개${media.data.image[0] ? ` (${media.data.image[0].id})` : ''} · 음악 모델 ${media.data.music.length}개${media.data.music[0] ? ` (${media.data.music[0].id})` : ''}` : media.data.error}
+              </Text>
+              {media.data.lock && (
+                <>
+                  <Badge variant="warning" label={media.data.lock.state === 'running' ? '지금 만드는 중' : '결과를 모르는 요청이 있어 잠김'} />
+                  {media.data.lock.state === 'unknown' && <Button size="sm" variant="secondary" label="잠금 풀기" clickAction={async () => { await api('POST', '/api/media/unlock', {}); media.reload(); }} />}
+                </>
+              )}
+            </HStack>
+          )}
           <HStack>
             <Button
               label="저장"
               variant="primary"
               isDisabled={!dirty}
               clickAction={async () => {
-                await api('PATCH', '/api/settings', {max_parallel: p, limit_wait_min: w, learning: lm, search: sm, searxng_url: sx || null});
+                await api('PATCH', '/api/settings', {max_parallel: p, limit_wait_min: w, learning: lm, search: sm, searxng_url: sx || null, os_notify: nm, media_url: mu || null});
+                setMediaUrl(null);
+                media.reload();
+                setNotify(null);
                 setSearch(null);
                 setSearxng(null);
                 setParallel(null);

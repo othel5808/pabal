@@ -1,32 +1,41 @@
 // 대화: 하네스 본체와 직접 일하는 창구. 요청은 서버의 큐에서 처리되므로 창을 닫아도 계속되고, 다른 기기에서 이어 볼 수 있다.
-import {useEffect, useMemo, useRef, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
+import {AspectRatio} from '@astryxdesign/core/AspectRatio';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
-import {ChatComposer} from '@astryxdesign/core/Chat';
+import {ChatComposer, ChatComposerDrawer} from '@astryxdesign/core/Chat';
 import {CodeBlock} from '@astryxdesign/core/CodeBlock';
 import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {Divider} from '@astryxdesign/core/Divider';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {Heading} from '@astryxdesign/core/Heading';
+import {Icon} from '@astryxdesign/core/Icon';
+import {IconButton} from '@astryxdesign/core/IconButton';
+import {InfoTip} from '@astryxdesign/core/InfoTip';
 import {Layout, LayoutContent, LayoutFooter, LayoutHeader, LayoutPanel} from '@astryxdesign/core/Layout';
+import {Link} from '@astryxdesign/core/Link';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {Markdown} from '@astryxdesign/core/Markdown';
+import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Text} from '@astryxdesign/core/Text';
-import {api, go, useData, type Row} from '../api';
-import {FormDialog, Pick, Time} from '../ui';
+import {Thumbnail} from '@astryxdesign/core/Thumbnail';
+import {Token} from '@astryxdesign/core/Token';
+import {DocumentIcon, FilmIcon, MusicalNoteIcon, PaperClipIcon, Squares2X2Icon} from '@heroicons/react/24/outline';
+import {BOARD_MAX, addToBoard, api, boardPath, fmtBytes, go, hasFiles, hasItem, lastBoard, lastChat, parseBoard, readItem, rememberChat, startItemDrag, uploadFile, useData, type Row, type Uploaded} from '../api';
+import {CHAT_RUNNERS, FormDialog, Pick, Time} from '../ui';
 import {InboxActions, Prose} from './Inbox';
 
-const MODES: Record<string, {label: string; description: string}> = {
+export const MODES: Record<string, {label: string; description: string}> = {
   plan: {label: '계획', description: '읽기만 한다. 바꾸려는 내용을 계획으로 설명한다.'},
   ask: {label: '묻기', description: '파일 수정·명령 실행마다 승인을 받는다.'},
   edit: {label: '수정 자동', description: '작업 폴더 안 파일 수정은 자동, 명령 실행은 승인.'},
   auto: {label: '자동', description: '명령 실행까지 자동. 외부 공개·되돌리기 어려운 동작만 승인.'},
 };
-const STATUS: Record<string, {label: string; dot: 'success' | 'warning' | 'error' | 'accent' | 'neutral'}> = {
+export const STATUS: Record<string, {label: string; dot: 'success' | 'warning' | 'error' | 'accent' | 'neutral'}> = {
   idle: {label: '대기', dot: 'neutral'},
   running: {label: '실행 중', dot: 'accent'},
   waiting_approval: {label: '승인 대기', dot: 'warning'},
@@ -34,13 +43,19 @@ const STATUS: Record<string, {label: string; dot: 'success' | 'warning' | 'error
   error: {label: '오류', dot: 'error'},
 };
 
-function NewSessionDialog({isOpen, onClose}: {isOpen: boolean; onClose: () => void}) {
+/** 새 대화 만들기. onCreated를 주면 만든 뒤 그리로 넘기고(보드에 올리기), 없으면 그 대화를 연다. */
+export function NewSessionDialog({isOpen, onClose, onCreated, projectId}: {isOpen: boolean; onClose: () => void; onCreated?: (s: Row) => void; projectId?: string | null}) {
   const profiles = useData<Row[]>(isOpen ? '/api/profiles' : null);
   const projects = useData<Row[]>(isOpen ? '/api/projects' : null);
-  const native = (profiles.data ?? []).filter(p => p.runner === 'native');
+  // 대화는 하네스 본체(native) 또는 공식 CLI(claude·codex — 구독 로그인) 프로필로 한다.
+  const native = (profiles.data ?? []).filter(p => CHAT_RUNNERS.includes(p.runner)).sort((a, b) => Number(a.runner !== 'native') - Number(b.runner !== 'native'));
   const [profile, setProfile] = useState<string | null>(null);
   const [project, setProject] = useState<string | null>(null);
   const [mode, setMode] = useState<string | null>(null);
+  // 목록의 프로젝트를 눌러 열었으면 그 프로젝트를 골라 둔 채로 연다.
+  useEffect(() => {
+    if (isOpen) setProject(projectId ?? null);
+  }, [isOpen, projectId]);
   const chosen = native.find(p => p.id === (profile ?? native[0]?.id));
   return (
     <FormDialog
@@ -51,12 +66,13 @@ function NewSessionDialog({isOpen, onClose}: {isOpen: boolean; onClose: () => vo
       submitLabel="시작"
       onSubmit={async () => {
         const s = await api<Row>('POST', '/api/sessions', {profile: profile ?? native[0]?.id ?? '', project, permission_mode: mode ?? undefined});
-        go(`chat/${s.id}`);
+        if (onCreated) onCreated(s);
+        else go(`chat/${s.id}`);
       }}>
       {profiles.data && native.length === 0 && (
         <Banner status="warning" title="대화에 쓸 프로필이 없습니다" description="계정 화면에서 native 실행기 계정(Anthropic·OpenAI 호환·Ollama)을 추가하고, 프로필 화면에서 native 프로필을 만드세요." />
       )}
-      <Pick label="프로필" options={native.map(p => ({value: p.id, label: p.name, description: p.model}))} value={profile ?? native[0]?.id ?? null} onChange={setProfile} />
+      <Pick label="프로필" options={native.map(p => ({value: p.id, label: p.name, description: p.runner === 'native' ? p.model : `${p.runner} CLI${p.model ? ` · ${p.model}` : ''} — 구독 로그인으로 대화. ${p.runner === 'claude' ? '도구 승인은 확인함으로 옵니다' : p.runner === 'agy' ? '건별 승인 통로가 없어 승인 방식이 CLI의 실행 방식으로 번역됩니다(수정 자동에서는 명령 실행이 거부됨)' : '승인 방식은 샌드박스로 번역됩니다'}`}))} value={profile ?? native[0]?.id ?? null} onChange={setProfile} />
       <Pick label="프로젝트" description="고르면 그 폴더에서 일합니다. 비우면 기본 작업 공간에서 시작합니다." options={(projects.data ?? []).map(p => ({value: p.id, label: p.name, description: p.path}))} value={project} onChange={setProject} hasClear placeholder="기본 작업 공간" />
       <Pick
         label="승인 방식"
@@ -93,9 +109,141 @@ function ToolCall({use, result}: {use: Row; result: Row | undefined}) {
   );
 }
 
-const TODO: Record<string, string> = {pending: '남음', doing: '하는 중', done: '끝', blocked: '막힘'};
+// ── 첨부 (이미지 · 오디오 · 영상 · 문서) ──
 
-function Transcript({detail, live}: {detail: Row; live: string}) {
+const MAX_IMAGES = 4;
+const MAX_FILES = 8;
+export const FILE_KIND: Record<string, string> = {image: '이미지', audio: '오디오', video: '영상', document: '문서'};
+const KIND_ICON = {image: DocumentIcon, audio: MusicalNoteIcon, video: FilmIcon, document: DocumentIcon} as const;
+
+/** 파일 고르기 창을 띄운다. 종류는 서버가 파일 머리로 판정한다. */
+function pickFiles(): Promise<File[]> {
+  return new Promise(resolve => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.onchange = () => resolve([...(input.files ?? [])]);
+    input.click();
+  });
+}
+
+const attUrl = (sid: string, file: string) => `/api/sessions/${sid}/attachments/${encodeURIComponent(file)}`;
+const fileUrl = (sid: string, rel: string) => `/api/sessions/${sid}/files/${rel.split('/').map(encodeURIComponent).join('/')}`;
+
+/** 메시지에 붙은 이미지. 누르면 원본을 새 창으로 연다. */
+function Images({sid, blocks}: {sid: string; blocks: Row[]}) {
+  const imgs = blocks.filter(b => b.type === 'image');
+  if (imgs.length === 0) return null;
+  return (
+    <HStack gap={1} wrap="wrap">
+      {imgs.map((b, i) => {
+        const src = attUrl(sid, String(b.path).split('/').pop() ?? '');
+        return <Thumbnail key={i} src={src} alt={b.name ?? '이미지'} label={b.name ?? '이미지'} onClick={() => window.open(src, '_blank', 'noopener')} />;
+      })}
+    </HStack>
+  );
+}
+
+/**
+ * 미디어 하나를 대화 안에서 바로 보고 재생한다: 이미지는 그림으로, 오디오·영상은 재생기로, HTML은 격리된 미리보기로.
+ * 경로 글자만 보여 주고 끝내지 않는다.
+ */
+function MediaItem({src, kind, name, bytes}: {src: string; kind: string; name: string; bytes: number}) {
+  const caption = (
+    <HStack gap={2} vAlign="center" wrap="wrap">
+      <Icon icon={kind === 'audio' ? MusicalNoteIcon : kind === 'video' ? FilmIcon : DocumentIcon} size="sm" color="secondary" />
+      <Text type="supporting" color="secondary" maxLines={1}>
+        {`${name}${bytes ? ` · ${fmtBytes(bytes)}` : ''}`}
+      </Text>
+      <Link href={src} target="_blank" rel="noopener" type="supporting">
+        새 창에서 열기
+      </Link>
+    </HStack>
+  );
+  if (kind === 'image')
+    return (
+      <VStack gap={1}>
+        <img src={src} alt={name} loading="lazy" style={{maxWidth: 'min(100%, 40rem)', maxHeight: '24rem', borderRadius: 'var(--radius-md)', objectFit: 'contain', alignSelf: 'flex-start'}} />
+        {caption}
+      </VStack>
+    );
+  if (kind === 'audio')
+    return (
+      <VStack gap={1}>
+        <audio controls preload="metadata" src={src} style={{width: '100%', maxWidth: '28rem'}} />
+        {caption}
+      </VStack>
+    );
+  if (kind === 'video')
+    return (
+      <VStack gap={1}>
+        <video controls preload="metadata" src={src} style={{maxWidth: 'min(100%, 40rem)', maxHeight: '24rem', borderRadius: 'var(--radius-md)', alignSelf: 'flex-start'}} />
+        {caption}
+      </VStack>
+    );
+  if (kind === 'html')
+    return (
+      <Collapsible defaultIsOpen chevronPosition="start" trigger={caption}>
+        <AspectRatio ratio={16 / 10}>
+          {/* 작업 폴더의 HTML은 격리해서 그린다: 스크립트는 돌지만 이 화면의 출처·쿠키를 갖지 못한다. */}
+          <iframe src={src} title={`${name} 미리보기`} sandbox="allow-scripts" loading="lazy" style={{width: '100%', height: '100%', border: 'var(--border-width-thin, thin) solid var(--color-border-subtle)', borderRadius: 'var(--radius-md)', background: 'white'}} />
+        </AspectRatio>
+      </Collapsible>
+    );
+  return caption;
+}
+
+/** 에이전트가 만들거나 가리킨 작업 폴더의 미디어. */
+function MediaList({sid, media}: {sid: string; media: Row[] | undefined}) {
+  if (!media?.length) return null;
+  return (
+    <VStack gap={3}>
+      {media.map(m => (
+        <MediaItem key={m.rel} src={fileUrl(sid, m.rel)} kind={m.kind} name={m.rel} bytes={m.bytes} />
+      ))}
+    </VStack>
+  );
+}
+
+/** 사용자가 붙인 이미지 아닌 파일(오디오 · 영상 · 문서). */
+function Files({sid, files}: {sid: string; files: Row[] | undefined}) {
+  if (!files?.length) return null;
+  return (
+    <VStack gap={2} hAlign="end">
+      {files.map(f =>
+        f.kind === 'audio' || f.kind === 'video' ? (
+          <Card key={f.file} padding={2} maxWidth="80%" width={f.kind === 'audio' ? 420 : undefined}>
+            <MediaItem src={attUrl(sid, f.file)} kind={f.kind} name={f.name} bytes={f.bytes} />
+          </Card>
+        ) : (
+          <Token key={f.file} label={`${f.name} · ${fmtBytes(f.bytes)}`} icon={<Icon icon={DocumentIcon} size="sm" />} href={attUrl(sid, f.file)} />
+        ),
+      )}
+    </VStack>
+  );
+}
+
+/** 사용자 메시지에서 하네스가 붙인 부분(환경 · 안내 · 첨부 설명)을 뗀다. */
+function userText(blocks: Row[]): {text: string; hint: string | undefined} {
+  const raw = blocks.filter(b => b.type === 'text').map(b => b.text).join('\n').replace(/^<환경>[\s\S]*?<\/환경>\s*/, '');
+  const hint = /<하네스 안내>\n?([\s\S]*?)\n?<\/하네스 안내>/.exec(raw)?.[1];
+  const text = raw
+    .replace(/\s*<하네스 안내>[\s\S]*?<\/하네스 안내>\s*/, '')
+    .replace(/\s*<첨부 파일>[\s\S]*?<\/첨부 파일>/g, '')
+    .replace(/\s*<첨부 내용 [^>]*>[\s\S]*?<\/첨부 내용>/g, '');
+  return {text, hint};
+}
+
+const AGENT_ORIGIN: [RegExp, string][] = [
+  [/^【다른 대화의 에이전트가 넘긴 요청/, '다른 대화에서 넘어온 요청 — 사용자의 말이 아님'],
+  [/^【넘긴 일의 보고/, '넘긴 일의 보고 — 사용자의 말이 아님'],
+  [/^【AI 비서의 편지/, '비서의 편지 — 사용자의 말이 아님'],
+];
+const HANDOFF: Record<string, string> = {open: '진행 중', done: '완료', failed: '실패', cancelled: '멈춤'};
+
+export const TODO: Record<string, string> = {pending: '남음', doing: '하는 중', done: '끝', blocked: '막힘'};
+
+export function Transcript({detail, live}: {detail: Row; live: string}) {
   const results = useMemo(() => {
     const map = new Map<string, Row>();
     for (const m of detail.messages as Row[]) for (const b of m.content as Row[]) if (b.type === 'tool_result') map.set(b.tool_use_id, b);
@@ -107,16 +255,37 @@ function Transcript({detail, live}: {detail: Row; live: string}) {
       {messages.map(m => {
         const blocks = m.content as Row[];
         if (m.role === 'user') {
-          const raw = blocks.filter(b => b.type === 'text').map(b => b.text).join('\n').replace(/^<환경>[\s\S]*?<\/환경>\s*/, '');
           // 하네스가 이 요청에 붙인 안내(맞는 스킬·관련 교훈)는 사용자의 말과 따로 보여 준다.
-          const hint = /<하네스 안내>\n?([\s\S]*?)\n?<\/하네스 안내>/.exec(raw)?.[1];
-          const text = raw.replace(/\s*<하네스 안내>[\s\S]*?<\/하네스 안내>\s*/, '');
-          if (!text) return null;
+          const {text, hint} = userText(blocks);
+          const hasImages = blocks.some(b => b.type === 'image');
+          const files = m.meta?.files as Row[] | undefined;
+          if (!text && !hasImages && !files?.length) return null;
+          // 글 없이 이미지만 있는 것은 에이전트가 도구로 연 이미지다(화면 갈무리, view_image).
+          if (!text)
+            return (
+              <VStack key={m.id} gap={1}>
+                <Text type="supporting" color="secondary">
+                  에이전트가 연 이미지
+                </Text>
+                <Images sid={detail.id} blocks={blocks} />
+              </VStack>
+            );
           if (m.kind === 'summary')
             return (
               <Banner key={m.id} status="info" title={`대화가 길어져 앞부분 ${m.meta.replaced ?? ''}개 메시지를 요약으로 바꿨습니다 (원문은 그대로 남아 있습니다)`}>
                 <Prose text={text} />
               </Banner>
+            );
+          // 다른 대화의 에이전트나 우편함에서 온 요청은 사용자의 말과 다르게 보여 준다.
+          const origin = AGENT_ORIGIN.find(([re]) => re.test(text));
+          if (origin)
+            return (
+              <VStack key={m.id} gap={1}>
+                <Badge variant="purple" label={origin[1]} />
+                <Card maxWidth="80%" padding={3}>
+                  <Prose text={text.split('\n---\n(하네스 안내)')[0]!.trim()} />
+                </Card>
+              </VStack>
             );
           if (text.startsWith('[하네스]'))
             return (
@@ -127,6 +296,8 @@ function Transcript({detail, live}: {detail: Row; live: string}) {
           if (hint)
             return (
               <VStack key={m.id} gap={1} hAlign="end">
+                <Images sid={detail.id} blocks={blocks} />
+                <Files sid={detail.id} files={files} />
                 <Card variant="muted" maxWidth="80%" padding={3}>
                   <Prose text={text} />
                 </Card>
@@ -136,11 +307,13 @@ function Transcript({detail, live}: {detail: Row; live: string}) {
               </VStack>
             );
           return (
-            <HStack key={m.id} hAlign="end">
+            <VStack key={m.id} gap={1} hAlign="end">
+              <Images sid={detail.id} blocks={blocks} />
+              <Files sid={detail.id} files={files} />
               <Card variant="muted" maxWidth="80%" padding={3}>
                 <Prose text={text} />
               </Card>
-            </HStack>
+            </VStack>
           );
         }
         return (
@@ -158,6 +331,7 @@ function Transcript({detail, live}: {detail: Row; live: string}) {
                 </Text>
               ) : null,
             )}
+            <MediaList sid={detail.id} media={m.media} />
             {m.meta?.stop === 'refusal' && <Badge variant="warning" label="모델이 요청을 거절함" />}
           </VStack>
         );
@@ -171,12 +345,128 @@ function Transcript({detail, live}: {detail: Row; live: string}) {
   );
 }
 
+/**
+ * 창 어디에서든 끌어 놓기를 받는다. accept가 종류 이름을 돌려주면 받을 수 있는 끌기다.
+ * 끌고 있는 동안에는 그 종류를 돌려줘, 화면이 "여기에 놓으면 …"을 보여 줄 수 있다.
+ */
+export function useWindowDrop(accept: (e: DragEvent) => string | null, onDrop: (kind: string, e: DragEvent) => void): string | null {
+  const [over, setOver] = useState<string | null>(null);
+  const fns = useRef({accept, onDrop});
+  fns.current = {accept, onDrop};
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const clear = () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+    };
+    const onOver = (e: DragEvent) => {
+      const kind = fns.current.accept(e);
+      if (!kind) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      setOver(kind);
+      // 끌기가 창 밖으로 나가면 dragover가 끊긴다. 잠깐 안 오면 안내를 내린다.
+      clear();
+      timer = setTimeout(() => setOver(null), 700);
+    };
+    const drop = (e: DragEvent) => {
+      const kind = fns.current.accept(e);
+      clear();
+      setOver(null);
+      if (!kind) return;
+      e.preventDefault();
+      fns.current.onDrop(kind, e);
+    };
+    window.addEventListener('dragover', onOver);
+    window.addEventListener('drop', drop);
+    return () => {
+      clear();
+      window.removeEventListener('dragover', onOver);
+      window.removeEventListener('drop', drop);
+    };
+  }, []);
+  return over;
+}
+
+/** 대화 본문: 기록 · 하위 에이전트 · 할 일 · 검증 · 걸려 있는 확인 요청 · 상태. 한 대화 보기와 보드의 창이 같이 쓴다. */
+export function SessionBody({d, live, onChanged}: {d: Row; live: string; onChanged: () => void}) {
+  const todo = (d.state?.todo ?? []) as Row[];
+  return (
+    <VStack gap={4}>
+      {d.messages.length === 0 && !live && <EmptyState title="무엇을 할까요?" description={`${d.cwd} 에서 파일을 읽고 고치고 명령을 실행합니다.`} isCompact />}
+      <Transcript detail={d} live={live} />
+      {d.children.length > 0 && (
+        <Text type="supporting" color="secondary">
+          하위·검토 에이전트: {d.children.map((c: Row) => `${c.title} (${STATUS[c.status]?.label ?? c.status})`).join(' · ')}
+        </Text>
+      )}
+      {(d.handoffs ?? []).length > 0 && (
+        <VStack gap={0.5}>
+          {(d.handoffs as Row[]).map(h => (
+            <HStack key={h.id} gap={2} vAlign="center" wrap="wrap">
+              <Badge variant={h.status === 'open' ? 'info' : h.status === 'done' ? 'neutral' : 'warning'} label={`${h.dir === 'out' ? '넘긴 일' : '넘겨받은 일'} · ${HANDOFF[h.status] ?? h.status}`} />
+              <Link href={`#/chat/${h.peer_id}`}>{h.peer_title ?? h.peer_id}</Link>
+              <Text type="supporting" color="secondary">{h.task}</Text>
+            </HStack>
+          ))}
+        </VStack>
+      )}
+      {todo.length > 0 && (
+        <Card padding={3}>
+          <VStack gap={1}>
+            <Text type="label">{`할 일 ${todo.filter(i => i.status === 'done').length}/${todo.length}`}</Text>
+            {todo.map((i, k) => (
+              <HStack key={k} gap={2} vAlign="center">
+                <StatusDot variant={i.status === 'done' ? 'success' : i.status === 'doing' ? 'accent' : i.status === 'blocked' ? 'warning' : 'neutral'} label={TODO[i.status] ?? i.status} isPulsing={i.status === 'doing' && d.status === 'running'} />
+                <Text color={i.status === 'done' ? 'secondary' : undefined}>{i.text}</Text>
+                {i.status === 'blocked' && <Badge variant="warning" label="결정 필요" />}
+              </HStack>
+            ))}
+          </VStack>
+        </Card>
+      )}
+      {d.state?.last_verify && d.status === 'idle' && (
+        <HStack gap={2} vAlign="center" wrap="wrap">
+          <Badge variant={d.state.last_verify.passed ? 'success' : 'error'} label={d.state.last_verify.passed ? '시스템 검증 통과' : '시스템 검증 실패'} />
+          <Text type="supporting" color="secondary">{`${d.state.last_verify.commands.join(' · ')} — 에이전트의 보고가 아니라 하네스가 직접 돌린 결과입니다`}</Text>
+        </HStack>
+      )}
+      {d.inbox.map((item: Row) => (
+        <Banner key={item.id} status="warning" title={item.title} collapsible={{defaultIsOpen: true}}>
+          <VStack gap={3}>
+            <Prose text={item.body} />
+            <Divider />
+            <InboxActions item={item} onDone={onChanged} />
+          </VStack>
+        </Banner>
+      ))}
+      {(d.status === 'waiting_account' || d.status === 'error') && <Banner status={d.status === 'error' ? 'error' : 'warning'} title={d.status === 'error' ? '요청이 실패했습니다' : '계정을 기다리는 중입니다'} description={d.status_reason} />}
+      {d.status === 'idle' && d.status_reason && (
+        <Text type="supporting" color="secondary">
+          {d.status_reason}
+        </Text>
+      )}
+    </VStack>
+  );
+}
+
+export const isBusy = (d: Row): boolean => d.status === 'running' || d.status === 'waiting_approval' || d.turns.some((t: Row) => t.status === 'queued' || t.status === 'running');
+
 function Conversation({id}: {id: string}) {
   const detail = useData<Row>(`/api/sessions/${id}`);
   const [draft, setDraft] = useState('');
   const [live, setLive] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [files, setFilesState] = useState<Uploaded[]>([]);
+  const [uploading, setUploading] = useState(0);
+  // 올리기는 하나씩 끝난다. 한도는 "지금까지 붙은 것"으로 봐야 하므로 최신 목록을 따로 든다.
+  const filesRef = useRef<Uploaded[]>([]);
+  const setFiles = (next: Uploaded[]) => {
+    filesRef.current = next;
+    setFilesState(next);
+  };
   const bottom = useRef<HTMLElement>(null);
+  const content = useRef<HTMLDivElement>(null);
   const d = detail.data;
 
   // 글자 조각은 실시간으로 받아 보여 주고, 메시지가 저장되면 서버에서 다시 읽는다.
@@ -201,21 +491,76 @@ function Conversation({id}: {id: string}) {
     bottom.current?.scrollIntoView({block: 'end'});
   }, [count, live]);
 
+  /** 파일을 이 대화의 첨부로 올린다. 종류(이미지 · 오디오 · 영상 · 문서)는 서버가 파일 머리로 판정하고, 모르는 형식은 거절한다. */
+  const attach = async (picked: File[]) => {
+    if (picked.length === 0) return;
+    setError(null);
+    const problems: string[] = [];
+    const take = picked.slice(0, Math.max(0, MAX_FILES - filesRef.current.length));
+    if (take.length < picked.length) problems.push(`한 번에 ${MAX_FILES}개까지 붙일 수 있습니다.`);
+    setUploading(n => n + take.length);
+    for (const f of take) {
+      try {
+        const up = await uploadFile(id, f);
+        const cur = filesRef.current;
+        if (cur.some(x => x.file === up.file)) continue;
+        if (up.kind === 'image' && cur.filter(x => x.kind === 'image').length >= MAX_IMAGES) problems.push(`이미지는 한 번에 ${MAX_IMAGES}장까지 붙일 수 있습니다.`);
+        else if (cur.length >= MAX_FILES) problems.push(`한 번에 ${MAX_FILES}개까지 붙일 수 있습니다.`);
+        else setFiles([...cur, up]);
+      } catch (e) {
+        problems.push(`${f.name || '파일'}: ${(e as Error).message}`);
+      } finally {
+        setUploading(n => n - 1);
+      }
+    }
+    if (problems.length) setError([...new Set(problems)].join(' '));
+  };
+  // 갈무리한 화면이나 복사한 파일을 그대로 붙여넣을 수 있다.
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const pasted = [...(e.clipboardData?.files ?? [])];
+      if (pasted.length === 0) return;
+      e.preventDefault();
+      void attach(pasted);
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
+  // 끌어 놓기: 파일은 첨부로, 목록의 다른 대화는 이 대화와 나란히 보드로.
+  const over = useWindowDrop(
+    e => (hasFiles(e.dataTransfer) ? 'files' : hasItem(e.dataTransfer) && content.current?.contains(e.target as Node) ? 'item' : null),
+    (kind, e) => {
+      if (kind === 'files') return void attach([...(e.dataTransfer?.files ?? [])]);
+      const item = readItem(e.dataTransfer);
+      if (item?.type === 'session' && item.id !== id) go(boardPath([id, item.id]));
+      else if (item?.type === 'project') {
+        createSessionIn(item.id)
+          .then(s => go(boardPath([id, s.id])))
+          .catch(err => setError((err as Error).message));
+      }
+    },
+  );
+
   if (detail.error && !d) return <Layout content={<LayoutContent><Banner status="error" title={detail.error} /></LayoutContent>} />;
   if (!d) return <Layout content={<LayoutContent>{null}</LayoutContent>} />;
   const st = STATUS[d.status] ?? STATUS.idle!;
-  const busy = d.status === 'running' || d.status === 'waiting_approval' || d.turns.some((t: Row) => t.status === 'queued' || t.status === 'running');
+  const busy = isBusy(d);
   const send = async (text: string) => {
-    if (!text.trim()) return;
+    if (!text.trim() && files.length === 0) return;
+    if (uploading > 0) return setError('파일을 올리는 중입니다. 다 올라간 뒤에 보내 주세요.');
     setError(null);
     try {
-      await api('POST', `/api/sessions/${id}/messages`, {text});
+      await api('POST', `/api/sessions/${id}/messages`, {text, files: files.map(f => ({file: f.file, name: f.name}))});
       setDraft('');
+      setFiles([]);
       detail.reload();
     } catch (e) {
       setError((e as Error).message);
     }
   };
+  const hasAv = files.some(f => f.kind === 'audio' || f.kind === 'video');
+  const hasDoc = files.some(f => f.kind === 'document');
   return (
     <Layout
       height="fill"
@@ -239,106 +584,209 @@ function Conversation({id}: {id: string}) {
                 {st.label}
               </Text>
             </HStack>
+            <IconButton label="보드에 올리기" tooltip="다른 대화와 나란히 보기 (목록의 대화를 이 화면 가운데로 끌어다 놓아도 됩니다)" variant="ghost" icon={<Icon icon={Squares2X2Icon} size="sm" />} onClick={() => go(`board/${addToBoard(id)}`)} />
             <Pick label="승인 방식" isLabelHidden variant="secondary" options={Object.entries(MODES).map(([value, m]) => ({value, label: `승인: ${m.label}`, description: m.description}))} value={d.permission_mode} onChange={async v => { await api('PATCH', `/api/sessions/${id}`, {permission_mode: v}); detail.reload(); }} />
           </HStack>
         </LayoutHeader>
       }
       content={
-        <LayoutContent padding={4}>
+        <LayoutContent padding={4} ref={content}>
           <VStack gap={4}>
-            {d.messages.length === 0 && !live && <EmptyState title="무엇을 할까요?" description={`${d.cwd} 에서 파일을 읽고 고치고 명령을 실행합니다. 승인 방식은 위에서 바꿀 수 있습니다.`} isCompact />}
-            <Transcript detail={d} live={live} />
-            {d.children.length > 0 && (
-              <Text type="supporting" color="secondary">
-                하위·검토 에이전트: {d.children.map((c: Row) => `${c.title} (${STATUS[c.status]?.label ?? c.status})`).join(' · ')}
-              </Text>
-            )}
-            {(d.state?.todo ?? []).length > 0 && (
-              <Card padding={3}>
-                <VStack gap={1}>
-                  <Text type="label">{`할 일 ${d.state.todo.filter((i: Row) => i.status === 'done').length}/${d.state.todo.length}`}</Text>
-                  {d.state.todo.map((i: Row, k: number) => (
-                    <HStack key={k} gap={2} vAlign="center">
-                      <StatusDot variant={i.status === 'done' ? 'success' : i.status === 'doing' ? 'accent' : i.status === 'blocked' ? 'warning' : 'neutral'} label={TODO[i.status] ?? i.status} isPulsing={i.status === 'doing' && d.status === 'running'} />
-                      <Text color={i.status === 'done' ? 'secondary' : undefined}>{i.text}</Text>
-                      {i.status === 'blocked' && <Badge variant="warning" label="결정 필요" />}
-                    </HStack>
-                  ))}
-                </VStack>
-              </Card>
-            )}
-            {d.state?.last_verify && d.status === 'idle' && (
-              <HStack gap={2} vAlign="center">
-                <Badge variant={d.state.last_verify.passed ? 'success' : 'error'} label={d.state.last_verify.passed ? '시스템 검증 통과' : '시스템 검증 실패'} />
-                <Text type="supporting" color="secondary">{`${d.state.last_verify.commands.join(' · ')} — 에이전트의 보고가 아니라 하네스가 직접 돌린 결과입니다`}</Text>
-              </HStack>
-            )}
-            {d.inbox.map((item: Row) => (
-              <Banner key={item.id} status="warning" title={item.title} collapsible={{defaultIsOpen: true}}>
-                <VStack gap={3}>
-                  <Prose text={item.body} />
-                  <Divider />
-                  <InboxActions item={item} onDone={detail.reload} />
-                </VStack>
-              </Banner>
-            ))}
-            {(d.status === 'waiting_account' || d.status === 'error') && <Banner status={d.status === 'error' ? 'error' : 'warning'} title={d.status === 'error' ? '요청이 실패했습니다' : '계정을 기다리는 중입니다'} description={d.status_reason} />}
-            {d.status === 'idle' && d.status_reason && (
-              <Text type="supporting" color="secondary">
-                {d.status_reason}
-              </Text>
-            )}
+            <SessionBody d={d} live={live} onChanged={detail.reload} />
             <HStack ref={bottom} />
           </VStack>
         </LayoutContent>
       }
       footer={
         <LayoutFooter>
-          <ChatComposer
-            value={draft}
-            onChange={setDraft}
-            onSubmit={send}
-            placeholder={busy ? '지금 요청이 끝나면 이어서 처리합니다…' : '무엇을 할지 적으세요'}
-            isStopShown={busy}
-            onStop={async () => { await api('POST', `/api/sessions/${id}/stop`, {}); detail.reload(); }}
-            status={error ? {type: 'error', message: error} : undefined}
-          />
+          <VStack gap={2}>
+            {over === 'files' && <Banner status="info" title="여기에 놓으면 이 대화에 붙입니다" description="이미지 · 오디오 · 영상 · 문서를 받습니다." />}
+            {over === 'item' && <Banner status="info" title="여기에 놓으면 이 대화와 나란히 대화 보드에 올립니다" description="프로젝트를 놓으면 그 프로젝트에서 새 대화를 만들어 나란히 올립니다." />}
+            <ChatComposer
+              value={draft}
+              onChange={setDraft}
+              onSubmit={send}
+              placeholder={files.length ? '붙인 파일로 무엇을 할지 적으세요' : busy ? '지금 요청이 끝나면 이어서 처리합니다…' : '무엇을 할지 적으세요 (파일은 붙여넣거나 끌어다 놓을 수 있습니다)'}
+              headerActions={<IconButton label="파일 붙이기" tooltip={`이미지 · 오디오 · 영상 · 문서를 붙입니다 (한 번에 ${MAX_FILES}개, 이미지는 ${MAX_IMAGES}장 · 장당 5MB, 그 밖은 100MB까지)`} variant="ghost" size="sm" icon={<Icon icon={PaperClipIcon} size="sm" />} clickAction={async () => attach(await pickFiles())} />}
+              drawer={
+                files.length > 0 || uploading > 0 ? (
+                  <ChatComposerDrawer>
+                    <VStack gap={2}>
+                      <HStack gap={1} wrap="wrap" vAlign="center">
+                        {files.map(f =>
+                          f.kind === 'image' ? (
+                            <Thumbnail key={f.file} src={attUrl(id, f.file)} alt={f.name} label={f.name} showRemoveOn="always" onRemove={() => setFiles(filesRef.current.filter(x => x.file !== f.file))} />
+                          ) : (
+                            <Token key={f.file} label={`${FILE_KIND[f.kind]} · ${f.name} · ${fmtBytes(f.bytes)}`} icon={<Icon icon={KIND_ICON[f.kind]} size="sm" />} onRemove={() => setFiles(filesRef.current.filter(x => x.file !== f.file))} />
+                          ),
+                        )}
+                        {uploading > 0 && (
+                          <Text type="supporting" color="secondary">
+                            {`${uploading}개 올리는 중…`}
+                          </Text>
+                        )}
+                      </HStack>
+                      {/* 모델이 받지 못하는 것은 보내기 전에 알린다. */}
+                      {hasAv && (
+                        <Text type="supporting" color="secondary">
+                          오디오 · 영상은 내용이 모델에 직접 들어가지 않습니다. 원본을 저장해 두고 그 위치를 알려 주어, 에이전트가 도구로 다룹니다.
+                        </Text>
+                      )}
+                      {hasDoc && (
+                        <Text type="supporting" color="secondary">
+                          문서는 짧은 글이면 내용을 함께 보내고, PDF · 오피스 문서 · 긴 글은 저장 위치를 알려 주어 에이전트가 읽게 합니다.
+                        </Text>
+                      )}
+                    </VStack>
+                  </ChatComposerDrawer>
+                ) : undefined
+              }
+              isStopShown={busy}
+              onStop={async () => { await api('POST', `/api/sessions/${id}/stop`, {}); detail.reload(); }}
+              status={error ? {type: 'error', message: error} : undefined}
+            />
+          </VStack>
         </LayoutFooter>
       }
     />
   );
 }
 
+/** 프로젝트에서 새 대화를 만든다(프로젝트의 기본 프로필, 없으면 대화에 쓸 수 있는 첫 프로필). 만들지 못하면 이유를 던진다. */
+export async function createSessionIn(projectId: string): Promise<Row> {
+  const [projects, profiles] = await Promise.all([api<Row[]>('GET', '/api/projects'), api<Row[]>('GET', '/api/profiles')]);
+  const project = projects.find(p => p.id === projectId);
+  const usable = profiles.filter(p => CHAT_RUNNERS.includes(p.runner)).sort((a, b) => Number(a.runner !== 'native') - Number(b.runner !== 'native'));
+  const profile = usable.find(p => p.id === project?.default_profile_id) ?? usable[0];
+  if (!project) throw new Error('그 프로젝트를 찾지 못했습니다.');
+  if (!profile) throw new Error('대화에 쓸 프로필이 없습니다. 프로필 화면에서 먼저 만들어 주세요.');
+  return api<Row>('POST', '/api/sessions', {profile: profile.id, project: projectId});
+}
+
+// ── 대화 목록: 한 대화 보기와 대화 보드가 같이 쓴다 ──
+// 두 보기는 같은 대화를 보는 두 방식이다. 목록은 하나이고, 줄을 눌렀을 때 하는 일만 보기에 따라 다르다.
+
+export type ChatView = 'single' | 'board';
+
+const LIST_HELP: Record<ChatView, string> = {
+  single:
+    '대화를 누르면 엽니다. 대화를 가운데로 끌어다 놓으면 지금 대화와 나란히 대화 보드에 올라갑니다. 프로젝트를 누르면 그 프로젝트에서 새 대화를 시작하고, 가운데로 끌어다 놓으면 새 대화를 만들어 나란히 올립니다. ' +
+    '위에서 ‘대화 보드’를 고르면 여러 대화를 한 화면에서 봅니다.',
+  board:
+    '대화를 누르거나 보드로 끌어다 놓으면 창으로 올라갑니다. 프로젝트를 누르거나 끌어다 놓으면 그 프로젝트에서 새 대화를 만들어 올립니다. ' +
+    `창은 ${BOARD_MAX}개까지 올릴 수 있고, 주소를 복사하면 같은 보드가 열립니다. 창 머리의 단추로 한 창을 크게 보거나, 한 대화 보기로 열거나, 보드에서 내립니다. ` +
+    '보드의 창에서는 글만 보냅니다. 파일 첨부는 한 대화 보기에서 합니다.',
+};
+
+/** 보기를 바꾼다. 보드로 갈 때는 이 브라우저의 마지막 보드(없으면 지금 대화 하나), 한 대화로 갈 때는 마지막으로 본 대화(없으면 보드의 첫 창). */
+export function switchView(to: ChatView, at: {current?: string | null; board?: string[]; sessions: Row[]}): void {
+  if (to === 'board') {
+    const last = parseBoard(lastBoard().join(',')).ids;
+    go(boardPath(last.length ? last : at.current ? [at.current] : []));
+    return;
+  }
+  const last = lastChat();
+  const pick = last && at.sessions.some(s => s.id === last) ? last : at.board?.[0];
+  go(pick ? `chat/${pick}` : 'chat');
+}
+
+interface SessionListProps {
+  view: ChatView;
+  sessions: Row[];
+  projects: Row[];
+  isLoaded: boolean;
+  /** 한 대화 보기에서는 열려 있는 대화, 보드에서는 올라가 있는 대화들. */
+  selected: string[];
+  onSwitch: (to: ChatView) => void;
+  onNew: () => void;
+  onProject: (id: string) => void;
+  /** 보드에서 대화 줄을 눌렀을 때. 한 대화 보기에서는 줄이 그 대화의 주소로 가는 링크다. */
+  onSession?: (id: string) => void;
+}
+
+export function SessionList({view, sessions, projects, isLoaded, selected, onSwitch, onNew, onProject, onSession}: SessionListProps) {
+  const board = view === 'board';
+  return (
+    <VStack gap={3}>
+      <HStack gap={1} vAlign="center">
+        <Text type="label">대화</Text>
+        <InfoTip label="대화 목록 쓰는 법" content={LIST_HELP[view]} />
+      </HStack>
+      <SegmentedControl label="보기 방식" size="sm" layout="fill" value={view} onChange={v => v !== view && onSwitch(v as ChatView)}>
+        <SegmentedControlItem value="single" label="한 대화" />
+        <SegmentedControlItem value="board" label="대화 보드" />
+      </SegmentedControl>
+      <Button label={board ? '새 대화를 보드에' : '새 대화'} variant="primary" onClick={onNew} />
+      {projects.length > 0 && (
+        <VStack gap={1}>
+          <Text type="supporting" color="secondary">
+            {board ? '프로젝트 — 누르면 새 대화를 만들어 올립니다' : '프로젝트 — 누르면 그 프로젝트에서 새 대화를 시작합니다'}
+          </Text>
+          <List density="compact">
+            {projects.map(p => (
+              <ListItem key={p.id} label={p.name} description={p.path} onClick={() => onProject(p.id)} draggable onDragStart={(e: React.DragEvent) => startItemDrag(e, {type: 'project', id: p.id})} />
+            ))}
+          </List>
+        </VStack>
+      )}
+      <VStack gap={1}>
+        {projects.length > 0 && (
+          <Text type="supporting" color="secondary">
+            {board ? '대화 — 누르면 보드에 올립니다' : '대화 — 누르면 엽니다'}
+          </Text>
+        )}
+        <List density="compact">
+          {sessions.map(s => {
+            const on = selected.includes(s.id);
+            return (
+              <ListItem
+                key={s.id}
+                label={s.title}
+                description={`${board && on ? '보드에 있음 · ' : ''}${s.profile_name}${s.project_name ? ` · ${s.project_name}` : ''}`}
+                isSelected={on}
+                {...(board ? {onClick: () => onSession?.(s.id)} : {href: `#/chat/${s.id}`})}
+                draggable
+                onDragStart={(e: React.DragEvent) => startItemDrag(e, {type: 'session', id: s.id})}
+                endContent={s.pending_inbox ? <Badge variant="purple" label="확인" /> : s.status !== 'idle' ? <StatusDot variant={STATUS[s.status]?.dot ?? 'neutral'} label={STATUS[s.status]?.label ?? s.status} isPulsing={s.status === 'running'} /> : <Time ms={s.updated_at} />}
+              />
+            );
+          })}
+        </List>
+        {isLoaded && sessions.length === 0 && (
+          <Text type="supporting" color="secondary">
+            아직 대화가 없습니다.
+          </Text>
+        )}
+      </VStack>
+    </VStack>
+  );
+}
+
 export function ChatPage({sessionId}: {sessionId: string | null}) {
   const sessions = useData<Row[]>('/api/sessions?kind=chat');
-  const [isNew, setNew] = useState(false);
+  const projects = useData<Row[]>('/api/projects');
+  // null이면 닫힘. 열려 있으면 미리 골라 둘 프로젝트(없으면 null)를 담는다.
+  const [isNew, setNew] = useState<{project: string | null} | null>(null);
   const list = sessions.data ?? [];
+  useEffect(() => {
+    if (sessionId) rememberChat(sessionId);
+  }, [sessionId]);
   return (
     <>
       <Layout
         height="fill"
         start={
           <LayoutPanel width={300} hasDivider padding={2}>
-            <VStack gap={2}>
-              <Button label="새 대화" variant="primary" onClick={() => setNew(true)} />
-              <List density="compact">
-                {list.map(s => (
-                  <ListItem
-                    key={s.id}
-                    label={s.title}
-                    description={`${s.profile_name}${s.project_name ? ` · ${s.project_name}` : ''}`}
-                    href={`#/chat/${s.id}`}
-                    isSelected={s.id === sessionId}
-                    endContent={s.pending_inbox ? <Badge variant="purple" label="확인" /> : s.status !== 'idle' ? <StatusDot variant={STATUS[s.status]?.dot ?? 'neutral'} label={STATUS[s.status]?.label ?? s.status} isPulsing={s.status === 'running'} /> : <Time ms={s.updated_at} />}
-                  />
-                ))}
-              </List>
-              {sessions.data && list.length === 0 && (
-                <Text type="supporting" color="secondary">
-                  아직 대화가 없습니다.
-                </Text>
-              )}
-            </VStack>
+            <SessionList
+              view="single"
+              sessions={list}
+              projects={projects.data ?? []}
+              isLoaded={Boolean(sessions.data)}
+              selected={sessionId ? [sessionId] : []}
+              onSwitch={to => switchView(to, {current: sessionId, sessions: list})}
+              onNew={() => setNew({project: null})}
+              onProject={id => setNew({project: id})}
+            />
           </LayoutPanel>
         }
         content={
@@ -349,14 +797,19 @@ export function ChatPage({sessionId}: {sessionId: string | null}) {
               <EmptyState
                 title="에이전트와 대화하기"
                 description="대화는 서버의 큐에서 처리됩니다. 창을 닫아도 진행되고, 승인이 필요하면 확인함에 올라옵니다. 터미널에서는 iris chat 으로 같은 세션을 이어 갈 수 있습니다."
-                actions={<Button label="새 대화" variant="primary" onClick={() => setNew(true)} />}
+                actions={
+                  <>
+                    <Button label="새 대화" variant="primary" onClick={() => setNew({project: null})} />
+                    {list.length > 1 && <Button label="여러 대화를 나란히 보기" variant="secondary" onClick={() => switchView('board', {current: null, sessions: list})} />}
+                  </>
+                }
               />
-              {sessions.error && <Banner status="error" title={sessions.error} />}
+              {(sessions.error || projects.error) && <Banner status="error" title={sessions.error ?? projects.error ?? ''} />}
             </LayoutContent>
           )
         }
       />
-      <NewSessionDialog isOpen={isNew} onClose={() => setNew(false)} />
+      <NewSessionDialog isOpen={isNew !== null} projectId={isNew?.project ?? null} onClose={() => setNew(null)} />
     </>
   );
 }

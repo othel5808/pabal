@@ -1,9 +1,9 @@
 // 웹 서비스: JSON API + 실시간 이벤트(SSE) + 웹 화면(정적 파일).
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
-import { createReadStream, existsSync, statSync, openSync, readSync, closeSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, statSync, openSync, readSync, closeSync } from 'node:fs';
 import { dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Db, Row } from '../core/db.ts';
 import { IrisError } from '../core/util.ts';
 import { listEvents, lastEventId } from '../core/events.ts';
@@ -13,6 +13,7 @@ import * as sch from '../core/schedules.ts';
 import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
 import { diffText, diffStat, revParse } from '../engine/git.ts';
 import * as ss from '../core/sessions.ts';
+import { sessionHandoffs } from '../core/handoff.ts';
 import { sessionBus } from '../agent/runner.ts';
 import { listSkills, readSkill } from '../agent/skills.ts';
 import { FEATURE_OF } from '../agent/toolset.ts';
@@ -20,7 +21,12 @@ import { accountUsage, skillUsage, usageReport } from '../core/usage.ts';
 import { lessonHistory } from '../core/learning.ts';
 import { auditSkills, inspectSkill, installSkill, readLock, removeSkill, searchHub, updateSkills } from '../skills/hub.ts';
 import { getDiscordConfig, setDiscordConfig } from '../gateway/discord.ts';
+import { ackLetter, forwardLetter, mailboxLetter, mailboxView, pullMailbox, retryOutbox, sendOwnerLetter, setupMailbox, trustMailbox } from '../gateway/mailbox.ts';
 import { rmSync } from 'node:fs';
+import { MCP_PRESETS, addMcpServer, mcpHub, removeMcpServer, setMcpEnabled } from '../agent/mcp.ts';
+import { clearMediaLock, mediaStatus, readMediaLock } from '../agent/media.ts';
+import { MAX_FILE_BYTES, MAX_FILES_PER_TURN, MAX_IMAGES_PER_TURN, adoptUpload, describeUpload, insideUploads, insideWorkspace, saveImage, toFileMeta, uploadsDir } from '../core/attachments.ts';
+import { basename } from 'node:path';
 
 export interface ServerOptions {
   host?: string;
@@ -34,10 +40,62 @@ export interface ServerOptions {
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json',
-  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.map': 'application/json',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.map': 'application/json',
 };
 
+/** 대화에서 보여 주는 파일(첨부, 작업 폴더의 미디어)의 종류. 여기 없는 확장자는 내주지 않는다. */
+const MEDIA_MIME: Record<string, string> = {
+  ...MIME, '.htm': 'text/html; charset=utf-8', '.jpeg': 'image/jpeg', '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.flac': 'audio/flac', '.weba': 'audio/webm',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.ogv': 'video/ogg', '.mkv': 'video/x-matroska', '.pdf': 'application/pdf',
+  '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8', '.markdown': 'text/plain; charset=utf-8', '.log': 'text/plain; charset=utf-8', '.csv': 'text/plain; charset=utf-8', '.tsv': 'text/plain; charset=utf-8',
+  '.jsonl': 'text/plain; charset=utf-8', '.xml': 'text/plain; charset=utf-8', '.yaml': 'text/plain; charset=utf-8', '.yml': 'text/plain; charset=utf-8', '.toml': 'text/plain; charset=utf-8',
+  '.docx': 'application/octet-stream', '.xlsx': 'application/octet-stream', '.pptx': 'application/octet-stream',
+};
+
+/**
+ * 파일 하나를 내준다. 오디오·영상은 브라우저가 구간 요청(Range)으로 읽으므로 그것을 받는다.
+ * 사용자의 작업 폴더에서 온 HTML·SVG가 이 서버의 화면인 척 스크립트를 돌리지 못하게, 응답을 격리(sandbox)한다:
+ * 스크립트는 돌 수 있지만 이 서버의 출처·쿠키를 갖지 못한다.
+ */
+function sendFile(req: IncomingMessage, res: ServerResponse, file: string, name: string): void {
+  const type = MEDIA_MIME[extname(file).toLowerCase()];
+  if (!type) throw new IrisError('not_found', '화면에서 열 수 없는 종류의 파일입니다.', 404);
+  const size = statSync(file).size;
+  const head: Record<string, string | number> = {
+    'content-type': type, 'cache-control': 'private, no-cache', 'x-content-type-options': 'nosniff', 'accept-ranges': 'bytes',
+    'content-security-policy': "sandbox allow-scripts; default-src 'self' 'unsafe-inline' data: blob:",
+    'content-disposition': `${type === 'application/octet-stream' ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(name)}`,
+  };
+  const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? ''));
+  if (range && size > 0 && (range[1] || range[2])) {
+    let start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
+    let end = range[1] && range[2] ? Number(range[2]) : size - 1;
+    end = Math.min(end, size - 1);
+    if (!(start <= end)) {
+      res.writeHead(416, { 'content-range': `bytes */${size}` });
+      return void res.end();
+    }
+    start = Math.max(0, start);
+    res.writeHead(206, { ...head, 'content-range': `bytes ${start}-${end}/${size}`, 'content-length': end - start + 1 });
+    if (req.method === 'HEAD') return void res.end();
+    return void createReadStream(file, { start, end }).pipe(res);
+  }
+  res.writeHead(200, { ...head, 'content-length': size });
+  if (req.method === 'HEAD') return void res.end();
+  createReadStream(file).pipe(res);
+}
+
 const ACTOR = 'user:web';
+/** 처리기가 응답을 직접 썼다는 표시(파일을 흘려보낼 때). */
+const RAW = Symbol('raw');
+
+/** 명령 한 줄을 낱말로 나눈다. 따옴표로 묶은 부분은 한 낱말이다. 셸을 거치지 않으므로 치환·파이프는 없다. */
+export function splitCommand(line: string): string[] {
+  const out: string[] = [];
+  const re = /"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g;
+  for (let m = re.exec(line); m; m = re.exec(line)) out.push(m[1] !== undefined ? m[1].replace(/\\(.)/g, '$1') : (m[2] ?? m[3]!));
+  return out;
+}
 
 type Handler = (ctx: { params: string[]; query: URLSearchParams; body: Row; req: IncomingMessage; res: ServerResponse }) => unknown | Promise<unknown>;
 
@@ -115,8 +173,29 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   // ── 대화 세션 ──
   route('GET', '/api/sessions', ({ query }) => ss.listSessions(db, { kind: query.get('kind') ?? undefined, limit: Number(query.get('limit') ?? 100) }));
   route('POST', '/api/sessions', ({ body }) => ss.createSession(db, { profile: body.profile ?? '', project: body.project || null, permission_mode: body.permission_mode || undefined, title: body.title }, ACTOR));
-  route('GET', '/api/sessions/:id', ({ params }) => ss.sessionDetail(db, params[0]!));
-  route('POST', '/api/sessions/:id/messages', ({ params, body }) => ss.enqueueTurn(db, params[0]!, String(body.text ?? ''), ACTOR));
+  // 대화 보드: 주소에 적힌 세션들의 요약. 어떤 세션을 올렸는지는 서버에 저장하지 않는다(주소가 정본).
+  route('GET', '/api/board', ({ query }) => ({ max: ss.BOARD_MAX, panes: ss.boardPanes(db, (query.get('ids') ?? '').split(',').map((x) => x.trim()).filter(Boolean)) }));
+  route('GET', '/api/sessions/:id', ({ params }) => ({ ...ss.sessionDetail(db, params[0]!), handoffs: sessionHandoffs(db, params[0]!) }));
+  route('POST', '/api/sessions/:id/messages', ({ params, body }) => {
+    const s = ss.getSession(db, params[0]!);
+    // 이미지는 base64로도 받는다(Discord·옛 화면). 종류는 보낸 쪽 말이 아니라 파일 머리로 판정한다.
+    const raw = Array.isArray(body.images) ? (body.images as Row[]) : [];
+    if (raw.length > MAX_IMAGES_PER_TURN) throw new IrisError('bad_turn', `이미지는 한 번에 ${MAX_IMAGES_PER_TURN}장까지 붙일 수 있습니다.`);
+    const images = raw.map((i) => ({ ...saveImage(db.home, s.id, Buffer.from(String(i.data ?? '').replace(/^data:[^,]*,/, ''), 'base64'), String(i.name ?? '')), kind: 'image' as const }));
+    // 그 밖의 파일(오디오 · 영상 · 문서, 큰 이미지)은 먼저 올려 두고(아래 uploads) 파일 이름으로 가리킨다.
+    const refs = Array.isArray(body.files) ? (body.files as Row[]) : [];
+    if (refs.length > MAX_FILES_PER_TURN) throw new IrisError('bad_turn', `파일은 한 번에 ${MAX_FILES_PER_TURN}개까지 붙일 수 있습니다.`);
+    const files = refs.map((f) => describeUpload(db.home, s.id, String(f.file ?? ''), String(f.name ?? '')));
+    return ss.enqueueTurn(db, s.id, String(body.text ?? ''), ACTOR, [...images, ...files]);
+  });
+  // 대화에 붙은 파일을 화면에 보여 준다. 그 세션의 첨부 폴더 안의 파일만 내준다.
+  route('GET', '/api/sessions/:id/attachments/:file', ({ params, req, res }) => {
+    const s = ss.getSession(db, params[0]!);
+    const file = join(uploadsDir(db.home, s.id), basename(params[1]!));
+    if (!insideUploads(db.home, s.id, file) || !existsSync(file)) throw new IrisError('not_found', '첨부 파일을 찾을 수 없습니다.', 404);
+    sendFile(req, res, file, basename(file));
+    return RAW;
+  });
   route('POST', '/api/sessions/:id/stop', ({ params }) => ({ stopped: ss.cancelTurns(db, params[0]!, ACTOR) }));
   route('PATCH', '/api/sessions/:id', ({ params, body }) => {
     const set: Row = {};
@@ -148,6 +227,26 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('GET', '/api/skills/:name', ({ params }) => ({ name: params[0], body: readSkill(db.home, null, params[0]!) }));
   route('DELETE', '/api/skills/:name', ({ params }) => (removeSkill(db.home, params[0]!, ACTOR), { ok: true }));
 
+  // ── 외부 도구 서버(MCP) ──
+  route('GET', '/api/mcp', () => ({ servers: mcpHub(db.home).status(db), presets: Object.entries(MCP_PRESETS).map(([name, p]) => ({ name, command: [p.command, ...p.args].join(' '), about: p.about })) }));
+  route('POST', '/api/mcp', ({ body }) => {
+    const p = body.preset ? MCP_PRESETS[String(body.preset)] : null;
+    if (body.preset && !p) throw new IrisError('bad_value', `그런 묶음이 없습니다: ${body.preset}`);
+    // 화면에서는 명령 한 줄로 받는다. 따옴표로 묶은 인자를 지킨다.
+    const words = p ? [p.command, ...p.args] : splitCommand(String(body.command ?? ''));
+    return addMcpServer(db, { name: String(body.name ?? ''), command: words[0] ?? null, args: words.slice(1), env: Array.isArray(body.env) ? body.env.map(String) : [], url: body.url ? String(body.url) : null, auth_env: body.auth_env ? String(body.auth_env) : null }, ACTOR);
+  });
+  route('PATCH', '/api/mcp/:id', ({ params, body }) => setMcpEnabled(db, params[0]!, Boolean(body.enabled), ACTOR));
+  route('DELETE', '/api/mcp/:id', ({ params }) => (removeMcpServer(db, params[0]!, ACTOR), { ok: true }));
+  route('POST', '/api/mcp/:id/test', ({ params }) => mcpHub(db.home).test(db, params[0]!));
+
+  // ── 로컬 미디어 생성 ──
+  route('GET', '/api/media', async () => {
+    const url = getSettings(db).media_url;
+    return { url, lock: readMediaLock(db), ...(url ? await mediaStatus(url) : { ok: false, error: null, image: [], music: [] }) };
+  });
+  route('POST', '/api/media/unlock', () => (clearMediaLock(db, ACTOR), { ok: true }));
+
   // ── 기능 사용 · Discord ──
   route('GET', '/api/usage', ({ query }) => usageReport(db, FEATURE_OF, { days: Number(query.get('days') ?? 30), project_id: query.get('project') || null }));
   route('GET', '/api/discord', () => {
@@ -155,6 +254,18 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     return { ...c, token_present: Boolean(process.env[c.token_env]), connection: opts.discordStatus?.() ?? null };
   });
   route('PATCH', '/api/discord', ({ body }) => setDiscordConfig(db, body, ACTOR));
+
+  // ── 우편함(AI 비서와 편지) ──
+  route('GET', '/api/mailbox', () => mailboxView(db));
+  route('GET', '/api/mailbox/letter', ({ query }) => mailboxLetter(db, query.get('path') ?? ''));
+  route('POST', '/api/mailbox/setup', ({ body }) => setupMailbox(db, String(body.path ?? ''), { auto: body.auto, roster: body.roster, send: body.send }, ACTOR));
+  route('POST', '/api/mailbox/off', () => (updateSettings(db, { mailbox_repo: null }, ACTOR), mailboxView(db)));
+  route('POST', '/api/mailbox/pull', () => pullMailbox(db));
+  route('POST', '/api/mailbox/trust', () => (trustMailbox(db, ACTOR), mailboxView(db)));
+  route('POST', '/api/mailbox/send', ({ body }) => sendOwnerLetter(db, { subject: String(body.subject ?? ''), body: String(body.body ?? ''), reply_to: body.reply_to ? String(body.reply_to) : undefined }, ACTOR));
+  route('POST', '/api/mailbox/ack', ({ body }) => ackLetter(db, String(body.path ?? ''), ACTOR));
+  route('POST', '/api/mailbox/forward', ({ body }) => forwardLetter(db, String(body.path ?? ''), String(body.session ?? ''), ACTOR));
+  route('POST', '/api/mailbox/outbox/:id/retry', ({ params }) => retryOutbox(db, params[0]!));
 
   route('PATCH', '/api/lessons/:id', ({ params, body }) => {
     if (body.status !== undefined) tk.setLessonStatus(db, params[0]!, body.status === 'active' ? 'active' : body.status === 'retired' ? 'retired' : 'proposed', ACTOR, body.reason ?? '');
@@ -212,12 +323,12 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     res.end(text);
   };
 
-  async function readBody(req: IncomingMessage): Promise<Row> {
+  async function readBody(req: IncomingMessage, max = 2_000_000): Promise<Row> {
     const chunks: Buffer[] = [];
     let size = 0;
     for await (const c of req) {
       size += c.length;
-      if (size > 2_000_000) throw new IrisError('too_large', '요청이 너무 큽니다.', 413);
+      if (size > max) throw new IrisError('too_large', '요청이 너무 큽니다.', 413);
       chunks.push(c as Buffer);
     }
     if (!chunks.length) return {};
@@ -246,14 +357,21 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
         if (path === '/api/stream') return stream(req, res, url);
         const live = /^\/api\/sessions\/([^/]+)\/stream$/.exec(path);
         if (live && req.method === 'GET') return sessionStream(req, res, decodeURIComponent(live[1]!));
+        if (path === '/api/board/stream' && req.method === 'GET') return boardStream(req, res, url);
+        const up = /^\/api\/sessions\/([^/]+)\/uploads$/.exec(path);
+        if (up && req.method === 'POST') return send(res, 200, await upload(req, decodeURIComponent(up[1]!), url));
+        const wf = /^\/api\/sessions\/([^/]+)\/files\/(.+)$/.exec(path);
+        if (wf && (req.method === 'GET' || req.method === 'HEAD')) return workspaceFile(req, res, decodeURIComponent(wf[1]!), wf[2]!);
         if (req.method !== 'GET' && req.method !== 'DELETE' && !(req.headers['content-type'] ?? '').includes('application/json'))
           return send(res, 415, { error: { code: 'bad_content_type', message: 'application/json 으로 보내세요.' } });
         for (const [method, re, h] of routes) {
           if (method !== req.method) continue;
           const m = re.exec(path);
           if (!m) continue;
-          const body = req.method === 'GET' || req.method === 'DELETE' ? {} : await readBody(req);
+          // 이미지를 붙일 수 있는 경로만 큰 요청을 받는다(이미지 4장 × 5MB를 base64로).
+          const body = req.method === 'GET' || req.method === 'DELETE' ? {} : await readBody(req, /^\/api\/sessions\/[^/]+\/messages$/.test(path) ? 30_000_000 : 2_000_000);
           const out = await h({ params: m.slice(1).map(decodeURIComponent), query: url.searchParams, body, req, res });
+          if (out === RAW) return;
           return send(res, 200, out ?? { ok: true });
         }
         return send(res, 404, { error: { code: 'not_found', message: `없는 경로입니다: ${req.method} ${path}` } });
@@ -306,6 +424,70 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
       sessionBus.off(sessionId, onEvent);
       sse.delete(res);
     });
+  }
+
+  /**
+   * 보드용 실시간 통로: 여러 세션의 조각을 한 연결로 보낸다.
+   * 브라우저는 한 서버에 동시에 여는 연결 수가 적어서(HTTP/1.1에서 6개), 창마다 연결을 따로 열면 보드가 멈춘다.
+   */
+  function boardStream(req: IncomingMessage, res: ServerResponse, url: URL): void {
+    const ids = [...new Set((url.searchParams.get('ids') ?? '').split(',').map((x) => x.trim()).filter(Boolean))].slice(0, ss.BOARD_MAX);
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+    res.write('retry: 2000\n\n');
+    sse.add(res);
+    const subs = ids.map((sid) => {
+      const onEvent = (ev: Row) => {
+        const slim = ev.type === 'text' ? ev : ev.type === 'tool_end' ? { type: ev.type } : { type: ev.type };
+        res.write(`data: ${JSON.stringify({ sid, ev: slim })}\n\n`);
+      };
+      sessionBus.on(sid, onEvent);
+      return () => sessionBus.off(sid, onEvent);
+    });
+    const ping = setInterval(() => res.write(': ping\n\n'), 15_000);
+    req.on('close', () => {
+      clearInterval(ping);
+      for (const off of subs) off();
+      sse.delete(res);
+    });
+  }
+
+  /** 파일 올리기: 본문을 그대로(JSON으로 싸지 않고) 받아 디스크에 쓴다. 큰 오디오·영상을 메모리에 다 올리지 않는다. */
+  async function upload(req: IncomingMessage, sessionId: string, url: URL): Promise<Row> {
+    const s = ss.getSession(db, sessionId);
+    const declared = Number(req.headers['content-length'] ?? 0);
+    if (declared > MAX_FILE_BYTES) throw new IrisError('too_large', `파일은 ${MAX_FILE_BYTES / 1024 / 1024}MB까지 붙일 수 있습니다.`, 413);
+    const dir = uploadsDir(db.home, s.id);
+    mkdirSync(dir, { recursive: true });
+    const tmp = join(dir, `.tmp-${randomBytes(8).toString('hex')}`);
+    const hash = createHash('sha256');
+    const out = createWriteStream(tmp);
+    let size = 0;
+    try {
+      for await (const c of req) {
+        size += (c as Buffer).length;
+        if (size > MAX_FILE_BYTES) throw new IrisError('too_large', `파일은 ${MAX_FILE_BYTES / 1024 / 1024}MB까지 붙일 수 있습니다.`, 413);
+        hash.update(c as Buffer);
+        if (!out.write(c)) await new Promise<void>((r) => out.once('drain', () => r()));
+      }
+      await new Promise<void>((r, j) => {
+        out.once('error', j);
+        out.end(() => r());
+      });
+    } catch (e) {
+      out.destroy();
+      rmSync(tmp, { force: true });
+      throw e;
+    }
+    return toFileMeta(adoptUpload(db.home, s.id, tmp, hash.digest('hex'), (url.searchParams.get('name') ?? '').slice(0, 200)));
+  }
+
+  /** 에이전트가 만들거나 가리킨 작업 폴더의 파일(이미지 · 오디오 · 영상 · HTML …)을 화면에 내준다. 작업 폴더 밖과 숨김 파일은 내주지 않는다. */
+  function workspaceFile(req: IncomingMessage, res: ServerResponse, sessionId: string, rest: string): void {
+    const s = ss.getSession(db, sessionId);
+    const rel = rest.split('/').map(decodeURIComponent).join('/');
+    const inside = insideWorkspace(s.cwd, resolve(s.cwd, rel));
+    if (!inside) throw new IrisError('not_found', '작업 폴더에서 그 파일을 찾을 수 없습니다.', 404);
+    sendFile(req, res, resolve(s.cwd, inside), basename(inside));
   }
 
   function serveStatic(path: string, res: ServerResponse): void {

@@ -4,7 +4,20 @@
 // - 응답 블록(생각 블록 포함)은 손대지 않고 그대로 돌려준다.
 import Anthropic from '@anthropic-ai/sdk';
 import type { Row } from '../../core/db.ts';
-import { ProviderError, type Block, type ModelRequest, type ModelResponse, type Provider, type StopReason } from '../types.ts';
+import { ProviderError, type Block, type ModelRequest, type ModelResponse, type Msg, type Provider, type StopReason } from '../types.ts';
+import { imageLabel, isImageRef, readImageBase64 } from '../../core/attachments.ts';
+
+/** 저장된 이미지 블록(파일 위치)을 보낼 때 읽어 이 API의 이미지 블록으로 바꾼다. 나머지 블록은 손대지 않는다. */
+export function toAnthropicMessages(messages: Msg[]): Row[] {
+  return messages.map((m) => ({
+    role: m.role,
+    content: m.content.map((b) => {
+      if (!isImageRef(b as Row)) return b;
+      const data = readImageBase64(b as Row);
+      return data ? { type: 'image', source: { type: 'base64', media_type: (b as Row).media_type, data } } : { type: 'text', text: `${imageLabel(b as Row)} (파일이 없어져 보내지 못함)` };
+    }),
+  }));
+}
 
 /** 거절 시 서버가 다른 모델로 이어받게 하는 기능을 쓰는 모델. 이어받으면 응답에 기록이 남고, 하네스가 그것을 이벤트로 남긴다. */
 const FALLBACK_MODELS = /^claude-(fable|mythos|opus-5|sonnet-5-5)/;
@@ -26,7 +39,7 @@ export function anthropicProvider(account: Row): Provider {
         system: [{ type: 'text' as const, text: req.system, cache_control: { type: 'ephemeral' as const } }],
         // 마지막 블록까지 자동으로 캐시한다. 대화가 길어져도 앞부분은 다시 계산하지 않는다.
         cache_control: { type: 'ephemeral' as const },
-        messages: req.messages as unknown as Anthropic.MessageParam[],
+        messages: toAnthropicMessages(req.messages) as unknown as Anthropic.MessageParam[],
         // 공급자 쪽 도구는 정의를 그대로 넘긴다(입력 스트리밍 옵션은 우리 도구에만 붙인다).
         ...(tools.length || req.serverTools?.length ? { tools: [...tools, ...(req.serverTools ?? [])] as Anthropic.ToolUnion[] } : {}),
         thinking: { type: 'adaptive' as const, display: 'summarized' as const },

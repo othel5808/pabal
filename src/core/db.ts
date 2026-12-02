@@ -14,7 +14,7 @@ export class Db {
   constructor(home: string) {
     this.home = home;
     mkdirSync(home, { recursive: true });
-    for (const d of ['logs', 'logs/procs', 'evidence', 'worktrees', 'shims', 'skills', 'workspace']) mkdirSync(join(home, d), { recursive: true });
+    for (const d of ['logs', 'logs/procs', 'evidence', 'worktrees', 'shims', 'skills', 'workspace', 'uploads']) mkdirSync(join(home, d), { recursive: true });
     this.raw = new DatabaseSync(join(home, 'iris.db'));
     this.raw.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;');
     migrate(this);
@@ -500,6 +500,79 @@ const MIGRATIONS: string[] = [
     measured_at INTEGER NOT NULL,
     PRIMARY KEY (account_id, model)
   ) STRICT;
+  `,
+  // 5: 외부 도구 서버(MCP), 요청에 붙은 이미지
+  `
+  -- 사용자가 직접 추가한 MCP 서버. 비밀 값은 두지 않는다: env는 넘겨줄 환경 변수의 "이름" 목록, auth_env는 토큰이 든 환경 변수의 이름.
+  CREATE TABLE mcp_servers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    transport TEXT NOT NULL,
+    command TEXT,
+    args TEXT NOT NULL DEFAULT '[]',
+    env TEXT NOT NULL DEFAULT '[]',
+    url TEXT,
+    auth_env TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+
+  -- 요청에 붙인 이미지(파일은 데이터 홈의 uploads/<세션>/ 아래에 있고, 여기는 그 위치 목록).
+  ALTER TABLE turns ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]';
+  `,
+  // 6: 대화끼리 일 넘기기, 우편함(AI 비서와 주고받는 깃 편지)
+  `
+  -- 이 턴이 사용자가 아닌 곳에서 왔으면 그 출처(JSON). 비어 있으면 사용자가 직접 넣은 요청이다.
+  -- {"kind":"handoff","handoff_id":…,"from_session":…} | {"kind":"handoff_report","handoff_id":…} | {"kind":"mail","file":…}
+  ALTER TABLE turns ADD COLUMN origin TEXT;
+
+  -- 넘긴 일 한 건: 보낸 대화 → 받는 대화로 한 번, 보고는 하나.
+  CREATE TABLE handoffs (
+    id TEXT PRIMARY KEY,
+    from_session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    to_session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    task TEXT NOT NULL,
+    status TEXT NOT NULL,
+    turn_id TEXT,
+    report TEXT,
+    report_turn_id TEXT,
+    created_at INTEGER NOT NULL,
+    ended_at INTEGER
+  ) STRICT;
+  CREATE INDEX handoffs_from ON handoffs(from_session, created_at);
+  CREATE INDEX handoffs_to ON handoffs(to_session, created_at);
+
+  -- 우편함에서 받은 편지를 어떻게 처리했는지(파일 이름이 열쇠). 편지 자체는 깃 저장소에 있다.
+  CREATE TABLE mail_letters (
+    file TEXT PRIMARY KEY,
+    subject TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    to_session TEXT,
+    turn_id TEXT,
+    manual INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    reply TEXT,
+    seen_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+
+  -- 우편함으로 보낼 편지. pending: 사용자 승인 대기 | approved: 보낼 것 | sent | failed | rejected
+  CREATE TABLE mail_outbox (
+    id TEXT PRIMARY KEY,
+    from_session TEXT,
+    from_name TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    body TEXT NOT NULL,
+    reply_to TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    file TEXT,
+    error TEXT,
+    tries INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    sent_at INTEGER
+  ) STRICT;
+  CREATE INDEX mail_outbox_status ON mail_outbox(status, created_at);
   `,
 ];
 

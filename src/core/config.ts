@@ -6,7 +6,10 @@ import type { Db, Row } from './db.ts';
 import { IrisError, newId, now, parseJson } from './util.ts';
 import { emit } from './events.ts';
 
-export const RUNNERS = ['native', 'claude', 'codex', 'shell', 'fake'] as const;
+export const RUNNERS = ['native', 'claude', 'codex', 'agy', 'shell', 'fake'] as const;
+/** 대화를 할 수 있는 실행기: 하네스 본체(native)와, 루프를 맡길 수 있는 공식 CLI. 그 밖(shell · fake)은 큐 작업 전용이다. */
+export const CHAT_RUNNERS = ['native', 'claude', 'codex', 'agy'] as const;
+export const CHAT_RUNNERS_SQL = CHAT_RUNNERS.map((r) => `'${r}'`).join(',');
 export const PROVIDERS = ['anthropic', 'openai', 'fake'] as const;
 export const PERMISSION_MODES = ['plan', 'ask', 'edit', 'auto'] as const;
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;

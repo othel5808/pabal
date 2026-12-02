@@ -1,0 +1,422 @@
+// 대화 보드: 여러 대화를 한 화면에 나란히 놓고 각 창에서 바로 일한다(본문 · 입력 · 승인/질문 카드).
+// 무엇을 올렸는지는 주소가 정본이다(#/board/<id>,<id>). 주소를 복사하면 같은 보드가 열린다.
+// 실시간 글자는 창마다 연결을 열지 않고 보드 하나가 한 연결(/api/board/stream)로 받아 나눠 준다.
+import React, {useEffect, useRef, useState, useSyncExternalStore} from 'react';
+import {Banner} from '@astryxdesign/core/Banner';
+import {Button} from '@astryxdesign/core/Button';
+import {Card} from '@astryxdesign/core/Card';
+import {ChatComposer} from '@astryxdesign/core/Chat';
+import {Collapsible} from '@astryxdesign/core/Collapsible';
+import {EmptyState} from '@astryxdesign/core/EmptyState';
+import {Grid} from '@astryxdesign/core/Grid';
+import {Heading} from '@astryxdesign/core/Heading';
+import {Icon} from '@astryxdesign/core/Icon';
+import {IconButton} from '@astryxdesign/core/IconButton';
+import {Layout, LayoutContent, LayoutFooter, LayoutHeader, LayoutPanel} from '@astryxdesign/core/Layout';
+import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
+import {StatusDot} from '@astryxdesign/core/StatusDot';
+import {Text} from '@astryxdesign/core/Text';
+import {Token} from '@astryxdesign/core/Token';
+import {ArrowTopRightOnSquareIcon, ArrowsPointingInIcon, ArrowsPointingOutIcon, XMarkIcon} from '@heroicons/react/24/outline';
+import {BOARD_MAX, api, boardPath, go, hasFiles, hasItem, lastBoard, notifySession, parseBoard, readItem, rememberBoard, replaceRoute, useData, useSession, type Row} from '../api';
+import {NewSessionDialog, STATUS, SessionBody, SessionList, createSessionIn, isBusy, switchView, useWindowDrop} from './Chat';
+
+/** 좁은 화면인지(창을 한 줄로 세우고, 목록을 접어 넣는다). */
+const NARROW = '(max-width: 47.5rem)';
+function useNarrow(): boolean {
+  return useSyncExternalStore(
+    f => {
+      const mq = window.matchMedia(NARROW);
+      mq.addEventListener('change', f);
+      return () => mq.removeEventListener('change', f);
+    },
+    () => window.matchMedia(NARROW).matches,
+  );
+}
+
+interface PaneProps {
+  id: string;
+  live: string;
+  draft: string;
+  onDraft: (text: string) => void;
+  /** 0이 아니면 이 창을 보이게 하고 입력에 커서를 둔다(값이 바뀔 때마다). */
+  focusTick: number;
+  isMaximized: boolean;
+  /** 창이 하나뿐이면 크게 보기 단추가 필요 없다. */
+  canMaximize: boolean;
+  onMaximize: () => void;
+  onRemove: () => void;
+  onIdle: () => void;
+}
+
+/** 보드의 창 하나 = 대화 하나. 상태(읽기 · 보내는 중 · 오류)는 창마다 따로다. */
+function Pane({id, live, draft, onDraft, focusTick, isMaximized, canMaximize, onMaximize, onRemove, onIdle}: PaneProps) {
+  const s = useSession(id);
+  const d = s.data;
+  const root = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const [error, setError] = useState<string | null>(null);
+  const [isSending, setSending] = useState(false);
+  const isReady = Boolean(d);
+
+  // 새로 올렸거나 이미 있는 창을 다시 올리려 했을 때: 그 창을 보이게 하고 입력에 커서를 둔다.
+  useEffect(() => {
+    if (!focusTick || !isReady) return;
+    root.current?.scrollIntoView({block: 'nearest', inline: 'nearest'});
+    root.current?.querySelector<HTMLElement>('textarea, [contenteditable="true"]')?.focus();
+  }, [focusTick, isReady]);
+  // 본문은 창 안에서만 굴린다(보드 전체가 따라 움직이지 않게). 맨 아래를 보고 있을 때만 새 글을 따라간다.
+  useEffect(() => {
+    const el = body.current;
+    if (!el) return;
+    const onScroll = () => {
+      stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    };
+    el.addEventListener('scroll', onScroll, {passive: true});
+    return () => el.removeEventListener('scroll', onScroll);
+  }, [isReady]);
+  const count = d?.messages.length ?? 0;
+  useEffect(() => {
+    const el = body.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [count, live, isReady]);
+  const status = d?.status;
+  useEffect(() => {
+    if (status && status !== 'running') onIdle();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status, d]);
+
+  const remove = <IconButton label="보드에서 내리기" tooltip="보드에서 내리기 (대화는 지워지지 않습니다)" variant="ghost" size="sm" icon={<Icon icon={XMarkIcon} size="sm" />} onClick={onRemove} />;
+  const frame = (label: string, children: React.ReactNode) => (
+    <Card padding={0} height="100%" ref={root} role="region" aria-label={label} style={{overflow: 'hidden'}}>
+      {children}
+    </Card>
+  );
+
+  if (!d) {
+    // 지워졌거나 없는 대화: 내리기만 할 수 있다. 연결 문제면 다시 읽을 수 있다.
+    return frame(
+      s.isMissing ? '열 수 없는 대화' : '대화',
+      <VStack gap={3} padding={3}>
+        <HStack gap={2} vAlign="center">
+          <StackItem size="fill">
+            <Text weight="semibold">{s.isMissing ? '열 수 없는 대화' : s.error ? '대화를 읽지 못했습니다' : '읽는 중…'}</Text>
+          </StackItem>
+          {remove}
+        </HStack>
+        {s.isMissing ? (
+          <Text type="supporting" color="secondary">{`지워졌거나 없는 대화입니다 (${id}). 보드에서 내려 주세요.`}</Text>
+        ) : s.error ? (
+          <Banner status="error" title={s.error} endContent={<Button label="다시 읽기" variant="secondary" size="sm" onClick={s.reload} />} />
+        ) : null}
+      </VStack>,
+    );
+  }
+
+  const st = STATUS[d.status] ?? STATUS.idle!;
+  const busy = isBusy(d);
+  const send = async (text: string) => {
+    if (!text.trim() || isSending) return;
+    setSending(true);
+    setError(null);
+    try {
+      await api('POST', `/api/sessions/${id}/messages`, {text});
+      onDraft('');
+      stick.current = true;
+      s.reload();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSending(false);
+    }
+  };
+  return frame(
+    `${d.project?.name ?? '기본 작업 공간'} — ${d.title}`,
+    <Layout
+      height="fill"
+      header={
+        <LayoutHeader hasDivider padding={2}>
+          <HStack gap={1} vAlign="center">
+            <StackItem size="fill">
+              <VStack gap={0}>
+                <Text weight="semibold" maxLines={1}>
+                  {d.title}
+                </Text>
+                <HStack gap={1} vAlign="center">
+                  <StatusDot variant={st.dot} label={st.label} isPulsing={d.status === 'running'} />
+                  <Text type="supporting" color="secondary" maxLines={1}>
+                    {`${st.label} · ${d.project?.name ?? '기본 작업 공간'} · ${d.profile?.name ?? '?'}`}
+                  </Text>
+                </HStack>
+              </VStack>
+            </StackItem>
+            {canMaximize && <IconButton label={isMaximized ? '나란히 보기로 돌아가기' : '이 창 크게 보기'} tooltip={isMaximized ? '나란히 보기로 돌아가기' : '이 창 크게 보기'} variant="ghost" size="sm" icon={<Icon icon={isMaximized ? ArrowsPointingInIcon : ArrowsPointingOutIcon} size="sm" />} onClick={onMaximize} />}
+            <IconButton label="한 대화 보기로 열기" tooltip="한 대화 보기로 열기 (파일 첨부는 거기서 합니다)" variant="ghost" size="sm" icon={<Icon icon={ArrowTopRightOnSquareIcon} size="sm" />} onClick={() => go(`chat/${id}`)} />
+            {remove}
+          </HStack>
+        </LayoutHeader>
+      }
+      content={
+        <LayoutContent padding={3} ref={body}>
+          <VStack gap={3}>
+            {/* 가진 내용은 그대로 두고, 새로 읽지 못한 사실만 알린다. */}
+            {s.error && <Banner status="warning" title="새 내용을 읽지 못했습니다" description={s.error} endContent={<Button label="다시 읽기" variant="secondary" size="sm" onClick={s.reload} />} />}
+            <SessionBody d={d} live={live} onChanged={s.reload} />
+          </VStack>
+        </LayoutContent>
+      }
+      footer={
+        <LayoutFooter>
+          <ChatComposer
+            value={draft}
+            onChange={onDraft}
+            onSubmit={send}
+            density="compact"
+            elevation="none"
+            placeholder={busy ? '지금 요청이 끝나면 이어서 처리합니다…' : '이어서 시킬 일'}
+            isStopShown={busy}
+            onStop={async () => {
+              await api('POST', `/api/sessions/${id}/stop`, {});
+              s.reload();
+            }}
+            status={error ? {type: 'error', message: error} : undefined}
+          />
+        </LayoutFooter>
+      }
+    />,
+  );
+}
+
+
+export function BoardPage({spec}: {spec: string | null}) {
+  const {ids, dropped} = parseBoard(spec);
+  const key = ids.join(',');
+  const idsRef = useRef(ids);
+  idsRef.current = ids;
+  const sessions = useData<Row[]>('/api/sessions?kind=chat');
+  const projects = useData<Row[]>('/api/projects');
+  const narrow = useNarrow();
+  const [notice, setNotice] = useState<string | null>(null);
+  const [isNew, setNew] = useState(false);
+  // 한 창 크게 보기는 잠깐의 보기 방식이다. 주소에 넣지 않는다.
+  const [max, setMax] = useState<string | null>(null);
+  const [focus, setFocus] = useState<{id: string; n: number}>({id: '', n: 0});
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [live, setLive] = useState<Record<string, string>>({});
+  const creating = useRef(new Set<string>());
+  const area = useRef<HTMLDivElement>(null);
+
+  // 주소는 밖에서 들어오는 값이다. 읽을 수 없는 조각은 버리고, 버렸다는 것을 한 번 알리고, 주소를 고쳐 둔다(기록은 늘리지 않는다).
+  useEffect(() => {
+    if (spec === null) {
+      // 주소 없이 들어오면 이 브라우저에서 마지막으로 본 보드를 연다.
+      const last = parseBoard(lastBoard().join(',')).ids;
+      if (last.length) replaceRoute(boardPath(last));
+      return;
+    }
+    if (spec !== key) {
+      if (dropped > 0) setNotice(`주소에서 열 수 없는 조각 ${dropped}개를 뺐습니다 (대화 번호가 아니거나, 되풀이됐거나, ${BOARD_MAX}개를 넘었습니다).`);
+      replaceRoute(boardPath(ids));
+    }
+    rememberBoard(ids);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spec, key]);
+  useEffect(() => {
+    if (max && !ids.includes(max)) setMax(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, max]);
+
+  // 실시간 글자: 보드 전체가 연결 하나를 쓴다. 글자 아닌 일은 그 대화의 창만 다시 읽게 한다.
+  useEffect(() => {
+    if (!key) return;
+    const es = new EventSource(`/api/board/stream?ids=${encodeURIComponent(key)}`);
+    es.onmessage = e => {
+      let msg: Row;
+      try {
+        msg = JSON.parse(e.data);
+      } catch {
+        return;
+      }
+      const sid = String(msg.sid ?? '');
+      if (msg.ev?.type === 'text') setLive(l => ({...l, [sid]: (l[sid] ?? '') + String(msg.ev.delta ?? '')}));
+      else {
+        if (msg.ev?.type === 'assistant') setLive(l => (l[sid] ? {...l, [sid]: ''} : l));
+        notifySession(sid);
+      }
+    };
+    return () => es.close();
+  }, [key]);
+
+  /** 창 목록을 바꾼다(사용자가 한 일). 뒤로 가기로 되돌릴 수 있게 기록에 남긴다. */
+  const setBoard = (next: string[]) => {
+    rememberBoard(next);
+    go(boardPath(next));
+  };
+  const add = (id: string) => {
+    const cur = idsRef.current;
+    if (cur.includes(id)) {
+      // 이미 올라와 있으면 또 올리지 않고 그 창으로 간다.
+      setMax(m => (m && m !== id ? id : m));
+      setFocus(f => ({id, n: f.n + 1}));
+      return;
+    }
+    if (cur.length >= BOARD_MAX) return setNotice(`창은 ${BOARD_MAX}개까지 올릴 수 있습니다. 하나를 내리고 다시 올려 주세요.`);
+    setNotice(null);
+    setMax(m => (m ? id : m));
+    setFocus(f => ({id, n: f.n + 1}));
+    setBoard([...cur, id]);
+  };
+  const remove = (id: string) => {
+    setDrafts(({[id]: _, ...rest}) => rest);
+    setLive(({[id]: _, ...rest}) => rest);
+    setNotice(null);
+    setBoard(idsRef.current.filter(x => x !== id));
+  };
+  /** 프로젝트에서 새 대화를 만들어 올린다. 만들기가 끝난 뒤에만 창을 올리고, 같은 프로젝트를 겹쳐 만들지 않는다. */
+  const createIn = async (projectId: string) => {
+    if (creating.current.has(projectId)) return;
+    if (idsRef.current.length >= BOARD_MAX) return setNotice(`창은 ${BOARD_MAX}개까지 올릴 수 있습니다. 하나를 내리고 다시 올려 주세요.`);
+    creating.current.add(projectId);
+    try {
+      const s = await createSessionIn(projectId);
+      sessions.reload();
+      add(s.id);
+    } catch (e) {
+      setNotice(`${(projects.data ?? []).find(p => p.id === projectId)?.name ?? '프로젝트'}에서 새 대화를 만들지 못했습니다: ${(e as Error).message}`);
+      sessions.reload();
+    } finally {
+      creating.current.delete(projectId);
+    }
+  };
+
+  // 끌어 놓기: 목록에서 끈 것은 보드 위에서 받고, 파일은 받지 않는다(첨부는 한 대화 보기에서).
+  const over = useWindowDrop(
+    e => (hasFiles(e.dataTransfer) ? 'files' : hasItem(e.dataTransfer) && area.current?.contains(e.target as Node) ? 'item' : null),
+    (kind, e) => {
+      if (kind === 'files') return setNotice('보드에서는 파일을 붙일 수 없습니다. 첨부는 한 대화 보기에서 해 주세요 (창 머리의 ‘한 대화 보기로 열기’).');
+      const item = readItem(e.dataTransfer);
+      if (item?.type === 'session') add(item.id);
+      else if (item?.type === 'project') void createIn(item.id);
+    },
+  );
+
+  const all = sessions.data ?? [];
+  const byId = new Map(all.map(s => [s.id, s]));
+  const onBoard = ids.map(id => byId.get(id)).filter(Boolean) as Row[];
+  const running = onBoard.filter(s => s.status === 'running').length;
+  const waiting = onBoard.filter(s => s.pending_inbox).length;
+  const active = all.filter(s => !ids.includes(s.id) && (s.status !== 'idle' || s.pending_inbox));
+  const shown = max && ids.includes(max) ? [max] : ids;
+  const cols = narrow || shown.length <= 1 ? 1 : shown.length <= 4 ? 2 : 3;
+
+  const toSingle = () => switchView('single', {board: ids, sessions: all});
+  // 목록은 한 대화 보기와 같은 것이다. 여기서는 줄을 누르면 보드에 올라간다.
+  const lists = (
+    <SessionList
+      view="board"
+      sessions={all}
+      projects={projects.data ?? []}
+      isLoaded={Boolean(sessions.data)}
+      selected={ids}
+      onSwitch={to => to === 'single' && toSingle()}
+      onNew={() => setNew(true)}
+      onProject={id => void createIn(id)}
+      onSession={add}
+    />
+  );
+
+  return (
+    <>
+      <Layout
+        height="fill"
+        start={
+          narrow ? undefined : (
+            <LayoutPanel width={300} hasDivider padding={2}>
+              {lists}
+            </LayoutPanel>
+          )
+        }
+        content={
+          <Layout
+            height="fill"
+            header={
+              <LayoutHeader hasDivider padding={3}>
+                <VStack gap={2}>
+                  <HStack gap={3} vAlign="center" wrap="wrap">
+                    <StackItem size="fill">
+                      <VStack gap={0.5}>
+                        <Heading level={2}>대화 보드</Heading>
+                        <Text type="supporting" color={over === 'item' ? 'accent' : 'secondary'}>
+                          {over === 'item' ? '여기에 놓으면 보드에 올라갑니다' : over === 'files' ? '보드에서는 파일을 받지 않습니다 — 첨부는 한 대화 보기에서' : `창 ${ids.length}/${BOARD_MAX} · 실행 중 ${running} · 내 확인을 기다리는 것 ${waiting}`}
+                        </Text>
+                      </VStack>
+                    </StackItem>
+                    {max && ids.length > 1 && <Button label="나란히 보기" variant="secondary" onClick={() => setMax(null)} />}
+                    {/* 좁은 화면에서는 목록(보기 전환이 든 곳)이 접혀 있으니 돌아가는 길을 머리에도 둔다. */}
+                    {narrow && <Button label="한 대화 보기" variant="secondary" onClick={toSingle} />}
+                    {ids.length > 0 && <Button label="비우기" variant="ghost" onClick={() => setBoard([])} />}
+                  </HStack>
+                  {notice && <Banner key={notice} status="warning" title={notice} isDismissable dismissLabel="닫기" onDismiss={() => setNotice(null)} />}
+                  {(sessions.error || projects.error) && <Banner status="error" title={sessions.error ?? projects.error ?? ''} />}
+                  {/* 한 창을 크게 볼 때 나머지 창은 이름과 상태만 띠로 남는다. 누르면 그 창으로 바꾼다. */}
+                  {max && ids.length > 1 && (
+                    <HStack gap={1} wrap="wrap" vAlign="center">
+                      {ids
+                        .filter(id => id !== max)
+                        .map(id => {
+                          const s = byId.get(id);
+                          const st = STATUS[s?.status] ?? STATUS.idle!;
+                          return <Token key={id} label={`${s?.title ?? '열 수 없는 대화'} · ${s?.pending_inbox ? '확인 대기' : st.label}`} icon={<StatusDot variant={s?.pending_inbox ? 'warning' : st.dot} label={st.label} isPulsing={s?.status === 'running'} />} onClick={() => setMax(id)} />;
+                        })}
+                    </HStack>
+                  )}
+                  {narrow && (
+                    <Collapsible defaultIsOpen={ids.length === 0} chevronPosition="start" trigger={<Text type="label">대화 · 프로젝트 목록에서 올리기</Text>}>
+                      {lists}
+                    </Collapsible>
+                  )}
+                </VStack>
+              </LayoutHeader>
+            }
+            content={
+              <LayoutContent padding={3} ref={area} label="보드">
+                {ids.length === 0 ? (
+                  <EmptyState
+                    title="보드에 올린 대화가 없습니다"
+                    description={`목록에서 대화를 누르거나 이리로 끌어다 놓으세요. ${BOARD_MAX}개까지 나란히 놓고, 각 창에서 바로 승인하고 이어서 지시할 수 있습니다.`}
+                    actions={
+                      <>
+                        <Button label="새 대화 만들어 올리기" variant="primary" onClick={() => setNew(true)} />
+                        {active.length > 0 && <Button label={`실행 중·확인 대기 대화 ${Math.min(active.length, BOARD_MAX)}개 올리기`} variant="secondary" onClick={() => setBoard(active.slice(0, BOARD_MAX).map(s => s.id))} />}
+                      </>
+                    }
+                  />
+                ) : (
+                  <Grid columns={cols} gap={3} align="stretch" height="100%" style={{gridAutoRows: 'minmax(min(26rem, 80dvh), 1fr)'}}>
+                    {shown.map(id => (
+                      <Pane
+                        key={id}
+                        id={id}
+                        live={live[id] ?? ''}
+                        draft={drafts[id] ?? ''}
+                        onDraft={text => setDrafts(d => ({...d, [id]: text}))}
+                        focusTick={focus.id === id ? focus.n : 0}
+                        isMaximized={max === id}
+                        canMaximize={ids.length > 1}
+                        onMaximize={() => setMax(m => (m === id ? null : id))}
+                        onRemove={() => remove(id)}
+                        onIdle={() => setLive(l => (l[id] ? {...l, [id]: ''} : l))}
+                      />
+                    ))}
+                  </Grid>
+                )}
+              </LayoutContent>
+            }
+          />
+        }
+      />
+      <NewSessionDialog isOpen={isNew} onClose={() => setNew(false)} onCreated={s => { sessions.reload(); add(s.id); }} />
+    </>
+  );
+}

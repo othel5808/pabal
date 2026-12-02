@@ -7,8 +7,13 @@ import type { Db, Row } from '../core/db.ts';
 import { IrisError, now, parseJson } from '../core/util.ts';
 import { emit, lastEventId, listEvents } from '../core/events.ts';
 import { cancelTurns, createSession, enqueueTurn, getSession } from '../core/sessions.ts';
+import { CHAT_RUNNERS_SQL } from '../core/config.ts';
 import { createTask, inflateInbox, resolveInbox, summary } from '../core/tasks.ts';
 import { chunk } from '../engine/notify.ts';
+import { MAX_FILES_PER_TURN, MAX_IMAGE_BYTES, MAX_IMAGES_PER_TURN, kindOf, saveFile, type Attachment } from '../core/attachments.ts';
+
+/** Discord에서 받는 첨부 하나의 상한(Discord의 일반 상한과 같게). */
+const MAX_DISCORD_FILE = 25 * 1024 * 1024;
 
 const PLATFORM = 'discord';
 const STALE_MS = 300_000;
@@ -63,8 +68,13 @@ export interface DiscordTransport {
   respond(interactionId: string, token: string, payload: Row): Promise<void>;
   react(channelId: string, messageId: string, emoji: string): Promise<void>;
   dmChannel(userId: string): Promise<string>;
+  /** 메시지에 붙은 파일을 받는다(이미지 입력용). 없으면 첨부를 받지 않는다. */
+  download?(url: string, maxBytes: number): Promise<Buffer>;
   status(): { connected: boolean; user: string | null; error: string | null };
 }
+
+/** Discord가 첨부 파일을 내주는 주소. 다른 곳을 가리키는 주소는 받지 않는다. */
+const ATTACHMENT_HOSTS = new Set(['cdn.discordapp.com', 'media.discordapp.net']);
 
 const API = 'https://discord.com/api/v10';
 // GUILDS | GUILD_MESSAGES | DIRECT_MESSAGES | MESSAGE_CONTENT
@@ -210,6 +220,15 @@ export class GatewayTransport implements DiscordTransport {
   async react(channelId: string, messageId: string, emoji: string): Promise<void> {
     await this.rest('PUT', `/channels/${channelId}/messages/${messageId}/reactions/${encodeURIComponent(emoji)}/@me`);
   }
+  async download(url: string, maxBytes: number): Promise<Buffer> {
+    const u = new URL(url);
+    if (u.protocol !== 'https:' || !ATTACHMENT_HOSTS.has(u.hostname)) throw new Error('Discord의 첨부 주소가 아닙니다.');
+    const res = await fetch(u, { signal: AbortSignal.timeout(20_000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > maxBytes) throw new Error('파일이 너무 큽니다.');
+    return buf;
+  }
   async dmChannel(userId: string): Promise<string> {
     return (await this.rest('POST', '/users/@me/channels', { recipient_id: userId })).id;
   }
@@ -297,10 +316,15 @@ export class DiscordBridge {
     let text = String(d.content ?? '');
     if (this.botId) text = text.replace(new RegExp(`<@!?${this.botId}>`, 'g'), '');
     text = text.trim();
-    const attachments = (d.attachments ?? []).length;
-    if (!text) {
+    // 첨부: 이미지는 모델이 직접 보고, 오디오 · 영상 · 문서는 파일 위치로 전달한다(웹과 같은 첨부 모델). 종류는 받은 뒤 파일 머리로 판정한다.
+    const files = (d.attachments ?? []) as Row[];
+    const isImage = (f: Row) => String(f.content_type ?? '').startsWith('image/');
+    const images = this.t.download ? files.filter((f) => isImage(f) && Number(f.size ?? 0) <= MAX_IMAGE_BYTES).slice(0, MAX_IMAGES_PER_TURN) : [];
+    const others = this.t.download ? files.filter((f) => !isImage(f) && Number(f.size ?? 0) <= MAX_DISCORD_FILE).slice(0, MAX_FILES_PER_TURN - images.length) : [];
+    const skipped = files.length - images.length - others.length;
+    if (!text && !images.length && !others.length) {
       mark('empty');
-      if (attachments) await this.say(d.channel_id, '첨부 파일은 받지 않습니다. 지시를 글로 적어 주세요.');
+      if (files.length) await this.say(d.channel_id, `첨부를 받지 못했습니다. 이미지는 ${MAX_IMAGE_BYTES / 1024 / 1024}MB, 그 밖의 파일(오디오·영상·문서)은 ${MAX_DISCORD_FILE / 1024 / 1024}MB까지 받습니다. 지시를 글로 적어 주세요.`);
       return;
     }
     if (text.length > MAX_INBOUND) {
@@ -345,8 +369,20 @@ export class DiscordBridge {
           return void (mark('command'), await this.say(d.channel_id, `모르는 명령입니다: ${cmd}\n${HELP}`));
         }
       }
-      const session = this.currentSession(d.channel_id) ?? this.newSession(d.channel_id, project, binding.profile_id, text, actor);
-      const turn = enqueueTurn(db, session.id, attachments ? `${text}\n\n(첨부 ${attachments}개는 전달되지 않았다)` : text, actor);
+      const session = this.currentSession(d.channel_id) ?? this.newSession(d.channel_id, project, binding.profile_id, text || (images.length ? '이미지' : '첨부 파일'), actor);
+      const saved: Attachment[] = [];
+      let failed = skipped;
+      for (const f of [...images, ...others]) {
+        try {
+          const a = saveFile(db.home, session.id, await this.t.download!(String(f.url), isImage(f) ? MAX_IMAGE_BYTES : MAX_DISCORD_FILE), String(f.filename ?? ''));
+          // 이미지라고 보냈지만 이미지가 아닌 것, 이미지 수 초과는 받지 않는다.
+          if (kindOf(a) === 'image' && saved.filter((x) => kindOf(x) === 'image').length >= MAX_IMAGES_PER_TURN) failed++;
+          else saved.push(a);
+        } catch {
+          failed++;
+        }
+      }
+      const turn = enqueueTurn(db, session.id, failed ? `${text}\n\n(첨부 ${failed}개는 전달되지 않았다 — 받을 수 없는 종류이거나 너무 크거나 받지 못함)` : text, actor, saved);
       mark('queued', { session_id: session.id, turn_id: turn.id });
       db.run('INSERT OR IGNORE INTO deliveries (platform, kind, ref, channel_id, message_id, status, created_at) VALUES (?,?,?,?,?,?,?)', PLATFORM, 'turn', turn.id, d.channel_id, d.id, 'pending', now());
       // 접수 표시는 글이 아니라 반응 하나로 한다. 지시 본문을 되받아 적지 않는다.
@@ -369,9 +405,9 @@ export class DiscordBridge {
 
   private newSession(channelId: string, project: Row, profileId: string | null, title: string, actor: string): Row {
     const { db } = this;
-    const native = (id: string | null | undefined) => (id ? db.get("SELECT id FROM profiles WHERE id = ? AND runner = 'native'", id)?.id : undefined);
-    const profile = native(profileId) ?? native(project.default_profile_id) ?? db.get("SELECT id FROM profiles WHERE runner = 'native' ORDER BY created_at LIMIT 1")?.id;
-    if (!profile) throw new IrisError('no_profile', '대화에 쓸 native 프로필이 없습니다.');
+    const usable = (id: string | null | undefined) => (id ? db.get(`SELECT id FROM profiles WHERE id = ? AND runner IN (${CHAT_RUNNERS_SQL})`, id)?.id : undefined);
+    const profile = usable(profileId) ?? usable(project.default_profile_id) ?? db.get(`SELECT id FROM profiles WHERE runner IN (${CHAT_RUNNERS_SQL}) ORDER BY (runner != 'native'), created_at LIMIT 1`)?.id;
+    if (!profile) throw new IrisError('no_profile', '대화에 쓸 프로필이 없습니다(native · claude · codex · agy 실행기).');
     const s = createSession(db, { profile, project: project.id, title: title.replace(/\s+/g, ' ').slice(0, 60) }, actor);
     db.run('INSERT INTO channel_sessions (platform, channel_id, session_id, updated_at) VALUES (?,?,?,?) ON CONFLICT(platform, channel_id) DO UPDATE SET session_id = excluded.session_id, updated_at = excluded.updated_at', PLATFORM, channelId, s.id, now());
     return s;
