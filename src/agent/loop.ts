@@ -59,7 +59,7 @@ export interface LoopDeps {
   signal: AbortSignal;
   onEvent?: (ev: LoopEvent) => void;
   /** 대화형 창구가 직접 승인을 받을 때. 없으면 확인함에 올리고 답을 기다린다. */
-  approve?: (req: { tool: string; summary: string; reason: string; input: Row }) => Promise<ApprovalChoice>;
+  approve?: (req: { tool: string; summary: string; reason: string; input: Row; detail?: string }) => Promise<ApprovalChoice>;
   tools?: Tool[];
   depth?: number;
   /** 승인 대기 중 DB를 다시 보는 간격(ms). */
@@ -275,7 +275,8 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
         calendarWrite: top ? (input) => calendarWrite({
           db, session: s, profileName: profile.name, toolUseId: use.id, unattended: Boolean(s.unattended), planMode: effectiveMode(db, s) === 'plan', signal: deps.signal, pollMs: deps.pollMs,
           askUser: s.unattended ? undefined : (q, options) => askUser(deps, s, `${use.id}:calendar`, q, options),
-          approve: deps.approve ? async (r) => ({ ok: (await deps.approve!({ tool: use.name, summary: r.summary, reason: r.reason, input: use.input })) !== 'deny' }) : undefined,
+          // detail: 승인 요청의 본문(계정 · 캘린더, 앞뒤 차이, 알림 받을 사람) — 프롬프트에도 확인함과 같은 내용이 보여야 한다.
+          approve: deps.approve ? async (r) => ({ ok: (await deps.approve!({ tool: use.name, summary: r.summary, reason: r.reason, input: use.input, detail: r.body })) !== 'deny' }) : undefined,
         }, input) : undefined,
         recall: (query, scope) => recallHistory(db, s, query, scope),
         webSearch: engine ? async (query) => {

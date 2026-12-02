@@ -53,10 +53,12 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   };
 
   const approve = rl
-    ? async (_sid: string, req: { tool: string; summary: string; reason: string }): Promise<ApprovalChoice> => {
+    ? async (_sid: string, req: { tool: string; summary: string; reason: string; detail?: string }): Promise<ApprovalChoice> => {
         endLine();
         console.log(c('33', `\n승인 필요 — ${req.reason}`));
         console.log(`  ${req.summary}`);
+        // 일정 쓰기처럼 무엇이 어떻게 바뀌고 누구에게 알림이 가는지 자세한 내용이 있으면 함께 보인다.
+        if (req.detail) console.log(req.detail.split('\n').map((l) => `  ${l}`).join('\n'));
         const a = (await rl.question(dim('  [y] 이번만 허용  [a] 이 세션에서 계속 허용  [n] 거부 › '))).trim().toLowerCase();
         return a === 'y' || a === 'yes' || a === 'ㅛ' ? 'allow' : a === 'a' ? 'allow_always' : 'deny';
       }

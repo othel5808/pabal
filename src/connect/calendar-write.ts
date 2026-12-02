@@ -241,6 +241,38 @@ export async function createCalendarEvent(db: Db, store: SecretStore, input: Eve
   return viewOf(db, stored.id);
 }
 
+/**
+ * 고치기에서 때가 어떻게 바뀌는지 정한다(바꾸지 않으면 null). 승인 요청(agent-calendar.ts)과 실제 쓰기가 같은 값을 쓴다.
+ *  - 끝을 주지 않으면 원래 길이를 지킨다(종일 ↔ 시각을 바꾸면 기본 길이: 한 시간 · 하루).
+ *  - 시간대를 주지 않으면 원래 일정의 것(떠 있는 시각이면 이 컴퓨터의 것).
+ *  - 시간대만 주거나(시작 없이) 바꿀 때가 정해지지 않으면 거절한다 — 같은 벽시계를 다른 시간대로 옮기는 것인지 알 수 없다.
+ */
+export function planEventTime(r: Row, e: EventEdit): { start: IcsTime; end: IcsTime; all_day: boolean } | null {
+  if (e.start === undefined && e.end === undefined && e.all_day === undefined && e.tz === undefined) return null;
+  if (r.recurring) throw new IrisError('recurring_time', '되풀이 일정의 시각은 여기서 바꾸지 않습니다(모든 회차가 옮겨집니다). 제목 · 장소 · 설명만 고칠 수 있습니다.', 403);
+  const allDay = e.all_day ?? Boolean(r.all_day);
+  const tzOnly = e.start === undefined && e.end === undefined && e.all_day === undefined;
+  if (e.tz !== undefined && (tzOnly || (e.start === undefined && !allDay))) throw bad('시간대만 바꾸지 않습니다. 그 시간대의 시작 시각(start, 필요하면 end)과 함께 주세요.');
+  const master = parseIcs(r.raw).find((c) => !c.recurrenceId);
+  const tz = e.tz !== undefined && e.tz !== null && e.tz !== '' ? cleanZone(e.tz) : master?.start?.tz && validZone(master.start.tz) ? master.start.tz : localZone();
+  const sameKind = allDay === Boolean(r.all_day);
+  const curStart = sameKind && master?.start ? (allDay ? master.start.date : `${master.start.date}T${master.start.time!.slice(0, 5)}`) : undefined;
+  const startText = e.start ?? curStart;
+  if (startText === undefined) throw bad('종일과 시각 일정을 바꿀 때는 시작도 주세요.');
+  if ((e.end === undefined || e.end === null || e.end === '') && sameKind && master?.start) {
+    const start = parseWhen(startText, allDay, tz, '시작');
+    const origEnd = master.end ?? (master.durationMs != null && !allDay ? timeAfter(master.start, master.durationMs) : null);
+    if (allDay) {
+      const days = origEnd ? Math.max(1, Math.round((toMs(origEnd) - toMs(master.start)) / 86_400_000)) : 1;
+      return { start, end: { date: addDays(start.date, days), time: null, tz: null }, all_day: true };
+    }
+    const len = origEnd ? toMs(origEnd) - toMs(master.start) : 3_600_000;
+    return { start, end: timeAfter(start, len > 0 ? len : 3_600_000), all_day: false };
+  }
+  const { start, end } = span(startText, e.end, allDay, tz);
+  return { start, end, all_day: allDay };
+}
+
 export async function updateCalendarEvent(db: Db, store: SecretStore, eventId: string, edit: EventEdit, actor: string, opts: WriteOptions = {}): Promise<Row> {
   const at = opts.at ?? now();
   const r = eventRow(db, eventId);
@@ -256,19 +288,10 @@ export async function updateCalendarEvent(db: Db, store: SecretStore, eventId: s
   if (e.title !== undefined) patch.summary = cleanTitle(e.title);
   if (e.location !== undefined) patch.location = cleanText(e.location, '장소', 500);
   if (e.description !== undefined) patch.description = cleanText(e.description, '설명', 8000);
-  const timeChange = e.start !== undefined || e.end !== undefined || e.all_day !== undefined;
-  if (timeChange) {
-    if (r.recurring) throw new IrisError('recurring_time', '되풀이 일정의 시각은 여기서 바꾸지 않습니다(모든 회차가 옮겨집니다). 제목 · 장소 · 설명만 고칠 수 있습니다.', 403);
-    const allDay = e.all_day ?? Boolean(r.all_day);
-    const master = parseIcs(r.raw).find((c) => !c.recurrenceId);
-    // 시간대를 주지 않으면 원래 일정의 것(떠 있는 시각이면 이 컴퓨터의 것).
-    const tz = e.tz !== undefined ? cleanZone(e.tz) : master?.start?.tz && validZone(master.start.tz) ? master.start.tz : localZone();
-    const curStart = allDay === Boolean(r.all_day) && master?.start ? (allDay ? master.start.date : `${master.start.date}T${master.start.time!.slice(0, 5)}`) : undefined;
-    const startText = e.start ?? curStart;
-    if (startText === undefined) throw bad('종일과 시각 일정을 바꿀 때는 시작도 주세요.');
-    const { start, end } = span(startText, e.end, allDay, tz);
-    patch.start = start;
-    patch.end = end;
+  const time = planEventTime(r, e);
+  if (time) {
+    patch.start = time.start;
+    patch.end = time.end;
   }
   if (!Object.keys(patch).length) return viewOf(db, r.id);
   const ics = patchIcs(r.raw, patch, { stamp: at });

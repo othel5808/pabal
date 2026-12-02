@@ -28,7 +28,7 @@ import { DEFAULT_PERMISSIONS, PERM_ACTION_KO, type PermAction, type PermLevel, t
 import { defaultSecretStore, type SecretStore } from './secrets.ts';
 import type { AdapterFactory } from './adapter.ts';
 import { connRow, eventLockFacts, listCalendars, listOccurrences, parseRange, resolveCalendar, syncConnection } from './calendar.ts';
-import { cleanAttendees, createCalendarEvent, deleteCalendarEvent, previewEventInput, updateCalendarEvent, type EventEdit, type EventInput } from './calendar-write.ts';
+import { cleanAttendees, createCalendarEvent, deleteCalendarEvent, planEventTime, previewEventInput, updateCalendarEvent, type EventEdit, type EventInput } from './calendar-write.ts';
 import { parseIcs, validZone, type Attendee, type IcsTime } from './ical.ts';
 import { addDays, toMs } from './recur.ts';
 
@@ -478,7 +478,9 @@ async function planWrite(ctx: WriteCtx, a: Row): Promise<{ plan: Plan; facts: Wr
     if (!t || /[\r\n]/.test(t)) throw new IrisError('bad_event', '일정 제목은 비지 않은 한 줄로 적습니다.');
     diff.push(`- 제목: ${val(before.title)} → ${val(t)}`);
   }
-  if (edit.start !== undefined || edit.end !== undefined || edit.all_day !== undefined || edit.tz !== undefined) diff.push(`- 때: ${before.when} → 시작 ${val(edit.start ?? '(그대로)')} · 끝 ${val(edit.end ?? '(그대로 길이)')}${edit.all_day !== undefined ? ` · 종일 ${edit.all_day ? '예' : '아니요'}` : ''}${edit.tz ? ` (${edit.tz})` : ''}`);
+  // 실제 쓰기(updateCalendarEvent)와 같은 함수로 정한 시작 ~ 끝을 보인다. 시간대만 준 것 같은 잘못은 여기서 거절된다(기록 · 승인 요청 전).
+  const time = planEventTime(r, edit as EventEdit);
+  if (time) diff.push(`- 때: ${before.when} → ${fmtTimeOf(time.start, time.all_day)} ~ ${fmtTimeOf(time.end, time.all_day)}${time.all_day ? ' (종일, 끝은 그날 제외)' : ''}`);
   if (edit.location !== undefined) diff.push(`- 장소: ${val(before.location)} → ${val(edit.location)}`);
   if (edit.description !== undefined) diff.push(`- 설명: ${val(before.description)} → ${val(edit.description)}`);
   let after: Attendee[] = prevAtt;
@@ -675,7 +677,12 @@ export async function calendarWrite(ctx: WriteCtx, a: Row): Promise<string> {
   if (ctx.unattended) return pendingText(getRow(db, id), plan);
   if (ctx.approve && inboxId) {
     const r = await ctx.approve({ summary: `일정 ${OP_KO[plan.op]}: ${plan.title} (${plan.account}/${plan.calendar})`, reason: rule.reason, body });
-    resolveInbox(db, inboxId, r.ok ? 'approve' : 'reject', r.note, 'user:cli');
+    // 프롬프트에 답하는 사이 확인함(웹 · Discord)에서 먼저 답했으면 그 답이 이긴다 — 늦은 답은 버리고 기록의 상태를 따른다.
+    try {
+      resolveInbox(db, inboxId, r.ok ? 'approve' : 'reject', r.note, 'user:cli');
+    } catch (e) {
+      if (!(e instanceof IrisError && e.code === 'already_resolved')) throw e;
+    }
   }
   return await waitDecision(ctx, id);
 }

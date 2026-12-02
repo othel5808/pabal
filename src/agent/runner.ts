@@ -98,7 +98,7 @@ sessionBus.setMaxListeners(0);
 export interface RunnerOptions {
   owner: string;
   maxParallel?: number;
-  approve?: (sessionId: string, req: { tool: string; summary: string; reason: string; input: Row }) => Promise<ApprovalChoice>;
+  approve?: (sessionId: string, req: { tool: string; summary: string; reason: string; input: Row; detail?: string }) => Promise<ApprovalChoice>;
   onEvent?: (sessionId: string, ev: LoopEvent) => void;
   backoff?: number[];
 }

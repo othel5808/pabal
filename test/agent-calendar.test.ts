@@ -253,6 +253,96 @@ test('참석자 있는 일정 고치기: 승인 요청에 앞뒤 차이와 알�
   }
 });
 
+test('고치기의 때: 시작만 주면 원래 길이를 지키고, 승인 요청에는 실제로 써질 시작 ~ 끝이 보인다. 시간대만 주면 거절하고 아무것도 쓰지 않는다', async () => {
+  const { w, db, sa, ev, ctx } = await setup();
+  const onServer = (uid: string) => [...sa.calendars.get('/a/mine/')!.events.values()].map((e) => parseIcs(e.ics)[0]!).find((e) => e.uid === uid)!;
+  try {
+    await calendarWrite(ctx(), { action: 'create', calendar: '개인/내 캘린더', title: '긴 공부', start: '2026-12-14T10:00', end: '2026-12-14T12:30', tz: 'Asia/Seoul' });
+    const long = ev('긴 공부');
+    assert.match(await calendarWrite(ctx(), { action: 'update', event: long.id, start: '2026-12-16T09:00', tz: 'Asia/Seoul' }), /고쳤습니다/);
+    const e1 = onServer(long.uid);
+    assert.deepEqual([e1.start?.date, e1.start?.time, e1.end?.date, e1.end?.time], ['2026-12-16', '09:00:00', '2026-12-16', '11:30:00'], '두 시간 반 길이를 지킨다');
+    // 시간대를 주지 않으면 원래 일정의 시간대 — 끝도 그 길이대로.
+    await calendarWrite(ctx(), { action: 'update', event: long.id, start: '2026-12-16T13:00' });
+    const e2 = onServer(long.uid);
+    assert.deepEqual([e2.start?.time, e2.end?.time, e2.start?.tz], ['13:00:00', '15:30:00', 'Asia/Seoul']);
+
+    // 시간대만: 무엇으로 옮길지 정해지지 않으므로 거절(쓰지 않고 "고쳤습니다"도 아니다).
+    const writes = db.get<{ n: number }>('SELECT count(*) AS n FROM calendar_agent_writes')!.n;
+    await assert.rejects(calendarWrite(ctx(), { action: 'update', event: long.id, tz: 'Asia/Tokyo' }), (e: any) => e.code === 'bad_event' && /시간대만/.test(e.message));
+    assert.equal(db.get<{ n: number }>('SELECT count(*) AS n FROM calendar_agent_writes')!.n, writes, '기록도 남지 않는다');
+    assert.deepEqual([onServer(long.uid).start?.time, onServer(long.uid).start?.tz], ['13:00:00', 'Asia/Seoul']);
+
+    // 참석자 있는 일정(한 시간): 승인 요청에 실제 끝 시각이 보인다.
+    const p = calendarWrite(ctx(), { action: 'update', event: ev('주간 회의').id, start: '2026-12-17T15:00', tz: 'Asia/Seoul' });
+    const item = await waitInbox(db);
+    assert.match(item.body, /때: .* → 2026-12-17 15:00 \(Asia\/Seoul\) ~ 2026-12-17 16:00 \(Asia\/Seoul\)/);
+    assert.equal(/그대로 길이/.test(item.body), false);
+    resolveInbox(db, item.id, 'approve', undefined, 'user:test');
+    assert.match(await p, /고쳤습니다/);
+    const m = onServer('meet');
+    assert.deepEqual([m.start?.time, m.end?.time, m.start?.tz], ['15:00:00', '16:00:00', 'Asia/Seoul']);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('대화형 승인(iris chat): 승인 프롬프트에 앞뒤 차이와 알림 받을 사람이 넘어가고, 확인함에서 먼저 답했으면 그 답을 따른다(이미 처리됨 오류로 실패하지 않는다)', async () => {
+  const { w, db, sa, ev, ctx, serverTitles } = await setup();
+  try {
+    // 1) 프롬프트로 승인
+    const seen: Row[] = [];
+    const out = await calendarWrite(ctx({ approve: async (r) => { seen.push(r); return { ok: true }; } }), { action: 'update', event: ev('주간 회의').id, title: '주간 회의 2' });
+    assert.match(out, /고쳤습니다/);
+    assert.match(String(seen[0]!.body), /제목: 주간 회의 → 주간 회의 2/);
+    assert.match(String(seen[0]!.body), /kim@iris\.fake/);
+    // 2) 프롬프트에 답하기 전에 확인함(웹)에서 먼저 승인 — 프롬프트의 거부는 늦은 답이라 무시되고, 한 번만 실행된다.
+    const out2 = await calendarWrite(ctx({
+      approve: async () => {
+        const item = listInbox(db).find((x) => x.kind === 'calendar_write')!;
+        resolveInbox(db, item.id, 'approve', undefined, 'user:web');
+        return { ok: false };
+      },
+    }), { action: 'delete', event: ev('혼자 공부').id });
+    assert.match(out2, /지웠습니다/);
+    assert.equal(serverTitles(sa, '/a/mine/').includes('혼자 공부'), false);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('대화 루프의 승인 함수(iris chat)에 일정 쓰기의 앞뒤 차이 · 알림 대상이 detail로 간다', async () => {
+  const { w, db, ev, store } = await setup();
+  const { account: acc } = addAccount(db, { name: 'model2', runner: 'native', provider: 'fake' }, 't');
+  const prof = addProfile(db, { name: 'agent2', runner: 'native', account: acc.id, model: 'fake-1' }, 't');
+  const reqs: Row[] = [];
+  const runner = new SessionRunner(db, { owner: 'test', backoff: [1, 1, 1], approve: async (_sid, req) => { reqs.push(req); return 'allow'; } });
+  setCalendarWriteRuntime({ store });
+  try {
+    setFakeScript(acc.id, [
+      { tools: [{ name: 'calendar_write', input: { action: 'update', event: ev('주간 회의').id, location: '2층' } }] },
+      { text: '했습니다.' },
+    ]);
+    const s = createSession(db, { profile: prof.id, project: 'demo' }, 'user:test');
+    enqueueTurn(db, s.id, '회의 장소 바꿔 줘', 'user:test');
+    const end = Date.now() + 10_000;
+    while (runner.active.size || db.get<{ n: number }>("SELECT count(*) AS n FROM turns WHERE status IN ('queued','running')")!.n) {
+      if (Date.now() > end) throw new Error('시간 초과');
+      runner.tick();
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const req = reqs.find((r) => r.tool === 'calendar_write')!;
+    assert.ok(req, JSON.stringify(reqs));
+    assert.match(String(req.detail), /장소: \(없음\) → 2층/);
+    assert.match(String(req.detail), /알림: .*kim@iris\.fake/);
+    const results = allMessages(db, s.id).flatMap((m) => (m.content as Row[]).filter((b) => b.type === 'tool_result'));
+    assert.ok(results.every((r) => !r.is_error), JSON.stringify(results));
+  } finally {
+    for (const ac of runner.active.values()) ac.abort();
+    w.cleanup();
+  }
+});
+
 test('꺼 둔 계정 · 로그인이 필요한 계정에는 쓰지 않고 이유를 돌려준다. 계정 설정이 "쓰기 금지"면 내 일정도 막고, "모두 승인"이면 내 일정도 승인을 받는다', async () => {
   const { w, db, store, A, B, sa, ctx } = await setup();
   try {
