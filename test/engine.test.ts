@@ -635,3 +635,50 @@ test('승인을 이어받아 다시 검증한 뒤 반영 전에 기준이 또 �
     w.cleanup();
   }
 });
+
+test('승인한 브랜치에 머지 커밋이 있으면 다시 올린 뒤 변경 내용이 같다고 보지 않고 리뷰 · 승인을 다시 거친다', async () => {
+  // 머지 커밋에만 담긴 변경(충돌 해결 등)은 다시 올리면(rebase) 사라진다. 그 경우를 "같은 변경"으로 보면 승인한 내용이 빠진 채 반영된다.
+  const w = world({ merge_policy: 'approval', verify: ['true'] });
+  try {
+    const reviewer = addProfile(w.db, { name: 'reviewer', runner: 'fake' }, 'test');
+    updateProject(w.db, 'demo', { reviewer_profile: reviewer.id }, 'test');
+    const a = createTask(w.db, { project: 'demo', title: 'a', body: fake({ work: [{ write: { 'a.txt': 'A\n' } }, {}] }) }, 'test').task;
+    const b = createTask(w.db, { project: 'demo', title: 'b', body: fake({ work: [{ write: { 'b.txt': 'B\n' } }, {}] }) }, 'test').task;
+    await w.engine.drain();
+    const pending = (id: string) => listInbox(w.db).filter((i: any) => i.task_id === id && i.status === 'pending');
+    const reviews = () => w.db.get<{ n: number }>("SELECT count(*) AS n FROM runs WHERE stage = 'review'")!.n;
+    assert.equal(pending(b.id)[0]?.kind, 'merge_approval');
+    // b의 브랜치에 머지 커밋을 만든다. 머지 커밋에만 m.txt가 들어 있다(곁가지는 빈 커밋).
+    const wt = getTask(w.db, b.id).worktree;
+    const tip = gitIn(wt, 'rev-parse', 'HEAD');
+    gitIn(wt, 'checkout', '-q', '-b', 'side', 'HEAD~1');
+    gitIn(wt, 'commit', '-q', '--allow-empty', '-m', 'side');
+    gitIn(wt, 'checkout', '-q', '--detach', tip);
+    gitIn(wt, 'merge', '-q', '--no-ff', '--no-commit', 'side');
+    writeFileSync(join(wt, 'm.txt'), 'M\n');
+    gitIn(wt, 'add', 'm.txt');
+    gitIn(wt, 'commit', '-q', '-m', 'merge side');
+    const merged = gitIn(wt, 'rev-parse', 'HEAD');
+    gitIn(wt, 'checkout', '-q', '-B', getTask(w.db, b.id).branch, merged);
+    transition(w.db, b.id, { status: 'queued', stage: 'verify', reason: '시험: 머지 커밋을 더한 뒤 다시 검증', actor: 'test' });
+    await w.engine.drain();
+    assert.equal(getTask(w.db, b.id).head_sha, merged);
+    const ask = pending(b.id).find((i: any) => i.kind === 'merge_approval' && /merge|반영/.test(i.title ?? ''));
+    assert.ok(ask, '머지 커밋이 든 head로 승인을 묻는다');
+    // 첫째 반영 → 둘째(머지 커밋 포함) 승인.
+    resolveInbox(w.db, pending(a.id)[0].id, 'approve', undefined, 'user:test');
+    await w.engine.drain();
+    assert.equal(getTask(w.db, a.id).status, 'done');
+    const before = reviews();
+    resolveInbox(w.db, pending(b.id).at(-1)!.id, 'approve', undefined, 'user:test');
+    await w.engine.drain();
+    const t = taskDetail(w.db, b.id);
+    assert.equal(t.status, 'needs_user', '자동으로 반영하지 않는다');
+    assert.equal(existsSync(join(w.repo, 'b.txt')), false);
+    assert.equal(reviews(), before + 1, '리뷰를 다시 받는다');
+    assert.equal(pending(b.id).at(-1)?.kind, 'merge_approval', '승인을 다시 묻는다');
+    assert.ok(!t.evidence.some((e: any) => /변경 내용 같음/.test(e.note ?? '')));
+  } finally {
+    w.cleanup();
+  }
+});

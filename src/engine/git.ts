@@ -75,9 +75,13 @@ export function diffText(cwd: string, base: string, head = 'HEAD', max = 200_000
 /**
  * base..head 커밋별 패치 지문(`git patch-id --stable`)을 오래된 커밋부터 늘어놓는다.
  * 다시 올려(rebase) 커밋 해시가 바뀌어도 고친 내용이 같으면 지문이 같다. 읽지 못하면 null.
+ * 머지 커밋이 끼어 있으면 null이다 — 머지 커밋에만 든 변경(충돌 해결 등)은 지문에 잡히지 않고 다시 올리면 사라지므로,
+ * 그런 범위는 "같은 변경"이라고 증명할 수 없다.
  */
 export function patchIds(cwd: string, base: string, head: string): string[] | null {
-  const log = spawnSync('git', ['log', '--reverse', '--no-merges', '-p', '--no-color', '--no-ext-diff', '--format=commit %H', `${base}..${head}`], {
+  const merges = git(cwd, ['rev-list', '--merges', '--count', `${base}..${head}`]);
+  if (!merges.ok || merges.out !== '0') return null;
+  const log = spawnSync('git', ['log', '--reverse', '-p', '--no-color', '--no-ext-diff', '--format=commit %H', `${base}..${head}`], {
     cwd, encoding: 'utf8', env: { ...process.env, ...SYS_ENV }, maxBuffer: 256 * 1024 * 1024,
   });
   if (log.status !== 0) return null;
