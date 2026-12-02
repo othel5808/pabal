@@ -393,7 +393,7 @@ export function useWindowDrop(accept: (e: DragEvent) => string | null, onDrop: (
   return over;
 }
 
-/** 대화 본문: 기록 · 하위 에이전트 · 할 일 · 검증 · 걸려 있는 확인 요청 · 상태. 한 대화 보기와 보드의 창이 같이 쓴다. */
+/** 대화 본문: 기록 · 하위 에이전트 · 진행 단계 · 검증 · 걸려 있는 확인 요청 · 상태. 한 대화 보기와 보드의 창이 같이 쓴다. */
 export function SessionBody({d, live, onChanged}: {d: Row; live: string; onChanged: () => void}) {
   const todo = (d.state?.todo ?? []) as Row[];
   return (
@@ -419,7 +419,7 @@ export function SessionBody({d, live, onChanged}: {d: Row; live: string; onChang
       {todo.length > 0 && (
         <Card padding={3}>
           <VStack gap={1}>
-            <Text type="label">{`할 일 ${todo.filter(i => i.status === 'done').length}/${todo.length}`}</Text>
+            <Text type="label">{`진행 단계 ${todo.filter(i => i.status === 'done').length}/${todo.length}`}</Text>
             {todo.map((i, k) => (
               <HStack key={k} gap={2} vAlign="center">
                 <StatusDot variant={i.status === 'done' ? 'success' : i.status === 'doing' ? 'accent' : i.status === 'blocked' ? 'warning' : 'neutral'} label={TODO[i.status] ?? i.status} isPulsing={i.status === 'doing' && d.status === 'running'} />

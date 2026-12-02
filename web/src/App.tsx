@@ -14,11 +14,12 @@ import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {
-  ChatBubbleLeftRightIcon, EnvelopeIcon, QueueListIcon, InboxIcon, FolderIcon, UserGroupIcon, KeyIcon, AcademicCapIcon, ClockIcon, BoltIcon, Cog6ToothIcon, EyeIcon, PuzzlePieceIcon, ChartBarIcon, ChatBubbleOvalLeftEllipsisIcon, WrenchScrewdriverIcon,
+  ChatBubbleLeftRightIcon, EnvelopeIcon, QueueListIcon, InboxIcon, FolderIcon, UserGroupIcon, KeyIcon, AcademicCapIcon, ClockIcon, BoltIcon, Cog6ToothIcon, EyeIcon, PuzzlePieceIcon, ChartBarIcon, ChatBubbleOvalLeftEllipsisIcon, WrenchScrewdriverIcon, CheckCircleIcon,
 } from '@heroicons/react/24/outline';
 import {api, authStore, connectLive, reconnectLive, useAuthRequired, useData, useLive, useRoute, type Row} from './api';
 import {ChatPage} from './pages/Chat';
 import {TasksPage} from './pages/Tasks';
+import {TodosPage} from './pages/Todos';
 import {InboxPage} from './pages/Inbox';
 import {ProjectsPage} from './pages/Projects';
 import {ProfilesPage} from './pages/Profiles';
@@ -105,6 +106,7 @@ export function App() {
           }>
           <SideNavSection title="운영" isHeaderHidden>
             {nav('chat', '대화', ChatBubbleLeftRightIcon)}
+            {nav('todos', '할 일', CheckCircleIcon, summary?.todos_open ? <Badge label={summary.todos_overdue ? `${summary.todos_open} · 지남 ${summary.todos_overdue}` : String(summary.todos_open)} variant={summary.todos_overdue ? 'error' : 'neutral'} /> : undefined)}
             {nav('tasks', '작업', QueueListIcon, summary?.tasks.running ? <Badge label={`실행 ${summary.tasks.running}`} variant="info" /> : undefined)}
             {nav('inbox', '확인함', InboxIcon, count(summary?.inbox_pending))}
           </SideNavSection>
@@ -129,6 +131,7 @@ export function App() {
       {page === 'chat' && <ChatPage sessionId={route[1] ?? null} />}
       {page === 'board' && <BoardPage spec={route[1] ?? null} />}
       {page === 'mcp' && <McpPage />}
+      {page === 'todos' && <TodosPage />}
       {page === 'tasks' && <TasksPage taskId={route[1] ?? null} summary={summary} />}
       {page === 'inbox' && <InboxPage />}
       {page === 'projects' && <ProjectsPage />}

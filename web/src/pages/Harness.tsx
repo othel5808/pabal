@@ -310,7 +310,7 @@ export function UsagePage() {
   return (
     <Page
       title="기능 사용"
-      description="하네스 기능이 실제로 쓰였는지를 기록으로 봅니다. ‘자동’은 모델이 부르지 않아도 하네스가 직접 한 일입니다(맞는 스킬 안내, 남은 할 일 돌려보냄, 시스템 검증, 회고)."
+      description="하네스 기능이 실제로 쓰였는지를 기록으로 봅니다. ‘자동’은 모델이 부르지 않아도 하네스가 직접 한 일입니다(맞는 스킬 안내, 남은 진행 단계 돌려보냄, 시스템 검증, 회고)."
       error={usage.error}
       actions={<Pick label="기간" isLabelHidden variant="secondary" options={[{value: '7', label: '최근 7일'}, {value: '30', label: '최근 30일'}, {value: '90', label: '최근 90일'}]} value={days} onChange={setDays} />}>
       <MetadataList>

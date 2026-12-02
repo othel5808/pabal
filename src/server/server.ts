@@ -88,6 +88,18 @@ function sendFile(req: IncomingMessage, res: ServerResponse, file: string, name:
 }
 
 const ACTOR = 'user:web';
+
+/**
+ * 할 일 요청 본문의 글 칸 하나. 없으면 undefined, null은 nullable일 때만 받고(빈 값), 그 밖의 문자열 아닌 값은 400.
+ * String(null)이 "null"로 저장되거나, 문자열이 아닌 기한이 파싱 중 500을 내지 않게 한다.
+ */
+function todoField(body: Row, key: 'title' | 'note' | 'due', nullable: boolean): string | null | undefined {
+  const v = body[key];
+  if (v === undefined) return undefined;
+  if (v === null && nullable) return null;
+  if (typeof v === 'string') return v;
+  throw new IrisError('bad_todo', `할 일의 ${key}는 문자열${nullable ? ' 또는 null' : ''}이어야 합니다.`);
+}
 /** 처리기가 응답을 직접 썼다는 표시(파일을 흘려보낼 때). */
 const RAW = Symbol('raw');
 
@@ -115,9 +127,15 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   const routes: [string, RegExp, Handler][] = [];
   const route = (method: string, path: string, h: Handler) => routes.push([method, new RegExp(`^${path.replace(/:[a-z]+/g, '([^/]+)')}$`), h]);
 
+  /** 메뉴에 보일 열린 할 일 수와 그중 기한이 지난 수. */
+  const todoCounts = () => {
+    const open = td.listTodos(db, { status: 'open' });
+    return { todos_open: open.length, todos_overdue: open.filter((t) => t.overdue).length };
+  };
+
   // ── 상태 ──
   route('GET', '/api/state', () => ({
-    version: appVersion(), home: db.home, engine: engineStatus(db), settings: getSettings(db), summary: tk.summary(db), last_event_id: lastEventId(db), auth: Boolean(token),
+    version: appVersion(), home: db.home, engine: engineStatus(db), settings: getSettings(db), summary: { ...tk.summary(db), ...todoCounts() }, last_event_id: lastEventId(db), auth: Boolean(token),
   }));
   route('PATCH', '/api/settings', ({ body }) => updateSettings(db, body, ACTOR));
 
@@ -299,9 +317,15 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     const u = query.get('undated');
     return td.listTodos(db, { status: (query.get('status') || undefined) as td.TodoQuery['status'], due: (query.get('due') || undefined) as td.TodoQuery['due'], from: query.get('from') || undefined, to: query.get('to') || undefined, undated: u === null ? undefined : u === '1' || u === 'true' });
   });
-  route('POST', '/api/todos', ({ body }) => td.addTodo(db, { title: String(body.title ?? ''), note: body.note === undefined ? undefined : String(body.note), due: body.due ?? null }, ACTOR));
+  route('POST', '/api/todos', ({ body }) => td.addTodo(db, { title: todoField(body, 'title', false) ?? '', note: todoField(body, 'note', true) ?? undefined, due: todoField(body, 'due', true) }, ACTOR));
   route('GET', '/api/todos/:id', ({ params }) => td.getTodo(db, params[0]!));
-  route('PATCH', '/api/todos/:id', ({ params, body }) => td.editTodo(db, params[0]!, { title: body.title === undefined ? undefined : String(body.title), note: body.note === undefined ? undefined : String(body.note ?? ''), due: body.due === undefined ? undefined : body.due || null }, ACTOR));
+  route('PATCH', '/api/todos/:id', ({ params, body }) => {
+    const p: td.TodoPatch = {};
+    if (body.title !== undefined) p.title = todoField(body, 'title', false)!;
+    if (body.note !== undefined) p.note = todoField(body, 'note', true) ?? '';
+    if (body.due !== undefined) p.due = todoField(body, 'due', true) || null;
+    return td.editTodo(db, params[0]!, p, ACTOR);
+  });
   route('POST', '/api/todos/:id/status', ({ params, body }) => td.setTodoStatus(db, params[0]!, String(body.status ?? '') as td.TodoStatus, ACTOR));
   route('GET', '/api/events', ({ query }) => listEvents(db, { after: query.has('after') ? Number(query.get('after')) : undefined, task_id: query.get('task') ?? undefined, limit: Number(query.get('limit') ?? 200), newestFirst: query.get('order') !== 'asc' }));
 

@@ -233,6 +233,63 @@ test('할 일 API: 인증 없는 요청 거부, 추가 · 목록 · 고치기 ·
   }
 });
 
+test('할 일 API: title · note가 null이거나 due가 문자열이 아니면 "null"을 저장하거나 500을 내지 않는다', async () => {
+  const w = world();
+  const app = createApp(w.db, { port: 0, webDir: join(w.db.home, 'no-web') });
+  const { port } = await app.listen();
+  const call = async (method: string, path: string, body?: unknown) => {
+    const res = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: body !== undefined ? { 'content-type': 'application/json' } : {}, body: body !== undefined ? JSON.stringify(body) : undefined });
+    return { status: res.status, json: (await res.json()) as any };
+  };
+  const count = () => w.db.get<{ n: number }>('SELECT count(*) AS n FROM todos')!.n;
+  try {
+    // 추가: 제목은 문자열이어야 한다. null · 숫자 · 객체는 400이고 아무것도 저장되지 않는다.
+    for (const title of [null, 42, { a: 1 }, ['x']]) assert.equal((await call('POST', '/api/todos', { title })).status, 400, `title ${JSON.stringify(title)}`);
+    // 기한은 문자열 또는 null(기한 없음)이다. 숫자 · 객체 · 참거짓은 400.
+    for (const due of [20261210, { date: '2026-12-10' }, true]) assert.equal((await call('POST', '/api/todos', { title: '기한 이상', due })).status, 400, `due ${JSON.stringify(due)}`);
+    // 메모는 문자열 또는 null(빈 메모)이다. 숫자 · 객체는 400.
+    for (const note of [7, { a: 1 }]) assert.equal((await call('POST', '/api/todos', { title: '메모 이상', note })).status, 400, `note ${JSON.stringify(note)}`);
+    assert.equal(count(), 0);
+
+    const made = await call('POST', '/api/todos', { title: '메모 없음', note: null, due: null });
+    assert.equal(made.status, 200);
+    assert.deepEqual([made.json.note, made.json.due_date], ['', null]);
+    const id = made.json.id;
+
+    // 고치기: 제목 null은 400(제목을 "null"로 바꾸지 않는다). 메모 null은 비우기, 기한 null은 기한 없애기.
+    assert.equal((await call('PATCH', `/api/todos/${id}`, { title: null })).status, 400);
+    assert.equal((await call('PATCH', `/api/todos/${id}`, { title: 5 })).status, 400);
+    assert.equal((await call('PATCH', `/api/todos/${id}`, { due: 20261210 })).status, 400);
+    assert.equal((await call('PATCH', `/api/todos/${id}`, { note: { a: 1 } })).status, 400);
+    assert.equal((await call('GET', `/api/todos/${id}`)).json.title, '메모 없음');
+    await call('PATCH', `/api/todos/${id}`, { note: '적어 둠', due: '2026-12-10' });
+    const cleared = await call('PATCH', `/api/todos/${id}`, { note: null, due: null });
+    assert.equal(cleared.status, 200);
+    assert.deepEqual([cleared.json.title, cleared.json.note, cleared.json.due_date], ['메모 없음', '', null]);
+    assert.equal(w.db.get<{ n: number }>("SELECT count(*) AS n FROM todos WHERE title = 'null' OR note = 'null'")!.n, 0);
+  } finally {
+    await app.close();
+    w.cleanup();
+  }
+});
+
+test('상태 API: 메뉴에 보일 열린 할 일 수와 기한 지난 수', async () => {
+  const w = world();
+  const app = createApp(w.db, { port: 0, webDir: join(w.db.home, 'no-web') });
+  const { port } = await app.listen();
+  try {
+    addTodo(w.db, { title: '지난 일', due: '2020-01-01' }, 't');
+    addTodo(w.db, { title: '기한 없음' }, 't');
+    const gone = addTodo(w.db, { title: '끝낸 일' }, 't');
+    setTodoStatus(w.db, gone.id, 'done', 't');
+    const s = (await (await fetch(`http://127.0.0.1:${port}/api/state`)).json()) as any;
+    assert.deepEqual([s.summary.todos_open, s.summary.todos_overdue], [2, 1]);
+  } finally {
+    await app.close();
+    w.cleanup();
+  }
+});
+
 test('대화 도구 user_todo: 에이전트가 등록한 항목에 에이전트 · 대화 id · 이유가 남고, todo(진행 단계)는 그대로다', async () => {
   const w = world();
   const { account: acc } = addAccount(w.db, { name: 'model', runner: 'native', provider: 'fake' }, 't');
