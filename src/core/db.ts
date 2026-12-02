@@ -744,6 +744,11 @@ const MIGRATIONS: string[] = [
   ALTER TABLE connections ADD COLUMN last_sync_error TEXT;
   ALTER TABLE connections ADD COLUMN login_notified INTEGER NOT NULL DEFAULT 0;
   `,
+  // 캘린더 로그인 실패가 이어지는 중인지. login_notified(이번 실패 묶음에 알렸는지)는 비밀값을 다시 넣으면 0으로 돌아가지만,
+  // 이 값은 다음 동기화가 성공할 때까지 남아 "로그인이 다시 됨"을 알릴 수 있게 한다.
+  `
+  ALTER TABLE connections ADD COLUMN login_failed INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 function migrate(db: Db): void {

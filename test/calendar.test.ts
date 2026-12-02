@@ -356,6 +356,17 @@ test('시간대: 서머타임을 넘는 주간 반복은 현지 시각을 지킨
   assert.equal(new Date(zonedToUtc('2027-03-14', '02:30:00', 'America/New_York')).toISOString(), '2027-03-14T07:30:00.000Z');
   assert.equal(new Date(zonedToUtc('2026-11-01', '01:30:00', 'America/New_York')).toISOString(), '2026-11-01T05:30:00.000Z');
   assert.equal(new Date(zonedToUtc('2026-12-07', '09:30:00', 'Asia/Seoul')).toISOString(), '2026-12-07T00:30:00.000Z');
+  // UTC+ 서머타임(베를린): 없는 시각 2027-03-28 02:30 → 03:30 CEST = 01:30Z, 겹치는 시각 2026-10-25 02:30 → 앞의 CEST = 00:30Z
+  assert.equal(new Date(zonedToUtc('2027-03-28', '02:30:00', 'Europe/Berlin')).toISOString(), '2027-03-28T01:30:00.000Z');
+  assert.equal(new Date(zonedToUtc('2026-10-25', '02:30:00', 'Europe/Berlin')).toISOString(), '2026-10-25T00:30:00.000Z');
+  // 전환 바로 앞뒤의 보통 시각
+  assert.equal(new Date(zonedToUtc('2027-03-28', '01:59:00', 'Europe/Berlin')).toISOString(), '2027-03-28T00:59:00.000Z');
+  assert.equal(new Date(zonedToUtc('2027-03-28', '03:00:00', 'Europe/Berlin')).toISOString(), '2027-03-28T01:00:00.000Z');
+  assert.equal(new Date(zonedToUtc('2026-10-25', '03:00:00', 'Europe/Berlin')).toISOString(), '2026-10-25T02:00:00.000Z');
+  assert.equal(new Date(zonedToUtc('2026-10-25', '01:59:00', 'Europe/Berlin')).toISOString(), '2026-10-24T23:59:00.000Z');
+  // 남반구(시드니, UTC+10/+11): 2026-10-04 02:30은 없는 시각 → 03:30 AEDT = 16:30Z(전날), 2027-04-04 02:30은 겹침 → 앞의 AEDT = 15:30Z(전날)
+  assert.equal(new Date(zonedToUtc('2026-10-04', '02:30:00', 'Australia/Sydney')).toISOString(), '2026-10-03T16:30:00.000Z');
+  assert.equal(new Date(zonedToUtc('2027-04-04', '02:30:00', 'Australia/Sydney')).toISOString(), '2027-04-03T15:30:00.000Z');
 });
 
 test('되풀이: 지원하지 않는 규칙은 첫 회차만 보이고 "다 풀지 못함" 표시를 남긴다(조회 결과에도)', async () => {
@@ -405,6 +416,58 @@ test('종일 일정은 보는 쪽 시간대가 어디든 하루 밀리지 않는
   } finally {
     if (prevTz === undefined) delete process.env.TZ;
     else process.env.TZ = prevTz;
+    h.done();
+  }
+});
+
+test('조회: 길이가 0인 일정(끝이 없거나 시작 = 끝)이 기간의 시작 경계에 있어도 빠지지 않는다', async () => {
+  const h = home();
+  try {
+    const A = addConnection(h.db, h.store, { name: '가짜', preset: 'fake' }, 'test');
+    const s = new FakeCalendarServer();
+    s.addCalendar('/x/', { name: 'X' });
+    s.putEvent('/x/', ics(['UID:z1', 'SUMMARY:끝 없음', 'DTSTART:20261207T000000Z']));
+    s.putEvent('/x/', ics(['UID:z2', 'SUMMARY:시작=끝', 'DTSTART:20261207T000000Z', 'DTEND:20261207T000000Z']));
+    registerFakeServer(A.id, s);
+    assert.equal((await syncConnection(h.db, h.store, A.id)).ok, true);
+    assert.deepEqual(titles(listOccurrences(h.db, RANGE)), ['끝 없음', '시작=끝']);
+    // 끝 경계(to)는 포함하지 않는다
+    assert.deepEqual(titles(listOccurrences(h.db, { from: Date.UTC(2026, 11, 6), to: Date.UTC(2026, 11, 7) })), []);
+  } finally {
+    h.done();
+  }
+});
+
+test('로그인 알림을 닫은 뒤 새 비밀값을 넣으면: 다시 틀리면 알림이 새로 생기고, 맞으면 "로그인이 다시 됨"이 남는다', async () => {
+  const h = home();
+  try {
+    const { A, sa } = twoAccounts(h);
+    const t0 = Date.UTC(2026, 11, 3, 0, 0);
+    const notes = () => listInbox(h.db, { status: 'all' }).filter((i) => i.kind === 'calendar_login');
+    const pending = () => listInbox(h.db).filter((i) => i.kind === 'calendar_login');
+    sa.password = 'FAKE-calpass-A-rotated';
+    await syncConnection(h.db, h.store, A.id, { at: t0 });
+    assert.equal(notes().length, 1);
+    resolveInbox(h.db, notes()[0]!.id, 'ok', undefined, 'test');
+
+    // 틀린 새 비밀값: 주기 실행이 다시 돌고, 실패하면 확인함에 새로 알린다(조용히 멈추지 않는다)
+    setConnectionSecret(h.db, h.store, A.id, 'FAKE-calpass-A-wrong', 'test');
+    const r1 = await syncDue(h.db, h.store, { at: t0 + 60_000 });
+    assert.equal(r1.find((r) => r.connection_id === A.id)?.error?.kind, 'auth');
+    assert.equal(pending().length, 1);
+    assert.equal(getConnection(h.db, h.store, A.id).status, 'login_required');
+    // 같은 실패 묶음에서는 더 쌓지 않는다
+    await syncConnection(h.db, h.store, A.id, { at: t0 + 2 * 60_000 });
+    assert.equal(notes().length, 2);
+
+    // 맞는 새 비밀값: 다시 되고 calendar.login_ok가 남으며 대기 알림이 닫힌다
+    setConnectionSecret(h.db, h.store, A.id, 'FAKE-calpass-A-rotated', 'test');
+    const r2 = await syncDue(h.db, h.store, { at: t0 + 3 * 60_000 });
+    assert.equal(r2.find((r) => r.connection_id === A.id)?.ok, true);
+    assert.equal(getConnection(h.db, h.store, A.id).status, 'ok');
+    assert.equal(pending().length, 0);
+    assert.equal(listEvents(h.db, { limit: 1000 }).filter((e) => e.type === 'calendar.login_ok').length, 1);
+  } finally {
     h.done();
   }
 });

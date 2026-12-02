@@ -45,12 +45,16 @@ const wallMs = (date: string, time: string) => {
 export function zonedToUtc(date: string, time: string, tz: string): number {
   const wall = wallMs(date, time);
   if (tz === 'UTC') return wall;
-  const off = offsetAt(wall, tz);
-  const t = wall - off;
-  const off2 = offsetAt(t, tz);
-  if (off2 === off) return t;
-  const t2 = wall - off2;
-  return offsetAt(t2, tz) === off2 ? t2 : t;
+  // 전환 앞뒤의 오프셋(하루 앞 · 뒤)을 모두 후보로 보고, 그 오프셋으로 푼 순간이 실제로 그 오프셋인 것만 맞는 답이다.
+  const before = offsetAt(wall - DAY, tz);
+  const after = offsetAt(wall + DAY, tz);
+  const hits: number[] = [];
+  for (const off of new Set([before, offsetAt(wall, tz), after])) {
+    const t = wall - off;
+    if (offsetAt(t, tz) === off) hits.push(t);
+  }
+  // 겹치는 시각이면 앞의 순간, 없는 시각이면 전환 앞의 오프셋으로(벽시계가 그만큼 앞으로 밀린다).
+  return hits.length ? Math.min(...hits) : wall - before;
 }
 
 /** IcsTime → UTC ms. 종일 날짜와 떠 있는 시각은 이 컴퓨터(보는 사람)의 지역 시간으로 푼다. */

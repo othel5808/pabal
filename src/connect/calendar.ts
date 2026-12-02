@@ -227,11 +227,11 @@ function onSuccess(db: Db, conn: Row, res: SyncResult, at: number, actor: string
   const error = res.calendar_errors.length ? res.calendar_errors.map((e) => `${e.calendar}: ${e.message}`).join(' / ').slice(0, 300) : null;
   db.tx(() => {
     db.run(
-      "UPDATE connections SET status = CASE WHEN status = 'disabled' THEN status ELSE 'ok' END, sync_failures = 0, sync_next_at = NULL, last_sync_at = ?, last_sync_error = ?, login_notified = 0 WHERE id = ?",
+      "UPDATE connections SET status = CASE WHEN status = 'disabled' THEN status ELSE 'ok' END, sync_failures = 0, sync_next_at = NULL, last_sync_at = ?, last_sync_error = ?, login_notified = 0, login_failed = 0 WHERE id = ?",
       at, error, conn.id,
     );
     const closed = db.run("UPDATE inbox SET status = 'resolved', resolution = 'recovered', resolved_by = 'engine', resolved_at = ? WHERE dedupe_key = ? AND status = 'pending'", at, loginKey(conn.id)).changes;
-    if (conn.status === 'login_required' && (conn.login_notified || closed)) emit(db, { type: 'calendar.login_ok', actor, message: `캘린더 로그인이 다시 됨: ${conn.name}`, data: { connection_id: conn.id } });
+    if (conn.login_failed || closed) emit(db, { type: 'calendar.login_ok', actor, message: `캘린더 로그인이 다시 됨: ${conn.name}`, data: { connection_id: conn.id } });
   });
   if (res.added + res.updated + res.removed > 0) emitSynced(db, conn, res, actor);
 }
@@ -240,8 +240,8 @@ function onFailure(db: Db, conn: Row, kind: string, message: string, at: number,
   const interval = getSettings(db).calendar_sync_min * MIN;
   db.tx(() => {
     if (kind === 'auth') {
-      db.run("UPDATE connections SET status = CASE WHEN status = 'disabled' THEN status ELSE 'login_required' END, sync_failures = 0, sync_next_at = NULL, last_sync_at = ?, last_sync_error = ? WHERE id = ?", at, message, conn.id);
-      // 실패가 이어지는 동안 한 번만 알린다(알림을 닫아도 다시 쌓지 않는다). 다시 성공하면 login_notified가 0으로 돌아간다.
+      db.run("UPDATE connections SET status = CASE WHEN status = 'disabled' THEN status ELSE 'login_required' END, login_failed = 1, sync_failures = 0, sync_next_at = NULL, last_sync_at = ?, last_sync_error = ? WHERE id = ?", at, message, conn.id);
+      // 실패가 이어지는 동안 한 번만 알린다(알림을 닫아도 다시 쌓지 않는다). 다시 성공하거나 비밀값을 새로 넣으면 login_notified가 0으로 돌아간다.
       if (!conn.login_notified) {
         db.run('UPDATE connections SET login_notified = 1 WHERE id = ?', conn.id);
         emit(db, { type: 'calendar.login_required', actor, message: `캘린더 로그인 필요: ${conn.name} — ${message}`, data: { connection_id: conn.id } });
@@ -279,7 +279,9 @@ export async function syncDue(db: Db, store: SecretStore, opts: SyncOptions = {}
   const factory = opts.adapters ?? defaultAdapters(db);
   const out: SyncResult[] = [];
   for (const c of eligible(db, factory)) {
-    const due = c.sync_failures > 0 && c.sync_next_at ? c.sync_next_at <= at : c.last_sync_at == null || c.last_sync_at + interval <= at;
+    // 로그인 실패 뒤 비밀값을 새로 넣은 계정(login_failed인데 아직 알리지 않음)은 간격을 기다리지 않고 바로 다시 해 본다.
+    const retryLogin = c.login_failed && !c.login_notified;
+    const due = retryLogin || (c.sync_failures > 0 && c.sync_next_at ? c.sync_next_at <= at : c.last_sync_at == null || c.last_sync_at + interval <= at);
     if (!due) continue;
     try {
       out.push(await syncConnection(db, store, c.id, { ...opts, at, adapters: factory }));
@@ -413,7 +415,7 @@ function occView(r: Row, o: Occurrence | null, incomplete: boolean, me: string):
 export function listOccurrences(db: Db, q: OccurrenceQuery): Row[] {
   if (!Number.isFinite(q.from) || !Number.isFinite(q.to) || q.to <= q.from) throw new IrisError('bad_range', '기간이 올바르지 않습니다(시작이 끝보다 앞이어야 한다).');
   if (q.to - q.from > 400 * 86_400_000) throw new IrisError('bad_range', '기간은 400일까지 볼 수 있습니다.');
-  const where = ['c.visible = 1', '(e.range_start IS NULL OR e.range_start < ?)', '(e.range_end IS NULL OR e.range_end > ?)'];
+  const where = ['c.visible = 1', '(e.range_start IS NULL OR e.range_start < ?)', '(e.range_end IS NULL OR e.range_end >= ?)'];
   const params: any[] = [q.to, q.from];
   if (q.connection) {
     where.push('c.connection_id = ?');

@@ -298,7 +298,12 @@ export function removeConnection(db: Db, store: SecretStore, ref: string, actor:
 export function setConnectionSecret(db: Db, store: SecretStore, ref: string, secret: unknown, actor: string, at = now()): Row {
   const r = rowOf(db, ref);
   store.set(r.id, checkSecret(secret));
-  db.run('UPDATE connections SET status = ?, updated_at = ? WHERE id = ?', r.status === 'disabled' ? 'disabled' : 'ok', at, r.id);
+  // 새 비밀값이면 새 실패 묶음이다: 로그인 실패 알림 표시와 일시적 오류의 대기를 되돌려 주기 동기화가 다시 돌고, 또 실패하면 다시 알린다.
+  // (login_failed는 남겨 다음 성공 때 "로그인이 다시 됨"을 남긴다.)
+  db.run(
+    'UPDATE connections SET status = ?, login_notified = 0, sync_failures = 0, sync_next_at = NULL, updated_at = ? WHERE id = ?',
+    r.status === 'disabled' ? 'disabled' : 'ok', at, r.id,
+  );
   emit(db, { type: 'connect.secret_set', actor, message: `연결 계정 비밀값 넣음: ${r.name}`, data: { connection_id: r.id } });
   return getConnection(db, store, r.id);
 }
