@@ -169,8 +169,8 @@ export function SchedulesPage() {
   ];
   return (
     <Page
-      title="일정"
-      description="정해진 시각에 작업을 큐에 넣습니다. 실행·검증·반영은 다른 작업과 똑같이 엔진이 맡습니다. 같은 회차는 한 번만 만들고, 꺼져 있던 동안 밀린 회차는 몰아서 만들지 않습니다."
+      title="예약 실행"
+      description="정해진 시각에 작업을 큐에 넣습니다(캘린더 일정은 “일정” 화면). 실행·검증·반영은 다른 작업과 똑같이 엔진이 맡습니다. 같은 회차는 한 번만 만들고, 꺼져 있던 동안 밀린 회차는 몰아서 만들지 않습니다."
       error={schedules.error}
       actions={<Button label="일정 추가" variant="primary" onClick={() => setNew(true)} />}>
       <Table data={schedules.data ?? []} columns={columns} idKey="id" verticalAlign="top" emptyState={<EmptyState title="일정이 없습니다" description="반복해서 돌릴 작업이 있으면 추가하세요." />} />

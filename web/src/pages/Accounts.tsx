@@ -205,8 +205,8 @@ export function AccountsPage() {
 
   return (
     <Page
-      title="계정"
-      description="모델을 부를 자격증명의 위치를 등록합니다. Iris는 API 키나 토큰을 저장하지 않습니다 — 키는 환경 변수에서 읽고, CLI 로그인은 각 CLI가 단독으로 관리합니다."
+      title="AI 계정"
+      description="모델을 부를 자격증명의 위치를 등록합니다(캘린더 · 메일 서버 계정은 “연결 계정” 화면). Iris는 API 키나 토큰을 저장하지 않습니다 — 키는 환경 변수에서 읽고, CLI 로그인은 각 CLI가 단독으로 관리합니다."
       error={accounts.error}
       actions={<Button label="계정 추가" variant="primary" onClick={() => setEdit('new')} />}>
       {notice && (

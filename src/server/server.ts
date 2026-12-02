@@ -14,6 +14,7 @@ import * as sch from '../core/schedules.ts';
 import * as td from '../core/todos.ts';
 import * as cn from '../connect/accounts.ts';
 import * as cal from '../connect/calendar.ts';
+import * as calw from '../connect/calendar-write.ts';
 import { defaultSecretStore, type SecretStore } from '../connect/secrets.ts';
 import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
 import { diffText, diffStat, revParse } from '../engine/git.ts';
@@ -335,12 +336,16 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   // 연결 계정(캘린더 · 메일 서버). 비밀값은 넣기(PUT)와 지우기만 된다 — 읽어 주는 경로는 없다.
   const secrets = opts.secrets ?? defaultSecretStore();
   route('GET', '/api/connections', () => cn.listConnections(db, secrets));
+  // 서비스 미리 설정(서버 주소). /api/connections/:id 보다 앞에 둔다.
+  route('GET', '/api/connection-presets', () => cn.presetList());
   route('POST', '/api/connections', ({ body }) => cn.addConnection(db, secrets, body as cn.ConnectionInput, ACTOR));
   route('GET', '/api/connections/:id', ({ params }) => cn.getConnection(db, secrets, params[0]!));
   route('PATCH', '/api/connections/:id', ({ params, body }) => cn.updateConnection(db, secrets, params[0]!, body as cn.ConnectionPatch, ACTOR));
   route('DELETE', '/api/connections/:id', ({ params }) => (cn.removeConnection(db, secrets, params[0]!, ACTOR), { ok: true }));
   route('PUT', '/api/connections/:id/secret', ({ params, body }) => cn.setConnectionSecret(db, secrets, params[0]!, body.secret, ACTOR));
   route('DELETE', '/api/connections/:id/secret', ({ params }) => cn.clearConnectionSecret(db, secrets, params[0]!, ACTOR));
+  // 접속 시험: 실제로 붙어 캘린더 목록까지 가져와 본다(DB는 바꾸지 않는다). 결과에 비밀값은 없다.
+  route('POST', '/api/connections/:id/test', ({ params }) => cal.testCalendarConnection(db, secrets, params[0]!));
   // 캘린더(공통 일정 모델): 목록 · 켜고 끔 · 지금 동기화 · 기간의 일정(되풀이는 회차로 풀어, 꺼 둔 캘린더 제외).
   route('GET', '/api/calendars', ({ query }) => cal.listCalendars(db, { connection: query.get('account') }));
   route('PATCH', '/api/calendars/:id', ({ params, body }) => cal.setCalendarVisible(db, params[0]!, body.visible, ACTOR));
@@ -349,6 +354,10 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     const { from, to } = cal.parseRange(query.get('from'), query.get('to'));
     return cal.listOccurrences(db, { from, to, connection: query.get('account'), calendar: query.get('calendar') });
   });
+  // 내 일정 만들기 · 고치기 · 지우기(사람의 손). 읽기 전용 · 참석자 있는 일정은 막는다(calendar-write.ts).
+  route('POST', '/api/calendar-events', ({ body }) => calw.createCalendarEvent(db, secrets, body as calw.EventInput, ACTOR));
+  route('PATCH', '/api/calendar-events/:id', ({ params, body }) => calw.updateCalendarEvent(db, secrets, params[0]!, body as calw.EventEdit, ACTOR));
+  route('DELETE', '/api/calendar-events/:id', ({ params }) => calw.deleteCalendarEvent(db, secrets, params[0]!, ACTOR));
   route('GET', '/api/events', ({ query }) => listEvents(db, { after: query.has('after') ? Number(query.get('after')) : undefined, task_id: query.get('task') ?? undefined, limit: Number(query.get('limit') ?? 200), newestFirst: query.get('order') !== 'asc' }));
 
   function authorized(req: IncomingMessage): boolean {

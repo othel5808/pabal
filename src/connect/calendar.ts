@@ -57,14 +57,14 @@ export interface SyncResult {
   calendar_errors: { calendar: string; message: string }[];
 }
 
-function connRow(db: Db, ref: string): Row {
+export function connRow(db: Db, ref: string): Row {
   const r = db.get('SELECT * FROM connections WHERE id = ?', ref) ?? db.get('SELECT * FROM connections WHERE name = ?', String(ref).trim());
   if (!r) throw new IrisError('not_found', `연결 계정을 찾을 수 없습니다: ${ref}`, 404);
   return r;
 }
 
 /** 오류 글에서 비밀값을 지우고 길이를 묶는다. */
-function redact(msg: string, secret: string | null): string {
+export function redact(msg: string, secret: string | null): string {
   let m = msg;
   if (secret && secret.length >= 3) m = m.split(secret).join('***');
   return m.replace(/[\r\n]+/g, ' ').slice(0, 300);
@@ -107,6 +107,34 @@ function eventFields(ev: RemoteEvent, conn: Row): Row | null {
 
 const FIELD_COLS = ['uid', 'title', 'location', 'description', 'all_day', 'start_at', 'end_at', 'start_date', 'end_date', 'tz', 'rrule', 'recurring', 'recurrence_incomplete', 'attendees', 'organizer', 'organizer_is_me', 'status', 'range_start', 'range_end'];
 
+/**
+ * 서버의 일정 하나를 DB 사본에 맞춘다(캘린더 · 주소로 덮어쓰기). 판 표식 · 원문이 같으면 건드리지 않는다.
+ * 동기화와 화면에서의 쓰기(calendar-write.ts)가 함께 쓴다. 돌려주는 값: 행 ID(지웠거나 두지 않으면 null)와 바뀐 종류.
+ */
+export function storeEvent(db: Db, conn: Row, cal: Row, ev: RemoteEvent, at: number): { id: string | null; change: 'added' | 'updated' | 'removed' | 'same' | 'skipped' } {
+  const cur = db.get('SELECT id, etag, raw FROM calendar_events WHERE calendar_id = ? AND href = ?', cal.id, ev.href);
+  if (cur && cur.etag === ev.etag && cur.raw === ev.ics) return { id: cur.id, change: 'same' };
+  const f = eventFields(ev, conn);
+  if (!f) {
+    // 일정(VEVENT)이 아닌 것(할 일 · 읽지 못한 글)은 두지 않는다.
+    if (cur) {
+      db.run('DELETE FROM calendar_events WHERE id = ?', cur.id);
+      return { id: null, change: 'removed' };
+    }
+    return { id: null, change: 'skipped' };
+  }
+  if (cur) {
+    db.run(`UPDATE calendar_events SET ${FIELD_COLS.map((c) => `${c} = ?`).join(', ')}, etag = ?, raw = ?, updated_at = ? WHERE id = ?`, ...FIELD_COLS.map((c) => f[c] ?? null), ev.etag, ev.ics, at, cur.id);
+    return { id: cur.id, change: 'updated' };
+  }
+  const id = newId('cev');
+  db.run(
+    `INSERT INTO calendar_events (id, calendar_id, href, etag, raw, fetched_at, updated_at, ${FIELD_COLS.join(', ')}) VALUES (?,?,?,?,?,?,?,${FIELD_COLS.map(() => '?').join(',')})`,
+    id, cal.id, ev.href, ev.etag, ev.ics, at, at, ...FIELD_COLS.map((c) => f[c] ?? null),
+  );
+  return { id, change: 'added' };
+}
+
 /** 한 캘린더의 변경분을 DB에 맞춘다(표식과 함께 한 트랜잭션). */
 function applyChanges(db: Db, conn: Row, cal: Row, cs: ChangeSet, at: number): { added: number; updated: number; removed: number } {
   return db.tx(() => {
@@ -116,27 +144,10 @@ function applyChanges(db: Db, conn: Row, cal: Row, cs: ChangeSet, at: number): {
     const seen = new Set<string>();
     for (const ev of cs.events) {
       seen.add(ev.href);
-      const cur = db.get('SELECT id, etag, raw FROM calendar_events WHERE calendar_id = ? AND href = ?', cal.id, ev.href);
-      if (cur && cur.etag === ev.etag && cur.raw === ev.ics) continue;
-      const f = eventFields(ev, conn);
-      if (!f) {
-        // 일정(VEVENT)이 아닌 것(할 일 · 읽지 못한 글)은 두지 않는다.
-        if (cur) {
-          db.run('DELETE FROM calendar_events WHERE id = ?', cur.id);
-          removed++;
-        }
-        continue;
-      }
-      if (cur) {
-        db.run(`UPDATE calendar_events SET ${FIELD_COLS.map((c) => `${c} = ?`).join(', ')}, etag = ?, raw = ?, updated_at = ? WHERE id = ?`, ...FIELD_COLS.map((c) => f[c] ?? null), ev.etag, ev.ics, at, cur.id);
-        updated++;
-      } else {
-        db.run(
-          `INSERT INTO calendar_events (id, calendar_id, href, etag, raw, fetched_at, updated_at, ${FIELD_COLS.join(', ')}) VALUES (?,?,?,?,?,?,?,${FIELD_COLS.map(() => '?').join(',')})`,
-          newId('cev'), cal.id, ev.href, ev.etag, ev.ics, at, at, ...FIELD_COLS.map((c) => f[c] ?? null),
-        );
-        added++;
-      }
+      const r = storeEvent(db, conn, cal, ev, at);
+      if (r.change === 'added') added++;
+      else if (r.change === 'updated') updated++;
+      else if (r.change === 'removed') removed++;
     }
     const gone = cs.full ? db.all('SELECT id, href FROM calendar_events WHERE calendar_id = ?', cal.id).filter((r) => !seen.has(r.href)).map((r) => r.href) : cs.deleted;
     for (const href of gone) removed += db.run('DELETE FROM calendar_events WHERE calendar_id = ? AND href = ?', cal.id, href).changes;
@@ -458,6 +469,26 @@ function occView(r: Row, o: Occurrence | null, incomplete: boolean, me: string):
 }
 
 /**
+ * 이 화면(사용자의 손)으로 고치거나 지울 수 없는 까닭. 없으면 null.
+ * 참석자가 있는 일정은 고치면 초대 알림이 나가므로, 승인 흐름(7단계)이 생기기 전에는 막는다.
+ */
+export function eventLockReason(e: Row): { code: string; message: string } | null {
+  if (e.read_only) return { code: 'read_only', message: '읽기 전용 캘린더(공유받은 것 등)의 일정이라 고치거나 지울 수 없습니다.' };
+  if (e.connection_status === 'disabled') return { code: 'disabled', message: '꺼 둔 연결 계정의 일정입니다. 계정을 켜면 고칠 수 있습니다.' };
+  const attendees = typeof e.attendees === 'string' ? parseJson<unknown[]>(e.attendees, []) : Array.isArray(e.attendees) ? e.attendees : [];
+  if (attendees.length) return { code: 'has_attendees', message: '참석자가 있는 일정은 아직 여기서 고치거나 지울 수 없습니다. 바꾸면 참석자에게 알림이 나가는데, 그 승인 흐름은 뒤 단계에서 붙습니다.' };
+  if (!e.organizer_is_me) return { code: 'not_organizer', message: '다른 사람이 주최한 일정이라 고치거나 지울 수 없습니다.' };
+  return null;
+}
+
+/** 조회 결과에 고칠 수 있는지(editable)와 까닭(lock_reason)을 붙인다. 참석자는 회차의 것과 본 일정의 것을 함께 본다. */
+function withLock(v: Row, r: Row): Row {
+  const attendees = [...(Array.isArray(v.attendees) ? v.attendees : []), ...parseJson<unknown[]>(r.attendees, [])];
+  const lock = eventLockReason({ read_only: r.read_only, attendees, organizer_is_me: v.organizer_is_me && r.organizer_is_me, connection_status: r.connection_status });
+  return { ...v, editable: !lock, lock_reason: lock?.message ?? null };
+}
+
+/**
  * 기간 [from, to) 안의 일정을 시간 순으로(같은 때면 종일이 먼저). 여러 계정의 일정이 한 목록에 선다.
  * 되풀이는 회차로 풀고, 꺼 둔 캘린더는 뺀다.
  */
@@ -475,7 +506,7 @@ export function listOccurrences(db: Db, q: OccurrenceQuery): Row[] {
     params.push(resolveCalendar(db, q.calendar).id);
   }
   const rows = db.all(
-    `SELECT e.*, c.name AS calendar_name, c.color AS calendar_color, c.read_only, c.connection_id, n.name AS connection_name, n.username AS connection_username
+    `SELECT e.*, c.name AS calendar_name, c.color AS calendar_color, c.read_only, c.connection_id, n.name AS connection_name, n.username AS connection_username, n.status AS connection_status
      FROM calendar_events e JOIN calendars c ON c.id = e.calendar_id JOIN connections n ON n.id = c.connection_id
      WHERE ${where.join(' AND ')}`,
     ...params,
@@ -486,11 +517,11 @@ export function listOccurrences(db: Db, q: OccurrenceQuery): Row[] {
     if (!r.recurring) {
       const v = occView(r, null, false, me);
       const hit = v.end_at > v.start_at ? v.start_at < q.to && v.end_at > q.from : v.start_at >= q.from && v.start_at < q.to;
-      if (hit) out.push(v);
+      if (hit) out.push(withLock(v, r));
       continue;
     }
     const exp = expandEvents(parseIcs(r.raw), q.from, q.to);
-    for (const o of exp.occurrences) out.push(occView(r, o, exp.incomplete || Boolean(r.recurrence_incomplete), me));
+    for (const o of exp.occurrences) out.push(withLock(occView(r, o, exp.incomplete || Boolean(r.recurrence_incomplete), me), r));
   }
   return out
     .filter((o) => q.includeCancelled || o.status !== 'cancelled')

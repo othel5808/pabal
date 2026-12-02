@@ -48,6 +48,14 @@ export const PRESETS: Record<PresetName, Preset> = {
 };
 export const PRESET_NAMES = Object.keys(PRESETS) as PresetName[];
 
+/** 화면에 줄 서비스 미리 설정(고르면 서버 주소가 채워진다). */
+export function presetList(): Row[] {
+  return PRESET_NAMES.map((name) => {
+    const p = PRESETS[name];
+    return { name, label: p.label, imap: p.imap ?? null, smtp: p.smtp ?? null, caldav: p.caldav ?? null, caldav_oauth_only: Boolean(p.caldavOAuthOnly) };
+  });
+}
+
 export type AuthMethod = 'app_password' | 'oauth';
 export const AUTH_METHODS: readonly AuthMethod[] = ['app_password', 'oauth'];
 export const AUTH_KO: Record<AuthMethod, string> = { app_password: '앱 비밀번호', oauth: 'OAuth' };
@@ -201,6 +209,8 @@ function view(r: Row, store: SecretStore): Row {
     username: r.username, auth: r.auth,
     permissions: { ...DEFAULT_PERMISSIONS, ...parseJson<Row>(r.permissions, {}) },
     status: r.status, has_secret: store.has(r.id),
+    // 캘린더 동기화의 마지막 때와 오류(화면의 "마지막 동기화" · 실패 표시). 오류 글에는 비밀값이 없다(calendar.ts가 지운다).
+    last_sync_at: r.last_sync_at ?? null, last_sync_error: r.last_sync_error ?? null,
     created_at: r.created_at, updated_at: r.updated_at,
   };
 }

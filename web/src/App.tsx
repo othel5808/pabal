@@ -14,7 +14,7 @@ import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {
-  ChatBubbleLeftRightIcon, EnvelopeIcon, QueueListIcon, InboxIcon, FolderIcon, UserGroupIcon, KeyIcon, AcademicCapIcon, ClockIcon, BoltIcon, Cog6ToothIcon, EyeIcon, PuzzlePieceIcon, ChartBarIcon, ChatBubbleOvalLeftEllipsisIcon, WrenchScrewdriverIcon, CheckCircleIcon,
+  ChatBubbleLeftRightIcon, EnvelopeIcon, QueueListIcon, InboxIcon, FolderIcon, UserGroupIcon, KeyIcon, AcademicCapIcon, ClockIcon, BoltIcon, Cog6ToothIcon, EyeIcon, PuzzlePieceIcon, ChartBarIcon, ChatBubbleOvalLeftEllipsisIcon, WrenchScrewdriverIcon, CheckCircleIcon, CalendarDaysIcon, LinkIcon,
 } from '@heroicons/react/24/outline';
 import {api, authStore, connectLive, reconnectLive, useAuthRequired, useData, useLive, useRoute, type Row} from './api';
 import {ChatPage} from './pages/Chat';
@@ -24,6 +24,8 @@ import {InboxPage} from './pages/Inbox';
 import {ProjectsPage} from './pages/Projects';
 import {ProfilesPage} from './pages/Profiles';
 import {AccountsPage} from './pages/Accounts';
+import {CalendarPage} from './pages/Calendar';
+import {ConnectionsPage} from './pages/Connections';
 import {LessonsPage, SchedulesPage, EventsPage, SystemPage} from './pages/Others';
 import {DiscordPage, McpPage, SkillsPage, UsagePage} from './pages/Harness';
 import {BoardPage} from './pages/Board';
@@ -107,17 +109,19 @@ export function App() {
           <SideNavSection title="운영" isHeaderHidden>
             {nav('chat', '대화', ChatBubbleLeftRightIcon)}
             {nav('todos', '할 일', CheckCircleIcon, summary?.todos_open ? <Badge label={summary.todos_overdue ? `${summary.todos_open} · 지남 ${summary.todos_overdue}` : String(summary.todos_open)} variant={summary.todos_overdue ? 'error' : 'neutral'} /> : undefined)}
+            {nav('calendar', '일정', CalendarDaysIcon)}
             {nav('tasks', '작업', QueueListIcon, summary?.tasks.running ? <Badge label={`실행 ${summary.tasks.running}`} variant="info" /> : undefined)}
             {nav('inbox', '확인함', InboxIcon, count(summary?.inbox_pending))}
           </SideNavSection>
           <SideNavSection title="구성">
             {nav('projects', '프로젝트', FolderIcon)}
             {nav('profiles', '프로필', UserGroupIcon)}
-            {nav('accounts', '계정', KeyIcon, summary?.accounts_blocked ? <Badge label={`막힘 ${summary.accounts_blocked}`} variant="error" /> : undefined)}
+            {nav('connections', '연결 계정', LinkIcon)}
+            {nav('accounts', 'AI 계정', KeyIcon, summary?.accounts_blocked ? <Badge label={`막힘 ${summary.accounts_blocked}`} variant="error" /> : undefined)}
             {nav('skills', '스킬', PuzzlePieceIcon)}
             {nav('mcp', '외부 도구', WrenchScrewdriverIcon)}
             {nav('lessons', '학습', AcademicCapIcon)}
-            {nav('schedules', '일정', ClockIcon)}
+            {nav('schedules', '예약 실행', ClockIcon)}
             {nav('discord', 'Discord', ChatBubbleOvalLeftEllipsisIcon)}
             {nav('mailbox', '우편함', EnvelopeIcon)}
           </SideNavSection>
@@ -137,6 +141,8 @@ export function App() {
       {page === 'projects' && <ProjectsPage />}
       {page === 'profiles' && <ProfilesPage />}
       {page === 'accounts' && <AccountsPage />}
+      {page === 'calendar' && <CalendarPage />}
+      {page === 'connections' && <ConnectionsPage />}
       {page === 'lessons' && <LessonsPage />}
       {page === 'skills' && <SkillsPage />}
       {page === 'usage' && <UsagePage />}
