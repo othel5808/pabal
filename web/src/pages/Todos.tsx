@@ -110,13 +110,14 @@ function TodoRow({todo, today, onEdit, onError}: {todo: Row; today: Date; onEdit
           <Text weight="medium" wordBreak="break-word" color={open ? 'primary' : 'secondary'} hasStrikethrough={todo.status === 'dropped'}>
             {todo.title}
           </Text>
-          {(due || !open || todo.created_by === 'agent') && (
+          {(due || !open || todo.created_by === 'agent' || todo.mail) && (
             <HStack gap={2} vAlign="center" wrap="wrap">
               {due && (todo.overdue ? <Badge variant="error" label={`지남 · ${due}`} /> : <Text type="supporting" color="secondary">{`기한 ${due}`}</Text>)}
               {todo.status === 'done' && <Badge variant="success" label="끝냄" />}
               {todo.status === 'dropped' && <Badge variant="neutral" label="버림" />}
               {todo.created_by === 'agent' && <Badge variant="purple" label="에이전트가 적음" />}
               {todo.created_by === 'agent' && todo.session_id && <Link href={`#/chat/${todo.session_id}`}>적은 대화</Link>}
+              {todo.mail && <Link href="#/mail">{`메일: ${todo.mail.subject || '(제목 없음)'}`}</Link>}
             </HStack>
           )}
           {todo.created_by === 'agent' && todo.reason && (

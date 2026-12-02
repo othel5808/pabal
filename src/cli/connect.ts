@@ -1,5 +1,5 @@
 // iris connect: 캘린더 · 메일 서버에 붙을 연결 계정(여러 개). 저장 · 고치기는 서버에 접속하지 않는다.
-// `iris connect test <이름>`만 실제로 접속해 캘린더 목록까지 가져와 본다(사용자가 실제 계정을 붙일 때).
+// `iris connect test <이름>`만 실제로 접속해 본다(사용자가 실제 계정을 붙일 때): 캘린더를 켰으면 캘린더 목록, 메일을 켰으면 IMAP 로그인 · 메일함 목록.
 // 비밀값은 `iris connect secret <이름>`으로만 받는다 — 화면에 보이지 않게 입력받아 키체인에 넣는다. 명령줄 인자로는 받지 않는다.
 import type { Db, Row } from '../core/db.ts';
 import { IrisError, fmtTime } from '../core/util.ts';
@@ -8,7 +8,8 @@ import {
   AUTH_KO, PERM_ACTIONS, PERM_ACTION_KO, PERM_LEVEL_KO, PRESETS, STATUS_KO, type ConnectionInput, type ConnectionPatch, type AuthMethod, type ConnStatus, type PermAction, type PermLevel, type PresetName,
 } from '../connect/accounts.ts';
 import { defaultSecretStore, type SecretStore } from '../connect/secrets.ts';
-import { testCalendarConnection } from '../connect/calendar.ts';
+import { testCalendarConnection, type ConnectionTestResult } from '../connect/calendar.ts';
+import { testMailConnection, type MailTestResult } from '../connect/mail.ts';
 import { onOff, type Cli } from './extra.ts';
 
 /** 여러 번 줄 수 있는 옵션(--user 등)은 마지막 값을 쓴다. */
@@ -176,19 +177,33 @@ export async function connectCmd(db: Db, x: Cli, store: SecretStore = defaultSec
     return x.out({ ok: true, id: c.id }, () => console.log(`지웠습니다: ${c.name}${c.has_secret ? ' (키체인의 비밀값도 지움)' : ''}`));
   }
   if (sub === 'test') {
-    const r = await testCalendarConnection(db, store, ref);
-    if (!r.ok) process.exitCode = 1;
-    return x.out(r, () => {
-      if (r.ok) {
-        console.log(`${x.c('32', '접속 성공')}: ${r.name}${r.server ? x.dim(` (${r.server})`) : ''} — 캘린더 ${r.calendars.length}개`);
-        for (const c of r.calendars) console.log(`  · ${c.name}${c.read_only ? x.dim(' (읽기 전용)') : ''}`);
-        if (!r.calendars.length) console.log(x.dim('  일정을 받는 캘린더가 없습니다.'));
-        return;
-      }
+    const c0 = getConnection(db, store, ref);
+    // 캘린더를 켰으면 캘린더 접속, 메일을 켰으면 메일(IMAP) 접속을 해 본다. 둘 다 켰으면 둘 다.
+    const cal: ConnectionTestResult | null = c0.calendar || !c0.mail ? await testCalendarConnection(db, store, c0.id) : null;
+    const mail: MailTestResult | null = c0.mail ? await testMailConnection(db, store, c0.id) : null;
+    const ok = (cal?.ok ?? true) && (mail?.ok ?? true);
+    if (!ok) process.exitCode = 1;
+    const result: Row = cal ? { ...cal, ok, mail } : { ...mail!, ok };
+    const failLines = (label: string, r: { name: string; server: string | null; error?: { kind_ko: string; message: string; next: string } }) => {
       const e = r.error!;
-      console.log(`${x.c('31', '접속 실패')}: ${r.name}${r.server ? x.dim(` (${r.server})`) : ''} — ${e.kind_ko}`);
+      console.log(`${x.c('31', `${label}접속 실패`)}: ${r.name}${r.server ? x.dim(` (${r.server})`) : ''} — ${e.kind_ko}`);
       console.log(`  ${e.message}`);
       console.log(`  다음에 할 일: ${e.next}`);
+    };
+    return x.out(result, () => {
+      if (cal) {
+        if (cal.ok) {
+          console.log(`${x.c('32', '접속 성공')}: ${cal.name}${cal.server ? x.dim(` (${cal.server})`) : ''} — 캘린더 ${cal.calendars.length}개`);
+          for (const k of cal.calendars) console.log(`  · ${k.name}${k.read_only ? x.dim(' (읽기 전용)') : ''}`);
+          if (!cal.calendars.length) console.log(x.dim('  일정을 받는 캘린더가 없습니다.'));
+        } else failLines('', cal);
+      }
+      if (mail) {
+        if (mail.ok) {
+          console.log(`${x.c('32', '메일 접속 성공')}: ${mail.name}${mail.server ? x.dim(` (IMAP ${mail.server})`) : ''} — 메일함 ${mail.mailboxes.length}개`);
+          for (const b of mail.mailboxes.slice(0, 20)) console.log(`  · ${b.name}${b.special_use ? x.dim(` ${b.special_use}`) : ''}`);
+        } else failLines('메일 ', mail);
+      }
     });
   }
   if (sub === 'secret') {

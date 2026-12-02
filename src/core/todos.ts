@@ -93,12 +93,28 @@ export function dueText(t: Row): string {
   return t.due_date ? `${t.due_date}${t.due_time ? ` ${t.due_time}` : ''}` : '';
 }
 
-const inflate = (t: Row, at: number): Row => ({ ...t, due: dueText(t) || null, overdue: isOverdue(t, at) });
+/** 메일에서 만든 할 일이면 그 메일(제목 · 보낸이 · 계정). 메일이 사본에서 지워졌으면 null. */
+function mailRef(db: Db, id: unknown): Row | null {
+  if (!id) return null;
+  const m = db.get('SELECT m.id, m.subject, m.from_addr, m.date, n.name AS connection_name FROM mail_messages m JOIN connections n ON n.id = m.connection_id WHERE m.id = ?', id);
+  if (!m) return null;
+  const from = (() => {
+    try {
+      const a = JSON.parse(m.from_addr)[0];
+      return a ? (a.name && a.address ? `${a.name} <${a.address}>` : a.address ?? a.name ?? '') : '';
+    } catch {
+      return '';
+    }
+  })();
+  return { id: m.id, subject: m.subject, from_text: from, date: m.date, connection_name: m.connection_name };
+}
+
+const inflate = (db: Db, t: Row, at: number): Row => ({ ...t, due: dueText(t) || null, overdue: isOverdue(t, at), mail: mailRef(db, t.mail_message_id) });
 
 export function getTodo(db: Db, id: string, at = now()): Row {
   const t = db.get('SELECT * FROM todos WHERE id = ?', id);
   if (!t) throw new IrisError('not_found', `할 일을 찾을 수 없습니다: ${id}`, 404);
-  return inflate(t, at);
+  return inflate(db, t, at);
 }
 
 export function addTodo(db: Db, i: TodoInput, actor: string, at = now()): Row {
@@ -201,7 +217,7 @@ export function listTodos(db: Db, q: TodoQuery = {}): Row[] {
      ORDER BY due_date IS NULL, due_date, due_time IS NULL, due_time, created_at, rowid LIMIT 1000`,
     ...params,
   );
-  return rows.map((t) => inflate(t, at));
+  return rows.map((t) => inflate(db, t, at));
 }
 
 /** 대화 도구 · 화면에 쓸 한 줄. */

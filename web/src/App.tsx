@@ -14,7 +14,7 @@ import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {
-  ChatBubbleLeftRightIcon, EnvelopeIcon, QueueListIcon, InboxIcon, FolderIcon, UserGroupIcon, KeyIcon, AcademicCapIcon, ClockIcon, BoltIcon, Cog6ToothIcon, EyeIcon, PuzzlePieceIcon, ChartBarIcon, ChatBubbleOvalLeftEllipsisIcon, WrenchScrewdriverIcon, CheckCircleIcon, CalendarDaysIcon, LinkIcon,
+  ChatBubbleLeftRightIcon, EnvelopeIcon, QueueListIcon, InboxIcon, FolderIcon, UserGroupIcon, KeyIcon, AcademicCapIcon, ClockIcon, BoltIcon, Cog6ToothIcon, EyeIcon, PuzzlePieceIcon, ChartBarIcon, ChatBubbleOvalLeftEllipsisIcon, WrenchScrewdriverIcon, CheckCircleIcon, CalendarDaysIcon, LinkIcon, InboxStackIcon,
 } from '@heroicons/react/24/outline';
 import {api, authStore, connectLive, reconnectLive, useAuthRequired, useData, useLive, useRoute, type Row} from './api';
 import {ChatPage} from './pages/Chat';
@@ -30,6 +30,7 @@ import {LessonsPage, SchedulesPage, EventsPage, SystemPage} from './pages/Others
 import {DiscordPage, McpPage, SkillsPage, UsagePage} from './pages/Harness';
 import {BoardPage} from './pages/Board';
 import {MailboxPage} from './pages/Mailbox';
+import {MailPage} from './pages/Mail';
 
 function Login() {
   const [token, setToken] = useState('');
@@ -110,6 +111,7 @@ export function App() {
             {nav('chat', '대화', ChatBubbleLeftRightIcon)}
             {nav('todos', '할 일', CheckCircleIcon, summary?.todos_open ? <Badge label={summary.todos_overdue ? `${summary.todos_open} · 지남 ${summary.todos_overdue}` : String(summary.todos_open)} variant={summary.todos_overdue ? 'error' : 'neutral'} /> : undefined)}
             {nav('calendar', '일정', CalendarDaysIcon)}
+            {nav('mail', '메일', InboxStackIcon)}
             {nav('tasks', '작업', QueueListIcon, summary?.tasks.running ? <Badge label={`실행 ${summary.tasks.running}`} variant="info" /> : undefined)}
             {nav('inbox', '확인함', InboxIcon, count(summary?.inbox_pending))}
           </SideNavSection>
@@ -123,7 +125,7 @@ export function App() {
             {nav('lessons', '학습', AcademicCapIcon)}
             {nav('schedules', '예약 실행', ClockIcon)}
             {nav('discord', 'Discord', ChatBubbleOvalLeftEllipsisIcon)}
-            {nav('mailbox', '우편함', EnvelopeIcon)}
+            {nav('mailbox', '비서 우편함', EnvelopeIcon)}
           </SideNavSection>
           <SideNavSection title="기록">
             {nav('usage', '기능 사용', ChartBarIcon)}
@@ -148,6 +150,7 @@ export function App() {
       {page === 'usage' && <UsagePage />}
       {page === 'discord' && <DiscordPage />}
       {page === 'mailbox' && <MailboxPage />}
+      {page === 'mail' && <MailPage />}
       {page === 'schedules' && <SchedulesPage />}
       {page === 'events' && <EventsPage />}
       {page === 'system' && <SystemPage state={s} reload={state.reload} />}

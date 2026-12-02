@@ -43,7 +43,8 @@ export const PRESETS: Record<PresetName, Preset> = {
     caldavOAuthOnly: true,
   },
   custom: { label: '직접 입력' },
-  // 가짜 서버(src/connect/fake.ts): 어떤 서버에도 접속하지 않는다. 테스트와 화면 확인용이다. 서버 주소가 필요 없고, 캘린더만 쓴다.
+  // 가짜 서버(src/connect/fake.ts · fake-imap.ts): 어떤 서버에도 접속하지 않는다. 테스트와 화면 확인용이다. 서버 주소가 필요 없다.
+  // 기본은 캘린더만 쓰고, --mail on 이면 가짜 메일 서버(fake-imap.ts)로 메일도 읽는다.
   fake: { label: '가짜(시험용)' },
 };
 export const PRESET_NAMES = Object.keys(PRESETS) as PresetName[];
@@ -213,6 +214,8 @@ function view(r: Row, store: SecretStore): Row {
     status: r.status, has_secret: store.has(r.id),
     // 캘린더 동기화의 마지막 때와 오류(화면의 "마지막 동기화" · 실패 표시). 오류 글에는 비밀값이 없다(calendar.ts가 지운다).
     last_sync_at: r.last_sync_at ?? null, last_sync_error: r.last_sync_error ?? null,
+    // 메일 동기화의 마지막 때와 오류(mail.ts). 캘린더의 것과 따로다.
+    mail_last_sync_at: r.mail_last_sync_at ?? null, mail_last_sync_error: r.mail_last_sync_error ?? null,
     created_at: r.created_at, updated_at: r.updated_at,
   };
 }
@@ -314,7 +317,7 @@ export function setConnectionSecret(db: Db, store: SecretStore, ref: string, sec
   // 새 비밀값이면 새 실패 묶음이다: 로그인 실패 알림 표시와 일시적 오류의 대기를 되돌려 주기 동기화가 다시 돌고, 또 실패하면 다시 알린다.
   // (login_failed는 남겨 다음 성공 때 "로그인이 다시 됨"을 남긴다.)
   db.run(
-    'UPDATE connections SET status = ?, login_notified = 0, sync_failures = 0, sync_next_at = NULL, updated_at = ? WHERE id = ?',
+    'UPDATE connections SET status = ?, login_notified = 0, sync_failures = 0, sync_next_at = NULL, mail_login_notified = 0, mail_sync_failures = 0, mail_sync_next_at = NULL, updated_at = ? WHERE id = ?',
     r.status === 'disabled' ? 'disabled' : 'ok', at, r.id,
   );
   emit(db, { type: 'connect.secret_set', actor, message: `연결 계정 비밀값 넣음: ${r.name}`, data: { connection_id: r.id } });

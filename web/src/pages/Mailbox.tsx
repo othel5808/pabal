@@ -109,7 +109,7 @@ export function MailboxPage() {
   const [body, setBody] = useState('');
   const [error, setError] = useState<string | null>(null);
   const v = box.data;
-  if (!v) return <Page title="우편함" error={box.error}>{null}</Page>;
+  if (!v) return <Page title="비서 우편함" error={box.error}>{null}</Page>;
   const run = async (f: () => Promise<unknown>) => {
     setError(null);
     try {
@@ -119,11 +119,11 @@ export function MailboxPage() {
     }
     box.reload();
   };
-  const describe = 'AI 비서(예: 피클)와 깃 저장소로 편지를 주고받습니다. 실시간 대화가 아니라 몇 분 단위로 오가는 편지입니다. 받는 대화가 적힌 편지는 그 대화에 요청으로 들어가고, 나머지는 확인함으로 옵니다.';
+  const describe = '이메일이 아닙니다(이메일은 “메일” 화면). AI 비서(예: 피클)와 깃 저장소로 편지를 주고받습니다. 실시간 대화가 아니라 몇 분 단위로 오가는 편지입니다. 받는 대화가 적힌 편지는 그 대화에 요청으로 들어가고, 나머지는 확인함으로 옵니다.';
 
   if (!v.enabled) {
     return (
-      <Page title="우편함" description={describe} width={760}>
+      <Page title="비서 우편함" description={describe} width={760}>
         {error && <Banner status="error" title={error} />}
         <Block title="연결" hint="Iris는 원격 주소나 인증을 다루지 않습니다. 이 컴퓨터에 받아 둔 폴더만 씁니다.">
           <VStack gap={3}>
@@ -171,7 +171,7 @@ export function MailboxPage() {
 
   return (
     <Page
-      title="우편함"
+      title="비서 우편함"
       description={describe}
       actions={
         <HStack gap={2}>

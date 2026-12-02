@@ -182,12 +182,15 @@ function PermissionsDialog({conn, onClose}: {conn: Row; onClose: () => void}) {
 }
 
 function TestResult({r}: {r: Row}) {
+  const mail = Array.isArray(r.mailboxes);
+  if (r.ok && mail)
+    return <Banner status="success" title={`${r.name}: 메일(IMAP) 접속됨 — 메일함 ${r.mailboxes.length}개`} description={r.mailboxes.map((b: Row) => b.name).join(', ') || '메일함이 없습니다.'} />;
   if (r.ok)
     return (
       <Banner status="success" title={`${r.name}: 접속됨 — 캘린더 ${r.calendars.length}개`} description={r.calendars.map((c: Row) => `${c.name}${c.read_only ? '(읽기 전용)' : ''}`).join(', ') || '보이는 캘린더가 없습니다.'} />
     );
   return (
-    <Banner status="error" title={`${r.name}: ${r.error?.kind_ko ?? '접속 실패'}`} collapsible={false}>
+    <Banner status="error" title={`${r.name}${mail ? ' 메일' : ''}: ${r.error?.kind_ko ?? '접속 실패'}`} collapsible={false}>
       <VStack gap={1}>
         <Text wordBreak="break-word">{r.error?.message}</Text>
         <Text type="supporting" wordBreak="break-word">{`다음: ${r.error?.next ?? ''}`}</Text>
@@ -207,13 +210,15 @@ export function ConnectionsPage() {
   const [tests, setTests] = useState<Record<string, Row | 'running'>>({});
   const presetLabel = (name: string) => presets.data?.find(p => p.name === name)?.label ?? name;
 
-  const runTest = async (c: Row) => {
-    setTests(t => ({...t, [c.id]: 'running'}));
+  /** 접속 시험: 캘린더(CalDAV) 또는 메일(IMAP 로그인 · 메일함 목록). 결과는 계정 · 종류마다 따로 보인다. */
+  const runTest = async (c: Row, kind: 'calendar' | 'mail' = 'calendar') => {
+    const key = kind === 'mail' ? `${c.id}:mail` : c.id;
+    setTests(t => ({...t, [key]: 'running'}));
     try {
-      const r = await api<Row>('POST', `/api/connections/${c.id}/test`, {});
-      setTests(t => ({...t, [c.id]: r}));
+      const r = await api<Row>('POST', `/api/connections/${c.id}/${kind === 'mail' ? 'test-mail' : 'test'}`, {});
+      setTests(t => ({...t, [key]: r}));
     } catch (e) {
-      setTests(t => ({...t, [c.id]: {ok: false, name: c.name, error: {kind_ko: '접속 시험 실패', message: (e as Error).message, next: ''}}}));
+      setTests(t => ({...t, [key]: {ok: false, name: c.name, ...(kind === 'mail' ? {mailboxes: []} : {}), error: {kind_ko: '접속 시험 실패', message: (e as Error).message, next: ''}}}));
     }
   };
 
@@ -242,10 +247,18 @@ export function ConnectionsPage() {
             </HStack>
           )}
         </HStack>
+        {c.mail && (
+          <HStack gap={1} vAlign="center" wrap="wrap">
+            <Text type="supporting" color="secondary">메일 마지막 동기화</Text>
+            <Time ms={c.mail_last_sync_at} />
+          </HStack>
+        )}
         {c.last_sync_error && <Text type="supporting" color="secondary" wordBreak="break-word">{`동기화 오류: ${c.last_sync_error}`}</Text>}
+        {c.mail_last_sync_error && <Text type="supporting" color="secondary" wordBreak="break-word">{`메일 동기화 오류: ${c.mail_last_sync_error}`}</Text>}
         <HStack gap={1} wrap="wrap">
           <Button size="sm" variant={c.has_secret ? 'secondary' : 'primary'} label={c.has_secret ? '비밀값 바꾸기' : '비밀값 넣기'} onClick={() => setSecretFor(c)} />
-          {c.calendar && <Button size="sm" variant="secondary" label="접속 시험" isLoading={tests[c.id] === 'running'} onClick={() => runTest(c)} />}
+          {c.calendar && <Button size="sm" variant="secondary" label={c.mail ? '캘린더 접속 시험' : '접속 시험'} isLoading={tests[c.id] === 'running'} onClick={() => runTest(c)} />}
+          {c.mail && <Button size="sm" variant="secondary" label="메일 접속 시험" isLoading={tests[`${c.id}:mail`] === 'running'} onClick={() => runTest(c, 'mail')} />}
           <Button size="sm" variant="ghost" label="에이전트 권한" onClick={() => setPermsFor(c)} />
           <Button size="sm" variant="ghost" label="고치기" onClick={() => setEdit(c)} />
           <Button size="sm" variant="ghost" label="지우기" onClick={() => setRemove(c)} />
@@ -265,7 +278,7 @@ export function ConnectionsPage() {
       <Banner status="info" title="앱 비밀번호" description={APP_PASSWORD_HINT} />
       {notice && <Banner status="success" title={notice} isDismissable onDismiss={() => setNotice(null)} />}
       {results.map(r => (
-        <TestResult key={r.connection_id ?? r.name} r={r} />
+        <TestResult key={`${r.connection_id ?? r.name}${Array.isArray(r.mailboxes) ? ':mail' : ''}`} r={r} />
       ))}
       {!conns.data ? (
         <EmptyState title="읽는 중…" isCompact />

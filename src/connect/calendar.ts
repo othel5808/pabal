@@ -243,8 +243,9 @@ function emitSynced(db: Db, conn: Row, res: SyncResult, actor: string): void {
 function onSuccess(db: Db, conn: Row, res: SyncResult, at: number, actor: string): void {
   const error = res.calendar_errors.length ? res.calendar_errors.map((e) => `${e.calendar}: ${e.message}`).join(' / ').slice(0, 300) : null;
   db.tx(() => {
+    // 같은 계정의 메일 로그인이 아직 실패 중이면(mail.ts) "로그인 필요"를 남긴다(같은 비밀값을 쓴다).
     db.run(
-      "UPDATE connections SET status = CASE WHEN status = 'disabled' THEN status ELSE 'ok' END, sync_failures = 0, sync_next_at = NULL, last_sync_at = ?, last_sync_error = ?, login_notified = 0, login_failed = 0 WHERE id = ?",
+      "UPDATE connections SET status = CASE WHEN status = 'disabled' THEN status WHEN mail = 1 AND mail_login_failed = 1 THEN 'login_required' ELSE 'ok' END, sync_failures = 0, sync_next_at = NULL, last_sync_at = ?, last_sync_error = ?, login_notified = 0, login_failed = 0 WHERE id = ?",
       at, error, conn.id,
     );
     const closed = db.run("UPDATE inbox SET status = 'resolved', resolution = 'recovered', resolved_by = 'engine', resolved_at = ? WHERE dedupe_key = ? AND status = 'pending'", at, loginKey(conn.id)).changes;
@@ -368,7 +369,7 @@ export async function testCalendarConnection(db: Db, store: SecretStore, ref: st
   const conn = connRow(db, ref);
   const res: ConnectionTestResult = { ok: false, connection_id: conn.id, name: conn.name, server: conn.preset !== 'fake' && conn.caldav_host ? caldavBaseUrl(conn) : null, calendars: [] };
   const fail = (kind: CalendarErrorKind, message: string, secret: string | null): ConnectionTestResult => ({ ...res, error: { kind, kind_ko: ERROR_KIND_KO[kind], message: redact(message, secret), next: nextStep(kind, conn) } });
-  if (!conn.calendar) return fail('other', '이 계정은 캘린더를 쓰지 않습니다(메일 접속 확인은 뒤 단계). 켜려면: iris connect set "' + conn.name + '" --calendar on', null);
+  if (!conn.calendar) return fail('other', '이 계정은 캘린더를 쓰지 않습니다(메일 접속 확인은 POST /api/connections/<id>/test-mail · iris connect test). 켜려면: iris connect set "' + conn.name + '" --calendar on', null);
   let secret: string | null = null;
   try {
     secret = store.get(conn.id);

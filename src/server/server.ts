@@ -16,6 +16,8 @@ import * as cn from '../connect/accounts.ts';
 import * as cal from '../connect/calendar.ts';
 import * as calw from '../connect/calendar-write.ts';
 import { setCalendarWriteRuntime } from '../connect/agent-calendar.ts';
+import * as ml from '../connect/mail.ts';
+import { setMailRuntime } from '../connect/agent-mail.ts';
 import { defaultSecretStore, type SecretStore } from '../connect/secrets.ts';
 import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
 import { diffText, diffStat, revParse } from '../engine/git.ts';
@@ -338,6 +340,8 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   const secrets = opts.secrets ?? defaultSecretStore();
   // 확인함에서 승인된 에이전트의 일정 쓰기는 이 보관소로 실행한다(connect/agent-calendar.ts).
   setCalendarWriteRuntime({ store: secrets });
+  // 에이전트의 메일 읽기 도구가 본문을 가져올 때도 이 보관소를 쓴다(connect/agent-mail.ts).
+  setMailRuntime({ store: secrets });
   route('GET', '/api/connections', () => cn.listConnections(db, secrets));
   // 서비스 미리 설정(서버 주소). /api/connections/:id 보다 앞에 둔다.
   route('GET', '/api/connection-presets', () => cn.presetList());
@@ -361,6 +365,35 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('POST', '/api/calendar-events', ({ body }) => calw.createCalendarEvent(db, secrets, body as calw.EventInput, ACTOR));
   route('PATCH', '/api/calendar-events/:id', ({ params, body }) => calw.updateCalendarEvent(db, secrets, params[0]!, body as calw.EventEdit, ACTOR));
   route('DELETE', '/api/calendar-events/:id', ({ params }) => calw.deleteCalendarEvent(db, secrets, params[0]!, ACTOR));
+  // 메일(IMAP 사본): 여러 계정이 한 목록(최신 순) · 대화 묶음 · 보기(본문은 글로 — HTML 원문은 내보내지 않는다) · 동기화 · 오래된 것 · 첨부(요청할 때만) · 할 일로.
+  // 메일 서버의 어떤 것도 바꾸지 않는다(읽음 표시도). AI 비서끼리의 편지(/api/mailbox, "우편함")와는 다른 것이다.
+  const mailQuery = (q: URLSearchParams): ml.MailQuery => {
+    const num = (k: string) => (q.get(k) && Number.isFinite(Number(q.get(k))) ? Number(q.get(k)) : undefined);
+    return {
+      account: q.get('account') || null, unread: q.get('unread') === '1' || q.get('unread') === 'true', from: q.get('from') || null, q: q.get('q') || null,
+      thread: q.get('thread') || null, folder: q.get('folder') || null, since: num('since') ?? null, until: num('until') ?? null, limit: num('limit'), offset: num('offset'),
+    };
+  };
+  route('POST', '/api/connections/:id/test-mail', ({ params }) => ml.testMailConnection(db, secrets, params[0]!));
+  route('GET', '/api/mail', ({ query }) => ml.listMail(db, mailQuery(query)));
+  route('GET', '/api/mail/threads', ({ query }) => ml.listThreads(db, mailQuery(query)));
+  route('GET', '/api/mail-folders', ({ query }) => ml.listFolders(db, { account: query.get('account') }));
+  route('POST', '/api/mail/sync', ({ body }) => ml.syncMailNow(db, secrets, body.account ? String(body.account) : null, { actor: ACTOR }));
+  route('POST', '/api/mail/older', ({ body }) => ml.fetchOlderMail(db, secrets, String(body.account ?? ''), { count: body.count !== undefined ? Number(body.count) : undefined, actor: ACTOR }));
+  route('GET', '/api/mail/:id', ({ params }) => ml.openMail(db, secrets, params[0]!));
+  route('POST', '/api/mail/:id/todo', ({ params, body }) => ml.todoFromMail(db, params[0]!, ACTOR, { title: typeof body.title === 'string' ? body.title : null, due: typeof body.due === 'string' ? body.due : null }));
+  // 첨부는 요청할 때만 서버에서 받아 내려 준다(그 메일의 첨부 목록에 있는 것만, 25MB까지). 브라우저가 열지 않고 내려받게 한다.
+  route('GET', '/api/mail/:id/attachments/:part', async ({ params, res }) => {
+    const a = await ml.mailAttachment(db, secrets, params[0]!, params[1]!);
+    const ascii = a.name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+    res.writeHead(200, {
+      'content-type': 'application/octet-stream', 'content-length': String(a.data.length), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+      'content-disposition': `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(a.name)}`,
+      'content-security-policy': "default-src 'none'; sandbox",
+    });
+    res.end(a.data);
+    return RAW;
+  });
   route('GET', '/api/events', ({ query }) => listEvents(db, { after: query.has('after') ? Number(query.get('after')) : undefined, task_id: query.get('task') ?? undefined, limit: Number(query.get('limit') ?? 200), newestFirst: query.get('order') !== 'asc' }));
 
   function authorized(req: IncomingMessage): boolean {

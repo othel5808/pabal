@@ -15,6 +15,7 @@ import { checkBudget, recordModelCall } from '../core/usage.ts';
 import { ProviderError, type ModelRequest } from './types.ts';
 import { runTurn, type ApprovalChoice, type LoopEvent, type ModelCall, type TurnResult } from './loop.ts';
 import { CliWait, isCliChat, runCliTurn } from './cli-turn.ts';
+import type { Tool } from './tools.ts';
 
 /** 쓸 수 있는 계정이 없어 기다려야 할 때. 실패가 아니다. */
 export class WaitAccount extends Error {
@@ -101,6 +102,8 @@ export interface RunnerOptions {
   approve?: (sessionId: string, req: { tool: string; summary: string; reason: string; input: Row; detail?: string }) => Promise<ApprovalChoice>;
   onEvent?: (sessionId: string, ev: LoopEvent) => void;
   backoff?: number[];
+  /** 내줄 도구(시험용). 없으면 기본 도구 전체. */
+  tools?: Tool[];
 }
 
 export class SessionRunner {
@@ -177,7 +180,7 @@ export class SessionRunner {
         ? await runCliTurn(this.db, s.id, resumed ? null : turn.input, { signal: ac.signal, onEvent: publish, busy: (id) => (inflight.get(id) ?? 0) > 0, attachments })
         : await runTurn(
         {
-          db: this.db, signal: ac.signal, onEvent: publish, approve: this.opts.approve ? (req) => this.opts.approve!(s.id, req) : undefined,
+          db: this.db, signal: ac.signal, onEvent: publish, approve: this.opts.approve ? (req) => this.opts.approve!(s.id, req) : undefined, tools: this.opts.tools,
           call: routedCall(this.db, s.profile_id, { session_id: s.id, project_id: s.project_id, task_id: s.task_id }, this.opts.backoff),
           // 다른 역할(위임 대상·검토자)은 그 프로필의 계정 정책으로 부른다.
           callFor: (profileId, sessionId) => routedCall(this.db, profileId, { session_id: sessionId, project_id: s.project_id, task_id: s.task_id }, this.opts.backoff),

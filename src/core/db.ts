@@ -778,6 +778,96 @@ const MIGRATIONS: string[] = [
   CREATE INDEX calendar_agent_writes_event ON calendar_agent_writes(event_id);
   CREATE INDEX calendar_agent_writes_status ON calendar_agent_writes(status);
   `,
+  // 16: 메일(IMAP)의 사본(src/connect/mail.ts). 공급자와 무관한 한 가지 모양: 메일함 · 대화 묶음 · 메일. 비밀값은 여기에도 없다.
+  //     서버의 메일은 바꾸지 않는다(읽기 전용) — 여기 있는 읽음 · 별표는 서버의 표시를 옮겨 적은 것이다.
+  `
+  CREATE TABLE mail_folders (
+    id TEXT PRIMARY KEY,
+    connection_id TEXT NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+    -- 서버 쪽 경로(INBOX 등)와 보이는 이름, 특수 용도(\\Inbox · \\Sent …)
+    path TEXT NOT NULL,
+    name TEXT NOT NULL,
+    special_use TEXT,
+    delimiter TEXT,
+    -- 이 메일함을 동기화하는지(기본: 받은편지함만)
+    sync INTEGER NOT NULL DEFAULT 0,
+    -- 동기화 표식: 판(UIDVALIDITY) · 다음 UID · CONDSTORE 표식 · 사본으로 가진 가장 오래된 UID
+    uid_validity TEXT,
+    uid_next INTEGER,
+    highest_modseq TEXT,
+    oldest_uid INTEGER,
+    -- 사본보다 오래된 메일이 서버에 더 있는지("더 오래된 메일 가져오기")
+    has_older INTEGER NOT NULL DEFAULT 0,
+    last_sync_at INTEGER,
+    -- ok | 오류 글
+    last_sync_result TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (connection_id, path)
+  ) STRICT;
+  -- 대화 묶음(답장 관계와 제목으로 묶는다). 계정마다 따로.
+  CREATE TABLE mail_threads (
+    id TEXT PRIMARY KEY,
+    connection_id TEXT NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+    -- 답장 · 전달 머리를 뗀 제목(소문자)
+    subject_key TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX mail_threads_subject ON mail_threads(connection_id, subject_key);
+  CREATE TABLE mail_messages (
+    id TEXT PRIMARY KEY,
+    connection_id TEXT NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+    folder_id TEXT NOT NULL REFERENCES mail_folders(id) ON DELETE CASCADE,
+    -- 서버 쪽 식별자: 메일함 안의 UID(메일함의 판이 같을 때만 뜻이 있다)
+    uid INTEGER NOT NULL,
+    thread_id TEXT REFERENCES mail_threads(id) ON DELETE SET NULL,
+    -- 머리말: Message-ID · In-Reply-To(꺾쇠 포함), References(JSON 배열)
+    message_id TEXT,
+    in_reply_to TEXT,
+    refs TEXT NOT NULL DEFAULT '[]',
+    -- 주소(JSON): [{name, address}]. from_email은 첫 보낸이의 주소(소문자, 거르기용)
+    from_addr TEXT NOT NULL DEFAULT '[]',
+    from_email TEXT,
+    to_addr TEXT NOT NULL DEFAULT '[]',
+    cc_addr TEXT NOT NULL DEFAULT '[]',
+    reply_to TEXT NOT NULL DEFAULT '[]',
+    subject TEXT NOT NULL DEFAULT '',
+    -- 보낸 때(Date 머리말, 없으면 서버가 받은 때) · 서버가 받은 때 (UTC ms)
+    date INTEGER,
+    internal_date INTEGER,
+    -- 서버의 표시를 옮겨 적은 것(Iris가 서버에 쓰지 않는다)
+    seen INTEGER NOT NULL DEFAULT 0,
+    flagged INTEGER NOT NULL DEFAULT 0,
+    answered INTEGER NOT NULL DEFAULT 0,
+    draft INTEGER NOT NULL DEFAULT 0,
+    flags TEXT NOT NULL DEFAULT '[]',
+    preview TEXT NOT NULL DEFAULT '',
+    -- 본문: 글과 HTML은 따로. body_state: none(아직 안 가져옴) | full | truncated(한도에서 잘림)
+    body_text TEXT,
+    body_html TEXT,
+    body_state TEXT NOT NULL DEFAULT 'none',
+    -- 첨부 목록(JSON): [{part, name, type, size, inline, content_id}] — 내용은 요청할 때만 서버에서 받는다
+    attachments TEXT NOT NULL DEFAULT '[]',
+    -- 구조(JSON, MimeNode): 본문을 나중에 받을 때 쓴다
+    structure TEXT,
+    size INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (folder_id, uid)
+  ) STRICT;
+  CREATE INDEX mail_messages_date ON mail_messages(date DESC);
+  CREATE INDEX mail_messages_thread ON mail_messages(thread_id);
+  CREATE INDEX mail_messages_msgid ON mail_messages(connection_id, message_id);
+  -- 계정별 메일 동기화 상태(캘린더의 것과 따로): 일시적 오류의 연속 횟수와 다음 시도 때, 마지막 동기화, 로그인 실패를 알렸는지.
+  ALTER TABLE connections ADD COLUMN mail_sync_failures INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE connections ADD COLUMN mail_sync_next_at INTEGER;
+  ALTER TABLE connections ADD COLUMN mail_last_sync_at INTEGER;
+  ALTER TABLE connections ADD COLUMN mail_last_sync_error TEXT;
+  ALTER TABLE connections ADD COLUMN mail_login_notified INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE connections ADD COLUMN mail_login_failed INTEGER NOT NULL DEFAULT 0;
+  -- 메일에서 만든 할 일: 그 메일과 연결(메일이 사본에서 지워지면 연결만 끊긴다).
+  ALTER TABLE todos ADD COLUMN mail_message_id TEXT REFERENCES mail_messages(id) ON DELETE SET NULL;
+  `,
 ];
 
 function migrate(db: Db): void {

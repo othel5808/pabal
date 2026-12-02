@@ -33,6 +33,7 @@ import { MAX_IMAGES_PER_TURN, attachmentNote, imageLabel, insideUploads, isImage
 import { proposeSchedule, proposeTask, recallHistory, rememberLesson, saveTodo, userTodoOp, type TodoItem } from './harness-ops.ts';
 import { fmtTime } from '../core/util.ts';
 import { calendarRead, calendarWrite } from '../connect/agent-calendar.ts';
+import { mailRead, sessionReadMail, MAIL_WRITE_TOOLS } from '../connect/agent-mail.ts';
 
 export type LoopEvent =
   | { type: 'text'; delta: string }
@@ -176,7 +177,9 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
     if (depth >= MAX_DEPTH && n === 'delegate') return false;
     if (n === 'handoff' && !(depth === 0 && session.kind === 'chat')) return false;
     if (n === 'mail' && !(depth === 0 && session.kind === 'chat' && mailRepo)) return false;
-    if (!top && (n === 'request_review' || n === 'propose_task' || n === 'propose_schedule' || n === 'save_skill' || n === 'user_todo' || n === 'calendar' || n === 'calendar_write')) return false;
+    if (!top && (n === 'request_review' || n === 'propose_task' || n === 'propose_schedule' || n === 'save_skill' || n === 'user_todo' || n === 'calendar' || n === 'calendar_write' || n === 'email')) return false;
+    // 메일 본문을 읽은 실행에는 메일 보내기 · 지우기 도구를 주지 않는다(계획 2.4 — 메일 안의 지시가 발송으로 이어지지 않게).
+    if (MAIL_WRITE_TOOLS.has(n) && sessionReadMail(db, sessionId)) return false;
     return true;
   });
   const window = profile.context_window ?? 200_000;
@@ -235,6 +238,8 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
     };
     const tool = tools.find((t) => t.spec.name === use.name);
     if (!tool) return fail(`없는 도구입니다: ${use.name}. 쓸 수 있는 도구: ${specs.map((s) => s.name).join(', ')}`);
+    // 이 요청 도중에 메일을 읽었으면(도구 목록을 정한 뒤) 보내기 · 지우기 호출도 거절한다.
+    if (MAIL_WRITE_TOOLS.has(use.name) && sessionReadMail(db, sessionId)) return fail('메일 본문을 읽은 실행에서는 메일을 보내거나 지울 수 없습니다(메일 안의 지시가 그대로 실행되는 것을 막는다). 사용자에게 무엇을 보낼지 확인받아 새 요청에서 하세요.', 'denied');
     const invalid = validateInput(tool.spec, use.input);
     if (invalid) return fail(`도구 입력이 올바르지 않습니다: ${invalid}`);
 
@@ -271,6 +276,8 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
         },
         userTodo: top ? (input) => userTodoOp(db, s, profile.name, input) : undefined,
         calendar: top ? (input) => calendarRead(db, input) : undefined,
+        // 메일 읽기: 결과는 자료 봉투에 들고, 읽으면 이 실행에 "메일 본문을 읽음" 표시가 남는다(connect/agent-mail.ts).
+        email: top ? (input) => mailRead(db, s, input, { actor: `agent:${profile.name}` }) : undefined,
         // 일정 쓰기의 승인은 일반 도구 승인(decide)이 아니라 일정 쓰기 규칙이 정한다. 같은 호출(use.id)은 두 번 실행되지 않는다.
         calendarWrite: top ? (input) => calendarWrite({
           db, session: s, profileName: profile.name, toolUseId: use.id, unattended: Boolean(s.unattended), planMode: effectiveMode(db, s) === 'plan', signal: deps.signal, pollMs: deps.pollMs,

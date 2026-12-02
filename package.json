@@ -24,6 +24,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.15.0",
+    "imapflow": "2.12.2",
     "tsdav": "2.5.2"
   }
 }
