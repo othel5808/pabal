@@ -1,0 +1,58 @@
+// Claude Code CLI를 헤드리스로 부린다. 로그인·토큰 갱신은 CLI가 단독으로 맡고 Iris는 토큰을 읽지도 저장하지도 않는다(H-08).
+import { exec } from '../exec.ts';
+import { classifyFailure, type Runner, type RunRequest, type RunResult } from './types.ts';
+
+export const claudeRunner: Runner = {
+  async run(req: RunRequest): Promise<RunResult> {
+    const args = ['-p', '--output-format', 'stream-json', '--verbose'];
+    if (req.model) args.push('--model', req.model);
+    const extra: string[] = req.profile.runner_args ?? [];
+    if (req.mode === 'review') {
+      // 리뷰어는 읽기만 한다.
+      args.push('--permission-mode', 'plan');
+    } else if (!extra.includes('--permission-mode')) {
+      args.push('--permission-mode', 'acceptEdits');
+      if (!extra.includes('--allowedTools') && !extra.includes('--allowed-tools')) args.push('--allowedTools', 'Bash', 'Read', 'Edit', 'Write', 'Glob', 'Grep');
+    }
+    // 외부 공개 동작은 도구 권한으로 막는다(H-20). 환경 쪽 차단(push URL·gh 대리 실행)과 겹쳐 둔다.
+    args.push('--disallowedTools', 'Bash(git push:*)', 'Bash(gh pr create:*)', 'Bash(gh pr merge:*)', 'Bash(gh repo create:*)', 'Bash(gh release create:*)');
+    if (req.mode !== 'review') args.push(...extra);
+
+    const env = { ...req.env };
+    if (req.account?.config_dir) env.CLAUDE_CONFIG_DIR = req.account.config_dir;
+
+    let finalText = '';
+    let resultSeen = false;
+    let isError = false;
+    let cost: number | null = null;
+    const texts: string[] = [];
+    const errors: string[] = [];
+    const r = await exec({
+      cmd: 'claude', args, cwd: req.cwd, env, stdin: req.prompt, outPath: req.logPath, timeoutMs: req.timeoutMs, signal: req.signal, onSpawn: req.onSpawn,
+      onLine: (line) => {
+        if (!line.startsWith('{')) return;
+        try {
+          const ev = JSON.parse(line);
+          // CLI가 붙이는 오류 종류(authentication_failed, rate_limit 등)를 분류에 쓴다.
+          if (typeof ev.error === 'string') errors.push(ev.error);
+          if (ev.type === 'assistant') {
+            for (const c of ev.message?.content ?? []) if (c.type === 'text' && c.text) texts.push(c.text);
+          } else if (ev.type === 'result') {
+            resultSeen = true;
+            isError = Boolean(ev.is_error);
+            if (typeof ev.result === 'string') finalText = ev.result;
+            if (typeof ev.total_cost_usd === 'number') cost = ev.total_cost_usd;
+          }
+        } catch {}
+      },
+    });
+    if (!finalText) finalText = texts.at(-1) ?? '';
+    if (r.aborted) return { ok: false, exitCode: r.code, finalText, failureClass: 'cancelled', failureDetail: '취소됨', costUsd: cost };
+    if (r.timedOut) return { ok: false, exitCode: r.code, finalText, failureClass: 'timeout', failureDetail: `제한 시간(${Math.round(req.timeoutMs / 60000)}분) 초과`, costUsd: cost };
+    if (r.spawnError) return { ok: false, exitCode: null, finalText, failureClass: 'error', failureDetail: `claude 실행 실패: ${r.spawnError}` };
+    if (r.code === 0 && resultSeen && !isError) return { ok: true, exitCode: 0, finalText, costUsd: cost };
+    const blob = `${errors.join('\n')}\n${finalText}\n${r.output.slice(-4000)}`;
+    const { cls, releaseAt } = classifyFailure(blob);
+    return { ok: false, exitCode: r.code, finalText, failureClass: cls, failureDetail: (finalText || r.output.slice(-600)).trim().slice(0, 800), releaseAt, costUsd: cost };
+  },
+};

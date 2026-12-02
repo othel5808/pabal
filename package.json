@@ -1,0 +1,28 @@
+{
+  "name": "iris-agent-harness",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Iris — Hermes 같은 에이전트를 구성하는 하네스(대화 루프·도구·승인·위임·상호 검토·학습·스킬) + 작업 큐와 증거 기반 반영. CLI · 웹 · Discord.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "bin": {
+    "iris": "bin/iris.mjs"
+  },
+  "scripts": {
+    "start": "node bin/iris.mjs serve",
+    "test": "IRIS_TEST=1 node --disable-warning=ExperimentalWarning --test --test-timeout=60000 test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "build:web": "npm --prefix web run build",
+    "dev:web": "npm --prefix web run dev"
+  },
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "@types/node": "^22.20.5",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.15.0"
+  }
+}

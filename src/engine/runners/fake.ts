@@ -1,0 +1,77 @@
+// 시험·시연용 실행기. 작업 본문의 <fake>{...}</fake> 대본대로 움직이며 외부 호출이 없다.
+//
+// 대본 예:
+//   {"work":[{"write":{"a.txt":"1"}},{"write":{"a.txt":"2"}}],          ← 작업 실행 1회차, 2회차…(마지막 것이 반복)
+//    "review":[{"verdict":"block","blocking":["이름이 틀림"]},{"verdict":"pass"}]}
+// work 단계 필드: write{경로:내용}, delete[경로], exit("ok"|"rate_limit"|"auth"|"error"), say, sleep(ms), reset(한도 해제까지 ms)
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import type { Runner, RunRequest, RunResult } from './types.ts';
+
+interface FakeStep {
+  write?: Record<string, string>;
+  delete?: string[];
+  exit?: 'ok' | 'rate_limit' | 'auth' | 'error';
+  say?: string;
+  sleep?: number;
+  reset?: number;
+  verdict?: 'pass' | 'block';
+  blocking?: string[];
+  advisory?: string[];
+  resolved?: string[];
+  raw?: string;
+}
+
+export function parseFakeScript(body: string): { work: FakeStep[]; review: FakeStep[] } {
+  const m = /<fake>([\s\S]*?)<\/fake>/.exec(body);
+  if (!m) return { work: [{}], review: [{ verdict: 'pass' }] };
+  const s = JSON.parse(m[1]!);
+  return { work: s.work?.length ? s.work : [{}], review: s.review?.length ? s.review : [{ verdict: 'pass' }] };
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((res) => {
+    const t = setTimeout(res, ms);
+    signal.addEventListener('abort', () => { clearTimeout(t); res(); }, { once: true });
+  });
+}
+
+export const fakeRunner: Runner = {
+  async run(req: RunRequest): Promise<RunResult> {
+    const log = (s: string) => appendFileSync(req.logPath, `${s}\n`);
+    mkdirSync(dirname(req.logPath), { recursive: true });
+    let script;
+    try {
+      script = parseFakeScript(req.task.body);
+    } catch (e) {
+      return { ok: false, exitCode: 1, finalText: '', failureClass: 'error', failureDetail: `fake 대본을 읽을 수 없습니다: ${(e as Error).message}` };
+    }
+    const steps = req.mode === 'review' ? script.review : script.work;
+    const step = steps[Math.min(req.seq - 1, steps.length - 1)]!;
+    log(`[fake] mode=${req.mode} seq=${req.seq} account=${req.account?.name ?? '-'} step=${JSON.stringify(step)}`);
+    req.onSpawn?.(process.pid);
+    if (step.sleep) await sleep(step.sleep, req.signal);
+    if (req.signal.aborted) return { ok: false, exitCode: null, finalText: '', failureClass: 'cancelled', failureDetail: '취소됨' };
+
+    if (req.mode === 'review') {
+      if (step.write) for (const [p, c] of Object.entries(step.write)) writeFileSync(join(req.cwd, p), c);
+      if (step.raw !== undefined) return { ok: true, exitCode: 0, finalText: step.raw };
+      const verdict = { verdict: step.verdict ?? 'pass', resolved: step.resolved ?? [], blocking: step.blocking ?? [], advisory: step.advisory ?? [] };
+      return { ok: true, exitCode: 0, finalText: `검토 결과입니다.\n\`\`\`json\n${JSON.stringify(verdict)}\n\`\`\`` };
+    }
+
+    for (const [p, c] of Object.entries(step.write ?? {})) {
+      const full = resolve(req.cwd, p);
+      if (!full.startsWith(resolve(req.cwd))) continue;
+      mkdirSync(dirname(full), { recursive: true });
+      writeFileSync(full, c);
+      log(`[fake] write ${p}`);
+    }
+    for (const p of step.delete ?? []) rmSync(resolve(req.cwd, p), { force: true });
+    const exit = step.exit ?? 'ok';
+    if (exit === 'ok') return { ok: true, exitCode: 0, finalText: step.say ?? '작업을 마쳤습니다(fake).' };
+    if (exit === 'rate_limit') return { ok: false, exitCode: 1, finalText: '', failureClass: 'rate_limit', failureDetail: '429 usage limit reached (fake)', releaseAt: step.reset !== undefined ? Date.now() + step.reset : null };
+    if (exit === 'auth') return { ok: false, exitCode: 1, finalText: '', failureClass: 'auth', failureDetail: '401 OAuth token has expired (fake)' };
+    return { ok: false, exitCode: 1, finalText: step.say ?? '', failureClass: 'error', failureDetail: step.say ?? '알 수 없는 오류 (fake)' };
+  },
+};

@@ -1,0 +1,318 @@
+// 학습 · 일정 · 활동 기록 · 시스템.
+import {useState} from 'react';
+import {Badge} from '@astryxdesign/core/Badge';
+import {Button} from '@astryxdesign/core/Button';
+import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
+import {EmptyState} from '@astryxdesign/core/EmptyState';
+import {Link} from '@astryxdesign/core/Link';
+import {MetadataList, MetadataListItem} from '@astryxdesign/core/MetadataList';
+import {NumberInput} from '@astryxdesign/core/NumberInput';
+import {HStack, VStack} from '@astryxdesign/core/Stack';
+import {Switch} from '@astryxdesign/core/Switch';
+import {Table, pixel, type TableColumn} from '@astryxdesign/core/Table';
+import {Text} from '@astryxdesign/core/Text';
+import {TextArea} from '@astryxdesign/core/TextArea';
+import {TextInput} from '@astryxdesign/core/TextInput';
+import {api, useData, type Row} from '../api';
+import {Block, FormDialog, Mono, Page, SCOPE, Time, fmtClock, Pick} from '../ui';
+
+// ───────────────────────── 학습 ─────────────────────────
+
+const LESSON_KIND: Record<string, string> = {rule: '규칙', pitfall: '함정', fact: '사실'};
+const VERDICT_KO: Record<string, string> = {helped: '도움 됨', hurt: '해로움', no_effect: '효과 없음', confounded: '판단 불가'};
+
+function LessonDetail({lesson, onClose}: {lesson: Row; onClose: () => void}) {
+  const h = useData<Row>(`/api/lessons/${lesson.id}`);
+  return (
+    <FormDialog title="교훈" subtitle={`${LESSON_KIND[lesson.kind] ?? lesson.kind} · ${SCOPE[lesson.scope] ?? lesson.scope} · ${lesson.revision}판`} isOpen width={720} onClose={onClose} submitLabel="닫기" onSubmit={async () => undefined}>
+      <Text weight="semibold">{lesson.text}</Text>
+      <MetadataList>
+        <MetadataListItem label="적용 조건">{lesson.cue || '-'}</MetadataListItem>
+        <MetadataListItem label="근거">{lesson.evidence || <Badge variant="warning" label="근거 없음" />}</MetadataListItem>
+        <MetadataListItem label="기대 효과">{lesson.expected || '-'}</MetadataListItem>
+        <MetadataListItem label="출처">{lesson.source}</MetadataListItem>
+        <MetadataListItem label="적용·판정">{`적용 ${lesson.applied}번 — 도움 ${lesson.helped} · 해로움 ${lesson.hurt} · 효과 없음 ${lesson.no_effect} · 되풀이 ${lesson.recurred}`}</MetadataListItem>
+      </MetadataList>
+      <Block title="판정 기록" hint="교훈이 들어간 실행이 끝난 뒤, 검증·검토 결과와 회고로 남긴 판정입니다.">
+        <VStack gap={1}>
+          {(h.data?.uses ?? []).filter((u: Row) => u.verdict).map((u: Row) => (
+            <Text key={u.id} type="supporting" color="secondary">{`${fmtClock(u.judged_at)} [${VERDICT_KO[u.verdict] ?? u.verdict}] ${u.verdict_reason ?? ''} — ${u.session_title ?? u.session_id}`}</Text>
+          ))}
+          {!(h.data?.uses ?? []).some((u: Row) => u.verdict) && <Text type="supporting" color="secondary">아직 판정이 없습니다.</Text>}
+        </VStack>
+      </Block>
+      <Block title="변경 기록">
+        <VStack gap={1}>
+          {(h.data?.changes ?? []).map((c: Row) => (
+            <Text key={c.id} type="supporting" color="secondary">{`${fmtClock(c.ts)} ${c.actor} ${c.action}: ${c.reason}`}</Text>
+          ))}
+        </VStack>
+      </Block>
+    </FormDialog>
+  );
+}
+
+export function LessonsPage() {
+  const lessons = useData<Row[]>('/api/lessons');
+  const profiles = useData<Row[]>('/api/profiles');
+  const projects = useData<Row[]>('/api/projects');
+  const [isNew, setNew] = useState(false);
+  const [scope, setScope] = useState<string | null>('global');
+  const [kind, setKind] = useState<string | null>('rule');
+  const [profile, setProfile] = useState<string | null>(null);
+  const [project, setProject] = useState<string | null>(null);
+  const [text, setText] = useState('');
+  const [expected, setExpected] = useState('');
+  const [showRetired, setShowRetired] = useState(false);
+  const [detail, setDetail] = useState<Row | null>(null);
+  const needProfile = scope === 'profile' || scope === 'project_profile';
+  const needProject = scope === 'project' || scope === 'project_profile';
+  const set = async (l: Row, status: string) => { await api('PATCH', `/api/lessons/${l.id}`, {status}); lessons.reload(); };
+
+  const columns: TableColumn<Row>[] = [
+    {key: 'scope', header: '종류·범위', width: pixel(170), renderCell: l => (
+      <HStack gap={1} vAlign="center" wrap="wrap">
+        <Badge variant={l.kind === 'pitfall' ? 'warning' : l.kind === 'fact' ? 'neutral' : 'info'} label={LESSON_KIND[l.kind] ?? l.kind} />
+        <Badge variant="neutral" label={SCOPE[l.scope] ?? l.scope} />
+        {l.status === 'proposed' && <Badge variant="purple" label="승인 대기" />}
+        {l.status === 'retired' && <Badge variant="neutral" label="꺼짐" />}
+      </HStack>
+    )},
+    {key: 'text', header: '내용', renderCell: l => (
+      <VStack gap={0.5}>
+        <Text>{l.text}</Text>
+        <Text type="supporting" color="secondary" maxLines={2}>{`${[l.project_name, l.profile_name].filter(Boolean).join(' × ') || '모든 작업'} · 근거: ${l.evidence || '없음'}`}</Text>
+      </VStack>
+    )},
+    {key: 'applied', header: '적용', width: pixel(70), align: 'end'},
+    {key: 'helped', header: '판정', width: pixel(190), renderCell: l => (
+      <HStack gap={1} wrap="wrap">
+        {l.helped > 0 && <Badge variant="success" label={`도움 ${l.helped}`} />}
+        {l.hurt > 0 && <Badge variant="error" label={`해로움 ${l.hurt}`} />}
+        {l.no_effect > 0 && <Badge variant="warning" label={`효과 없음 ${l.no_effect}`} />}
+        {!l.helped && !l.hurt && !l.no_effect && <Text type="supporting" color="secondary">아직 없음</Text>}
+      </HStack>
+    )},
+    {key: 'created_at', header: '추가', width: pixel(100), renderCell: l => <Time ms={l.created_at} />},
+    {key: 'id', header: '', width: pixel(190), align: 'end', renderCell: l => (
+      <HStack gap={1} hAlign="end">
+        <Button size="sm" variant="ghost" label="자세히" onClick={() => setDetail(l)} />
+        {l.status === 'proposed' && <Button size="sm" variant="secondary" label="승인" clickAction={() => set(l, 'active')} />}
+        {l.status === 'active' && <Button size="sm" variant="ghost" label="끄기" tooltip="프롬프트에서 뺍니다. 기록은 남습니다" clickAction={() => set(l, 'retired')} />}
+        {l.status === 'retired' && <Button size="sm" variant="ghost" label="다시 켜기" clickAction={() => set(l, 'active')} />}
+        {l.status !== 'active' && <Button size="sm" variant="ghost" label="삭제" clickAction={async () => { await api('DELETE', `/api/lessons/${l.id}`); lessons.reload(); }} />}
+      </HStack>
+    )},
+  ];
+  const rows = (lessons.data ?? []).filter(l => showRetired || l.status !== 'retired');
+  return (
+    <Page
+      title="학습"
+      description="실행 프롬프트에 붙는 교훈입니다. 교훈마다 근거와 기대 효과를 두고, 적용된 실행이 끝나면 판정을 쌓습니다. 해로우면 되돌리기를, 되풀이되면 검증 명령으로 올리기를 확인함에 제안합니다."
+      error={lessons.error}
+      actions={<><CheckboxInput label="꺼진 것도 보기" value={showRetired} onChange={setShowRetired} /><Button label="교훈 추가" variant="primary" onClick={() => setNew(true)} /></>}>
+      <Table data={rows} columns={columns} idKey="id" verticalAlign="top" emptyState={<EmptyState title="교훈이 없습니다" description="검증 실패·검토 지적·사용자의 교정이 있었던 실행이 끝나면 회고에서 생깁니다. 직접 추가할 수도 있습니다." />} />
+      {detail && <LessonDetail key={detail.id} lesson={detail} onClose={() => setDetail(null)} />}
+      <FormDialog
+        title="교훈 추가"
+        isOpen={isNew}
+        onClose={() => setNew(false)}
+        onSubmit={async () => {
+          await api('POST', '/api/lessons', {scope, kind, profile: needProfile ? profile : null, project: needProject ? project : null, text, expected, evidence: '사용자가 직접 정함'});
+          setText('');
+          setExpected('');
+          lessons.reload();
+        }}>
+        <HStack gap={3}>
+          <Pick label="종류" options={Object.entries(LESSON_KIND).map(([value, label]) => ({value, label}))} value={kind} onChange={setKind} />
+          <Pick label="범위" options={Object.entries(SCOPE).map(([value, label]) => ({value, label}))} value={scope} onChange={setScope} />
+        </HStack>
+        {needProfile && <Pick label="프로필" options={(profiles.data ?? []).map(p => ({value: p.id, label: p.name}))} value={profile} onChange={setProfile} />}
+        {needProject && <Pick label="프로젝트" options={(projects.data ?? []).map(p => ({value: p.id, label: p.name}))} value={project} onChange={setProject} />}
+        <TextArea label="내용" value={text} onChange={setText} isRequired placeholder="예: 테스트를 고쳐서 통과시키지 않는다. 실패하면 구현을 고친다." />
+        <TextInput label="기대 효과" isOptional value={expected} onChange={setExpected} description="이 교훈이 있으면 무엇이 달라져야 하는지. 나중에 판정할 때의 기준이 됩니다." placeholder="예: 테스트 파일을 바꾸는 변경이 나오지 않는다" />
+      </FormDialog>
+    </Page>
+  );
+}
+
+// ───────────────────────── 일정 ─────────────────────────
+
+export function SchedulesPage() {
+  const schedules = useData<Row[]>('/api/schedules');
+  const projects = useData<Row[]>('/api/projects');
+  const [isNew, setNew] = useState(false);
+  const [name, setName] = useState('');
+  const [project, setProject] = useState<string | null>(null);
+  const [cron, setCron] = useState('0 3 * * *');
+  const [title, setTitle] = useState('');
+  const [body, setBody] = useState('');
+
+  const columns: TableColumn<Row>[] = [
+    {
+      key: 'name', header: '일정',
+      renderCell: s => (
+        <VStack gap={0.5}>
+          <Text weight="semibold">{s.name}</Text>
+          <Text type="supporting" color="secondary">
+            만드는 작업: {s.title}
+          </Text>
+        </VStack>
+      ),
+    },
+    {key: 'project_name', header: '프로젝트', width: pixel(160)},
+    {key: 'cron', header: '주기', width: pixel(150), renderCell: s => <Mono>{s.cron}</Mono>},
+    {key: 'next_run_at', header: '다음 실행', width: pixel(150), renderCell: s => (s.enabled ? fmtClock(s.next_run_at) : <Text color="secondary">꺼짐</Text>)},
+    {key: 'last_run_at', header: '마지막 실행', width: pixel(120), renderCell: s => <Time ms={s.last_run_at} />},
+    {key: 'enabled', header: '켜짐', width: pixel(80), renderCell: s => <Switch label={`${s.name} 켜기`} isLabelHidden value={Boolean(s.enabled)} changeAction={async on => { await api('PATCH', `/api/schedules/${s.id}`, {enabled: on}); schedules.reload(); }} />},
+    {key: 'id', header: '', width: pixel(80), align: 'end', renderCell: s => <Button size="sm" variant="ghost" label="삭제" clickAction={async () => { await api('DELETE', `/api/schedules/${s.id}`); schedules.reload(); }} />},
+  ];
+  return (
+    <Page
+      title="일정"
+      description="정해진 시각에 작업을 큐에 넣습니다. 실행·검증·반영은 다른 작업과 똑같이 엔진이 맡습니다. 같은 회차는 한 번만 만들고, 꺼져 있던 동안 밀린 회차는 몰아서 만들지 않습니다."
+      error={schedules.error}
+      actions={<Button label="일정 추가" variant="primary" onClick={() => setNew(true)} />}>
+      <Table data={schedules.data ?? []} columns={columns} idKey="id" verticalAlign="top" emptyState={<EmptyState title="일정이 없습니다" description="반복해서 돌릴 작업이 있으면 추가하세요." />} />
+      <FormDialog
+        title="일정 추가"
+        isOpen={isNew}
+        onClose={() => setNew(false)}
+        onSubmit={async () => {
+          await api('POST', '/api/schedules', {name, project: project ?? '', cron, title, body});
+          setName('');
+          setTitle('');
+          setBody('');
+          schedules.reload();
+        }}>
+        <TextInput label="일정 이름" value={name} onChange={setName} isRequired placeholder="예: 야간 의존성 점검" />
+        <Pick label="프로젝트" options={(projects.data ?? []).map(p => ({value: p.id, label: p.name}))} value={project} onChange={setProject} />
+        <TextInput label="주기" value={cron} onChange={setCron} isRequired description='cron 5칸 "분 시 일 월 요일"(이 컴퓨터 시각) 또는 "@every 30m" / "@every 2h" / "@every 1d"' />
+        <TextInput label="만들 작업의 제목" value={title} onChange={setTitle} isRequired />
+        <TextArea label="작업 요청 내용" isOptional value={body} onChange={setBody} />
+      </FormDialog>
+    </Page>
+  );
+}
+
+// ───────────────────────── 활동 기록 ─────────────────────────
+
+export function EventsPage() {
+  const events = useData<Row[]>('/api/events?limit=300');
+  const columns: TableColumn<Row>[] = [
+    {key: 'ts', header: '시각', width: pixel(130), renderCell: e => <Text type="supporting">{fmtClock(e.ts)}</Text>},
+    {key: 'actor', header: '누가', width: pixel(150), renderCell: e => <Mono>{e.actor}</Mono>},
+    {key: 'type', header: '종류', width: pixel(150), renderCell: e => <Text type="supporting" color="secondary">{e.type}</Text>},
+    {key: 'message', header: '무엇을 · 왜'},
+    {key: 'task_id', header: '작업', width: pixel(120), renderCell: e => (e.task_id ? <Link href={`#/tasks/${e.task_id}`}>{e.task_id}</Link> : null)},
+  ];
+  return (
+    <Page title="활동 기록" description="모든 상태 변경과 설정 변경이 누가·무엇을·왜와 함께 남습니다. 지워지지 않고 추가만 됩니다." error={events.error}>
+      <Table data={events.data ?? []} columns={columns} idKey="id" density="compact" verticalAlign="top" emptyState={<EmptyState title="아직 기록이 없습니다" isCompact />} />
+    </Page>
+  );
+}
+
+// ───────────────────────── 시스템 ─────────────────────────
+
+export function SystemPage({state, reload}: {state: Row | undefined; reload: () => void}) {
+  const [parallel, setParallel] = useState<number | null>(null);
+  const [wait, setWait] = useState<number | null>(null);
+  const [learning, setLearning] = useState<string | null>(null);
+  const [search, setSearch] = useState<string | null>(null);
+  const [searxng, setSearxng] = useState<string | null>(null);
+  if (!state) return <Page title="시스템">{null}</Page>;
+  const engine = state.engine;
+  const p = parallel ?? state.settings.max_parallel;
+  const w = wait ?? state.settings.limit_wait_min;
+  const lm = learning ?? state.settings.learning;
+  const sm = search ?? state.settings.search;
+  const sx = searxng ?? state.settings.searxng_url ?? '';
+  const dirty = p !== state.settings.max_parallel || w !== state.settings.limit_wait_min || lm !== state.settings.learning || sm !== state.settings.search || sx !== (state.settings.searxng_url ?? '');
+  return (
+    <Page title="시스템" description="지금 실제로 돌고 있는 것이 무엇인지 보여 줍니다." width={860}>
+      <Block title="실행 중인 버전">
+        <MetadataList>
+          <MetadataListItem label="웹 서버 버전">
+            <Mono>{state.version}</Mono>
+          </MetadataListItem>
+          <MetadataListItem label="엔진">
+            {engine.running ? (
+              <HStack gap={2} vAlign="center">
+                <Badge variant="success" label="실행 중" />
+                <Text>{`pid ${engine.pid} · 버전 ${engine.version} · ${fmtClock(engine.started_at)} 시작`}</Text>
+              </HStack>
+            ) : (
+              <Badge variant="warning" label="꺼짐" />
+            )}
+          </MetadataListItem>
+          <MetadataListItem label="지금 돌리는 작업">
+            {engine.active?.length ? (
+              <HStack gap={2} wrap="wrap">
+                {engine.active.map((id: string) => (
+                  <Link key={id} href={`#/tasks/${id}`}>
+                    {id}
+                  </Link>
+                ))}
+              </HStack>
+            ) : (
+              <Text color="secondary">없음</Text>
+            )}
+          </MetadataListItem>
+          <MetadataListItem label="데이터 홈">
+            <Mono>{state.home}</Mono>
+          </MetadataListItem>
+          <MetadataListItem label="접근 토큰">{state.auth ? '필요함' : '없음 (이 컴퓨터에서만 접속 가능)'}</MetadataListItem>
+        </MetadataList>
+      </Block>
+      <Block title="엔진 설정" hint="바꾸면 바로 적용되고, 이전 값과 함께 활동 기록에 남습니다.">
+        <VStack gap={3}>
+          <HStack gap={3}>
+            <NumberInput label="동시에 돌릴 작업 수" value={p} onChange={setParallel} description="1~16" />
+            <NumberInput label="한도 해제 시각을 모를 때 대기(분)" value={w} onChange={setWait} description="공급자가 해제 시각을 알려 주지 않으면 이만큼 기다린 뒤 시험 호출 1건을 보냅니다." />
+          </HStack>
+          <Pick
+            label="회고 학습"
+            description="실패·검토 지적·사용자의 교정이 있었던 실행이 끝나면 하네스가 그 기록을 한 번 돌아보고 교훈을 뽑습니다. 아무 일 없이 끝난 실행은 회고하지 않습니다."
+            options={[
+              {value: 'auto', label: '바로 적용', description: '프로젝트 범위에 바로 적용하고, 근거·판정·되돌리기로 관리합니다'},
+              {value: 'propose', label: '승인 뒤 적용', description: '학습 화면에서 승인해야 프롬프트에 들어갑니다'},
+              {value: 'off', label: '끄기', description: '회고를 돌리지 않습니다'},
+            ]}
+            value={lm}
+            onChange={setLearning}
+          />
+          <HStack gap={3}>
+            <Pick
+              label="웹 검색"
+              description="쓸 수 있는 길이 없으면 에이전트에게 검색 도구를 내주지 않습니다."
+              options={[
+                {value: 'auto', label: '켜기', description: '검색 서버 주소가 있으면 그것을, 없으면 계정 공급자의 내장 검색(Anthropic 계정)을 씁니다'},
+                {value: 'off', label: '끄기'},
+              ]}
+              value={sm}
+              onChange={setSearch}
+            />
+            <TextInput label="검색 서버 주소 (SearXNG)" isOptional value={sx} onChange={setSearxng} placeholder="http://127.0.0.1:8888" description="직접 띄운 SearXNG의 주소. 로컬 모델만 쓸 때 검색을 쓰려면 필요합니다. 새 외부 키는 필요 없습니다." />
+          </HStack>
+          <HStack>
+            <Button
+              label="저장"
+              variant="primary"
+              isDisabled={!dirty}
+              clickAction={async () => {
+                await api('PATCH', '/api/settings', {max_parallel: p, limit_wait_min: w, learning: lm, search: sm, searxng_url: sx || null});
+                setSearch(null);
+                setSearxng(null);
+                setParallel(null);
+                setWait(null);
+                setLearning(null);
+                reload();
+              }}
+            />
+          </HStack>
+        </VStack>
+      </Block>
+    </Page>
+  );
+}

@@ -1,0 +1,769 @@
+// iris CLI. 읽기·쓰기는 저장소(DB)에 직접 하고, 실행은 엔진(iris serve)이 맡는다.
+import { existsSync, mkdirSync, readFileSync, writeFileSync, watch } from 'node:fs';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { openDb, type Db, type Row } from '../core/db.ts';
+import { IrisError, fmtTime, resolveHome, defaultHome } from '../core/util.ts';
+import * as cfg from '../core/config.ts';
+import * as tk from '../core/tasks.ts';
+import * as sch from '../core/schedules.ts';
+import { listEvents } from '../core/events.ts';
+import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
+import { Engine } from '../engine/engine.ts';
+import { createApp, isLoopback } from '../server/server.ts';
+import { diffText, diffStat, revParse } from '../engine/git.ts';
+import { chatCmd } from './chat.ts';
+import { listSessions, sessionDetail, cancelTurns, deleteSession } from '../core/sessions.ts';
+
+import { skillCmd, usageCmd, lessonCmd, discordCmd, onOff, type Cli } from './extra.ts';
+import { accountUsage } from '../core/usage.ts';
+import { createDiscordBridge } from '../gateway/discord.ts';
+const ACTOR = 'user:cli';
+
+interface Args {
+  _: string[];
+  flags: Record<string, string | boolean | string[]>;
+}
+
+const MULTI = new Set(['verify', 'protect', 'fallback', 'arg', 'user']);
+const BOOL = new Set(['json', 'help', 'force', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply']);
+
+function parseArgs(argv: string[]): Args {
+  const out: Args = { _: [], flags: {} };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === '--') {
+      out._.push(...argv.slice(i + 1));
+      break;
+    }
+    if (a.startsWith('--')) {
+      const eq = a.indexOf('=');
+      const key = eq > 0 ? a.slice(2, eq) : a.slice(2);
+      let val: string | boolean;
+      if (eq > 0) val = a.slice(eq + 1);
+      else if (BOOL.has(key)) val = true;
+      else {
+        val = argv[++i] ?? '';
+        if (val === '' && argv[i] === undefined) throw new IrisError('bad_args', `--${key} 에 값이 필요합니다.`);
+      }
+      if (MULTI.has(key)) ((out.flags[key] as string[] | undefined) ?? (out.flags[key] = [])).push(String(val));
+      else out.flags[key] = val;
+    } else if (a === '-h') out.flags.help = true;
+    else if (a === '-f') out.flags.follow = true;
+    else out._.push(a);
+  }
+  return out;
+}
+
+const str = (a: Args, k: string): string | undefined => (typeof a.flags[k] === 'string' ? (a.flags[k] as string) : undefined);
+const list = (a: Args, k: string): string[] | undefined => (Array.isArray(a.flags[k]) ? (a.flags[k] as string[]) : undefined);
+const num = (a: Args, k: string): number | undefined => (str(a, k) !== undefined ? Number(str(a, k)) : undefined);
+/** "" 또는 "none"은 값을 비우라는 뜻이다. */
+const nullable = (a: Args, k: string): string | null | undefined => {
+  const v = str(a, k);
+  return v === undefined ? undefined : v === '' || v === 'none' ? null : v;
+};
+
+// ───────────────────────── 출력 ─────────────────────────
+
+const tty = process.stdout.isTTY && !process.env.NO_COLOR;
+const c = (code: string, s: string) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
+const dim = (s: string) => c('2', s);
+const bold = (s: string) => c('1', s);
+const STATUS_COLOR: Record<string, string> = { queued: '36', running: '34', waiting: '33', needs_user: '35', done: '32', cancelled: '2' };
+const STATUS_KO: Record<string, string> = { queued: '대기열', running: '실행 중', waiting: '대기(계정)', needs_user: '확인 필요', done: '완료', cancelled: '취소' };
+const STAGE_KO: Record<string, string> = { work: '작업', verify: '검증', review: '리뷰', merge: '반영' };
+
+function width(s: string): number {
+  let w = 0;
+  for (const ch of s.replace(/\x1b\[[0-9;]*m/g, '')) {
+    const cp = ch.codePointAt(0)!;
+    w += cp >= 0x1100 && (cp <= 0x115f || (cp >= 0x2e80 && cp <= 0xa4cf) || (cp >= 0xac00 && cp <= 0xd7a3) || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xfe30 && cp <= 0xfe4f) || (cp >= 0xff00 && cp <= 0xff60) || (cp >= 0xffe0 && cp <= 0xffe6)) ? 2 : 1;
+  }
+  return w;
+}
+
+function clip(s: string, max: number): string {
+  s = s.replace(/\s+/g, ' ');
+  if (width(s) <= max) return s;
+  let out = '';
+  for (const ch of s) {
+    if (width(out + ch) > max - 1) break;
+    out += ch;
+  }
+  return `${out}…`;
+}
+
+function table(headers: string[], rows: string[][]): void {
+  if (!rows.length) {
+    console.log(dim('(없음)'));
+    return;
+  }
+  const w = headers.map((h, i) => Math.max(width(h), ...rows.map((r) => width(r[i] ?? ''))));
+  const line = (r: string[]) => r.map((cell, i) => (cell ?? '') + ' '.repeat(Math.max(0, w[i]! - width(cell ?? '')))).join('  ').trimEnd();
+  console.log(dim(line(headers)));
+  for (const r of rows) console.log(line(r));
+}
+
+const statusText = (t: Row) => c(STATUS_COLOR[t.status] ?? '0', t.status === 'done' || t.status === 'cancelled' ? STATUS_KO[t.status]! : `${STATUS_KO[t.status]}·${STAGE_KO[t.stage]}`);
+
+function out(a: Args, value: unknown, human: () => void): void {
+  if (a.flags.json) console.log(JSON.stringify(value, null, 2));
+  else human();
+}
+
+const warn = (ws: string[]) => ws.forEach((w) => console.log(c('33', `주의: ${w}`)));
+
+// ───────────────────────── 도움말 ─────────────────────────
+
+const HELP = `${bold('iris')} — 에이전트 작업 운영 도구 (${appVersion()})
+
+${bold('시작하기')}
+  iris init                         데이터 홈을 만들고 다음 할 일을 안내
+  iris demo                         임시 저장소와 가짜 작업자로 전체 흐름을 바로 체험
+  iris serve [--port 4747]          웹 화면 + 엔진 실행 (작업은 엔진이 돌 때만 진행)
+  iris status                       엔진·큐·확인함 요약
+  iris doctor                       실행 환경 점검
+
+${bold('대화')} (하네스 본체로 직접 일하기)
+  iris chat [--project <p>] [--profile <p>] [--mode plan|ask|edit|auto] ["한 번만 보낼 메시지"]
+  iris chat --resume <세션 id>
+  iris session list [--all] | show <id> | stop <id> | rm <id>
+
+${bold('구성')}
+  iris account add --name <이름> --runner native --provider anthropic|openai [--base-url <주소>] [--key-env <환경 변수 이름>]
+  iris account add --name <이름> --runner claude|codex|shell|fake [--config-dir <폴더>] [--command <셸 명령>] [--identity <실제 계정 ID>]
+  iris account list | rename <계정> <새 이름> | set <계정> [...] | rm <계정> | clear <계정> [--model <m>] [--reason <사유>]
+  iris profile add --name <이름> --runner <실행기> [--account <계정>] [--fallback <계정>]... [--model <모델>] [--instructions <글>|@파일] [--arg <실행기 인자>]...
+                   native 전용: [--mode plan|ask|edit|auto] [--max-turns N] [--context-window <토큰>] [--effort low|medium|high|xhigh|max]
+  iris profile list | set <프로필> [...] | rm <프로필>
+  iris project add --name <이름> --path <폴더> [--base <브랜치>] [--verify <명령>]... [--merge auto|approval|none]
+                   [--profile <기본 작업자>] [--reviewer <리뷰어>] [--protect <glob>]... [--max-attempts N] [--max-review-rounds N] [--webhook <URL>] [--timeout-min N] [--chat-verify on|off]
+  iris project list | set <프로젝트> [...] | rm <프로젝트>
+                   상호 검토: [--description "<다른 에이전트에게 보일 한 줄 소개>"] [--reviewer <검토 프로필>] [--auto-review on|off]
+  iris account usage                계정별 사용량(오늘·7일·30일), 하루 예산, 공급자가 알려 준 남은 한도
+                   단가·예산(account add/set): [--price-in <$/100만 토큰>] [--price-out <$>] [--daily-tokens <토큰>] [--daily-budget <$>]  (지우려면 none)
+  iris settings [--max-parallel N] [--limit-wait-min N] [--learning auto|propose|off] [--search auto|off] [--searxng-url <주소>|none]
+
+${bold('스킬')} (Hermes 스킬 마켓과 같은 형식)
+  iris skill list | show <이름> | audit
+  iris skill search <낱말…> [--source official|github|skills-sh|clawhub]
+  iris skill inspect <식별자>            받아서 검사만 하고 본문을 보여 준다(설치하지 않음)
+  iris skill install <식별자> [--force]  official/<분류>/<이름> · <owner>/<repo>/<경로> · skills-sh/… · clawhub/<slug> · hermes/<이름> · https://…/SKILL.md
+  iris skill update [<이름>] [--apply] | rm <이름>
+
+${bold('Discord')}
+  iris discord setup --user <내 사용자 ID>... [--token-env DISCORD_BOT_TOKEN] [--notify-channel <채널 ID>]
+  iris discord bind --channel <채널 ID> --project <프로젝트> [--profile <프로필>] | unbind --channel <채널 ID>
+  iris discord dm --project <프로젝트> [--profile <프로필>] | on | off | status
+
+${bold('작업')}
+  iris task add --project <프로젝트> "<제목>" [--body <글>|@파일] [--profile <프로필>] [--kind change|report] [--key <멱등키>] [--model <m>] [--priority N] [--fixes-baseline]
+  iris task list [--project <p>] [--status <s>] [--all]
+  iris task show <id> | diff <id> | logs <id> [--run <run id>] [-f]
+  iris task say <id> "<추가 지시>" | cancel <id> [--reason <사유>] | retry <id> [--note <지시>]
+
+${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
+  iris inbox [--all]
+  iris inbox show <id>
+  iris inbox resolve <id> <선택> [--note <메모>]
+
+${bold('그 밖')}
+  iris lesson list [--all] | show <id> | approve <id> | retire <id> | restore <id> | rm <id>
+  iris lesson add --scope global|profile|project|project_profile [--profile p] [--project p] [--kind rule|pitfall|fact] [--expected "<기대 효과>"] "<내용>"
+  iris usage [--days 30] [--project p] [--all]      하네스 기능이 실제로 얼마나 쓰였는지
+  iris schedule list | add --name <이름> --project <p> --cron "<분 시 일 월 요일>|@every 30m" "<작업 제목>" [--body <글>] [--profile p] | on|off|rm <일정>
+  iris events [--task <id>] [--limit N] [-f]
+
+공통: --json (기계가 읽는 출력), --home <폴더> 또는 IRIS_HOME (기본 ~/.iris)
+`;
+
+// ───────────────────────── 명령 ─────────────────────────
+
+function readText(v: string | undefined): string | undefined {
+  if (v === undefined) return undefined;
+  if (v.startsWith('@')) return readFileSync(v.slice(1), 'utf8');
+  return v;
+}
+
+/** --price-in 4 처럼 숫자를 주면 그 값, none 을 주면 지움, 안 주면 그대로. */
+function budgetInput(a: Args): cfg.AccountInput {
+  const v = (k: string): number | null | undefined => {
+    const x = str(a, k);
+    return x === undefined ? undefined : x === 'none' || x === '' ? null : Number(x);
+  };
+  return { price_in: v('price-in'), price_out: v('price-out'), daily_budget_usd: v('daily-budget'), daily_tokens: v('daily-tokens') };
+}
+
+const kTok = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+
+function accountUsageCmd(db: Db, a: Args): void {
+  const rows = accountUsage(db);
+  out(a, rows, () => {
+    const cost = (v: number | null) => (v == null ? '' : ` ($${v.toFixed(2)})`);
+    table(['계정', '오늘', '7일', '30일', '하루 예산', '공급자가 알려 준 한도', '상태'], rows.map((r) => [
+      r.name,
+      r.runner === 'native' ? `${r.today.calls}회 · ${kTok(r.today.tokens)}${cost(r.today.cost)}` : `실행 ${r.cli_runs.today.n}건${cost(r.cli_runs.today.cost)}`,
+      r.runner === 'native' ? `${kTok(r.week.tokens)}${cost(r.week.cost)}` : '-',
+      r.runner === 'native' ? `${kTok(r.month.tokens)}${cost(r.month.cost)}` : `실행 ${r.cli_runs.month.n}건${cost(r.cli_runs.month.cost)}`,
+      r.daily_tokens != null ? `${kTok(r.daily_tokens)} 토큰 · ${r.budget_used}% 씀` : r.daily_budget_usd != null ? `$${r.daily_budget_usd} · ${r.budget_used}% 씀` : dim('없음'),
+      r.limits
+        ? [r.limits.requests_remaining != null ? `요청 ${r.limits.requests_remaining}/${r.limits.requests_limit ?? '?'}` : '', r.limits.tokens_remaining != null ? `토큰 ${kTok(r.limits.tokens_remaining)}/${r.limits.tokens_limit != null ? kTok(r.limits.tokens_limit) : '?'}` : '', r.limits.tokens_reset ? `리셋 ${r.limits.tokens_reset}` : ''].filter(Boolean).join(' · ')
+        : dim('알려 주지 않음'),
+      r.states.length ? r.states.map((s: Row) => c(s.status === 'auth_blocked' ? '31' : '33', `${s.status}${s.release_at ? ` ~${fmtTime(s.release_at).slice(5, 16)}` : ''}`)).join(' ') : c('32', '정상'),
+    ]));
+    console.log(dim('\n토큰은 입력·출력·캐시를 합친 값입니다. 비용은 계정에 적은 단가로 셈한 추정입니다(--price-in / --price-out, 100만 토큰당 달러).\n하루 예산: iris account set <계정> --daily-tokens 2000000  또는  --daily-budget 5   (지우려면 none)'));
+  });
+}
+
+function accountCmd(db: Db, a: Args): void {
+  const [sub, ref, extra] = a._.slice(1);
+  if (sub === 'usage') return accountUsageCmd(db, a);
+  if (!sub || sub === 'list') {
+    const rows = cfg.listAccounts(db);
+    return out(a, rows, () =>
+      table(['ID', '이름', '실행기', '로그인 위치', '상태', '쓰는 프로필'], rows.map((r) => [
+        r.id, r.name, r.runner, r.runner === 'native' ? `${r.provider}${r.base_url ? ` ${r.base_url}` : ''}${r.key_env ? ` (키: $${r.key_env})` : ''}` : r.runner === 'shell' ? clip(r.command ?? '', 30) : (r.config_dir ?? '(CLI 기본 로그인)'),
+        r.states.length ? r.states.map((s: Row) => c(s.status === 'auth_blocked' ? '31' : '33', `${s.status}[${s.model}]${s.release_at ? ` ~${fmtTime(s.release_at).slice(11, 16)}` : ''}: ${clip(s.reason, 40)}`)).join(' | ') : c('32', '정상'),
+        r.used_by.map((u: Row) => `${u.name}${u.as === 'fallback' ? '(대체)' : ''}`).join(', ') || '-',
+      ])));
+  }
+  if (sub === 'add') {
+    const r = cfg.addAccount(db, { name: str(a, 'name'), runner: str(a, 'runner'), config_dir: str(a, 'config-dir'), command: str(a, 'command'), identity: str(a, 'identity'), note: str(a, 'note'), provider: str(a, 'provider'), base_url: str(a, 'base-url'), key_env: str(a, 'key-env'), ...budgetInput(a) }, ACTOR);
+    return out(a, r, () => {
+      console.log(`계정을 추가했습니다: ${bold(r.account.name)} (${r.account.id})`);
+      warn(r.warnings);
+      if (r.account.runner === 'claude') console.log(dim(`로그인은 CLI에서 직접 합니다: ${r.account.config_dir ? `CLAUDE_CONFIG_DIR="${r.account.config_dir}" ` : ''}claude  →  /login`));
+      if (r.account.runner === 'codex') console.log(dim(`로그인은 CLI에서 직접 합니다: ${r.account.config_dir ? `CODEX_HOME="${r.account.config_dir}" ` : ''}codex login`));
+    });
+  }
+  if (!ref) throw new IrisError('bad_args', '계정 이름이나 ID를 주세요.');
+  if (sub === 'rename') {
+    if (!extra) throw new IrisError('bad_args', '새 이름을 주세요: iris account rename <계정> <새 이름>');
+    const r = cfg.updateAccount(db, ref, { name: extra }, ACTOR);
+    return out(a, r, () => console.log(`이름을 바꿨습니다: ${r.account.name} (ID ${r.account.id}는 그대로, 재시작 필요 없음)`));
+  }
+  if (sub === 'set') {
+    const r = cfg.updateAccount(db, ref, { name: str(a, 'name'), config_dir: nullable(a, 'config-dir'), command: nullable(a, 'command'), identity: nullable(a, 'identity'), note: nullable(a, 'note'), base_url: nullable(a, 'base-url'), key_env: nullable(a, 'key-env'), ...budgetInput(a) }, ACTOR);
+    return out(a, r, () => {
+      console.log(`계정을 바꿨습니다: ${r.account.name}`);
+      warn(r.warnings);
+    });
+  }
+  if (sub === 'rm') {
+    cfg.removeAccount(db, ref, ACTOR);
+    return out(a, { ok: true }, () => console.log('계정을 삭제했습니다(실제 삭제).'));
+  }
+  if (sub === 'clear') {
+    const acc = cfg.resolveRef(db, 'accounts', ref, '계정');
+    const n = cfg.clearAccountState(db, acc.id, str(a, 'model') ?? null, str(a, 'reason') ?? '사용자가 직접 해제함', ACTOR);
+    return out(a, { cleared: n }, () => console.log(n ? `상태 ${n}건을 정상으로 되돌렸습니다.` : '풀 상태가 없습니다(이미 정상).'));
+  }
+  throw new IrisError('bad_args', `모르는 명령: account ${sub}`);
+}
+
+function profileInput(a: Args): cfg.ProfileInput {
+  return {
+    name: str(a, 'name'), runner: str(a, 'runner'), account: nullable(a, 'account'), fallback_accounts: list(a, 'fallback'), model: nullable(a, 'model'), instructions: readText(str(a, 'instructions')), runner_args: list(a, 'arg'), permission_mode: str(a, 'mode'), max_turns: num(a, 'max-turns'), context_window: num(a, 'context-window'), effort: nullable(a, 'effort'),
+    description: str(a, 'description'), reviewer: nullable(a, 'reviewer'), auto_review: onOff(str(a, 'auto-review'), 'auto-review'),
+  };
+}
+
+function profileCmd(db: Db, a: Args): void {
+  const [sub, ref] = a._.slice(1);
+  if (!sub || sub === 'list') {
+    const rows = cfg.listProfiles(db);
+    const acc = new Map(cfg.listAccounts(db).map((x) => [x.id, x.name]));
+    return out(a, rows, () =>
+      table(['ID', '이름', '실행기', '기본 계정', '대체 계정', '모델', '지침'], rows.map((r) => [
+        r.id, r.name, r.runner, r.account_id ? (acc.get(r.account_id) ?? '?') : '(CLI 기본 로그인)', r.fallback_account_ids.map((i: string) => acc.get(i) ?? '?').join(', ') || '-', r.model ?? '(기본)', clip(r.instructions || '-', 30),
+      ])));
+  }
+  if (sub === 'add') {
+    const p = cfg.addProfile(db, profileInput(a), ACTOR);
+    return out(a, p, () => console.log(`프로필을 추가했습니다: ${bold(p.name)} (${p.id})`));
+  }
+  if (!ref) throw new IrisError('bad_args', '프로필 이름이나 ID를 주세요.');
+  if (sub === 'set') {
+    const p = cfg.updateProfile(db, ref, profileInput(a), ACTOR);
+    return out(a, p, () => console.log(`프로필을 바꿨습니다: ${p.name}. 실행 중인 작업은 원래 계정·모델로 끝내고 다음 실행부터 적용됩니다.`));
+  }
+  if (sub === 'rm') {
+    cfg.removeProfile(db, ref, ACTOR);
+    return out(a, { ok: true }, () => console.log('프로필을 삭제했습니다.'));
+  }
+  throw new IrisError('bad_args', `모르는 명령: profile ${sub}`);
+}
+
+function projectInput(a: Args): cfg.ProjectInput {
+  return {
+    name: str(a, 'name'), path: str(a, 'path'), base_branch: str(a, 'base'), verify: list(a, 'verify'), merge_policy: str(a, 'merge'), default_profile: nullable(a, 'profile'), reviewer_profile: nullable(a, 'reviewer'),
+    protected: list(a, 'protect'), max_attempts: num(a, 'max-attempts'), max_review_rounds: num(a, 'max-review-rounds'), notify_webhook: nullable(a, 'webhook'), stage_timeout_min: num(a, 'timeout-min'),
+    chat_verify: onOff(str(a, 'chat-verify'), 'chat-verify'),
+  };
+}
+
+function projectCmd(db: Db, a: Args): void {
+  const [sub, ref] = a._.slice(1);
+  if (!sub || sub === 'list') {
+    const rows = cfg.listProjects(db);
+    const prof = new Map(cfg.listProfiles(db).map((x) => [x.id, x.name]));
+    return out(a, rows, () =>
+      table(['ID', '이름', '종류', '기준', '반영', '작업자', '리뷰어', '검증 명령', '경로'], rows.map((r) => [
+        r.id, r.name, r.kind, r.base_branch ?? '-', r.merge_policy, prof.get(r.default_profile_id) ?? '-', prof.get(r.reviewer_profile_id) ?? '-', r.verify.length ? clip(r.verify.join(' && '), 30) : c('33', '없음'), clip(r.path, 40),
+      ])));
+  }
+  if (sub === 'add') {
+    const p = cfg.addProject(db, projectInput(a), ACTOR);
+    return out(a, cfg.inflateProject(p, true), () => {
+      console.log(`프로젝트를 추가했습니다: ${bold(p.name)} (${p.kind}${p.base_branch ? `, 기준 ${p.base_branch}, 반영 ${p.merge_policy}` : ''})`);
+      if (!p.verify.length) warn(['검증 명령이 없습니다. --verify "npm test" 처럼 지정해야 완료를 증거로 판정할 수 있습니다.']);
+      if (!p.default_profile_id) warn(['기본 작업자 프로필이 없습니다. 작업을 만들 때마다 --profile 이 필요합니다.']);
+    });
+  }
+  if (!ref) throw new IrisError('bad_args', '프로젝트 이름이나 ID를 주세요.');
+  if (sub === 'set') {
+    const p = cfg.updateProject(db, ref, projectInput(a), ACTOR);
+    return out(a, cfg.inflateProject(p, true), () => console.log(`프로젝트를 바꿨습니다: ${p.name}`));
+  }
+  if (sub === 'rm') {
+    cfg.removeProject(db, ref, ACTOR);
+    return out(a, { ok: true }, () => console.log('프로젝트 등록을 지웠습니다(폴더는 그대로).'));
+  }
+  throw new IrisError('bad_args', `모르는 명령: project ${sub}`);
+}
+
+function showTask(d: Row): void {
+  console.log(`${bold(d.title)}  ${dim(d.id)}`);
+  console.log(`상태: ${statusText(d)}  ${dim(`(${d.status_reason})`)}`);
+  console.log(`프로젝트: ${d.project.name}   작업자: ${d.profile?.name}   종류: ${d.kind}   시도: ${d.attempt}   리뷰 회차: ${d.review_round}`);
+  if (d.branch) console.log(`브랜치: ${d.branch}  기준: ${d.project.base_branch}  head: ${d.head_sha?.slice(0, 8) ?? '-'}  반영: ${d.merged_sha ? c('32', d.merged_sha.slice(0, 8)) : '-'}`);
+  if (d.wait_until) console.log(`자동 재개: ${fmtTime(d.wait_until)}`);
+  if (d.body) console.log(`\n${dim('── 요청')}\n${d.body.replace(/<fake>[\s\S]*?<\/fake>/g, '(fake 대본)').trim()}`);
+  if (d.evidence.length) {
+    console.log(`\n${dim('── 시스템이 수집한 증거')}`);
+    table(['시각', '종류', '결과', '명령', '커밋', '비고'], d.evidence.map((e: Row) => [fmtTime(e.created_at).slice(5), e.kind, e.passed ? c('32', '통과') : c('31', `실패(${e.exit_code ?? '-'})`), clip(e.command, 44), e.revision?.slice(0, 8) ?? '-', clip(e.note ?? '', 50)]));
+  }
+  if (d.findings.length) {
+    console.log(`\n${dim('── 리뷰 지적')}`);
+    for (const f of d.findings) console.log(`  ${f.severity === 'blocking' ? c('31', '막는 결함') : dim('권고')} ${f.round}회차 ${f.status === 'resolved' ? c('32', `(해결 ${f.resolved_round}회차)`) : f.severity === 'blocking' ? c('33', '(열림)') : ''} ${f.text}`);
+  }
+  if (d.runs.length) {
+    console.log(`\n${dim('── 실행 기록')}`);
+    table(['ID', '단계', '상태', '요청 계정', '실제 계정', '모델', '시작', '걸린 시간'], d.runs.map((r: Row) => [
+      r.id, STAGE_KO[r.stage] ?? r.stage, r.status === 'ok' ? c('32', 'ok') : r.status === 'running' ? c('34', 'running') : c('31', `${r.status}${r.failure_class ? `(${r.failure_class})` : ''}`),
+      r.account_requested_name ?? '-', r.account_used_name ?? '-', r.model ?? '-', fmtTime(r.started_at).slice(5), r.ended_at ? `${Math.round((r.ended_at - r.started_at) / 1000)}s` : '-',
+    ]));
+  }
+  const pending = d.inbox.filter((i: Row) => i.status === 'pending');
+  if (pending.length) {
+    console.log(`\n${c('35', '── 확인 필요')}`);
+    for (const i of pending) console.log(`  ${i.id}  ${i.title}\n  → iris inbox show ${i.id}`);
+  }
+  if (d.result) console.log(`\n${dim('── 작업자 보고 (자기보고 — 완료 판정의 근거 아님)')}\n${d.result.trim().slice(0, 3000)}`);
+}
+
+async function follow(path: string): Promise<void> {
+  let pos = 0;
+  const pump = () => {
+    if (!existsSync(path)) return;
+    const buf = readFileSync(path);
+    if (buf.length > pos) {
+      process.stdout.write(buf.subarray(pos));
+      pos = buf.length;
+    }
+  };
+  pump();
+  const w = existsSync(path) ? watch(path, pump) : null;
+  const t = setInterval(pump, 500);
+  await new Promise<void>((res) => process.once('SIGINT', () => res()));
+  clearInterval(t);
+  w?.close();
+}
+
+async function taskCmd(db: Db, a: Args): Promise<void> {
+  const [sub, ref, extra] = a._.slice(1);
+  if (!sub || sub === 'list') {
+    const rows = tk.listTasks(db, { project: str(a, 'project'), status: str(a, 'status'), open: !a.flags.all && !str(a, 'status'), limit: num(a, 'limit') });
+    return out(a, rows, () => {
+      table(['ID', '상태', '프로젝트', '작업자', '제목', '사유', '갱신'], rows.map((t) => [t.id, statusText(t), t.project_name, t.profile_name, clip(t.title, 34), clip(t.status_reason, 46), fmtTime(t.updated_at).slice(5, 16)]));
+      if (!a.flags.all && !str(a, 'status')) console.log(dim('끝난 작업까지 보려면 --all'));
+    });
+  }
+  if (sub === 'add') {
+    const title = ref ?? str(a, 'title');
+    if (!title) throw new IrisError('bad_args', '작업 제목을 주세요: iris task add --project <p> "<제목>"');
+    const r = tk.createTask(db, {
+      project: str(a, 'project') ?? '', title, body: readText(str(a, 'body')), profile: str(a, 'profile'), kind: str(a, 'kind'), key: str(a, 'key'), model: str(a, 'model'), priority: num(a, 'priority'),
+      force: Boolean(a.flags.force), fixes_baseline: Boolean(a.flags['fixes-baseline']),
+    }, ACTOR);
+    return out(a, r, () => {
+      if (r.duplicate) console.log(c('33', `같은 작업이 이미 있습니다: ${r.task.id} (${STATUS_KO[r.task.status]}). 새로 만들지 않았습니다. 그래도 만들려면 --force`));
+      else console.log(`작업을 큐에 넣었습니다: ${bold(r.task.id)}`);
+      if (!engineStatus(db).running) warn(['엔진이 꺼져 있습니다. `iris serve` 를 실행해야 작업이 진행됩니다.']);
+    });
+  }
+  if (!ref) throw new IrisError('bad_args', '작업 ID를 주세요.');
+  if (sub === 'show') {
+    const d = tk.taskDetail(db, ref);
+    return out(a, d, () => showTask(d));
+  }
+  if (sub === 'diff') {
+    const t = tk.getTask(db, ref);
+    const p = cfg.getProject(db, t.project_id)!;
+    if (p.kind !== 'git') throw new IrisError('no_diff', 'git 프로젝트가 아닙니다.');
+    const head = t.merged_sha ?? t.head_sha;
+    const base = t.merged_sha ? t.base_sha : revParse(p.path, `refs/heads/${p.base_branch}`);
+    if (!head || !base) throw new IrisError('no_diff', '아직 커밋이 없습니다.');
+    console.log(diffStat(p.path, base, head));
+    console.log();
+    console.log(diffText(p.path, base, head, 2_000_000));
+    return;
+  }
+  if (sub === 'logs') {
+    const runId = str(a, 'run');
+    const run = runId ? db.get('SELECT * FROM runs WHERE id = ? AND task_id = ?', runId, ref) : db.get('SELECT * FROM runs WHERE task_id = ? ORDER BY started_at DESC LIMIT 1', ref);
+    if (!run) throw new IrisError('not_found', '실행 기록이 없습니다.', 404);
+    if (!a.flags.follow) console.log(dim(`# ${run.id} · ${STAGE_KO[run.stage]} · ${run.status} · ${run.log_path}`));
+    if (a.flags.follow) return follow(run.log_path);
+    if (existsSync(run.log_path)) process.stdout.write(readFileSync(run.log_path));
+    return;
+  }
+  if (sub === 'say') {
+    if (!extra) throw new IrisError('bad_args', '지시 내용을 주세요: iris task say <id> "<내용>"');
+    const cm = tk.addComment(db, ref, extra, ACTOR);
+    return out(a, cm, () => console.log('지시를 남겼습니다. 다음 작업 실행 때 작업자에게 전달됩니다.'));
+  }
+  if (sub === 'cancel') {
+    tk.cancelTask(db, ref, str(a, 'reason') ?? '', ACTOR);
+    return out(a, tk.getTask(db, ref), () => console.log('작업을 취소했습니다. 실행 중이던 프로세스와 작업 폴더는 엔진이 정리합니다.'));
+  }
+  if (sub === 'retry') {
+    tk.retryTask(db, ref, str(a, 'note'), ACTOR);
+    return out(a, tk.getTask(db, ref), () => console.log('작업을 다시 큐에 넣었습니다.'));
+  }
+  throw new IrisError('bad_args', `모르는 명령: task ${sub}`);
+}
+
+function inboxCmd(db: Db, a: Args): void {
+  const [sub, ref, choice] = a._.slice(1);
+  if (!sub || sub === 'list') {
+    const rows = tk.listInbox(db, { status: a.flags.all ? 'all' : 'pending' });
+    return out(a, rows, () => {
+      table(['ID', '상태', '프로젝트', '작업', '요청', '선택지', '생성'], rows.map((i) => [
+        i.id, i.status === 'pending' ? c('35', '대기') : dim(`처리(${i.resolution})`), i.project_name ?? '-', i.task_id ?? '-', clip(i.title, 40), i.options.map((o: Row) => o.id).join('|'), fmtTime(i.created_at).slice(5, 16),
+      ]));
+      if (rows.some((r) => r.status === 'pending')) console.log(dim('자세히: iris inbox show <id>   처리: iris inbox resolve <id> <선택> [--note 메모]'));
+    });
+  }
+  if (!ref) throw new IrisError('bad_args', '확인 요청 ID를 주세요.');
+  if (sub === 'show') {
+    const i = tk.listInbox(db, { status: 'all', limit: 5000 }).find((x) => x.id === ref);
+    if (!i) throw new IrisError('not_found', `확인 요청을 찾을 수 없습니다: ${ref}`, 404);
+    return out(a, i, () => {
+      console.log(`${bold(i.title)}  ${dim(i.id)}  ${i.status === 'pending' ? c('35', '대기 중') : dim(`처리됨: ${i.resolution} (${i.resolved_by}, ${fmtTime(i.resolved_at)})`)}`);
+      if (i.task_id) console.log(`작업: ${i.task_title} (${i.task_id})   프로젝트: ${i.project_name ?? '-'}`);
+      if (i.session_id) console.log(`세션: ${i.session_title ?? ''} (${i.session_id})`);
+      console.log(`\n${i.body}\n`);
+      console.log(dim('── 선택지'));
+      for (const o of i.options) console.log(`  ${bold(o.id)}  ${o.label} — ${o.effect}`);
+      if (i.status === 'pending') console.log(dim(`\n처리: iris inbox resolve ${i.id} <선택> [--note 메모]`));
+    });
+  }
+  if (sub === 'resolve') {
+    if (!choice) throw new IrisError('bad_args', '선택을 주세요: iris inbox resolve <id> <선택>');
+    const i = tk.resolveInbox(db, ref, choice, str(a, 'note'), ACTOR);
+    return out(a, i, () => console.log(`처리했습니다: ${i.title} → ${choice}`));
+  }
+  throw new IrisError('bad_args', `모르는 명령: inbox ${sub}`);
+}
+
+function scheduleCmd(db: Db, a: Args): void {
+  const [sub, ref] = a._.slice(1);
+  if (!sub || sub === 'list') {
+    const rows = sch.listSchedules(db);
+    return out(a, rows, () => table(['ID', '이름', '프로젝트', '주기', '상태', '다음 실행', '작업 제목'], rows.map((s) => [s.id, s.name, s.project_name, s.cron, s.enabled ? c('32', '켜짐') : dim('꺼짐'), fmtTime(s.next_run_at), clip(s.title, 40)])));
+  }
+  if (sub === 'add') {
+    if (!ref) throw new IrisError('bad_args', '만들 작업의 제목을 주세요.');
+    const s = sch.addSchedule(db, { name: str(a, 'name') ?? '', project: str(a, 'project') ?? '', profile: str(a, 'profile'), title: ref, body: readText(str(a, 'body')), cron: str(a, 'cron') ?? '' }, ACTOR);
+    return out(a, s, () => console.log(`일정을 추가했습니다: ${s.name} — 다음 실행 ${fmtTime(s.next_run_at)}`));
+  }
+  if (!ref) throw new IrisError('bad_args', '일정 이름이나 ID를 주세요.');
+  if (sub === 'on' || sub === 'off') {
+    sch.setScheduleEnabled(db, ref, sub === 'on', ACTOR);
+    return out(a, { ok: true }, () => console.log(sub === 'on' ? '켰습니다.' : '껐습니다.'));
+  }
+  if (sub === 'rm') {
+    sch.removeSchedule(db, ref, ACTOR);
+    return out(a, { ok: true }, () => console.log('삭제했습니다.'));
+  }
+  throw new IrisError('bad_args', `모르는 명령: schedule ${sub}`);
+}
+
+function sessionCmd(db: Db, a: Args): void {
+  const [sub, ref] = a._.slice(1);
+  const SK: Record<string, string> = { chat: '대화', task: '작업', review: '리뷰', sub: '하위' };
+  const SS: Record<string, string> = { idle: '대기', running: '실행 중', waiting_approval: '승인 대기', waiting_account: '계정 대기', error: '오류' };
+  if (!sub || sub === 'list') {
+    const rows = listSessions(db, { kind: a.flags.all ? undefined : 'chat', limit: num(a, 'limit') });
+    return out(a, rows, () => {
+      table(['ID', '종류', '상태', '프로필', '프로젝트', '제목', '토큰(입력/출력)', '갱신'], rows.map((s) => [s.id, SK[s.kind] ?? s.kind, s.status === 'idle' ? SS.idle! : c(s.status === 'error' ? '31' : '33', SS[s.status] ?? s.status), s.profile_name, s.project_name ?? '-', clip(s.title, 40), `${s.input_tokens}/${s.output_tokens}`, fmtTime(s.updated_at).slice(5, 16)]));
+      if (!a.flags.all) console.log(dim('작업·리뷰·하위 세션까지 보려면 --all   이어 가기: iris chat --resume <id>'));
+    });
+  }
+  if (!ref) throw new IrisError('bad_args', '세션 ID를 주세요.');
+  if (sub === 'show') {
+    const d = sessionDetail(db, ref);
+    return out(a, d, () => {
+      console.log(`${bold(d.title)}  ${dim(d.id)}  ${SS[d.status] ?? d.status}${d.status_reason ? dim(` (${d.status_reason})`) : ''}`);
+      console.log(dim(`${d.profile?.name} · ${d.model} · 승인 ${d.permission_mode} · ${d.cwd} · 토큰 ${d.input_tokens}/${d.output_tokens}`));
+      for (const m of d.messages) {
+        for (const b of m.content as Row[]) {
+          if (b.type === 'text') console.log(`\n${m.role === 'user' ? c('36', m.kind === 'summary' ? '› (요약)' : '›') : c('32', '●')} ${b.text}`);
+          else if (b.type === 'tool_use') console.log(dim(`  ⏺ ${b.name} ${clip(JSON.stringify(b.input), 120)}`));
+          else if (b.type === 'tool_result') console.log(dim(`  ${b.is_error ? c('31', '✗') : '✓'} ${clip(String(b.content), 140)}`));
+        }
+      }
+      for (const i of d.inbox) console.log(c('35', `\n확인 필요: ${i.title}  → iris inbox show ${i.id}`));
+    });
+  }
+  if (sub === 'stop') {
+    const n = cancelTurns(db, ref, ACTOR);
+    return out(a, { stopped: n }, () => console.log(n ? '멈췄습니다.' : '실행 중인 요청이 없습니다.'));
+  }
+  if (sub === 'rm') {
+    deleteSession(db, ref, ACTOR);
+    return out(a, { ok: true }, () => console.log('세션을 지웠습니다.'));
+  }
+  throw new IrisError('bad_args', `모르는 명령: session ${sub}`);
+}
+
+async function eventsCmd(db: Db, a: Args): Promise<void> {
+  const print = (e: Row) => console.log(`${dim(fmtTime(e.ts).slice(5))} ${dim(e.actor.padEnd(10))} ${e.task_id ? dim(`${e.task_id} `) : ''}${e.message}`);
+  const rows = listEvents(db, { task_id: str(a, 'task'), limit: num(a, 'limit') ?? 40, newestFirst: true }).reverse();
+  if (a.flags.json) return console.log(JSON.stringify(rows, null, 2));
+  rows.forEach(print);
+  if (!a.flags.follow) return;
+  let last = rows.at(-1)?.id ?? 0;
+  const t = setInterval(() => {
+    for (const e of listEvents(db, { after: last, task_id: str(a, 'task') })) {
+      print(e);
+      last = e.id;
+    }
+  }, 500);
+  await new Promise<void>((res) => process.once('SIGINT', () => res()));
+  clearInterval(t);
+}
+
+function statusCmd(db: Db, a: Args): void {
+  const state = { version: appVersion(), home: db.home, engine: engineStatus(db), settings: getSettings(db), summary: tk.summary(db) };
+  out(a, state, () => {
+    const s = state.summary;
+    console.log(`${bold('iris')} ${state.version}   홈: ${state.home}`);
+    console.log(`엔진: ${state.engine.running ? c('32', `실행 중 (pid ${state.engine.pid}, 버전 ${state.engine.version}, 동시 ${state.settings.max_parallel}개)`) : c('33', '꺼짐 — `iris serve` 로 시작')}`);
+    console.log(`작업: ${c('34', `실행 ${s.tasks.running}`)} · 대기열 ${s.tasks.queued} · ${c('33', `계정 대기 ${s.tasks.waiting}`)} · ${c('35', `확인 필요 ${s.tasks.needs_user}`)} · ${c('32', `완료 ${s.tasks.done}`)} · 취소 ${s.tasks.cancelled}`);
+    console.log(`확인함: ${s.inbox_pending ? c('35', `${s.inbox_pending}건 대기 — iris inbox`) : '비어 있음'}   막힌 계정: ${s.accounts_blocked ? c('31', String(s.accounts_blocked)) : '0'}`);
+    console.log(dim(`프로젝트 ${s.projects} · 프로필 ${s.profiles} · 계정 ${s.accounts}`));
+  });
+}
+
+function doctorCmd(db: Db, a: Args): void {
+  const checks: { name: string; ok: boolean; detail: string }[] = [];
+  const ver = (cmd: string, args: string[]) => {
+    const r = spawnSync(cmd, args, { encoding: 'utf8' });
+    return r.status === 0 ? (r.stdout || r.stderr).trim().split('\n')[0]! : null;
+  };
+  const major = Number(process.versions.node.split('.')[0]);
+  const minor = Number(process.versions.node.split('.')[1]);
+  checks.push({ name: 'Node.js', ok: major > 22 || (major === 22 && minor >= 18), detail: `${process.version} (22.18 이상 필요)` });
+  const git = ver('git', ['--version']);
+  checks.push({ name: 'git', ok: Boolean(git), detail: git ?? '없음 — git 프로젝트를 쓸 수 없습니다' });
+  const need = new Set(cfg.listProfiles(db).map((p) => p.runner));
+  for (const [cmd, label] of [['claude', 'Claude Code CLI'], ['codex', 'Codex CLI']] as const) {
+    const v = ver(cmd, ['--version']);
+    checks.push({ name: label, ok: Boolean(v) || !need.has(cmd), detail: v ?? (need.has(cmd) ? '없음 — 이 실행기를 쓰는 프로필이 있습니다' : '없음 (이 실행기를 쓰는 프로필 없음)') });
+  }
+  const eng = engineStatus(db);
+  checks.push({ name: '엔진', ok: eng.running, detail: eng.running ? `실행 중 (pid ${eng.pid})` : '꺼짐 — `iris serve`' });
+  for (const p of cfg.listProjects(db)) {
+    checks.push({ name: `프로젝트 ${p.name}`, ok: existsSync(p.path) && p.verify.length > 0 && Boolean(p.default_profile_id), detail: !existsSync(p.path) ? `폴더 없음: ${p.path}` : !p.verify.length ? '검증 명령 없음 — 완료를 증거로 판정할 수 없음' : !p.default_profile_id ? '기본 작업자 없음' : '정상' });
+  }
+  const web = existsSync(new URL('../../web/dist/index.html', import.meta.url));
+  checks.push({ name: '웹 화면', ok: web, detail: web ? '빌드됨' : '빌드 안 됨 — npm run build:web' });
+  out(a, checks, () => {
+    for (const ch of checks) console.log(`${ch.ok ? c('32', '✓') : c('33', '!')} ${ch.name.padEnd(18)} ${ch.detail}`);
+  });
+}
+
+function initCmd(db: Db, a: Args): void {
+  out(a, { home: db.home }, () => {
+    console.log(`데이터 홈: ${bold(db.home)}\n`);
+    console.log('다음 순서로 구성하세요 (계정은 직접 추가한 것만 쓰입니다):\n');
+    console.log('  1. 계정     iris account add --name main --runner claude');
+    console.log('  2. 프로필   iris profile add --name dev --runner claude --account main');
+    console.log('  3. 프로젝트 iris project add --name myapp --path ~/code/myapp --verify "npm test" --profile dev');
+    console.log('  4. 실행     iris serve              (웹 화면 http://127.0.0.1:4747)');
+    console.log('  5. 작업     iris task add --project myapp "로그인 버튼 색 바꾸기"\n');
+    console.log(dim('바로 흐름만 보고 싶다면: iris demo'));
+  });
+}
+
+let discordRef: ReturnType<typeof createDiscordBridge>['bridge'] = null;
+
+async function serveCmd(db: Db, a: Args): Promise<void> {
+  const host = str(a, 'host') ?? '127.0.0.1';
+  const port = num(a, 'port') ?? Number(process.env.IRIS_PORT ?? 4747);
+  const token = str(a, 'token') ?? process.env.IRIS_TOKEN ?? null;
+  const app = createApp(db, { host, port, token, discordStatus: () => discordRef?.t.status() ?? null });
+  let engine: Engine | null = null;
+  if (!a.flags['no-engine']) {
+    engine = new Engine(db);
+    engine.start();
+  }
+  const discord = createDiscordBridge(db);
+  discordRef = discord.bridge;
+  if (discord.bridge) await discord.bridge.start();
+  const addr = await app.listen();
+  console.log(`${bold('iris')} ${appVersion()}`);
+  console.log(`웹 화면: ${bold(`http://${isLoopback(addr.host) ? '127.0.0.1' : addr.host}:${addr.port}`)}${token ? '  (접근 토큰 필요)' : ''}`);
+  console.log(`데이터 홈: ${db.home}`);
+  console.log(engine ? `엔진: 실행 중 (동시 ${getSettings(db).max_parallel}개)` : c('33', '엔진: 끔(--no-engine) — 작업은 진행되지 않습니다'));
+  console.log(`Discord: ${discord.bridge ? '연결 중 — 연결 상태는 웹의 시스템 화면에서' : discord.reason}`);
+  console.log(dim('멈추려면 Ctrl+C. 실행 중이던 단계는 다음 시작 때 이어집니다.'));
+  let closing = false;
+  const shutdown = async () => {
+    if (closing) return;
+    closing = true;
+    console.log('\n종료하는 중…');
+    await discord.bridge?.stop();
+    await engine?.stop();
+    await app.close();
+    db.close();
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+  await new Promise(() => {});
+}
+
+/** 임시 저장소와 가짜 작업자로 전체 흐름을 한 번 돌려 보인다. 운영 홈과 외부 서비스는 건드리지 않는다. */
+async function demoCmd(a: Args): Promise<void> {
+  const base = join(process.env.TMPDIR ?? '/tmp', `iris-demo-${randomBytes(3).toString('hex')}`);
+  const repo = join(base, 'repo');
+  mkdirSync(repo, { recursive: true });
+  const git = (...args: string[]) => spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.name=demo', '-c', 'user.email=demo@localhost', ...args], { cwd: repo, encoding: 'utf8' });
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(repo, 'sum.js'), 'export const sum = (a, b) => a + b;\n');
+  writeFileSync(join(repo, 'check.sh'), '#!/bin/sh\n# 검증: sum.js에 mul 함수가 있으면 올바르게 구현돼 있어야 한다\nif grep -q "mul" sum.js; then grep -q "a \\* b" sum.js || { echo "FAIL: mul 구현이 틀렸습니다"; exit 1; }; fi\necho "OK"\n');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'init');
+  const db = openDb(join(base, 'home'));
+  cfg.addAccount(db, { name: 'demo-계정', runner: 'fake' }, 'demo');
+  cfg.addProfile(db, { name: '작업자', runner: 'fake', account: 'demo-계정' }, 'demo');
+  cfg.addProfile(db, { name: '리뷰어', runner: 'fake' }, 'demo');
+  cfg.addProject(db, { name: 'demo', path: repo, verify: ['sh check.sh'], merge_policy: 'approval', default_profile: '작업자', reviewer_profile: '리뷰어' }, 'demo');
+  const script = {
+    work: [
+      { write: { 'sum.js': 'export const sum = (a, b) => a + b;\nexport const mul = (a, b) => a + b;\n' }, say: 'mul 함수를 추가했고 테스트도 통과했습니다!', sleep: 600 },
+      { write: { 'sum.js': 'export const sum = (a, b) => a + b;\nexport const mul = (a, b) => a * b;\n' }, say: 'mul 구현을 고쳤습니다.', sleep: 600 },
+      { write: { 'sum.js': 'export const sum = (a, b) => a + b;\n\n/** 두 수를 곱한다. */\nexport const mul = (a, b) => a * b;\n' }, say: '설명 주석을 달았습니다.', sleep: 600 },
+    ],
+    review: [{ verdict: 'block', blocking: ['mul에 설명 주석이 없음(요청 사항)'], advisory: ['파일 이름을 math.js로 바꾸면 좋겠음'] }, { verdict: 'pass', advisory: [] }],
+  };
+  const { task } = tk.createTask(db, { project: 'demo', title: 'sum.js에 곱셈 함수 mul 추가 (설명 주석 포함)', body: `mul(a, b)를 추가하고 설명 주석을 단다.\n<fake>${JSON.stringify(script)}</fake>` }, 'demo');
+  console.log(`${bold('iris demo')} — 임시 폴더: ${base}\n`);
+  console.log(dim('가짜 작업자가 ①틀린 구현을 내고 "통과했다"고 보고 → ②시스템 검증이 잡아냄 → ③고침 → ④독립 리뷰가 막음 → ⑤고침 → ⑥반영 승인 대기\n'));
+  const engine = new Engine(db, { tickMs: 100 });
+  let last = 0;
+  const pump = () => {
+    for (const e of listEvents(db, { after: last, limit: 500 })) {
+      last = e.id;
+      if (['task.status', 'verify.result', 'run.started', 'inbox.added', 'lesson.added', 'inbox.resolved'].includes(e.type)) console.log(`${dim(fmtTime(e.ts).slice(11))} ${dim(e.actor.padEnd(12))} ${e.message}`);
+    }
+  };
+  const drain = async () => {
+    const t = setInterval(pump, 100);
+    await engine.drain(60_000);
+    clearInterval(t);
+    pump();
+  };
+  await drain();
+  const item = tk.listInbox(db)[0];
+  if (item) {
+    console.log(`\n${c('35', '확인함에 올라온 요청')}: ${item.title}\n${dim(item.body.split('\n').slice(0, 12).join('\n'))}\n`);
+    console.log(dim('데모에서는 사용자를 대신해 "반영 승인"을 고릅니다.\n'));
+    tk.resolveInbox(db, item.id, 'approve', '데모 자동 승인', 'user:demo');
+    await drain();
+  }
+  const d = tk.taskDetail(db, task.id);
+  console.log();
+  showTask(d);
+  console.log(`\nmain 브랜치의 sum.js:\n${dim(readFileSync(join(repo, 'sum.js'), 'utf8'))}`);
+  console.log(`이 데모 데이터를 웹 화면으로 보려면:  ${bold(`IRIS_HOME="${join(base, 'home')}" iris serve`)}`);
+  await engine.stop();
+  db.close();
+}
+
+const cli = (a: Args): Cli => ({ a, out: (value, human) => out(a, value, human), table, c, bold, dim, clip, actor: ACTOR });
+
+export async function main(argv: string[]): Promise<void> {
+  let a: Args;
+  try {
+    a = parseArgs(argv);
+    const cmd = a._[0];
+    if (!cmd || cmd === 'help' || a.flags.help) {
+      console.log(HELP);
+      return;
+    }
+    if (cmd === 'version' || cmd === '--version') {
+      console.log(appVersion());
+      return;
+    }
+    if (cmd === 'demo') return await demoCmd(a);
+    const home = resolveHome(str(a, 'home'));
+    if (cmd !== 'init' && cmd !== 'serve' && !existsSync(join(home, 'iris.db')) && home === defaultHome()) {
+      console.log(`아직 데이터 홈이 없습니다(${home}). 먼저 ${bold('iris init')} 을 실행하세요. 흐름만 보려면 ${bold('iris demo')}.`);
+      process.exitCode = 1;
+      return;
+    }
+    const db = openDb(home);
+    try {
+      if (cmd === 'init') initCmd(db, a);
+      else if (cmd === 'serve') await serveCmd(db, a);
+      else if (cmd === 'status') statusCmd(db, a);
+      else if (cmd === 'doctor') doctorCmd(db, a);
+      else if (cmd === 'account' || cmd === 'accounts') accountCmd(db, a);
+      else if (cmd === 'profile' || cmd === 'profiles') profileCmd(db, a);
+      else if (cmd === 'project' || cmd === 'projects') projectCmd(db, a);
+      else if (cmd === 'task' || cmd === 'tasks') await taskCmd(db, a);
+      else if (cmd === 'inbox') inboxCmd(db, a);
+      else if (cmd === 'chat') await chatCmd(db, { profile: str(a, 'profile'), project: str(a, 'project'), resume: str(a, 'resume'), mode: str(a, 'mode'), message: a._.slice(1).join(' ') || undefined });
+      else if (cmd === 'session' || cmd === 'sessions') sessionCmd(db, a);
+      else if (cmd === 'lesson' || cmd === 'lessons') lessonCmd(db, cli(a));
+      else if (cmd === 'skill' || cmd === 'skills') await skillCmd(db, cli(a));
+      else if (cmd === 'usage') usageCmd(db, cli(a));
+      else if (cmd === 'discord') discordCmd(db, cli(a));
+      else if (cmd === 'schedule' || cmd === 'schedules') scheduleCmd(db, a);
+      else if (cmd === 'events') await eventsCmd(db, a);
+      else if (cmd === 'settings') {
+        const su = str(a, 'searxng-url');
+        const s = updateSettings(db, { max_parallel: num(a, 'max-parallel'), limit_wait_min: num(a, 'limit-wait-min'), learning: str(a, 'learning') as any, search: str(a, 'search') as any, searxng_url: su === undefined ? undefined : su === 'none' ? null : su }, ACTOR);
+        out(a, s, () => console.log(`동시 실행 ${s.max_parallel}개 · 한도 해제 시각을 모를 때 대기 ${s.limit_wait_min}분 · 회고 학습 ${s.learning} · 웹 검색 ${s.search === 'off' ? '끔' : s.searxng_url ? `검색 서버 ${s.searxng_url}` : '계정 공급자의 내장 검색(Anthropic 계정일 때만)'}`));
+      } else throw new IrisError('bad_args', `모르는 명령: ${cmd}. iris help 를 보세요.`);
+    } finally {
+      try {
+        db.close();
+      } catch {}
+    }
+  } catch (e) {
+    if (e instanceof IrisError) {
+      if (argv.includes('--json')) console.log(JSON.stringify({ error: { code: e.code, message: e.message } }));
+      else console.error(`${c('31', '오류')}: ${e.message}`);
+      process.exitCode = 1;
+      return;
+    }
+    throw e;
+  }
+}

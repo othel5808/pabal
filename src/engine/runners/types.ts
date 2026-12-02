@@ -1,0 +1,70 @@
+import type { Row } from '../../core/db.ts';
+
+export type FailureClass = 'rate_limit' | 'auth' | 'timeout' | 'cancelled' | 'error';
+
+export interface RunRequest {
+  mode: 'work' | 'review';
+  cwd: string;
+  prompt: string;
+  model: string | null;
+  account: Row | null;
+  profile: Row;
+  task: Row;
+  /** 작업자에게 넘길 환경. 운영 데이터 경로와 외부 공개 통로가 빠져 있다. */
+  env: NodeJS.ProcessEnv;
+  logPath: string;
+  timeoutMs: number;
+  signal: AbortSignal;
+  /** 이 작업의 같은 단계 실행 순번(1부터). */
+  seq: number;
+  onSpawn?: (pid: number) => void;
+}
+
+export interface RunResult {
+  ok: boolean;
+  exitCode: number | null;
+  /** 작업자의 마지막 말. 자기보고일 뿐 완료 판정의 근거가 아니다. */
+  finalText: string;
+  failureClass?: FailureClass;
+  failureDetail?: string;
+  /** 한도 해제 시각을 알 수 있으면 채운다. */
+  releaseAt?: number | null;
+  costUsd?: number | null;
+}
+
+export interface Runner {
+  run(req: RunRequest): Promise<RunResult>;
+}
+
+const RATE_RE = /(usage limit|rate.?limit|hit your limit|limit reached|too many requests|\b429\b|quota exceeded|overloaded|exceeded your current quota)/i;
+const AUTH_RE = /(invalid api key|please run \/login|not logged in|oauth (token|session) (has )?(expired|revoked)|failed to authenticate|authentication[_ ](error|failed)|could not be refreshed|unauthorized|\b401\b|invalid_grant|token_expired|login required|credit balance is too low)/i;
+
+/** 실패 출력을 한도/인증/기타로 나눈다. "대기(한도)"와 "막힘(오류)"을 서로 다른 상태로 다루기 위해서다(H-12). */
+export function classifyFailure(text: string): { cls: FailureClass; releaseAt: number | null } {
+  if (AUTH_RE.test(text)) return { cls: 'auth', releaseAt: null };
+  if (RATE_RE.test(text)) return { cls: 'rate_limit', releaseAt: parseReset(text) };
+  return { cls: 'error', releaseAt: null };
+}
+
+/** 출력에서 한도 해제 시각을 찾는다. 못 찾으면 null(호출한 쪽이 기본 대기 시간을 쓴다). */
+export function parseReset(text: string, nowMs = Date.now()): number | null {
+  const epoch = /limit reached\|(\d{10})/.exec(text);
+  if (epoch) return Number(epoch[1]) * 1000;
+  const iso = /resets?(?: at| in)?[^0-9]{0,12}(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)/i.exec(text);
+  if (iso) {
+    const t = Date.parse(iso[1]!);
+    if (!Number.isNaN(t)) return t;
+  }
+  const rel = /(?:try again|retry|resets?) in (\d+)\s*(second|minute|hour|day)s?/i.exec(text);
+  if (rel) return nowMs + Number(rel[1]) * { second: 1e3, minute: 6e4, hour: 36e5, day: 864e5 }[rel[2]!.toLowerCase() as 'second']!;
+  const clock = /resets?(?: at)?\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)/i.exec(text);
+  if (clock) {
+    let h = Number(clock[1]) % 12;
+    if (clock[3]!.toLowerCase() === 'pm') h += 12;
+    const d = new Date(nowMs);
+    d.setHours(h, Number(clock[2] ?? 0), 0, 0);
+    if (d.getTime() <= nowMs) d.setDate(d.getDate() + 1);
+    return d.getTime();
+  }
+  return null;
+}

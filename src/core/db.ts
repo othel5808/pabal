@@ -1,0 +1,515 @@
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { resolveHome } from './util.ts';
+
+export type Row = Record<string, any>;
+
+/** node:sqlite 위의 얇은 래퍼. 저장소(DB)가 정본이고, 프로세스는 메모리 상태로 덮어쓰지 않는다(H-04). */
+export class Db {
+  raw: DatabaseSync;
+  home: string;
+  private depth = 0;
+
+  constructor(home: string) {
+    this.home = home;
+    mkdirSync(home, { recursive: true });
+    for (const d of ['logs', 'logs/procs', 'evidence', 'worktrees', 'shims', 'skills', 'workspace']) mkdirSync(join(home, d), { recursive: true });
+    this.raw = new DatabaseSync(join(home, 'iris.db'));
+    this.raw.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;');
+    migrate(this);
+  }
+
+  all<T = Row>(sql: string, ...params: any[]): T[] {
+    return this.raw.prepare(sql).all(...params) as T[];
+  }
+  get<T = Row>(sql: string, ...params: any[]): T | undefined {
+    return this.raw.prepare(sql).get(...params) as T | undefined;
+  }
+  run(sql: string, ...params: any[]): { changes: number; lastInsertRowid: number } {
+    const r = this.raw.prepare(sql).run(...params);
+    return { changes: Number(r.changes), lastInsertRowid: Number(r.lastInsertRowid) };
+  }
+  /** 중첩 호출을 허용하는 트랜잭션. */
+  tx<T>(fn: () => T): T {
+    if (this.depth > 0) return fn();
+    this.raw.exec('BEGIN IMMEDIATE');
+    this.depth++;
+    try {
+      const v = fn();
+      this.raw.exec('COMMIT');
+      return v;
+    } catch (e) {
+      this.raw.exec('ROLLBACK');
+      throw e;
+    } finally {
+      this.depth--;
+    }
+  }
+  close(): void {
+    this.raw.close();
+  }
+}
+
+export function openDb(home?: string): Db {
+  return new Db(resolveHome(home));
+}
+
+const MIGRATIONS: string[] = [
+  `
+  CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+
+  -- 계정: 전역 한 곳에만 둔다. 내부 키는 id, 이름은 언제든 바꿀 수 있다(X1·X3).
+  CREATE TABLE accounts (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    runner TEXT NOT NULL,
+    config_dir TEXT,
+    command TEXT,
+    identity TEXT,
+    note TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+
+  -- 계정×모델 상태: 값·사유·근거·측정 시각·해제 조건을 한 묶음으로(X4). 행이 없으면 정상.
+  CREATE TABLE account_states (
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    model TEXT NOT NULL,
+    status TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    evidence TEXT,
+    set_by TEXT NOT NULL,
+    measured_at INTEGER NOT NULL,
+    release_at INTEGER,
+    PRIMARY KEY (account_id, model)
+  ) STRICT;
+
+  CREATE TABLE profiles (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    runner TEXT NOT NULL,
+    account_id TEXT REFERENCES accounts(id),
+    fallback_account_ids TEXT NOT NULL DEFAULT '[]',
+    model TEXT,
+    instructions TEXT NOT NULL DEFAULT '',
+    runner_args TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+
+  CREATE TABLE projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    path TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    base_branch TEXT,
+    verify TEXT NOT NULL DEFAULT '[]',
+    merge_policy TEXT NOT NULL DEFAULT 'approval',
+    default_profile_id TEXT REFERENCES profiles(id),
+    reviewer_profile_id TEXT REFERENCES profiles(id),
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    max_review_rounds INTEGER NOT NULL DEFAULT 3,
+    protected TEXT NOT NULL DEFAULT '[]',
+    notify_webhook TEXT,
+    stage_timeout_min INTEGER NOT NULL DEFAULT 60,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+
+  -- 작업: 대화와 독립된 큐의 항목(X7). stage가 체크포인트다.
+  CREATE TABLE tasks (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    profile_id TEXT NOT NULL REFERENCES profiles(id),
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'change',
+    status TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    status_reason TEXT NOT NULL,
+    attempt INTEGER NOT NULL DEFAULT 0,
+    review_round INTEGER NOT NULL DEFAULT 0,
+    priority INTEGER NOT NULL DEFAULT 0,
+    idem_key TEXT UNIQUE,
+    model TEXT,
+    branch TEXT,
+    worktree TEXT,
+    base_sha TEXT,
+    head_sha TEXT,
+    merged_sha TEXT,
+    feedback TEXT,
+    result TEXT,
+    flags TEXT NOT NULL DEFAULT '{}',
+    wait_until INTEGER,
+    schedule_id TEXT,
+    created_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    finished_at INTEGER
+  ) STRICT;
+  CREATE INDEX tasks_status ON tasks(status, priority DESC, created_at);
+
+  CREATE TABLE runs (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    stage TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    profile_id TEXT,
+    account_requested TEXT,
+    account_used TEXT,
+    model TEXT,
+    pid INTEGER,
+    status TEXT NOT NULL,
+    exit_code INTEGER,
+    failure_class TEXT,
+    summary TEXT,
+    cost_usd REAL,
+    log_path TEXT,
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER
+  ) STRICT;
+  CREATE INDEX runs_task ON runs(task_id, started_at);
+
+  -- 실행 증거: 시스템이 직접 수집한다. 작업자 자기보고와 구분한다(X6).
+  CREATE TABLE evidence (
+    id TEXT PRIMARY KEY,
+    task_id TEXT REFERENCES tasks(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    command TEXT NOT NULL,
+    cwd TEXT,
+    revision TEXT,
+    exit_code INTEGER,
+    passed INTEGER NOT NULL,
+    output_sha256 TEXT,
+    output_path TEXT,
+    note TEXT,
+    duration_ms INTEGER,
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX evidence_task ON evidence(task_id, created_at);
+  CREATE INDEX evidence_baseline ON evidence(project_id, kind, revision);
+
+  CREATE TABLE findings (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    round INTEGER NOT NULL,
+    severity TEXT NOT NULL,
+    text TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    resolved_round INTEGER,
+    created_at INTEGER NOT NULL
+  ) STRICT;
+
+  CREATE TABLE comments (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    author TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    consumed_at INTEGER
+  ) STRICT;
+
+  -- 확인함: 사용자가 결정할 일은 모두 여기 모인다. 만료되지 않는다(H-30).
+  CREATE TABLE inbox (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    task_id TEXT REFERENCES tasks(id) ON DELETE CASCADE,
+    project_id TEXT,
+    account_id TEXT,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    options TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'pending',
+    dedupe_key TEXT,
+    resolution TEXT,
+    resolved_note TEXT,
+    resolved_by TEXT,
+    created_at INTEGER NOT NULL,
+    resolved_at INTEGER
+  ) STRICT;
+  CREATE UNIQUE INDEX inbox_dedupe ON inbox(dedupe_key) WHERE status = 'pending' AND dedupe_key IS NOT NULL;
+
+  CREATE TABLE lessons (
+    id TEXT PRIMARY KEY,
+    scope TEXT NOT NULL,
+    profile_id TEXT REFERENCES profiles(id) ON DELETE CASCADE,
+    project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    source TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at INTEGER NOT NULL
+  ) STRICT;
+
+  CREATE TABLE schedules (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    profile_id TEXT REFERENCES profiles(id),
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    cron TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    next_run_at INTEGER,
+    last_run_at INTEGER,
+    created_at INTEGER NOT NULL
+  ) STRICT;
+
+  -- 이벤트: 모든 상태 변경의 누가·무엇을·왜. 추가만 한다(X2).
+  CREATE TABLE events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts INTEGER NOT NULL,
+    type TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    task_id TEXT,
+    project_id TEXT,
+    message TEXT NOT NULL,
+    data TEXT NOT NULL DEFAULT '{}'
+  ) STRICT;
+  CREATE INDEX events_task ON events(task_id, id);
+  `,
+  // 2: 하네스 본체 — 프로바이더 계정, 세션·메시지·턴, 도구 승인
+  `
+  ALTER TABLE accounts ADD COLUMN provider TEXT;
+  ALTER TABLE accounts ADD COLUMN base_url TEXT;
+  ALTER TABLE accounts ADD COLUMN key_env TEXT;
+  ALTER TABLE profiles ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'ask';
+  ALTER TABLE profiles ADD COLUMN max_turns INTEGER NOT NULL DEFAULT 60;
+  ALTER TABLE profiles ADD COLUMN context_window INTEGER;
+  ALTER TABLE profiles ADD COLUMN effort TEXT;
+  ALTER TABLE inbox ADD COLUMN session_id TEXT;
+  ALTER TABLE inbox ADD COLUMN payload TEXT;
+
+  -- 세션: 한 에이전트의 대화 하나. 시스템 프롬프트는 만들 때 한 번 고정한다(캐시 안정).
+  CREATE TABLE sessions (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+    profile_id TEXT NOT NULL REFERENCES profiles(id),
+    task_id TEXT REFERENCES tasks(id) ON DELETE CASCADE,
+    parent_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+    cwd TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'idle',
+    status_reason TEXT NOT NULL DEFAULT '',
+    permission_mode TEXT NOT NULL,
+    unattended INTEGER NOT NULL DEFAULT 0,
+    model TEXT,
+    system TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT '{}',
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    created_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX sessions_updated ON sessions(updated_at);
+
+  -- 메시지: 추가만 한다. 압축하면 예전 것은 active=0으로 남고(기록 보존) 모델에는 요약만 간다.
+  CREATE TABLE messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'normal',
+    active INTEGER NOT NULL DEFAULT 1,
+    meta TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX messages_session ON messages(session_id, id);
+
+  -- 턴: 사용자의 한 번의 요청. 대화 창과 무관하게 큐에서 처리된다.
+  CREATE TABLE turns (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    status TEXT NOT NULL,
+    input TEXT NOT NULL,
+    stop_reason TEXT,
+    error TEXT,
+    wait_until INTEGER,
+    owner TEXT,
+    created_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    started_at INTEGER,
+    ended_at INTEGER
+  ) STRICT;
+  CREATE INDEX turns_status ON turns(status, created_at);
+  `,
+  // 3: 하네스 기능 — 도구 호출 기록(기능 사용 집계), 백그라운드 프로세스, 상호 검토, 대화 중 시스템 검증
+  `
+  -- 도구 호출 기록: 어떤 기능이 실제로 쓰였는지 센다. 내용은 메시지에 있고, 여기는 집계용이다.
+  CREATE TABLE tool_calls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    project_id TEXT,
+    profile_id TEXT,
+    tool TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    duration_ms INTEGER,
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX tool_calls_session ON tool_calls(session_id, id);
+  CREATE INDEX tool_calls_time ON tool_calls(created_at);
+
+  CREATE TABLE procs (
+    id TEXT PRIMARY KEY,
+    session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+    command TEXT NOT NULL,
+    cwd TEXT NOT NULL,
+    pid INTEGER,
+    status TEXT NOT NULL,
+    exit_code INTEGER,
+    log_path TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER
+  ) STRICT;
+
+  -- 프로필(역할): 다른 에이전트에게 보이는 한 줄 설명, 상호 검토 상대, 대화에서 자동 검토 여부
+  ALTER TABLE profiles ADD COLUMN description TEXT NOT NULL DEFAULT '';
+  ALTER TABLE profiles ADD COLUMN reviewer_profile_id TEXT;
+  ALTER TABLE profiles ADD COLUMN auto_review INTEGER NOT NULL DEFAULT 0;
+  -- 대화에서 파일을 바꾸고 끝낼 때 시스템이 검증 명령을 직접 돌릴지
+  ALTER TABLE projects ADD COLUMN chat_verify INTEGER NOT NULL DEFAULT 1;
+  ALTER TABLE evidence ADD COLUMN session_id TEXT;
+  ALTER TABLE tool_calls ADD COLUMN detail TEXT;
+
+  -- 학습 고도화: 교훈마다 종류·적용 조건(cue)·근거·기대 효과를 두고, 적용 기록과 사후 판정을 쌓는다.
+  ALTER TABLE lessons ADD COLUMN kind TEXT NOT NULL DEFAULT 'rule';
+  ALTER TABLE lessons ADD COLUMN cue TEXT NOT NULL DEFAULT '';
+  ALTER TABLE lessons ADD COLUMN evidence TEXT NOT NULL DEFAULT '';
+  ALTER TABLE lessons ADD COLUMN expected TEXT NOT NULL DEFAULT '';
+  ALTER TABLE lessons ADD COLUMN origin_session_id TEXT;
+  ALTER TABLE lessons ADD COLUMN origin_task_id TEXT;
+  ALTER TABLE lessons ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
+  ALTER TABLE lessons ADD COLUMN updated_at INTEGER;
+  ALTER TABLE lessons ADD COLUMN applied INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE lessons ADD COLUMN helped INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE lessons ADD COLUMN hurt INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE lessons ADD COLUMN no_effect INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE lessons ADD COLUMN confounded INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE lessons ADD COLUMN recurred INTEGER NOT NULL DEFAULT 0;
+
+  -- 어느 실행에 어느 교훈(몇 번째 판)이 적용됐는지, 그리고 끝난 뒤의 판정
+  CREATE TABLE lesson_uses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    lesson_id TEXT NOT NULL REFERENCES lessons(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    task_id TEXT,
+    verdict TEXT,
+    verdict_reason TEXT,
+    created_at INTEGER NOT NULL,
+    judged_at INTEGER
+  ) STRICT;
+  CREATE INDEX lesson_uses_session ON lesson_uses(session_id);
+  CREATE INDEX lesson_uses_lesson ON lesson_uses(lesson_id);
+
+  CREATE TABLE lesson_changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    lesson_id TEXT NOT NULL,
+    ts INTEGER NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    before TEXT,
+    after TEXT,
+    reason TEXT NOT NULL
+  ) STRICT;
+
+  -- 작업 일지: 끝난 요청·작업의 한 줄 기록. 같은 프로젝트의 다음 세션이 읽는다.
+  CREATE TABLE journal (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT,
+    session_id TEXT,
+    task_id TEXT,
+    profile_id TEXT,
+    title TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    files TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX journal_project ON journal(project_id, id);
+
+  -- 메신저: 받은 글(중복 방지), 채널별 현재 세션, 보낸 글(확인 요청·답)의 위치
+  CREATE TABLE inbound (
+    platform TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    author_id TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    session_id TEXT,
+    turn_id TEXT,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (platform, message_id)
+  ) STRICT;
+  CREATE TABLE channel_sessions (
+    platform TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (platform, channel_id)
+  ) STRICT;
+  CREATE TABLE deliveries (
+    platform TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    message_id TEXT,
+    status TEXT NOT NULL,
+    error TEXT,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (platform, kind, ref)
+  ) STRICT;
+  `,
+  // 4: 사용량 미터 — 모델 호출 기록(계정·용도별 토큰), 계정별 단가와 하루 예산, 공급자가 알려 준 한도
+  `
+  CREATE TABLE model_calls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id TEXT,
+    profile_id TEXT,
+    session_id TEXT,
+    task_id TEXT,
+    project_id TEXT,
+    model TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    input INTEGER NOT NULL DEFAULT 0,
+    output INTEGER NOT NULL DEFAULT 0,
+    cache_read INTEGER NOT NULL DEFAULT 0,
+    cache_write INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER,
+    ok INTEGER NOT NULL,
+    error_class TEXT,
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX model_calls_account ON model_calls(account_id, created_at);
+
+  -- 단가는 100만 토큰당 달러. 비워 두면 비용을 추정하지 않는다(로컬 모델 등).
+  ALTER TABLE accounts ADD COLUMN price_in REAL;
+  ALTER TABLE accounts ADD COLUMN price_out REAL;
+  -- 하루 예산. 넘으면 이 계정은 다음 날 0시까지 "한도 대기"가 된다(프로필의 대체 계정이 있으면 그쪽으로 옮긴다).
+  ALTER TABLE accounts ADD COLUMN daily_budget_usd REAL;
+  ALTER TABLE accounts ADD COLUMN daily_tokens INTEGER;
+
+  -- 공급자가 응답에 실어 준 한도 정보(남은 요청·토큰, 리셋 시각). 마지막으로 본 값만 둔다.
+  CREATE TABLE account_limits (
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    model TEXT NOT NULL,
+    data TEXT NOT NULL,
+    measured_at INTEGER NOT NULL,
+    PRIMARY KEY (account_id, model)
+  ) STRICT;
+  `,
+];
+
+function migrate(db: Db): void {
+  db.raw.exec('CREATE TABLE IF NOT EXISTS schema_version (v INTEGER NOT NULL) STRICT');
+  const cur = db.get<{ v: number }>('SELECT max(v) AS v FROM schema_version')?.v ?? 0;
+  for (let i = cur; i < MIGRATIONS.length; i++) {
+    db.tx(() => {
+      db.raw.exec(MIGRATIONS[i]!);
+      db.run('INSERT INTO schema_version (v) VALUES (?)', i + 1);
+    });
+  }
+}

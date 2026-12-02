@@ -1,0 +1,171 @@
+// 프로젝트: 저장소와 "무엇으로 완료를 판정하고 어떻게 반영할지"를 정한다.
+import {useState} from 'react';
+import {Badge} from '@astryxdesign/core/Badge';
+import {Button} from '@astryxdesign/core/Button';
+import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
+import {EmptyState} from '@astryxdesign/core/EmptyState';
+import {NumberInput} from '@astryxdesign/core/NumberInput';
+import {HStack, VStack} from '@astryxdesign/core/Stack';
+import {Table, pixel, proportional, type TableColumn} from '@astryxdesign/core/Table';
+import {Text} from '@astryxdesign/core/Text';
+import {TextArea} from '@astryxdesign/core/TextArea';
+import {TextInput} from '@astryxdesign/core/TextInput';
+import {api, useData, type Row} from '../api';
+import {FormDialog, MERGE_POLICY, Mono, Page, lines, Pick} from '../ui';
+
+function ProjectDialog({project, profiles, onClose, onSaved}: {project: Row | null; profiles: Row[]; onClose: () => void; onSaved: () => void}) {
+  const [name, setName] = useState(project?.name ?? '');
+  const [path, setPath] = useState(project?.path ?? '');
+  const [base, setBase] = useState(project?.base_branch ?? '');
+  const [verify, setVerify] = useState((project?.verify ?? []).join('\n'));
+  const [policy, setPolicy] = useState<string | null>(project?.merge_policy ?? 'approval');
+  const [worker, setWorker] = useState<string | null>(project?.default_profile_id ?? null);
+  const [reviewer, setReviewer] = useState<string | null>(project?.reviewer_profile_id ?? null);
+  const [protectedPaths, setProtected] = useState((project?.protected ?? []).join('\n'));
+  const [maxAttempts, setMaxAttempts] = useState<number>(project?.max_attempts ?? 3);
+  const [maxRounds, setMaxRounds] = useState<number>(project?.max_review_rounds ?? 3);
+  const [timeout, setTimeoutMin] = useState<number>(project?.stage_timeout_min ?? 60);
+  const [chatVerify, setChatVerify] = useState<boolean>(project ? Boolean(project.chat_verify) : true);
+  const [webhook, setWebhook] = useState('');
+  const options = profiles.map(p => ({value: p.id, label: p.name, description: `${p.runner}${p.model ? ` · ${p.model}` : ''}`}));
+  const isGit = project ? project.kind === 'git' : true;
+  return (
+    <FormDialog
+      title={project ? `프로젝트 “${project.name}” 편집` : '프로젝트 추가'}
+      isOpen
+      width={640}
+      onClose={onClose}
+      onSubmit={async () => {
+        const body: Row = {
+          name, verify: lines(verify), merge_policy: policy, default_profile: worker, reviewer_profile: reviewer, protected: lines(protectedPaths),
+          max_attempts: maxAttempts, max_review_rounds: maxRounds, stage_timeout_min: timeout, ...(project ? {chat_verify: chatVerify} : {}),
+        };
+        if (base) body.base_branch = base;
+        if (webhook) body.notify_webhook = webhook === '-' ? null : webhook;
+        if (project) await api('PATCH', `/api/projects/${project.id}`, body);
+        else await api('POST', '/api/projects', {...body, path});
+        onSaved();
+      }}>
+      <TextInput label="이름" value={name} onChange={setName} isRequired />
+      {!project && <TextInput label="폴더 경로" value={path} onChange={setPath} isRequired placeholder="/Users/me/code/myapp" description="git 저장소면 작업마다 전용 worktree를 만들어 반영까지 맡고, 일반 폴더면 그 자리에서 보고 작업만 합니다." />}
+      {isGit && <TextInput label="기준 브랜치" isOptional={!project} value={base} onChange={setBase} description="완료(done)는 이 브랜치에 실제로 반영됐다는 뜻입니다. 비워 두면 지금 체크아웃된 브랜치." placeholder="main" />}
+      <TextArea
+        label="검증 명령"
+        value={verify}
+        onChange={setVerify}
+        description="한 줄에 하나씩. 시스템이 작업 폴더에서 직접 실행하고 종료 코드로 완료를 판정합니다. 새 worktree에서 돌므로 의존성 설치가 필요하면 함께 적습니다."
+        placeholder={'npm ci\nnpm test'}
+      />
+      {isGit && (
+        <Pick
+          label="반영 정책"
+          options={Object.entries(MERGE_POLICY).map(([value, label]) => ({value, label, description: value === 'auto' ? '검증(과 리뷰)을 통과하면 바로 기준 브랜치에 반영' : value === 'approval' ? '통과하면 확인함에 승인 요청을 올리고, 승인한 커밋만 반영' : '검증까지만 하고 작업 브랜치에 남김'}))}
+          value={policy}
+          onChange={setPolicy}
+        />
+      )}
+      <HStack gap={3}>
+        <Pick label="기본 작업자" options={options.filter(o => o.value !== reviewer)} value={worker} onChange={setWorker} hasClear placeholder="없음" />
+        <Pick label="독립 리뷰어" description="작업자와 다른 프로필만 됩니다." options={options.filter(o => o.value !== worker)} value={reviewer} onChange={setReviewer} hasClear placeholder="리뷰 없음" />
+      </HStack>
+      {isGit && (
+        <TextArea label="보호 경로" isOptional value={protectedPaths} onChange={setProtected} description="glob, 한 줄에 하나씩. 작업자가 이 경로를 바꾸면 사용자 승인 없이는 넘어가지 않습니다(테스트 무력화 방지)." placeholder={'test/**\n**/*.test.ts'} />
+      )}
+      <HStack gap={3}>
+        <NumberInput label="최대 시도" value={maxAttempts} onChange={setMaxAttempts} description="넘으면 확인함으로" />
+        <NumberInput label="최대 리뷰 회차" value={maxRounds} onChange={setMaxRounds} description="넘으면 확인함으로" />
+        <NumberInput label="단계 제한 시간(분)" value={timeout} onChange={setTimeoutMin} />
+      </HStack>
+      {project && (
+        <CheckboxInput label="대화에서도 시스템이 검증 명령을 직접 돌리기" description="대화 중 에이전트가 파일을 바꾸고 답을 끝내면, 위 검증 명령을 하네스가 돌려 결과를 남기고 실패하면 에이전트에게 돌려보냅니다." value={chatVerify} onChange={setChatVerify} />
+      )}
+      <TextInput
+        label="알림 웹훅"
+        isOptional
+        type="url"
+        value={webhook}
+        onChange={setWebhook}
+        description={`완료·확인 필요를 보냅니다(Discord 웹훅 호환, 스레드는 ?thread_id=). ${project?.notify_webhook ? '지금 설정돼 있습니다 — 바꾸려면 새 주소를, 지우려면 - 를 넣으세요.' : '주소는 저장 뒤 화면에 다시 보이지 않습니다.'}`}
+        placeholder="https://discord.com/api/webhooks/…"
+      />
+    </FormDialog>
+  );
+}
+
+export function ProjectsPage() {
+  const projects = useData<Row[]>('/api/projects');
+  const profiles = useData<Row[]>('/api/profiles');
+  const [edit, setEdit] = useState<Row | 'new' | null>(null);
+  const [remove, setRemove] = useState<Row | null>(null);
+  const profName = (id: string | null) => (id ? (profiles.data?.find(p => p.id === id)?.name ?? '?') : null);
+
+  const columns: TableColumn<Row>[] = [
+    {
+      key: 'name', header: '프로젝트', width: proportional(2, {minWidth: 260}),
+      renderCell: p => (
+        <VStack gap={0.5}>
+          <Text weight="semibold">{p.name}</Text>
+          <Text type="supporting" color="secondary" maxLines={1}>
+            {p.path}
+          </Text>
+        </VStack>
+      ),
+    },
+    {key: 'kind', header: '기준 · 반영', renderCell: p => (p.kind === 'git' ? `${p.base_branch} · ${MERGE_POLICY[p.merge_policy]}` : <Text color="secondary">일반 폴더 (보고 작업)</Text>)},
+    {
+      key: 'verify', header: '검증 명령',
+      renderCell: p =>
+        p.verify.length ? (
+          <VStack gap={0.5}>
+            {p.verify.map((v: string) => (
+              <Mono key={v}>{v}</Mono>
+            ))}
+          </VStack>
+        ) : (
+          <Badge variant="warning" label="없음 — 증거 없이 완료됨" />
+        ),
+    },
+    {key: 'default_profile_id', header: '작업자', renderCell: p => profName(p.default_profile_id) ?? <Text color="secondary">없음</Text>},
+    {key: 'reviewer_profile_id', header: '리뷰어', renderCell: p => profName(p.reviewer_profile_id) ?? <Text color="secondary">없음</Text>},
+    {key: 'notify_webhook', header: '알림', width: pixel(80), renderCell: p => (p.notify_webhook ? '켜짐' : <Text color="secondary">꺼짐</Text>)},
+    {
+      key: 'id', header: '', width: pixel(150), align: 'end',
+      renderCell: p => (
+        <HStack gap={1} hAlign="end">
+          <Button size="sm" variant="ghost" label="편집" onClick={() => setEdit(p)} />
+          <Button size="sm" variant="ghost" label="삭제" onClick={() => setRemove(p)} />
+        </HStack>
+      ),
+    },
+  ];
+
+  return (
+    <Page
+      title="프로젝트"
+      description="모든 작업은 프로젝트에 속합니다. 검증 명령과 반영 정책이 ‘완료’의 뜻을 정합니다."
+      error={projects.error}
+      actions={<Button label="프로젝트 추가" variant="primary" onClick={() => setEdit('new')} />}>
+      <Table
+        data={projects.data ?? []}
+        columns={columns}
+        idKey="id"
+        verticalAlign="top"
+        emptyState={<EmptyState title="프로젝트가 없습니다" description="작업할 저장소나 폴더를 추가하세요." actions={<Button label="프로젝트 추가" variant="primary" onClick={() => setEdit('new')} />} />}
+      />
+      {edit && <ProjectDialog key={edit === 'new' ? 'new' : edit.id} project={edit === 'new' ? null : edit} profiles={profiles.data ?? []} onClose={() => setEdit(null)} onSaved={projects.reload} />}
+      <FormDialog
+        title={`프로젝트 “${remove?.name}” 등록 지우기`}
+        subtitle="Iris의 등록과 끝난 작업 기록만 지웁니다. 폴더와 저장소는 건드리지 않습니다. 끝나지 않은 작업이 있으면 지울 수 없습니다."
+        isOpen={Boolean(remove)}
+        onClose={() => setRemove(null)}
+        submitLabel="지우기"
+        isDestructive
+        onSubmit={async () => {
+          await api('DELETE', `/api/projects/${remove!.id}`);
+          projects.reload();
+        }}>
+        <Mono>{remove?.path}</Mono>
+      </FormDialog>
+    </Page>
+  );
+}

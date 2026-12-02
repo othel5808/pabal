@@ -1,0 +1,159 @@
+// 기능 사용 집계: 하네스 기능이 실제로 쓰였는지 숫자로 보여 준다.
+// "기능은 있는데 안 쓰였다"를 감이 아니라 기록으로 확인하기 위한 것이다.
+import type { Db, Row } from './db.ts';
+import { fmtTime, now, parseJson } from './util.ts';
+import { setAccountState } from './config.ts';
+
+export type CallOutcome = 'ok' | 'error' | 'denied';
+
+export function recordToolCall(db: Db, c: { session_id: string; project_id?: string | null; profile_id?: string | null; tool: string; kind: string; outcome: CallOutcome; duration_ms?: number | null; detail?: string | null }): void {
+  db.run('INSERT INTO tool_calls (session_id, project_id, profile_id, tool, kind, outcome, duration_ms, detail, created_at) VALUES (?,?,?,?,?,?,?,?,?)', c.session_id, c.project_id ?? null, c.profile_id ?? null, c.tool, c.kind, c.outcome, c.duration_ms ?? null, c.detail || null, now());
+}
+
+/** 스킬별로 몇 번 불렸는지. 설치만 돼 있고 한 번도 안 불린 스킬을 가려낸다. */
+export function skillUsage(db: Db): Map<string, { loads: number; last: number }> {
+  const out = new Map<string, { loads: number; last: number }>();
+  for (const r of db.all("SELECT detail, count(*) AS n, max(created_at) AS last FROM tool_calls WHERE tool = 'load_skill' AND outcome = 'ok' AND detail IS NOT NULL GROUP BY detail")) out.set(r.detail, { loads: r.n, last: r.last });
+  return out;
+}
+
+/** 하네스가 스스로 한 일(모델이 부르지 않아도 일어난 것)도 같은 표에 남긴다. tool 이름 앞에 "harness:"가 붙는다. */
+export function recordHarness(db: Db, session: Row, what: string, outcome: CallOutcome = 'ok', durationMs: number | null = null): void {
+  recordToolCall(db, { session_id: session.id, project_id: session.project_id, profile_id: session.profile_id, tool: `harness:${what}`, kind: 'harness', outcome, duration_ms: durationMs });
+}
+
+export interface UsageOptions {
+  /** 최근 며칠(기본 30). */
+  days?: number;
+  project_id?: string | null;
+}
+
+/** 기능별 사용량: 호출 수, 그 기능을 한 번이라도 쓴 세션 수와 비율. 하위·리뷰 세션은 부모 대화에 속하므로 세션 수에서 뺀다. */
+export function usageReport(db: Db, features: Record<string, string>, opts: UsageOptions = {}): Row {
+  const since = now() - (opts.days ?? 30) * 86_400_000;
+  const where = `c.created_at >= ?${opts.project_id ? ' AND c.project_id = ?' : ''}`;
+  const params: unknown[] = opts.project_id ? [since, opts.project_id] : [since];
+  const sessions = db.get<{ n: number }>(
+    `SELECT count(*) AS n FROM sessions s WHERE s.kind IN ('chat','task') AND s.created_at >= ?${opts.project_id ? ' AND s.project_id = ?' : ''}
+       AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id AND m.role = 'assistant')`,
+    ...params,
+  )!.n;
+  const tools = db.all(
+    `SELECT c.tool, count(*) AS calls, sum(c.outcome = 'error') AS errors, sum(c.outcome = 'denied') AS denied,
+            count(DISTINCT CASE WHEN s.kind IN ('chat','task') THEN c.session_id END) AS sessions
+     FROM tool_calls c JOIN sessions s ON s.id = c.session_id WHERE ${where} GROUP BY c.tool ORDER BY calls DESC`,
+    ...params,
+  );
+  const byFeature = new Map<string, { feature: string; calls: number; tools: string[] }>();
+  for (const t of tools) {
+    const f = t.tool.startsWith('harness:') ? `하네스 자동: ${t.tool.slice(8)}` : features[t.tool];
+    if (!f) continue;
+    const e = byFeature.get(f) ?? { feature: f, calls: 0, tools: [] };
+    e.calls += t.calls;
+    e.tools.push(t.tool);
+    byFeature.set(f, e);
+  }
+  const featureRows = [...byFeature.values()].map((f) => {
+    const n = db.get<{ n: number }>(
+      `SELECT count(DISTINCT c.session_id) AS n FROM tool_calls c JOIN sessions s ON s.id = c.session_id
+       WHERE ${where} AND s.kind IN ('chat','task') AND c.tool IN (${f.tools.map(() => '?').join(',')})`,
+      ...params, ...f.tools,
+    )!.n;
+    return { feature: f.feature, calls: f.calls, sessions: n, share: sessions ? Math.round((n / sessions) * 100) : 0 };
+  });
+  // 한 번도 안 쓰인 기능도 0으로 보여 준다.
+  for (const f of new Set(Object.values(features))) if (!featureRows.some((r) => r.feature === f)) featureRows.push({ feature: f, calls: 0, sessions: 0, share: 0 });
+  featureRows.sort((a, b) => b.calls - a.calls || a.feature.localeCompare(b.feature));
+  const perSession = sessions ? Math.round((tools.filter((t) => !t.tool.startsWith('harness:')).reduce((a, t) => a + t.calls, 0) / sessions) * 10) / 10 : 0;
+  return { days: opts.days ?? 30, sessions, calls_per_session: perSession, features: featureRows, tools };
+}
+
+// ───────────────────────── 사용량 미터 ─────────────────────────
+
+export interface ModelCallRecord {
+  account_id?: string | null; profile_id?: string | null; session_id?: string | null; task_id?: string | null; project_id?: string | null;
+  model: string; purpose: string; duration_ms?: number | null; ok: boolean; error_class?: string | null;
+  usage?: { input: number; output: number; cacheRead: number; cacheWrite: number } | null;
+  limits?: Row | null;
+}
+
+/** 모델 호출 한 건을 남긴다. 주 호출·요약·회고·검색·위임·검토가 모두 여기로 온다 — 계정이 실제로 쓴 양은 이 표가 정본이다. */
+export function recordModelCall(db: Db, c: ModelCallRecord): void {
+  const u = c.usage ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  db.run(
+    'INSERT INTO model_calls (account_id, profile_id, session_id, task_id, project_id, model, purpose, input, output, cache_read, cache_write, duration_ms, ok, error_class, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    c.account_id ?? null, c.profile_id ?? null, c.session_id ?? null, c.task_id ?? null, c.project_id ?? null, c.model, c.purpose, u.input, u.output, u.cacheRead, u.cacheWrite, c.duration_ms ?? null, c.ok ? 1 : 0, c.error_class ?? null, now(),
+  );
+  if (c.account_id && c.limits) {
+    db.run('INSERT INTO account_limits (account_id, model, data, measured_at) VALUES (?,?,?,?) ON CONFLICT(account_id, model) DO UPDATE SET data = excluded.data, measured_at = excluded.measured_at', c.account_id, c.model, JSON.stringify(c.limits), now());
+  }
+}
+
+const startOfDay = (t = now()): number => {
+  const d = new Date(t);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+};
+
+/** 추정 비용(달러). 캐시에서 읽은 입력은 입력 단가의 10%, 캐시에 쓴 입력은 125%로 셈한다 — 공급자마다 다를 수 있어 "추정"이다. */
+export function estimateCost(account: Row, t: { input: number; output: number; cache_read: number; cache_write: number }): number | null {
+  if (account.price_in == null && account.price_out == null) return null;
+  const pin = account.price_in ?? 0;
+  const pout = account.price_out ?? 0;
+  return (t.input * pin + t.cache_read * pin * 0.1 + t.cache_write * pin * 1.25 + t.output * pout) / 1_000_000;
+}
+
+function totals(db: Db, accountId: string, since: number): { calls: number; input: number; output: number; cache_read: number; cache_write: number; tokens: number } {
+  const r = db.get(
+    'SELECT count(*) AS calls, coalesce(sum(input),0) AS input, coalesce(sum(output),0) AS output, coalesce(sum(cache_read),0) AS cache_read, coalesce(sum(cache_write),0) AS cache_write FROM model_calls WHERE account_id = ? AND created_at >= ? AND ok = 1',
+    accountId, since,
+  )!;
+  return { calls: r.calls, input: r.input, output: r.output, cache_read: r.cache_read, cache_write: r.cache_write, tokens: r.input + r.output + r.cache_read + r.cache_write };
+}
+
+/**
+ * 하루 예산을 넘었으면 이 계정을 다음 날 0시까지 "한도 대기"로 둔다. 공급자의 한도와 같은 길을 탄다:
+ * 프로필에 대체 계정이 있으면 그쪽으로 옮기고, 없으면 기다렸다가 자동으로 이어 간다.
+ */
+export function checkBudget(db: Db, account: Row): string | null {
+  if (account.daily_tokens == null && account.daily_budget_usd == null) return null;
+  const t = totals(db, account.id, startOfDay());
+  const cost = estimateCost(account, t);
+  const over = account.daily_tokens != null && t.tokens >= account.daily_tokens
+    ? `오늘 ${t.tokens.toLocaleString()}토큰 사용 — 하루 예산 ${Number(account.daily_tokens).toLocaleString()}토큰 도달`
+    : account.daily_budget_usd != null && cost != null && cost >= account.daily_budget_usd
+      ? `오늘 추정 비용 $${cost.toFixed(2)} — 하루 예산 $${Number(account.daily_budget_usd).toFixed(2)} 도달`
+      : null;
+  if (!over) return null;
+  if (db.get("SELECT 1 FROM account_states WHERE account_id = ? AND model = '*' AND status = 'limited'", account.id)) return over;
+  const release = startOfDay() + 86_400_000;
+  setAccountState(db, account.id, '*', { status: 'limited', reason: `${over}. ${fmtTime(release).slice(0, 16)} 에 다시 열림(계정 화면에서 먼저 풀 수 있음)`, evidence: `호출 ${t.calls}건 · 입력 ${t.input} · 출력 ${t.output} · 캐시 읽기 ${t.cache_read} · 캐시 쓰기 ${t.cache_write}`, release_at: release }, 'engine');
+  return over;
+}
+
+/** 계정별 사용량: 오늘·7일·30일의 호출과 토큰, 추정 비용, 예산 대비, 공급자가 알려 준 남은 한도, 지금 막혀 있는 이유. */
+export function accountUsage(db: Db): Row[] {
+  const t0 = startOfDay();
+  const states = db.all('SELECT * FROM account_states');
+  const limits = db.all('SELECT * FROM account_limits');
+  return db.all('SELECT * FROM accounts ORDER BY created_at').map((a) => {
+    const period = (since: number) => {
+      const t = totals(db, a.id, since);
+      return { ...t, cost: estimateCost(a, t) };
+    };
+    const today = period(t0);
+    // CLI 실행기(claude·codex)는 토큰을 알려 주지 않고 실행별 비용만 알려 준다.
+    const cli = (since: number) => db.get<{ n: number; cost: number | null }>('SELECT count(*) AS n, sum(cost_usd) AS cost FROM runs WHERE account_used = ? AND started_at >= ?', a.id, since)!;
+    const lim = limits.filter((l) => l.account_id === a.id).sort((x, y) => y.measured_at - x.measured_at)[0];
+    const failed = db.get<{ n: number }>('SELECT count(*) AS n FROM model_calls WHERE account_id = ? AND created_at >= ? AND ok = 0', a.id, t0)!.n;
+    return {
+      id: a.id, name: a.name, runner: a.runner, provider: a.provider, price_in: a.price_in, price_out: a.price_out, daily_tokens: a.daily_tokens, daily_budget_usd: a.daily_budget_usd,
+      today, week: period(t0 - 6 * 86_400_000), month: period(t0 - 29 * 86_400_000), failed_today: failed,
+      cli_runs: { today: cli(t0), month: cli(t0 - 29 * 86_400_000) },
+      budget_used: a.daily_tokens != null ? Math.min(100, Math.round((today.tokens / a.daily_tokens) * 100)) : a.daily_budget_usd != null && today.cost != null ? Math.min(100, Math.round((today.cost / a.daily_budget_usd) * 100)) : null,
+      limits: lim ? { ...parseJson<Row>(lim.data, {}), model: lim.model, measured_at: lim.measured_at } : null,
+      states: states.filter((s) => s.account_id === a.id),
+      by_purpose: db.all('SELECT purpose, count(*) AS calls, sum(input + output + cache_read + cache_write) AS tokens FROM model_calls WHERE account_id = ? AND created_at >= ? AND ok = 1 GROUP BY purpose ORDER BY tokens DESC', a.id, t0 - 29 * 86_400_000),
+    };
+  });
+}

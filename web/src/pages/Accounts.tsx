@@ -1,0 +1,258 @@
+// 계정: 사용자가 직접 추가한 것만 쓰인다. 이름은 언제든 바꿀 수 있고, 삭제는 실제 삭제다.
+import {useState} from 'react';
+import {Badge} from '@astryxdesign/core/Badge';
+import {Banner} from '@astryxdesign/core/Banner';
+import {Button} from '@astryxdesign/core/Button';
+import {EmptyState} from '@astryxdesign/core/EmptyState';
+import {NumberInput} from '@astryxdesign/core/NumberInput';
+import {HStack, VStack} from '@astryxdesign/core/Stack';
+import {Table, pixel, type TableColumn} from '@astryxdesign/core/Table';
+import {Text} from '@astryxdesign/core/Text';
+import {TextInput} from '@astryxdesign/core/TextInput';
+import {api, useData, type Row} from '../api';
+import {ACCOUNT_STATE, Block, FormDialog, Mono, Page, RUNNERS, fmtClock, Pick} from '../ui';
+
+const PURPOSE: Record<string, string> = {main: '대화', compact: '요약', reflect: '회고', search: '검색'};
+
+const RUNNER_HINT: Record<string, string> = {
+  native: '하네스 본체가 모델 API를 직접 부릅니다(대화·도구·승인·압축을 Iris가 맡음). Anthropic API 또는 OpenAI 호환 주소(OpenAI·Ollama·OpenRouter 등).',
+  claude: 'Claude Code CLI의 로그인을 씁니다. 여러 계정을 쓰려면 계정마다 설정 폴더(CLAUDE_CONFIG_DIR)를 따로 지정합니다.',
+  codex: 'Codex CLI의 로그인을 씁니다. 여러 계정을 쓰려면 계정마다 설정 폴더(CODEX_HOME)를 따로 지정합니다.',
+  shell: '직접 지정한 셸 명령을 작업자로 씁니다. 프롬프트는 표준 입력과 IRIS_PROMPT_FILE로 넘어갑니다.',
+  fake: '시험·시연용. 작업 본문의 대본대로 움직이며 외부 호출이 없습니다.',
+};
+
+function loginHint(a: Row): string | null {
+  if (a.runner === 'claude') return `${a.config_dir ? `CLAUDE_CONFIG_DIR="${a.config_dir}" ` : ''}claude  →  /login`;
+  if (a.runner === 'codex') return `${a.config_dir ? `CODEX_HOME="${a.config_dir}" ` : ''}codex login`;
+  return null;
+}
+
+function AccountDialog({account, isOpen, onClose, onSaved}: {account: Row | null; isOpen: boolean; onClose: () => void; onSaved: (r: Row) => void}) {
+  const [name, setName] = useState(account?.name ?? '');
+  const [runner, setRunner] = useState<string | null>(account?.runner ?? 'native');
+  const [configDir, setConfigDir] = useState(account?.config_dir ?? '');
+  const [command, setCommand] = useState(account?.command ?? '');
+  const [identity, setIdentity] = useState(account?.identity ?? '');
+  const [note, setNote] = useState(account?.note ?? '');
+  const [provider, setProvider] = useState<string | null>(account?.provider ?? 'anthropic');
+  const [baseUrl, setBaseUrl] = useState(account?.base_url ?? '');
+  const [keyEnv, setKeyEnv] = useState(account?.key_env ?? '');
+  const [priceIn, setPriceIn] = useState<number | null>(account?.price_in ?? null);
+  const [priceOut, setPriceOut] = useState<number | null>(account?.price_out ?? null);
+  const [dailyTokens, setDailyTokens] = useState<number | null>(account?.daily_tokens ?? null);
+  const [dailyUsd, setDailyUsd] = useState<number | null>(account?.daily_budget_usd ?? null);
+  return (
+    <FormDialog
+      title={account ? '계정 편집' : '계정 추가'}
+      subtitle={account ? `내부 ID ${account.id} 는 바뀌지 않습니다. 이름을 바꿔도 프로필의 참조는 그대로입니다.` : '여기서 추가한 계정만 쓰입니다. 다른 도구의 로그인 정보를 몰래 가져오지 않습니다.'}
+      isOpen={isOpen}
+      onClose={onClose}
+      onSubmit={async () => {
+        const native = runner === 'native' ? {base_url: baseUrl || null, key_env: keyEnv || null, price_in: priceIn, price_out: priceOut, daily_tokens: dailyTokens, daily_budget_usd: dailyUsd} : {};
+        const body = {name, config_dir: configDir || null, command: command || null, identity: identity || null, note: note || null, ...native};
+        onSaved(account ? await api('PATCH', `/api/accounts/${account.id}`, body) : await api('POST', '/api/accounts', {...body, runner, ...(runner === 'native' ? {provider} : {})}));
+      }}>
+      <TextInput label="표시 이름" value={name} onChange={setName} isRequired placeholder="예: 개인 Max, 회사 계정" />
+      {!account && <Pick label="실행기" options={RUNNERS.map(r => ({value: r, label: r}))} value={runner} onChange={setRunner} description={RUNNER_HINT[runner ?? 'native']} />}
+      {runner === 'native' && !account && (
+        <Pick label="공급자" options={[{value: 'anthropic', label: 'Anthropic (Claude API)'}, {value: 'openai', label: 'OpenAI 호환 (OpenAI · Ollama · OpenRouter · LM Studio)'}]} value={provider} onChange={setProvider} />
+      )}
+      {runner === 'native' && (
+        <TextInput
+          label="API 주소"
+          isOptional={provider === 'anthropic'}
+          value={baseUrl}
+          onChange={setBaseUrl}
+          description={provider === 'anthropic' ? '비워 두면 Anthropic 공식 주소를 씁니다.' : '예: https://api.openai.com/v1 · http://127.0.0.1:11434/v1 (Ollama)'}
+          placeholder={provider === 'anthropic' ? '' : 'http://127.0.0.1:11434/v1'}
+        />
+      )}
+      {runner === 'native' && (
+        <TextInput
+          label="API 키가 든 환경 변수 이름"
+          isOptional
+          value={keyEnv}
+          onChange={setKeyEnv}
+          description={`키 값이 아니라 변수 이름을 넣습니다. Iris는 키를 저장하지 않고, 실행할 때 그 변수에서 읽습니다.${provider === 'anthropic' ? ' 비워 두면 ANTHROPIC_API_KEY 또는 ant auth login 프로필을 씁니다.' : ' 로컬 모델(Ollama)은 비워 둡니다.'}`}
+          placeholder={provider === 'anthropic' ? 'ANTHROPIC_API_KEY' : 'OPENAI_API_KEY'}
+        />
+      )}
+      {(runner === 'claude' || runner === 'codex') && (
+        <TextInput label="CLI 설정 폴더" isOptional value={configDir} onChange={setConfigDir} description="비워 두면 CLI의 기본 로그인을 씁니다." placeholder="예: /Users/me/.claude-work" />
+      )}
+      {runner === 'shell' && <TextInput label="셸 명령" value={command} onChange={setCommand} isRequired placeholder='예: my-agent --prompt-file "$IRIS_PROMPT_FILE"' />}
+      <TextInput label="실제 계정 ID" isOptional value={identity} onChange={setIdentity} description="공급자 쪽 계정 식별자(조직/사용자 ID 등). 같은 계정을 두 번 등록하면 경고하는 데 씁니다." />
+      <TextInput label="메모" isOptional value={note} onChange={setNote} />
+      {runner === 'native' && (
+        <VStack gap={2}>
+          <Text type="label">사용량과 예산</Text>
+          <Text type="supporting" color="secondary">
+            단가를 적으면 비용을 추정해 보여 줍니다(적지 않으면 토큰만 셉니다). 하루 예산을 넘으면 이 계정은 다음 날 0시까지 쉬고, 프로필에 적어 둔 대체 계정이 있으면 그쪽으로 옮깁니다.
+          </Text>
+          <HStack gap={3}>
+            <NumberInput label="입력 단가 ($/100만 토큰)" value={priceIn} onChange={setPriceIn} />
+            <NumberInput label="출력 단가 ($/100만 토큰)" value={priceOut} onChange={setPriceOut} />
+          </HStack>
+          <HStack gap={3}>
+            <NumberInput label="하루 예산 (토큰)" value={dailyTokens} onChange={setDailyTokens} description="입력·출력·캐시를 합친 값" />
+            <NumberInput label="하루 예산 ($)" value={dailyUsd} onChange={setDailyUsd} description="단가를 적었을 때만" />
+          </HStack>
+        </VStack>
+      )}
+    </FormDialog>
+  );
+}
+
+export function AccountsPage() {
+  const accounts = useData<Row[]>('/api/accounts');
+  const [edit, setEdit] = useState<Row | 'new' | null>(null);
+  const [remove, setRemove] = useState<Row | null>(null);
+  const [notice, setNotice] = useState<{account: Row; warnings: string[]} | null>(null);
+  const usage = useData<Row[]>('/api/accounts/usage');
+  const tok = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+  const period = (u: Row, p: Row, runs?: Row) =>
+    u.runner === 'native' ? `${p.calls}회 · ${tok(p.tokens)}${p.cost != null ? ` · $${p.cost.toFixed(2)}` : ''}` : runs ? `실행 ${runs.n}건${runs.cost != null ? ` · $${runs.cost.toFixed(2)}` : ''}` : '-';
+  const usageColumns: TableColumn<Row>[] = [
+    {key: 'name', header: '계정', renderCell: u => <Text weight="semibold">{u.name}</Text>},
+    {key: 'today', header: '오늘', renderCell: u => (
+      <VStack gap={0.5}>
+        <Text>{period(u, u.today, u.cli_runs.today)}</Text>
+        {u.failed_today > 0 && <Text type="supporting" color="secondary">{`실패한 호출 ${u.failed_today}건`}</Text>}
+      </VStack>
+    )},
+    {key: 'week', header: '7일', renderCell: u => period(u, u.week)},
+    {key: 'month', header: '30일', renderCell: u => (
+      <VStack gap={0.5}>
+        <Text>{period(u, u.month, u.cli_runs.month)}</Text>
+        {u.by_purpose.length > 1 && <Text type="supporting" color="secondary">{u.by_purpose.map((p: Row) => `${PURPOSE[p.purpose] ?? p.purpose} ${tok(p.tokens)}`).join(' · ')}</Text>}
+      </VStack>
+    )},
+    {key: 'budget_used', header: '하루 예산', width: pixel(170), renderCell: u =>
+      u.budget_used == null ? <Text color="secondary">없음</Text> : (
+        <HStack gap={2} vAlign="center">
+          <Badge variant={u.budget_used >= 100 ? 'error' : u.budget_used >= 80 ? 'warning' : 'neutral'} label={`${u.budget_used}% 씀`} />
+          <Text type="supporting" color="secondary">{u.daily_tokens != null ? `${tok(u.daily_tokens)} 토큰` : `$${u.daily_budget_usd}`}</Text>
+        </HStack>
+      )},
+    {key: 'limits', header: '공급자가 알려 준 남은 한도', renderCell: u =>
+      u.limits ? (
+        <VStack gap={0.5}>
+          <Text>{[u.limits.requests_remaining != null ? `요청 ${u.limits.requests_remaining}/${u.limits.requests_limit ?? '?'}` : '', u.limits.tokens_remaining != null ? `토큰 ${tok(u.limits.tokens_remaining)}/${u.limits.tokens_limit != null ? tok(u.limits.tokens_limit) : '?'}` : ''].filter(Boolean).join(' · ')}</Text>
+          <Text type="supporting" color="secondary">{`${u.limits.tokens_reset ? `리셋까지 ${u.limits.tokens_reset} · ` : ''}${fmtClock(u.limits.measured_at)} 기준`}</Text>
+        </VStack>
+      ) : <Text color="secondary">알려 주지 않음</Text>},
+  ];
+
+  const columns: TableColumn<Row>[] = [
+    {
+      key: 'name', header: '계정',
+      renderCell: a => (
+        <VStack gap={0.5}>
+          <Text weight="semibold">{a.name}</Text>
+          <Text type="supporting" color="secondary">
+            {a.id}
+            {a.identity ? ` · 실제 ID ${a.identity}` : ''}
+          </Text>
+        </VStack>
+      ),
+    },
+    {key: 'runner', header: '실행기', width: pixel(90)},
+    {key: 'config_dir', header: '로그인 위치', renderCell: a => (a.runner === 'native' ? <Text>{`${a.provider}${a.base_url ? ` · ${a.base_url}` : ''}${a.key_env ? ` · 키: $${a.key_env}` : ''}`}</Text> : a.runner === 'shell' ? <Mono>{a.command}</Mono> : a.config_dir ? <Mono>{a.config_dir}</Mono> : <Text color="secondary">CLI 기본 로그인</Text>)},
+    {
+      key: 'states', header: '상태 — 사유 · 측정 시각 · 해제 조건',
+      renderCell: a =>
+        a.states.length === 0 ? (
+          <Badge variant="success" label="정상" />
+        ) : (
+          <VStack gap={2}>
+            {a.states.map((s: Row) => (
+              <VStack gap={0.5} key={s.model}>
+                <HStack gap={2} vAlign="center">
+                  <Badge variant={ACCOUNT_STATE[s.status]?.variant ?? 'neutral'} label={`${ACCOUNT_STATE[s.status]?.label ?? s.status}${s.model !== '*' ? ` · ${s.model}` : ''}`} />
+                  <Button size="sm" variant="ghost" label="해제" tooltip="이 상태를 정상으로 되돌립니다(기록에 남습니다)" clickAction={async () => { await api('POST', `/api/accounts/${a.id}/clear`, {model: s.model, reason: '사용자가 화면에서 해제함'}); accounts.reload(); }} />
+                </HStack>
+                <Text type="supporting">{s.reason}</Text>
+                <Text type="supporting" color="secondary">
+                  {`측정 ${fmtClock(s.measured_at)} · ${s.set_by} · ${s.release_at ? `${fmtClock(s.release_at)} 이후 시험 호출` : s.status === 'auth_blocked' ? '재로그인 확인 후 해제' : '시험 호출 성공 시 해제'}`}
+                </Text>
+                {s.evidence && (
+                  <Text type="supporting" color="secondary" maxLines={2}>
+                    근거: {s.evidence}
+                  </Text>
+                )}
+              </VStack>
+            ))}
+          </VStack>
+        ),
+    },
+    {key: 'used_by', header: '쓰는 프로필', renderCell: a => (a.used_by.length ? a.used_by.map((u: Row) => `${u.name}${u.as === 'fallback' ? ' (대체)' : ''}`).join(', ') : <Text color="secondary">없음</Text>)},
+    {
+      key: 'id', header: '', width: pixel(150), align: 'end',
+      renderCell: a => (
+        <HStack gap={1} hAlign="end">
+          <Button size="sm" variant="ghost" label="편집" onClick={() => setEdit(a)} />
+          <Button size="sm" variant="ghost" label="삭제" onClick={() => setRemove(a)} />
+        </HStack>
+      ),
+    },
+  ];
+
+  return (
+    <Page
+      title="계정"
+      description="모델을 부를 자격증명의 위치를 등록합니다. Iris는 API 키나 토큰을 저장하지 않습니다 — 키는 환경 변수에서 읽고, CLI 로그인은 각 CLI가 단독으로 관리합니다."
+      error={accounts.error}
+      actions={<Button label="계정 추가" variant="primary" onClick={() => setEdit('new')} />}>
+      {notice && (
+        <Banner status={notice.warnings.length ? 'warning' : 'success'} title={`계정 “${notice.account.name}” 저장됨`} isDismissable onDismiss={() => setNotice(null)} collapsible={false}>
+          <VStack gap={1}>
+            {notice.warnings.map(w => (
+              <Text key={w}>주의: {w}</Text>
+            ))}
+            {loginHint(notice.account) && (
+              <Text>
+                로그인은 터미널에서 직접 합니다: <Mono>{loginHint(notice.account)}</Mono>
+              </Text>
+            )}
+          </VStack>
+        </Banner>
+      )}
+      <Table
+        data={accounts.data ?? []}
+        columns={columns}
+        idKey="id"
+        verticalAlign="top"
+        emptyState={<EmptyState title="계정이 없습니다" description="작업자가 쓸 로그인을 추가하세요. fake 실행기는 계정 없이도 됩니다." actions={<Button label="계정 추가" variant="primary" onClick={() => setEdit('new')} />} />}
+      />
+      <Block title="사용량" hint="모든 모델 호출(대화·요약·회고·검색·위임·검토)을 계정별로 셉니다. 토큰은 입력·출력·캐시를 합친 값이고, 비용은 계정에 적은 단가로 셈한 추정입니다.">
+        <Table data={usage.data ?? []} columns={usageColumns} idKey="id" verticalAlign="top" emptyState={<EmptyState title="아직 사용 기록이 없습니다" isCompact />} />
+      </Block>
+      {edit && (
+        <AccountDialog
+          key={edit === 'new' ? 'new' : edit.id}
+          account={edit === 'new' ? null : edit}
+          isOpen
+          onClose={() => setEdit(null)}
+          onSaved={r => {
+            setNotice({account: r.account, warnings: r.warnings ?? []});
+            accounts.reload();
+          }}
+        />
+      )}
+      <FormDialog
+        title={`계정 “${remove?.name}” 삭제`}
+        subtitle="실제로 삭제합니다. 숨김 상태로 남지 않으며, 다른 계정을 추가해도 되살아나지 않습니다. CLI의 로그인 자체는 건드리지 않습니다."
+        isOpen={Boolean(remove)}
+        onClose={() => setRemove(null)}
+        submitLabel="삭제"
+        isDestructive
+        onSubmit={async () => {
+          await api('DELETE', `/api/accounts/${remove!.id}`);
+          accounts.reload();
+        }}>
+        {remove?.used_by.length ? <Banner status="warning" title={`이 계정을 쓰는 프로필: ${remove.used_by.map((u: Row) => u.name).join(', ')}`} description="먼저 프로필의 계정을 바꿔야 삭제할 수 있습니다." /> : <Text>이 계정을 쓰는 프로필이 없습니다.</Text>}
+      </FormDialog>
+    </Page>
+  );
+}

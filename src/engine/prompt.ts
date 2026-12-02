@@ -1,0 +1,87 @@
+import type { Row } from '../core/db.ts';
+
+const SCOPE_LABEL: Record<string, string> = { global: '공통', profile: '프로필', project: '프로젝트', project_profile: '프로젝트×프로필' };
+
+export function buildWorkPrompt(o: { task: Row; project: Row; profile: Row; lessons: Row[]; comments: Row[]; isGit: boolean }): string {
+  const { task, project, profile } = o;
+  const parts: string[] = [];
+  if (profile.instructions) parts.push(profile.instructions.trim());
+  parts.push(`# 작업 ${task.id}: ${task.title}`);
+  if (task.body) parts.push(task.body.replace(/<fake>[\s\S]*?<\/fake>/g, '').trim());
+
+  const rules: string[] = [];
+  if (o.isGit) {
+    rules.push(`지금 폴더는 이 작업 전용 worktree다(브랜치 ${task.branch}, 기준 ${project.base_branch}). 이 폴더 안에서만 고친다.`);
+    rules.push('git push, PR 만들기 같은 외부 공개 동작은 하지 않는다(차단돼 있다). 반영은 시스템이 검증을 통과한 뒤에 한다.');
+    rules.push('커밋은 하지 않아도 된다. 끝나면 시스템이 변경을 커밋한다.');
+  } else {
+    rules.push(`작업 폴더는 ${project.path} 이다.`);
+  }
+  if (project.verify.length) rules.push(`완료 판정은 네 보고가 아니라 시스템이 직접 돌리는 검증 명령의 결과로 한다: ${project.verify.map((c: string) => `\`${c}\``).join(', ')}`);
+  if (project.protected.length) rules.push(`보호 경로(${project.protected.join(', ')})를 바꾸면 사용자 승인이 필요하다. 검증을 통과시키려고 테스트를 고치거나 끄지 않는다.`);
+  rules.push('요청 범위 밖은 건드리지 않는다. 마지막 메시지에 무엇을 왜 바꿨는지 짧게 적는다.');
+  parts.push(`## 작업 규칙\n${rules.map((r) => `- ${r}`).join('\n')}`);
+
+  if (o.lessons.length) parts.push(`## 지침 (이전 작업에서 배운 것)\n${o.lessons.map((l) => `- [${SCOPE_LABEL[l.scope]}] ${l.text}`).join('\n')}`);
+  if (task.feedback) parts.push(`## 이전 시도에서 돌아온 것 (${task.attempt + 1}번째 시도)\n이 폴더에는 이전 시도의 변경이 그대로 있다. 아래 문제를 고쳐라.\n\n${task.feedback}`);
+  if (o.comments.length) parts.push(`## 사용자 추가 지시\n${o.comments.map((c) => `- ${c.body}`).join('\n')}`);
+  return parts.join('\n\n');
+}
+
+export function buildReviewPrompt(o: { task: Row; project: Row; reviewer: Row; diff: string; stat: string; open: Row[]; round: number; evidence: Row[] }): string {
+  const { task } = o;
+  const parts: string[] = [];
+  if (o.reviewer.instructions) parts.push(o.reviewer.instructions.trim());
+  parts.push(
+    `# 독립 리뷰 — 작업 ${task.id} (${o.round}회차)\n너는 이 변경을 만든 작업자와 다른 리뷰어다. 지금 폴더(읽기 전용으로 다룬다)에 변경이 적용돼 있다. 파일을 고치지 않는다.`,
+  );
+  parts.push(`## 작업 요청\n**${task.title}**\n\n${(task.body ?? '').replace(/<fake>[\s\S]*?<\/fake>/g, '').trim()}`);
+  if (o.evidence.length) parts.push(`## 시스템이 수집한 검증 결과\n${o.evidence.map((e) => `- \`${e.command}\` → ${e.passed ? '통과' : '실패'} (종료 코드 ${e.exit_code})`).join('\n')}`);
+  parts.push(`## 변경 요약\n\`\`\`\n${o.stat}\n\`\`\``);
+  parts.push(`## 변경 내용 (기준 ${o.project.base_branch} 대비)\n\`\`\`diff\n${o.diff}\n\`\`\``);
+  if (o.open.length) {
+    parts.push(
+      `## 이전 회차의 막는 결함 — 먼저 해결 여부를 판정한다\n${o.open.map((f) => `- [${f.id}] ${f.text}`).join('\n')}\n\n해결된 것은 "resolved"에 id를 넣고, 아직 남은 것은 넣지 않는다(다시 적지 않아도 열린 채로 남는다).`,
+    );
+  }
+  parts.push(
+    [
+      '## 판정 기준',
+      '- **막는 결함(blocking)**: 요청과 다르게 동작함, 버그·회귀, 테스트를 무력화함, 보안·데이터 손실 위험. 이것만 반영을 막는다.',
+      '- **권고(advisory)**: 취향, 범위 밖 개선, 사소한 정리. 반영을 막지 않는다.',
+      '- 2회차부터는 이전 막는 결함의 해결 여부를 먼저 본다. 새 막는 결함은 수정으로 새로 생겼거나 중대한 것만 더한다.',
+      '',
+      '## 출력',
+      '설명 뒤에, 마지막에 아래 형식의 JSON 코드 블록 하나를 반드시 붙인다.',
+      '```json',
+      '{"verdict": "pass" | "block", "resolved": ["<이전 결함 id>"], "blocking": ["<결함 설명>"], "advisory": ["<권고>"]}',
+      '```',
+    ].join('\n'),
+  );
+  return parts.join('\n\n');
+}
+
+export interface Verdict {
+  verdict: 'pass' | 'block';
+  resolved: string[];
+  blocking: string[];
+  advisory: string[];
+}
+
+/** 리뷰어 출력에서 판정 JSON을 꺼낸다. 형식이 틀리면 null(추측하지 않는다). */
+export function parseVerdict(text: string): Verdict | null {
+  const candidates: string[] = [];
+  for (const m of text.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)) candidates.push(m[1]!);
+  const brace = text.lastIndexOf('{"verdict"');
+  if (brace >= 0) candidates.push(text.slice(brace));
+  for (const c of candidates.reverse()) {
+    try {
+      const j = JSON.parse(c.trim());
+      if (j && (j.verdict === 'pass' || j.verdict === 'block')) {
+        const list = (v: unknown) => (Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? x : (x?.text ?? JSON.stringify(x)))).filter(Boolean) : []);
+        return { verdict: j.verdict, resolved: list(j.resolved), blocking: list(j.blocking), advisory: list(j.advisory) };
+      }
+    } catch {}
+  }
+  return null;
+}

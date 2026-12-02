@@ -1,0 +1,692 @@
+// 엔진: 큐에서 작업을 꺼내 작업 → 검증 → 리뷰 → 반영 단계를 돌린다.
+// 진행은 대화 턴이 아니라 저장된 단계(체크포인트)에 묶인다(X7). 완료는 시스템이 모은 증거로만 판정한다(X6).
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import type { Db, Row } from '../core/db.ts';
+import { IrisError, matchAny, now, tail, fmtTime } from '../core/util.ts';
+import { emit } from '../core/events.ts';
+import { getProject, inflateProfile, setAccountState } from '../core/config.ts';
+import { pickAccount, recordMove, markLimited, markAuthBlocked, clearProbes, waitText, type Route } from '../core/routing.ts';
+import {
+  getTask, transition, setTaskFields, startRun, finishRun, addEvidence, openBlockingFindings, askUser, lessonsFor,
+  type Stage, type TaskStatus, type InboxOption,
+} from '../core/tasks.ts';
+import { fireDueSchedules } from '../core/schedules.ts';
+import { getSettings, readEngineLock, writeEngineLock, appVersion, LOCK_STALE_MS } from '../core/settings.ts';
+import { newId } from '../core/util.ts';
+import { sh, pidAlive } from './exec.ts';
+import * as g from './git.ts';
+import { ensureShims, workerEnv } from './guard.ts';
+import { notify } from './notify.ts';
+import { buildWorkPrompt, buildReviewPrompt, parseVerdict } from './prompt.ts';
+import type { Runner, RunResult } from './runners/types.ts';
+import { claudeRunner } from './runners/claude.ts';
+import { codexRunner } from './runners/codex.ts';
+import { shellRunner } from './runners/shell.ts';
+import { fakeRunner } from './runners/fake.ts';
+import { nativeRunner } from './runners/native.ts';
+import { SessionRunner, routedCall } from '../agent/runner.ts';
+import { reflectSession } from '../agent/loop.ts';
+import { recoverProcs, stopProcs } from '../agent/procs.ts';
+import { addJournal, hasSignal, learnFromFailure, noteRecurrence, type Signals } from '../core/learning.ts';
+import { getSession } from '../core/sessions.ts';
+
+export interface EngineOptions {
+  tickMs?: number;
+  runners?: Record<string, Runner>;
+}
+
+const OPT_CANCEL: InboxOption = { id: 'cancel', label: '작업 취소', effect: '작업을 취소하고 작업 폴더와 브랜치를 지웁니다.' };
+const OPT_REWORK: InboxOption = { id: 'rework', label: '다시 작업', effect: '적은 메모를 지시로 붙여 작업자에게 다시 맡깁니다.' };
+
+
+export class Engine {
+  db: Db;
+  home: string;
+  owner = `${process.pid}:${randomBytes(4).toString('hex')}`;
+  active = new Map<string, AbortController>();
+  private promises = new Set<Promise<void>>();
+  private runners: Record<string, Runner>;
+  private timer: NodeJS.Timeout | null = null;
+  private ticking = false;
+  private stopping = false;
+  private started = 0;
+  private tickMs: number;
+  private chains = new Map<string, Promise<unknown>>();
+  /** 대화 세션의 턴을 돌리는 실행기. 큐 작업과 같은 엔진 틱에서 움직인다. */
+  sessions: SessionRunner;
+
+  constructor(db: Db, opts: EngineOptions = {}) {
+    this.db = db;
+    this.home = db.home;
+    this.tickMs = opts.tickMs ?? 1000;
+    this.runners = { native: nativeRunner(db), claude: claudeRunner, codex: codexRunner, shell: shellRunner, fake: fakeRunner, ...(opts.runners ?? {}) };
+    this.sessions = new SessionRunner(db, { owner: this.owner });
+  }
+
+  // ───────────────────────── 수명 ─────────────────────────
+
+  /** 엔진은 데이터 홈마다 하나만 돈다. 여러 디스패처가 같은 큐를 집으면 중복 실행이 난다. */
+  start(): void {
+    this.db.tx(() => {
+      const lock = readEngineLock(this.db);
+      if (lock && lock.owner !== this.owner && now() - lock.heartbeat < LOCK_STALE_MS && pidAlive(lock.pid))
+        throw new IrisError('engine_running', `이미 다른 엔진이 돌고 있습니다(pid ${lock.pid}). 하나만 실행하세요.`, 409);
+      this.started = now();
+      this.heartbeat();
+    });
+    ensureShims(this.home);
+    this.recover();
+    this.sessions.recover();
+    recoverProcs(this.db);
+    emit(this.db, { type: 'engine.started', actor: 'engine', message: `엔진 시작 (pid ${process.pid}, 버전 ${appVersion()})`, data: {} });
+    this.stopping = false;
+    const loop = async () => {
+      await this.tick();
+      if (!this.stopping) this.timer = setTimeout(loop, this.tickMs);
+    };
+    this.timer = setTimeout(loop, 0);
+  }
+
+  async stop(): Promise<void> {
+    this.stopping = true;
+    if (this.timer) clearTimeout(this.timer);
+    for (const ac of this.active.values()) ac.abort();
+    await Promise.allSettled([...this.promises]);
+    await this.sessions.stop();
+    stopProcs(this.db, null);
+    const lock = readEngineLock(this.db);
+    if (lock?.owner === this.owner) writeEngineLock(this.db, null);
+    emit(this.db, { type: 'engine.stopped', actor: 'engine', message: '엔진 종료', data: {} });
+  }
+
+  /** 큐가 빌 때까지 기다린다(시험·일회 실행용). */
+  async drain(timeoutMs = 60_000): Promise<void> {
+    const end = Date.now() + timeoutMs;
+    for (;;) {
+      await this.tick();
+      const busy = this.db.get<{ n: number }>("SELECT count(*) AS n FROM tasks WHERE status IN ('queued','running')")!.n;
+      if (!busy && this.active.size === 0 && this.sessions.idle()) return;
+      if (Date.now() > end) throw new Error('drain 시간 초과');
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  }
+
+  private heartbeat(): void {
+    writeEngineLock(this.db, { owner: this.owner, pid: process.pid, heartbeat: now(), started_at: this.started, version: appVersion(), active: [...this.active.keys()] });
+  }
+
+  /** 재시작 복구: 끊긴 실행은 "중단됨"으로 적고, 작업은 같은 단계부터 다시 큐에 넣는다(H-14). */
+  private recover(): void {
+    for (const run of this.db.all("SELECT * FROM runs WHERE status = 'running'")) {
+      if (run.pid && run.pid !== process.pid && pidAlive(run.pid) && sameProcess(run.pid, run.started_at)) {
+        try {
+          process.kill(-run.pid, 'SIGTERM');
+        } catch {}
+      }
+      finishRun(this.db, run.id, { status: 'interrupted', summary: '엔진이 꺼지면서 끊김. 결과를 알 수 없음' });
+    }
+    for (const t of this.db.all("SELECT id, stage FROM tasks WHERE status = 'running'")) {
+      transition(this.db, t.id, { status: 'queued', reason: `엔진 재시작: ${t.stage} 단계가 끊겨 같은 단계부터 다시 실행`, actor: 'engine' });
+    }
+  }
+
+  // ───────────────────────── 틱 ─────────────────────────
+
+  async tick(): Promise<void> {
+    if (this.ticking) return;
+    this.ticking = true;
+    try {
+      const lock = readEngineLock(this.db);
+      if (lock && lock.owner !== this.owner && this.started) {
+        // 다른 엔진이 잠금을 가져갔다. 겹쳐 돌지 않도록 멈춘다.
+        this.stopping = true;
+        for (const ac of this.active.values()) ac.abort();
+        return;
+      }
+      if (!this.started) this.started = now();
+      this.heartbeat();
+
+      // 밖에서(CLI·웹) 취소된 작업의 프로세스를 멈춘다. DB가 정본이다.
+      for (const [id, ac] of this.active) {
+        const s = this.db.get<{ status: string }>('SELECT status FROM tasks WHERE id = ?', id)?.status;
+        if (s !== 'running') ac.abort();
+      }
+      this.cleanupWorkspaces();
+      this.releaseAccounts();
+      this.releaseWaiting();
+      fireDueSchedules(this.db);
+      if (!this.stopping) this.sessions.tick();
+
+      const slots = getSettings(this.db).max_parallel - this.active.size;
+      if (slots > 0 && !this.stopping) {
+        for (const row of this.db.all("SELECT id FROM tasks WHERE status = 'queued' ORDER BY priority DESC, created_at ASC LIMIT ?", slots)) {
+          if (this.active.has(row.id)) continue;
+          if (!this.claim(row.id)) continue;
+          const ac = new AbortController();
+          this.active.set(row.id, ac);
+          const p = this.process(row.id, ac).finally(() => {
+            this.active.delete(row.id);
+            this.promises.delete(p);
+          });
+          this.promises.add(p);
+        }
+      }
+    } finally {
+      this.ticking = false;
+    }
+  }
+
+  private claim(id: string): boolean {
+    const t = getTask(this.db, id);
+    return transition(this.db, id, { status: 'running', reason: `${STAGE_LABEL[t.stage as Stage]} 단계 시작`, actor: 'engine', from: ['queued'] });
+  }
+
+  /** 한도 해제 시각이 지난 계정은 "시험" 상태가 된다. 시험 호출은 한 번에 하나만 나간다(H-11). */
+  private releaseAccounts(): void {
+    for (const s of this.db.all("SELECT * FROM account_states WHERE status = 'limited' AND release_at IS NOT NULL AND release_at <= ?", now())) {
+      setAccountState(this.db, s.account_id, s.model, { status: 'probe', reason: `해제 시각(${fmtTime(s.release_at)})이 지나 시험 호출 1건을 허용. 이전 사유: ${s.reason}`, evidence: s.evidence }, 'engine');
+    }
+  }
+
+  private releaseWaiting(): void {
+    const probed = new Set<string>();
+    for (const t of this.db.all("SELECT * FROM tasks WHERE status = 'waiting' ORDER BY priority DESC, created_at ASC")) {
+      const profileId = t.stage === 'review' ? this.db.get('SELECT reviewer_profile_id AS id FROM projects WHERE id = ?', t.project_id)?.id : t.profile_id;
+      const profile = profileId ? this.profile(profileId) : null;
+      if (!profile) {
+        transition(this.db, t.id, { status: 'queued', reason: '프로필 구성이 바뀌어 다시 확인', actor: 'engine', from: ['waiting'] });
+        continue;
+      }
+      const route = this.route(profile, t.model ?? profile.model, probed);
+      if ('wait' in route) {
+        if (route.wait.until !== t.wait_until) setTaskFields(this.db, t.id, { wait_until: route.wait.until });
+        continue;
+      }
+      if (route.account) probed.add(route.account.id);
+      transition(this.db, t.id, { status: 'queued', reason: `계정 ${route.account?.name ?? '기본 로그인'} 사용 가능 → 이어서 실행`, actor: 'engine', from: ['waiting'] });
+    }
+  }
+
+  private cleanupWorkspaces(): void {
+    for (const t of this.db.all("SELECT t.id, t.worktree, t.branch, t.status, t.merged_sha, p.path, p.merge_policy FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.status IN ('done','cancelled') AND t.worktree IS NOT NULL")) {
+      if (this.active.has(t.id)) continue;
+      // 반영된 브랜치와 취소된 브랜치는 지운다. 정책이 none이라 남긴 브랜치는 둔다.
+      const dropBranch = t.status === 'cancelled' || Boolean(t.merged_sha) || t.merge_policy !== 'none';
+      g.removeWorktree(t.path, t.worktree, dropBranch ? t.branch : null);
+      setTaskFields(this.db, t.id, { worktree: null });
+    }
+  }
+
+  // ───────────────────────── 작업 진행 ─────────────────────────
+
+  private async process(id: string, ac: AbortController): Promise<void> {
+    for (;;) {
+      const t = getTask(this.db, id);
+      if (t.status !== 'running') return;
+      const project = getProject(this.db, t.project_id)!;
+      try {
+        if (t.stage === 'work') await this.stageWork(t, project, ac.signal);
+        else if (t.stage === 'verify') await this.stageVerify(t, project, ac.signal);
+        else if (t.stage === 'review') await this.stageReview(t, project, ac.signal);
+        else await this.stageMerge(t, project);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        this.ask(getTask(this.db, id), project, {
+          kind: 'config_error', title: `${STAGE_LABEL[t.stage as Stage]} 단계에서 오류`, reason: `오류로 멈춤: ${msg.slice(0, 200)}`,
+          body: `${msg}\n\n원인을 고친 뒤 "다시 시도"를 고르세요.`,
+          options: [{ id: 'retry', label: '다시 시도', effect: '같은 단계를 다시 실행합니다.' }, OPT_CANCEL],
+        });
+        return;
+      }
+      const after = getTask(this.db, id);
+      if (after.status === 'running') {
+        // 단계가 상태를 정하지 않고 끝났다. 취소·종료로 끊긴 경우다.
+        if (this.stopping) transition(this.db, id, { status: 'queued', reason: '엔진 종료로 중단됨. 다음 시작 때 같은 단계부터 실행', actor: 'engine', from: ['running'] });
+        else transition(this.db, id, { status: 'queued', reason: '단계가 끊겨 다시 실행', actor: 'engine', from: ['running'] });
+        return;
+      }
+      if (after.status !== 'queued' || this.stopping || ac.signal.aborted) return;
+      if (!this.claim(id)) return;
+    }
+  }
+
+  private profile(id: string): Row | null {
+    const p = this.db.get('SELECT * FROM profiles WHERE id = ?', id);
+    return p ? inflateProfile(p) : null;
+  }
+
+  private to(t: Row, status: TaskStatus, stage: Stage, reason: string, set?: Row, flags?: Row): boolean {
+    return transition(this.db, t.id, { status, stage, reason, actor: 'engine', from: ['running'], set, flags });
+  }
+
+  private ask(t: Row, project: Row, a: { kind: string; title: string; body: string; options: InboxOption[]; reason: string }): void {
+    if (getTask(this.db, t.id).status !== 'running') return;
+    askUser(this.db, t, a);
+    void notify(this.db, project, t, `**[확인 필요]** ${project.name} · ${t.title} (${t.id})\n${a.title}\n${a.reason}`);
+  }
+
+  /** 시도 실패: 상한 안이면 피드백을 붙여 다시 작업, 넘으면 사용자 결정으로 넘긴다. 자동 완료는 없다. */
+  private failAttempt(t: Row, project: Row, reason: string, feedback: string): void {
+    const attempt = t.attempt + 1;
+    if (attempt >= project.max_attempts) {
+      setTaskFields(this.db, t.id, { attempt, feedback });
+      this.ask(t, project, {
+        kind: 'attempts_exhausted', title: `${attempt}번 시도했지만 통과하지 못함`, reason: `시도 상한(${project.max_attempts}) 도달: ${reason}`,
+        body: `마지막 실패:\n\n${feedback}`,
+        options: [{ id: 'retry', label: '다시 시도', effect: `시도 횟수를 0으로 되돌리고 다시 맡깁니다(최대 ${project.max_attempts}번). 메모는 지시로 전달됩니다.` }, OPT_CANCEL],
+      });
+    } else {
+      this.to(t, 'queued', 'work', `${reason} → 다시 작업 (${attempt + 1}/${project.max_attempts}번째 시도)`, { attempt, feedback });
+    }
+  }
+
+  // ───────────────────────── 계정 선택 ─────────────────────────
+
+  /**
+   * 이 실행이 쓸 계정을 정한다. 모든 호출 경로(작업·리뷰)가 이 한 곳을 지난다(H-07).
+   * 기본 계정이 막혔으면 프로필에 명시된 대체 계정으로만 옮기고, 옮긴 사실을 기록한다.
+   */
+  private route(profile: Row, model: string | null, reserved = new Set<string>()): Route {
+    return pickAccount(this.db, profile, model, reserved);
+  }
+
+  private acquire(t: Row, profile: Row, model: string | null): { account: Row | null; requested: Row | null } | null {
+    const route = this.route(profile, model);
+    if ('wait' in route) {
+      this.to(t, 'waiting', t.stage, waitText(route.wait), { wait_until: route.wait.until });
+      return null;
+    }
+    recordMove(this.db, route, { task_id: t.id, project_id: t.project_id });
+    return { account: route.account, requested: route.requested };
+  }
+
+  /** 한도·인증 실패를 계정 단위 공유 상태로 올린다. 이 계정을 쓰는 모든 작업이 같은 판단을 따른다(X5). */
+  private accountFailure(t: Row, account: Row | null, model: string | null, res: RunResult): void {
+    const detail = res.failureDetail ?? '';
+    const who = `작업 ${t.id} 실행 중`;
+    if (res.failureClass === 'rate_limit') {
+      if (account) {
+        markLimited(this.db, account, model, detail, res.releaseAt, who);
+        this.to(t, 'queued', t.stage, `계정 ${account.name} 한도 도달 → 계정 다시 고름`);
+      } else {
+        const until = res.releaseAt && res.releaseAt > now() ? res.releaseAt : now() + getSettings(this.db).limit_wait_min * 60_000;
+        this.to(t, 'waiting', t.stage, `대기(한도): 기본 로그인이 한도에 도달 · ${fmtTime(until)} 이후 자동 재개`, { wait_until: until });
+      }
+    } else if (account) {
+      markAuthBlocked(this.db, account, detail, who);
+      this.to(t, 'queued', t.stage, `계정 ${account.name} 인증 실패 → 계정 다시 고름`);
+    } else {
+      this.ask(t, getProject(this.db, t.project_id)!, {
+        kind: 'config_error', title: '기본 로그인 인증 실패', reason: '인증 실패로 멈춤', body: `${detail.slice(0, 500)}\n\nCLI에 다시 로그인한 뒤 "다시 시도"를 고르세요.`,
+        options: [{ id: 'retry', label: '다시 시도', effect: '같은 단계를 다시 실행합니다.' }, OPT_CANCEL],
+      });
+    }
+  }
+
+  // ───────────────────────── 단계: 작업 ─────────────────────────
+
+  private workspace(t: Row, project: Row): string {
+    if (project.kind !== 'git') return project.path;
+    const branch = t.branch ?? `iris/${t.id}`;
+    const path = t.worktree ?? join(this.home, 'worktrees', t.id);
+    const baseTip = g.revParse(project.path, `refs/heads/${project.base_branch}`);
+    if (!baseTip) throw new Error(`기준 브랜치 ${project.base_branch}를 찾을 수 없습니다(${project.path}).`);
+    const r = g.ensureWorktree(project.path, path, branch, project.base_branch);
+    if (!r.ok) throw new Error(`작업 폴더(worktree)를 만들지 못했습니다: ${r.err}`);
+    if (t.branch !== branch || t.worktree !== path || !t.base_sha) setTaskFields(this.db, t.id, { branch, worktree: path, base_sha: t.base_sha ?? baseTip });
+    t.branch = branch;
+    t.worktree = path;
+    return path;
+  }
+
+  private async runAgent(t: Row, project: Row, profile: Row, mode: 'work' | 'review', cwd: string, prompt: string, signal: AbortSignal): Promise<{ res: RunResult; account: Row | null } | null> {
+    const model = (mode === 'work' ? t.model : null) ?? profile.model ?? null;
+    const got = this.acquire(t, profile, model);
+    if (!got) return null;
+    const runner = this.runners[profile.runner];
+    if (!runner) throw new Error(`알 수 없는 실행기: ${profile.runner}`);
+    const seq = this.db.get<{ n: number }>('SELECT count(*) AS n FROM runs WHERE task_id = ? AND stage = ?', t.id, mode)!.n + 1;
+    const logDir = join(this.home, 'logs', t.id);
+    mkdirSync(logDir, { recursive: true });
+    const logPath = join(logDir, `${mode}-${seq}.log`);
+    const runId = startRun(this.db, { task_id: t.id, stage: mode, attempt: seq, profile_id: profile.id, account_requested: got.requested?.id ?? null, account_used: got.account?.id ?? null, model, log_path: logPath });
+    emit(this.db, { type: 'run.started', actor: 'engine', task_id: t.id, project_id: t.project_id, message: `${mode === 'work' ? '작업자' : '리뷰어'} ${profile.name} 실행 (${profile.runner}${model ? ` · ${model}` : ''}${got.account ? ` · 계정 ${got.account.name}` : ''})`, data: { run_id: runId } });
+    let res: RunResult;
+    try {
+      res = await runner.run({
+        mode, cwd, prompt, model, account: got.account, profile, task: t, logPath, signal, seq,
+        env: workerEnv(this.home, project.kind === 'git' ? project.path : null),
+        timeoutMs: project.stage_timeout_min * 60_000,
+        onSpawn: (pid) => this.db.run('UPDATE runs SET pid = ? WHERE id = ?', pid, runId),
+      });
+    } catch (e) {
+      res = { ok: false, exitCode: null, finalText: '', failureClass: 'error', failureDetail: `실행기 오류: ${(e as Error).message}` };
+    }
+    const interrupted = res.failureClass === 'cancelled' && this.stopping;
+    finishRun(this.db, runId, {
+      status: res.ok ? 'ok' : interrupted ? 'interrupted' : res.failureClass === 'cancelled' ? 'cancelled' : 'failed',
+      exit_code: res.exitCode, failure_class: res.failureClass ?? null, summary: (res.ok ? res.finalText : res.failureDetail ?? '').slice(0, 2000), cost_usd: res.costUsd ?? null,
+    });
+    if (res.ok) clearProbes(this.db, got.account, `작업 ${t.id}`);
+    if (res.failureClass === 'cancelled') return null;
+    if (res.failureClass === 'rate_limit' || res.failureClass === 'auth') {
+      this.accountFailure(t, got.account, model, res);
+      return null;
+    }
+    return { res, account: got.account };
+  }
+
+  private async stageWork(t: Row, project: Row, signal: AbortSignal): Promise<void> {
+    const profile = this.profile(t.profile_id);
+    if (!profile) throw new Error('담당 프로필이 삭제됐습니다.');
+    const cwd = this.workspace(t, project);
+    const comments = this.db.all('SELECT * FROM comments WHERE task_id = ? AND consumed_at IS NULL ORDER BY created_at', t.id);
+    // native 작업자는 교훈을 시스템 프롬프트로 받는다(적용 기록도 거기서 남는다). 바깥 CLI 작업자에게는 지시문에 붙인다.
+    const prompt = buildWorkPrompt({ task: t, project, profile, lessons: profile.runner === 'native' ? [] : lessonsFor(this.db, project.id, profile.id), comments, isGit: project.kind === 'git' });
+    const out = await this.runAgent(t, project, profile, 'work', cwd, prompt, signal);
+    if (!out) return;
+    const { res } = out;
+    if (comments.length) this.db.run(`UPDATE comments SET consumed_at = ? WHERE id IN (${comments.map(() => '?').join(',')})`, now(), ...comments.map((c) => c.id));
+    if (!res.ok) {
+      if (project.kind === 'git') g.commitAll(cwd, `iris: ${t.title} (${t.id}, 실패한 시도의 중간 상태)`);
+      this.failAttempt(t, project, `작업자 실행 실패(${res.failureClass})`, `작업자 실행이 실패했습니다: ${res.failureDetail ?? ''}`);
+      return;
+    }
+    const set: Row = { result: res.finalText.slice(0, 20_000), feedback: null };
+    if (project.kind === 'git') {
+      g.commitAll(cwd, `iris: ${t.title} (${t.id})`);
+      set.head_sha = g.revParse(cwd, 'HEAD');
+    }
+    this.to(t, 'queued', 'verify', '작업자 실행 끝 → 시스템 검증', set);
+  }
+
+  // ───────────────────────── 단계: 검증 ─────────────────────────
+
+  private async stageVerify(t: Row, project: Row, signal: AbortSignal): Promise<void> {
+    const isGit = project.kind === 'git';
+    const cwd = this.workspace(t, project);
+    let head: string | null = null;
+    let baseTip: string | null = null;
+    if (isGit) {
+      g.commitAll(cwd, `iris: ${t.title} (${t.id})`);
+      baseTip = g.revParse(project.path, `refs/heads/${project.base_branch}`)!;
+      head = g.revParse(cwd, 'HEAD')!;
+      if (!g.isAncestor(cwd, baseTip, head)) {
+        // 기준 브랜치가 앞서 갔다. 최신 기준 위로 다시 올린 뒤에 검증한다.
+        const r = g.git(cwd, ['rebase', project.base_branch]);
+        if (!r.ok) {
+          const conflicts = g.git(cwd, ['diff', '--name-only', '--diff-filter=U']).out;
+          g.git(cwd, ['rebase', '--abort']);
+          addEvidence(this.db, { task_id: t.id, project_id: project.id, kind: 'rebase', command: `git rebase ${project.base_branch}`, cwd, revision: head, exit_code: r.code, passed: false, note: `충돌: ${conflicts || r.err.slice(0, 300)}` });
+          this.failAttempt(t, project, '기준 브랜치와 충돌', `최신 ${project.base_branch} 위로 올리다가 충돌이 났습니다. \`git rebase ${project.base_branch}\`를 직접 실행해 충돌을 풀어라.\n충돌 파일:\n${conflicts || r.err}`);
+          return;
+        }
+        head = g.revParse(cwd, 'HEAD')!;
+        addEvidence(this.db, { task_id: t.id, project_id: project.id, kind: 'rebase', command: `git rebase ${project.base_branch}`, cwd, revision: head, exit_code: 0, passed: true, note: `기준 ${baseTip.slice(0, 8)} 위로 다시 올림` });
+      }
+      setTaskFields(this.db, t.id, { head_sha: head, base_sha: baseTip });
+      t.head_sha = head;
+      const files = g.changedFiles(cwd, baseTip, head);
+      if (!files.length) {
+        if (t.kind === 'change') this.failAttempt(t, project, '변경 사항 없음', '작업을 마쳤다고 했지만 기준 브랜치와 달라진 파일이 없습니다. 요청한 변경을 실제로 만들어라.');
+        else this.to(t, 'queued', 'merge', '변경 없음(보고 작업) → 마무리');
+        return;
+      }
+      // 보호 경로(테스트 등)를 바꿨으면 사용자 승인 없이는 넘어가지 않는다(H-17).
+      const hits = files.filter((f) => matchAny(project.protected, f));
+      if (hits.length && t.flags.protected_ok_sha !== head) {
+        this.ask(t, project, {
+          kind: 'protected_paths', title: `보호 경로 ${hits.length}개를 바꿈`, reason: `보호 경로 변경 승인 대기: ${hits.slice(0, 3).join(', ')}${hits.length > 3 ? ' 외' : ''}`,
+          body: `작업자가 보호 경로의 파일을 바꿨습니다. 검증을 통과시키려고 테스트를 고친 것은 아닌지 확인하세요.\n\n${hits.map((h) => `- ${h}`).join('\n')}\n\n변경 요약:\n${g.diffStat(cwd, baseTip, head)}`,
+          options: [{ id: 'approve', label: '변경 승인', effect: '이 커밋의 보호 경로 변경을 받아들이고 검증을 이어갑니다.' }, OPT_REWORK, OPT_CANCEL],
+        });
+        return;
+      }
+    }
+
+    const env = workerEnv(this.home, isGit ? project.path : null);
+    const dir = join(this.home, 'evidence', t.id);
+    let n = this.db.get<{ n: number }>('SELECT count(*) AS n FROM evidence WHERE task_id = ?', t.id)!.n;
+    for (const cmd of project.verify as string[]) {
+      const outPath = join(dir, `${++n}.log`);
+      const r = await sh(cmd, { cwd, env, outPath, timeoutMs: project.stage_timeout_min * 60_000, signal });
+      if (r.aborted) return;
+      const passed = r.code === 0 && !r.timedOut;
+      addEvidence(this.db, { task_id: t.id, project_id: project.id, kind: 'verify', command: cmd, cwd, revision: head, exit_code: r.code, passed, output_sha256: r.sha256, output_path: outPath, duration_ms: r.durationMs, note: r.timedOut ? '제한 시간 초과' : (r.spawnError ?? null) });
+      emit(this.db, { type: 'verify.result', actor: 'engine', task_id: t.id, project_id: project.id, message: `검증 \`${cmd}\` → ${passed ? '통과' : `실패(종료 코드 ${r.code})`}`, data: { passed, exit_code: r.code } });
+      if (passed) continue;
+      if (isGit) {
+        // 기준 브랜치에서도 실패하는지 본다. 원래 깨져 있던 것을 작업자 탓으로 돌려 재시도를 태우지 않는다(N-08).
+        const base = await this.baseline(project, baseTip!, cmd, signal);
+        if (signal.aborted) return;
+        if (base && !base.passed) {
+          if (t.flags.baseline_override) {
+            emit(this.db, { type: 'verify.baseline', actor: 'engine', task_id: t.id, project_id: project.id, message: `\`${cmd}\`는 기준 브랜치에서도 실패 — 사용자 승인으로 넘어감`, data: {} });
+            continue;
+          }
+          if (!t.flags.baseline_expected) {
+            setTaskFields(this.db, t.id, { feedback: `시스템이 돌린 검증 명령이 실패했습니다(기준 브랜치에서도 실패하던 명령).\n명령: ${cmd}\n종료 코드: ${r.code}\n출력(끝부분):\n${tail(r.output, 4000)}` });
+            this.ask(t, project, {
+              kind: 'baseline_broken', title: '기준 브랜치에서 이미 실패하는 검증', reason: `검증 \`${cmd}\`가 기준 ${project.base_branch}(${baseTip!.slice(0, 8)})에서도 실패`,
+              body: `이 작업의 변경과 무관하게 기준 브랜치가 이미 이 검증에 실패합니다. 작업자에게 재시도를 시켜도 풀리지 않을 수 있어 먼저 묻습니다.\n\n명령: ${cmd}\n작업 브랜치 출력(끝부분):\n${tail(r.output, 1500)}`,
+              options: [
+                { id: 'override', label: '무시하고 진행', effect: '기준에서도 실패하는 명령은 넘어간 것으로 기록하고 다음 단계로 갑니다.' },
+                { id: 'fix', label: '이 작업이 고칠 대상', effect: '이 실패를 고치는 것이 작업 목표라고 보고, 통과할 때까지 작업자에게 다시 맡깁니다.' },
+                OPT_CANCEL,
+              ],
+            });
+            return;
+          }
+        }
+      }
+      this.failAttempt(t, project, `검증 실패: ${cmd}`, `시스템이 돌린 검증 명령이 실패했습니다.\n명령: ${cmd}\n종료 코드: ${r.code}${r.timedOut ? ' (제한 시간 초과)' : ''}\n출력(끝부분):\n${tail(r.output, 4000)}`);
+      return;
+    }
+    if (!(project.verify as string[]).length) {
+      addEvidence(this.db, { task_id: t.id, project_id: project.id, kind: 'note', command: '(검증 명령 없음)', cwd, revision: head, passed: true, note: '프로젝트에 검증 명령이 없어 실행 증거 없이 넘어갑니다. 프로젝트 설정에서 검증 명령을 지정하세요.' });
+    }
+    const review = project.reviewer_profile_id && !t.flags.review_overridden;
+    this.to(t, 'queued', review ? 'review' : 'merge', `검증 통과 (${(project.verify as string[]).length}개 명령) → ${review ? '독립 리뷰' : '반영'}`);
+  }
+
+  /** 프로젝트·커밋·명령별 기준 결과. 한 번 돌린 결과를 다시 쓴다. */
+  private baseline(project: Row, sha: string, cmd: string, signal: AbortSignal): Promise<Row | null> {
+    return this.serial(`baseline:${project.id}`, async () => {
+      const cached = this.db.get("SELECT * FROM evidence WHERE project_id = ? AND kind = 'baseline' AND revision = ? AND command = ?", project.id, sha, cmd);
+      if (cached) return cached;
+      const path = join(this.home, 'worktrees', `_baseline_${project.id}`);
+      const r0 = existsSync(path) ? g.git(path, ['checkout', '--detach', '-f', sha]) : g.git(project.path, ['worktree', 'add', '--detach', path, sha]);
+      if (!r0.ok) return null;
+      const outPath = join(this.home, 'evidence', `_baseline_${project.id}`, `${sha.slice(0, 12)}-${newId('b')}.log`);
+      const r = await sh(cmd, { cwd: path, env: workerEnv(this.home, project.path), outPath, timeoutMs: project.stage_timeout_min * 60_000, signal });
+      if (r.aborted) return null;
+      const id = addEvidence(this.db, { task_id: null, project_id: project.id, kind: 'baseline', command: cmd, cwd: path, revision: sha, exit_code: r.code, passed: r.code === 0 && !r.timedOut, output_sha256: r.sha256, output_path: outPath, duration_ms: r.durationMs });
+      return this.db.get('SELECT * FROM evidence WHERE id = ?', id)!;
+    });
+  }
+
+  private serial<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.chains.get(key) ?? Promise.resolve();
+    const next = prev.then(fn, fn);
+    this.chains.set(key, next.catch(() => {}));
+    return next;
+  }
+
+  // ───────────────────────── 단계: 독립 리뷰 ─────────────────────────
+
+  private async stageReview(t: Row, project: Row, signal: AbortSignal): Promise<void> {
+    const reviewer = project.reviewer_profile_id ? this.profile(project.reviewer_profile_id) : null;
+    if (!reviewer) {
+      this.to(t, 'queued', 'merge', '리뷰어가 지정돼 있지 않아 리뷰를 건너뜀');
+      return;
+    }
+    if (reviewer.id === t.profile_id) throw new Error('리뷰어가 작업자와 같은 프로필입니다. 자기 리뷰는 인정하지 않습니다.');
+    const worker = this.profile(t.profile_id);
+    const cwd = this.workspace(t, project);
+    const isGit = project.kind === 'git';
+    const baseTip = isGit ? g.revParse(project.path, `refs/heads/${project.base_branch}`)! : null;
+    const round = t.review_round + 1;
+    const open = openBlockingFindings(this.db, t.id);
+    const evidence = this.db.all("SELECT * FROM evidence WHERE task_id = ? AND kind = 'verify' AND revision IS ?", t.id, t.head_sha);
+    const prompt = buildReviewPrompt({
+      task: t, project, reviewer, round, open, evidence,
+      diff: isGit ? g.diffText(cwd, baseTip!, 'HEAD', 120_000) : '(git 프로젝트가 아니라 diff가 없습니다. 작업 폴더를 직접 읽어라.)',
+      stat: isGit ? g.diffStat(cwd, baseTip!) : '',
+    });
+    const out = await this.runAgent(t, project, reviewer, 'review', cwd, prompt, signal);
+    // 리뷰어가 파일을 건드렸으면 되돌린다. 리뷰는 읽기 전용이다.
+    if (isGit && t.head_sha && existsSync(cwd) && (g.revParse(cwd, 'HEAD') !== t.head_sha || g.isDirty(cwd))) {
+      g.git(cwd, ['reset', '--hard', t.head_sha]);
+      g.git(cwd, ['clean', '-fd']);
+      emit(this.db, { type: 'review.reverted', actor: 'engine', task_id: t.id, project_id: project.id, message: '리뷰어가 작업 폴더를 바꿔서 리뷰 전 상태로 되돌림', data: {} });
+    }
+    if (!out) return;
+    const verdict = out.res.ok ? parseVerdict(out.res.finalText) : null;
+    if (!verdict) {
+      const fails = (t.flags.review_parse_failures ?? 0) + 1;
+      const why = out.res.ok ? '리뷰어 출력에서 판정(JSON)을 읽을 수 없음' : `리뷰어 실행 실패: ${out.res.failureDetail ?? ''}`;
+      if (fails >= 2) {
+        setTaskFields(this.db, t.id, { flags: JSON.stringify({ ...t.flags, review_parse_failures: fails }) });
+        this.ask(t, project, {
+          kind: 'review_unparsable', title: '리뷰 판정을 얻지 못함', reason: `${why} (${fails}회)`,
+          body: `${why}\n\n리뷰어 출력(끝부분):\n${tail(out.res.finalText, 1500)}`,
+          options: [{ id: 'retry', label: '리뷰 다시', effect: '리뷰를 다시 실행합니다.' }, { id: 'skip', label: '리뷰 없이 진행', effect: '독립 리뷰를 건너뛴 것으로 기록하고 반영 단계로 갑니다.' }, OPT_CANCEL],
+        });
+      } else this.to(t, 'queued', 'review', `${why} → 리뷰 다시 실행`, undefined, { review_parse_failures: fails });
+      return;
+    }
+
+    const added: string[] = [];
+    this.db.tx(() => {
+      for (const id of verdict.resolved) this.db.run("UPDATE findings SET status = 'resolved', resolved_round = ? WHERE id = ? AND task_id = ? AND status = 'open'", round, id, t.id);
+      if (verdict.verdict === 'pass') this.db.run("UPDATE findings SET status = 'resolved', resolved_round = ? WHERE task_id = ? AND severity = 'blocking' AND status = 'open'", round, t.id);
+      else for (const text of verdict.blocking) {
+        this.db.run('INSERT INTO findings (id, task_id, round, severity, text, created_at) VALUES (?,?,?,?,?,?)', newId('f'), t.id, round, 'blocking', text, now());
+        added.push(text);
+      }
+      for (const text of verdict.advisory) this.db.run('INSERT INTO findings (id, task_id, round, severity, text, created_at) VALUES (?,?,?,?,?,?)', newId('f'), t.id, round, 'advisory', text, now());
+    });
+    const remaining = openBlockingFindings(this.db, t.id);
+    const sameAccount = out.account && worker?.account_id === out.account.id;
+    addEvidence(this.db, {
+      task_id: t.id, project_id: project.id, kind: 'review', command: `독립 리뷰 ${round}회차 — ${reviewer.name}`, cwd, revision: t.head_sha, passed: remaining.length === 0,
+      note: `판정 ${verdict.verdict} · 막는 결함 ${remaining.length}건 열림 · 권고 ${verdict.advisory.length}건 · 작업자 ${worker?.name}(${worker?.runner}) ↔ 리뷰어 ${reviewer.name}(${reviewer.runner})${sameAccount ? ' · 주의: 작업자와 같은 계정' : ''}`,
+    });
+    if (!remaining.length) {
+      this.to(t, 'queued', 'merge', `독립 리뷰 통과 (${round}회차, ${reviewer.name})`, { review_round: round }, { review_parse_failures: 0 });
+      return;
+    }
+    // 리뷰에서 적발된 실수(N-10). native 작업자는 작업이 끝난 뒤 회고에서 되풀이될 만한 것만 교훈으로 만든다 —
+    // 여기서는 "이미 교훈이 있었는데 또 나왔는지"만 본다. 회고를 돌릴 수 없는 바깥 CLI 작업자는 지적을 그대로 교훈으로 쌓는다.
+    const ws = this.workerSession(t);
+    for (const text of added) {
+      if (ws) noteRecurrence(this.db, ws.id, text, `reviewer:${reviewer.name}`);
+      else learnFromFailure(this.db, null, { scope: 'project_profile', profile: t.profile_id, project: project.id, text, kind: 'pitfall', evidence: `작업 ${t.id} 독립 리뷰 ${round}회차에서 ${reviewer.name}이(가) 반영을 막은 결함`, expected: '같은 지적이 다시 나오지 않는다', source: `리뷰 ${t.id} ${round}회차 (${reviewer.name})`, task_id: t.id }, `reviewer:${reviewer.name}`);
+    }
+    const feedback = `독립 리뷰(${round}회차, ${reviewer.name})에서 반영을 막는 결함이 나왔습니다. 모두 고쳐라.\n${remaining.map((f) => `- ${f.text}`).join('\n')}`;
+    if (round >= project.max_review_rounds) {
+      setTaskFields(this.db, t.id, { review_round: round, feedback });
+      this.ask(t, project, {
+        kind: 'review_limit', title: `리뷰 ${round}회차에도 막는 결함이 남음`, reason: `리뷰 상한(${project.max_review_rounds}회) 도달 · 막는 결함 ${remaining.length}건`,
+        body: `리뷰가 수렴하지 않았습니다. 자동으로 승인하지 않고 결정을 기다립니다.\n\n남은 막는 결함:\n${remaining.map((f) => `- ${f.text}`).join('\n')}`,
+        options: [
+          { id: 'approve', label: '이대로 반영', effect: '남은 결함을 받아들이고 반영 단계로 갑니다(리뷰를 넘겼다고 기록됩니다).' },
+          { id: 'another_round', label: '한 번 더 고치기', effect: `작업자에게 다시 맡기고 리뷰 회차를 0으로 되돌립니다(최대 ${project.max_review_rounds}회).` },
+          OPT_CANCEL,
+        ],
+      });
+    } else {
+      this.to(t, 'queued', 'work', `리뷰 ${round}회차: 막는 결함 ${remaining.length}건 → 다시 작업`, { review_round: round, feedback }, { review_parse_failures: 0 });
+    }
+  }
+
+  // ───────────────────────── 단계: 반영 ─────────────────────────
+
+  private async stageMerge(t: Row, project: Row): Promise<void> {
+    const finish = (reason: string, set?: Row) => {
+      if (!this.to(t, 'done', 'merge', reason, set)) return;
+      void notify(this.db, project, t, `**[완료]** ${project.name} · ${t.title} (${t.id})\n${reason}`);
+      this.afterTask(t, project, reason);
+    };
+    if (project.kind !== 'git') return finish('완료 (git 프로젝트가 아니라 반영 단계 없음)');
+    const cwd = this.workspace(t, project);
+    const base = project.base_branch as string;
+    const baseTip = g.revParse(project.path, `refs/heads/${base}`)!;
+    const head = g.revParse(cwd, 'HEAD')!;
+    if (!g.changedFiles(cwd, baseTip, head).length) return finish('완료 — 파일 변경 없음(작업자 보고만 기록)');
+    if (project.merge_policy === 'none') return finish(`검증 완료. 머지 정책이 none이라 브랜치 ${t.branch}에 남김 (${head.slice(0, 8)})`);
+    if (!g.isAncestor(cwd, baseTip, head) || head !== t.head_sha) {
+      this.to(t, 'queued', 'verify', `기준 ${base}가 그 사이에 바뀜 → 최신 기준에 맞춰 다시 검증`);
+      return;
+    }
+    if (project.merge_policy === 'approval' && t.flags.merge_approved_sha !== head) {
+      const ev = this.db.all("SELECT * FROM evidence WHERE task_id = ? AND revision = ? AND kind IN ('verify','review','note')", t.id, head);
+      this.ask(t, project, {
+        kind: 'merge_approval', title: `${base}에 반영 승인`, reason: `반영 승인 대기 (${head.slice(0, 8)})`,
+        body: `검증을 통과했습니다. ${base}에 반영하려면 승인하세요.\n\n시스템이 수집한 증거:\n${ev.map((e) => `- ${e.passed ? '통과' : '실패'} · ${e.command}${e.note ? ` (${e.note})` : ''}`).join('\n') || '- 없음'}\n\n변경 요약:\n${g.diffStat(cwd, baseTip, head)}\n\n작업자 보고(자기보고):\n${tail(t.result ?? '', 1200)}`,
+        options: [{ id: 'approve', label: '반영 승인', effect: `이 커밋(${head.slice(0, 8)})을 ${base}에 빨리감기로 반영합니다. 그 사이 기준이 바뀌면 다시 검증합니다.` }, OPT_REWORK, OPT_CANCEL],
+      });
+      return;
+    }
+    await this.serial(`merge:${project.id}`, async () => {
+      const r = g.fastForward(project.path, base, head, baseTip);
+      if (!r.ok || !g.isAncestor(project.path, head, `refs/heads/${base}`)) {
+        addEvidence(this.db, { task_id: t.id, project_id: project.id, kind: 'merge', command: `git merge --ff-only (${base} ← ${t.branch})`, cwd: project.path, revision: head, exit_code: r.code, passed: false, note: r.err.slice(0, 500) });
+        this.ask(t, project, {
+          kind: 'merge_blocked', title: `${base}에 반영하지 못함`, reason: `반영 실패: ${r.err.split('\n')[0]?.slice(0, 160)}`,
+          body: `빨리감기 반영이 거부됐습니다. 기준 브랜치가 체크아웃된 폴더에 커밋하지 않은 변경이 겹치는 경우가 많습니다.\n\n${r.err}\n\n원인을 정리한 뒤 "다시 시도"를 고르세요.`,
+          options: [{ id: 'retry', label: '다시 시도', effect: '반영을 다시 시도합니다.' }, OPT_CANCEL],
+        });
+        return;
+      }
+      addEvidence(this.db, { task_id: t.id, project_id: project.id, kind: 'merge', command: `git merge --ff-only (${base} ← ${t.branch})`, cwd: project.path, revision: head, exit_code: 0, passed: true, note: `${base}: ${baseTip.slice(0, 8)} → ${head.slice(0, 8)}` });
+      // done은 기준 브랜치에 실제로 들어갔다는 뜻이다(P-01).
+      finish(`${base}에 반영됨 (${head.slice(0, 8)})`, { merged_sha: head });
+    });
+  }
+
+  /** native 작업자의 세션(작업마다 하나를 이어 쓴다). 바깥 CLI 작업자는 세션이 없다. */
+  private workerSession(t: Row): Row | null {
+    const r = this.db.get("SELECT id FROM sessions WHERE task_id = ? AND kind = 'task' AND profile_id = ? ORDER BY created_at LIMIT 1", t.id, t.profile_id);
+    return r ? getSession(this.db, r.id) : null;
+  }
+
+  /**
+   * 작업이 끝난 뒤: 일지를 한 줄 남기고, 도중에 실패(검증 실패·리뷰 지적)가 있었던 작업만 회고한다.
+   * 한 번에 통과한 작업은 회고하지 않는다 — 배울 근거가 없다.
+   */
+  private afterTask(t: Row, project: Row, reason: string): void {
+    const db = this.db;
+    const task = getTask(db, t.id);
+    const verifyFailed = db.get<{ n: number }>("SELECT count(*) AS n FROM evidence WHERE task_id = ? AND kind = 'verify' AND passed = 0", t.id)!.n;
+    const blocked = db.get<{ n: number }>("SELECT count(*) AS n FROM findings WHERE task_id = ? AND severity = 'blocking'", t.id)!.n;
+    const files = task.base_sha && task.head_sha && project.kind === 'git' ? g.changedFiles(project.path, task.base_sha, task.merged_sha ?? task.head_sha) : [];
+    const ws = this.workerSession(task);
+    addJournal(db, {
+      project_id: project.id, session_id: ws?.id ?? null, task_id: t.id, profile_id: t.profile_id, title: `[작업] ${t.title}`,
+      outcome: `${reason.split(' (')[0]}${verifyFailed || blocked ? ` · 도중 검증 실패 ${verifyFailed}번·리뷰 지적 ${blocked}건` : ''}`, summary: task.result ?? '', files,
+    });
+    if (!ws || getSettings(db).learning === 'off') return;
+    const signals: Signals = { ...(ws.state.turn?.signals ?? {}), verify_failed: verifyFailed, review_blocked: blocked };
+    if (!hasSignal(signals)) return;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 120_000);
+    const p: Promise<void> = reflectSession({ db, call: routedCall(db, t.profile_id, { session_id: ws.id, project_id: project.id, task_id: t.id }), signal: ac.signal }, ws.id, signals, `작업 완료 — ${reason}`)
+      .then(() => undefined)
+      .catch((e) => { emit(db, { type: 'learning.failed', actor: 'engine', task_id: t.id, project_id: project.id, message: `회고 실패: ${(e as Error).message.slice(0, 200)}`, data: {} }); })
+      .finally(() => { clearTimeout(timer); this.promises.delete(p); });
+    this.promises.add(p);
+  }
+}
+
+const STAGE_LABEL: Record<Stage, string> = { work: '작업', verify: '검증', review: '리뷰', merge: '반영' };
+/** pid 재사용에 속지 않도록, 프로세스 시작 시각이 실행 기록과 맞을 때만 같은 프로세스로 본다. */
+function sameProcess(pid: number, startedAt: number): boolean {
+  const r = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' });
+  if (r.status !== 0) return false;
+  const t = Date.parse(r.stdout.trim());
+  return !Number.isNaN(t) && Math.abs(t - startedAt) < 15_000;
+}

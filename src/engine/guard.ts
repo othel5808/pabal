@@ -1,0 +1,74 @@
+// 작업자·검증 명령에 넘길 실행 환경. 외부 공개 통로와 운영 데이터 경로를 뺀다(H-19·H-20).
+// 앱 수준 경계다: 실수를 막는 장치이지, 악의적 우회를 막는 OS 격리가 아니다.
+import { chmodSync, existsSync, writeFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
+import { remotes } from './git.ts';
+
+const GH_BLOCKED = ['pr create', 'pr merge', 'pr close', 'pr reopen', 'pr review', 'pr comment', 'repo create', 'repo delete', 'repo fork', 'repo edit', 'release create', 'release delete', 'release upload', 'issue create', 'issue close', 'issue comment', 'gist create', 'workflow run', 'api'];
+
+function findOnPath(name: string, exclude: string): string | null {
+  for (const dir of (process.env.PATH ?? '').split(delimiter)) {
+    if (!dir || dir === exclude) continue;
+    const p = join(dir, name);
+    if (existsSync(p)) return p;
+  }
+  return null;
+}
+
+/** gh 앞에 서는 대리 스크립트: 외부에 글을 쓰는 하위 명령만 막고 나머지는 그대로 넘긴다. */
+export function ensureShims(home: string): string {
+  const dir = join(home, 'shims');
+  const real = findOnPath('gh', dir);
+  const cases = GH_BLOCKED.map((c) => `"${c}"`).join('|');
+  const script = `#!/bin/sh
+# iris가 만든 파일. 작업자의 외부 공개 동작을 막는다.
+case "$1 $2" in
+  ${cases}|"api "*) echo "iris: 외부 공개 동작(gh $1 $2)은 작업자에게 막혀 있습니다. 사용자가 직접 실행해야 합니다." >&2; exit 97;;
+esac
+case "$1" in api) echo "iris: gh api 는 작업자에게 막혀 있습니다." >&2; exit 97;; esac
+${real ? `exec "${real}" "$@"` : 'echo "gh: not installed" >&2; exit 127'}
+`;
+  const path = join(dir, 'gh');
+  writeFileSync(path, script);
+  chmodSync(path, 0o755);
+
+  // git 대리 스크립트: push만 막는다. 전역 옵션(-C, -c 등)을 건너뛰고 첫 하위 명령을 본다.
+  const realGit = findOnPath('git', dir) ?? '/usr/bin/git';
+  const gitScript = `#!/bin/sh
+# iris가 만든 파일. 작업자의 git push를 막는다.
+skip=0
+for a in "$@"; do
+  if [ "$skip" = 1 ]; then skip=0; continue; fi
+  case "$a" in
+    -C|-c|--git-dir|--work-tree|--namespace|--exec-path|--config-env) skip=1;;
+    -*) ;;
+    push|send-pack) echo "iris: git push 는 작업자에게 막혀 있습니다. 반영은 시스템이 검증 뒤에 하고, 원격 공개는 사용자가 직접 합니다." >&2; exit 97;;
+    *) break;;
+  esac
+done
+exec "${realGit}" "$@"
+`;
+  const gitPath = join(dir, 'git');
+  writeFileSync(gitPath, gitScript);
+  chmodSync(gitPath, 0o755);
+  return dir;
+}
+
+export function workerEnv(home: string, repo: string | null, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k.startsWith('IRIS_') || k.startsWith('GIT_CONFIG_')) continue;
+    env[k] = v;
+  }
+  env.PATH = `${join(home, 'shims')}${delimiter}${process.env.PATH ?? ''}`;
+  env.GIT_TERMINAL_PROMPT = '0';
+  // 모든 원격의 push URL을 쓸 수 없는 값으로 덮는다. 저장소 설정 파일은 건드리지 않는다.
+  const names = repo ? remotes(repo) : [];
+  const keys = names.length ? names : ['origin'];
+  env.GIT_CONFIG_COUNT = String(keys.length);
+  keys.forEach((name, i) => {
+    env[`GIT_CONFIG_KEY_${i}`] = `remote.${name}.pushurl`;
+    env[`GIT_CONFIG_VALUE_${i}`] = 'disabled://iris-blocks-push';
+  });
+  return { ...env, ...extra };
+}

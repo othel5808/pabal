@@ -1,0 +1,122 @@
+// 하네스 기능을 모델이 쓰는 통로: 할 일 목록 · 과거 대화 검색 · 백그라운드 실행 · 상호 검토 · 큐에 올리기 · 스킬.
+// 도구는 얇다. 실제 동작은 루프가 넣어 주는 hooks(세션·DB를 아는 쪽)에 있다.
+import type { Row } from '../core/db.ts';
+import { capResult, classifyCommand, type Tool } from './tools.ts';
+
+const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+
+const todo: Tool = {
+  spec: {
+    name: 'todo',
+    description:
+      '할 일 목록을 통째로 갱신한다. 세 단계 이상 걸리는 일은 시작할 때 목록을 만들고, 한 항목을 끝낼 때마다 다시 호출해 상태를 바꾼다. 목록은 대화가 요약돼도 남고 사용자 화면에 보인다. status: pending | doing | done | blocked(사용자 결정이 필요해 멈춘 것 — text에 이유를 적는다). doing은 한 번에 하나만 둔다.',
+    input_schema: {
+      type: 'object',
+      properties: { items: { type: 'array', items: { type: 'object', properties: { text: { type: 'string' }, status: { type: 'string', enum: ['pending', 'doing', 'done', 'blocked'] } }, required: ['text', 'status'] } } },
+      required: ['items'],
+    },
+  },
+  classify(input) {
+    const n = Array.isArray(input.items) ? input.items.length : 0;
+    return { kind: 'read', summary: `할 일 목록 갱신 (${n}개)` };
+  },
+  async run(input, ctx) {
+    if (!ctx.hooks.todo) throw new Error('이 세션에서는 할 일 목록을 쓸 수 없습니다.');
+    return ctx.hooks.todo(Array.isArray(input.items) ? (input.items as Row[]) : []);
+  },
+};
+
+const recall: Tool = {
+  spec: {
+    name: 'recall',
+    description:
+      '과거 대화와 작업 기록에서 찾는다. "전에 이거 어떻게 했지", 사용자가 이전에 정한 것, 같은 오류를 만난 적이 있는지 확인할 때 추측하지 말고 먼저 찾는다. query는 띄어 쓴 낱말이 모두 들어간 기록을 찾는다. scope: project(이 프로젝트, 기본) | all.',
+    input_schema: { type: 'object', properties: { query: { type: 'string' }, scope: { type: 'string', enum: ['project', 'all'] } }, required: ['query'] },
+  },
+  classify(input) {
+    return { kind: 'read', summary: `과거 기록 찾기: ${str(input.query).slice(0, 80)}` };
+  },
+  async run(input, ctx) {
+    if (!ctx.hooks.recall) throw new Error('이 세션에서는 과거 기록을 찾을 수 없습니다.');
+    return capResult(ctx.hooks.recall(str(input.query), str(input.scope) || 'project'), 12_000);
+  },
+};
+
+const processTool: Tool = {
+  spec: {
+    name: 'process',
+    description:
+      '오래 도는 명령(개발 서버, 감시 빌드, 긴 테스트)을 백그라운드로 돌린다. action: start(command 필요 — 바로 돌아오고 id를 준다) | status(id의 최근 출력과 상태, id를 비우면 목록) | stop(id). 금방 끝나는 명령은 bash를 쓴다.',
+    input_schema: { type: 'object', properties: { action: { type: 'string', enum: ['start', 'status', 'stop'] }, command: { type: 'string' }, id: { type: 'string' }, lines: { type: 'integer', description: 'status에서 볼 출력 줄 수(기본 40)' } }, required: ['action'] },
+  },
+  classify(input) {
+    const a = str(input.action);
+    if (a === 'start') {
+      const k = classifyCommand(str(input.command));
+      return { kind: k === 'read' ? 'exec' : k, summary: `백그라운드 실행 $ ${str(input.command).replace(/\s+/g, ' ').slice(0, 160)}` };
+    }
+    if (a === 'stop') return { kind: 'exec', summary: `백그라운드 중지 ${str(input.id)}` };
+    return { kind: 'read', summary: `백그라운드 상태 ${str(input.id) || '(목록)'}` };
+  },
+  async run(input, ctx) {
+    const p = ctx.hooks.proc;
+    if (!p) throw new Error('이 세션에서는 백그라운드 실행을 쓸 수 없습니다.');
+    const a = str(input.action);
+    if (a === 'start') {
+      if (!str(input.command).trim()) throw new Error('command가 비어 있습니다.');
+      return p.start(str(input.command));
+    }
+    if (a === 'stop') return p.stop(str(input.id));
+    return capResult(p.status(str(input.id) || null, Number(input.lines) || 40), 12_000);
+  },
+};
+
+const requestReview: Tool = {
+  spec: {
+    name: 'request_review',
+    description:
+      '다른 에이전트(다른 프로필·다른 모델)에게 지금까지의 작업을 독립적으로 검토받는다. 검토자는 이 대화를 보지 않고 변경 내용과 네가 적은 focus만 읽기 전용으로 본 뒤 "막는 결함"과 "권고"를 돌려준다. 되돌리기 어려운 변경, 설계 선택, 스스로 확신이 없는 결과물에 쓴다. 자잘한 수정마다 부르지 않는다(요청 한 번에 쓸 수 있는 횟수가 정해져 있다). focus에는 무엇을 했는지와 특히 봐 줬으면 하는 점을 스스로 완결되게 적는다. reviewer를 비우면 이 프로필에 지정된 검토자가 본다.',
+    input_schema: { type: 'object', properties: { focus: { type: 'string' }, reviewer: { type: 'string', description: '검토를 맡길 프로필 이름(선택)' } }, required: ['focus'] },
+  },
+  classify(input) {
+    return { kind: 'read', summary: `검토 요청${input.reviewer ? ` → ${str(input.reviewer)}` : ''}: ${str(input.focus).replace(/\s+/g, ' ').slice(0, 100)}` };
+  },
+  async run(input, ctx) {
+    if (!ctx.hooks.review) throw new Error('이 세션에서는 검토를 요청할 수 없습니다.');
+    return capResult(await ctx.hooks.review(str(input.focus), str(input.reviewer) || null), 12_000);
+  },
+};
+
+const proposeTask: Tool = {
+  spec: {
+    name: 'propose_task',
+    description:
+      '지금 대화에서 바로 끝낼 수 없는 일을 작업 큐에 올리자고 제안한다(예: 사용자가 "이거 목표로 넣어 줘"라고 했을 때, 범위 밖에서 발견한 고칠 거리, 오래 걸리는 별개의 일). 사용자가 확인함에서 승인하면 큐에 들어가 전용 작업 폴더에서 실행 → 시스템 검증 → 독립 리뷰 → 반영까지 사람이 지켜보지 않아도 진행된다. body에는 목표·관련 파일·끝난 상태의 기준을 이 대화를 모르는 작업자가 읽어도 되게 적는다.',
+    input_schema: { type: 'object', properties: { title: { type: 'string' }, body: { type: 'string' }, profile: { type: 'string', description: '맡길 프로필 이름(선택, 기본은 프로젝트의 기본 프로필)' } }, required: ['title', 'body'] },
+  },
+  classify(input) {
+    return { kind: 'read', summary: `큐에 올리기 제안: ${str(input.title).slice(0, 100)}` };
+  },
+  async run(input, ctx) {
+    if (!ctx.hooks.proposeTask) throw new Error('이 세션은 프로젝트에 속하지 않아 작업을 제안할 수 없습니다.');
+    return ctx.hooks.proposeTask(str(input.title), str(input.body), str(input.profile) || null);
+  },
+};
+
+const saveSkill: Tool = {
+  spec: {
+    name: 'save_skill',
+    description:
+      '되풀이해서 쓸 절차를 스킬로 저장한다. 여러 단계를 거쳐 어렵게 알아낸 방법, 사용자가 "앞으로 이렇게 해"라고 정한 작업 순서가 대상이다. 한 문장짜리 사실은 remember를 쓴다. description은 "언제 이 스킬을 불러야 하는지"가 드러나게 적는다(다음 세션은 이 한 줄만 보고 판단한다). 같은 이름이 있으면 고쳐 쓴다. 저장한 스킬은 사용자가 승인한 뒤 목록에 나타난다.',
+    input_schema: { type: 'object', properties: { name: { type: 'string', description: '영문 소문자·숫자·하이픈' }, description: { type: 'string' }, body: { type: 'string', description: '절차 본문(마크다운). 단계, 쓸 명령, 흔한 함정, 끝났는지 확인하는 방법.' } }, required: ['name', 'description', 'body'] },
+  },
+  classify(input) {
+    return { kind: 'read', summary: `스킬 저장: ${str(input.name)}` };
+  },
+  async run(input, ctx) {
+    if (!ctx.hooks.saveSkill) throw new Error('이 세션에서는 스킬을 저장할 수 없습니다.');
+    return ctx.hooks.saveSkill(str(input.name), str(input.description), str(input.body));
+  },
+};
+
+export const HARNESS_TOOLS: Tool[] = [todo, recall, processTool, requestReview, proposeTask, saveSkill];

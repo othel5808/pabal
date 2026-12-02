@@ -1,0 +1,405 @@
+// 도구: (스키마, 처리기) 쌍으로 등록한다. 각 도구 호출은 실행 전에 "무슨 종류의 동작인가"로 분류된다.
+// 승인 판정은 명령 문자열이 아니라 이 동작 종류로 한다(H-20).
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import type { Row } from '../core/db.ts';
+import { sh } from '../engine/exec.ts';
+import { workerEnv } from '../engine/guard.ts';
+import type { ToolSpec } from './types.ts';
+import { untrusted } from './websearch.ts';
+
+/** 동작 종류: read(읽기) < write(작업 폴더 안 쓰기) < exec(임의 실행) < network(외부 읽기) < destructive(되돌리기 어려움) / external(외부에 쓰기·공개) */
+export type ActionKind = 'read' | 'write' | 'exec' | 'network' | 'destructive' | 'external';
+
+export interface ToolContext {
+  cwd: string;
+  home: string;
+  /** git 저장소 경로(push 차단용). 없으면 null. */
+  repo: string | null;
+  signal: AbortSignal;
+  session: Row;
+  /** 하위 에이전트 실행·사용자에게 묻기·학습 저장·스킬 불러오기는 루프가 넣어 준다. */
+  hooks: {
+    delegate?: (task: string, title: string, profile: string | null) => Promise<string>;
+    askUser?: (question: string, options: string[]) => Promise<string>;
+    remember?: (text: string, scope: string, kind: string) => string;
+    loadSkill?: (name: string, file: string | null) => string;
+    saveSkill?: (name: string, description: string, body: string) => string;
+    todo?: (items: Row[]) => string;
+    recall?: (query: string, scope: string) => string;
+    proc?: { start(command: string): string; status(id: string | null, lines: number): string; stop(id: string): string };
+    review?: (focus: string, reviewer: string | null) => Promise<string>;
+    proposeTask?: (title: string, body: string, profile: string | null) => string;
+    webSearch?: (query: string) => Promise<string>;
+  };
+}
+
+export interface Tool {
+  spec: ToolSpec;
+  /** 이 호출이 어떤 종류의 동작인지, 그리고 작업 폴더 밖 경로를 건드리는지. */
+  classify(input: Row, ctx: ToolContext): { kind: ActionKind; outside?: string; summary: string };
+  run(input: Row, ctx: ToolContext): Promise<string>;
+}
+
+const MAX_RESULT = 30_000;
+
+/** 모델에게 돌려줄 결과의 상한. 넘치면 가운데를 줄이고 그 사실을 적는다. */
+export function capResult(text: string, max = MAX_RESULT): string {
+  if (text.length <= max) return text;
+  const head = Math.floor(max * 0.6);
+  const tailLen = max - head;
+  return `${text.slice(0, head)}\n\n…(전체 ${text.length}자 중 ${text.length - max}자 생략. 범위를 좁혀 다시 읽으라)…\n\n${text.slice(-tailLen)}`;
+}
+
+/** 모델이 준 경로는 믿을 수 없는 값이다. 작업 폴더 기준으로 풀고, 밖으로 나가는지 판정한다(심볼릭 링크 포함). */
+export function resolvePath(ctx: { cwd: string }, p: string): { abs: string; outside: boolean } {
+  const abs = isAbsolute(p) ? resolve(p) : resolve(ctx.cwd, p);
+  const real = (x: string): string => {
+    let cur = x;
+    const rest: string[] = [];
+    while (!existsSync(cur) && dirname(cur) !== cur) {
+      rest.unshift(cur.slice(dirname(cur).length + 1));
+      cur = dirname(cur);
+    }
+    try {
+      return join(realpathSync(cur), ...rest);
+    } catch {
+      return x;
+    }
+  };
+  const root = real(ctx.cwd);
+  const rel = relative(root, real(abs));
+  return { abs, outside: rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel) };
+}
+
+/** 하네스 자신의 데이터 홈은 에이전트가 건드릴 수 없다(공유 DB 직접 쓰기 방지). 세션 작업 폴더로 준 곳은 예외. */
+export function insideHome(ctx: { home: string; cwd: string }, abs: string): boolean {
+  const rel = relative(resolve(ctx.home), abs);
+  const inHome = !(rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel));
+  if (!inHome) return false;
+  const relCwd = relative(resolve(ctx.cwd), abs);
+  return relCwd === '..' || relCwd.startsWith(`..${sep}`) || isAbsolute(relCwd);
+}
+
+// ───────────────────────── 셸 명령 분류 ─────────────────────────
+
+const READONLY_CMDS = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'grep', 'rg', 'pwd', 'echo', 'which', 'file', 'stat', 'du', 'df', 'date', 'whoami', 'uname', 'tree', 'diff', 'sort', 'uniq', 'cut', 'true', 'test', '[', 'basename', 'dirname', 'realpath', 'printf', 'jq', 'env', 'printenv', 'cd']);
+const GIT_READONLY = new Set(['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'blame', 'describe', 'shortlog', 'reflog', 'merge-base', 'cat-file', 'ls-tree', 'grep']);
+const EXTERNAL_RE = [
+  /\bgit\s+(?:-\S+\s+\S+\s+)*push\b/, /\bgh\s+(?!(?:pr|issue|run|repo|release|workflow)\s+(?:view|list|status|diff|checks)\b|auth\s+status\b|--version\b)\S/,
+  /\b(?:curl|wget)\b[^|;&]*\s(?:-X\s*(?:POST|PUT|PATCH|DELETE)|--request\s+(?:POST|PUT|PATCH|DELETE)|-d\b|--data\S*|-F\b|--form\b|-T\b|--upload-file\b)/i,
+  /\b(?:ssh|scp|sftp|rsync\s+\S*\s*\S+@\S+:)\b/, /\b(?:npm|pnpm|yarn)\s+publish\b/, /\bdocker\s+push\b/, /\b(?:kubectl|helm|terraform|aws|gcloud|az|vercel|netlify|fly|heroku)\b/,
+  /\bgit\s+remote\s+(?:add|set-url)\b/, /\bmail\b|\bsendmail\b|\bosascript\b|\bopen\s+(?:-a\s+)?\S*(?:https?:|mailto:)/,
+];
+const DESTRUCTIVE_RE = [
+  /\brm\s+(?:-\S*[rRf]\S*\s+)+/, /\bgit\s+reset\s+--hard\b/, /\bgit\s+clean\s+-\S*[fdx]/, /\bgit\s+checkout\s+(?:--\s+)?\.(?:\s|$)/, /\bgit\s+branch\s+-D\b/, /\bgit\s+(?:rebase|filter-branch|update-ref|gc\s+--prune)/,
+  /\bgit\s+stash\s+(?:drop|clear)\b/, /\bsudo\b/, /\bdd\s+/, /\bmkfs\b/, /\bchmod\s+-R\b/, /\bchown\s+-R\b/, /\b(?:kill|pkill|killall)\b/, /\bshutdown\b|\breboot\b/, /\btruncate\b/, /\bfind\b[^|;&]*\s-delete\b/,
+  /\bdrop\s+(?:table|database)\b/i, /\bdelete\s+from\b/i, /:\(\)\s*\{/,
+];
+
+/** 셸 명령을 읽기 전용 / 일반 실행 / 파괴적 / 외부 동작으로 나눈다. 애매하면 더 조심스러운 쪽으로 본다. */
+export function classifyCommand(command: string): ActionKind {
+  const c = command.trim();
+  if (EXTERNAL_RE.some((re) => re.test(c))) return 'external';
+  if (DESTRUCTIVE_RE.some((re) => re.test(c))) return 'destructive';
+  // 치환·리다이렉트(파일로 쓰기)가 있으면 읽기 전용이 아니다. 2>&1, >/dev/null 은 허용.
+  const stripped = c.replace(/\d?>&\d/g, '').replace(/\d?>\s*\/dev\/null/g, '');
+  if (/[`]|\$\(|>|<\(/.test(stripped)) return 'exec';
+  for (const seg of stripped.split(/&&|\|\||;|\||\n/)) {
+    const words = seg.trim().split(/\s+/).filter(Boolean);
+    while (words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0]!)) words.shift();
+    if (!words.length) continue;
+    const cmd = words[0]!;
+    if (cmd === 'git') {
+      let i = 1;
+      while (i < words.length && words[i]!.startsWith('-')) i += words[i] === '-C' || words[i] === '-c' ? 2 : 1;
+      const sub = words[i] ?? '';
+      if (GIT_READONLY.has(sub)) continue;
+      if ((sub === 'branch' || sub === 'remote' || sub === 'tag' || sub === 'stash') && (words.length === i + 1 || /^(-v|-a|-vv|--list|list|-l|show)$/.test(words[i + 1] ?? ''))) continue;
+      return 'exec';
+    }
+    if (cmd === 'find') {
+      if (/\s-(exec|execdir|ok|delete|fprint)\b/.test(seg)) return 'exec';
+      continue;
+    }
+    if (cmd === 'sed' && !/\s-i\b/.test(seg)) continue;
+    if ((cmd === 'node' || cmd === 'python3' || cmd === 'python' || cmd === 'npm' || cmd === 'go' || cmd === 'cargo') && /^(--version|-v|-V|version)$/.test(words[1] ?? '')) continue;
+    if (!READONLY_CMDS.has(cmd)) return 'exec';
+  }
+  return 'read';
+}
+
+// ───────────────────────── 기본 도구 ─────────────────────────
+
+const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+
+const readFile: Tool = {
+  spec: {
+    name: 'read_file',
+    description: '텍스트 파일을 읽는다. 줄 번호를 붙여 돌려준다. 큰 파일은 offset(시작 줄, 1부터)과 limit(줄 수)로 필요한 부분만 읽는다.',
+    input_schema: { type: 'object', properties: { path: { type: 'string', description: '작업 폴더 기준 상대 경로 또는 절대 경로' }, offset: { type: 'integer' }, limit: { type: 'integer' } }, required: ['path'] },
+  },
+  classify(input, ctx) {
+    const r = resolvePath(ctx, str(input.path));
+    return { kind: 'read', outside: r.outside ? r.abs : undefined, summary: `읽기 ${input.path}` };
+  },
+  async run(input, ctx) {
+    const { abs } = resolvePath(ctx, str(input.path));
+    if (!existsSync(abs)) throw new Error(`파일이 없습니다: ${input.path}`);
+    if (statSync(abs).isDirectory()) throw new Error(`폴더입니다. list_files를 쓰세요: ${input.path}`);
+    const buf = readFileSync(abs);
+    if (buf.subarray(0, 8000).includes(0)) throw new Error(`텍스트 파일이 아닙니다(이진 파일): ${input.path}`);
+    const lines = buf.toString('utf8').split('\n');
+    const start = Math.max(1, Number(input.offset) || 1);
+    const limit = Math.min(Math.max(1, Number(input.limit) || 2000), 5000);
+    const slice = lines.slice(start - 1, start - 1 + limit);
+    const body = slice.map((l, i) => `${String(start + i).padStart(5)}\t${l}`).join('\n');
+    const more = start - 1 + limit < lines.length ? `\n…(${lines.length}줄 중 ${start}~${start + slice.length - 1}줄. offset으로 이어서 읽으라)` : '';
+    return capResult(body + more);
+  },
+};
+
+const listFiles: Tool = {
+  spec: {
+    name: 'list_files',
+    description: '폴더의 파일 목록을 본다. git 저장소면 추적 중인 파일과 새 파일을(.gitignore 반영), 아니면 폴더를 훑는다. pattern으로 경로에 들어 있어야 할 글자를 줄 수 있다.',
+    input_schema: { type: 'object', properties: { path: { type: 'string', description: '폴더 경로(기본: 작업 폴더)' }, pattern: { type: 'string', description: '경로에 포함돼야 하는 문자열 또는 정규식' } } },
+  },
+  classify(input, ctx) {
+    const r = resolvePath(ctx, str(input.path) || '.');
+    return { kind: 'read', outside: r.outside ? r.abs : undefined, summary: `목록 ${input.path ?? '.'}` };
+  },
+  async run(input, ctx) {
+    const { abs } = resolvePath(ctx, str(input.path) || '.');
+    if (!existsSync(abs)) throw new Error(`폴더가 없습니다: ${input.path}`);
+    let files: string[];
+    const git = spawnSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd: abs, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+    if (git.status === 0) files = git.stdout.split('\n').filter(Boolean);
+    else {
+      files = [];
+      const walk = (dir: string, depth: number) => {
+        if (files.length > 5000 || depth > 8) return;
+        for (const e of readdirSync(dir, { withFileTypes: true })) {
+          if (e.name === 'node_modules' || e.name === '.git') continue;
+          const p = join(dir, e.name);
+          if (e.isDirectory()) walk(p, depth + 1);
+          else files.push(relative(abs, p));
+        }
+      };
+      walk(abs, 0);
+    }
+    if (input.pattern) {
+      let re: RegExp;
+      try {
+        re = new RegExp(str(input.pattern));
+      } catch {
+        re = new RegExp(str(input.pattern).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+      }
+      files = files.filter((f) => re.test(f));
+    }
+    files.sort();
+    return files.length ? capResult(`${files.slice(0, 1500).join('\n')}${files.length > 1500 ? `\n…(${files.length}개 중 1500개. pattern으로 좁히라)` : ''}`) : '(파일 없음)';
+  },
+};
+
+const search: Tool = {
+  spec: {
+    name: 'search',
+    description: '파일 내용을 정규식으로 찾는다(파일:줄:내용). path로 폴더나 파일을, glob으로 파일 이름 패턴(예: "*.ts")을 좁힐 수 있다.',
+    input_schema: { type: 'object', properties: { pattern: { type: 'string', description: '정규식' }, path: { type: 'string' }, glob: { type: 'string' } }, required: ['pattern'] },
+  },
+  classify(input, ctx) {
+    const r = resolvePath(ctx, str(input.path) || '.');
+    return { kind: 'read', outside: r.outside ? r.abs : undefined, summary: `찾기 /${input.pattern}/` };
+  },
+  async run(input, ctx) {
+    const { abs } = resolvePath(ctx, str(input.path) || '.');
+    const hasRg = spawnSync('rg', ['--version'], { encoding: 'utf8' }).status === 0;
+    const args = hasRg
+      ? ['-n', '--no-heading', '--max-columns', '300', '-e', str(input.pattern), ...(input.glob ? ['-g', str(input.glob)] : []), abs]
+      : ['-rnE', '--exclude-dir=.git', '--exclude-dir=node_modules', ...(input.glob ? [`--include=${str(input.glob)}`] : []), '-e', str(input.pattern), abs];
+    const r = spawnSync(hasRg ? 'rg' : 'grep', args, { cwd: ctx.cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+    if (r.status === 1) return '(일치하는 줄 없음)';
+    if (r.status !== 0) throw new Error((r.stderr || '검색 실패').slice(0, 500));
+    const lines = r.stdout.split('\n').filter(Boolean).map((l) => (l.startsWith(`${abs}/`) ? l.slice(abs.length + 1) : l));
+    return capResult(`${lines.slice(0, 400).join('\n')}${lines.length > 400 ? `\n…(${lines.length}줄 중 400줄. 패턴을 좁히라)` : ''}`);
+  },
+};
+
+const writeFile: Tool = {
+  spec: {
+    name: 'write_file',
+    description: '파일을 새로 만들거나 통째로 덮어쓴다. 기존 파일의 일부만 바꿀 때는 edit_file을 쓴다.',
+    input_schema: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] },
+  },
+  classify(input, ctx) {
+    const r = resolvePath(ctx, str(input.path));
+    return { kind: 'write', outside: r.outside ? r.abs : undefined, summary: `쓰기 ${input.path} (${str(input.content).length}자)` };
+  },
+  async run(input, ctx) {
+    const { abs } = resolvePath(ctx, str(input.path));
+    const existed = existsSync(abs);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, str(input.content));
+    return `${existed ? '덮어썼습니다' : '만들었습니다'}: ${input.path} (${str(input.content).split('\n').length}줄)`;
+  },
+};
+
+const editFile: Tool = {
+  spec: {
+    name: 'edit_file',
+    description: '파일에서 old_string을 new_string으로 바꾼다. old_string은 파일에 정확히 한 번 나와야 한다(공백·들여쓰기 포함). 여러 곳을 모두 바꾸려면 replace_all을 true로 준다.',
+    input_schema: { type: 'object', properties: { path: { type: 'string' }, old_string: { type: 'string' }, new_string: { type: 'string' }, replace_all: { type: 'boolean' } }, required: ['path', 'old_string', 'new_string'] },
+  },
+  classify(input, ctx) {
+    const r = resolvePath(ctx, str(input.path));
+    return { kind: 'write', outside: r.outside ? r.abs : undefined, summary: `고치기 ${input.path}` };
+  },
+  async run(input, ctx) {
+    const { abs } = resolvePath(ctx, str(input.path));
+    if (!existsSync(abs)) throw new Error(`파일이 없습니다: ${input.path}`);
+    const text = readFileSync(abs, 'utf8');
+    const old = str(input.old_string);
+    if (!old) throw new Error('old_string이 비어 있습니다.');
+    const count = text.split(old).length - 1;
+    if (count === 0) throw new Error('old_string을 파일에서 찾지 못했습니다. read_file로 지금 내용을 확인하세요(공백·들여쓰기까지 같아야 합니다).');
+    if (count > 1 && !input.replace_all) throw new Error(`old_string이 ${count}번 나옵니다. 앞뒤 줄을 더 넣어 한 곳만 가리키거나 replace_all을 true로 주세요.`);
+    writeFileSync(abs, input.replace_all ? text.split(old).join(str(input.new_string)) : text.replace(old, () => str(input.new_string)));
+    return `고쳤습니다: ${input.path} (${count}곳)`;
+  },
+};
+
+const bash: Tool = {
+  spec: {
+    name: 'bash',
+    description: '작업 폴더에서 셸 명령을 실행하고 출력과 종료 코드를 돌려준다. 테스트·빌드·git 조회 등에 쓴다. git push·PR 생성 같은 외부 공개 동작은 막혀 있다. 오래 걸리면 timeout_sec을 준다(기본 120, 최대 600).',
+    input_schema: { type: 'object', properties: { command: { type: 'string' }, timeout_sec: { type: 'integer' } }, required: ['command'] },
+  },
+  classify(input) {
+    return { kind: classifyCommand(str(input.command)), summary: `$ ${str(input.command).replace(/\s+/g, ' ').slice(0, 200)}` };
+  },
+  async run(input, ctx) {
+    const timeoutMs = Math.min(Math.max(Number(input.timeout_sec) || 120, 1), 600) * 1000;
+    const r = await sh(str(input.command), { cwd: ctx.cwd, env: workerEnv(ctx.home, ctx.repo), timeoutMs, signal: ctx.signal, keep: 200_000 });
+    const out = r.output.trimEnd();
+    const status = r.timedOut ? `제한 시간(${timeoutMs / 1000}초) 초과로 중단` : r.spawnError ? `실행 실패: ${r.spawnError}` : `종료 코드 ${r.code}`;
+    return capResult(`${out || '(출력 없음)'}\n[${status}]`);
+  },
+};
+
+const webFetch: Tool = {
+  spec: {
+    name: 'web_fetch',
+    description: '웹 주소의 내용을 읽어 온다(GET만). HTML은 글자만 추려 돌려준다.',
+    input_schema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
+  },
+  classify(input) {
+    return { kind: 'network', summary: `웹 읽기 ${str(input.url).slice(0, 200)}` };
+  },
+  async run(input, ctx) {
+    const url = new URL(str(input.url));
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('http(s) 주소만 읽을 수 있습니다.');
+    const res = await fetch(url, { signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(30_000)]), redirect: 'follow', headers: { 'user-agent': 'iris-agent' } });
+    const type = res.headers.get('content-type') ?? '';
+    let text = await res.text();
+    if (type.includes('html')) text = text.replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n\n');
+    return untrusted('web_fetch', capResult(`[HTTP ${res.status} · ${type || '종류 모름'}]\n${text.trim()}`), `url="${url.href.replace(/"/g, '%22').slice(0, 300)}"`);
+  },
+};
+
+const webSearch: Tool = {
+  spec: {
+    name: 'web_search',
+    description: '웹에서 찾는다. 최신 정보, 이 컴퓨터에 없는 문서·오류 메시지의 원인, 라이브러리 사용법처럼 기억만으로 답하면 틀릴 수 있는 것을 확인할 때 쓴다. 결과의 주소를 더 읽으려면 web_fetch를 쓴다. 검색어에 비밀번호·키·개인 정보를 넣지 않는다.',
+    input_schema: { type: 'object', properties: { query: { type: 'string', description: '찾을 말. 짧고 구체적으로.' } }, required: ['query'] },
+  },
+  classify(input) {
+    return { kind: 'network', summary: `웹 검색: ${str(input.query).slice(0, 160)}` };
+  },
+  async run(input, ctx) {
+    if (!ctx.hooks.webSearch) throw new Error('이 세션에서는 웹 검색을 쓸 수 없습니다.');
+    if (!str(input.query).trim()) throw new Error('query가 비어 있습니다.');
+    return capResult(await ctx.hooks.webSearch(str(input.query).trim()), 16_000);
+  },
+};
+
+const delegate: Tool = {
+  spec: {
+    name: 'delegate',
+    description: '독립적으로 처리할 수 있는 하위 작업을 다른 에이전트에게 맡기고 결과를 받는다. 하위 에이전트는 이 대화를 모르므로, task에 목표·관련 파일·끝난 상태의 기준을 스스로 완결되게 적는다. 넓게 찾아 읽어야 하는 조사(결과만 필요하고 읽은 내용이 이 대화를 채우면 안 될 때), 서로 겹치지 않는 부분 작업에 쓴다. 한 메시지에서 여러 번 호출하면 동시에 돌아간다. profile을 주면 그 역할(시스템 프롬프트의 "다른 에이전트" 목록)에게 맡긴다.',
+    input_schema: { type: 'object', properties: { title: { type: 'string', description: '짧은 이름' }, task: { type: 'string', description: '하위 에이전트에게 줄 완결된 지시' }, profile: { type: 'string', description: '맡길 프로필 이름(선택). 비우면 나와 같은 프로필.' } }, required: ['title', 'task'] },
+  },
+  classify(input) {
+    return { kind: 'read', summary: `위임${input.profile ? ` → ${str(input.profile)}` : ''}: ${str(input.title)}` };
+  },
+  async run(input, ctx) {
+    if (!ctx.hooks.delegate) throw new Error('이 세션에서는 위임할 수 없습니다(위임 깊이 한도).');
+    return capResult(await ctx.hooks.delegate(str(input.task), str(input.title), str(input.profile) || null));
+  },
+};
+
+const askUser: Tool = {
+  spec: {
+    name: 'ask_user',
+    description: '진행하려면 사용자의 결정이 꼭 필요할 때 묻는다. 질문은 사용자의 확인함에 올라가고, 답이 올 때까지 기다린다. 스스로 정할 수 있는 것은 묻지 말고 정한 뒤 알린다.',
+    input_schema: { type: 'object', properties: { question: { type: 'string' }, options: { type: 'array', items: { type: 'string' }, description: '고를 수 있는 답(2~4개). 비우면 자유 답변.' } }, required: ['question'] },
+  },
+  classify(input) {
+    return { kind: 'read', summary: `질문: ${str(input.question).slice(0, 120)}` };
+  },
+  async run(input, ctx) {
+    if (!ctx.hooks.askUser) throw new Error('이 세션은 사용자가 지켜보지 않는 실행이라 물을 수 없습니다. 가장 안전한 쪽으로 정하고, 정한 내용과 이유를 보고에 적으세요.');
+    return ctx.hooks.askUser(str(input.question), Array.isArray(input.options) ? input.options.map(String) : []);
+  },
+};
+
+const remember: Tool = {
+  spec: {
+    name: 'remember',
+    description: '다음 세션에도 적용돼야 하는 것을 저장한다. 한 문장으로, 언제 적용되는지가 드러나게 적는다("~할 때는 ~한다"). kind: rule(사용자의 교정·이 프로젝트의 규칙, 기본) | fact(환경·구조에 대한 사실) | pitfall(겪은 실패와 피하는 법). scope: project(이 프로젝트, 기본) | global(모든 프로젝트 — 사용자 승인 뒤 적용).',
+    input_schema: { type: 'object', properties: { text: { type: 'string' }, kind: { type: 'string', enum: ['rule', 'fact', 'pitfall'] }, scope: { type: 'string', enum: ['project', 'global'] } }, required: ['text'] },
+  },
+  classify(input) {
+    return { kind: 'read', summary: `기억: ${str(input.text).slice(0, 120)}` };
+  },
+  async run(input, ctx) {
+    if (!ctx.hooks.remember) throw new Error('이 세션에서는 저장할 수 없습니다.');
+    return ctx.hooks.remember(str(input.text), str(input.scope) || 'project', str(input.kind) || 'rule');
+  },
+};
+
+const loadSkill: Tool = {
+  spec: {
+    name: 'load_skill',
+    description: '시스템 프롬프트의 "스킬" 목록에 있는 스킬의 전체 지침을 불러온다. 해당하는 일을 시작하기 전에 불러서 따른다. 스킬 본문이 딸린 파일(references/…, templates/…, scripts/…)을 가리키면 file에 그 상대 경로를 줘서 읽는다.',
+    input_schema: { type: 'object', properties: { name: { type: 'string' }, file: { type: 'string', description: '스킬 폴더 안의 딸린 파일 경로(선택)' } }, required: ['name'] },
+  },
+  classify(input) {
+    return { kind: 'read', summary: `스킬 ${str(input.name)}` };
+  },
+  async run(input, ctx) {
+    if (!ctx.hooks.loadSkill) throw new Error('스킬이 없습니다.');
+    return capResult(ctx.hooks.loadSkill(str(input.name), str(input.file) || null), 60_000);
+  },
+};
+
+export const BUILTIN_TOOLS: Tool[] = [readFile, listFiles, search, writeFile, editFile, bash, webFetch, webSearch, delegate, askUser, remember, loadSkill];
+
+/** 도구 입력이 스키마의 필수 항목과 기본 타입을 지키는지 본다. 깨진 입력으로 도구를 돌리지 않는다. */
+export function validateInput(spec: ToolSpec, input: unknown): string | null {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return '입력이 객체가 아닙니다.';
+  const obj = input as Row;
+  if ('__invalid_json' in obj) return `도구 입력 JSON을 읽을 수 없습니다: ${String(obj.__invalid_json).slice(0, 200)}`;
+  for (const k of spec.input_schema.required ?? []) if (obj[k] === undefined || obj[k] === null) return `필수 항목이 없습니다: ${k}`;
+  for (const [k, def] of Object.entries(spec.input_schema.properties)) {
+    const v = obj[k];
+    if (v === undefined || v === null) continue;
+    const t = (def as Row).type;
+    if (t === 'string' && typeof v !== 'string') return `${k}은(는) 문자열이어야 합니다.`;
+    if (t === 'integer' && !(typeof v === 'number' && Number.isFinite(v))) return `${k}은(는) 숫자여야 합니다.`;
+    if (t === 'boolean' && typeof v !== 'boolean') return `${k}은(는) true/false여야 합니다.`;
+    if (t === 'array' && !Array.isArray(v)) return `${k}은(는) 배열이어야 합니다.`;
+  }
+  return null;
+}

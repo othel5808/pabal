@@ -1,0 +1,216 @@
+// 스킬 · 기능 사용 · 학습 · Discord 명령.
+import { existsSync, rmSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import type { Db, Row } from '../core/db.ts';
+import { IrisError, fmtTime } from '../core/util.ts';
+import * as cfg from '../core/config.ts';
+import * as tk from '../core/tasks.ts';
+import { skillUsage, usageReport } from '../core/usage.ts';
+import { lessonHistory, VERDICT_LABEL } from '../core/learning.ts';
+import { listSkills, readSkill } from '../agent/skills.ts';
+import { FEATURE_OF } from '../agent/toolset.ts';
+import { auditSkills, inspectSkill, installSkill, readLock, removeSkill, searchHub, updateSkills } from '../skills/hub.ts';
+import { getDiscordConfig, setDiscordConfig } from '../gateway/discord.ts';
+
+export interface Cli {
+  a: { _: string[]; flags: Record<string, string | boolean | string[]> };
+  out: (value: unknown, human: () => void) => void;
+  table: (headers: string[], rows: string[][]) => void;
+  c: (code: string, s: string) => string;
+  bold: (s: string) => string;
+  dim: (s: string) => string;
+  clip: (s: string, max: number) => string;
+  actor: string;
+}
+
+const flag = (x: Cli, k: string): string | undefined => (typeof x.a.flags[k] === 'string' ? (x.a.flags[k] as string) : undefined);
+const onOff = (v: string | undefined, name: string): boolean | undefined => {
+  if (v === undefined) return undefined;
+  if (v === 'on' || v === 'true') return true;
+  if (v === 'off' || v === 'false') return false;
+  throw new IrisError('bad_args', `--${name} 은 on 또는 off 여야 합니다.`);
+};
+export { onOff };
+
+const VERDICT_COLOR: Record<string, string> = { safe: '32', caution: '33', dangerous: '31' };
+const TRUST_KO: Record<string, string> = { builtin: '공식', trusted: '신뢰 저장소', community: '커뮤니티', local: '이 컴퓨터' };
+
+export async function skillCmd(db: Db, x: Cli): Promise<void> {
+  const [sub, ref] = x.a._.slice(1);
+  const home = db.home;
+  if (!sub || sub === 'list') {
+    const project = flag(x, 'project') ? cfg.resolveRef(db, 'projects', flag(x, 'project')!, '프로젝트') : null;
+    const usage = skillUsage(db);
+    const lock = readLock(home);
+    const rows = listSkills(home, project?.path ?? null, { all: true }).map((s) => ({ ...s, loads: usage.get(s.name)?.loads ?? 0, last: usage.get(s.name)?.last ?? null, market: lock[s.name] ?? null }));
+    return x.out(rows, () => {
+      if (!rows.length) return console.log('설치된 스킬이 없습니다. 찾아보기: iris skill search <낱말>   Hermes에 있는 것 가져오기: iris skill install hermes/<이름>');
+      x.table(['이름', '분류', '출처', '불린 횟수', '마지막', '설명'], rows.map((s) => [s.name, s.category || '-', s.market ? `${s.market.source}·${TRUST_KO[s.market.trust_level] ?? s.market.trust_level}` : s.scope === 'project' ? '프로젝트' : '직접 만듦', s.loads ? String(s.loads) : x.dim('0'), s.last ? fmtTime(s.last).slice(5, 16) : '-', x.clip(s.description, 50)]));
+      const unused = rows.filter((s) => !s.loads).length;
+      if (unused) console.log(x.dim(`\n${rows.length}개 중 ${unused}개는 한 번도 불리지 않았습니다. 설명(description)이 "언제 쓰는지"를 말하지 않으면 에이전트가 고르지 못합니다.`));
+    });
+  }
+  if (sub === 'search') {
+    const q = x.a._.slice(2).join(' ');
+    if (!q) throw new IrisError('bad_args', '찾을 낱말을 주세요. 예: iris skill search code review');
+    const r = await searchHub(home, q, { source: flag(x, 'source'), limit: Number(flag(x, 'limit') ?? 20) });
+    return x.out(r, () => {
+      if (!r.results.length) return console.log('찾지 못했습니다.');
+      x.table(['이름', '신뢰', '출처', '식별자', '설명'], r.results.map((e) => [x.clip(e.name, 32), TRUST_KO[e.trust_level] ?? e.trust_level, e.source, x.clip(e.identifier, 52), x.clip(e.description ?? '', 46)]));
+      console.log(x.dim(`\n${r.total}건 중 ${r.results.length}건 (색인: ${r.from}, ${r.generated.slice(0, 10)}). 설치 전 확인: iris skill inspect <식별자>   설치: iris skill install <식별자>`));
+    });
+  }
+  if (sub === 'audit') {
+    const rows = auditSkills(home);
+    return x.out(rows, () => x.table(['이름', '판정', '걸린 패턴', '구조 문제', '출처'], rows.map((r) => [r.name, x.c(VERDICT_COLOR[r.verdict]!, r.verdict), String(r.findings), r.structural.join('; ') || '-', r.source ?? '직접 만듦'])));
+  }
+  if (sub === 'update') {
+    const rows = await updateSkills(home, { apply: Boolean(x.a.flags.apply), only: ref ?? null });
+    return x.out(rows, () => {
+      if (!rows.length) return console.log('마켓에서 설치한 스킬이 없습니다.');
+      x.table(['이름', '상태', '내용'], rows.map((r) => [r.name, r.status, r.message]));
+      if (!x.a.flags.apply && rows.some((r) => r.status === 'outdated')) console.log(x.dim('\n바뀐 것을 다시 설치하려면: iris skill update --apply'));
+    });
+  }
+  if (!ref) throw new IrisError('bad_args', '스킬 이름이나 식별자를 주세요.');
+  if (sub === 'show') {
+    const project = flag(x, 'project') ? cfg.resolveRef(db, 'projects', flag(x, 'project')!, '프로젝트') : null;
+    const body = readSkill(home, project?.path ?? null, ref);
+    return x.out({ name: ref, body }, () => console.log(body));
+  }
+  if (sub === 'inspect' || sub === 'install') {
+    const identifier = x.a._.slice(2).join(' ');
+    const printScan = (i: Row) => {
+      console.log(`${x.bold(i.name)}  ${x.dim(i.identifier)}`);
+      console.log(`출처: ${i.source} · ${TRUST_KO[i.trust] ?? i.trust}   ${x.dim(i.url)}`);
+      if (i.description) console.log(i.description);
+      console.log(`검사: ${x.c(VERDICT_COLOR[i.scan.verdict]!, i.scan.verdict)} · 파일 ${i.scan.files.length}개 · ${i.scan.bytes}바이트`);
+      for (const s of i.scan.structural) console.log(x.c('31', `  구조 문제: ${s}`));
+      for (const f of i.scan.findings.slice(0, 12)) console.log(`  ${x.c(f.severity === 'critical' ? '31' : '33', f.severity)} [${f.category}] ${f.file}:${f.line}  ${x.dim(f.match)}`);
+      if (i.scan.findings.length > 12) console.log(x.dim(`  …외 ${i.scan.findings.length - 12}건`));
+    };
+    if (sub === 'inspect') {
+      const i = await inspectSkill(home, identifier, { force: Boolean(x.a.flags.force) });
+      rmSync(i.quarantine, { recursive: true, force: true });
+      const { quarantine: _q, ...rest } = i;
+      return x.out(rest, () => {
+        printScan(i);
+        console.log(`설치 가능: ${i.allowed.ok ? x.c('32', '예') : x.c('31', '아니오')} — ${i.allowed.reason}`);
+        console.log(x.dim('\n── SKILL.md ──'));
+        console.log(i.body.trim().slice(0, 6000));
+      });
+    }
+    const r = await installSkill(home, identifier, { force: Boolean(x.a.flags.force), actor: x.actor });
+    return x.out(r, () => {
+      printScan(r.inspection);
+      console.log(r.installed ? x.c('32', `\n${r.message}\n새로 시작하는 대화부터 스킬 목록에 나타납니다.`) : x.c('31', `\n설치하지 않았습니다: ${r.message}`));
+      if (!r.installed) process.exitCode = 1;
+    });
+  }
+  if (sub === 'rm' || sub === 'remove') {
+    removeSkill(home, ref, x.actor);
+    return x.out({ ok: true }, () => console.log(`스킬을 지웠습니다: ${ref}`));
+  }
+  throw new IrisError('bad_args', `모르는 명령: skill ${sub}`);
+}
+
+export function usageCmd(db: Db, x: Cli): void {
+  const project = flag(x, 'project') ? cfg.resolveRef(db, 'projects', flag(x, 'project')!, '프로젝트') : null;
+  const r = usageReport(db, FEATURE_OF, { days: Number(flag(x, 'days') ?? 30), project_id: project?.id ?? null });
+  x.out(r, () => {
+    console.log(`${x.bold('기능 사용')} — 최근 ${r.days}일 · 대화·작업 세션 ${r.sessions}개 · 세션당 도구 호출 ${r.calls_per_session}회\n`);
+    if (!r.sessions) return console.log('아직 기록된 세션이 없습니다.');
+    x.table(['기능', '호출', '쓴 세션', '비율'], r.features.map((f: Row) => [f.feature, String(f.calls), String(f.sessions), f.feature.startsWith('하네스 자동') ? `${f.share}%` : f.share === 0 ? x.c('33', '0%') : `${f.share}%`]));
+    console.log(x.dim('\n"하네스 자동"은 모델이 부르지 않아도 하네스가 직접 한 일입니다(스킬 안내, 남은 할 일 돌려보냄, 시스템 검증, 회고).'));
+    if (x.a.flags.all) {
+      console.log();
+      x.table(['도구', '호출', '오류', '거부', '세션'], r.tools.map((t: Row) => [t.tool, String(t.calls), String(t.errors), String(t.denied), String(t.sessions)]));
+    } else console.log(x.dim('도구별로 보려면 --all'));
+  });
+}
+
+const KIND_KO: Record<string, string> = { rule: '규칙', pitfall: '함정', fact: '사실' };
+const STATUS_KO: Record<string, string> = { active: '적용 중', proposed: '승인 대기', retired: '꺼짐' };
+
+export function lessonCmd(db: Db, x: Cli): void {
+  const [sub, ref] = x.a._.slice(1);
+  if (!sub || sub === 'list') {
+    const rows = tk.listLessons(db).filter((l) => x.a.flags.all || l.status !== 'retired');
+    return x.out(rows, () => {
+      x.table(['ID', '상태', '종류', '범위', '적용', '도움/해로움/무효', '내용', '근거'], rows.map((l) => [
+        l.id, l.status === 'active' ? STATUS_KO.active! : x.c('33', STATUS_KO[l.status] ?? l.status), KIND_KO[l.kind] ?? l.kind, [l.project_name, l.profile_name].filter(Boolean).join('×') || '공통', String(l.applied),
+        `${l.helped}/${l.hurt ? x.c('31', String(l.hurt)) : 0}/${l.no_effect}`, x.clip(l.text, 50), l.evidence ? x.clip(l.evidence, 28) : x.c('33', '근거 없음'),
+      ]));
+      console.log(x.dim('\n자세히: iris lesson show <id>   승인: iris lesson approve <id>   끄기: iris lesson retire <id>   꺼진 것까지: --all'));
+    });
+  }
+  if (sub === 'add') {
+    if (!ref) throw new IrisError('bad_args', '내용을 주세요.');
+    const l = tk.addLesson(db, { scope: flag(x, 'scope') ?? 'global', profile: flag(x, 'profile'), project: flag(x, 'project'), text: ref, kind: flag(x, 'kind'), cue: flag(x, 'cue'), evidence: flag(x, 'evidence') ?? '사용자가 직접 정함', expected: flag(x, 'expected'), source: flag(x, 'source') ?? '사용자 입력' }, x.actor);
+    return x.out(l ?? { duplicate: true }, () => console.log(l ? `학습을 추가했습니다: ${l.id}` : '같은 내용이 이미 있습니다.'));
+  }
+  if (!ref) throw new IrisError('bad_args', '학습 ID를 주세요.');
+  if (sub === 'show') {
+    const l = tk.listLessons(db).find((r) => r.id === ref);
+    if (!l) throw new IrisError('not_found', `학습 항목을 찾을 수 없습니다: ${ref}`, 404);
+    const h = lessonHistory(db, ref);
+    return x.out({ ...l, ...h }, () => {
+      console.log(`${x.bold(l.text)}\n${x.dim(`${l.id} · ${STATUS_KO[l.status] ?? l.status} · ${KIND_KO[l.kind] ?? l.kind} · ${[l.project_name, l.profile_name].filter(Boolean).join(' × ') || '공통'} · ${l.revision}판`)}`);
+      console.log(`적용 조건: ${l.cue || '-'}\n근거: ${l.evidence || x.c('33', '근거 없음')}\n기대 효과: ${l.expected || '-'}\n출처: ${l.source}`);
+      console.log(`적용 ${l.applied}번 — 도움 ${l.helped} · 해로움 ${l.hurt} · 효과 없음 ${l.no_effect} · 되풀이 ${l.recurred}`);
+      for (const u of h.uses.filter((u: Row) => u.verdict)) console.log(x.dim(`  ${fmtTime(u.judged_at).slice(5, 16)} [${VERDICT_LABEL[u.verdict as keyof typeof VERDICT_LABEL]}] ${u.verdict_reason ?? ''} (${u.session_title ?? u.session_id})`));
+      for (const ch of h.changes) console.log(x.dim(`  ${fmtTime(ch.ts).slice(5, 16)} ${ch.actor} ${ch.action}: ${ch.reason}`));
+    });
+  }
+  if (sub === 'approve' || sub === 'retire' || sub === 'restore') {
+    tk.setLessonStatus(db, ref, sub === 'retire' ? 'retired' : 'active', x.actor, flag(x, 'reason') ?? '');
+    return x.out({ ok: true }, () => console.log(sub === 'retire' ? '껐습니다. 기록은 남아 있고 restore로 다시 켤 수 있습니다.' : '적용했습니다. 새로 시작하는 실행부터 들어갑니다.'));
+  }
+  if (sub === 'rm') {
+    tk.removeLesson(db, ref, x.actor);
+    return x.out({ ok: true }, () => console.log('삭제했습니다.'));
+  }
+  throw new IrisError('bad_args', `모르는 명령: lesson ${sub}`);
+}
+
+export function discordCmd(db: Db, x: Cli): void {
+  const [sub] = x.a._.slice(1);
+  const names = () => new Map(cfg.listProjects(db).map((p) => [p.id, p.name]));
+  const show = (c: Row) => x.out({ ...c, token_present: Boolean(process.env[c.token_env]) }, () => {
+    const n = names();
+    console.log(`Discord 연동: ${c.enabled ? x.c('32', '켜짐') : x.dim('꺼짐')}`);
+    console.log(`봇 토큰: 환경 변수 ${x.bold(c.token_env)} ${process.env[c.token_env] ? x.c('32', '(이 셸에 있음)') : x.c('33', '(이 셸에 없음 — iris serve 를 띄우는 셸에 설정해야 합니다)')}`);
+    console.log(`허용 사용자 ID: ${c.allowed_user_ids.length ? c.allowed_user_ids.join(', ') : x.c('33', '없음 — 아무도 지시할 수 없습니다')}`);
+    console.log(`채널 연결: ${c.bindings.length ? '' : '없음'}`);
+    for (const b of c.bindings) console.log(`  ${b.channel_id} → ${n.get(b.project_id) ?? b.project_id}${b.profile_id ? ` (프로필 ${b.profile_id})` : ''}`);
+    console.log(`DM: ${c.dm_project_id ? n.get(c.dm_project_id) ?? c.dm_project_id : '받지 않음'}   알림 채널: ${c.notify_channel_id ?? '허용 사용자에게 DM'}`);
+    console.log(x.dim('\n바꾼 설정은 iris serve 를 다시 시작하면 적용됩니다.'));
+  });
+  const cur = getDiscordConfig(db);
+  if (!sub || sub === 'status') return show(cur);
+  if (sub === 'setup') {
+    const users = Array.isArray(x.a.flags.user) ? (x.a.flags.user as string[]) : undefined;
+    return show(setDiscordConfig(db, { enabled: true, token_env: flag(x, 'token-env'), allowed_user_ids: users, notify_channel_id: flag(x, 'notify-channel') }, x.actor));
+  }
+  if (sub === 'on' || sub === 'off') return show(setDiscordConfig(db, { enabled: sub === 'on' }, x.actor));
+  if (sub === 'bind') {
+    const channel = flag(x, 'channel');
+    if (!channel || !flag(x, 'project')) throw new IrisError('bad_args', 'iris discord bind --channel <채널 ID> --project <프로젝트> [--profile <프로필>]');
+    const project = cfg.resolveRef(db, 'projects', flag(x, 'project')!, '프로젝트');
+    const profile = flag(x, 'profile') ? cfg.resolveRef(db, 'profiles', flag(x, 'profile')!, '프로필') : null;
+    return show(setDiscordConfig(db, { bindings: [...cur.bindings.filter((b) => b.channel_id !== channel), { channel_id: channel, project_id: project.id, profile_id: profile?.id ?? null }] }, x.actor));
+  }
+  if (sub === 'unbind') return show(setDiscordConfig(db, { bindings: cur.bindings.filter((b) => b.channel_id !== flag(x, 'channel')) }, x.actor));
+  if (sub === 'dm') {
+    const project = flag(x, 'project') ? cfg.resolveRef(db, 'projects', flag(x, 'project')!, '프로젝트') : null;
+    const profile = flag(x, 'profile') ? cfg.resolveRef(db, 'profiles', flag(x, 'profile')!, '프로필') : null;
+    return show(setDiscordConfig(db, { dm_project_id: project?.id ?? null, dm_profile_id: profile?.id ?? null }, x.actor));
+  }
+  throw new IrisError('bad_args', `모르는 명령: discord ${sub}`);
+}
+
+/** 이 컴퓨터에 Hermes가 있으면 그 스킬을 가져올 수 있다고 알려 준다. */
+export function hermesHint(): string | null {
+  return existsSync(join(homedir(), '.hermes', 'skills')) ? '이 컴퓨터의 Hermes에 설치된 스킬은 `iris skill install hermes/<이름>` 으로 가져올 수 있습니다.' : null;
+}

@@ -1,0 +1,284 @@
+// 학습 루프. 근거는 하네스 자동 개선 논문 3편(Harness Learning 2609.35738, Harness² 2610.14224, AHE 2604.25850)의 공통 교훈이다:
+//   1. 근거 없는 수정은 해롭다           → 교훈은 근거(어느 실행의 무슨 일)와 기대 효과를 같이 적는다. 없으면 "근거 없음"으로 보인다.
+//   2. 채택 판정은 수정한 쪽과 분리한다   → 판정은 실행이 끝난 뒤 하네스가 모은 사실(검증·리뷰 결과)로 한다.
+//   3. 유지·되돌리기는 정상 결과다        → 해로웠다는 판정이 쌓이면 확인함에 되돌리기를 제안한다. 자동으로 지우지 않는다.
+//   4. 반복 실패는 문구보다 가드가 낫다   → 교훈이 있는데도 같은 실패가 되풀이되면 가드(검증 명령) 후보로 올린다.
+//   5. 경험은 쌓되 자동 상속하지 않는다   → 자동으로 생기는 교훈은 프로젝트 범위까지. 공통 범위는 사람이 올린다.
+//   6. "학습 안 함"도 정상 결과다         → 신호(실패·교정·거부)가 없으면 회고를 돌리지 않는다.
+import type { Db, Row } from './db.ts';
+import { now, parseJson } from './util.ts';
+import { emit } from './events.ts';
+import { addInbox, addLesson, type LessonInput } from './tasks.ts';
+
+export type Verdict = 'helped' | 'hurt' | 'no_effect' | 'confounded';
+export const VERDICTS: Verdict[] = ['helped', 'hurt', 'no_effect', 'confounded'];
+export const VERDICT_LABEL: Record<Verdict, string> = { helped: '도움 됨', hurt: '해로움', no_effect: '효과 없음', confounded: '판단 불가' };
+
+/** 시스템 프롬프트에 넣는 교훈의 글자 수 상한. 넘치는 것은 요청과 관련 있을 때만 그때그때 붙인다. */
+export const LESSON_BUDGET = 6000;
+const HURT_LIMIT = 2;
+const RECUR_LIMIT = 2;
+
+// ───────────────────────── 비슷한 글 찾기 ─────────────────────────
+
+const STOP = new Set(['그리고', '하지만', '때문에', '있는', '없는', '한다', '하는', '된다', '않는다', '이다', '에서', '으로', '하고', '해야', '위해', 'the', 'and', 'for', 'with', 'that', 'this', 'not', 'are', 'was']);
+
+/** 낱말 집합. 한글은 조사·어미가 붙어 낱말 모양이 달라지므로, 낱말째로 견주지 않고 글자 두 개 묶음으로 쪼갠다. */
+export function tokens(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const w of text.toLowerCase().split(/[^\p{L}\p{N}_]+/u)) {
+    if (w.length < 2 || STOP.has(w)) continue;
+    if (/[가-힣]/.test(w)) for (let i = 0; i + 2 <= w.length; i++) out.add(w.slice(i, i + 2));
+    else out.add(w);
+  }
+  return out;
+}
+
+export function similarity(a: string, b: string): number {
+  const x = tokens(a);
+  const y = tokens(b);
+  if (!x.size || !y.size) return 0;
+  let hit = 0;
+  for (const t of x) if (y.has(t)) hit++;
+  return hit / Math.min(x.size, y.size);
+}
+
+/** 요청 글과 교훈(적용 조건 + 본문)의 겹침. 그때그때 붙일 교훈을 고를 때 쓴다. */
+export function relevance(input: string, lesson: Row): number {
+  const q = tokens(input);
+  const l = tokens(`${lesson.cue} ${lesson.text}`);
+  if (!q.size || !l.size) return 0;
+  let hit = 0;
+  for (const t of l) if (q.has(t)) hit++;
+  return hit / l.size;
+}
+
+// ───────────────────────── 적용 ─────────────────────────
+
+const SCOPE_ORDER: Record<string, number> = { global: 0, profile: 1, project: 2, project_profile: 3 };
+const KIND_ORDER: Record<string, number> = { rule: 0, pitfall: 1, fact: 2 };
+
+export function activeLessons(db: Db, projectId: string | null, profileId: string): Row[] {
+  return db.all(
+    `SELECT * FROM lessons WHERE status = 'active' AND (
+       scope = 'global' OR (scope = 'profile' AND profile_id = ?)
+       OR (scope = 'project' AND project_id = ?) OR (scope = 'project_profile' AND project_id = ? AND profile_id = ?))`,
+    profileId, projectId ?? '', projectId ?? '', profileId,
+  );
+}
+
+/**
+ * 이 실행의 시스템 프롬프트에 들어갈 교훈을 고른다. 규칙 → 함정 → 사실 순서로, 도움이 된 것을 앞에 두고 예산까지 넣는다.
+ * 넘친 것(rest)은 버리지 않는다. 요청과 관련 있으면 그 턴에만 붙인다.
+ */
+export function selectLessons(db: Db, projectId: string | null, profileId: string, budget = LESSON_BUDGET): { picked: Row[]; rest: Row[] } {
+  const all = activeLessons(db, projectId, profileId).sort(
+    (a, b) => KIND_ORDER[a.kind]! - KIND_ORDER[b.kind]! || (b.helped - b.hurt) - (a.helped - a.hurt) || SCOPE_ORDER[a.scope]! - SCOPE_ORDER[b.scope]! || a.created_at - b.created_at,
+  );
+  const picked: Row[] = [];
+  const rest: Row[] = [];
+  let used = 0;
+  for (const l of all) {
+    if (used + l.text.length <= budget) {
+      picked.push(l);
+      used += l.text.length + 20;
+    } else rest.push(l);
+  }
+  picked.sort((a, b) => SCOPE_ORDER[a.scope]! - SCOPE_ORDER[b.scope]! || KIND_ORDER[a.kind]! - KIND_ORDER[b.kind]! || a.created_at - b.created_at);
+  return { picked, rest };
+}
+
+/** 어느 실행에 어느 교훈(몇 번째 판)이 들어갔는지 남긴다. 이것이 없으면 사후 판정을 할 수 없다. */
+export function recordApplied(db: Db, session: Row, lessons: Row[]): void {
+  for (const l of lessons) {
+    if (db.get('SELECT 1 FROM lesson_uses WHERE lesson_id = ? AND session_id = ?', l.id, session.id)) continue;
+    db.run('INSERT INTO lesson_uses (lesson_id, revision, session_id, task_id, created_at) VALUES (?,?,?,?,?)', l.id, l.revision, session.id, session.task_id ?? null, now());
+    db.run('UPDATE lessons SET applied = applied + 1 WHERE id = ?', l.id);
+  }
+}
+
+export function appliedLessons(db: Db, sessionId: string): Row[] {
+  return db.all('SELECT l.*, u.id AS use_id, u.verdict FROM lesson_uses u JOIN lessons l ON l.id = u.lesson_id WHERE u.session_id = ? ORDER BY u.id', sessionId);
+}
+
+// ───────────────────────── 사후 판정 ─────────────────────────
+
+/** 적용된 교훈 하나에 판정을 남긴다. 해롭다는 판정이 쌓이면 되돌리기를 제안한다(자동으로 끄지 않는다). */
+export function judge(db: Db, sessionId: string, lessonId: string, verdict: Verdict, reason: string, actor = 'engine'): boolean {
+  const use = db.get('SELECT * FROM lesson_uses WHERE session_id = ? AND lesson_id = ?', sessionId, lessonId);
+  if (!use || use.verdict) return false;
+  const l = db.get('SELECT * FROM lessons WHERE id = ?', lessonId)!;
+  db.run('UPDATE lesson_uses SET verdict = ?, verdict_reason = ?, judged_at = ? WHERE id = ?', verdict, reason.slice(0, 500), now(), use.id);
+  db.run(`UPDATE lessons SET ${verdict} = ${verdict} + 1 WHERE id = ?`, lessonId);
+  emit(db, { type: 'lesson.judged', actor, project_id: l.project_id, message: `학습 판정 [${VERDICT_LABEL[verdict]}] ${l.text.slice(0, 60)} — ${reason.slice(0, 100)}`, data: { lesson_id: lessonId, session_id: sessionId, verdict } });
+  if (verdict === 'hurt' && l.hurt + 1 >= HURT_LIMIT && l.hurt + 1 > l.helped) {
+    addInbox(db, {
+      kind: 'lesson_revert', project_id: l.project_id, title: `학습 되돌리기 제안: ${l.text.slice(0, 60)}`, dedupe_key: `lesson_revert:${l.id}`, payload: { lesson_id: l.id },
+      body: `이 교훈이 적용된 실행에서 "해로움" 판정이 ${l.hurt + 1}번 나왔습니다(도움 ${l.helped}번).\n\n교훈: ${l.text}\n근거: ${l.evidence || '(근거 없음)'}\n기대 효과: ${l.expected || '(적지 않음)'}\n\n마지막 판정 사유: ${reason}`,
+      options: [
+        { id: 'retire', label: '교훈 끄기', effect: '이 교훈을 더는 프롬프트에 넣지 않습니다. 기록은 남고 학습 화면에서 다시 켤 수 있습니다.' },
+        { id: 'keep', label: '그대로 둠', effect: '교훈을 유지합니다.' },
+      ],
+    }, actor);
+  }
+  return true;
+}
+
+/**
+ * 새로 드러난 실패(리뷰 지적·검증 실패 요약)가, 이 실행에 이미 적용돼 있던 교훈과 같은 내용이면 그 교훈은 막지 못한 것이다.
+ * "효과 없음"으로 판정하고, 되풀이가 쌓이면 문구 대신 가드(시스템이 돌리는 검증)로 올리자고 제안한다.
+ * 돌려주는 값은 그렇게 되풀이된 교훈들 — 호출한 쪽은 같은 교훈을 새로 만들지 않는다.
+ */
+export function noteRecurrence(db: Db, sessionId: string, failure: string, actor = 'engine'): Row[] {
+  const hits: Row[] = [];
+  for (const l of appliedLessons(db, sessionId)) {
+    if (similarity(failure, `${l.cue} ${l.text}`) < 0.45) continue;
+    hits.push(l);
+    judge(db, sessionId, l.id, 'no_effect', `교훈이 적용됐는데 같은 실패가 다시 나옴: ${failure.slice(0, 200)}`, actor);
+    const recurred = l.recurred + 1;
+    db.run('UPDATE lessons SET recurred = ? WHERE id = ?', recurred, l.id);
+    if (recurred >= RECUR_LIMIT) {
+      addInbox(db, {
+        kind: 'lesson_guard', project_id: l.project_id, title: `문구로 안 막히는 실패 — 가드 후보: ${l.text.slice(0, 50)}`, dedupe_key: `lesson_guard:${l.id}`, payload: { lesson_id: l.id },
+        body: `이 교훈은 프롬프트에 들어가 있었는데도 같은 실패가 ${recurred}번 되풀이됐습니다. 문구를 더 다듬는 것보다 시스템이 직접 확인하는 장치(검증 명령)로 바꾸는 편이 효과적입니다.\n\n교훈: ${l.text}\n마지막 실패: ${failure.slice(0, 600)}\n\n"가드로 올리기"를 고르고 메모에 검증 명령을 적으면(예: \`npm run lint\`) 이 프로젝트의 검증 명령에 추가됩니다.`,
+        options: [
+          { id: 'guard', label: '가드로 올리기', effect: '메모에 적은 명령을 프로젝트 검증 명령에 추가합니다. 그 뒤로는 시스템이 직접 돌려 확인합니다.' },
+          { id: 'keep', label: '그대로 둠', effect: '교훈만 유지합니다.' },
+          { id: 'retire', label: '교훈 끄기', effect: '효과가 없는 이 교훈을 프롬프트에서 뺍니다.' },
+        ],
+      }, actor);
+    }
+  }
+  return hits;
+}
+
+/** 실패에서 교훈을 만든다. 같은 내용이 이미 있으면 새로 만들지 않고 그 교훈에 되풀이를 적는다. */
+export function learnFromFailure(db: Db, sessionId: string | null, input: LessonInput, actor: string): Row | null {
+  if (sessionId && noteRecurrence(db, sessionId, input.text, actor).length) return null;
+  const projectId = input.project ?? null;
+  const dup = db.all("SELECT * FROM lessons WHERE status != 'retired' AND (project_id IS ? OR scope = 'global')", projectId).find((l) => similarity(l.text, input.text) >= 0.7);
+  if (dup) return null;
+  return addLesson(db, input, actor);
+}
+
+// ───────────────────────── 회고 ─────────────────────────
+
+export interface Signals {
+  verify_failed?: number;
+  review_blocked?: number;
+  denied?: number;
+  corrections?: number;
+  tool_errors?: number;
+}
+
+/** 회고를 돌릴 만한 일이 있었는가. 없으면 돌리지 않는다("학습 안 함"이 기본). */
+export function hasSignal(s: Signals | undefined): boolean {
+  if (!s) return false;
+  return Boolean((s.verify_failed ?? 0) + (s.review_blocked ?? 0) + (s.corrections ?? 0) + (s.denied ?? 0) > 0 || (s.tool_errors ?? 0) >= 4);
+}
+
+const CORRECTION_RE = /(아니[,.\s야지]|그게 아니|말고\s|하지\s?마|하지 말|틀렸|잘못|왜\s.{0,20}(했|한\s?거)|다시\s?해|그렇게\s?(하지|말)|원래대로|되돌려|앞으로는?\s)/;
+
+/** 사용자의 말이 앞선 행동을 바로잡는 것처럼 보이는가(어림짐작 — 교훈을 만들지는 회고가 정한다). */
+export function looksLikeCorrection(text: string): boolean {
+  return text.length < 600 && CORRECTION_RE.test(text);
+}
+
+export const REFLECT_SYSTEM =
+  '너는 방금 끝난 에이전트 실행을 돌아보고, 다음 실행이 같은 실수를 하지 않게 할 교훈을 골라낸다. 기록에 실제로 있는 일만 근거로 삼는다. 근거가 없으면 만들지 않는다 — 교훈이 없는 것이 정상이다.';
+
+export function reflectPrompt(o: { transcript: string; signals: Signals; applied: Row[]; outcome: string }): string {
+  const sig = [
+    o.signals.verify_failed ? `시스템 검증 실패 ${o.signals.verify_failed}번` : '', o.signals.review_blocked ? `독립 검토에서 막힘 ${o.signals.review_blocked}번` : '',
+    o.signals.corrections ? `사용자의 교정으로 보이는 말 ${o.signals.corrections}번` : '', o.signals.denied ? `도구 거부 ${o.signals.denied}번` : '', o.signals.tool_errors ? `도구 오류 ${o.signals.tool_errors}번` : '',
+  ].filter(Boolean).join(', ');
+  return [
+    `이 실행에서 하네스가 관찰한 것: ${sig || '없음'}`,
+    `결과: ${o.outcome}`,
+    o.applied.length ? `이 실행에 적용돼 있던 교훈:\n${o.applied.map((l) => `- [${l.id}] ${l.text}${l.expected ? ` (기대 효과: ${l.expected})` : ''}`).join('\n')}` : '이 실행에 적용돼 있던 교훈: 없음',
+    `<기록>\n${o.transcript}\n</기록>`,
+    [
+      '두 가지를 판단해 JSON 코드 블록 하나로만 답하라.',
+      '',
+      '1. lessons — 새 교훈(0~3개). 다음 조건을 모두 만족할 때만 넣는다:',
+      '   - 기록에 근거가 있다(실패한 검증, 검토 지적, 사용자의 교정, 거부된 동작).',
+      '   - 이 실행에만 해당하는 일이 아니라 다음에도 되풀이될 수 있다.',
+      '   - 지침으로 쓸 수 있다("~할 때는 ~한다"). 감상이나 요약이 아니다.',
+      '   각 항목: kind(rule=사용자가 정한 규칙 | pitfall=겪은 실패와 피하는 법 | fact=환경·구조의 사실), cue(언제 적용되는지 짧게), text(한 문장), evidence(기록의 어느 일이 근거인지), expected(이 교훈이 있으면 다음에 무엇이 달라지는지 — 나중에 확인할 수 있게).',
+      '',
+      '2. verdicts — 적용돼 있던 교훈 각각의 판정. 기록에서 확인되는 것만:',
+      '   - helped: 그 교훈을 따라서 문제를 피했거나 사용자가 원하는 대로 됐다는 것이 기록에 보인다.',
+      '   - hurt: 그 교훈을 따르다가 틀린 방향으로 갔거나 사용자가 그 행동을 바로잡았다.',
+      '   - no_effect: 교훈이 다루는 바로 그 실수가 이 실행에서 다시 나왔다.',
+      '   - 확인할 수 없으면 넣지 않는다(판단 불가로 남는다).',
+      '',
+      '```json',
+      '{"lessons": [{"kind": "pitfall", "cue": "...", "text": "...", "evidence": "...", "expected": "..."}], "verdicts": [{"id": "<교훈 id>", "verdict": "helped", "reason": "..."}]}',
+      '```',
+    ].join('\n'),
+  ].join('\n\n');
+}
+
+export interface Reflection {
+  lessons: { kind: string; cue: string; text: string; evidence: string; expected: string }[];
+  verdicts: { id: string; verdict: Verdict; reason: string }[];
+}
+
+export function parseReflection(text: string): Reflection | null {
+  const candidates: string[] = [];
+  for (const m of text.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)) candidates.push(m[1]!);
+  const brace = text.indexOf('{');
+  if (brace >= 0) candidates.push(text.slice(brace, text.lastIndexOf('}') + 1));
+  for (const c of candidates.reverse()) {
+    try {
+      const j = JSON.parse(c.trim());
+      if (!j || typeof j !== 'object') continue;
+      const s = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+      const lessons = (Array.isArray(j.lessons) ? j.lessons : []).map((l: Row) => ({ kind: s(l.kind) || 'pitfall', cue: s(l.cue), text: s(l.text), evidence: s(l.evidence), expected: s(l.expected) })).filter((l: Row) => l.text && l.evidence).slice(0, 3);
+      const verdicts = (Array.isArray(j.verdicts) ? j.verdicts : []).map((v: Row) => ({ id: s(v.id), verdict: s(v.verdict) as Verdict, reason: s(v.reason) })).filter((v: Row) => v.id && VERDICTS.includes(v.verdict));
+      return { lessons, verdicts };
+    } catch {}
+  }
+  return null;
+}
+
+/** 회고 결과를 저장한다. 새 교훈은 프로젝트×프로필 범위에만 생긴다. 근거가 없는 것은 parseReflection에서 이미 빠졌다. */
+export function applyReflection(db: Db, session: Row, r: Reflection, mode: 'auto' | 'propose', actor: string): { added: number; judged: number } {
+  let added = 0;
+  let judged = 0;
+  db.tx(() => {
+    for (const v of r.verdicts) if (judge(db, session.id, v.id, v.verdict, v.reason || '회고 판정', actor)) judged++;
+    for (const l of r.lessons) {
+      const made = learnFromFailure(db, session.id, {
+        scope: session.project_id ? 'project_profile' : 'profile', profile: session.profile_id, project: session.project_id ?? null,
+        text: l.text, kind: l.kind, cue: l.cue, evidence: l.evidence, expected: l.expected, source: `회고 (세션 ${session.id})`, status: mode === 'propose' ? 'proposed' : 'active',
+        session_id: session.id, task_id: session.task_id ?? null,
+      }, actor);
+      if (made) added++;
+    }
+  });
+  return { added, judged };
+}
+
+// ───────────────────────── 작업 일지 ─────────────────────────
+
+/** 끝난 요청·작업을 한 줄로 남긴다. 요약을 모델에게 시키지 않는다 — 있는 사실(요청, 결과, 바뀐 파일)만 적는다. */
+export function addJournal(db: Db, j: { project_id?: string | null; session_id?: string | null; task_id?: string | null; profile_id?: string | null; title: string; outcome: string; summary: string; files?: string[] }): void {
+  db.run('INSERT INTO journal (project_id, session_id, task_id, profile_id, title, outcome, summary, files, created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+    j.project_id ?? null, j.session_id ?? null, j.task_id ?? null, j.profile_id ?? null, j.title.replace(/\s+/g, ' ').slice(0, 160), j.outcome, j.summary.trim().slice(0, 700), JSON.stringify((j.files ?? []).slice(0, 30)), now());
+}
+
+export function recentJournal(db: Db, projectId: string | null, excludeSession: string | null, limit = 6): Row[] {
+  if (!projectId) return [];
+  return db
+    .all('SELECT * FROM journal WHERE project_id = ? AND (session_id IS NULL OR session_id != ?) ORDER BY id DESC LIMIT ?', projectId, excludeSession ?? '', limit)
+    .map((r) => ({ ...r, files: parseJson<string[]>(r.files, []) }))
+    .reverse();
+}
+
+export function lessonHistory(db: Db, id: string): Row {
+  return {
+    changes: db.all('SELECT * FROM lesson_changes WHERE lesson_id = ? ORDER BY id', id),
+    uses: db.all('SELECT u.*, s.title AS session_title FROM lesson_uses u LEFT JOIN sessions s ON s.id = u.session_id WHERE u.lesson_id = ? ORDER BY u.id DESC LIMIT 50', id),
+  };
+}

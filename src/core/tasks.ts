@@ -1,0 +1,447 @@
+// 작업·실행·증거·리뷰 지적·코멘트·확인함. 여기 함수는 DB만 다룬다(프로세스·git은 엔진 몫).
+import type { Db, Row } from './db.ts';
+import { IrisError, newId, now, parseJson } from './util.ts';
+import { emit } from './events.ts';
+import { resolveRef, clearAccountState } from './config.ts';
+import { applyInboxEffect } from './effects.ts';
+
+export const STATUSES = ['queued', 'running', 'waiting', 'needs_user', 'done', 'cancelled'] as const;
+export type TaskStatus = (typeof STATUSES)[number];
+export const STAGES = ['work', 'verify', 'review', 'merge'] as const;
+export type Stage = (typeof STAGES)[number];
+
+export function inflateTask(t: Row): Row {
+  return { ...t, flags: parseJson<Row>(t.flags, {}) };
+}
+
+export function getTask(db: Db, id: string): Row {
+  const t = db.get('SELECT * FROM tasks WHERE id = ?', id);
+  if (!t) throw new IrisError('not_found', `작업을 찾을 수 없습니다: ${id}`, 404);
+  return inflateTask(t);
+}
+
+export interface TaskInput {
+  project: string;
+  title: string;
+  body?: string;
+  profile?: string | null;
+  kind?: string;
+  key?: string | null;
+  priority?: number;
+  model?: string | null;
+  force?: boolean;
+  schedule_id?: string | null;
+  /** 기준 브랜치에서 이미 실패하는 검증을 고치는 작업이면 true. 그 실패를 사용자에게 묻지 않고 재시도한다. */
+  fixes_baseline?: boolean;
+}
+
+/**
+ * 작업 생성은 멱등이다(H-21). 모든 작업은 프로젝트에 속하고(H-23), 담당 프로필이 실제로 있어야 한다(P-10).
+ */
+export function createTask(db: Db, input: TaskInput, actor: string): { task: Row; duplicate: boolean } {
+  if (!input.title?.trim()) throw new IrisError('bad_task', '작업 제목이 비어 있습니다.');
+  if (!input.project) throw new IrisError('bad_task', '작업은 프로젝트에 속해야 합니다(--project).');
+  const project = resolveRef(db, 'projects', input.project, '프로젝트');
+  const profileRef = input.profile || project.default_profile_id;
+  if (!profileRef) throw new IrisError('no_assignee', `담당 프로필이 없습니다. --profile 을 주거나 프로젝트 "${project.name}"에 기본 프로필을 지정하세요.`);
+  const profile = resolveRef(db, 'profiles', profileRef, '프로필');
+  if (project.reviewer_profile_id && project.reviewer_profile_id === profile.id)
+    throw new IrisError('not_independent', `프로필 "${profile.name}"은(는) 이 프로젝트의 리뷰어라서 작업자가 될 수 없습니다(자기 리뷰 금지).`);
+  const kind = input.kind ?? (project.kind === 'git' ? 'change' : 'report');
+  if (kind !== 'change' && kind !== 'report') throw new IrisError('bad_task', '작업 종류는 change | report 중 하나여야 합니다.');
+  if (kind === 'change' && project.kind !== 'git') throw new IrisError('bad_task', 'change 작업은 git 프로젝트에서만 만들 수 있습니다. --kind report 를 쓰세요.');
+  const title = input.title.trim();
+  const body = input.body ?? '';
+
+  return db.tx(() => {
+    if (input.key) {
+      const ex = db.get('SELECT * FROM tasks WHERE idem_key = ?', input.key);
+      if (ex) return { task: inflateTask(ex), duplicate: true };
+    } else if (!input.force) {
+      const ex = db.get(
+        "SELECT * FROM tasks WHERE project_id = ? AND title = ? AND body = ? AND status NOT IN ('done','cancelled')",
+        project.id, title, body,
+      );
+      if (ex) return { task: inflateTask(ex), duplicate: true };
+    }
+    const id = newId('t');
+    const ts = now();
+    const reason = `생성됨 (${actor})`;
+    db.run(
+      `INSERT INTO tasks (id, project_id, profile_id, title, body, kind, status, stage, status_reason, priority, idem_key, model, schedule_id, flags, created_by, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      id, project.id, profile.id, title, body, kind, 'queued', 'work', reason, input.priority ?? 0, input.key ?? null, input.model ?? null, input.schedule_id ?? null,
+      JSON.stringify(input.fixes_baseline ? { baseline_expected: true } : {}), actor, ts, ts,
+    );
+    emit(db, { type: 'task.created', actor, task_id: id, project_id: project.id, message: `작업 생성: ${title} → ${profile.name}`, data: { profile_id: profile.id, kind } });
+    return { task: getTask(db, id), duplicate: false };
+  });
+}
+
+export interface Transition {
+  status: TaskStatus;
+  stage?: Stage;
+  reason: string;
+  actor: string;
+  /** 현재 상태가 이 중 하나일 때만 바꾼다(CAS). */
+  from?: TaskStatus[];
+  set?: Row;
+  flags?: Row;
+}
+
+/** 모든 작업 상태 전이는 여기로만 한다. 사유 없이는 저장하지 않고, 이벤트로 남긴다(X2·X4). */
+export function transition(db: Db, taskId: string, tr: Transition): boolean {
+  if (!tr.reason?.trim()) throw new IrisError('reason_required', '상태를 바꾸려면 사유가 필요합니다.');
+  return db.tx(() => {
+    const t = getTask(db, taskId);
+    if (tr.from && !tr.from.includes(t.status)) return false;
+    const stage = tr.stage ?? t.stage;
+    const cols: Row = { ...(tr.set ?? {}), status: tr.status, stage, status_reason: tr.reason, updated_at: now() };
+    if (tr.flags) cols.flags = JSON.stringify({ ...t.flags, ...tr.flags });
+    if (tr.status === 'done' || tr.status === 'cancelled') cols.finished_at = now();
+    else cols.finished_at = null;
+    if (tr.status !== 'waiting') cols.wait_until = cols.wait_until ?? null;
+    const keys = Object.keys(cols);
+    db.run(`UPDATE tasks SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...keys.map((k) => cols[k]), taskId);
+    emit(db, {
+      type: 'task.status', actor: tr.actor, task_id: taskId, project_id: t.project_id,
+      message: `${t.status}/${t.stage} → ${tr.status}/${stage}: ${tr.reason}`,
+      data: { from: { status: t.status, stage: t.stage }, to: { status: tr.status, stage }, reason: tr.reason },
+    });
+    return true;
+  });
+}
+
+export function setTaskFields(db: Db, taskId: string, set: Row): void {
+  const keys = Object.keys(set);
+  if (!keys.length) return;
+  db.run(`UPDATE tasks SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`, ...keys.map((k) => set[k]), now(), taskId);
+}
+
+export interface TaskFilter {
+  status?: string;
+  project?: string;
+  open?: boolean;
+  limit?: number;
+}
+
+export function listTasks(db: Db, f: TaskFilter = {}): Row[] {
+  const where: string[] = [];
+  const params: any[] = [];
+  if (f.status) {
+    where.push('t.status = ?');
+    params.push(f.status);
+  }
+  if (f.open) where.push("t.status NOT IN ('done','cancelled')");
+  if (f.project) {
+    where.push('t.project_id = ?');
+    params.push(resolveRef(db, 'projects', f.project, '프로젝트').id);
+  }
+  const rows = db.all(
+    `SELECT t.*, p.name AS project_name, pr.name AS profile_name,
+       (SELECT count(*) FROM inbox i WHERE i.task_id = t.id AND i.status = 'pending') AS pending_inbox
+     FROM tasks t JOIN projects p ON p.id = t.project_id JOIN profiles pr ON pr.id = t.profile_id
+     ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+     ORDER BY t.created_at DESC LIMIT ?`,
+    ...params, Math.min(f.limit ?? 300, 2000),
+  );
+  return rows.map(inflateTask);
+}
+
+export function taskDetail(db: Db, id: string): Row {
+  const t = getTask(db, id);
+  const project = db.get('SELECT id, name, kind, base_branch, merge_policy, verify, protected FROM projects WHERE id = ?', t.project_id)!;
+  const accounts = new Map(db.all('SELECT id, name FROM accounts').map((a) => [a.id, a.name]));
+  return {
+    ...t,
+    project: { ...project, verify: parseJson(project.verify, []), protected: parseJson(project.protected, []) },
+    profile: db.get('SELECT id, name, runner, model FROM profiles WHERE id = ?', t.profile_id),
+    runs: db.all('SELECT * FROM runs WHERE task_id = ? ORDER BY started_at', id).map((r) => ({
+      ...r,
+      account_requested_name: accounts.get(r.account_requested) ?? null,
+      account_used_name: accounts.get(r.account_used) ?? null,
+    })),
+    evidence: db.all('SELECT * FROM evidence WHERE task_id = ? ORDER BY created_at', id),
+    findings: db.all('SELECT * FROM findings WHERE task_id = ? ORDER BY round, created_at', id),
+    comments: db.all('SELECT * FROM comments WHERE task_id = ? ORDER BY created_at', id),
+    inbox: db.all('SELECT * FROM inbox WHERE task_id = ? ORDER BY created_at', id).map(inflateInbox),
+    events: db.all('SELECT * FROM events WHERE task_id = ? ORDER BY id', id).map((e) => ({ ...e, data: parseJson(e.data, {}) })),
+  };
+}
+
+export function addComment(db: Db, taskId: string, body: string, actor: string): Row {
+  const t = getTask(db, taskId);
+  if (!body?.trim()) throw new IrisError('bad_comment', '코멘트가 비어 있습니다.');
+  if (t.status === 'done' || t.status === 'cancelled') throw new IrisError('task_closed', '끝난 작업에는 지시를 더할 수 없습니다. 새 작업을 만드세요.', 409);
+  const id = newId('c');
+  db.run('INSERT INTO comments (id, task_id, author, body, created_at) VALUES (?,?,?,?,?)', id, taskId, actor, body.trim(), now());
+  emit(db, { type: 'task.comment', actor, task_id: taskId, project_id: t.project_id, message: `코멘트: ${body.trim().slice(0, 80)}`, data: {} });
+  return db.get('SELECT * FROM comments WHERE id = ?', id)!;
+}
+
+export function cancelTask(db: Db, taskId: string, reason: string, actor: string): void {
+  const t = getTask(db, taskId);
+  if (t.status === 'done' || t.status === 'cancelled') throw new IrisError('task_closed', `이미 끝난 작업입니다(${t.status}).`, 409);
+  db.tx(() => {
+    transition(db, taskId, { status: 'cancelled', reason: reason || '사용자가 취소함', actor });
+    db.run("UPDATE inbox SET status='resolved', resolution='task_cancelled', resolved_by=?, resolved_at=? WHERE task_id=? AND status='pending'", actor, now(), taskId);
+  });
+}
+
+/** 확인 대기·취소 상태의 작업을 처음 단계부터 다시 돌린다. */
+export function retryTask(db: Db, taskId: string, note: string | undefined, actor: string): void {
+  const t = getTask(db, taskId);
+  if (t.status !== 'needs_user' && t.status !== 'cancelled') throw new IrisError('bad_state', `다시 실행할 수 없는 상태입니다(${t.status}). 확인 대기·취소 상태에서만 됩니다.`, 409);
+  if (t.status === 'cancelled' && t.merged_sha) throw new IrisError('bad_state', '이미 반영된 작업입니다.', 409);
+  db.tx(() => {
+    db.run("UPDATE inbox SET status='resolved', resolution='retry', resolved_by=?, resolved_at=? WHERE task_id=? AND status='pending'", actor, now(), taskId);
+    transition(db, taskId, { status: 'queued', stage: 'work', reason: `다시 실행 (${actor})${note ? `: ${note}` : ''}`, actor, set: { attempt: 0, review_round: 0, feedback: note ?? t.feedback } });
+  });
+}
+
+// ───────────────────────── 실행·증거·지적 ─────────────────────────
+
+export function startRun(db: Db, r: { task_id: string; stage: string; attempt: number; profile_id?: string | null; account_requested?: string | null; account_used?: string | null; model?: string | null; log_path?: string | null }): string {
+  const id = newId('run');
+  db.run(
+    'INSERT INTO runs (id, task_id, stage, attempt, profile_id, account_requested, account_used, model, status, log_path, started_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+    id, r.task_id, r.stage, r.attempt, r.profile_id ?? null, r.account_requested ?? null, r.account_used ?? null, r.model ?? null, 'running', r.log_path ?? null, now(),
+  );
+  return id;
+}
+
+export function finishRun(db: Db, runId: string, r: { status: 'ok' | 'failed' | 'interrupted' | 'cancelled'; exit_code?: number | null; failure_class?: string | null; summary?: string | null; cost_usd?: number | null }): void {
+  db.run(
+    'UPDATE runs SET status=?, exit_code=?, failure_class=?, summary=?, cost_usd=?, ended_at=? WHERE id=?',
+    r.status, r.exit_code ?? null, r.failure_class ?? null, r.summary ?? null, r.cost_usd ?? null, now(), runId,
+  );
+}
+
+export function addEvidence(db: Db, e: { task_id: string | null; project_id: string; session_id?: string | null; kind: string; command: string; cwd?: string | null; revision?: string | null; exit_code?: number | null; passed: boolean; output_sha256?: string | null; output_path?: string | null; note?: string | null; duration_ms?: number | null }): string {
+  const id = newId('ev');
+  db.run(
+    'INSERT INTO evidence (id, task_id, project_id, session_id, kind, command, cwd, revision, exit_code, passed, output_sha256, output_path, note, duration_ms, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    id, e.task_id, e.project_id, e.session_id ?? null, e.kind, e.command, e.cwd ?? null, e.revision ?? null, e.exit_code ?? null, e.passed ? 1 : 0, e.output_sha256 ?? null, e.output_path ?? null, e.note ?? null, e.duration_ms ?? null, now(),
+  );
+  return id;
+}
+
+export function openBlockingFindings(db: Db, taskId: string): Row[] {
+  return db.all("SELECT * FROM findings WHERE task_id = ? AND severity = 'blocking' AND status = 'open' ORDER BY round, created_at", taskId);
+}
+
+// ───────────────────────── 확인함(인박스) ─────────────────────────
+
+export interface InboxOption {
+  id: string;
+  label: string;
+  /** 선택하면 무엇이 일어나는지 미리 보여 준다. */
+  effect: string;
+}
+
+export function inflateInbox(i: Row): Row {
+  return { ...i, options: parseJson<InboxOption[]>(i.options, []), payload: parseJson<Row | null>(i.payload, null) };
+}
+
+export function listInbox(db: Db, opts: { status?: string; limit?: number } = {}): Row[] {
+  const status = opts.status ?? 'pending';
+  const rows = db.all(
+    `SELECT i.*, t.title AS task_title, p.name AS project_name, s.title AS session_title FROM inbox i
+     LEFT JOIN tasks t ON t.id = i.task_id LEFT JOIN projects p ON p.id = i.project_id LEFT JOIN sessions s ON s.id = i.session_id
+     ${status === 'all' ? '' : 'WHERE i.status = ?'} ORDER BY i.created_at DESC LIMIT ?`,
+    ...(status === 'all' ? [] : [status]), opts.limit ?? 200,
+  );
+  return rows.map(inflateInbox);
+}
+
+/** 확인 요청을 만든다. 같은 dedupe_key의 대기 항목이 있으면 새로 만들지 않는다. */
+export function addInbox(db: Db, i: { kind: string; task_id?: string | null; project_id?: string | null; account_id?: string | null; session_id?: string | null; payload?: Row | null; title: string; body?: string; options: InboxOption[]; dedupe_key?: string | null }, actor: string): string | null {
+  if (i.dedupe_key && db.get("SELECT 1 FROM inbox WHERE dedupe_key = ? AND status = 'pending'", i.dedupe_key)) return null;
+  const id = newId('ibx');
+  db.run(
+    'INSERT INTO inbox (id, kind, task_id, project_id, account_id, session_id, payload, title, body, options, dedupe_key, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+    id, i.kind, i.task_id ?? null, i.project_id ?? null, i.account_id ?? null, i.session_id ?? null, i.payload ? JSON.stringify(i.payload) : null, i.title, i.body ?? '', JSON.stringify(i.options), i.dedupe_key ?? null, now(),
+  );
+  emit(db, { type: 'inbox.added', actor, task_id: i.task_id ?? null, project_id: i.project_id ?? null, message: `확인 요청: ${i.title}`, data: { inbox_id: id, kind: i.kind, session_id: i.session_id ?? null } });
+  return id;
+}
+
+/** 작업을 확인 대기로 넘기고 확인 요청을 만든다. 응답이 없으면 만료가 아니라 대기로 남는다(H-30). */
+export function askUser(db: Db, task: Row, ask: { kind: string; title: string; body: string; options: InboxOption[]; reason: string }, actor = 'engine'): void {
+  db.tx(() => {
+    transition(db, task.id, { status: 'needs_user', reason: ask.reason, actor });
+    addInbox(db, { kind: ask.kind, task_id: task.id, project_id: task.project_id, title: ask.title, body: ask.body, options: ask.options, dedupe_key: `${ask.kind}:${task.id}` }, actor);
+  });
+}
+
+/**
+ * 확인 요청에 답한다. 답의 효과는 작업 상태 전이로만 나타나고, 실제 실행은 엔진이 큐에서 꺼내 한다.
+ */
+export function resolveInbox(db: Db, inboxId: string, choice: string, note: string | undefined, actor: string): Row {
+  return db.tx(() => {
+    const item = db.get('SELECT * FROM inbox WHERE id = ?', inboxId);
+    if (!item) throw new IrisError('not_found', `확인 요청을 찾을 수 없습니다: ${inboxId}`, 404);
+    if (item.status !== 'pending') throw new IrisError('already_resolved', '이미 처리된 확인 요청입니다.', 409);
+    const options = parseJson<InboxOption[]>(item.options, []);
+    const opt = options.find((o) => o.id === choice);
+    if (item.kind === 'user_question' && choice === 'answer' && !note?.trim()) throw new IrisError('bad_choice', '답을 메모(--note)에 적어 주세요.');
+    if (!opt) throw new IrisError('bad_choice', `선택지는 ${options.map((o) => o.id).join(' | ')} 중 하나여야 합니다.`);
+    db.run("UPDATE inbox SET status='resolved', resolution=?, resolved_note=?, resolved_by=?, resolved_at=? WHERE id=?", choice, note ?? null, actor, now(), inboxId);
+    emit(db, { type: 'inbox.resolved', actor, task_id: item.task_id, project_id: item.project_id, message: `확인 처리: ${item.title} → ${opt.label}${note ? ` (${note})` : ''}`, data: { inbox_id: inboxId, kind: item.kind, choice } });
+
+    if (item.kind === 'account_auth' && item.account_id) {
+      if (choice === 'relogged') clearAccountState(db, item.account_id, null, `사용자가 재로그인을 확인함${note ? `: ${note}` : ''}`, actor);
+      return inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!);
+    }
+    if (applyInboxEffect(db, inflateInbox(item), choice, note, actor)) return inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!);
+    if (!item.task_id) return inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!);
+
+    const t = getTask(db, item.task_id);
+    if (t.status !== 'needs_user') return inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!);
+    const why = `사용자 결정(${opt.label})${note ? `: ${note}` : ''}`;
+    const go = (stage: Stage, extra: Partial<Transition> = {}) => transition(db, t.id, { status: 'queued', stage, reason: why, actor, ...extra });
+
+    if (choice === 'cancel') {
+      transition(db, t.id, { status: 'cancelled', reason: why, actor });
+    } else if (choice === 'rework') {
+      // 사용자의 말을 다음 시도의 피드백으로 넘긴다.
+      go('work', { set: { attempt: 0, feedback: [t.feedback, note ? `사용자 지시: ${note}` : null].filter(Boolean).join('\n\n') || null } });
+    } else if (item.kind === 'attempts_exhausted' && choice === 'retry') {
+      go('work', { set: { attempt: 0, feedback: [t.feedback, note ? `사용자 지시: ${note}` : null].filter(Boolean).join('\n\n') || null } });
+    } else if (item.kind === 'protected_paths' && choice === 'approve') {
+      go('verify', { flags: { protected_ok_sha: t.head_sha } });
+    } else if (item.kind === 'baseline_broken' && choice === 'override') {
+      go('verify', { flags: { baseline_override: true } });
+    } else if (item.kind === 'baseline_broken' && choice === 'fix') {
+      go('work', { flags: { baseline_expected: true }, set: { feedback: [t.feedback, note ? `사용자 지시: ${note}` : null].filter(Boolean).join('\n\n') || null } });
+    } else if (item.kind === 'review_limit' && choice === 'approve') {
+      go('merge', { flags: { review_overridden: true } });
+    } else if (item.kind === 'review_limit' && choice === 'another_round') {
+      go('work', { set: { review_round: 0 } });
+    } else if (item.kind === 'review_unparsable' && choice === 'retry') {
+      go('review', { flags: { review_parse_failures: 0 } });
+    } else if (item.kind === 'review_unparsable' && choice === 'skip') {
+      go('merge', { flags: { review_overridden: true } });
+    } else if (item.kind === 'merge_approval' && choice === 'approve') {
+      go('merge', { flags: { merge_approved_sha: t.head_sha } });
+    } else if (item.kind === 'merge_blocked' && choice === 'retry') {
+      go('merge');
+    } else if (item.kind === 'config_error' && choice === 'retry') {
+      go(t.stage as Stage);
+    } else {
+      throw new IrisError('bad_choice', `이 확인 요청(${item.kind})에서 처리할 수 없는 선택입니다: ${choice}`);
+    }
+    return inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!);
+  });
+}
+
+// ───────────────────────── 학습(계층) ─────────────────────────
+
+export const LESSON_SCOPES = ['global', 'profile', 'project', 'project_profile'] as const;
+
+export interface LessonInput {
+  scope: string;
+  profile?: string | null;
+  project?: string | null;
+  text: string;
+  source: string;
+  status?: string;
+  /** rule(지켜야 할 규칙) | fact(환경·구조에 대한 사실) | pitfall(겪은 실패와 피하는 법) */
+  kind?: string;
+  /** 언제 적용되는가. 비우면 본문으로 찾는다. */
+  cue?: string;
+  /** 근거: 어느 실행에서 무슨 일이 있었나. 비어 있으면 화면에 "근거 없음"으로 보인다. */
+  evidence?: string;
+  /** 기대 효과: 이 교훈이 있으면 무엇이 달라져야 하나. 사후 판정의 기준이다. */
+  expected?: string;
+  session_id?: string | null;
+  task_id?: string | null;
+}
+
+export const LESSON_KINDS = ['rule', 'fact', 'pitfall'] as const;
+
+export function addLesson(db: Db, l: LessonInput, actor: string): Row | null {
+  if (!LESSON_SCOPES.includes(l.scope as any)) throw new IrisError('bad_scope', `범위는 ${LESSON_SCOPES.join(' | ')} 중 하나여야 합니다.`);
+  if (!l.text?.trim()) throw new IrisError('bad_lesson', '내용이 비어 있습니다.');
+  const needProfile = l.scope === 'profile' || l.scope === 'project_profile';
+  const needProject = l.scope === 'project' || l.scope === 'project_profile';
+  if (needProfile && !l.profile) throw new IrisError('bad_lesson', `${l.scope} 범위에는 프로필이 필요합니다.`);
+  if (needProject && !l.project) throw new IrisError('bad_lesson', `${l.scope} 범위에는 프로젝트가 필요합니다.`);
+  const profileId = needProfile ? resolveRef(db, 'profiles', l.profile!, '프로필').id : null;
+  const projectId = needProject ? resolveRef(db, 'projects', l.project!, '프로젝트').id : null;
+  const text = l.text.trim();
+  const dup = db.get('SELECT 1 FROM lessons WHERE scope = ? AND profile_id IS ? AND project_id IS ? AND text = ?', l.scope, profileId, projectId, text);
+  if (dup) return null;
+  const kind = LESSON_KINDS.includes(l.kind as any) ? l.kind! : 'rule';
+  const id = newId('les');
+  db.run(
+    'INSERT INTO lessons (id, scope, profile_id, project_id, text, source, status, kind, cue, evidence, expected, origin_session_id, origin_task_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+    id, l.scope, profileId, projectId, text, l.source, l.status ?? 'active', kind, (l.cue ?? '').trim(), (l.evidence ?? '').trim(), (l.expected ?? '').trim(), l.session_id ?? null, l.task_id ?? null, now(), now(),
+  );
+  db.run('INSERT INTO lesson_changes (lesson_id, ts, actor, action, after, reason) VALUES (?,?,?,?,?,?)', id, now(), actor, 'add', text, l.source);
+  emit(db, { type: 'lesson.added', actor, project_id: projectId, message: `학습 추가[${l.scope}·${kind}]: ${text.slice(0, 80)}`, data: { lesson_id: id, source: l.source } });
+  return db.get('SELECT * FROM lessons WHERE id = ?', id)!;
+}
+
+export function listLessons(db: Db): Row[] {
+  return db.all(
+    `SELECT l.*, pr.name AS profile_name, p.name AS project_name FROM lessons l
+     LEFT JOIN profiles pr ON pr.id = l.profile_id LEFT JOIN projects p ON p.id = l.project_id ORDER BY l.created_at DESC`,
+  );
+}
+
+export function setLessonStatus(db: Db, id: string, status: 'active' | 'proposed' | 'retired', actor: string, reason = ''): void {
+  const before = db.get<{ status: string }>('SELECT status FROM lessons WHERE id = ?', id);
+  if (!before) throw new IrisError('not_found', `학습 항목을 찾을 수 없습니다: ${id}`, 404);
+  if (before.status === status) return;
+  db.run('UPDATE lessons SET status = ?, updated_at = ? WHERE id = ?', status, now(), id);
+  db.run('INSERT INTO lesson_changes (lesson_id, ts, actor, action, before, after, reason) VALUES (?,?,?,?,?,?,?)', id, now(), actor, 'status', before.status, status, reason || '사용자 변경');
+  emit(db, { type: 'lesson.status', actor, message: `학습 ${id}: ${before.status} → ${status}${reason ? ` (${reason})` : ''}`, data: { lesson_id: id } });
+}
+
+/** 교훈 본문을 고친다. 판(revision)이 올라가고, 이전 판에 쌓인 판정은 기록에 남는다. */
+export function editLesson(db: Db, id: string, patch: { text?: string; cue?: string; expected?: string; kind?: string }, actor: string): Row {
+  const l = db.get('SELECT * FROM lessons WHERE id = ?', id);
+  if (!l) throw new IrisError('not_found', `학습 항목을 찾을 수 없습니다: ${id}`, 404);
+  const text = patch.text?.trim() || l.text;
+  const kind = patch.kind && LESSON_KINDS.includes(patch.kind as any) ? patch.kind : l.kind;
+  db.run('UPDATE lessons SET text = ?, cue = ?, expected = ?, kind = ?, revision = revision + ?, updated_at = ? WHERE id = ?', text, patch.cue ?? l.cue, patch.expected ?? l.expected, kind, text !== l.text ? 1 : 0, now(), id);
+  db.run('INSERT INTO lesson_changes (lesson_id, ts, actor, action, before, after, reason) VALUES (?,?,?,?,?,?,?)', id, now(), actor, 'edit', l.text, text, '사용자 수정');
+  emit(db, { type: 'lesson.edited', actor, project_id: l.project_id, message: `학습 수정: ${text.slice(0, 80)}`, data: { lesson_id: id } });
+  return db.get('SELECT * FROM lessons WHERE id = ?', id)!;
+}
+
+export function removeLesson(db: Db, id: string, actor: string): void {
+  const r = db.run('DELETE FROM lessons WHERE id = ?', id);
+  if (!r.changes) throw new IrisError('not_found', `학습 항목을 찾을 수 없습니다: ${id}`, 404);
+  emit(db, { type: 'lesson.removed', actor, message: `학습 삭제: ${id}`, data: { lesson_id: id } });
+}
+
+/** 한 실행에 적용되는 학습: 공통 → 프로필 → 프로젝트 → 프로젝트×프로필 순서. */
+export function lessonsFor(db: Db, projectId: string, profileId: string): Row[] {
+  const order: Record<string, number> = { global: 0, profile: 1, project: 2, project_profile: 3 };
+  return db
+    .all(
+      `SELECT * FROM lessons WHERE status = 'active' AND (
+         scope = 'global' OR (scope = 'profile' AND profile_id = ?) OR (scope = 'project' AND project_id = ?)
+         OR (scope = 'project_profile' AND project_id = ? AND profile_id = ?))`,
+      profileId, projectId, projectId, profileId,
+    )
+    .sort((a, b) => order[a.scope]! - order[b.scope]! || a.created_at - b.created_at);
+}
+
+// ───────────────────────── 요약 ─────────────────────────
+
+export function summary(db: Db): Row {
+  const counts: Row = {};
+  for (const s of STATUSES) counts[s] = 0;
+  for (const r of db.all('SELECT status, count(*) AS n FROM tasks GROUP BY status')) counts[r.status] = r.n;
+  return {
+    tasks: counts,
+    inbox_pending: db.get<{ n: number }>("SELECT count(*) AS n FROM inbox WHERE status = 'pending'")!.n,
+    accounts_blocked: db.get<{ n: number }>("SELECT count(DISTINCT account_id) AS n FROM account_states WHERE status != 'probe'")!.n,
+    projects: db.get<{ n: number }>('SELECT count(*) AS n FROM projects')!.n,
+    profiles: db.get<{ n: number }>('SELECT count(*) AS n FROM profiles')!.n,
+    accounts: db.get<{ n: number }>('SELECT count(*) AS n FROM accounts')!.n,
+  };
+}

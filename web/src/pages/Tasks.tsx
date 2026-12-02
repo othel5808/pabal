@@ -1,0 +1,444 @@
+// 작업: 큐에 있는 일과 그 진행. 상세는 옆 서랍에서 본다.
+import {useMemo, useState} from 'react';
+import {Badge} from '@astryxdesign/core/Badge';
+import {Banner} from '@astryxdesign/core/Banner';
+import {Button} from '@astryxdesign/core/Button';
+import {CodeBlock} from '@astryxdesign/core/CodeBlock';
+import {Divider} from '@astryxdesign/core/Divider';
+import {Drawer, DrawerHeader} from '@astryxdesign/core/Drawer';
+import {EmptyState} from '@astryxdesign/core/EmptyState';
+import {Layout, LayoutContent, LayoutFooter} from '@astryxdesign/core/Layout';
+import {Link} from '@astryxdesign/core/Link';
+import {MetadataList, MetadataListItem} from '@astryxdesign/core/MetadataList';
+import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
+import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
+import {Switch} from '@astryxdesign/core/Switch';
+import {Tab, TabList} from '@astryxdesign/core/TabList';
+import {Table, pixel, proportional, type TableColumn} from '@astryxdesign/core/Table';
+import {Text} from '@astryxdesign/core/Text';
+import {TextArea} from '@astryxdesign/core/TextArea';
+import {TextInput} from '@astryxdesign/core/TextInput';
+import {api, go, useData, type Row} from '../api';
+import {Block, FormDialog, Mono, Page, STAGE, StatusBadge, Time, fmtClock, short, Pick} from '../ui';
+import {InboxActions, Prose} from './Inbox';
+
+const stripFake = (s: string) => (s ?? '').replace(/<fake>[\s\S]*?<\/fake>/g, '(fake 실행기 대본)').trim();
+
+function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onClose: () => void; defaultProject: string | null}) {
+  const projects = useData<Row[]>(isOpen ? '/api/projects' : null);
+  const profiles = useData<Row[]>(isOpen ? '/api/profiles' : null);
+  const [project, setProject] = useState<string | null>(defaultProject);
+  const [title, setTitle] = useState('');
+  const [body, setBody] = useState('');
+  const [profile, setProfile] = useState<string | null>(null);
+  const [fixes, setFixes] = useState(false);
+  const [dup, setDup] = useState<Row | null>(null);
+  const selected = projects.data?.find(p => p.id === project);
+  const reset = () => {
+    setTitle('');
+    setBody('');
+    setProfile(null);
+    setFixes(false);
+    setDup(null);
+  };
+  return (
+    <FormDialog
+      title="새 작업"
+      subtitle="큐에 넣으면 엔진이 작업 → 검증 → 리뷰 → 반영 순서로 진행합니다."
+      isOpen={isOpen}
+      width={600}
+      submitLabel="큐에 넣기"
+      onClose={() => {
+        reset();
+        onClose();
+      }}
+      onSubmit={async () => {
+        const r = await api<Row>('POST', '/api/tasks', {project: project ?? '', title, body, profile: profile ?? undefined, fixes_baseline: fixes});
+        if (r.duplicate) {
+          setDup(r.task);
+          throw new Error(`같은 작업이 이미 있어 새로 만들지 않았습니다: ${r.task.id}`);
+        }
+        go(`tasks/${r.task.id}`);
+      }}>
+      {projects.data?.length === 0 && <Banner status="warning" title="프로젝트가 없습니다" description="먼저 프로젝트 화면에서 프로젝트를 추가하세요." />}
+      {dup && (
+        <Text type="supporting">
+          <Link href={`#/tasks/${dup.id}`}>이미 있는 작업 열기</Link>
+        </Text>
+      )}
+      <Pick label="프로젝트" options={(projects.data ?? []).map(p => ({value: p.id, label: p.name, description: p.path}))} value={project} onChange={setProject} placeholder="프로젝트 고르기" />
+      <TextInput label="제목" value={title} onChange={setTitle} placeholder="예: 로그인 실패 시 오류 문구 보여 주기" isRequired />
+      <TextArea label="요청 내용" value={body} onChange={setBody} placeholder="무엇을, 어디까지 해야 하는지. 바꾸면 안 되는 범위가 있으면 함께 적습니다." />
+      <Pick
+        label="작업자 프로필"
+        description={selected?.default_profile_id ? '비워 두면 프로젝트의 기본 작업자가 맡습니다.' : '이 프로젝트에는 기본 작업자가 없어 골라야 합니다.'}
+        options={(profiles.data ?? []).filter(p => p.id !== selected?.reviewer_profile_id).map(p => ({value: p.id, label: p.name, description: `${p.runner}${p.model ? ` · ${p.model}` : ''}`}))}
+        value={profile}
+        onChange={setProfile}
+        hasClear
+        placeholder="프로젝트 기본 작업자"
+      />
+      {selected?.kind === 'git' && (
+        <Switch label="기준 브랜치에서 이미 실패하는 검증을 고치는 작업" description="켜면 그 실패를 묻지 않고, 통과할 때까지 작업자에게 다시 맡깁니다." value={fixes} onChange={setFixes} />
+      )}
+    </FormDialog>
+  );
+}
+
+// ───────────────────────── 작업 상세 ─────────────────────────
+
+function Output({path}: {path: string}) {
+  const out = useData<Row>(path);
+  if (out.error) return <Banner status="error" title={out.error} />;
+  if (!out.data) return <Text color="secondary">읽는 중…</Text>;
+  return (
+    <VStack gap={1}>
+      {out.data.truncated && (
+        <Text type="supporting" color="secondary">
+          출력이 길어 끝부분만 보여 줍니다 (전체 {out.data.size.toLocaleString()}바이트).
+        </Text>
+      )}
+      <CodeBlock code={out.data.text || '(출력 없음)'} maxHeight={420} isWrapped hasLanguageLabel={false} />
+    </VStack>
+  );
+}
+
+const EVIDENCE_KIND: Record<string, string> = {verify: '검증', rebase: '기준 맞춤', review: '독립 리뷰', merge: '반영', note: '참고', baseline: '기준 결과'};
+
+function EvidenceTab({task}: {task: Row}) {
+  const [open, setOpen] = useState<string | null>(null);
+  const columns: TableColumn<Row>[] = [
+    {key: 'created_at', header: '시각', width: pixel(120), renderCell: e => <Text type="supporting">{fmtClock(e.created_at)}</Text>},
+    {key: 'kind', header: '종류', width: pixel(90), renderCell: e => EVIDENCE_KIND[e.kind] ?? e.kind},
+    {key: 'passed', header: '결과', width: pixel(90), renderCell: e => <Badge variant={e.passed ? 'success' : 'error'} label={e.passed ? '통과' : e.exit_code !== null ? `실패 (${e.exit_code})` : '실패'} />},
+    {
+      key: 'command', header: '명령 · 비고',
+      renderCell: e => (
+        <VStack gap={0.5}>
+          <Mono>{e.command}</Mono>
+          {e.note && (
+            <Text type="supporting" color="secondary">
+              {e.note}
+            </Text>
+          )}
+        </VStack>
+      ),
+    },
+    {key: 'revision', header: '커밋', width: pixel(90), renderCell: e => <Mono>{short(e.revision)}</Mono>},
+    {key: 'id', header: '', width: pixel(90), align: 'end', renderCell: e => (e.output_path ? <Button size="sm" variant="ghost" label={open === e.id ? '닫기' : '출력'} onClick={() => setOpen(open === e.id ? null : e.id)} /> : null)},
+  ];
+  return (
+    <VStack gap={3}>
+      <Text type="supporting" color="secondary">
+        완료 판정의 근거입니다. 시스템이 직접 명령을 실행해 종료 코드·출력 해시·대상 커밋을 기록했습니다. 작업자의 보고는 여기에 들어가지 않습니다.
+      </Text>
+      <Table data={task.evidence} columns={columns} idKey="id" density="compact" verticalAlign="top" emptyState={<EmptyState title="아직 수집된 증거가 없습니다" isCompact />} />
+      {open && <Output path={`/api/evidence/${open}/output`} />}
+    </VStack>
+  );
+}
+
+function RunsTab({task}: {task: Row}) {
+  const [open, setOpen] = useState<string | null>(null);
+  const runId = open ?? task.runs.at(-1)?.id ?? null;
+  const columns: TableColumn<Row>[] = [
+    {key: 'stage', header: '단계', width: pixel(70), renderCell: r => `${STAGE[r.stage] ?? r.stage} ${r.attempt}`},
+    {
+      key: 'status', header: '상태', width: pixel(130),
+      renderCell: r => <Badge variant={r.status === 'ok' ? 'success' : r.status === 'running' ? 'info' : r.status === 'interrupted' ? 'warning' : 'error'} label={r.status === 'ok' ? '성공' : r.status === 'running' ? '실행 중' : r.status === 'interrupted' ? '끊김' : `실패${r.failure_class ? ` · ${r.failure_class}` : ''}`} />,
+    },
+    {
+      key: 'account_used', header: '계정 (요청 → 실제)',
+      renderCell: r => (r.account_requested_name ? (r.account_requested === r.account_used ? r.account_used_name : `${r.account_requested_name} → ${r.account_used_name ?? '-'}`) : '기본 로그인'),
+    },
+    {key: 'model', header: '모델', renderCell: r => r.model ?? '기본'},
+    {key: 'started_at', header: '시작', width: pixel(120), renderCell: r => <Text type="supporting">{fmtClock(r.started_at)}</Text>},
+    {key: 'ended_at', header: '걸린 시간', width: pixel(90), renderCell: r => (r.ended_at ? `${Math.max(1, Math.round((r.ended_at - r.started_at) / 1000))}초` : '-')},
+    {key: 'id', header: '', width: pixel(80), align: 'end', renderCell: r => <Button size="sm" variant={runId === r.id ? 'secondary' : 'ghost'} label="로그" onClick={() => setOpen(r.id)} />},
+  ];
+  return (
+    <VStack gap={3}>
+      <Table data={task.runs} columns={columns} idKey="id" density="compact" emptyState={<EmptyState title="아직 실행 기록이 없습니다" isCompact />} />
+      {runId && <Output path={`/api/runs/${runId}/log`} />}
+    </VStack>
+  );
+}
+
+function DiffTab({task}: {task: Row}) {
+  const diff = useData<Row>(`/api/tasks/${task.id}/diff`);
+  if (diff.error) return <Banner status="error" title={diff.error} />;
+  if (!diff.data) return <Text color="secondary">읽는 중…</Text>;
+  if (!diff.data.available) return <EmptyState title="보여 줄 변경이 없습니다" description={diff.data.reason} isCompact />;
+  return (
+    <VStack gap={3}>
+      <Text type="supporting" color="secondary">
+        기준 <Mono>{short(diff.data.base)}</Mono> → 작업 <Mono>{short(diff.data.head)}</Mono>
+        {task.merged_sha ? ' (반영됨)' : ''}
+      </Text>
+      {diff.data.stat && <CodeBlock code={diff.data.stat} hasLanguageLabel={false} hasCopyButton={false} />}
+      {diff.data.diff ? <CodeBlock code={diff.data.diff} language="diff" isDiff maxHeight={640} hasLanguageLabel={false} /> : <EmptyState title="기준 브랜치와 달라진 파일이 없습니다" isCompact />}
+    </VStack>
+  );
+}
+
+function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
+  const [comment, setComment] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const open = task.status !== 'done' && task.status !== 'cancelled';
+  const blocking = task.findings.filter((f: Row) => f.severity === 'blocking');
+  const advisory = task.findings.filter((f: Row) => f.severity === 'advisory');
+  const send = async () => {
+    setError(null);
+    try {
+      await api('POST', `/api/tasks/${task.id}/comments`, {body: comment});
+      setComment('');
+      reload();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  return (
+    <VStack gap={5}>
+      <MetadataList columns={2}>
+        <MetadataListItem label="프로젝트">{task.project.name}</MetadataListItem>
+        <MetadataListItem label="작업자">{`${task.profile?.name ?? '-'} (${task.profile?.runner ?? '-'})`}</MetadataListItem>
+        <MetadataListItem label="시도 · 리뷰 회차">{`${task.attempt} · ${task.review_round}`}</MetadataListItem>
+        <MetadataListItem label="만든 이">{task.created_by}</MetadataListItem>
+        {task.branch && (
+          <MetadataListItem label="브랜치">
+            <Mono>{task.branch}</Mono>
+          </MetadataListItem>
+        )}
+        {task.project.kind === 'git' && (
+          <MetadataListItem label={`${task.project.base_branch} 반영`}>{task.merged_sha ? <Mono>{short(task.merged_sha)}</Mono> : <Text color="secondary">아직 반영 안 됨</Text>}</MetadataListItem>
+        )}
+        <MetadataListItem label="만든 시각">
+          <Time ms={task.created_at} />
+        </MetadataListItem>
+        {task.wait_until && <MetadataListItem label="자동 재개">{fmtClock(task.wait_until)}</MetadataListItem>}
+      </MetadataList>
+
+      {task.body && (
+        <Block title="요청">
+          <Prose text={stripFake(task.body)} />
+        </Block>
+      )}
+
+      {task.findings.length > 0 && (
+        <Block title="독립 리뷰 지적" hint="막는 결함만 반영을 막습니다. 권고는 기록만 합니다.">
+          <VStack gap={2}>
+            {blocking.map((f: Row) => (
+              <HStack gap={2} key={f.id} vAlign="start">
+                <Badge variant={f.status === 'resolved' ? 'success' : 'error'} label={f.status === 'resolved' ? `해결 · ${f.resolved_round}회차` : `막는 결함 · ${f.round}회차`} />
+                <StackItem size="fill">
+                  <Text>{f.text}</Text>
+                </StackItem>
+              </HStack>
+            ))}
+            {advisory.map((f: Row) => (
+              <HStack gap={2} key={f.id} vAlign="start">
+                <Badge variant="neutral" label={`권고 · ${f.round}회차`} />
+                <StackItem size="fill">
+                  <Text color="secondary">{f.text}</Text>
+                </StackItem>
+              </HStack>
+            ))}
+          </VStack>
+        </Block>
+      )}
+
+      {task.feedback && open && (
+        <Block title="다음 시도에 전달되는 피드백">
+          <CodeBlock code={task.feedback} isWrapped maxHeight={260} hasLanguageLabel={false} hasCopyButton={false} />
+        </Block>
+      )}
+
+      {task.result && (
+        <Block title="작업자 보고" hint="작업자의 자기보고입니다. 완료 판정에는 쓰이지 않습니다 — 근거는 ‘증거’ 탭을 보세요.">
+          <Prose text={task.result} />
+        </Block>
+      )}
+
+      <Block title="추가 지시" hint={open ? '남기면 다음 작업 실행 때 작업자에게 전달됩니다.' : '끝난 작업에는 지시를 더할 수 없습니다. 새 작업을 만드세요.'}>
+        <VStack gap={2}>
+          {task.comments.map((c: Row) => (
+            <Text key={c.id} display="block">
+              <Text type="supporting" color="secondary">{`${fmtClock(c.created_at)} · ${c.author}${c.consumed_at ? ' · 전달됨' : ' · 전달 대기'} — `}</Text>
+              {c.body}
+            </Text>
+          ))}
+          {error && <Banner status="error" title={error} />}
+          {open && (
+            <HStack gap={2} vAlign="end">
+              <StackItem size="fill">
+                <TextInput label="추가 지시" isLabelHidden value={comment} onChange={setComment} onEnter={send} placeholder="예: 변수 이름은 기존 규칙을 따라줘" />
+              </StackItem>
+              <Button label="남기기" isDisabled={!comment.trim()} clickAction={send} />
+            </HStack>
+          )}
+        </VStack>
+      </Block>
+    </VStack>
+  );
+}
+
+function HistoryTab({task}: {task: Row}) {
+  const columns: TableColumn<Row>[] = [
+    {key: 'ts', header: '시각', width: pixel(120), renderCell: e => <Text type="supporting">{fmtClock(e.ts)}</Text>},
+    {key: 'actor', header: '누가', width: pixel(130), renderCell: e => <Mono>{e.actor}</Mono>},
+    {key: 'message', header: '무엇을 · 왜'},
+  ];
+  return <Table data={task.events} columns={columns} idKey="id" density="compact" verticalAlign="top" />;
+}
+
+function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => void}) {
+  const detail = useData<Row>(taskId ? `/api/tasks/${taskId}` : null);
+  const [tab, setTab] = useState('overview');
+  const [confirm, setConfirm] = useState<'cancel' | null>(null);
+  const [reason, setReason] = useState('');
+  const task = detail.data;
+  const pending = task?.inbox.filter((i: Row) => i.status === 'pending') ?? [];
+  const open = task && task.status !== 'done' && task.status !== 'cancelled';
+  return (
+    <Drawer isOpen={Boolean(taskId)} onOpenChange={o => !o && onClose()} label="작업 상세" width={860}>
+      <Layout
+        header={<DrawerHeader title={task?.title ?? '작업'} subtitle={taskId ?? undefined} onOpenChange={() => onClose()} endContent={task ? <StatusBadge task={task} /> : undefined} hasDivider />}
+        content={
+          <LayoutContent>
+            {detail.error && !task && <Banner status="error" title={detail.error} />}
+            {task && (
+              <VStack gap={4}>
+                <Text type="supporting" color="secondary">
+                  {task.status_reason}
+                </Text>
+                {pending.map((item: Row) => (
+                  <Banner key={item.id} status="warning" title={`확인 필요 — ${item.title}`} collapsible={{defaultIsOpen: true}}>
+                    <VStack gap={3}>
+                      <Prose text={item.body} />
+                      <Divider />
+                      <InboxActions item={item} onDone={detail.reload} />
+                    </VStack>
+                  </Banner>
+                ))}
+                <TabList value={tab} onChange={setTab} hasDivider>
+                  <Tab value="overview" label="개요" />
+                  <Tab value="evidence" label={`증거 ${task.evidence.length}`} />
+                  <Tab value="diff" label="변경" />
+                  <Tab value="runs" label={`실행 ${task.runs.length}`} />
+                  <Tab value="history" label="기록" />
+                </TabList>
+                {tab === 'overview' && <OverviewTab task={task} reload={detail.reload} />}
+                {tab === 'evidence' && <EvidenceTab task={task} />}
+                {tab === 'diff' && <DiffTab task={task} />}
+                {tab === 'runs' && <RunsTab task={task} />}
+                {tab === 'history' && <HistoryTab task={task} />}
+              </VStack>
+            )}
+          </LayoutContent>
+        }
+        footer={
+          task && (open || task.status === 'cancelled') ? (
+            <LayoutFooter>
+              <HStack gap={2} hAlign="end">
+                {(task.status === 'needs_user' || (task.status === 'cancelled' && !task.merged_sha)) && (
+                  <Button label="처음부터 다시 실행" clickAction={async () => { await api('POST', `/api/tasks/${task.id}/retry`, {}); detail.reload(); }} />
+                )}
+                {open && <Button label="작업 취소" variant="destructive" onClick={() => setConfirm('cancel')} />}
+              </HStack>
+            </LayoutFooter>
+          ) : undefined
+        }
+      />
+      <FormDialog
+        title="작업을 취소할까요?"
+        subtitle="실행 중인 프로세스를 멈추고 작업 폴더와 브랜치를 지웁니다. 기준 브랜치에는 아무것도 반영되지 않습니다."
+        isOpen={confirm === 'cancel'}
+        onClose={() => setConfirm(null)}
+        submitLabel="취소하기"
+        isDestructive
+        onSubmit={async () => {
+          await api('POST', `/api/tasks/${taskId}/cancel`, {reason});
+          setReason('');
+          detail.reload();
+        }}>
+        <TextInput label="사유 (선택)" value={reason} onChange={setReason} />
+      </FormDialog>
+    </Drawer>
+  );
+}
+
+// ───────────────────────── 작업 목록 ─────────────────────────
+
+export function TasksPage({taskId, summary}: {taskId: string | null; summary: Row | undefined}) {
+  const [view, setView] = useState('open');
+  const [project, setProject] = useState<string | null>(null);
+  const [isNew, setNew] = useState(false);
+  const projects = useData<Row[]>('/api/projects');
+  const query = `/api/tasks?${view === 'open' ? 'open=1' : view === 'all' ? '' : `status=${view}`}${project ? `&project=${project}` : ''}`;
+  const tasks = useData<Row[]>(query);
+
+  const columns = useMemo<TableColumn<Row>[]>(
+    () => [
+      {
+        key: 'title', header: '작업', width: proportional(1, {minWidth: 280}),
+        renderCell: t => (
+          <VStack gap={0.5}>
+            <Link href={`#/tasks/${t.id}`}>{t.title}</Link>
+            <Text type="supporting" color="secondary" maxLines={1}>
+              {t.status_reason}
+            </Text>
+          </VStack>
+        ),
+      },
+      {key: 'status', header: '상태', width: pixel(150), renderCell: t => <StatusBadge task={t} />},
+      {key: 'project_name', header: '프로젝트', width: pixel(140)},
+      {key: 'profile_name', header: '작업자', width: pixel(120)},
+      {key: 'attempt', header: '재시도', width: pixel(70), align: 'end', renderCell: t => String(t.attempt)},
+      {key: 'updated_at', header: '갱신', width: pixel(110), renderCell: t => <Time ms={t.updated_at} />},
+    ],
+    [],
+  );
+
+  const counts = summary?.tasks;
+  return (
+    <>
+      <Page
+        title="작업"
+        description={counts ? `실행 ${counts.running} · 대기열 ${counts.queued} · 계정 대기 ${counts.waiting} · 확인 필요 ${counts.needs_user} · 완료 ${counts.done}` : '큐에 있는 작업과 진행 상태'}
+        error={tasks.error}
+        actions={
+          <>
+            <Pick label="프로젝트" isLabelHidden variant="secondary" options={(projects.data ?? []).map(p => ({value: p.id, label: p.name}))} value={project} onChange={setProject} hasClear placeholder="모든 프로젝트" />
+            <SegmentedControl label="보기" value={view} onChange={setView}>
+              <SegmentedControlItem value="open" label="진행 중" />
+              <SegmentedControlItem value="needs_user" label="확인 필요" />
+              <SegmentedControlItem value="done" label="완료" />
+              <SegmentedControlItem value="all" label="전체" />
+            </SegmentedControl>
+            <Button label="새 작업" variant="primary" onClick={() => setNew(true)} />
+          </>
+        }>
+        <Table
+          data={tasks.data ?? []}
+          columns={columns}
+          idKey="id"
+          hasHover
+          verticalAlign="top"
+          emptyState={
+            tasks.data ? (
+              <EmptyState
+                title={view === 'open' ? '진행 중인 작업이 없습니다' : '작업이 없습니다'}
+                description="작업을 큐에 넣으면 엔진이 대화와 무관하게 끝까지 진행합니다."
+                actions={<Button label="새 작업" variant="primary" onClick={() => setNew(true)} />}
+              />
+            ) : (
+              <EmptyState title="읽는 중…" isCompact />
+            )
+          }
+        />
+      </Page>
+      <NewTaskDialog isOpen={isNew} onClose={() => setNew(false)} defaultProject={project} />
+      <TaskDrawer key={taskId ?? 'none'} taskId={taskId} onClose={() => go('tasks')} />
+    </>
+  );
+}

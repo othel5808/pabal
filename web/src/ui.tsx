@@ -1,0 +1,197 @@
+// 여러 화면이 함께 쓰는 부품과 표기.
+import {useState, type ReactNode} from 'react';
+import {Badge} from '@astryxdesign/core/Badge';
+import {Banner} from '@astryxdesign/core/Banner';
+import {Button} from '@astryxdesign/core/Button';
+import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
+import {Heading} from '@astryxdesign/core/Heading';
+import {Layout, LayoutContent, LayoutFooter, LayoutHeader} from '@astryxdesign/core/Layout';
+import {Selector} from '@astryxdesign/core/Selector';
+import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
+import {Text} from '@astryxdesign/core/Text';
+import {Timestamp} from '@astryxdesign/core/Timestamp';
+import type {Row} from './api';
+
+type BadgeVariant = 'neutral' | 'info' | 'success' | 'warning' | 'error' | 'purple';
+
+export const STATUS: Record<string, {label: string; variant: BadgeVariant}> = {
+  queued: {label: '대기열', variant: 'neutral'},
+  running: {label: '실행 중', variant: 'info'},
+  waiting: {label: '계정 대기', variant: 'warning'},
+  needs_user: {label: '확인 필요', variant: 'purple'},
+  done: {label: '완료', variant: 'success'},
+  cancelled: {label: '취소', variant: 'neutral'},
+};
+
+export const STAGE: Record<string, string> = {work: '작업', verify: '검증', review: '리뷰', merge: '반영'};
+export const RUNNERS = ['native', 'claude', 'codex', 'shell', 'fake'];
+export const MERGE_POLICY: Record<string, string> = {auto: '자동 반영', approval: '승인 후 반영', none: '반영 안 함'};
+export const SCOPE: Record<string, string> = {global: '공통', profile: '프로필', project: '프로젝트', project_profile: '프로젝트×프로필'};
+export const ACCOUNT_STATE: Record<string, {label: string; variant: BadgeVariant}> = {
+  limited: {label: '한도 대기', variant: 'warning'},
+  auth_blocked: {label: '인증 막힘', variant: 'error'},
+  probe: {label: '시험 중', variant: 'info'},
+};
+
+export function StatusBadge({task}: {task: Row}) {
+  const s = STATUS[task.status] ?? {label: task.status, variant: 'neutral' as const};
+  const open = task.status !== 'done' && task.status !== 'cancelled';
+  return <Badge variant={s.variant} label={open ? `${s.label} · ${STAGE[task.stage] ?? task.stage}` : s.label} />;
+}
+
+export function Time({ms}: {ms: number | null | undefined}) {
+  if (!ms) return <Text color="secondary">-</Text>;
+  return <Timestamp value={new Date(ms).toISOString()} format="auto" />;
+}
+
+export function fmtClock(ms: number | null | undefined): string {
+  if (!ms) return '-';
+  return new Date(ms).toLocaleString('ko-KR', {month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
+}
+
+export const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 8) : '-');
+
+/** 한 화면의 틀: 제목·설명·주요 동작이 있는 머리와 스크롤되는 본문. */
+export function Page({title, description, actions, children, width, error}: {title: string; description?: string; actions?: ReactNode; children: ReactNode; width?: number; error?: string | null}) {
+  return (
+    <Layout
+      height="fill"
+      contentWidth={width}
+      header={
+        <LayoutHeader hasDivider padding={4}>
+          <HStack gap={4} vAlign="center">
+            <StackItem size="fill">
+              <VStack gap={0.5}>
+                <Heading level={1}>{title}</Heading>
+                {description && (
+                  <Text type="supporting" color="secondary">
+                    {description}
+                  </Text>
+                )}
+              </VStack>
+            </StackItem>
+            {actions && (
+              <HStack gap={2} vAlign="center">
+                {actions}
+              </HStack>
+            )}
+          </HStack>
+        </LayoutHeader>
+      }
+      content={
+        <LayoutContent padding={4} role="main">
+          <VStack gap={4}>
+            {error && <Banner status="error" title="서버에서 읽지 못했습니다" description={error} />}
+            {children}
+          </VStack>
+        </LayoutContent>
+      }
+    />
+  );
+}
+
+/** 입력 양식 대화상자. 저장 중 표시와 서버 오류 표시를 맡는다. */
+export function FormDialog({title, subtitle, isOpen, onClose, onSubmit, submitLabel = '저장', isDestructive, width = 520, children}: {
+  title: string;
+  subtitle?: string;
+  isOpen: boolean;
+  onClose: () => void;
+  onSubmit: () => Promise<unknown>;
+  submitLabel?: string;
+  isDestructive?: boolean;
+  width?: number;
+  children: ReactNode;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const close = () => {
+    setError(null);
+    onClose();
+  };
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await onSubmit();
+      close();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog isOpen={isOpen} onOpenChange={open => !open && close()} purpose="form" width={width}>
+      <Layout
+        header={<DialogHeader title={title} subtitle={subtitle} onOpenChange={close} />}
+        content={
+          <LayoutContent>
+            <VStack gap={4}>
+              {error && <Banner status="error" title={error} />}
+              {children}
+            </VStack>
+          </LayoutContent>
+        }
+        footer={
+          <LayoutFooter>
+            <HStack gap={2} hAlign="end">
+              <Button label="닫기" variant="secondary" onClick={close} />
+              <Button label={submitLabel} variant={isDestructive ? 'destructive' : 'primary'} isLoading={busy} onClick={submit} />
+            </HStack>
+          </LayoutFooter>
+        }
+      />
+    </Dialog>
+  );
+}
+
+/** 쉼표나 줄바꿈으로 나눈 목록 입력을 배열로. */
+export const lines = (text: string): string[] => text.split('\n').map(s => s.trim()).filter(Boolean);
+
+export function Mono({children}: {children: ReactNode}) {
+  return <Text type="code">{children}</Text>;
+}
+
+/** 구역 제목과 그 아래 내용. */
+export function Block({title, hint, children, actions}: {title: string; hint?: string; children: ReactNode; actions?: ReactNode}) {
+  return (
+    <VStack gap={2}>
+      <HStack gap={2} vAlign="center">
+        <StackItem size="fill">
+          <VStack gap={0.5}>
+            <Heading level={3}>{title}</Heading>
+            {hint && (
+              <Text type="supporting" color="secondary">
+                {hint}
+              </Text>
+            )}
+          </VStack>
+        </StackItem>
+        {actions}
+      </HStack>
+      {children}
+    </VStack>
+  );
+}
+
+export interface PickOption {
+  value: string;
+  label: string;
+  description?: string;
+}
+
+/** 목록에서 하나 고르기. hasClear면 비울 수 있다(값 null). */
+export function Pick({label, options, value, onChange, hasClear, description, placeholder, variant, isLabelHidden}: {
+  label: string;
+  options: PickOption[];
+  value: string | null;
+  onChange: (value: string | null) => void;
+  hasClear?: boolean;
+  description?: string;
+  placeholder?: string;
+  variant?: 'input' | 'secondary' | 'ghost';
+  isLabelHidden?: boolean;
+}) {
+  if (hasClear) return <Selector label={label} options={options} value={value} onChange={onChange} hasClear description={description} placeholder={placeholder} variant={variant} isLabelHidden={isLabelHidden} />;
+  return <Selector label={label} options={options} value={value ?? undefined} onChange={v => onChange(v)} description={description} placeholder={placeholder} variant={variant} isLabelHidden={isLabelHidden} />;
+}
