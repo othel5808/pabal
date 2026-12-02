@@ -181,6 +181,15 @@ const DEFAULT_TEXT_MAX = 512 * 1024;
 
 // ───────────────────────── 어댑터 ─────────────────────────
 
+/**
+ * imapflow의 search()는 서버가 UID SEARCH를 NO/BAD로 거절하면 throw하지 않고 false를 돌려준다.
+ * 그것을 빈 결과로 보면 가진 메일이 모두 지워진 것으로 판정되므로, 배열이 아니면 거절 오류로 멈춘다.
+ */
+function uidsOf(r: number[] | false | undefined, path: string): number[] {
+  if (!Array.isArray(r)) throw new CalendarError('rejected', `서버가 메일함(${path})의 찾기(UID SEARCH)를 거절했습니다.`);
+  return r;
+}
+
 export class ImapMailAdapter implements MailAdapter {
   private readonly opts: ImapConnOptions;
   private readonly connectFn: ImapConnect;
@@ -227,7 +236,7 @@ export class ImapMailAdapter implements MailAdapter {
       const modseq = box.highestModseq != null ? String(box.highestModseq) : null;
       if (!mark || mark.uidValidity !== uv) {
         // 처음(또는 판이 바뀜): 기간 안의 메일 중 가장 최근 maxCount통.
-        const found = box.exists > 0 ? (await c.search({ since: new Date(policy.sinceMs) }, { uid: true })) || [] : [];
+        const found = box.exists > 0 ? uidsOf(await c.search({ since: new Date(policy.sinceMs) }, { uid: true }), path) : [];
         const uids = [...found].sort((a, b) => a - b).slice(-Math.max(0, policy.maxCount));
         const added = await this.fetchMessages(c, uids, policy.maxTextBytes);
         return {
@@ -238,8 +247,10 @@ export class ImapMailAdapter implements MailAdapter {
       }
       const known = new Set(knownUids);
       // 가진 범위(oldestUid 이상)에 지금 있는 UID — 지워진 것과 새 것을 함께 가린다.
-      const present = box.exists > 0 ? new Set((await c.search({ uid: `${Math.max(1, mark.oldestUid)}:*` }, { uid: true })) || []) : new Set<number>();
-      // "n:*"는 n이 가장 큰 UID보다 커도 마지막 메일을 돌려주므로 거른다.
+      // "n:*"는 n이 가장 큰 UID보다 커도 마지막 메일을 돌려주므로(그 메일이 n보다 작을 수 있다) 가진 범위 밖은 거른다.
+      const present = box.exists > 0
+        ? new Set(uidsOf(await c.search({ uid: `${Math.max(1, mark.oldestUid)}:*` }, { uid: true }), path).filter((u) => u >= mark.oldestUid))
+        : new Set<number>();
       const fresh = [...present].filter((u) => u >= mark.uidNext && !known.has(u)).sort((a, b) => a - b);
       const added = await this.fetchMessages(c, fresh, policy.maxTextBytes);
       const vanished = knownUids.filter((u) => !present.has(u)).sort((a, b) => a - b);
@@ -267,7 +278,7 @@ export class ImapMailAdapter implements MailAdapter {
     return this.guard(async (c) => {
       const box = await this.open(c, path, mark.uidValidity);
       if (mark.oldestUid <= 1 || box.exists === 0) return { added: [], oldestUid: mark.oldestUid, hasOlder: false };
-      const below = ((await c.search({ uid: `1:${mark.oldestUid - 1}` }, { uid: true })) || []).filter((u) => u < mark.oldestUid).sort((a, b) => a - b);
+      const below = uidsOf(await c.search({ uid: `1:${mark.oldestUid - 1}` }, { uid: true }), path).filter((u) => u < mark.oldestUid).sort((a, b) => a - b);
       const uids = below.slice(-Math.max(1, count));
       const added = await this.fetchMessages(c, uids, null);
       return { added, oldestUid: uids[0] ?? mark.oldestUid, hasOlder: below.length > uids.length };

@@ -175,7 +175,8 @@ export async function runIrisTool(db: Db, sessionId: string, name: string, a: Ro
       out = (await calendarWrite({ db, session: s, profileName: profile.name, toolUseId: null, unattended: Boolean(s.unattended), planMode: effectiveMode(db, s) === 'plan', signal }, a)).slice(0, 12_000);
     } else if (name === 'email') {
       // 메일 읽기: 결과는 자료 봉투에 들고, 이 실행에 "메일 본문을 읽음" 표시가 남는다(connect/agent-mail.ts).
-      out = (await mailRead(db, s, a, { actor: `agent:${profile.name}` })).slice(0, 16_000);
+      // 상한은 wrapMailData가 봉투 안에서 지킨다 — 여기서 자르면 닫는 글 · 지시 무시 문구가 떨어진다.
+      out = await mailRead(db, s, a, { actor: `agent:${profile.name}` });
     } else if (name === 'recall') {
       if (!str(a.query).trim()) throw new Error('query가 비어 있습니다.');
       out = recallHistory(db, s, str(a.query), str(a.scope) || 'project').slice(0, 12_000);

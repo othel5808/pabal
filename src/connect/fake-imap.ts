@@ -68,6 +68,8 @@ export class FakeMailServer {
   condstore = true;
   /** 값이 있으면 접속이 그 오류 코드로 실패한다(ECONNREFUSED 등). */
   down: string | null = null;
+  /** true면 UID SEARCH를 서버가 NO로 거절한다 — imapflow는 이때 throw하지 않고 false를 돌려준다. */
+  rejectSearch = false;
   boxes = new Map<string, FakeBox>();
   calls: FakeCall[] = [];
 
@@ -139,9 +141,10 @@ export class FakeMailServer {
         const b = self.box(path);
         return { uidValidity: b.uidValidity, uidNext: b.uidNext, exists: b.messages.size, ...(self.condstore ? { highestModseq: b.modseq } : {}) };
       },
-      search: async (q: { since?: Date; uid?: string; all?: boolean }): Promise<number[]> => {
+      search: async (q: { since?: Date; uid?: string; all?: boolean }): Promise<number[] | false> => {
         const path = [...self.calls].reverse().find((c) => c.op === 'open')?.path ?? 'INBOX';
         self.calls.push({ op: 'search', path, range: q.uid });
+        if (self.rejectSearch) return false;
         const b = self.box(path);
         const max = Math.max(0, ...b.messages.keys());
         return [...b.messages].filter(([uid, m]) => (!q.since || m.date >= new Date(q.since).setUTCHours(0, 0, 0, 0)) && (!q.uid || inRange(q.uid, uid, max))).map(([uid]) => uid).sort((x, y) => x - y);
