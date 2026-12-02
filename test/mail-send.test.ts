@@ -396,6 +396,78 @@ test('계정 설정으로 더 조인다: 초안 쓰기 금지 · 보내기 금�
   }
 });
 
+test('초안 쓰기 금지 계정은 복사 · 다른 계정으로 옮기기로도 우회되지 않는다', async () => {
+  const h = await setup();
+  try {
+    const { s, prof } = agentSession(h.db);
+    const other = addConnection(h.db, h.store, {
+      name: '회사 메일', preset: 'custom', mail: true, calendar: false, username: 'work@example.test',
+      imap_host: '127.0.0.1', imap_port: 1, imap_security: 'none', smtp_host: '127.0.0.1', smtp_port: 1, smtp_security: 'none',
+    }, 'test');
+    const id = /\[(md_[a-z0-9_]+)\]/.exec(await emailDraft(h.db, s, prof.name, { action: 'create', account: '개인 메일', to: ['a@example.test'], subject: 'x', body: 'y' }))![1]!;
+    // 대상 계정이 금지면 옮기지 못한다.
+    updateConnection(h.db, h.store, other.id, { permissions: { mail_draft: 'deny' } }, 'test');
+    await assert.rejects(emailDraft(h.db, s, prof.name, { action: 'update', draft: id, account: '회사 메일' }), /초안 쓰기.*안 함/);
+    assert.equal(getDraft(h.db, id).connection_id, h.conn.id);
+    assert.equal(getDraft(h.db, id).revision, 1);
+    // 원래 계정이 금지면 복사하지 못한다.
+    updateConnection(h.db, h.store, h.conn.id, { permissions: { mail_draft: 'deny' } }, 'test');
+    const before = listDrafts(h.db, { box: 'all' }).length;
+    await assert.rejects(emailDraft(h.db, s, prof.name, { action: 'copy', draft: id }), /초안 쓰기.*안 함/);
+    assert.equal(listDrafts(h.db, { box: 'all' }).length, before);
+  } finally {
+    await h.done();
+  }
+});
+
+test('고치기 · 버리기는 상태를 한 트랜잭션에서 검사한다 — 보내는 중 · 보낸 초안을 덮어쓰지 않는다', async () => {
+  const h = await setup();
+  try {
+    const by = { author: 'user' as const, actor: 'u' };
+    const d = createDraft(h.db, { account: h.conn.id, to: ['a@example.test'], subject: '경합', body: '글' }, by);
+    // 다른 프로세스가 보내기를 시작한 상황(상태만 바뀜).
+    h.db.run("UPDATE mail_drafts SET status = 'sending' WHERE id = ?", d.id);
+    assert.throws(() => discardDraft(h.db, d.id, by), /보내는 중/);
+    assert.throws(() => updateDraft(h.db, d.id, { body: 'z' }, by), /보내는 중/);
+    h.db.run("UPDATE mail_drafts SET status = 'sent' WHERE id = ?", d.id);
+    assert.throws(() => discardDraft(h.db, d.id, by), /이미 보냈/);
+    const r = getDraft(h.db, d.id);
+    assert.equal(r.status, 'sent');
+    assert.equal(r.body, '글');
+    assert.equal(r.revision, 1);
+    // 읽은 바로 뒤에 다른 쪽이 보내기를 시작해도(읽기와 쓰기 사이의 경합) 덮어쓰지 않는다.
+    const flipAfterRead = (status: string) => {
+      const orig = h.db.get.bind(h.db);
+      let done = false;
+      (h.db as any).get = (sql: string, ...ps: unknown[]) => {
+        const v = orig(sql, ...ps);
+        if (!done && /FROM mail_drafts d JOIN connections/.test(sql)) {
+          done = true;
+          h.db.run('UPDATE mail_drafts SET status = ? WHERE id = ?', status, ps[0]);
+        }
+        return v;
+      };
+      return () => { (h.db as any).get = orig; };
+    };
+    for (const op of ['discard', 'update'] as const) {
+      const e = createDraft(h.db, { account: h.conn.id, to: ['a@example.test'], subject: op, body: '원래' }, by);
+      const undo = flipAfterRead('sending');
+      try {
+        assert.throws(() => (op === 'discard' ? discardDraft(h.db, e.id, by) : updateDraft(h.db, e.id, { body: '바꿈' }, by)), /보내는 중/);
+      } finally {
+        undo();
+      }
+      // (흉내 낸 '다른 쪽' 쓰기는 같은 연결의 트랜잭션 안이라 함께 되돌려진다 — 상태 대신 내용 · 판이 그대로인지 본다.)
+      const x = getDraft(h.db, e.id);
+      assert.notEqual(x.status, 'discarded');
+      assert.equal(x.body, '원래');
+      assert.equal(x.revision, 1);
+    }
+  } finally {
+    await h.done();
+  }
+});
+
 test('메일 본문을 읽은 실행에는 보내기 요청 도구(email_send)를 주지 않는다 — 초안은 쓸 수 있다', async () => {
   const h = await setup();
   const { account: acc } = addAccount(h.db, { name: 'model-send', runner: 'native', provider: 'fake' }, 't');

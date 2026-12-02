@@ -233,7 +233,12 @@ export async function emailDraft(db: Db, session: Row, profileName: string, a: R
     const cur = getDraft(db, str(a.draft) || str(a.id));
     agentDraftOnly(cur, action === 'update' ? '고치지' : '버리지');
     const conn = connRow(db, cur.connection_id);
-    if (agentMailLevel(conn, 'mail_draft') === 'deny') throw permissionDenied(conn, 'mail_draft', '초안을 고치지 않았습니다.');
+    if (agentMailLevel(conn, 'mail_draft') === 'deny') throw permissionDenied(conn, 'mail_draft', action === 'update' ? '초안을 고치지 않았습니다.' : '초안을 버리지 않았습니다.');
+    if (action === 'update' && a.account !== undefined && a.account !== null && str(a.account)) {
+      // 다른 계정으로 옮기면 그 계정의 설정도 따른다(초안 쓰기 금지인 계정으로 옮겨 우회하지 못하게).
+      const to = draftConnection(db, { account: str(a.account) });
+      if (agentMailLevel(to, 'mail_draft') === 'deny') throw permissionDenied(to, 'mail_draft', '초안을 고치지 않았습니다.');
+    }
     if (action === 'discard') {
       const d = discardDraft(db, cur.id, by);
       return `초안을 버렸습니다 [${d.id}]. 보내지 않았습니다.`;
@@ -245,10 +250,13 @@ export async function emailDraft(db: Db, session: Row, profileName: string, a: R
     return `초안을 고쳤습니다 [${d.id}] (판 ${d.revision}).${cur.pending_request ? ' 열려 있던 보내기 요청은 무효가 됐습니다 — 보내려면 다시 요청하세요.' : ''} ${how}\n${draftText(d)}`;
   }
   if (action === 'copy') {
-    const d = copyDraft(db, str(a.draft) || str(a.id), by);
+    const src = getDraft(db, str(a.draft) || str(a.id));
+    const conn = connRow(db, src.connection_id);
+    if (agentMailLevel(conn, 'mail_draft') === 'deny') throw permissionDenied(conn, 'mail_draft', '초안을 복사하지 않았습니다.');
+    const d = copyDraft(db, src.id, by);
     return `같은 내용으로 새 초안을 만들었습니다 [${d.id}]. ${how}`;
   }
-  throw new IrisError('bad_args', `모르는 action: ${action} (create | update | discard | list | show)`);
+  throw new IrisError('bad_args', `모르는 action: ${action} (create | update | discard | copy | list | show)`);
 }
 
 export interface SendCtx {

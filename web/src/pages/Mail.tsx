@@ -28,6 +28,7 @@ import {ArrowPathIcon, PaperClipIcon, PencilSquareIcon} from '@heroicons/react/2
 import {api, fmtBytes, go, useData, type Row} from '../api';
 import {Block, FormDialog, Page, Pick, Time} from '../ui';
 import {InboxActions} from './Inbox';
+import {addrField, addrInput, addrsField} from '../addr';
 
 type View = 'mail' | 'threads' | 'drafts' | 'sent';
 
@@ -264,8 +265,6 @@ type BadgeVariant = 'neutral' | 'info' | 'success' | 'warning' | 'error' | 'purp
 const DRAFT_BADGE: Record<string, BadgeVariant> = {draft: 'neutral', pending: 'purple', approved: 'info', sending: 'info', sent: 'success', failed: 'error', unknown: 'warning', discarded: 'neutral'};
 const recipients = (d: Row) => [...(d.to ?? []), ...(d.cc ?? []), ...(d.bcc ?? [])] as Row[];
 const addrs = (xs: Row[] | undefined) => (xs?.length ? xs.map(addr).join(', ') : '');
-/** 화면의 주소 칸(쉼표로 여럿) → 서버에 줄 글. 서버가 "이름 <주소>, 주소"를 푼다. */
-const addrInput = (t: string) => t.split(/[\n,]/).map(x => x.trim()).filter(Boolean);
 
 function DraftStatus({d}: {d: Row}) {
   return <Badge variant={DRAFT_BADGE[d.status] ?? 'neutral'} label={d.status_ko ?? d.status} />;
@@ -313,9 +312,10 @@ function DraftRow({d, onOpen, isSelected}: {d: Row; onOpen: (id: string) => void
 function ComposeDialog({conns, draft, reply, onClose, onSaved}: {conns: Row[]; draft?: Row | null; reply?: Row | null; onClose: () => void; onSaved: (d: Row) => void}) {
   const replyTo = reply ? (reply.reply_to?.[0] ?? reply.from) : null;
   const [account, setAccount] = useState<string | null>(draft?.connection_id ?? reply?.connection_id ?? (conns.length === 1 ? conns[0]!.id : null));
-  const [to, setTo] = useState(draft ? addrs(draft.to) : replyTo ? addr(replyTo) : '');
-  const [cc, setCc] = useState(draft ? addrs(draft.cc) : '');
-  const [bcc, setBcc] = useState(draft ? addrs(draft.bcc) : '');
+  // 칸에 채울 때는 쉼표가 든 이름을 따옴표로 싼다 — 저장할 때 한 사람으로 읽힌다.
+  const [to, setTo] = useState(draft ? addrsField(draft.to) : replyTo ? addrField(replyTo) : '');
+  const [cc, setCc] = useState(draft ? addrsField(draft.cc) : '');
+  const [bcc, setBcc] = useState(draft ? addrsField(draft.bcc) : '');
   const [subject, setSubject] = useState(draft?.subject ?? (reply ? (/^\s*re\s*:/i.test(reply.subject ?? '') ? reply.subject : `Re: ${reply.subject ?? ''}`) : ''));
   const [body, setBody] = useState(draft?.body ?? '');
   const submit = async () => {
@@ -382,7 +382,7 @@ function PendingApproval({inboxId}: {inboxId: string}) {
 }
 
 /** 초안 하나 자세히: 상태 · 계정 · 받는이 · 본문, 보내기 · 고치기 · 버리기 · 복사. */
-function DraftDetail({id, conns, onClose, onOpen}: {id: string; conns: Row[]; onClose: () => void; onOpen: (id: string) => void}) {
+function DraftDetail({id, conns, onClose, onOpen, onOpenMail}: {id: string; conns: Row[]; onClose: () => void; onOpen: (id: string) => void; onOpenMail: (mailId: string) => void}) {
   const draft = useData<Row>(`/api/mail/drafts/${encodeURIComponent(id)}`);
   const [editing, setEditing] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -433,7 +433,7 @@ function DraftDetail({id, conns, onClose, onOpen}: {id: string; conns: Row[]; on
             {canEdit && <Button label="고치기" variant="secondary" onClick={() => setEditing(true)} />}
             {canEdit && <Button label="버리기" variant="ghost" onClick={() => act('discard', () => setNote({ok: true, text: '초안을 버렸습니다.'}))} />}
             {['sent', 'unknown', 'failed', 'discarded'].includes(d.status) && <Button label="새 초안으로 복사" variant="secondary" onClick={() => act('copy', r => onOpen(r.id))} />}
-            {d.reply_to_mail_id && <Button label="원래 메일" variant="ghost" onClick={() => go('mail')} />}
+            {d.reply_to_mail_id && <Button label="원래 메일" variant="ghost" onClick={() => onOpenMail(d.reply_to_mail_id)} />}
           </HStack>
           <Block title="본문">
             <Card padding={3}>{d.body ? <MailText text={d.body} /> : <Text color="secondary">(본문 없음)</Text>}</Card>
@@ -655,7 +655,10 @@ export function MailPage() {
         <AccountsPanel conns={conns} folders={folders.data ?? []} onError={setError} onDone={m => setSyncNote({ok: true, lines: [m]})} />
       </Grid>
       {open && <MailDetail key={open} id={open} onClose={() => setOpen(null)} onOpen={setOpen} onReply={m => setCompose({reply: m})} />}
-      {openDraft && <DraftDetail key={openDraft} id={openDraft} conns={conns} onClose={() => setOpenDraft(null)} onOpen={setOpenDraft} />}
+      {openDraft && <DraftDetail key={openDraft} id={openDraft} conns={conns} onClose={() => setOpenDraft(null)} onOpen={setOpenDraft} onOpenMail={mailId => {
+            setOpenDraft(null);
+            setOpen(mailId);
+          }} />}
       {compose && (
         <ComposeDialog
           conns={conns}

@@ -267,43 +267,57 @@ function closeRequests(db: Db, draftId: string, status: 'stale' | 'cancelled' | 
   return n;
 }
 
+/** 상태가 바뀌어 UPDATE가 아무 행도 못 바꿨을 때(다른 프로세스가 먼저 보냈거나 버렸다) — 지금 상태로 다시 알린다. */
+function raced(db: Db, id: string, verb: string): never {
+  assertEditable(rowOf(db, id), verb);
+  throw new IrisError('conflict', `초안의 상태가 방금 바뀌어 ${verb} 수 없었습니다. 다시 열어 확인하세요.`, 409);
+}
+
 export function updateDraft(db: Db, id: string, patch: DraftPatch, by: DraftBy, at = now()): Row {
-  const r = rowOf(db, id);
-  assertEditable(r, '고칠');
-  const cols: Row = {};
-  if (patch.account !== undefined && patch.account !== null && patch.account !== '') {
-    const conn = draftConnection(db, { account: patch.account });
-    cols.connection_id = conn.id;
-    cols.from_addr = JSON.stringify(senderAddress(conn));
-  }
-  if (patch.to !== undefined) cols.to_addr = JSON.stringify(cleanAddresses(patch.to, '받는이'));
-  if (patch.cc !== undefined) cols.cc_addr = JSON.stringify(cleanAddresses(patch.cc, '참조'));
-  if (patch.bcc !== undefined) cols.bcc_addr = JSON.stringify(cleanAddresses(patch.bcc, '숨은 참조'));
-  if (patch.subject !== undefined) cols.subject = cleanSubject(patch.subject);
-  if (patch.body !== undefined) cols.body = cleanBody(patch.body);
-  if (!Object.keys(cols).length) throw new IrisError('bad_draft', '바꿀 것이 없습니다(account · to · cc · bcc · subject · body).');
-  const n = ['to_addr', 'cc_addr', 'bcc_addr'].reduce((s, k) => s + parseJson<unknown[]>(cols[k] ?? r[k], []).length, 0);
-  if (n > MAX_RECIPIENTS) throw new IrisError('bad_draft', `받는이는 모두 ${MAX_RECIPIENTS}명까지입니다.`);
-  const closed = db.tx(() => {
-    // 승인 대기 · 승인된 요청은 이 판에 대한 것이었다 — 무효로 닫는다(다시 물어야 한다).
-    const c = closeRequests(db, r.id, 'stale', 'superseded', at);
+  // 읽기 · 검사 · 쓰기를 한 트랜잭션(BEGIN IMMEDIATE)에 묶는다 — 그 사이에 다른 프로세스가 보내기를 시작하지 못하게.
+  const { r, cols, closed } = db.tx(() => {
+    const r = rowOf(db, id);
+    assertEditable(r, '고칠');
+    const cols: Row = {};
+    if (patch.account !== undefined && patch.account !== null && patch.account !== '') {
+      const conn = draftConnection(db, { account: patch.account });
+      cols.connection_id = conn.id;
+      cols.from_addr = JSON.stringify(senderAddress(conn));
+    }
+    if (patch.to !== undefined) cols.to_addr = JSON.stringify(cleanAddresses(patch.to, '받는이'));
+    if (patch.cc !== undefined) cols.cc_addr = JSON.stringify(cleanAddresses(patch.cc, '참조'));
+    if (patch.bcc !== undefined) cols.bcc_addr = JSON.stringify(cleanAddresses(patch.bcc, '숨은 참조'));
+    if (patch.subject !== undefined) cols.subject = cleanSubject(patch.subject);
+    if (patch.body !== undefined) cols.body = cleanBody(patch.body);
+    if (!Object.keys(cols).length) throw new IrisError('bad_draft', '바꿀 것이 없습니다(account · to · cc · bcc · subject · body).');
+    const n = ['to_addr', 'cc_addr', 'bcc_addr'].reduce((s, k) => s + parseJson<unknown[]>(cols[k] ?? r[k], []).length, 0);
+    if (n > MAX_RECIPIENTS) throw new IrisError('bad_draft', `받는이는 모두 ${MAX_RECIPIENTS}명까지입니다.`);
     const keys = Object.keys(cols);
-    db.run(
-      `UPDATE mail_drafts SET ${keys.map((k) => `${k} = ?`).join(', ')}, revision = revision + 1, status = 'draft', error = NULL, error_kind = NULL, updated_at = ? WHERE id = ? AND status = ?`,
-      ...keys.map((k) => cols[k]), at, r.id, r.status,
+    const u = db.run(
+      `UPDATE mail_drafts SET ${keys.map((k) => `${k} = ?`).join(', ')}, revision = revision + 1, status = 'draft', error = NULL, error_kind = NULL, updated_at = ?
+       WHERE id = ? AND status = ? AND revision = ? AND status IN ('draft','pending','approved','failed')`,
+      ...keys.map((k) => cols[k]), at, r.id, r.status, r.revision,
     );
-    return c;
+    if (u.changes === 0) raced(db, r.id, '고칠'); // 던지면 트랜잭션이 되돌린다(요청도 그대로)
+    // 승인 대기 · 승인된 요청은 이 판에 대한 것이었다 — 무효로 닫는다(다시 물어야 한다).
+    const closed = closeRequests(db, r.id, 'stale', 'superseded', at);
+    return { r, cols, closed };
   });
   emit(db, { type: 'mail.draft_saved', actor: by.actor, message: `메일 초안 고침: ${cols.subject ?? r.subject ?? '(제목 없음)'}${closed ? ' — 열린 보내기 요청은 무효(다시 물어야 함)' : ''}`, data: { draft_id: r.id, connection_id: cols.connection_id ?? r.connection_id, author: by.author, closed_requests: closed } });
   return getDraft(db, r.id);
 }
 
 export function discardDraft(db: Db, id: string, by: DraftBy, at = now()): Row {
-  const r = rowOf(db, id);
-  assertEditable(r, '버릴');
-  db.tx(() => {
+  const r = db.tx(() => {
+    const r = rowOf(db, id);
+    assertEditable(r, '버릴');
+    const u = db.run(
+      "UPDATE mail_drafts SET status = 'discarded', revision = revision + 1, updated_at = ? WHERE id = ? AND status = ? AND status IN ('draft','pending','approved','failed')",
+      at, r.id, r.status,
+    );
+    if (u.changes === 0) raced(db, r.id, '버릴');
     closeRequests(db, r.id, 'cancelled', 'cancelled', at);
-    db.run("UPDATE mail_drafts SET status = 'discarded', revision = revision + 1, updated_at = ? WHERE id = ?", at, r.id);
+    return r;
   });
   emit(db, { type: 'mail.draft_discarded', actor: by.actor, message: `메일 초안 버림: ${r.subject || '(제목 없음)'}`, data: { draft_id: r.id } });
   return getDraft(db, r.id);
