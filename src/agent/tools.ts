@@ -42,6 +42,10 @@ export interface ToolContext {
     calendarWrite?: (input: Row) => Promise<string>;
     /** 연결 계정들의 메일 찾기 · 읽기(connect/agent-mail.ts의 mailRead). 결과는 자료 봉투에 든다. */
     email?: (input: Row) => Promise<string>;
+    /** 메일 초안 쓰기 · 고치기 · 버리기(connect/agent-mail.ts의 emailDraft). 승인 없이 — 보내지 않는다. */
+    emailDraft?: (input: Row) => Promise<string>;
+    /** 메일 보내기 요청(connect/agent-mail.ts의 emailSend). 언제나 확인함의 승인을 거친다. 메일을 읽은 실행에는 없다. */
+    emailSend?: (input: Row) => Promise<string>;
     recall?: (query: string, scope: string) => string;
     proc?: { start(command: string): string; status(id: string | null, lines: number): string; stop(id: string): string };
     review?: (focus: string, reviewer: string | null) => Promise<string>;

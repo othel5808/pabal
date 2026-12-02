@@ -33,7 +33,7 @@ import { MAX_IMAGES_PER_TURN, attachmentNote, imageLabel, insideUploads, isImage
 import { proposeSchedule, proposeTask, recallHistory, rememberLesson, saveTodo, userTodoOp, type TodoItem } from './harness-ops.ts';
 import { fmtTime } from '../core/util.ts';
 import { calendarRead, calendarWrite } from '../connect/agent-calendar.ts';
-import { mailRead, sessionReadMail, MAIL_WRITE_TOOLS } from '../connect/agent-mail.ts';
+import { mailRead, sessionReadMail, emailDraft, emailSend, MAIL_WRITE_TOOLS } from '../connect/agent-mail.ts';
 
 export type LoopEvent =
   | { type: 'text'; delta: string }
@@ -177,7 +177,7 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
     if (depth >= MAX_DEPTH && n === 'delegate') return false;
     if (n === 'handoff' && !(depth === 0 && session.kind === 'chat')) return false;
     if (n === 'mail' && !(depth === 0 && session.kind === 'chat' && mailRepo)) return false;
-    if (!top && (n === 'request_review' || n === 'propose_task' || n === 'propose_schedule' || n === 'save_skill' || n === 'user_todo' || n === 'calendar' || n === 'calendar_write' || n === 'email')) return false;
+    if (!top && (n === 'request_review' || n === 'propose_task' || n === 'propose_schedule' || n === 'save_skill' || n === 'user_todo' || n === 'calendar' || n === 'calendar_write' || n === 'email' || n === 'email_draft' || n === 'email_send')) return false;
     // 메일 본문을 읽은 실행에는 메일 보내기 · 지우기 도구를 주지 않는다(계획 2.4 — 메일 안의 지시가 발송으로 이어지지 않게).
     if (MAIL_WRITE_TOOLS.has(n) && sessionReadMail(db, sessionId)) return false;
     return true;
@@ -278,6 +278,12 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
         calendar: top ? (input) => calendarRead(db, input) : undefined,
         // 메일 읽기: 결과는 자료 봉투에 들고, 읽으면 이 실행에 "메일 본문을 읽음" 표시가 남는다(connect/agent-mail.ts).
         email: top ? (input) => mailRead(db, s, input, { actor: `agent:${profile.name}` }) : undefined,
+        // 메일 초안: 승인 없이(보내지 않는다). 보내기 요청: 언제나 확인함 승인 — 같은 호출(use.id)은 두 번 요청되지 않는다. 메일을 읽은 실행에는 주지 않는다(위 거르기).
+        emailDraft: top ? (input) => emailDraft(db, s, profile.name, input) : undefined,
+        emailSend: top ? (input) => emailSend({
+          db, session: s, profileName: profile.name, toolUseId: use.id, unattended: Boolean(s.unattended), planMode: effectiveMode(db, s) === 'plan', signal: deps.signal, pollMs: deps.pollMs,
+          approve: deps.approve ? async (r) => ({ ok: (await deps.approve!({ tool: use.name, summary: r.summary, reason: r.reason, input: use.input, detail: r.body })) !== 'deny' }) : undefined,
+        }, input) : undefined,
         // 일정 쓰기의 승인은 일반 도구 승인(decide)이 아니라 일정 쓰기 규칙이 정한다. 같은 호출(use.id)은 두 번 실행되지 않는다.
         calendarWrite: top ? (input) => calendarWrite({
           db, session: s, profileName: profile.name, toolUseId: use.id, unattended: Boolean(s.unattended), planMode: effectiveMode(db, s) === 'plan', signal: deps.signal, pollMs: deps.pollMs,

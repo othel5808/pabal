@@ -94,6 +94,9 @@ export const PERM_ACTION_KO: Record<PermAction, string> = {
   mail_delete: '메일 지우기',
 };
 
+/** 승인 없이(auto)로 둘 수 없는 동작: 다른 사람에게 알림이 가거나 되돌릴 수 없는 것. */
+export const NO_AUTO: ReadonlySet<PermAction> = new Set(['event_invite', 'event_delete', 'mail_send', 'mail_delete']);
+
 const KINDS = ['imap', 'smtp', 'caldav'] as const;
 type Kind = (typeof KINDS)[number];
 const KIND_LABEL: Record<Kind, string> = { imap: 'IMAP(메일 읽기)', smtp: 'SMTP(메일 보내기)', caldav: 'CalDAV(캘린더)' };
@@ -168,7 +171,10 @@ function cleanPermissions(base: Permissions, p: unknown): Permissions {
     if (!PERM_ACTIONS.includes(k as PermAction)) throw new IrisError('bad_connection', `모르는 권한 동작입니다: ${k} (${PERM_ACTIONS.join(' · ')})`);
     if (!PERM_LEVELS.includes(v as PermLevel)) throw new IrisError('bad_connection', `${k} 의 수준은 auto | approve | deny 중 하나입니다.`);
     // 다른 사람에게 알림이 가는 초대와 일정 지우기는 더 조일 수만 있다(7단계 사용자 결정). 쓰기 규칙(agent-calendar.ts)도 예전에 저장된 auto를 승인으로 본다.
-    if (v === 'auto' && (k === 'event_invite' || k === 'event_delete')) throw new IrisError('bad_connection', `${PERM_ACTION_KO[k]}는 승인 없이(auto)로 둘 수 없습니다. approve(승인 후) 또는 deny(안 함) 중에서 고르세요.`);
+    // 메일 보내기 · 지우기도 같다(9단계): "에이전트가 승인 없이 보냄"으로 푸는 설정은 없다. 보내기 규칙(mail-drafts.ts agentMailLevel)도 auto를 승인으로 본다.
+    if (v === 'auto' && NO_AUTO.has(k as PermAction)) throw new IrisError('bad_connection', `${PERM_ACTION_KO[k as PermAction]}는 승인 없이(auto)로 둘 수 없습니다. approve(승인 후) 또는 deny(안 함) 중에서 고르세요.`);
+    // 메일 초안 쓰기는 보내지 않으므로 승인이 따로 없다: auto(승인 없이) 또는 deny(안 함).
+    if (v === 'approve' && k === 'mail_draft') throw new IrisError('bad_connection', `${PERM_ACTION_KO.mail_draft}는 auto(승인 없이 — 초안은 보내지 않는다) 또는 deny(안 함) 중에서 고르세요. 보내기는 따로 언제나 승인을 거칩니다.`);
     out[k as PermAction] = v as PermLevel;
   }
   return out;

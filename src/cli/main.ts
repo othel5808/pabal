@@ -26,6 +26,7 @@ import { mailCmd } from './mail.ts';
 import { startCalendarSync } from '../connect/calendar.ts';
 import { startMailSync } from '../connect/mail.ts';
 import { runApprovedCalendarWrites, startCalendarWrites } from '../connect/agent-calendar.ts';
+import { runApprovedMailSends, startMailSends } from '../connect/mail-drafts.ts';
 import { defaultSecretStore } from '../connect/secrets.ts';
 import { startMailbox } from '../gateway/mailbox.ts';
 import { startOsNotifier } from '../core/osnotify.ts';
@@ -41,7 +42,7 @@ interface Args {
 }
 
 const MULTI = new Set(['verify', 'protect', 'hide', 'fallback', 'arg', 'user', 'env', 'image', 'file', 'perm']);
-const BOOL = new Set(['json', 'help', 'force', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads']);
+const BOOL = new Set(['json', 'help', 'force', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent']);
 
 function parseArgs(argv: string[]): Args {
   const out: Args = { _: [], flags: {} };
@@ -216,13 +217,18 @@ ${bold('캘린더')} (연결 계정들의 캘린더를 한 목록으로 — CalD
   iris calendar default [<캘린더> | none]       에이전트가 캘린더를 고르지 않고 일정을 만들 때 쓸 기본 캘린더(없으면 에이전트가 묻는다)
   iris calendar agent-writes [--all]           에이전트가 한 일정 쓰기의 기록(누가 · 어느 대화에서 · 무엇을 · 승인 대기 · 결과)
 
-${bold('메일')} (연결 계정들의 메일을 한 목록으로 — IMAP으로 읽기만 한다. 서버의 메일은 바꾸지 않는다(읽음 표시도). AI 비서와의 편지는 iris mailbox)
+${bold('메일')} (연결 계정들의 메일을 한 목록으로 — IMAP으로 읽기만 한다(읽음 표시도 바꾸지 않는다). 보내기는 초안을 거쳐 SMTP로. AI 비서와의 편지는 iris mailbox)
   iris mail list [--account <계정>] [--unread] [--from <주소>] [--q <글자>] [--threads] [--limit N]   여러 계정이 한 목록(최신 순). --threads는 대화 묶음으로
   iris mail show <id>                          본문 보기(HTML만 있는 메일은 글로 바꿔서). 본문을 아직 안 가져왔으면 이때 가져온다
   iris mail sync [<계정>]                       지금 동기화(받은편지함). 처음에는 최근 것만(설정 mail_recent_days · mail_recent_count). serve 중에는 mail_sync_min(기본 10분)마다
   iris mail older <계정> [--count N]            더 오래된 메일을 가져온다(머리말만, 본문은 열 때)
   iris mail folders [--account <계정>]          계정별 메일함 · 동기화 여부 · 메일 수
   iris mail todo <id> [--title <제목>] [--due <기한>]   그 메일과 연결된 할 일을 만든다
+  iris mail draft --account <계정> --to <주소> --subject <제목> [--body <글>|@파일] [--cc <주소>] [--bcc <주소>] [--reply-to <메일 id>]
+                                               초안만 쓴다(보내지 않음). 주소 여럿은 쉼표로. 답장이면 계정 · 받는이 · 제목을 비워도 원래 메일에서 채운다(답장 머리말 포함)
+  iris mail drafts [<초안 id>] [--sent | --all] [--account <계정>]   초안 목록(승인 대기인 에이전트 초안 포함) · --sent는 보낸 기록 · id를 주면 전체 내용
+  iris mail send <초안 id> [--yes]              SMTP로 보낸다. 계정 · 받는이를 보여 주고 확인을 받는다(--yes로 생략). 같은 초안은 두 번 나가지 않는다
+  iris mail discard <초안 id> | copy <초안 id>   초안 버리기 · 같은 내용으로 새 초안(보냈는지 모를 때 확인한 뒤 새로 보내는 길)
 
 ${bold('작업')}
   iris task add --project <프로젝트> "<제목>" [--body <글>|@파일] [--profile <프로필>] [--kind change|report] [--key <멱등키>] [--model <m>] [--priority N] [--fixes-baseline]
@@ -587,6 +593,13 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
       const w = db.get('SELECT status, error FROM calendar_agent_writes WHERE id = ?', String(i.payload?.write_id ?? ''));
       return out(a, { ...i, calendar_write: w ?? null }, () => console.log(`처리했습니다: ${i.title} → ${choice} — ${w?.status === 'done' ? '실행함' : `실행 결과: ${w?.status ?? '?'}${w?.error ? ` — ${w.error}` : ''}`}`));
     }
+    // 에이전트의 메일 보내기를 승인했으면 이 프로세스에서 바로 보낸다(같은 초안은 한 번만 나간다).
+    if (i.kind === 'email_send' && choice === 'approve') {
+      const draftId = String(i.payload?.draft_id ?? '');
+      await runApprovedMailSends(db, { store: defaultSecretStore(), only: draftId });
+      const d = db.get('SELECT status, error FROM mail_drafts WHERE id = ?', draftId);
+      return out(a, { ...i, mail_draft: d ?? null }, () => console.log(`처리했습니다: ${i.title} → ${choice} — ${d?.status === 'sent' ? '보냄' : `결과: ${d?.status ?? '?'}${d?.error ? ` — ${d.error}` : ''}`}`));
+    }
     return out(a, i, () => console.log(`처리했습니다: ${i.title} → ${choice}`));
   }
   throw new IrisError('bad_args', `모르는 명령: inbox ${sub}`);
@@ -748,6 +761,8 @@ async function serveCmd(db: Db, a: Args): Promise<void> {
   const stopMail = startMailSync(db, defaultSecretStore());
   // 에이전트의 일정 쓰기 중 확인함에서 승인된 것(지켜보지 않는 실행이 남긴 것 등)을 실행한다.
   const stopCalendarWrites = startCalendarWrites(db, defaultSecretStore());
+  // 에이전트의 메일 보내기 중 확인함에서 승인된 것을 보내고, 보내는 도중 멈춘 것은 "보냈는지 모름"으로 적는다(다시 보내지 않는다).
+  const stopMailSends = startMailSends(db, defaultSecretStore());
   const addr = await app.listen();
   console.log(`${bold('iris')} ${appVersion()}`);
   console.log(`웹 화면: ${bold(`http://${isLoopback(addr.host) ? '127.0.0.1' : addr.host}:${addr.port}`)}${token ? '  (접근 토큰 필요)' : ''}`);
@@ -766,6 +781,7 @@ async function serveCmd(db: Db, a: Args): Promise<void> {
     stopCalendar();
     stopMail();
     stopCalendarWrites();
+    stopMailSends();
     await discord.bridge?.stop();
     await engine?.stop();
     closeMcp(db.home);

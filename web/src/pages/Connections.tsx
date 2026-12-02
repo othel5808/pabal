@@ -46,8 +46,10 @@ const PERM_LEVELS = [
   {value: 'approve', label: '승인 후'},
   {value: 'deny', label: '안 함'},
 ];
-/** 승인 없이(자동)로 둘 수 없는 동작: 다른 사람에게 알림이 가는 초대, 일정 지우기. */
-const NO_AUTO = new Set(['event_invite', 'event_delete']);
+/** 승인 없이(자동)로 둘 수 없는 동작: 다른 사람에게 알림이 가는 초대, 일정 지우기, 메일 보내기 · 지우기. */
+const NO_AUTO = new Set(['event_invite', 'event_delete', 'mail_send', 'mail_delete']);
+/** 승인 단계가 없는 동작: 메일 초안 쓰기(보내지 않는다) — 자동 또는 안 함. */
+const NO_APPROVE = new Set(['mail_draft']);
 const APP_PASSWORD_HINT =
   '앱 비밀번호는 서비스의 보안 설정(보통 2단계 인증을 켠 뒤 “앱 비밀번호” 항목)에서 이 용도로 따로 발급받는 비밀번호입니다. 평소 로그인 비밀번호를 넣지 마세요.';
 
@@ -174,7 +176,7 @@ function PermissionsDialog({conn, onClose}: {conn: Row; onClose: () => void}) {
       onSubmit={() => api('PATCH', `/api/connections/${conn.id}`, {permissions: perms})}>
       {PERM_ACTIONS.map(a => (
         // 초대 · 일정 지우기는 더 조일 수만 있다(승인 없이 둘 수 없다).
-        <Pick key={a.key} label={a.label} options={NO_AUTO.has(a.key) ? PERM_LEVELS.filter(l => l.value !== 'auto') : PERM_LEVELS} value={perms[a.key] ?? null} onChange={v => v && setPerms(p => ({...p, [a.key]: v}))} />
+        <Pick key={a.key} label={a.label} options={PERM_LEVELS.filter(l => !(NO_AUTO.has(a.key) && l.value === 'auto') && !(NO_APPROVE.has(a.key) && l.value === 'approve'))} value={perms[a.key] ?? null} onChange={v => v && setPerms(p => ({...p, [a.key]: v}))} />
       ))}
       <Button label="기본값으로" variant="ghost" onClick={() => setPerms({event_create: 'auto', event_update: 'auto', event_invite: 'approve', event_delete: 'approve', mail_draft: 'auto', mail_send: 'approve', mail_delete: 'approve'})} />
     </FormDialog>

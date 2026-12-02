@@ -18,6 +18,7 @@ import * as calw from '../connect/calendar-write.ts';
 import { setCalendarWriteRuntime } from '../connect/agent-calendar.ts';
 import * as ml from '../connect/mail.ts';
 import { setMailRuntime } from '../connect/agent-mail.ts';
+import * as md from '../connect/mail-drafts.ts';
 import { defaultSecretStore, type SecretStore } from '../connect/secrets.ts';
 import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
 import { diffText, diffStat, revParse } from '../engine/git.ts';
@@ -342,6 +343,8 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   setCalendarWriteRuntime({ store: secrets });
   // 에이전트의 메일 읽기 도구가 본문을 가져올 때도 이 보관소를 쓴다(connect/agent-mail.ts).
   setMailRuntime({ store: secrets });
+  // 확인함에서 승인된 에이전트의 메일 보내기도 이 보관소로 보낸다(connect/mail-drafts.ts).
+  md.setMailSendRuntime({ store: secrets });
   route('GET', '/api/connections', () => cn.listConnections(db, secrets));
   // 서비스 미리 설정(서버 주소). /api/connections/:id 보다 앞에 둔다.
   route('GET', '/api/connection-presets', () => cn.presetList());
@@ -380,6 +383,21 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('GET', '/api/mail-folders', ({ query }) => ml.listFolders(db, { account: query.get('account') }));
   route('POST', '/api/mail/sync', ({ body }) => ml.syncMailNow(db, secrets, body.account ? String(body.account) : null, { actor: ACTOR }));
   route('POST', '/api/mail/older', ({ body }) => ml.fetchOlderMail(db, secrets, String(body.account ?? ''), { count: body.count !== undefined ? Number(body.count) : undefined, actor: ACTOR }));
+  // 메일 초안 · 보내기(9단계). /api/mail/:id 보다 앞에 둔다. 사람이 쓴 초안이다(author user).
+  // 보내기는 화면이 받는이 · 계정을 보여 준 판(revision)을 함께 보내야 한다 — 그 누름이 승인이다. 판이 다르면 409.
+  const ME: md.DraftBy = { author: 'user', actor: ACTOR };
+  const draftBody = (b: Record<string, any>): md.DraftPatch => {
+    const out: md.DraftPatch = {};
+    for (const k of ['account', 'to', 'cc', 'bcc', 'subject', 'body'] as const) if (b[k] !== undefined) (out as Record<string, unknown>)[k] = b[k];
+    return out;
+  };
+  route('GET', '/api/mail/drafts', ({ query }) => md.listDrafts(db, { box: (query.get('box') || 'drafts') as 'drafts' | 'sent' | 'all', account: query.get('account') || null, limit: query.get('limit') ? Number(query.get('limit')) : undefined }));
+  route('POST', '/api/mail/drafts', ({ body }) => md.createDraft(db, { ...draftBody(body), reply_to: typeof body.reply_to === 'string' && body.reply_to ? body.reply_to : null }, ME));
+  route('GET', '/api/mail/drafts/:id', ({ params }) => md.getDraft(db, params[0]!));
+  route('PATCH', '/api/mail/drafts/:id', ({ params, body }) => md.updateDraft(db, params[0]!, draftBody(body), ME));
+  route('POST', '/api/mail/drafts/:id/discard', ({ params }) => md.discardDraft(db, params[0]!, ME));
+  route('POST', '/api/mail/drafts/:id/copy', ({ params }) => md.copyDraft(db, params[0]!, ME));
+  route('POST', '/api/mail/drafts/:id/send', ({ params, body }) => md.sendDraft(db, secrets, params[0]!, { revision: body.revision == null ? null : Number(body.revision), actor: ACTOR }));
   route('GET', '/api/mail/:id', ({ params }) => ml.openMail(db, secrets, params[0]!));
   route('POST', '/api/mail/:id/todo', ({ params, body }) => ml.todoFromMail(db, params[0]!, ACTOR, { title: typeof body.title === 'string' ? body.title : null, due: typeof body.due === 'string' ? body.due : null }));
   // 첨부는 요청할 때만 서버에서 받아 내려 준다(그 메일의 첨부 목록에 있는 것만, 25MB까지). 브라우저가 열지 않고 내려받게 한다.

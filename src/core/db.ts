@@ -868,6 +868,65 @@ const MIGRATIONS: string[] = [
   -- 메일에서 만든 할 일: 그 메일과 연결(메일이 사본에서 지워지면 연결만 끊긴다).
   ALTER TABLE todos ADD COLUMN mail_message_id TEXT REFERENCES mail_messages(id) ON DELETE SET NULL;
   `,
+  // 17: 메일 초안과 보내기(src/connect/mail-drafts.ts). 서버의 임시보관함에는 올리지 않는다 — 초안은 여기에만 있다. 비밀값은 여기에도 없다.
+  //     status: draft(초안) | pending(승인 대기) | approved(승인됨, 보내기 전) | sending(보내는 중) | sent(보냄) | failed(실패 — 나가지 않음)
+  //             | unknown(보냈는지 모름 — 다시 보내지 않는다) | discarded(버림)
+  //     revision은 고칠 때마다 1씩 는다. 승인은 그 판(revision)과 내용 지문(content_hash)에 대한 것이라 바뀌면 무효다.
+  `
+  CREATE TABLE mail_drafts (
+    id TEXT PRIMARY KEY,
+    connection_id TEXT NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+    -- 보내는 주소(JSON {name, address}) · 받는이 · 참조 · 숨은 참조(JSON [{name, address}])
+    from_addr TEXT NOT NULL,
+    to_addr TEXT NOT NULL DEFAULT '[]',
+    cc_addr TEXT NOT NULL DEFAULT '[]',
+    bcc_addr TEXT NOT NULL DEFAULT '[]',
+    subject TEXT NOT NULL DEFAULT '',
+    -- 본문(글)
+    body TEXT NOT NULL DEFAULT '',
+    -- 답장이면: 원래 메일(사본의 ID — 사본에서 지워지면 연결만 끊긴다), 답장 머리말(In-Reply-To · References), 보여 줄 요약(JSON {subject, from, date})
+    reply_to_mail_id TEXT REFERENCES mail_messages(id) ON DELETE SET NULL,
+    in_reply_to TEXT,
+    refs TEXT NOT NULL DEFAULT '[]',
+    reply_info TEXT,
+    -- 누가 썼는지: user | agent, 그리고 누구(actor) · 어느 대화에서
+    author TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+    status TEXT NOT NULL DEFAULT 'draft',
+    revision INTEGER NOT NULL DEFAULT 1,
+    -- 보낼 때 정한 Message-ID(보내기 전에 적는다 — 보냈는지 모를 때 보낸편지함에서 찾을 수 있게)
+    message_id TEXT,
+    send_started_at INTEGER,
+    sent_at INTEGER,
+    -- 결과(JSON {accepted, rejected: [{address, response}], response})와 실패(종류: auth | rejected | transient | other)
+    result TEXT,
+    error_kind TEXT,
+    error TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX mail_drafts_status ON mail_drafts(status, updated_at);
+  -- 에이전트의 보내기 요청(확인함 승인). status: pending | approved | rejected | stale(그 뒤 초안이 바뀜) | cancelled | superseded(사람이 직접 보냄)
+  CREATE TABLE mail_send_requests (
+    id TEXT PRIMARY KEY,
+    draft_id TEXT NOT NULL REFERENCES mail_drafts(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    content_hash TEXT NOT NULL,
+    status TEXT NOT NULL,
+    session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+    tool_use_id TEXT,
+    actor TEXT NOT NULL,
+    inbox_id TEXT,
+    -- 승인 요청 때 "처음 보는 받는이"로 표시한 주소(JSON)
+    unknown_recipients TEXT NOT NULL DEFAULT '[]',
+    note TEXT,
+    created_at INTEGER NOT NULL,
+    decided_at INTEGER
+  ) STRICT;
+  CREATE UNIQUE INDEX mail_send_requests_call ON mail_send_requests(session_id, tool_use_id) WHERE tool_use_id IS NOT NULL;
+  CREATE INDEX mail_send_requests_draft ON mail_send_requests(draft_id, status);
+  `,
 ];
 
 function migrate(db: Db): void {

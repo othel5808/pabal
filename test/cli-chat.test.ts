@@ -310,7 +310,7 @@ test('CLI 승인 다리: MCP 서버로 떠서 초기화·도구 목록·호출�
     assert.deepEqual([init.result.protocolVersion, init.result.serverInfo.name, Object.keys(init.result.capabilities)], ['2025-06-18', 'iris', ['tools']]);
     send({ method: 'notifications/initialized' });
     send({ id: 2, method: 'tools/list' });
-    assert.deepEqual((await reply(2)).result.tools.map((t: Row) => t.name), ['approve', 'todo', 'user_todo', 'calendar', 'calendar_write', 'email', 'recall', 'remember', 'request_review', 'propose_task', 'propose_schedule', 'handoff', 'mail'], 'Claude Code에서는 mcp__iris__<이름>이 된다');
+    assert.deepEqual((await reply(2)).result.tools.map((t: Row) => t.name), ['approve', 'todo', 'user_todo', 'calendar', 'calendar_write', 'email', 'email_draft', 'email_send', 'recall', 'remember', 'request_review', 'propose_task', 'propose_schedule', 'handoff', 'mail'], 'Claude Code에서는 mcp__iris__<이름>이 된다');
 
     // 읽기 전용 명령은 바로 허용
     send({ id: 3, method: 'tools/call', params: { name: 'approve', arguments: { tool_name: 'Bash', input: { command: 'ls -la' }, tool_use_id: 'toolu_a' } } });

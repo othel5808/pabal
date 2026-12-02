@@ -1,6 +1,6 @@
 // CLI 대화와 Iris를 잇는 도구 서버(MCP). 두 가지를 한다.
 //  1) 도구 승인을 Iris로 가져온다(approve).
-//  2) 하네스 기능 — 진행 단계 목록·사용자의 할 일·사용자의 일정·사용자의 메일 읽기·과거 기록 찾기·기억·상호 검토·큐/일정 제안 — 을 CLI 안의 모델이 쓸 수 있게 내준다.
+//  2) 하네스 기능 — 진행 단계 목록·사용자의 할 일·사용자의 일정·사용자의 메일 읽기 · 초안 · 보내기 요청·과거 기록 찾기·기억·상호 검토·큐/일정 제안 — 을 CLI 안의 모델이 쓸 수 있게 내준다.
 //
 // 승인 다리:
 // Claude Code는 사람에게 물을 수 없는 실행에서 승인이 필요한 도구 호출을 `--permission-prompt-tool`로 지정한 MCP 도구에 묻는다(공식 기능).
@@ -25,11 +25,11 @@ import { insideUploads } from '../core/attachments.ts';
 import { proposeSchedule, proposeTask, recallHistory, rememberLesson, saveTodo, userTodoOp } from './harness-ops.ts';
 import { fmtTime } from '../core/util.ts';
 import { calendarRead, calendarWrite } from '../connect/agent-calendar.ts';
-import { mailRead } from '../connect/agent-mail.ts';
+import { mailRead, emailDraft, emailSend, sessionReadMail, MAIL_WRITE_TOOLS } from '../connect/agent-mail.ts';
 
 export const APPROVE_TOOL = 'mcp__iris__approve';
 /** CLI 안의 모델에게 내주는 하네스 도구(이름은 하네스 본체와 같다). CLI에서는 `mcp__iris__<이름>`으로 보인다. */
-export const IRIS_CLI_TOOLS = ['todo', 'user_todo', 'calendar', 'calendar_write', 'email', 'recall', 'remember', 'request_review', 'propose_task', 'propose_schedule', 'handoff', 'mail'] as const;
+export const IRIS_CLI_TOOLS = ['todo', 'user_todo', 'calendar', 'calendar_write', 'email', 'email_draft', 'email_send', 'recall', 'remember', 'request_review', 'propose_task', 'propose_schedule', 'handoff', 'mail'] as const;
 export const irisCliToolNames = (): string[] => IRIS_CLI_TOOLS.map((n) => `mcp__iris__${n}`);
 const PROPOSAL_BUDGET = 3;
 
@@ -177,6 +177,11 @@ export async function runIrisTool(db: Db, sessionId: string, name: string, a: Ro
       // 메일 읽기: 결과는 자료 봉투에 들고, 이 실행에 "메일 본문을 읽음" 표시가 남는다(connect/agent-mail.ts).
       // 상한은 wrapMailData가 봉투 안에서 지킨다 — 여기서 자르면 닫는 글 · 지시 무시 문구가 떨어진다.
       out = await mailRead(db, s, a, { actor: `agent:${profile.name}` });
+    } else if (name === 'email_draft') {
+      out = (await emailDraft(db, s, profile.name, a)).slice(0, 14_000);
+    } else if (name === 'email_send') {
+      // 메일 본문을 읽은 실행에서는 거절한다(emailSend가 스스로 본다). 바깥 CLI에는 도구 호출 ID가 오지 않아 같은 호출 막기는 없다 — 승인은 같다.
+      out = (await emailSend({ db, session: s, profileName: profile.name, toolUseId: null, unattended: Boolean(s.unattended), planMode: effectiveMode(db, s) === 'plan', signal }, a)).slice(0, 12_000);
     } else if (name === 'recall') {
       if (!str(a.query).trim()) throw new Error('query가 비어 있습니다.');
       out = recallHistory(db, s, str(a.query), str(a.scope) || 'project').slice(0, 12_000);
@@ -232,7 +237,9 @@ export async function serveApprove(db: Db, sessionId: string, io: { input: NodeJ
     if (m.method === 'initialize') return send({ id: m.id, result: { protocolVersion: m.params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'iris', version: appVersion() } } });
     if (m.method === 'ping') return send({ id: m.id, result: {} });
     if (m.method === 'tools/list') {
-      const harness = IRIS_CLI_TOOLS.map((n) => ALL_TOOLS.find((t) => t.spec.name === n)!.spec).map((sp) => ({ name: sp.name, description: sp.description, inputSchema: sp.input_schema }));
+      // 메일 본문을 읽은 실행에는 메일 보내기 요청 도구를 내주지 않는다(계획 2.4). 부르면 runIrisTool에서도 거절된다.
+      const readMail = sessionReadMail(db, sessionId);
+      const harness = IRIS_CLI_TOOLS.filter((n) => !(readMail && MAIL_WRITE_TOOLS.has(n))).map((n) => ALL_TOOLS.find((t) => t.spec.name === n)!.spec).map((sp) => ({ name: sp.name, description: sp.description, inputSchema: sp.input_schema }));
       return send({ id: m.id, result: { tools: [
         ...(withApprove ? [{
           name: 'approve',
