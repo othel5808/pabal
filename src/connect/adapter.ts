@@ -1,5 +1,5 @@
 // 캘린더 어댑터 규격: 공급자(CalDAV 서버 · 가짜 서버 …)마다 이것을 구현한다. 동기화(calendar.ts)는 이 규격만 본다.
-// 뒤 단계(5)의 CalDAV 어댑터가 이것을 구현한다.
+// 구현: 가짜(fake.ts), CalDAV(caldav.ts — tsdav).
 //
 // 식별자: 캘린더와 일정은 서버 쪽 주소(href)로 가린다. 일정의 판 표식(etag)이 어긋나면 쓰기가 "서버에서 먼저 바뀜"으로 실패한다.
 // 오류는 CalendarError의 종류(kind)로 가른다. 오류 글에 비밀값을 넣지 않는다.
@@ -63,8 +63,12 @@ export interface ChangeSet {
 export interface CalendarAdapter {
   /** 이 계정에서 보이는 캘린더(공유받은 것 포함). */
   listCalendars(): Promise<RemoteCalendar[]>;
-  /** 한 캘린더의 변경분. 표식이 없거나 서버가 표식을 받지 않으면 전체(full)를 준다. */
-  fetchChanges(calendarHref: string, syncToken: string | null): Promise<ChangeSet>;
+  /**
+   * 한 캘린더의 변경분. 표식이 없거나 서버가 표식을 받지 않으면 전체(full)를 준다.
+   * known(선택): 이미 가진 일정의 주소 → 판 표식. 주면 어댑터는 판 표식이 같은 일정을 다시 받지 않고,
+   * 전체를 다시 견줄 때도 full 대신 "바뀐 것 + 지워진 것"으로 줄 수 있다(CalDAV의 판 표식 견주기).
+   */
+  fetchChanges(calendarHref: string, syncToken: string | null, known?: ReadonlyMap<string, string>): Promise<ChangeSet>;
   createEvent(calendarHref: string, ics: string): Promise<{ href: string; etag: string }>;
   /** etag가 서버의 판과 다르면 CalendarError('rejected', …, { conflict: true }). */
   updateEvent(href: string, ics: string, etag: string): Promise<{ etag: string }>;

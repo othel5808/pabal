@@ -511,7 +511,7 @@ test('일정 모델: 참석자 · 주최자가 나인지 · 상태 · 시간대 
   }
 });
 
-test('주기 실행: 간격(설정 calendar_sync_min, 기본 10분)이 되면 켜 둔 계정만 돈다. 가짜가 아닌 계정은 아직 어댑터가 없어 건너뛴다', async () => {
+test('주기 실행: 간격(설정 calendar_sync_min, 기본 10분)이 되면 켜 둔 계정만 돈다. 아이디가 없는 CalDAV 계정은 건너뛰고, 손으로 돌리면 접속 없이 아이디가 없다고 알린다', async () => {
   const h = home();
   try {
     const { A, sa } = twoAccounts(h);
@@ -528,7 +528,7 @@ test('주기 실행: 간격(설정 calendar_sync_min, 기본 10분)이 되면 �
     assert.equal(sa.calls.length, 0);
     const r = await syncConnection(h.db, h.store, '네이버');
     assert.equal(r.ok, false);
-    assert.match(r.error!.message, /어댑터|지원/);
+    assert.match(r.error!.message, /아이디가 없어 CalDAV에 로그인할 수 없습니다/);
     void A;
   } finally {
     h.done();

@@ -25,7 +25,7 @@ function fmt(tz: string): Intl.DateTimeFormat {
 }
 
 /** 그 순간(ms) 그 시간대의 UTC 오프셋(ms). */
-function offsetAt(ms: number, tz: string): number {
+export function offsetAt(ms: number, tz: string): number {
   const p: Record<string, number> = {};
   for (const part of fmt(tz).formatToParts(new Date(ms))) if (part.type !== 'literal') p[part.type] = Number(part.value);
   const wall = Date.UTC(p.year!, p.month! - 1, p.day!, p.hour! % 24, p.minute!, p.second!);

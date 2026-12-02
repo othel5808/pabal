@@ -1,4 +1,5 @@
-// iris connect: 캘린더 · 메일 서버에 붙을 연결 계정(여러 개). 이 단계에서는 저장만 하고 서버에 접속하지 않는다.
+// iris connect: 캘린더 · 메일 서버에 붙을 연결 계정(여러 개). 저장 · 고치기는 서버에 접속하지 않는다.
+// `iris connect test <이름>`만 실제로 접속해 캘린더 목록까지 가져와 본다(사용자가 실제 계정을 붙일 때).
 // 비밀값은 `iris connect secret <이름>`으로만 받는다 — 화면에 보이지 않게 입력받아 키체인에 넣는다. 명령줄 인자로는 받지 않는다.
 import type { Db, Row } from '../core/db.ts';
 import { IrisError, fmtTime } from '../core/util.ts';
@@ -7,6 +8,7 @@ import {
   AUTH_KO, PERM_ACTIONS, PERM_ACTION_KO, PERM_LEVEL_KO, PRESETS, STATUS_KO, type ConnectionInput, type ConnectionPatch, type AuthMethod, type ConnStatus, type PermAction, type PermLevel, type PresetName,
 } from '../connect/accounts.ts';
 import { defaultSecretStore, type SecretStore } from '../connect/secrets.ts';
+import { testCalendarConnection } from '../connect/calendar.ts';
 import { onOff, type Cli } from './extra.ts';
 
 /** 여러 번 줄 수 있는 옵션(--user 등)은 마지막 값을 쓴다. */
@@ -144,7 +146,7 @@ export async function connectCmd(db: Db, x: Cli, store: SecretStore = defaultSec
     const c = addConnection(db, store, input, x.actor);
     return x.out(c, () => {
       console.log(`연결 계정을 추가했습니다: ${c.name}  ${x.dim(c.id)}`);
-      console.log(x.dim(`비밀값(앱 비밀번호)을 넣으려면: iris connect secret "${c.name}"   이 단계에서는 서버에 접속하지 않습니다.`));
+      console.log(x.dim(`비밀값(앱 비밀번호)을 넣으려면: iris connect secret "${c.name}"   접속 확인: iris connect test "${c.name}"`));
     });
   }
   if (!ref) throw new IrisError('bad_args', '연결 계정의 이름이나 ID를 주세요. 목록: iris connect list');
@@ -172,6 +174,22 @@ export async function connectCmd(db: Db, x: Cli, store: SecretStore = defaultSec
     const c = getConnection(db, store, ref);
     removeConnection(db, store, c.id, x.actor);
     return x.out({ ok: true, id: c.id }, () => console.log(`지웠습니다: ${c.name}${c.has_secret ? ' (키체인의 비밀값도 지움)' : ''}`));
+  }
+  if (sub === 'test') {
+    const r = await testCalendarConnection(db, store, ref);
+    if (!r.ok) process.exitCode = 1;
+    return x.out(r, () => {
+      if (r.ok) {
+        console.log(`${x.c('32', '접속 성공')}: ${r.name}${r.server ? x.dim(` (${r.server})`) : ''} — 캘린더 ${r.calendars.length}개`);
+        for (const c of r.calendars) console.log(`  · ${c.name}${c.read_only ? x.dim(' (읽기 전용)') : ''}`);
+        if (!r.calendars.length) console.log(x.dim('  일정을 받는 캘린더가 없습니다.'));
+        return;
+      }
+      const e = r.error!;
+      console.log(`${x.c('31', '접속 실패')}: ${r.name}${r.server ? x.dim(` (${r.server})`) : ''} — ${e.kind_ko}`);
+      console.log(`  ${e.message}`);
+      console.log(`  다음에 할 일: ${e.next}`);
+    });
   }
   if (sub === 'secret') {
     const c0 = getConnection(db, store, ref);

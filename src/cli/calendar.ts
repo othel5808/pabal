@@ -1,5 +1,5 @@
 // iris calendar: 연결 계정들의 캘린더(공통 일정 모델) — 목록 · 켜고 끔 · 동기화 · 일정 보기.
-// 지금 동기화되는 계정은 미리 설정이 fake인 가짜 계정뿐이다(CalDAV는 다음 단계). 숨은 명령 `fake-seed <계정>`이 가짜 계정에 예시 일정을 채운다.
+// 동기화되는 계정: CalDAV(앱 비밀번호) 계정과 미리 설정이 fake인 가짜 계정. 숨은 명령 `fake-seed <계정>`이 가짜 계정에 예시 일정을 채운다.
 import type { Db, Row } from '../core/db.ts';
 import { IrisError, fmtTime, now } from '../core/util.ts';
 import { defaultSecretStore, type SecretStore } from '../connect/secrets.ts';

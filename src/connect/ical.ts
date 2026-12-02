@@ -38,7 +38,7 @@ export interface VEvent {
   tzUnknown: boolean;
 }
 
-interface Prop {
+export interface Prop {
   name: string;
   params: Record<string, string>;
   value: string;
@@ -50,7 +50,7 @@ function unfold(text: string): string[] {
 }
 
 /** 한 줄 → 이름 · 매개변수 · 값. 따옴표 안의 ; : 는 구분자가 아니다. */
-function parseLine(line: string): Prop | null {
+export function parseLine(line: string): Prop | null {
   let i = 0;
   let inQ = false;
   let nameEnd = -1;
@@ -207,7 +207,7 @@ function timeLine(name: string, t: IcsTime): string {
 }
 
 /** 75바이트를 넘는 줄을 접는다(RFC 5545 3.1). 여러 바이트 글자를 가르지 않는다. */
-function fold(line: string): string {
+export function fold(line: string): string {
   const out: string[] = [];
   let cur = '';
   let bytes = 0;

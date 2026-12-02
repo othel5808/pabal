@@ -23,6 +23,7 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.15.0"
+    "@anthropic-ai/sdk": "^1.15.0",
+    "tsdav": "2.5.2"
   }
 }

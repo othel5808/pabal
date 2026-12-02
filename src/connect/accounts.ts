@@ -1,6 +1,6 @@
 // 연결 계정: 캘린더 · 메일 서버에 붙을 계정. Outlook 같은 메일 앱처럼 표준 규약(IMAP · SMTP · CalDAV) 하나로 여러 서버 · 여러 계정을 붙인다.
 // 계정은 처음부터 여러 개다(같은 서비스의 계정 여럿 포함). 설정(서버 주소 · 로그인 방식 · 쓰기 권한)은 계정마다 따로다.
-// 이 단계는 저장만 한다 — 어떤 서버에도 접속하지 않는다(접속은 뒤 단계).
+// 여기서는 저장만 한다 — 어떤 서버에도 접속하지 않는다(캘린더 접속은 caldav.ts · calendar.ts, 메일은 뒤 단계).
 // 비밀값은 이 표에 없다. SecretStore(키체인)에만 있고, 여기서는 "있는지"만 본다. 돌려주는 값 · 이벤트 · 오류 글에 비밀값을 넣지 않는다.
 import type { Db, Row } from '../core/db.ts';
 import { IrisError, newId, now, parseJson } from '../core/util.ts';
@@ -29,7 +29,8 @@ export const PRESETS: Record<PresetName, Preset> = {
     // 미확인(블로그 출처, 조사 문서 3.2): imap.naver.com:993 SSL, smtp.naver.com:465 SSL 또는 587 STARTTLS. naver.com 공식 도움말은 확인하지 못했다.
     imap: { host: 'imap.naver.com', port: 993, security: 'tls' },
     smtp: { host: 'smtp.naver.com', port: 465, security: 'tls' },
-    // 미확인(블로그 출처, 조사 문서 3.1): 호스트 caldav.calendar.naver.com. 포트 443 · https는 조사 문서에 없고 https 기본값으로 둔 것이다. 컬렉션 경로도 미확인.
+    // 미확인 — 실제 계정으로 확인 필요(블로그 출처, 조사 문서 3.1): 호스트 caldav.calendar.naver.com. 포트 443 · https는 조사 문서에 없고 https 기본값으로 둔 것이다.
+    // 컬렉션 경로도 모른다 — CalDAV 어댑터(caldav.ts)는 https://caldav.calendar.naver.com/ 에서 /.well-known/caldav · current-user-principal로 찾아 들어간다(5단계, 실제 서버로는 확인하지 않았다).
     caldav: { host: 'caldav.calendar.naver.com', port: 443, security: 'tls' },
   },
   gmail: {
