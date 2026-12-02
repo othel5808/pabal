@@ -197,20 +197,37 @@ test('자동 검토: 프로필에서 켜면 파일을 바꾼 턴이 끝날 때 �
 });
 
 test('역할 위임: delegate에 프로필을 주면 그 역할의 모델·계정으로 돌고, 여러 위임은 동시에 돈다', async () => {
+  // 함께 돌았는지를 걸린 시간이 아니라 순서로 본다. 위임의 모델 호출은 대본의 delay만큼 기다리는데,
+  // 그 기다림을 "두 호출이 모두 기다리기 시작해야 풀리는 문"으로 바꾼다. 함께 돌면 시작·시작·끝·끝,
+  // 차례로 돌면 첫 호출이 문 앞에서 비상 시간(GATE_FALLBACK)을 다 쓰고 끝난 뒤에야 둘째가 시작해 시작·끝·시작·끝이 된다.
+  const GATE = 31_337; // 이 값의 setTimeout만 가로챈다(다른 타이머는 그대로)
+  const GATE_FALLBACK = 5_000;
+  const order: string[] = [];
+  const waiting: (() => void)[] = [];
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn: (...a: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+    if (ms !== GATE) return realSetTimeout(fn, ms, ...args);
+    order.push('시작');
+    let fired = false;
+    const fire = () => { if (fired) return; fired = true; clearTimeout(fallback); order.push('끝'); fn(...args); };
+    const fallback = realSetTimeout(fire, GATE_FALLBACK);
+    waiting.push(fire);
+    if (waiting.length === 2) for (const f of waiting) realSetTimeout(f, 0);
+    return fallback;
+  }) as typeof setTimeout;
   const h = harness();
   try {
     const { account: racc } = addAccount(h.db, { name: 'model-b', runner: 'native', provider: 'fake' }, 't');
     const scout = addProfile(h.db, { name: 'scout', runner: 'native', account: racc.id, model: 'fake-2', description: '코드베이스를 넓게 조사' }, 't');
-    const sseen = setFakeScript(racc.id, [{ text: '조사 결과: 파일 3개', delay: 80 }]).seen as unknown as Row[];
+    const sseen = setFakeScript(racc.id, [{ text: '조사 결과: 파일 3개', delay: GATE }]).seen as unknown as Row[];
     const seen = h.script([
       { tools: [{ name: 'delegate', input: { title: '조사 A', task: 'A를 찾아라', profile: 'scout' } }, { name: 'delegate', input: { title: '조사 B', task: 'B를 찾아라', profile: 'scout' } }, { name: 'delegate', input: { title: '없는 역할', task: 'x', profile: 'nobody' } }] },
       { text: '종합했습니다.' },
     ]);
     const s = h.session();
-    const t0 = Date.now();
     h.say(s.id, '조사해줘');
-    await h.settle();
-    assert.ok(Date.now() - t0 < 80 * 2 + 400, '두 위임이 차례가 아니라 함께 돌았다');
+    await h.settle(30_000);
+    assert.deepEqual(order, ['시작', '시작', '끝', '끝'], '두 위임이 차례가 아니라 함께 돌았다(둘 다 시작한 뒤에야 하나가 끝난다)');
     const r = h.results(s.id);
     assert.match(r[0]!.content, /조사 결과/);
     assert.match(r[1]!.content, /조사 결과/);
@@ -221,6 +238,7 @@ test('역할 위임: delegate에 프로필을 주면 그 역할의 모델·계�
     const kids = h.db.all("SELECT profile_id, title FROM sessions WHERE parent_id = ? ORDER BY created_at", s.id);
     assert.deepEqual(kids.map((k) => k.profile_id), [scout.id, scout.id]);
   } finally {
+    globalThis.setTimeout = realSetTimeout;
     h.cleanup();
   }
 });

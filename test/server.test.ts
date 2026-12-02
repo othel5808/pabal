@@ -6,6 +6,15 @@ import { world, fake } from './helpers.ts';
 import { createApp } from '../src/server/server.ts';
 import { updateProject } from '../src/core/config.ts';
 
+/** 조건이 맞을 때까지 기다린다. 넉넉한 상한은 고장 났을 때 멈춰 있지 않게 하는 것일 뿐, 통과 판정은 조건으로 한다. */
+async function waitFor(cond: () => boolean | Promise<boolean>, ms = 15_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!(await cond())) {
+    if (Date.now() > end) throw new Error('조건이 충족되지 않음(시간 초과)');
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
 async function withApp(opts: { token?: string } = {}, projectInput = {}) {
   const w = world({ verify: ['true'], merge_policy: 'approval', ...projectInput });
   const app = createApp(w.db, { port: 0, token: opts.token, webDir: join(w.db.home, 'no-web') });
@@ -189,7 +198,8 @@ test('알림: 완료·확인 필요를 프로젝트 웹훅으로 보내고, 전�
     updateProject(s.w.db, 'demo', { notify_webhook: url }, 't');
     await s.call('POST', '/api/tasks', { project: 'demo', title: '알림 작업', body: fake({ work: [{ write: { 'a.txt': '1' } }] }) });
     await s.w.engine.drain();
-    await new Promise((r) => setTimeout(r, 200));
+    // 웹훅은 엔진 밖에서 따로 나간다. 정해진 시간만 기다리지 않고 도착(·기록)할 때까지 기다린다.
+    await waitFor(() => got.length >= 1);
     assert.equal(got.length, 1);
     assert.match(got[0]!, /\[완료\].*알림 작업/s);
     assert.equal(got[0]!.includes('|---'), false, '표를 쓰지 않는다');
@@ -197,8 +207,9 @@ test('알림: 완료·확인 필요를 프로젝트 웹훅으로 보내고, 전�
     fail = true;
     await s.call('POST', '/api/tasks', { project: 'demo', title: '실패할 알림', body: fake({ work: [{ write: { 'b.txt': '1' } }] }) });
     await s.w.engine.drain();
-    await new Promise((r) => setTimeout(r, 200));
-    const ev = (await s.call('GET', '/api/events?limit=50')).json;
+    const events = async () => (await s.call('GET', '/api/events?limit=50')).json as any[];
+    await waitFor(async () => (await events()).some((e: any) => e.type === 'notify.failed'));
+    const ev = await events();
     assert.ok(ev.some((e: any) => e.type === 'notify.sent'));
     const failed = ev.find((e: any) => e.type === 'notify.failed');
     assert.match(failed.message, /HTTP 500/);

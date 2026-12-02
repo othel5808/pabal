@@ -378,19 +378,30 @@ test('OS 알림: 내 결정이 필요한 일만(기본), 설정에 따라 끝난
     assert.equal(getSettings(h.db).os_notify, 'inbox');
     addInbox(h.db, { kind: 'user_question', title: '옛 질문', options: [{ id: 'a', label: 'a', effect: '' }] }, 'engine');
     const got: Notice[] = [];
-    const stop = startOsNotifier(h.db, (n) => got.push(n), 15);
+    // 알림기가 기록을 몇 번 훑었는지 센다(한 번 훑을 때 db.all을 한 번 부른다). 정해진 시간만 기다리지 않고,
+    // "지금까지 생긴 일을 알림기가 한 번 다 훑었다"를 직접 기다린다 — 바쁜 기계에서 타이머가 늦어도 같은 결과다.
+    let polls = 0;
+    const counted = new Proxy(h.db, {
+      get(t, p) {
+        const v = Reflect.get(t, p, t);
+        if (typeof v !== 'function') return v;
+        return p === 'all' ? (...a: unknown[]) => { polls++; return v.apply(t, a); } : v.bind(t);
+      },
+    });
+    const caughtUp = async () => { const mark = polls; await h.until(() => polls > mark); };
+    const stop = startOsNotifier(counted, (n) => got.push(n), 15);
     const s = createSession(h.db, { profile: h.prof.id, project: 'demo' }, 'user:test');
     addInbox(h.db, { kind: 'user_question', session_id: s.id, title: '질문: 어느 쪽으로 할까요 "A" \\ B', options: [{ id: 'a', label: 'a', effect: '' }] }, 'engine');
     h.script([{ text: '네.' }]);
     enqueueTurn(h.db, s.id, '안녕', 'user:test');
     await h.settle();
-    await new Promise((r) => setTimeout(r, 60));
+    await caughtUp();
     assert.deepEqual(got, [{ title: 'Iris — 확인 필요', body: '질문: 어느 쪽으로 할까요 "A" \\ B' }]);
     // all: 대화가 끝난 것도 알린다(하위 실행은 알리지 않는다)
     updateSettings(h.db, { os_notify: 'all' }, 't');
     enqueueTurn(h.db, s.id, '하나 더', 'user:test');
     await h.settle();
-    await new Promise((r) => setTimeout(r, 60));
+    await caughtUp();
     assert.deepEqual(got.at(-1), { title: 'Iris — 응답 완료', body: '안녕' });
     const sub = createSession(h.db, { profile: h.prof.id, project: 'demo', kind: 'sub', parent_id: s.id }, 'user:test');
     assert.equal(noticeFor(h.db, { type: 'turn.done', data: { session_id: sub.id } }, 'all'), null);
