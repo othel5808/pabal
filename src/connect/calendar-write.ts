@@ -13,7 +13,7 @@ import { IrisError, newId, now } from '../core/util.ts';
 import { emit } from '../core/events.ts';
 import type { SecretStore } from './secrets.ts';
 import { toCalendarError, type AdapterFactory, type CalendarAdapter } from './adapter.ts';
-import { connRow, defaultAdapters, eventLockReason, listOccurrences, redact, storeEvent } from './calendar.ts';
+import { connRow, defaultAdapters, eventLockFacts, eventLockReason, listOccurrences, redact, storeEvent } from './calendar.ts';
 import { parseIcs, validZone, type IcsTime } from './ical.ts';
 import { addDays, toMs } from './recur.ts';
 import { patchIcs, writeIcs, type EventPatch } from './icalwrite.ts';
@@ -126,7 +126,7 @@ function calendarFor(db: Db, id: string): { cal: Row; conn: Row } {
 
 function eventRow(db: Db, id: string): Row {
   const r = db.get(
-    `SELECT e.*, c.read_only, c.connection_id, n.status AS connection_status FROM calendar_events e
+    `SELECT e.*, c.read_only, c.connection_id, n.status AS connection_status, n.username AS connection_username FROM calendar_events e
      JOIN calendars c ON c.id = e.calendar_id JOIN connections n ON n.id = c.connection_id WHERE e.id = ?`,
     String(id ?? '').split(':')[0],
   );
@@ -134,9 +134,9 @@ function eventRow(db: Db, id: string): Row {
   return r;
 }
 
-/** 쓰기를 막는 까닭이 있으면 그 종류의 오류로. */
+/** 쓰기를 막는 까닭이 있으면 그 종류의 오류로. 바뀐 회차(RECURRENCE-ID)들의 참석자 · 주최자도 본다. */
 function assertWritable(r: Row): void {
-  const lock = eventLockReason(r);
+  const lock = eventLockReason({ ...r, ...eventLockFacts(r, r.connection_username) });
   if (lock) throw new IrisError(lock.code, lock.message, lock.code === 'disabled' ? 409 : 403);
 }
 

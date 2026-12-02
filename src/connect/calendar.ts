@@ -481,10 +481,31 @@ export function eventLockReason(e: Row): { code: string; message: string } | nul
   return null;
 }
 
-/** 조회 결과에 고칠 수 있는지(editable)와 까닭(lock_reason)을 붙인다. 참석자는 회차의 것과 본 일정의 것을 함께 본다. */
-function withLock(v: Row, r: Row): Row {
-  const attendees = [...(Array.isArray(v.attendees) ? v.attendees : []), ...parseJson<unknown[]>(r.attendees, [])];
-  const lock = eventLockReason({ read_only: r.read_only, attendees, organizer_is_me: v.organizer_is_me && r.organizer_is_me, connection_status: r.connection_status });
+/**
+ * 일정 원문의 모든 구성 요소(본 일정 + RECURRENCE-ID로 바뀐 회차들)를 보고 잠금에 쓸 사실을 모은다.
+ * 고치기 · 지우기는 원문 전체(모든 회차)를 서버에 다시 보내므로, 한 회차에만 참석자 · 다른 주최자가 있어도 전체가 잠긴다.
+ */
+export function eventLockFacts(r: Row, username: unknown): { attendees: unknown[]; organizer_is_me: boolean } {
+  const me = String(username ?? '').trim().toLowerCase();
+  const attendees: unknown[] = [...parseJson<unknown[]>(r.attendees, [])];
+  let mine = Boolean(r.organizer_is_me);
+  let comps: VEvent[] = [];
+  try {
+    comps = typeof r.raw === 'string' ? parseIcs(r.raw) : [];
+  } catch {
+    comps = [];
+  }
+  for (const c of comps) {
+    attendees.push(...(c.attendees ?? []));
+    if (c.organizer && !(me && c.organizer === me)) mine = false;
+  }
+  return { attendees, organizer_is_me: mine };
+}
+
+/** 조회 결과에 고칠 수 있는지(editable)와 까닭(lock_reason)을 붙인다. 참석자 · 주최자는 회차의 것과 원문 전체(모든 회차)의 것을 함께 본다. */
+function withLock(v: Row, r: Row, facts: { attendees: unknown[]; organizer_is_me: boolean }): Row {
+  const attendees = [...(Array.isArray(v.attendees) ? v.attendees : []), ...facts.attendees];
+  const lock = eventLockReason({ read_only: r.read_only, attendees, organizer_is_me: v.organizer_is_me && facts.organizer_is_me, connection_status: r.connection_status });
   return { ...v, editable: !lock, lock_reason: lock?.message ?? null };
 }
 
@@ -514,14 +535,15 @@ export function listOccurrences(db: Db, q: OccurrenceQuery): Row[] {
   const out: Row[] = [];
   for (const r of rows) {
     const me = String(r.connection_username ?? '').trim().toLowerCase();
+    const facts = eventLockFacts(r, r.connection_username);
     if (!r.recurring) {
       const v = occView(r, null, false, me);
       const hit = v.end_at > v.start_at ? v.start_at < q.to && v.end_at > q.from : v.start_at >= q.from && v.start_at < q.to;
-      if (hit) out.push(withLock(v, r));
+      if (hit) out.push(withLock(v, r, facts));
       continue;
     }
     const exp = expandEvents(parseIcs(r.raw), q.from, q.to);
-    for (const o of exp.occurrences) out.push(withLock(occView(r, o, exp.incomplete || Boolean(r.recurrence_incomplete), me), r));
+    for (const o of exp.occurrences) out.push(withLock(occView(r, o, exp.incomplete || Boolean(r.recurrence_incomplete), me), r, facts));
   }
   return out
     .filter((o) => q.includeCancelled || o.status !== 'cancelled')

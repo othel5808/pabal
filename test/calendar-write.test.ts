@@ -231,3 +231,30 @@ test('HTTP API: 일정 만들기 · 고치기 · 지우기, 연결 계정 접속
     w.cleanup();
   }
 });
+
+test('되풀이 일정의 바뀐 회차(RECURRENCE-ID) 하나에만 참석자 · 다른 주최자가 있어도 모든 회차가 잠기고 고치기 · 지우기가 거절된다', async () => {
+  const { w, db, store, A, s, occ } = await setup();
+  try {
+    const multi = (...overrideLines: string[]) => `${[
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//iris test//EN',
+      'BEGIN:VEVENT', ...overrideLines.slice(0, 2), 'DTSTART:20261202T030000Z', 'DTEND:20261202T040000Z', 'RRULE:FREQ=DAILY;COUNT=4', 'END:VEVENT',
+      'BEGIN:VEVENT', overrideLines[0]!, 'RECURRENCE-ID:20261203T030000Z', 'DTSTART:20261203T050000Z', 'DTEND:20261203T060000Z', ...overrideLines.slice(2), 'END:VEVENT',
+      'END:VCALENDAR'].join('\r\n')}\r\n`;
+    s.putEvent('/w/mine/', multi('UID:series-att', 'SUMMARY:주간 점검', 'SUMMARY:주간 점검(손님)', 'ATTENDEE;PARTSTAT=ACCEPTED:mailto:lee@iris.fake'));
+    s.putEvent('/w/mine/', multi('UID:series-org', 'SUMMARY:아침 회의', 'SUMMARY:아침 회의(남이 주최)', 'ORGANIZER:mailto:boss@other.fake'));
+    const r = await syncConnection(db, store, A.id, { at: AT + 10 });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    for (const [title, code] of [['주간 점검', 'has_attendees'], ['아침 회의', 'not_organizer']] as const) {
+      const rows = occ().filter((o) => String(o.title).startsWith(title));
+      assert.equal(rows.length, 4, title);
+      for (const o of rows) assert.equal(o.editable, false, `${o.title} ${o.start}`);
+      const plain = rows.find((o) => o.title === title)!;
+      const before = s.calls.length;
+      await assert.rejects(updateCalendarEvent(db, store, plain.occurrence_id, { title: 'x' }, 'test'), (e: any) => e.code === code);
+      await assert.rejects(deleteCalendarEvent(db, store, plain.event_id, 'test'), (e: any) => e.code === code);
+      assert.equal(s.calls.length, before);
+    }
+  } finally {
+    w.cleanup();
+  }
+});

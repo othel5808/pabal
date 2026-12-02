@@ -503,6 +503,10 @@ export function CalendarPage() {
       setSyncNote({ok: false, lines: [(err as Error).message]});
     } finally {
       setSyncing(false);
+      // 바뀐 일정이 없는 동기화는 실시간 이벤트가 오지 않을 수 있다. 캘린더 목록 · 실패 표시 · 마지막 동기화 때를 바로 새로 읽는다.
+      connections.reload();
+      calendars.reload();
+      events.reload();
     }
   };
 
