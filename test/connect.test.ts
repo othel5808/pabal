@@ -120,8 +120,10 @@ test('연결 계정: 쓰기 권한 기본값(내 일정 만들기 · 고치기�
     const b = addConnection(h.db, h.store, { name: 'b', preset: 'naver', permissions: { mail_send: 'deny' } }, 'user:cli');
     assert.deepEqual(a.permissions, DEFAULT_PERMISSIONS);
     assert.deepEqual(b.permissions, { ...DEFAULT_PERMISSIONS, mail_send: 'deny' });
-    const a2 = updateConnection(h.db, h.store, 'a', { permissions: { event_delete: 'auto', event_create: 'approve' } }, 'user:cli');
-    assert.deepEqual(a2.permissions, { ...DEFAULT_PERMISSIONS, event_delete: 'auto', event_create: 'approve' });
+    const a2 = updateConnection(h.db, h.store, 'a', { permissions: { event_delete: 'deny', event_create: 'approve' } }, 'user:cli');
+    assert.deepEqual(a2.permissions, { ...DEFAULT_PERMISSIONS, event_delete: 'deny', event_create: 'approve' });
+    // 지우기 · 초대를 승인 없이로 푸는 설정은 없다(7단계 사용자 결정)
+    assert.throws(() => updateConnection(h.db, h.store, 'a', { permissions: { event_delete: 'auto' } }, 'user:cli'), /승인 없이/);
     assert.deepEqual(getConnection(h.db, h.store, 'b').permissions, { ...DEFAULT_PERMISSIONS, mail_send: 'deny' }, '다른 계정은 그대로');
     assert.throws(() => updateConnection(h.db, h.store, 'a', { permissions: { mail_send: 'yes' as any } }, 'user:cli'), /auto \| approve \| deny/);
     assert.throws(() => updateConnection(h.db, h.store, 'a', { permissions: { launch: 'auto' } as any }, 'user:cli'), /모르는 권한/);
@@ -275,10 +277,10 @@ test('연결 계정 CLI: add(같은 미리 설정 둘) · list · show · set ·
     assert.equal(showJson.has_secret, true);
     assert.equal(showJson.status, 'ok');
 
-    const set = iris(['connect', 'set', '네이버 일', '--calendar', 'on', '--perm', 'event_delete=auto', '--name', '네이버 업무', '--json']);
+    const set = iris(['connect', 'set', '네이버 일', '--calendar', 'on', '--perm', 'event_delete=deny', '--name', '네이버 업무', '--json']);
     assert.equal(set.code, 0, set.err);
     const S = JSON.parse(set.out);
-    assert.deepEqual([S.name, S.calendar, S.permissions.event_delete, S.permissions.mail_send], ['네이버 업무', true, 'auto', 'deny']);
+    assert.deepEqual([S.name, S.calendar, S.permissions.event_delete, S.permissions.mail_send], ['네이버 업무', true, 'deny', 'deny']);
     assert.equal(iris(['connect', 'set', '네이버 업무', '--enabled', 'off', '--json']).code, 0);
     assert.equal(JSON.parse(iris(['connect', 'show', '네이버 업무', '--json']).out).status, 'disabled');
 
@@ -340,9 +342,9 @@ test('연결 계정 HTTP API: 목록 · 추가 · 고치기 · 지우기, 비밀
     const one = await call('GET', `/api/connections/${encodeURIComponent('네이버 2')}`);
     assert.equal(one.json.permissions.mail_send, 'deny');
 
-    const patched = await call('PATCH', `/api/connections/${b.json.id}`, { calendar: true, permissions: { event_delete: 'auto' }, enabled: false });
+    const patched = await call('PATCH', `/api/connections/${b.json.id}`, { calendar: true, permissions: { event_delete: 'deny' }, enabled: false });
     assert.equal(patched.status, 200, JSON.stringify(patched.json));
-    assert.deepEqual([patched.json.calendar, patched.json.permissions.event_delete, patched.json.permissions.mail_send, patched.json.status], [true, 'auto', 'deny', 'disabled']);
+    assert.deepEqual([patched.json.calendar, patched.json.permissions.event_delete, patched.json.permissions.mail_send, patched.json.status], [true, 'deny', 'deny', 'disabled']);
 
     assert.equal((await call('DELETE', `/api/connections/${a.json.id}/secret`)).json.has_secret, false);
     await call('PUT', `/api/connections/${a.json.id}/secret`, { secret: FAKE });

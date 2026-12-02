@@ -749,6 +749,35 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE connections ADD COLUMN login_failed INTEGER NOT NULL DEFAULT 0;
   `,
+  // 15: 에이전트가 한(또는 하려던) 일정 쓰기의 기록과 승인 대기(src/connect/agent-calendar.ts). 누가 · 어느 대화에서 · 무엇을.
+  //     status: pending(승인 대기) | approved(승인됨, 실행 전) | running | done | rejected | failed | conflict(그 사이 바뀜) | cancelled | unknown(실행 도중 멈춰 결과를 모름)
+  //     plan(JSON)에는 쓸 내용 · 앞뒤 차이 · 알림 받을 사람 · 바탕이 된 판 표식이 있다. 비밀값은 없다.
+  `
+  CREATE TABLE calendar_agent_writes (
+    id TEXT PRIMARY KEY,
+    op TEXT NOT NULL,
+    status TEXT NOT NULL,
+    -- auto(승인 없이) | approve(확인함 승인)
+    decision TEXT NOT NULL,
+    session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+    tool_use_id TEXT,
+    actor TEXT NOT NULL,
+    connection_id TEXT,
+    calendar_id TEXT,
+    event_id TEXT,
+    title TEXT,
+    plan TEXT NOT NULL,
+    result TEXT,
+    error TEXT,
+    inbox_id TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    done_at INTEGER
+  ) STRICT;
+  CREATE UNIQUE INDEX calendar_agent_writes_call ON calendar_agent_writes(session_id, tool_use_id) WHERE tool_use_id IS NOT NULL;
+  CREATE INDEX calendar_agent_writes_event ON calendar_agent_writes(event_id);
+  CREATE INDEX calendar_agent_writes_status ON calendar_agent_writes(status);
+  `,
 ];
 
 function migrate(db: Db): void {

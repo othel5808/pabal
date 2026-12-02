@@ -166,6 +166,8 @@ function cleanPermissions(base: Permissions, p: unknown): Permissions {
   for (const [k, v] of Object.entries(p as Row)) {
     if (!PERM_ACTIONS.includes(k as PermAction)) throw new IrisError('bad_connection', `모르는 권한 동작입니다: ${k} (${PERM_ACTIONS.join(' · ')})`);
     if (!PERM_LEVELS.includes(v as PermLevel)) throw new IrisError('bad_connection', `${k} 의 수준은 auto | approve | deny 중 하나입니다.`);
+    // 다른 사람에게 알림이 가는 초대와 일정 지우기는 더 조일 수만 있다(7단계 사용자 결정). 쓰기 규칙(agent-calendar.ts)도 예전에 저장된 auto를 승인으로 본다.
+    if (v === 'auto' && (k === 'event_invite' || k === 'event_delete')) throw new IrisError('bad_connection', `${PERM_ACTION_KO[k]}는 승인 없이(auto)로 둘 수 없습니다. approve(승인 후) 또는 deny(안 함) 중에서 고르세요.`);
     out[k as PermAction] = v as PermLevel;
   }
   return out;

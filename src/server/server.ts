@@ -15,6 +15,7 @@ import * as td from '../core/todos.ts';
 import * as cn from '../connect/accounts.ts';
 import * as cal from '../connect/calendar.ts';
 import * as calw from '../connect/calendar-write.ts';
+import { setCalendarWriteRuntime } from '../connect/agent-calendar.ts';
 import { defaultSecretStore, type SecretStore } from '../connect/secrets.ts';
 import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
 import { diffText, diffStat, revParse } from '../engine/git.ts';
@@ -335,6 +336,8 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('POST', '/api/todos/:id/status', ({ params, body }) => td.setTodoStatus(db, params[0]!, String(body.status ?? '') as td.TodoStatus, ACTOR));
   // 연결 계정(캘린더 · 메일 서버). 비밀값은 넣기(PUT)와 지우기만 된다 — 읽어 주는 경로는 없다.
   const secrets = opts.secrets ?? defaultSecretStore();
+  // 확인함에서 승인된 에이전트의 일정 쓰기는 이 보관소로 실행한다(connect/agent-calendar.ts).
+  setCalendarWriteRuntime({ store: secrets });
   route('GET', '/api/connections', () => cn.listConnections(db, secrets));
   // 서비스 미리 설정(서버 주소). /api/connections/:id 보다 앞에 둔다.
   route('GET', '/api/connection-presets', () => cn.presetList());

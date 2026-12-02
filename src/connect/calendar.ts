@@ -545,9 +545,31 @@ export function listOccurrences(db: Db, q: OccurrenceQuery): Row[] {
     const exp = expandEvents(parseIcs(r.raw), q.from, q.to);
     for (const o of exp.occurrences) out.push(withLock(occView(r, o, exp.incomplete || Boolean(r.recurrence_incomplete), me), r, facts));
   }
+  const agent = agentWrites(db, new Set(rows.map((r) => String(r.id))));
   return out
+    .map((o): Row => ({ ...o, agent: agent.get(o.event_id) ?? null }))
     .filter((o) => q.includeCancelled || o.status !== 'cancelled')
     .sort((a, b) => a.start_at - b.start_at || Number(b.all_day) - Number(a.all_day) || String(a.title).localeCompare(String(b.title)) || String(a.occurrence_id).localeCompare(String(b.occurrence_id)));
+}
+
+/**
+ * 에이전트가 만들거나 고친 일정의 기록(agent-calendar.ts가 남긴다): 일정 ID → { created, updated }(각각 마지막 것).
+ * 일정 화면의 자세히에 "에이전트가 만듦 / 고침"과 그 대화로 가는 링크로 보인다.
+ */
+function agentWrites(db: Db, ids: Set<string>): Map<string, Row> {
+  const out = new Map<string, Row>();
+  if (!ids.size) return out;
+  const rows = db.all(
+    `SELECT w.event_id, w.op, w.session_id, w.actor, w.done_at, s.title AS session_title FROM calendar_agent_writes w LEFT JOIN sessions s ON s.id = w.session_id
+     WHERE w.status = 'done' AND w.op IN ('create', 'update') AND w.event_id IS NOT NULL ORDER BY w.done_at`,
+  );
+  for (const r of rows) {
+    if (!ids.has(r.event_id)) continue;
+    const cur = out.get(r.event_id) ?? { created: null, updated: null };
+    cur[r.op === 'create' ? 'created' : 'updated'] = { session_id: r.session_id, session_title: r.session_title ?? null, actor: r.actor, at: r.done_at };
+    out.set(r.event_id, cur);
+  }
+  return out;
 }
 
 /**

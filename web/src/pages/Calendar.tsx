@@ -15,6 +15,7 @@ import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {Grid} from '@astryxdesign/core/Grid';
 import {Heading} from '@astryxdesign/core/Heading';
 import {Icon} from '@astryxdesign/core/Icon';
+import {Link} from '@astryxdesign/core/Link';
 import {IconButton} from '@astryxdesign/core/IconButton';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {MetadataList, MetadataListItem} from '@astryxdesign/core/MetadataList';
@@ -263,6 +264,21 @@ function attendeeText(a: Row): string {
   return `${a.name ?? a.email ?? '(이름 없음)'}${a.name && a.email ? ` <${a.email}>` : ''} — ${st[a.status] ?? a.status}`;
 }
 
+/** 에이전트가 만들거나 고친 일정: 언제 · 어느 대화에서(그 대화로 가는 링크). */
+function AgentWrite({label, w}: {label: string; w: Row}) {
+  return (
+    <MetadataListItem label={label}>
+      <HStack gap={2} vAlign="center" wrap="wrap">
+        <Badge variant="purple" label={label} />
+        <Text type="supporting" color="secondary">
+          {new Date(w.at).toLocaleString('ko-KR', {month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false})}
+        </Text>
+        {w.session_id ? <Link href={`#/chat/${w.session_id}`}>{w.session_title ? `대화: ${w.session_title}` : '그 대화'}</Link> : <Text type="supporting" color="secondary">대화가 지워짐</Text>}
+      </HStack>
+    </MetadataListItem>
+  );
+}
+
 function EventDetail({e, onClose, onEdit, onDelete}: {e: Row | null; onClose: () => void; onEdit: (e: Row) => void; onDelete: (e: Row) => void}) {
   if (!e) return null;
   const when = e.all_day
@@ -285,6 +301,8 @@ function EventDetail({e, onClose, onEdit, onDelete}: {e: Row | null; onClose: ()
           {e.organizer && <MetadataListItem label="주최">{e.organizer_is_me ? `${e.organizer} (나)` : e.organizer}</MetadataListItem>}
           <MetadataListItem label="계정">{e.connection_name}</MetadataListItem>
           <MetadataListItem label="캘린더">{`${e.calendar_name}${e.read_only ? ' (읽기 전용)' : ''}`}</MetadataListItem>
+          {e.agent?.created && <AgentWrite label="에이전트가 만듦" w={e.agent.created} />}
+          {e.agent?.updated && <AgentWrite label="에이전트가 고침" w={e.agent.updated} />}
         </MetadataList>
         {e.attendees?.length > 0 && (
           <Block title={`참석자 ${e.attendees.length}명`}>

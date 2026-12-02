@@ -23,6 +23,7 @@ import { todoCmd } from './todo.ts';
 import { connectCmd } from './connect.ts';
 import { calendarCmd } from './calendar.ts';
 import { startCalendarSync } from '../connect/calendar.ts';
+import { runApprovedCalendarWrites, startCalendarWrites } from '../connect/agent-calendar.ts';
 import { defaultSecretStore } from '../connect/secrets.ts';
 import { startMailbox } from '../gateway/mailbox.ts';
 import { startOsNotifier } from '../core/osnotify.ts';
@@ -209,6 +210,8 @@ ${bold('캘린더')} (연결 계정들의 캘린더를 한 목록으로 — CalD
   iris calendar show|hide <캘린더>              켜고 끔(캘린더 ID, 이름, 또는 "계정/캘린더")
   iris calendar sync [<계정>]                   지금 동기화(계정을 안 주면 켜 둔 계정 모두). serve 중에는 설정 calendar_sync_min(기본 10분)마다 돈다
   iris calendar events [--from <날짜>] [--to <날짜>] [--account <계정>] [--calendar <캘린더>]   기본: 오늘부터 7일. 날짜는 2026-12-03 · "2026-12-03 14:30" · 오늘 · 내일
+  iris calendar default [<캘린더> | none]       에이전트가 캘린더를 고르지 않고 일정을 만들 때 쓸 기본 캘린더(없으면 에이전트가 묻는다)
+  iris calendar agent-writes [--all]           에이전트가 한 일정 쓰기의 기록(누가 · 어느 대화에서 · 무엇을 · 승인 대기 · 결과)
 
 ${bold('작업')}
   iris task add --project <프로젝트> "<제목>" [--body <글>|@파일] [--profile <프로필>] [--kind change|report] [--key <멱등키>] [--model <m>] [--priority N] [--fixes-baseline]
@@ -539,7 +542,7 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
   throw new IrisError('bad_args', `모르는 명령: task ${sub}`);
 }
 
-function inboxCmd(db: Db, a: Args): void {
+async function inboxCmd(db: Db, a: Args): Promise<void> {
   const [sub, ref, choice] = a._.slice(1);
   if (!sub || sub === 'list') {
     const rows = tk.listInbox(db, { status: a.flags.all ? 'all' : 'pending' });
@@ -567,6 +570,12 @@ function inboxCmd(db: Db, a: Args): void {
   if (sub === 'resolve') {
     if (!choice) throw new IrisError('bad_args', '선택을 주세요: iris inbox resolve <id> <선택>');
     const i = tk.resolveInbox(db, ref, choice, str(a, 'note'), ACTOR);
+    // 에이전트의 일정 쓰기를 승인했으면 이 프로세스에서 바로 실행한다(서버가 꺼져 있어도 된다. 같은 요청은 한 번만 실행된다).
+    if (i.kind === 'calendar_write' && choice === 'approve') {
+      await runApprovedCalendarWrites(db);
+      const w = db.get('SELECT status, error FROM calendar_agent_writes WHERE id = ?', String(i.payload?.write_id ?? ''));
+      return out(a, { ...i, calendar_write: w ?? null }, () => console.log(`처리했습니다: ${i.title} → ${choice} — ${w?.status === 'done' ? '실행함' : `실행 결과: ${w?.status ?? '?'}${w?.error ? ` — ${w.error}` : ''}`}`));
+    }
     return out(a, i, () => console.log(`처리했습니다: ${i.title} → ${choice}`));
   }
   throw new IrisError('bad_args', `모르는 명령: inbox ${sub}`);
@@ -724,6 +733,8 @@ async function serveCmd(db: Db, a: Args): Promise<void> {
   const stopMailbox = startMailbox(db);
   // 연결 계정의 캘린더: 켜 둔 계정을 설정 calendar_sync_min(기본 10분) 간격으로 동기화한다.
   const stopCalendar = startCalendarSync(db, defaultSecretStore());
+  // 에이전트의 일정 쓰기 중 확인함에서 승인된 것(지켜보지 않는 실행이 남긴 것 등)을 실행한다.
+  const stopCalendarWrites = startCalendarWrites(db, defaultSecretStore());
   const addr = await app.listen();
   console.log(`${bold('iris')} ${appVersion()}`);
   console.log(`웹 화면: ${bold(`http://${isLoopback(addr.host) ? '127.0.0.1' : addr.host}:${addr.port}`)}${token ? '  (접근 토큰 필요)' : ''}`);
@@ -740,6 +751,7 @@ async function serveCmd(db: Db, a: Args): Promise<void> {
     stopNotifier();
     stopMailbox();
     stopCalendar();
+    stopCalendarWrites();
     await discord.bridge?.stop();
     await engine?.stop();
     closeMcp(db.home);
@@ -842,7 +854,7 @@ export async function main(argv: string[]): Promise<void> {
       else if (cmd === 'profile' || cmd === 'profiles') profileCmd(db, a);
       else if (cmd === 'project' || cmd === 'projects') projectCmd(db, a);
       else if (cmd === 'task' || cmd === 'tasks') await taskCmd(db, a);
-      else if (cmd === 'inbox') inboxCmd(db, a);
+      else if (cmd === 'inbox') await inboxCmd(db, a);
       else if (cmd === 'todo' || cmd === 'todos') todoCmd(db, cli(a));
       else if (cmd === 'connect') await connectCmd(db, cli(a));
       else if (cmd === 'calendar' || cmd === 'calendars') await calendarCmd(db, cli(a));

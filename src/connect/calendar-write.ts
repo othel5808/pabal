@@ -7,14 +7,15 @@
 //  - 되풀이 일정의 시각(모든 회차가 옮겨진다 — 제목 · 장소 · 설명만 고친다). 지우기는 모든 회차를 지운다.
 // 판 표식이 어긋나면(서버에서 먼저 바뀜) 덮어쓰지 않고 409로 끝난다.
 // 비밀값은 보관소에서 읽어 어댑터에 넘길 뿐, 돌려주는 값 · 이벤트 · 오류 글에 넣지 않는다.
-// 에이전트의 일정 도구(7단계)는 이 함수들 위에 권한(계정의 permissions)과 승인을 얹는다 — 여기서는 사람의 손이라 권한을 보지 않는다.
+// 에이전트의 일정 도구(7단계, agent-calendar.ts)는 이 함수들 위에 권한(계정의 permissions)과 승인을 얹는다 — 여기서는 사람의 손이라 권한을 보지 않는다.
+// 참석자(초대)는 에이전트 길에서 규칙 · 승인을 지난 뒤에만 넣고 고친다(opts.allowAttendees). 화면 · API의 손으로는 여전히 막는다.
 import type { Db, Row } from '../core/db.ts';
 import { IrisError, newId, now } from '../core/util.ts';
 import { emit } from '../core/events.ts';
 import type { SecretStore } from './secrets.ts';
 import { toCalendarError, type AdapterFactory, type CalendarAdapter } from './adapter.ts';
 import { connRow, defaultAdapters, eventLockFacts, eventLockReason, listOccurrences, redact, storeEvent } from './calendar.ts';
-import { parseIcs, validZone, type IcsTime } from './ical.ts';
+import { parseIcs, validZone, type Attendee, type IcsTime } from './ical.ts';
 import { addDays, toMs } from './recur.ts';
 import { patchIcs, writeIcs, type EventPatch } from './icalwrite.ts';
 
@@ -31,7 +32,11 @@ export interface EventInput {
   tz?: string | null;
   location?: string | null;
   description?: string | null;
+  /** 초대할 사람. opts.allowAttendees일 때만 받는다(에이전트 길 — 승인을 지난 뒤). 주최자는 계정의 아이디(이메일). */
+  attendees?: AttendeeInput[] | null;
 }
+
+export interface AttendeeInput { email: string; name?: string | null }
 
 export interface EventEdit {
   title?: string;
@@ -42,11 +47,15 @@ export interface EventEdit {
   /** null이면 지운다. */
   location?: string | null;
   description?: string | null;
+  /** 참석자 목록 전체(바꾼 뒤). opts.allowAttendees일 때만 받는다. */
+  attendees?: AttendeeInput[] | null;
 }
 
 export interface WriteOptions {
   at?: number;
   adapters?: AdapterFactory;
+  /** 참석자가 있는 일정을 만들고 고치고 지울 수 있게 한다(초대 · 변경 알림이 나간다). 에이전트 길에서 승인을 지난 뒤에만 준다. */
+  allowAttendees?: boolean;
 }
 
 const bad = (msg: string) => new IrisError('bad_event', msg);
@@ -114,6 +123,34 @@ function timeAfter(t: IcsTime, ms: number): IcsTime {
   return { date: addDays(t.date, days), time: `${String(Math.floor(rest / 60)).padStart(2, '0')}:${String(rest % 60).padStart(2, '0')}:00`, tz: t.tz };
 }
 
+const EMAIL = /^[^\s@<>"(),;:]+@[^\s@<>"(),;:]+\.[^\s@<>"(),;:]+$/;
+
+/** 참석자 목록을 다듬는다(이메일 꼴 · 한 줄 이름 · 겹침 없음 · 50명까지). 남는 사람의 응답은 예전 것을 이어 둔다. */
+export function cleanAttendees(v: unknown, prev: Attendee[] = []): Attendee[] {
+  if (v === null || v === undefined) return [];
+  if (!Array.isArray(v)) throw bad('참석자는 [{email, name?}] 목록입니다.');
+  if (v.length > 50) throw bad('참석자는 50명까지입니다.');
+  const seen = new Set<string>();
+  const out: Attendee[] = [];
+  for (const a of v) {
+    const email = String((a as Row)?.email ?? a ?? '').trim().toLowerCase();
+    if (!EMAIL.test(email)) throw bad(`참석자의 이메일 주소를 알아볼 수 없습니다: ${email || '(비었음)'}`);
+    if (seen.has(email)) continue;
+    seen.add(email);
+    const name = (a as Row)?.name == null ? null : String((a as Row).name).trim();
+    if (name && (/[\r\n]/.test(name) || name.length > 100)) throw bad('참석자 이름은 한 줄, 100자까지입니다.');
+    out.push({ email, name: name || null, status: prev.find((p) => p.email === email)?.status ?? 'needs-action' });
+  }
+  return out;
+}
+
+/** 주최자로 적을 계정의 아이디(이메일). 없으면 초대를 보낼 수 없다. */
+function organizerOf(conn: Row): string {
+  const me = String(conn.username ?? '').trim().toLowerCase();
+  if (!EMAIL.test(me)) throw new IrisError('no_organizer', `연결 계정 "${conn.name}"의 아이디가 이메일 주소가 아니라 주최자로 적을 수 없습니다. 참석자 없이 만들거나 계정의 아이디를 이메일로 고치세요.`, 409);
+  return me;
+}
+
 /** 캘린더(+ 계정) 행. 쓰기 전에 읽기 전용 · 꺼 둔 계정을 본다. */
 function calendarFor(db: Db, id: string): { cal: Row; conn: Row } {
   const cal = db.get('SELECT * FROM calendars WHERE id = ?', String(id ?? ''));
@@ -135,8 +172,9 @@ function eventRow(db: Db, id: string): Row {
 }
 
 /** 쓰기를 막는 까닭이 있으면 그 종류의 오류로. 바뀐 회차(RECURRENCE-ID)들의 참석자 · 주최자도 본다. */
-function assertWritable(r: Row): void {
-  const lock = eventLockReason({ ...r, ...eventLockFacts(r, r.connection_username) });
+function assertWritable(r: Row, allowAttendees = false): void {
+  const facts = eventLockFacts(r, r.connection_username);
+  const lock = eventLockReason({ ...r, ...facts, ...(allowAttendees ? { attendees: [] } : {}) });
   if (lock) throw new IrisError(lock.code, lock.message, lock.code === 'disabled' ? 409 : 403);
 }
 
@@ -173,6 +211,15 @@ function viewOf(db: Db, id: string): Row {
   return { event_id: id, calendar_id: r.calendar_id, title: r.title, location: r.location, description: r.description, all_day: Boolean(r.all_day), start_at: start, end_at: end, recurring: Boolean(r.recurring) };
 }
 
+/** 만들 일정을 쓰지 않고 검사해 다듬은 모양으로(승인 요청의 "후"에 보일 것). 틀렸으면 만들기와 같은 오류. */
+export function previewEventInput(input: EventInput): { title: string; all_day: boolean; tz: string; start: IcsTime; end: IcsTime; location: string | null; description: string | null; attendees: Attendee[] } {
+  const title = cleanTitle(input?.title);
+  const allDay = Boolean(input.all_day);
+  const tz = cleanZone(input.tz);
+  const { start, end } = span(input.start, input.end, allDay, tz);
+  return { title, all_day: allDay, tz, start, end, location: cleanText(input.location, '장소', 500), description: cleanText(input.description, '설명', 8000), attendees: cleanAttendees(input.attendees) };
+}
+
 export async function createCalendarEvent(db: Db, store: SecretStore, input: EventInput, actor: string, opts: WriteOptions = {}): Promise<Row> {
   const at = opts.at ?? now();
   const title = cleanTitle(input?.title);
@@ -181,9 +228,12 @@ export async function createCalendarEvent(db: Db, store: SecretStore, input: Eve
   const { start, end } = span(input.start, input.end, allDay, tz);
   const location = cleanText(input.location, '장소', 500);
   const description = cleanText(input.description, '설명', 8000);
+  if (input.attendees?.length && !opts.allowAttendees) throw new IrisError('has_attendees', '참석자(초대)는 여기서 넣지 않습니다. 초대가 나가는 일은 승인 흐름을 거칩니다.', 403);
+  const attendees = cleanAttendees(input.attendees);
   const { cal, conn } = calendarFor(db, input.calendar);
+  const organizer = attendees.length ? organizerOf(conn) : null;
   const uid = `${newId('iris')}@iris`;
-  const ics = writeIcs([{ uid, summary: title, start, end, location, description }], { stamp: at });
+  const ics = writeIcs([{ uid, summary: title, start, end, location, description, organizer, attendees }], { stamp: at });
   const made = await withAdapter(db, store, conn, opts, (a) => a.createEvent(cal.href, ics));
   const stored = db.tx(() => storeEvent(db, conn, cal, { href: made.href, etag: made.etag, ics }, at));
   if (!stored.id) throw new IrisError('calendar_error', '서버는 받았지만 사본에 넣지 못했습니다. "지금 동기화"를 해 보세요.', 500);
@@ -194,9 +244,15 @@ export async function createCalendarEvent(db: Db, store: SecretStore, input: Eve
 export async function updateCalendarEvent(db: Db, store: SecretStore, eventId: string, edit: EventEdit, actor: string, opts: WriteOptions = {}): Promise<Row> {
   const at = opts.at ?? now();
   const r = eventRow(db, eventId);
-  assertWritable(r);
+  assertWritable(r, opts.allowAttendees);
   const e = (edit ?? {}) as EventEdit;
   const patch: EventPatch = {};
+  if (e.attendees !== undefined) {
+    if (!opts.allowAttendees) throw new IrisError('has_attendees', '참석자(초대)는 여기서 고치지 않습니다. 초대가 나가는 일은 승인 흐름을 거칩니다.', 403);
+    const master = parseIcs(r.raw).find((c) => !c.recurrenceId);
+    patch.attendees = cleanAttendees(e.attendees, master?.attendees ?? []);
+    if (patch.attendees.length && !master?.organizer) patch.organizer = organizerOf(connRow(db, r.connection_id));
+  }
   if (e.title !== undefined) patch.summary = cleanTitle(e.title);
   if (e.location !== undefined) patch.location = cleanText(e.location, '장소', 500);
   if (e.description !== undefined) patch.description = cleanText(e.description, '설명', 8000);
@@ -228,7 +284,7 @@ export async function updateCalendarEvent(db: Db, store: SecretStore, eventId: s
 /** 일정을 지운다. 되풀이 일정은 모든 회차가 지워진다. */
 export async function deleteCalendarEvent(db: Db, store: SecretStore, eventId: string, actor: string, opts: WriteOptions = {}): Promise<{ ok: true; event_id: string }> {
   const r = eventRow(db, eventId);
-  assertWritable(r);
+  assertWritable(r, opts.allowAttendees);
   const conn = connRow(db, r.connection_id);
   const cal = db.get('SELECT * FROM calendars WHERE id = ?', r.calendar_id)!;
   await withAdapter(db, store, conn, opts, (a) => a.deleteEvent(r.href, r.etag ?? ''));

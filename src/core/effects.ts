@@ -7,6 +7,7 @@ import { createTask, setLessonStatus } from './tasks.ts';
 import { approvePendingSkill, dropPendingSkill } from '../agent/skills.ts';
 import { addSchedule } from './schedules.ts';
 import { applyMailEffect } from '../gateway/mailbox.ts';
+import { applyCalendarWriteEffect } from '../connect/agent-calendar.ts';
 
 export function applyInboxEffect(db: Db, item: Row, choice: string, note: string | undefined, actor: string): boolean {
   const p: Row = item.payload ?? {};
@@ -35,6 +36,9 @@ export function applyInboxEffect(db: Db, item: Row, choice: string, note: string
       } else dropPendingSkill(db.home, p.name);
       return true;
     }
+    case 'calendar_write':
+      // 에이전트의 일정 쓰기 승인(connect/agent-calendar.ts). 실제 쓰기는 비동기로 그 모듈이 한다(같은 요청은 한 번만).
+      return applyCalendarWriteEffect(db, item, choice, note);
     case 'lesson_revert':
     case 'lesson_guard': {
       if (choice === 'retire') setLessonStatus(db, p.lesson_id, 'retired', actor, item.kind === 'lesson_revert' ? '해롭다는 판정이 쌓여 끔' : '되풀이를 막지 못해 끔');

@@ -4,7 +4,8 @@ import type { Db, Row } from '../core/db.ts';
 import { IrisError, fmtTime, now } from '../core/util.ts';
 import { defaultSecretStore, type SecretStore } from '../connect/secrets.ts';
 import { getConnection } from '../connect/accounts.ts';
-import { listCalendars, listOccurrences, parseRange, setCalendarVisible, syncNow, type SyncResult } from '../connect/calendar.ts';
+import { listCalendars, listOccurrences, parseRange, resolveCalendar, setCalendarVisible, syncNow, type SyncResult } from '../connect/calendar.ts';
+import { getSettings, updateSettings } from '../core/settings.ts';
 import { fakeServerFor, seedFakeServer } from '../connect/fake.ts';
 import { addDays } from '../connect/recur.ts';
 import { ERROR_KIND_KO, type CalendarErrorKind } from '../connect/adapter.ts';
@@ -87,6 +88,27 @@ export async function calendarCmd(db: Db, x: Cli, store: SecretStore = defaultSe
         const marks = [o.status === 'tentative' ? '미정' : '', o.recurring ? '반복' : '', o.recurrence_incomplete ? x.c('33', '되풀이 규칙을 다 풀지 못함') : ''].filter(Boolean).join(' · ');
         console.log(`  ${when}  ${o.title || x.dim('(제목 없음)')}${o.location ? x.dim(` · ${o.location}`) : ''}  ${x.dim(`[${o.connection_name}/${o.calendar_name}]`)}${marks ? ` ${x.dim(marks)}` : ''}`);
       }
+    });
+  }
+
+  if (sub === 'default') {
+    if (ref) {
+      const id = ref === 'none' ? null : resolveCalendar(db, ref).id;
+      updateSettings(db, { calendar_default: id }, x.actor);
+    }
+    const id = getSettings(db).calendar_default;
+    const c = id ? listCalendars(db).find((k) => k.id === id) ?? null : null;
+    const out: Row = { calendar_default: id, calendar: c ? { id: c.id, name: c.name, connection_name: c.connection_name } : null };
+    return x.out(out, () => console.log(c ? `기본 캘린더: ${c.connection_name}/${c.name} ${x.dim(c.id)}` : id ? x.c('33', `기본 캘린더(${id})가 없어졌습니다. 다시 정하세요: iris calendar default <캘린더>`) : '기본 캘린더를 정하지 않았습니다. 에이전트가 캘린더를 고르지 않으면 사용자에게 묻습니다(지켜보지 않는 실행이면 만들지 않습니다).'));
+  }
+
+  if (sub === 'agent-writes') {
+    const rows = db.all(`SELECT w.*, s.title AS session_title FROM calendar_agent_writes w LEFT JOIN sessions s ON s.id = w.session_id ${x.a.flags.all ? '' : "WHERE w.created_at > ?"} ORDER BY w.created_at DESC LIMIT 200`, ...(x.a.flags.all ? [] : [now() - 30 * 86_400_000]));
+    const ST: Row = { pending: '승인 대기', approved: '승인됨(실행 전)', running: '실행 중', done: '함', rejected: '거절됨', failed: '실패', conflict: '그 사이 바뀜', cancelled: '거둠', unknown: '결과 모름' };
+    const OP: Row = { create: '만들기', update: '고치기', delete: '지우기' };
+    return x.out(rows.map((r) => ({ id: r.id, op: r.op, status: r.status, decision: r.decision, actor: r.actor, session_id: r.session_id, session_title: r.session_title, title: r.title, connection_id: r.connection_id, calendar_id: r.calendar_id, event_id: r.event_id, error: r.error, created_at: r.created_at, done_at: r.done_at })), () => {
+      if (!rows.length) return console.log('에이전트가 한 일정 쓰기가 없습니다(최근 30일. 모두: --all).');
+      x.table(['때', '누가', '대화', '무엇', '일정', '승인', '결과'], rows.map((r) => [fmtTime(r.created_at), r.actor, x.clip(r.session_title ?? r.session_id ?? '-', 24), OP[r.op] ?? r.op, x.clip(r.title ?? '', 30), r.decision === 'auto' ? '없이' : '확인함', r.status === 'done' ? x.c('32', ST.done) : x.c('33', `${ST[r.status] ?? r.status}${r.error ? ` — ${x.clip(r.error, 40)}` : ''}`)]));
     });
   }
 

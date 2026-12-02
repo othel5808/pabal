@@ -31,10 +31,12 @@ export interface Settings {
   mailbox_send: 'ask' | 'auto';
   /** 연결 계정의 캘린더를 동기화하는 간격(분). 서버(iris serve)가 돌 때 켜 둔 계정을 이 간격으로 돈다. */
   calendar_sync_min: number;
+  /** 에이전트가 캘린더를 고르지 않고 일정을 만들 때 쓸 기본 캘린더(캘린더 ID). 없으면 에이전트가 사용자에게 묻는다(지켜보지 않는 실행이면 실패). */
+  calendar_default: string | null;
 }
 
 export const LEARNING_MODES = ['auto', 'propose', 'off'] as const;
-const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10 };
+const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null };
 
 export function getSettings(db: Db): Settings {
   const row = db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'settings'");
@@ -96,6 +98,16 @@ export function updateSettings(db: Db, patch: Partial<Settings>, actor: string):
   if (patch.mailbox_send !== undefined) {
     if (patch.mailbox_send !== 'ask' && patch.mailbox_send !== 'auto') throw new IrisError('bad_value', 'mailbox_send 값은 ask | auto 중 하나여야 합니다.');
     next.mailbox_send = patch.mailbox_send;
+  }
+  if (patch.calendar_default !== undefined) {
+    const id = patch.calendar_default ? String(patch.calendar_default).trim() : '';
+    if (!id) next.calendar_default = null;
+    else {
+      const c = db.get('SELECT id, name, read_only FROM calendars WHERE id = ?', id);
+      if (!c) throw new IrisError('bad_value', `기본 캘린더로 둘 캘린더를 찾을 수 없습니다: ${id}. 목록: iris calendar list`);
+      if (c.read_only) throw new IrisError('bad_value', `"${c.name}"은(는) 읽기 전용 캘린더라 기본 캘린더로 둘 수 없습니다.`);
+      next.calendar_default = c.id;
+    }
   }
   if (JSON.stringify(before) === JSON.stringify(next)) return before;
   db.run("INSERT INTO meta (key, value) VALUES ('settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", JSON.stringify(next));

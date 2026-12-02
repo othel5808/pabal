@@ -36,6 +36,10 @@ export interface ToolContext {
     todo?: (items: Row[]) => string;
     /** 사용자의 할 일(core/todos.ts)을 읽고 · 적고 · 고친다. */
     userTodo?: (input: Row) => string;
+    /** 연결 계정들의 일정 읽기(connect/agent-calendar.ts의 calendarRead). */
+    calendar?: (input: Row) => string;
+    /** 일정 쓰기: 쓰기 승인 규칙 · 확인함 승인을 거친다(connect/agent-calendar.ts의 calendarWrite). */
+    calendarWrite?: (input: Row) => Promise<string>;
     recall?: (query: string, scope: string) => string;
     proc?: { start(command: string): string; status(id: string | null, lines: number): string; stop(id: string): string };
     review?: (focus: string, reviewer: string | null) => Promise<string>;
