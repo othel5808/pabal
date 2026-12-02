@@ -454,6 +454,14 @@ export class Engine {
     const cwd = this.workspace(t, project);
     let head: string | null = null;
     let baseTip: string | null = null;
+    // 승인한 커밋을 다시 올리러 온 경우: 승인 당시의 커밋별 패치 지문. 한 번만 쓰고 지운다(실패 · 재작업으로 새지 않게).
+    const approvedPatches: string[] | null = Array.isArray(t.flags.approved_patches) ? t.flags.approved_patches : null;
+    const approvedFrom: string | null = t.flags.approved_from ?? null;
+    if (approvedPatches || approvedFrom) {
+      t.flags = { ...t.flags, approved_patches: null, approved_from: null };
+      setTaskFields(this.db, t.id, { flags: JSON.stringify(t.flags) });
+    }
+    let carried = false;
     if (isGit) {
       g.commitAll(cwd, `iris: ${t.title} (${t.id})`);
       baseTip = g.revParse(project.path, `refs/heads/${project.base_branch}`)!;
@@ -473,6 +481,18 @@ export class Engine {
       }
       setTaskFields(this.db, t.id, { head_sha: head, base_sha: baseTip });
       t.head_sha = head;
+      if (approvedPatches) {
+        // 다시 올린 뒤의 커밋별 패치가 승인한 것과 같은지 본다. 같으면 검증만 다시 돌리고 리뷰 · 승인은 이어받는다.
+        const now_ = g.patchIds(cwd, baseTip, head);
+        carried = Boolean(now_ && now_.length === approvedPatches.length && now_.every((id, i) => id === approvedPatches[i]));
+        emit(this.db, {
+          type: 'merge.approval_carry', actor: 'engine', task_id: t.id, project_id: project.id,
+          message: carried
+            ? `승인한 ${approvedFrom?.slice(0, 8) ?? '커밋'}을 기준 ${baseTip.slice(0, 8)} 위로 다시 올림 · 변경 내용 같음 → 검증을 통과하면 리뷰 · 승인을 다시 거치지 않고 반영`
+            : `승인한 ${approvedFrom?.slice(0, 8) ?? '커밋'}을 다시 올린 뒤 변경 내용이 달라짐 → 리뷰 · 승인을 다시 거침`,
+          data: { carried, approved_from: approvedFrom, head },
+        });
+      }
       const files = g.changedFiles(cwd, baseTip, head);
       if (!files.length) {
         if (t.kind === 'change') this.failAttempt(t, project, '변경 사항 없음', '작업을 마쳤다고 했지만 기준 브랜치와 달라진 파일이 없습니다. 요청한 변경을 실제로 만들어라.');
@@ -481,7 +501,8 @@ export class Engine {
       }
       // 보호 경로(테스트 등)를 바꿨으면 사용자 승인 없이는 넘어가지 않는다(H-17).
       const hits = files.filter((f) => matchAny(project.protected, f));
-      if (hits.length && t.flags.protected_ok_sha !== head) {
+      // 승인한 변경을 내용 그대로 다시 올린 것이면 보호 경로 변경도 이미 사용자가 본 그대로다.
+      if (hits.length && t.flags.protected_ok_sha !== head && !carried) {
         this.ask(t, project, {
           kind: 'protected_paths', title: `보호 경로 ${hits.length}개를 바꿈`, reason: `보호 경로 변경 승인 대기: ${hits.slice(0, 3).join(', ')}${hits.length > 3 ? ' 외' : ''}`,
           body: `작업자가 보호 경로의 파일을 바꿨습니다. 검증을 통과시키려고 테스트를 고친 것은 아닌지 확인하세요.\n\n${hits.map((h) => `- ${h}`).join('\n')}\n\n변경 요약:\n${g.diffStat(cwd, baseTip, head)}`,
@@ -532,6 +553,12 @@ export class Engine {
     }
     if (!(project.verify as string[]).length) {
       addEvidence(this.db, { task_id: t.id, project_id: project.id, kind: 'note', command: '(검증 명령 없음)', cwd, revision: head, passed: true, note: '프로젝트에 검증 명령이 없어 실행 증거 없이 넘어갑니다. 프로젝트 설정에서 검증 명령을 지정하세요.' });
+    }
+    if (carried) {
+      const msg = `승인 뒤 기준이 앞서 가 다시 올림 · 변경 내용 같음 · 검증 통과 → 반영`;
+      addEvidence(this.db, { task_id: t.id, project_id: project.id, kind: 'note', command: '반영 승인 이어받기', cwd, revision: head, passed: true, note: `${msg} (승인한 커밋 ${approvedFrom?.slice(0, 8)} → 다시 올린 커밋 ${head!.slice(0, 8)}, 커밋별 패치 지문 ${approvedPatches!.length}개 같음)` });
+      this.to(t, 'queued', 'merge', `${msg} (리뷰 · 승인을 다시 거치지 않음)`, undefined, { approval_carried_sha: head });
+      return;
     }
     const review = project.reviewer_profile_id && !t.flags.review_overridden;
     this.to(t, 'queued', review ? 'review' : 'merge', `검증 통과 (${(project.verify as string[]).length}개 명령) → ${review ? '독립 리뷰' : '반영'}`);
@@ -664,10 +691,18 @@ export class Engine {
     if (!g.changedFiles(cwd, baseTip, head).length) return finish('완료 — 파일 변경 없음(작업자 보고만 기록)');
     if (project.merge_policy === 'none') return finish(`검증 완료. 머지 정책이 none이라 브랜치 ${t.branch}에 남김 (${head.slice(0, 8)})`);
     if (!g.isAncestor(cwd, baseTip, head) || head !== t.head_sha) {
-      this.to(t, 'queued', 'verify', `기준 ${base}가 그 사이에 바뀜 → 최신 기준에 맞춰 다시 검증`);
+      // 사용자가 승인한 커밋이면 그 커밋별 패치 지문을 들고 간다. 다시 올린 뒤에도 같으면 리뷰 · 승인을 다시 묻지 않는다.
+      const approved = project.merge_policy === 'approval' && head === t.head_sha && t.flags.merge_approved_sha === head;
+      const from = approved ? g.mergeBase(cwd, baseTip, head) : null;
+      const ids = from ? g.patchIds(cwd, from, head) : null;
+      if (ids?.length) {
+        this.to(t, 'queued', 'verify', `승인한 ${head.slice(0, 8)} 뒤 기준 ${base}가 앞서 감 → 새 기준 위로 다시 올려 검증(변경 내용이 같으면 다시 묻지 않음)`, undefined, { approved_patches: ids, approved_from: head });
+      } else {
+        this.to(t, 'queued', 'verify', `기준 ${base}가 그 사이에 바뀜 → 최신 기준에 맞춰 다시 검증`);
+      }
       return;
     }
-    if (project.merge_policy === 'approval' && t.flags.merge_approved_sha !== head) {
+    if (project.merge_policy === 'approval' && t.flags.merge_approved_sha !== head && t.flags.approval_carried_sha !== head) {
       const ev = this.db.all("SELECT * FROM evidence WHERE task_id = ? AND revision = ? AND kind IN ('verify','review','note')", t.id, head);
       this.ask(t, project, {
         kind: 'merge_approval', title: `${base}에 반영 승인`, reason: `반영 승인 대기 (${head.slice(0, 8)})`,

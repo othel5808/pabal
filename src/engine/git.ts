@@ -72,6 +72,20 @@ export function diffText(cwd: string, base: string, head = 'HEAD', max = 200_000
   return out.length > max ? `${out.slice(0, max)}\n…(diff가 길어 ${out.length - max}자 생략)` : out;
 }
 
+/**
+ * base..head 커밋별 패치 지문(`git patch-id --stable`)을 오래된 커밋부터 늘어놓는다.
+ * 다시 올려(rebase) 커밋 해시가 바뀌어도 고친 내용이 같으면 지문이 같다. 읽지 못하면 null.
+ */
+export function patchIds(cwd: string, base: string, head: string): string[] | null {
+  const log = spawnSync('git', ['log', '--reverse', '--no-merges', '-p', '--no-color', '--no-ext-diff', '--format=commit %H', `${base}..${head}`], {
+    cwd, encoding: 'utf8', env: { ...process.env, ...SYS_ENV }, maxBuffer: 256 * 1024 * 1024,
+  });
+  if (log.status !== 0) return null;
+  const pid = spawnSync('git', ['patch-id', '--stable'], { cwd, input: log.stdout, encoding: 'utf8', env: { ...process.env, ...SYS_ENV }, maxBuffer: 64 * 1024 * 1024 });
+  if (pid.status !== 0) return null;
+  return pid.stdout.split('\n').filter(Boolean).map((l) => l.split(' ')[0]!);
+}
+
 /** 기준 브랜치가 체크아웃된 worktree 경로(없으면 null). */
 export function checkedOutAt(repo: string, branch: string): string | null {
   const r = git(repo, ['worktree', 'list', '--porcelain']);

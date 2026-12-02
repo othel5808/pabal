@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { world, fake, gitIn } from './helpers.ts';
-import { createTask, getTask, taskDetail, listInbox, resolveInbox, cancelTask, listLessons, addComment } from '../src/core/tasks.ts';
+import { createTask, getTask, taskDetail, listInbox, resolveInbox, cancelTask, listLessons, addComment, transition } from '../src/core/tasks.ts';
 import { addAccount, addProfile, updateProfile, updateProject, listAccounts } from '../src/core/config.ts';
 import { listEvents } from '../src/core/events.ts';
+import type { Row } from '../src/core/db.ts';
 
 test('통과하면 사람 개입 없이 기준 브랜치에 반영되고, done은 실제 반영을 뜻한다', async () => {
   const w = world({ verify: ['test -f a.txt'] });
@@ -459,6 +460,141 @@ test('기준 브랜치가 체크아웃된 폴더에 겹치는 미커밋 변경�
     assert.equal(getTask(w.db, task.id).status, 'needs_user');
     assert.equal(listInbox(w.db)[0].kind, 'merge_blocked');
     assert.equal(readFileSync(join(w.repo, 'README.md'), 'utf8'), 'my local edit\n');
+  } finally {
+    w.cleanup();
+  }
+});
+
+// ── 승인한 작업은 기준이 앞서 가도 다시 묻지 않는다 ──
+// 승인 대기 둘을 만든다: 둘 다 검증 · 리뷰를 통과하고 반영 승인을 기다린다.
+async function twoAwaitingApproval(verify: string[], aWrites: Row, bWrites: Row, maxAttempts = 3) {
+  const w = world({ merge_policy: 'approval', verify, max_attempts: maxAttempts });
+  const reviewer = addProfile(w.db, { name: 'reviewer', runner: 'fake' }, 'test');
+  updateProject(w.db, 'demo', { reviewer_profile: reviewer.id }, 'test');
+  const a = createTask(w.db, { project: 'demo', title: 'a', body: fake({ work: [{ write: aWrites }, {}] }) }, 'test').task;
+  const b = createTask(w.db, { project: 'demo', title: 'b', body: fake({ work: [{ write: bWrites }, {}] }) }, 'test').task;
+  await w.engine.drain();
+  const pending = (id: string) => listInbox(w.db).filter((i: any) => i.task_id === id && i.status === 'pending');
+  const reviews = () => w.db.get<{ n: number }>("SELECT count(*) AS n FROM runs WHERE stage = 'review'")!.n;
+  const asks = (id: string) => w.db.get<{ n: number }>("SELECT count(*) AS n FROM inbox WHERE task_id = ? AND kind = 'merge_approval'", id)!.n;
+  const workRuns = (id: string) => w.db.get<{ n: number }>("SELECT count(*) AS n FROM runs WHERE task_id = ? AND stage = 'work'", id)!.n;
+  assert.equal(getTask(w.db, a.id).status, 'needs_user');
+  assert.equal(getTask(w.db, b.id).status, 'needs_user');
+  assert.equal(pending(a.id)[0].kind, 'merge_approval');
+  assert.equal(pending(b.id)[0].kind, 'merge_approval');
+  assert.equal(reviews(), 2);
+  // 첫째를 승인해 반영한다 → 기준이 앞서 간다.
+  resolveInbox(w.db, pending(a.id)[0].id, 'approve', undefined, 'user:test');
+  await w.engine.drain();
+  assert.equal(getTask(w.db, a.id).status, 'done');
+  return { w, a, b, pending, reviews, asks, workRuns };
+}
+
+test('승인한 작업은 기준이 앞서 가도 변경 내용이 같으면 리뷰 · 승인을 다시 거치지 않고 새 기준 위에 반영한다', async () => {
+  const { w, a, b, pending, reviews, asks } = await twoAwaitingApproval(['true'], { 'a.txt': 'A\n' }, { 'b.txt': 'B\n' });
+  try {
+    const aSha = getTask(w.db, a.id).merged_sha;
+    assert.equal(gitIn(w.repo, 'rev-parse', 'main'), aSha);
+    const approvedB = getTask(w.db, b.id).head_sha;
+    resolveInbox(w.db, pending(b.id)[0].id, 'approve', undefined, 'user:test');
+    await w.engine.drain();
+    const t = taskDetail(w.db, b.id);
+    assert.equal(t.status, 'done');
+    assert.equal(reviews(), 2, '리뷰어 실행 수가 늘지 않는다');
+    assert.equal(asks(b.id), 1, '승인 요청이 다시 오지 않는다');
+    assert.equal(pending(b.id).length, 0);
+    assert.notEqual(t.merged_sha, approvedB, '다시 올린 커밋을 반영했다');
+    assert.equal(gitIn(w.repo, 'rev-parse', 'main'), t.merged_sha);
+    assert.equal(gitIn(w.repo, 'merge-base', '--is-ancestor', aSha, t.merged_sha), '', '새 기준 위에 반영됐다');
+    assert.equal(readFileSync(join(w.repo, 'a.txt'), 'utf8'), 'A\n');
+    assert.equal(readFileSync(join(w.repo, 'b.txt'), 'utf8'), 'B\n');
+    assert.equal(gitIn(w.repo, 'rev-list', '--merges', '--count', 'main'), '0');
+    const verify = t.evidence.filter((e: any) => e.kind === 'verify');
+    assert.equal(verify.at(-1).revision, t.merged_sha, '다시 올린 커밋에서 검증을 다시 돌렸다');
+    assert.ok(t.evidence.some((e: any) => e.kind === 'rebase' && e.passed === 1));
+    const carried = t.evidence.find((e: any) => /승인 뒤 기준이 앞서 가 다시 올림/.test(e.note ?? ''));
+    assert.ok(carried, '증거에 승인 이어받기가 남는다');
+    assert.equal(carried.revision, t.merged_sha);
+    assert.match(carried.note, /변경 내용 같음/);
+    const events = listEvents(w.db, { task_id: b.id, limit: 500 }).map((e: any) => e.message ?? '');
+    assert.ok(events.some((m: string) => /승인 뒤 기준이 앞서 가 다시 올림 · 변경 내용 같음 · 검증 통과 → 반영/.test(m)), '사건 기록에 남는다');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('승인한 작업이라도 새 기준 위로 올리다 충돌하면 자동으로 반영하지 않고 다시 작업으로 간다', async () => {
+  const { w, b, pending, workRuns } = await twoAwaitingApproval(['true'], { 'README.md': 'A\n' }, { 'README.md': 'B\n' }, 2);
+  try {
+    resolveInbox(w.db, pending(b.id)[0].id, 'approve', undefined, 'user:test');
+    await w.engine.drain();
+    const t = taskDetail(w.db, b.id);
+    assert.notEqual(t.status, 'done');
+    assert.equal(t.merged_sha, null);
+    assert.ok(workRuns(b.id) >= 2, '다시 작업으로 갔다');
+    assert.match(t.feedback, /충돌/);
+    assert.equal(readFileSync(join(w.repo, 'README.md'), 'utf8'), 'A\n');
+    assert.ok(!t.evidence.some((e: any) => /변경 내용 같음/.test(e.note ?? '')));
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('승인한 작업이라도 다시 올린 뒤 검증이 실패하면 반영하지 않는다', async () => {
+  // 둘 각각은 통과하지만 합쳐지면 깨지는 검증.
+  const { w, b, pending, workRuns } = await twoAwaitingApproval(['! (test -f a.txt && test -f b.txt)'], { 'a.txt': 'A\n' }, { 'b.txt': 'B\n' }, 2);
+  try {
+    resolveInbox(w.db, pending(b.id)[0].id, 'approve', undefined, 'user:test');
+    await w.engine.drain();
+    const t = taskDetail(w.db, b.id);
+    assert.notEqual(t.status, 'done');
+    assert.equal(t.merged_sha, null);
+    assert.equal(existsSync(join(w.repo, 'b.txt')), false, '기준에 들어가지 않았다');
+    assert.ok(t.evidence.some((e: any) => e.kind === 'verify' && e.passed === 0));
+    assert.ok(workRuns(b.id) >= 2, '지금의 검증 실패 처리(다시 작업)로 갔다');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('승인하지 않은 작업은 기준이 앞서 가도 승인 없이 반영되지 않는다', async () => {
+  const { w, b, pending, reviews, asks } = await twoAwaitingApproval(['true'], { 'a.txt': 'A\n' }, { 'b.txt': 'B\n' });
+  try {
+    assert.equal(getTask(w.db, b.id).status, 'needs_user', '승인 전에는 그대로 기다린다');
+    assert.equal(existsSync(join(w.repo, 'b.txt')), false);
+    // 승인 없이 반영 단계가 다시 돌게 만든다(예: 오류 뒤 다시 시도). 기준이 앞서 갔으니 다시 올려 검증 · 리뷰를 거쳐 다시 묻는다.
+    transition(w.db, b.id, { status: 'queued', stage: 'merge', reason: '시험: 승인 없이 반영 단계 다시', actor: 'test' });
+    await w.engine.drain();
+    const t = taskDetail(w.db, b.id);
+    assert.equal(t.status, 'needs_user');
+    assert.equal(t.merged_sha, null);
+    assert.equal(existsSync(join(w.repo, 'b.txt')), false, '승인 없이 반영되지 않는다');
+    assert.equal(reviews(), 3, '승인 전 작업은 지금처럼 리뷰를 다시 받는다');
+    assert.equal(pending(b.id)[0]?.kind, 'merge_approval', '다시 승인을 묻는다');
+    assert.ok(asks(b.id) >= 1);
+    assert.ok(!t.evidence.some((e: any) => /변경 내용 같음/.test(e.note ?? '')));
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('승인한 작업이라도 다시 올린 뒤 변경 내용이 달라지면 리뷰 · 승인을 다시 거친다', async () => {
+  // 둘째의 커밋에 첫째와 같은 변경(a.txt)이 섞여 있다. 다시 올리면 그 부분이 빠져 커밋의 패치가 달라진다(충돌은 없음).
+  const { w, b, pending, reviews, asks } = await twoAwaitingApproval(['true'], { 'a.txt': 'A\n' }, { 'a.txt': 'A\n', 'b.txt': 'B\n' });
+  try {
+    resolveInbox(w.db, pending(b.id)[0].id, 'approve', undefined, 'user:test');
+    await w.engine.drain();
+    const t = taskDetail(w.db, b.id);
+    assert.equal(t.status, 'needs_user');
+    assert.equal(existsSync(join(w.repo, 'b.txt')), false, '다시 승인하기 전에는 반영되지 않는다');
+    assert.equal(reviews(), 3, '리뷰를 다시 받는다');
+    assert.equal(pending(b.id)[0]?.kind, 'merge_approval', '승인을 다시 묻는다');
+    assert.equal(asks(b.id), 2);
+    assert.ok(listEvents(w.db, { task_id: b.id, limit: 500 }).some((e: any) => /변경 내용이 달라짐/.test(e.message ?? '')));
+    resolveInbox(w.db, pending(b.id)[0].id, 'approve', undefined, 'user:test');
+    await w.engine.drain();
+    assert.equal(getTask(w.db, b.id).status, 'done');
+    assert.equal(readFileSync(join(w.repo, 'b.txt'), 'utf8'), 'B\n');
   } finally {
     w.cleanup();
   }
