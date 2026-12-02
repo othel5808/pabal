@@ -8,7 +8,7 @@
 import type { Db, Row } from './db.ts';
 import { now, parseJson } from './util.ts';
 import { emit } from './events.ts';
-import { addInbox, addLesson, type LessonInput } from './tasks.ts';
+import { addInbox, addLesson, reviveCancelledLesson, type LessonInput } from './tasks.ts';
 
 /** maybe_helped는 하네스가 큐 작업에서만 남기는 약한 신호다(교훈이 실렸고 리뷰 1회차에 같은 지적 없이 통과). helped로 세지 않는다. */
 export type Verdict = 'helped' | 'hurt' | 'no_effect' | 'confounded' | 'maybe_helped';
@@ -273,20 +273,30 @@ export function learnFromReview(db: Db, o: { task: Row; projectId: string; round
     emit(db, { type: 'lesson.skipped', actor, task_id: task.id, project_id: o.projectId, message: `교훈으로 만들지 않음: ${o.text.slice(0, 80)} — ${c.reason}`, data: { finding_id: o.findingId, reason: c.reason } });
     return { outcome: 'skipped', lessons: [], reason: c.reason };
   }
-  const dup = db.all("SELECT * FROM lessons WHERE status != 'retired' AND (project_id IS ? OR scope = 'global')", o.projectId).find((l) => similarity(l.text, c.text) >= 0.7);
-  if (dup) {
+  /** 이미 있는 같은 뜻의 교훈(이 실행에 실리지 않았던 것)의 되풀이로 센다. 취소 정리로 꺼진 것이면 취소 전 상태로 되살린다. 사람이 끈 것은 꺼진 채로 둔다. */
+  const duplicate = (dup: Row) => {
     db.run('UPDATE lessons SET recurred = recurred + 1 WHERE id = ?', dup.id);
     db.run('INSERT INTO lesson_changes (lesson_id, ts, actor, action, after, reason) VALUES (?,?,?,?,?,?)', dup.id, now(), actor, 'recur', c.text, `작업 ${task.id} 리뷰 ${o.round}회차 지적 ${o.findingId}에서 같은 내용이 또 나옴(이 교훈이 실리지 않은 실행)`);
     emit(db, { type: 'lesson.recurred', actor, task_id: task.id, project_id: o.projectId, message: `같은 교훈의 되풀이: ${dup.text.slice(0, 80)}`, data: { lesson_id: dup.id, finding_id: o.findingId } });
     origin(dup);
-    return { outcome: 'duplicate', lessons: [dup] };
-  }
+    if (dup.status === 'retired' && task.status !== 'cancelled') reviveCancelledLesson(db, dup.id, task.id, actor);
+    return { outcome: 'duplicate' as const, lessons: [db.get('SELECT * FROM lessons WHERE id = ?', dup.id)!] };
+  };
+  // 켜져 있거나 승인 대기인 것을 먼저, 없으면 꺼진 것까지 본다. addLesson은 꺼진 교훈과 같은 글도 막으므로
+  // 꺼진 것을 여기서 찾지 않으면 새 교훈도 안 생기고 되풀이도 남지 않는다.
+  const pool = db.all("SELECT * FROM lessons WHERE project_id IS ? OR scope = 'global' ORDER BY (status = 'retired'), created_at", o.projectId);
+  const dup = pool.find((l) => l.text === c.text || similarity(l.text, c.text) >= 0.7);
+  if (dup) return duplicate(dup);
   const made = addLesson(db, {
     scope: 'project_profile', profile: task.profile_id, project: o.projectId, text: c.text, kind: 'pitfall',
     evidence: `작업 ${task.id} 독립 리뷰 ${o.round}회차의 막는 지적 ${o.findingId} (${o.reviewer}) — 원문: iris task show ${task.id}`,
     expected: '같은 종류의 지적이 다시 나오지 않는다', source: `리뷰 ${task.id} ${o.round}회차 (${o.reviewer})`, task_id: task.id,
   }, actor);
-  if (!made) return { outcome: 'duplicate', lessons: [] };
+  if (!made) {
+    // 같은 범위에 같은 글이 이미 있다(위에서 못 찾은 드문 경우). 그 교훈의 되풀이로 센다.
+    const same = db.get("SELECT * FROM lessons WHERE scope = 'project_profile' AND profile_id IS ? AND project_id IS ? AND text = ?", task.profile_id, o.projectId, c.text);
+    return same ? duplicate(same) : { outcome: 'duplicate', lessons: [] };
+  }
   origin(made);
   return { outcome: 'added', lessons: [made] };
 }

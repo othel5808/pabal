@@ -448,20 +448,22 @@ export function lessonsFor(db: Db, projectId: string, profileId: string): Row[] 
 
 const CANCEL_REASON = '취소된 작업에서만 나온 교훈';
 const RESTORE_REASON = '작업 다시 실행';
+const REVIVE_REASON = '다른 작업에서 되풀이';
 
 /**
  * 취소된 작업에서만 나온 교훈(켜져 있거나 승인 대기). 교훈이 나온 작업 = 처음 만든 작업(origin_task_id) + 같은 지적이 되풀이된 작업(lesson_origins).
- * 그 작업들이 모두 취소됐을 때만 후보다. 작업에서 나오지 않은 교훈(사람이 적은 것 · 대화에서 기억한 것)과,
+ * 그 작업들이 모두 취소됐을 때만 후보다. 작업에서 나오지 않은 교훈(origin_task_id가 없는 것: 사람이 적은 것 · 대화에서 기억한 것)은
+ * 나중에 큐 작업 리뷰의 되풀이로 lesson_origins에 연결돼도 후보가 아니다. 그리고
  * 사람이 손댄 교훈(본문 수정, 직접 켬)은 건드리지 않는다. taskId를 주면 그 작업에서 나온 것만 본다.
  */
 export function cancelledTaskLessons(db: Db, taskId?: string): Row[] {
   return db.all(
     `WITH o AS (SELECT id AS lesson_id, origin_task_id AS task_id FROM lessons WHERE origin_task_id IS NOT NULL UNION SELECT lesson_id, task_id FROM lesson_origins)
      SELECT l.*, (SELECT group_concat(DISTINCT o.task_id) FROM o WHERE o.lesson_id = l.id) AS origin_tasks FROM lessons l
-     WHERE l.status IN ('active','proposed')
+     WHERE l.status IN ('active','proposed') AND l.origin_task_id IS NOT NULL
        AND EXISTS (SELECT 1 FROM o WHERE o.lesson_id = l.id AND (? IS NULL OR o.task_id = ?))
        AND NOT EXISTS (SELECT 1 FROM o LEFT JOIN tasks t ON t.id = o.task_id WHERE o.lesson_id = l.id AND (t.status IS NULL OR t.status != 'cancelled'))
-       AND NOT EXISTS (SELECT 1 FROM lesson_changes c WHERE c.lesson_id = l.id AND (c.action = 'edit' OR (c.action = 'status' AND c.after = 'active' AND c.reason NOT LIKE '${RESTORE_REASON}%')))
+       AND NOT EXISTS (SELECT 1 FROM lesson_changes c WHERE c.lesson_id = l.id AND (c.action = 'edit' OR (c.action = 'status' AND c.after = 'active' AND c.reason NOT LIKE '${RESTORE_REASON}%' AND c.reason NOT LIKE '${REVIVE_REASON}%')))
      ORDER BY l.created_at`,
     taskId ?? null, taskId ?? null,
   );
@@ -476,15 +478,33 @@ export function retireCancelledTaskLessons(db: Db, actor: string, taskId?: strin
   return rows;
 }
 
-/** 취소한 작업을 다시 돌리면, 그 취소 때문에 꺼졌던 교훈을 다시 켠다. */
+/**
+ * 취소 정리로 꺼진 교훈이면 끄기 직전 상태(lesson_changes.before — 켜짐 또는 승인 대기)로 되돌린다. 아니면(사람이 끈 것 등) 그대로 두고 false.
+ * 승인 대기였던 교훈이 사용자 승인 없이 켜지지 않게, 무조건 active로 올리지 않는다.
+ */
+function restoreIfCancelRetired(db: Db, lessonId: string, actor: string, reason: string): boolean {
+  const c = db.get<{ before: string | null; reason: string }>(
+    "SELECT c.before, c.reason FROM lessons l JOIN lesson_changes c ON c.lesson_id = l.id WHERE l.id = ? AND l.status = 'retired' AND c.action = 'status' ORDER BY c.id DESC LIMIT 1",
+    lessonId,
+  );
+  if (!c || !c.reason.startsWith(CANCEL_REASON)) return false;
+  setLessonStatus(db, lessonId, c.before === 'proposed' ? 'proposed' : 'active', actor, reason);
+  return true;
+}
+
+/** 취소로 꺼졌던 교훈과 같은 지적이 취소되지 않은 다른 작업에서 다시 나왔을 때 되살린다(learnFromReview). */
+export function reviveCancelledLesson(db: Db, lessonId: string, taskId: string, actor: string): boolean {
+  return restoreIfCancelRetired(db, lessonId, actor, `${REVIVE_REASON} (${taskId}) — 취소로 꺼졌던 교훈을 취소 전 상태로 되돌림`);
+}
+
+/** 취소한 작업을 다시 돌리면, 그 취소 때문에 꺼졌던 교훈을 취소 전 상태로 되돌린다. */
 function restoreCancelledTaskLessons(db: Db, taskId: string, actor: string): void {
   const rows = db.all(
     `SELECT l.id FROM lessons l WHERE l.status = 'retired'
-       AND (l.origin_task_id = ? OR EXISTS (SELECT 1 FROM lesson_origins o WHERE o.lesson_id = l.id AND o.task_id = ?))
-       AND (SELECT c.reason FROM lesson_changes c WHERE c.lesson_id = l.id AND c.action = 'status' ORDER BY c.id DESC LIMIT 1) LIKE '${CANCEL_REASON}%'`,
+       AND (l.origin_task_id = ? OR EXISTS (SELECT 1 FROM lesson_origins o WHERE o.lesson_id = l.id AND o.task_id = ?))`,
     taskId, taskId,
   );
-  for (const l of rows) setLessonStatus(db, l.id, 'active', actor, `${RESTORE_REASON} (${taskId}) — 취소로 꺼졌던 교훈을 다시 켬`);
+  for (const l of rows) restoreIfCancelRetired(db, l.id, actor, `${RESTORE_REASON} (${taskId}) — 취소로 꺼졌던 교훈을 취소 전 상태로 되돌림`);
 }
 
 // ───────────────────────── 리뷰 권고 ─────────────────────────

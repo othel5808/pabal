@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { world, fake, type World } from './helpers.ts';
-import { createTask, getTask, taskDetail, listInbox, resolveInbox, listLessons, cancelTask, retryTask, addLesson, setAdvisoryStatus, recentAdvisories, cancelledTaskLessons, retireCancelledTaskLessons } from '../src/core/tasks.ts';
+import { createTask, getTask, taskDetail, listInbox, resolveInbox, listLessons, cancelTask, retryTask, addLesson, setAdvisoryStatus, recentAdvisories, cancelledTaskLessons, retireCancelledTaskLessons, setLessonStatus } from '../src/core/tasks.ts';
 import { addProfile, updateProject } from '../src/core/config.ts';
 import { listEvents } from '../src/core/events.ts';
 import { condenseFinding, lessonHistory } from '../src/core/learning.ts';
@@ -229,6 +229,91 @@ test('리뷰 권고: 반영 뒤에도 조회되고, 다음 작업 지시에 상�
     const af = taskDetail(w.db, a.id).findings.find((f: Row) => f.id === first.id);
     assert.equal(af.status, 'done');
     assert.equal(af.handled_note, '1b에서 고침');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('취소 정리는 작업에서 나온 교훈만 끈다: 사람이 적은 교훈이 취소된 작업의 되풀이로 연결돼도 남는다', async () => {
+  const w = world({ verify: ['true'], max_review_rounds: 1 });
+  try {
+    withReviewer(w);
+    const manualText = condenseFinding(EMPTY_TITLE).text;
+    const manual = addLesson(w.db, { scope: 'project_profile', profile: w.worker.id, project: 'demo', text: manualText, kind: 'pitfall', source: '사람' }, 'user:test')!;
+    assert.equal(manual.origin_task_id, null);
+    const t = createTask(w.db, { project: 'demo', title: 'A', body: fake({ work: [{ write: { 'a.txt': '1' } }], review: [{ verdict: 'block', blocking: [EMPTY_TITLE] }] }) }, 'test').task;
+    await w.engine.drain();
+    assert.equal(getTask(w.db, t.id).status, 'needs_user');
+    assert.ok(w.db.get('SELECT 1 FROM lesson_origins WHERE lesson_id = ? AND task_id = ?', manual.id, t.id), '되풀이로 작업에 연결된다');
+    assert.equal(listLessons(w.db).length, 1);
+    assert.equal(cancelledTaskLessons(w.db, t.id).length, 0, '정리 후보가 아니다');
+    cancelTask(w.db, t.id, 'x', 'user:test');
+    assert.equal(listLessons(w.db).find((l) => l.id === manual.id)!.status, 'active', '작업에서 나오지 않은 교훈은 꺼지지 않는다');
+    assert.equal(cancelledTaskLessons(w.db).length, 0);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('취소로 꺼진 교훈과 같은 지적이 다른 작업에서 다시 나오면 그 교훈을 되살려 되풀이로 센다', async () => {
+  const w = world({ verify: ['true'], max_review_rounds: 1 });
+  try {
+    withReviewer(w);
+    const a = createTask(w.db, { project: 'demo', title: 'A', body: fake({ work: [{ write: { 'a.txt': '1' } }], review: [{ verdict: 'block', blocking: [EMPTY_TITLE] }] }) }, 'test').task;
+    await w.engine.drain();
+    const [l] = listLessons(w.db);
+    cancelTask(w.db, a.id, 'x', 'user:test');
+    assert.equal(listLessons(w.db)[0]!.status, 'retired');
+
+    const b = createTask(w.db, { project: 'demo', title: 'B', body: fake({ work: [{ write: { 'b.txt': '1' } }], review: [{ verdict: 'block', blocking: [EMPTY_TITLE] }] }) }, 'test').task;
+    await w.engine.drain();
+    assert.ok(!workPrompt(w, b.id).includes(l!.text), '꺼져 있는 동안은 실리지 않는다');
+    const lessons = listLessons(w.db);
+    assert.equal(lessons.length, 1, '새 교훈을 만들지 않는다');
+    const row = lessons[0]!;
+    assert.equal(row.id, l!.id);
+    assert.equal(row.status, 'active', '다른 작업에서 되풀이됐으니 다시 켠다');
+    assert.equal(row.recurred, l!.recurred + 1, '되풀이로 센다');
+    assert.ok(w.db.get('SELECT 1 FROM lesson_origins WHERE lesson_id = ? AND task_id = ?', row.id, b.id), '되풀이된 작업이 근거에 더해진다');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('사람이 끈 교훈과 같은 지적이 다시 나오면 켜지 않고 되풀이만 기록한다', async () => {
+  const w = world({ verify: ['true'], max_review_rounds: 1 });
+  try {
+    withReviewer(w);
+    createTask(w.db, { project: 'demo', title: 'A', body: fake({ work: [{ write: { 'a.txt': '1' } }], review: [{ verdict: 'block', blocking: [EMPTY_TITLE] }] }) }, 'test');
+    await w.engine.drain();
+    const [l] = listLessons(w.db);
+    setLessonStatus(w.db, l!.id, 'retired', 'user:test', '쓸모없음');
+    const b = createTask(w.db, { project: 'demo', title: 'B', body: fake({ work: [{ write: { 'b.txt': '1' } }], review: [{ verdict: 'block', blocking: [EMPTY_TITLE] }] }) }, 'test').task;
+    await w.engine.drain();
+    const lessons = listLessons(w.db);
+    assert.equal(lessons.length, 1);
+    assert.equal(lessons[0]!.status, 'retired', '사람의 결정은 그대로');
+    assert.equal(lessons[0]!.recurred, l!.recurred + 1);
+    assert.ok(w.db.get('SELECT 1 FROM lesson_origins WHERE lesson_id = ? AND task_id = ?', l!.id, b.id));
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('취소한 작업을 다시 돌리면 꺼졌던 교훈을 취소 전 상태로 되돌린다(승인 대기는 승인 대기로)', () => {
+  const w = world({ verify: ['true'] });
+  try {
+    const t = createTask(w.db, { project: 'demo', title: 'P', body: fake({ work: [{ sleep: 10_000 }] }) }, 'test').task;
+    const proposed = addLesson(w.db, { scope: 'global', text: '제안된 교훈: 테스트를 먼저 쓴다', kind: 'rule', source: 'review', status: 'proposed', task_id: t.id }, 'test')!;
+    const active = addLesson(w.db, { scope: 'project_profile', profile: w.worker.id, project: 'demo', text: '켜진 교훈: 마이그레이션은 끝에 더한다', kind: 'rule', source: 'review', task_id: t.id }, 'test')!;
+    cancelTask(w.db, t.id, 'x', 'user:test');
+    let st = new Map(listLessons(w.db).map((l) => [l.id, l.status]));
+    assert.deepEqual([st.get(proposed.id), st.get(active.id)], ['retired', 'retired']);
+    retryTask(w.db, t.id, undefined, 'user:test');
+    st = new Map(listLessons(w.db).map((l) => [l.id, l.status]));
+    assert.equal(st.get(proposed.id), 'proposed', '사용자 승인 없이 켜지지 않는다');
+    assert.equal(st.get(active.id), 'active');
+    cancelTask(w.db, t.id, 'x', 'test');
   } finally {
     w.cleanup();
   }
