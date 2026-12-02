@@ -322,6 +322,9 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
       go('verify', { flags: { baseline_override: true } });
     } else if (item.kind === 'baseline_broken' && choice === 'fix') {
       go('work', { flags: { baseline_expected: true }, set: { feedback: [t.feedback, note ? `사용자 지시: ${note}` : null].filter(Boolean).join('\n\n') || null } });
+    } else if (item.kind === 'baseline_broken' && choice === 'reverify') {
+      // 작업자 실행 없이 검증 단계로 돌아간다. 기준이 앞서 갔으면 검증 단계가 작업 브랜치를 그 위로 다시 올린다.
+      go('verify');
     } else if (item.kind === 'review_limit' && choice === 'approve') {
       go('merge', { flags: { review_overridden: true } });
     } else if (item.kind === 'review_limit' && choice === 'another_round') {

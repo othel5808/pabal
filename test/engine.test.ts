@@ -140,6 +140,56 @@ test('기준 브랜치에서 이미 실패하는 검증은 재시도를 태우�
   }
 });
 
+test('기준 실패 확인 요청에서 "검증만 다시"를 고르면 작업자 실행 없이 검증만 다시 돈다', async () => {
+  const w = world({ verify: ['test -f a.txt', 'test -f never.txt'] });
+  try {
+    const { task } = createTask(w.db, { project: 'demo', title: 't', body: fake({ work: [{ write: { 'a.txt': '1' } }, { write: { 'a.txt': '2' } }] }) }, 'test');
+    await w.engine.drain();
+    const workRuns = () => taskDetail(w.db, task.id).runs.filter((r: any) => r.stage === 'work').length;
+    assert.equal(workRuns(), 1);
+    const [item] = listInbox(w.db);
+    assert.equal(item.kind, 'baseline_broken');
+    const opt = item.options.find((o: any) => o.id === 'reverify');
+    assert.ok(opt, '"검증만 다시" 선택지가 있다');
+    assert.match(opt.label, /검증만 다시/);
+    assert.ok(opt.effect.length > 10, '결과를 알 수 있는 설명이 있다');
+    assert.deepEqual(item.options.map((o: any) => o.id).filter((id: string) => id !== 'reverify'), ['override', 'fix', 'cancel'], '기존 선택지는 그대로다');
+
+    // 고치지 않고 다시 돌리면 같은 확인 요청이 다시 온다(끝없이 자동으로 돌지 않는다).
+    resolveInbox(w.db, item.id, 'reverify', undefined, 'user:test');
+    await w.engine.drain();
+    let t = getTask(w.db, task.id);
+    assert.equal(t.status, 'needs_user');
+    assert.equal(workRuns(), 1, '작업자는 다시 돌지 않는다');
+    assert.equal(t.attempt, 0);
+    assert.equal(t.review_round, 0);
+    const again = listInbox(w.db);
+    assert.equal(again.length, 1);
+    assert.equal(again[0].kind, 'baseline_broken');
+    assert.notEqual(again[0].id, item.id);
+    assert.ok(listEvents(w.db, { task_id: task.id, limit: 500 }).some((e: any) => /사용자 결정\(검증만 다시\)/.test(e.message ?? '')), '사건 기록에 사용자 결정이 남는다');
+
+    // 기준 브랜치를 따로 고친 뒤 다시 돌리면 새 기준 위로 올라가 검증이 통과한다.
+    writeFileSync(join(w.repo, 'never.txt'), 'fixed\n');
+    gitIn(w.repo, 'add', 'never.txt');
+    gitIn(w.repo, 'commit', '-q', '-m', 'fix baseline');
+    const fixedBase = gitIn(w.repo, 'rev-parse', 'main');
+    resolveInbox(w.db, again[0].id, 'reverify', undefined, 'user:test');
+    await w.engine.drain();
+    t = getTask(w.db, task.id);
+    assert.equal(t.status, 'done');
+    assert.equal(workRuns(), 1, '작업자 실행 수가 늘지 않는다');
+    assert.equal(t.attempt, 0);
+    assert.equal(t.review_round, 0);
+    assert.equal(t.base_sha, fixedBase, '새 기준 위에서 검증했다');
+    assert.equal(gitIn(w.repo, 'merge-base', '--is-ancestor', fixedBase, t.merged_sha), '');
+    assert.equal(readFileSync(join(w.repo, 'a.txt'), 'utf8'), '1');
+    assert.ok(taskDetail(w.db, task.id).evidence.some((e: any) => e.kind === 'rebase' && e.passed), '작업 브랜치를 새 기준 위로 다시 올렸다');
+  } finally {
+    w.cleanup();
+  }
+});
+
 test('독립 리뷰: 막는 결함이 나오면 다시 작업하고, 다음 회차에 통과하면 반영한다. 적발 내용은 학습에 쌓인다', async () => {
   const w = world({ verify: ['true'] });
   try {
