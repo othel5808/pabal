@@ -599,3 +599,39 @@ test('승인한 작업이라도 다시 올린 뒤 변경 내용이 달라지면 
     w.cleanup();
   }
 });
+
+test('승인을 이어받아 다시 검증한 뒤 반영 전에 기준이 또 앞서 가도, 변경 내용이 같으면 리뷰 · 승인을 다시 거치지 않는다', async () => {
+  // 셋이 승인 대기 → 첫째 반영 → 둘째 · 셋째를 함께 승인. 둘 다 첫째 위로 다시 올려 검증한 뒤, 먼저 반영된 쪽 때문에
+  // 나중 쪽은 이어받은 승인(approval_carried_sha)으로 반영 단계에 와서 기준이 또 앞서 간 것을 본다.
+  const w = world({ merge_policy: 'approval', verify: ['true'] });
+  try {
+    const reviewer = addProfile(w.db, { name: 'reviewer', runner: 'fake' }, 'test');
+    updateProject(w.db, 'demo', { reviewer_profile: reviewer.id }, 'test');
+    const mk = (title: string, file: string) => createTask(w.db, { project: 'demo', title, body: fake({ work: [{ write: { [file]: `${title}\n` } }, {}] }) }, 'test').task;
+    const a = mk('a', 'a.txt'); const b = mk('b', 'b.txt'); const c = mk('c', 'c.txt');
+    await w.engine.drain();
+    const pending = (id: string) => listInbox(w.db).filter((i: any) => i.task_id === id && i.status === 'pending');
+    const reviews = () => w.db.get<{ n: number }>("SELECT count(*) AS n FROM runs WHERE stage = 'review'")!.n;
+    const asks = (id: string) => w.db.get<{ n: number }>("SELECT count(*) AS n FROM inbox WHERE task_id = ? AND kind = 'merge_approval'", id)!.n;
+    for (const x of [a, b, c]) assert.equal(pending(x.id)[0]?.kind, 'merge_approval');
+    assert.equal(reviews(), 3);
+    resolveInbox(w.db, pending(a.id)[0].id, 'approve', undefined, 'user:test');
+    await w.engine.drain();
+    assert.equal(getTask(w.db, a.id).status, 'done');
+    resolveInbox(w.db, pending(b.id)[0].id, 'approve', undefined, 'user:test');
+    resolveInbox(w.db, pending(c.id)[0].id, 'approve', undefined, 'user:test');
+    await w.engine.drain();
+    assert.equal(getTask(w.db, b.id).status, 'done');
+    assert.equal(getTask(w.db, c.id).status, 'done');
+    assert.equal(reviews(), 3, '리뷰어 실행 수가 늘지 않는다');
+    assert.equal(asks(b.id), 1, '둘째에 승인 요청이 다시 오지 않는다');
+    assert.equal(asks(c.id), 1, '셋째에 승인 요청이 다시 오지 않는다');
+    for (const f of ['a.txt', 'b.txt', 'c.txt']) assert.ok(existsSync(join(w.repo, f)), `${f}가 반영됐다`);
+    assert.equal(gitIn(w.repo, 'rev-list', '--merges', '--count', 'main'), '0');
+    // 나중에 반영된 쪽은 이어받은 승인으로 두 번 다시 올렸다(같은 변경 내용 확인도 두 번).
+    const carries = (id: string) => listEvents(w.db, { task_id: id, limit: 500 }).filter((e: any) => e.type === 'merge.approval_carry' && e.data?.carried !== false && /변경 내용 같음/.test(e.message ?? '')).length;
+    assert.equal(Math.max(carries(b.id), carries(c.id)), 2, '기준이 또 앞서 간 경우를 실제로 거쳤다');
+  } finally {
+    w.cleanup();
+  }
+});

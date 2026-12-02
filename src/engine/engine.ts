@@ -692,7 +692,10 @@ export class Engine {
     if (project.merge_policy === 'none') return finish(`검증 완료. 머지 정책이 none이라 브랜치 ${t.branch}에 남김 (${head.slice(0, 8)})`);
     if (!g.isAncestor(cwd, baseTip, head) || head !== t.head_sha) {
       // 사용자가 승인한 커밋이면 그 커밋별 패치 지문을 들고 간다. 다시 올린 뒤에도 같으면 리뷰 · 승인을 다시 묻지 않는다.
-      const approved = project.merge_policy === 'approval' && head === t.head_sha && t.flags.merge_approved_sha === head;
+      // 승인을 이어받아 다시 올린 커밋(approval_carried_sha)도 승인한 것과 내용이 같다고 확인된 커밋이므로 똑같이 들고 간다
+      // — 다시 검증한 뒤 반영 전에 기준이 또 앞서 가는 경우(승인 대기 여럿을 연달아 승인할 때).
+      const approved = project.merge_policy === 'approval' && head === t.head_sha
+        && (t.flags.merge_approved_sha === head || t.flags.approval_carried_sha === head);
       const from = approved ? g.mergeBase(cwd, baseTip, head) : null;
       const ids = from ? g.patchIds(cwd, from, head) : null;
       if (ids?.length) {
