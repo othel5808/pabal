@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import type { Db, Row } from '../core/db.ts';
 import { now, sha256, tail } from '../core/util.ts';
 import { emit } from '../core/events.ts';
-import { activeMessages, addMessage, getSession, patchSession, setSessionStatus, createSession } from '../core/sessions.ts';
+import { activeMessages, addMessage, getSession, patchSession, setSessionStatus, createSession, takeSteer } from '../core/sessions.ts';
 import { addEvidence, addInbox } from '../core/tasks.ts';
 import { getSettings } from '../core/settings.ts';
 import { recordHarness, recordToolCall } from '../core/usage.ts';
@@ -23,7 +23,7 @@ import { generateMedia } from './media.ts';
 import { ALL_TOOLS } from './toolset.ts';
 import { effectiveMode, requestHandoff, runningOrigin } from '../core/handoff.ts';
 import { requestMail } from '../gateway/mailbox.ts';
-import { allowKey, decide } from './permissions.ts';
+import { allowKey, breakerText, breakerTripped, decide, noteDecision } from './permissions.ts';
 import { readSkill, writePendingSkill } from './skills.ts';
 import { buildSystem, peersOf, reviewerFor, turnHints } from './system.ts';
 import { anthropicSearchTool, fromProviderSearch, looksSecret, renderSearch, searxng } from './websearch.ts';
@@ -65,7 +65,8 @@ export interface LoopDeps {
   pollMs?: number;
 }
 
-export type TurnStop = 'end_turn' | 'budget' | 'refusal' | 'max_tokens' | 'cancelled';
+/** denied: 승인되지 않은 동작이 이어져 하네스가 도구 쓰기를 멈추고 보고하게 한 것. */
+export type TurnStop = 'end_turn' | 'budget' | 'refusal' | 'max_tokens' | 'cancelled' | 'denied';
 
 export interface TurnResult {
   stop: TurnStop;
@@ -86,7 +87,7 @@ const REVIEW_TOOLS = new Set(['read_file', 'list_files', 'search', 'bash', 'web_
 /** 한 메시지에 여러 번 나오면 동시에 돌리는 도구. */
 const PARALLEL = new Set(['delegate', 'request_review']);
 
-interface TurnState { reviews: number; proposals: number; searches: number; todo_nudged: boolean; verify_rounds: number; signals: Signals; tree: string | null; calls: number; input: string }
+interface TurnState { reviews: number; proposals: number; searches: number; todo_nudged: boolean; verify_rounds: number; signals: Signals; tree: string | null; calls: number; input: string; deny_streak?: number; denies?: number; breaker?: boolean }
 
 function turnState(s: Row): TurnState {
   return { reviews: 0, proposals: 0, searches: 0, todo_nudged: false, verify_rounds: 0, signals: {}, tree: null, calls: 0, input: '', ...(s.state.turn ?? {}) };
@@ -309,17 +310,20 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
     // 이 대화에 붙인 파일은 데이터 홈 안에 있지만 읽게 둔다(사용자가 보라고 준 파일이다).
     if (cls.kind === 'read' && cls.outside && insideUploads(db.home, s.id, cls.outside)) cls.outside = undefined;
     const exact = `${use.name}:${JSON.stringify(use.input)}`;
-    let d = decide({ mode: effectiveMode(db, s), unattended: Boolean(s.unattended), tool: use.name, kind: cls.kind, outside: cls.outside, touchesHome: Boolean(cls.outside && insideHome(ctx, cls.outside)), allow: s.state.allow ?? [], exact });
+    let d = decide({ mode: effectiveMode(db, s), unattended: Boolean(s.unattended), tool: use.name, kind: cls.kind, outside: cls.outside, touchesHome: Boolean(cls.outside && insideHome(ctx, cls.outside)), allow: s.state.allow ?? [], exact, guarded: cls.guarded });
+    // 거부가 이어져 차단기가 올라간 뒤에는 이 요청에서 더 묻지 않는다.
+    if (d.action === 'ask' && breakerTripped(db, sessionId)) d = { action: 'deny', reason: `${d.reason} — 앞선 거부가 이어져 이번 요청에서는 더 묻지 않습니다.` };
     if (d.action === 'ask') {
-      const choice = await requestApproval(deps, s, use, cls.summary, d.reason);
+      const { choice, note: said } = await requestApproval(deps, s, use, cls.summary, d.reason);
       check();
       if (choice === 'deny') {
-        d = { action: 'deny', reason: '사용자가 거부했습니다. 다른 방법을 찾거나, 왜 필요한지 설명하고 사용자의 지시를 기다리세요.' };
+        // 거부하면서 적은 메모는 에이전트에게 그대로 전한다.
+        d = { action: 'deny', reason: said ? `사용자가 거부하고 이렇게 말했습니다: "${said}". 이 말을 따르세요.` : '사용자가 거부했습니다. 다른 방법을 찾거나, 왜 필요한지 설명하고 사용자의 지시를 기다리세요.' };
         bump(db, sessionId, 'denied');
       } else {
         if (choice === 'allow_always') {
           const st = getSession(db, sessionId).state;
-          const key = cls.kind === 'read' ? 'kind:outside-read' : allowKey(use.name, cls.kind, exact);
+          const key = cls.kind === 'read' ? 'kind:outside-read' : allowKey(use.name, cls.kind, exact, Boolean(cls.guarded));
           patchSession(db, sessionId, { state: { ...st, allow: [...new Set([...(st.allow ?? []), key])] } });
         }
         d = { action: 'allow' };
@@ -328,8 +332,10 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
     if (d.action === 'deny') {
       emit(db, { type: 'tool.denied', actor: 'engine', project_id: s.project_id, task_id: s.task_id, message: `도구 거부: ${cls.summary} — ${d.reason}`, data: { session_id: s.id, tool: use.name } });
       deps.onEvent?.({ type: 'tool_end', id: use.id, name: use.name, summary: cls.summary, is_error: true, result: d.reason });
+      noteDecision(db, sessionId, true);
       return fail(`실행하지 않았습니다: ${d.reason}`, 'denied');
     }
+    noteDecision(db, sessionId, false);
     deps.onEvent?.({ type: 'tool_start', id: use.id, name: use.name, summary: cls.summary });
     if (cls.kind !== 'read') emit(db, { type: 'tool.started', actor: `agent:${profile.name}`, project_id: s.project_id, task_id: s.task_id, message: cls.summary, data: { session_id: s.id, tool_use_id: use.id, kind: cls.kind } });
     try {
@@ -436,6 +442,25 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
     return { ...r, verify: verified };
   };
 
+  /**
+   * 진행 중 피드백: 이 요청이 도는 동안 사용자가 보낸 말을 다음 모델 호출 앞에 끼워 넣는다.
+   * 끝나기를 기다렸다가 따로 처리하지 않으므로, 잘못 가고 있을 때 멈추지 않고 방향을 바로잡을 수 있다.
+   */
+  const absorb = (): boolean => {
+    if (depth !== 0) return false;
+    const got = takeSteer(db, sessionId);
+    for (const m of got) {
+      const imgs = m.attachments.filter((a) => kindOf(a) === 'image').slice(0, MAX_IMAGES_PER_TURN);
+      const files = m.attachments.filter((a) => kindOf(a) !== 'image');
+      addMessage(db, sessionId, 'user', [{ type: 'text', text: files.length ? `${m.text}\n\n${attachmentNote(files)}` : m.text }, ...imgs.map(toImageRef)], { meta: { steer: true, ...(files.length ? { files: files.map(toFileMeta) } : {}) } });
+    }
+    if (got.length) {
+      recordHarness(db, getSession(db, sessionId), '진행 중 피드백 반영');
+      deps.onEvent?.({ type: 'status', text: '보탠 말을 반영하는 중' });
+    }
+    return got.length > 0;
+  };
+
   try {
     // 끊긴 턴 이어가기: 결과 없는 도구 호출부터 처리한다.
     const dangling = danglingToolUses(activeMessages(db, sessionId));
@@ -443,6 +468,7 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
 
     for (let i = 0; i < profile.max_turns; i++) {
       check();
+      absorb();
       const res = await callModel(true);
       const uses = res.content.filter(isToolUse);
       if (res.stopReason === 'refusal') return done(deps, sessionId, 'refusal', textOf(res.content) || '모델이 이 요청을 거절했습니다.');
@@ -460,9 +486,20 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
           setSessionStatus(db, sessionId, 'running', '응답을 만드는 중');
           continue;
         }
+        // 답을 끝내려는 참에 사용자가 보탠 말이 와 있으면 끝내지 않고 이어서 반영한다.
+        if (absorb()) continue;
         return await finish('end_turn', textOf(res.content));
       }
       await runTools(uses, false);
+      // 거부 누적 차단기: 승인되지 않은 동작이 이어지면 같은 일을 돌려 가며 다시 시도하지 않게 도구를 거두고 보고를 받는다.
+      if (breakerTripped(db, sessionId)) {
+        const t = turnState(getSession(db, sessionId));
+        addMessage(db, sessionId, 'user', [{ type: 'text', text: `[하네스] ${breakerText(t.deny_streak ?? 0, t.denies ?? 0)}` }], { kind: 'harness' });
+        recordHarness(db, getSession(db, sessionId), '거부 누적 차단');
+        emit(db, { type: 'tool.breaker', actor: 'engine', project_id: session.project_id, task_id: session.task_id, message: `거부가 이어져 도구 쓰기를 멈춤 (연속 ${t.deny_streak ?? 0} · 합계 ${t.denies ?? 0})`, data: { session_id: sessionId } });
+        const last = await callModel(false);
+        return await finish('denied', textOf(last.content));
+      }
     }
 
     // 호출 한도: 도구 없이 한 번 더 불러 "어디까지 했고 다음은 무엇인지"를 남기게 한다. 이어서 하라고 하면 여기서부터 계속한다.
@@ -479,7 +516,7 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
 }
 
 function done(deps: LoopDeps, sessionId: string, stop: TurnStop, text: string): TurnResult {
-  const reason: Record<TurnStop, string> = { end_turn: '', budget: '호출 한도에 도달해 정리하고 멈춤', refusal: '모델이 요청을 거절함', max_tokens: '출력 한도에서 잘림', cancelled: '멈춤' };
+  const reason: Record<TurnStop, string> = { end_turn: '', budget: '호출 한도에 도달해 정리하고 멈춤', refusal: '모델이 요청을 거절함', max_tokens: '출력 한도에서 잘림', cancelled: '멈춤', denied: '승인되지 않은 동작이 이어져 멈춤 — 지시를 기다림' };
   setSessionStatus(deps.db, sessionId, 'idle', reason[stop]);
   return { stop, text };
 }
@@ -572,31 +609,34 @@ async function waitInbox(deps: LoopDeps, dedupeKey: string): Promise<Row> {
   }
 }
 
-async function requestApproval(deps: LoopDeps, s: Row, use: ToolUseBlock, summary: string, reason: string): Promise<ApprovalChoice> {
+async function requestApproval(deps: LoopDeps, s: Row, use: ToolUseBlock, summary: string, reason: string): Promise<{ choice: ApprovalChoice; note: string }> {
   const { db } = deps;
   const key = `tool:${use.id}`;
   const prior = db.get("SELECT * FROM inbox WHERE dedupe_key = ? AND status = 'resolved' ORDER BY created_at DESC LIMIT 1", key);
-  if (prior) return prior.resolution as ApprovalChoice;
+  if (prior) return { choice: prior.resolution as ApprovalChoice, note: String(prior.resolved_note ?? '') };
   const body = `${reason}.\n\n${summary}\n\n입력:\n${JSON.stringify(use.input, null, 2).slice(0, 3000)}`;
   addInbox(db, {
     kind: 'tool_approval', session_id: s.id, project_id: s.project_id, task_id: s.task_id, title: `도구 승인: ${summary.slice(0, 80)}`, body, dedupe_key: key, payload: { tool: use.name, input: use.input, reason },
     options: [
       { id: 'allow', label: '이번만 허용', effect: '이 호출 한 번만 실행합니다.' },
       { id: 'allow_always', label: '이 세션에서 계속 허용', effect: '이 세션에서 같은 종류의 동작은 다시 묻지 않습니다(외부·파괴적 동작은 똑같은 명령에만 적용).' },
-      { id: 'deny', label: '거부', effect: '실행하지 않고, 거부됐다는 사실을 에이전트에게 알립니다.' },
+      { id: 'deny', label: '거부', effect: '실행하지 않고, 거부됐다는 사실을 에이전트에게 알립니다. 메모를 적으면 그 말도 함께 전합니다.' },
     ],
   }, 'engine');
   setSessionStatus(db, s.id, 'waiting_approval', `승인 대기: ${summary.slice(0, 120)}`);
   deps.onEvent?.({ type: 'status', text: `승인 대기: ${summary}` });
   let choice: ApprovalChoice;
+  let note = '';
   if (deps.approve) {
     choice = await deps.approve({ tool: use.name, summary, reason, input: use.input });
     db.run("UPDATE inbox SET status='resolved', resolution=?, resolved_by='user:cli', resolved_at=? WHERE dedupe_key=? AND status='pending'", choice, now(), key);
   } else {
-    choice = (await waitInbox(deps, key)).resolution as ApprovalChoice;
+    const item = await waitInbox(deps, key);
+    choice = item.resolution as ApprovalChoice;
+    note = String(item.resolved_note ?? '').trim();
   }
   setSessionStatus(db, s.id, 'running', '응답을 만드는 중');
-  return choice === 'allow' || choice === 'allow_always' ? choice : 'deny';
+  return { choice: choice === 'allow' || choice === 'allow_always' ? choice : 'deny', note };
 }
 
 async function askUser(deps: LoopDeps, s: Row, useId: string, question: string, options: string[]): Promise<string> {

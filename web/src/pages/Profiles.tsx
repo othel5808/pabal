@@ -21,7 +21,7 @@ function ProfileDialog({profile, accounts, profiles, onClose, onSaved}: {profile
   const [instructions, setInstructions] = useState(profile?.instructions ?? '');
   const [args, setArgs] = useState((profile?.runner_args ?? []).join('\n'));
   const [mode, setMode] = useState<string | null>(profile?.permission_mode ?? 'ask');
-  const [maxTurns, setMaxTurns] = useState<number>(profile?.max_turns ?? 60);
+  const [maxTurns, setMaxTurns] = useState<number>(profile?.max_turns ?? (runner === 'claude' ? 200 : 60));
   const [windowSize, setWindowSize] = useState<number | null>(profile?.context_window ?? null);
   const [effort, setEffort] = useState<string | null>(profile?.effort ?? null);
   const [description, setDescription] = useState(profile?.description ?? '');
@@ -38,14 +38,14 @@ function ProfileDialog({profile, accounts, profiles, onClose, onSaved}: {profile
       width={600}
       onClose={onClose}
       onSubmit={async () => {
-        const body = {name, account, fallback_accounts: fallback.filter(id => id !== account && usable.some(a => a.id === id)), model: model || null, instructions, runner_args: lines(args), ...(runner === 'native' ? {permission_mode: mode, max_turns: maxTurns, context_window: windowSize, effort, description, reviewer, auto_review: autoReview} : {})};
+        const body = {name, account, fallback_accounts: fallback.filter(id => id !== account && usable.some(a => a.id === id)), model: model || null, instructions, runner_args: lines(args), ...(runner === 'native' ? {permission_mode: mode, max_turns: maxTurns, context_window: windowSize, effort, description, reviewer, auto_review: autoReview} : runner === 'claude' ? {max_turns: maxTurns} : {})};
         if (profile) await api('PATCH', `/api/profiles/${profile.id}`, body);
         else await api('POST', '/api/profiles', {...body, runner});
         onSaved();
       }}>
       <TextInput label="이름" value={name} onChange={setName} isRequired placeholder="예: 구현 담당, 리뷰어" />
       {!profile && (
-        <Pick label="실행기" options={RUNNERS.map(r => ({value: r, label: r}))} value={runner} onChange={v => { setRunner(v); setAccount(null); setFallback([]); }} />
+        <Pick label="실행기" options={RUNNERS.map(r => ({value: r, label: r}))} value={runner} onChange={v => { setRunner(v); setAccount(null); setFallback([]); if (!profile) setMaxTurns(v === 'claude' ? 200 : 60); }} />
       )}
       <Pick
         label="기본 계정"
@@ -77,6 +77,7 @@ function ProfileDialog({profile, accounts, profiles, onClose, onSaved}: {profile
           onChange={setMode}
         />
       )}
+      {runner === 'claude' && <NumberInput label="요청당 최대 모델 호출" value={maxTurns} onChange={setMaxTurns} description="대화에서 요청 하나가 이만큼 돌면 CLI가 멈춥니다(--max-turns). 하던 일은 남아 있어 “이어서”라고 하면 계속합니다." />}
       {runner === 'native' && (
         <HStack gap={3}>
           <NumberInput label="요청당 최대 모델 호출" value={maxTurns} onChange={setMaxTurns} description="넘으면 정리 보고를 받고 멈춥니다." />

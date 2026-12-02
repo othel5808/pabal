@@ -131,6 +131,26 @@ export function enqueueTurn(db: Db, sessionId: string, input: string, actor: str
   return db.get('SELECT * FROM turns WHERE id = ?', id)!;
 }
 
+/**
+ * 진행 중 피드백: 요청 하나가 돌고 있는 동안 사용자가 보낸 말을 꺼낸다. 꺼낸 요청은 따로 실행되지 않고 "지금 하던 일에 합침"으로 끝난다.
+ * 돌고 있는 쪽(하네스 본체의 루프, Claude Code 대화)이 다음 단계 사이에 불러 지금 대화에 끼워 넣는다.
+ * 다른 대화나 우편함에서 온 요청(origin)은 합치지 않는다 — 승인 방식이 달라서 제 차례에 따로 돈다.
+ */
+export function takeSteer(db: Db, sessionId: string): { turn_id: string; text: string; attachments: Attachment[] }[] {
+  const rows = db.all("SELECT * FROM turns WHERE session_id = ? AND status = 'queued' AND origin IS NULL AND started_at IS NULL ORDER BY created_at", sessionId);
+  const out: { turn_id: string; text: string; attachments: Attachment[] }[] = [];
+  for (const r of rows) {
+    const t = now();
+    if (db.run("UPDATE turns SET status = 'done', stop_reason = 'merged', started_at = ?, ended_at = ? WHERE id = ? AND status = 'queued'", t, t, r.id).changes !== 1) continue;
+    out.push({ turn_id: r.id, text: String(r.input ?? ''), attachments: parseJson<Attachment[]>(r.attachments, []) });
+  }
+  if (out.length) {
+    const s = getSession(db, sessionId);
+    emit(db, { type: 'turn.merged', actor: 'engine', project_id: s.project_id, task_id: s.task_id, message: `진행 중인 요청에 보탠 말 반영: ${out.map((o) => o.text.trim().replace(/\s+/g, ' ').slice(0, 60)).join(' / ')}`, data: { session_id: sessionId, turn_ids: out.map((o) => o.turn_id) } });
+  }
+  return out;
+}
+
 export function claimTurn(db: Db, turnId: string, owner: string): boolean {
   return db.run("UPDATE turns SET status = 'running', owner = ?, started_at = coalesce(started_at, ?), wait_until = NULL WHERE id = ? AND status IN ('queued','waiting')", owner, now(), turnId).changes === 1;
 }

@@ -9,6 +9,8 @@ export interface ExecOptions {
   cwd: string;
   env?: NodeJS.ProcessEnv;
   stdin?: string;
+  /** 주면 표준 입력을 닫지 않고 손잡이를 넘긴다(실행 도중 더 써 넣을 때). 다 썼으면 end()를 불러야 프로세스가 끝난다. */
+  onStdin?: (w: { write: (s: string) => void; end: () => void }) => void;
   /** 출력 전체를 이 파일에 남긴다(증거·로그). */
   outPath?: string;
   timeoutMs?: number;
@@ -17,6 +19,8 @@ export interface ExecOptions {
   onSpawn?: (pid: number) => void;
   /** 메모리에 들고 있을 출력 꼬리 크기. */
   keep?: number;
+  /** 샌드박스 규칙 파일. 주면 명령을 macOS sandbox-exec 안에서 돌린다. */
+  sandbox?: string;
 }
 
 export interface ExecResult {
@@ -46,7 +50,8 @@ export function exec(opts: ExecOptions): Promise<ExecResult> {
       out = createWriteStream(opts.outPath, { flags: 'a' });
     }
 
-    const child = spawn(opts.cmd, opts.args ?? [], { cwd: opts.cwd, env: opts.env ?? process.env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const [cmd, args] = opts.sandbox ? ['/usr/bin/sandbox-exec', ['-f', opts.sandbox, opts.cmd, ...(opts.args ?? [])]] : [opts.cmd, opts.args ?? []];
+    const child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env ?? process.env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
 
     const killGroup = () => {
       if (!child.pid) return;
@@ -107,7 +112,10 @@ export function exec(opts: ExecOptions): Promise<ExecResult> {
       if (child.pid) opts.onSpawn?.(child.pid);
     });
     child.stdin!.on('error', () => {});
-    child.stdin!.end(opts.stdin ?? '');
+    if (opts.onStdin) {
+      if (opts.stdin) child.stdin!.write(opts.stdin);
+      opts.onStdin({ write: (s) => { if (!settled && child.stdin!.writable) child.stdin!.write(s); }, end: () => { if (child.stdin!.writable) child.stdin!.end(); } });
+    } else child.stdin!.end(opts.stdin ?? '');
   });
 }
 

@@ -30,13 +30,27 @@ echo "\${CLAUDE_CONFIG_DIR}\${CODEX_HOME}" > "$d/$me.env.$n"
 exit $(cat "$d/$me.exit.$n" 2>/dev/null || echo 0)
 `;
 
+// Claude Code 대역: 입력이 한 줄에 메시지 하나(stream-json)로 오고, 결과를 낼 때까지 입력 통로가 열려 있다.
+// 첫 줄(요청)만 읽고 일을 한 뒤, 남은 입력(진행 중에 보탠 말)은 끝날 때까지 받아 적는다.
+const CLAUDE_STUB = `#!/bin/sh
+d=$(dirname "$0"); me=$(basename "$0")
+n=$(cat "$d/$me.n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$d/$me.n"
+printf '%s\\n' "$@" > "$d/$me.args.$n"
+IFS= read -r first; printf '%s\\n' "$first" > "$d/$me.stdin.$n"
+echo "\${CLAUDE_CONFIG_DIR}" > "$d/$me.env.$n"
+[ -f "$d/$me.do.$n" ] && sh "$d/$me.do.$n"
+[ -f "$d/$me.out.$n" ] && cat "$d/$me.out.$n"
+cat >> "$d/$me.more.$n"
+exit $(cat "$d/$me.exit.$n" 2>/dev/null || echo 0)
+`;
+
 interface H extends World { bin: string; runner: SessionRunner; plan: (cli: string, n: number, step: { events?: Row[]; do?: string; exit?: number }) => void; read: (cli: string, what: string, n: number) => string; until: (cond: () => boolean) => Promise<void>; settle: () => Promise<void>; restore: () => void }
 
 function setup(project: Row = { verify: [] }): H {
   const w = world(project);
   const bin = tmp('bin');
   for (const cli of ['claude', 'codex']) {
-    writeFileSync(join(bin, cli), STUB);
+    writeFileSync(join(bin, cli), cli === 'claude' ? CLAUDE_STUB : STUB);
     chmodSync(join(bin, cli), 0o755);
   }
   const path = process.env.PATH;
@@ -57,7 +71,12 @@ function setup(project: Row = { verify: [] }): H {
       if (step.do) writeFileSync(join(bin, `${cli}.do.${n}`), step.do);
       if (step.exit) writeFileSync(join(bin, `${cli}.exit.${n}`), String(step.exit));
     },
-    read: (cli, what, n) => (existsSync(join(bin, `${cli}.${what}.${n}`)) ? readFileSync(join(bin, `${cli}.${what}.${n}`), 'utf8') : ''),
+    read: (cli, what, n) => {
+      const raw = existsSync(join(bin, `${cli}.${what}.${n}`)) ? readFileSync(join(bin, `${cli}.${what}.${n}`), 'utf8') : '';
+      // Claude Code에는 요청이 JSON 한 줄로 간다. 그 안의 글만 꺼내 본다.
+      if (cli !== 'claude' || (what !== 'stdin' && what !== 'more') || !raw.trim()) return raw;
+      return raw.trim().split('\n').map((l) => (JSON.parse(l).message.content as Row[]).map((b) => b.text).join('')).join('\n---\n');
+    },
     settle: () => until(() => runner.active.size === 0 && w.db.get<{ n: number }>("SELECT count(*) AS n FROM turns WHERE status IN ('queued','running')")!.n === 0),
     restore: () => { process.env.PATH = path; for (const ac of runner.active.values()) ac.abort(); w.cleanup(); },
   };
@@ -255,7 +274,7 @@ test('CLI 승인 다리: Claude Code의 도구 호출을 하네스 본체와 같
     await h.until(() => listInbox(h.db).length === 1);
     assert.match(listInbox(h.db)[0]!.body, /외부에 공개/);
     resolveInbox(h.db, listInbox(h.db)[0]!.id, 'deny', '지금은 안 돼', 'user:web');
-    assert.deepEqual(await p2, { behavior: 'deny', message: '사용자가 거부했습니다: 지금은 안 돼. 다른 방법을 찾거나, 왜 필요한지 설명하고 사용자의 지시를 기다리세요.' });
+    assert.deepEqual(await p2, { behavior: 'deny', message: '사용자가 거부하고 이렇게 말했습니다: "지금은 안 돼". 이 말을 따르세요.' }, '거부하면서 적은 메모가 그대로 전해진다');
 
     // 하네스 데이터 폴더는 어느 방식에서도 막힌다. 계획 방식은 쓰기를 묻지 않고 막는다
     assert.match(((await quick('Read', { file_path: join(h.db.home, 'iris.db') }, 't6')) as Row).message, /데이터 폴더는 에이전트가/);
@@ -331,6 +350,111 @@ test('CLI 승인 다리: MCP 서버로 떠서 초기화·도구 목록·호출�
     assert.deepEqual(h.db.all<{ tool: string }>("SELECT tool FROM tool_calls WHERE session_id = ? AND tool NOT LIKE 'cli:%' AND outcome = 'ok' ORDER BY id", s.id).map((r) => r.tool), ['todo', 'remember', 'propose_schedule']);
     child.stdin.end();
     await new Promise((r) => child.once('exit', r));
+  } finally {
+    h.restore();
+  }
+});
+
+test('Claude CLI 대화 — 진행 중 피드백: 요청이 도는 동안 보낸 말은 끝나기를 기다리지 않고 같은 입력 통로로 전해진다', async () => {
+  const h = setup();
+  process.env.IRIS_STEER_POLL_MS = '20';
+  try {
+    const prof = addProfile(h.db, { name: 'max', runner: 'claude', permission_mode: 'auto' }, 't');
+    // 대역 CLI는 일을 하다가 입력 통로에서 한 줄을 더 받을 때까지 기다린다(= 사용자가 도중에 보탠 말).
+    h.plan('claude', 1, { do: `IFS= read -r extra; printf '%s\\n' "$extra" > "$(dirname "$0")/claude.got.1"`, events: [{ type: 'assistant', message: { model: 'claude-opus-5-5', content: [{ type: 'text', text: '표 형식으로 바꿔서 끝냈습니다.' }] } }, result('표 형식으로 바꿔서 끝냈습니다.')] });
+    const s = createSession(h.db, { profile: prof.id, project: 'demo' }, 'user:test');
+    const t1 = enqueueTurn(h.db, s.id, '보고서를 써줘', 'user:test');
+    await h.until(() => existsSync(join(h.bin, 'claude.stdin.1')));
+    const t2 = enqueueTurn(h.db, s.id, '아, 목록 말고 표로 해줘', 'user:test');
+    await h.settle();
+
+    const a1 = h.read('claude', 'args', 1).split('\n');
+    assert.equal(a1[a1.indexOf('--input-format') + 1], 'stream-json', '입력도 한 줄에 메시지 하나로 준다');
+    assert.equal(h.read('claude', 'stdin', 1), '보고서를 써줘');
+    assert.match(readFileSync(join(h.bin, 'claude.got.1'), 'utf8'), /아, 목록 말고 표로 해줘/, 'CLI가 도는 중에 보탠 말을 받았다');
+    assert.equal(readFileSync(join(h.bin, 'claude.n'), 'utf8').trim(), '1', 'CLI를 다시 띄우지 않았다');
+    // 보탠 말은 따로 실행되지 않고 "합침"으로 끝난다. 기록에는 보낸 순서대로 남는다.
+    assert.deepEqual(h.db.all('SELECT id, status, stop_reason FROM turns WHERE session_id = ? ORDER BY created_at', s.id).map((t) => `${t.id === t1.id ? 't1' : t.id === t2.id ? 't2' : '?'}:${t.status}:${t.stop_reason}`), ['t1:done:end_turn', 't2:done:merged']);
+    const msgs = allMessages(h.db, s.id);
+    assert.deepEqual(msgs.map((m) => `${m.role}:${(m.content as Row[])[0]!.text}`), ['user:보고서를 써줘', 'user:아, 목록 말고 표로 해줘', 'assistant:표 형식으로 바꿔서 끝냈습니다.']);
+    assert.equal(msgs[1]!.meta.steer, true);
+    assert.ok(listEvents(h.db, { limit: 50 }).some((e) => e.type === 'turn.merged'));
+
+    // 다른 대화에서 넘어온 요청은 합치지 않는다(승인 방식이 달라 제 차례에 따로 돈다)
+    h.plan('claude', 2, { do: 'sleep 0.3', events: [result('첫 일 끝')] });
+    h.plan('claude', 3, { events: [result('넘겨받은 일 끝')] });
+    enqueueTurn(h.db, s.id, '다음 일', 'user:test');
+    await h.until(() => existsSync(join(h.bin, 'claude.stdin.2')));
+    const t4 = enqueueTurn(h.db, s.id, '다른 대화가 넘긴 일', 'agent:x', [], { kind: 'handoff', handoff_id: 'h1', from_session: 'x' });
+    await h.settle();
+    assert.equal(h.db.get('SELECT stop_reason FROM turns WHERE id = ?', t4.id)!.stop_reason, 'end_turn');
+    assert.equal(h.read('claude', 'stdin', 3), '다른 대화가 넘긴 일');
+  } finally {
+    delete process.env.IRIS_STEER_POLL_MS;
+    h.restore();
+  }
+});
+
+test('Claude CLI 대화 — 상한: 호출 상한과 남은 하루 예산을 CLI에 넘기고, 상한에 닿아 멈춘 것은 실패가 아니라 "이어서"로 계속할 수 있는 멈춤이다', async () => {
+  const h = setup({ verify: ['false'] });
+  try {
+    const { account } = addAccount(h.db, { name: 'sub', runner: 'claude', price_in: 10, price_out: 10, daily_budget_usd: 5 }, 't');
+    const prof = addProfile(h.db, { name: 'max', runner: 'claude', account: account.id, permission_mode: 'auto' }, 't');
+    assert.equal(prof.max_turns, 200, 'Claude Code 프로필의 기본 상한');
+    updateProfile(h.db, prof.id, { max_turns: 7 }, 't');
+    h.plan('claude', 1, {
+      do: 'echo 1 > half.txt', exit: 1,
+      events: [{ type: 'assistant', message: { model: 'claude-opus-5-5', content: [{ type: 'text', text: '절반쯤 했습니다.' }] } }, { ...result(''), subtype: 'error_max_turns', is_error: true, result: null, errors: ['Reached maximum number of turns (7)'] }],
+    });
+    const s = createSession(h.db, { profile: prof.id, project: 'demo' }, 'user:test');
+    const turn = enqueueTurn(h.db, s.id, '큰 일', 'user:test');
+    await h.settle();
+    const a1 = h.read('claude', 'args', 1).split('\n');
+    assert.equal(a1[a1.indexOf('--max-turns') + 1], '7');
+    assert.equal(a1[a1.indexOf('--max-budget-usd') + 1], '5.00', '오늘 남은 예산');
+    const t = h.db.get('SELECT status, stop_reason, error FROM turns WHERE id = ?', turn.id)!;
+    assert.deepEqual([t.status, t.stop_reason, t.error], ['done', 'budget', null]);
+    const texts = allMessages(h.db, s.id).filter((m) => m.role === 'assistant').map((m) => (m.content as Row[])[0]!.text);
+    assert.equal(texts[0], '절반쯤 했습니다.');
+    assert.match(texts[1], /호출 상한\(7회\)에 닿아 멈췄습니다[\s\S]*이어서/);
+    assert.equal(readFileSync(join(h.bin, 'claude.n'), 'utf8').trim(), '1', '하다 만 상태를 검증해 돌려보내지 않는다');
+    assert.equal(listAccounts(h.db).find((a) => a.id === account.id)!.state?.status ?? 'ok', 'ok', '계정을 막지 않는다');
+  } finally {
+    h.restore();
+  }
+});
+
+test('CLI 승인 다리 — 보호 경로와 거부 누적 차단기', async () => {
+  const h = setup();
+  try {
+    const prof = addProfile(h.db, { name: 'max', runner: 'claude', permission_mode: 'auto' }, 't');
+    const s = createSession(h.db, { profile: prof.id, project: 'demo' }, 'user:test');
+    h.db.run('UPDATE sessions SET unattended = 1 WHERE id = ?', s.id);
+    const quick = (tool: string, input: Row, id: string) => decideCliTool(h.db, s.id, tool, input, id, { pollMs: 5 });
+    // 자동 방식이어도 보호 경로는 묻는다. 지켜보는 사람이 없으면 묻는 대신 막는다.
+    assert.equal(classifyCliTool('Write', { file_path: '.git/hooks/pre-commit', content: 'x' }, h.repo).guarded, '.git/hooks/pre-commit');
+    assert.equal(classifyCliTool('Bash', { command: 'echo TOKEN=1 >> .env' }, h.repo).guarded, '.env');
+    assert.equal(classifyCliTool('Edit', { file_path: 'src/a.ts' }, h.repo).guarded, undefined);
+    assert.equal((await quick('Write', { file_path: 'src/a.ts', content: 'x' }, 'g0')).behavior, 'allow');
+    const d1 = (await quick('Write', { file_path: '.git/hooks/pre-commit', content: 'x' }, 'g1')) as Row;
+    assert.match(d1.message, /보호 경로를 바꾸려 합니다: \.git\/hooks\/pre-commit/);
+    assert.doesNotMatch(d1.message, /연속/);
+    const d2 = (await quick('Bash', { command: 'echo TOKEN=1 >> .env' }, 'g2')) as Row;
+    assert.match(d2.message, /보호 경로/);
+    // 세 번째 거부에서 차단기가 올라간다: 도구를 더 쓰지 말고 보고하라고 알린다
+    const d3 = (await quick('Edit', { file_path: '.github/workflows/ci.yml', old_string: 'a', new_string: 'b' }, 'g3')) as Row;
+    assert.match(d3.message, /승인되지 않은 동작이 연속 3번[\s\S]*도구를 더 쓰지 말고/);
+    assert.equal(getSession(h.db, s.id).state.turn.breaker, true);
+    assert.ok(listEvents(h.db, { limit: 50 }).some((e) => e.type === 'tool.breaker'));
+    // 올라간 뒤에도 읽기와 평범한 쓰기는 된다(막힌 것은 승인이 필요한 동작뿐)
+    assert.equal((await quick('Read', { file_path: 'README.md' }, 'g4')).behavior, 'allow');
+
+    // 사람이 지켜보는 대화: 차단기가 올라간 뒤에는 확인함에 올리지 않고 바로 돌려보낸다
+    h.db.run('UPDATE sessions SET unattended = 0 WHERE id = ?', s.id);
+    h.db.run("UPDATE sessions SET state = json_set(state, '$.turn.breaker', json('true'), '$.turn.deny_streak', 3) WHERE id = ?", s.id);
+    const d5 = (await quick('Bash', { command: 'git push origin main' }, 'g5')) as Row;
+    assert.match(d5.message, /앞선 거부가 이어져 이번 요청에서는 더 묻지 않습니다/);
+    assert.equal(listInbox(h.db).length, 0);
   } finally {
     h.restore();
   }

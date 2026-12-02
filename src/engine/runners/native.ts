@@ -26,6 +26,7 @@ export function nativeRunner(db: Db): Runner {
           }, 'engine');
       log(`[native] session=${session.id} mode=${req.mode} model=${session.model} account=${req.account.name}`);
       req.onSpawn?.(process.pid);
+      if (session.model) req.onProgress?.({ model: String(session.model), activity: '시작함' });
       const timeout = AbortSignal.timeout(req.timeoutMs);
       const signal = AbortSignal.any([req.signal, timeout]);
       try {
@@ -34,8 +35,16 @@ export function nativeRunner(db: Db): Runner {
           callFor: (profileId, sessionId) => routedCall(db, profileId, { session_id: sessionId, project_id: req.task.project_id, task_id: req.task.id }),
           onEvent: (ev) => {
             if (ev.type === 'assistant') {
-              for (const b of ev.content) if (b.type === 'text') log(`\n[에이전트] ${(b as { text: string }).text}`);
-            } else if (ev.type === 'tool_start') log(`  ⏺ ${ev.summary}`);
+              for (const b of ev.content) {
+                if (b.type !== 'text') continue;
+                const text = (b as { text: string }).text;
+                log(`\n[에이전트] ${text}`);
+                if (text.trim()) req.onProgress?.({ activity: text.trim().split('\n')[0]!.slice(0, 160) });
+              }
+            } else if (ev.type === 'tool_start') {
+              log(`  ⏺ ${ev.summary}`);
+              req.onProgress?.({ activity: String(ev.summary).replace(/\s+/g, ' ').slice(0, 160), step: true });
+            }
             else if (ev.type === 'tool_end') log(`  ${ev.is_error ? '✗' : '✓'} ${ev.result.split('\n').slice(0, 12).join('\n    ').slice(0, 1200)}`);
             else if (ev.type === 'status') log(`  … ${ev.text}`);
           },
@@ -47,7 +56,7 @@ export function nativeRunner(db: Db): Runner {
           return { ok: false, exitCode: null, finalText: r.text, failureClass: 'cancelled', failureDetail: '취소됨' };
         }
         if (r.stop === 'end_turn') return { ok: true, exitCode: 0, finalText: r.text };
-        const why = r.stop === 'budget' ? '모델 호출 한도에 도달해 중간 정리만 하고 멈췄습니다' : r.stop === 'refusal' ? '모델이 요청을 거절했습니다' : '출력 한도에서 응답이 잘렸습니다';
+        const why = r.stop === 'denied' ? '승인되지 않은 동작이 이어져 도구 쓰기를 멈췄습니다(지켜보는 사용자가 없는 실행에서는 묻는 대신 막습니다)' : r.stop === 'budget' ? '모델 호출 한도에 도달해 중간 정리만 하고 멈췄습니다' : r.stop === 'refusal' ? '모델이 요청을 거절했습니다' : '출력 한도에서 응답이 잘렸습니다';
         return { ok: false, exitCode: 1, finalText: r.text, failureClass: 'error', failureDetail: `${why}.\n${r.text}`.slice(0, 2000) };
       } catch (e) {
         log(`\n[native] 오류: ${(e as Error).message}`);

@@ -87,6 +87,17 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
 
 // ───────────────────────── 작업 상세 ─────────────────────────
 
+/** "12초 전", "4분 전". */
+function ago(ms: number): string {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  return s < 90 ? `${s}초 전` : s < 5400 ? `${Math.round(s / 60)}분 전` : `${(s / 3600).toFixed(1)}시간 전`;
+}
+
+/** 실행 중인 실행이 지금 무엇을 하는지 한 줄. */
+function liveLine(activity: string | null | undefined, at: number | null | undefined, steps: number | null | undefined): string {
+  return `지금: ${activity ?? '아직 출력 없음'} · 도구 호출 ${steps ?? 0}번${at ? ` · 마지막 활동 ${ago(at)}` : ''}`;
+}
+
 function Output({path}: {path: string}) {
   const out = useData<Row>(path);
   if (out.error) return <Banner status="error" title={out.error} />;
@@ -152,6 +163,7 @@ function RunsTab({task}: {task: Row}) {
       renderCell: r => (r.account_requested_name ? (r.account_requested === r.account_used ? r.account_used_name : `${r.account_requested_name} → ${r.account_used_name ?? '-'}`) : '기본 로그인'),
     },
     {key: 'model', header: '모델', renderCell: r => r.model ?? '기본'},
+    {key: 'steps', header: '도구 호출', width: pixel(90), renderCell: r => (r.steps ? `${r.steps}번` : '-')},
     {key: 'started_at', header: '시작', width: pixel(120), renderCell: r => <Text type="supporting">{fmtClock(r.started_at)}</Text>},
     {key: 'ended_at', header: '걸린 시간', width: pixel(90), renderCell: r => (r.ended_at ? `${Math.max(1, Math.round((r.ended_at - r.started_at) / 1000))}초` : '-')},
     {key: 'id', header: '', width: pixel(80), align: 'end', renderCell: r => <Button size="sm" variant={runId === r.id ? 'secondary' : 'ghost'} label="로그" onClick={() => setOpen(r.id)} />},
@@ -311,6 +323,12 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
                 <Text type="supporting" color="secondary">
                   {task.status_reason}
                 </Text>
+                {task.runs
+                  .filter((r: Row) => r.status === 'running')
+                  .slice(-1)
+                  .map((r: Row) => (
+                    <Banner key={r.id} status="info" title={liveLine(r.activity, r.activity_at ?? r.started_at, r.steps)} />
+                  ))}
                 {pending.map((item: Row) => (
                   <Banner key={item.id} status="warning" title={`확인 필요 — ${item.title}`} collapsible={{defaultIsOpen: true}}>
                     <VStack gap={3}>
@@ -385,7 +403,7 @@ export function TasksPage({taskId, summary}: {taskId: string | null; summary: Ro
           <VStack gap={0.5}>
             <Link href={`#/tasks/${t.id}`}>{t.title}</Link>
             <Text type="supporting" color="secondary" maxLines={1}>
-              {t.status_reason}
+              {t.status === 'running' && t.run_activity ? liveLine(t.run_activity, t.run_activity_at, t.run_steps) : t.status_reason}
             </Text>
           </VStack>
         ),

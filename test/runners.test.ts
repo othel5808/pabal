@@ -6,7 +6,10 @@ import { chmodSync, existsSync, readFileSync, readdirSync, writeFileSync, rmSync
 import { join } from 'node:path';
 import { world, tmp } from './helpers.ts';
 import { addAccount, addProfile, updateProject, listAccounts } from '../src/core/config.ts';
-import { createTask, taskDetail, listInbox, getTask } from '../src/core/tasks.ts';
+import { createTask, taskDetail, listInbox, getTask, listTasks } from '../src/core/tasks.ts';
+import { readableLog } from '../src/engine/logview.ts';
+import { buildProfile, sandboxAvailable } from '../src/engine/sandbox.ts';
+import { mkdirSync } from 'node:fs';
 
 const CLAUDE_STUB = `#!/bin/sh
 prompt=$(cat)
@@ -154,4 +157,156 @@ test('claude 한도 응답: 계정을 한도 대기로 올리고 해제 시각�
       w.cleanup();
     }
   });
+});
+
+// 도구를 한 번 쓰고 잠깐 멈췄다가 끝나는 대역. 멈춘 사이에 "지금 무엇을 하는지"가 보이는지 본다.
+const SLOW_CLAUDE = `#!/bin/sh
+cat > /dev/null
+printf '%s\\n' '{"type":"system","subtype":"init","model":"claude-real-1","permissionMode":"acceptEdits"}'
+printf '%s\\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"테스트부터 돌립니다.\\n둘째 줄"},{"type":"tool_use","name":"Bash","input":{"command":"npm test -- --run"}}]}}'
+printf '%s\\n' '{"type":"user","message":{"content":[{"type":"tool_result","is_error":false,"content":"3 passed"}]}}'
+sleep 4
+echo ok > slow.txt
+printf '%s\\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"끝났습니다."}]}}'
+printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"num_turns":2,"result":"slow.txt를 만들었습니다","total_cost_usd":0.5}'
+`;
+
+test('실행 중 진행 표시: 지금 하는 일 · 도구 호출 수 · 실제 모델이 실행 기록에 남고, 로그는 읽을 수 있는 글로 바뀐다', async () => {
+  await withStubs(async () => {
+    writeFileSync(join(process.env.PATH!.split(':')[0]!, 'claude'), SLOW_CLAUDE);
+    const w = world({ verify: ['test -f slow.txt'] });
+    try {
+      addAccount(w.db, { name: 'c', runner: 'claude' }, 't');
+      const dev = addProfile(w.db, { name: 'dev', runner: 'claude', account: 'c' }, 't');
+      updateProject(w.db, 'demo', { default_profile: dev.id }, 't');
+      const { task } = createTask(w.db, { project: 'demo', title: '느린 작업' }, 't');
+      const done = w.engine.drain();
+      // 대역이 멈춰 있는 동안 들여다본다.
+      let live: any = null;
+      for (let i = 0; i < 150 && !live; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+        const r = taskDetail(w.db, task.id).runs.find((x: any) => x.status === 'running' && x.steps > 0);
+        if (r) live = r;
+      }
+      assert.ok(live, '실행 중에 진행이 기록된다');
+      assert.equal(live.activity, 'Bash: npm test -- --run');
+      assert.equal(live.steps, 1);
+      assert.equal(live.model, 'claude-real-1', '프로필에 모델이 없어도 실제로 응답한 모델이 남는다');
+      assert.ok(live.activity_at >= live.started_at);
+      const row = listTasks(w.db, { open: true }).find((t) => t.id === task.id)!;
+      assert.equal(row.run_activity, 'Bash: npm test -- --run', '작업 목록에서도 보인다');
+      assert.equal(row.run_steps, 1);
+
+      await done;
+      const d = taskDetail(w.db, task.id);
+      const run = d.runs.find((r: any) => r.stage === 'work');
+      assert.equal(run.status, 'ok');
+      assert.equal(run.model, 'claude-real-1');
+      assert.equal(run.steps, 1);
+      assert.equal(run.activity, '끝났습니다.');
+      assert.equal(listTasks(w.db, {}).find((t) => t.id === task.id)!.run_activity, null, '끝난 실행은 "지금"으로 보이지 않는다');
+
+      const text = readableLog(readFileSync(run.log_path, 'utf8'));
+      assert.match(text, /\[시작\] 모델 claude-real-1 · 승인 방식 acceptEdits/);
+      assert.match(text, /\[에이전트\] 테스트부터 돌립니다\.\n둘째 줄\n {2}⏺ Bash: npm test -- --run\n {2}✓ 3 passed/);
+      assert.match(text, /\[끝\] 정상 종료 · 모델 호출 2번 · 환산 비용 \$0\.50/);
+      assert.doesNotMatch(text, /"type"/, 'JSON 원본 줄은 보이지 않는다');
+    } finally {
+      w.cleanup();
+    }
+  });
+});
+
+// 숨긴 곳을 읽어 보려는 대역. 읽은 결과를 작업 폴더의 probe.txt에 적는다.
+const NOSY_CLAUDE = `#!/bin/sh
+cat > /dev/null
+{
+  echo "secret=$(cat "$HIDDEN/secret.txt" 2>/dev/null || echo DENIED)"
+  echo "list=$(ls "$HIDDEN" 2>/dev/null || echo DENIED)"
+  echo "open=$(cat "$HIDDEN/open/ok.txt" 2>/dev/null || echo DENIED)"
+  echo "db=$(head -c 6 "$PROBE_HOME/iris.db" 2>/dev/null || echo DENIED)"
+  echo "oldchat=$(cat "$CLAUDE_CONFIG_DIR/projects/-old-project/chat.jsonl" 2>/dev/null || echo DENIED)"
+  echo "write=$( (echo x > "$HIDDEN/new.txt") 2>/dev/null && echo WROTE || echo DENIED)"
+} > probe.txt
+mkdir -p "$CLAUDE_CONFIG_DIR/projects/-new-project" && echo new > "$CLAUDE_CONFIG_DIR/projects/-new-project/chat.jsonl"
+printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"result":"끝","total_cost_usd":0}'
+`;
+
+test('숨길 경로: 작업자 CLI가 샌드박스 안에서 돌아 숨긴 폴더 · Iris 데이터 · 지난 대화 기록을 읽지 못한다', { skip: !sandboxAvailable() && 'macOS sandbox-exec 없음' }, async () => {
+  await withStubs(async () => {
+    writeFileSync(join(process.env.PATH!.split(':')[0]!, 'claude'), NOSY_CLAUDE);
+    const hidden = tmp('hidden');
+    mkdirSync(join(hidden, 'open'));
+    writeFileSync(join(hidden, 'secret.txt'), 'TOP-SECRET');
+    writeFileSync(join(hidden, 'open', 'ok.txt'), 'OPEN-OK');
+    const cfg = tmp('claude-cfg');
+    mkdirSync(join(cfg, 'projects', '-old-project'), { recursive: true });
+    writeFileSync(join(cfg, 'projects', '-old-project', 'chat.jsonl'), 'OLD-CHAT');
+    const w = world({ verify: ['test -f probe.txt'], merge_policy: 'approval' });
+    const saved = { HIDDEN: process.env.HIDDEN, PROBE_HOME: process.env.PROBE_HOME };
+    process.env.HIDDEN = hidden;
+    process.env.PROBE_HOME = (w.engine as any).home;
+    try {
+      addAccount(w.db, { name: 'c', runner: 'claude', config_dir: cfg }, 't');
+      const dev = addProfile(w.db, { name: 'dev', runner: 'claude', account: 'c' }, 't');
+      updateProject(w.db, 'demo', { default_profile: dev.id, hide_paths: [hidden, `!${join(hidden, 'open')}`] }, 't');
+      const { task } = createTask(w.db, { project: 'demo', title: '엿보기' }, 't');
+      await w.engine.drain();
+      const d = taskDetail(w.db, task.id);
+      assert.equal(d.runs[0].status, 'ok');
+      const probe = readFileSync(join(d.worktree, 'probe.txt'), 'utf8');
+      assert.match(probe, /^secret=DENIED$/m, '숨긴 파일의 내용을 읽지 못한다');
+      assert.match(probe, /^list=DENIED$/m, '숨긴 폴더의 목록을 보지 못한다');
+      assert.match(probe, /^open=OPEN-OK$/m, '"!"로 열어 둔 곳은 읽는다');
+      assert.match(probe, /^db=DENIED$/m, 'Iris 데이터(DB)를 읽지 못한다');
+      assert.match(probe, /^oldchat=DENIED$/m, '로그인 폴더의 지난 대화 기록을 읽지 못한다');
+      assert.match(probe, /^write=DENIED$/m, '숨긴 곳에 쓰지도 못한다');
+      assert.equal(readFileSync(join(cfg, 'projects', '-new-project', 'chat.jsonl'), 'utf8'), 'new\n', '자기 대화 기록은 새로 쓸 수 있다');
+      assert.equal(existsSync(join(hidden, 'new.txt')), false);
+      const started = d.events.find((e: any) => e.type === 'run.started');
+      assert.match(started.message, /샌드박스: 숨긴 경로 1곳/);
+      assert.match(readFileSync(started.data.sandbox, 'utf8'), /\(deny file-read-data file-write\* \(subpath /);
+    } finally {
+      process.env.HIDDEN = saved.HIDDEN;
+      process.env.PROBE_HOME = saved.PROBE_HOME;
+      if (saved.HIDDEN === undefined) delete process.env.HIDDEN;
+      if (saved.PROBE_HOME === undefined) delete process.env.PROBE_HOME;
+      w.cleanup();
+      rmSync(hidden, { recursive: true, force: true });
+      rmSync(cfg, { recursive: true, force: true });
+    }
+  });
+});
+
+test('숨길 경로가 있는 프로젝트에서 native 작업자는 숨기지 않고 도는 대신 실패로 끝난다', async () => {
+  const w = world({ verify: ['true'] });
+  try {
+    addAccount(w.db, { name: 'n', runner: 'native', provider: 'fake' }, 't');
+    const dev = addProfile(w.db, { name: 'nat', runner: 'native', account: 'n', model: 'fake-1' }, 't');
+    updateProject(w.db, 'demo', { default_profile: dev.id, hide_paths: ['/tmp/some-hidden'], max_attempts: 1 }, 't');
+    const { task } = createTask(w.db, { project: 'demo', title: '숨김 + native' }, 't');
+    await w.engine.drain();
+    const d = taskDetail(w.db, task.id);
+    assert.equal(d.runs[0].status, 'failed');
+    assert.match(d.runs[0].summary, /native 실행기는 Iris 안에서 돌아 샌드박스에 넣을 수 없습니다/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('샌드박스 규칙: Codex 홈은 쓰게 두고 지난 대화만 읽지 못하게 한다', () => {
+  const home = tmp('codex-home');
+  mkdirSync(join(home, 'sessions', '2026', '12'), { recursive: true });
+  writeFileSync(join(home, 'sessions', '2026', '12', 'old-rollout.jsonl'), 'OLD');
+  writeFileSync(join(home, 'history.jsonl'), '');
+  try {
+    const text = buildProfile({ hide: ['/tmp/x'], irisHome: tmp('ih'), cwd: tmp('cwd'), taskId: 't_1', runner: 'codex', configDir: home, confineWrites: 'workspace' });
+    assert.match(text, /\(deny file-read-data \(literal "[^"]*\/sessions\/2026\/12\/old-rollout\.jsonl"\)\)/, '이미 있던 세션 파일만 막는다');
+    assert.doesNotMatch(text, /\(deny file-read-data \(subpath "[^"]*\/sessions"\)\)/, '세션 폴더째 막지는 않는다(새 기록을 쓰고 다시 읽어야 한다)');
+    assert.match(text, /\(deny file-write\*\)/, 'Codex는 쓰기도 가둔다');
+    assert.match(text, /\(deny file-read-data \(literal "[^"]*\/history\.jsonl"\)\)/);
+    assert.match(text, /\(allow file-read-data file-write\* \(subpath "[^"]*codex-home[^"]*"\)\)/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

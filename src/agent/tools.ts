@@ -48,7 +48,7 @@ export interface ToolContext {
 export interface Tool {
   spec: ToolSpec;
   /** 이 호출이 어떤 종류의 동작인지, 그리고 작업 폴더 밖 경로를 건드리는지. */
-  classify(input: Row, ctx: ToolContext): { kind: ActionKind; outside?: string; summary: string };
+  classify(input: Row, ctx: ToolContext): { kind: ActionKind; outside?: string; summary: string; guarded?: string };
   run(input: Row, ctx: ToolContext): Promise<string>;
 }
 
@@ -90,6 +90,39 @@ export function insideHome(ctx: { home: string; cwd: string }, abs: string): boo
   if (!inHome) return false;
   const relCwd = relative(resolve(ctx.cwd), abs);
   return relCwd === '..' || relCwd.startsWith(`..${sep}`) || isAbsolute(relCwd);
+}
+
+// ───────────────────────── 보호 경로 ─────────────────────────
+// 작업 폴더 안에 있어도 자동으로 바꾸지 않는 곳. 여기를 바꾸면 다음 명령 · 다음 커밋 · 다음 세션에서 코드가 실행되거나(훅 · 셸 설정 · 편집기 작업 · CI),
+// 자격이 새어 나갈 수 있다(.env · .npmrc · .netrc). 읽는 것은 막지 않는다.
+
+const PROTECTED_DIRS = new Set(['.git', '.ssh', '.claude', '.codex', '.gemini', '.vscode', '.idea', '.husky', '.devcontainer']);
+const PROTECTED_FILE = /^(?:\.env(?:\..+)?|\.envrc|\.npmrc|\.yarnrc(?:\.yml)?|\.pypirc|\.netrc|\.gitconfig|\.gitmodules|\.bashrc|\.bash_profile|\.bash_login|\.zshrc|\.zprofile|\.zshenv|\.zlogin|\.profile|\.mcp\.json|\.claude\.json)$/;
+/** 값이 없는 견본 파일은 보호하지 않는다. */
+const ENV_SAMPLE = /^\.env\.(?:example|sample|template|dist|defaults)$/;
+
+/** 작업 폴더 안의 보호 경로면 그 상대 경로를, 아니면 null. 작업 폴더 밖은 따로(outside) 묻는다. */
+export function protectedPath(cwd: string, abs: string): string | null {
+  const rel = relative(resolve(cwd), resolve(abs));
+  if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
+  const segs = rel.split(sep);
+  const base = segs.at(-1)!;
+  if (segs.some((x) => PROTECTED_DIRS.has(x))) return rel;
+  if (segs.some((x, i) => x === '.github' && segs[i + 1] === 'workflows')) return rel;
+  if (PROTECTED_FILE.test(base) && !ENV_SAMPLE.test(base)) return rel;
+  return null;
+}
+
+const GUARD_TARGET = String.raw`(?:[\w./~-]*/)?(?:\.git/(?:hooks|config|info)[\w./-]*|\.ssh/[\w./-]+|\.claude/[\w./-]+|\.codex/[\w./-]+|\.husky/[\w./-]+|\.vscode/[\w./-]+|\.devcontainer/[\w./-]+|\.github/workflows/[\w./-]+|\.env(?:\.[\w-]+)?|\.envrc|\.npmrc|\.pypirc|\.netrc|\.gitconfig|\.gitmodules|\.bashrc|\.bash_profile|\.zshrc|\.zprofile|\.zshenv|\.profile|\.mcp\.json)`;
+const GUARD_WRITE = new RegExp(String.raw`(?:>>?\s*|\btee\s+(?:-a\s+)?|\b(?:rm|mv|cp|ln|touch|chmod|chown|install|truncate|rsync|sed\s+-i\S*|perl\s+-\S*i\S*)\b[^|;&\n]*?[\s"'=])["']?(${GUARD_TARGET})(?=$|[\s"';|&)])`);
+
+/** 셸 명령이 보호 경로에 쓰는 모양이면 그 경로를, 아니면 null. 글자 모양으로만 보므로 놓칠 수 있다 — 막는 장치가 아니라 한 번 더 묻는 장치다. */
+export function commandGuard(command: string): string | null {
+  const c = command.trim();
+  if (/\bgit\s+(?:-\S+\s+\S+\s+)*config\s+(?:--global|--system)\b/.test(c) && !/\s--(?:get|get-all|list)\b|\s-l\b/.test(c)) return 'git 전역 설정';
+  const m = GUARD_WRITE.exec(c);
+  if (!m) return null;
+  return ENV_SAMPLE.test(m[1]!.split('/').at(-1)!) ? null : m[1]!;
 }
 
 // ───────────────────────── 셸 명령 분류 ─────────────────────────
@@ -300,7 +333,7 @@ const writeFile: Tool = {
   },
   classify(input, ctx) {
     const r = resolvePath(ctx, str(input.path));
-    return { kind: 'write', outside: r.outside ? r.abs : undefined, summary: `쓰기 ${input.path} (${str(input.content).length}자)` };
+    return { kind: 'write', outside: r.outside ? r.abs : undefined, guarded: protectedPath(ctx.cwd, r.abs) ?? undefined, summary: `쓰기 ${input.path} (${str(input.content).length}자)` };
   },
   async run(input, ctx) {
     const { abs } = resolvePath(ctx, str(input.path));
@@ -319,7 +352,7 @@ const editFile: Tool = {
   },
   classify(input, ctx) {
     const r = resolvePath(ctx, str(input.path));
-    return { kind: 'write', outside: r.outside ? r.abs : undefined, summary: `고치기 ${input.path}` };
+    return { kind: 'write', outside: r.outside ? r.abs : undefined, guarded: protectedPath(ctx.cwd, r.abs) ?? undefined, summary: `고치기 ${input.path}` };
   },
   async run(input, ctx) {
     const { abs } = resolvePath(ctx, str(input.path));
@@ -342,7 +375,7 @@ const bash: Tool = {
     input_schema: { type: 'object', properties: { command: { type: 'string' }, timeout_sec: { type: 'integer' } }, required: ['command'] },
   },
   classify(input) {
-    return { kind: classifyCommand(str(input.command)), summary: `$ ${str(input.command).replace(/\s+/g, ' ').slice(0, 200)}` };
+    return { kind: classifyCommand(str(input.command)), guarded: commandGuard(str(input.command)) ?? undefined, summary: `$ ${str(input.command).replace(/\s+/g, ' ').slice(0, 200)}` };
   },
   async run(input, ctx) {
     const timeoutMs = Math.min(Math.max(Number(input.timeout_sec) || 120, 1), 600) * 1000;

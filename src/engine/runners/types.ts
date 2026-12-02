@@ -18,6 +18,33 @@ export interface RunRequest {
   /** 이 작업의 같은 단계 실행 순번(1부터). */
   seq: number;
   onSpawn?: (pid: number) => void;
+  /** 샌드박스 규칙 파일(프로젝트에 숨길 경로가 있을 때). 실행기는 CLI를 이 안에서 돌려야 한다. */
+  sandbox?: string;
+  /** 실행 중에 지금 무엇을 하는지 알린다. 보여 주기용이며 완료 판정에는 쓰지 않는다. */
+  onProgress?: (p: RunProgress) => void;
+}
+
+export interface RunProgress {
+  /** 지금 하는 일 한 줄(도구 호출 요약이나 에이전트가 한 말의 첫 줄). */
+  activity?: string;
+  /** 실제로 응답한 모델 이름. */
+  model?: string;
+  /** 도구 호출 하나를 시작했으면 true. */
+  step?: boolean;
+}
+
+/** 도구 호출을 한 줄로 줄인다: 이름과, 입력에서 사람이 알아볼 만한 값 하나. */
+export function toolBrief(name: string, input: unknown): string {
+  const i = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const pick = ['command', 'file_path', 'path', 'Path', 'pattern', 'query', 'url', 'description', 'prompt'].map((k) => i[k]).find((v) => typeof v === 'string' && v);
+  const text = `${name}${pick ? `: ${String(pick).replace(/\s+/g, ' ')}` : ''}`;
+  return text.length > 160 ? `${text.slice(0, 159)}…` : text;
+}
+
+/** 에이전트가 한 말에서 보여 줄 한 줄. */
+export function sayBrief(text: string): string {
+  const line = text.split('\n').map((l) => l.trim()).find(Boolean) ?? '';
+  return line.length > 160 ? `${line.slice(0, 159)}…` : line;
 }
 
 export interface RunResult {
@@ -30,6 +57,8 @@ export interface RunResult {
   /** 한도 해제 시각을 알 수 있으면 채운다. */
   releaseAt?: number | null;
   costUsd?: number | null;
+  /** 실제로 응답한 모델(알 수 있으면). */
+  model?: string | null;
 }
 
 export interface Runner {

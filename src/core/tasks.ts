@@ -139,7 +139,10 @@ export function listTasks(db: Db, f: TaskFilter = {}): Row[] {
   }
   const rows = db.all(
     `SELECT t.*, p.name AS project_name, pr.name AS profile_name,
-       (SELECT count(*) FROM inbox i WHERE i.task_id = t.id AND i.status = 'pending') AS pending_inbox
+       (SELECT count(*) FROM inbox i WHERE i.task_id = t.id AND i.status = 'pending') AS pending_inbox,
+       (SELECT r.activity FROM runs r WHERE r.task_id = t.id AND r.status = 'running' ORDER BY r.started_at DESC LIMIT 1) AS run_activity,
+       (SELECT r.activity_at FROM runs r WHERE r.task_id = t.id AND r.status = 'running' ORDER BY r.started_at DESC LIMIT 1) AS run_activity_at,
+       (SELECT r.steps FROM runs r WHERE r.task_id = t.id AND r.status = 'running' ORDER BY r.started_at DESC LIMIT 1) AS run_steps
      FROM tasks t JOIN projects p ON p.id = t.project_id JOIN profiles pr ON pr.id = t.profile_id
      ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
      ORDER BY t.created_at DESC LIMIT ?`,
@@ -210,11 +213,16 @@ export function startRun(db: Db, r: { task_id: string; stage: string; attempt: n
   return id;
 }
 
-export function finishRun(db: Db, runId: string, r: { status: 'ok' | 'failed' | 'interrupted' | 'cancelled'; exit_code?: number | null; failure_class?: string | null; summary?: string | null; cost_usd?: number | null }): void {
+export function finishRun(db: Db, runId: string, r: { status: 'ok' | 'failed' | 'interrupted' | 'cancelled'; exit_code?: number | null; failure_class?: string | null; summary?: string | null; cost_usd?: number | null; model?: string | null }): void {
   db.run(
-    'UPDATE runs SET status=?, exit_code=?, failure_class=?, summary=?, cost_usd=?, ended_at=? WHERE id=?',
-    r.status, r.exit_code ?? null, r.failure_class ?? null, r.summary ?? null, r.cost_usd ?? null, now(), runId,
+    'UPDATE runs SET status=?, exit_code=?, failure_class=?, summary=?, cost_usd=?, model=coalesce(?, model), ended_at=? WHERE id=?',
+    r.status, r.exit_code ?? null, r.failure_class ?? null, r.summary ?? null, r.cost_usd ?? null, r.model ?? null, now(), runId,
   );
+}
+
+/** 실행 중인 실행이 지금 무엇을 하는지 남긴다(보여 주기용). */
+export function noteRunProgress(db: Db, runId: string, p: { activity: string | null; activity_at: number; steps: number; model?: string | null }): void {
+  db.run('UPDATE runs SET activity=?, activity_at=?, steps=?, model=coalesce(?, model) WHERE id=?', p.activity, p.activity_at, p.steps, p.model ?? null, runId);
 }
 
 export function addEvidence(db: Db, e: { task_id: string | null; project_id: string; session_id?: string | null; kind: string; command: string; cwd?: string | null; revision?: string | null; exit_code?: number | null; passed: boolean; output_sha256?: string | null; output_path?: string | null; note?: string | null; duration_ms?: number | null }): string {

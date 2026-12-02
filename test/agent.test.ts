@@ -11,7 +11,7 @@ import { listInbox, resolveInbox, listLessons, createTask, taskDetail } from '..
 import { listEvents, emit } from '../src/core/events.ts';
 import { SessionRunner } from '../src/agent/runner.ts';
 import { setFakeScript } from '../src/agent/providers/index.ts';
-import { classifyCommand } from '../src/agent/tools.ts';
+import { classifyCommand, commandGuard, protectedPath } from '../src/agent/tools.ts';
 import { decide } from '../src/agent/permissions.ts';
 
 interface H extends World {
@@ -142,6 +142,92 @@ test('승인 판정: 동작 종류와 방식에 따라 허용·묻기·거부가
   assert.equal(d('auto', 'external', { unattended: true }), 'deny', '지켜보는 사람이 없으면 묻는 대신 막는다');
   assert.equal(d('auto', 'external', { allow: ['exact:x'] }), 'allow');
   assert.equal(d('auto', 'external', { allow: ['exact:다른 명령'] }), 'ask', '외부 동작의 계속 허용은 같은 명령에만 적용된다');
+});
+
+test('보호 경로: 작업 폴더 안이어도 git 내부 · 셸/도구 설정 · 자격 파일은 승인 방식과 상관없이 확인한다', async () => {
+  const base = { unattended: false, tool: 'write_file', touchesHome: false, allow: [] as string[], exact: 'x' };
+  const d = (mode: string, extra: Row = {}) => decide({ ...base, mode, kind: 'write', guarded: '.env', ...extra }).action;
+  assert.deepEqual(['plan', 'ask', 'edit', 'auto'].map((m) => d(m)), ['deny', 'ask', 'ask', 'ask']);
+  assert.equal(d('auto', { allow: ['kind:write_file:write'] }), 'ask', '"쓰기 계속 허용"으로는 넘어가지 않는다');
+  assert.equal(d('auto', { allow: ['exact:x'] }), 'allow', '똑같은 호출을 허용해 둔 경우에만 넘어간다');
+  assert.equal(d('auto', { unattended: true }), 'deny');
+  assert.deepEqual(['.git/config', '.env', 'app/.env.production', '.github/workflows/ci.yml', '.vscode/tasks.json', '.zshrc'].map((p) => protectedPath('/w', `/w/${p}`)), ['.git/config', '.env', 'app/.env.production', '.github/workflows/ci.yml', '.vscode/tasks.json', '.zshrc']);
+  assert.deepEqual(['src/a.ts', '.env.example', '.gitignore', '.github/ISSUE_TEMPLATE.md', '../other/.env'].map((p) => protectedPath('/w', `/w/${p}`)), [null, null, null, null, null], '견본 파일과 평범한 파일은 보호하지 않고, 작업 폴더 밖은 따로 묻는다');
+  assert.deepEqual(['echo x > .git/hooks/pre-commit', 'echo K=1 >> .env', 'mv tmp .husky/pre-push', 'sed -i s/a/b/ .github/workflows/ci.yml', 'git config --global user.name x'].map(commandGuard), ['.git/hooks/pre-commit', '.env', '.husky/pre-push', '.github/workflows/ci.yml', 'git 전역 설정']);
+  assert.deepEqual(['cat .env', 'npm test > out.txt', 'docker compose --env-file .env up', 'cp a .env.example', 'git config --global --get user.name', 'git commit -m x'].map(commandGuard), [null, null, null, null, null, null], '읽기와 무관한 명령은 건드리지 않는다');
+
+  // 자동 방식의 대화: 평범한 파일은 바로 쓰고, .env는 확인함에 올린다
+  const h = harness([
+    { tools: [{ name: 'write_file', input: { path: 'a.txt', content: '1' } }, { name: 'write_file', input: { path: '.env', content: 'TOKEN=1' } }] },
+    { text: '끝' },
+  ]);
+  try {
+    const s = h.session('auto');
+    h.say(s.id, '설정해줘');
+    await h.until(() => getSession(h.db, s.id).status === 'waiting_approval');
+    assert.ok(existsSync(join(h.repo, 'a.txt')) && !existsSync(join(h.repo, '.env')));
+    assert.match(listInbox(h.db)[0]!.body, /보호 경로를 바꾸려 합니다: \.env/);
+    resolveInbox(h.db, listInbox(h.db)[0]!.id, 'deny', '환경 변수는 내가 넣을게. 넘어가', 'user:test');
+    await h.settle();
+    assert.equal(existsSync(join(h.repo, '.env')), false);
+    assert.match(results(h, s.id)[1]!.content, /사용자가 거부하고 이렇게 말했습니다: "환경 변수는 내가 넣을게\. 넘어가"/, '거부 메모가 에이전트에게 전해진다');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('거부 누적 차단기: 승인되지 않은 동작이 세 번 이어지면 도구를 거두고 보고를 받은 뒤 멈춘다. 다음 요청에서는 풀린다', async () => {
+  const h = harness([
+    { tools: [{ name: 'write_file', input: { path: 'a.txt', content: '1' } }] },
+    { tools: [{ name: 'bash', input: { command: 'echo 1 > a.txt' } }] },
+    { tools: [{ name: 'write_file', input: { path: 'b.txt', content: '2' } }] },
+    { text: '① a.txt를 만들려 했습니다 ② 계획 방식이라 쓰기가 막혔습니다 ③ 방식을 바꿔 주세요' },
+    { tools: [{ name: 'write_file', input: { path: 'a.txt', content: '1' } }] },
+    { text: '만들었습니다.' },
+  ]);
+  try {
+    const s = h.session('plan');
+    h.say(s.id, 'a.txt를 만들어줘');
+    await h.settle();
+    const turn = h.db.get('SELECT * FROM turns WHERE session_id = ?', s.id)!;
+    assert.equal(turn.stop_reason, 'denied');
+    assert.equal(h.seen.length, 4, '네 번째 호출이 보고다 — 같은 일을 돌려 가며 더 시도하지 않는다');
+    assert.equal(h.seen[3]!.tools.length, 0, '보고 호출에는 도구를 주지 않는다');
+    assert.match(h.seen[3]!.messages.at(-1).content[0].text, /승인되지 않은 동작이 연속 3번[\s\S]*사용자가 정해 줘야 할 것/);
+    assert.match(getSession(h.db, s.id).status_reason, /지시를 기다림/);
+    assert.ok(listEvents(h.db, { limit: 50 }).some((e) => e.type === 'tool.breaker'));
+    // 방식을 바꾸고 다시 시키면 차단기는 풀려 있다
+    h.db.run("UPDATE sessions SET permission_mode = 'auto' WHERE id = ?", s.id);
+    h.say(s.id, '이제 만들어줘');
+    await h.settle();
+    assert.ok(existsSync(join(h.repo, 'a.txt')));
+    assert.equal(lastText(h, s.id), '만들었습니다.');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('진행 중 피드백: 요청이 도는 동안 보낸 말은 다음 모델 호출 앞에 끼어들어 지금 하던 일에 반영된다', async () => {
+  const h = harness([
+    { tools: [{ name: 'bash', input: { command: 'sleep 0.4; echo 목록' } }] },
+    { text: '표로 바꿔 끝냈습니다.' },
+  ]);
+  try {
+    const s = h.session();
+    const t1 = h.say(s.id, '보고서를 써줘');
+    await h.until(() => h.seen.length === 1);
+    const t2 = h.say(s.id, '아, 목록 말고 표로 해줘');
+    await h.settle();
+    assert.equal(h.seen.length, 2, '보탠 말 때문에 요청이 따로 돌지 않는다');
+    const sent = h.seen[1]!.messages.map((m: Row) => `${m.role}:${m.content.map((b: Row) => b.type).join('+')}`);
+    assert.deepEqual(sent, ['user:text', 'assistant:tool_use', 'user:tool_result', 'user:text'], '도구 결과 뒤, 다음 호출 앞에 들어간다');
+    assert.equal(h.seen[1]!.messages.at(-1).content[0].text, '아, 목록 말고 표로 해줘');
+    assert.deepEqual([t1, t2].map((t) => { const r = h.db.get('SELECT status, stop_reason FROM turns WHERE id = ?', t.id)!; return `${r.status}:${r.stop_reason}`; }), ['done:end_turn', 'done:merged']);
+    assert.equal(allMessages(h.db, s.id).find((m) => m.meta?.steer)!.role, 'user');
+    assert.equal(lastText(h, s.id), '표로 바꿔 끝냈습니다.');
+  } finally {
+    h.cleanup();
+  }
 });
 
 test('셸 명령 분류: 읽기 전용 / 일반 실행 / 파괴적 / 외부', () => {

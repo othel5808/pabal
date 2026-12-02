@@ -116,6 +116,7 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
         else if (t.status === 'running' || t.status === 'queued') console.log(dim('엔진(iris serve)이 이 요청을 처리하고 있습니다. `iris session show` 로 결과를 볼 수 있습니다.'));
       } else if (r.stop === 'cancelled') console.log(dim(abort ? '(멈춤)' : '(중단됨)'));
       else if (r.stop === 'budget') console.log(dim('(호출 한도에 도달해 정리하고 멈췄습니다. "이어서"라고 하면 계속합니다.)'));
+      else if (r.stop === 'denied') console.log(c('33', '(승인되지 않은 동작이 이어져 멈췄습니다. 어떻게 할지 알려 주세요.)'));
       else if (r.stop === 'refusal') console.log(c('33', '(모델이 이 요청을 거절했습니다.)'));
       else if (r.stop === 'max_tokens') console.log(c('33', '(출력 한도에서 응답이 잘렸습니다.)'));
     } finally {

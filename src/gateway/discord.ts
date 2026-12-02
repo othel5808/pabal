@@ -459,13 +459,15 @@ export class DiscordBridge {
         let text: string;
         if (turn.status === 'failed') text = `❌ 요청이 실패했습니다: ${String(turn.error ?? '').slice(0, 600)}`;
         else if (turn.status === 'cancelled') text = '⏹ 멈췄습니다.';
+        // 돌고 있던 요청에 합쳐진 말: 답은 그 요청이 끝날 때 한 번 나간다.
+        else if (turn.stop_reason === 'merged') text = '↪ 지금 하고 있는 일에 반영했습니다.';
         else {
           const s = getSession(db, turn.session_id);
           const last = db.get("SELECT content FROM messages WHERE session_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1", turn.session_id);
           const body = parseJson<Row[]>(last?.content, []).filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
           const lv = s.state.last_verify;
           const tails = [
-            turn.stop_reason === 'budget' ? '_(호출 한도에 도달해 정리하고 멈췄습니다. "이어서"라고 하면 계속합니다.)_' : turn.stop_reason === 'refusal' ? '_(모델이 이 요청을 거절했습니다.)_' : turn.stop_reason === 'max_tokens' ? '_(출력 한도에서 잘렸습니다.)_' : '',
+            turn.stop_reason === 'budget' ? '_(호출 한도에 도달해 정리하고 멈췄습니다. "이어서"라고 하면 계속합니다.)_' : turn.stop_reason === 'denied' ? '_(승인되지 않은 동작이 이어져 멈췄습니다. 어떻게 할지 알려 주세요.)_' : turn.stop_reason === 'refusal' ? '_(모델이 이 요청을 거절했습니다.)_' : turn.stop_reason === 'max_tokens' ? '_(출력 한도에서 잘렸습니다.)_' : '',
             lv && lv.at >= (turn.started_at ?? 0) ? `_시스템 검증: ${lv.passed ? '통과' : '실패'} (${(lv.commands as string[]).join(', ')})_` : '',
           ].filter(Boolean);
           text = [body || '(답이 비어 있습니다)', ...tails].join('\n\n');

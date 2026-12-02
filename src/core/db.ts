@@ -574,6 +574,20 @@ const MIGRATIONS: string[] = [
   ) STRICT;
   CREATE INDEX mail_outbox_status ON mail_outbox(status, created_at);
   `,
+  // 7: Claude Code 대화에도 요청당 호출 상한(--max-turns)을 넘긴다. 한 번도 고르지 않은 기본값(60)은 CLI 대화에는 짧아 200으로 올린다.
+  `
+  UPDATE profiles SET max_turns = 200 WHERE runner = 'claude' AND max_turns = 60;
+  `,
+  // 8: 큐 실행이 지금 무엇을 하는지(보여 주기용). 실행 중에 한 줄 요약 · 마지막 활동 시각 · 도구 호출 수를 남긴다.
+  `
+  ALTER TABLE runs ADD COLUMN activity TEXT;
+  ALTER TABLE runs ADD COLUMN activity_at INTEGER;
+  ALTER TABLE runs ADD COLUMN steps INTEGER NOT NULL DEFAULT 0;
+  `,
+  // 9: 프로젝트별 숨길 경로. 있으면 큐 작업의 작업자·리뷰어 CLI를 샌드박스 안에서 돌려 그 경로를 읽지 못하게 한다.
+  `
+  ALTER TABLE projects ADD COLUMN hide_paths TEXT NOT NULL DEFAULT '[]';
+  `,
 ];
 
 function migrate(db: Db): void {

@@ -16,8 +16,8 @@ import { getSession, patchSession, setSessionStatus } from '../core/sessions.ts'
 import { addInbox } from '../core/tasks.ts';
 import { recordToolCall } from '../core/usage.ts';
 import { appVersion } from '../core/settings.ts';
-import { allowKey, decide } from './permissions.ts';
-import { classifyCommand, insideHome, resolvePath, type ActionKind } from './tools.ts';
+import { allowKey, breakerText, breakerTripped, decide, noteDecision } from './permissions.ts';
+import { classifyCommand, commandGuard, insideHome, protectedPath, resolvePath, type ActionKind } from './tools.ts';
 import { ALL_TOOLS } from './toolset.ts';
 import { effectiveMode, requestHandoff } from '../core/handoff.ts';
 import { requestMail } from '../gateway/mailbox.ts';
@@ -36,16 +36,17 @@ const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead', 'TodoW
 const NET_TOOLS = new Set(['WebFetch', 'WebSearch']);
 
 /** Claude Code의 도구 호출을 Iris의 동작 종류로 옮긴다. 모르는 도구는 "실행"으로 본다(조심스러운 쪽). */
-export interface CliToolClass { kind: ActionKind; outside?: string; summary: string }
+export interface CliToolClass { kind: ActionKind; outside?: string; summary: string; guarded?: string }
 
 export function classifyCliTool(tool: string, input: Row, cwd: string): CliToolClass {
   const path = String(input.file_path ?? input.notebook_path ?? input.path ?? '');
   const where = path ? resolvePath({ cwd }, path) : null;
   const outside = where?.outside ? where.abs : undefined;
+  const guarded = where && !where.outside ? protectedPath(cwd, where.abs) ?? undefined : undefined;
   // 하네스 자신의 도구(할 일 목록 등)는 파일이나 바깥을 건드리지 않는다.
   if (tool.startsWith('mcp__iris__')) return { kind: 'read', summary: tool.slice('mcp__iris__'.length) };
-  if (tool === 'Bash') return { kind: classifyCommand(String(input.command ?? '')), summary: `$ ${String(input.command ?? '').replace(/\s+/g, ' ').slice(0, 200)}` };
-  if (WRITE_TOOLS.has(tool)) return { kind: 'write', outside, summary: `${tool === 'Write' ? '쓰기' : '고치기'} ${path}` };
+  if (tool === 'Bash') return { kind: classifyCommand(String(input.command ?? '')), guarded: commandGuard(String(input.command ?? '')) ?? undefined, summary: `$ ${String(input.command ?? '').replace(/\s+/g, ' ').slice(0, 200)}` };
+  if (WRITE_TOOLS.has(tool)) return { kind: 'write', outside, guarded, summary: `${tool === 'Write' ? '쓰기' : '고치기'} ${path}` };
   if (READ_TOOLS.has(tool)) return { kind: 'read', outside, summary: `${tool} ${path}`.trim() };
   if (NET_TOOLS.has(tool)) return { kind: 'network', summary: `${tool} ${String(input.url ?? input.query ?? '').slice(0, 200)}` };
   return { kind: 'exec', outside, summary: `${tool} ${JSON.stringify(input).slice(0, 160)}` };
@@ -70,9 +71,9 @@ export function classifyAcpTool(call: Row, cwd: string): CliToolClass & { tool: 
   if (tool.startsWith(ACP_IRIS)) return { tool, input, kind: 'read', summary: tool.slice(ACP_IRIS.length) };
   if (kind === 'execute') {
     const cmd = String(input.CommandLine ?? input.command ?? call.title ?? '');
-    return { tool, input, kind: classifyCommand(cmd), summary: `$ ${cmd.replace(/\s+/g, ' ').slice(0, 200)}` };
+    return { tool, input, kind: classifyCommand(cmd), guarded: commandGuard(cmd) ?? undefined, summary: `$ ${cmd.replace(/\s+/g, ' ').slice(0, 200)}` };
   }
-  if (kind === 'edit' || kind === 'delete' || kind === 'move') return { tool, input, kind: 'write', outside, summary: `${kind === 'edit' ? '쓰기' : kind === 'delete' ? '지우기' : '옮기기'} ${path}` };
+  if (kind === 'edit' || kind === 'delete' || kind === 'move') return { tool, input, kind: 'write', outside, guarded: where && !where.outside ? protectedPath(cwd, where.abs) ?? undefined : undefined, summary: `${kind === 'edit' ? '쓰기' : kind === 'delete' ? '지우기' : '옮기기'} ${path}` };
   if (kind === 'read' || kind === 'search' || kind === 'think') return { tool, input, kind: 'read', outside, summary: `${tool} ${path}`.trim() };
   if (kind === 'fetch') return { tool, input, kind: 'network', summary: `${tool} ${String(input.Url ?? input.url ?? input.Query ?? input.query ?? '').slice(0, 200)}` };
   return { tool, input, kind: 'exec', outside, summary: `${tool} ${JSON.stringify(input).slice(0, 160)}` };
@@ -96,16 +97,24 @@ export async function decideCliTool(db: Db, sessionId: string, tool: string, inp
   // 큰 입력은 되돌려 보내지 않는다(되돌려 보낸 값이 한도를 넘으면 CLI가 결과를 버린다).
   const allow = (): CliDecision => (JSON.stringify(input).length < 20_000 ? { behavior: 'allow', updatedInput: input } : { behavior: 'allow' });
   const record = (outcome: 'ok' | 'denied') => recordToolCall(db, { session_id: sessionId, project_id: s.project_id, profile_id: s.profile_id, tool: `cli:${tool}`, kind: cls.kind, outcome, duration_ms: now() - started });
-  const d = decide({ mode: effectiveMode(db, s), unattended: Boolean(s.unattended), tool, kind: cls.kind, outside: cls.outside, touchesHome: Boolean(cls.outside && insideHome({ home: db.home, cwd: s.cwd }, cls.outside)), allow: s.state.allow ?? [], exact });
+  const d = decide({ mode: effectiveMode(db, s), unattended: Boolean(s.unattended), tool, kind: cls.kind, outside: cls.outside, touchesHome: Boolean(cls.outside && insideHome({ home: db.home, cwd: s.cwd }, cls.outside)), allow: s.state.allow ?? [], exact, guarded: cls.guarded });
   if (d.action === 'allow') {
     record('ok');
+    noteDecision(db, sessionId, false);
     return allow();
   }
+  // 거부가 이어지면 차단기가 올라간다. 올라간 뒤에는 이 요청이 끝날 때까지 승인이 필요한 동작을 묻지 않고 돌려보낸다(읽기는 그대로 된다).
+  const refuse = (message: string): CliDecision => {
+    record('denied');
+    const n = noteDecision(db, sessionId, true);
+    if (n.tripped) emit(db, { type: 'tool.breaker', actor: 'engine', project_id: s.project_id, message: `거부가 이어져 도구 쓰기를 멈춤 (연속 ${n.streak} · 합계 ${n.total})`, data: { session_id: sessionId } });
+    return { behavior: 'deny', message: n.tripped ? `${message}\n\n[Iris 하네스] ${breakerText(n.streak, n.total)}` : message };
+  };
   if (d.action === 'deny') {
     emit(db, { type: 'tool.denied', actor: 'engine', project_id: s.project_id, message: `도구 거부: ${cls.summary} — ${d.reason}`, data: { session_id: sessionId, tool } });
-    record('denied');
-    return { behavior: 'deny', message: `실행하지 않았습니다: ${d.reason}` };
+    return refuse(`실행하지 않았습니다: ${d.reason}`);
   }
+  if (breakerTripped(db, sessionId)) return refuse(`실행하지 않았습니다: ${d.reason} — 앞선 거부가 이어져 이번 요청에서는 더 묻지 않습니다.`);
   const key = `tool:${toolUseId ?? `${sessionId}:${now()}`}`;
   addInbox(db, {
     kind: 'tool_approval', session_id: sessionId, project_id: s.project_id, title: `도구 승인: ${cls.summary.slice(0, 80)}`, dedupe_key: key, payload: { tool, input, reason: d.reason, via: 'cli' },
@@ -113,7 +122,7 @@ export async function decideCliTool(db: Db, sessionId: string, tool: string, inp
     options: [
       { id: 'allow', label: '이번만 허용', effect: '이 호출 한 번만 실행합니다.' },
       { id: 'allow_always', label: '이 세션에서 계속 허용', effect: '이 세션에서 같은 종류의 동작은 다시 묻지 않습니다(외부·파괴적 동작은 똑같은 명령에만 적용).' },
-      { id: 'deny', label: '거부', effect: '실행하지 않고, 거부됐다는 사실을 에이전트에게 알립니다.' },
+      { id: 'deny', label: '거부', effect: '실행하지 않고, 거부됐다는 사실을 에이전트에게 알립니다. 메모를 적으면 그 말도 함께 전합니다.' },
     ],
   }, 'engine');
   setSessionStatus(db, sessionId, 'waiting_approval', `승인 대기: ${cls.summary.slice(0, 120)}`);
@@ -125,14 +134,15 @@ export async function decideCliTool(db: Db, sessionId: string, tool: string, inp
       if (item.resolution === 'allow' || item.resolution === 'allow_always') {
         if (item.resolution === 'allow_always') {
           const st = getSession(db, sessionId).state;
-          const k = cls.kind === 'read' ? 'kind:outside-read' : allowKey(tool, cls.kind, exact);
+          const k = cls.kind === 'read' ? 'kind:outside-read' : allowKey(tool, cls.kind, exact, Boolean(cls.guarded));
           patchSession(db, sessionId, { state: { ...st, allow: [...new Set([...(st.allow ?? []), k])] } });
         }
         record('ok');
+        noteDecision(db, sessionId, false);
         return allow();
       }
-      record('denied');
-      return { behavior: 'deny', message: `사용자가 거부했습니다${item.resolved_note ? `: ${item.resolved_note}` : ''}. 다른 방법을 찾거나, 왜 필요한지 설명하고 사용자의 지시를 기다리세요.` };
+      // 거부하면서 적은 메모는 에이전트에게 그대로 전한다 — "그건 말고 이렇게 해"를 한 번에 말할 수 있다.
+      return refuse(item.resolved_note ? `사용자가 거부하고 이렇게 말했습니다: "${item.resolved_note}". 이 말을 따르세요.` : '사용자가 거부했습니다. 다른 방법을 찾거나, 왜 필요한지 설명하고 사용자의 지시를 기다리세요.');
     }
     if (opts.aborted?.()) return { behavior: 'deny', message: '승인을 기다리던 중 실행이 끝났습니다.' };
     await sleep(opts.pollMs ?? 300);

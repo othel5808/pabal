@@ -313,6 +313,11 @@ export function Transcript({detail, live}: {detail: Row; live: string}) {
               <Card variant="muted" maxWidth="80%" padding={3}>
                 <Prose text={text} />
               </Card>
+              {m.meta?.steer && (
+                <Text type="supporting" color="secondary">
+                  진행 중에 보탠 말 — 하던 일에 바로 반영됨
+                </Text>
+              )}
             </VStack>
           );
         }
@@ -606,7 +611,7 @@ function Conversation({id}: {id: string}) {
               value={draft}
               onChange={setDraft}
               onSubmit={send}
-              placeholder={files.length ? '붙인 파일로 무엇을 할지 적으세요' : busy ? '지금 요청이 끝나면 이어서 처리합니다…' : '무엇을 할지 적으세요 (파일은 붙여넣거나 끌어다 놓을 수 있습니다)'}
+              placeholder={files.length ? '붙인 파일로 무엇을 할지 적으세요' : busy ? (['native', 'claude'].includes(d.profile?.runner) ? '보탤 말을 적으세요 — 지금 하고 있는 일에 바로 반영됩니다' : '지금 요청이 끝나면 이어서 처리합니다…') : '무엇을 할지 적으세요 (파일은 붙여넣거나 끌어다 놓을 수 있습니다)'}
               headerActions={<IconButton label="파일 붙이기" tooltip={`이미지 · 오디오 · 영상 · 문서를 붙입니다 (한 번에 ${MAX_FILES}개, 이미지는 ${MAX_IMAGES}장 · 장당 5MB, 그 밖은 100MB까지)`} variant="ghost" size="sm" icon={<Icon icon={PaperClipIcon} size="sm" />} clickAction={async () => attach(await pickFiles())} />}
               drawer={
                 files.length > 0 || uploading > 0 ? (

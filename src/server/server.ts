@@ -5,6 +5,7 @@ import { dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Db, Row } from '../core/db.ts';
+import { readableLog } from '../engine/logview.ts';
 import { IrisError } from '../core/util.ts';
 import { listEvents, lastEventId } from '../core/events.ts';
 import * as cfg from '../core/config.ts';
@@ -162,7 +163,12 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('GET', '/api/runs/:id/log', ({ params, query }) => {
     const run = db.get('SELECT * FROM runs WHERE id = ?', params[0]!);
     if (!run) throw new IrisError('not_found', '실행 기록을 찾을 수 없습니다.', 404);
-    return readTail(run.log_path, Number(query.get('bytes') ?? 200_000));
+    if (query.get('raw')) return readTail(run.log_path, Number(query.get('bytes') ?? 200_000));
+    // 원본은 CLI가 낸 JSON 줄이라 그대로는 읽기 어렵다. 넉넉히 읽어 사람이 읽을 글로 바꾼 뒤 끝부분을 준다.
+    const tail = readTail(run.log_path, 2_000_000);
+    const text = readableLog(tail.text, tail.truncated);
+    const max = Number(query.get('bytes') ?? 200_000);
+    return { text: text.length > max ? text.slice(-max) : text, size: tail.size, truncated: tail.truncated || text.length > max, activity: run.activity, activity_at: run.activity_at, steps: run.steps, status: run.status };
   });
   route('GET', '/api/evidence/:id/output', ({ params, query }) => {
     const ev = db.get('SELECT * FROM evidence WHERE id = ?', params[0]!);
@@ -391,12 +397,22 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     res.write(`retry: 2000\n\n`);
     sse.add(res);
     let beat = 0;
+    let n = 0;
+    let seen = 0;
     const timer = setInterval(() => {
       try {
         const evs = listEvents(db, { after: last, limit: 500 });
         for (const e of evs) {
           res.write(`id: ${e.id}\ndata: ${JSON.stringify(e)}\n\n`);
           last = e.id;
+        }
+        // 실행 중인 작업의 진행은 이벤트로 남기지 않는다(기록이 넘친다). 바뀌었을 때 화면만 다시 읽게 알린다.
+        if (++n % 4 === 0) {
+          const a = db.get<{ a: number | null }>("SELECT max(activity_at) AS a FROM runs WHERE status = 'running'")?.a ?? 0;
+          if (a !== seen) {
+            seen = a;
+            if (!evs.length) res.write(`data: ${JSON.stringify({ type: 'run.progress' })}\n\n`);
+          }
         }
         if (!evs.length && ++beat % 20 === 0) res.write(': ping\n\n');
       } catch {}

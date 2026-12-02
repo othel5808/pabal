@@ -115,6 +115,13 @@ function totals(db: Db, accountId: string, since: number): { calls: number; inpu
  * 하루 예산을 넘었으면 이 계정을 다음 날 0시까지 "한도 대기"로 둔다. 공급자의 한도와 같은 길을 탄다:
  * 프로필에 대체 계정이 있으면 그쪽으로 옮기고, 없으면 기다렸다가 자동으로 이어 간다.
  */
+/** 오늘 하루 예산(달러)에서 남은 금액. 예산이나 단가가 없으면 null. CLI에 요청당 비용 상한으로 넘긴다. */
+export function remainingBudgetUsd(db: Db, account: Row): number | null {
+  if (account.daily_budget_usd == null) return null;
+  const cost = estimateCost(account, totals(db, account.id, startOfDay()));
+  return cost == null ? null : Math.max(0, account.daily_budget_usd - cost);
+}
+
 export function checkBudget(db: Db, account: Row): string | null {
   if (account.daily_tokens == null && account.daily_budget_usd == null) return null;
   const t = totals(db, account.id, startOfDay());

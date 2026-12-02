@@ -10,7 +10,7 @@ export const shellRunner: Runner = {
     const promptFile = `${req.logPath}.prompt.txt`;
     writeFileSync(promptFile, req.prompt);
     const env = { ...req.env, IRIS_PROMPT_FILE: promptFile, IRIS_MODE: req.mode, IRIS_MODEL: req.model ?? '', IRIS_TASK_ID: req.task.id };
-    const r = await sh(command, { cwd: req.cwd, env, stdin: req.prompt, outPath: req.logPath, timeoutMs: req.timeoutMs, signal: req.signal, onSpawn: req.onSpawn });
+    const r = await sh(command, { cwd: req.cwd, env, stdin: req.prompt, outPath: req.logPath, timeoutMs: req.timeoutMs, signal: req.signal, onSpawn: req.onSpawn, sandbox: req.sandbox });
     const finalText = r.output.trim().slice(-8000);
     if (r.aborted) return { ok: false, exitCode: r.code, finalText, failureClass: 'cancelled', failureDetail: '취소됨' };
     if (r.timedOut) return { ok: false, exitCode: r.code, finalText, failureClass: 'timeout', failureDetail: `제한 시간(${Math.round(req.timeoutMs / 60000)}분) 초과` };

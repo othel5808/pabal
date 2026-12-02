@@ -10,7 +10,7 @@ import { emit } from '../core/events.ts';
 import { getProject, inflateProfile, setAccountState } from '../core/config.ts';
 import { pickAccount, recordMove, markLimited, markAuthBlocked, clearProbes, waitText, type Route } from '../core/routing.ts';
 import {
-  getTask, transition, setTaskFields, startRun, finishRun, addEvidence, openBlockingFindings, askUser, lessonsFor,
+  getTask, transition, setTaskFields, startRun, finishRun, noteRunProgress, addEvidence, openBlockingFindings, askUser, lessonsFor,
   type Stage, type TaskStatus, type InboxOption,
 } from '../core/tasks.ts';
 import { fireDueSchedules } from '../core/schedules.ts';
@@ -21,6 +21,7 @@ import * as g from './git.ts';
 import { ensureShims, workerEnv } from './guard.ts';
 import { notify } from './notify.ts';
 import { buildWorkPrompt, buildReviewPrompt, parseVerdict } from './prompt.ts';
+import { sandboxAvailable, writeProfile } from './sandbox.ts';
 import type { Runner, RunResult } from './runners/types.ts';
 import { claudeRunner } from './runners/claude.ts';
 import { codexRunner } from './runners/codex.ts';
@@ -354,11 +355,50 @@ export class Engine {
     mkdirSync(logDir, { recursive: true });
     const logPath = join(logDir, `${mode}-${seq}.log`);
     const runId = startRun(this.db, { task_id: t.id, stage: mode, attempt: seq, profile_id: profile.id, account_requested: got.requested?.id ?? null, account_used: got.account?.id ?? null, model, log_path: logPath });
-    emit(this.db, { type: 'run.started', actor: 'engine', task_id: t.id, project_id: t.project_id, message: `${mode === 'work' ? '작업자' : '리뷰어'} ${profile.name} 실행 (${profile.runner}${model ? ` · ${model}` : ''}${got.account ? ` · 계정 ${got.account.name}` : ''})`, data: { run_id: runId } });
+    // 프로젝트에 숨길 경로가 있으면 CLI를 샌드박스 안에서 돌린다. 못 돌리는 경우에는 숨기지 않고 돌리는 대신 실패로 끝낸다.
+    const hide: string[] = (project.hide_paths as string[] | undefined) ?? [];
+    let sandbox: string | undefined;
+    let sandboxError: string | null = null;
+    if (hide.length && profile.runner !== 'fake') {
+      if (profile.runner === 'native') sandboxError = '이 프로젝트에는 숨길 경로가 있는데, native 실행기는 Iris 안에서 돌아 샌드박스에 넣을 수 없습니다. CLI 실행기(claude · codex · agy · shell) 프로필을 쓰세요.';
+      else if (!sandboxAvailable()) sandboxError = '이 프로젝트에는 숨길 경로가 있는데, 이 컴퓨터에는 샌드박스(macOS sandbox-exec)가 없습니다.';
+      else {
+        try {
+          sandbox = writeProfile(join(logDir, `${mode}-${seq}.sb`), { hide, irisHome: this.home, cwd, taskId: t.id, runner: profile.runner, configDir: got.account?.config_dir ?? null,
+            confineWrites: profile.runner === 'codex' ? (mode === 'review' ? 'readonly' : 'workspace') : undefined,
+            // 작업자가 git을 쓸 수 있게 저장소의 .git도 연다(작업 폴더의 git 정보가 거기에 있다).
+            writable: [`${logPath}.last.txt`, `${logPath}.prompt.txt`, ...(mode === 'work' && project.kind === 'git' ? [join(project.path, '.git')] : [])],
+          });
+        } catch (e) {
+          sandboxError = `샌드박스 규칙을 만들지 못했습니다: ${(e as Error).message}`;
+        }
+      }
+    }
+    emit(this.db, { type: 'run.started', actor: 'engine', task_id: t.id, project_id: t.project_id, message: `${mode === 'work' ? '작업자' : '리뷰어'} ${profile.name} 실행 (${profile.runner}${model ? ` · ${model}` : ''}${got.account ? ` · 계정 ${got.account.name}` : ''}${sandbox ? ` · 샌드박스: 숨긴 경로 ${hide.filter((h) => !h.trim().startsWith('!')).length}곳 + Iris 데이터 · 지난 대화 기록` : ''})`, data: { run_id: runId, sandbox: sandbox ?? null } });
+    // 실행 중에 무엇을 하는지 남긴다. 줄마다 쓰면 잦으니 1초에 한 번으로 모으고, 조용해지기 전 마지막 것은 늦게라도 쓴다.
+    const prog = { activity: null as string | null, at: now(), steps: 0, model: null as string | null, wrote: 0, timer: null as ReturnType<typeof setTimeout> | null };
+    const flush = () => {
+      if (prog.timer) clearTimeout(prog.timer);
+      prog.timer = null;
+      prog.wrote = now();
+      try {
+        noteRunProgress(this.db, runId, { activity: prog.activity, activity_at: prog.at, steps: prog.steps, model: prog.model });
+      } catch {}
+    };
     let res: RunResult;
     try {
+      if (sandboxError) throw new Error(sandboxError);
       res = await runner.run({
-        mode, cwd, prompt, model, account: got.account, profile, task: t, logPath, signal, seq,
+        mode, cwd, prompt, model, account: got.account, profile, task: t, logPath, signal, seq, sandbox,
+        onProgress: (p) => {
+          if (p.model) prog.model = p.model;
+          if (p.step) prog.steps++;
+          if (p.activity) prog.activity = p.activity.slice(0, 200);
+          prog.at = now();
+          const wait = 1000 - (prog.at - prog.wrote);
+          if (wait <= 0) flush();
+          else if (!prog.timer) (prog.timer = setTimeout(flush, wait)).unref();
+        },
         env: workerEnv(this.home, project.kind === 'git' ? project.path : null),
         timeoutMs: project.stage_timeout_min * 60_000,
         onSpawn: (pid) => this.db.run('UPDATE runs SET pid = ? WHERE id = ?', pid, runId),
@@ -366,8 +406,11 @@ export class Engine {
     } catch (e) {
       res = { ok: false, exitCode: null, finalText: '', failureClass: 'error', failureDetail: `실행기 오류: ${(e as Error).message}` };
     }
+    if (prog.timer) clearTimeout(prog.timer);
+    if (prog.wrote || prog.steps || prog.activity) noteRunProgress(this.db, runId, { activity: prog.activity, activity_at: prog.at, steps: prog.steps, model: prog.model });
     const interrupted = res.failureClass === 'cancelled' && this.stopping;
     finishRun(this.db, runId, {
+      model: res.model ?? prog.model,
       status: res.ok ? 'ok' : interrupted ? 'interrupted' : res.failureClass === 'cancelled' ? 'cancelled' : 'failed',
       exit_code: res.exitCode, failure_class: res.failureClass ?? null, summary: (res.ok ? res.finalText : res.failureDetail ?? '').slice(0, 2000), cost_usd: res.costUsd ?? null,
     });

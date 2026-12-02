@@ -3,7 +3,8 @@
 // Iris가 공식 클라이언트인 척 구독 토큰으로 API를 직접 부르지 않는다 — 그 대신 공식 클라이언트 자체를 부린다.
 //
 // Iris가 맡는 것: 계정 고르기(한도·인증 상태, 대체 계정), 교훈·작업 일지·맞는 스킬을 지시에 붙이기, 대화 기록 저장,
-//                끝난 뒤 시스템 검증(실패하면 CLI에게 돌려보냄), 작업 일지, 사용량 기록, push 통로 차단.
+//                끝난 뒤 시스템 검증(실패하면 CLI에게 돌려보냄), 작업 일지, 사용량 기록, push 통로 차단,
+//                요청당 호출 상한 · 남은 하루 예산(Claude Code), 진행 중에 사용자가 보탠 말 전달(Claude Code).
 // CLI가 맡는 것: 모델 호출, 도구 실행.
 // 도구 승인: Claude Code는 승인이 필요한 호출을 Iris에게 묻는다(cli-approve.ts) — 하네스 본체와 같은 판정·확인함·Discord 버튼.
 //            Codex는 그런 통로가 없어 Iris의 승인 방식을 샌드박스(읽기 전용 / 작업 폴더 쓰기)로 번역해 넘긴다.
@@ -22,9 +23,10 @@ import { now } from '../core/util.ts';
 import { emit } from '../core/events.ts';
 import { inflateProfile } from '../core/config.ts';
 import { pickAccount, recordMove, markLimited, markAuthBlocked, clearProbes, waitText } from '../core/routing.ts';
-import { activeMessages, addMessage, getSession, patchSession, setSessionStatus } from '../core/sessions.ts';
+import { activeMessages, addMessage, getSession, patchSession, setSessionStatus, takeSteer } from '../core/sessions.ts';
 import { addJournal, recentJournal, recordApplied, selectLessons } from '../core/learning.ts';
-import { checkBudget, recordHarness, recordModelCall } from '../core/usage.ts';
+import { checkBudget, recordHarness, recordModelCall, remainingBudgetUsd } from '../core/usage.ts';
+import { breakerTripped } from './permissions.ts';
 import { fmtTime } from '../core/util.ts';
 import { exec } from '../engine/exec.ts';
 import { workerEnv } from '../engine/guard.ts';
@@ -90,9 +92,12 @@ function irisServer(db: Db, session: Row, approve: boolean): { command: string; 
  * Claude Code: 승인이 필요한 도구 호출을 Iris에게 묻게 한다(`--permission-prompt-tool`, 공식 기능).
  * CLI의 권한 방식은 "기본"으로 두고 미리 허용하는 도구 목록을 주지 않는다 — 그래야 쓰기·실행이 전부 Iris의 판정(cli-approve.ts)을 지난다.
  * 그 판정은 하네스 본체와 같은 함수라서, 승인 방식(묻기·수정 자동·자동)과 확인함·Discord 버튼이 그대로 적용된다.
+ *
+ * 입력도 한 줄에 메시지 하나(stream-json)로 준다 — 요청이 도는 동안 사용자가 보탠 말을 같은 입력 통로에 써 넣으면
+ * CLI가 다음 단계 사이에 받아 지금 하던 일에 반영한다(2026-12-02 실측, claude 2.1.330).
  */
-function claudeArgs(db: Db, session: Row, profile: Row, system: string, resume: string | null): string[] {
-  const args = ['-p', '--output-format', 'stream-json', '--verbose'];
+function claudeArgs(db: Db, session: Row, profile: Row, account: Row | null, system: string, resume: string | null): string[] {
+  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'];
   if (resume) args.push('--resume', resume);
   if (session.model) args.push('--model', session.model);
   // Iris의 도구 서버: 승인 판정(approve)과 하네스 도구(할 일 목록·과거 기록·기억·검토·제안)를 내준다.
@@ -104,7 +109,12 @@ function claudeArgs(db: Db, session: Row, profile: Row, system: string, resume: 
   args.push('--allowedTools', ...irisCliToolNames());
   args.push('--disallowedTools', 'Bash(git push:*)', 'Bash(gh pr create:*)', 'Bash(gh pr merge:*)', 'Bash(gh repo create:*)', 'Bash(gh release create:*)');
   args.push('--append-system-prompt', system);
-  args.push(...((profile.runner_args as string[]) ?? []));
+  const extra = (profile.runner_args as string[]) ?? [];
+  // 요청 하나가 끝없이 돌지 않게 상한을 넘긴다: 모델 호출 수(프로필의 최대 호출 수)와, 계정에 하루 예산이 있으면 오늘 남은 금액.
+  if (!extra.includes('--max-turns')) args.push('--max-turns', String(profile.max_turns ?? 200));
+  const left = account ? remainingBudgetUsd(db, account) : null;
+  if (left !== null && !extra.includes('--max-budget-usd')) args.push('--max-budget-usd', Math.max(0.01, left).toFixed(2));
+  args.push(...extra);
   return args;
 }
 
@@ -141,6 +151,8 @@ interface CliRun {
   costUsd: number | null;
   cancelled: boolean;
   failure: { cls: string; detail: string; releaseAt: number | null } | null;
+  /** CLI가 상한에 닿아 스스로 멈췄으면 무엇에 닿았는지. 실패가 아니다 — 이어서 하라고 하면 계속된다. */
+  limit?: 'turns' | 'budget';
 }
 
 /** CLI를 한 번 돌리고, 나오는 이벤트를 Iris의 메시지(블록)로 저장한다. */
@@ -156,6 +168,10 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
   const errors: string[] = [];
   let resultSeen = false;
   let isError = false;
+  let limit: CliRun['limit'];
+  /** Claude Code의 입력 통로. 결과가 나오면 닫는다. */
+  let stdin: { write: (s: string) => void; end: () => void } | null = null;
+  const userLine = (text: string): string => `${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } })}\n`;
   const save = (role: 'user' | 'assistant', content: Block[]) => { if (content.length) addMessage(db, session.id, role, content, { meta: { via: runner } }); };
   const say = (text: string) => {
     out.text = text;
@@ -182,12 +198,36 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
       });
       save('user', results as Block[]);
     } else if (ev.type === 'result') {
-      resultSeen = true;
       isError = Boolean(ev.is_error);
+      if (ev.subtype === 'error_max_turns') limit = 'turns';
+      else if (ev.subtype === 'error_max_budget_usd') limit = 'budget';
+      else if (ev.is_error && Array.isArray(ev.errors)) errors.push(...ev.errors.map(String));
       if (typeof ev.result === 'string' && ev.result) out.text = ev.result;
       if (typeof ev.total_cost_usd === 'number') out.costUsd = ev.total_cost_usd;
       const u = ev.usage ?? {};
-      out.usage = { input: u.input_tokens ?? 0, output: u.output_tokens ?? 0, cacheRead: u.cache_read_input_tokens ?? 0, cacheWrite: u.cache_creation_input_tokens ?? 0 };
+      // 보탠 말이 결과 직전에 들어가면 CLI가 한 번 더 돌아 결과가 둘 나온다. 사용량은 더한다.
+      const add = { input: u.input_tokens ?? 0, output: u.output_tokens ?? 0, cacheRead: u.cache_read_input_tokens ?? 0, cacheWrite: u.cache_creation_input_tokens ?? 0 };
+      out.usage = resultSeen ? { input: out.usage.input + add.input, output: out.usage.output + add.output, cacheRead: out.usage.cacheRead + add.cacheRead, cacheWrite: out.usage.cacheWrite + add.cacheWrite } : add;
+      resultSeen = true;
+      // 더 받을 말이 없다고 알린다. 이미 써 넣은 말이 남아 있으면 CLI가 그것까지 처리하고 끝난다.
+      stdin?.end();
+      stdin = null;
+    }
+  };
+
+  // 진행 중 피드백(Claude Code): 이 요청이 도는 동안 사용자가 보낸 말을 입력 통로에 써 넣는다. CLI가 다음 단계 사이에 받아 반영한다.
+  const steer = () => {
+    if (!stdin) return;
+    for (const m of takeSteer(db, session.id)) {
+      const images = m.attachments.filter((a) => kindOf(a) === 'image');
+      const files = m.attachments.filter((a) => kindOf(a) !== 'image');
+      let text = m.text;
+      if (files.length) text = `${text}\n\n${attachmentNote(files)}`;
+      if (images.length) text = `${text}\n\n[Iris 하네스] 사용자가 이미지 ${images.length}장을 붙였다. 아래 파일을 Read 도구로 직접 열어 보고 반영하라:\n${images.map((a) => `- ${a.path}`).join('\n')}`;
+      addMessage(db, session.id, 'user', [{ type: 'text', text: m.text }, ...images.map(toImageRef)], { meta: { via: runner, steer: true, ...(files.length ? { files: files.map(toFileMeta) } : {}) } });
+      stdin.write(userLine(text));
+      recordHarness(db, session, '진행 중 피드백 반영');
+      onEvent?.({ type: 'status', text: '보탠 말을 전했습니다 — 다음 단계에서 반영됩니다' });
     }
   };
 
@@ -298,9 +338,11 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
   if (runner === 'claude') env.MCP_TOOL_TIMEOUT = String(24 * 3600_000);
   // Codex에는 시스템 프롬프트를 붙이는 옵션이 없다. 대화를 처음 시작할 때 지시 앞에 한 번 붙인다.
   const first = runner === 'codex' && !resume ? `${system}\n\n---\n\n${prompt}` : prompt;
-  const args = runner === 'claude' ? claudeArgs(db, session, profile, system, resume) : codexArgs(db, session, profile, resume, lastMsg, images);
+  const args = runner === 'claude' ? claudeArgs(db, session, profile, account, system, resume) : codexArgs(db, session, profile, resume, lastMsg, images);
+  const poll = runner === 'claude' ? setInterval(() => { try { steer(); } catch {} }, Number(process.env.IRIS_STEER_POLL_MS ?? 700)) : null;
   const r = await exec({
-    cmd: runner, args, cwd: session.cwd, env, stdin: first, outPath: logPath, timeoutMs: TIMEOUT_MS, signal,
+    cmd: runner, args, cwd: session.cwd, env, stdin: runner === 'claude' ? userLine(first) : first, outPath: logPath, timeoutMs: TIMEOUT_MS, signal,
+    ...(runner === 'claude' ? { onStdin: (w: { write: (s: string) => void; end: () => void }) => { stdin = w; } } : {}),
     onLine: (line) => {
       if (!line.startsWith('{')) return;
       try {
@@ -308,6 +350,8 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
       } catch {}
     },
   });
+  if (poll) clearInterval(poll);
+  stdin = null;
   if (runner === 'codex' && existsSync(lastMsg)) {
     const t = readFileSync(lastMsg, 'utf8').trim();
     if (t && !out.text) say(t);
@@ -316,6 +360,8 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
   if (r.aborted) return { ...out, cancelled: true };
   if (r.spawnError) return { ...out, failure: { cls: 'error', detail: `${runner} 명령을 실행하지 못했습니다: ${r.spawnError}. CLI가 설치돼 있고 PATH에 있는지 확인하세요.`, releaseAt: null } };
   if (r.timedOut) return { ...out, failure: { cls: 'error', detail: `제한 시간(${TIMEOUT_MS / 60_000}분) 초과`, releaseAt: null } };
+  // 상한에 닿아 멈춘 것은 실패가 아니다(CLI는 이때 오류로 끝난다). 어디까지 했는지는 CLI의 대화에 남아 있어 이어 갈 수 있다.
+  if (resultSeen && limit) return { ...out, ok: true, limit };
   if (r.code === 0 && resultSeen && !isError && !errors.length) return { ...out, ok: true };
   const { cls, releaseAt } = classifyFailure(`${errors.join('\n')}\n${out.text}\n${r.output.slice(-4000)}`);
   return { ...out, failure: { cls, detail: (errors.join('\n') || out.text || r.output.slice(-600)).trim().slice(0, 800), releaseAt } };
@@ -370,6 +416,7 @@ export async function runCliTurn(db: Db, sessionId: string, input: string | null
 
   let verify: TurnResult['verify'] = null;
   let text = '';
+  let stop: TurnResult['stop'] = 'end_turn';
   for (let round = 0; ; round++) {
     // 계정: 프로필의 기본 계정이 막혔으면 명시된 대체 계정으로만 옮기고, 없으면 기다린다. 계정이 없는 프로필은 CLI의 기본 로그인을 쓴다.
     const route = pickAccount(db, profile, session.model ?? profile.model, new Set(), opts.busy ?? (() => false));
@@ -404,6 +451,18 @@ export async function runCliTurn(db: Db, sessionId: string, input: string | null
       checkBudget(db, account);
     }
     text = r.text;
+    // 상한에 닿아 멈췄거나 거부가 이어져 차단기가 올라갔으면, 하다 만 상태를 검증해 돌려보내지 않고 여기서 사용자에게 넘긴다.
+    if (r.limit || breakerTripped(db, sessionId)) {
+      const note = r.limit === 'turns' ? `[Iris] 이번 요청의 호출 상한(${profile.max_turns}회)에 닿아 멈췄습니다. 하던 일은 대화에 남아 있습니다 — "이어서"라고 하면 계속합니다.`
+        : r.limit === 'budget' ? '[Iris] 이 계정의 오늘 남은 예산에 닿아 멈췄습니다. 계정 화면에서 예산을 바꾸거나 내일 "이어서"라고 하면 계속합니다.'
+        : '[Iris] 승인되지 않은 동작이 이어져 이번 요청에서는 더 묻지 않고 멈췄습니다. 어떻게 할지 알려 주세요.';
+      addMessage(db, sessionId, 'assistant', [{ type: 'text', text: note }], { meta: { via: runner } });
+      opts.onEvent?.({ type: 'text', delta: `\n\n${note}` });
+      text = text ? `${text}\n\n${note}` : note;
+      stop = r.limit ? 'budget' : 'denied';
+      if (stop === 'denied') recordHarness(db, getSession(db, sessionId), '거부 누적 차단');
+      break;
+    }
 
     // 끝난 뒤: 파일이 바뀌었으면 하네스가 검증 명령을 직접 돌리고, 실패하면 CLI에게 돌려보낸다.
     if (project && session.kind === 'chat') {
@@ -424,7 +483,7 @@ export async function runCliTurn(db: Db, sessionId: string, input: string | null
   const tree = project ? treeHash(s.cwd) : null;
   const changed = tree !== null && tree !== t.tree;
   if (changed) addJournal(db, { project_id: s.project_id, session_id: s.id, profile_id: s.profile_id, title: t.input || s.title, outcome: verify ? (verify.passed ? '완료·검증 통과' : '완료·검증 실패') : '완료·미검증', summary: text, files: changedFiles(s.cwd) });
-  setSessionStatus(db, sessionId, 'idle', '');
-  emit(db, { type: 'cli.turn', actor: 'engine', project_id: s.project_id, message: `${runner} CLI 응답 완료`, data: { session_id: sessionId } });
-  return { stop: 'end_turn', text, verify };
+  setSessionStatus(db, sessionId, 'idle', stop === 'budget' ? '상한에 닿아 멈춤' : stop === 'denied' ? '승인되지 않은 동작이 이어져 멈춤 — 지시를 기다림' : '');
+  emit(db, { type: 'cli.turn', actor: 'engine', project_id: s.project_id, message: `${runner} CLI 응답 완료${stop !== 'end_turn' ? ` (${stop})` : ''}`, data: { session_id: sessionId } });
+  return { stop, text, verify };
 }

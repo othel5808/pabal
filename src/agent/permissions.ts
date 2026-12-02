@@ -1,4 +1,6 @@
 // 도구 승인 판정. 규칙 문서가 아니라 여기서 강제한다(X8).
+import type { Db } from '../core/db.ts';
+import { getSession, patchSession } from '../core/sessions.ts';
 import type { ActionKind } from './tools.ts';
 
 export type Decision = { action: 'allow' } | { action: 'ask'; reason: string } | { action: 'deny'; reason: string };
@@ -24,9 +26,12 @@ export interface DecideInput {
   allow: string[];
   /** 외부·파괴적 동작의 "항상 허용"은 같은 명령에만 적용된다. */
   exact: string;
+  /** 작업 폴더 안이지만 자동으로 바꾸지 않는 경로(git 내부 · 셸/도구 설정 · 자격 파일)를 바꾸면 그 경로. tools.ts의 protectedPath · commandGuard가 정한다. */
+  guarded?: string;
 }
 
-export const allowKey = (tool: string, kind: ActionKind, exact: string): string => (kind === 'external' || kind === 'destructive' ? `exact:${exact}` : kind === 'network' ? 'kind:network' : `kind:${tool}:${kind}`);
+/** "이 세션에서 계속 허용"으로 기억할 열쇠. 외부·파괴적 동작과 보호 경로는 똑같은 호출에만 적용된다. */
+export const allowKey = (tool: string, kind: ActionKind, exact: string, guarded = false): string => (guarded || kind === 'external' || kind === 'destructive' ? `exact:${exact}` : kind === 'network' ? 'kind:network' : `kind:${tool}:${kind}`);
 
 export function decide(i: DecideInput): Decision {
   if (i.touchesHome) return { action: 'deny', reason: '하네스의 데이터 폴더는 에이전트가 읽거나 쓸 수 없습니다.' };
@@ -41,9 +46,37 @@ export function decide(i: DecideInput): Decision {
   if (i.kind === 'external') return remembered ? { action: 'allow' } : ask('외부에 공개하거나 외부 시스템을 바꾸는 동작입니다');
   if (i.kind === 'destructive') return remembered ? { action: 'allow' } : ask('되돌리기 어려운 동작입니다');
   if (i.outside) return ask(`작업 폴더 밖에 쓰려 합니다: ${i.outside}`);
+  // 보호 경로: 승인 방식이 수정 자동 · 자동이어도, 같은 종류를 계속 허용해 뒀어도 건별로 확인한다.
+  // 여기를 바꾸면 다음 명령·다음 커밋·다음 세션에서 코드가 실행되거나 자격이 새어 나갈 수 있어서다.
+  if (i.guarded) return i.allow.includes(`exact:${i.exact}`) ? { action: 'allow' } : ask(`보호 경로를 바꾸려 합니다: ${i.guarded} (git 내부 · 셸/도구 설정 · 자격 파일은 승인 방식과 상관없이 확인합니다)`);
   if (remembered) return { action: 'allow' };
   if (i.kind === 'write') return i.mode === 'ask' ? ask('파일을 바꿉니다') : { action: 'allow' };
   if (i.kind === 'network') return i.mode === 'ask' ? ask('외부 주소를 읽습니다') : { action: 'allow' };
   // exec
   return i.mode === 'auto' ? { action: 'allow' } : ask('명령을 실행합니다');
 }
+
+// ───────────────────────── 거부 누적 차단기 ─────────────────────────
+
+/** 한 요청에서 승인되지 않은 동작이 이만큼 이어지면(또는 모두 합쳐 이만큼이면) 도구 쓰기를 멈추고 보고하게 한다. */
+export const DENY_STREAK_LIMIT = 3;
+export const DENY_TOTAL_LIMIT = 20;
+
+export const breakerText = (streak: number, total: number): string =>
+  `승인되지 않은 동작이 ${streak >= DENY_STREAK_LIMIT ? `연속 ${streak}번` : `이번 요청에서 ${total}번`} 나왔습니다. 같은 일을 다른 방법으로 다시 시도하지 마세요. 도구를 더 쓰지 말고 다음을 보고하고 끝내세요: ① 하려던 일 ② 막힌 동작과 이유 ③ 사용자가 정해 줘야 할 것.`;
+
+/**
+ * 판정 하나를 이번 요청의 기록에 더한다. 허용되면 연속 횟수가 0으로 돌아간다.
+ * 한도에 닿으면 차단기가 올라가고(tripped), 그 요청이 끝날 때까지 내려오지 않는다 — 요청마다 상태(state.turn)가 새로 만들어지며 풀린다.
+ */
+export function noteDecision(db: Db, sessionId: string, denied: boolean): { streak: number; total: number; tripped: boolean } {
+  const s = getSession(db, sessionId);
+  const t = { ...(s.state.turn ?? {}) };
+  const streak = denied ? Number(t.deny_streak ?? 0) + 1 : 0;
+  const total = Number(t.denies ?? 0) + (denied ? 1 : 0);
+  const tripped = Boolean(t.breaker) || streak >= DENY_STREAK_LIMIT || total >= DENY_TOTAL_LIMIT;
+  if (denied || t.deny_streak) patchSession(db, sessionId, { state: { ...s.state, turn: { ...t, deny_streak: streak, denies: total, breaker: tripped } } });
+  return { streak, total, tripped };
+}
+
+export const breakerTripped = (db: Db, sessionId: string): boolean => Boolean(getSession(db, sessionId).state.turn?.breaker);

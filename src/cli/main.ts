@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { openDb, type Db, type Row } from '../core/db.ts';
 import { IrisError, fmtTime, resolveHome, defaultHome } from '../core/util.ts';
+import { readableLine, readableLog } from '../engine/logview.ts';
 import * as cfg from '../core/config.ts';
 import * as tk from '../core/tasks.ts';
 import * as sch from '../core/schedules.ts';
@@ -31,8 +32,8 @@ interface Args {
   flags: Record<string, string | boolean | string[]>;
 }
 
-const MULTI = new Set(['verify', 'protect', 'fallback', 'arg', 'user', 'env', 'image', 'file']);
-const BOOL = new Set(['json', 'help', 'force', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only']);
+const MULTI = new Set(['verify', 'protect', 'hide', 'fallback', 'arg', 'user', 'env', 'image', 'file']);
+const BOOL = new Set(['json', 'help', 'force', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw']);
 
 function parseArgs(argv: string[]): Args {
   const out: Args = { _: [], flags: {} };
@@ -89,6 +90,12 @@ function width(s: string): number {
   return w;
 }
 
+/** "12초 전", "4분 전". */
+function ago(ms: number): string {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  return s < 90 ? `${s}초 전` : s < 5400 ? `${Math.round(s / 60)}분 전` : `${(s / 3600).toFixed(1)}시간 전`;
+}
+
 function clip(s: string, max: number): string {
   s = s.replace(/\s+/g, ' ');
   if (width(s) <= max) return s;
@@ -143,10 +150,12 @@ ${bold('구성')}
   iris account add --name <이름> --runner claude|codex|agy|shell|fake [--config-dir <폴더>] [--command <셸 명령>] [--identity <실제 계정 ID>]
   iris account list | rename <계정> <새 이름> | set <계정> [...] | rm <계정> | clear <계정> [--model <m>] [--reason <사유>]
   iris profile add --name <이름> --runner <실행기> [--account <계정>] [--fallback <계정>]... [--model <모델>] [--instructions <글>|@파일] [--arg <실행기 인자>]...
-                   native 전용: [--mode plan|ask|edit|auto] [--max-turns N] [--context-window <토큰>] [--effort low|medium|high|xhigh|max]
+                   native 전용: [--mode plan|ask|edit|auto] [--context-window <토큰>] [--effort low|medium|high|xhigh|max]
+                   native · claude: [--max-turns N]   요청 하나의 모델 호출 상한(기본 native 60 · claude 200). 닿으면 정리하고 멈추며 "이어서"로 계속한다
   iris profile list | set <프로필> [...] | rm <프로필>
   iris project add --name <이름> --path <폴더> [--base <브랜치>] [--verify <명령>]... [--merge auto|approval|none]
                    [--profile <기본 작업자>] [--reviewer <리뷰어>] [--protect <glob>]... [--max-attempts N] [--max-review-rounds N] [--webhook <URL>] [--timeout-min N] [--chat-verify on|off]
+                   [--hide <경로>]...   큐 작업의 작업자·리뷰어가 읽지 못하게 숨길 경로(macOS 샌드박스). "!경로"는 숨긴 폴더 안에서 열어 둘 곳. 비우려면 --hide ""
   iris project list | set <프로젝트> [...] | rm <프로젝트>
                    상호 검토: [--description "<다른 에이전트에게 보일 한 줄 소개>"] [--reviewer <검토 프로필>] [--auto-review on|off]
   iris account usage                계정별 사용량(오늘·7일·30일), 하루 예산, 공급자가 알려 준 남은 한도
@@ -322,7 +331,7 @@ function projectInput(a: Args): cfg.ProjectInput {
   return {
     name: str(a, 'name'), path: str(a, 'path'), base_branch: str(a, 'base'), verify: list(a, 'verify'), merge_policy: str(a, 'merge'), default_profile: nullable(a, 'profile'), reviewer_profile: nullable(a, 'reviewer'),
     protected: list(a, 'protect'), max_attempts: num(a, 'max-attempts'), max_review_rounds: num(a, 'max-review-rounds'), notify_webhook: nullable(a, 'webhook'), stage_timeout_min: num(a, 'timeout-min'),
-    chat_verify: onOff(str(a, 'chat-verify'), 'chat-verify'),
+    chat_verify: onOff(str(a, 'chat-verify'), 'chat-verify'), hide_paths: list(a, 'hide'),
   };
 }
 
@@ -359,6 +368,8 @@ function projectCmd(db: Db, a: Args): void {
 function showTask(d: Row): void {
   console.log(`${bold(d.title)}  ${dim(d.id)}`);
   console.log(`상태: ${statusText(d)}  ${dim(`(${d.status_reason})`)}`);
+  const liveRun = d.runs.filter((r: Row) => r.status === 'running').at(-1);
+  if (liveRun) console.log(`${c('34', '지금:')} ${liveRun.activity ?? '(아직 출력 없음)'}  ${dim(`도구 호출 ${liveRun.steps ?? 0}번 · 마지막 활동 ${ago(liveRun.activity_at ?? liveRun.started_at)} · 따라 보기: iris task logs ${d.id} -f`)}`);
   console.log(`프로젝트: ${d.project.name}   작업자: ${d.profile?.name}   종류: ${d.kind}   시도: ${d.attempt}   리뷰 회차: ${d.review_round}`);
   if (d.branch) console.log(`브랜치: ${d.branch}  기준: ${d.project.base_branch}  head: ${d.head_sha?.slice(0, 8) ?? '-'}  반영: ${d.merged_sha ? c('32', d.merged_sha.slice(0, 8)) : '-'}`);
   if (d.wait_until) console.log(`자동 재개: ${fmtTime(d.wait_until)}`);
@@ -386,13 +397,23 @@ function showTask(d: Row): void {
   if (d.result) console.log(`\n${dim('── 작업자 보고 (자기보고 — 완료 판정의 근거 아님)')}\n${d.result.trim().slice(0, 3000)}`);
 }
 
-async function follow(path: string): Promise<void> {
+async function follow(path: string, readable = false): Promise<void> {
   let pos = 0;
+  let rest = '';
   const pump = () => {
     if (!existsSync(path)) return;
     const buf = readFileSync(path);
     if (buf.length > pos) {
-      process.stdout.write(buf.subarray(pos));
+      if (!readable) process.stdout.write(buf.subarray(pos));
+      else {
+        // 끝나지 않은 줄은 다음에 이어 붙여 읽는다.
+        const lines = (rest + buf.subarray(pos).toString('utf8')).split('\n');
+        rest = lines.pop() ?? '';
+        for (const l of lines) {
+          const r = readableLine(l);
+          if (r) console.log(r);
+        }
+      }
       pos = buf.length;
     }
   };
@@ -409,7 +430,7 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
   if (!sub || sub === 'list') {
     const rows = tk.listTasks(db, { project: str(a, 'project'), status: str(a, 'status'), open: !a.flags.all && !str(a, 'status'), limit: num(a, 'limit') });
     return out(a, rows, () => {
-      table(['ID', '상태', '프로젝트', '작업자', '제목', '사유', '갱신'], rows.map((t) => [t.id, statusText(t), t.project_name, t.profile_name, clip(t.title, 34), clip(t.status_reason, 46), fmtTime(t.updated_at).slice(5, 16)]));
+      table(['ID', '상태', '프로젝트', '작업자', '제목', '사유', '갱신'], rows.map((t) => [t.id, statusText(t), t.project_name, t.profile_name, clip(t.title, 34), clip(t.status === 'running' && t.run_activity ? `지금: ${t.run_activity} (${t.run_steps ?? 0}번째 도구 · ${ago(t.run_activity_at ?? t.updated_at)})` : t.status_reason, 60), fmtTime(t.updated_at).slice(5, 16)]));
       if (!a.flags.all && !str(a, 'status')) console.log(dim('끝난 작업까지 보려면 --all'));
     });
   }
@@ -448,8 +469,12 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
     const run = runId ? db.get('SELECT * FROM runs WHERE id = ? AND task_id = ?', runId, ref) : db.get('SELECT * FROM runs WHERE task_id = ? ORDER BY started_at DESC LIMIT 1', ref);
     if (!run) throw new IrisError('not_found', '실행 기록이 없습니다.', 404);
     if (!a.flags.follow) console.log(dim(`# ${run.id} · ${STAGE_KO[run.stage]} · ${run.status} · ${run.log_path}`));
-    if (a.flags.follow) return follow(run.log_path);
-    if (existsSync(run.log_path)) process.stdout.write(readFileSync(run.log_path));
+    // 기본은 사람이 읽을 글. CLI가 낸 원본 줄은 --raw.
+    if (a.flags.follow) return follow(run.log_path, !a.flags.raw);
+    if (existsSync(run.log_path)) {
+      if (a.flags.raw) process.stdout.write(readFileSync(run.log_path));
+      else console.log(readableLog(readFileSync(run.log_path, 'utf8')));
+    }
     return;
   }
   if (sub === 'say') {

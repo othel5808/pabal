@@ -1,6 +1,6 @@
 // Claude Code CLI를 헤드리스로 부린다. 로그인·토큰 갱신은 CLI가 단독으로 맡고 Iris는 토큰을 읽지도 저장하지도 않는다(H-08).
 import { exec } from '../exec.ts';
-import { classifyFailure, type Runner, type RunRequest, type RunResult } from './types.ts';
+import { classifyFailure, sayBrief, toolBrief, type Runner, type RunRequest, type RunResult } from './types.ts';
 
 export const claudeRunner: Runner = {
   async run(req: RunRequest): Promise<RunResult> {
@@ -25,18 +25,27 @@ export const claudeRunner: Runner = {
     let resultSeen = false;
     let isError = false;
     let cost: number | null = null;
+    let model: string | null = null;
     const texts: string[] = [];
     const errors: string[] = [];
     const r = await exec({
-      cmd: 'claude', args, cwd: req.cwd, env, stdin: req.prompt, outPath: req.logPath, timeoutMs: req.timeoutMs, signal: req.signal, onSpawn: req.onSpawn,
+      cmd: 'claude', args, sandbox: req.sandbox, cwd: req.cwd, env, stdin: req.prompt, outPath: req.logPath, timeoutMs: req.timeoutMs, signal: req.signal, onSpawn: req.onSpawn,
       onLine: (line) => {
         if (!line.startsWith('{')) return;
         try {
           const ev = JSON.parse(line);
           // CLI가 붙이는 오류 종류(authentication_failed, rate_limit 등)를 분류에 쓴다.
           if (typeof ev.error === 'string') errors.push(ev.error);
-          if (ev.type === 'assistant') {
-            for (const c of ev.message?.content ?? []) if (c.type === 'text' && c.text) texts.push(c.text);
+          if (ev.type === 'system' && ev.subtype === 'init' && typeof ev.model === 'string') {
+            model = ev.model;
+            req.onProgress?.({ model: ev.model, activity: '시작함' });
+          } else if (ev.type === 'assistant') {
+            for (const c of ev.message?.content ?? []) {
+              if (c.type === 'text' && c.text) {
+                texts.push(c.text);
+                req.onProgress?.({ activity: sayBrief(c.text) });
+              } else if (c.type === 'tool_use') req.onProgress?.({ activity: toolBrief(String(c.name), c.input), step: true });
+            }
           } else if (ev.type === 'result') {
             resultSeen = true;
             isError = Boolean(ev.is_error);
@@ -47,12 +56,12 @@ export const claudeRunner: Runner = {
       },
     });
     if (!finalText) finalText = texts.at(-1) ?? '';
-    if (r.aborted) return { ok: false, exitCode: r.code, finalText, failureClass: 'cancelled', failureDetail: '취소됨', costUsd: cost };
-    if (r.timedOut) return { ok: false, exitCode: r.code, finalText, failureClass: 'timeout', failureDetail: `제한 시간(${Math.round(req.timeoutMs / 60000)}분) 초과`, costUsd: cost };
+    if (r.aborted) return { ok: false, exitCode: r.code, finalText, failureClass: 'cancelled', failureDetail: '취소됨', costUsd: cost, model };
+    if (r.timedOut) return { ok: false, exitCode: r.code, finalText, failureClass: 'timeout', failureDetail: `제한 시간(${Math.round(req.timeoutMs / 60000)}분) 초과`, costUsd: cost, model };
     if (r.spawnError) return { ok: false, exitCode: null, finalText, failureClass: 'error', failureDetail: `claude 실행 실패: ${r.spawnError}` };
-    if (r.code === 0 && resultSeen && !isError) return { ok: true, exitCode: 0, finalText, costUsd: cost };
+    if (r.code === 0 && resultSeen && !isError) return { ok: true, exitCode: 0, finalText, costUsd: cost, model };
     const blob = `${errors.join('\n')}\n${finalText}\n${r.output.slice(-4000)}`;
     const { cls, releaseAt } = classifyFailure(blob);
-    return { ok: false, exitCode: r.code, finalText, failureClass: cls, failureDetail: (finalText || r.output.slice(-600)).trim().slice(0, 800), releaseAt, costUsd: cost };
+    return { ok: false, exitCode: r.code, finalText, failureClass: cls, failureDetail: (finalText || r.output.slice(-600)).trim().slice(0, 800), releaseAt, costUsd: cost, model };
   },
 };

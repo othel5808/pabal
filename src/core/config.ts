@@ -276,7 +276,7 @@ export function addProfile(db: Db, input: ProfileInput, actor: string): Row {
   const { accountId, fallbackIds } = checkProfileAccounts(db, input.runner, input.account, input.fallback_accounts ?? []);
   if ((input.runner === 'shell' || input.runner === 'native') && !accountId) throw new IrisError('bad_profile', `${input.runner} 실행기 프로필에는 계정(--account)이 필요합니다.`);
   if (input.runner === 'native' && !input.model) throw new IrisError('bad_profile', 'native 실행기 프로필에는 모델(--model)이 필요합니다. 예: claude-opus-5-5, qwen3.6:35b-a3b');
-  const extra = { permission_mode: input.permission_mode ?? 'ask', max_turns: input.max_turns ?? 60, context_window: input.context_window ?? null, effort: input.effort ?? null };
+  const extra = { permission_mode: input.permission_mode ?? 'ask', max_turns: input.max_turns ?? (input.runner === 'claude' ? 200 : 60), context_window: input.context_window ?? null, effort: input.effort ?? null };
   checkProfileNative(extra);
   const id = newId('prof');
   const ts = now();
@@ -363,6 +363,8 @@ export interface ProjectInput {
   stage_timeout_min?: number;
   /** 대화에서 파일을 바꾸고 끝낼 때 시스템이 검증 명령을 직접 돌릴지(기본 켜짐). */
   chat_verify?: boolean;
+  /** 큐 작업의 작업자·리뷰어가 읽지 못하게 숨길 경로. "!경로"는 숨긴 폴더 안에서 열어 둘 곳. */
+  hide_paths?: string[];
 }
 
 export function inflateProject(p: Row, mask = false): Row {
@@ -370,6 +372,7 @@ export function inflateProject(p: Row, mask = false): Row {
     ...p,
     verify: parseJson<string[]>(p.verify, []),
     protected: parseJson<string[]>(p.protected, []),
+    hide_paths: parseJson<string[]>(p.hide_paths, []),
     notify_webhook: mask ? (p.notify_webhook ? '(설정됨)' : null) : p.notify_webhook,
   };
 }
@@ -433,6 +436,7 @@ export function addProject(db: Db, input: ProjectInput, actor: string): Row {
     JSON.stringify(input.protected ? strList(input.protected, '보호 경로') : []), input.notify_webhook ?? null,
     input.stage_timeout_min !== undefined ? intIn(input.stage_timeout_min, 1, 1440, '단계 제한 시간(분)') : 60, ts, ts,
   );
+  if (input.hide_paths?.length) db.run('UPDATE projects SET hide_paths = ? WHERE id = ?', JSON.stringify(strList(input.hide_paths, '숨길 경로')), id);
   emit(db, { type: 'project.added', actor, project_id: id, message: `프로젝트 추가: ${name} (${kind}${base ? `, 기준 ${base}` : ''})`, data: {} });
   return getProject(db, id)!;
 }
@@ -466,11 +470,12 @@ export function updateProject(db: Db, ref: string, input: ProjectInput, actor: s
     next.notify_webhook = input.notify_webhook || null;
   }
   if (input.chat_verify !== undefined) next.chat_verify = input.chat_verify ? 1 : 0;
+  if (input.hide_paths !== undefined) next.hide_paths = JSON.stringify(strList(input.hide_paths, '숨길 경로'));
   const d = diff(before, next);
   if (Object.keys(d).length === 0) return inflateProject(before);
   db.run(
-    `UPDATE projects SET name=?, base_branch=?, verify=?, merge_policy=?, default_profile_id=?, reviewer_profile_id=?, max_attempts=?, max_review_rounds=?, protected=?, notify_webhook=?, stage_timeout_min=?, chat_verify=?, updated_at=? WHERE id=?`,
-    next.name, next.base_branch, next.verify, next.merge_policy, next.default_profile_id, next.reviewer_profile_id, next.max_attempts, next.max_review_rounds, next.protected, next.notify_webhook, next.stage_timeout_min, next.chat_verify, now(), before.id,
+    `UPDATE projects SET name=?, base_branch=?, verify=?, merge_policy=?, default_profile_id=?, reviewer_profile_id=?, max_attempts=?, max_review_rounds=?, protected=?, notify_webhook=?, stage_timeout_min=?, chat_verify=?, hide_paths=?, updated_at=? WHERE id=?`,
+    next.name, next.base_branch, next.verify, next.merge_policy, next.default_profile_id, next.reviewer_profile_id, next.max_attempts, next.max_review_rounds, next.protected, next.notify_webhook, next.stage_timeout_min, next.chat_verify, next.hide_paths, now(), before.id,
   );
   emit(db, { type: 'project.updated', actor, project_id: before.id, message: `프로젝트 변경: ${before.name} (${Object.keys(d).join(', ')})`, data: { changes: d } });
   return getProject(db, before.id)!;
