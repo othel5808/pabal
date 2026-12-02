@@ -610,6 +610,31 @@ const MIGRATIONS: string[] = [
   ) STRICT;
   CREATE INDEX todos_status_due ON todos(status, due_date, due_time);
   `,
+  // 11: 연결 계정(캘린더 · 메일 서버에 붙을 계정, 여러 개). 비밀값(앱 비밀번호 · 토큰)은 여기에 두지 않는다 — 열도 없다.
+  // 비밀값은 키체인(서비스 iris.connect, 계정 = 이 표의 id)에만 있다(src/connect/secrets.ts).
+  `
+  CREATE TABLE connections (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    -- naver | gmail | custom. 서버 주소를 미리 채운 출처일 뿐, 채운 뒤에는 계정마다 따로 고칠 수 있다.
+    preset TEXT NOT NULL,
+    mail INTEGER NOT NULL DEFAULT 1,
+    calendar INTEGER NOT NULL DEFAULT 1,
+    -- 보안 방식: tls(처음부터 암호화) | starttls | none(이 컴퓨터 안의 서버만)
+    imap_host TEXT, imap_port INTEGER, imap_security TEXT,
+    smtp_host TEXT, smtp_port INTEGER, smtp_security TEXT,
+    caldav_host TEXT, caldav_port INTEGER, caldav_security TEXT,
+    username TEXT,
+    -- app_password | oauth
+    auth TEXT NOT NULL DEFAULT 'app_password',
+    -- 에이전트 쓰기 권한(JSON): 동작 → auto | approve | deny
+    permissions TEXT NOT NULL DEFAULT '{}',
+    -- ok(정상) | login_required(로그인 필요) | disabled(꺼 둠)
+    status TEXT NOT NULL DEFAULT 'login_required',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+  `,
 ];
 
 function migrate(db: Db): void {

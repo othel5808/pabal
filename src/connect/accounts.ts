@@ -1,0 +1,312 @@
+// 연결 계정: 캘린더 · 메일 서버에 붙을 계정. Outlook 같은 메일 앱처럼 표준 규약(IMAP · SMTP · CalDAV) 하나로 여러 서버 · 여러 계정을 붙인다.
+// 계정은 처음부터 여러 개다(같은 서비스의 계정 여럿 포함). 설정(서버 주소 · 로그인 방식 · 쓰기 권한)은 계정마다 따로다.
+// 이 단계는 저장만 한다 — 어떤 서버에도 접속하지 않는다(접속은 뒤 단계).
+// 비밀값은 이 표에 없다. SecretStore(키체인)에만 있고, 여기서는 "있는지"만 본다. 돌려주는 값 · 이벤트 · 오류 글에 비밀값을 넣지 않는다.
+import type { Db, Row } from '../core/db.ts';
+import { IrisError, newId, now, parseJson } from '../core/util.ts';
+import { emit } from '../core/events.ts';
+import { checkSecret, type SecretStore } from './secrets.ts';
+
+export type Security = 'tls' | 'starttls' | 'none';
+export interface Server { host: string; port: number; security: Security }
+export type PresetName = 'naver' | 'gmail' | 'custom';
+export interface Preset {
+  label: string;
+  imap?: Server;
+  smtp?: Server;
+  caldav?: Server;
+  /** 이 서비스의 CalDAV가 OAuth만 받는지. */
+  caldavOAuthOnly?: boolean;
+}
+
+/**
+ * 자주 쓰는 서비스의 서버 주소. 출처는 docs/research/connect-calendar-mail.md.
+ * 출처가 "미확인"인 값은 그렇다고 적었다. 실제 서버에 붙어 확인하는 일은 뒤 단계(5 · 8)에서 한다.
+ */
+export const PRESETS: Record<PresetName, Preset> = {
+  naver: {
+    label: 'Naver',
+    // 미확인(블로그 출처, 조사 문서 3.2): imap.naver.com:993 SSL, smtp.naver.com:465 SSL 또는 587 STARTTLS. naver.com 공식 도움말은 확인하지 못했다.
+    imap: { host: 'imap.naver.com', port: 993, security: 'tls' },
+    smtp: { host: 'smtp.naver.com', port: 465, security: 'tls' },
+    // 미확인(블로그 출처, 조사 문서 3.1): 호스트 caldav.calendar.naver.com. 포트 443 · https는 조사 문서에 없고 https 기본값으로 둔 것이다. 컬렉션 경로도 미확인.
+    caldav: { host: 'caldav.calendar.naver.com', port: 443, security: 'tls' },
+  },
+  gmail: {
+    label: 'Gmail',
+    // 출처: https://developers.google.com/workspace/gmail/imap/imap-smtp (조사 문서 1.3) — imap.gmail.com:993, smtp.gmail.com:465/587.
+    imap: { host: 'imap.gmail.com', port: 993, security: 'tls' },
+    smtp: { host: 'smtp.gmail.com', port: 465, security: 'tls' },
+    // 출처: https://developers.google.com/workspace/calendar/caldav/v2/guide (조사 문서 1.2) — https://apidata.googleusercontent.com/caldav/v2/…, OAuth 2.0만 된다.
+    caldav: { host: 'apidata.googleusercontent.com', port: 443, security: 'tls' },
+    caldavOAuthOnly: true,
+  },
+  custom: { label: '직접 입력' },
+};
+export const PRESET_NAMES = Object.keys(PRESETS) as PresetName[];
+
+export type AuthMethod = 'app_password' | 'oauth';
+export const AUTH_METHODS: readonly AuthMethod[] = ['app_password', 'oauth'];
+export const AUTH_KO: Record<AuthMethod, string> = { app_password: '앱 비밀번호', oauth: 'OAuth' };
+
+export type ConnStatus = 'ok' | 'login_required' | 'disabled';
+export const STATUS_KO: Record<ConnStatus, string> = { ok: '정상', login_required: '로그인 필요', disabled: '꺼 둠' };
+
+// ── 에이전트 쓰기 권한 ──
+export type PermLevel = 'auto' | 'approve' | 'deny';
+export const PERM_LEVELS: readonly PermLevel[] = ['auto', 'approve', 'deny'];
+export const PERM_LEVEL_KO: Record<PermLevel, string> = { auto: '자동', approve: '승인', deny: '안 함' };
+/**
+ * 기본값(계획 2.4, 사용자 결정): 다른 사람에게 알림이 가지 않는 내 일정 만들기 · 고치기는 자동.
+ * 초대(참석자가 있는 일정) · 일정 지우기 · 메일 보내기 · 지우기는 승인. 메일 초안 쓰기는 승인 없이 된다.
+ */
+export const DEFAULT_PERMISSIONS = {
+  event_create: 'auto',
+  event_update: 'auto',
+  event_invite: 'approve',
+  event_delete: 'approve',
+  mail_draft: 'auto',
+  mail_send: 'approve',
+  mail_delete: 'approve',
+} as const satisfies Record<string, PermLevel>;
+export type PermAction = keyof typeof DEFAULT_PERMISSIONS;
+export type Permissions = Record<PermAction, PermLevel>;
+export const PERM_ACTIONS = Object.keys(DEFAULT_PERMISSIONS) as PermAction[];
+export const PERM_ACTION_KO: Record<PermAction, string> = {
+  event_create: '내 일정 만들기',
+  event_update: '내 일정 고치기',
+  event_invite: '초대 보내기(참석자가 있는 일정)',
+  event_delete: '일정 지우기',
+  mail_draft: '메일 초안 쓰기',
+  mail_send: '메일 보내기',
+  mail_delete: '메일 지우기',
+};
+
+const KINDS = ['imap', 'smtp', 'caldav'] as const;
+type Kind = (typeof KINDS)[number];
+const KIND_LABEL: Record<Kind, string> = { imap: 'IMAP(메일 읽기)', smtp: 'SMTP(메일 보내기)', caldav: 'CalDAV(캘린더)' };
+
+export interface ConnectionInput {
+  name: string;
+  preset: PresetName;
+  username?: string | null;
+  mail?: boolean;
+  calendar?: boolean;
+  auth?: AuthMethod;
+  imap_host?: string | null; imap_port?: number | null; imap_security?: Security | null;
+  smtp_host?: string | null; smtp_port?: number | null; smtp_security?: Security | null;
+  caldav_host?: string | null; caldav_port?: number | null; caldav_security?: Security | null;
+  /** 기본값에서 바꿀 것만. */
+  permissions?: Partial<Permissions>;
+}
+
+export interface ConnectionPatch extends Partial<Omit<ConnectionInput, 'permissions' | 'preset'>> {
+  /** 바꿀 것만, 또는 'default'(기본값으로 되돌림). */
+  permissions?: Partial<Permissions> | 'default';
+  /** false면 꺼 둠, true면 다시 켬. */
+  enabled?: boolean;
+}
+
+/** 비밀값을 실어 보내는 실수를 거부한다(비밀값은 따로 넣는 경로로만). */
+const SECRET_KEYS = ['secret', 'password', 'app_password', 'token', 'refresh_token', 'access_token'];
+function noSecretFields(input: object): void {
+  const k = Object.keys(input).find((x) => SECRET_KEYS.includes(x));
+  if (k) throw new IrisError('secret_not_here', `비밀값(${k})은 계정 정보와 함께 받지 않습니다. 따로 넣으세요: iris connect secret <이름> 또는 PUT /api/connections/<id>/secret`);
+}
+
+function cleanName(raw: unknown): string {
+  const name = String(raw ?? '').trim();
+  if (!name) throw new IrisError('bad_connection', '연결 계정의 이름(표시 이름)을 주세요.');
+  if (/[\r\n]/.test(name)) throw new IrisError('bad_connection', '이름은 한 줄이어야 합니다.');
+  if (name.length > 60) throw new IrisError('bad_connection', '이름은 60자까지입니다.');
+  if (/^cn_/.test(name)) throw new IrisError('bad_connection', '이름은 cn_ 로 시작할 수 없습니다(ID와 헷갈린다).');
+  return name;
+}
+
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1']);
+
+function cleanHost(raw: unknown, kind: Kind): string | null {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+  const h = String(raw).trim().toLowerCase();
+  if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,62})(?:\.[a-z0-9-]{1,63})*|\[?::1\]?)$/.test(h)) throw new IrisError('bad_connection', `${KIND_LABEL[kind]} 서버 주소는 호스트 이름만 적습니다(예: imap.example.com, "https://"나 경로 없이).`);
+  return h === '[::1]' ? '::1' : h;
+}
+
+function cleanPort(raw: unknown, kind: Kind): number | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const p = Number(raw);
+  if (!Number.isInteger(p) || p < 1 || p > 65535) throw new IrisError('bad_connection', `${KIND_LABEL[kind]} 포트는 1~65535 사이의 정수입니다.`);
+  return p;
+}
+
+function cleanSecurity(raw: unknown, kind: Kind): Security | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const s = String(raw);
+  const allowed: Security[] = kind === 'caldav' ? ['tls', 'none'] : ['tls', 'starttls', 'none'];
+  if (!allowed.includes(s as Security)) throw new IrisError('bad_connection', `${KIND_LABEL[kind]} 보안 방식은 ${allowed.join(' | ')} 중 하나입니다.`);
+  return s as Security;
+}
+
+function cleanPermissions(base: Permissions, p: unknown): Permissions {
+  if (p === undefined || p === null) return base;
+  if (p === 'default') return { ...DEFAULT_PERMISSIONS };
+  if (typeof p !== 'object' || Array.isArray(p)) throw new IrisError('bad_connection', '쓰기 권한은 {동작: 수준} 꼴입니다.');
+  const out = { ...base };
+  for (const [k, v] of Object.entries(p as Row)) {
+    if (!PERM_ACTIONS.includes(k as PermAction)) throw new IrisError('bad_connection', `모르는 권한 동작입니다: ${k} (${PERM_ACTIONS.join(' · ')})`);
+    if (!PERM_LEVELS.includes(v as PermLevel)) throw new IrisError('bad_connection', `${k} 의 수준은 auto | approve | deny 중 하나입니다.`);
+    out[k as PermAction] = v as PermLevel;
+  }
+  return out;
+}
+
+/** 포트를 안 적었을 때의 표준 포트(규약 기본값: IMAP 993/143, SMTP 465/587, HTTPS 443 · HTTP 80). */
+const STD_PORT: Record<Kind, Partial<Record<Security, number>>> = {
+  imap: { tls: 993, starttls: 143, none: 143 },
+  smtp: { tls: 465, starttls: 587, none: 587 },
+  caldav: { tls: 443, none: 80 },
+};
+
+type Fields = Record<`${Kind}_${'host' | 'port' | 'security'}`, any> & { mail: boolean; calendar: boolean; auth: AuthMethod; preset: PresetName };
+
+/** 켠 기능에 필요한 서버가 다 있는지, 보안 방식이 맞는지. */
+function validate(f: Fields): void {
+  if (!f.mail && !f.calendar) throw new IrisError('bad_connection', '메일과 캘린더 중 하나는 켜야 합니다(--mail on 또는 --calendar on).');
+  const need: Kind[] = [...(f.mail ? (['imap', 'smtp'] as Kind[]) : []), ...(f.calendar ? (['caldav'] as Kind[]) : [])];
+  for (const k of need) {
+    if (!f[`${k}_host`]) throw new IrisError('bad_connection', `${KIND_LABEL[k]} 서버 주소가 필요합니다(--${k} <호스트>[:<포트>]).`);
+    if (!f[`${k}_port`]) throw new IrisError('bad_connection', `${KIND_LABEL[k]} 포트가 필요합니다(--${k}-port <포트>).`);
+    if (!f[`${k}_security`]) throw new IrisError('bad_connection', `${KIND_LABEL[k]} 보안 방식이 필요합니다(--${k}-security tls|starttls|none).`);
+  }
+  for (const k of KINDS) {
+    if (f[`${k}_security`] === 'none' && f[`${k}_host`] && !LOOPBACK.has(f[`${k}_host`]))
+      throw new IrisError('bad_connection', `${KIND_LABEL[k]}: 암호화하지 않는 연결(none)은 이 컴퓨터 안의 서버(127.0.0.1 · localhost)에만 쓸 수 있습니다. 비밀번호가 그대로 흘러갑니다.`);
+  }
+  if (!AUTH_METHODS.includes(f.auth)) throw new IrisError('bad_connection', `로그인 방식은 ${AUTH_METHODS.join(' | ')} 중 하나입니다.`);
+  if (f.calendar && f.auth !== 'oauth' && PRESETS[f.preset]?.caldavOAuthOnly)
+    throw new IrisError('bad_connection', `${PRESETS[f.preset].label} 캘린더(CalDAV)는 OAuth로만 로그인됩니다. --auth oauth 로 하거나 --calendar off 로 두세요(OAuth 로그인은 뒤 단계에서 됩니다).`);
+}
+
+/** DB 행 → 밖에 보일 모양. 비밀값은 없고, 있는지(has_secret)만 붙는다. */
+function view(r: Row, store: SecretStore): Row {
+  return {
+    id: r.id, name: r.name, preset: r.preset,
+    mail: Boolean(r.mail), calendar: Boolean(r.calendar),
+    imap_host: r.imap_host, imap_port: r.imap_port, imap_security: r.imap_security,
+    smtp_host: r.smtp_host, smtp_port: r.smtp_port, smtp_security: r.smtp_security,
+    caldav_host: r.caldav_host, caldav_port: r.caldav_port, caldav_security: r.caldav_security,
+    username: r.username, auth: r.auth,
+    permissions: { ...DEFAULT_PERMISSIONS, ...parseJson<Row>(r.permissions, {}) },
+    status: r.status, has_secret: store.has(r.id),
+    created_at: r.created_at, updated_at: r.updated_at,
+  };
+}
+
+function rowOf(db: Db, ref: string): Row {
+  const r = db.get('SELECT * FROM connections WHERE id = ?', ref) ?? db.get('SELECT * FROM connections WHERE name = ?', String(ref).trim());
+  if (!r) throw new IrisError('not_found', `연결 계정을 찾을 수 없습니다: ${ref}`, 404);
+  return r;
+}
+
+function nameTaken(db: Db, name: string, except: string | null): boolean {
+  return Boolean(db.get('SELECT 1 FROM connections WHERE name = ? AND id IS NOT ?', name, except));
+}
+
+export function getConnection(db: Db, store: SecretStore, ref: string): Row {
+  return view(rowOf(db, ref), store);
+}
+
+export function listConnections(db: Db, store: SecretStore): Row[] {
+  return db.all('SELECT * FROM connections ORDER BY name COLLATE NOCASE, created_at').map((r) => view(r, store));
+}
+
+export function addConnection(db: Db, store: SecretStore, input: ConnectionInput, actor: string, at = now()): Row {
+  noSecretFields(input);
+  const name = cleanName(input.name);
+  const preset = PRESETS[input.preset as PresetName] ? (input.preset as PresetName) : null;
+  if (!preset) throw new IrisError('bad_connection', `서비스 미리 설정은 ${PRESET_NAMES.join(' | ')} 중 하나입니다: ${input.preset}`);
+  if (nameTaken(db, name, null)) throw new IrisError('name_taken', `이미 있는 이름입니다: ${name}`, 409);
+  const p = PRESETS[preset];
+  const auth = (input.auth ?? 'app_password') as AuthMethod;
+  // Gmail처럼 CalDAV가 OAuth만 받는 곳은, 앱 비밀번호로 만들 때 캘린더를 기본으로 끈다.
+  const calendar = input.calendar ?? !(p.caldavOAuthOnly && auth !== 'oauth');
+  const f = { preset, auth, mail: input.mail ?? true, calendar } as Fields;
+  for (const k of KINDS) {
+    const host = cleanHost((input as Row)[`${k}_host`], k);
+    f[`${k}_host`] = host ?? p[k]?.host ?? null;
+    f[`${k}_port`] = cleanPort((input as Row)[`${k}_port`], k) ?? p[k]?.port ?? null;
+    f[`${k}_security`] = cleanSecurity((input as Row)[`${k}_security`], k) ?? p[k]?.security ?? (f[`${k}_host`] ? 'tls' : null);
+    if (f[`${k}_host`] && !f[`${k}_port`]) f[`${k}_port`] = STD_PORT[k][f[`${k}_security`] as Security] ?? null;
+  }
+  validate(f);
+  const perms = cleanPermissions({ ...DEFAULT_PERMISSIONS }, input.permissions);
+  const username = input.username == null ? null : String(input.username).trim() || null;
+  const id = newId('cn');
+  db.run(
+    `INSERT INTO connections (id, name, preset, mail, calendar, imap_host, imap_port, imap_security, smtp_host, smtp_port, smtp_security, caldav_host, caldav_port, caldav_security, username, auth, permissions, status, created_at, updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    id, name, preset, f.mail ? 1 : 0, f.calendar ? 1 : 0,
+    f.imap_host, f.imap_port, f.imap_security, f.smtp_host, f.smtp_port, f.smtp_security, f.caldav_host, f.caldav_port, f.caldav_security,
+    username, auth, JSON.stringify(perms), store.has(id) ? 'ok' : 'login_required', at, at,
+  );
+  emit(db, { type: 'connect.added', actor, message: `연결 계정 추가: ${name} (${p.label})`, data: { connection_id: id } });
+  return getConnection(db, store, id);
+}
+
+export function updateConnection(db: Db, store: SecretStore, ref: string, patch: ConnectionPatch, actor: string, at = now()): Row {
+  noSecretFields(patch);
+  const r = rowOf(db, ref);
+  const f = { preset: r.preset, auth: patch.auth ?? r.auth, mail: patch.mail ?? Boolean(r.mail), calendar: patch.calendar ?? Boolean(r.calendar) } as Fields;
+  for (const k of KINDS) {
+    const pr = patch as Row;
+    f[`${k}_host`] = pr[`${k}_host`] !== undefined ? cleanHost(pr[`${k}_host`], k) : r[`${k}_host`];
+    f[`${k}_port`] = pr[`${k}_port`] !== undefined ? cleanPort(pr[`${k}_port`], k) : r[`${k}_port`];
+    f[`${k}_security`] = pr[`${k}_security`] !== undefined ? cleanSecurity(pr[`${k}_security`], k) : r[`${k}_security`];
+    // 새로 적은 호스트에 보안 방식이 없으면 tls.
+    if (f[`${k}_host`] && !f[`${k}_security`]) f[`${k}_security`] = 'tls';
+    if (f[`${k}_host`] && !f[`${k}_port`]) f[`${k}_port`] = STD_PORT[k][f[`${k}_security`] as Security] ?? null;
+  }
+  validate(f);
+  const name = patch.name !== undefined ? cleanName(patch.name) : r.name;
+  if (name !== r.name && nameTaken(db, name, r.id)) throw new IrisError('name_taken', `이미 있는 이름입니다: ${name}`, 409);
+  const perms = cleanPermissions({ ...DEFAULT_PERMISSIONS, ...parseJson<Row>(r.permissions, {}) } as Permissions, patch.permissions);
+  const username = patch.username === undefined ? r.username : patch.username === null ? null : String(patch.username).trim() || null;
+  let status: ConnStatus = r.status;
+  if (patch.enabled === false) status = 'disabled';
+  else if (patch.enabled === true && status === 'disabled') status = store.has(r.id) ? 'ok' : 'login_required';
+  db.run(
+    `UPDATE connections SET name = ?, mail = ?, calendar = ?, imap_host = ?, imap_port = ?, imap_security = ?, smtp_host = ?, smtp_port = ?, smtp_security = ?,
+       caldav_host = ?, caldav_port = ?, caldav_security = ?, username = ?, auth = ?, permissions = ?, status = ?, updated_at = ? WHERE id = ?`,
+    name, f.mail ? 1 : 0, f.calendar ? 1 : 0, f.imap_host, f.imap_port, f.imap_security, f.smtp_host, f.smtp_port, f.smtp_security,
+    f.caldav_host, f.caldav_port, f.caldav_security, username, f.auth, JSON.stringify(perms), status, at, r.id,
+  );
+  emit(db, { type: 'connect.updated', actor, message: `연결 계정 고침: ${name}${name !== r.name ? ` (이전 이름 ${r.name})` : ''}`, data: { connection_id: r.id } });
+  return getConnection(db, store, r.id);
+}
+
+/** 계정을 지운다. 보관소(키체인)의 비밀값을 먼저 지우고, 그게 실패하면 계정도 남겨 둔다(고아 항목이 남지 않게). */
+export function removeConnection(db: Db, store: SecretStore, ref: string, actor: string): void {
+  const r = rowOf(db, ref);
+  store.delete(r.id);
+  db.run('DELETE FROM connections WHERE id = ?', r.id);
+  emit(db, { type: 'connect.removed', actor, message: `연결 계정 지움: ${r.name}`, data: { connection_id: r.id } });
+}
+
+/** 비밀값을 보관소에 넣는다. 꺼 두지 않았으면 상태가 "정상"이 된다(실제 로그인 확인은 접속하는 뒤 단계의 일). */
+export function setConnectionSecret(db: Db, store: SecretStore, ref: string, secret: unknown, actor: string, at = now()): Row {
+  const r = rowOf(db, ref);
+  store.set(r.id, checkSecret(secret));
+  db.run('UPDATE connections SET status = ?, updated_at = ? WHERE id = ?', r.status === 'disabled' ? 'disabled' : 'ok', at, r.id);
+  emit(db, { type: 'connect.secret_set', actor, message: `연결 계정 비밀값 넣음: ${r.name}`, data: { connection_id: r.id } });
+  return getConnection(db, store, r.id);
+}
+
+export function clearConnectionSecret(db: Db, store: SecretStore, ref: string, actor: string, at = now()): Row {
+  const r = rowOf(db, ref);
+  const had = store.delete(r.id);
+  db.run('UPDATE connections SET status = ?, updated_at = ? WHERE id = ?', r.status === 'disabled' ? 'disabled' : 'login_required', at, r.id);
+  if (had) emit(db, { type: 'connect.secret_removed', actor, message: `연결 계정 비밀값 지움: ${r.name}`, data: { connection_id: r.id } });
+  return getConnection(db, store, r.id);
+}
+
+export const serverText = (c: Row, k: Kind): string | null => (c[`${k}_host`] ? `${c[`${k}_host`]}:${c[`${k}_port`]} (${c[`${k}_security`]})` : null);

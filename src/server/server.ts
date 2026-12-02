@@ -12,6 +12,8 @@ import * as cfg from '../core/config.ts';
 import * as tk from '../core/tasks.ts';
 import * as sch from '../core/schedules.ts';
 import * as td from '../core/todos.ts';
+import * as cn from '../connect/accounts.ts';
+import { defaultSecretStore, type SecretStore } from '../connect/secrets.ts';
 import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
 import { diffText, diffStat, revParse } from '../engine/git.ts';
 import * as ss from '../core/sessions.ts';
@@ -38,6 +40,8 @@ export interface ServerOptions {
   webDir?: string;
   /** Discord 연결 상태(연결을 가진 쪽이 넘겨 준다). */
   discordStatus?: () => Row | null;
+  /** 연결 계정의 비밀값 보관소. 없으면 운영 키체인(시험에서는 메모리). */
+  secrets?: SecretStore;
 }
 
 const MIME: Record<string, string> = {
@@ -327,6 +331,15 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     return td.editTodo(db, params[0]!, p, ACTOR);
   });
   route('POST', '/api/todos/:id/status', ({ params, body }) => td.setTodoStatus(db, params[0]!, String(body.status ?? '') as td.TodoStatus, ACTOR));
+  // 연결 계정(캘린더 · 메일 서버). 비밀값은 넣기(PUT)와 지우기만 된다 — 읽어 주는 경로는 없다.
+  const secrets = opts.secrets ?? defaultSecretStore();
+  route('GET', '/api/connections', () => cn.listConnections(db, secrets));
+  route('POST', '/api/connections', ({ body }) => cn.addConnection(db, secrets, body as cn.ConnectionInput, ACTOR));
+  route('GET', '/api/connections/:id', ({ params }) => cn.getConnection(db, secrets, params[0]!));
+  route('PATCH', '/api/connections/:id', ({ params, body }) => cn.updateConnection(db, secrets, params[0]!, body as cn.ConnectionPatch, ACTOR));
+  route('DELETE', '/api/connections/:id', ({ params }) => (cn.removeConnection(db, secrets, params[0]!, ACTOR), { ok: true }));
+  route('PUT', '/api/connections/:id/secret', ({ params, body }) => cn.setConnectionSecret(db, secrets, params[0]!, body.secret, ACTOR));
+  route('DELETE', '/api/connections/:id/secret', ({ params }) => cn.clearConnectionSecret(db, secrets, params[0]!, ACTOR));
   route('GET', '/api/events', ({ query }) => listEvents(db, { after: query.has('after') ? Number(query.get('after')) : undefined, task_id: query.get('task') ?? undefined, limit: Number(query.get('limit') ?? 200), newestFirst: query.get('order') !== 'asc' }));
 
   function authorized(req: IncomingMessage): boolean {

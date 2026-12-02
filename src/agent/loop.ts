@@ -311,7 +311,7 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
     // 이 대화에 붙인 파일은 데이터 홈 안에 있지만 읽게 둔다(사용자가 보라고 준 파일이다).
     if (cls.kind === 'read' && cls.outside && insideUploads(db.home, s.id, cls.outside)) cls.outside = undefined;
     const exact = `${use.name}:${JSON.stringify(use.input)}`;
-    let d = decide({ mode: effectiveMode(db, s), unattended: Boolean(s.unattended), tool: use.name, kind: cls.kind, outside: cls.outside, touchesHome: Boolean(cls.outside && insideHome(ctx, cls.outside)), allow: s.state.allow ?? [], exact, guarded: cls.guarded });
+    let d = decide({ mode: effectiveMode(db, s), unattended: Boolean(s.unattended), tool: use.name, kind: cls.kind, outside: cls.outside, touchesHome: Boolean(cls.outside && insideHome(ctx, cls.outside)), allow: s.state.allow ?? [], exact, guarded: cls.guarded, blocked: cls.blocked });
     // 거부가 이어져 차단기가 올라간 뒤에는 이 요청에서 더 묻지 않는다.
     if (d.action === 'ask' && breakerTripped(db, sessionId)) d = { action: 'deny', reason: `${d.reason} — 앞선 거부가 이어져 이번 요청에서는 더 묻지 않습니다.` };
     if (d.action === 'ask') {

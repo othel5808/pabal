@@ -50,7 +50,7 @@ export interface ToolContext {
 export interface Tool {
   spec: ToolSpec;
   /** 이 호출이 어떤 종류의 동작인지, 그리고 작업 폴더 밖 경로를 건드리는지. */
-  classify(input: Row, ctx: ToolContext): { kind: ActionKind; outside?: string; summary: string; guarded?: string };
+  classify(input: Row, ctx: ToolContext): { kind: ActionKind; outside?: string; summary: string; guarded?: string; blocked?: string };
   run(input: Row, ctx: ToolContext): Promise<string>;
 }
 
@@ -125,6 +125,31 @@ export function commandGuard(command: string): string | null {
   const m = GUARD_WRITE.exec(c);
   if (!m) return null;
   return ENV_SAMPLE.test(m[1]!.split('/').at(-1)!) ? null : m[1]!;
+}
+
+// ───────────────────────── 키체인 읽기 차단 ─────────────────────────
+// 연결 계정의 비밀값은 macOS 키체인(서비스 iris.connect)에 있다(src/connect/secrets.ts). security CLI로 만든 항목은 같은 사용자의
+// 프로세스가 security로 묻지 않고 읽을 수 있어서, 에이전트 셸에서 키체인을 읽는 security 명령은 승인 방식과 상관없이 거부한다.
+// 글자 모양으로만 알아보는 약한 장치다: 따옴표로 쪼개 쓰기, 변수 · eval, 다른 언어로 키체인 API 부르기 등은 놓친다.
+
+const KEYCHAIN_SUBS = new Set(['find-generic-password', 'find-internet-password', 'dump-keychain']);
+const SECURITY_WORD = /(?:^|[\s;&|(`'"=])(?:[\w.~-]*\/)*security(?=$|[\s"'`)])/g;
+
+/** 키체인을 읽는 security 명령 모양이면 그 모양(예: "security find-generic-password")을, 아니면 null. /usr/bin/security 경로로 부르는 것도 본다. */
+export function keychainRead(command: string): string | null {
+  for (const m of command.matchAll(SECURITY_WORD)) {
+    const rest = command.slice(m.index! + m[0].length).split(/[;&|\n)]/)[0]!;
+    for (const tok of rest.split(/[\s"'`]+/).filter(Boolean)) {
+      if (tok.startsWith('-')) {
+        // -i: 대화형(표준 입력으로 아무 명령이나 받는다), -p: 프롬프트를 정하며 -i를 뜻한다.
+        if (/^-[a-z]*[ip][a-z]*$/.test(tok)) return 'security -i(대화형)';
+        continue;
+      }
+      if (KEYCHAIN_SUBS.has(tok)) return `security ${tok}`;
+      break;
+    }
+  }
+  return null;
 }
 
 // ───────────────────────── 셸 명령 분류 ─────────────────────────
@@ -377,7 +402,7 @@ const bash: Tool = {
     input_schema: { type: 'object', properties: { command: { type: 'string' }, timeout_sec: { type: 'integer' } }, required: ['command'] },
   },
   classify(input) {
-    return { kind: classifyCommand(str(input.command)), guarded: commandGuard(str(input.command)) ?? undefined, summary: `$ ${str(input.command).replace(/\s+/g, ' ').slice(0, 200)}` };
+    return { kind: classifyCommand(str(input.command)), guarded: commandGuard(str(input.command)) ?? undefined, blocked: keychainRead(str(input.command)) ?? undefined, summary: `$ ${str(input.command).replace(/\s+/g, ' ').slice(0, 200)}` };
   },
   async run(input, ctx) {
     const timeoutMs = Math.min(Math.max(Number(input.timeout_sec) || 120, 1), 600) * 1000;

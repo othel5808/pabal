@@ -17,7 +17,7 @@ import { addInbox } from '../core/tasks.ts';
 import { recordToolCall } from '../core/usage.ts';
 import { appVersion } from '../core/settings.ts';
 import { allowKey, breakerText, breakerTripped, decide, noteDecision } from './permissions.ts';
-import { classifyCommand, commandGuard, insideHome, protectedPath, resolvePath, type ActionKind } from './tools.ts';
+import { classifyCommand, commandGuard, keychainRead, insideHome, protectedPath, resolvePath, type ActionKind } from './tools.ts';
 import { ALL_TOOLS } from './toolset.ts';
 import { effectiveMode, requestHandoff } from '../core/handoff.ts';
 import { requestMail } from '../gateway/mailbox.ts';
@@ -36,7 +36,7 @@ const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead', 'TodoW
 const NET_TOOLS = new Set(['WebFetch', 'WebSearch']);
 
 /** Claude Code의 도구 호출을 Iris의 동작 종류로 옮긴다. 모르는 도구는 "실행"으로 본다(조심스러운 쪽). */
-export interface CliToolClass { kind: ActionKind; outside?: string; summary: string; guarded?: string }
+export interface CliToolClass { kind: ActionKind; outside?: string; summary: string; guarded?: string; blocked?: string }
 
 export function classifyCliTool(tool: string, input: Row, cwd: string): CliToolClass {
   const path = String(input.file_path ?? input.notebook_path ?? input.path ?? '');
@@ -45,7 +45,7 @@ export function classifyCliTool(tool: string, input: Row, cwd: string): CliToolC
   const guarded = where && !where.outside ? protectedPath(cwd, where.abs) ?? undefined : undefined;
   // 하네스 자신의 도구(할 일 목록 등)는 파일이나 바깥을 건드리지 않는다.
   if (tool.startsWith('mcp__iris__')) return { kind: 'read', summary: tool.slice('mcp__iris__'.length) };
-  if (tool === 'Bash') return { kind: classifyCommand(String(input.command ?? '')), guarded: commandGuard(String(input.command ?? '')) ?? undefined, summary: `$ ${String(input.command ?? '').replace(/\s+/g, ' ').slice(0, 200)}` };
+  if (tool === 'Bash') return { kind: classifyCommand(String(input.command ?? '')), guarded: commandGuard(String(input.command ?? '')) ?? undefined, blocked: keychainRead(String(input.command ?? '')) ?? undefined, summary: `$ ${String(input.command ?? '').replace(/\s+/g, ' ').slice(0, 200)}` };
   if (WRITE_TOOLS.has(tool)) return { kind: 'write', outside, guarded, summary: `${tool === 'Write' ? '쓰기' : '고치기'} ${path}` };
   if (READ_TOOLS.has(tool)) return { kind: 'read', outside, summary: `${tool} ${path}`.trim() };
   if (NET_TOOLS.has(tool)) return { kind: 'network', summary: `${tool} ${String(input.url ?? input.query ?? '').slice(0, 200)}` };
@@ -71,7 +71,7 @@ export function classifyAcpTool(call: Row, cwd: string): CliToolClass & { tool: 
   if (tool.startsWith(ACP_IRIS)) return { tool, input, kind: 'read', summary: tool.slice(ACP_IRIS.length) };
   if (kind === 'execute') {
     const cmd = String(input.CommandLine ?? input.command ?? call.title ?? '');
-    return { tool, input, kind: classifyCommand(cmd), guarded: commandGuard(cmd) ?? undefined, summary: `$ ${cmd.replace(/\s+/g, ' ').slice(0, 200)}` };
+    return { tool, input, kind: classifyCommand(cmd), guarded: commandGuard(cmd) ?? undefined, blocked: keychainRead(cmd) ?? undefined, summary: `$ ${cmd.replace(/\s+/g, ' ').slice(0, 200)}` };
   }
   if (kind === 'edit' || kind === 'delete' || kind === 'move') return { tool, input, kind: 'write', outside, guarded: where && !where.outside ? protectedPath(cwd, where.abs) ?? undefined : undefined, summary: `${kind === 'edit' ? '쓰기' : kind === 'delete' ? '지우기' : '옮기기'} ${path}` };
   if (kind === 'read' || kind === 'search' || kind === 'think') return { tool, input, kind: 'read', outside, summary: `${tool} ${path}`.trim() };
@@ -97,7 +97,7 @@ export async function decideCliTool(db: Db, sessionId: string, tool: string, inp
   // 큰 입력은 되돌려 보내지 않는다(되돌려 보낸 값이 한도를 넘으면 CLI가 결과를 버린다).
   const allow = (): CliDecision => (JSON.stringify(input).length < 20_000 ? { behavior: 'allow', updatedInput: input } : { behavior: 'allow' });
   const record = (outcome: 'ok' | 'denied') => recordToolCall(db, { session_id: sessionId, project_id: s.project_id, profile_id: s.profile_id, tool: `cli:${tool}`, kind: cls.kind, outcome, duration_ms: now() - started });
-  const d = decide({ mode: effectiveMode(db, s), unattended: Boolean(s.unattended), tool, kind: cls.kind, outside: cls.outside, touchesHome: Boolean(cls.outside && insideHome({ home: db.home, cwd: s.cwd }, cls.outside)), allow: s.state.allow ?? [], exact, guarded: cls.guarded });
+  const d = decide({ mode: effectiveMode(db, s), unattended: Boolean(s.unattended), tool, kind: cls.kind, outside: cls.outside, touchesHome: Boolean(cls.outside && insideHome({ home: db.home, cwd: s.cwd }, cls.outside)), allow: s.state.allow ?? [], exact, guarded: cls.guarded, blocked: cls.blocked });
   if (d.action === 'allow') {
     record('ok');
     noteDecision(db, sessionId, false);

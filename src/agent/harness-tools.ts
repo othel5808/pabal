@@ -1,7 +1,7 @@
 // 하네스 기능을 모델이 쓰는 통로: 진행 단계 목록(todo) · 사용자의 할 일(user_todo) · 과거 대화 검색 · 백그라운드 실행 · 상호 검토 · 큐에 올리기 · 스킬.
 // 도구는 얇다. 실제 동작은 루프가 넣어 주는 hooks(세션·DB를 아는 쪽)에 있다.
 import type { Row } from '../core/db.ts';
-import { capResult, classifyCommand, commandGuard, type Tool } from './tools.ts';
+import { capResult, classifyCommand, commandGuard, keychainRead, type Tool } from './tools.ts';
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 
@@ -81,7 +81,7 @@ const processTool: Tool = {
     const a = str(input.action);
     if (a === 'start') {
       const k = classifyCommand(str(input.command));
-      return { kind: k === 'read' ? 'exec' : k, guarded: commandGuard(str(input.command)) ?? undefined, summary: `백그라운드 실행 $ ${str(input.command).replace(/\s+/g, ' ').slice(0, 160)}` };
+      return { kind: k === 'read' ? 'exec' : k, guarded: commandGuard(str(input.command)) ?? undefined, blocked: keychainRead(str(input.command)) ?? undefined, summary: `백그라운드 실행 $ ${str(input.command).replace(/\s+/g, ' ').slice(0, 160)}` };
     }
     if (a === 'stop') return { kind: 'exec', summary: `백그라운드 중지 ${str(input.id)}` };
     return { kind: 'read', summary: `백그라운드 상태 ${str(input.id) || '(목록)'}` };

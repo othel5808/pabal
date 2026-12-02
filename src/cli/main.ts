@@ -20,6 +20,7 @@ import { listSessions, sessionDetail, cancelTurns, deleteSession } from '../core
 import { skillCmd, usageCmd, lessonCmd, discordCmd, onOff, type Cli } from './extra.ts';
 import { mcpCmd, serviceCmd, mailboxCmd } from './more.ts';
 import { todoCmd } from './todo.ts';
+import { connectCmd } from './connect.ts';
 import { startMailbox } from '../gateway/mailbox.ts';
 import { startOsNotifier } from '../core/osnotify.ts';
 import { closeMcp } from '../agent/mcp.ts';
@@ -33,8 +34,8 @@ interface Args {
   flags: Record<string, string | boolean | string[]>;
 }
 
-const MULTI = new Set(['verify', 'protect', 'hide', 'fallback', 'arg', 'user', 'env', 'image', 'file']);
-const BOOL = new Set(['json', 'help', 'force', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw']);
+const MULTI = new Set(['verify', 'protect', 'hide', 'fallback', 'arg', 'user', 'env', 'image', 'file', 'perm']);
+const BOOL = new Set(['json', 'help', 'force', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear']);
 
 function parseArgs(argv: string[]): Args {
   const out: Args = { _: [], flags: {} };
@@ -190,6 +191,14 @@ ${bold('할 일')} (내가 직접 할 일을 적어 두는 곳 — 적기만 하
   iris todo add "<제목>" [--due <날짜|날짜 시각>] [--note <글>]     기한 예: 2026-12-03 · "2026-12-03 14:30" · 내일 · "내일 9:00"
   iris todo list [--all] [--due today|week]      기한이 가까운 순, 지난 것은 표시. today · week는 밀린 것 포함
   iris todo show <id> | edit <id> [--title <글>] [--note <글>] [--due <기한>|none] | done <id> | reopen <id> | drop <id>
+
+${bold('연결 계정')} (캘린더 · 메일 서버에 붙을 계정, 여러 개 — IMAP · SMTP · CalDAV. 지금은 저장만 하고 접속하지 않는다)
+  iris connect add --name <이름> --preset naver|gmail|custom [--user <아이디>] [--mail on|off] [--calendar on|off] [--auth app-password|oauth]
+                   [--imap <호스트>[:<포트>]] [--imap-port N] [--imap-security tls|starttls|none]   (--smtp · --caldav 도 같다. caldav는 tls|none)
+                   [--perm <동작>=auto|approve|deny]...   동작: event_create · event_update · event_invite · event_delete · mail_draft · mail_send · mail_delete
+  iris connect list | show <이름> | rm <이름>(키체인의 비밀값도 지움)
+  iris connect set <이름> [--name <새 이름>] [--enabled on|off] [--perm default] [add와 같은 옵션…]
+  iris connect secret <이름> [--clear]   비밀값(앱 비밀번호)을 화면에 보이지 않게 받아 키체인에 넣는다. 인자로는 받지 않는다(터미널이 아니면 표준 입력 한 줄)
 
 ${bold('작업')}
   iris task add --project <프로젝트> "<제목>" [--body <글>|@파일] [--profile <프로필>] [--kind change|report] [--key <멱등키>] [--model <m>] [--priority N] [--fixes-baseline]
@@ -801,6 +810,7 @@ export async function main(argv: string[]): Promise<void> {
       else if (cmd === 'task' || cmd === 'tasks') await taskCmd(db, a);
       else if (cmd === 'inbox') inboxCmd(db, a);
       else if (cmd === 'todo' || cmd === 'todos') todoCmd(db, cli(a));
+      else if (cmd === 'connect') await connectCmd(db, cli(a));
       else if (cmd === 'chat') await chatCmd(db, { profile: str(a, 'profile'), project: str(a, 'project'), resume: str(a, 'resume'), mode: str(a, 'mode'), message: a._.slice(1).join(' ') || undefined, images: [...(list(a, 'image') ?? []), ...(list(a, 'file') ?? [])] });
       else if (cmd === 'mcp') await mcpCmd(db, cli(a));
       else if (cmd === 'service') serviceCmd(db, cli(a));

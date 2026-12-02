@@ -51,6 +51,25 @@ exec "${realGit}" "$@"
   const gitPath = join(dir, 'git');
   writeFileSync(gitPath, gitScript);
   chmodSync(gitPath, 0o755);
+
+  // security 대리 스크립트: 키체인을 읽는 하위 명령과 대화형(-i · -p)만 막는다. 연결 계정의 비밀값이 키체인에 있다(src/connect/secrets.ts).
+  // /usr/bin/security를 경로로 직접 부르면 이 스크립트를 지나지 않는다 — 그 모양은 에이전트 도구의 판정(agent/tools.ts keychainRead)이 막는다.
+  const realSecurity = findOnPath('security', dir);
+  const securityScript = `#!/bin/sh
+# iris가 만든 파일. 작업자가 키체인의 비밀값을 읽지 못하게 한다.
+for a in "$@"; do
+  case "$a" in
+    -*i*|-*p*) echo "iris: security 대화형(-i)은 작업자에게 막혀 있습니다(키체인의 비밀값을 읽을 수 있다)." >&2; exit 97;;
+    -*) ;;
+    find-generic-password|find-internet-password|dump-keychain) echo "iris: 키체인을 읽는 명령(security $a)은 작업자에게 막혀 있습니다." >&2; exit 97;;
+    *) break;;
+  esac
+done
+${realSecurity ? `exec "${realSecurity}" "$@"` : 'echo "security: not installed" >&2; exit 127'}
+`;
+  const securityPath = join(dir, 'security');
+  writeFileSync(securityPath, securityScript);
+  chmodSync(securityPath, 0o755);
   return dir;
 }
 
