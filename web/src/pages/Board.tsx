@@ -204,6 +204,14 @@ export function BoardPage({spec}: {spec: string | null}) {
     setDraftPaneState(next);
   };
   useEffect(() => clearBoardDraft(), []);
+  // 보드가 화면에 떠 있는지. 초안 창의 첫 메시지 요청은 보드가 내려간 뒤에 끝날 수 있다(onDraftCreated).
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const area = useRef<HTMLDivElement>(null);
 
   // 주소는 밖에서 들어오는 값이다. 읽을 수 없는 조각은 버리고, 버렸다는 것을 한 번 알리고, 주소를 고쳐 둔다(기록은 늘리지 않는다).
@@ -288,6 +296,8 @@ export function BoardPage({spec}: {spec: string | null}) {
    * 창을 열었으면(닫았다 다시 열었거나 다른 프로젝트로 바꿨어도 번호가 다르다) 그 창과 작성 중인 글은 건드리지 않는다.
    */
   const onDraftCreated = (n: number, id: string) => {
+    // 보드가 내려간 뒤의 늦은 완료는 지금 화면(다른 주소 · 그곳의 초안)을 건드리지 않는다.
+    if (!mounted.current) return;
     setDraftPane(closeFinishedDraftPane(draftRef.current, n));
     sessions.reload();
     add(id);

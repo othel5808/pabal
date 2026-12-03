@@ -226,6 +226,18 @@ test('보드: 초안 창 표식은 다시 쓰이지 않는다 — 보내는 중�
   assert.doesNotMatch(board, /n:\s*1\b/);
 });
 
+test('보드: 보내는 중에 보드를 떠났으면(한 대화 보기 등) 늦게 온 완료는 아무것도 하지 않는다 — 주소를 보드로 바꾸지 않는다', () => {
+  const board = readFileSync(new URL('../web/src/pages/Board.tsx', import.meta.url), 'utf8');
+  // 완료 콜백은 보드가 떠 있을 때만 초안 창을 닫고 대화 창을 올린다(올리면 주소가 보드로 바뀐다).
+  const body = board.slice(board.indexOf('const onDraftCreated'));
+  const guard = body.indexOf('if (!mounted.current) return;');
+  assert.ok(guard >= 0, '보드가 내려간 뒤의 완료를 막는 검사가 없다');
+  assert.ok(guard < body.indexOf('closeFinishedDraftPane('));
+  assert.ok(guard < body.indexOf('add(id)'));
+  // 떠 있음 표시는 보드가 내려갈 때 꺼진다.
+  assert.match(board, /return \(\) => \{\s*mounted\.current = false;\s*\};/);
+});
+
 test('한 대화 보기: 보내는 중에 초안을 떠났으면(새 초안 · 다른 대화) 늦게 온 완료가 주소를 바꾸지 않는다', () => {
   const chat = readFileSync(new URL('../web/src/pages/Chat.tsx', import.meta.url), 'utf8');
   const draft = chat.slice(chat.indexOf('export function DraftConversation'));
