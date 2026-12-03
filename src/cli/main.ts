@@ -19,6 +19,7 @@ import { diffText, diffStat, revParse } from '../engine/git.ts';
 import { loadRules, rulesSummary, readFromBase, COMMON_LIMIT } from '../engine/rules.ts';
 import { chatCmd } from './chat.ts';
 import { listSessions, sessionDetail, cancelTurns, deleteSession } from '../core/sessions.ts';
+import { applyNextMode } from '../core/turn-boundary.ts';
 
 import { skillCmd, usageCmd, lessonCmd, discordCmd, onOff, type Cli } from './extra.ts';
 import { mcpCmd, serviceCmd, mailboxCmd } from './more.ts';
@@ -827,8 +828,13 @@ function sessionCmd(db: Db, a: Args): void {
     const d = sessionDetail(db, ref);
     return out(a, d, () => {
       console.log(`${bold(d.title)}  ${dim(d.id)}  ${SS[d.status] ?? d.status}${d.status_reason ? dim(` (${d.status_reason})`) : ''}`);
-      console.log(dim(`${d.profile?.name} · ${d.model} · 승인 ${d.permission_mode} · ${d.cwd} · 토큰 ${d.input_tokens}/${d.output_tokens}`));
+      console.log(dim(`${d.profile?.name} · ${d.model} · 승인 ${d.permission_mode}${d.state?.next_mode ? ` (다음 턴부터 ${d.state.next_mode.mode})` : ''} · ${d.cwd} · 토큰 ${d.input_tokens}/${d.output_tokens}`));
       for (const m of d.messages) {
+        // 설정 기록은 사람의 말이 아니다 — 흐린 한 줄로.
+        if (m.kind === 'setting') {
+          console.log(dim(`\n  ${String((m.content as Row[])[0]?.text ?? '').replace(/^\[하네스\] /, '')} · ${fmtTime(m.created_at).slice(5, 16)}`));
+          continue;
+        }
         for (const b of m.content as Row[]) {
           if (b.type === 'text') console.log(`\n${m.role === 'user' ? c('36', m.kind === 'summary' ? '› (요약)' : '›') : c('32', '●')} ${b.text}`);
           else if (b.type === 'tool_use') console.log(dim(`  ⏺ ${b.name} ${clip(JSON.stringify(b.input), 120)}`));
@@ -840,6 +846,7 @@ function sessionCmd(db: Db, a: Args): void {
   }
   if (sub === 'stop') {
     const n = cancelTurns(db, ref, ACTOR);
+    applyNextMode(db, ref);
     return out(a, { stopped: n }, () => console.log(n ? '멈췄습니다.' : '실행 중인 요청이 없습니다.'));
   }
   if (sub === 'rm') {

@@ -7,6 +7,7 @@ import type { Db, Row } from '../core/db.ts';
 import { IrisError, now, parseJson } from '../core/util.ts';
 import { emit, lastEventId, listEvents } from '../core/events.ts';
 import { cancelTurns, createSession, enqueueTurn, getSession } from '../core/sessions.ts';
+import { applyNextMode } from '../core/turn-boundary.ts';
 import { CHAT_RUNNERS_SQL } from '../core/config.ts';
 import { createTask, inflateInbox, resolveInbox, summary } from '../core/tasks.ts';
 import { chunk } from '../engine/notify.ts';
@@ -352,6 +353,7 @@ export class DiscordBridge {
         if (cmd === '!stop') {
           const cur = this.currentSession(d.channel_id);
           const n = cur ? cancelTurns(db, cur.id, actor) : 0;
+          if (cur) applyNextMode(db, cur.id);
           return void (mark('command'), await this.say(d.channel_id, n ? '멈췄습니다.' : '돌고 있는 요청이 없습니다.'));
         }
         if (cmd === '!task') {

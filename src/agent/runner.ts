@@ -10,6 +10,7 @@ import { pickAccount, recordMove, markLimited, markAuthBlocked, clearProbes, pro
 import { busyFor, enterCall, holdProbe } from './inflight.ts';
 import { claimTurn, finishTurn, getSession, setSessionStatus } from '../core/sessions.ts';
 import { settleHandoff, sweepHandoffs } from '../core/handoff.ts';
+import { applyNextModeUp } from '../core/turn-boundary.ts';
 import { settleMail } from '../gateway/mailbox.ts';
 import { providerFor } from './providers/index.ts';
 import { checkBudget, recordModelCall } from '../core/usage.ts';
@@ -177,6 +178,8 @@ export class SessionRunner {
 
   /** 턴 하나를 끝까지 돌린다. 이미 다른 곳에서 집었으면 아무것도 하지 않는다. */
   async run(turn: Row): Promise<TurnResult | null> {
+    // 도는 중에 걸어 둔 승인 방식은 턴을 집기 직전에 옮긴다 — 기다리던 턴이 새 값으로 돈다(하위 대화의 턴이면 위쪽 대화에도).
+    applyNextModeUp(this.db, turn.session_id);
     if (!claimTurn(this.db, turn.id, this.opts.owner)) return null;
     const ac = new AbortController();
     this.active.set(turn.id, ac);
@@ -226,6 +229,8 @@ export class SessionRunner {
       return null;
     } finally {
       this.active.delete(turn.id);
+      // 턴이 끝난 직후: 도는 동안 걸어 둔 승인 방식을 옮긴다.
+      applyNextModeUp(this.db, turn.session_id);
     }
   }
 

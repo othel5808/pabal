@@ -28,6 +28,7 @@ import {DocumentIcon, FilmIcon, MusicalNoteIcon, PaperClipIcon, Squares2X2Icon} 
 import {BOARD_MAX, addToBoard, api, boardPath, fmtBytes, go, hasFiles, hasItem, lastBoard, lastChat, parseBoard, readItem, rememberChat, startItemDrag, uploadFile, useData, type Row, type Uploaded} from '../api';
 import {CHAT_RUNNERS, FormDialog, Pick, Time} from '../ui';
 import {InboxActions, Prose} from './Inbox';
+import {nextModeText, settingLine} from '../settingLine';
 
 export const MODES: Record<string, {label: string; description: string}> = {
   plan: {label: '계획', description: '읽기만 한다. 바꾸려는 내용을 계획으로 설명한다.'},
@@ -254,6 +255,13 @@ export function Transcript({detail, live}: {detail: Row; live: string}) {
     <VStack gap={4}>
       {messages.map(m => {
         const blocks = m.content as Row[];
+        // 설정 기록(누가 · 언제 · 무엇을 바꿨는지)은 사람의 말이 아니다 — 말풍선 없이 한 줄로.
+        if (m.kind === 'setting')
+          return (
+            <Text key={m.id} type="supporting" color="secondary">
+              {settingLine(m.meta ?? {}, m.created_at)}
+            </Text>
+          );
         if (m.role === 'user') {
           // 하네스가 이 요청에 붙인 안내(맞는 스킬·관련 교훈)는 사용자의 말과 따로 보여 준다.
           const {text, hint} = userText(blocks);
@@ -591,6 +599,11 @@ function Conversation({id}: {id: string}) {
             </HStack>
             <IconButton label="보드에 올리기" tooltip="다른 대화와 나란히 보기 (목록의 대화를 이 화면 가운데로 끌어다 놓아도 됩니다)" variant="ghost" icon={<Icon icon={Squares2X2Icon} size="sm" />} onClick={() => go(`board/${addToBoard(id)}`)} />
             <Pick label="승인 방식" isLabelHidden variant="secondary" options={Object.entries(MODES).map(([value, m]) => ({value, label: `승인: ${m.label}`, description: m.description}))} value={d.permission_mode} onChange={async v => { await api('PATCH', `/api/sessions/${id}`, {permission_mode: v}); detail.reload(); }} />
+            {nextModeText(d.next_mode) && (
+              <Text type="supporting" color="secondary" textWrap="nowrap">
+                {nextModeText(d.next_mode)}
+              </Text>
+            )}
           </HStack>
         </LayoutHeader>
       }

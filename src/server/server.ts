@@ -30,6 +30,8 @@ import { getSettings, updateSettings, engineStatus, appVersion } from '../core/s
 import { diffText, diffStat, revParse } from '../engine/git.ts';
 import * as ss from '../core/sessions.ts';
 import { sessionHandoffs } from '../core/handoff.ts';
+import { applyNextMode } from '../core/turn-boundary.ts';
+import { changePermissionMode } from '../core/session-settings.ts';
 import { sessionBus } from '../agent/runner.ts';
 import { listSkills, readSkill } from '../agent/skills.ts';
 import { FEATURE_OF } from '../agent/toolset.ts';
@@ -227,7 +229,12 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('POST', '/api/sessions', ({ body }) => ss.createSession(db, { profile: body.profile ?? '', project: body.project || null, permission_mode: body.permission_mode || undefined, title: body.title }, ACTOR));
   // 대화 보드: 주소에 적힌 세션들의 요약. 어떤 세션을 올렸는지는 서버에 저장하지 않는다(주소가 정본).
   route('GET', '/api/board', ({ query }) => ({ max: ss.BOARD_MAX, panes: ss.boardPanes(db, (query.get('ids') ?? '').split(',').map((x) => x.trim()).filter(Boolean)) }));
-  route('GET', '/api/sessions/:id', ({ params }) => ({ ...ss.sessionDetail(db, params[0]!), handoffs: sessionHandoffs(db, params[0]!) }));
+  route('GET', '/api/sessions/:id', ({ params }) => {
+    // 화면이 다시 읽을 때도 턴 경계다: 도는 동안 걸어 둔 승인 방식이 남아 있으면 옮긴다.
+    applyNextMode(db, params[0]!);
+    const d = ss.sessionDetail(db, params[0]!);
+    return { ...d, next_mode: d.state?.next_mode ?? null, handoffs: sessionHandoffs(db, params[0]!) };
+  });
   route('POST', '/api/sessions/:id/messages', ({ params, body }) => {
     const s = ss.getSession(db, params[0]!);
     // 이미지는 base64로도 받는다(Discord·옛 화면). 종류는 보낸 쪽 말이 아니라 파일 머리로 판정한다.
@@ -248,16 +255,20 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     sendFile(req, res, file, basename(file));
     return RAW;
   });
-  route('POST', '/api/sessions/:id/stop', ({ params }) => ({ stopped: ss.cancelTurns(db, params[0]!, ACTOR) }));
+  route('POST', '/api/sessions/:id/stop', ({ params }) => {
+    const stopped = ss.cancelTurns(db, params[0]!, ACTOR);
+    applyNextMode(db, params[0]!);
+    return { stopped };
+  });
+  // 설정 바꾸기는 웹 화면(같은 출처)에서 온 요청만 받는다(아래 originRequired). 승인 방식은 턴 경계에서 적용하고 기록 한 줄을 남긴다.
   route('PATCH', '/api/sessions/:id', ({ params, body }) => {
-    const set: Row = {};
-    if (body.permission_mode !== undefined) {
-      if (!cfg.PERMISSION_MODES.includes(body.permission_mode)) throw new IrisError('bad_value', `승인 방식은 ${cfg.PERMISSION_MODES.join(' | ')} 중 하나여야 합니다.`);
-      set.permission_mode = body.permission_mode;
-    }
-    if (typeof body.title === 'string' && body.title.trim()) set.title = body.title.trim().slice(0, 120);
-    ss.patchSession(db, params[0]!, set);
-    return ss.getSession(db, params[0]!);
+    const id = ss.getSession(db, params[0]!).id;
+    // 제목만 바뀌고 승인 방식에서 실패하는 일이 없게 먼저 값을 본다.
+    if (body.permission_mode !== undefined && !cfg.PERMISSION_MODES.includes(body.permission_mode)) throw new IrisError('bad_value', `승인 방식은 ${cfg.PERMISSION_MODES.join(' | ')} 중 하나여야 합니다.`);
+    if (typeof body.title === 'string' && body.title.trim()) ss.patchSession(db, id, { title: body.title.trim().slice(0, 120) });
+    const change = body.permission_mode !== undefined ? changePermissionMode(db, id, body.permission_mode, ACTOR).applied : null;
+    const s = ss.getSession(db, id);
+    return { ...s, next_mode: s.state?.next_mode ?? null, mode_change: change };
   });
   route('DELETE', '/api/sessions/:id', ({ params }) => (ss.deleteSession(db, params[0]!, ACTOR), { ok: true }));
   // ── 스킬 ──
@@ -471,6 +482,14 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     return a.length === b.length && timingSafeEqual(a, b);
   }
 
+  /**
+   * 대화를 만들거나 설정을 바꾸는 요청은 Origin이 있어야 받는다(브라우저는 같은 출처여도 GET · HEAD가 아닌 요청에 Origin을 붙인다).
+   * 에이전트 셸의 단순한 curl · fetch를 막으려는 것이다. Origin을 지어 붙인 요청은 지나간다 — 알려진 한계(docs/chat-settings-plan.md 7절 ⓐ).
+   */
+  function originRequired(req: IncomingMessage, path: string): boolean {
+    return (req.method === 'POST' && path === '/api/sessions') || (req.method === 'PATCH' && /^\/api\/sessions\/[^/]+$/.test(path));
+  }
+
   /** 브라우저의 다른 사이트가 이 서버로 요청을 보내지 못하게 한다(Host·Origin 확인). */
   function sameSite(req: IncomingMessage): boolean {
     const origin = req.headers.origin;
@@ -525,6 +544,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
           return send(res, 200, { ok: true });
         }
         if (!authorized(req)) return send(res, 401, { error: { code: 'unauthorized', message: '접근 토큰이 필요합니다.' } });
+        if (originRequired(req, path) && !req.headers.origin) return send(res, 403, { error: { code: 'origin_required', message: '대화를 만들거나 설정을 바꾸는 요청은 웹 화면에서만 받습니다(Origin 없음). 터미널에서는 iris chat의 /mode를 쓰세요.' } });
         if (path === '/api/stream') return stream(req, res, url);
         const live = /^\/api\/sessions\/([^/]+)\/stream$/.exec(path);
         if (live && req.method === 'GET') return sessionStream(req, res, decodeURIComponent(live[1]!));

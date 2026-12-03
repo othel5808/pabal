@@ -3,7 +3,9 @@ import { createInterface } from 'node:readline/promises';
 import type { Db, Row } from '../core/db.ts';
 import { IrisError } from '../core/util.ts';
 import { CHAT_RUNNERS_SQL, PERMISSION_MODES, resolveRef } from '../core/config.ts';
-import { cancelTurns, createSession, enqueueTurn, getSession, patchSession, allMessages } from '../core/sessions.ts';
+import { cancelTurns, createSession, enqueueTurn, getSession, allMessages } from '../core/sessions.ts';
+import { applyNextMode } from '../core/turn-boundary.ts';
+import { changePermissionMode } from '../core/session-settings.ts';
 import { fmtBytes, kindLabel, kindOf, saveAnyFile, type Attachment } from '../core/attachments.ts';
 import { closeMcp } from '../agent/mcp.ts';
 import { ensureShims } from '../engine/guard.ts';
@@ -31,7 +33,7 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   let session: Row;
   if (o.resume) {
     session = getSession(db, o.resume);
-    if (o.mode) patchSession(db, session.id, { permission_mode: checkMode(o.mode) });
+    if (o.mode) console.log(dim(modeChangeText(changePermissionMode(db, session.id, checkMode(o.mode), 'user:cli').applied, o.mode, session.permission_mode)));
   } else {
     // 프로필을 지정하지 않으면 하네스 본체(native) 프로필을 먼저, 없으면 공식 CLI(claude·codex) 프로필을 쓴다.
     const profiles = db.all(`SELECT * FROM profiles WHERE runner IN (${CHAT_RUNNERS_SQL}) ORDER BY (runner != 'native'), created_at`);
@@ -103,6 +105,7 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
     const onSigint = () => {
       abort = true;
       cancelTurns(db, session.id, 'user:cli');
+      applyNextMode(db, session.id);
       runner.tick();
     };
     stopCurrent = onSigint;
@@ -154,11 +157,11 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
     if (line === '/exit' || line === '/quit') break;
     if (line.startsWith('/mode')) {
       const m = line.split(/\s+/)[1];
-      if (!m) console.log(`지금: ${MODE_LABEL[getSession(db, session.id).permission_mode]}`);
+      const cur = getSession(db, session.id);
+      if (!m) console.log(`지금: ${MODE_LABEL[cur.permission_mode]}${cur.state?.next_mode ? ` — 다음 턴부터 ${MODE_LABEL[cur.state.next_mode.mode]}` : ''}`);
       else {
         try {
-          patchSession(db, session.id, { permission_mode: checkMode(m) });
-          console.log(`승인 방식 → ${MODE_LABEL[m]}`);
+          console.log(modeChangeText(changePermissionMode(db, session.id, checkMode(m), 'user:cli').applied, m, cur.permission_mode));
         } catch (e) {
           console.log(c('31', (e as Error).message));
         }
@@ -197,6 +200,14 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   }
   closeMcp(db.home);
   rl.close();
+}
+
+/** 승인 방식을 바꾼 결과를 한 줄로. 도는 중이면(다른 곳의 엔진이 이 대화의 턴을 돌리는 중) 다음 턴부터 적용된다. */
+function modeChangeText(applied: string, mode: string, before: string): string {
+  if (applied === 'requested') return `승인 방식: 지금 요청이 끝난 뒤 ${MODE_LABEL[mode]}(으)로 바뀝니다 (지금은 ${MODE_LABEL[before]})`;
+  if (applied === 'withdrawn') return `승인 방식: 걸어 둔 변경을 거두고 ${MODE_LABEL[mode]} 그대로 둡니다`;
+  if (applied === 'unchanged') return `승인 방식: 이미 ${MODE_LABEL[mode]}`;
+  return `승인 방식 → ${MODE_LABEL[mode]}`;
 }
 
 function checkMode(m: string): string {
