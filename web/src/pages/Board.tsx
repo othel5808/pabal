@@ -19,7 +19,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {Token} from '@astryxdesign/core/Token';
 import {ArrowTopRightOnSquareIcon, ArrowsPointingInIcon, ArrowsPointingOutIcon, XMarkIcon} from '@heroicons/react/24/outline';
 import {BOARD_MAX, api, boardPath, go, hasFiles, hasItem, lastBoard, notifySession, parseBoard, readItem, rememberBoard, replaceRoute, useData, useSession, type Row} from '../api';
-import {STATUS, SessionBody, SessionList, createSessionIn, isBusy, switchView, useNarrow, useWindowDrop} from './Chat';
+import {DraftConversation, STATUS, SessionBody, SessionList, clearBoardDraft, isBusy, peekBoardDraft, switchView, useNarrow, useWindowDrop} from './Chat';
 
 interface PaneProps {
   id: string;
@@ -190,7 +190,18 @@ export function BoardPage({spec}: {spec: string | null}) {
   const [focus, setFocus] = useState<{id: string; n: number}>({id: '', n: 0});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [live, setLive] = useState<Record<string, string>>({});
-  const creating = useRef(new Set<string>());
+  // 초안 창: 대화를 아직 만들지 않은 새 대화 하나(n은 다시 열 때 새 초안으로 갈아 끼우게 한다). 화면 상태로만 들고 주소에는 넣지 않는다.
+  // 첫 메시지를 보내면 대화가 만들어지고 이 창은 그 대화의 창으로 바뀐다. 창 한 자리를 차지한다.
+  const [draftPane, setDraftPaneState] = useState<{project: string | null; n: number} | null>(() => {
+    const seed = peekBoardDraft();
+    return seed ? {project: seed.project, n: 1} : null;
+  });
+  const draftRef = useRef(draftPane);
+  const setDraftPane = (next: {project: string | null; n: number} | null) => {
+    draftRef.current = next;
+    setDraftPaneState(next);
+  };
+  useEffect(() => clearBoardDraft(), []);
   const area = useRef<HTMLDivElement>(null);
 
   // 주소는 밖에서 들어오는 값이다. 읽을 수 없는 조각은 버리고, 버렸다는 것을 한 번 알리고, 주소를 고쳐 둔다(기록은 늘리지 않는다).
@@ -247,7 +258,7 @@ export function BoardPage({spec}: {spec: string | null}) {
       setFocus(f => ({id, n: f.n + 1}));
       return;
     }
-    if (cur.length >= BOARD_MAX) return setNotice(`창은 ${BOARD_MAX}개까지 올릴 수 있습니다. 하나를 내리고 다시 올려 주세요.`);
+    if (cur.length + (draftRef.current ? 1 : 0) >= BOARD_MAX) return setNotice(`창은 ${BOARD_MAX}개까지 올릴 수 있습니다. 하나를 내리고 다시 올려 주세요.`);
     setNotice(null);
     setMax(m => (m ? id : m));
     setFocus(f => ({id, n: f.n + 1}));
@@ -260,25 +271,21 @@ export function BoardPage({spec}: {spec: string | null}) {
     setBoard(idsRef.current.filter(x => x !== id));
   };
   /**
-   * 새 대화를 만들어 올린다(projectId가 null이면 기본 작업 공간). 보드의 창은 대화가 있어야 올라가므로 초안 없이 곧바로 만들고,
-   * 프로필 · 승인 방식은 서버 기본값을 쓴다. 만들기가 끝난 뒤에만 창을 올리고, 같은 것을 겹쳐 만들지 않는다.
+   * 새 대화 초안 창을 올린다(projectId가 null이면 기본 작업 공간). 대화는 아직 만들지 않는다 — 첫 메시지를 보낼 때 한 대화 보기의
+   * 초안과 같은 규칙(고르지 않은 칸은 서버 기본값)으로 만든다. 초안 창은 하나만 둔다: 이미 있으면 새 초안으로 갈아 끼운다.
    */
-  const createIn = async (projectId: string | null) => {
-    const key = projectId ?? '';
-    if (creating.current.has(key)) return;
-    if (idsRef.current.length >= BOARD_MAX) return setNotice(`창은 ${BOARD_MAX}개까지 올릴 수 있습니다. 하나를 내리고 다시 올려 주세요.`);
-    creating.current.add(key);
-    try {
-      const s = await createSessionIn(projectId);
-      sessions.reload();
-      add(s.id);
-    } catch (e) {
-      const where = projectId ? `${(projects.data ?? []).find(p => p.id === projectId)?.name ?? '프로젝트'}에서 ` : '';
-      setNotice(`${where}새 대화를 만들지 못했습니다: ${(e as Error).message}`);
-      sessions.reload();
-    } finally {
-      creating.current.delete(key);
-    }
+  const openDraft = (projectId: string | null) => {
+    const cur = draftRef.current;
+    if (!cur && idsRef.current.length >= BOARD_MAX) return setNotice(`창은 ${BOARD_MAX}개까지 올릴 수 있습니다. 하나를 내리고 다시 올려 주세요.`);
+    setNotice(null);
+    setMax(null);
+    setDraftPane({project: projectId, n: (cur?.n ?? 0) + 1});
+  };
+  /** 초안 창에서 첫 메시지로 대화가 만들어졌다: 초안 창을 그 대화의 창으로 바꾼다. */
+  const onDraftCreated = (id: string) => {
+    setDraftPane(null);
+    sessions.reload();
+    add(id);
   };
 
   // 끌어 놓기: 목록에서 끈 것은 보드 위에서 받고, 파일은 받지 않는다(첨부는 한 대화 보기에서).
@@ -288,7 +295,7 @@ export function BoardPage({spec}: {spec: string | null}) {
       if (kind === 'files') return setNotice('보드에서는 파일을 붙일 수 없습니다. 첨부는 한 대화 보기에서 해 주세요 (창 머리의 ‘한 대화 보기로 열기’).');
       const item = readItem(e.dataTransfer);
       if (item?.type === 'session') add(item.id);
-      else if (item?.type === 'project') void createIn(item.id);
+      else if (item?.type === 'project') openDraft(item.id);
     },
   );
 
@@ -299,7 +306,8 @@ export function BoardPage({spec}: {spec: string | null}) {
   const waiting = onBoard.filter(s => s.pending_inbox).length;
   const active = all.filter(s => !ids.includes(s.id) && (s.status !== 'idle' || s.pending_inbox));
   const shown = max && ids.includes(max) ? [max] : ids;
-  const cols = narrow || shown.length <= 1 ? 1 : shown.length <= 4 ? 2 : 3;
+  const paneCount = shown.length + (draftPane ? 1 : 0);
+  const cols = narrow || paneCount <= 1 ? 1 : paneCount <= 4 ? 2 : 3;
 
   const toSingle = () => switchView('single', {board: ids, sessions: all});
   // 목록은 한 대화 보기와 같은 것이다. 여기서는 줄을 누르면 보드에 올라간다.
@@ -311,8 +319,8 @@ export function BoardPage({spec}: {spec: string | null}) {
       isLoaded={Boolean(sessions.data)}
       selected={ids}
       onSwitch={to => to === 'single' && toSingle()}
-      onNew={() => void createIn(null)}
-      onProject={id => void createIn(id)}
+      onNew={() => openDraft(null)}
+      onProject={id => openDraft(id)}
       onSession={add}
     />
   );
@@ -339,7 +347,7 @@ export function BoardPage({spec}: {spec: string | null}) {
                       <VStack gap={0.5}>
                         <Heading level={2}>대화 보드</Heading>
                         <Text type="supporting" color={over === 'item' ? 'accent' : 'secondary'}>
-                          {over === 'item' ? '여기에 놓으면 보드에 올라갑니다' : over === 'files' ? '보드에서는 파일을 받지 않습니다 — 첨부는 한 대화 보기에서' : `창 ${ids.length}/${BOARD_MAX} · 실행 중 ${running} · 내 확인을 기다리는 것 ${waiting}`}
+                          {over === 'item' ? '여기에 놓으면 보드에 올라갑니다' : over === 'files' ? '보드에서는 파일을 받지 않습니다 — 첨부는 한 대화 보기에서' : `창 ${ids.length + (draftPane ? 1 : 0)}/${BOARD_MAX}${draftPane ? ' (초안 1)' : ''} · 실행 중 ${running} · 내 확인을 기다리는 것 ${waiting}`}
                         </Text>
                       </VStack>
                     </StackItem>
@@ -372,13 +380,13 @@ export function BoardPage({spec}: {spec: string | null}) {
             }
             content={
               <LayoutContent padding={3} ref={area} label="보드">
-                {ids.length === 0 ? (
+                {ids.length === 0 && !draftPane ? (
                   <EmptyState
                     title="보드에 올린 대화가 없습니다"
                     description={`목록에서 대화를 누르거나 이리로 끌어다 놓으세요. ${BOARD_MAX}개까지 나란히 놓고, 각 창에서 바로 승인하고 이어서 지시할 수 있습니다.`}
                     actions={
                       <>
-                        <Button label="새 대화 만들어 올리기" variant="primary" onClick={() => void createIn(null)} />
+                        <Button label="새 대화 올리기" variant="primary" onClick={() => openDraft(null)} />
                         {active.length > 0 && <Button label={`실행 중·확인 대기 대화 ${Math.min(active.length, BOARD_MAX)}개 올리기`} variant="secondary" onClick={() => setBoard(active.slice(0, BOARD_MAX).map(s => s.id))} />}
                       </>
                     }
@@ -400,6 +408,7 @@ export function BoardPage({spec}: {spec: string | null}) {
                         onIdle={() => setLive(l => (l[id] ? {...l, [id]: ''} : l))}
                       />
                     ))}
+                    {draftPane && <DraftConversation key={draftPane.n} project={draftPane.project} pane={{onCreated: onDraftCreated, onClose: () => setDraftPane(null), focusTick: draftPane.n}} />}
                   </Grid>
                 )}
               </LayoutContent>

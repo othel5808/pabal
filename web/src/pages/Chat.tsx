@@ -24,7 +24,7 @@ import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Text} from '@astryxdesign/core/Text';
 import {Thumbnail} from '@astryxdesign/core/Thumbnail';
 import {Token} from '@astryxdesign/core/Token';
-import {DocumentIcon, FilmIcon, MusicalNoteIcon, PaperClipIcon, Squares2X2Icon} from '@heroicons/react/24/outline';
+import {DocumentIcon, FilmIcon, MusicalNoteIcon, PaperClipIcon, Squares2X2Icon, XMarkIcon} from '@heroicons/react/24/outline';
 import {BOARD_MAX, addToBoard, api, boardPath, fmtBytes, go, hasFiles, hasItem, lastBoard, lastChat, parseBoard, readItem, rememberChat, startItemDrag, uploadFile, useData, type Row, type Uploaded} from '../api';
 import {Pick, Time, type PickOption} from '../ui';
 import {InboxActions, Prose} from './Inbox';
@@ -636,9 +636,9 @@ function Conversation({id, onNew}: {id: string; onNew: (project: string | null) 
       const item = readItem(e.dataTransfer);
       if (item?.type === 'session' && item.id !== id) go(boardPath([id, item.id]));
       else if (item?.type === 'project') {
-        createSessionIn(item.id)
-          .then(s => go(boardPath([id, s.id])))
-          .catch(err => setError((err as Error).message));
+        // 대화는 아직 만들지 않는다: 지금 대화와 나란히 그 프로젝트의 초안 창을 올리고, 첫 메시지 때 만든다.
+        boardDraftSeed = {project: item.id};
+        go(boardPath([id]));
       }
     },
   );
@@ -801,18 +801,29 @@ function Conversation({id, onNew}: {id: string; onNew: (project: string | null) 
 }
 
 /**
- * 새 대화를 곧바로 만든다(보드의 창은 대화가 있어야 올라간다). 프로필 · 승인 방식은 본문에 넣지 않아 서버 기본값(defaultChatProfile ·
- * 그 프로필의 승인 방식)을 쓴다 — 초안 · iris chat과 같은 규칙. 만들지 못하면(대화에 쓸 프로필 없음 등) 서버의 이유를 던진다.
+ * 다른 화면에서 보드로 옮겨 가며 초안 창을 하나 올려 달라고 할 때 쓴다(한 대화 보기에 프로젝트를 끌어다 놓았을 때). 주소에 넣지 않는
+ * 화면 상태다 — 보드가 열릴 때 한 번 읽고(peekBoardDraft) 지운다(clearBoardDraft).
  */
-export async function createSessionIn(projectId: string | null): Promise<Row> {
-  return api<Row>('POST', '/api/sessions', createBody(newDraft(projectId)));
+let boardDraftSeed: {project: string | null} | null = null;
+export const peekBoardDraft = (): {project: string | null} | null => boardDraftSeed;
+export const clearBoardDraft = (): void => {
+  boardDraftSeed = null;
+};
+
+/** 보드의 창으로 쓸 때(창 하나 = 초안 하나). 대화가 만들어지면 onCreated로 그 번호를 넘긴다. 보드의 창은 파일을 받지 않는다. */
+export interface DraftPane {
+  onCreated: (id: string) => void;
+  onClose: () => void;
+  /** 0이 아니면 입력에 커서를 둔다(값이 바뀔 때마다). */
+  focusTick: number;
 }
 
 /**
- * 초안(#/chat/new): 대화를 만들지 않고 바로 입력칸을 연다. 고른 프로젝트 · 프로필 · 승인 방식은 이 화면의 상태로만 들고 있다가
- * (주소에 넣지 않는다) 첫 메시지를 보낼 때 POST /api/sessions → 파일 올리기 → 메시지 보내기 → 그 대화 주소로 옮긴다.
+ * 초안(#/chat/new, 또는 보드의 초안 창): 대화를 만들지 않고 바로 입력칸을 연다. 고른 프로젝트 · 프로필 · 승인 방식은 이 화면의 상태로만
+ * 들고 있다가(주소에 넣지 않는다) 첫 메시지를 보낼 때 POST /api/sessions → 파일 올리기 → 메시지 보내기 → 그 대화 주소로 옮긴다
+ * (보드에서는 그 창을 만들어진 대화로 바꾼다).
  */
-function DraftConversation({project}: {project: string | null}) {
+export function DraftConversation({project, pane}: {project: string | null; pane?: DraftPane}) {
   const [draft, setDraftState] = useState<Draft>(() => newDraft(project));
   const defaults = useData<DraftDefaults>(`/api/sessions/defaults${draft.project ? `?project=${encodeURIComponent(draft.project)}` : ''}`);
   // 프로젝트를 바꾸면 기본값을 다시 읽는다. 읽는 동안은 앞의 값을 보인다(설정 줄이 깜빡이지 않게).
@@ -835,13 +846,16 @@ function DraftConversation({project}: {project: string | null}) {
   // 앞 대화는 지우지 않는다).
   const created = useRef<CreatedSession | null>(null);
 
+  const root = useRef<HTMLDivElement>(null);
   const addFiles = (picked: File[]) => {
-    if (picked.length === 0) return;
+    if (picked.length === 0 || pane) return;
     const room = Math.max(0, MAX_FILES - filesRef.current.length);
     if (picked.length > room) setError(`한 번에 ${MAX_FILES}개까지 붙일 수 있습니다.`);
     setFiles([...filesRef.current, ...picked.slice(0, room)]);
   };
   useEffect(() => {
+    // 보드의 초안 창은 파일을 받지 않는다(보드가 붙여넣기 · 끌어놓기를 맡는다).
+    if (pane) return;
     const onPaste = (e: ClipboardEvent) => {
       const pasted = [...(e.clipboardData?.files ?? [])];
       if (pasted.length === 0) return;
@@ -853,25 +867,53 @@ function DraftConversation({project}: {project: string | null}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const over = useWindowDrop(
-    e => (hasFiles(e.dataTransfer) ? 'files' : null),
+    e => (!pane && hasFiles(e.dataTransfer) ? 'files' : null),
     (_kind, e) => addFiles([...(e.dataTransfer?.files ?? [])]),
   );
-
   const d = lastDefaults.current;
-  if (!d && (defaults.error || projects.error || profiles.error)) return <Layout content={<LayoutContent><Banner status="error" title={defaults.error ?? projects.error ?? profiles.error ?? ''} /></LayoutContent>} />;
-  if (!d) return <Layout content={<LayoutContent>{null}</LayoutContent>} />;
+  const focusTick = pane?.focusTick ?? 0;
+  const isReady = Boolean(d);
+  useEffect(() => {
+    if (!focusTick || !isReady) return;
+    root.current?.scrollIntoView({block: 'nearest', inline: 'nearest'});
+    root.current?.querySelector<HTMLElement>('textarea, [contenteditable="true"]')?.focus();
+  }, [focusTick, isReady]);
+
+  // 보드에서는 창(Card)에 넣고 머리에 닫기 단추를 둔다. 한 대화 보기에서는 화면 그대로.
+  const close = pane && <IconButton label="초안 닫기" tooltip="초안 닫기 (아무것도 남지 않습니다)" variant="ghost" size="sm" icon={<Icon icon={XMarkIcon} size="sm" />} onClick={pane.onClose} />;
+  const frame = (children: React.ReactElement) =>
+    pane ? (
+      <Card padding={0} height="100%" ref={root} role="region" aria-label="새 대화 초안" style={{overflow: 'hidden'}}>
+        {children}
+      </Card>
+    ) : (
+      children
+    );
+  const bare = (children: React.ReactNode) =>
+    frame(
+      <Layout
+        height="fill"
+        header={
+          pane ? (
+            <LayoutHeader hasDivider padding={2}>
+              <HStack gap={1} vAlign="center">
+                <StackItem size="fill">
+                  <Text weight="semibold">새 대화</Text>
+                </StackItem>
+                {close}
+              </HStack>
+            </LayoutHeader>
+          ) : undefined
+        }
+        content={<LayoutContent padding={pane ? 3 : undefined}>{children}</LayoutContent>}
+      />,
+    );
+
+  if (!d && (defaults.error || projects.error || profiles.error)) return bare(<Banner status="error" title={defaults.error ?? projects.error ?? profiles.error ?? ''} />);
+  if (!d) return bare(null);
   const ctx = {defaults: d, projects: (projects.data ?? []) as ProjectRef[], profiles: (profiles.data ?? []) as ProfileRef[]};
   const v = draftView(draft, ctx);
-  if (noProfile || v.noProfile)
-    return (
-      <Layout
-        content={
-          <LayoutContent>
-            <EmptyState title={NO_PROFILE_TEXT} description="AI 계정을 추가한 뒤 프로필 화면에서 native · claude · codex · agy 실행기 프로필을 만들면 바로 대화할 수 있습니다." actions={<Button label="프로필 화면" variant="primary" onClick={() => go('profiles')} />} />
-          </LayoutContent>
-        }
-      />
-    );
+  if (noProfile || v.noProfile) return bare(<EmptyState title={NO_PROFILE_TEXT} description="AI 계정을 추가한 뒤 프로필 화면에서 native · claude · codex · agy 실행기 프로필을 만들면 바로 대화할 수 있습니다." actions={<Button label="프로필 화면" variant="primary" onClick={() => go('profiles')} />} isCompact={Boolean(pane)} />);
   const setDraft = (next: Draft, message: string) => {
     setDraftState(next);
     setError(null);
@@ -920,7 +962,8 @@ function DraftConversation({project}: {project: string | null}) {
       const up: Uploaded[] = [];
       for (const f of filesRef.current) up.push(await uploadFile(id, f));
       await api('POST', `/api/sessions/${id}/messages`, {text: msg, files: up.map(f => ({file: f.file, name: f.name}))});
-      go(`chat/${id}`);
+      if (pane) pane.onCreated(id);
+      else go(`chat/${id}`);
     } catch (e) {
       keep();
       setError((e as Error).message);
@@ -931,24 +974,35 @@ function DraftConversation({project}: {project: string | null}) {
   const modeInfo = MODES[v.mode];
   // 기본값을 읽기 전에 보내려 했던 안내는 기본값이 오면 거둔다.
   const shownError = error === LOADING_SEND_TEXT && v.ready ? null : error;
-  return (
+  return frame(
     <Layout
       height="fill"
-      contentWidth={900}
+      contentWidth={pane ? undefined : 900}
       header={
-        <LayoutHeader hasDivider padding={3}>
-          <VStack gap={0.5}>
-            <Heading level={2} maxLines={1}>
-              새 대화
-            </Heading>
-            <Text type="supporting" color="secondary" maxLines={1}>
-              첫 메시지를 보내면 대화를 만듭니다. 그 전에는 아래 설정을 바꿔도 아무것도 남지 않습니다.
-            </Text>
-          </VStack>
+        <LayoutHeader hasDivider padding={pane ? 2 : 3}>
+          <HStack gap={1} vAlign="center">
+            <StackItem size="fill">
+              <VStack gap={0.5}>
+                {pane ? (
+                  <Text weight="semibold" maxLines={1}>
+                    새 대화
+                  </Text>
+                ) : (
+                  <Heading level={2} maxLines={1}>
+                    새 대화
+                  </Heading>
+                )}
+                <Text type="supporting" color="secondary" maxLines={1}>
+                  첫 메시지를 보내면 대화를 만듭니다. 그 전에는 아래 설정을 바꿔도 아무것도 남지 않습니다.
+                </Text>
+              </VStack>
+            </StackItem>
+            {close}
+          </HStack>
         </LayoutHeader>
       }
       content={
-        <LayoutContent padding={4}>
+        <LayoutContent padding={pane ? 3 : 4}>
           <EmptyState title="무엇을 할까요?" description={`${v.folder} 에서 파일을 읽고 고치고 명령을 실행합니다.`} isCompact />
         </LayoutContent>
       }
@@ -982,8 +1036,10 @@ function DraftConversation({project}: {project: string | null}) {
               value={text}
               onChange={setText}
               onSubmit={send}
-              placeholder="무엇을 할지 적으세요 (파일은 붙여넣거나 끌어다 놓을 수 있습니다 · 명령은 /help)"
-              headerActions={<IconButton label="파일 붙이기" tooltip={`이미지 · 오디오 · 영상 · 문서를 붙입니다 (한 번에 ${MAX_FILES}개, 이미지는 ${MAX_IMAGES}장 · 장당 5MB, 그 밖은 100MB까지)`} variant="ghost" size="sm" icon={<Icon icon={PaperClipIcon} size="sm" />} clickAction={async () => addFiles(await pickFiles())} />}
+              density={pane ? 'compact' : undefined}
+              elevation={pane ? 'none' : undefined}
+              placeholder={pane ? '무엇을 할지 적으세요 (명령은 /help · 파일 첨부는 한 대화 보기에서)' : '무엇을 할지 적으세요 (파일은 붙여넣거나 끌어다 놓을 수 있습니다 · 명령은 /help)'}
+              headerActions={pane ? undefined : <IconButton label="파일 붙이기" tooltip={`이미지 · 오디오 · 영상 · 문서를 붙입니다 (한 번에 ${MAX_FILES}개, 이미지는 ${MAX_IMAGES}장 · 장당 5MB, 그 밖은 100MB까지)`} variant="ghost" size="sm" icon={<Icon icon={PaperClipIcon} size="sm" />} clickAction={async () => addFiles(await pickFiles())} />}
               drawer={
                 files.length > 0 ? (
                   <ChatComposerDrawer>
@@ -1012,10 +1068,10 @@ export type ChatView = 'single' | 'board';
 
 const LIST_HELP: Record<ChatView, string> = {
   single:
-    '대화를 누르면 엽니다. 대화를 가운데로 끌어다 놓으면 지금 대화와 나란히 대화 보드에 올라갑니다. 프로젝트를 누르면 그 프로젝트에서 새 대화를 시작하고, 가운데로 끌어다 놓으면 새 대화를 만들어 나란히 올립니다. ' +
+    '대화를 누르면 엽니다. 대화를 가운데로 끌어다 놓으면 지금 대화와 나란히 대화 보드에 올라갑니다. 프로젝트를 누르면 그 프로젝트에서 새 대화를 시작하고, 가운데로 끌어다 놓으면 그 프로젝트의 새 대화 초안을 나란히 올립니다. ' +
     '위에서 ‘대화 보드’를 고르면 여러 대화를 한 화면에서 봅니다.',
   board:
-    '대화를 누르거나 보드로 끌어다 놓으면 창으로 올라갑니다. 프로젝트를 누르거나 끌어다 놓으면 그 프로젝트에서 새 대화를 만들어 올립니다. ' +
+    '대화를 누르거나 보드로 끌어다 놓으면 창으로 올라갑니다. 프로젝트를 누르거나 끌어다 놓으면 그 프로젝트의 새 대화 초안이 창으로 올라가고, 첫 메시지를 보낼 때 대화가 만들어집니다. ' +
     `창은 ${BOARD_MAX}개까지 올릴 수 있고, 주소를 복사하면 같은 보드가 열립니다. 창 머리의 단추로 한 창을 크게 보거나, 한 대화 보기로 열거나, 보드에서 내립니다. ` +
     '보드의 창에서는 글만 보냅니다. 파일 첨부는 한 대화 보기에서 합니다.',
 };
@@ -1062,7 +1118,7 @@ export function SessionList({view, sessions, projects, isLoaded, selected, onSwi
       {projects.length > 0 && (
         <VStack gap={1}>
           <Text type="supporting" color="secondary">
-            {board ? '프로젝트 — 누르면 새 대화를 만들어 올립니다' : '프로젝트 — 누르면 그 프로젝트에서 새 대화를 시작합니다'}
+            {board ? '프로젝트 — 누르면 그 프로젝트의 새 대화 초안을 올립니다' : '프로젝트 — 누르면 그 프로젝트에서 새 대화를 시작합니다'}
           </Text>
           <List density="compact">
             {projects.map(p => (

@@ -159,6 +159,22 @@ test('초안 화면은 대화를 지우는 요청을 보내지 않는다', () =>
   assert.doesNotMatch(src, /api\(\s*'DELETE'\s*,\s*`\/api\/sessions/);
 });
 
+test('웹에서 대화를 만드는 곳은 초안의 첫 메시지 하나뿐이다 — 보드의 "새 대화"도 초안 창을 연다', () => {
+  const chat = readFileSync(new URL('../web/src/pages/Chat.tsx', import.meta.url), 'utf8');
+  const board = readFileSync(new URL('../web/src/pages/Board.tsx', import.meta.url), 'utf8');
+  const creates = /api(<[^>]*>)?\(\s*'POST'\s*,\s*'\/api\/sessions'/g;
+  // 보드는 대화를 곧바로 만들지 않는다(앞의 createSessionIn 같은 길도 없다).
+  assert.equal((board.match(creates) ?? []).length, 0);
+  assert.doesNotMatch(board, /createSessionIn/);
+  assert.doesNotMatch(chat, /createSessionIn/);
+  // 한 대화 보기에서도 만드는 곳은 DraftConversation의 보내기 하나다.
+  assert.equal((chat.match(creates) ?? []).length, 1);
+  const draft = chat.slice(chat.indexOf('export function DraftConversation'));
+  assert.equal((draft.match(creates) ?? []).length, 1);
+  // 보드는 초안 창(DraftConversation pane)을 쓴다.
+  assert.match(board, /<DraftConversation\b[^>]*\bpane=/);
+});
+
 // ───────────── 받는 쪽: 실제 서버 ─────────────
 
 async function withApp(db: Db) {
