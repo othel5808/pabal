@@ -292,7 +292,8 @@ test('실제 CLI 점검: 작업자 환경 안에서 제한 시간을 넘긴 것�
   const { w, bin } = setup(`case "$PATH" in *shims*) sleep 30;; esac\n${fakeClaude('Claude Code-credentials')}`);
   try {
     const logs: string[] = [];
-    const res = await withPath(bin, () => startupLoginCheck(w.db, { timeoutMs: 500, log: (s) => logs.push(s) }));
+    // 제한 시간은 밖의 확인(가짜 CLI · 가짜 security)이 바쁜 컴퓨터에서도 끝날 만큼 둔다. 안쪽은 30초를 자므로 어차피 넘긴다.
+    const res = await withPath(bin, () => startupLoginCheck(w.db, { timeoutMs: 3_000, log: (s) => logs.push(s) }));
     const r = res.find((x) => x.account.name === 'cl')!;
     assert.equal(r.outside.state, 'ok', JSON.stringify(r));
     assert.equal(r.inside.state, 'error', JSON.stringify(r));
@@ -455,7 +456,7 @@ test('서버 시작 점검: 프로젝트별 workerEnv를 만들 때 git이 멈�
   // 가짜 git: 원격 목록(`git … remote`)을 물으면 멈춘다. 나머지는 진짜 git으로 넘긴다.
   const realGit = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
   script(bin, 'git', `for a; do last="$a"; done
-if [ "$last" = remote ]; then sleep 6; fi
+if [ "$last" = remote ]; then sleep 30; fi
 exec "${realGit}" "$@"`);
   let maxGap = 0;
   let prev = Date.now();
@@ -467,9 +468,10 @@ exec "${realGit}" "$@"`);
   try {
     addAccount(w.db, { name: 'cl', runner: 'claude', config_dir: tmp('claude-cfg') }, 'test');
     const t0 = Date.now();
-    const res = await withPath(bin, () => startupLoginCheck(w.db, { timeoutMs: 1_500 }));
+    const res = await withPath(bin, () => startupLoginCheck(w.db, { timeoutMs: 3_000 }));
     const took = Date.now() - t0;
-    assert.ok(took < 5_000, `제한 시간 안에 끝난다(${took}ms)`);
+    // 멈춘 git(30초)을 기다리지 않고 제한 시간(3초) 언저리에서 끝난다. 바쁜 컴퓨터를 감안해 여유를 둔다.
+    assert.ok(took < 10_000, `제한 시간 안에 끝난다(${took}ms)`);
     assert.ok(maxGap < 1_000, `이벤트 루프가 막히지 않는다(가장 긴 틈 ${maxGap}ms)`);
     const r = res.find((x) => x.account.name === 'cl')!;
     assert.equal(r.inside.state, 'ok', JSON.stringify(r));
