@@ -34,7 +34,8 @@ import { exec } from '../engine/exec.ts';
 import { workerEnv } from '../engine/guard.ts';
 import { classifyFailure, looksLikeAccountNotice } from '../engine/runners/types.ts';
 import type { Block } from './types.ts';
-import { changedFiles, chatVerify, treeHash, turnState, type LoopEvent, type TurnResult } from './loop.ts';
+import { changedFiles, chatVerify, patchTurn, treeHash, turnState, type LoopEvent, type TurnResult } from './loop.ts';
+import { dueSplitNudge, noteSplitNudge, splitGuide, splitNudgeLine, splitNudgeText } from './split-nudge.ts';
 import { listSkills, matchSkills } from './skills.ts';
 
 export const CLI_CHAT_RUNNERS = ['claude', 'codex', 'agy'] as const;
@@ -61,6 +62,8 @@ function preamble(db: Db, session: Row, profile: Row, project: Row | null): { te
   parts.push([
     '하네스 도구 — 이럴 때 쓴다:',
     `- 세 단계 이상 걸리는 일 → 시작할 때 ${t('todo')}로 목록을 만들고 한 항목을 끝낼 때마다 갱신한다(사용자 화면에 보인다).`,
+    // 큰 일은 처음부터 나눠 맡기게 가늠시킨다(x19). CLI에는 Iris의 delegate가 붙지 않으니 그 CLI의 하위 에이전트 기능을 가리킨다.
+    splitGuide({ todo: t('todo'), cli: true }),
     `- 사용자가 "할 일에 넣어 줘 / 할 일에 있는 것 해 줘"라고 한다 → ${t('user_todo')}(사용자가 직접 할 일 목록. 적기만 하고 실행되지 않는다 — ${t('todo')}는 내가 이번 요청에서 밟는 단계).`,
     session.kind === 'chat' ? `- 다른 프로젝트나 다른 대화가 맡고 있는 일이 필요하다 → ${t('handoff')}로 그 대화에 한 번 넘긴다(to를 비우면 목록). 보고는 나중에 이 대화로 한 번 들어오니 기다리지 않는다.` : '',
     session.kind === 'chat' && getSettings(db).mailbox_repo ? `- 사용자가 자기 AI 비서에게 전하거나 물어보라고 했다 → ${t('mail')}로 편지를 쓴다. 답장은 몇 분 뒤 이 대화에 요청으로 들어온다. 사용자가 시키지 않은 편지는 쓰지 않는다.` : '',
@@ -191,6 +194,24 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
     save('assistant', [{ type: 'text', text }]);
   };
 
+  /**
+   * 나누기 알림(Claude Code): 이 요청의 도구 호출 수가 문턱에 닿으면 진행 중 피드백과 같은 입력 통로로 한 번 알린다(두 배에서 한 번 더).
+   * 새 통로를 만들지 않는다 — 입력 통로가 열려 있을 때만 보낸다. 하위 · 검토 대화에는 알리지 않는다.
+   */
+  const splitNudge = (calls: number) => {
+    if (!calls || !stdin || session.kind === 'sub' || session.kind === 'review') return;
+    const t = patchTurn(db, session.id, (x) => { x.steps = (x.steps ?? 0) + calls; });
+    const steps = t.steps ?? 0;
+    const due = dueSplitNudge(getSettings(db).split_nudge_steps, steps, t.split_nudges ?? 0);
+    if (!due) return;
+    patchTurn(db, session.id, (x) => { x.split_nudges = (x.split_nudges ?? 0) + 1; });
+    const text = splitNudgeText(steps, due.second, true);
+    addMessage(db, session.id, 'user', [{ type: 'text', text }], { kind: 'harness', meta: { via: runner, split_nudge: steps } });
+    stdin.write(userLine(text));
+    noteSplitNudge(db, getSession(db, session.id), steps, due.second);
+    onEvent?.({ type: 'status', text: splitNudgeLine(steps) });
+  };
+
   const onClaude = (ev: Row) => {
     if (typeof ev.error === 'string') errors.push(ev.error);
     if (ev.session_id) out.cliSession = ev.session_id;
@@ -202,6 +223,7 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
         else if (b.type === 'tool_use') onEvent?.({ type: 'tool_start', id: b.id, name: b.name, summary: `${b.name} ${JSON.stringify(b.input ?? {}).slice(0, 160)}` });
       }
       save('assistant', blocks as Block[]);
+      if (ev.message?.model !== '<synthetic>') splitNudge(blocks.filter((b) => b.type === 'tool_use').length);
       if (ev.message?.model) out.model = ev.message.model;
     } else if (ev.type === 'user') {
       const results = (Array.isArray(ev.message?.content) ? (ev.message.content as Row[]) : []).filter((b) => b.type === 'tool_result').map((b) => {

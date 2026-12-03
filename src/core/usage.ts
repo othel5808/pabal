@@ -61,11 +61,16 @@ export function usageReport(db: Db, features: Record<string, string>, opts: Usag
     )!.n;
     return { feature: f.feature, calls: f.calls, sessions: n, share: sessions ? Math.round((n / sessions) * 100) : 0 };
   });
-  // 한 번도 안 쓰인 기능도 0으로 보여 준다.
-  for (const f of new Set(Object.values(features))) if (!featureRows.some((r) => r.feature === f)) featureRows.push({ feature: f, calls: 0, sessions: 0, share: 0 });
+  // 한 번도 안 쓰인 기능도 0으로 보여 준다. 나누기 알림(하네스 자동)도 늘 한 줄을 둔다.
+  for (const f of new Set([...Object.values(features), '하네스 자동: 나누기 알림'])) if (!featureRows.some((r) => r.feature === f)) featureRows.push({ feature: f, calls: 0, sessions: 0, share: 0 });
+  // 나누기 알림: 보낸 횟수와, 알림 뒤 그 요청에서 delegate가 불린 횟수(알림 기록의 detail에 센다 — agent/split-nudge.ts).
+  const nudge = db.get<{ sent: number; delegated: number | null }>(
+    `SELECT count(*) AS sent, sum(CAST(COALESCE(c.detail, '0') AS INTEGER)) AS delegated FROM tool_calls c WHERE ${where} AND c.tool = 'harness:나누기 알림'`,
+    ...params,
+  )!;
   featureRows.sort((a, b) => b.calls - a.calls || a.feature.localeCompare(b.feature));
   const perSession = sessions ? Math.round((tools.filter((t) => !t.tool.startsWith('harness:')).reduce((a, t) => a + t.calls, 0) / sessions) * 10) / 10 : 0;
-  return { days: opts.days ?? 30, sessions, calls_per_session: perSession, features: featureRows, tools };
+  return { days: opts.days ?? 30, sessions, calls_per_session: perSession, features: featureRows, tools, split_nudge: { sent: nudge.sent, delegated: nudge.delegated ?? 0 } };
 }
 
 // ───────────────────────── 사용량 미터 ─────────────────────────

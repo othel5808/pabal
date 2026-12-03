@@ -35,6 +35,7 @@ import { proposeSchedule, proposeTask, recallHistory, rememberLesson, saveTodo, 
 import { fmtTime } from '../core/util.ts';
 import { calendarRead, calendarWrite } from '../connect/agent-calendar.ts';
 import { mailRead, sessionReadMail, emailDraft, emailSend, MAIL_WRITE_TOOLS } from '../connect/agent-mail.ts';
+import { dueSplitNudge, noteDelegateAfterNudge, noteSplitNudge, splitNudgeLine, splitNudgeText } from './split-nudge.ts';
 
 export type LoopEvent =
   | { type: 'text'; delta: string }
@@ -92,7 +93,7 @@ const REVIEW_TOOLS = new Set(['read_file', 'list_files', 'search', 'bash', 'web_
 /** 한 메시지에 여러 번 나오면 동시에 돌리는 도구. */
 const PARALLEL = new Set(['delegate', 'request_review']);
 
-interface TurnState { reviews: number; proposals: number; searches: number; todo_nudged: boolean; verify_rounds: number; signals: Signals; tree: string | null; calls: number; input: string; deny_streak?: number; denies?: number; breaker?: boolean }
+interface TurnState { reviews: number; proposals: number; searches: number; todo_nudged: boolean; verify_rounds: number; signals: Signals; tree: string | null; calls: number; input: string; steps?: number; split_nudges?: number; deny_streak?: number; denies?: number; breaker?: boolean }
 
 function turnState(s: Row): TurnState {
   return { reviews: 0, proposals: 0, searches: 0, todo_nudged: false, verify_rounds: 0, signals: {}, tree: null, calls: 0, input: '', ...(s.state.turn ?? {}) };
@@ -238,6 +239,8 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
       const detail = use.name === 'load_skill' ? String(use.input.name ?? '') : use.name === 'delegate' ? String(use.input.profile ?? '') : use.name === 'request_review' ? String(use.input.reviewer ?? '') : use.name === 'process' ? String(use.input.action ?? '') : null;
       recordToolCall(db, { session_id: sessionId, project_id: session.project_id, profile_id: session.profile_id, tool: use.name, kind, outcome, duration_ms: now() - started, detail });
       // 승인 방식 때문에 막힌 것은 배울 일이 아니다. 사용자가 직접 거부한 것만 신호로 센다(아래 userDenied).
+      // 나누기 알림 뒤 같은 요청에서 부른 위임은 사용량에 센다(알림이 실제로 나누기로 이어졌는지).
+      if (use.name === 'delegate' && (turnState(getSession(db, sessionId)).split_nudges ?? 0) > 0) noteDelegateAfterNudge(db, sessionId);
       if (outcome === 'error') bump(db, sessionId, 'tool_errors');
       else if (outcome === 'ok') patchTurn(db, sessionId, (t) => { t.calls++; });
     };
@@ -386,6 +389,8 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
 
   const runTools = async (uses: ToolUseBlock[], resumed: boolean): Promise<void> => {
     const results: (ToolResultBlock | undefined)[] = new Array(uses.length);
+    // 걸음 수: 이 요청에서 모델이 부른 도구 호출 수(거부 · 오류 포함). 나누기 알림의 문턱에 쓴다.
+    patchTurn(db, sessionId, (t) => { t.steps = (t.steps ?? 0) + uses.length; });
     attached = [];
     try {
       // 순서대로 실행하되, 위임·검토처럼 서로 독립인 호출이 이어지면 그 묶음은 동시에 돌린다. 결과는 한 메시지에 모두 담는다.
@@ -493,6 +498,23 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
     return got.length > 0;
   };
 
+  /**
+   * 나누기 알림: 이 요청의 걸음 수가 문턱(설정 split_nudge_steps)에 닿으면 다음 모델 호출 앞에 한 번 알린다(두 배에서 한 번 더).
+   * delegate를 쓸 수 없는 대화(하위 에이전트 · 검토자)에는 알리지 않는다. 요청을 끊거나 대신 나누지 않는다.
+   */
+  const canSplit = session.kind !== 'sub' && session.kind !== 'review' && tools.some((t) => t.spec.name === 'delegate');
+  const splitNudge = (): void => {
+    if (!canSplit) return;
+    const t = turnState(getSession(db, sessionId));
+    const steps = t.steps ?? 0;
+    const due = dueSplitNudge(getSettings(db).split_nudge_steps, steps, t.split_nudges ?? 0);
+    if (!due) return;
+    patchTurn(db, sessionId, (x) => { x.split_nudges = (x.split_nudges ?? 0) + 1; });
+    addMessage(db, sessionId, 'user', [{ type: 'text', text: splitNudgeText(steps, due.second) }], { kind: 'harness', meta: { split_nudge: steps } });
+    noteSplitNudge(db, getSession(db, sessionId), steps, due.second);
+    deps.onEvent?.({ type: 'status', text: splitNudgeLine(steps) });
+  };
+
   try {
     // 끊긴 턴 이어가기: 결과 없는 도구 호출부터 처리한다.
     const dangling = danglingToolUses(activeMessages(db, sessionId));
@@ -501,6 +523,7 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
     for (let i = 0; i < profile.max_turns; i++) {
       check();
       absorb();
+      splitNudge();
       const res = await callModel(true);
       const uses = res.content.filter(isToolUse);
       if (res.stopReason === 'refusal') return done(deps, sessionId, 'refusal', textOf(res.content) || '모델이 이 요청을 거절했습니다.');

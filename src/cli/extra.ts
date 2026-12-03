@@ -123,7 +123,8 @@ export function usageCmd(db: Db, x: Cli): void {
     console.log(`${x.bold('기능 사용')} — 최근 ${r.days}일 · 대화·작업 세션 ${r.sessions}개 · 세션당 도구 호출 ${r.calls_per_session}회\n`);
     if (!r.sessions) return console.log('아직 기록된 세션이 없습니다.');
     x.table(['기능', '호출', '쓴 세션', '비율'], r.features.map((f: Row) => [f.feature, String(f.calls), String(f.sessions), f.feature.startsWith('하네스 자동') ? `${f.share}%` : f.share === 0 ? x.c('33', '0%') : `${f.share}%`]));
-    console.log(x.dim('\n"하네스 자동"은 모델이 부르지 않아도 하네스가 직접 한 일입니다(스킬 안내, 남은 할 일 돌려보냄, 시스템 검증, 회고).'));
+    console.log(`\n나누기 알림: 보냄 ${r.split_nudge.sent}회 · 알림 뒤 그 요청에서 delegate ${r.split_nudge.delegated}회`);
+    console.log(x.dim('\n"하네스 자동"은 모델이 부르지 않아도 하네스가 직접 한 일입니다(스킬 안내, 남은 할 일 돌려보냄, 시스템 검증, 회고, 나누기 알림).'));
     if (x.a.flags.all) {
       console.log();
       x.table(['도구', '호출', '오류', '거부', '세션'], r.tools.map((t: Row) => [t.tool, String(t.calls), String(t.errors), String(t.denied), String(t.sessions)]));

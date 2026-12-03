@@ -278,6 +278,13 @@ export function Transcript({detail, live}: {detail: Row; live: string}) {
                 </Card>
               </VStack>
             );
+          // 나누기 알림: 하네스가 에이전트에게 보낸 글이다. 전문 대신 한 줄로.
+          if (m.meta?.split_nudge)
+            return (
+              <Text key={m.id} type="supporting" color="secondary">
+                {`하네스 알림 — 일이 커져 나눠 맡기도록 알림(${m.meta.split_nudge}걸음)`}
+              </Text>
+            );
           if (text.startsWith('[하네스]'))
             return (
               <Text key={m.id} type="supporting" color="secondary">
