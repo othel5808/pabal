@@ -566,6 +566,29 @@ test('차단: 에이전트 셸에서 iris connect의 바꾸는 하위 명령은 
     assert.equal(bash.classify({ command: c }, ctx).blocked, undefined, c);
     assert.equal(classifyCliTool('Bash', { command: c }, '/tmp').blocked, undefined, c);
   }
+  // 앞 시도 리뷰: 환경 변수 대입 접두사, connect 앞뒤의 값 옵션
+  const bypass = [
+    'IRIS_HOME=/tmp/h iris connect logout 구글',
+    'env FOO=1 iris connect rm x',
+    'env FOO=1 BAR="a b" iris connect login x',
+    'A=1 B=2 node bin/iris.mjs connect secret x',
+    'cd /tmp && IRIS_HOME=/tmp/h iris connect add --name y',
+    'iris connect --home /tmp/h logout 구글',
+    'iris connect --user u new naver',
+    'iris --home /tmp/h connect rm x',
+    'iris --home /tmp/h --json connect --user u --calendar on new naver',
+    'iris connect --json logout 구글',
+    'iris connect --name=x add',
+  ];
+  for (const c of bypass) {
+    assert.ok(connectChange(c), c);
+    assert.ok(bash.classify({ command: c }, ctx).blocked, c);
+    assert.ok(classifyCliTool('Bash', { command: c }, '/tmp').blocked, c);
+  }
+  for (const c of ['echo iris connect add', 'echo FOO=1 iris connect add', 'iris connect show add', 'iris connect --json show add', 'IRIS_HOME=/tmp/h iris connect list', 'iris connect --home /tmp/h test 구글', 'env FOO=1 iris connect show x', 'iris --home /tmp/h connect list']) {
+    assert.equal(connectChange(c), null, c);
+    assert.equal(shellBlocked(c), null, c);
+  }
   // 키체인 읽기의 거부 글은 그대로
   const k = decide({ mode: 'auto', unattended: false, tool: 'bash', kind: 'exec', touchesHome: false, allow: [], exact: 'x', blocked: shellBlocked('security find-generic-password -w')! });
   assert.match((k as { reason: string }).reason, /키체인/);

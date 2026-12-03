@@ -169,23 +169,35 @@ export function keychainRead(command: string): string | null {
 
 const CONNECT_CHANGE_SUBS = new Set(['new', 'add', 'login', 'logout', 'secret', 'oauth-client', 'rm', 'set']);
 // 명령 자리의 iris만 본다: 맨 앞 · 명령 구분(; & | ( ` 줄바꿈) · 따옴표(sh -c "…") · = 뒤, 또는 실행기(node · npx · env · exec …) 뒤.
+// 명령 앞 · 실행기 뒤의 환경 변수 대입(IRIS_HOME=/tmp/h iris …, env FOO=1 iris …)은 건너뛴다.
 // "echo iris connect add"처럼 다른 명령의 인자인 낱말은 보지 않는다.
-const IRIS_WORD = /(?:^|[;&|(`'"=\n])\s*(?:(?:node|npx|bun|exec|env|command|nohup|time|xargs)(?:\s+-\S+)*\s+)*(?:[\w.~-]*\/)*iris(?:\.mjs)?(?=$|[\s"'`)])/g;
+const IRIS_WORD = /(?:^|[;&|(`'"=\n])\s*(?:(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s;&|()`'"]*)+|(?:node|npx|bun|exec|env|command|nohup|time|xargs)(?:\s+-\S+)*)\s+)*(?:[\w.~-]*\/)*iris(?:\.mjs)?(?=$|[\s"'`)])/g;
+// 값을 받지 않는 옵션(src/cli/main.ts의 BOOL과 -h · -f). 이 밖의 --옵션은 = 없이 쓰면 다음 낱말을 값으로 먹는다(main.ts parseArgs와 같게).
+const IRIS_BOOL_FLAGS = new Set(['json', 'help', 'force', 'no-common', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent', 'show', 'live', 'prompt']);
 
-/** `iris connect <바꾸는 하위 명령>` 모양이면 그 모양(예: "iris connect logout")을, 아니면 null. 경로로 부르는 것(bin/iris.mjs 등)과 앞의 옵션(--json 등)도 본다. */
+/** `iris connect <바꾸는 하위 명령>` 모양이면 그 모양(예: "iris connect logout")을, 아니면 null.
+ *  경로로 부르는 것(bin/iris.mjs 등), 앞의 환경 변수 대입, connect 앞뒤의 옵션(--json · --home <폴더> · --user <아이디> 등)도 본다. */
 export function connectChange(command: string): string | null {
   for (const m of command.matchAll(IRIS_WORD)) {
     const rest = command.slice(m.index! + m[0].length).split(/[;&|\n)]/)[0]!;
     const toks = rest.split(/[\s"'`]+/).filter(Boolean);
-    let i = 0;
-    // iris 앞쪽 옵션(--json · --home <폴더> 등)은 건너뛴다. 처음 나오는 옵션 아닌 낱말이 connect가 아니면, 옵션 값일 수 있으니 하나 더 본다.
-    let seen = 0;
-    while (i < toks.length && toks[i] !== 'connect') {
-      if (!toks[i]!.startsWith('-') && ++seen > 1) break;
-      i++;
+    // main.ts parseArgs처럼 위치 인자만 모은다: --x=값 · 값을 받지 않는 옵션은 그 낱말만, 다른 --옵션은 다음 낱말까지 건너뛴다.
+    const pos: string[] = [];
+    for (let i = 0; i < toks.length && pos.length < 2; i++) {
+      const t = toks[i]!;
+      if (t === '--') {
+        pos.push(...toks.slice(i + 1, i + 3));
+        break;
+      }
+      if (t.startsWith('--')) {
+        if (!t.includes('=') && !IRIS_BOOL_FLAGS.has(t.slice(2))) i++;
+        continue;
+      }
+      if (t.startsWith('-')) continue;
+      pos.push(t);
     }
-    if (toks[i] !== 'connect') continue;
-    const sub = toks.slice(i + 1).find((t) => !t.startsWith('-'));
+    if (pos[0] !== 'connect') continue;
+    const sub = pos[1];
     if (sub && CONNECT_CHANGE_SUBS.has(sub)) return `iris connect ${sub}`;
   }
   return null;
