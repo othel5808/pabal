@@ -1,0 +1,187 @@
+// 멈춤 감독: 작업에 묶인 확인 요청에 감독 프로필의 의견을 붙이고, 켜 두면(supervisor_auto=fix) "고칠 일"은 정한 횟수만큼 스스로 돌려보낸다.
+// 여기 함수는 DB만 다룬다. 감독 실행(모델 호출)은 엔진(src/engine/engine.ts)이 한다.
+// 감독이 바꿀 수 있는 것은 "그 요청의 선택지 하나를 메모와 함께 고르는 것"뿐이다 — 그것도 작업을 다시 돌리는 선택지(AUTO_CHOICES)만.
+// 감독 출력에서 읽는 값은 아래 parseAdvice가 고른 필드뿐이고, 그 밖의 글은 버린다.
+import type { Db, Row } from './db.ts';
+import { IrisError, now, parseJson } from './util.ts';
+import { emit } from './events.ts';
+import { getSettings } from './settings.ts';
+import { getTask, inflateInbox, openBlockingFindings, resolveInbox, setTaskFields, withTaskNow } from './tasks.ts';
+
+/** 감독이 보는 확인 요청 종류(엔진이 작업을 세우고 여는 것들). */
+export const SUPERVISED_KINDS = ['review_limit', 'attempts_exhausted', 'review_unparsable', 'merge_blocked', 'baseline_broken', 'config_error'] as const;
+
+/**
+ * 감독이 스스로 적용할 수 있는 (종류:선택지) — 작업을 다시 돌리기만 하는 것(한 번 더 고치기 · 다시 시도 · 리뷰 다시 · 검증만 다시).
+ * 이대로 반영 · 반영 승인 · 보호 경로 승인 · 취소 · 리뷰 없이 진행 · 기준 실패 무시 · "이 작업이 고칠 대상"은 언제나 사용자가 고른다.
+ */
+export const AUTO_CHOICES = new Set(['review_limit:another_round', 'attempts_exhausted:retry', 'review_unparsable:retry', 'baseline_broken:reverify', 'merge_blocked:retry', 'config_error:retry']);
+
+export const ADVICE_CLASSES = ['fix', 'decide', 'unclear'] as const;
+export type AdviceClass = (typeof ADVICE_CLASSES)[number];
+export const CLASS_KO: Record<AdviceClass, string> = { fix: '고칠 일', decide: '정할 일', unclear: '모르겠음' };
+
+/** 감독 출력에서 읽은 의견(정해진 필드만). */
+export interface ParsedAdvice {
+  class: AdviceClass;
+  /** 권하는 선택지 id. 그 요청의 선택지가 아니면 null(버린 값은 recommend_dropped). */
+  recommend: string | null;
+  recommend_dropped?: string;
+  note: string;
+  why: string;
+  user_summary: string;
+  /** 남은 결함이 "언제나 막는 것"(비밀값 유출 · 승인 없는 외부 동작 · 데이터 손실 · 테스트 무력화)이라고 감독이 표시함. */
+  always_block: boolean;
+}
+
+const clipStr = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+
+/** 감독 출력에서 의견 JSON을 꺼낸다. 형식이 틀리면 null(추측하지 않는다). 선택지 밖의 id는 버린다. */
+export function parseAdvice(text: string, options: { id: string; label?: string }[]): ParsedAdvice | null {
+  const candidates: string[] = [];
+  for (const m of text.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)) candidates.push(m[1]!);
+  const brace = text.lastIndexOf('{"class"');
+  if (brace >= 0) candidates.push(text.slice(brace));
+  const ids = options.map((o) => o.id);
+  for (const c of candidates.reverse()) {
+    let j: any;
+    try {
+      j = JSON.parse(c.trim());
+    } catch {
+      continue;
+    }
+    if (!j || typeof j !== 'object' || !ADVICE_CLASSES.includes(j.class)) continue;
+    const rec = typeof j.recommend === 'string' ? j.recommend.trim() : '';
+    const ok = ids.includes(rec);
+    return {
+      class: j.class, recommend: ok ? rec : null, ...(!ok && rec ? { recommend_dropped: rec.slice(0, 80) } : {}),
+      note: clipStr(j.note, 4000), why: clipStr(j.why, 1000), user_summary: clipStr(j.user_summary, 1000), always_block: j.always_block === true,
+    };
+  }
+  return null;
+}
+
+/** 감독 의견이 필요한(아직 보지 않은) 확인 요청: 대기 중 · 작업에 묶임 · 감독하는 종류 · 프로젝트에 감독 프로필이 있음. */
+export function needsSupervision(db: Db, limit = 20): Row[] {
+  return db.all(
+    `SELECT i.* FROM inbox i JOIN tasks t ON t.id = i.task_id JOIN projects p ON p.id = t.project_id
+     WHERE i.status = 'pending' AND i.advice IS NULL AND p.supervisor_profile_id IS NOT NULL AND i.kind IN (${SUPERVISED_KINDS.map(() => '?').join(',')})
+     ORDER BY i.created_at LIMIT ?`,
+    ...SUPERVISED_KINDS, limit,
+  );
+}
+
+/** 의견을 요청에 적는다(처리된 뒤에도 남는다 — "방금 처리한 것"에 함께 보인다). */
+export function saveAdvice(db: Db, inboxId: string, advice: Row): void {
+  const item = db.get('SELECT * FROM inbox WHERE id = ?', inboxId);
+  if (!item) return;
+  db.run('UPDATE inbox SET advice = ? WHERE id = ?', JSON.stringify(advice), inboxId);
+  const what = advice.status === 'ok' ? `${CLASS_KO[advice.class as AdviceClass] ?? advice.class}${advice.recommend ? ` · 권함: ${advice.recommend_label ?? advice.recommend}` : ' · 권하는 선택지 없음'}` : `의견 없음(${advice.status}${advice.why ? `: ${String(advice.why).slice(0, 120)}` : ''})`;
+  emit(db, { type: 'inbox.advice', actor: advice.profile ? `supervisor:${advice.profile}` : 'engine', task_id: item.task_id, project_id: item.project_id, message: `감독 의견: ${item.title} → ${what}`, data: { inbox_id: inboxId, status: advice.status, class: advice.class ?? null, recommend: advice.recommend ?? null } });
+}
+
+/** "같은 결함"을 견주는 글: 열린 막는 결함의 글(공백을 줄임). 결함이 없으면 그 요청의 종류와 작업의 멈춘 사유. */
+function defectSignature(db: Db, task: Row, kind: string): string[] {
+  const open = openBlockingFindings(db, task.id).map((f) => String(f.text).replace(/\s+/g, ' ').trim());
+  return open.length ? open : [`${kind}: ${String(task.status_reason ?? '').replace(/\s+/g, ' ').trim()}`];
+}
+
+/** 스스로 적용할지와 그 까닭. 적용하지 않는 경우가 기본이다 — 아래 조건을 모두 지나야만 적용한다. */
+export function autoDecision(db: Db, item: Row, advice: Row, project: Row): { apply: boolean; reason: string; signature: string[] } {
+  const no = (reason: string) => ({ apply: false, reason, signature: [] });
+  if (project.supervisor_auto !== 'fix') return no('스스로 돌려보내기가 꺼져 있음(supervisor_auto=off) — 의견만 붙임');
+  if (advice.status !== 'ok') {
+    const why: Record<string, string> = { unparsable: '감독 출력을 읽지 못함', limited: '감독 계정을 쓸 수 없어 의견이 없음', failed: '감독 실행이 실패함', skipped: '감독이 의견을 내지 않음' };
+    return no(`${why[advice.status] ?? '의견이 없음'} — 사용자에게 남김`);
+  }
+  if (advice.class === 'decide') return no('가름이 정할 일(decide) — 사람이 정한다');
+  if (advice.class !== 'fix') return no('가름이 모르겠음(unclear) — 사용자에게 남김');
+  if (!advice.recommend) return no('권하는 선택지가 이 요청의 선택지에 없음 — 사용자에게 남김');
+  if (advice.always_block) return no('남은 결함이 언제나 막는 것(비밀값 · 승인 없는 외부 동작 · 데이터 손실 · 테스트 무력화)에 해당한다고 감독이 표시함 — 사용자에게 남김');
+  const label = (item.options as Row[]).find((o) => o.id === advice.recommend)?.label ?? advice.recommend;
+  if (!AUTO_CHOICES.has(`${item.kind}:${advice.recommend}`)) return no(`권하는 선택지(${label})는 작업을 다시 돌리는 것이 아니라 사용자만 고른다`);
+  const task = getTask(db, item.task_id);
+  if (task.status !== 'needs_user') return no(`작업이 확인 대기가 아님(지금: ${task.status})`);
+  const sent = Number(task.flags.supervisor_sends ?? 0);
+  const max = Number(project.supervisor_max ?? 2);
+  if (sent >= max) return no(`감독이 스스로 돌려보내는 상한(${max}번)을 다 씀 — 사용자에게 남김`);
+  const signature = defectSignature(db, task, item.kind);
+  const before: string[] = Array.isArray(task.flags.supervisor_sent_defects) ? task.flags.supervisor_sent_defects : [];
+  const same = signature.filter((s) => before.includes(s));
+  if (same.length) return no(`감독이 돌려보낸 뒤에도 같은 결함이 남음 — 더 돌려보내지 않음: ${same[0]!.slice(0, 120)}`);
+  return { apply: true, reason: `가름이 고칠 일 · ${label} (${sent + 1}/${max}번째)`, signature };
+}
+
+/**
+ * 의견을 붙인 뒤: 켜 두었고 조건을 모두 지나면 감독이 그 선택지를 메모와 함께 적용한다(처리한 쪽은 supervisor:<프로필>).
+ * 적용하지 않으면 까닭만 의견에 적는다. 요청이 이미 처리됐으면 아무것도 하지 않는다.
+ */
+export function applySupervisorAdvice(db: Db, inboxId: string): Row | null {
+  return db.tx(() => {
+    const raw = db.get('SELECT * FROM inbox WHERE id = ?', inboxId);
+    if (!raw || raw.status !== 'pending' || !raw.task_id) return null;
+    const item = inflateInbox(raw);
+    const advice: Row | null = item.advice;
+    if (!advice) return null;
+    const t = db.get('SELECT project_id FROM tasks WHERE id = ?', item.task_id);
+    const project = t ? db.get('SELECT * FROM projects WHERE id = ?', t.project_id) : null;
+    if (!project) return null;
+    const d = autoDecision(db, item, advice, project);
+    const mode = project.supervisor_auto === 'fix' ? 'fix' : 'off';
+    if (!d.apply) {
+      db.run('UPDATE inbox SET advice = ? WHERE id = ?', JSON.stringify({ ...advice, auto: { mode, applied: false, reason: d.reason } }), inboxId);
+      return withTaskNow(db, inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!));
+    }
+    db.run('UPDATE inbox SET advice = ? WHERE id = ?', JSON.stringify({ ...advice, auto: { mode, applied: true, reason: d.reason } }), inboxId);
+    const r = resolveInbox(db, inboxId, advice.recommend, advice.note || undefined, `supervisor:${advice.profile}`);
+    const task = getTask(db, item.task_id);
+    const n = Number(task.flags.supervisor_sends ?? 0) + 1;
+    setTaskFields(db, task.id, { flags: JSON.stringify({ ...task.flags, supervisor_sends: n, supervisor_sent_defects: d.signature }) });
+    const outcome = `감독 ${advice.profile}이(가) 스스로 적용(${n}/${project.supervisor_max}번째): ${r.outcome ?? ''}`.slice(0, 500);
+    db.run('UPDATE inbox SET outcome = ? WHERE id = ?', outcome, inboxId);
+    emit(db, { type: 'supervise.applied', actor: `supervisor:${advice.profile}`, task_id: task.id, project_id: task.project_id, message: `감독이 스스로 돌려보냄(${n}/${project.supervisor_max}): ${item.title} → ${advice.recommend_label ?? advice.recommend}`, data: { inbox_id: inboxId, choice: advice.recommend, sends: n } });
+    return withTaskNow(db, inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!));
+  });
+}
+
+/**
+ * 사용자가 "의견대로"를 고른다: 감독이 권한 선택지를 메모 초안(note를 주면 고친 메모)과 함께 사용자 결정으로 적용한다.
+ * 의견이 없거나 권하는 선택지가 그 요청의 선택지가 아니면 거절한다(사용자가 직접 고른다).
+ */
+export function resolveAsAdvised(db: Db, inboxId: string, actor: string, note?: string | null): Row {
+  const raw = db.get('SELECT * FROM inbox WHERE id = ?', inboxId);
+  if (!raw) throw new IrisError('not_found', `확인 요청을 찾을 수 없습니다: ${inboxId}`, 404);
+  const advice = parseJson<Row | null>(raw.advice ?? null, null);
+  if (!advice || advice.status !== 'ok') throw new IrisError('no_advice', '이 요청에는 감독 의견이 없습니다. 선택지를 직접 고르세요.');
+  if (!advice.recommend) throw new IrisError('no_advice', '감독 의견에 이 요청의 선택지로 권한 것이 없습니다. 선택지를 직접 고르세요.');
+  const memo = note === undefined || note === null ? advice.note || undefined : note.trim() || undefined;
+  return resolveInbox(db, inboxId, advice.recommend, memo, actor);
+}
+
+// ───────────────────────── 오래 선 결정 ─────────────────────────
+
+const HOUR = 3600_000;
+
+/**
+ * 작업에 묶인 요청이 stale_inbox_min(분) 넘게 대기면 이벤트(inbox.stale)를 한 번 낸다. 같은 요청은 그 뒤 한 시간에 한 번까지만.
+ * 이번에 알릴 것이 없으면 null. at: 지금 시각(시험이 시간을 정한다).
+ */
+export function checkStaleInbox(db: Db, at = now()): Row | null {
+  const min = getSettings(db).stale_inbox_min;
+  if (!min) return null;
+  const rows = db.all(
+    `SELECT i.id, i.kind, i.title, i.task_id, i.project_id, i.created_at, t.title AS task_title, p.name AS project_name
+     FROM inbox i LEFT JOIN tasks t ON t.id = i.task_id LEFT JOIN projects p ON p.id = i.project_id
+     WHERE i.status = 'pending' AND i.task_id IS NOT NULL AND i.created_at <= ? AND (i.stale_notified_at IS NULL OR i.stale_notified_at <= ?)
+     ORDER BY i.created_at`,
+    at - min * 60_000, at - HOUR,
+  );
+  if (!rows.length) return null;
+  const items = rows.map((r) => ({ inbox_id: r.id, kind: r.kind, title: r.title, task_id: r.task_id, task_title: r.task_title, project_id: r.project_id, project_name: r.project_name, minutes: Math.floor((at - r.created_at) / 60_000) }));
+  db.run(`UPDATE inbox SET stale_notified_at = ? WHERE id IN (${rows.map(() => '?').join(',')})`, at, ...rows.map((r) => r.id));
+  const first = items[0]!;
+  const message = `결정 대기 ${items.length}건이 ${min}분 넘게 서 있음 — 가장 오래된 것 ${first.minutes}분: ${[first.project_name, first.task_title].filter(Boolean).join(' · ')} — ${first.title}`;
+  const data = { items, stale_min: min };
+  const id = emit(db, { type: 'inbox.stale', actor: 'engine', task_id: items.length === 1 ? first.task_id : null, project_id: items.length === 1 ? first.project_id : null, message, data });
+  return { id, type: 'inbox.stale', message, data };
+}

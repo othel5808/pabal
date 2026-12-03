@@ -128,6 +128,8 @@ export function createTask(db: Db, input: TaskInput, actor: string): { task: Row
 export function assertWorkerProfile(project: Row, profile: Row): void {
   if (project.reviewer_profile_id && project.reviewer_profile_id === profile.id)
     throw new IrisError('not_independent', `프로필 "${profile.name}"은(는) 이 프로젝트의 리뷰어라서 작업자가 될 수 없습니다(자기 리뷰 금지).`);
+  if (project.supervisor_profile_id && project.supervisor_profile_id === profile.id)
+    throw new IrisError('not_independent', `프로필 "${profile.name}"은(는) 이 프로젝트의 감독이라서 작업자가 될 수 없습니다(자기 일을 감독하지 않게).`);
 }
 
 export interface Transition {
@@ -224,6 +226,7 @@ export function taskDetail(db: Db, id: string): Row {
     // 다음 작업 실행의 지시문에 실릴 사용자 것: 확인함에서 적은 결정(feedback 안) + 아직 전달되지 않은 추가 지시(코멘트).
     next_run: {
       decisions: pendingDecisions(t.feedback),
+      supervisor_notes: pendingSupervisorNotes(t.feedback),
       comments: db.all('SELECT * FROM comments WHERE task_id = ? AND consumed_at IS NULL ORDER BY created_at', id),
     },
     inbox: db.all('SELECT * FROM inbox WHERE task_id = ? ORDER BY created_at', id).map((i) => viewInbox(db, inflateInbox(i))),
@@ -332,9 +335,19 @@ function decisionText(note: string | undefined | null): string | null {
   return m ? m.replace(/\n[ \t]*(?:\n[ \t]*)+/g, '\n') : null;
 }
 
-/** 결정을 기존 피드백 앞에 둔다(결정이 지적보다 먼저 읽히게). */
-function withDecision(feedback: string | null | undefined, decision: string | null): string | null {
-  return [decision ? `${DECISION_HEAD}${decision}` : null, feedback].filter(Boolean).join('\n\n') || null;
+/** 결정을 기존 피드백 앞에 둔다(결정이 지적보다 먼저 읽히게). head: 사용자 결정 또는 감독 메모의 머리. */
+function withDecision(feedback: string | null | undefined, decision: string | null, head = DECISION_HEAD): string | null {
+  return [decision ? `${head}${decision}` : null, feedback].filter(Boolean).join('\n\n') || null;
+}
+
+/** 감독이 스스로 돌려보낼 때 붙인 메모의 머리("감독 메모(프로필): "). 사용자 결정과 구분해 싣는다. */
+export const SUPERVISOR_HEAD_RE = /^감독 메모\([^)\n]*\): /;
+const supervisorHead = (actor: string) => `감독 메모(${actor.replace(/^supervisor:/, '').replace(/[()\n]/g, '')}): `;
+
+/** 작업 피드백 가운데 감독 메모들(다음 작업 실행에 실릴 것). */
+export function pendingSupervisorNotes(feedback: string | null | undefined): string[] {
+  if (!feedback) return [];
+  return feedback.split('\n\n').filter((p) => SUPERVISOR_HEAD_RE.test(p));
 }
 
 /** 작업 피드백 가운데 사용자 결정들(다음 작업 실행에 실릴 것). */
@@ -366,7 +379,7 @@ export const GUARD_TASK_NOTE = '만들어질 작업에 추가 지시로 붙습�
 
 export function inflateInbox(i: Row): Row {
   const options = parseJson<InboxOption[]>(i.options, []).map((o) => ({ ...optionNote(i.kind, o.id, Boolean(i.task_id)), ...o }));
-  return { ...i, options, payload: parseJson<Row | null>(i.payload, null), outcome: i.outcome ?? null, outcome_refs: parseJson<Row | null>(i.outcome_refs ?? null, null) };
+  return { ...i, options, payload: parseJson<Row | null>(i.payload, null), outcome: i.outcome ?? null, outcome_refs: parseJson<Row | null>(i.outcome_refs ?? null, null), advice: parseJson<Row | null>(i.advice ?? null, null) };
 }
 
 /** "방금 처리한 것": 이만큼 안에 처리했고 치우지 않은 것, 최대 RECENT_LIMIT개. */
@@ -514,7 +527,9 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
       if (change) throw new IrisError('bad_state', `작업이 확인 대기가 아니어서(지금: ${t.status}) 작업자를 바꿔 다시 맡길 수 없습니다.`, 409);
       return done(side ?? { text: `작업이 확인 대기가 아니어서(지금: ${t.status}) 작업 상태는 바꾸지 않음`, refs });
     }
-    const why = `사용자 결정(${opt.label})${note ? `: ${note}` : ''}`;
+    // 감독이 스스로 적용한 것(actor supervisor:<프로필>)은 사용자 결정이 아니라 감독 결정 · 감독 메모로 남긴다.
+    const bySupervisor = actor.startsWith('supervisor:');
+    const why = `${bySupervisor ? `감독 결정(${actor})` : '사용자 결정'}(${opt.label})${note ? `: ${note}` : ''}`;
     // 작업 단계로 보내는 선택지는 모두 여기서 메모를 "사용자 결정"으로 피드백 맨 앞에 붙인다(선택지마다 따로 붙이지 않는다 —
     // 새 선택지가 메모를 버리지 않게). 그 밖의 선택지에서 메모는 상태 사유 · 처리 기록에만 남는다.
     const decision = decisionText(note);
@@ -522,7 +537,7 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     const go = (stage: Stage, extra: Partial<Transition> = {}) => {
       let set = extra.set;
       if (stage === 'work' && decision) {
-        set = { ...set, feedback: withDecision(set && 'feedback' in set ? set.feedback : t.feedback, decision) };
+        set = { ...set, feedback: withDecision(set && 'feedback' in set ? set.feedback : t.feedback, decision, bySupervisor ? supervisorHead(actor) : DECISION_HEAD) };
         forwarded = true;
       }
       transition(db, t.id, { status: 'queued', stage, reason: why, actor, ...extra, ...(set ? { set } : {}) });
@@ -584,7 +599,7 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     } else {
       throw new IrisError('bad_choice', `이 확인 요청(${item.kind})에서 처리할 수 없는 선택입니다: ${choice}`);
     }
-    if (decision) text += forwarded ? ' · 메모를 결정으로 전달' : ' · 메모는 기록에만';
+    if (decision) text += forwarded ? (bySupervisor ? ' · 감독 메모를 작업자에게 전달' : ' · 메모를 결정으로 전달') : ' · 메모는 기록에만';
     if (change) text += reassignWorker(db, t, change.profile, change.model, actor, inboxId);
     return done({ text, refs });
   });
@@ -841,6 +856,17 @@ export function accountWaitText(w: { tasks: number; release_at: number | null; p
   return [`계정 한도로 기다리는 작업 ${w.tasks}건`, w.release_at ? `해제 예정 ${hhmm(w.release_at)}` : null, w.probing ? '지금 시험 중' : null].filter(Boolean).join(' · ');
 }
 
+/** 작업에 묶인 결정 대기: 몇 건이고 가장 오래된 것이 몇 분째인지. */
+export function decisionsWaiting(db: Db, at = now()): { count: number; oldest_min: number | null } {
+  const r = db.get<{ n: number; t: number | null }>("SELECT count(*) AS n, min(created_at) AS t FROM inbox WHERE status = 'pending' AND task_id IS NOT NULL")!;
+  return { count: r.n, oldest_min: r.t === null ? null : Math.max(0, Math.floor((at - r.t) / 60_000)) };
+}
+
+/** 위 결정 대기를 한 줄로. 없으면 null. */
+export function decisionsWaitingText(d: { count: number; oldest_min: number | null }): string | null {
+  return d.count ? `결정 대기 ${d.count}건(가장 오래된 것 ${d.oldest_min ?? 0}분)` : null;
+}
+
 export function summary(db: Db): Row {
   const counts: Row = {};
   for (const s of STATUSES) counts[s] = 0;
@@ -848,6 +874,7 @@ export function summary(db: Db): Row {
   return {
     tasks: counts,
     inbox_pending: db.get<{ n: number }>("SELECT count(*) AS n FROM inbox WHERE status = 'pending'")!.n,
+    decisions_waiting: decisionsWaiting(db),
     accounts_blocked: db.get<{ n: number }>("SELECT count(DISTINCT account_id) AS n FROM account_states WHERE status != 'probe'")!.n,
     account_wait: accountWait(db),
     projects: db.get<{ n: number }>('SELECT count(*) AS n FROM projects')!.n,

@@ -11,9 +11,10 @@ import { getProject, inflateProfile, setAccountState } from '../core/config.ts';
 import { busyFor } from '../agent/inflight.ts';
 import { pickAccount, recordMove, markLimited, markAuthBlocked, clearProbes, probeAnswered, isProbing, waitText, type Route } from '../core/routing.ts';
 import {
-  getTask, transition, setTaskFields, startRun, finishRun, noteRunProgress, addEvidence, openBlockingFindings, askUser, addInbox, lessonsFor, recentAdvisories,
+  getTask, transition, setTaskFields, startRun, finishRun, noteRunProgress, addEvidence, openBlockingFindings, askUser, addInbox, lessonsFor, recentAdvisories, inflateInbox,
   type Stage, type TaskStatus, type InboxOption,
 } from '../core/tasks.ts';
+import { needsSupervision, saveAdvice, applySupervisorAdvice, parseAdvice, checkStaleInbox } from '../core/supervise.ts';
 import { fireDueSchedules } from '../core/schedules.ts';
 import { getSettings, readEngineLock, writeEngineLock, appVersion, LOCK_STALE_MS } from '../core/settings.ts';
 import { newId } from '../core/util.ts';
@@ -21,7 +22,7 @@ import { sh, pidAlive } from './exec.ts';
 import * as g from './git.ts';
 import { ensureShims, workerEnv } from './guard.ts';
 import { notify } from './notify.ts';
-import { buildWorkPrompt, buildReviewPrompt, parseVerdict } from './prompt.ts';
+import { buildWorkPrompt, buildReviewPrompt, buildSupervisePrompt, parseVerdict } from './prompt.ts';
 import { loadRules, rulesSection, rulesSummary, droppedNote, readFromBase, commonSection, commonCutNote } from './rules.ts';
 import { orderState, loadBrief, spawnChain } from '../core/order.ts';
 import { sandboxRequirement, writeProfile } from './sandbox.ts';
@@ -65,6 +66,8 @@ export class Engine {
   private started = 0;
   private tickMs: number;
   private chains = new Map<string, Promise<unknown>>();
+  /** 확인 요청 id → 돌고 있는 감독 실행. 작업 슬롯(max_parallel)과 따로 센다 — 작업이 선 동안에만 도는 짧은 읽기 전용 실행이다. */
+  private supervising = new Map<string, AbortController>();
   /** 대화 세션의 턴을 돌리는 실행기. 큐 작업과 같은 엔진 틱에서 움직인다. */
   sessions: SessionRunner;
 
@@ -104,6 +107,7 @@ export class Engine {
     this.stopping = true;
     if (this.timer) clearTimeout(this.timer);
     for (const ac of this.active.values()) ac.abort();
+    for (const ac of this.supervising.values()) ac.abort();
     await Promise.allSettled([...this.promises]);
     await this.sessions.stop();
     stopProcs(this.db, null);
@@ -117,7 +121,7 @@ export class Engine {
     const end = Date.now() + timeoutMs;
     for (;;) {
       await this.tick();
-      if (!this.busy() && this.active.size === 0 && this.sessions.idle()) return;
+      if (!this.busy() && this.active.size === 0 && this.supervising.size === 0 && this.sessions.idle()) return;
       if (Date.now() > end) throw new Error('drain 시간 초과');
       await new Promise((r) => setTimeout(r, 20));
     }
@@ -176,11 +180,17 @@ export class Engine {
         const s = this.db.get<{ status: string }>('SELECT status FROM tasks WHERE id = ?', id)?.status;
         if (s !== 'running') ac.abort();
       }
+      // 감독이 보던 요청이 그 사이 처리됐으면(사용자가 먼저 고름 · 작업 취소) 감독 실행을 멈춘다.
+      for (const [id, ac] of this.supervising) {
+        if (this.db.get<{ status: string }>('SELECT status FROM inbox WHERE id = ?', id)?.status !== 'pending') ac.abort();
+      }
       this.cleanupWorkspaces();
       this.releaseAccounts();
       this.releaseWaiting();
       fireDueSchedules(this.db);
       this.spawnChains();
+      this.superviseTick();
+      this.staleTick();
 
       let slots = getSettings(this.db).max_parallel - this.active.size;
       if (slots > 0 && !this.stopping) {
@@ -925,6 +935,168 @@ export class Engine {
       // done은 기준 브랜치에 실제로 들어갔다는 뜻이다(P-01).
       finish(`${base}에 반영됨 (${head.slice(0, 8)})`, { merged_sha: head });
     });
+  }
+
+  // ───────────────────────── 멈춤 감독 ─────────────────────────
+
+  /** 감독 의견이 필요한 확인 요청마다 감독 실행을 하나씩 띄운다(src/core/supervise.ts의 needsSupervision). */
+  private superviseTick(): void {
+    if (this.stopping) return;
+    for (const item of needsSupervision(this.db)) {
+      if (this.supervising.has(item.id)) continue;
+      const ac = new AbortController();
+      this.supervising.set(item.id, ac);
+      const p: Promise<void> = this.supervise(item.id, ac.signal).finally(() => {
+        this.supervising.delete(item.id);
+        this.promises.delete(p);
+      });
+      this.promises.add(p);
+    }
+  }
+
+  /** 오래 선 결정을 알린다(이벤트 inbox.stale → OS 알림 · Discord). 프로젝트 웹훅에도 보낸다. */
+  private staleTick(): void {
+    const ev = checkStaleInbox(this.db);
+    if (!ev) return;
+    const byProject = new Map<string, Row[]>();
+    for (const it of ev.data.items as Row[]) if (it.project_id) byProject.set(it.project_id, [...(byProject.get(it.project_id) ?? []), it]);
+    for (const [pid, items] of byProject) {
+      const project = getProject(this.db, pid);
+      if (!project) continue;
+      void notify(this.db, project, null, `**[결정 대기]** ${project.name} — ${ev.data.stale_min}분 넘게 서 있는 결정 ${items.length}건\n${items.map((i) => `- ${i.task_title ?? i.task_id}: ${i.title} (${i.minutes}분째, ${i.inbox_id})`).join('\n')}`);
+    }
+  }
+
+  /**
+   * 확인 요청 하나에 감독 의견을 붙인다. 어떤 경우든(한도 · 실패 · 읽지 못함) 의견 행을 남겨 같은 요청을 되풀이해 돌리지 않는다.
+   * 엔진이 꺼지며 끊긴 것만 남기지 않는다(다음 시작 때 다시 본다).
+   */
+  private async supervise(inboxId: string, signal: AbortSignal): Promise<void> {
+    const raw = this.db.get('SELECT * FROM inbox WHERE id = ?', inboxId);
+    if (!raw || raw.status !== 'pending' || raw.advice || !raw.task_id) return;
+    const item = inflateInbox(raw);
+    const t = getTask(this.db, item.task_id);
+    const project = getProject(this.db, t.project_id)!;
+    const profile = project.supervisor_profile_id ? this.profile(project.supervisor_profile_id) : null;
+    const base: Row = { at: now(), profile_id: profile?.id ?? null, profile: profile?.name ?? null, runner: profile?.runner ?? null, model: profile?.model ?? null };
+    const finish = (a: Row) => {
+      saveAdvice(this.db, inboxId, { ...base, ...a });
+      applySupervisorAdvice(this.db, inboxId);
+    };
+    if (!profile) return finish({ status: 'failed', why: '감독 프로필을 찾을 수 없음' });
+    if (profile.id === t.profile_id) return finish({ status: 'skipped', why: '감독 프로필이 이 작업의 작업자와 같아 의견을 내지 않음' });
+    try {
+      const out = await this.runSupervisor(t, project, profile, item, signal);
+      if (out) finish(out);
+    } catch (e) {
+      finish({ status: 'failed', why: `감독 실행 오류: ${(e as Error).message.slice(0, 300)}` });
+    }
+  }
+
+  /** 감독 지시문의 자료: 회차별 막는 결함 · 지금까지의 메모(처리된 요청 · 추가 지시) · 검증 기록 · 기준 문서의 운영하는 쪽과 검토자 묶음. */
+  private supervisePrompt(t: Row, project: Row, profile: Row, item: Row): string {
+    const findings = this.db.all("SELECT * FROM findings WHERE task_id = ? AND severity = 'blocking' ORDER BY round, created_at", t.id);
+    const notes: string[] = [];
+    for (const r of this.db.all("SELECT * FROM inbox WHERE task_id = ? AND status = 'resolved' ORDER BY resolved_at", t.id)) {
+      const i = inflateInbox(r);
+      const label = (i.options as Row[]).find((o) => o.id === i.resolution)?.label ?? i.resolution;
+      notes.push(`${i.title} → ${label} (${i.resolved_by})${i.resolved_note ? `: ${i.resolved_note}` : ''}${i.advice?.status === 'ok' ? ` · 그때 감독 의견: ${i.advice.class}${i.advice.recommend ? `/${i.advice.recommend}` : ''}` : ''}`);
+    }
+    for (const c of this.db.all('SELECT * FROM comments WHERE task_id = ? ORDER BY created_at', t.id)) notes.push(`추가 지시(${c.author}): ${c.body}`);
+    const evidence = this.db.all("SELECT * FROM evidence WHERE task_id = ? AND kind IN ('verify','review','rebase','merge') ORDER BY created_at DESC LIMIT 15", t.id).reverse();
+    const rules: string[] = [];
+    const l = loadRules(project);
+    if (l?.ok) {
+      for (const [kind, items] of [['ops', l.parsed.groups.ops], ['review_ref', l.parsed.groups.reviewer]] as const) {
+        const sec = rulesSection(kind, items);
+        if (sec.text) rules.push(sec.text);
+      }
+    }
+    return buildSupervisePrompt({ task: t, project, supervisor: profile, item, findings, notes, evidence, rules });
+  }
+
+  /**
+   * 감독 실행: 리뷰와 같은 제한(읽기 전용 · 지켜보지 않음)으로 한 번 돈다. 실행 · 비용 · 계정은 다른 실행처럼 runs에 남는다(단계 supervise).
+   * 계정을 쓸 수 없으면 작업을 대기로 보내지 않고 의견 없이(limited) 돌아온다. 엔진이 꺼지며 끊기면 null.
+   * 작업 폴더가 깨끗하면 그 폴더에서 돌리고, 끝난 뒤 바뀐 것이 있으면 되돌린다. 깨끗하지 않으면(되돌릴 기준이 없으면) 빈 폴더에서 돌린다.
+   */
+  private async runSupervisor(t: Row, project: Row, profile: Row, item: Row, signal: AbortSignal): Promise<Row | null> {
+    const model = profile.model ?? null;
+    const route = this.route(profile, model);
+    if ('wait' in route) return { status: 'limited', why: `감독 계정을 지금 쓸 수 없어 의견 없이 남김 — ${waitText(route.wait)}` };
+    recordMove(this.db, route, { task_id: t.id, project_id: t.project_id });
+    const account = route.account;
+    const runner = this.runners[profile.runner];
+    if (!runner) throw new Error(`알 수 없는 실행기: ${profile.runner}`);
+    let cwd: string;
+    let revertTo: string | null = null;
+    if (project.kind === 'git' && t.worktree && existsSync(t.worktree) && !g.isDirty(t.worktree)) {
+      cwd = t.worktree;
+      revertTo = g.revParse(cwd, 'HEAD');
+    } else {
+      cwd = join(this.home, 'supervise', t.id);
+      mkdirSync(cwd, { recursive: true });
+    }
+    const seq = this.db.get<{ n: number }>("SELECT count(*) AS n FROM runs WHERE task_id = ? AND stage = 'supervise'", t.id)!.n + 1;
+    const logDir = join(this.home, 'logs', t.id);
+    mkdirSync(logDir, { recursive: true });
+    const logPath = join(logDir, `supervise-${seq}.log`);
+    const prompt = this.supervisePrompt(t, project, profile, item);
+    const runId = startRun(this.db, { task_id: t.id, stage: 'supervise', attempt: seq, profile_id: profile.id, account_requested: route.requested?.id ?? null, account_used: account?.id ?? null, model, log_path: logPath });
+    const hide: string[] = (project.hide_paths as string[] | undefined) ?? [];
+    let sandbox: string | undefined;
+    let sandboxError: string | null = null;
+    const need = sandboxRequirement(hide, profile.runner);
+    if (need.sandbox) {
+      if (need.error) sandboxError = need.error;
+      else {
+        try {
+          sandbox = writeProfile(join(logDir, `supervise-${seq}.sb`), { hide, irisHome: this.home, cwd, taskId: t.id, runner: profile.runner, configDir: account?.config_dir ?? null, confineWrites: profile.runner === 'codex' ? 'readonly' : undefined, writable: [`${logPath}.last.txt`, `${logPath}.prompt.txt`] });
+        } catch (e) {
+          sandboxError = `샌드박스 규칙을 만들지 못했습니다: ${(e as Error).message}`;
+        }
+      }
+    }
+    emit(this.db, { type: 'run.started', actor: 'engine', task_id: t.id, project_id: t.project_id, message: `감독 ${profile.name} 실행 — 확인 요청 "${item.title}"에 의견 (${profile.runner}${model ? ` · ${model}` : ''}${account ? ` · 계정 ${account.name}` : ''}, 읽기 전용)`, data: { run_id: runId, inbox_id: item.id, sandbox: sandbox ?? null } });
+    let res: RunResult;
+    try {
+      if (sandboxError) throw new Error(sandboxError);
+      res = await runner.run({
+        mode: 'review', purpose: 'supervise', cwd, prompt, model, account, profile, task: t, logPath, signal, seq, sandbox,
+        env: workerEnv(this.home, project.kind === 'git' ? project.path : null),
+        timeoutMs: project.stage_timeout_min * 60_000,
+        onSpawn: (pid) => this.db.run('UPDATE runs SET pid = ? WHERE id = ?', pid, runId),
+      });
+    } catch (e) {
+      res = { ok: false, exitCode: null, finalText: '', failureClass: 'error', failureDetail: `실행기 오류: ${(e as Error).message}` };
+    }
+    const interrupted = res.failureClass === 'cancelled' && this.stopping;
+    finishRun(this.db, runId, {
+      model: res.model ?? null, status: res.ok ? 'ok' : interrupted ? 'interrupted' : res.failureClass === 'cancelled' ? 'cancelled' : 'failed',
+      exit_code: res.exitCode, failure_class: res.failureClass ?? null, summary: (res.ok ? res.finalText : res.failureDetail ?? '').slice(0, 2000), cost_usd: res.costUsd ?? null,
+    });
+    // 감독은 읽기 전용이다. 작업 폴더를 건드렸으면 되돌린다.
+    if (revertTo && existsSync(cwd) && (g.revParse(cwd, 'HEAD') !== revertTo || g.isDirty(cwd))) {
+      g.git(cwd, ['reset', '--hard', revertTo]);
+      g.git(cwd, ['clean', '-fd']);
+      emit(this.db, { type: 'supervise.reverted', actor: 'engine', task_id: t.id, project_id: project.id, message: `감독 ${profile.name}이(가) 작업 폴더를 바꿔서 감독 전 상태(${revertTo.slice(0, 8)})로 되돌림`, data: { run_id: runId } });
+    }
+    if (res.ok) clearProbes(this.db, account, `작업 ${t.id} 감독`);
+    if (res.failureClass === 'cancelled') return null;
+    const used = { run_id: runId, account: account?.name ?? null, model: res.model ?? model };
+    if (res.failureClass === 'rate_limit') {
+      if (account) markLimited(this.db, account, model, res.failureDetail ?? '', res.releaseAt, `작업 ${t.id} 감독 중`);
+      return { ...used, status: 'limited', why: `감독 계정이 한도에 걸려 의견 없이 남김 — ${(res.failureDetail ?? '').slice(0, 200)}` };
+    }
+    if (res.failureClass === 'auth') {
+      if (account) markAuthBlocked(this.db, account, res.failureDetail ?? '', `작업 ${t.id} 감독 중`);
+      return { ...used, status: 'failed', why: '감독 계정 인증 실패로 의견 없이 남김' };
+    }
+    if (!res.ok) return { ...used, status: 'failed', why: `감독 실행 실패(${res.failureClass}): ${(res.failureDetail ?? '').slice(0, 300)}` };
+    const a = parseAdvice(res.finalText, item.options as { id: string; label?: string }[]);
+    if (!a) return { ...used, status: 'unparsable', why: '감독 출력에서 의견(JSON)을 읽지 못함', raw_tail: tail(res.finalText, 600) };
+    const label = a.recommend ? (item.options as Row[]).find((o) => o.id === a.recommend)?.label ?? a.recommend : null;
+    return { ...used, status: 'ok', ...a, recommend_label: label };
   }
 
   /** native 작업자의 세션(작업마다 하나를 이어 쓴다). 바깥 CLI 작업자는 세션이 없다. */

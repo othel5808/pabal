@@ -370,6 +370,27 @@ export interface ProjectInput {
   rules_file?: string | null;
   /** 공통 지시문(저장소 뿌리 기준 상대 경로). 기준 브랜치의 글을 작업자 지시문 본문 뒤에 붙인다. null · "none"이면 지움. git 프로젝트만. */
   common_brief?: string | null;
+  /** 멈춤 감독 프로필(이름 또는 id). 작업에 묶인 확인 요청에 의견을 붙인다. null이면 끔(지금과 같다). 작업자 프로필과 달라야 한다. */
+  supervisor_profile?: string | null;
+  /** off(의견만, 기본) | fix(가름이 "고칠 일"이고 다시 돌리는 선택지를 권하면 상한 안에서 스스로 적용). */
+  supervisor_auto?: string;
+  /** 작업 하나에 감독이 스스로 돌려보내는 횟수 상한(기본 2). */
+  supervisor_max?: number;
+}
+
+export const SUPERVISOR_AUTO = ['off', 'fix'] as const;
+
+/** 감독 프로필은 작업자와 달라야 한다(자기 일을 자기가 돌려보내지 않게). 기본 작업자 · 끝나지 않은 작업의 작업자와 견준다. */
+function checkSupervisor(db: Db, projectId: string | null, defaultId: string | null, supervisorId: string | null): void {
+  if (!supervisorId) return;
+  if (defaultId && supervisorId === defaultId) throw new IrisError('not_independent', '감독 프로필은 기본 작업자 프로필과 달라야 합니다(작업자가 자기 일을 감독하지 않게).');
+  if (projectId && db.get("SELECT 1 FROM tasks WHERE project_id = ? AND profile_id = ? AND status NOT IN ('done','cancelled')", projectId, supervisorId))
+    throw new IrisError('not_independent', '감독 프로필이 이 프로젝트의 끝나지 않은 작업의 작업자입니다. 작업자와 다른 프로필을 고르세요.');
+}
+
+function supervisorAuto(v: unknown): string {
+  if (!SUPERVISOR_AUTO.includes(v as any)) throw new IrisError('bad_value', `감독의 스스로 돌려보내기(supervisor_auto)는 ${SUPERVISOR_AUTO.join(' | ')} 중 하나여야 합니다: ${String(v)}`);
+  return String(v);
 }
 
 function rulesFileFor(kind: string, v: unknown): string | null {
@@ -444,6 +465,9 @@ export function addProject(db: Db, input: ProjectInput, actor: string): Row {
   const defId = input.default_profile ? resolveRef(db, 'profiles', input.default_profile, '프로필').id : null;
   const revId = input.reviewer_profile ? resolveRef(db, 'profiles', input.reviewer_profile, '프로필').id : null;
   checkReviewer(db, defId, revId);
+  const supId = input.supervisor_profile ? resolveRef(db, 'profiles', input.supervisor_profile, '프로필').id : null;
+  checkSupervisor(db, null, defId, supId);
+  if (input.supervisor_auto !== undefined) supervisorAuto(input.supervisor_auto);
   const id = newId('proj');
   const ts = now();
   db.run(
@@ -458,6 +482,8 @@ export function addProject(db: Db, input: ProjectInput, actor: string): Row {
   if (input.hide_paths?.length) db.run('UPDATE projects SET hide_paths = ? WHERE id = ?', JSON.stringify(strList(input.hide_paths, '숨길 경로')), id);
   if (rulesFile) db.run('UPDATE projects SET rules_file = ? WHERE id = ?', rulesFile, id);
   if (commonBrief) db.run('UPDATE projects SET common_brief = ? WHERE id = ?', commonBrief, id);
+  if (supId || input.supervisor_auto !== undefined || input.supervisor_max !== undefined)
+    db.run('UPDATE projects SET supervisor_profile_id = ?, supervisor_auto = ?, supervisor_max = ? WHERE id = ?', supId, input.supervisor_auto !== undefined ? supervisorAuto(input.supervisor_auto) : 'off', input.supervisor_max !== undefined ? intIn(input.supervisor_max, 0, 20, '감독이 스스로 돌려보내는 횟수(supervisor_max)') : 2, id);
   emit(db, { type: 'project.added', actor, project_id: id, message: `프로젝트 추가: ${name} (${kind}${base ? `, 기준 ${base}` : ''})`, data: {} });
   return getProject(db, id)!;
 }
@@ -483,6 +509,10 @@ export function updateProject(db: Db, ref: string, input: ProjectInput, actor: s
   if (input.default_profile !== undefined) next.default_profile_id = input.default_profile ? resolveRef(db, 'profiles', input.default_profile, '프로필').id : null;
   if (input.reviewer_profile !== undefined) next.reviewer_profile_id = input.reviewer_profile ? resolveRef(db, 'profiles', input.reviewer_profile, '프로필').id : null;
   checkReviewer(db, next.default_profile_id, next.reviewer_profile_id);
+  if (input.supervisor_profile !== undefined) next.supervisor_profile_id = input.supervisor_profile ? resolveRef(db, 'profiles', input.supervisor_profile, '프로필').id : null;
+  if (input.supervisor_profile !== undefined || input.default_profile !== undefined) checkSupervisor(db, before.id, next.default_profile_id, next.supervisor_profile_id);
+  if (input.supervisor_auto !== undefined) next.supervisor_auto = supervisorAuto(input.supervisor_auto);
+  if (input.supervisor_max !== undefined) next.supervisor_max = intIn(input.supervisor_max, 0, 20, '감독이 스스로 돌려보내는 횟수(supervisor_max)');
   if (input.max_attempts !== undefined) next.max_attempts = intIn(input.max_attempts, 1, 20, '최대 시도 횟수');
   if (input.max_review_rounds !== undefined) next.max_review_rounds = intIn(input.max_review_rounds, 1, 20, '최대 리뷰 회차');
   if (input.stage_timeout_min !== undefined) next.stage_timeout_min = intIn(input.stage_timeout_min, 1, 1440, '단계 제한 시간(분)');
@@ -497,8 +527,8 @@ export function updateProject(db: Db, ref: string, input: ProjectInput, actor: s
   const d = diff(before, next);
   if (Object.keys(d).length === 0) return inflateProject(before);
   db.run(
-    `UPDATE projects SET name=?, base_branch=?, verify=?, merge_policy=?, default_profile_id=?, reviewer_profile_id=?, max_attempts=?, max_review_rounds=?, protected=?, notify_webhook=?, stage_timeout_min=?, chat_verify=?, hide_paths=?, rules_file=?, common_brief=?, updated_at=? WHERE id=?`,
-    next.name, next.base_branch, next.verify, next.merge_policy, next.default_profile_id, next.reviewer_profile_id, next.max_attempts, next.max_review_rounds, next.protected, next.notify_webhook, next.stage_timeout_min, next.chat_verify, next.hide_paths, next.rules_file ?? null, next.common_brief ?? null, now(), before.id,
+    `UPDATE projects SET name=?, base_branch=?, verify=?, merge_policy=?, default_profile_id=?, reviewer_profile_id=?, max_attempts=?, max_review_rounds=?, protected=?, notify_webhook=?, stage_timeout_min=?, chat_verify=?, hide_paths=?, rules_file=?, common_brief=?, supervisor_profile_id=?, supervisor_auto=?, supervisor_max=?, updated_at=? WHERE id=?`,
+    next.name, next.base_branch, next.verify, next.merge_policy, next.default_profile_id, next.reviewer_profile_id, next.max_attempts, next.max_review_rounds, next.protected, next.notify_webhook, next.stage_timeout_min, next.chat_verify, next.hide_paths, next.rules_file ?? null, next.common_brief ?? null, next.supervisor_profile_id ?? null, next.supervisor_auto ?? 'off', next.supervisor_max ?? 2, now(), before.id,
   );
   emit(db, { type: 'project.updated', actor, project_id: before.id, message: `프로젝트 변경: ${before.name} (${Object.keys(d).join(', ')})`, data: { changes: d } });
   return getProject(db, before.id)!;

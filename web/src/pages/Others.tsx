@@ -223,6 +223,7 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
   const [searxng, setSearxng] = useState<string | null>(null);
   const [notify, setNotify] = useState<string | null>(null);
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
+  const [stale, setStale] = useState<number | null>(null);
   const media = useData<Row>('/api/media');
   if (!state) return <Page title="시스템">{null}</Page>;
   const engine = state.engine;
@@ -233,7 +234,8 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
   const sx = searxng ?? state.settings.searxng_url ?? '';
   const nm = notify ?? state.settings.os_notify;
   const mu = mediaUrl ?? state.settings.media_url ?? '';
-  const dirty = p !== state.settings.max_parallel || w !== state.settings.limit_wait_min || lm !== state.settings.learning || sm !== state.settings.search || sx !== (state.settings.searxng_url ?? '') || nm !== state.settings.os_notify || mu !== (state.settings.media_url ?? '');
+  const st = stale ?? state.settings.stale_inbox_min ?? 30;
+  const dirty = p !== state.settings.max_parallel || w !== state.settings.limit_wait_min || lm !== state.settings.learning || sm !== state.settings.search || sx !== (state.settings.searxng_url ?? '') || nm !== state.settings.os_notify || mu !== (state.settings.media_url ?? '') || st !== (state.settings.stale_inbox_min ?? 30);
   return (
     <Page title="시스템" description="지금 실제로 돌고 있는 것이 무엇인지 보여 줍니다." width={860}>
       <Block title="실행 중인 버전">
@@ -311,6 +313,12 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
             value={nm}
             onChange={setNotify}
           />
+          <NumberInput
+            label="오래 선 결정 알림(분)"
+            value={st}
+            onChange={setStale}
+            description="작업에 묶인 결정이 이만큼 넘게 확인함에 서 있으면 알림(이 컴퓨터 · Discord · 프로젝트 웹훅)을 한 번 보내고, 그 뒤로는 한 시간에 한 번까지만 보냅니다. 0이면 끕니다."
+          />
           <TextInput label="미디어 생성 서버 주소" isOptional value={mu} onChange={setMediaUrl} placeholder="http://127.0.0.1:11234" description="이 컴퓨터에서 도는 생성 서버(mlx-serve)의 주소. 적으면 에이전트가 이미지·음악을 만들 수 있습니다. 이 컴퓨터 자신의 주소만 받습니다 — 지시문이 밖으로 나가지 않습니다. 비우면 끕니다." />
           {state.settings.media_url && media.data && (
             <HStack gap={2} vAlign="center" wrap="wrap">
@@ -332,7 +340,8 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
               variant="primary"
               isDisabled={!dirty}
               clickAction={async () => {
-                await api('PATCH', '/api/settings', {max_parallel: p, limit_wait_min: w, learning: lm, search: sm, searxng_url: sx || null, os_notify: nm, media_url: mu || null});
+                await api('PATCH', '/api/settings', {max_parallel: p, limit_wait_min: w, learning: lm, search: sm, searxng_url: sx || null, os_notify: nm, media_url: mu || null, stale_inbox_min: st});
+                setStale(null);
                 setMediaUrl(null);
                 media.reload();
                 setNotify(null);

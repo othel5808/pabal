@@ -6,6 +6,8 @@
 // work 단계 필드: write{경로:내용}, delete[경로], exit("ok"|"rate_limit"|"auth"|"error"), say, sleep(ms), reset(한도 해제까지 ms),
 //   progress(모델이 응답했다는 진행 알림 한 줄. 앞에 "시작함"을 먼저 알리고 pre ms 뒤에 보낸다. 그 뒤 sleep ms를 더 기다린다),
 //   hold(절대 경로. 그 파일이 생길 때까지 기다린다 — 시험이 실행이 끝나는 때를 정한다)
+// supervise(멈춤 감독, n번째 감독 실행 — 마지막 것이 반복): advice{class, recommend, note, why, user_summary, always_block}(JSON 블록으로 냄) | raw(그대로 냄),
+//   write{경로:내용}(작업 폴더에 씀 — 엔진이 되돌리는지 보는 시험용), exit("rate_limit"|"auth"|"error")
 import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { Runner, RunRequest, RunResult } from './types.ts';
@@ -25,13 +27,15 @@ interface FakeStep {
   advisory?: string[];
   resolved?: string[];
   raw?: string;
+  advice?: Record<string, unknown>;
 }
 
-export function parseFakeScript(body: string): { work: FakeStep[]; review: FakeStep[] } {
+export function parseFakeScript(body: string): { work: FakeStep[]; review: FakeStep[]; supervise: FakeStep[] } {
   const m = /<fake>([\s\S]*?)<\/fake>/.exec(body);
-  if (!m) return { work: [{}], review: [{ verdict: 'pass' }] };
+  const noAdvice: FakeStep[] = [{ raw: '(fake 대본에 감독 의견이 없음)' }];
+  if (!m) return { work: [{}], review: [{ verdict: 'pass' }], supervise: noAdvice };
   const s = JSON.parse(m[1]!);
-  return { work: s.work?.length ? s.work : [{}], review: s.review?.length ? s.review : [{ verdict: 'pass' }] };
+  return { work: s.work?.length ? s.work : [{}], review: s.review?.length ? s.review : [{ verdict: 'pass' }], supervise: s.supervise?.length ? s.supervise : noAdvice };
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -51,7 +55,7 @@ export const fakeRunner: Runner = {
     } catch (e) {
       return { ok: false, exitCode: 1, finalText: '', failureClass: 'error', failureDetail: `fake 대본을 읽을 수 없습니다: ${(e as Error).message}` };
     }
-    const steps = req.mode === 'review' ? script.review : script.work;
+    const steps = req.purpose === 'supervise' ? script.supervise : req.mode === 'review' ? script.review : script.work;
     const step = steps[Math.min(req.seq - 1, steps.length - 1)]!;
     log(`[fake] mode=${req.mode} seq=${req.seq} account=${req.account?.name ?? '-'} step=${JSON.stringify(step)}`);
     // 받은 지시문을 남긴다(시험에서 무엇이 실렸는지 본다). shell 실행기와 같은 자리다.
@@ -66,6 +70,15 @@ export const fakeRunner: Runner = {
     if (step.sleep) await sleep(step.sleep, req.signal);
     while (step.hold && !existsSync(step.hold) && !req.signal.aborted) await sleep(20, req.signal);
     if (req.signal.aborted) return { ok: false, exitCode: null, finalText: '', failureClass: 'cancelled', failureDetail: '취소됨' };
+
+    if (req.purpose === 'supervise') {
+      for (const [p, c] of Object.entries(step.write ?? {})) writeFileSync(join(req.cwd, p), c);
+      if (step.exit === 'rate_limit') return { ok: false, exitCode: 1, finalText: '', failureClass: 'rate_limit', failureDetail: '429 usage limit reached (fake)', releaseAt: step.reset !== undefined ? Date.now() + step.reset : null };
+      if (step.exit === 'auth') return { ok: false, exitCode: 1, finalText: '', failureClass: 'auth', failureDetail: '401 OAuth token has expired (fake)' };
+      if (step.exit === 'error') return { ok: false, exitCode: 1, finalText: '', failureClass: 'error', failureDetail: step.say ?? '알 수 없는 오류 (fake)' };
+      if (step.raw !== undefined) return { ok: true, exitCode: 0, finalText: step.raw };
+      return { ok: true, exitCode: 0, finalText: `감독 의견입니다.\n\`\`\`json\n${JSON.stringify(step.advice ?? {})}\n\`\`\`` };
+    }
 
     if (req.mode === 'review') {
       if (step.write) for (const [p, c] of Object.entries(step.write)) writeFileSync(join(req.cwd, p), c);

@@ -10,6 +10,7 @@ import { IrisError } from '../core/util.ts';
 import { listEvents, lastEventId } from '../core/events.ts';
 import * as cfg from '../core/config.ts';
 import * as tk from '../core/tasks.ts';
+import { resolveAsAdvised } from '../core/supervise.ts';
 import { setTaskAfter } from '../core/order.ts';
 import * as sch from '../core/schedules.ts';
 import * as td from '../core/todos.ts';
@@ -327,7 +328,8 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   // ── 확인함 ──
   route('GET', '/api/inbox', ({ query }) => tk.listInbox(db, { status: query.get('status') ?? 'pending' }));
   // profile · model(선택): 작업자를 바꿔 다시 맡기기. 주지 않으면 지금 그대로 돈다.
-  route('POST', '/api/inbox/:id/resolve', ({ params, body }) => tk.resolveInbox(db, params[0]!, body.choice, body.note || undefined, ACTOR, {
+  // as_advised: 감독 의견대로(권하는 선택지 + 메모 초안, note를 주면 고친 메모).
+  route('POST', '/api/inbox/:id/resolve', ({ params, body }) => body.as_advised === true ? resolveAsAdvised(db, params[0]!, ACTOR, typeof body.note === 'string' ? body.note : undefined) : tk.resolveInbox(db, params[0]!, body.choice, body.note || undefined, ACTOR, {
     profile: typeof body.profile === 'string' ? body.profile : undefined,
     model: body.model === undefined ? undefined : body.model === null ? null : String(body.model),
   }));

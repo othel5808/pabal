@@ -541,6 +541,16 @@ export class DiscordBridge {
     const evs = listEvents(this.db, { after: this.cursor(), limit: 200 });
     for (const e of evs) {
       this.setCursor(e.id);
+      if (e.type === 'inbox.stale') {
+        // 오래 선 결정: 프로젝트마다 묶인 채널로, 없으면 알림 채널로 한 번(그 뒤 한 시간에 한 번까지는 이벤트 쪽이 정한다).
+        const groups = new Map<string, Row[]>();
+        for (const it of (e.data?.items ?? []) as Row[]) {
+          const ch = cfg.bindings.find((x) => x.project_id === it.project_id)?.channel_id ?? cfg.notify_channel_id ?? null;
+          if (ch) groups.set(ch, [...(groups.get(ch) ?? []), it]);
+        }
+        for (const [ch, items] of groups) await this.say(ch, `⏳ **[결정 대기]** ${e.data?.stale_min ?? ''}분 넘게 서 있는 결정 ${items.length}건\n${items.map((i) => `- ${i.project_name ?? ''} · ${i.task_title ?? i.task_id}: ${i.title} (${i.minutes}분째, ${i.inbox_id})`).join('\n')}`).catch(() => {});
+        continue;
+      }
       if (e.type !== 'task.status' || e.data?.to?.status !== 'done' || !e.task_id) continue;
       const b = cfg.bindings.find((x) => x.project_id === e.project_id);
       if (!b) continue;

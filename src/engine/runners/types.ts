@@ -4,6 +4,8 @@ export type FailureClass = 'rate_limit' | 'auth' | 'timeout' | 'cancelled' | 'er
 
 export interface RunRequest {
   mode: 'work' | 'review';
+  /** review 모드로 도는 실행의 쓰임. supervise: 멈춤 감독(읽기 전용 · 지켜보지 않음 — 리뷰와 같은 제한). 없으면 리뷰. */
+  purpose?: 'supervise';
   cwd: string;
   prompt: string;
   model: string | null;

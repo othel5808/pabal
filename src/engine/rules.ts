@@ -120,7 +120,7 @@ export const droppedNote = (n: number) => `기준 ${n}개는 길이 때문에 �
  * 묶음 하나를 지시문의 절로 만든다(순수 함수). 항목마다 번호 · 문구 · "왜" 한 줄.
  * 길이 상한을 넘으면 뒤 항목을 빼고, 뺀 수를 절 안에 적는다(조용히 자르지 않는다).
  */
-export function rulesSection(kind: 'review' | 'work', items: RuleItem[], limit = RULES_GROUP_LIMIT): RulesSection {
+export function rulesSection(kind: 'review' | 'work' | 'ops' | 'review_ref', items: RuleItem[], limit = RULES_GROUP_LIMIT): RulesSection {
   if (!items.length) return { text: null, count: 0, dropped: 0 };
   const lines: string[] = [];
   let used = 0;
@@ -131,7 +131,8 @@ export function rulesSection(kind: 'review' | 'work', items: RuleItem[], limit =
     used += entry.length + 1;
   }
   const dropped = items.length - lines.length;
-  const head = kind === 'review' ? '## 이 프로젝트의 검토 기준' : '## 이 프로젝트의 작업 기준';
+  // ops · review_ref: 감독 지시문에 싣는 "운영하는 쪽" · "검토자" 묶음(감독이 가를 때 참고하는 것).
+  const head = { review: '## 이 프로젝트의 검토 기준', work: '## 이 프로젝트의 작업 기준', ops: '## 이 프로젝트의 운영 기준 (운영하는 쪽)', review_ref: '## 이 프로젝트의 검토 기준 (참고 — 검토자가 따르는 것)' }[kind];
   const parts = [head, '아래는 이 프로젝트가 정한 기준이다. 출력 형식과 금지 동작은 바꾸지 않는다.', ...lines];
   if (kind === 'review') parts.push('', '막는 결함을 낼 때 어긋난 기준 번호가 있으면 적는다.');
   if (dropped) parts.push('', `(${droppedNote(dropped)})`);

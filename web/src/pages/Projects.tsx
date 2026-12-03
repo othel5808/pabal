@@ -29,6 +29,9 @@ function ProjectDialog({project, profiles, onClose, onSaved}: {project: Row | nu
   const [webhook, setWebhook] = useState('');
   const [rulesFile, setRulesFile] = useState<string>(project?.rules_file ?? '');
   const [commonBrief, setCommonBrief] = useState<string>(project?.common_brief ?? '');
+  const [supervisor, setSupervisor] = useState<string | null>(project?.supervisor_profile_id ?? null);
+  const [supAuto, setSupAuto] = useState<string | null>(project?.supervisor_auto ?? 'off');
+  const [supMax, setSupMax] = useState<number>(project?.supervisor_max ?? 2);
   const options = profiles.map(p => ({value: p.id, label: p.name, description: `${p.runner}${p.model ? ` · ${p.model}` : ''}`}));
   const isGit = project ? project.kind === 'git' : true;
   return (
@@ -41,6 +44,7 @@ function ProjectDialog({project, profiles, onClose, onSaved}: {project: Row | nu
         const body: Row = {
           name, verify: lines(verify), merge_policy: policy, default_profile: worker, reviewer_profile: reviewer, protected: lines(protectedPaths),
           max_attempts: maxAttempts, max_review_rounds: maxRounds, stage_timeout_min: timeout, ...(project ? {chat_verify: chatVerify} : {}),
+          supervisor_profile: supervisor, supervisor_auto: supAuto ?? 'off', supervisor_max: supMax,
         };
         if (base) body.base_branch = base;
         if (isGit) body.rules_file = rulesFile.trim() || null;
@@ -100,6 +104,29 @@ function ProjectDialog({project, profiles, onClose, onSaved}: {project: Row | nu
         <NumberInput label="최대 리뷰 회차" value={maxRounds} onChange={setMaxRounds} description="넘으면 확인함으로" />
         <NumberInput label="단계 제한 시간(분)" value={timeout} onChange={setTimeoutMin} />
       </HStack>
+      <Pick
+        label="멈춤 감독"
+        description="작업이 결정 대기(리뷰 상한 · 시도 상한 · 리뷰 판정 없음 · 반영 막힘 · 기준 실패 · 오류)로 서면 이 프로필이 읽기 전용으로 한 번 돌아 확인함 요청에 의견(고칠 일 / 정할 일, 권하는 선택지, 메모 초안)을 붙입니다. 작업자와 다른 프로필만 됩니다."
+        options={options.filter(o => o.value !== worker)}
+        value={supervisor}
+        onChange={setSupervisor}
+        hasClear
+        placeholder="감독 없음"
+      />
+      {supervisor && (
+        <HStack gap={3} wrap="wrap">
+          <Pick
+            label="스스로 돌려보내기"
+            options={[
+              {value: 'off', label: '의견만', description: '의견을 붙이고 사용자가 고릅니다'},
+              {value: 'fix', label: '고칠 일은 돌려보내기', description: '가름이 “고칠 일”이고 다시 돌리는 선택지(한 번 더 고치기 · 다시 시도 · 리뷰 다시 · 검증만 다시)를 권하면 메모와 함께 스스로 적용합니다. 반영 · 승인 · 취소는 언제나 사용자가 고릅니다.'},
+            ]}
+            value={supAuto}
+            onChange={setSupAuto}
+          />
+          {supAuto === 'fix' && <NumberInput label="작업 하나에 최대" value={supMax} onChange={setSupMax} description="감독이 스스로 돌려보내는 횟수. 넘거나 같은 결함이 남으면 사용자에게 남깁니다." />}
+        </HStack>
+      )}
       {project && (
         <CheckboxInput label="대화에서도 시스템이 검증 명령을 직접 돌리기" description="대화 중 에이전트가 파일을 바꾸고 답을 끝내면, 위 검증 명령을 하네스가 돌려 결과를 남기고 실패하면 에이전트에게 돌려보냅니다." value={chatVerify} onChange={setChatVerify} />
       )}
@@ -170,7 +197,19 @@ export function ProjectsPage() {
         ),
     },
     {key: 'default_profile_id', header: '작업자', renderCell: p => profName(p.default_profile_id) ?? <Text color="secondary">없음</Text>},
-    {key: 'reviewer_profile_id', header: '리뷰어', renderCell: p => profName(p.reviewer_profile_id) ?? <Text color="secondary">없음</Text>},
+    {
+      key: 'reviewer_profile_id', header: '리뷰어 · 감독',
+      renderCell: p => (
+        <VStack gap={0.5}>
+          {profName(p.reviewer_profile_id) ?? <Text color="secondary">리뷰 없음</Text>}
+          {p.supervisor_profile_id && (
+            <Text type="supporting" color="secondary">
+              {`감독 ${profName(p.supervisor_profile_id)} · ${p.supervisor_auto === 'fix' ? `고칠 일은 ${p.supervisor_max}번까지 돌려보냄` : '의견만'}`}
+            </Text>
+          )}
+        </VStack>
+      ),
+    },
     {key: 'notify_webhook', header: '알림', width: pixel(80), renderCell: p => (p.notify_webhook ? '켜짐' : <Text color="secondary">꺼짐</Text>)},
     {
       key: 'id', header: '', width: pixel(150), align: 'end',

@@ -404,12 +404,20 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
         </Block>
       )}
 
-      {open && (task.next_run?.decisions?.length > 0 || task.next_run?.comments?.length > 0) && (
+      {open && (task.next_run?.decisions?.length > 0 || task.next_run?.comments?.length > 0 || task.next_run?.supervisor_notes?.length > 0) && (
         <Block title="다음 작업 실행에 실릴 사용자 결정 · 추가 지시" hint="확인함에서 적은 결정과 아직 전달되지 않은 추가 지시입니다. 다음 작업 실행의 지시문에 그대로 실립니다.">
           <VStack gap={2}>
             {(task.next_run.decisions as string[]).map((d, i) => (
               <HStack gap={2} key={`d${i}`} vAlign="start">
                 <Badge variant="info" label="사용자 결정" />
+                <StackItem size="fill">
+                  <Prose text={d} />
+                </StackItem>
+              </HStack>
+            ))}
+            {((task.next_run.supervisor_notes ?? []) as string[]).map((d, i) => (
+              <HStack gap={2} key={`s${i}`} vAlign="start">
+                <Badge variant="purple" label="감독 메모" />
                 <StackItem size="fill">
                   <Prose text={d} />
                 </StackItem>

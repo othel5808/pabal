@@ -39,10 +39,12 @@ export interface Settings {
   mail_recent_days: number;
   /** 처음 동기화에서 받을 메일의 최대 개수(메일함마다, 가장 최근 것부터). */
   mail_recent_count: number;
+  /** 작업에 묶인 확인 요청이 이만큼(분) 넘게 대기면 알린다(그 뒤로는 한 시간에 한 번까지만). 0이면 끔. */
+  stale_inbox_min: number;
 }
 
 export const LEARNING_MODES = ['auto', 'propose', 'off'] as const;
-const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500 };
+const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30 };
 
 export function getSettings(db: Db): Settings {
   const row = db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'settings'");
@@ -58,6 +60,11 @@ export function updateSettings(db: Db, patch: Partial<Settings>, actor: string):
     const n = Number(patch[k]);
     if (!Number.isInteger(n) || n < 1 || n > (MAX[k] ?? 1440)) throw new IrisError('bad_value', `${k} 값이 올바르지 않습니다: ${patch[k]}`);
     next[k] = n;
+  }
+  if (patch.stale_inbox_min !== undefined) {
+    const n = Number(patch.stale_inbox_min);
+    if (!Number.isInteger(n) || n < 0 || n > 1440) throw new IrisError('bad_value', `stale_inbox_min 값은 0~1440 사이의 정수여야 합니다(0이면 끔): ${patch.stale_inbox_min}`);
+    next.stale_inbox_min = n;
   }
   if (patch.learning !== undefined) {
     if (!LEARNING_MODES.includes(patch.learning)) throw new IrisError('bad_value', `learning 값은 ${LEARNING_MODES.join(' | ')} 중 하나여야 합니다.`);

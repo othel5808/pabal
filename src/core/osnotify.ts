@@ -31,6 +31,8 @@ export function sendOsNotice(n: Notice): boolean {
 export function noticeFor(db: Db, ev: Row, mode: OsNotifyMode): Notice | null {
   if (mode === 'off') return null;
   if (ev.type === 'inbox.added') return { title: 'Iris — 확인 필요', body: String(ev.message).replace(/^확인 요청:\s*/, '') };
+  // 오래 선 결정(src/core/supervise.ts checkStaleInbox): 처음 한 번, 그 뒤 한 시간에 한 번까지만 생긴다.
+  if (ev.type === 'inbox.stale') return { title: 'Iris — 결정 대기 중', body: String(ev.message) };
   if (mode !== 'all') return null;
   if (ev.type === 'turn.done' || ev.type === 'turn.failed') {
     const s = ev.data?.session_id ? db.get('SELECT title, kind, parent_id FROM sessions WHERE id = ?', ev.data.session_id) : null;

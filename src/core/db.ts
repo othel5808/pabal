@@ -967,6 +967,19 @@ const MIGRATIONS: string[] = [
   CREATE INDEX tasks_chain_parent ON tasks(chain_parent, chain_seq);
   ALTER TABLE projects ADD COLUMN common_brief TEXT;
   `,
+  // 22: 멈춤 감독.
+  //  projects.supervisor_profile_id: 작업에 묶인 확인 요청에 의견을 붙일 프로필(NULL이면 감독하지 않음 — 지금과 같다).
+  //  projects.supervisor_auto: off(의견만) | fix(가름이 "고칠 일"이고 다시 돌리는 선택지를 권하면 스스로 적용).
+  //  projects.supervisor_max: 작업 하나에 감독이 스스로 돌려보내는 횟수 상한.
+  //  inbox.advice: 감독 의견(JSON). NULL이면 아직 보지 않음(또는 감독하지 않는 요청).
+  //  inbox.stale_notified_at: "오래 선 결정"을 마지막으로 알린 시각.
+  `
+  ALTER TABLE projects ADD COLUMN supervisor_profile_id TEXT;
+  ALTER TABLE projects ADD COLUMN supervisor_auto TEXT NOT NULL DEFAULT 'off';
+  ALTER TABLE projects ADD COLUMN supervisor_max INTEGER NOT NULL DEFAULT 2;
+  ALTER TABLE inbox ADD COLUMN advice TEXT;
+  ALTER TABLE inbox ADD COLUMN stale_notified_at INTEGER;
+  `,
 ];
 
 function migrate(db: Db): void {

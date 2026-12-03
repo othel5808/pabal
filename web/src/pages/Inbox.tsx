@@ -11,6 +11,7 @@ import {Link} from '@astryxdesign/core/Link';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
 import {Text} from '@astryxdesign/core/Text';
+import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, useData, type Row} from '../api';
 import {Page, Pick, StatusBadge, Time} from '../ui';
@@ -22,6 +23,85 @@ const KIND: Record<string, string> = {
   lesson_guard: '가드 제안', lesson_revert: '교훈 되돌리기', task_proposal: '작업 제안', schedule_proposal: '예약 제안', skill_proposal: '스킬 제안',
   tool_approval: '도구 승인', user_question: '질문',
 };
+
+const ADVICE_CLASS: Record<string, {label: string; variant: 'success' | 'warning' | 'neutral'}> = {
+  fix: {label: '고칠 일', variant: 'success'},
+  decide: {label: '정할 일', variant: 'warning'},
+  unclear: {label: '모르겠음', variant: 'neutral'},
+};
+
+/**
+ * 감독 의견: 세 줄 요약 · 가름 · 권하는 선택지 · 까닭 · 메모 초안 · 누가(프로필 · 모델) 썼는지.
+ * 대기 중이고 권하는 선택지가 있으면 메모를 고쳐 "의견대로" 한 번에 적용할 수 있다(서버가 감독 의견에서 선택지를 읽는다).
+ */
+function AdviceBlock({item, onDone}: {item: Row; onDone?: (resolved: Row) => void}) {
+  const a: Row | null = item.advice;
+  const [note, setNote] = useState<string>(a?.note ?? '');
+  const [error, setError] = useState<string | null>(null);
+  if (!a) return null;
+  const pending = item.status === 'pending';
+  const who = [a.profile, a.runner, a.model].filter(Boolean).join(' · ');
+  const cls = ADVICE_CLASS[a.class as string];
+  const apply = async () => {
+    setError(null);
+    try {
+      onDone?.(await api('POST', `/api/inbox/${item.id}/resolve`, {as_advised: true, note}));
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  return (
+    <VStack gap={2}>
+      <HStack gap={2} vAlign="center" wrap="wrap">
+        <Text type="supporting" weight="semibold">
+          감독 의견
+        </Text>
+        {a.status === 'ok' && cls && <Badge label={cls.label} variant={cls.variant} />}
+        {a.status === 'ok' && a.always_block && <Badge label="언제나 막는 것" variant="error" />}
+        <Text type="supporting" color="secondary" wordBreak="break-word">
+          {who}
+        </Text>
+      </HStack>
+      {a.status !== 'ok' ? (
+        <Text type="supporting" color="secondary" display="block" wordBreak="break-word">
+          {`의견 없음 — ${a.why ?? a.status}`}
+        </Text>
+      ) : (
+        <VStack gap={1}>
+          {a.user_summary && <Prose text={a.user_summary} />}
+          <Text type="supporting" display="block" wordBreak="break-word">
+            {`권함: ${a.recommend ? a.recommend_label ?? a.recommend : `없음${a.recommend_dropped ? ` (선택지에 없는 “${a.recommend_dropped}”는 버림)` : ''}`}`}
+          </Text>
+          {a.why && (
+            <Text type="supporting" color="secondary" display="block" wordBreak="break-word">
+              {`까닭: ${a.why}`}
+            </Text>
+          )}
+          {pending && a.recommend ? (
+            <TextArea label="메모 초안" isOptional value={note} onChange={setNote} description="고쳐서 적용할 수 있습니다. 작업자가 다시 도는 선택지면 사용자 결정으로 작업자에게 갑니다." />
+          ) : (
+            a.note && (
+              <Text type="supporting" color="secondary" display="block" wordBreak="break-word">
+                {`메모 초안: ${a.note}`}
+              </Text>
+            )
+          )}
+        </VStack>
+      )}
+      {a.auto && (
+        <Text type="supporting" color="secondary" display="block" wordBreak="break-word">
+          {`스스로 적용: ${a.auto.applied ? '함' : '안 함'} — ${a.auto.reason}`}
+        </Text>
+      )}
+      {error && <Banner status="error" title={error} />}
+      {pending && a.status === 'ok' && a.recommend && (
+        <HStack gap={2}>
+          <Button label={`의견대로 — ${a.recommend_label ?? a.recommend}`} variant="primary" clickAction={apply} />
+        </HStack>
+      )}
+    </VStack>
+  );
+}
 
 /** 줄바꿈이 있는 글을 문단·줄 단위로 그대로 보여 준다. */
 export function Prose({text}: {text: string}) {
@@ -365,6 +445,7 @@ function InboxCard({item, fresh, onDone, onDismiss}: {item: Row; fresh?: boolean
           <Heading level={3}>{item.title}</Heading>
         </VStack>
         <InboxOrigin origin={item.origin} isPending={pending} />
+        <AdviceBlock key={`${item.id}:${item.advice?.at ?? ''}`} item={item} onDone={onDone} />
         <Collapsible defaultIsOpen={pending} chevronPosition="start" trigger={<Text type="supporting" color="secondary">요청 내용</Text>}>
           <Prose text={item.body} />
         </Collapsible>

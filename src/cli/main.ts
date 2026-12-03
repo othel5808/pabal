@@ -9,6 +9,7 @@ import { readableLine, readableLog } from '../engine/logview.ts';
 import * as cfg from '../core/config.ts';
 import * as tk from '../core/tasks.ts';
 import { setTaskAfter } from '../core/order.ts';
+import { resolveAsAdvised, CLASS_KO } from '../core/supervise.ts';
 import * as sch from '../core/schedules.ts';
 import { listEvents } from '../core/events.ts';
 import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
@@ -46,7 +47,7 @@ interface Args {
 }
 
 const MULTI = new Set(['verify', 'protect', 'hide', 'fallback', 'arg', 'user', 'env', 'image', 'file', 'perm']);
-const BOOL = new Set(['json', 'help', 'force', 'no-common', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent', 'show', 'live', 'prompt']);
+const BOOL = new Set(['json', 'help', 'force', 'no-common', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent', 'show', 'live', 'prompt', 'as-advised']);
 
 function parseArgs(argv: string[]): Args {
   const out: Args = { _: [], flags: {} };
@@ -171,11 +172,14 @@ ${bold('구성')}
                    [--profile <기본 작업자>] [--reviewer <리뷰어>] [--protect <glob>]... [--max-attempts N] [--max-review-rounds N] [--webhook <URL>] [--timeout-min N] [--chat-verify on|off]
                    [--hide <경로>]...   큐 작업의 작업자·리뷰어가 읽지 못하게 숨길 경로(macOS 샌드박스). "!경로"는 숨긴 폴더 안에서 열어 둘 곳. 비우려면 --hide ""
                    [--rules-file <경로>]   작업 기준 문서(저장소 뿌리 기준 상대 경로, git만). 기준 브랜치의 글을 작업 · 검토 지시문에 싣는다. 지우려면 none
+                   [--supervisor <프로필>|none] [--supervisor-auto off|fix] [--supervisor-max N]   멈춤 감독: 작업에 묶인 확인 요청에 의견을 붙이는 프로필(작업자와 달라야 함).
+                                           fix면 "고칠 일"로 가른 것을 작업 하나에 N번(기본 2)까지 스스로 돌려보낸다
   iris project list | set <프로젝트> [...] | rm <프로젝트>
                    상호 검토: [--description "<다른 에이전트에게 보일 한 줄 소개>"] [--reviewer <검토 프로필>] [--auto-review on|off]
   iris account usage                계정별 사용량(오늘·7일·30일), 하루 예산, 공급자가 알려 준 남은 한도
                    단가·예산(account add/set): [--price-in <$/100만 토큰>] [--price-out <$>] [--daily-tokens <토큰>] [--daily-budget <$>]  (지우려면 none)
   iris settings [--max-parallel N] [--limit-wait-min N] [--learning auto|propose|off] [--search auto|off] [--searxng-url <주소>|none] [--os-notify off|inbox|all] [--media-url <주소>|none] [--calendar-sync-min N]
+                [--stale-inbox-min N]   작업에 묶인 결정이 N분(기본 30) 넘게 서 있으면 알림(그 뒤 한 시간에 한 번까지). 0이면 끔
                 [--mail-sync-min N] [--mail-recent-days N] [--mail-recent-count N]   메일 동기화 간격(분), 처음 받을 메일의 기간(일) · 개수(메일함마다)
 
 ${bold('스킬')} (Hermes 스킬 마켓과 같은 형식)
@@ -253,6 +257,7 @@ ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
   iris inbox [--all]
   iris inbox show <id>
   iris inbox resolve <id> <선택> [--note <메모>] [--profile <프로필>] [--model <모델>|default]   작업이 다시 도는 선택지에서 작업자를 바꿔 맡기기
+  iris inbox resolve <id> --as-advised [--note <고친 메모>]   감독 의견대로: 권하는 선택지를 메모 초안(또는 고친 메모)과 함께 적용
   iris inbox dismiss <id>       "방금 처리한 것"에서 치우기(처리됨 목록에는 남음)
 
 ${bold('그 밖')}
@@ -392,6 +397,7 @@ function projectInput(a: Args): cfg.ProjectInput {
     name: str(a, 'name'), path: str(a, 'path'), base_branch: str(a, 'base'), verify: list(a, 'verify'), merge_policy: str(a, 'merge'), default_profile: nullable(a, 'profile'), reviewer_profile: nullable(a, 'reviewer'),
     protected: list(a, 'protect'), max_attempts: num(a, 'max-attempts'), max_review_rounds: num(a, 'max-review-rounds'), notify_webhook: nullable(a, 'webhook'), stage_timeout_min: num(a, 'timeout-min'),
     chat_verify: onOff(str(a, 'chat-verify'), 'chat-verify'), hide_paths: list(a, 'hide'), rules_file: nullable(a, 'rules-file'), common_brief: nullable(a, 'common-brief'),
+    supervisor_profile: nullable(a, 'supervisor'), supervisor_auto: str(a, 'supervisor-auto'), supervisor_max: num(a, 'supervisor-max'),
   };
 }
 
@@ -416,7 +422,7 @@ function projectCmd(db: Db, a: Args): void {
   if (!ref) throw new IrisError('bad_args', '프로젝트 이름이나 ID를 주세요.');
   if (sub === 'set') {
     const p = cfg.updateProject(db, ref, projectInput(a), ACTOR);
-    return out(a, cfg.inflateProject(p, true), () => console.log(`프로젝트를 바꿨습니다: ${p.name}${str(a, 'rules-file') !== undefined ? ` · 기준 문서: ${p.rules_file ?? '없음'}` : ''}${str(a, 'common-brief') !== undefined ? ` · 공통 지시문: ${p.common_brief ?? '없음'}` : ''}`));
+    return out(a, cfg.inflateProject(p, true), () => console.log(`프로젝트를 바꿨습니다: ${p.name}${str(a, 'rules-file') !== undefined ? ` · 기준 문서: ${p.rules_file ?? '없음'}` : ''}${str(a, 'common-brief') !== undefined ? ` · 공통 지시문: ${p.common_brief ?? '없음'}` : ''}${[str(a, 'supervisor'), str(a, 'supervisor-auto'), str(a, 'supervisor-max')].some((v) => v !== undefined) ? ` · 감독: ${supervisorLine(db, p)}` : ''}`));
   }
   if (sub === 'rm') {
     cfg.removeProject(db, ref, ACTOR);
@@ -447,10 +453,11 @@ function showTask(d: Row): void {
     }
     if (d.findings.some((f: Row) => f.severity === 'advisory' && f.status === 'open')) console.log(dim('  권고 처리 표시: iris task advice done|drop <권고 id> [--note <메모>]'));
   }
-  const next = d.next_run as { decisions: string[]; comments: Row[] };
-  if (d.status !== 'done' && d.status !== 'cancelled' && (next.decisions.length || next.comments.length)) {
+  const next = d.next_run as { decisions: string[]; supervisor_notes?: string[]; comments: Row[] };
+  if (d.status !== 'done' && d.status !== 'cancelled' && (next.decisions.length || next.comments.length || next.supervisor_notes?.length)) {
     console.log(`\n${dim('── 다음 작업 실행에 실릴 사용자 결정 · 추가 지시')}`);
     for (const x of next.decisions) console.log(`  사용자 결정: ${x.replace(/\n/g, '\n    ')}`);
+    for (const x of next.supervisor_notes ?? []) console.log(`  ${x.replace(/\n/g, '\n    ')}`);
     for (const cm of next.comments) console.log(`  추가 지시: ${cm.body.replace(/\n/g, '\n    ')}  ${dim(`(${fmtTime(cm.created_at).slice(5)} · ${cm.author})`)}`);
   }
   if (d.runs.length) {
@@ -649,12 +656,13 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
       console.log(`${bold(i.title)}  ${dim(i.id)}  ${i.status === 'pending' ? c('35', '대기 중') : dim(`처리됨: ${i.resolution} (${i.resolved_by}, ${fmtTime(i.resolved_at)})`)}`);
       printOrigin(i.origin);
       console.log(`\n${i.body}\n`);
+      printAdvice(i);
       console.log(dim('── 선택지'));
       for (const o of i.options) {
         console.log(`  ${bold(o.id)}  ${o.label} — ${o.effect}${i.status === 'pending' && o.note ? dim(`\n        메모: ${o.note}`) : ''}`);
         if (o.next) console.log(`        ${o.next.runs_model ? '→ ' : dim('→ ')}${o.next.runs_model ? o.next.text : dim(o.next.text)}${i.status === 'pending' && o.next.worker_changeable ? dim('  (작업자를 바꾸려면 --profile <프로필> [--model <모델>])') : ''}`);
       }
-      if (i.status === 'pending') console.log(dim(`\n처리: iris inbox resolve ${i.id} <선택> [--note 메모] [--profile <프로필>] [--model <모델>]`));
+      if (i.status === 'pending') console.log(dim(`\n처리: iris inbox resolve ${i.id} <선택> [--note 메모] [--profile <프로필>] [--model <모델>]${i.advice?.status === 'ok' && i.advice.recommend ? `\n의견대로: iris inbox resolve ${i.id} --as-advised [--note <고친 메모>]` : ''}`));
       else {
         if (i.resolved_note) console.log(`\n메모: ${i.resolved_note}`);
         if (i.outcome) console.log(`${i.resolved_note ? '' : '\n'}결과: ${i.outcome}`);
@@ -662,8 +670,17 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
       if (i.task_now) console.log(`작업 지금: ${taskNowLine(i.task_now)}`);
     });
   }
+  if (sub === 'resolve' && a.flags['as-advised']) {
+    if (choice) throw new IrisError('bad_args', '--as-advised에는 선택을 함께 주지 않습니다(감독이 권한 선택지를 씁니다).');
+    const i = resolveAsAdvised(db, ref, ACTOR, str(a, 'note'));
+    return out(a, i, () => {
+      console.log(`의견대로 처리했습니다: ${i.title} → ${i.resolution}`);
+      if (i.outcome) console.log(`결과: ${i.outcome}`);
+      if (i.task_now) console.log(`작업 지금: ${taskNowLine(i.task_now)}`);
+    });
+  }
   if (sub === 'resolve') {
-    if (!choice) throw new IrisError('bad_args', '선택을 주세요: iris inbox resolve <id> <선택>');
+    if (!choice) throw new IrisError('bad_args', '선택을 주세요: iris inbox resolve <id> <선택>  (감독 의견대로면 --as-advised)');
     // --profile · --model: 작업자를 바꿔 다시 맡기기(작업이 다시 도는 선택지에서만). --model default면 프로필 기본 모델.
     const model = str(a, 'model');
     const i = tk.resolveInbox(db, ref, choice, str(a, 'note'), ACTOR, { profile: str(a, 'profile'), model: model === undefined ? undefined : model === 'default' ? null : model });
@@ -691,6 +708,31 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
     return out(a, i, () => console.log(`치웠습니다: ${i.title} — 처리됨 목록(iris inbox --all)에는 남습니다.`));
   }
   throw new IrisError('bad_args', `모르는 명령: inbox ${sub}`);
+}
+
+/** 감독 의견(src/core/supervise.ts). 의견이 없으면 아무것도 찍지 않는다. */
+function printAdvice(i: Row): void {
+  const a: Row | null = i.advice;
+  if (!a) return;
+  const who = `${a.profile ?? '?'}${a.runner ? ` · ${a.runner}` : ''}${a.model ? ` · ${a.model}` : ''}`;
+  console.log(dim(`── 감독 의견 (${who})`));
+  if (a.status !== 'ok') console.log(`  의견 없음 — ${a.why ?? a.status}`);
+  else {
+    if (a.user_summary) console.log(`  ${String(a.user_summary).replace(/\n/g, '\n  ')}`);
+    console.log(`  가름: ${CLASS_KO[a.class as keyof typeof CLASS_KO] ?? a.class}${a.always_block ? ' · 언제나 막는 것에 해당' : ''}`);
+    console.log(`  권함: ${a.recommend ? `${a.recommend_label ?? a.recommend} (${a.recommend})` : `없음${a.recommend_dropped ? ` — 선택지에 없는 "${a.recommend_dropped}"를 버림` : ''}`}`);
+    if (a.why) console.log(`  까닭: ${a.why}`);
+    if (a.note) console.log(`  메모 초안: ${String(a.note).replace(/\n/g, '\n    ')}`);
+  }
+  if (a.auto) console.log(dim(`  스스로 적용: ${a.auto.applied ? '함' : '안 함'} — ${a.auto.reason}`));
+  console.log('');
+}
+
+/** 프로젝트의 감독 설정 한 줄. */
+function supervisorLine(db: Db, p: Row): string {
+  if (!p.supervisor_profile_id) return '없음';
+  const name = db.get('SELECT name FROM profiles WHERE id = ?', p.supervisor_profile_id)?.name ?? p.supervisor_profile_id;
+  return `${name} · ${p.supervisor_auto === 'fix' ? `고칠 일은 스스로 돌려보냄(작업 하나에 ${p.supervisor_max}번까지)` : '의견만'}`;
 }
 
 /** 확인 요청의 "어디서 온 것인가" 머리(inbox-view.ts의 origin). */
@@ -817,6 +859,8 @@ function statusCmd(db: Db, a: Args): void {
     console.log(`엔진: ${state.engine.running ? c('32', `실행 중 (pid ${state.engine.pid}, 버전 ${state.engine.version}, 동시 ${state.settings.max_parallel}개)`) : c('33', '꺼짐 — `iris serve` 로 시작')}`);
     console.log(`작업: ${c('34', `실행 ${s.tasks.running}`)} · 대기열 ${s.tasks.queued} · ${c('33', `계정 대기 ${s.tasks.waiting}`)} · ${c('35', `확인 필요 ${s.tasks.needs_user}`)} · ${c('32', `완료 ${s.tasks.done}`)} · 취소 ${s.tasks.cancelled}`);
     console.log(`확인함: ${s.inbox_pending ? c('35', `${s.inbox_pending}건 대기 — iris inbox`) : '비어 있음'}   막힌 계정: ${s.accounts_blocked ? c('31', String(s.accounts_blocked)) : '0'}`);
+    const waiting = tk.decisionsWaitingText(s.decisions_waiting);
+    if (waiting) console.log(c('35', waiting));
     const wait = tk.accountWaitText(s.account_wait);
     if (wait) console.log(c('33', wait));
     console.log(dim(`프로젝트 ${s.projects} · 프로필 ${s.profiles} · 계정 ${s.accounts}`));
@@ -1096,8 +1140,8 @@ export async function main(argv: string[]): Promise<void> {
       else if (cmd === 'settings') {
         const su = str(a, 'searxng-url');
         const mu = str(a, 'media-url');
-        const s = updateSettings(db, { max_parallel: num(a, 'max-parallel'), limit_wait_min: num(a, 'limit-wait-min'), learning: str(a, 'learning') as any, search: str(a, 'search') as any, searxng_url: su === undefined ? undefined : su === 'none' ? null : su, os_notify: str(a, 'os-notify') as any, media_url: mu === undefined ? undefined : mu === 'none' ? null : mu, calendar_sync_min: num(a, 'calendar-sync-min'), mail_sync_min: num(a, 'mail-sync-min'), mail_recent_days: num(a, 'mail-recent-days'), mail_recent_count: num(a, 'mail-recent-count') }, ACTOR);
-        out(a, s, () => console.log(`동시 실행 ${s.max_parallel}개 · 한도 해제 시각을 모를 때 대기 ${s.limit_wait_min}분 · 회고 학습 ${s.learning} · 웹 검색 ${s.search === 'off' ? '끔' : s.searxng_url ? `검색 서버 ${s.searxng_url}` : '계정 공급자의 내장 검색(Anthropic 계정일 때만)'} · OS 알림 ${s.os_notify === 'off' ? '끔' : s.os_notify === 'inbox' ? '확인이 필요할 때만' : '확인 필요 + 끝났을 때'} · 미디어 생성 ${s.media_url ? `켬(${s.media_url})` : '끔'} · 캘린더 동기화 ${s.calendar_sync_min}분마다 · 메일 동기화 ${s.mail_sync_min}분마다(처음에는 최근 ${s.mail_recent_days}일 · ${s.mail_recent_count}통까지)`));
+        const s = updateSettings(db, { max_parallel: num(a, 'max-parallel'), limit_wait_min: num(a, 'limit-wait-min'), learning: str(a, 'learning') as any, search: str(a, 'search') as any, searxng_url: su === undefined ? undefined : su === 'none' ? null : su, os_notify: str(a, 'os-notify') as any, media_url: mu === undefined ? undefined : mu === 'none' ? null : mu, calendar_sync_min: num(a, 'calendar-sync-min'), mail_sync_min: num(a, 'mail-sync-min'), mail_recent_days: num(a, 'mail-recent-days'), mail_recent_count: num(a, 'mail-recent-count'), stale_inbox_min: num(a, 'stale-inbox-min') }, ACTOR);
+        out(a, s, () => console.log(`동시 실행 ${s.max_parallel}개 · 한도 해제 시각을 모를 때 대기 ${s.limit_wait_min}분 · 회고 학습 ${s.learning} · 웹 검색 ${s.search === 'off' ? '끔' : s.searxng_url ? `검색 서버 ${s.searxng_url}` : '계정 공급자의 내장 검색(Anthropic 계정일 때만)'} · OS 알림 ${s.os_notify === 'off' ? '끔' : s.os_notify === 'inbox' ? '확인이 필요할 때만' : '확인 필요 + 끝났을 때'} · 미디어 생성 ${s.media_url ? `켬(${s.media_url})` : '끔'} · 캘린더 동기화 ${s.calendar_sync_min}분마다 · 메일 동기화 ${s.mail_sync_min}분마다(처음에는 최근 ${s.mail_recent_days}일 · ${s.mail_recent_count}통까지) · 오래 선 결정 알림 ${s.stale_inbox_min ? `${s.stale_inbox_min}분` : '끔'}`));
       } else throw new IrisError('bad_args', `모르는 명령: ${cmd}. iris help 를 보세요.`);
     } finally {
       try {
