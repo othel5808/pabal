@@ -20,6 +20,7 @@ import * as ml from '../connect/mail.ts';
 import { setMailRuntime } from '../connect/agent-mail.ts';
 import * as md from '../connect/mail-drafts.ts';
 import * as oa from '../connect/oauth.ts';
+import { firstSyncAfterLogin } from '../connect/signin-sync.ts';
 import { defaultSecretStore, type SecretStore } from '../connect/secrets.ts';
 import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
 import { diffText, diffStat, revParse } from '../engine/git.ts';
@@ -361,6 +362,9 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   setMailRuntime({ store: secrets });
   // 확인함에서 승인된 에이전트의 메일 보내기도 이 보관소로 보낸다(connect/mail-drafts.ts).
   md.setMailSendRuntime({ store: secrets });
+  // 로그인을 저장한 뒤 이 프로세스에서 첫 동기화를 돌린다(oauth.ts 실행 고리). 닫을 때 자기 것이면 뺀다.
+  const signinRuntime: oa.SigninRuntime = { afterLogin: firstSyncAfterLogin };
+  oa.setSigninRuntime(signinRuntime);
   route('GET', '/api/connections', () => cn.listConnections(db, secrets));
   // 서비스 미리 설정(서버 주소). /api/connections/:id 보다 앞에 둔다.
   route('GET', '/api/connection-presets', () => cn.presetList());
@@ -376,6 +380,8 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('PUT', '/api/oauth-clients/:provider', ({ params, body }) => oa.setOAuthClient(db, secrets, params[0] as oa.OAuthProvider, { client_id: body.client_id, client_secret: body.client_secret }, ACTOR));
   route('DELETE', '/api/oauth-clients/:provider', ({ params }) => oa.clearOAuthClient(db, secrets, params[0] as oa.OAuthProvider, ACTOR));
   route('POST', '/api/connections/:id/oauth/login', ({ params }) => oa.startLogin(db, secrets, params[0]!, ACTOR));
+  // 계정 없이 시작하는 로그인(로그인 한 번으로 계정 만들기). 상태 · 붙여넣기 · 그만두기는 아래 /api/oauth-logins/:id를 같이 쓴다.
+  route('POST', '/api/oauth-signins', ({ body }) => oa.startSignin(db, secrets, { provider: body.provider, calendar: body.calendar, mail: body.mail }, ACTOR));
   route('POST', '/api/connections/:id/oauth/logout', ({ params }) => oa.logoutConnection(db, secrets, params[0]!, ACTOR));
   route('GET', '/api/oauth-logins/:id', ({ params }) => oa.loginStatus(params[0]!));
   route('POST', '/api/oauth-logins/:id/paste', ({ params, body }) => oa.pasteLogin(params[0]!, body.url));
@@ -676,6 +682,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
       });
     }),
     close: () => new Promise((res) => {
+      if (oa.getSigninRuntime() === signinRuntime) oa.setSigninRuntime(null);
       for (const r of sse) r.end();
       server.close(() => res());
       server.closeAllConnections?.();

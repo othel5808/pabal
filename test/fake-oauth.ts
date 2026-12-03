@@ -48,6 +48,17 @@ export class FakeOAuthServer {
   exchangeDelayMs = 0;
   /** 폐기 요청 응답을 늦춘다(ms) — 로그아웃의 폐기 요청 중 새 로그인 시험. */
   revokeDelayMs = 0;
+  /** id_token의 email_verified: true(기본) · false · 'true'(문자열) · 'omit'(빼기). */
+  emailVerified: boolean | 'true' | 'omit' = true;
+  /** 코드 교환 응답에서 id_token을 뺀다. */
+  omitIdToken = false;
+  /** 코드 교환 응답의 scope에서 이 범위들을 뺀다(동의 화면에서 일부 권한을 풀었을 때 흉내). */
+  dropScopes: string[] = [];
+  /** 코드 교환 응답에서 scope를 아예 뺀다(RFC 6749 5.1: 요청과 같으면 생략할 수 있다). */
+  omitScope = false;
+  /** 내준 갱신 · 접근 토큰 전부(시험이 "어디에도 남지 않는다"를 볼 수 있게). */
+  issuedRefresh: string[] = [];
+  issuedAccess: string[] = [];
   private server: Server | null = null;
   port = 0;
 
@@ -123,11 +134,19 @@ export class FakeOAuthServer {
   private issueAccess(scope: string, withId: boolean) {
     const access = `fake-at-${randomBytes(12).toString('hex')}`;
     this.accessTokens.add(access);
+    this.issuedAccess.push(access);
     this.lastAccess = access;
     const out: Record<string, unknown> = { access_token: access, token_type: 'Bearer', expires_in: this.expiresIn, scope };
-    if (withId && this.email) {
+    if (withId) {
+      if (this.omitScope) delete out.scope;
+      else if (this.dropScopes.length) out.scope = scope.split(' ').filter((s) => s && !this.dropScopes.includes(s)).join(' ');
+    }
+    if (withId && this.email && !this.omitIdToken) {
       const head = b64url(JSON.stringify({ alg: 'none', typ: 'JWT' }));
-      const body = b64url(JSON.stringify({ iss: this.base, aud: this.clientId, email: this.email, email_verified: true, sub: '1234567890' }));
+      const claims: Record<string, unknown> = { iss: this.base, aud: this.clientId, email: this.email, email_verified: true, sub: '1234567890' };
+      if (this.emailVerified === 'omit') delete claims.email_verified;
+      else claims.email_verified = this.emailVerified;
+      const body = b64url(JSON.stringify(claims));
       out.id_token = `${head}.${body}.fakesig`;
     }
     return out;
@@ -137,6 +156,7 @@ export class FakeOAuthServer {
     const len = this.refreshTokenLength;
     const t = len ? `1//fake-rt-${'x'.repeat(Math.max(0, len - 11))}`.slice(0, len) : `1//fake-rt-${randomBytes(16).toString('hex')}`;
     this.refreshTokens.add(t);
+    this.issuedRefresh.push(t);
     this.lastRefresh = t;
     return t;
   }

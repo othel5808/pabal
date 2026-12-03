@@ -287,6 +287,60 @@ export function addConnection(db: Db, store: SecretStore, input: ConnectionInput
   return getConnection(db, store, id);
 }
 
+/** 로그인 한 번으로 만드는 계정(oauth.ts의 계정 없이 시작한 로그인)의 값. */
+export interface SigninConnectionInput {
+  preset: PresetName;
+  /** 로그인 결과의 확인된 주소: 아이디이자 표시 이름의 바탕. */
+  email: string;
+  mail: boolean;
+  calendar: boolean;
+  /** 시험에서만: 미리 설정 대신 쓸 서버 주소(이 컴퓨터 안의 가짜 서버). 운영에서는 null. */
+  servers?: Partial<Record<`${Kind}_${'host' | 'port' | 'security'}`, unknown>> | null;
+}
+
+/** 겹치지 않는 표시 이름: 바탕 그대로, 겹치면 " (2)", " (3)" … (60자를 넘지 않게). */
+function freeName(db: Db, raw: string, label: string): string {
+  const base = (/^cn_/.test(raw) ? `${label} ${raw}` : raw).replace(/[\r\n]/g, ' ').trim();
+  for (let n = 1; ; n++) {
+    const suffix = n === 1 ? '' : ` (${n})`;
+    const name = `${base.slice(0, 60 - suffix.length).trim()}${suffix}`;
+    if (!nameTaken(db, name, null)) return name;
+  }
+}
+
+/**
+ * 로그인 한 번으로 만드는 계정을 준비한다(oauth.ts가 로그인 저장의 잠금 안에서 부른다): 값을 검사하고 ID · 표시 이름을 정한다.
+ * 행은 아직 넣지 않는다 — 부르는 쪽이 보관소에 갱신 토큰을 넣은 뒤 insert()로 넣는다(보관소에 넣지 못하면 행도 남지 않게).
+ * 로그인 방식은 OAuth, 서버 주소는 미리 설정, 쓰기 권한은 기본값, 상태는 정상(갱신 토큰이 함께 들어간다). 이벤트는 부르는 쪽이 남긴다.
+ */
+export function prepareSigninConnection(db: Db, input: SigninConnectionInput, at = now()): { id: string; name: string; insert: () => void } {
+  const preset = input.preset;
+  const p = PRESETS[preset];
+  if (!p) throw new IrisError('bad_connection', `서비스 미리 설정은 ${PRESET_NAMES.join(' | ')} 중 하나입니다: ${preset}`);
+  const f = { preset, auth: 'oauth', mail: input.mail, calendar: input.calendar } as Fields;
+  const s = (input.servers ?? {}) as Row;
+  for (const k of KINDS) {
+    f[`${k}_host`] = s[`${k}_host`] !== undefined ? cleanHost(s[`${k}_host`], k) : p[k]?.host ?? null;
+    f[`${k}_port`] = s[`${k}_port`] !== undefined ? cleanPort(s[`${k}_port`], k) : p[k]?.port ?? null;
+    f[`${k}_security`] = s[`${k}_security`] !== undefined ? cleanSecurity(s[`${k}_security`], k) : p[k]?.security ?? null;
+  }
+  validate(f);
+  const username = String(input.email).trim();
+  if (!username) throw new IrisError('bad_connection', '아이디(메일 주소)가 비어 있습니다.');
+  const name = cleanName(freeName(db, username, p.label));
+  const id = newId('cn');
+  const insert = () => {
+    db.run(
+      `INSERT INTO connections (id, name, preset, mail, calendar, imap_host, imap_port, imap_security, smtp_host, smtp_port, smtp_security, caldav_host, caldav_port, caldav_security, username, auth, permissions, status, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      id, name, preset, f.mail ? 1 : 0, f.calendar ? 1 : 0,
+      f.imap_host, f.imap_port, f.imap_security, f.smtp_host, f.smtp_port, f.smtp_security, f.caldav_host, f.caldav_port, f.caldav_security,
+      username, 'oauth', JSON.stringify({ ...DEFAULT_PERMISSIONS }), 'ok', at, at,
+    );
+  };
+  return { id, name, insert };
+}
+
 export function updateConnection(db: Db, store: SecretStore, ref: string, patch: ConnectionPatch, actor: string, at = now()): Row {
   noSecretFields(patch);
   const r = rowOf(db, ref);

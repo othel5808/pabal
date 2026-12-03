@@ -25,6 +25,8 @@ import { IrisError, now, parseJson } from '../core/util.ts';
 import { emit } from '../core/events.ts';
 import { CalendarError, type CalendarErrorKind } from './adapter.ts';
 import { MAX_SECRET_BYTES, checkSecret, type SecretStore } from './secrets.ts';
+// accounts.ts도 이 모듈을 가져온다(돌아가는 가져오기). 서로 함수 안에서만 쓰므로 괜찮다 — 모듈 맨 위에서 상대의 값을 쓰지 않는다.
+import { prepareSigninConnection, type PresetName } from './accounts.ts';
 
 export type OAuthProvider = 'google';
 export const OAUTH_PROVIDERS: readonly OAuthProvider[] = ['google'];
@@ -34,13 +36,6 @@ interface Endpoints {
   token: string;
   revoke: string;
 }
-
-/** 출처: https://developers.google.com/identity/protocols/oauth2/native-app (조사 문서 1.1 "엔드포인트"). */
-const GOOGLE_ENDPOINTS: Endpoints = {
-  authorize: 'https://accounts.google.com/o/oauth2/v2/auth',
-  token: 'https://oauth2.googleapis.com/token',
-  revoke: 'https://oauth2.googleapis.com/revoke',
-};
 
 /**
  * 요청하는 범위. 계획(2.2)은 REST가 아니라 표준 규약(CalDAV · IMAP · SMTP)으로 붙으므로, 조사 문서 1.4의 REST 범위(calendar.events.* · gmail.*)가 아니라
@@ -58,18 +53,61 @@ export const GOOGLE_SCOPES = {
   mail: 'https://mail.google.com/',
 } as const;
 
+export interface ScopeInfo {
+  scope: string;
+  why: string;
+}
+
+/** 쓰는 기능(연결 계정의 calendar · mail). */
+export interface LoginFeatures {
+  calendar: boolean;
+  mail: boolean;
+}
+
 export interface ProviderInfo {
   label: string;
+  /** 로그인 · 토큰 · 폐기 주소. */
+  endpoints: Endpoints;
+  /** 기능별 범위와 까닭. identity는 늘 요청한다. */
+  scopes: { identity: ScopeInfo[]; calendar: ScopeInfo; mail: ScopeInfo };
+  /** 로그인 결과(id_token의 클레임)에서 주소와 그 주소가 확인된 것인지를 읽는 법. */
+  identity: (claims: Row) => { email: string | null; verified: boolean };
   /** 이 공급자로 로그인하는 연결 계정의 미리 설정. */
   presets: string[];
+  /** 로그인 한 번으로 새로 만드는 계정의 미리 설정. */
+  signinPreset: string;
   /** 클라이언트 준비 절차(짧게). 자세한 것은 README. 출처: 조사 문서 1.5. */
   steps: string[];
 }
 
+/**
+ * 공급자 표: 공급자 하나의 정보를 한 항목에 둔다(계획 3.4). 공급자를 더하려면 OAuthProvider에 이름을 더하고 여기에 항목 하나를 넣는다.
+ * 지금은 Google 하나다 — Microsoft 항목은 Graph 어댑터와 함께(계획 단계 10) 값을 확인한 뒤 넣는다.
+ */
 export const PROVIDERS: Record<OAuthProvider, ProviderInfo> = {
   google: {
     label: 'Google',
+    /** 출처: https://developers.google.com/identity/protocols/oauth2/native-app (조사 문서 1.1 "엔드포인트"). */
+    endpoints: {
+      authorize: 'https://accounts.google.com/o/oauth2/v2/auth',
+      token: 'https://oauth2.googleapis.com/token',
+      revoke: 'https://oauth2.googleapis.com/revoke',
+    },
+    scopes: {
+      identity: [
+        { scope: 'openid', why: '로그인한 계정을 확인하려고 — 다른 계정으로 잘못 로그인하는 일을 막습니다.' },
+        { scope: 'email', why: '로그인한 계정의 메일 주소를 받아 이 연결 계정의 아이디와 맞춰 보려고.' },
+      ],
+      calendar: { scope: GOOGLE_SCOPES.calendar, why: '캘린더(CalDAV) 읽기 · 쓰기 — Google 캘린더의 CalDAV는 OAuth로만 됩니다. 에이전트의 쓰기는 연결 계정의 쓰기 권한(자동 · 승인 · 안 함)을 따릅니다.' },
+      mail: { scope: GOOGLE_SCOPES.mail, why: '메일 읽기(IMAP) · 보내기(SMTP)를 XOAUTH2로 — Gmail의 IMAP · SMTP는 이 범위만 받습니다(메일 전체 권한). 보내기는 Iris 안에서 늘 승인을 거칩니다.' },
+    },
+    // OpenID Connect 표준 클레임 email · email_verified(불리언, 문자열 "true"로 오는 경우도 받는다). 조사 문서에는 없다(계획 7.2 — 미확인).
+    identity: (claims) => ({
+      email: typeof claims.email === 'string' && claims.email.includes('@') ? claims.email.trim().toLowerCase() : null,
+      verified: claims.email_verified === true || claims.email_verified === 'true',
+    }),
     presets: ['gmail'],
+    signinPreset: 'gmail',
     steps: [
       'Google Cloud 콘솔에서 프로젝트를 하나 만듭니다. 혼자 쓰면 사용자 유형(Audience)을 Personal로 고릅니다(심사 없음, 7일 만료 없음, 한 번 정하면 못 바꿈).',
       'API 라이브러리에서 Google Calendar API(캘린더)와 Gmail API(메일)를 사용 설정합니다.',
@@ -102,8 +140,9 @@ export function setOAuthEndpointsForTest(p: OAuthProvider, e: Endpoints | null):
   else testEndpoints.delete(p);
 }
 
+/** 그 공급자의 로그인 · 토큰 · 폐기 주소. 시험(IRIS_TEST=1)에서는 이 컴퓨터 안의 가짜 서버만. */
 function endpointsOf(p: OAuthProvider): Endpoints {
-  if (process.env.IRIS_TEST !== '1') return GOOGLE_ENDPOINTS;
+  if (process.env.IRIS_TEST !== '1') return PROVIDERS[p].endpoints;
   const base = process.env.IRIS_TEST_OAUTH_BASE;
   const e = testEndpoints.get(p) ?? (base ? { authorize: `${base}/authorize`, token: `${base}/token`, revoke: `${base}/revoke` } : null);
   if (!e || ![e.authorize, e.token, e.revoke].every((u) => LOOPBACK_HOSTS.has(new URL(u).hostname))) {
@@ -181,20 +220,28 @@ const noClient = (p: OAuthProvider) => `OAuth 클라이언트가 설정되지 �
 
 // ───────────────────────── 범위 ─────────────────────────
 
-export interface ScopeInfo {
-  scope: string;
-  why: string;
+/** 고른 기능에 맞춘 범위(처음에 한 번에 요청한다 — 설치형 앱은 범위를 나중에 더 받지 못한다). */
+function scopesFor(p: OAuthProvider, f: LoginFeatures): ScopeInfo[] {
+  const s = PROVIDERS[p].scopes;
+  return [...s.identity, ...(f.calendar ? [s.calendar] : []), ...(f.mail ? [s.mail] : [])];
 }
 
 /** 이 계정이 켠 기능에 맞춘 범위(처음에 한 번에 요청한다). */
 export function oauthScopes(conn: Row): ScopeInfo[] {
-  const out: ScopeInfo[] = [
-    { scope: 'openid', why: '로그인한 계정을 확인하려고 — 다른 계정으로 잘못 로그인하는 일을 막습니다.' },
-    { scope: 'email', why: '로그인한 계정의 메일 주소를 받아 이 연결 계정의 아이디와 맞춰 보려고.' },
-  ];
-  if (conn.calendar) out.push({ scope: GOOGLE_SCOPES.calendar, why: '캘린더(CalDAV) 읽기 · 쓰기 — Google 캘린더의 CalDAV는 OAuth로만 됩니다. 에이전트의 쓰기는 연결 계정의 쓰기 권한(자동 · 승인 · 안 함)을 따릅니다.' });
-  if (conn.mail) out.push({ scope: GOOGLE_SCOPES.mail, why: '메일 읽기(IMAP) · 보내기(SMTP)를 XOAUTH2로 — Gmail의 IMAP · SMTP는 이 범위만 받습니다(메일 전체 권한). 보내기는 Iris 안에서 늘 승인을 거칩니다.' });
-  return out;
+  return scopesFor(providerOf(conn) ?? 'google', { calendar: Boolean(conn.calendar), mail: Boolean(conn.mail) });
+}
+
+const FEATURE_KO: Record<keyof LoginFeatures, string> = { calendar: '캘린더', mail: '메일' };
+
+/**
+ * 토큰 응답의 scope(실제로 받은 범위)에 고른 기능의 범위가 빠졌는지. 빠진 기능 이름들(없으면 빈 배열).
+ * scope가 응답에 없으면 요청한 대로 받은 것으로 본다(RFC 6749 5.1 — 계획 6절 14). openid · email은 공급자가 다른 이름으로 돌려줄 수 있어 보지 않는다.
+ */
+function missingFeatures(p: OAuthProvider, f: LoginFeatures, granted: string | null): (keyof LoginFeatures)[] {
+  if (granted === null) return [];
+  const got = new Set(granted.split(/\s+/).filter(Boolean));
+  const s = PROVIDERS[p].scopes;
+  return (['calendar', 'mail'] as const).filter((k) => f[k] && !got.has(s[k].scope));
 }
 
 // ───────────────────────── 공급자에 보내는 요청 ─────────────────────────
@@ -206,6 +253,8 @@ interface TokenResponse {
   expires_in: number;
   refresh_token: string | null;
   id_token: string | null;
+  /** 실제로 받은 범위(공백으로 나눔). 응답에 없으면 null. */
+  scope: string | null;
 }
 
 /** 토큰 주소가 돌려주는 오류 코드 중 오류 글에 그대로 보여도 되는 것(정해진 낱말). */
@@ -246,6 +295,7 @@ async function tokenRequest(p: OAuthProvider, form: Record<string, string>): Pro
     expires_in: Number.isFinite(exp) && exp > 0 ? exp : 3600,
     refresh_token: typeof body.refresh_token === 'string' && body.refresh_token ? body.refresh_token : null,
     id_token: typeof body.id_token === 'string' ? body.id_token : null,
+    scope: typeof body.scope === 'string' ? body.scope : null,
   };
 }
 
@@ -263,13 +313,16 @@ async function revokeToken(p: OAuthProvider, token: string): Promise<{ ok: boole
   }
 }
 
-/** id_token(JWT)의 email. 토큰 주소에서 TLS로 직접 받은 것이라 서명은 따로 검사하지 않는다(누가 로그인했는지 보여 주는 데만 쓴다). */
-function emailOf(idToken: string | null): string | null {
+/**
+ * id_token(JWT)의 클레임. 토큰 주소에서 TLS로 직접 받은 것이라 서명은 따로 검사하지 않는다. 없거나 읽지 못하면 null.
+ * 주소와 그 주소가 확인된 것인지는 공급자 표의 identity로 읽는다.
+ */
+function claimsOf(idToken: string | null): Row | null {
   if (!idToken) return null;
   const part = idToken.split('.')[1];
   if (!part) return null;
-  const claims = parseJson<Row>(Buffer.from(part, 'base64url').toString('utf8'), {});
-  return typeof claims.email === 'string' && claims.email.includes('@') ? claims.email.trim().toLowerCase() : null;
+  const claims = parseJson<Row | null>(Buffer.from(part, 'base64url').toString('utf8'), null);
+  return claims && typeof claims === 'object' && !Array.isArray(claims) ? claims : null;
 }
 
 /** 보관소에 넣을 수 있는 갱신 토큰인지. 못 넣으면 까닭(값은 넣지 않는다). */
@@ -315,6 +368,11 @@ function genOf(db: Db, connId: string): string {
   const rows = db.all<{ key: string; value: string }>('SELECT key, value FROM meta WHERE key IN (?, ?)', GEN_ALL, genKey(connId));
   const v = (k: string) => rows.find((r) => r.key === k)?.value ?? '0';
   return `${v(GEN_ALL)}.${v(genKey(connId))}`;
+}
+
+/** 전체 세대(클라이언트 바꿈 때 올라간다)만. */
+function genAllOf(db: Db): string {
+  return db.get<{ value: string }>('SELECT value FROM meta WHERE key = ?', GEN_ALL)?.value ?? '0';
 }
 
 function bumpGen(db: Db, key: string): void {
@@ -628,16 +686,77 @@ interface Held {
   expiresIn: number;
 }
 
+/** 계정 없이 시작한 로그인(startSignin)의 대상: 공급자 · 고른 기능과, 시작할 때 쥔 세대. */
+interface SigninTarget {
+  features: LoginFeatures;
+  /** 시작할 때의 전체 세대(oauth_gen:*). 저장할 때 다르면(그사이 클라이언트를 바꿨다) 계정을 만들지 않는다. */
+  allGen: string;
+  /** 시작할 때 있던 그 공급자의 연결 계정마다의 세대. 저장할 때 같은 주소의 계정이 여기 없거나 세대가 다르면 저장하지 않는다. */
+  gens: Map<string, string>;
+}
+
+/** 로그인 직후 첫 동기화의 결과 하나(오류는 종류 · 쉬운 글 · 다음에 할 일만 — 비밀값 없음). */
+export interface LoginCheckError {
+  kind: CalendarErrorKind;
+  kind_ko: string;
+  message: string;
+  next: string;
+}
+
+/** 로그인 직후 첫 동기화의 결과(켠 기능만). */
+export interface LoginCheck {
+  calendar?: { ok: boolean; calendars: { name: string; read_only: boolean }[]; skipped?: string; error?: LoginCheckError };
+  mail?: { ok: boolean; added: number; skipped?: string; error?: LoginCheckError };
+  /** 첫 동기화 자체를 돌리지 못했을 때(계정을 그사이 지웠다 등). */
+  error?: string;
+}
+
+/**
+ * 실행 고리: 서버(createApp) · CLI가 시작할 때 넣어 둔다. 로그인을 저장한 뒤 그 프로세스에서 첫 동기화를 돌린다(signin-sync.ts).
+ * oauth.ts가 동기화 모듈을 직접 가져오면 가져오기가 돌기 때문에(calendar.ts · mail.ts → oauth.ts) 이렇게 끼운다. 없으면 첫 동기화를 하지 않는다(check = null).
+ */
+export interface SigninRuntime {
+  afterLogin: (o: { db: Db; store: SecretStore; connectionId: string; features: LoginFeatures; actor: string }) => Promise<LoginCheck>;
+}
+let signinRuntime: SigninRuntime | null = null;
+
+/** 실행 고리를 넣는다(null이면 뺀다). 넣었던 것을 돌려준다(되돌리기용). */
+export function setSigninRuntime(r: SigninRuntime | null): SigninRuntime | null {
+  const before = signinRuntime;
+  signinRuntime = r;
+  return before;
+}
+
+/** 지금 넣혀 있는 실행 고리(서버가 닫을 때 자기 것인지 보려고). */
+export function getSigninRuntime(): SigninRuntime | null {
+  return signinRuntime;
+}
+
+type ServerFields = Partial<Record<`${'imap' | 'smtp' | 'caldav'}_${'host' | 'port' | 'security'}`, unknown>>;
+const testServers = new Map<OAuthProvider, ServerFields>();
+
+/** 시험(IRIS_TEST=1)에서만: 로그인 한 번으로 만드는 계정의 서버 주소를 미리 설정 대신 이 값(이 컴퓨터 안의 가짜 서버)으로. null이면 되돌린다. */
+export function setSigninServersForTest(p: OAuthProvider, servers: ServerFields | null): void {
+  if (process.env.IRIS_TEST !== '1') throw new IrisError('test_only', '시험(IRIS_TEST=1)에서만 바꿀 수 있습니다.');
+  if (servers) testServers.set(p, servers);
+  else testServers.delete(p);
+}
+
 interface Pending {
   id: string;
   db: Db;
   store: SecretStore;
   actor: string;
-  connectionId: string;
-  connectionName: string;
+  /** 기존 계정의 로그인이면 그 계정. 계정 없이 시작한 로그인이면 저장(계정을 만들거나 찾음)할 때까지 null. */
+  connectionId: string | null;
+  connectionName: string | null;
   provider: OAuthProvider;
-  /** 로그인을 시작할 때의 세대. 저장할 때 다르면(그사이 어느 프로세스에서든 로그아웃 · 방식 바꿈 · 다른 로그인 저장) 저장하지 않는다. */
+  /** 기존 계정의 로그인: 시작할 때의 세대. 저장할 때 다르면(그사이 어느 프로세스에서든 로그아웃 · 방식 바꿈 · 다른 로그인 저장) 저장하지 않는다. */
   gen: string;
+  /** 계정 없이 시작한 로그인이면 그 대상. 기존 계정의 로그인이면 null. */
+  signin: SigninTarget | null;
+  /** 이 로그인의 기능(계정 없이: 고른 것, 기존 계정: 저장할 때 그 계정의 것). */
+  features: LoginFeatures;
   state: string;
   verifier: string;
   redirectUri: string;
@@ -648,6 +767,12 @@ interface Pending {
   error: string | null;
   accountEmail: string | null;
   expectedEmail: string | null;
+  /** 계정 없이 시작한 로그인이 끝났을 때: 새로 만들었으면 true, 이미 있던 계정에 넣었으면 false. */
+  created: boolean | null;
+  /** 이미 있던 계정의 쓰는 기능을 이번에 고른 것으로 바꿨으면 그 전후. */
+  featuresChanged: { before: LoginFeatures; after: LoginFeatures } | null;
+  /** 첫 동기화: 아직 아님(null) → 도는 중('running') → 결과. */
+  check: LoginCheck | 'running' | null;
   server: Server | null;
   timer: NodeJS.Timeout | null;
   held: Held | null;
@@ -656,8 +781,11 @@ interface Pending {
 
 export interface LoginView {
   id: string;
-  connection_id: string;
-  connection_name: string;
+  /** login: 기존 계정의 로그인, signin: 계정 없이 시작한 로그인. */
+  kind: 'login' | 'signin';
+  /** 계정 없이 시작한 로그인은 끝날 때까지 null. */
+  connection_id: string | null;
+  connection_name: string | null;
   provider: OAuthProvider;
   provider_label: string;
   status: LoginStatus;
@@ -669,7 +797,16 @@ export interface LoginView {
   error: string | null;
   account_email: string | null;
   expected_email: string | null;
+  features: LoginFeatures;
+  /** 계정 없이 시작한 로그인이 끝났을 때: 새로 만들었으면 true, 이미 있던 계정에 넣었으면 false. 그 밖은 null. */
+  created: boolean | null;
+  features_changed: { before: LoginFeatures; after: LoginFeatures } | null;
+  /** 첫 동기화: null(아직 아님 · 실행 고리 없음) → 'running' → 결과. */
+  check: LoginCheck | 'running' | null;
 }
+
+/** 기존 계정의 로그인(startLogin)의 상태: 계정이 처음부터 있다. */
+export type ConnectionLoginView = LoginView & { connection_id: string; connection_name: string };
 
 const logins = new Map<string, Pending>();
 /** 아직 끝나지 않은 로그인 상태(그만둘 수 있는 것). */
@@ -680,9 +817,10 @@ export const DEFAULT_LOGIN_TIMEOUT_MS = 10 * 60_000;
 
 function view(p: Pending): LoginView {
   return {
-    id: p.id, connection_id: p.connectionId, connection_name: p.connectionName, provider: p.provider, provider_label: PROVIDERS[p.provider].label,
+    id: p.id, kind: p.signin ? 'signin' : 'login', connection_id: p.connectionId, connection_name: p.connectionName, provider: p.provider, provider_label: PROVIDERS[p.provider].label,
     status: p.status, status_ko: LOGIN_STATUS_KO[p.status], auth_url: p.authUrl, redirect_uri: p.redirectUri, scopes: p.scopes,
     expires_at: p.expiresAt, error: p.error, account_email: p.accountEmail, expected_email: p.expectedEmail,
+    features: { ...p.features }, created: p.created, features_changed: p.featuresChanged, check: p.check,
   };
 }
 
@@ -727,41 +865,52 @@ function connOf(db: Db, ref: string): Row {
   return r;
 }
 
+/** 그 공급자의 미리 설정을 쓰는 계정 중 아이디가 이 주소인 것(대소문자 무시). OAuth 계정이 먼저. */
+function sameAddress(db: Db, p: OAuthProvider, email: string, exceptId: string | null = null): Row[] {
+  const presets = PROVIDERS[p].presets;
+  return db.all(
+    `SELECT * FROM connections WHERE preset IN (${presets.map(() => '?').join(', ')}) AND lower(trim(username)) = ? AND id IS NOT ?
+     ORDER BY CASE WHEN auth = 'oauth' THEN 0 ELSE 1 END, created_at`,
+    ...presets, email.trim().toLowerCase(), exceptId,
+  );
+}
+
 const b64url = (b: Buffer) => b.toString('base64url');
 
 const PAGE = (title: string, body: string) =>
   `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Iris — ${title}</title></head><body style="font-family:system-ui,sans-serif;max-width:36rem;margin:3rem auto;padding:0 1rem;line-height:1.6"><h1 style="font-size:1.25rem">${title}</h1><p>${body}</p></body></html>`;
 
-/**
- * 로그인을 시작한다: 루프백 수신기를 열고 로그인 주소를 돌려준다. 같은 계정의 진행 중인 로그인은 그만둔다.
- * timeoutMs(기본 10분)가 지나면 수신기를 닫고 "제한 시간 지남"이 된다.
- */
-export async function startLogin(db: Db, store: SecretStore, ref: string, actor: string, opts: { timeoutMs?: number } = {}): Promise<LoginView> {
-  const conn = connOf(db, ref);
-  if (conn.auth !== 'oauth') throw new IrisError('not_oauth', `이 계정의 로그인 방식은 앱 비밀번호입니다. OAuth로 바꾸려면: iris connect set "${conn.name}" --auth oauth`);
-  const provider = providerOf(conn);
-  if (!provider) throw new IrisError('oauth_unsupported', 'OAuth 로그인은 지금 Google(미리 설정 gmail) 계정만 됩니다.');
+/** 클라이언트 · 주소를 확인한다(로그인 시작 공통). */
+function readyClient(db: Db, store: SecretStore, provider: OAuthProvider): { client: { id: string; secret: string | null }; ep: Endpoints } {
   const client = clientOf(db, store, provider);
   if (!client) throw new IrisError('oauth_no_client', noClient(provider));
   if (!client.secret) throw new IrisError('oauth_no_client', `OAuth 클라이언트 secret이 없습니다: iris connect oauth-client ${provider}`);
-  let ep: Endpoints;
   try {
-    ep = endpointsOf(provider);
+    return { client, ep: endpointsOf(provider) };
   } catch (e) {
     throw new IrisError('oauth_unavailable', (e as Error).message);
   }
-  // 교환 중(exchanging)인 것도 그만둔다 — 그 교환이 늦게 끝나도 receive가 상태를 보고 토큰을 버린다.
-  for (const old of logins.values()) if (old.connectionId === conn.id && ACTIVE.includes(old.status)) await cancelPending(old, '같은 계정의 로그인을 새로 시작해 그만뒀습니다.');
+}
 
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS;
+/**
+ * 진행 중인 로그인을 연다(기존 계정 · 계정 없이 공통): 루프백 수신기를 열고 로그인 주소를 만들고, 제한 시간 타이머를 건다.
+ * 돌아온 응답은 receive가 같은 검증(state · 한 번만 · 제한 시간)을 거쳐 교환한다.
+ */
+async function openPending(
+  base: Pick<Pending, 'db' | 'store' | 'actor' | 'connectionId' | 'connectionName' | 'provider' | 'gen' | 'signin' | 'features' | 'expectedEmail'>,
+  client: { id: string },
+  ep: Endpoints,
+  o: { timeoutMs: number; loginHint: string | null },
+): Promise<Pending> {
   const state = b64url(randomBytes(24));
   const verifier = b64url(randomBytes(48));
   const challenge = b64url(createHash('sha256').update(verifier).digest());
-  const scopes = oauthScopes(conn);
+  const scopes = scopesFor(base.provider, base.features);
   const id = `ol_${randomBytes(9).toString('hex')}`;
   const p: Pending = {
-    id, db, store, actor, connectionId: conn.id, connectionName: conn.name, provider, gen: genOf(db, conn.id), state, verifier, redirectUri: '', authUrl: '', scopes,
-    expiresAt: now() + timeoutMs, status: 'waiting', error: null, accountEmail: null, expectedEmail: String(conn.username ?? '').trim().toLowerCase() || null,
+    ...base, id, state, verifier, redirectUri: '', authUrl: '', scopes,
+    expiresAt: now() + o.timeoutMs, status: 'waiting', error: null, accountEmail: null,
+    created: null, featuresChanged: null, check: null,
     server: null, timer: null, held: null, waiters: [],
   };
   // 루프백 수신기: 127.0.0.1의 빈 포트. 이 로그인의 응답 하나만 받는다(state가 다르면 버리고 계속 기다린다).
@@ -800,15 +949,66 @@ export async function startLogin(db: Db, store: SecretStore, ref: string, actor:
     access_type: 'offline',
     prompt: 'consent',
   });
-  if (p.expectedEmail) params.set('login_hint', p.expectedEmail);
+  if (o.loginHint) params.set('login_hint', o.loginHint);
   p.authUrl = `${ep.authorize}?${params.toString()}`;
   // 교환 중(exchanging)이어도 끝낸다: 그 교환이 늦게 끝나면 receive가 상태(expired)를 보고 받은 토큰을 버리고 폐기 요청한다.
   p.timer = setTimeout(() => {
     if (ACTIVE.includes(p.status)) void expire(p);
-  }, timeoutMs);
+  }, o.timeoutMs);
   p.timer.unref();
   logins.set(id, p);
+  return p;
+}
+
+/**
+ * 로그인을 시작한다: 루프백 수신기를 열고 로그인 주소를 돌려준다. 같은 계정의 진행 중인 로그인은 그만둔다.
+ * timeoutMs(기본 10분)가 지나면 수신기를 닫고 "제한 시간 지남"이 된다.
+ */
+export async function startLogin(db: Db, store: SecretStore, ref: string, actor: string, opts: { timeoutMs?: number } = {}): Promise<ConnectionLoginView> {
+  const conn = connOf(db, ref);
+  if (conn.auth !== 'oauth') throw new IrisError('not_oauth', `이 계정의 로그인 방식은 앱 비밀번호입니다. OAuth로 바꾸려면: iris connect set "${conn.name}" --auth oauth`);
+  const provider = providerOf(conn);
+  if (!provider) throw new IrisError('oauth_unsupported', 'OAuth 로그인은 지금 Google(미리 설정 gmail) 계정만 됩니다.');
+  const { client, ep } = readyClient(db, store, provider);
+  // 교환 중(exchanging)인 것도 그만둔다 — 그 교환이 늦게 끝나도 receive가 상태를 보고 토큰을 버린다.
+  for (const old of logins.values()) if (old.connectionId === conn.id && ACTIVE.includes(old.status)) await cancelPending(old, '같은 계정의 로그인을 새로 시작해 그만뒀습니다.');
+  const expectedEmail = String(conn.username ?? '').trim().toLowerCase() || null;
+  const p = await openPending(
+    { db, store, actor, connectionId: conn.id, connectionName: conn.name, provider, gen: genOf(db, conn.id), signin: null, features: { calendar: Boolean(conn.calendar), mail: Boolean(conn.mail) }, expectedEmail },
+    client, ep, { timeoutMs: opts.timeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS, loginHint: expectedEmail },
+  );
   emit(db, { type: 'connect.oauth_login_started', actor, message: `OAuth 로그인 시작: ${conn.name} (${PROVIDERS[provider].label})`, data: { connection_id: conn.id } });
+  return view(p) as ConnectionLoginView;
+}
+
+function featureFlag(v: unknown, name: string): boolean {
+  if (v === undefined || v === null) return true;
+  if (typeof v === 'boolean') return v;
+  throw new IrisError('bad_signin', `${name}은(는) true 또는 false입니다.`);
+}
+
+/**
+ * 계정 없이 로그인을 시작한다(로그인 한 번으로 계정 만들기): 고른 기능의 범위만 요청하고, login_hint는 붙이지 않는다.
+ * 로그인 결과의 확인된 주소로 계정을 만들거나(없으면) 이미 있는 그 주소의 계정에 넣는다(있으면) — saveSignin.
+ * 시작할 때 전체 세대와 그 공급자의 지금 있는 연결 계정마다의 세대를 쥔다(저장할 때 겹침을 가른다).
+ * 기능(calendar · mail)은 주지 않으면 켠 것으로 본다(계획 6절 1). 하나 이상 켜야 한다.
+ */
+export async function startSignin(db: Db, store: SecretStore, input: { provider: unknown; calendar?: unknown; mail?: unknown }, actor: string, opts: { timeoutMs?: number } = {}): Promise<LoginView> {
+  const provider = checkProvider(input.provider);
+  const features: LoginFeatures = { calendar: featureFlag(input.calendar, 'calendar'), mail: featureFlag(input.mail, 'mail') };
+  if (!features.calendar && !features.mail) throw new IrisError('bad_signin', '캘린더와 메일 중 하나 이상을 골라야 합니다.');
+  const { client, ep } = readyClient(db, store, provider);
+  // 세대는 한 잠금 안에서 함께 읽는다(그 사이 다른 프로세스의 로그아웃 · 계정 만들기가 끼어 어긋난 짝을 쥐지 않게).
+  const snap = db.tx(() => {
+    const presets = PROVIDERS[provider].presets;
+    const ids = db.all<{ id: string }>(`SELECT id FROM connections WHERE preset IN (${presets.map(() => '?').join(', ')})`, ...presets).map((r) => r.id);
+    return { allGen: genAllOf(db), gens: new Map(ids.map((id) => [id, genOf(db, id)] as const)) };
+  });
+  const p = await openPending(
+    { db, store, actor, connectionId: null, connectionName: null, provider, gen: '', signin: { features, ...snap }, features, expectedEmail: null },
+    client, ep, { timeoutMs: opts.timeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS, loginHint: null },
+  );
+  emit(db, { type: 'connect.oauth_signin_started', actor, message: `${PROVIDERS[provider].label} 로그인으로 계정 추가 시작(${(['calendar', 'mail'] as const).filter((k) => features[k]).map((k) => FEATURE_KO[k]).join(' · ')})`, data: { provider } });
   return view(p);
 }
 
@@ -878,9 +1078,30 @@ async function receive(p: Pending, q: { code: string | null; error: string | nul
       await revokeToken(p.provider, r.refresh_token);
       throw new CalendarError('other', problem);
     }
+    // 로그인 결과 검증(저장 전): 어긋나면 받은 토큰을 폐기 요청하고 실패로 끝낸다(계정 · 보관소 항목을 만들지 않는다).
+    const claims = claimsOf(r.id_token);
+    const who = claims ? PROVIDERS[p.provider].identity(claims) : { email: null, verified: false };
+    const reject = (why: string): never => {
+      void revokeToken(p.provider, r.refresh_token!);
+      throw new CalendarError('other', why);
+    };
+    if (p.signin) {
+      if (!who.email) reject(`로그인 결과에 메일 주소가 없습니다(${claims ? 'email 없음' : 'id_token 없음'}). 계정을 만들지 않았습니다.`);
+      if (!who.verified) reject(`확인되지 않은 주소입니다(${who.email} — ${PROVIDERS[p.provider].label}가 이 주소를 확인된 것으로 알려 주지 않았습니다). 다른 사람의 주소로 계정이 만들어지지 않게 만들지 않았습니다.`);
+    }
+    const missing = missingFeatures(p.provider, p.features, r.scope);
+    if (missing.length) {
+      const names = missing.map((k) => FEATURE_KO[k]).join(' · ');
+      reject(`${names} 권한이 빠졌습니다(로그인 화면에서 ${names} 권한을 풀었습니다). ${p.signin ? '계정을 만들지 않았습니다. ' : ''}다시 로그인하면서 ${names} 권한에 동의하거나, ${names}을(를) 끄고 다시 하세요.`);
+    }
     p.held = { refresh: r.refresh_token, access: r.access_token, expiresIn: r.expires_in };
-    p.accountEmail = emailOf(r.id_token);
-    const conn = connOf(p.db, p.connectionId);
+    // 확인되지 않은 주소는 "주소를 확인하지 못함"으로 본다(기존 계정이면 확인 길로 간다).
+    p.accountEmail = who.verified ? who.email : null;
+    if (p.signin) {
+      saveSignin(p);
+      return view(p);
+    }
+    const conn = connOf(p.db, p.connectionId!);
     const expected = String(conn.username ?? '').trim().toLowerCase() || null;
     p.expectedEmail = expected;
     if (expected && p.accountEmail !== expected) {
@@ -902,6 +1123,15 @@ async function receive(p: Pending, q: { code: string | null; error: string | nul
   }
 }
 
+type SaveOut<T> = ({ ok: true } & T) | { ok: false; why: string; code: number; status: 'failed' | 'cancelled'; revoke: boolean };
+
+/** 저장이 거절됐을 때(잠금 밖): 받은 토큰 폐기 요청 · 상태 끝내기 · 던지기. */
+function refuse(p: Pending, out: { why: string; code: number; status: 'failed' | 'cancelled'; revoke: boolean }, refresh: string): never {
+  if (out.revoke) void revokeToken(p.provider, refresh);
+  finish(p, out.status, out.why);
+  throw new IrisError(out.status === 'failed' ? 'oauth_failed' : 'oauth_finished', p.error!, out.code);
+}
+
 /** 받은 토큰을 저장한다: 갱신 토큰은 보관소에, 접근 토큰은 메모리에만. 계정 상태는 정상으로. */
 function save(p: Pending): void {
   const h = p.held!;
@@ -914,34 +1144,40 @@ function save(p: Pending): void {
     throw new IrisError('oauth_expired', '로그인 제한 시간이 지나 받은 토큰을 저장하지 않았습니다. 로그인을 다시 시작하세요.', 409);
   }
   // ④ 확인 · 넣기 · 세대 올림 · 상태 바꿈을 한 잠금 안에서(다른 프로세스의 로그아웃 · 방식 바꿈과 겹치지 않게).
-  const out = db.tx((): { ok: true; conn: Row; fill: string | null; before: string } | { ok: false; why: string; code: number; revoke: boolean } => {
+  const out = db.tx((): SaveOut<{ conn: Row; fill: string | null; before: string }> => {
     let conn: Row | undefined;
     try {
-      conn = connOf(db, p.connectionId);
+      conn = connOf(db, p.connectionId!);
     } catch {
       conn = undefined;
     }
     // 로그인하는 사이 계정을 지웠거나 로그인 방식(앱 비밀번호)을 바꿨다 → 저장하지 않는다(보관소의 앱 비밀번호를 덮지 않게).
     if (!conn || conn.auth !== 'oauth' || providerOf(conn) !== p.provider) {
-      return { ok: false, code: 409, revoke: true, why: conn ? '로그인하는 사이 이 계정의 로그인 방식이 OAuth가 아니게 바뀌어 받은 토큰을 저장하지 않았습니다.' : '로그인하는 사이 이 연결 계정이 지워졌습니다.' };
+      return { ok: false, code: 409, status: 'cancelled', revoke: true, why: conn ? '로그인하는 사이 이 계정의 로그인 방식이 OAuth가 아니게 바뀌어 받은 토큰을 저장하지 않았습니다.' : '로그인하는 사이 이 연결 계정이 지워졌습니다.' };
     }
     // 로그인하는 사이 (다른 프로세스에서도) 로그아웃했거나, 다른 로그인이 먼저 저장됐거나, 클라이언트를 바꿨다 → 저장하지 않는다.
     // 받은 토큰은 보관소가 비어 있을 때만 폐기 요청한다(다른 로그인의 토큰이 있으면 같은 승인을 함께 폐기할 수 있다).
     if (genOf(db, conn.id) !== p.gen) {
-      return { ok: false, code: 409, revoke: !p.store.has(conn.id), why: '로그인하는 사이 이 계정에서 로그아웃했거나 다른 곳(서버 · CLI)에서 로그인 정보가 바뀌어 받은 토큰을 저장하지 않았습니다. 다시 로그인하세요.' };
+      return { ok: false, code: 409, status: 'cancelled', revoke: !p.store.has(conn.id), why: '로그인하는 사이 이 계정에서 로그아웃했거나 다른 곳(서버 · CLI)에서 로그인 정보가 바뀌어 받은 토큰을 저장하지 않았습니다. 다시 로그인하세요.' };
+    }
+    // 아이디는 로그인한 계정의 주소로 맞춘다: 비어 있으면 채우고, 다른 계정을 사용자가 받아들였으면 바꾼다.
+    // CalDAV 주체 경로와 IMAP · SMTP의 XOAUTH2 user가 토큰의 계정과 같아야 붙는다. 주소를 모르면(id_token 없음 · 확인되지 않은 주소) 그대로 둔다.
+    const before = String(conn.username ?? '').trim();
+    const fill = p.accountEmail && p.accountEmail !== before.toLowerCase() ? p.accountEmail : null;
+    // 그 주소가 같은 공급자의 다른 계정 아이디면 받아들이지 않는다(같은 주소의 계정이 둘이 되지 않게). 받은 토큰은 그 계정에 토큰이 없을 때만 폐기 요청한다
+    // (같은 사람 · 같은 클라이언트의 승인이라 그 계정의 토큰까지 함께 폐기될 수 있다).
+    const dup = fill ? sameAddress(db, p.provider, fill, conn.id)[0] : undefined;
+    if (dup) {
+      return { ok: false, code: 409, status: 'failed', revoke: !p.store.has(dup.id), why: `로그인한 계정(${fill})은 다른 연결 계정("${dup.name}")의 아이디입니다. 같은 주소의 계정이 둘이 되지 않게 저장하지 않았습니다. 이 계정에는 ${before || '원래 계정'}(으)로 다시 로그인하세요.` };
     }
     try {
       p.store.set(conn.id, h.refresh);
     } catch (e) {
-      return { ok: false, code: 500, revoke: true, why: `로그인 실패: 갱신 토큰을 보관소에 넣지 못했습니다 — ${(e as Error).message}` };
+      return { ok: false, code: 500, status: 'failed', revoke: true, why: `로그인 실패: 갱신 토큰을 보관소에 넣지 못했습니다 — ${(e as Error).message}` };
     }
     forgetTokens(db, conn.id);
     const expiresAt = Date.now() + h.expiresIn * 1000;
     cache.set(conn.id, { token: h.access, expiresAt, gen: genOf(db, conn.id) });
-    // 아이디는 로그인한 계정의 주소로 맞춘다: 비어 있으면 채우고, 다른 계정을 사용자가 받아들였으면 바꾼다.
-    // CalDAV 주체 경로와 IMAP · SMTP의 XOAUTH2 user가 토큰의 계정과 같아야 붙는다. 주소를 모르면(id_token 없음) 그대로 둔다.
-    const before = String(conn.username ?? '').trim();
-    const fill = p.accountEmail && p.accountEmail !== before.toLowerCase() ? p.accountEmail : null;
     // 새로 로그인했으면 새 실패 묶음이다(accounts.ts setConnectionSecret과 같다): 알림 표시 · 일시적 오류의 대기를 되돌린다.
     db.run(
       `UPDATE connections SET status = ?, username = COALESCE(?, username), login_notified = 0, sync_failures = 0, sync_next_at = NULL, mail_login_notified = 0, mail_sync_failures = 0, mail_sync_next_at = NULL, updated_at = ? WHERE id = ?`,
@@ -949,15 +1185,128 @@ function save(p: Pending): void {
     );
     return { ok: true, conn, fill, before };
   });
-  if (!out.ok) {
-    if (out.revoke) void revokeToken(p.provider, h.refresh);
-    finish(p, out.code === 500 ? 'failed' : 'cancelled', out.why);
-    throw new IrisError(out.code === 500 ? 'oauth_failed' : 'oauth_finished', p.error!, out.code);
-  }
+  if (!out.ok) refuse(p, out, h.refresh);
   const { conn, fill, before } = out;
+  p.connectionName = conn.name;
+  p.features = { calendar: Boolean(conn.calendar), mail: Boolean(conn.mail) };
   const changed = fill && before ? ` — 아이디를 ${before}에서 ${fill}(으)로 바꿈` : fill ? ` — 아이디: ${fill}` : '';
   emit(db, { type: 'connect.oauth_login', actor: p.actor, message: `OAuth 로그인 됨: ${conn.name} (${PROVIDERS[p.provider].label})${changed}`, data: { connection_id: conn.id } });
+  done(p);
+}
+
+/**
+ * 계정 없이 시작한 로그인의 저장: 같은 공급자 미리 설정의 계정 중 아이디가 로그인한(확인된) 주소인 것을 찾아,
+ * OAuth 계정이면 그 계정에 넣고, 앱 비밀번호 계정이면 만들지 않고, 없으면 새로 만든다. 확인 · 만들기 · 보관소 넣기 · 세대 올림을 모두 한 잠금(db.tx) 안에서.
+ * 잠금 안에서는 던지지 않고 결과를 돌려준다(잠금 밖에서 폐기 요청 · 상태 끝내기). 보관소에 넣다 실패하면 계정 행도 남지 않는다.
+ */
+function saveSignin(p: Pending): void {
+  const h = p.held!;
+  const s = p.signin!;
+  const db = p.db;
+  const email = p.accountEmail!;
+  if (p.status !== 'exchanging') throw new IrisError('oauth_finished', `이미 끝난 로그인입니다(${LOGIN_STATUS_KO[p.status]}).`, 409);
+  if (now() >= p.expiresAt) {
+    void expire(p);
+    throw new IrisError('oauth_expired', '로그인 제한 시간이 지나 받은 토큰을 저장하지 않았습니다. 로그인을 다시 시작하세요.', 409);
+  }
+  const label = PROVIDERS[p.provider].label;
+  const box: { created: string | null } = { created: null };
+  type Ok = { id: string; name: string; created: boolean; changed: { before: LoginFeatures; after: LoginFeatures } | null };
+  let out: SaveOut<Ok>;
+  try {
+    out = db.tx((): SaveOut<Ok> => {
+      const conn = sameAddress(db, p.provider, email)[0];
+      if (conn && conn.auth !== 'oauth') {
+        return { ok: false, code: 409, status: 'failed', revoke: true, why: `같은 주소(${email})의 앱 비밀번호 계정이 있습니다("${conn.name}") — 그 계정의 로그인 방식을 OAuth로 바꾸거나 지운 뒤 다시 로그인하세요. 계정을 만들지 않았습니다.` };
+      }
+      if (conn) {
+        // 이미 있는 OAuth 계정: 시작할 때 쥔 그 계정의 세대와 같아야 한다. 시작할 때 없던 계정이면 그사이 다른 로그인이 만들었다.
+        const g0 = s.gens.get(conn.id);
+        if (g0 === undefined || genOf(db, conn.id) !== g0) {
+          return {
+            ok: false, code: 409, status: 'cancelled', revoke: !p.store.has(conn.id),
+            why: g0 === undefined
+              ? `로그인하는 사이 다른 로그인이 같은 주소(${email})의 계정("${conn.name}")을 먼저 만들어 받은 토큰을 저장하지 않았습니다.`
+              : `로그인하는 사이 같은 주소의 계정("${conn.name}")에서 로그아웃했거나 다른 곳(서버 · CLI)에서 로그인 정보가 바뀌어 받은 토큰을 저장하지 않았습니다. 다시 로그인하세요.`,
+          };
+        }
+        try {
+          p.store.set(conn.id, h.refresh);
+        } catch (e) {
+          return { ok: false, code: 500, status: 'failed', revoke: true, why: `로그인 실패: 갱신 토큰을 보관소에 넣지 못했습니다 — ${(e as Error).message}` };
+        }
+        forgetTokens(db, conn.id);
+        const before: LoginFeatures = { calendar: Boolean(conn.calendar), mail: Boolean(conn.mail) };
+        const after = s.features;
+        const changed = before.calendar !== after.calendar || before.mail !== after.mail ? { before, after: { ...after } } : null;
+        db.run(
+          `UPDATE connections SET status = ?, mail = ?, calendar = ?, login_notified = 0, sync_failures = 0, sync_next_at = NULL, mail_login_notified = 0, mail_sync_failures = 0, mail_sync_next_at = NULL, updated_at = ? WHERE id = ?`,
+          conn.status === 'disabled' ? 'disabled' : 'ok', after.mail ? 1 : 0, after.calendar ? 1 : 0, now(), conn.id,
+        );
+        cache.set(conn.id, { token: h.access, expiresAt: Date.now() + h.expiresIn * 1000, gen: genOf(db, conn.id) });
+        return { ok: true, id: conn.id, name: conn.name, created: false, changed };
+      }
+      // 새 계정: 그사이 클라이언트를 바꿨으면 만들지 않는다.
+      if (genAllOf(db) !== s.allGen) {
+        return { ok: false, code: 409, status: 'cancelled', revoke: true, why: '로그인하는 사이 OAuth 클라이언트 설정이 바뀌어 받은 토큰을 저장하지 않았습니다(계정을 만들지 않았습니다). 다시 로그인하세요.' };
+      }
+      let made: ReturnType<typeof prepareSigninConnection>;
+      try {
+        made = prepareSigninConnection(db, { preset: PROVIDERS[p.provider].signinPreset as PresetName, email, calendar: s.features.calendar, mail: s.features.mail, servers: testServers.get(p.provider) ?? null });
+      } catch (e) {
+        return { ok: false, code: 400, status: 'failed', revoke: true, why: `로그인 실패: 계정을 만들지 못했습니다 — ${(e as Error).message}` };
+      }
+      try {
+        p.store.set(made.id, h.refresh);
+      } catch (e) {
+        return { ok: false, code: 500, status: 'failed', revoke: true, why: `로그인 실패: 갱신 토큰을 보관소에 넣지 못했습니다(계정을 만들지 않았습니다) — ${(e as Error).message}` };
+      }
+      box.created = made.id;
+      made.insert();
+      forgetTokens(db, made.id);
+      cache.set(made.id, { token: h.access, expiresAt: Date.now() + h.expiresIn * 1000, gen: genOf(db, made.id) });
+      return { ok: true, id: made.id, name: made.name, created: true, changed: null };
+    });
+  } catch (e) {
+    // 잠금 안에서 예상하지 못한 오류(행 넣기 실패 등): 잠금이 되돌렸으므로 계정 행은 없다. 넣은 보관소 항목 · 메모리 토큰도 지운다.
+    if (box.created) {
+      cache.delete(box.created);
+      try {
+        p.store.delete(box.created);
+      } catch {
+        // 지우지 못하면 남는다 — 계정 행이 없어 쓰이지 않는다.
+      }
+    }
+    out = { ok: false, code: 500, status: 'failed', revoke: true, why: `로그인 실패: 계정을 만들지 못했습니다 — ${String((e as Error)?.message ?? e).slice(0, 200)}` };
+  }
+  if (!out.ok) refuse(p, out, h.refresh);
+  p.connectionId = out.id;
+  p.connectionName = out.name;
+  p.created = out.created;
+  p.featuresChanged = out.changed;
+  if (out.created) {
+    emit(db, { type: 'connect.added', actor: p.actor, message: `연결 계정 추가: ${out.name} (${label} 로그인)`, data: { connection_id: out.id } });
+  } else {
+    const ch = out.changed ? ` — 쓰는 기능을 ${(['calendar', 'mail'] as const).filter((k) => out.changed!.after[k]).map((k) => FEATURE_KO[k]).join(' · ')}(으)로 바꿈` : '';
+    emit(db, { type: 'connect.oauth_login', actor: p.actor, message: `OAuth 로그인 됨: ${out.name} (${label})${ch}`, data: { connection_id: out.id } });
+  }
+  done(p);
+}
+
+/** 저장이 끝났다: 상태를 "로그인 끝"으로 바꾸고, 실행 고리가 있으면 이 프로세스에서 첫 동기화를 돌려 check에 싣는다. */
+function done(p: Pending): void {
+  const rt = signinRuntime;
+  const connectionId = p.connectionId!;
+  // 기다리는 쪽(waitLoginCheck)이 "끝 + check 없음"을 보고 먼저 깨지 않게, 끝내기 전에 'running'으로.
+  p.check = rt ? 'running' : null;
   finish(p, 'done');
+  if (!rt) return;
+  void rt.afterLogin({ db: p.db, store: p.store, connectionId, features: { ...p.features }, actor: p.actor })
+    .catch((e): LoginCheck => ({ error: `첫 동기화를 돌리지 못했습니다: ${String((e as Error)?.message ?? e).slice(0, 200)}` }))
+    .then((c) => {
+      p.check = c;
+      wake(p);
+    });
 }
 
 /** 진행 중인 로그인의 상태. */
@@ -985,6 +1334,21 @@ export async function cancelLogin(id: string): Promise<LoginView> {
   const p = pendingOf(id);
   if (ACTIVE.includes(p.status)) await cancelPending(p, '로그인을 그만뒀습니다.');
   return view(p);
+}
+
+/**
+ * 상태가 기다림(waiting · exchanging)을 벗어나고, 첫 동기화(check)가 끝날 때까지 기다린다(CLI가 결과를 보여 주려고 쓴다).
+ * 확인(confirm)에서도 돌려준다(부르는 쪽이 확인을 받는다). 실행 고리가 없으면 check는 null이고 waitLogin과 같다.
+ */
+export function waitLoginCheck(id: string): Promise<LoginView> {
+  const p = pendingOf(id);
+  return new Promise((resolve) => {
+    const check = () => {
+      if (p.status === 'waiting' || p.status === 'exchanging' || p.check === 'running') p.waiters.push(check);
+      else resolve(view(p));
+    };
+    check();
+  });
 }
 
 /** 상태가 기다림(waiting · exchanging)을 벗어날 때까지 기다린다. */

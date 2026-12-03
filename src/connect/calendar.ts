@@ -618,3 +618,6 @@ export function parseRange(fromText?: string | null, toText?: string | null, at 
   if (to <= from) throw new IrisError('bad_range', '끝이 시작보다 뒤여야 합니다.');
   return { from, to };
 }
+
+/** 실패 종류별로 사람이 다음에 할 일(로그인 직후 첫 동기화의 결과에도 쓴다 — signin-sync.ts). */
+export { nextStep as calendarNextStep };

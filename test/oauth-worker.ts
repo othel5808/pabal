@@ -4,14 +4,14 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { openDb } from '../src/core/db.ts';
 import { FileSecretStore } from '../src/connect/secrets.ts';
-import { oauthTokens, pasteLogin, setOAuthEndpointsForTest, startLogin } from '../src/connect/oauth.ts';
+import { logoutConnection, oauthTokens, pasteLogin, setOAuthEndpointsForTest, startLogin } from '../src/connect/oauth.ts';
 
 const { dir, secretsFile, endpoints } = workerData as { dir: string; secretsFile: string; endpoints: { authorize: string; token: string; revoke: string } };
 const db = openDb(dir);
 const store = new FileSecretStore(secretsFile);
 setOAuthEndpointsForTest('google', endpoints);
 
-type Msg = { id: number; op: 'refresh' | 'start' | 'paste'; connId?: string; loginId?: string; text?: string; signal?: Int32Array };
+type Msg = { id: number; op: 'refresh' | 'start' | 'paste' | 'logout'; connId?: string; loginId?: string; text?: string; signal?: Int32Array };
 
 parentPort!.on('message', async (m: Msg) => {
   try {
@@ -27,6 +27,9 @@ parentPort!.on('message', async (m: Msg) => {
     } else if (m.op === 'start') {
       const v = await startLogin(db, store, m.connId!, 'test-worker');
       value = { id: v.id, auth_url: v.auth_url };
+    } else if (m.op === 'logout') {
+      const r = await logoutConnection(db, store, m.connId!, 'test-worker');
+      value = { status: r.status };
     } else {
       const v = await pasteLogin(m.loginId!, m.text);
       value = { status: v.status };
