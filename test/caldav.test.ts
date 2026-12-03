@@ -165,6 +165,30 @@ test('동기화(서버가 동기화 표식을 주지 않음): 판 표식(etag)�
   }
 });
 
+test('동기화(ctag 방식, 한 어댑터로 여러 캘린더): A 재동기화가 목록을 다시 받은 뒤 B가 바뀌어도 B의 다음 동기화가 바뀐 것을 가져온다', async () => {
+  const { s, personal, team } = await server({ syncCollection: false });
+  try {
+    const ad = adapterFor(s);
+    const cals = await ad.listCalendars();
+    const A = cals.find((c) => c.name === '개인')!.href;
+    const B = cals.find((c) => c.name === '팀(공유받음)')!.href;
+    const a1 = await ad.fetchChanges(A, null);
+    const b1 = await ad.fetchChanges(B, null);
+    const knownB = new Map(b1.events.map((e) => [e.href, e.etag]));
+    const knownA = new Map(a1.events.map((e) => [e.href, e.etag]));
+    const a2 = await ad.fetchChanges(A, a1.syncToken, knownA); // A 재동기화(목록을 다시 받을 수 있음)
+    assert.deepEqual([a2.events.length, a2.deleted.length], [0, 0]);
+    s.putEvent(team, 't1.ics', ics('t1', '팀 회의(옮김)', '20261207T070000Z', '20261207T080000Z'));
+    const b2 = await ad.fetchChanges(B, b1.syncToken, knownB);
+    assert.equal(b2.events.length, 1, 'B의 바뀐 일정을 가져온다');
+    assert.match(b2.events[0]!.ics, /팀 회의\(옮김\)/);
+    assert.notEqual(b2.syncToken, b1.syncToken);
+    void personal;
+  } finally {
+    await s.stop();
+  }
+});
+
 test('만들기 · 고치기 · 지우기 왕복: 판 표식 조건(If-None-Match · If-Match)으로 서버에서 먼저 바뀐 것을 덮어쓰지 않는다', async () => {
   const { s, personal, team } = await server();
   try {
