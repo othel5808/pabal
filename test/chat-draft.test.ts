@@ -1,0 +1,154 @@
+// 대화 설정 ④: 창 없이 대화 시작하기(웹 초안). 화면 없이 순수 모듈(web/src/chatDraft.ts)을 시험하고,
+// 초안이 만든 본문을 실제 서버(POST /api/sessions)에 보내 받는 쪽을 시험한다. 서버 동작 자체(profile 생략 · 409 no_profile)는 2단계가 시험한다.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { world } from './helpers.ts';
+import type { Row } from '../src/core/db.ts';
+import type { Db } from '../src/core/db.ts';
+import { addAccount, addProfile } from '../src/core/config.ts';
+import { createApp } from '../src/server/server.ts';
+import { NO_PROFILE_TEXT, createBody, createFailure, draftInput, draftView, newDraft, type DraftDefaults } from '../web/src/chatDraft.ts';
+
+const projects = [
+  { id: 'prj_a', name: '가게', path: '/tmp/example/shop' },
+  { id: 'prj_b', name: '블로그', path: '/tmp/example/blog' },
+];
+const profiles = [
+  { id: 'pf_n', name: '기본', runner: 'native', model: 'model-x', permission_mode: 'ask' },
+  { id: 'pf_c', name: '클로드', runner: 'claude', model: null, permission_mode: 'edit' },
+  { id: 'pf_w', name: '일꾼', runner: 'shell', model: null, permission_mode: 'auto' },
+];
+const defaults: DraftDefaults = { project: null, cwd: '/tmp/example/home/workspace', profile: { id: 'pf_n', name: '기본', runner: 'native', model: 'model-x' }, permission_mode: 'ask' };
+const ctx = { defaults, projects, profiles };
+
+test('초안: 아무것도 고르지 않으면 서버 기본값을 보이고, 첫 메시지의 본문에는 아무 설정도 넣지 않는다(서버가 정한다)', () => {
+  const d = newDraft();
+  assert.deepEqual(d, { project: null, profile: null, mode: null });
+  const v = draftView(d, ctx);
+  assert.equal(v.noProfile, false);
+  assert.equal(v.projectLabel, '기본 작업 공간');
+  assert.equal(v.projectValue, '-');
+  assert.equal(v.folder, '/tmp/example/home/workspace');
+  assert.equal(v.profileValue, 'pf_n');
+  assert.equal(v.profileLabel, '기본 · native · model-x');
+  assert.equal(v.mode, 'ask');
+  assert.deepEqual(createBody(d), {});
+});
+
+test('초안: 프로젝트 화면(목록의 프로젝트)에서 왔으면 그 프로젝트를 들고 시작한다 — 본문에 프로젝트만', () => {
+  const d = newDraft('prj_a');
+  assert.deepEqual(createBody(d), { project: 'prj_a' });
+  // 설정 줄의 폴더 · 기본 프로필은 그 프로젝트로 읽은 서버 기본값을 따른다.
+  const v = draftView(d, { ...ctx, defaults: { ...defaults, project: projects[0]!, cwd: '/tmp/example/shop' } });
+  assert.equal(v.projectLabel, '가게');
+  assert.equal(v.projectValue, 'prj_a');
+  assert.equal(v.folder, '/tmp/example/shop');
+});
+
+test('초안: 고른 프로젝트 · 프로필 · 승인 방식은 화면 상태로 들고 있다가 본문에 그대로 넣는다', () => {
+  const d = { project: 'prj_b', profile: 'pf_c', mode: 'plan' };
+  assert.deepEqual(createBody(d), { project: 'prj_b', profile: 'pf_c', permission_mode: 'plan' });
+  const v = draftView(d, ctx);
+  assert.equal(v.profileLabel, '클로드 · claude CLI · 기본 모델');
+  assert.equal(v.mode, 'plan');
+  // 승인 방식을 고르지 않았으면 고른 프로필의 것을 보이고, 본문에는 넣지 않는다(서버도 그 프로필 것을 쓴다).
+  const u = { project: null, profile: 'pf_c', mode: null };
+  assert.equal(draftView(u, ctx).mode, 'edit');
+  assert.deepEqual(createBody(u), { profile: 'pf_c' });
+});
+
+test('초안의 /project · /profile · /mode는 들고 있는 값을 바꾸고 메시지로 보내지 않는다', () => {
+  let d = newDraft();
+  let a = draftInput('/project 2', d, ctx);
+  assert.equal(a.kind, 'draft');
+  d = (a as { draft: typeof d }).draft;
+  assert.equal(d.project, 'prj_b');
+  a = draftInput('/project 가게', d, ctx);
+  d = (a as { draft: typeof d }).draft;
+  assert.equal(d.project, 'prj_a');
+  a = draftInput('/project -', d, ctx);
+  d = (a as { draft: typeof d }).draft;
+  assert.equal(d.project, null);
+  a = draftInput('/profile 2', d, ctx);
+  d = (a as { draft: typeof d }).draft;
+  assert.equal(d.profile, 'pf_c');
+  assert.match((a as { message: string }).message, /클로드/);
+  // 대화에 못 쓰는 프로필 · 없는 이름은 바꾸지 않고 알린다.
+  assert.equal(draftInput('/profile 일꾼', d, ctx).kind, 'error');
+  assert.equal(draftInput('/project 없는곳', d, ctx).kind, 'error');
+  a = draftInput('/mode auto', d, ctx);
+  d = (a as { draft: typeof d }).draft;
+  assert.equal(d.mode, 'auto');
+  assert.equal(draftInput('/mode 아무거나', d, ctx).kind, 'error');
+  assert.deepEqual(createBody(d), { profile: 'pf_c', permission_mode: 'auto' });
+  // 값 없는 명령은 지금 값을 알리고, /continue는 아직 대화가 없으니 바로 바꾸라고 알린다.
+  const info = draftInput('/project', d, ctx);
+  assert.equal(info.kind, 'info');
+  assert.match((info as { message: string }).message, /1 가게/);
+  assert.equal(draftInput('/continue project 1', d, ctx).kind, 'error');
+  assert.equal(draftInput('/help', d, ctx).kind, 'info');
+  // 명령이 아닌 글 · "//"는 보낸다.
+  assert.deepEqual(draftInput('안녕', d, ctx), { kind: 'send', text: '안녕' });
+  assert.deepEqual(draftInput('//project', d, ctx), { kind: 'send', text: '/project' });
+});
+
+test('초안: 대화에 쓸 프로필이 없으면(기본값에 프로필 없음 · 409 no_profile) 안내 상태가 된다', () => {
+  const v = draftView(newDraft(), { ...ctx, defaults: { ...defaults, profile: null, permission_mode: null } });
+  assert.equal(v.noProfile, true);
+  assert.equal(NO_PROFILE_TEXT, '대화에 쓸 수 있는 프로필이 없습니다. 계정과 프로필을 먼저 만드세요');
+  assert.deepEqual(createFailure({ code: 'no_profile', message: '…' }), { kind: 'no_profile' });
+  assert.deepEqual(createFailure({ code: 'cross_site', message: '다른 곳에서 온 요청' }), { kind: 'error', message: '다른 곳에서 온 요청' });
+  // 고른 프로필이 있으면 기본값에 프로필이 없어도(그럴 일은 드물다) 안내하지 않는다.
+  assert.equal(draftView({ project: null, profile: 'pf_n', mode: null }, { ...ctx, defaults: { ...defaults, profile: null } }).noProfile, false);
+});
+
+// ───────────── 받는 쪽: 실제 서버 ─────────────
+
+async function withApp(db: Db) {
+  const app = createApp(db, { port: 0, webDir: join(db.home, 'no-web') });
+  const { port } = await app.listen();
+  const base = `http://127.0.0.1:${port}`;
+  const call = async (method: string, path: string, body?: unknown) => {
+    const res = await fetch(base + path, { method, headers: { origin: base, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined });
+    return { status: res.status, json: (await res.json()) as any };
+  };
+  return { call, close: () => app.close() };
+}
+
+test('받는 쪽: 초안이 profile 없이 보낸 본문으로 대화가 만들어지고, no_profile 응답은 안내 상태가 된다', async () => {
+  const w = world({ verify: [] });
+  const { account } = addAccount(w.db, { name: 'model', runner: 'native', provider: 'fake' }, 't');
+  const agent = addProfile(w.db, { name: 'agent', runner: 'native', account: account.id, model: 'fake-1', permission_mode: 'ask' }, 't');
+  const a = await withApp(w.db);
+  try {
+    const before = (await a.call('GET', '/api/sessions?kind=chat')).json.length;
+    // 들고 있는 동안은 아무것도 만들지 않는다(설정 줄은 읽기 전용 기본값만 읽는다).
+    const d = await a.call('GET', '/api/sessions/defaults?project=demo');
+    assert.equal(d.status, 200);
+    assert.equal((await a.call('GET', '/api/sessions?kind=chat')).json.length, before);
+    let r = await a.call('POST', '/api/sessions', createBody(newDraft('demo')));
+    assert.equal(r.status, 200);
+    assert.equal(r.json.profile_id, agent.id);
+    assert.equal(r.json.project_id, w.project.id);
+    assert.equal(r.json.permission_mode, 'ask');
+    r = await a.call('POST', '/api/sessions', createBody({ project: null, profile: null, mode: 'plan' }));
+    assert.equal(r.json.permission_mode, 'plan');
+    assert.equal(r.json.project_id, null);
+  } finally {
+    await a.close();
+    w.cleanup();
+  }
+  const e = world();
+  const b = await withApp(e.db);
+  try {
+    const d = await b.call('GET', '/api/sessions/defaults');
+    assert.equal(draftView(newDraft(), { defaults: d.json as DraftDefaults, projects: [], profiles: [] }).noProfile, true);
+    const r = await b.call('POST', '/api/sessions', createBody(newDraft()));
+    assert.equal(r.status, 409);
+    assert.deepEqual(createFailure((r.json as Row).error), { kind: 'no_profile' });
+  } finally {
+    await b.close();
+    e.cleanup();
+  }
+});

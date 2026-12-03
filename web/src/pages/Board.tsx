@@ -19,20 +19,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {Token} from '@astryxdesign/core/Token';
 import {ArrowTopRightOnSquareIcon, ArrowsPointingInIcon, ArrowsPointingOutIcon, XMarkIcon} from '@heroicons/react/24/outline';
 import {BOARD_MAX, api, boardPath, go, hasFiles, hasItem, lastBoard, notifySession, parseBoard, readItem, rememberBoard, replaceRoute, useData, useSession, type Row} from '../api';
-import {NewSessionDialog, STATUS, SessionBody, SessionList, createSessionIn, isBusy, switchView, useWindowDrop} from './Chat';
-
-/** 좁은 화면인지(창을 한 줄로 세우고, 목록을 접어 넣는다). */
-const NARROW = '(max-width: 47.5rem)';
-function useNarrow(): boolean {
-  return useSyncExternalStore(
-    f => {
-      const mq = window.matchMedia(NARROW);
-      mq.addEventListener('change', f);
-      return () => mq.removeEventListener('change', f);
-    },
-    () => window.matchMedia(NARROW).matches,
-  );
-}
+import {STATUS, SessionBody, SessionList, createSessionIn, isBusy, switchView, useNarrow, useWindowDrop} from './Chat';
 
 interface PaneProps {
   id: string;
@@ -198,7 +185,6 @@ export function BoardPage({spec}: {spec: string | null}) {
   const projects = useData<Row[]>('/api/projects');
   const narrow = useNarrow();
   const [notice, setNotice] = useState<string | null>(null);
-  const [isNew, setNew] = useState(false);
   // 한 창 크게 보기는 잠깐의 보기 방식이다. 주소에 넣지 않는다.
   const [max, setMax] = useState<string | null>(null);
   const [focus, setFocus] = useState<{id: string; n: number}>({id: '', n: 0});
@@ -273,20 +259,25 @@ export function BoardPage({spec}: {spec: string | null}) {
     setNotice(null);
     setBoard(idsRef.current.filter(x => x !== id));
   };
-  /** 프로젝트에서 새 대화를 만들어 올린다. 만들기가 끝난 뒤에만 창을 올리고, 같은 프로젝트를 겹쳐 만들지 않는다. */
-  const createIn = async (projectId: string) => {
-    if (creating.current.has(projectId)) return;
+  /**
+   * 새 대화를 만들어 올린다(projectId가 null이면 기본 작업 공간). 보드의 창은 대화가 있어야 올라가므로 초안 없이 곧바로 만들고,
+   * 프로필 · 승인 방식은 서버 기본값을 쓴다. 만들기가 끝난 뒤에만 창을 올리고, 같은 것을 겹쳐 만들지 않는다.
+   */
+  const createIn = async (projectId: string | null) => {
+    const key = projectId ?? '';
+    if (creating.current.has(key)) return;
     if (idsRef.current.length >= BOARD_MAX) return setNotice(`창은 ${BOARD_MAX}개까지 올릴 수 있습니다. 하나를 내리고 다시 올려 주세요.`);
-    creating.current.add(projectId);
+    creating.current.add(key);
     try {
       const s = await createSessionIn(projectId);
       sessions.reload();
       add(s.id);
     } catch (e) {
-      setNotice(`${(projects.data ?? []).find(p => p.id === projectId)?.name ?? '프로젝트'}에서 새 대화를 만들지 못했습니다: ${(e as Error).message}`);
+      const where = projectId ? `${(projects.data ?? []).find(p => p.id === projectId)?.name ?? '프로젝트'}에서 ` : '';
+      setNotice(`${where}새 대화를 만들지 못했습니다: ${(e as Error).message}`);
       sessions.reload();
     } finally {
-      creating.current.delete(projectId);
+      creating.current.delete(key);
     }
   };
 
@@ -320,7 +311,7 @@ export function BoardPage({spec}: {spec: string | null}) {
       isLoaded={Boolean(sessions.data)}
       selected={ids}
       onSwitch={to => to === 'single' && toSingle()}
-      onNew={() => setNew(true)}
+      onNew={() => void createIn(null)}
       onProject={id => void createIn(id)}
       onSession={add}
     />
@@ -387,7 +378,7 @@ export function BoardPage({spec}: {spec: string | null}) {
                     description={`목록에서 대화를 누르거나 이리로 끌어다 놓으세요. ${BOARD_MAX}개까지 나란히 놓고, 각 창에서 바로 승인하고 이어서 지시할 수 있습니다.`}
                     actions={
                       <>
-                        <Button label="새 대화 만들어 올리기" variant="primary" onClick={() => setNew(true)} />
+                        <Button label="새 대화 만들어 올리기" variant="primary" onClick={() => void createIn(null)} />
                         {active.length > 0 && <Button label={`실행 중·확인 대기 대화 ${Math.min(active.length, BOARD_MAX)}개 올리기`} variant="secondary" onClick={() => setBoard(active.slice(0, BOARD_MAX).map(s => s.id))} />}
                       </>
                     }
@@ -416,7 +407,6 @@ export function BoardPage({spec}: {spec: string | null}) {
           />
         }
       />
-      <NewSessionDialog isOpen={isNew} onClose={() => setNew(false)} onCreated={s => { sessions.reload(); add(s.id); }} />
     </>
   );
 }

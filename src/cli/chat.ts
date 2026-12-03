@@ -1,13 +1,15 @@
 // iris chat: 터미널에서 에이전트와 대화한다. 턴은 저장소에 남으므로 창을 닫아도 이어 갈 수 있다.
 import { createInterface } from 'node:readline/promises';
+import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
+import { basename, resolve } from 'node:path';
 import type { Db, Row } from '../core/db.ts';
 import { IrisError } from '../core/util.ts';
-import { CHAT_RUNNERS_SQL, PERMISSION_MODES, resolveRef } from '../core/config.ts';
-import { cancelTurns, createSession, enqueueTurn, getSession, allMessages } from '../core/sessions.ts';
+import { CHAT_RUNNERS, CHAT_RUNNERS_SQL, PERMISSION_MODES, resolveRef } from '../core/config.ts';
+import { cancelTurns, createSession, deleteSession, enqueueTurn, getSession, allMessages } from '../core/sessions.ts';
 import { applyNextMode } from '../core/turn-boundary.ts';
-import { changePermissionMode, changeSessionSettings, continueSession, settingsState } from '../core/session-settings.ts';
+import { changePermissionMode, changeSessionSettings, continueSession, defaultChatProfile, settingsState } from '../core/session-settings.ts';
 import { COMMAND_HELP, parseCommand, type ChatCommand } from '../core/chat-commands.ts';
-import { fmtBytes, kindLabel, kindOf, saveAnyFile, type Attachment } from '../core/attachments.ts';
+import { MAX_FILE_BYTES, MAX_IMAGE_BYTES, fmtBytes, kindLabel, kindOf, saveAnyFile, sniffFile, type AttachKind, type Attachment } from '../core/attachments.ts';
 import { closeMcp } from '../agent/mcp.ts';
 import { ensureShims } from '../engine/guard.ts';
 import { SessionRunner } from '../agent/runner.ts';
@@ -31,27 +33,26 @@ export interface ChatOptions {
 
 export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   ensureShims(db.home);
-  let session: Row;
+  // --resume이 없으면 대화를 바로 만들지 않고 초안(draft)으로 들고 있다가 첫 메시지 때 만든다 — 메시지 없이 끝내면 빈 대화가 남지 않는다.
+  let session: Row | null = null;
+  let draft: ChatDraft | null = null;
   if (o.resume) {
     session = getSession(db, o.resume);
     if (o.mode) console.log(dim(modeChangeText(changePermissionMode(db, session.id, checkMode(o.mode), 'user:cli').applied, o.mode, session.permission_mode)));
-  } else {
-    // 프로필을 지정하지 않으면 하네스 본체(native) 프로필을 먼저, 없으면 공식 CLI(claude·codex) 프로필을 쓴다.
-    const profiles = db.all(`SELECT * FROM profiles WHERE runner IN (${CHAT_RUNNERS_SQL}) ORDER BY (runner != 'native'), created_at`);
-    const project = o.project ? resolveRef(db, 'projects', o.project, '프로젝트') : null;
-    const profileRef = o.profile ?? (project?.default_profile_id && profiles.some((p) => p.id === project.default_profile_id) ? project.default_profile_id : profiles[0]?.id);
-    if (!profileRef) throw new IrisError('no_profile', '대화에 쓸 프로필이 없습니다. 먼저 만드세요.\n  로컬 모델:  iris account add --name local --runner native --provider openai --base-url http://127.0.0.1:11434/v1  →  iris profile add --name agent --runner native --account local --model <모델 이름>\n  구독(공식 CLI):  iris profile add --name claude --runner claude   또는   iris profile add --name codex --runner codex');
-    session = createSession(db, { profile: profileRef, project: project?.id ?? null, permission_mode: o.mode ? checkMode(o.mode) : undefined }, 'user:cli');
-  }
-  session = getSession(db, session.id);
-  // 첫 메시지 전에 /profile로 바꾸거나 /continue로 새 대화로 옮기면 다시 읽는다.
-  let profile: Row = db.get('SELECT name, model, runner FROM profiles WHERE id = ?', session.profile_id)!;
-  let cliRunner: string | null = profile.runner === 'native' ? null : profile.runner;
-  const refresh = () => {
     session = getSession(db, session.id);
-    profile = db.get('SELECT name, model, runner FROM profiles WHERE id = ?', session.profile_id)!;
+  } else draft = startDraft(db, o);
+  // 지금 보이는 값: 대화가 있으면 대화의 것, 아직 없으면 초안의 것.
+  let profile: Row = {};
+  let cliRunner: string | null = null;
+  const refresh = () => {
+    if (session) {
+      session = getSession(db, session.id);
+      profile = db.get('SELECT name, model, runner FROM profiles WHERE id = ?', session.profile_id)!;
+    } else profile = draftSettings(db, draft!).profile;
     cliRunner = profile.runner === 'native' ? null : profile.runner;
   };
+  refresh();
+  const view = () => (session ? { model: session.model, cwd: session.cwd, mode: session.permission_mode as string, id: session.id as string | null } : (() => { const v = draftSettings(db, draft!); return { model: v.profile.model, cwd: v.cwd, mode: v.mode, id: null }; })());
 
   const interactive = Boolean(process.stdin.isTTY) && !o.message;
   const rl = interactive ? createInterface({ input: process.stdin, output: process.stdout }) : null;
@@ -98,21 +99,44 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   let stopCurrent: (() => void) | null = null;
   rl?.on('SIGINT', () => (stopCurrent ? stopCurrent() : rl.close()));
   rl?.on('close', () => {
-    console.log(dim(`\n세션 ${session.id} — 이어 가려면: iris chat --resume ${session.id}`));
+    console.log(dim(session ? `\n세션 ${session.id} — 이어 가려면: iris chat --resume ${session.id}` : '\n메시지를 보내지 않아 대화를 만들지 않았습니다.'));
     process.exit(0);
   });
 
   // 다음에 보낼 메시지에 붙일 파일(--image·--file 또는 /image·/file). 이미지는 모델이 직접 보고, 그 밖의 파일은 위치로 전달된다.
-  let pendingImages: Attachment[] = (o.images ?? []).map((f) => saveAnyFile(db.home, session.id, f));
+  // 대화가 아직 없으면 붙일 수 있는지만 먼저 보고(대화를 만들기 전에 멈추게) 경로를 들고 있다가, 대화를 만들 때 저장한다.
+  let pendingImages: Attachment[] = [];
+  let draftFiles: string[] = [];
+  if (session) pendingImages = (o.images ?? []).map((f) => saveAnyFile(db.home, session!.id, f));
+  else for (const f of o.images ?? []) checkAttachable(f), draftFiles.push(f);
+  const pendingCount = () => pendingImages.length + draftFiles.length;
+
+  /** 첫 메시지 때 초안으로 대화를 만들고 들고 있던 파일을 붙인다. 파일 저장이 실패하면 만든 대화를 지우고 멈춘다. */
+  const ensureSession = (): Row => {
+    if (session) return session;
+    const s = createFromDraft(db, draft!);
+    try {
+      pendingImages = draftFiles.map((f) => saveAnyFile(db.home, s.id, f));
+    } catch (e) {
+      deleteSession(db, s.id, 'user:cli');
+      throw e;
+    }
+    draftFiles = [];
+    session = s;
+    draft = null;
+    refresh();
+    return s;
+  };
 
   const send = async (text: string): Promise<void> => {
-    const turn = enqueueTurn(db, session.id, text, 'user:cli', pendingImages);
+    const sid = ensureSession().id;
+    const turn = enqueueTurn(db, sid, text, 'user:cli', pendingImages);
     pendingImages = [];
     let abort = false;
     const onSigint = () => {
       abort = true;
-      cancelTurns(db, session.id, 'user:cli');
-      applyNextMode(db, session.id);
+      cancelTurns(db, sid, 'user:cli');
+      applyNextMode(db, sid);
       runner.tick();
     };
     stopCurrent = onSigint;
@@ -123,7 +147,7 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
       endLine();
       if (!r) {
         const t = db.get('SELECT status, error FROM turns WHERE id = ?', turn.id)!;
-        if (t.status === 'waiting') console.log(c('33', `${t.error}\n계정이 풀리면 \`iris serve\`가 이어서 처리합니다. 세션: ${session.id}`));
+        if (t.status === 'waiting') console.log(c('33', `${t.error}\n계정이 풀리면 \`iris serve\`가 이어서 처리합니다. 세션: ${sid}`));
         else if (t.status === 'failed') console.log(c('31', `오류: ${t.error}`));
         else if (t.status === 'running' || t.status === 'queued') console.log(dim('엔진(iris serve)이 이 요청을 처리하고 있습니다. `iris session show` 로 결과를 볼 수 있습니다.'));
       } else if (r.stop === 'cancelled') console.log(dim(abort ? '(멈춤)' : '(중단됨)'));
@@ -140,18 +164,22 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
 
   if (!rl) {
     const text = o.message ?? (await new Promise<string>((res) => { let b = ''; process.stdin.on('data', (d) => (b += d)); process.stdin.on('end', () => res(b)); }));
-    if (!text.trim() && !pendingImages.length) throw new IrisError('bad_args', '메시지가 비어 있습니다.');
+    if (!text.trim() && !pendingCount()) throw new IrisError('bad_args', '메시지가 비어 있습니다.');
     await send(text);
     closeMcp(db.home);
-    console.error(dim(`세션 ${session.id} — 이어 가려면: iris chat --resume ${session.id}`));
+    console.error(dim(`세션 ${session!.id} — 이어 가려면: iris chat --resume ${session!.id}`));
     return;
   }
 
-  console.log(`${c('1', 'iris chat')}  ${profile.name} · ${session.model ?? profile.model ?? `${cliRunner} 기본 모델`}  ${dim(`세션 ${session.id}`)}`);
-  console.log(dim(`작업 폴더 ${session.cwd}\n승인 방식: ${MODE_LABEL[session.permission_mode]}   /project · /profile · /mode · /continue · /file <파일> · /compact · /help · /exit`));
-  if (cliRunner === 'agy') console.log(dim('이 대화는 Antigravity CLI(agy)가 루프와 도구를 돌립니다(Google 구독 로그인 사용). 승인이 필요한 동작은 건별로 Iris에 물어 오므로 승인 방식(계획 · 묻기 · 수정 자동 · 자동)이 그대로 적용되고, 하네스 도구(할 일 목록 · 일 넘기기 등)도 붙습니다.'));
-  else if (cliRunner) console.log(dim(cliRunner === 'claude' ? '이 대화는 claude CLI가 루프와 도구를 돌립니다(구독 로그인 사용). 승인이 필요한 도구 호출은 Iris 확인함으로 옵니다 — 답하려면 다른 터미널에서 `iris inbox`, 또는 웹·Discord.' : '이 대화는 codex CLI가 루프와 도구를 돌립니다(구독 로그인 사용). Codex에는 승인을 넘겨받는 통로가 없어 승인 방식이 샌드박스로 번역됩니다: plan·ask → 읽기만, edit·auto → 작업 폴더 안 쓰기·실행.'));
-  const prior = allMessages(db, session.id).filter((m) => m.active && m.role === 'assistant').at(-1);
+  const head = view();
+  console.log(`${c('1', 'iris chat')}  ${profile.name} · ${head.model ?? `${cliRunner ?? 'native'} 기본 모델`}  ${dim(head.id ? `세션 ${head.id}` : '새 대화 — 첫 메시지를 보내면 만듭니다')}`);
+  console.log(dim(`작업 폴더 ${head.cwd}\n승인 방식: ${MODE_LABEL[head.mode]}   /project · /profile · /mode · /continue · /file <파일> · /compact · /help · /exit`));
+  const runnerNote = () => {
+    if (cliRunner === 'agy') console.log(dim('이 대화는 Antigravity CLI(agy)가 루프와 도구를 돌립니다(Google 구독 로그인 사용). 승인이 필요한 동작은 건별로 Iris에 물어 오므로 승인 방식(계획 · 묻기 · 수정 자동 · 자동)이 그대로 적용되고, 하네스 도구(할 일 목록 · 일 넘기기 등)도 붙습니다.'));
+    else if (cliRunner) console.log(dim(cliRunner === 'claude' ? '이 대화는 claude CLI가 루프와 도구를 돌립니다(구독 로그인 사용). 승인이 필요한 도구 호출은 Iris 확인함으로 옵니다 — 답하려면 다른 터미널에서 `iris inbox`, 또는 웹·Discord.' : '이 대화는 codex CLI가 루프와 도구를 돌립니다(구독 로그인 사용). Codex에는 승인을 넘겨받는 통로가 없어 승인 방식이 샌드박스로 번역됩니다: plan·ask → 읽기만, edit·auto → 작업 폴더 안 쓰기·실행.'));
+  };
+  runnerNote();
+  const prior = session ? allMessages(db, session.id).filter((m) => m.active && m.role === 'assistant').at(-1) : undefined;
   if (prior) console.log(dim(`(이어 가는 세션 — 마지막 답: ${JSON.stringify(prior.content).slice(0, 120)}…)`));
   for (;;) {
     let line: string;
@@ -165,12 +193,21 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
     if (cmd.type === 'local' && (cmd.name === 'exit' || cmd.name === 'quit')) break;
     if (cmd.type === 'local' && (cmd.name === 'image' || cmd.name === 'file')) {
       const f = cmd.arg.replace(/^['"]|['"]$/g, '');
-      if (!f) console.log(pendingImages.length ? `붙일 파일 ${pendingImages.length}개: ${pendingImages.map((a) => a.name).join(', ')}` : '쓰는 법: /file <파일> — 다음에 보내는 메시지에 붙습니다(이미지 · 오디오 · 영상 · 문서).');
+      const names = [...pendingImages.map((a) => a.name), ...draftFiles.map((x) => basename(x))];
+      if (!f) console.log(names.length ? `붙일 파일 ${names.length}개: ${names.join(', ')}` : '쓰는 법: /file <파일> — 다음에 보내는 메시지에 붙습니다(이미지 · 오디오 · 영상 · 문서).');
       else {
         try {
-          const a = saveAnyFile(db.home, session.id, f.replace(/^~(?=\/)/, process.env.HOME ?? '~'));
-          pendingImages.push(a);
-          console.log(dim(`붙였습니다: ${a.name} (${kindLabel(kindOf(a))}, ${fmtBytes(a.bytes)}) — 다음 메시지와 함께 갑니다.`));
+          const path = f.replace(/^~(?=\/)/, process.env.HOME ?? '~');
+          let a: { name: string; kind: AttachKind; bytes: number };
+          if (session) {
+            const saved = saveAnyFile(db.home, session.id, path);
+            pendingImages.push(saved);
+            a = { name: saved.name, kind: kindOf(saved), bytes: saved.bytes };
+          } else {
+            a = checkAttachable(path);
+            draftFiles.push(path);
+          }
+          console.log(dim(`붙였습니다: ${a.name} (${kindLabel(a.kind)}, ${fmtBytes(a.bytes)}) — 다음 메시지와 함께 갑니다.`));
         } catch (e) {
           console.log(c('31', (e as Error).message));
         }
@@ -178,6 +215,10 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
       continue;
     }
     if (cmd.type === 'local' && cmd.name === 'compact') {
+      if (!session) {
+        console.log(dim('아직 대화가 없습니다. 첫 메시지를 보내면 대화를 만듭니다.'));
+        continue;
+      }
       if (cliRunner) {
         console.log(dim(`대화 요약은 ${cliRunner} CLI가 스스로 합니다.`));
         continue;
@@ -188,6 +229,16 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
       continue;
     }
     if (cmd.type !== 'text') {
+      const before = profile.runner;
+      if (!session) {
+        // 첫 메시지 전: 들고 있는 값만 바꾼다(대화는 아직 없다).
+        const r = draftCommand(db, draft!, cmd);
+        console.log(r.error ? c('31', r.text) : r.text);
+        draft = r.draft;
+        refresh();
+        if (before !== profile.runner) runnerNote();
+        continue;
+      }
       const r = chatCommand(db, session.id, cmd);
       console.log(r.error ? c('31', r.text) : r.text);
       if (r.session && r.session.id !== session.id) {
@@ -196,13 +247,18 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
         pendingImages = [];
         session = r.session;
       }
-      const before = profile.runner;
       refresh();
-      if (r.session || before !== profile.runner) console.log(dim(`${profile.name} · ${session.model ?? profile.model ?? `${cliRunner} 기본 모델`} · 작업 폴더 ${session.cwd}  세션 ${session.id}`));
+      const v = view();
+      if (r.session || before !== profile.runner) console.log(dim(`${profile.name} · ${v.model ?? profile.model ?? `${cliRunner} 기본 모델`} · 작업 폴더 ${v.cwd}  세션 ${v.id}`));
       continue;
     }
     line = cmd.text;
-    await send(line);
+    try {
+      await send(line);
+    } catch (e) {
+      endLine();
+      console.log(c('31', (e as Error).message));
+    }
   }
   closeMcp(db.home);
   rl.close();
@@ -300,4 +356,102 @@ export function chatCommand(db: Db, sessionId: string, cmd: ChatCommand): { text
   } catch (e) {
     return { text: (e as Error).message, error: true };
   }
+}
+
+// ───────────────────────── 첫 메시지 전의 초안 ─────────────────────────
+// iris chat은 --resume이 없으면 대화를 바로 만들지 않는다. 고른 값(--project · --profile · --mode, 그 뒤의 /project · /profile · /mode)을
+// 들고 있다가 첫 메시지 때 만든다. 고르지 않은 칸은 웹 · 서버와 같은 기본값(defaultChatProfile · 그 프로필의 승인 방식 · 기본 작업 공간).
+
+/** 첫 메시지 전 들고 있는 값. null은 "고르지 않음". */
+export interface ChatDraft { project: string | null; profile: string | null; mode: string | null }
+
+const NO_PROFILE_CLI = '대화에 쓸 프로필이 없습니다. 먼저 만드세요.\n  로컬 모델:  iris account add --name local --runner native --provider openai --base-url http://127.0.0.1:11434/v1  →  iris profile add --name agent --runner native --account local --model <모델 이름>\n  구독(공식 CLI):  iris profile add --name claude --runner claude   또는   iris profile add --name codex --runner codex';
+
+/** 대화에 쓸 수 있는 프로필(native · claude · codex · agy)만. */
+function chatProfileOf(db: Db, ref: string): Row {
+  const p = resolveRef(db, 'profiles', ref, '프로필');
+  if (!(CHAT_RUNNERS as readonly string[]).includes(p.runner)) throw new IrisError('bad_session', `대화 세션은 native · claude · codex · agy 실행기 프로필로만 만들 수 있습니다("${p.name}"은 ${p.runner}).`);
+  return p;
+}
+
+/** --project · --profile · --mode로 초안을 연다. 값이 틀렸거나 대화에 쓸 프로필이 없으면 대화를 만들기 전에 멈춘다. */
+export function startDraft(db: Db, o: { project?: string; profile?: string; mode?: string }): ChatDraft {
+  const d: ChatDraft = {
+    project: o.project ? resolveRef(db, 'projects', o.project, '프로젝트').id : null,
+    profile: o.profile ? chatProfileOf(db, o.profile).id : null,
+    mode: o.mode ? checkMode(o.mode) : null,
+  };
+  draftSettings(db, d);
+  return d;
+}
+
+/** 초안의 지금 값: 고른 것, 없으면 기본값. */
+export function draftSettings(db: Db, d: ChatDraft): { project: Row | null; cwd: string; profile: Row; mode: string } {
+  const project = d.project ? resolveRef(db, 'projects', d.project, '프로젝트') : null;
+  const profile = d.profile ? chatProfileOf(db, d.profile) : defaultChatProfile(db, d.project);
+  if (!profile) throw new IrisError('no_profile', NO_PROFILE_CLI);
+  return { project, cwd: project?.path ?? `${db.home}/workspace`, profile, mode: d.mode ?? String(profile.permission_mode) };
+}
+
+/**
+ * 첫 메시지 전의 설정 /명령: 들고 있는 값만 바꾸고 대화는 만들지 않는다(기록도 없다 — 대화가 아직 없다).
+ * 받지 못한 값이면 초안을 그대로 돌려주고 error. 아직 대화가 없으니 /continue는 받지 않는다.
+ */
+export function draftCommand(db: Db, d: ChatDraft, cmd: ChatCommand): { text: string; draft: ChatDraft; error?: boolean } {
+  try {
+    const v = draftSettings(db, d);
+    switch (cmd.type) {
+      case 'mode':
+        if (!cmd.value) return { text: `지금: ${MODE_LABEL[v.mode] ?? v.mode}`, draft: d };
+        return { text: `승인 방식 → ${MODE_LABEL[checkMode(cmd.value)]}`, draft: { ...d, mode: cmd.value } };
+      case 'project': {
+        const list = listProjects(db);
+        if (cmd.value === null) return { text: [`지금: ${v.project?.name ?? '기본 작업 공간'} (${v.cwd})`, ...list.map((p, i) => `  ${i + 1}. ${p.name} — ${p.path}`), '  -. 기본 작업 공간', '바꾸려면: /project <번호 · 이름 | ->'].join('\n'), draft: d };
+        if (cmd.value === '-') return { text: `프로젝트 → 기본 작업 공간 (${db.home}/workspace)`, draft: { ...d, project: null } };
+        const p = resolveRef(db, 'projects', pick(list, cmd.value), '프로젝트');
+        return { text: `프로젝트 → ${p.name} (${p.path})`, draft: { ...d, project: p.id } };
+      }
+      case 'profile': {
+        const list = listChatProfiles(db);
+        if (cmd.value === null) return { text: [`지금: ${v.profile.name} (${v.profile.runner} · ${v.profile.model ?? '기본 모델'})`, ...list.map((p, i) => `  ${i + 1}. ${p.name} — ${p.runner} · ${p.model ?? '기본 모델'} · ${MODE_LABEL[p.permission_mode] ?? p.permission_mode}`), '바꾸려면: /profile <번호 · 이름>'].join('\n'), draft: d };
+        const p = chatProfileOf(db, pick(list, cmd.value));
+        return { text: `프로필 → ${p.name} · 승인 방식 ${MODE_LABEL[d.mode ?? p.permission_mode]}`, draft: { ...d, profile: p.id } };
+      }
+      case 'continue':
+        return { text: '아직 대화를 만들지 않았습니다. 첫 메시지 전에는 /project · /profile로 바로 바꿉니다.', draft: d, error: true };
+      default: {
+        // /help · /model · 모르는 명령은 대화와 상관없다.
+        const r = chatCommand(db, '', cmd);
+        return { text: r.text, draft: d, error: r.error };
+      }
+    }
+  } catch (e) {
+    return { text: (e as Error).message, draft: d, error: true };
+  }
+}
+
+/** 첫 메시지 때 초안으로 대화를 만든다. 고르지 않은 승인 방식은 넘기지 않는다(그 프로필 것). */
+export function createFromDraft(db: Db, d: ChatDraft): Row {
+  const v = draftSettings(db, d);
+  return createSession(db, { profile: v.profile.id, project: v.project?.id ?? null, permission_mode: d.mode ?? undefined }, 'user:cli');
+}
+
+/** 대화가 아직 없을 때 /file · --file: 붙일 수 있는 파일인지만 본다(저장은 대화를 만들 때 saveAnyFile로). */
+function checkAttachable(file: string): { name: string; kind: AttachKind; bytes: number } {
+  const abs = resolve(file);
+  if (!existsSync(abs) || !statSync(abs).isFile()) throw new IrisError('not_found', `파일이 없습니다: ${file}`, 404);
+  const bytes = statSync(abs).size;
+  if (bytes > MAX_FILE_BYTES) throw new IrisError('too_large', `파일은 ${MAX_FILE_BYTES / 1024 / 1024}MB까지 붙일 수 있습니다: ${file}`, 413);
+  if (!bytes) throw new IrisError('bad_file', `빈 파일입니다: ${basename(abs)}.`);
+  const head = Buffer.alloc(Math.min(4096, bytes));
+  const fd = openSync(abs, 'r');
+  try {
+    readSync(fd, head, 0, head.length, 0);
+  } finally {
+    closeSync(fd);
+  }
+  const t = sniffFile(head, basename(abs));
+  if (!t) throw new IrisError('bad_file', `붙일 수 없는 형식입니다: ${basename(abs)}. 이미지 · 오디오 · 영상 · 문서를 붙일 수 있습니다.`);
+  if (t.kind === 'image' && bytes > MAX_IMAGE_BYTES) throw new IrisError('too_large', `이미지는 ${MAX_IMAGE_BYTES / 1024 / 1024}MB까지 붙일 수 있습니다: ${file}`, 413);
+  return { name: basename(abs), kind: t.kind, bytes };
 }

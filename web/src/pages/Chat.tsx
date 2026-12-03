@@ -1,5 +1,5 @@
 // 대화: 하네스 본체와 직접 일하는 창구. 요청은 서버의 큐에서 처리되므로 창을 닫아도 계속되고, 다른 기기에서 이어 볼 수 있다.
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {AspectRatio} from '@astryxdesign/core/AspectRatio';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
@@ -26,9 +26,11 @@ import {Thumbnail} from '@astryxdesign/core/Thumbnail';
 import {Token} from '@astryxdesign/core/Token';
 import {DocumentIcon, FilmIcon, MusicalNoteIcon, PaperClipIcon, Squares2X2Icon} from '@heroicons/react/24/outline';
 import {BOARD_MAX, addToBoard, api, boardPath, fmtBytes, go, hasFiles, hasItem, lastBoard, lastChat, parseBoard, readItem, rememberChat, startItemDrag, uploadFile, useData, type Row, type Uploaded} from '../api';
-import {CHAT_RUNNERS, FormDialog, Pick, Time, type PickOption} from '../ui';
+import {Pick, Time, type PickOption} from '../ui';
 import {InboxActions, Prose} from './Inbox';
 import {settingLine} from '../settingLine';
+import {PROCESS_NOTE} from '../chatSettings';
+import {NO_PROFILE_TEXT, createBody, createFailure, draftInput, draftView, newDraft, type Draft, type DraftDefaults} from '../chatDraft';
 import {ADD_PROJECT, NO_PROJECT, handoverView, inputAction, profileOptions, projectOptions, resultText, settingsView, stripCarry, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SettingsState} from '../chatSettings';
 
 export const MODES: Record<string, {label: string; description: string}> = {
@@ -44,48 +46,6 @@ export const STATUS: Record<string, {label: string; dot: 'success' | 'warning' |
   waiting_account: {label: '계정 대기', dot: 'warning'},
   error: {label: '오류', dot: 'error'},
 };
-
-/** 새 대화 만들기. onCreated를 주면 만든 뒤 그리로 넘기고(보드에 올리기), 없으면 그 대화를 연다. */
-export function NewSessionDialog({isOpen, onClose, onCreated, projectId}: {isOpen: boolean; onClose: () => void; onCreated?: (s: Row) => void; projectId?: string | null}) {
-  const profiles = useData<Row[]>(isOpen ? '/api/profiles' : null);
-  const projects = useData<Row[]>(isOpen ? '/api/projects' : null);
-  // 대화는 하네스 본체(native) 또는 공식 CLI(claude·codex — 구독 로그인) 프로필로 한다.
-  const native = (profiles.data ?? []).filter(p => CHAT_RUNNERS.includes(p.runner)).sort((a, b) => Number(a.runner !== 'native') - Number(b.runner !== 'native'));
-  const [profile, setProfile] = useState<string | null>(null);
-  const [project, setProject] = useState<string | null>(null);
-  const [mode, setMode] = useState<string | null>(null);
-  // 목록의 프로젝트를 눌러 열었으면 그 프로젝트를 골라 둔 채로 연다.
-  useEffect(() => {
-    if (isOpen) setProject(projectId ?? null);
-  }, [isOpen, projectId]);
-  const chosen = native.find(p => p.id === (profile ?? native[0]?.id));
-  return (
-    <FormDialog
-      title="새 대화"
-      subtitle="에이전트가 고른 폴더에서 도구를 써서 일합니다."
-      isOpen={isOpen}
-      onClose={onClose}
-      submitLabel="시작"
-      onSubmit={async () => {
-        const s = await api<Row>('POST', '/api/sessions', {profile: profile ?? native[0]?.id ?? '', project, permission_mode: mode ?? undefined});
-        if (onCreated) onCreated(s);
-        else go(`chat/${s.id}`);
-      }}>
-      {profiles.data && native.length === 0 && (
-        <Banner status="warning" title="대화에 쓸 프로필이 없습니다" description="계정 화면에서 native 실행기 계정(Anthropic·OpenAI 호환·Ollama)을 추가하고, 프로필 화면에서 native 프로필을 만드세요." />
-      )}
-      <Pick label="프로필" options={native.map(p => ({value: p.id, label: p.name, description: p.runner === 'native' ? p.model : `${p.runner} CLI${p.model ? ` · ${p.model}` : ''} — 구독 로그인으로 대화. ${p.runner === 'claude' ? '도구 승인은 확인함으로 옵니다' : p.runner === 'agy' ? '건별 승인 통로가 없어 승인 방식이 CLI의 실행 방식으로 번역됩니다(수정 자동에서는 명령 실행이 거부됨)' : '승인 방식은 샌드박스로 번역됩니다'}`}))} value={profile ?? native[0]?.id ?? null} onChange={setProfile} />
-      <Pick label="프로젝트" description="고르면 그 폴더에서 일합니다. 비우면 기본 작업 공간에서 시작합니다." options={(projects.data ?? []).map(p => ({value: p.id, label: p.name, description: p.path}))} value={project} onChange={setProject} hasClear placeholder="기본 작업 공간" />
-      <Pick
-        label="승인 방식"
-        description={MODES[mode ?? chosen?.permission_mode ?? 'ask']?.description}
-        options={Object.entries(MODES).map(([value, m]) => ({value, label: m.label, description: m.description}))}
-        value={mode ?? chosen?.permission_mode ?? 'ask'}
-        onChange={setMode}
-      />
-    </FormDialog>
-  );
-}
 
 /** 도구 호출 한 줄과, 펼치면 보이는 입력·결과. */
 function ToolCall({use, result}: {use: Row; result: Row | undefined}) {
@@ -840,15 +800,201 @@ function Conversation({id, onNew}: {id: string; onNew: (project: string | null) 
   );
 }
 
-/** 프로젝트에서 새 대화를 만든다(프로젝트의 기본 프로필, 없으면 대화에 쓸 수 있는 첫 프로필). 만들지 못하면 이유를 던진다. */
-export async function createSessionIn(projectId: string): Promise<Row> {
-  const [projects, profiles] = await Promise.all([api<Row[]>('GET', '/api/projects'), api<Row[]>('GET', '/api/profiles')]);
-  const project = projects.find(p => p.id === projectId);
-  const usable = profiles.filter(p => CHAT_RUNNERS.includes(p.runner)).sort((a, b) => Number(a.runner !== 'native') - Number(b.runner !== 'native'));
-  const profile = usable.find(p => p.id === project?.default_profile_id) ?? usable[0];
-  if (!project) throw new Error('그 프로젝트를 찾지 못했습니다.');
-  if (!profile) throw new Error('대화에 쓸 프로필이 없습니다. 프로필 화면에서 먼저 만들어 주세요.');
-  return api<Row>('POST', '/api/sessions', {profile: profile.id, project: projectId});
+/**
+ * 새 대화를 곧바로 만든다(보드의 창은 대화가 있어야 올라간다). 프로필 · 승인 방식은 본문에 넣지 않아 서버 기본값(defaultChatProfile ·
+ * 그 프로필의 승인 방식)을 쓴다 — 초안 · iris chat과 같은 규칙. 만들지 못하면(대화에 쓸 프로필 없음 등) 서버의 이유를 던진다.
+ */
+export async function createSessionIn(projectId: string | null): Promise<Row> {
+  return api<Row>('POST', '/api/sessions', createBody(newDraft(projectId)));
+}
+
+/**
+ * 초안(#/chat/new): 대화를 만들지 않고 바로 입력칸을 연다. 고른 프로젝트 · 프로필 · 승인 방식은 이 화면의 상태로만 들고 있다가
+ * (주소에 넣지 않는다) 첫 메시지를 보낼 때 POST /api/sessions → 파일 올리기 → 메시지 보내기 → 그 대화 주소로 옮긴다.
+ */
+function DraftConversation({project}: {project: string | null}) {
+  const [draft, setDraftState] = useState<Draft>(() => newDraft(project));
+  const defaults = useData<DraftDefaults>(`/api/sessions/defaults${draft.project ? `?project=${encodeURIComponent(draft.project)}` : ''}`);
+  // 프로젝트를 바꾸면 기본값을 다시 읽는다. 읽는 동안은 앞의 값을 보인다(설정 줄이 깜빡이지 않게).
+  const lastDefaults = useRef<DraftDefaults | undefined>(undefined);
+  if (defaults.data) lastDefaults.current = defaults.data;
+  const projects = useData<Row[]>('/api/projects');
+  const profiles = useData<Row[]>('/api/profiles');
+  const [text, setText] = useState('');
+  const [files, setFilesState] = useState<File[]>([]);
+  const filesRef = useRef<File[]>([]);
+  const setFiles = (next: File[]) => {
+    filesRef.current = next;
+    setFilesState(next);
+  };
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [noProfile, setNoProfile] = useState(false);
+  const [sending, setSending] = useState(false);
+  // 대화를 만든 뒤 파일 · 메시지 보내기가 실패하면, 다시 보낼 때 대화를 또 만들지 않고 그 대화를 쓴다.
+  const created = useRef<string | null>(null);
+
+  const addFiles = (picked: File[]) => {
+    if (picked.length === 0) return;
+    const room = Math.max(0, MAX_FILES - filesRef.current.length);
+    if (picked.length > room) setError(`한 번에 ${MAX_FILES}개까지 붙일 수 있습니다.`);
+    setFiles([...filesRef.current, ...picked.slice(0, room)]);
+  };
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const pasted = [...(e.clipboardData?.files ?? [])];
+      if (pasted.length === 0) return;
+      e.preventDefault();
+      addFiles(pasted);
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const over = useWindowDrop(
+    e => (hasFiles(e.dataTransfer) ? 'files' : null),
+    (_kind, e) => addFiles([...(e.dataTransfer?.files ?? [])]),
+  );
+
+  const d = lastDefaults.current;
+  if (!d && (defaults.error || projects.error || profiles.error)) return <Layout content={<LayoutContent><Banner status="error" title={defaults.error ?? projects.error ?? profiles.error ?? ''} /></LayoutContent>} />;
+  if (!d) return <Layout content={<LayoutContent>{null}</LayoutContent>} />;
+  const ctx = {defaults: d, projects: (projects.data ?? []) as ProjectRef[], profiles: (profiles.data ?? []) as ProfileRef[]};
+  const v = draftView(draft, ctx);
+  if (noProfile || v.noProfile)
+    return (
+      <Layout
+        content={
+          <LayoutContent>
+            <EmptyState title={NO_PROFILE_TEXT} description="AI 계정을 추가한 뒤 프로필 화면에서 native · claude · codex · agy 실행기 프로필을 만들면 바로 대화할 수 있습니다." actions={<Button label="프로필 화면" variant="primary" onClick={() => go('profiles')} />} />
+          </LayoutContent>
+        }
+      />
+    );
+  const setDraft = (next: Draft, message: string) => {
+    setDraftState(next);
+    setError(null);
+    setNotice(message);
+  };
+  const send = async (raw: string) => {
+    if (sending) return;
+    const act = draftInput(raw, draft, ctx);
+    const keep = () => setTimeout(() => setText(raw), 0);
+    if (act.kind === 'error') {
+      keep();
+      setNotice(null);
+      return setError(act.message);
+    }
+    if (act.kind === 'info') {
+      setText('');
+      setError(null);
+      return setNotice(act.message);
+    }
+    if (act.kind === 'draft') {
+      setText('');
+      return setDraft(act.draft, act.message);
+    }
+    const msg = act.kind === 'send' ? act.text : '';
+    if (!msg.trim() && filesRef.current.length === 0) return;
+    setSending(true);
+    setError(null);
+    setNotice(null);
+    try {
+      let id = created.current;
+      if (!id) {
+        try {
+          id = (await api<Row>('POST', '/api/sessions', createBody(draft))).id as string;
+        } catch (e) {
+          const f = createFailure(e as {code?: string; message?: string});
+          if (f.kind === 'no_profile') return setNoProfile(true);
+          throw e;
+        }
+        created.current = id;
+      }
+      const up: Uploaded[] = [];
+      for (const f of filesRef.current) up.push(await uploadFile(id, f));
+      await api('POST', `/api/sessions/${id}/messages`, {text: msg, files: up.map(f => ({file: f.file, name: f.name}))});
+      go(`chat/${id}`);
+    } catch (e) {
+      keep();
+      setError((e as Error).message);
+    } finally {
+      setSending(false);
+    }
+  };
+  const modeInfo = MODES[v.mode];
+  return (
+    <Layout
+      height="fill"
+      contentWidth={900}
+      header={
+        <LayoutHeader hasDivider padding={3}>
+          <VStack gap={0.5}>
+            <Heading level={2} maxLines={1}>
+              새 대화
+            </Heading>
+            <Text type="supporting" color="secondary" maxLines={1}>
+              첫 메시지를 보내면 대화를 만듭니다. 그 전에는 아래 설정을 바꿔도 아무것도 남지 않습니다.
+            </Text>
+          </VStack>
+        </LayoutHeader>
+      }
+      content={
+        <LayoutContent padding={4}>
+          <EmptyState title="무엇을 할까요?" description={`${v.folder} 에서 파일을 읽고 고치고 명령을 실행합니다.`} isCompact />
+        </LayoutContent>
+      }
+      footer={
+        <LayoutFooter>
+          <VStack gap={2}>
+            {over === 'files' && <Banner status="info" title="여기에 놓으면 첫 메시지에 붙입니다" description="이미지 · 오디오 · 영상 · 문서를 받습니다." />}
+            <HStack gap={3} vAlign="center" wrap="wrap">
+              <SettingField label="프로젝트">
+                <Pick label="프로젝트" isLabelHidden variant="ghost" size="sm" options={projectOptions(ctx.projects)} value={v.projectValue} onChange={p => (p === ADD_PROJECT ? go('projects') : p && setDraft({...draft, project: p === NO_PROJECT ? null : p}, ''))} />
+              </SettingField>
+              <SettingField label="폴더">
+                <Text type="supporting" maxLines={1}>
+                  {v.folder}
+                </Text>
+              </SettingField>
+              <SettingField label="프로필">
+                <Pick label="프로필" isLabelHidden variant="ghost" size="sm" options={profileOptions(ctx.profiles)} value={v.profileValue} onChange={p => p && setDraft({...draft, profile: p}, '')} />
+              </SettingField>
+              <SettingField label="승인 방식">
+                <Pick label="승인 방식" isLabelHidden variant="ghost" size="sm" options={Object.entries(MODES).map(([value, m]) => ({value, label: m.label, description: m.description}))} value={v.mode} onChange={m => m && setDraft({...draft, mode: m}, '')} />
+                <InfoTip label="승인 방식 설명" content={`${modeInfo?.description ?? ''} 고르지 않으면 프로필의 기본 승인 방식을 씁니다. ${PROCESS_NOTE}`} />
+              </SettingField>
+            </HStack>
+            {(sending || notice) && (
+              <Text type="supporting" color="secondary">
+                {sending ? '대화를 만들고 보내는 중…' : notice}
+              </Text>
+            )}
+            <ChatComposer
+              value={text}
+              onChange={setText}
+              onSubmit={send}
+              placeholder="무엇을 할지 적으세요 (파일은 붙여넣거나 끌어다 놓을 수 있습니다 · 명령은 /help)"
+              headerActions={<IconButton label="파일 붙이기" tooltip={`이미지 · 오디오 · 영상 · 문서를 붙입니다 (한 번에 ${MAX_FILES}개, 이미지는 ${MAX_IMAGES}장 · 장당 5MB, 그 밖은 100MB까지)`} variant="ghost" size="sm" icon={<Icon icon={PaperClipIcon} size="sm" />} clickAction={async () => addFiles(await pickFiles())} />}
+              drawer={
+                files.length > 0 ? (
+                  <ChatComposerDrawer>
+                    <HStack gap={1} wrap="wrap" vAlign="center">
+                      {files.map((f, i) => (
+                        <Token key={`${i}:${f.name}`} label={`${f.name || '붙여넣은 파일'} · ${fmtBytes(f.size)}`} icon={<Icon icon={DocumentIcon} size="sm" />} onRemove={() => setFiles(filesRef.current.filter(x => x !== f))} />
+                      ))}
+                    </HStack>
+                  </ChatComposerDrawer>
+                ) : undefined
+              }
+              isDisabled={sending}
+              status={error ? {type: 'error', message: error} : undefined}
+            />
+          </VStack>
+        </LayoutFooter>
+      }
+    />
+  );
 }
 
 // ── 대화 목록: 한 대화 보기와 대화 보드가 같이 쓴다 ──
@@ -950,54 +1096,82 @@ export function SessionList({view, sessions, projects, isLoaded, selected, onSwi
   );
 }
 
+/** 좁은 화면인지(보드는 창을 한 줄로 세우고 목록을 접어 넣고, 한 대화 보기는 목록과 대화를 나눠 보인다). */
+const NARROW = '(max-width: 47.5rem)';
+export function useNarrow(): boolean {
+  return useSyncExternalStore(
+    f => {
+      const mq = window.matchMedia(NARROW);
+      mq.addEventListener('change', f);
+      return () => mq.removeEventListener('change', f);
+    },
+    () => window.matchMedia(NARROW).matches,
+  );
+}
+
+/** 초안의 주소. 초안에서 고른 값은 주소에 넣지 않는다(화면 상태로만 든다). */
+export const DRAFT_ID = 'new';
+
 export function ChatPage({sessionId}: {sessionId: string | null}) {
   const sessions = useData<Row[]>('/api/sessions?kind=chat');
   const projects = useData<Row[]>('/api/projects');
-  // null이면 닫힘. 열려 있으면 미리 골라 둘 프로젝트(없으면 null)를 담는다.
-  const [isNew, setNew] = useState<{project: string | null} | null>(null);
+  // 초안을 열 때 들고 갈 프로젝트(목록의 프로젝트를 눌렀으면 그것). n은 "새 대화"를 다시 누르면 초안을 새로 열게 한다.
+  const [seed, setSeed] = useState<{project: string | null; n: number}>({project: null, n: 0});
+  const isDraft = sessionId === DRAFT_ID;
   const list = sessions.data ?? [];
+  // 좁은 화면에서는 목록과 대화를 나란히 두지 않는다: 대화(초안)를 열면 대화만, 아니면 목록만(옆 메뉴의 "대화"로 목록에 돌아온다).
+  const narrow = useNarrow();
   useEffect(() => {
-    if (sessionId) rememberChat(sessionId);
-  }, [sessionId]);
+    if (sessionId && !isDraft) rememberChat(sessionId);
+  }, [sessionId, isDraft]);
+  const startDraft = (project: string | null) => {
+    setSeed(s => ({project, n: s.n + 1}));
+    go(`chat/${DRAFT_ID}`);
+  };
+  const lists = (
+    <SessionList
+      view="single"
+      sessions={list}
+      projects={projects.data ?? []}
+      isLoaded={Boolean(sessions.data)}
+      selected={sessionId && !isDraft ? [sessionId] : []}
+      onSwitch={to => switchView(to, {current: isDraft ? null : sessionId, sessions: list})}
+      onNew={() => startDraft(null)}
+      onProject={id => startDraft(id)}
+    />
+  );
+  if (narrow && !sessionId) return <Layout height="fill" content={<LayoutContent padding={2}>{lists}</LayoutContent>} />;
   return (
-    <>
-      <Layout
-        height="fill"
-        start={
+    <Layout
+      height="fill"
+      start={
+        narrow ? undefined : (
           <LayoutPanel width={300} hasDivider padding={2}>
-            <SessionList
-              view="single"
-              sessions={list}
-              projects={projects.data ?? []}
-              isLoaded={Boolean(sessions.data)}
-              selected={sessionId ? [sessionId] : []}
-              onSwitch={to => switchView(to, {current: sessionId, sessions: list})}
-              onNew={() => setNew({project: null})}
-              onProject={id => setNew({project: id})}
-            />
+            {lists}
           </LayoutPanel>
-        }
-        content={
-          sessionId ? (
-            <Conversation key={sessionId} id={sessionId} onNew={project => setNew({project})} />
-          ) : (
-            <LayoutContent>
-              <EmptyState
-                title="에이전트와 대화하기"
-                description="대화는 서버의 큐에서 처리됩니다. 창을 닫아도 진행되고, 승인이 필요하면 확인함에 올라옵니다. 터미널에서는 iris chat 으로 같은 세션을 이어 갈 수 있습니다."
-                actions={
-                  <>
-                    <Button label="새 대화" variant="primary" onClick={() => setNew({project: null})} />
-                    {list.length > 1 && <Button label="여러 대화를 나란히 보기" variant="secondary" onClick={() => switchView('board', {current: null, sessions: list})} />}
-                  </>
-                }
-              />
-              {(sessions.error || projects.error) && <Banner status="error" title={sessions.error ?? projects.error ?? ''} />}
-            </LayoutContent>
-          )
-        }
-      />
-      <NewSessionDialog isOpen={isNew !== null} projectId={isNew?.project ?? null} onClose={() => setNew(null)} />
-    </>
+        )
+      }
+      content={
+        isDraft ? (
+          <DraftConversation key={seed.n} project={seed.project} />
+        ) : sessionId ? (
+          <Conversation key={sessionId} id={sessionId} onNew={startDraft} />
+        ) : (
+          <LayoutContent>
+            <EmptyState
+              title="에이전트와 대화하기"
+              description="대화는 서버의 큐에서 처리됩니다. 창을 닫아도 진행되고, 승인이 필요하면 확인함에 올라옵니다. 터미널에서는 iris chat 으로 같은 세션을 이어 갈 수 있습니다."
+              actions={
+                <>
+                  <Button label="새 대화" variant="primary" onClick={() => startDraft(null)} />
+                  {list.length > 1 && <Button label="여러 대화를 나란히 보기" variant="secondary" onClick={() => switchView('board', {current: null, sessions: list})} />}
+                </>
+              }
+            />
+            {(sessions.error || projects.error) && <Banner status="error" title={sessions.error ?? projects.error ?? ''} />}
+          </LayoutContent>
+        )
+      }
+    />
   );
 }

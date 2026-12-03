@@ -87,7 +87,7 @@ export function projectOptions(projects: ProjectRef[]): Option[] {
   ];
 }
 
-/** 대화에 쓸 수 있는 프로필만, native 먼저(새 대화 창 · createSessionIn과 같은 순서). /profile <번호>도 이 순서다. */
+/** 대화에 쓸 수 있는 프로필만, native 먼저(서버 defaultChatProfile과 같은 순서). /profile <번호>도 이 순서다. */
 export function chatProfiles<T extends ProfileRef>(profiles: T[]): T[] {
   return profiles.filter(p => CHAT_RUNNERS.includes(p.runner)).sort((a, b) => Number(a.runner !== 'native') - Number(b.runner !== 'native'));
 }
