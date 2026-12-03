@@ -27,6 +27,7 @@ function ProjectDialog({project, profiles, onClose, onSaved}: {project: Row | nu
   const [timeout, setTimeoutMin] = useState<number>(project?.stage_timeout_min ?? 60);
   const [chatVerify, setChatVerify] = useState<boolean>(project ? Boolean(project.chat_verify) : true);
   const [webhook, setWebhook] = useState('');
+  const [rulesFile, setRulesFile] = useState<string>(project?.rules_file ?? '');
   const options = profiles.map(p => ({value: p.id, label: p.name, description: `${p.runner}${p.model ? ` · ${p.model}` : ''}`}));
   const isGit = project ? project.kind === 'git' : true;
   return (
@@ -41,6 +42,7 @@ function ProjectDialog({project, profiles, onClose, onSaved}: {project: Row | nu
           max_attempts: maxAttempts, max_review_rounds: maxRounds, stage_timeout_min: timeout, ...(project ? {chat_verify: chatVerify} : {}),
         };
         if (base) body.base_branch = base;
+        if (isGit) body.rules_file = rulesFile.trim() || null;
         if (webhook) body.notify_webhook = webhook === '-' ? null : webhook;
         if (project) await api('PATCH', `/api/projects/${project.id}`, body);
         else await api('POST', '/api/projects', {...body, path});
@@ -70,6 +72,16 @@ function ProjectDialog({project, profiles, onClose, onSaved}: {project: Row | nu
       </HStack>
       {isGit && (
         <TextArea label="보호 경로" isOptional value={protectedPaths} onChange={setProtected} description="glob, 한 줄에 하나씩. 작업자가 이 경로를 바꾸면 사용자 승인 없이는 넘어가지 않습니다(테스트 무력화 방지)." placeholder={'test/**\n**/*.test.ts'} />
+      )}
+      {isGit && (
+        <TextInput
+          label="작업 기준 문서"
+          isOptional
+          value={rulesFile}
+          onChange={setRulesFile}
+          description="저장소 뿌리 기준 상대 경로. 기준 브랜치의 이 문서에서 “### 검토자” · “### 작업자” 기준을 뽑아 검토 · 작업 지시문에 싣습니다. 작업이 이 문서를 바꾸면 보호 경로처럼 승인을 받습니다. 비우면 싣지 않습니다."
+          placeholder="docs/working-rules.md"
+        />
       )}
       <HStack gap={3}>
         <NumberInput label="최대 시도" value={maxAttempts} onChange={setMaxAttempts} description="넘으면 확인함으로" />
@@ -111,7 +123,22 @@ export function ProjectsPage() {
         </VStack>
       ),
     },
-    {key: 'kind', header: '기준 · 반영', renderCell: p => (p.kind === 'git' ? `${p.base_branch} · ${MERGE_POLICY[p.merge_policy]}` : <Text color="secondary">일반 폴더 (보고 작업)</Text>)},
+    {
+      key: 'kind', header: '기준 · 반영',
+      renderCell: p =>
+        p.kind === 'git' ? (
+          <VStack gap={0.5}>
+            <Text>{`${p.base_branch} · ${MERGE_POLICY[p.merge_policy]}`}</Text>
+            {p.rules_file && (
+              <Text type="supporting" color="secondary" maxLines={1}>
+                {`기준 문서 ${p.rules_file}`}
+              </Text>
+            )}
+          </VStack>
+        ) : (
+          <Text color="secondary">일반 폴더 (보고 작업)</Text>
+        ),
+    },
     {
       key: 'verify', header: '검증 명령',
       renderCell: p =>

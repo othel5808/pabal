@@ -936,6 +936,10 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE inbox ADD COLUMN dismissed_at INTEGER;
   `,
+  // 20: 프로젝트의 작업 기준 문서(저장소 뿌리 기준 상대 경로). 작업 · 검토 지시문에 기준 브랜치의 글을 싣는다. NULL이면 싣지 않는다.
+  `
+  ALTER TABLE projects ADD COLUMN rules_file TEXT;
+  `,
 ];
 
 function migrate(db: Db): void {

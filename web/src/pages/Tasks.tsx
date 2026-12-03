@@ -115,14 +115,14 @@ function Output({path}: {path: string}) {
   );
 }
 
-const EVIDENCE_KIND: Record<string, string> = {verify: '검증', rebase: '기준 맞춤', review: '독립 리뷰', merge: '반영', note: '참고', baseline: '기준 결과'};
+const EVIDENCE_KIND: Record<string, string> = {verify: '검증', rebase: '기준 맞춤', review: '독립 리뷰', merge: '반영', note: '참고', baseline: '기준 결과', rules: '실린 기준'};
 
 function EvidenceTab({task}: {task: Row}) {
   const [open, setOpen] = useState<string | null>(null);
   const columns: TableColumn<Row>[] = [
     {key: 'created_at', header: '시각', width: pixel(120), renderCell: e => <Text type="supporting">{fmtClock(e.created_at)}</Text>},
     {key: 'kind', header: '종류', width: pixel(90), renderCell: e => EVIDENCE_KIND[e.kind] ?? e.kind},
-    {key: 'passed', header: '결과', width: pixel(90), renderCell: e => <Badge variant={e.passed ? 'success' : 'error'} label={e.passed ? '통과' : e.exit_code !== null ? `실패 (${e.exit_code})` : '실패'} />},
+    {key: 'passed', header: '결과', width: pixel(90), renderCell: e => (e.kind === 'rules' ? <Badge variant="info" label="실음" /> : <Badge variant={e.passed ? 'success' : 'error'} label={e.passed ? '통과' : e.exit_code !== null ? `실패 (${e.exit_code})` : '실패'} />)},
     {
       key: 'command', header: '명령 · 비고',
       renderCell: e => (

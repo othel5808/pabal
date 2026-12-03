@@ -453,8 +453,12 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
       go('verify');
       text = '작업자 실행 없이 검증 단계로 다시 보냄';
     } else if (item.kind === 'review_limit' && choice === 'approve') {
-      go('merge', { flags: { review_overridden: true } });
+      go('merge', { flags: { review_overridden: true, ...(t.flags.review_decision ? { review_decision: null } : {}) } });
       text = '남은 결함을 받아들이고(리뷰를 넘겼다고 기록) 반영 단계로 보냄';
+    } else if (item.kind === 'review_limit' && choice === 'another_round' && t.flags.review_decision) {
+      // 검토자가 "[정해야 함]"으로 표시한 지적: 사용자의 메모가 그 결정이다. 작업자에게 결정으로 넘긴다.
+      go('work', { set: { review_round: 0, feedback: [t.feedback, note?.trim() ? `사용자 결정: ${note.trim()}` : null].filter(Boolean).join('\n\n') || null }, flags: { review_decision: null } });
+      text = `작업을 작업자에게 되돌림 — 리뷰 회차 0부터${note?.trim() ? ' · 메모를 결정으로 전달' : ''}`;
     } else if (item.kind === 'review_limit' && choice === 'another_round') {
       go('work', { set: { review_round: 0 } });
       text = '작업을 작업자에게 되돌림 — 리뷰 회차 0부터';

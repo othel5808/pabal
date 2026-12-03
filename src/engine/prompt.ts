@@ -5,7 +5,10 @@ const SCOPE_LABEL: Record<string, string> = { global: '공통', profile: '프로
 /** 앞 작업 리뷰의 권고 한 건을 지시문에 실을 때의 길이 상한(글자). 개수 상한은 recentAdvisories(ADVISORY_LIMIT)가 정한다. */
 const ADVISORY_CLIP = 200;
 
-export function buildWorkPrompt(o: { task: Row; project: Row; profile: Row; lessons: Row[]; advisories?: Row[]; comments: Row[]; isGit: boolean }): string {
+/**
+ * rules: 프로젝트 기준 문서에서 만든 "## 이 프로젝트의 작업 기준" 절(src/engine/rules.ts의 rulesSection). 없으면 싣지 않는다.
+ */
+export function buildWorkPrompt(o: { task: Row; project: Row; profile: Row; lessons: Row[]; advisories?: Row[]; comments: Row[]; isGit: boolean; rules?: string | null }): string {
   const { task, project, profile } = o;
   const parts: string[] = [];
   if (profile.instructions) parts.push(profile.instructions.trim());
@@ -22,8 +25,10 @@ export function buildWorkPrompt(o: { task: Row; project: Row; profile: Row; less
   }
   if (project.verify.length) rules.push(`완료 판정은 네 보고가 아니라 시스템이 직접 돌리는 검증 명령의 결과로 한다: ${project.verify.map((c: string) => `\`${c}\``).join(', ')}`);
   if (project.protected.length) rules.push(`보호 경로(${project.protected.join(', ')})를 바꾸면 사용자 승인이 필요하다. 검증을 통과시키려고 테스트를 고치거나 끄지 않는다.`);
+  if (o.isGit && project.rules_file) rules.push(`이 프로젝트의 기준 문서(${project.rules_file})를 바꾸면 사용자 승인이 필요하다.`);
   rules.push('요청 범위 밖은 건드리지 않는다. 마지막 메시지에 무엇을 왜 바꿨는지 짧게 적는다.');
   parts.push(`## 작업 규칙\n${rules.map((r) => `- ${r}`).join('\n')}`);
+  if (o.rules) parts.push(o.rules);
 
   if (o.lessons.length) parts.push(`## 지침 (이전 작업에서 배운 것)\n${o.lessons.map((l) => `- [${SCOPE_LABEL[l.scope]}] ${l.text}`).join('\n')}`);
   if (o.advisories?.length) {
@@ -35,7 +40,10 @@ export function buildWorkPrompt(o: { task: Row; project: Row; profile: Row; less
   return parts.join('\n\n');
 }
 
-export function buildReviewPrompt(o: { task: Row; project: Row; reviewer: Row; diff: string; stat: string; open: Row[]; round: number; evidence: Row[] }): string {
+/**
+ * rules: 프로젝트 기준 문서에서 만든 "## 이 프로젝트의 검토 기준" 절. "판정 기준" 앞에 싣는다. 출력 형식 절은 언제나 맨 뒤다.
+ */
+export function buildReviewPrompt(o: { task: Row; project: Row; reviewer: Row; diff: string; stat: string; open: Row[]; round: number; evidence: Row[]; rules?: string | null }): string {
   const { task } = o;
   const parts: string[] = [];
   if (o.reviewer.instructions) parts.push(o.reviewer.instructions.trim());
@@ -51,12 +59,15 @@ export function buildReviewPrompt(o: { task: Row; project: Row; reviewer: Row; d
       `## 이전 회차의 막는 결함 — 먼저 해결 여부를 판정한다\n${o.open.map((f) => `- [${f.id}] ${f.text}`).join('\n')}\n\n해결된 것은 "resolved"에 id를 넣고, 아직 남은 것은 넣지 않는다(다시 적지 않아도 열린 채로 남는다).`,
     );
   }
+  if (o.rules) parts.push(o.rules);
   parts.push(
     [
       '## 판정 기준',
       '- **막는 결함(blocking)**: 요청과 다르게 동작함, 버그·회귀, 테스트를 무력화함, 보안·데이터 손실 위험. 이것만 반영을 막는다.',
+      '- 막는 결함에는 재현 조건("어떤 입력 · 조작 → 어떤 잘못된 결과")과 해결 조건("무엇이 되면 해결인가")을 함께 적는다. 적지 못하면 권고로 낸다.',
       '- **권고(advisory)**: 취향, 범위 밖 개선, 사소한 정리. 반영을 막지 않는다.',
-      '- 2회차부터는 이전 막는 결함의 해결 여부를 먼저 본다. 새 막는 결함은 수정으로 새로 생겼거나 중대한 것만 더한다.',
+      '- 1회차에 변경 전체를 본다. 2회차부터는 이전 막는 결함의 해결 여부를 먼저 보고, 새 막는 결함은 이번 수정으로 새로 생겼거나 중대한 것(비밀값 유출 · 데이터 손실 · 승인 없는 외부 동작 · 권한 넓어짐)만 낸다.',
+      '- 요청의 다른 요구와 부딪히는 지적은 결함 설명 맨 앞에 "[정해야 함]"을 붙인다. 작업자가 고칠 일이 아니라 사람이 정할 일로 넘어간다.',
       '',
       '## 출력',
       '설명 뒤에, 마지막에 아래 형식의 JSON 코드 블록 하나를 반드시 붙인다.',

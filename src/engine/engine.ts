@@ -21,6 +21,7 @@ import * as g from './git.ts';
 import { ensureShims, workerEnv } from './guard.ts';
 import { notify } from './notify.ts';
 import { buildWorkPrompt, buildReviewPrompt, parseVerdict } from './prompt.ts';
+import { loadRules, rulesSection, rulesSummary, droppedNote } from './rules.ts';
 import { sandboxAvailable, writeProfile } from './sandbox.ts';
 import type { Runner, RunResult } from './runners/types.ts';
 import { claudeRunner } from './runners/claude.ts';
@@ -41,6 +42,8 @@ export interface EngineOptions {
 }
 
 const OPT_CANCEL: InboxOption = { id: 'cancel', label: '작업 취소', effect: '작업을 취소하고 작업 폴더와 브랜치를 지웁니다.' };
+/** 검토자가 "사람이 정할 일"로 표시한 막는 결함의 머리. */
+export const DECISION_MARK = '[정해야 함]';
 const OPT_REWORK: InboxOption = { id: 'rework', label: '다시 작업', effect: '적은 메모를 지시로 붙여 작업자에게 다시 맡깁니다.' };
 
 
@@ -344,6 +347,35 @@ export class Engine {
     return path;
   }
 
+  /**
+   * 프로젝트 기준 문서에서 이번 실행에 실을 절을 만든다. 기준 브랜치의 글만 읽는다(작업 폴더의 파일은 보지 않는다).
+   * 실행이 실제로 시작될 때(onStart) 무엇을 실었는지 증거로, 못 읽었거나 줄였으면 이벤트로 남긴다.
+   */
+  private rulesFor(t: Row, project: Row, mode: 'work' | 'review'): { text: string | null; onStart: (runId: string) => void } {
+    const l = loadRules(project);
+    if (!l) return { text: null, onStart: () => {} };
+    const role = mode === 'review' ? '리뷰어' : '작업자';
+    if (!l.ok) {
+      return {
+        text: null,
+        onStart: () => emit(this.db, { type: 'rules.missing', actor: 'engine', task_id: t.id, project_id: project.id, message: `기준 문서 ${l.path}를 읽지 못해 이번 ${role} 실행에 싣지 않음: ${l.reason}`, data: { path: l.path } }),
+      };
+    }
+    const label = mode === 'review' ? '검토자' : '작업자';
+    const sec = rulesSection(mode, mode === 'review' ? l.parsed.groups.reviewer : l.parsed.groups.worker);
+    return {
+      text: sec.text,
+      onStart: (runId) => {
+        const extra = [sec.dropped ? droppedNote(sec.dropped) : null, l.parsed.skipped ? `형식이 깨져 건너뛴 항목 ${l.parsed.skipped}개` : null].filter(Boolean).join(' · ');
+        addEvidence(this.db, {
+          task_id: t.id, project_id: project.id, kind: 'rules', command: `이 실행에 실린 기준 — ${role}`, revision: l.sha, passed: true,
+          note: `${rulesSummary(l)} · 이번 ${role} 실행에 ${label} 기준 ${sec.count}개를 실음${extra ? ` · ${extra}` : ''}`,
+        });
+        if (sec.dropped) emit(this.db, { type: 'rules.truncated', actor: 'engine', task_id: t.id, project_id: project.id, message: `기준 문서 ${l.path}의 ${label} 기준: ${droppedNote(sec.dropped)}`, data: { path: l.path, dropped: sec.dropped, run_id: runId } });
+      },
+    };
+  }
+
   private async runAgent(t: Row, project: Row, profile: Row, mode: 'work' | 'review', cwd: string, prompt: string, signal: AbortSignal, onStart?: (runId: string) => void): Promise<{ res: RunResult; account: Row | null } | null> {
     const model = (mode === 'work' ? t.model : null) ?? profile.model ?? null;
     const got = this.acquire(t, profile, model);
@@ -432,8 +464,12 @@ export class Engine {
     // native 작업자는 교훈을 시스템 프롬프트로 받는다(적용 기록도 거기서 남는다). 바깥 CLI 작업자에게는 지시문에 붙이고, 실행이 시작되면 쓰임을 남긴다.
     const lessons = profile.runner === 'native' ? [] : lessonsFor(this.db, project.id, profile.id);
     const advisories = recentAdvisories(this.db, project.id, t.id);
-    const prompt = buildWorkPrompt({ task: t, project, profile, lessons, advisories, comments, isGit: project.kind === 'git' });
-    const out = await this.runAgent(t, project, profile, 'work', cwd, prompt, signal, lessons.length ? (runId) => recordTaskUses(this.db, t.id, runId, lessons) : undefined);
+    const rules = this.rulesFor(t, project, 'work');
+    const prompt = buildWorkPrompt({ task: t, project, profile, lessons, advisories, comments, isGit: project.kind === 'git', rules: rules.text });
+    const out = await this.runAgent(t, project, profile, 'work', cwd, prompt, signal, (runId) => {
+      rules.onStart(runId);
+      if (lessons.length) recordTaskUses(this.db, t.id, runId, lessons);
+    });
     if (!out) return;
     const { res } = out;
     if (comments.length) this.db.run(`UPDATE comments SET consumed_at = ? WHERE id IN (${comments.map(() => '?').join(',')})`, now(), ...comments.map((c) => c.id));
@@ -503,12 +539,14 @@ export class Engine {
         return;
       }
       // 보호 경로(테스트 등)를 바꿨으면 사용자 승인 없이는 넘어가지 않는다(H-17).
-      const hits = files.filter((f) => matchAny(project.protected, f));
+      // 프로젝트의 기준 문서(rules_file)도 같다 — projects.protected에 적혀 있지 않아도 사람이 본다.
+      const rulesFile: string | null = project.rules_file ?? null;
+      const hits = files.filter((f) => matchAny(project.protected, f) || f === rulesFile);
       // 승인한 변경을 내용 그대로 다시 올린 것이면 보호 경로 변경도 이미 사용자가 본 그대로다.
       if (hits.length && t.flags.protected_ok_sha !== head && !carried) {
         this.ask(t, project, {
           kind: 'protected_paths', title: `보호 경로 ${hits.length}개를 바꿈`, reason: `보호 경로 변경 승인 대기: ${hits.slice(0, 3).join(', ')}${hits.length > 3 ? ' 외' : ''}`,
-          body: `작업자가 보호 경로의 파일을 바꿨습니다. 검증을 통과시키려고 테스트를 고친 것은 아닌지 확인하세요.\n\n${hits.map((h) => `- ${h}`).join('\n')}\n\n변경 요약:\n${g.diffStat(cwd, baseTip, head)}`,
+          body: `작업자가 보호 경로의 파일을 바꿨습니다. 검증을 통과시키려고 테스트를 고친 것은 아닌지 확인하세요.${rulesFile && hits.includes(rulesFile) ? `\n${rulesFile}는 이 프로젝트의 기준 문서입니다(작업 · 검토 지시문에 실림). 반영되면 다음 작업부터 기준이 바뀝니다.` : ''}\n\n${hits.map((h) => `- ${h}${h === rulesFile ? ' (기준 문서)' : ''}`).join('\n')}\n\n변경 요약:\n${g.diffStat(cwd, baseTip, head)}`,
           options: [{ id: 'approve', label: '변경 승인', effect: '이 커밋의 보호 경로 변경을 받아들이고 검증을 이어갑니다.' }, OPT_REWORK, OPT_CANCEL],
         });
         return;
@@ -606,12 +644,13 @@ export class Engine {
     const round = t.review_round + 1;
     const open = openBlockingFindings(this.db, t.id);
     const evidence = this.db.all("SELECT * FROM evidence WHERE task_id = ? AND kind = 'verify' AND revision IS ?", t.id, t.head_sha);
+    const rules = this.rulesFor(t, project, 'review');
     const prompt = buildReviewPrompt({
-      task: t, project, reviewer, round, open, evidence,
+      task: t, project, reviewer, round, open, evidence, rules: rules.text,
       diff: isGit ? g.diffText(cwd, baseTip!, 'HEAD', 120_000) : '(git 프로젝트가 아니라 diff가 없습니다. 작업 폴더를 직접 읽어라.)',
       stat: isGit ? g.diffStat(cwd, baseTip!) : '',
     });
-    const out = await this.runAgent(t, project, reviewer, 'review', cwd, prompt, signal);
+    const out = await this.runAgent(t, project, reviewer, 'review', cwd, prompt, signal, rules.onStart);
     // 리뷰어가 파일을 건드렸으면 되돌린다. 리뷰는 읽기 전용이다.
     if (isGit && t.head_sha && existsSync(cwd) && (g.revParse(cwd, 'HEAD') !== t.head_sha || g.isDirty(cwd))) {
       g.git(cwd, ['reset', '--hard', t.head_sha]);
@@ -658,12 +697,29 @@ export class Engine {
     // 리뷰에서 적발된 실수(N-10). native 작업자는 작업이 끝난 뒤 회고에서 되풀이될 만한 것만 교훈으로 만든다 —
     // 여기서는 "이미 교훈이 있었는데 또 나왔는지"만 본다. 회고를 돌릴 수 없는 바깥 CLI 작업자는 지적을 줄인 모양으로 교훈을 만들거나
     // 실렸던 교훈의 되풀이로 센다(learnFromReview).
+    // 검토자가 "[정해야 함]"으로 표시한 것은 작업자가 고칠 일이 아니라 사람이 정할 일이다. 학습으로 보내지 않고, 회차와 상관없이 확인함으로 보낸다.
+    const decisions = added.filter((f) => f.text.trim().startsWith(DECISION_MARK));
     const ws = this.workerSession(t);
     for (const f of added) {
+      if (decisions.includes(f)) continue;
       if (ws) noteRecurrence(this.db, ws.id, f.text, `reviewer:${reviewer.name}`);
       else learnFromReview(this.db, { task: t, projectId: project.id, round, reviewer: reviewer.name, findingId: f.id, text: f.text }, `reviewer:${reviewer.name}`);
     }
     const feedback = `독립 리뷰(${round}회차, ${reviewer.name})에서 반영을 막는 결함이 나왔습니다. 모두 고쳐라.\n${remaining.map((f) => `- ${f.text}`).join('\n')}`;
+    if (decisions.length) {
+      const others = remaining.filter((f) => !decisions.some((d) => d.id === f.id));
+      setTaskFields(this.db, t.id, { review_round: round, feedback, flags: JSON.stringify({ ...t.flags, review_parse_failures: 0, review_decision: true }) });
+      this.ask(t, project, {
+        kind: 'review_limit', title: '검토자가 정할 일을 표시함', reason: `리뷰 ${round}회차: 검토자가 정할 일 ${decisions.length}건을 표시함 → 작업자에게 되돌리지 않고 결정을 기다림`,
+        body: `검토자가 요청의 다른 요구와 부딪힌다고 표시한 지적입니다. 작업자가 고칠 일이 아니라 정할 일이라 바로 묻습니다. "한 번 더 고치기"를 고르면 적은 메모가 결정으로 작업자에게 갑니다.\n\n정할 일:\n${decisions.map((f) => `- ${f.text}`).join('\n')}${others.length ? `\n\n함께 남은 막는 결함:\n${others.map((f) => `- ${f.text}`).join('\n')}` : ''}`,
+        options: [
+          { id: 'approve', label: '이대로 반영', effect: '남은 결함을 받아들이고 반영 단계로 갑니다(리뷰를 넘겼다고 기록됩니다).' },
+          { id: 'another_round', label: '한 번 더 고치기', effect: `적은 메모를 결정으로 붙여 작업자에게 다시 맡기고 리뷰 회차를 0으로 되돌립니다(최대 ${project.max_review_rounds}회).`, note: '정한 것을 적으세요. "사용자 결정"으로 작업자에게 가는 지시에 붙습니다.' },
+          OPT_CANCEL,
+        ],
+      });
+      return;
+    }
     if (round >= project.max_review_rounds) {
       setTaskFields(this.db, t.id, { review_round: round, feedback });
       this.ask(t, project, {

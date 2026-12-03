@@ -14,6 +14,7 @@ import { getSettings, updateSettings, engineStatus, appVersion } from '../core/s
 import { Engine } from '../engine/engine.ts';
 import { createApp, isLoopback, fileToken } from '../server/server.ts';
 import { diffText, diffStat, revParse } from '../engine/git.ts';
+import { loadRules, rulesSummary } from '../engine/rules.ts';
 import { chatCmd } from './chat.ts';
 import { listSessions, sessionDetail, cancelTurns, deleteSession } from '../core/sessions.ts';
 
@@ -165,6 +166,7 @@ ${bold('구성')}
   iris project add --name <이름> --path <폴더> [--base <브랜치>] [--verify <명령>]... [--merge auto|approval|none]
                    [--profile <기본 작업자>] [--reviewer <리뷰어>] [--protect <glob>]... [--max-attempts N] [--max-review-rounds N] [--webhook <URL>] [--timeout-min N] [--chat-verify on|off]
                    [--hide <경로>]...   큐 작업의 작업자·리뷰어가 읽지 못하게 숨길 경로(macOS 샌드박스). "!경로"는 숨긴 폴더 안에서 열어 둘 곳. 비우려면 --hide ""
+                   [--rules-file <경로>]   작업 기준 문서(저장소 뿌리 기준 상대 경로, git만). 기준 브랜치의 글을 작업 · 검토 지시문에 싣는다. 지우려면 none
   iris project list | set <프로젝트> [...] | rm <프로젝트>
                    상호 검토: [--description "<다른 에이전트에게 보일 한 줄 소개>"] [--reviewer <검토 프로필>] [--auto-review on|off]
   iris account usage                계정별 사용량(오늘·7일·30일), 하루 예산, 공급자가 알려 준 남은 한도
@@ -385,7 +387,7 @@ function projectInput(a: Args): cfg.ProjectInput {
   return {
     name: str(a, 'name'), path: str(a, 'path'), base_branch: str(a, 'base'), verify: list(a, 'verify'), merge_policy: str(a, 'merge'), default_profile: nullable(a, 'profile'), reviewer_profile: nullable(a, 'reviewer'),
     protected: list(a, 'protect'), max_attempts: num(a, 'max-attempts'), max_review_rounds: num(a, 'max-review-rounds'), notify_webhook: nullable(a, 'webhook'), stage_timeout_min: num(a, 'timeout-min'),
-    chat_verify: onOff(str(a, 'chat-verify'), 'chat-verify'), hide_paths: list(a, 'hide'),
+    chat_verify: onOff(str(a, 'chat-verify'), 'chat-verify'), hide_paths: list(a, 'hide'), rules_file: nullable(a, 'rules-file'),
   };
 }
 
@@ -410,7 +412,7 @@ function projectCmd(db: Db, a: Args): void {
   if (!ref) throw new IrisError('bad_args', '프로젝트 이름이나 ID를 주세요.');
   if (sub === 'set') {
     const p = cfg.updateProject(db, ref, projectInput(a), ACTOR);
-    return out(a, cfg.inflateProject(p, true), () => console.log(`프로젝트를 바꿨습니다: ${p.name}`));
+    return out(a, cfg.inflateProject(p, true), () => console.log(`프로젝트를 바꿨습니다: ${p.name}${str(a, 'rules-file') !== undefined ? ` · 기준 문서: ${p.rules_file ?? '없음'}` : ''}`));
   }
   if (sub === 'rm') {
     cfg.removeProject(db, ref, ACTOR);
@@ -786,6 +788,17 @@ function doctorCmd(db: Db, a: Args): void {
   checks.push({ name: '엔진', ok: eng.running, detail: eng.running ? `실행 중 (pid ${eng.pid})` : '꺼짐 — `iris serve`' });
   for (const p of cfg.listProjects(db)) {
     checks.push({ name: `프로젝트 ${p.name}`, ok: existsSync(p.path) && p.verify.length > 0 && Boolean(p.default_profile_id), detail: !existsSync(p.path) ? `폴더 없음: ${p.path}` : !p.verify.length ? '검증 명령 없음 — 완료를 증거로 판정할 수 없음' : !p.default_profile_id ? '기본 작업자 없음' : '정상' });
+  }
+  // 기준 문서: 설정됐는데 기준 브랜치에 없거나 묶음(검토자 · 작업자)을 하나도 못 읽으면 알린다.
+  for (const p of cfg.listProjects(db)) {
+    if (!p.rules_file) continue;
+    const l = loadRules(p);
+    if (!l) continue;
+    if (!l.ok) checks.push({ name: `기준 문서 ${p.name}`, ok: false, detail: `${l.reason} — 작업 · 검토 지시문에 싣지 못함` });
+    else {
+      const empty = !l.parsed.groups.reviewer.length && !l.parsed.groups.worker.length;
+      checks.push({ name: `기준 문서 ${p.name}`, ok: !empty, detail: empty ? `${l.path}@${l.sha.slice(0, 7)}에서 "### 검토자" · "### 작업자" 묶음의 기준을 하나도 못 읽음 — 문서 형식을 확인하세요` : `${rulesSummary(l)}${l.parsed.skipped ? ` · 형식이 깨져 건너뛴 항목 ${l.parsed.skipped}개` : ''}` });
+    }
   }
   const web = existsSync(new URL('../../web/dist/index.html', import.meta.url));
   checks.push({ name: '웹 화면', ok: web, detail: web ? '빌드됨' : '빌드 안 됨 — npm run build:web' });
