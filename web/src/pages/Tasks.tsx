@@ -4,6 +4,7 @@ import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {CodeBlock} from '@astryxdesign/core/CodeBlock';
+import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {Divider} from '@astryxdesign/core/Divider';
 import {Drawer, DrawerHeader} from '@astryxdesign/core/Drawer';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
@@ -20,7 +21,7 @@ import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, go, useData, type Row} from '../api';
 import {Block, FormDialog, Mono, Page, STAGE, StatusBadge, Time, fmtClock, short, Pick} from '../ui';
-import {InboxActions, Prose} from './Inbox';
+import {InboxActions, Prose, Resolved} from './Inbox';
 
 const stripFake = (s: string) => (s ?? '').replace(/<fake>[\s\S]*?<\/fake>/g, '(fake 실행기 대본)').trim();
 
@@ -310,6 +311,7 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
   const [reason, setReason] = useState('');
   const task = detail.data;
   const pending = task?.inbox.filter((i: Row) => i.status === 'pending') ?? [];
+  const answered = task?.inbox.filter((i: Row) => i.status !== 'pending') ?? [];
   const open = task && task.status !== 'done' && task.status !== 'cancelled';
   return (
     <Drawer isOpen={Boolean(taskId)} onOpenChange={o => !o && onClose()} label="작업 상세" width={860}>
@@ -338,6 +340,23 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
                     </VStack>
                   </Banner>
                 ))}
+                {answered.length > 0 && (
+                  <Collapsible defaultIsOpen={false} chevronPosition="start" trigger={<Text type="label">{`이 작업에 대해 답한 확인함 요청 ${answered.length}개`}</Text>}>
+                    <VStack gap={3}>
+                      {answered.map((item: Row) => (
+                        <VStack key={item.id} gap={1}>
+                          <HStack gap={2} vAlign="center" wrap="wrap">
+                            <Time ms={item.resolved_at ?? item.created_at} />
+                            <Text weight="semibold" wordBreak="break-word">
+                              {item.title}
+                            </Text>
+                          </HStack>
+                          <Resolved item={item} />
+                        </VStack>
+                      ))}
+                    </VStack>
+                  </Collapsible>
+                )}
                 <TabList value={tab} onChange={setTab} hasDivider>
                   <Tab value="overview" label="개요" />
                   <Tab value="evidence" label={`증거 ${task.evidence.length}`} />

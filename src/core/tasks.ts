@@ -4,6 +4,7 @@ import { IrisError, newId, now, parseJson } from './util.ts';
 import { emit } from './events.ts';
 import { resolveRef, clearAccountState } from './config.ts';
 import { applyInboxEffect } from './effects.ts';
+import { viewInbox, workerChangeable, makesTask } from './inbox-view.ts';
 
 export const STATUSES = ['queued', 'running', 'waiting', 'needs_user', 'done', 'cancelled'] as const;
 export type TaskStatus = (typeof STATUSES)[number];
@@ -45,8 +46,7 @@ export function createTask(db: Db, input: TaskInput, actor: string): { task: Row
   const profileRef = input.profile || project.default_profile_id;
   if (!profileRef) throw new IrisError('no_assignee', `담당 프로필이 없습니다. --profile 을 주거나 프로젝트 "${project.name}"에 기본 프로필을 지정하세요.`);
   const profile = resolveRef(db, 'profiles', profileRef, '프로필');
-  if (project.reviewer_profile_id && project.reviewer_profile_id === profile.id)
-    throw new IrisError('not_independent', `프로필 "${profile.name}"은(는) 이 프로젝트의 리뷰어라서 작업자가 될 수 없습니다(자기 리뷰 금지).`);
+  assertWorkerProfile(project, profile);
   const kind = input.kind ?? (project.kind === 'git' ? 'change' : 'report');
   if (kind !== 'change' && kind !== 'report') throw new IrisError('bad_task', '작업 종류는 change | report 중 하나여야 합니다.');
   if (kind === 'change' && project.kind !== 'git') throw new IrisError('bad_task', 'change 작업은 git 프로젝트에서만 만들 수 있습니다. --kind report 를 쓰세요.');
@@ -76,6 +76,12 @@ export function createTask(db: Db, input: TaskInput, actor: string): { task: Row
     emit(db, { type: 'task.created', actor, task_id: id, project_id: project.id, message: `작업 생성: ${title} → ${profile.name}`, data: { profile_id: profile.id, kind } });
     return { task: getTask(db, id), duplicate: false };
   });
+}
+
+/** 이 프로젝트의 작업자가 될 수 있는 프로필인지(작업 만들기 · 확인함에서 작업자 바꾸기가 같은 검사를 탄다). */
+export function assertWorkerProfile(project: Row, profile: Row): void {
+  if (project.reviewer_profile_id && project.reviewer_profile_id === profile.id)
+    throw new IrisError('not_independent', `프로필 "${profile.name}"은(는) 이 프로젝트의 리뷰어라서 작업자가 될 수 없습니다(자기 리뷰 금지).`);
 }
 
 export interface Transition {
@@ -169,7 +175,7 @@ export function taskDetail(db: Db, id: string): Row {
     evidence: db.all('SELECT * FROM evidence WHERE task_id = ? ORDER BY created_at', id),
     findings: db.all('SELECT * FROM findings WHERE task_id = ? ORDER BY round, created_at', id),
     comments: db.all('SELECT * FROM comments WHERE task_id = ? ORDER BY created_at', id),
-    inbox: db.all('SELECT * FROM inbox WHERE task_id = ? ORDER BY created_at', id).map(inflateInbox),
+    inbox: db.all('SELECT * FROM inbox WHERE task_id = ? ORDER BY created_at', id).map((i) => viewInbox(db, inflateInbox(i))),
     events: db.all('SELECT * FROM events WHERE task_id = ? ORDER BY id', id).map((e) => ({ ...e, data: parseJson(e.data, {}) })),
   };
 }
@@ -283,25 +289,71 @@ export function inflateInbox(i: Row): Row {
   return { ...i, options, payload: parseJson<Row | null>(i.payload, null), outcome: i.outcome ?? null, outcome_refs: parseJson<Row | null>(i.outcome_refs ?? null, null) };
 }
 
+/** "방금 처리한 것": 이만큼 안에 처리했고 치우지 않은 것, 최대 RECENT_LIMIT개. */
+export const RECENT_MS = 24 * 3600_000;
+export const RECENT_LIMIT = 20;
+
+/**
+ * 확인 요청 목록. status: pending(기본) | resolved | all | recent(방금 처리한 것 — 최근 24시간 · 치우지 않은 것 · 최대 20개, 처리한 시각 순).
+ * 요청마다 머리(origin) · 선택지별 이어서 하는 쪽(next) · 지금 작업 상태(task_now)를 붙인다(inbox-view.ts).
+ */
 export function listInbox(db: Db, opts: { status?: string; limit?: number } = {}): Row[] {
   const status = opts.status ?? 'pending';
+  const recent = status === 'recent';
+  const where = recent ? "WHERE i.status = 'resolved' AND i.dismissed_at IS NULL AND i.resolved_at >= ?" : status === 'all' ? '' : 'WHERE i.status = ?';
   const rows = db.all(
     `SELECT i.*, t.title AS task_title, p.name AS project_name, s.title AS session_title FROM inbox i
      LEFT JOIN tasks t ON t.id = i.task_id LEFT JOIN projects p ON p.id = i.project_id LEFT JOIN sessions s ON s.id = i.session_id
-     ${status === 'all' ? '' : 'WHERE i.status = ?'} ORDER BY i.created_at DESC LIMIT ?`,
-    ...(status === 'all' ? [] : [status]), opts.limit ?? 200,
+     ${where} ORDER BY ${recent ? 'i.resolved_at' : 'i.created_at'} DESC LIMIT ?`,
+    ...(recent ? [now() - RECENT_MS] : status === 'all' ? [] : [status]), recent ? Math.min(opts.limit ?? RECENT_LIMIT, RECENT_LIMIT) : opts.limit ?? 200,
   );
   return rows.map((r) => withTaskNow(db, inflateInbox(r)));
 }
 
 /**
- * 요청이 묶인 작업(또는 고른 결과로 만들어진 작업)의 "지금" 상태를 붙인다. 저장해 둔 글이 아니라 읽을 때의 값이다.
- * 작업이 없으면 task_now는 null.
+ * 요청에 읽을 때의 값을 붙인다: 묶인 작업(또는 고른 결과로 만들어진 작업)의 "지금" 상태(task_now, 없으면 null),
+ * 어디서 온 것인가(origin), 선택지마다 고르면 누가 이어서 하나(options[].next). 저장해 둔 글이 아니다.
  */
 export function withTaskNow(db: Db, i: Row): Row {
-  const tid = i.task_id ?? i.outcome_refs?.task_id ?? null;
-  const t = tid ? db.get('SELECT id, title, status, stage, status_reason, merged_sha FROM tasks WHERE id = ?', tid) : null;
-  return { ...i, task_now: t ?? null };
+  return viewInbox(db, i);
+}
+
+/** "방금 처리한 것"에서 치운다. 처리됨 목록에는 남는다. */
+export function dismissInbox(db: Db, inboxId: string, actor: string): Row {
+  const item = db.get('SELECT * FROM inbox WHERE id = ?', inboxId);
+  if (!item) throw new IrisError('not_found', `확인 요청을 찾을 수 없습니다: ${inboxId}`, 404);
+  if (item.status !== 'resolved') throw new IrisError('bad_state', '아직 처리하지 않은 요청은 치울 수 없습니다. 먼저 고르세요.', 409);
+  if (!item.dismissed_at) {
+    db.run('UPDATE inbox SET dismissed_at = ? WHERE id = ?', now(), inboxId);
+    emit(db, { type: 'inbox.dismissed', actor, task_id: item.task_id, project_id: item.project_id, message: `확인함에서 치움: ${item.title}`, data: { inbox_id: inboxId } });
+  }
+  return withTaskNow(db, inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!));
+}
+
+/** 처리할 때 함께 줄 수 있는 것: 작업자를 바꿔 다시 맡기기(사용자 조작으로만 — 화면 · CLI · API). */
+export interface ResolveOptions {
+  /** 이어서 일할 작업자 프로필(이름 또는 id). 주지 않으면 지금 그대로. */
+  profile?: string | null;
+  /** 모델. 빈 값이면 프로필(실행기) 기본. 프로필만 바꾸고 모델을 주지 않으면 그 프로필의 모델로 돈다. */
+  model?: string | null;
+}
+
+/** 작업자 바꾸기 요청을 검사한다. 바꿀 것이 없으면 null. 거절은 예외(같은 트랜잭션이라 요청은 대기로 남는다). */
+function workerChange(db: Db, item: Row, choice: string, ro: ResolveOptions): { profile: Row; model: string | null; project: Row } | null {
+  const hasProfile = typeof ro.profile === 'string' && ro.profile.trim() !== '';
+  const hasModel = ro.model !== undefined;
+  if (!hasProfile && !hasModel) return null;
+  const task = item.task_id ? db.get('SELECT * FROM tasks WHERE id = ?', item.task_id) : null;
+  if (!workerChangeable(item.kind, choice, Boolean(task), task?.stage)) throw new IrisError('bad_choice', `이 선택지(${choice})는 작업자가 다시 도는 선택지가 아니라 작업자 · 모델을 바꿀 수 없습니다.`);
+  const projectId = makesTask(item.kind, choice) ? (item.payload?.project_id ?? item.project_id) : task?.project_id;
+  const project = projectId ? db.get('SELECT * FROM projects WHERE id = ?', projectId) : null;
+  if (!project) throw new IrisError('not_found', '프로젝트를 찾을 수 없습니다.', 404);
+  const current = task?.profile_id ?? null;
+  const profile = hasProfile ? resolveRef(db, 'profiles', String(ro.profile).trim(), '프로필') : current ? resolveRef(db, 'profiles', current, '프로필') : project.default_profile_id ? resolveRef(db, 'profiles', project.default_profile_id, '프로필') : null;
+  if (!profile) throw new IrisError('no_assignee', '맡을 프로필이 없습니다. 프로필을 골라 주세요.');
+  assertWorkerProfile(project, profile);
+  const model = hasModel ? (String(ro.model ?? '').trim() || null) : profile.id === current ? (task?.model ?? null) : null;
+  return { profile, model, project };
 }
 
 /** 확인 요청을 만든다. 같은 dedupe_key의 대기 항목이 있으면 새로 만들지 않는다. */
@@ -334,7 +386,7 @@ export interface InboxOutcome {
  * 확인 요청에 답한다. 답의 효과는 작업 상태 전이로만 나타나고, 실제 실행은 엔진이 큐에서 꺼내 한다.
  * 그래서 일어난 일(outcome)을 같은 트랜잭션에서 그 요청에 적는다 — 처리가 예외로 실패하면 답도 결과 줄도 남지 않는다.
  */
-export function resolveInbox(db: Db, inboxId: string, choice: string, note: string | undefined, actor: string): Row {
+export function resolveInbox(db: Db, inboxId: string, choice: string, note: string | undefined, actor: string, ro: ResolveOptions = {}): Row {
   return db.tx(() => {
     const item = db.get('SELECT * FROM inbox WHERE id = ?', inboxId);
     if (!item) throw new IrisError('not_found', `확인 요청을 찾을 수 없습니다: ${inboxId}`, 404);
@@ -343,6 +395,7 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     const opt = options.find((o) => o.id === choice);
     if (item.kind === 'user_question' && choice === 'answer' && !note?.trim()) throw new IrisError('bad_choice', '답을 메모(--note)에 적어 주세요.');
     if (!opt) throw new IrisError('bad_choice', `선택지는 ${options.map((o) => o.id).join(' | ')} 중 하나여야 합니다.`);
+    const change = workerChange(db, item, choice, ro);
     db.run("UPDATE inbox SET status='resolved', resolution=?, resolved_note=?, resolved_by=?, resolved_at=? WHERE id=?", choice, note ?? null, actor, now(), inboxId);
     emit(db, { type: 'inbox.resolved', actor, task_id: item.task_id, project_id: item.project_id, message: `확인 처리: ${item.title} → ${opt.label}${note ? ` (${note})` : ''}`, data: { inbox_id: inboxId, kind: item.kind, choice } });
 
@@ -355,14 +408,17 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
       if (choice === 'relogged') clearAccountState(db, item.account_id, null, `사용자가 재로그인을 확인함${note ? `: ${note}` : ''}`, actor);
       return done({ text: choice === 'relogged' ? '계정의 인증 막힘을 풀었음 — 이 계정을 기다리던 작업이 다시 배정될 수 있음' : '그대로 둠 — 계정 상태는 바뀐 것 없음' });
     }
-    const eff = applyInboxEffect(db, inflateInbox(item), choice, note, actor);
+    const eff = applyInboxEffect(db, inflateInbox(item), choice, note, actor, change ? { profile: change.profile.id, model: change.model } : undefined);
     if (eff) return done(eff);
     const side = sessionOutcome(item, choice, note);
     if (!item.task_id) return done(side);
 
     const t = getTask(db, item.task_id);
     const refs = { task_id: t.id };
-    if (t.status !== 'needs_user') return done(side ?? { text: `작업이 확인 대기가 아니어서(지금: ${t.status}) 작업 상태는 바꾸지 않음`, refs });
+    if (t.status !== 'needs_user') {
+      if (change) throw new IrisError('bad_state', `작업이 확인 대기가 아니어서(지금: ${t.status}) 작업자를 바꿔 다시 맡길 수 없습니다.`, 409);
+      return done(side ?? { text: `작업이 확인 대기가 아니어서(지금: ${t.status}) 작업 상태는 바꾸지 않음`, refs });
+    }
     const why = `사용자 결정(${opt.label})${note ? `: ${note}` : ''}`;
     const go = (stage: Stage, extra: Partial<Transition> = {}) => transition(db, t.id, { status: 'queued', stage, reason: why, actor, ...extra });
     const told = note?.trim() ? ' · 메모를 지시로 전달' : '';
@@ -415,8 +471,22 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     } else {
       throw new IrisError('bad_choice', `이 확인 요청(${item.kind})에서 처리할 수 없는 선택입니다: ${choice}`);
     }
+    if (change) text += reassignWorker(db, t, change.profile, change.model, actor, inboxId);
     return done({ text, refs });
   });
+}
+
+/** 작업의 작업자 · 모델을 바꾼다(다음 실행부터). 바뀐 것이 없으면 빈 글. 결과 줄에 붙일 글을 돌려준다. */
+function reassignWorker(db: Db, t: Row, profile: Row, model: string | null, actor: string, inboxId: string): string {
+  if (profile.id === t.profile_id && (model ?? null) === (t.model ?? null)) return '';
+  const before = db.get('SELECT name FROM profiles WHERE id = ?', t.profile_id)?.name ?? t.profile_id;
+  db.run('UPDATE tasks SET profile_id = ?, model = ?, updated_at = ? WHERE id = ?', profile.id, model, now(), t.id);
+  const what = `작업자를 ${before}${t.model ? `(${t.model})` : ''} → ${profile.name}(${model ?? (profile.model ? `프로필 모델 ${profile.model}` : '실행기 기본 모델')})로 바꿈`;
+  emit(db, {
+    type: 'task.reassigned', actor, task_id: t.id, project_id: t.project_id, message: `${what} — 확인함에서`,
+    data: { inbox_id: inboxId, from: { profile_id: t.profile_id, model: t.model ?? null }, to: { profile_id: profile.id, model } },
+  });
+  return ` · ${what}`;
 }
 
 const STAGE_KO: Record<Stage, string> = { work: '작업', verify: '검증', review: '리뷰', merge: '반영' };

@@ -932,6 +932,10 @@ const MIGRATIONS: string[] = [
   ALTER TABLE inbox ADD COLUMN outcome TEXT;
   ALTER TABLE inbox ADD COLUMN outcome_refs TEXT;
   `,
+  // 19: 확인함 — "방금 처리한 것"에서 치운 시각. NULL이면 아직 치우지 않음(처리한 지 24시간이 지나면 저절로 빠진다).
+  `
+  ALTER TABLE inbox ADD COLUMN dismissed_at INTEGER;
+  `,
 ];
 
 function migrate(db: Db): void {

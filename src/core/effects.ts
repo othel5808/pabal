@@ -12,7 +12,8 @@ import { applyMailEffect } from '../gateway/mailbox.ts';
 import { applyCalendarWriteEffect } from '../connect/agent-calendar.ts';
 import { applyMailSendEffect } from '../connect/mail-drafts.ts';
 
-export function applyInboxEffect(db: Db, item: Row, choice: string, note: string | undefined, actor: string): InboxOutcome | null {
+/** worker: 새 작업을 올리는 선택지에서 사용자가 고른 작업자 · 모델(tasks.ts가 이미 검사함). 없으면 원래대로. */
+export function applyInboxEffect(db: Db, item: Row, choice: string, note: string | undefined, actor: string, worker?: { profile: string; model: string | null }): InboxOutcome | null {
   const p: Row = item.payload ?? {};
   if (String(item.kind).startsWith('mail_')) return applyMailEffect(db, item, choice, note, actor) ? mailboxOutcome(db, item, choice) : null;
   switch (item.kind) {
@@ -20,9 +21,9 @@ export function applyInboxEffect(db: Db, item: Row, choice: string, note: string
       if (choice !== 'approve') return { text: '작업을 만들지 않음' };
       const body = [p.body, note?.trim() ? `## 사용자 추가 지시\n${note.trim()}` : ''].filter(Boolean).join('\n\n');
       // 제안한 대화가 어디였는지 남겨, 작업자가 필요하면 recall로 찾을 수 있게 한다.
-      const { task, duplicate } = createTask(db, { project: p.project_id, title: p.title, body: `${body}\n\n(대화 ${item.session_id ?? '-'}에서 제안됨)`, profile: p.profile || null }, actor);
+      const { task, duplicate } = createTask(db, { project: p.project_id, title: p.title, body: `${body}\n\n(대화 ${item.session_id ?? '-'}에서 제안됨)`, profile: worker?.profile ?? (p.profile || null), model: worker?.model ?? null }, actor);
       emit(db, { type: 'task.proposed_approved', actor, task_id: task.id, project_id: task.project_id, message: `제안된 작업을 큐에 넣음: ${task.title}`, data: { session_id: item.session_id ?? null } });
-      return { text: duplicate ? `같은 작업이 이미 있어 새로 만들지 않음: ${task.id}` : `작업 큐에 넣음: ${task.id}`, refs: { task_id: task.id } };
+      return { text: duplicate ? `같은 작업이 이미 있어 새로 만들지 않음: ${task.id}` : `작업 큐에 넣음: ${task.id}${workerNote(db, task, worker)}`, refs: { task_id: task.id } };
     }
     case 'schedule_proposal': {
       if (choice !== 'approve') return { text: '일정을 만들지 않음' };
@@ -84,7 +85,7 @@ export function applyInboxEffect(db: Db, item: Row, choice: string, note: string
           refs: { ...refs, project_id: project.id },
         };
       }
-      if (choice === 'guard_task') return guardTask(db, item, note, actor);
+      if (choice === 'guard_task') return guardTask(db, item, note, actor, worker);
       return { text: '교훈을 그대로 둠 — 바뀐 것 없음', refs };
     }
     default:
@@ -96,7 +97,7 @@ export function applyInboxEffect(db: Db, item: Row, choice: string, note: string
  * "가드 만들기를 작업으로 올리기": 맞는 검증 명령이 아직 없을 때, 그 실패를 잡아내는 테스트(검사)를 만드는 작업을 그 프로젝트 큐에 올린다.
  * 검증 명령 목록은 건드리지 않는다 — 새 테스트가 기존 검증 명령으로 돌게 하라고 지시한다.
  */
-function guardTask(db: Db, item: Row, note: string | undefined, actor: string): InboxOutcome {
+function guardTask(db: Db, item: Row, note: string | undefined, actor: string, worker?: { profile: string; model: string | null }): InboxOutcome {
   const p: Row = item.payload ?? {};
   if (!item.project_id) throw new IrisError('bad_choice', '프로젝트에 속한 교훈만 가드 만들기 작업으로 올릴 수 있습니다.');
   const project = db.get('SELECT * FROM projects WHERE id = ?', item.project_id);
@@ -114,12 +115,19 @@ function guardTask(db: Db, item: Row, note: string | undefined, actor: string): 
     `(확인함 요청 ${item.id}에서 올림)`,
   ].filter(Boolean).join('\n\n');
   const title = `가드 만들기: ${String(lesson?.text ?? item.title).replace(/\s+/g, ' ').slice(0, 60)}`;
-  const { task, duplicate } = createTask(db, { project: project.id, title, body }, actor);
+  const { task, duplicate } = createTask(db, { project: project.id, title, body, profile: worker?.profile ?? null, model: worker?.model ?? null }, actor);
   emit(db, { type: 'lesson.guard_task', actor, task_id: task.id, project_id: project.id, message: `가드 만들기 작업을 큐에 넣음: ${task.title}`, data: { lesson_id: p.lesson_id ?? null, inbox_id: item.id } });
   return {
-    text: duplicate ? `같은 작업이 이미 있어 새로 만들지 않음: ${task.id} — 검증 명령은 그대로` : `작업 큐에 넣음: ${task.id} — 그 실패를 잡는 테스트를 만들게 함. 검증 명령은 그대로`,
+    text: duplicate ? `같은 작업이 이미 있어 새로 만들지 않음: ${task.id} — 검증 명령은 그대로` : `작업 큐에 넣음: ${task.id} — 그 실패를 잡는 테스트를 만들게 함. 검증 명령은 그대로${workerNote(db, task, worker)}`,
     refs: { task_id: task.id, project_id: project.id, lesson_id: p.lesson_id ?? undefined },
   };
+}
+
+/** 사용자가 작업자를 골라 올렸으면 결과 줄에 그 사실을 남긴다. */
+function workerNote(db: Db, task: Row, worker?: { profile: string; model: string | null }): string {
+  if (!worker) return '';
+  const p = db.get('SELECT name, model FROM profiles WHERE id = ?', task.profile_id);
+  return ` · 작업자 ${p?.name ?? task.profile_id}(${task.model ?? (p?.model ? `프로필 모델 ${p.model}` : '실행기 기본 모델')})로 골라 올림`;
 }
 
 /** 비서 우편함(gateway/mailbox.ts)의 요청: 그 모듈이 한 일. 편지 내용은 넣지 않는다. */

@@ -4,6 +4,7 @@ import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
+import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {Heading} from '@astryxdesign/core/Heading';
 import {Link} from '@astryxdesign/core/Link';
@@ -12,7 +13,7 @@ import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, useData, type Row} from '../api';
-import {Page, StatusBadge, Time} from '../ui';
+import {Page, Pick, StatusBadge, Time} from '../ui';
 
 const KIND: Record<string, string> = {
   merge_approval: '반영 승인', attempts_exhausted: '시도 상한', protected_paths: '보호 경로', baseline_broken: '기준 실패', review_limit: '리뷰 상한',
@@ -43,14 +44,20 @@ export function Prose({text}: {text: string}) {
 export function InboxActions({item, onDone}: {item: Row; onDone?: (resolved: Row) => void}) {
   const [note, setNote] = useState('');
   const [error, setError] = useState<string | null>(null);
+  // 작업자를 바꿔 다시 맡기기: null이면 지금 그대로(서버에 보내지 않는다).
+  const [profile, setProfile] = useState<string | null>(null);
+  const [model, setModel] = useState<string | null>(null);
   const options: Row[] = item.options;
   const empty = !note.trim();
   const required = options.filter(o => o.note_required);
   const blocked = empty ? required : [];
+  const changeable = options.filter(o => o.next?.worker_changeable);
   const resolve = async (choice: string) => {
     setError(null);
+    const o = options.find(x => x.id === choice);
+    const worker = o?.next?.worker_changeable ? {profile: profile ?? undefined, model: model === null ? undefined : model.trim() || null} : {};
     try {
-      const r = await api('POST', `/api/inbox/${item.id}/resolve`, {choice, note: note.trim() || undefined});
+      const r = await api('POST', `/api/inbox/${item.id}/resolve`, {choice, note: note.trim() || undefined, ...worker});
       onDone?.(r);
     } catch (e) {
       setError((e as Error).message);
@@ -73,9 +80,13 @@ export function InboxActions({item, onDone}: {item: Row; onDone?: (resolved: Row
                 {`메모 → ${o.note}`}
               </Text>
             )}
+            {o.next && <NextLine next={o.next} changed={o.next.worker_changeable && (profile !== null || model !== null)} />}
           </VStack>
         ))}
       </VStack>
+      {changeable.length > 0 && (
+        <WorkerPicker item={item} options={changeable} profile={profile} model={model} onProfile={setProfile} onModel={setModel} />
+      )}
       <TextInput
         label="메모"
         isOptional={required.length === 0}
@@ -108,6 +119,163 @@ export function InboxActions({item, onDone}: {item: Row; onDone?: (resolved: Row
   );
 }
 
+/** 선택지를 고르면 누가 이어서 하나(서버가 엔진과 같은 곳에서 읽은 값). 모델이 돌지 않으면 그렇게 적혀 온다. */
+function NextLine({next, changed}: {next: Row; changed?: boolean}) {
+  return (
+    <Text type="supporting" color={next.runs_model ? 'primary' : 'secondary'} display="block" wordBreak="break-word">
+      {`→ ${next.text}${changed ? ' (아래에서 고른 작업자로 바뀜)' : ''}`}
+    </Text>
+  );
+}
+
+/** 지금 작업자(또는 새 작업을 맡을 프로필). 작업자가 다시 도는 선택지의 기본값이다. */
+function currentWorker(item: Row, options: Row[]): Row | null {
+  if (item.origin?.task?.worker) return item.origin.task.worker;
+  for (const o of options) {
+    const w = (o.next?.steps as Row[] | undefined)?.find(st => st.role === 'worker')?.actor;
+    if (w) return w;
+  }
+  return null;
+}
+
+/** 작업자가 다시 도는 선택지를 고를 때 작업자 프로필 · 모델을 바꿀 수 있다. 기본은 지금 것. 검사(리뷰어 금지 등)는 서버가 한다. */
+function WorkerPicker({item, options, profile, model, onProfile, onModel}: {
+  item: Row;
+  options: Row[];
+  profile: string | null;
+  model: string | null;
+  onProfile: (v: string | null) => void;
+  onModel: (v: string | null) => void;
+}) {
+  const [isOpen, setOpen] = useState(false);
+  const profiles = useData<Row[]>(isOpen ? '/api/profiles' : null);
+  const cur = currentWorker(item, options);
+  const reviewer = item.origin?.task?.reviewer?.profile_id ?? (options[0]?.next?.steps as Row[] | undefined)?.find(st => st.role === 'reviewer')?.actor?.profile_id;
+  const list = (profiles.data ?? []).filter(p => p.id !== reviewer);
+  const picked = profile ? list.find(p => p.id === profile) : null;
+  return (
+    <Collapsible
+      isOpen={isOpen}
+      onOpenChange={setOpen}
+      chevronPosition="start"
+      trigger={
+        <Text type="supporting" weight="semibold">
+          {`작업자 바꿔서 맡기기 (선택) — 지금: ${cur ? `${cur.profile} · ${cur.runner_label} · ${cur.model ?? '실행기 기본 모델'}` : '없음'}`}
+        </Text>
+      }>
+      <VStack gap={2}>
+        <Text type="supporting" color="secondary" display="block">
+          {`${options.map(o => `「${o.label}」`).join(' · ')}을(를) 고를 때만 쓰입니다. 바꾸면 그 작업의 다음 실행부터 이 프로필 · 모델로 돕니다. 검토자와 같은 프로필은 고를 수 없습니다.`}
+        </Text>
+        <Pick
+          label="작업자 프로필"
+          options={list.map(p => ({value: p.id, label: `${p.name} · ${p.runner}${p.model ? ` · ${p.model}` : ''}`}))}
+          value={profile ?? cur?.profile_id ?? null}
+          onChange={v => onProfile(v && v !== cur?.profile_id ? v : null)}
+          placeholder="프로필 고르기"
+        />
+        <TextInput
+          label="모델"
+          isOptional
+          description={`비우면 ${picked ? `프로필 ${picked.name}의 모델(${picked.model ?? '실행기 기본'})` : '프로필(실행기) 기본 모델'}. 손대지 않으면 ${profile ? '그 프로필의 모델' : '지금 그대로'}입니다.`}
+          value={model ?? (profile ? '' : cur?.model_source === 'task' ? cur.model ?? '' : '')}
+          onChange={v => onModel(v)}
+          placeholder={picked?.model ?? cur?.model ?? '예: claude-opus-5-5'}
+        />
+        {(profile !== null || model !== null) && (
+          <HStack gap={2}>
+            <Button label="지금 것으로 되돌리기" variant="secondary" size="sm" clickAction={() => { onProfile(null); onModel(null); }} />
+          </HStack>
+        )}
+      </VStack>
+    </Collapsible>
+  );
+}
+
+function actorText(a: Row | null | undefined): string {
+  if (!a) return '없음';
+  return `${a.profile} · ${a.runner_label} · ${a.model ? `${a.model}${a.model_source === 'task' ? '(작업에 지정)' : ''}` : '실행기 기본 모델'}${a.fallbacks?.length ? ` (막혀 있으면 대체 계정 ${a.fallbacks.join(', ')})` : ''}`;
+}
+
+/** 요청이 "어디서 온 것인가" — 서버(inbox-view.ts)가 지금의 작업 · 교훈 · 대화에서 읽어 붙인 값. 자세한 부분은 접어 둔다. */
+export function InboxOrigin({origin, isPending = true}: {origin: Row | undefined; isPending?: boolean}) {
+  if (!origin) return null;
+  const t: Row | null = origin.task;
+  const l: Row | null = origin.lesson;
+  const s: Row | null = origin.session;
+  return (
+    <VStack gap={1}>
+      {t && !t.deleted && (
+        <>
+          {t.summary && (
+            <Text type="supporting" display="block" wordBreak="break-word" maxLines={3}>
+              {`하는 일: ${t.summary}`}
+            </Text>
+          )}
+          <Text type="supporting" color="secondary" display="block" wordBreak="break-word">
+            {`${isPending ? '멈춘 단계' : '지금 단계'}: ${t.stage_label}${t.status_reason ? ` — ${t.status_reason}` : ''}`}
+          </Text>
+          <Text type="supporting" color="secondary" display="block" wordBreak="break-word">
+            {`작업자 ${actorText(t.worker)}${t.reviewer ? ` · 검토자 ${actorText(t.reviewer)}` : ' · 검토자 없음'}`}
+          </Text>
+          <Collapsible
+            defaultIsOpen={false}
+            chevronPosition="start"
+            trigger={
+              <Text type="supporting" color="secondary">
+                {`지금까지: 재시도 ${t.attempt}${t.max_attempts ? `/${t.max_attempts}` : ''}회 · 리뷰 ${t.review_round}${t.max_review_rounds ? `/${t.max_review_rounds}` : ''}회차`}
+              </Text>
+            }>
+            <VStack gap={2}>
+              {(t.rounds as Row[]).length > 0 && (
+                <Text type="supporting" color="secondary" display="block">
+                  {(t.rounds as Row[]).map(r => `${r.round}회차: 막는 결함 ${r.blocking}개${r.open ? `(남음 ${r.open})` : ''}`).join(' · ')}
+                </Text>
+              )}
+              {t.body && <Prose text={t.body} />}
+            </VStack>
+          </Collapsible>
+        </>
+      )}
+      {t?.deleted && (
+        <Text type="supporting" color="secondary">
+          {`작업 ${t.id} — 지워짐`}
+        </Text>
+      )}
+      {l && (
+        <VStack gap={0.5}>
+          <Text type="supporting" display="block" wordBreak="break-word">
+            {l.deleted ? `교훈 ${l.id} — 지워짐` : `교훈: ${l.text}${l.recurred ? ` (되풀이 ${l.recurred}번)` : ''}`}
+          </Text>
+          {(l.origins as Row[]).map(x => (
+            <Text key={`${x.task_id}:${x.finding ?? ''}`} type="supporting" color="secondary" display="block" wordBreak="break-word">
+              {x.first ? '처음 나온 작업 ' : '되풀이된 작업 '}
+              {x.deleted ? `${x.task_id}(지워짐)` : <Link href={`#/tasks/${x.task_id}`}>{x.title}</Link>}
+              {x.finding ? ` — ${x.round ? `${x.round}회차 ` : ''}지적 “${x.finding}”` : ''}
+            </Text>
+          ))}
+          {l.session && (
+            <Text type="supporting" color="secondary" display="block">
+              {'나온 대화 '}
+              <Link href={`#/chat/${l.session.id}`}>{l.session.title}</Link>
+            </Text>
+          )}
+        </VStack>
+      )}
+      {s && !t && (
+        <Text type="supporting" color="secondary" display="block" wordBreak="break-word">
+          {s.deleted ? '대화 — 지워짐' : <>{'대화 '}<Link href={`#/chat/${s.id}`}>{s.title}</Link>{s.actor ? ` · ${actorText(s.actor)}` : ''}</>}
+        </Text>
+      )}
+      {(origin.account || origin.connection || origin.target) && (
+        <Text type="supporting" color="secondary" display="block" wordBreak="break-word">
+          {[origin.account ? `계정 ${origin.account.name}` : '', origin.connection ? `연결 계정 ${origin.connection.name}` : '', origin.target ?? ''].filter(Boolean).join(' · ')}
+        </Text>
+      )}
+    </VStack>
+  );
+}
+
 /** 요청에 묶인 작업(또는 고른 결과로 만들어진 작업)의 지금 상태 — 서버가 읽을 때의 값이다. */
 function TaskNow({task}: {task: Row}) {
   return (
@@ -116,6 +284,7 @@ function TaskNow({task}: {task: Row}) {
         작업 지금:
       </Text>
       <StatusBadge task={task} />
+      {task.done && <Badge label="끝남" variant="neutral" />}
       <Link href={`#/tasks/${task.id}`}>{task.title ?? task.id}</Link>
       {task.status_reason && (
         <Text type="supporting" color="secondary" wordBreak="break-word">
@@ -127,7 +296,7 @@ function TaskNow({task}: {task: Row}) {
 }
 
 /** 처리된 요청: 고른 것 · 누가 · 메모, 그래서 일어난 일(결과 줄), 관련된 곳으로 가는 링크. 예전 요청은 결과 줄이 없을 수 있다. */
-function Resolved({item}: {item: Row}) {
+export function Resolved({item}: {item: Row}) {
   const refs: Row = item.outcome_refs ?? {};
   return (
     <VStack gap={2}>
@@ -143,7 +312,7 @@ function Resolved({item}: {item: Row}) {
       {item.task_now && <TaskNow task={item.task_now} />}
       {(refs.project_id || refs.lesson_id) && (
         <HStack gap={3} wrap="wrap">
-          {refs.project_id && <Link href="#/projects">프로젝트 설정(검증 명령)</Link>}
+          {refs.project_id && <Link href="#/projects">{item.kind === 'lesson_guard' ? '프로젝트 설정(검증 명령)' : '프로젝트 설정'}</Link>}
           {refs.lesson_id && <Link href="#/lessons">학습(교훈)</Link>}
         </HStack>
       )}
@@ -151,27 +320,60 @@ function Resolved({item}: {item: Row}) {
   );
 }
 
-function InboxCard({item, fresh, onDone}: {item: Row; fresh?: boolean; onDone?: (resolved: Row) => void}) {
+/** 카드 첫 줄: "프로젝트 · 작업 제목"(작업에 묶이지 않았으면 나온 곳). 그 아래가 요청 제목이다. */
+function OriginTitle({item}: {item: Row}) {
+  const o: Row | undefined = item.origin;
+  const project = o?.project?.name ?? item.project_name;
+  const t: Row | null = o?.task ?? null;
+  if (t)
+    return (
+      <Text weight="semibold" wordBreak="break-word">
+        {project ? `${project} · ` : ''}
+        {t.deleted ? `작업 ${t.id}(지워짐)` : <Link href={`#/tasks/${t.id}`}>{t.title}</Link>}
+      </Text>
+    );
+  if (item.task_id)
+    return (
+      <Text weight="semibold" wordBreak="break-word">
+        {project ? `${project} · ` : ''}
+        <Link href={`#/tasks/${item.task_id}`}>{item.task_title ?? item.task_id}</Link>
+      </Text>
+    );
+  const line = o?.line ?? project;
+  return line ? (
+    <Text weight="semibold" color="secondary" wordBreak="break-word">
+      {line}
+    </Text>
+  ) : null;
+}
+
+function InboxCard({item, fresh, onDone, onDismiss}: {item: Row; fresh?: boolean; onDone?: (resolved: Row) => void; onDismiss?: () => void}) {
   const pending = item.status === 'pending';
   return (
     <Card>
       <VStack gap={3}>
         {fresh && <Banner status="success" title="방금 처리했습니다" description={item.outcome ?? undefined} />}
-        <HStack gap={2} vAlign="center" wrap="wrap">
-          <Badge label={KIND[item.kind] ?? item.kind} variant={pending ? 'purple' : 'neutral'} />
-          <StackItem size="fill">
-            <Heading level={3}>{item.title}</Heading>
-          </StackItem>
-          <Time ms={item.created_at} />
-        </HStack>
-        {item.task_id && (
-          <Text type="supporting" color="secondary">
-            {item.project_name ? `${item.project_name} · ` : ''}
-            <Link href={`#/tasks/${item.task_id}`}>{item.task_title ?? item.task_id}</Link>
-          </Text>
-        )}
-        <Prose text={item.body} />
+        <VStack gap={1}>
+          <HStack gap={2} vAlign="center" wrap="wrap">
+            <Badge label={KIND[item.kind] ?? item.kind} variant={pending ? 'purple' : 'neutral'} />
+            {!pending && <Badge label={item.task_now?.done ? '처리됨 · 끝남' : '처리됨'} variant={item.task_now?.done ? 'neutral' : 'success'} />}
+            <StackItem size="fill">
+              <OriginTitle item={item} />
+            </StackItem>
+            <Time ms={item.created_at} />
+          </HStack>
+          <Heading level={3}>{item.title}</Heading>
+        </VStack>
+        <InboxOrigin origin={item.origin} isPending={pending} />
+        <Collapsible defaultIsOpen={pending} chevronPosition="start" trigger={<Text type="supporting" color="secondary">요청 내용</Text>}>
+          <Prose text={item.body} />
+        </Collapsible>
         {pending ? <InboxActions item={item} onDone={onDone} /> : <Resolved item={item} />}
+        {!pending && onDismiss && !item.dismissed_at && (
+          <HStack gap={2} hAlign="end">
+            <Button label="치우기" variant="secondary" size="sm" tooltip="방금 처리한 것에서 빼고 처리됨 목록에만 둡니다" clickAction={onDismiss} />
+          </HStack>
+        )}
       </VStack>
     </Card>
   );
@@ -181,19 +383,40 @@ export function InboxPage() {
   const [filter, setFilter] = useState('pending');
   // 이 화면에서 방금 처리한 요청. "대기 중" 보기에서도 사라지지 않고 그 자리에 결과를 보인다(보기를 바꾸면 비운다).
   const [fresh, setFresh] = useState<Record<string, Row>>({});
+  const [error, setError] = useState<string | null>(null);
   const inbox = useData<Row[]>(`/api/inbox?status=${filter}`);
+  // "방금 처리한 것": 최근 24시간 · 치우지 않은 것(서버가 고른다). 작업이 진행되면 다시 읽어 지금 상태가 따라 바뀐다.
+  const recent = useData<Row[]>(filter === 'pending' ? '/api/inbox?status=recent' : null);
   const loaded = inbox.data ?? [];
-  const items = [...loaded.map(i => fresh[i.id] && i.status === 'pending' ? fresh[i.id]! : i), ...Object.values(fresh).filter(f => !loaded.some(i => i.id === f.id))].sort((a, b) => b.created_at - a.created_at);
+  const recentRows = recent.data ?? [];
+  const live = (id: string) => recentRows.find(r => r.id === id) ?? loaded.find(i => i.id === id && i.status !== 'pending');
+  const items = [...loaded.map(i => fresh[i.id] && i.status === 'pending' ? fresh[i.id]! : i), ...Object.values(fresh).filter(f => !loaded.some(i => i.id === f.id))]
+    .filter(i => !(filter === 'pending' && fresh[i.id]?.dismissed_at))
+    .sort((a, b) => b.created_at - a.created_at);
+  const shownIds = new Set(items.map(i => i.id));
+  const rest = recentRows.filter(r => !shownIds.has(r.id));
   const onDone = (r: Row) => {
     setFresh(f => ({...f, [r.id]: r}));
     inbox.reload();
+    recent.reload();
+  };
+  const dismiss = async (id: string) => {
+    setError(null);
+    try {
+      const r = await api<Row>('POST', `/api/inbox/${id}/dismiss`, {});
+      setFresh(f => (f[id] ? {...f, [id]: r} : f));
+      inbox.reload();
+      recent.reload();
+    } catch (e) {
+      setError((e as Error).message);
+    }
   };
   return (
     <Page
       title="확인함"
       description="사용자가 결정해야 하는 일은 모두 여기 모입니다. 답하지 않으면 실패 처리되지 않고 그대로 기다립니다."
       width={960}
-      error={inbox.error}
+      error={inbox.error ?? error}
       actions={
         <SegmentedControl
           label="보기"
@@ -203,6 +426,7 @@ export function InboxPage() {
             setFresh({});
           }}>
           <SegmentedControlItem value="pending" label="대기 중" />
+          <SegmentedControlItem value="resolved" label="처리됨" />
           <SegmentedControlItem value="all" label="전체" />
         </SegmentedControl>
       }>
@@ -210,11 +434,23 @@ export function InboxPage() {
         <EmptyState title={filter === 'pending' ? '결정할 일이 없습니다' : '확인 요청이 없습니다'} description="작업이 승인이나 판단을 필요로 하면 여기에 올라옵니다." />
       ) : (
         items.map(item => {
-          const live = loaded.find(i => i.id === item.id);
           // 방금 처리한 것은 다시 읽은 값(지금 작업 상태가 새로 반영된)이 있으면 그것을 쓴다.
-          const shown = live && live.status !== 'pending' ? live : item;
-          return <InboxCard key={item.id} item={shown} fresh={Boolean(fresh[item.id])} onDone={onDone} />;
+          const shown = item.status !== 'pending' ? live(item.id) ?? item : item;
+          return <InboxCard key={item.id} item={shown} fresh={Boolean(fresh[item.id])} onDone={onDone} onDismiss={filter === 'pending' ? () => dismiss(item.id) : undefined} />;
         })
+      )}
+      {filter === 'pending' && rest.length > 0 && (
+        <VStack gap={3}>
+          <VStack gap={0.5}>
+            <Heading level={2}>방금 처리한 것</Heading>
+            <Text type="supporting" color="secondary">
+              최근 24시간 안에 고른 요청과 그 뒤 일어난 일입니다. 치우거나 하루가 지나면 처리됨 목록으로만 갑니다.
+            </Text>
+          </VStack>
+          {rest.map(item => (
+            <InboxCard key={item.id} item={item} onDismiss={() => dismiss(item.id)} />
+          ))}
+        </VStack>
       )}
     </Page>
   );

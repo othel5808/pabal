@@ -323,7 +323,12 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
 
   // ── 확인함 ──
   route('GET', '/api/inbox', ({ query }) => tk.listInbox(db, { status: query.get('status') ?? 'pending' }));
-  route('POST', '/api/inbox/:id/resolve', ({ params, body }) => tk.resolveInbox(db, params[0]!, body.choice, body.note || undefined, ACTOR));
+  // profile · model(선택): 작업자를 바꿔 다시 맡기기. 주지 않으면 지금 그대로 돈다.
+  route('POST', '/api/inbox/:id/resolve', ({ params, body }) => tk.resolveInbox(db, params[0]!, body.choice, body.note || undefined, ACTOR, {
+    profile: typeof body.profile === 'string' ? body.profile : undefined,
+    model: body.model === undefined ? undefined : body.model === null ? null : String(body.model),
+  }));
+  route('POST', '/api/inbox/:id/dismiss', ({ params }) => tk.dismissInbox(db, params[0]!, ACTOR));
 
   // ── 학습·일정·이벤트 ──
   route('GET', '/api/lessons', () => tk.listLessons(db));

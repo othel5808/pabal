@@ -246,7 +246,8 @@ ${bold('작업')}
 ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
   iris inbox [--all]
   iris inbox show <id>
-  iris inbox resolve <id> <선택> [--note <메모>]
+  iris inbox resolve <id> <선택> [--note <메모>] [--profile <프로필>] [--model <모델>|default]   작업이 다시 도는 선택지에서 작업자를 바꿔 맡기기
+  iris inbox dismiss <id>       "방금 처리한 것"에서 치우기(처리됨 목록에는 남음)
 
 ${bold('그 밖')}
   iris lesson list [--all] | show <id> | approve <id> | retire <id> | restore <id> | rm <id>
@@ -569,11 +570,20 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
   const [sub, ref, choice] = a._.slice(1);
   if (!sub || sub === 'list') {
     const rows = tk.listInbox(db, { status: a.flags.all ? 'all' : 'pending' });
+    // 대기 목록 아래에 "방금 처리한 것"(최근 24시간 · 치우지 않은 것)을 함께 보인다.
+    const recent = a.flags.all || a.flags.json ? [] : tk.listInbox(db, { status: 'recent' });
     return out(a, rows, () => {
-      table(['ID', '상태', '프로젝트', '작업', '요청', '선택지', '생성'], rows.map((i) => [
-        i.id, i.status === 'pending' ? c('35', '대기') : dim(`처리(${i.resolution})`), i.project_name ?? '-', i.task_id ?? '-', clip(i.title, 40), i.options.map((o: Row) => o.id).join('|'), fmtTime(i.created_at).slice(5, 16),
+      const where = (i: Row) => clip(i.origin?.task ? (i.origin.task.deleted ? `${i.task_id}(지워짐)` : i.origin.task.title) : i.origin?.line ?? '-', 32);
+      table(['ID', '상태', '프로젝트', '작업 · 나온 곳', '요청', '선택지', '생성'], rows.map((i) => [
+        i.id, i.status === 'pending' ? c('35', '대기') : dim(`처리(${i.resolution})`), i.origin?.project?.name ?? i.project_name ?? '-', where(i), clip(i.title, 36), i.options.map((o: Row) => o.id).join('|'), fmtTime(i.created_at).slice(5, 16),
       ]));
-      if (rows.some((r) => r.status === 'pending')) console.log(dim('자세히: iris inbox show <id>   처리: iris inbox resolve <id> <선택> [--note 메모]'));
+      if (rows.some((r) => r.status === 'pending')) console.log(dim('자세히: iris inbox show <id>   처리: iris inbox resolve <id> <선택> [--note 메모] [--profile <프로필>] [--model <모델>]'));
+      if (recent.length) {
+        console.log(`\n${bold('방금 처리한 것')} ${dim('(최근 24시간 — 치우기: iris inbox dismiss <id>)')}`);
+        table(['ID', '작업 · 나온 곳', '요청', '고른 것', '결과', '작업 지금'], recent.map((i) => [
+          i.id, where(i), clip(i.title, 30), i.resolution ?? '-', clip(i.outcome ?? '-', 50), i.task_now ? `${i.task_now.done ? '끝남 · ' : ''}${taskNowLine(i.task_now)}` : '-',
+        ]));
+      }
     });
   }
   if (!ref) throw new IrisError('bad_args', '확인 요청 ID를 주세요.');
@@ -582,12 +592,14 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
     if (!i) throw new IrisError('not_found', `확인 요청을 찾을 수 없습니다: ${ref}`, 404);
     return out(a, i, () => {
       console.log(`${bold(i.title)}  ${dim(i.id)}  ${i.status === 'pending' ? c('35', '대기 중') : dim(`처리됨: ${i.resolution} (${i.resolved_by}, ${fmtTime(i.resolved_at)})`)}`);
-      if (i.task_id) console.log(`작업: ${i.task_title} (${i.task_id})   프로젝트: ${i.project_name ?? '-'}`);
-      if (i.session_id) console.log(`세션: ${i.session_title ?? ''} (${i.session_id})`);
+      printOrigin(i.origin);
       console.log(`\n${i.body}\n`);
       console.log(dim('── 선택지'));
-      for (const o of i.options) console.log(`  ${bold(o.id)}  ${o.label} — ${o.effect}${i.status === 'pending' && o.note ? dim(`\n        메모: ${o.note}`) : ''}`);
-      if (i.status === 'pending') console.log(dim(`\n처리: iris inbox resolve ${i.id} <선택> [--note 메모]`));
+      for (const o of i.options) {
+        console.log(`  ${bold(o.id)}  ${o.label} — ${o.effect}${i.status === 'pending' && o.note ? dim(`\n        메모: ${o.note}`) : ''}`);
+        if (o.next) console.log(`        ${o.next.runs_model ? '→ ' : dim('→ ')}${o.next.runs_model ? o.next.text : dim(o.next.text)}${i.status === 'pending' && o.next.worker_changeable ? dim('  (작업자를 바꾸려면 --profile <프로필> [--model <모델>])') : ''}`);
+      }
+      if (i.status === 'pending') console.log(dim(`\n처리: iris inbox resolve ${i.id} <선택> [--note 메모] [--profile <프로필>] [--model <모델>]`));
       else {
         if (i.resolved_note) console.log(`\n메모: ${i.resolved_note}`);
         if (i.outcome) console.log(`${i.resolved_note ? '' : '\n'}결과: ${i.outcome}`);
@@ -597,7 +609,9 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
   }
   if (sub === 'resolve') {
     if (!choice) throw new IrisError('bad_args', '선택을 주세요: iris inbox resolve <id> <선택>');
-    const i = tk.resolveInbox(db, ref, choice, str(a, 'note'), ACTOR);
+    // --profile · --model: 작업자를 바꿔 다시 맡기기(작업이 다시 도는 선택지에서만). --model default면 프로필 기본 모델.
+    const model = str(a, 'model');
+    const i = tk.resolveInbox(db, ref, choice, str(a, 'note'), ACTOR, { profile: str(a, 'profile'), model: model === undefined ? undefined : model === 'default' ? null : model });
     // 에이전트의 일정 쓰기를 승인했으면 이 프로세스에서 바로 실행한다(서버가 꺼져 있어도 된다. 같은 요청은 한 번만 실행된다).
     if (i.kind === 'calendar_write' && choice === 'approve') {
       await runApprovedCalendarWrites(db);
@@ -617,7 +631,44 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
       if (i.task_now) console.log(`작업 지금: ${taskNowLine(i.task_now)}`);
     });
   }
+  if (sub === 'dismiss') {
+    const i = tk.dismissInbox(db, ref, ACTOR);
+    return out(a, i, () => console.log(`치웠습니다: ${i.title} — 처리됨 목록(iris inbox --all)에는 남습니다.`));
+  }
   throw new IrisError('bad_args', `모르는 명령: inbox ${sub}`);
+}
+
+/** 확인 요청의 "어디서 온 것인가" 머리(inbox-view.ts의 origin). */
+function printOrigin(o: Row | undefined): void {
+  if (!o) return;
+  if (o.project) console.log(`프로젝트: ${o.project.name}${o.project.deleted ? ' (지워짐)' : ''}`);
+  const t = o.task;
+  if (t) {
+    if (t.deleted) console.log(`작업: ${t.id} (지워짐)`);
+    else {
+      console.log(`작업: ${t.title} (${t.id})`);
+      if (t.summary) console.log(`  하는 일: ${t.summary}`);
+      console.log(`  멈춘 단계: ${t.stage_label} — ${t.status_reason ?? t.status}`);
+      const rounds = (t.rounds as Row[]).map((r) => `${r.round}회차 막는 결함 ${r.blocking}개`).join(', ');
+      console.log(`  지금까지: 재시도 ${t.attempt}${t.max_attempts ? `/${t.max_attempts}` : ''}회 · 리뷰 ${t.review_round}${t.max_review_rounds ? `/${t.max_review_rounds}` : ''}회차${rounds ? ` (${rounds})` : ''}`);
+      if (t.worker) console.log(`  작업자 ${actorText(t.worker)}`);
+      if (t.reviewer) console.log(`  검토자 ${actorText(t.reviewer)}${t.review_skipped ? ' (이 작업은 리뷰를 건너뜀)' : ''}`);
+    }
+  }
+  const l = o.lesson;
+  if (l) {
+    console.log(`교훈: ${l.deleted ? `${l.id} (지워짐)` : `${l.text} (${l.id}, 되풀이 ${l.recurred ?? 0}번)`}`);
+    for (const x of (l.origins ?? []) as Row[]) console.log(`  ${x.first ? '처음 나온 작업' : '되풀이된 작업'}: ${x.deleted ? `${x.task_id} (지워짐)` : `${x.title} (${x.task_id})`}${x.finding ? ` — ${x.round ? `${x.round}회차 ` : ''}지적 "${clip(x.finding, 80)}"` : ''}`);
+    if (l.session) console.log(`  나온 대화: ${l.session.title} (${l.session.id})`);
+  }
+  const s = o.session;
+  if (s && !t) console.log(`대화: ${s.deleted ? `${s.id} (지워짐)` : `${s.title} (${s.id})${s.actor ? ` · ${actorText(s.actor)}` : ''}`}`);
+  if (o.account) console.log(`계정: ${o.account.name}`);
+  if (o.connection || o.target) console.log(`대상: ${[o.connection ? `연결 계정 ${o.connection.name}` : '', o.target ?? ''].filter(Boolean).join(' · ')}`);
+}
+
+function actorText(x: Row): string {
+  return `${x.profile} · ${x.runner_label} · ${x.model ? `${x.model}${x.model_source === 'task' ? '(작업에 지정)' : ''}` : '실행기 기본 모델'}${x.account ? ` · 계정 ${x.account}` : ''}${x.fallbacks?.length ? `(막혀 있으면 대체 계정 ${x.fallbacks.join(', ')})` : ''}`;
 }
 
 /** 확인 요청에 묶인(또는 고른 결과로 만들어진) 작업의 지금 상태 한 줄. */
