@@ -225,9 +225,9 @@ function Files({sid, files}: {sid: string; files: Row[] | undefined}) {
   );
 }
 
-/** 사용자 메시지에서 하네스가 붙인 부분(환경 · 안내 · 첨부 설명)을 뗀다. */
-function userText(blocks: Row[]): {text: string; hint: string | undefined} {
-  const raw = stripCarry(blocks.filter(b => b.type === 'text').map(b => b.text).join('\n').replace(/^<환경>[\s\S]*?<\/환경>\s*/, ''));
+/** 사용자 메시지에서 하네스가 붙인 부분(환경 · 안내 · 첨부 설명 · 이어 온 대화의 첫 요청에 붙인 발췌)을 뗀다. */
+function userText(blocks: Row[], carry?: {first: boolean; carry: Row | null | undefined}): {text: string; hint: string | undefined} {
+  const raw = stripCarry(blocks.filter(b => b.type === 'text').map(b => b.text).join('\n').replace(/^<환경>[\s\S]*?<\/환경>\s*/, ''), carry?.carry, carry?.first ?? false);
   const hint = /<하네스 안내>\n?([\s\S]*?)\n?<\/하네스 안내>/.exec(raw)?.[1];
   const text = raw
     .replace(/\s*<하네스 안내>[\s\S]*?<\/하네스 안내>\s*/, '')
@@ -252,6 +252,8 @@ export function Transcript({detail, live}: {detail: Row; live: string}) {
     return map;
   }, [detail.messages]);
   const messages = detail.messages as Row[];
+  // 하네스는 이어 온 대화의 발췌를 첫 사용자 요청에만 붙인다 — 그 말풍선에서만 뗀다.
+  const firstUserId = messages.find(m => m.role === 'user' && (m.kind ?? 'normal') === 'normal' && (m.content as Row[]).some(b => b.type === 'text'))?.id;
   return (
     <VStack gap={4}>
       {messages.map(m => {
@@ -291,7 +293,7 @@ export function Transcript({detail, live}: {detail: Row; live: string}) {
         }
         if (m.role === 'user') {
           // 하네스가 이 요청에 붙인 안내(맞는 스킬·관련 교훈)는 사용자의 말과 따로 보여 준다.
-          const {text, hint} = userText(blocks);
+          const {text, hint} = userText(blocks, {first: m.id === firstUserId, carry: detail.state?.carry});
           const hasImages = blocks.some(b => b.type === 'image');
           const files = m.meta?.files as Row[] | undefined;
           if (!text && !hasImages && !files?.length) return null;

@@ -84,6 +84,20 @@ test('설정 줄: 첫 메시지 뒤 프로젝트 · 프로필 칸은 "이어 가
   assert.match(v.project.reason ?? '', /첫 메시지를 보낸 뒤/);
 });
 
+test('설정 줄: 첫 메시지 뒤라도 started · profile_started가 아닌 이유(요청 중 등)로 막히면 이어 가기 없이 이유를 보이고 막는다', () => {
+  const busy = { code: 'busy', message: '요청이 끝난 뒤에 바꿀 수 있습니다. 지금 끝내려면 멈춤을 누르세요' };
+  const v = settingsView({ ...base, started: true, busy: true, blocked: { project: busy, profile: busy, permission_mode: null } });
+  assert.equal(v.project.state, 'blocked');
+  assert.equal(v.project.reason, busy.message);
+  assert.equal(v.profile.state, 'blocked');
+  const h = { code: 'open_handoff', message: '넘기거나 넘겨받은 일이 끝나지 않았습니다.' };
+  assert.equal(settingsView({ ...base, started: true, blocked: { project: h, profile: h, permission_mode: null } }).project.state, 'blocked');
+  // /continue도 같은 이유로 막는다(보내지 않고 이유를 보인다).
+  const ctx = { settings: { ...base, started: true, busy: true, blocked: { project: busy, profile: busy, permission_mode: null } }, projects, profiles };
+  assert.deepEqual(inputAction('/continue project 1', ctx), { kind: 'error', message: busy.message });
+  assert.deepEqual(inputAction('/continue profile 2', ctx), { kind: 'error', message: busy.message });
+});
+
 test('고르기 목록: 기본 작업 공간 · 프로젝트들 · 끝에 "프로젝트 추가…"; 프로필은 대화용만', () => {
   const opts = projectOptions(projects);
   assert.deepEqual(opts.map((o) => o.value), [NO_PROJECT, 'prj_a', 'prj_b', ADD_PROJECT]);
@@ -150,6 +164,15 @@ test('"이어 온 내용" 줄: 어느 대화에서 왔는지와 발췌; 첫 요�
   assert.equal(handoverView(meta, { ...carry, delivered_at: 5 }).delivered, '첫 요청과 함께 참고 자료로 건넸습니다');
   assert.equal(handoverView(meta, { ...carry, from_session: 's_other' }).excerpt, null);
   assert.equal(handoverView(meta, null).excerpt, null);
-  assert.equal(stripCarry('<이어 온 대화>\n[Iris 하네스] 발췌\n사람: 안녕\n</이어 온 대화>\n\n새 요청'), '새 요청');
-  assert.equal(stripCarry('그냥 글'), '그냥 글');
+  const own = { from_session: 's_old' };
+  const real = '<이어 온 대화>\n[Iris 하네스] 아래는 이전 대화 「옛 일」(id s_old)에서 사람과 에이전트가 나눈 글의 발췌다.\n\n사람: 안녕\n</이어 온 대화>\n\n새 요청';
+  assert.equal(stripCarry(real, own, true), '새 요청');
+  assert.equal(stripCarry('그냥 글', own, true), '그냥 글');
+  // 사용자가 직접 쓴 같은 모양의 글은 그대로 보인다: 이어 온 대화가 아니거나 · 첫 요청이 아니거나 · 하네스의 머리줄이 아니면.
+  const typed = '<이어 온 대화>내용</이어 온 대화> 이건 내 글';
+  assert.equal(stripCarry(typed, own, true), typed);
+  assert.equal(stripCarry(typed, null, true), typed);
+  assert.equal(stripCarry(real, null, true), real);
+  assert.equal(stripCarry(real, own, false), real);
+  assert.equal(stripCarry(real, { from_session: 's_other' }, true), real);
 });

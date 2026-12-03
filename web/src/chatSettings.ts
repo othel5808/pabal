@@ -53,10 +53,12 @@ export interface SettingsView {
   mode: {value: string; label: string; next: string | null; canUndo: boolean; note: string};
 }
 
-function field(s: SettingsState, label: string, b: Blocked): FieldView {
-  // 사용자 대화가 아니면(하위 대화 등) 이어 가기도 안 된다.
-  if (b?.code === 'not_chat') return {label, state: 'blocked', reason: b.message};
-  if (s.started) return {label, state: 'continue', reason: b?.message ?? null};
+/** 서버가 "첫 메시지 뒤라 못 바꾼다"고 막은 것. 이때만 이어 가기를 낸다 — 요청 중 · 넘긴 일 · 하위 대화 등 다른 이유면 이유를 보이고 막는다. */
+const STARTED = ['started', 'profile_started'];
+const continuable = (b: Blocked): boolean => Boolean(b && STARTED.includes(b.code));
+
+function field(label: string, b: Blocked): FieldView {
+  if (continuable(b)) return {label, state: 'continue', reason: b!.message};
   if (b) return {label, state: 'blocked', reason: b.message};
   return {label, state: 'pick', reason: null};
 }
@@ -64,8 +66,8 @@ function field(s: SettingsState, label: string, b: Blocked): FieldView {
 /** 설정 줄에 보일 것. */
 export function settingsView(s: SettingsState): SettingsView {
   return {
-    project: field(s, projectLabel(s.project), s.blocked?.project ?? null),
-    profile: field(s, profileLabel(s.profile, s.model), s.blocked?.profile ?? null),
+    project: field(projectLabel(s.project), s.blocked?.project ?? null),
+    profile: field(profileLabel(s.profile, s.model), s.blocked?.profile ?? null),
     folder: s.cwd,
     mode: {value: s.permission_mode, label: modeLabel(s.permission_mode), next: nextModeText(s.next_mode), canUndo: Boolean(s.next_mode?.mode), note: PROCESS_NOTE},
   };
@@ -154,8 +156,12 @@ export function inputAction(text: string, ctx: InputContext): InputAction {
       }
       return {kind: 'patch', body: {profile: pick(profiles, cmd.value)}};
     }
-    case 'continue':
+    case 'continue': {
+      // 첫 메시지 뒤(started)가 아닌 이유로 막혀 있으면 이어 가지 않고 그 이유를 보인다(요청 중 등).
+      const b = s.blocked?.[cmd.field] ?? null;
+      if (b && !continuable(b)) return {kind: 'error', message: b.message};
       return {kind: 'continue', body: cmd.field === 'project' ? {project: projectValue(ctx.projects, cmd.value)} : {profile: pick(profiles, cmd.value)}};
+    }
     case 'help':
       return {kind: 'info', message: `명령: ${COMMAND_HELP.map(([k, v]) => `${k} — ${v}`).join(' · ')} · 글이 /로 시작하면 //로 쓰세요`};
     case 'model':
@@ -194,8 +200,18 @@ export function resultText(body: PatchBody, res: {mode_change?: string | null; s
 
 // ───────────────────────── 기록 속 "이어 온 내용" ─────────────────────────
 
-/** 이어 온 대화의 첫 요청 글 앞에 하네스가 붙인 발췌(<이어 온 대화>…</이어 온 대화>)를 말풍선에서 뗀다. 발췌는 "이어 온 내용" 줄에서 접어 보인다. */
-export const stripCarry = (text: string): string => text.replace(/^\s*<이어 온 대화>[\s\S]*?<\/이어 온 대화>\s*/, '');
+const escapeRe = (t: string): string => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * 이어 온 대화의 첫 요청 글 앞에 하네스가 붙인 발췌(src/core/session-carry.ts carryPrefix)를 말풍선에서 뗀다. 발췌는 "이어 온 내용" 줄에서 접어 보인다.
+ * 하네스가 붙인 것만 뗀다: 이 대화가 이어 온 대화이고(state.carry) · 첫 사용자 요청이고 · 머리줄이 하네스 글 그대로(그 대화 id까지)일 때.
+ * 사용자가 직접 쓴 "<이어 온 대화>…" 글은 그대로 보인다.
+ */
+export function stripCarry(text: string, carry: {from_session?: unknown} | null | undefined, first: boolean): string {
+  if (!first || typeof carry?.from_session !== 'string' || !carry.from_session) return text;
+  const head = `<이어 온 대화>\n\\[Iris 하네스\\] 아래는 이전 대화 「[^\n]*」\\(id ${escapeRe(carry.from_session)}\\)에서 사람과 에이전트가 나눈 글의 발췌다\\.`;
+  return text.replace(new RegExp(`^\\s*${head}[\\s\\S]*?\\n<\\/이어 온 대화>\\s*`), '');
+}
 
 export interface HandoverView {
   title: string;
