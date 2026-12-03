@@ -98,6 +98,29 @@ test('실제 CLI 점검: codex는 login status로 확인하고, agy는 "확인 �
   }
 });
 
+test('실제 CLI 점검: shell 계정은 "shell"이라는 실행 파일을 찾지 않고 "확인 방법 없음"으로 둔다(account.command를 실행하지도 않는다)', async () => {
+  const w = world();
+  const bin = tmp('bin');
+  script(bin, 'security', FAKE_SECURITY);
+  const own = tmp('own-agent');
+  const marker = join(own, 'ran');
+  script(own, 'my-agent', `touch "${marker}"; echo done`);
+  try {
+    addAccount(w.db, { name: 'sh', runner: 'shell', command: `${join(own, 'my-agent')} --flag` }, 'test');
+    for (const prompt of [false, true]) {
+      const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000, prompt }));
+      const s = res.find((x) => x.account.name === 'sh')!;
+      assert.equal(s.verdict, 'no_check', JSON.stringify(s));
+      assert.equal(s.inside.state, 'no_check');
+      assert.equal(s.outside.state, 'no_check');
+      assert.equal(liveExitCode(res), 0, 'shell 계정 때문에 doctor --live가 실패하지 않는다');
+    }
+    assert.equal(existsSync(marker), false, '점검이 shell 계정의 명령을 실행하지 않는다');
+  } finally {
+    w.cleanup();
+  }
+});
+
 test('실제 CLI 점검: --prompt를 주면 확인 명령이 없는 CLI(agy)에 짧은 요청 하나를 보내 답을 본다', async () => {
   const w = world();
   const bin = tmp('bin');

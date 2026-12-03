@@ -787,7 +787,7 @@ async function doctorLive(db: Db, a: Args): Promise<void> {
     if (!res.length) console.log('점검할 CLI 계정이 없습니다(native · fake 계정은 대상이 아닙니다 — native는 iris doctor 의 키 확인을 보세요).');
     for (const r of res) {
       const [color, label] = LIVE_LABEL[r.verdict] ?? ['0', r.verdict];
-      console.log(`${c(color, r.verdict === 'ok' ? '✓' : r.verdict === 'no_check' ? '·' : '!')} ${bold(r.account.name)} (${r.account.runner}${r.account.config_dir ? ` · ${r.account.config_dir}` : ' · 기본 로그인 폴더'})  ${c(color, label)}`);
+      console.log(`${c(color, r.verdict === 'ok' ? '✓' : r.verdict === 'no_check' ? '·' : '!')} ${bold(r.account.name)} (${r.account.runner}${r.account.config_dir ? ` · ${r.account.config_dir}` : r.account.runner === 'shell' ? '' : ' · 기본 로그인 폴더'})  ${c(color, label)}`);
       if (r.method) console.log(dim(`    확인 명령: ${r.method}`));
       if (r.verdict !== 'no_check' || r.prompt) {
         console.log(`    작업자 환경 안: ${r.inside.detail}`);

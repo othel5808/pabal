@@ -100,6 +100,9 @@ export function classifyStatus(code: number | null, output: string): ProbeResult
 /** 모델을 부르지 않는 로그인 확인 하나. */
 export async function probeStatus(runner: string, configDir: string | null, env: NodeJS.ProcessEnv, timeoutMs: number, sandbox?: string, cwd: string = tmpdir()): Promise<ProbeResult> {
   const args = STATUS_CMD[runner];
+  // shell 계정은 이름이 shell인 실행 파일이 아니라 계정에 적힌 임의 명령(account.command)을 /bin/sh -c로 돈다.
+  // 그 명령에는 정해진 로그인 확인이 없고, 돌려 보면 실제 작업(모델 호출 등)이 되므로 실행 파일도 찾지 않고 실행하지도 않는다.
+  if (runner === 'shell') return { state: 'no_check', detail: '임의 명령(account.command) 계정 — 로그인 확인 방법이 없음' };
   if (!findBin(runner, env)) return { state: 'missing', detail: `${runner} 실행 파일을 PATH에서 찾지 못함` };
   if (!args) return { state: 'no_check', detail: '모델을 부르지 않는 로그인 확인 명령이 없음' };
   const r = await exec({ cmd: runner, args, cwd, env: withLoginDir(runner, configDir, env), stdin: '', timeoutMs, sandbox, keep: 8_000 });
@@ -150,6 +153,7 @@ function messageOf(c: Omit<LoginCheck, 'message'>): string {
     case 'missing':
       return `실행 파일 없음 — ${c.account.runner}를 PATH에서 찾지 못함`;
     case 'no_check':
+      if (c.account.runner === 'shell') return '확인 방법 없음 — shell 계정은 계정에 적힌 임의 명령을 돌리므로 로그인을 확인할 방법이 없습니다(점검은 그 명령을 실행하지 않습니다).';
       return '확인 방법 없음 — 이 CLI에는 모델을 부르지 않는 로그인 확인 명령이 없습니다. --prompt를 주면 짧은 요청 하나로 확인합니다(사용량이 듭니다).';
     default:
       return c.outside.state === 'ok' && failedAt
