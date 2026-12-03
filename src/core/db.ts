@@ -1041,6 +1041,16 @@ const MIGRATIONS: string[] = [
   ALTER TABLE mail_messages ADD COLUMN todo_check TEXT;
   CREATE INDEX mail_messages_todo_check ON mail_messages(todo_check);
   `,
+  // 실행마다 토큰 사용량(실행기가 알려 줄 때만 — 모르면 NULL): 새 입력 · 캐시 쓰기 · 캐시 읽기 · 출력. 걸음 수는 runs.steps(도구 호출 수)를 그대로 쓴다.
+  // accounts.usage_window_usd: 그 계정의 5시간 창을 환산 비용으로 얼마로 볼지(사용자가 정함). 있으면 계정별 요약에 "창의 약 N%"를 보인다.
+  `
+  ALTER TABLE runs ADD COLUMN tokens_in INTEGER;
+  ALTER TABLE runs ADD COLUMN tokens_cache_write INTEGER;
+  ALTER TABLE runs ADD COLUMN tokens_cache_read INTEGER;
+  ALTER TABLE runs ADD COLUMN tokens_out INTEGER;
+  ALTER TABLE accounts ADD COLUMN usage_window_usd REAL;
+  CREATE INDEX runs_account_started ON runs(account_used, started_at);
+  `,
 ];
 
 function migrate(db: Db): void {

@@ -1,5 +1,7 @@
 // 실행 로그를 사람이 읽을 수 있게 바꾼다. 원본(CLI가 낸 JSON 줄)은 파일에 그대로 두고, 보여 줄 때만 바꾼다.
 import { toolBrief } from './runners/types.ts';
+import { claudeResultUsage } from './tokens.ts';
+import { fmtTokens } from '../core/util.ts';
 
 function clipBlock(text: string, lines: number, chars: number): string {
   const all = text.split('\n');
@@ -43,7 +45,9 @@ export function readableLine(line: string): string | null {
   }
   if (ev.type === 'result' && 'subtype' in ev) {
     const cost = typeof ev.total_cost_usd === 'number' ? ` · 환산 비용 $${ev.total_cost_usd.toFixed(2)}` : '';
-    return `\n[끝] ${ev.is_error ? `오류(${ev.subtype})` : '정상 종료'} · 모델 호출 ${ev.num_turns ?? '?'}번${cost}`;
+    const u = claudeResultUsage(ev);
+    const tok = u ? ` · 토큰: 새 입력 ${fmtTokens(u.input)} · 캐시 쓰기 ${fmtTokens(u.cacheWrite)} · 캐시 읽기 ${fmtTokens(u.cacheRead)} · 출력 ${fmtTokens(u.output)}` : '';
+    return `\n[끝] ${ev.is_error ? `오류(${ev.subtype})` : '정상 종료'} · 모델 호출 ${ev.num_turns ?? '?'}번${cost}${tok}`;
   }
   // Antigravity CLI
   const su = ev.step_update;

@@ -4,7 +4,7 @@ import { join, dirname, delimiter } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { openDb, type Db, type Row } from '../core/db.ts';
-import { IrisError, fmtTime, resolveHome, defaultHome } from '../core/util.ts';
+import { IrisError, fmtTime, fmtTokens, resolveHome, defaultHome } from '../core/util.ts';
 import { readableLine, readableLog } from '../engine/logview.ts';
 import * as cfg from '../core/config.ts';
 import * as tk from '../core/tasks.ts';
@@ -38,7 +38,7 @@ import { defaultSecretStore } from '../connect/secrets.ts';
 import { startMailbox } from '../gateway/mailbox.ts';
 import { startOsNotifier } from '../core/osnotify.ts';
 import { closeMcp } from '../agent/mcp.ts';
-import { accountUsage } from '../core/usage.ts';
+import { accountUsage, COST_NOTE } from '../core/usage.ts';
 import { serveApprove } from '../agent/cli-approve.ts';
 import { createDiscordBridge } from '../gateway/discord.ts';
 import { checkLogins, liveExitCode, projectPlace, startupLoginCheck, PROMPT_TEXT, type LoginCheck } from '../engine/logincheck.ts';
@@ -52,7 +52,7 @@ interface Args {
 }
 
 const MULTI = new Set(['verify', 'protect', 'hide', 'fallback', 'arg', 'user', 'env', 'image', 'file', 'perm']);
-const BOOL = new Set(['json', 'help', 'force', 'no-common', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent', 'show', 'live', 'prompt', 'as-advised']);
+const BOOL = new Set(['json', 'help', 'force', 'no-common', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent', 'show', 'live', 'prompt', 'as-advised', 'accounts']);
 
 function parseArgs(argv: string[]): Args {
   const out: Args = { _: [], flags: {} };
@@ -184,6 +184,7 @@ ${bold('구성')}
                    상호 검토: [--description "<다른 에이전트에게 보일 한 줄 소개>"] [--reviewer <검토 프로필>] [--auto-review on|off]
   iris account usage                계정별 사용량(오늘·7일·30일), 하루 예산, 공급자가 알려 준 남은 한도
                    단가·예산(account add/set): [--price-in <$/100만 토큰>] [--price-out <$>] [--daily-tokens <토큰>] [--daily-budget <$>]  (지우려면 none)
+                   [--usage-window-usd <$>]   이 계정의 5시간 창을 환산 비용으로 얼마로 볼지. 있으면 iris usage --accounts 에 "창의 약 N%"를 보인다(지우려면 none)
   iris settings [--max-parallel N] [--limit-wait-min N] [--learning auto|propose|off] [--search auto|off] [--searxng-url <주소>|none] [--os-notify off|inbox|all] [--media-url <주소>|none] [--calendar-sync-min N]
                 [--verify-parallel N]   같은 저장소(프로젝트 경로)에서 동시에 돌릴 검증 단계 수(기본 1 — 차례로). 작업 · 검토 단계는 같이 돈다
                 [--stale-inbox-min N]   작업에 묶인 결정이 N분(기본 30) 넘게 서 있으면 알림(그 뒤 한 시간에 한 번까지). 0이면 끔
@@ -287,6 +288,7 @@ ${bold('그 밖')}
   iris lesson cleanup [--apply]     취소된 작업에서만 나온 교훈을 끈다(먼저 보여 주고, --apply로 실제로 끈다)
   iris lesson add --scope global|profile|project|project_profile [--profile p] [--project p] [--kind rule|pitfall|fact] [--expected "<기대 효과>"] "<내용>"
   iris usage [--days 30] [--project p] [--all]      하네스 기능이 실제로 얼마나 쓰였는지
+  iris usage --accounts [--since 5h|24h|7d|<시각>]   계정별 작업 실행 사용량(기본 최근 5시간): 실행 수 · 환산 비용 · 토큰 넷 · 가장 많이 쓴 실행 3건
   iris schedule list | add --name <이름> --project <p> --cron "<분 시 일 월 요일>|@every 30m" "<작업 제목>" [--body <글>] [--profile p] | on|off|rm <일정>
   iris events [--task <id>] [--limit N] [-f]
   iris service install [--port 4747] [--host <주소>] | uninstall | status | print     로그인할 때 iris serve 자동 시작(macOS)
@@ -308,7 +310,7 @@ function budgetInput(a: Args): cfg.AccountInput {
     const x = str(a, k);
     return x === undefined ? undefined : x === 'none' || x === '' ? null : Number(x);
   };
-  return { price_in: v('price-in'), price_out: v('price-out'), daily_budget_usd: v('daily-budget'), daily_tokens: v('daily-tokens') };
+  return { price_in: v('price-in'), price_out: v('price-out'), daily_budget_usd: v('daily-budget'), daily_tokens: v('daily-tokens'), usage_window_usd: v('usage-window-usd') };
 }
 
 const kTok = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
@@ -491,10 +493,14 @@ function showTask(d: Row): void {
   }
   if (d.runs.length) {
     console.log(`\n${dim('── 실행 기록')}`);
-    table(['ID', '단계', '상태', '요청 계정', '실제 계정', '모델', '시작', '걸린 시간'], d.runs.map((r: Row) => [
+    const tok = (v: number | null) => (v == null ? '-' : fmtTokens(v));
+    table(['ID', '단계', '상태', '요청 계정', '실제 계정', '모델', '시작', '걸린 시간', '걸음', '환산 비용', '새 입력', '캐시 쓰기', '캐시 읽기', '출력'], d.runs.map((r: Row) => [
       r.id, STAGE_KO[r.stage] ?? r.stage, r.status === 'ok' ? c('32', 'ok') : r.status === 'running' ? c('34', 'running') : c('31', `${r.status}${r.failure_class ? `(${r.failure_class})` : ''}`),
       r.account_requested_name ?? '-', r.account_used_name ?? '-', r.model ?? '-', fmtTime(r.started_at).slice(5), r.ended_at ? `${Math.round((r.ended_at - r.started_at) / 1000)}s` : '-',
+      r.steps ? String(r.steps) : '-', r.cost_usd != null ? `$${r.cost_usd.toFixed(2)}` : '-', tok(r.tokens_in), tok(r.tokens_cache_write), tok(r.tokens_cache_read), tok(r.tokens_out),
     ]));
+    console.log(dim(`걸음: 도구 호출 수. 환산 비용: ${COST_NOTE}. 토큰은 실행기가 알려 준 실행만 보인다.`));
+    for (const r of d.runs) if (r.long_note) console.log(c('33', `  ${r.id}: ${r.long_note}`));
   }
   const pending = d.inbox.filter((i: Row) => i.status === 'pending');
   if (pending.length) {

@@ -1,7 +1,7 @@
 // 기능 사용 집계: 하네스 기능이 실제로 쓰였는지 숫자로 보여 준다.
 // "기능은 있는데 안 쓰였다"를 감이 아니라 기록으로 확인하기 위한 것이다.
 import type { Db, Row } from './db.ts';
-import { fmtTime, now, parseJson } from './util.ts';
+import { IrisError, fmtTime, fmtTokens, now, parseJson } from './util.ts';
 import { setAccountState } from './config.ts';
 
 export type CallOutcome = 'ok' | 'error' | 'denied';
@@ -163,4 +163,64 @@ export function accountUsage(db: Db): Row[] {
       by_purpose: db.all('SELECT purpose, count(*) AS calls, sum(input + output + cache_read + cache_write) AS tokens FROM model_calls WHERE account_id = ? AND created_at >= ? AND ok = 1 GROUP BY purpose ORDER BY tokens DESC', a.id, t0 - 29 * 86_400_000),
     };
   });
+}
+
+// ───────────────────────── 실행별 토큰 · 계정별 요약 ─────────────────────────
+
+/** 이만큼을 넘긴 실행은 "큰 실행"으로 알린다(끊지 않는다). 걸음마다 그때까지의 대화를 다시 읽어 캐시 읽기가 걸음 수의 제곱으로 는다. */
+export const LONG_RUN_STEPS = 150;
+/** 환산 비용 옆에 늘 붙이는 꼬리표. */
+export const COST_NOTE = 'API 환산 추정 — 구독은 과금되지 않음';
+/** 계정의 사용량 창(5시간). usage_window_usd는 이 창을 기준으로 한다. */
+export const WINDOW_MS = 5 * 3_600_000;
+
+/** 큰 실행의 안내 한 줄. 150걸음 이하면 null. */
+export function longRunNote(run: Row): string | null {
+  if (!(run.steps > LONG_RUN_STEPS)) return null;
+  return `이 실행은 ${run.steps}걸음${run.tokens_cache_read != null ? ` · 캐시 읽기 ${fmtTokens(run.tokens_cache_read)}` : ''} — 작업을 나누면 줄어듭니다`;
+}
+
+/** --since 값: 5h · 24h · 7d · 30m 같은 길이, 또는 시각(2026-12-04T09:00 등). 시작 시각(ms)을 돌려준다. */
+export function parseSince(v: string | undefined | null, nowMs = now()): number {
+  const s = (v ?? '5h').trim();
+  const rel = /^(\d+(?:\.\d+)?)\s*(m|h|d)$/i.exec(s);
+  if (rel) return nowMs - Number(rel[1]) * { m: 60_000, h: 3_600_000, d: 86_400_000 }[rel[2]!.toLowerCase() as 'm']!;
+  const t = /^\d{4}-\d{2}-\d{2}/.test(s) ? Date.parse(s) : NaN;
+  if (Number.isNaN(t)) throw new IrisError('bad_args', `--since 값을 읽을 수 없습니다: ${s} (예: 5h, 24h, 7d, 2026-12-04T09:00)`);
+  return t;
+}
+
+type Tokens = { input: number; cache_write: number; cache_read: number; output: number };
+
+/**
+ * 계정별 작업 실행 사용량: 실행 수, 환산 비용 합, 토큰 넷의 합, 가장 많이 쓴 실행 3건.
+ * 토큰 · 비용을 알려 주지 않은 실행은 합에서 빠진다(0으로 세지 않는다 — 아무 실행도 알려 주지 않았으면 null).
+ * 퍼센트는 usage_window_usd가 있을 때만, 최근 5시간의 환산 비용으로 셈한다.
+ */
+export function runUsageByAccount(db: Db, since: number, nowMs = now()): { since: number; window_ms: number; cost_note: string; accounts: Row[] } {
+  const accounts = db.all('SELECT id, name, runner, usage_window_usd FROM accounts ORDER BY created_at').map((a) => {
+    const t = db.get(
+      `SELECT count(*) AS runs, sum(cost_usd) AS cost, count(tokens_in) AS reported,
+              sum(tokens_in) AS input, sum(tokens_cache_write) AS cache_write, sum(tokens_cache_read) AS cache_read, sum(tokens_out) AS output
+       FROM runs WHERE account_used = ? AND started_at >= ?`,
+      a.id, since,
+    )!;
+    const tokens: Tokens | null = t.reported ? { input: t.input, cache_write: t.cache_write, cache_read: t.cache_read, output: t.output } : null;
+    const top = db.all(
+      `SELECT r.id AS run_id, r.task_id, t.title, r.stage, r.steps, r.cost_usd, r.tokens_cache_read AS cache_read
+       FROM runs r JOIN tasks t ON t.id = r.task_id
+       WHERE r.account_used = ? AND r.started_at >= ? AND (r.tokens_in IS NOT NULL OR r.cost_usd IS NOT NULL)
+       ORDER BY coalesce(r.tokens_in + r.tokens_cache_write + r.tokens_cache_read + r.tokens_out, 0) DESC, coalesce(r.cost_usd, 0) DESC, r.steps DESC
+       LIMIT 3`,
+      a.id, since,
+    );
+    let windowCost: number | null = null;
+    let pct: number | null = null;
+    if (a.usage_window_usd) {
+      windowCost = db.get<{ c: number | null }>('SELECT sum(cost_usd) AS c FROM runs WHERE account_used = ? AND started_at >= ?', a.id, nowMs - WINDOW_MS)!.c ?? 0;
+      pct = Math.round((windowCost / a.usage_window_usd) * 100);
+    }
+    return { id: a.id, name: a.name, runner: a.runner, runs: t.runs, cost_usd: t.cost ?? null, tokens, top, usage_window_usd: a.usage_window_usd ?? null, window_cost_usd: windowCost, window_pct: pct };
+  });
+  return { since, window_ms: WINDOW_MS, cost_note: COST_NOTE, accounts };
 }

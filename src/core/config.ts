@@ -64,6 +64,8 @@ export interface AccountInput {
   /** 하루 예산(달러 또는 토큰). 넘으면 다음 날 0시까지 이 계정을 쓰지 않는다. */
   daily_budget_usd?: number | null;
   daily_tokens?: number | null;
+  /** 이 계정의 5시간 창을 환산 비용(달러)으로 얼마로 볼지. 있으면 계정별 사용량에 "창의 약 N%"를 보인다. */
+  usage_window_usd?: number | null;
 }
 
 function money(v: unknown, what: string): number | null {
@@ -115,7 +117,7 @@ export function addAccount(db: Db, input: AccountInput, actor: string): { accoun
     input.provider ?? null, input.base_url ? String(input.base_url).replace(/\/+$/, '') : null, input.key_env ?? null, ts, ts,
   );
   emit(db, { type: 'account.added', actor, message: `계정 추가: ${name} (${input.runner})`, data: { account_id: id, warnings } });
-  if ([input.price_in, input.price_out, input.daily_budget_usd, input.daily_tokens].some((v) => v !== undefined && v !== null)) updateAccount(db, id, { price_in: input.price_in, price_out: input.price_out, daily_budget_usd: input.daily_budget_usd, daily_tokens: input.daily_tokens }, actor);
+  if ([input.price_in, input.price_out, input.daily_budget_usd, input.daily_tokens, input.usage_window_usd].some((v) => v !== undefined && v !== null)) updateAccount(db, id, { price_in: input.price_in, price_out: input.price_out, daily_budget_usd: input.daily_budget_usd, daily_tokens: input.daily_tokens, usage_window_usd: input.usage_window_usd }, actor);
   return { account: db.get('SELECT * FROM accounts WHERE id = ?', id)!, warnings };
 }
 
@@ -155,12 +157,16 @@ export function updateAccount(db: Db, ref: string, input: AccountInput, actor: s
     const n = money(input.daily_tokens, '하루 예산(토큰)');
     next.daily_tokens = n === null ? null : Math.round(n);
   }
+  if (input.usage_window_usd !== undefined) {
+    next.usage_window_usd = money(input.usage_window_usd, '5시간 창 크기(달러)');
+    if (next.usage_window_usd === 0) throw new IrisError('bad_value', '5시간 창 크기는 0보다 커야 합니다. 지우려면 none.');
+  }
   if (next.daily_budget_usd != null && next.price_in == null && next.price_out == null) throw new IrisError('bad_value', '달러 예산을 쓰려면 단가(--price-in / --price-out)를 먼저 적어야 합니다. 단가를 모르면 토큰 예산(--daily-tokens)을 쓰세요.');
   if (input.runner !== undefined && input.runner !== before.runner) throw new IrisError('immutable', '계정의 실행기는 바꿀 수 없습니다. 새 계정을 추가하세요.');
   const d = diff(before, next);
   if (Object.keys(d).length === 0) return { account: before, warnings: [] };
   const warnings = duplicateWarnings(db, before.id, next.runner, next.config_dir, next.identity);
-  db.run('UPDATE accounts SET name=?, config_dir=?, command=?, identity=?, note=?, base_url=?, key_env=?, price_in=?, price_out=?, daily_budget_usd=?, daily_tokens=?, updated_at=? WHERE id=?', next.name, next.config_dir, next.command, next.identity, next.note, next.base_url, next.key_env, next.price_in, next.price_out, next.daily_budget_usd, next.daily_tokens, now(), before.id);
+  db.run('UPDATE accounts SET name=?, config_dir=?, command=?, identity=?, note=?, base_url=?, key_env=?, price_in=?, price_out=?, daily_budget_usd=?, daily_tokens=?, usage_window_usd=?, updated_at=? WHERE id=?', next.name, next.config_dir, next.command, next.identity, next.note, next.base_url, next.key_env, next.price_in, next.price_out, next.daily_budget_usd, next.daily_tokens, next.usage_window_usd ?? null, now(), before.id);
   emit(db, { type: 'account.updated', actor, message: `계정 변경: ${before.name}${d.name ? ` → ${next.name}` : ''}`, data: { account_id: before.id, changes: d, warnings } });
   return { account: db.get('SELECT * FROM accounts WHERE id = ?', before.id)!, warnings };
 }

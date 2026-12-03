@@ -3,10 +3,10 @@ import { existsSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Db, Row } from '../core/db.ts';
-import { IrisError, fmtTime } from '../core/util.ts';
+import { IrisError, fmtTime, fmtTokens } from '../core/util.ts';
 import * as cfg from '../core/config.ts';
 import * as tk from '../core/tasks.ts';
-import { skillUsage, usageReport } from '../core/usage.ts';
+import { COST_NOTE, parseSince, runUsageByAccount, skillUsage, usageReport } from '../core/usage.ts';
 import { lessonHistory, VERDICT_LABEL } from '../core/learning.ts';
 import { listSkills, readSkill } from '../agent/skills.ts';
 import { FEATURE_OF } from '../agent/toolset.ts';
@@ -116,6 +116,7 @@ export async function skillCmd(db: Db, x: Cli): Promise<void> {
 }
 
 export function usageCmd(db: Db, x: Cli): void {
+  if (x.a.flags.accounts) return accountRunsCmd(db, x);
   const project = flag(x, 'project') ? cfg.resolveRef(db, 'projects', flag(x, 'project')!, '프로젝트') : null;
   const r = usageReport(db, FEATURE_OF, { days: Number(flag(x, 'days') ?? 30), project_id: project?.id ?? null });
   x.out(r, () => {
@@ -127,6 +128,30 @@ export function usageCmd(db: Db, x: Cli): void {
       console.log();
       x.table(['도구', '호출', '오류', '거부', '세션'], r.tools.map((t: Row) => [t.tool, String(t.calls), String(t.errors), String(t.denied), String(t.sessions)]));
     } else console.log(x.dim('도구별로 보려면 --all'));
+  });
+}
+
+/** iris usage --accounts: 계정별 작업 실행 사용량(실행 기록 runs 기준). */
+function accountRunsCmd(db: Db, x: Cli): void {
+  const sinceArg = flag(x, 'since') ?? '5h';
+  const r = runUsageByAccount(db, parseSince(sinceArg));
+  x.out(r, () => {
+    console.log(`${x.bold('계정별 작업 실행 사용량')} — ${/^\d/.test(sinceArg) && /[mhd]$/i.test(sinceArg) ? `최근 ${sinceArg}` : sinceArg} (${fmtTime(r.since).slice(0, 16)} 이후)\n`);
+    if (!r.accounts.length) return console.log('등록된 계정이 없습니다.');
+    for (const a of r.accounts) {
+      const cost = !a.runs ? '' : a.cost_usd != null ? `환산 비용 $${a.cost_usd.toFixed(2)} (${COST_NOTE})` : '환산 비용 알려 주지 않음';
+      const pct = a.window_pct != null ? ` · 창의 약 ${a.window_pct}% (최근 5시간 $${a.window_cost_usd.toFixed(2)} / 창 $${a.usage_window_usd})` : '';
+      console.log(`${x.bold(a.name)} ${x.dim(a.runner)} — 실행 ${a.runs}건${cost ? ` · ${cost}` : ''}${pct}`);
+      if (a.tokens) console.log(`  토큰: 새 입력 ${fmtTokens(a.tokens.input)} · 캐시 쓰기 ${fmtTokens(a.tokens.cache_write)} · 캐시 읽기 ${fmtTokens(a.tokens.cache_read)} · 출력 ${fmtTokens(a.tokens.output)}`);
+      else if (a.runs) console.log(x.dim('  토큰: 이 기간의 실행이 알려 주지 않음'));
+      if (a.top.length) {
+        console.log('  가장 많이 쓴 실행:');
+        for (const t of a.top) console.log(`    ${t.title} · ${t.steps}걸음 · 캐시 읽기 ${t.cache_read != null ? fmtTokens(t.cache_read) : '-'}${x.dim(` (${t.task_id} ${t.run_id})`)}`);
+      }
+      if (a.usage_window_usd == null) console.log(x.dim(`  창 크기를 설정하면 퍼센트를 보입니다: iris account set ${a.name} --usage-window-usd <달러>`));
+      console.log();
+    }
+    console.log(x.dim('걸음: 도구 호출 수. 토큰은 실행기가 알려 준 실행만 더한다(Claude Code · Codex). 구독 한도의 실제 퍼센트는 CLI가 알려 주지 않아 창 크기는 사용자가 정한다.'));
   });
 }
 

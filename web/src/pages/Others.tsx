@@ -16,7 +16,7 @@ import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {TimeInput, type ISOTimeString} from '@astryxdesign/core/TimeInput';
 import {api, useData, type Row} from '../api';
-import {Block, FormDialog, Mono, Page, SCOPE, Time, fmtClock, Pick} from '../ui';
+import {Block, COST_NOTE, FormDialog, Mono, Page, SCOPE, Time, fmtClock, fmtTokens, Pick} from '../ui';
 
 // ───────────────────────── 학습 ─────────────────────────
 
@@ -268,6 +268,58 @@ function PlannerSettings({settings, reload}: {settings: Row; reload: () => void}
   );
 }
 
+/** 계정별 작업 실행 사용량(실행 기록 기준): 실행 수 · 환산 비용 · 토큰 넷 · 가장 많이 쓴 실행 3건, 창 크기를 적었으면 퍼센트. */
+function AccountRunUsage() {
+  const [since, setSince] = useState<string | null>('5h');
+  const data = useData<Row>(`/api/accounts/run-usage?since=${since ?? '5h'}`);
+  const columns: TableColumn<Row>[] = [
+    {key: 'name', header: '계정', renderCell: a => (
+      <VStack gap={0.5}>
+        <Text weight="semibold">{a.name}</Text>
+        <Text type="supporting" color="secondary">{`${a.runner} · 실행 ${a.runs}건`}</Text>
+      </VStack>
+    )},
+    {key: 'cost_usd', header: '환산 비용', renderCell: a => (
+      <VStack gap={0.5}>
+        <Text>{a.cost_usd != null ? `$${a.cost_usd.toFixed(2)}` : '알려 주지 않음'}</Text>
+        <Text type="supporting" color="secondary">{`(${COST_NOTE})`}</Text>
+        {a.window_pct != null ? (
+          <HStack gap={2} vAlign="center" wrap="wrap">
+            <Badge variant={a.window_pct >= 100 ? 'error' : a.window_pct >= 80 ? 'warning' : 'neutral'} label={`창의 약 ${a.window_pct}%`} />
+            <Text type="supporting" color="secondary">{`최근 5시간 $${a.window_cost_usd.toFixed(2)} / 창 $${a.usage_window_usd}`}</Text>
+          </HStack>
+        ) : (
+          <Text type="supporting" color="secondary">창 크기를 설정하면 퍼센트를 보입니다</Text>
+        )}
+      </VStack>
+    )},
+    {key: 'tokens', header: '토큰', renderCell: a => (a.tokens ? (
+      <VStack gap={0.5}>
+        <Text type="supporting">{`새 입력 ${fmtTokens(a.tokens.input)} · 캐시 쓰기 ${fmtTokens(a.tokens.cache_write)}`}</Text>
+        <Text type="supporting">{`캐시 읽기 ${fmtTokens(a.tokens.cache_read)} · 출력 ${fmtTokens(a.tokens.output)}`}</Text>
+      </VStack>
+    ) : <Text color="secondary">{a.runs ? '알려 주지 않음' : '-'}</Text>)},
+    {key: 'top', header: '가장 많이 쓴 실행', renderCell: a => (a.top.length ? (
+      <VStack gap={0.5}>
+        {a.top.map((t: Row) => (
+          <Link key={t.run_id} href={`#/tasks/${t.task_id}`}>
+            {`${t.title} · ${t.steps}걸음 · 캐시 읽기 ${t.cache_read != null ? fmtTokens(t.cache_read) : '-'}`}
+          </Link>
+        ))}
+      </VStack>
+    ) : <Text color="secondary">-</Text>)},
+  ];
+  return (
+    <Block
+      title="계정별 작업 실행 사용량"
+      hint="작업 실행이 남긴 환산 비용과 토큰(실행기가 알려 준 것만)을 계정별로 더합니다. 걸음은 도구 호출 수입니다. 퍼센트는 계정 편집에서 적은 5시간 창 크기로 셈합니다 — 공급자가 알려 주는 실제 한도가 아닙니다."
+      actions={<Pick label="기간" isLabelHidden size="sm" options={[{value: '5h', label: '최근 5시간'}, {value: '24h', label: '최근 24시간'}, {value: '7d', label: '최근 7일'}]} value={since} onChange={setSince} />}>
+      {data.error && <Banner status="error" title={data.error} />}
+      <Table data={data.data?.accounts ?? []} columns={columns} idKey="id" verticalAlign="top" emptyState={<EmptyState title="계정이 없습니다" isCompact />} />
+    </Block>
+  );
+}
+
 export function SystemPage({state, reload}: {state: Row | undefined; reload: () => void}) {
   const [parallel, setParallel] = useState<number | null>(null);
   const [wait, setWait] = useState<number | null>(null);
@@ -325,6 +377,7 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
           <MetadataListItem label="접근 토큰">{state.auth ? '필요함' : '없음 (이 컴퓨터에서만 접속 가능)'}</MetadataListItem>
         </MetadataList>
       </Block>
+      <AccountRunUsage />
       <Block title="엔진 설정" hint="바꾸면 바로 적용되고, 이전 값과 함께 활동 기록에 남습니다.">
         <VStack gap={3}>
           <HStack gap={3}>

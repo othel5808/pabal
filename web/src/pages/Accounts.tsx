@@ -44,6 +44,7 @@ function AccountDialog({account, isOpen, onClose, onSaved}: {account: Row | null
   const [priceOut, setPriceOut] = useState<number | null>(account?.price_out ?? null);
   const [dailyTokens, setDailyTokens] = useState<number | null>(account?.daily_tokens ?? null);
   const [dailyUsd, setDailyUsd] = useState<number | null>(account?.daily_budget_usd ?? null);
+  const [windowUsd, setWindowUsd] = useState<number | null>(account?.usage_window_usd ?? null);
   return (
     <FormDialog
       title={account ? '계정 편집' : '계정 추가'}
@@ -52,7 +53,7 @@ function AccountDialog({account, isOpen, onClose, onSaved}: {account: Row | null
       onClose={onClose}
       onSubmit={async () => {
         const native = runner === 'native' ? {base_url: baseUrl || null, key_env: keyEnv || null, price_in: priceIn, price_out: priceOut, daily_tokens: dailyTokens, daily_budget_usd: dailyUsd} : {};
-        const body = {name, config_dir: configDir || null, command: command || null, identity: identity || null, note: note || null, ...native};
+        const body = {name, config_dir: configDir || null, command: command || null, identity: identity || null, note: note || null, usage_window_usd: windowUsd, ...native};
         onSaved(account ? await api('PATCH', `/api/accounts/${account.id}`, body) : await api('POST', '/api/accounts', {...body, runner, ...(runner === 'native' ? {provider} : {})}));
       }}>
       <TextInput label="표시 이름" value={name} onChange={setName} isRequired placeholder="예: 개인 Max, 회사 계정" />
@@ -86,6 +87,7 @@ function AccountDialog({account, isOpen, onClose, onSaved}: {account: Row | null
       {runner === 'shell' && <TextInput label="셸 명령" value={command} onChange={setCommand} isRequired placeholder='예: my-agent --prompt-file "$IRIS_PROMPT_FILE"' />}
       <TextInput label="실제 계정 ID" isOptional value={identity} onChange={setIdentity} description="공급자 쪽 계정 식별자(조직/사용자 ID 등). 같은 계정을 두 번 등록하면 경고하는 데 씁니다." />
       <TextInput label="메모" isOptional value={note} onChange={setNote} />
+      <NumberInput label="5시간 창 크기 ($, 환산)" value={windowUsd} onChange={setWindowUsd} description="이 계정의 5시간 사용 창을 환산 비용으로 얼마로 볼지 적습니다. 적으면 시스템 화면의 계정별 실행 사용량에 “창의 약 N%”가 보입니다. 공급자의 실제 한도가 아니라 사용자가 정한 기준입니다." />
       {runner === 'native' && (
         <VStack gap={2}>
           <Text type="label">사용량과 예산</Text>

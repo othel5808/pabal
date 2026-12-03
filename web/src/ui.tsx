@@ -51,6 +51,16 @@ export function fmtClock(ms: number | null | undefined): string {
   return new Date(ms).toLocaleString('ko-KR', {month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
 }
 
+/** 토큰 수를 짧게: 1.2M · 340k · 999. */
+export function fmtTokens(n: number): string {
+  if (n >= 999_500) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1000) return `${Math.round(n / 1000)}k`;
+  return String(Math.round(n));
+}
+
+/** 환산 비용 옆에 늘 붙이는 꼬리표(서버의 COST_NOTE와 같은 글). */
+export const COST_NOTE = 'API 환산 추정 — 구독은 과금되지 않음';
+
 export const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 8) : '-');
 
 /** 한 화면의 틀: 제목·설명·주요 동작이 있는 머리와 스크롤되는 본문. */

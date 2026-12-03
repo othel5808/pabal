@@ -21,7 +21,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, go, useData, type Row} from '../api';
-import {Block, FormDialog, Mono, Page, STAGE, STATUS, StatusBadge, Time, fmtClock, short, Pick} from '../ui';
+import {Block, COST_NOTE, FormDialog, Mono, Page, STAGE, STATUS, StatusBadge, Time, fmtClock, fmtTokens, short, Pick} from '../ui';
 import {CopyMenu, CopyableProse} from '../copy';
 import {InboxActions, Prose, Resolved} from './Inbox';
 
@@ -224,13 +224,26 @@ function RunsTab({task}: {task: Row}) {
       renderCell: r => (r.account_requested_name ? (r.account_requested === r.account_used ? r.account_used_name : `${r.account_requested_name} → ${r.account_used_name ?? '-'}`) : '기본 로그인'),
     },
     {key: 'model', header: '모델', renderCell: r => r.model ?? '기본'},
-    {key: 'steps', header: '도구 호출', width: pixel(90), renderCell: r => (r.steps ? `${r.steps}번` : '-')},
+    {key: 'steps', header: '걸음', width: pixel(70), renderCell: r => (r.steps ? String(r.steps) : '-')},
+    {key: 'cost_usd', header: '환산 비용', width: pixel(90), renderCell: r => (r.cost_usd != null ? `$${r.cost_usd.toFixed(2)}` : '-')},
+    {
+      key: 'tokens_cache_read', header: '토큰 (새 입력 · 캐시 쓰기 · 캐시 읽기 · 출력)',
+      renderCell: r => (r.tokens_in == null ? <Text color="secondary">알려 주지 않음</Text> : <Text type="supporting">{[r.tokens_in, r.tokens_cache_write, r.tokens_cache_read, r.tokens_out].map((n: number) => fmtTokens(n)).join(' · ')}</Text>),
+    },
     {key: 'started_at', header: '시작', width: pixel(120), renderCell: r => <Text type="supporting">{fmtClock(r.started_at)}</Text>},
     {key: 'ended_at', header: '걸린 시간', width: pixel(90), renderCell: r => (r.ended_at ? `${Math.max(1, Math.round((r.ended_at - r.started_at) / 1000))}초` : '-')},
     {key: 'id', header: '', width: pixel(80), align: 'end', renderCell: r => <Button size="sm" variant={runId === r.id ? 'secondary' : 'ghost'} label="로그" onClick={() => setOpen(r.id)} />},
   ];
   return (
     <VStack gap={3}>
+      {task.runs
+        .filter((r: Row) => r.long_note)
+        .map((r: Row) => (
+          <Banner key={r.id} status="warning" title={`${STAGE[r.stage] ?? r.stage} ${r.attempt}: ${r.long_note}`} />
+        ))}
+      <Text type="supporting" color="secondary">
+        {`걸음은 도구 호출 수입니다. 환산 비용: ${COST_NOTE}. 토큰은 실행기가 알려 준 실행만 보입니다.`}
+      </Text>
       <Table data={task.runs} columns={columns} idKey="id" density="compact" emptyState={<EmptyState title="아직 실행 기록이 없습니다" isCompact />} />
       {runId && <Output path={`/api/runs/${runId}/log`} />}
     </VStack>

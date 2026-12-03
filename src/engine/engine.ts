@@ -16,6 +16,7 @@ import {
 } from '../core/tasks.ts';
 import { needsSupervision, saveAdvice, applySupervisorAdvice, parseAdvice, checkStaleInbox } from '../core/supervise.ts';
 import { fireDueSchedules } from '../core/schedules.ts';
+import { longRunNote } from '../core/usage.ts';
 import { getSettings, readEngineLock, writeEngineLock, appVersion, LOCK_STALE_MS } from '../core/settings.ts';
 import { newId } from '../core/util.ts';
 import { sh, pidAlive, type ExecResult as ShResult } from './exec.ts';
@@ -612,8 +613,9 @@ export class Engine {
     finishRun(this.db, runId, {
       model: res.model ?? prog.model,
       status: res.ok ? 'ok' : interrupted ? 'interrupted' : res.failureClass === 'cancelled' ? 'cancelled' : 'failed',
-      exit_code: res.exitCode, failure_class: res.failureClass ?? null, summary: (res.ok ? res.finalText : res.failureDetail ?? '').slice(0, 2000), cost_usd: res.costUsd ?? null,
+      exit_code: res.exitCode, failure_class: res.failureClass ?? null, summary: (res.ok ? res.finalText : res.failureDetail ?? '').slice(0, 2000), cost_usd: res.costUsd ?? null, usage: res.usage ?? null,
     });
+    this.noteLongRun(t, runId);
     if (res.ok) clearProbes(this.db, got.account, `작업 ${t.id}`);
     else if (probing && !replied && got.account && res.failureClass !== 'cancelled' && res.failureClass !== 'rate_limit' && res.failureClass !== 'auth' && isProbing(this.db, got.account.id)) {
       // 응답 없이 작업 탓으로 실패했다: 한도가 풀렸는지 아직 모른다. 이 작업이 곧바로 다시 시험하지 않고 다음 작업에 시험을 넘긴다.
@@ -626,6 +628,15 @@ export class Engine {
       return null;
     }
     return { res, account: got.account };
+  }
+
+  /** 걸음 수가 많은 실행을 알린다(끊지 않는다). 실행이 끝날 때 한 번 부른다. */
+  private noteLongRun(t: Row, runId: string): void {
+    try {
+      const run = this.db.get('SELECT id, stage, steps, tokens_cache_read FROM runs WHERE id = ?', runId);
+      const note = run ? longRunNote(run) : null;
+      if (note) emit(this.db, { type: 'run.long', actor: 'engine', task_id: t.id, project_id: t.project_id, message: note, data: { run_id: runId, stage: run!.stage, steps: run!.steps, cache_read: run!.tokens_cache_read ?? null } });
+    } catch {}
   }
 
   private async stageWork(t: Row, project: Row, signal: AbortSignal): Promise<void> {
@@ -1206,8 +1217,9 @@ export class Engine {
     const interrupted = res.failureClass === 'cancelled' && this.stopping;
     finishRun(this.db, runId, {
       model: res.model ?? null, status: res.ok ? 'ok' : interrupted ? 'interrupted' : res.failureClass === 'cancelled' ? 'cancelled' : 'failed',
-      exit_code: res.exitCode, failure_class: res.failureClass ?? null, summary: (res.ok ? res.finalText : res.failureDetail ?? '').slice(0, 2000), cost_usd: res.costUsd ?? null,
+      exit_code: res.exitCode, failure_class: res.failureClass ?? null, summary: (res.ok ? res.finalText : res.failureDetail ?? '').slice(0, 2000), cost_usd: res.costUsd ?? null, usage: res.usage ?? null,
     });
+    this.noteLongRun(t, runId);
     // 감독은 읽기 전용이다. 작업 폴더를 건드렸으면 되돌린다. 감독이 도는 동안 같은 작업의 작업자는 시작하지 않으므로(claim) 여기서 지우는 것은 감독이 바꾼 것뿐이다.
     // 그래도 작업자가 이 작업을 잡고 있으면 되돌리지 않는다(작업자의 변경을 지우지 않는 쪽을 고른다).
     if (revertTo && !this.active.has(t.id) && existsSync(cwd) && (g.revParse(cwd, 'HEAD') !== revertTo || g.isDirty(cwd))) {

@@ -9,6 +9,7 @@ import { parseAfter, insertDeps, checkThenBriefs, briefTitle, withOrder, orderDe
 import { checkRepoPath } from '../engine/rules.ts';
 import { reviewDecisionsInfo } from './decisions.ts';
 import { flakyStats } from './flaky.ts';
+import { longRunNote } from './usage.ts';
 
 export const STATUSES = ['queued', 'running', 'waiting', 'needs_user', 'done', 'cancelled'] as const;
 export type TaskStatus = (typeof STATUSES)[number];
@@ -223,6 +224,7 @@ export function taskDetail(db: Db, id: string): Row {
       ...r,
       account_requested_name: accounts.get(r.account_requested) ?? null,
       account_used_name: accounts.get(r.account_used) ?? null,
+      long_note: longRunNote(r),
     })),
     evidence: db.all('SELECT * FROM evidence WHERE task_id = ? ORDER BY created_at', id),
     findings: db.all('SELECT * FROM findings WHERE task_id = ? ORDER BY round, created_at', id),
@@ -295,10 +297,12 @@ export function startRun(db: Db, r: { task_id: string; stage: string; attempt: n
   return id;
 }
 
-export function finishRun(db: Db, runId: string, r: { status: 'ok' | 'failed' | 'interrupted' | 'cancelled'; exit_code?: number | null; failure_class?: string | null; summary?: string | null; cost_usd?: number | null; model?: string | null }): void {
+export function finishRun(db: Db, runId: string, r: { status: 'ok' | 'failed' | 'interrupted' | 'cancelled'; exit_code?: number | null; failure_class?: string | null; summary?: string | null; cost_usd?: number | null; model?: string | null; usage?: { input: number; cacheWrite: number; cacheRead: number; output: number } | null }): void {
+  const u = r.usage ?? null;
   db.run(
-    'UPDATE runs SET status=?, exit_code=?, failure_class=?, summary=?, cost_usd=?, model=coalesce(?, model), ended_at=? WHERE id=?',
-    r.status, r.exit_code ?? null, r.failure_class ?? null, r.summary ?? null, r.cost_usd ?? null, r.model ?? null, now(), runId,
+    'UPDATE runs SET status=?, exit_code=?, failure_class=?, summary=?, cost_usd=?, model=coalesce(?, model), tokens_in=?, tokens_cache_write=?, tokens_cache_read=?, tokens_out=?, ended_at=? WHERE id=?',
+    r.status, r.exit_code ?? null, r.failure_class ?? null, r.summary ?? null, r.cost_usd ?? null, r.model ?? null,
+    u ? Math.round(u.input) : null, u ? Math.round(u.cacheWrite) : null, u ? Math.round(u.cacheRead) : null, u ? Math.round(u.output) : null, now(), runId,
   );
 }
 

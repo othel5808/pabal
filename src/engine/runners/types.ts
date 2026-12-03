@@ -65,8 +65,18 @@ export interface RunResult {
   /** 한도 해제 시각을 알 수 있으면 채운다. */
   releaseAt?: number | null;
   costUsd?: number | null;
+  /** 토큰 사용량(실행기가 알려 줄 때만). 모르면 비워 둔다 — 0으로 채우지 않는다. */
+  usage?: RunUsage | null;
   /** 실제로 응답한 모델(알 수 있으면). */
   model?: string | null;
+}
+
+/** 실행 한 번의 토큰: 새 입력 · 캐시 쓰기 · 캐시 읽기 · 출력. */
+export interface RunUsage {
+  input: number;
+  cacheWrite: number;
+  cacheRead: number;
+  output: number;
 }
 
 export interface Runner {

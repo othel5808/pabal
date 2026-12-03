@@ -38,7 +38,7 @@ import { NO_PROFILE_MESSAGE, changeSessionSettings, continueSession, defaultChat
 import { sessionBus } from '../agent/runner.ts';
 import { listSkills, readSkill } from '../agent/skills.ts';
 import { FEATURE_OF } from '../agent/toolset.ts';
-import { accountUsage, skillUsage, usageReport } from '../core/usage.ts';
+import { accountUsage, parseSince, runUsageByAccount, skillUsage, usageReport } from '../core/usage.ts';
 import { lessonHistory } from '../core/learning.ts';
 import { auditSkills, inspectSkill, installSkill, readLock, removeSkill, searchHub, updateSkills } from '../skills/hub.ts';
 import { getDiscordConfig, setDiscordConfig } from '../gateway/discord.ts';
@@ -170,6 +170,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   // ── 계정 ──
   route('GET', '/api/accounts', () => cfg.listAccounts(db));
   route('GET', '/api/accounts/usage', () => accountUsage(db));
+  route('GET', '/api/accounts/run-usage', ({ query }) => runUsageByAccount(db, parseSince(query.get('since') || '5h')));
   route('POST', '/api/accounts', ({ body }) => cfg.addAccount(db, body, ACTOR));
   route('PATCH', '/api/accounts/:id', ({ params, body }) => cfg.updateAccount(db, params[0]!, body, ACTOR));
   route('DELETE', '/api/accounts/:id', ({ params }) => (cfg.removeAccount(db, params[0]!, ACTOR), { ok: true }));

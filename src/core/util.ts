@@ -84,6 +84,13 @@ export function tail(text: string, max: number): string {
   return `…(앞부분 ${text.length - max}자 생략)\n${text.slice(-max)}`;
 }
 
+/** 토큰 수를 짧게: 1.2M · 340k · 999. */
+export function fmtTokens(n: number): string {
+  if (n >= 999_500) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1000) return `${Math.round(n / 1000)}k`;
+  return String(Math.round(n));
+}
+
 export function fmtTime(ms: number | null | undefined): string {
   if (!ms) return '-';
   const d = new Date(ms);
