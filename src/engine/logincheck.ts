@@ -119,19 +119,26 @@ async function probePrompt(runner: string, env: NodeJS.ProcessEnv, timeoutMs: nu
   return { state: cls === 'auth' ? 'not_logged_in' : 'error', detail: `종료 코드 ${r.code}: ${redact(r.output) || '답 없음'}` };
 }
 
-function verdictOf(inside: ProbeResult[], outside: ProbeResult): LoginVerdict {
-  const bad = inside.find((r) => r.state !== 'ok');
-  if (!bad) return 'ok';
-  if (outside.state === 'ok') return 'env_blocks';
-  if (bad.state === 'no_check' && outside.state === 'no_check') return 'no_check';
+/**
+ * 판정. "작업자 환경이 막고 있다"는 밖에서는 로그인되고 작업자 환경(또는 그 샌드박스) 안에서 **로그인 안 됨이 확인된** 경우만이다.
+ * 안에서 시간 초과 · 실행 실패 · 샌드박스 규칙 생성 오류 · 실행 파일 없음은 로그인 차단으로 단정하지 않고 확인 실패(error)로 둔다.
+ */
+export function verdictOf(inside: ProbeResult[], outside: ProbeResult): LoginVerdict {
+  const bad = inside.filter((r) => r.state !== 'ok');
+  if (!bad.length) return 'ok';
+  if (outside.state === 'ok') return bad.some((r) => r.state === 'not_logged_in') ? 'env_blocks' : 'error';
+  if (bad.every((r) => r.state === 'no_check') && outside.state === 'no_check') return 'no_check';
   if (inside[0]!.state === 'missing' && outside.state === 'missing') return 'missing';
   if (outside.state === 'not_logged_in' || outside.state === 'missing') return outside.state;
-  return outside.state === 'no_check' ? bad.state : 'error';
+  return outside.state === 'no_check' ? bad[0]!.state : 'error';
 }
 
 function messageOf(c: Omit<LoginCheck, 'message'>): string {
-  const where = [c.inside.state !== 'ok' ? '작업자 환경' : null, ...c.sandbox.filter((s) => s.result.state !== 'ok').map((s) => `프로젝트 ${s.project}의 샌드박스`)].filter(Boolean).join(' · ');
-  const failed = [c.inside, ...c.sandbox.map((s) => s.result)].find((r) => r.state !== 'ok');
+  const places = [{ where: '작업자 환경', result: c.inside }, ...c.sandbox.map((s) => ({ where: `프로젝트 ${s.project}의 샌드박스`, result: s.result }))];
+  const blocked = places.filter((p) => p.result.state === 'not_logged_in');
+  const where = blocked.map((p) => p.where).join(' · ');
+  const failed = (blocked[0] ?? places.find((p) => p.result.state !== 'ok'))?.result;
+  const failedAt = places.find((p) => p.result.state !== 'ok');
   switch (c.verdict) {
     case 'ok':
       return c.prompt ? '정상 — 작업자 환경에서 짧은 요청에 답이 옴' : '정상 — 작업자 환경에서 로그인돼 있음';
@@ -144,7 +151,9 @@ function messageOf(c: Omit<LoginCheck, 'message'>): string {
     case 'no_check':
       return '확인 방법 없음 — 이 CLI에는 모델을 부르지 않는 로그인 확인 명령이 없습니다. --prompt를 주면 짧은 요청 하나로 확인합니다(사용량이 듭니다).';
     default:
-      return `확인 실패 — ${failed?.detail ?? c.outside.detail}`;
+      return c.outside.state === 'ok' && failedAt
+        ? `확인 실패 — 밖에서는 로그인돼 있고 ${failedAt.where} 안에서는 확인하지 못함 (${failedAt.result.detail}). 로그인 차단으로 단정하지 않습니다 — 다시 확인하세요.`
+        : `확인 실패 — ${failed?.detail ?? c.outside.detail}`;
   }
 }
 
@@ -158,20 +167,19 @@ export async function checkAccount(db: Db, account: Row, projects: Row[], opts: 
   const hidden = sandboxAvailable() ? projects.filter((p) => ((p.hide_paths as string[] | undefined) ?? []).some((h) => h.trim() && !h.trim().startsWith('!'))) : [];
   const sbDir = hidden.length ? mkdtempSync(join(tmpdir(), 'iris-logincheck-')) : null;
   try {
-    const sbPath = (p: Row): string | undefined => {
+    const sandboxProbe = (p: Row, probe: (path: string) => Promise<ProbeResult>): Promise<ProbeResult> => {
+      let path: string;
       try {
-        return writeProfile(join(sbDir!, `${p.id}.sb`), { hide: p.hide_paths, irisHome: db.home, cwd: p.path, taskId: 'login-check', runner, configDir, confineWrites: runner === 'codex' ? 'workspace' : undefined });
-      } catch {
-        return undefined;
+        path = writeProfile(join(sbDir!, `${p.id}.sb`), { hide: p.hide_paths, irisHome: db.home, cwd: p.path, taskId: 'login-check', runner, configDir, confineWrites: runner === 'codex' ? 'workspace' : undefined });
+      } catch (e) {
+        return Promise.resolve({ state: 'error', detail: `샌드박스 규칙을 만들지 못함: ${redact((e as Error).message)}` });
       }
+      return probe(path);
     };
     const [inside, outside, ...sb] = await Promise.all([
       probeStatus(runner, configDir, inEnv, timeoutMs),
       probeStatus(runner, configDir, outEnv, timeoutMs),
-      ...(STATUS_CMD[runner] ? hidden.map((p) => {
-        const path = sbPath(p);
-        return path ? probeStatus(runner, configDir, inEnv, timeoutMs, path) : Promise.resolve<ProbeResult>({ state: 'error', detail: '샌드박스 규칙을 만들지 못함' });
-      }) : []),
+      ...(STATUS_CMD[runner] ? hidden.map((p) => sandboxProbe(p, (path) => probeStatus(runner, configDir, inEnv, timeoutMs, path))) : []),
     ]);
     const sandbox = sb.map((result, i) => ({ project: String(hidden[i]!.name), result }));
     const base = { account: { id: account.id, name: account.name, runner, config_dir: account.config_dir ?? null }, method: STATUS_CMD[runner] ? `${runner} ${STATUS_CMD[runner]!.join(' ')}` : null, inside: inside!, outside: outside!, sandbox };
@@ -179,14 +187,17 @@ export async function checkAccount(db: Db, account: Row, projects: Row[], opts: 
     let prompt: ProbeResult | undefined;
     if (opts.prompt && verdict === 'no_check' && runner === 'agy') {
       const pt = opts.promptTimeoutMs ?? Math.max(timeoutMs, 90_000);
-      prompt = await probePrompt(runner, inEnv, pt);
-      if (prompt.state === 'ok') verdict = 'ok';
+      // 작업자 환경 안에서 한 번, 숨길 경로가 있는 프로젝트마다 그 샌드박스 안에서 한 번씩(요청이 그만큼 든다).
+      const [pin, ...psb] = await Promise.all([probePrompt(runner, inEnv, pt), ...hidden.map((p) => sandboxProbe(p, (path) => probePrompt(runner, inEnv, pt, path)))]);
+      prompt = pin!;
+      base.inside = pin!;
+      base.sandbox = psb.map((result, i) => ({ project: String(hidden[i]!.name), result }));
+      const insideAll = [pin!, ...psb];
+      if (insideAll.every((r) => r.state === 'ok')) verdict = 'ok';
       else {
         // 안에서 안 되면 밖에서 한 번 더(요청 하나 더) 보내 어느 쪽 문제인지 가린다.
-        const out = await probePrompt(runner, outEnv, pt);
-        verdict = out.state === 'ok' ? 'env_blocks' : out.state === 'not_logged_in' ? 'not_logged_in' : prompt.state;
-        base.outside = out;
-        base.inside = prompt;
+        base.outside = await probePrompt(runner, outEnv, pt);
+        verdict = verdictOf(insideAll, base.outside);
       }
     }
     const c = { ...base, ...(prompt ? { prompt } : {}), verdict };
@@ -256,7 +267,8 @@ export async function noteAuthComparison(db: Db, account: Row, inboxId: string):
     ]);
     const how = `(모델 호출 없음: ${account.runner} ${STATUS_CMD[account.runner]!.join(' ')})`;
     let line: string;
-    if (outside.state === 'ok' && inside.state !== 'ok') line = `CLI 자체는 로그인돼 있음 — 작업자 환경 쪽 문제일 수 있음(대리 스크립트 · PATH). 작업자 환경 안: ${inside.detail}. \`iris doctor --live\`로 확인하세요.`;
+    if (outside.state === 'ok' && inside.state === 'error') line = `CLI 자체는 로그인돼 있음 — 작업자 환경 안 확인은 실패(${inside.detail}). \`iris doctor --live\`로 다시 확인하세요.`;
+    else if (outside.state === 'ok' && inside.state !== 'ok') line = `CLI 자체는 로그인돼 있음 — 작업자 환경 쪽 문제일 수 있음(대리 스크립트 · PATH). 작업자 환경 안: ${inside.detail}. \`iris doctor --live\`로 확인하세요.`;
     else if (outside.state === 'ok') line = 'CLI 자체는 로그인돼 있음 — 작업자 환경에서도 지금은 확인됨. 일시적인 오류였거나 그 사이 다시 로그인됐을 수 있음.';
     else if (outside.state === 'not_logged_in') line = 'CLI도 로그인 안 됨 — 재로그인 필요.';
     else line = `비교하지 못함 — ${outside.detail}`;
@@ -264,4 +276,9 @@ export async function noteAuthComparison(db: Db, account: Row, inboxId: string):
   } catch {
     // DB가 닫혔거나(종료 중) 확인 자체가 실패해도 원래 요청은 그대로 둔다.
   }
+}
+
+/** iris doctor --live의 종료 코드: 정상 · 확인 방법 없음만이면 0, 그 밖(확인 실패 포함)은 1 — 자동 점검이 실패를 놓치지 않게. */
+export function liveExitCode(res: LoginCheck[]): number {
+  return res.every((r) => r.verdict === 'ok' || r.verdict === 'no_check') ? 0 : 1;
 }

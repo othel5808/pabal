@@ -35,7 +35,7 @@ import { closeMcp } from '../agent/mcp.ts';
 import { accountUsage } from '../core/usage.ts';
 import { serveApprove } from '../agent/cli-approve.ts';
 import { createDiscordBridge } from '../gateway/discord.ts';
-import { checkLogins, startupLoginCheck, PROMPT_TEXT, type LoginCheck } from '../engine/logincheck.ts';
+import { checkLogins, liveExitCode, startupLoginCheck, PROMPT_TEXT, type LoginCheck } from '../engine/logincheck.ts';
 import { loginHint } from '../core/routing.ts';
 const ACTOR = 'user:cli';
 
@@ -780,7 +780,7 @@ async function doctorLive(db: Db, a: Args): Promise<void> {
   const prompt = Boolean(a.flags.prompt);
   if (!a.flags.json) {
     console.log(dim(`큐 작업자가 받는 환경(대리 스크립트가 앞에 선 PATH · 계정의 로그인 폴더 · 숨길 경로가 있으면 그 샌드박스)과, 그 환경 밖에서 각각 확인합니다. ${prompt ? '확인 명령이 있는 CLI(claude · codex)에는 ' : ''}모델을 부르지 않습니다.`));
-    if (prompt) console.log(c('33', `--prompt: 확인 명령이 없는 CLI(agy)에는 짧은 요청("${PROMPT_TEXT}")을 보냅니다 — 사용량이 듭니다. 작업자 환경 안에서 안 되면 밖에서 한 번 더 보냅니다.`));
+    if (prompt) console.log(c('33', `--prompt: 확인 명령이 없는 CLI(agy)에는 짧은 요청("${PROMPT_TEXT}")을 보냅니다 — 사용량이 듭니다. 작업자 환경 안에서 한 번, 숨길 경로가 있는 프로젝트마다 그 샌드박스 안에서 한 번씩 보내고, 안에서 안 되면 밖에서 한 번 더 보냅니다.`));
   }
   const res: LoginCheck[] = await checkLogins(db, { prompt });
   out(a, res, () => {
@@ -799,7 +799,8 @@ async function doctorLive(db: Db, a: Args): Promise<void> {
       if (r.verdict === 'not_logged_in') console.log(`    재로그인: ${loginHint(r.account)}`);
     }
   });
-  if (res.some((r) => r.verdict === 'env_blocks' || r.verdict === 'not_logged_in' || r.verdict === 'missing')) process.exitCode = 1;
+  // 정상 · 확인 방법 없음 말고는(확인 실패 포함) 1 — 자동 점검이 실패를 놓치지 않게.
+  if (liveExitCode(res)) process.exitCode = 1;
 }
 
 async function doctorCmd(db: Db, a: Args): Promise<void> {

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { world, tmp } from './helpers.ts';
 import { addAccount, addProfile, updateProject } from '../src/core/config.ts';
 import { markAuthBlocked } from '../src/core/routing.ts';
-import { authCompare, checkLogins, startupLoginCheck } from '../src/engine/logincheck.ts';
+import { authCompare, checkLogins, liveExitCode, startupLoginCheck, verdictOf, type LoginCheck } from '../src/engine/logincheck.ts';
 import { sandboxAvailable } from '../src/engine/sandbox.ts';
 
 function script(dir: string, name: string, body: string): void {
@@ -177,5 +177,66 @@ test('인증 막힘 확인함: 작업자 환경 밖에서 해 본 결과를 덧�
       authCompare.enabled = false;
       w.cleanup();
     }
+  }
+});
+
+test('실제 CLI 점검: 작업자 환경 안에서 제한 시간을 넘긴 것은 "작업자 환경이 막고 있다"로 단정하지 않고 알림도 만들지 않는다', async () => {
+  // 대리 스크립트 폴더(shims)가 PATH 앞에 서 있으면(작업자 환경) 멈춘다. 밖에서는 로그인됨.
+  const { w, bin } = setup(`case "$PATH" in *shims*) sleep 30;; esac\n${fakeClaude('Claude Code-credentials')}`);
+  try {
+    const logs: string[] = [];
+    const res = await withPath(bin, () => startupLoginCheck(w.db, { timeoutMs: 500, log: (s) => logs.push(s) }));
+    const r = res.find((x) => x.account.name === 'cl')!;
+    assert.equal(r.outside.state, 'ok', JSON.stringify(r));
+    assert.equal(r.inside.state, 'error', JSON.stringify(r));
+    assert.equal(r.verdict, 'error', JSON.stringify(r));
+    assert.doesNotMatch(r.message, /막고 있/);
+    assert.equal(w.db.all("SELECT * FROM inbox WHERE kind = 'worker_env_login'").length, 0, '확인 실패로 알림을 만들지 않는다');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('판정: 로그인 안 됨이 확인된 경우만 "작업자 환경이 막고 있다" — 시간 초과 · 샌드박스 생성 오류 · 실행 파일 없음은 확인 실패', () => {
+  const ok = { state: 'ok', detail: '' } as const;
+  const nl = { state: 'not_logged_in', detail: '' } as const;
+  const err = { state: 'error', detail: '샌드박스 규칙을 만들지 못함' } as const;
+  const miss = { state: 'missing', detail: '' } as const;
+  assert.equal(verdictOf([nl], ok), 'env_blocks');
+  assert.equal(verdictOf([ok, nl], ok), 'env_blocks', '샌드박스 안에서만 로그인 안 됨');
+  assert.equal(verdictOf([ok, err, nl], ok), 'env_blocks', '하나라도 로그인 안 됨이 확인되면');
+  assert.equal(verdictOf([err], ok), 'error', '작업자 환경 안 시간 초과');
+  assert.equal(verdictOf([ok, err], ok), 'error', '샌드박스 생성 오류');
+  assert.equal(verdictOf([miss], ok), 'error', '작업자 환경 PATH에서만 실행 파일이 안 보임');
+  assert.equal(verdictOf([nl], nl), 'not_logged_in');
+  assert.equal(verdictOf([miss], miss), 'missing');
+  assert.equal(verdictOf([ok], ok), 'ok');
+});
+
+test('doctor --live 종료 코드: 확인 실패(error)도 1, 정상 · 확인 방법 없음만이면 0', () => {
+  const r = (verdict: string) => ({ verdict }) as unknown as LoginCheck;
+  assert.equal(liveExitCode([r('ok'), r('no_check')]), 0);
+  for (const v of ['error', 'env_blocks', 'not_logged_in', 'missing']) assert.equal(liveExitCode([r('ok'), r(v)]), 1, v);
+});
+
+test('실제 CLI 점검: agy --prompt도 숨길 경로가 있는 프로젝트의 샌드박스 안에서 확인한다', { skip: !sandboxAvailable() }, async () => {
+  const w = world();
+  const bin = tmp('bin');
+  const secret = tmp('secret');
+  writeFileSync(join(secret, 'token'), 'x');
+  script(bin, 'security', FAKE_SECURITY);
+  // 로그인 정보가 숨길 경로 안에 있다 → 그 프로젝트의 샌드박스 안에서만 읽지 못한다.
+  script(bin, 'agy', `if cat "${secret}/token" >/dev/null 2>&1; then echo OK; exit 0; fi; echo "Not logged in. Please run agy login"; exit 1`);
+  try {
+    updateProject(w.db, w.project.id, { hide_paths: [secret] }, 'test');
+    addAccount(w.db, { name: 'ag', runner: 'agy' }, 'test');
+    const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000, prompt: true }));
+    const ag = res.find((x) => x.account.name === 'ag')!;
+    assert.equal(ag.prompt?.state, 'ok', JSON.stringify(ag));
+    assert.equal(ag.sandbox.length, 1, JSON.stringify(ag));
+    assert.equal(ag.sandbox[0]!.result.state, 'not_logged_in', JSON.stringify(ag));
+    assert.equal(ag.verdict, 'env_blocks', JSON.stringify(ag));
+  } finally {
+    w.cleanup();
   }
 });
