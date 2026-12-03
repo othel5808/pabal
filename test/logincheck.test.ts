@@ -9,7 +9,7 @@ import { world, tmp } from './helpers.ts';
 import { addAccount, addProfile, addProject, updateProject } from '../src/core/config.ts';
 import { markAuthBlocked } from '../src/core/routing.ts';
 import { resolveInbox } from '../src/core/tasks.ts';
-import { authCompare, checkLogins, liveExitCode, removeOwnAdmin, scrubOutput, startupLoginCheck, verdictOf, type LoginCheck } from '../src/engine/logincheck.ts';
+import { authCompare, checkLogins, decodeFilterKeys, liveExitCode, removeOwnAdmin, scrubOutput, startupLoginCheck, verdictOf, type LoginCheck } from '../src/engine/logincheck.ts';
 import { sandboxAvailable, sandboxRequirement } from '../src/engine/sandbox.ts';
 
 function script(dir: string, name: string, body: string): void {
@@ -710,4 +710,31 @@ ${fakeClaude('Claude Code-credentials')}`);
   } finally {
     w.cleanup();
   }
+});
+
+test('실제 CLI 점검: 필터 설정이 아주 많아도(출력 꼬리만 남기면 앞쪽 이름을 놓친다) smudge 명령을 실행하지 않는다', async () => {
+  const w = world({}, { 'README.md': 'hello\n', 'a.txt': 'aaa\n', '.gitattributes': '*.txt filter=evil\n' });
+  const bin = tmp('bin');
+  script(bin, 'security', FAKE_SECURITY);
+  script(bin, 'claude', fakeClaude('Claude Code-credentials'));
+  const marker = join(tmp('filter-marker'), 'ran');
+  try {
+    // 필터 이름 출력이 64KB를 훨씬 넘게: 실제로 걸리는 필터(evil)를 맨 앞에 두고 뒤에 쓰이지 않는 필터 설정을 잔뜩 붙인다.
+    const lines = [`[filter "evil"]`, `\tsmudge = "sh -c 'echo smudge >> \\"${marker}\\"; cat'"`, `\trequired = true`];
+    const pad = 'p'.repeat(30);
+    for (let i = 0; i < 1500; i++) lines.push(`[filter "${pad}${i}"]`, `\tsmudge = cat`);
+    writeFileSync(join(w.repo, '.git', 'config'), `${readFileSync(join(w.repo, '.git', 'config'), 'utf8')}\n${lines.join('\n')}\n`);
+    addAccount(w.db, { name: 'cl', runner: 'claude', config_dir: tmp('claude-cfg') }, 'test');
+    const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 20_000 }));
+    const r = res.find((x) => x.account.name === 'cl')!;
+    assert.equal(existsSync(marker), false, `필터가 실행됨: ${existsSync(marker) ? readFileSync(marker, 'utf8') : ''}`);
+    assert.equal(r.verdict, 'ok', JSON.stringify(r));
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('필터 설정 이름 읽기: 표준 출력만 끝까지 읽고, 너무 크거나 UTF-8이 아니면 덮지 못한 것으로 본다', () => {
+  assert.deepEqual(decodeFilterKeys(Buffer.from('filter.a.smudge\0filter.b.c.process\0')), 'filter.a.smudge\0filter.b.c.process\0');
+  assert.equal(decodeFilterKeys(Buffer.from([0x66, 0x69, 0x6c, 0x74, 0x65, 0x72, 0x2e, 0xff, 0x2e, 0x73, 0x00])), null);
 });

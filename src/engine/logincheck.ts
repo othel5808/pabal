@@ -6,6 +6,7 @@
 //   claude auth status --json   로그인돼 있으면 종료 코드 0, {"loggedIn": true, …}. 아니면 1, {"loggedIn": false, …}
 //   codex login status          로그인돼 있으면 0. 아니면 1, "Not logged in"
 // agy에는 그런 명령이 없다(agy --help). --prompt를 줬을 때만 아주 짧은 요청 하나를 보낸다(사용량이 든다).
+import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -273,6 +274,39 @@ export function filterOverrides(nulSeparatedKeys: string): string[] | null {
   return out;
 }
 
+/** 필터 설정 이름 출력(표준 출력 전체)을 글자로 바꾼다. UTF-8로 그대로 되돌릴 수 없으면(이름이 바뀌면 덮지 못한다) null. */
+export function decodeFilterKeys(stdout: Buffer): string | null {
+  const s = stdout.toString('utf8');
+  return Buffer.from(s, 'utf8').equals(stdout) ? s : null;
+}
+
+const FILTER_KEYS_MAX = 4 * 1024 * 1024;
+
+/**
+ * <dir>에서 보이는 모든 filter.* 설정 이름(NUL로 나눔)을 읽는다. 표준 출력만 전부 읽고, 너무 크거나 · 시간 초과 · 실패 · UTF-8이 아니면
+ * 오류로 돌려준다(그러면 파일을 꺼내지 않는다). 종료 코드 1은 "필터 설정 없음"이다.
+ */
+function readFilterKeys(dir: string, timeoutMs: number): Promise<{ keys: string } | { error: string }> {
+  return new Promise((done) => {
+    execFile(
+      'git',
+      ['-C', dir, ...NO_SIDE_EFFECTS_GIT, 'config', '-z', '--name-only', '--get-regexp', '^filter\\.'],
+      { cwd: dir, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, encoding: 'buffer', maxBuffer: FILTER_KEYS_MAX, timeout: timeoutMs, killSignal: 'SIGKILL' },
+      (err, stdout) => {
+        if (!err) {
+          const keys = decodeFilterKeys(stdout);
+          return done(keys === null ? { error: 'UTF-8이 아닌 필터 이름이 있음' } : { keys });
+        }
+        const e = err as unknown as { code?: number | string; killed?: boolean; message: string };
+        if (e.code === 1 && stdout.length === 0) return done({ keys: '' });
+        if (e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return done({ error: '필터 설정이 너무 많음' });
+        if (e.killed) return done({ error: '제한 시간 초과' });
+        done({ error: typeof e.code === 'number' ? `종료 코드 ${e.code}` : spawnCode(String(e.code ?? e.message)) });
+      },
+    );
+  });
+}
+
 /** 프로젝트 점검을 돌릴 작업 폴더. 실제 작업과 같은 곳이어야 디렉터리에 따른 설정 · 숨김 규칙이 같게 걸린다. */
 export interface Workdir {
   cwd: string | null;
@@ -331,10 +365,10 @@ export async function prepareWorkdir(home: string, project: Row, timeoutMs: numb
     // 그 worktree에서 보이는 모든 필터 설정을 빈 명령으로 덮고 파일을 꺼낸다 — 필터 명령이 돌지 않는다.
     const add = await git(['worktree', 'add', '--no-checkout', '--detach', path, `refs/heads/${project.base_branch}`]);
     if (add.code !== 0 || add.timedOut || add.spawnError) return await fail(why(add));
-    const cfg = await gitIn(path, ['config', '-z', '--name-only', '--get-regexp', '^filter\\.']);
-    // 종료 코드 1은 "필터 설정 없음"이다. 그 밖의 실패에서는 필터를 덮을 수 없으므로 파일을 꺼내지 않는다.
-    if (cfg.timedOut || cfg.spawnError || (cfg.code !== 0 && cfg.code !== 1)) return await fail(`필터 설정을 읽지 못함 — ${why(cfg)}`);
-    const overrides = filterOverrides(cfg.code === 0 ? cfg.output : '');
+    // 필터 이름은 표준 출력만, 끝까지 읽는다(exec는 표준 오류를 섞고 꼬리만 남기므로 앞쪽 이름을 놓칠 수 있다 — 그러면 그 필터가 돈다).
+    const cfg = await readFilterKeys(path, timeoutMs);
+    if ('error' in cfg) return await fail(`필터 설정을 읽지 못함 — ${cfg.error}`);
+    const overrides = filterOverrides(cfg.keys);
     if (!overrides) return await fail('덮을 수 없는 이름의 필터 설정이 있음(필터 명령을 돌리지 않으려고 만들지 않음)');
     const co = await gitIn(path, [...overrides, 'reset', '-q', '--hard', 'HEAD']);
     if (co.code !== 0 || co.timedOut || co.spawnError) return await fail(why(co));
