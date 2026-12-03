@@ -27,6 +27,7 @@ import {TextInput} from '@astryxdesign/core/TextInput';
 import {ArrowPathIcon, PaperClipIcon, PencilSquareIcon} from '@heroicons/react/24/outline';
 import {api, fmtBytes, go, useData, type Row} from '../api';
 import {Block, FormDialog, Page, Pick, Time} from '../ui';
+import {CopyMenu} from '../copy';
 import {InboxActions} from './Inbox';
 import {addrField, addrInput, addrsField} from '../addr';
 
@@ -244,7 +245,7 @@ function MailDetail({id, onClose, onOpen, onReply}: {id: string; onClose: () => 
             <Button label="할 일로" variant="secondary" isLoading={busy} tooltip="이 메일과 연결된 할 일을 만듭니다(제목은 메일 제목)" onClick={makeTodo} />
             <Button label="닫기" variant="secondary" onClick={onClose} />
           </HStack>
-          <Block title="본문" hint={m.body_source === 'html' ? 'HTML 메일을 글로 바꿔 보입니다. 그림(추적 그림 포함) · 스크립트는 불러오지 않습니다. 링크는 실제 주소 그대로, 새 창으로 열립니다.' : '링크는 실제 주소 그대로, 새 창으로 열립니다.'}>
+          <Block title="본문" hint={m.body_source === 'html' ? 'HTML 메일을 글로 바꿔 보입니다. 그림(추적 그림 포함) · 스크립트는 불러오지 않습니다. 링크는 실제 주소 그대로, 새 창으로 열립니다.' : '링크는 실제 주소 그대로, 새 창으로 열립니다.'} actions={m.body ? <CopyMenu source={m.body} label="본문 복사" kind="text" /> : undefined}>
             <Card padding={3}>{m.body ? <MailText text={m.body} /> : <Text color="secondary">(본문 없음)</Text>}</Card>
             {m.truncated && <Text type="supporting" color="secondary">본문이 길어 앞부분만 가져왔습니다.</Text>}
           </Block>

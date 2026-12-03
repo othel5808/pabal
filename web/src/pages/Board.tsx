@@ -18,7 +18,8 @@ import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Text} from '@astryxdesign/core/Text';
 import {Token} from '@astryxdesign/core/Token';
 import {ArrowTopRightOnSquareIcon, ArrowsPointingInIcon, ArrowsPointingOutIcon, XMarkIcon} from '@heroicons/react/24/outline';
-import {BOARD_MAX, api, boardPath, go, hasFiles, hasItem, lastBoard, notifySession, parseBoard, readItem, rememberBoard, replaceRoute, useData, useSession, type Row} from '../api';
+import {BOARD_MAX, api, boardPath, forgetSession, go, hasFiles, hasItem, lastBoard, notifySession, parseBoard, readItem, rememberBoard, replaceRoute, useData, useSession, type Row} from '../api';
+import {afterDelete} from '../sessionList';
 import {closeFinishedDraftPane, draftPaneOpener} from '../chatDraft';
 import {DraftConversation, STATUS, SessionBody, SessionList, clearBoardDraft, isBusy, peekBoardDraft, switchView, useNarrow, useWindowDrop} from './Chat';
 
@@ -337,6 +338,18 @@ export function BoardPage({spec}: {spec: string | null}) {
       onNew={() => openDraft(null)}
       onProject={id => openDraft(id)}
       onSession={add}
+      onChanged={sessions.reload}
+      onDeleted={id => {
+        // 지운 대화의 창은 내린다. 뒤로 가면 없는 대화가 열리므로 기록에 새 칸을 남기지 않고 주소를 바꿔 쓴다.
+        forgetSession(id);
+        setDrafts(({[id]: _, ...rest}) => rest);
+        setLive(({[id]: _, ...rest}) => rest);
+        const r = afterDelete({view: 'board', open: null, board: idsRef.current}, id);
+        if (r.route) {
+          rememberBoard(idsRef.current.filter(x => x !== id));
+          replaceRoute(r.route);
+        }
+      }}
     />
   );
 

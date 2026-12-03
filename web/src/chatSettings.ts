@@ -200,18 +200,12 @@ export function resultText(body: PatchBody, res: {mode_change?: string | null; s
 
 // ───────────────────────── 기록 속 "이어 온 내용" ─────────────────────────
 
-const escapeRe = (t: string): string => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
 /**
  * 이어 온 대화의 첫 요청 글 앞에 하네스가 붙인 발췌(src/core/session-carry.ts carryPrefix)를 말풍선에서 뗀다. 발췌는 "이어 온 내용" 줄에서 접어 보인다.
  * 하네스가 붙인 것만 뗀다: 이 대화가 이어 온 대화이고(state.carry) · 첫 사용자 요청이고 · 머리줄이 하네스 글 그대로(그 대화 id까지)일 때.
- * 사용자가 직접 쓴 "<이어 온 대화>…" 글은 그대로 보인다.
+ * 사용자가 직접 쓴 "<이어 온 대화>…" 글은 그대로 보인다. 내보내기(src/core/transcript-export.ts)와 같은 함수를 쓴다.
  */
-export function stripCarry(text: string, carry: {from_session?: unknown} | null | undefined, first: boolean): string {
-  if (!first || typeof carry?.from_session !== 'string' || !carry.from_session) return text;
-  const head = `<이어 온 대화>\n\\[Iris 하네스\\] 아래는 이전 대화 「[^\n]*」\\(id ${escapeRe(carry.from_session)}\\)에서 사람과 에이전트가 나눈 글의 발췌다\\.`;
-  return text.replace(new RegExp(`^\\s*${head}[\\s\\S]*?\\n<\\/이어 온 대화>\\s*`), '');
-}
+export {stripCarry} from '../../src/core/transcript-export.ts';
 
 export interface HandoverView {
   title: string;

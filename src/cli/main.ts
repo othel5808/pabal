@@ -19,6 +19,7 @@ import { diffText, diffStat, revParse } from '../engine/git.ts';
 import { loadRules, rulesSummary, readFromBase, COMMON_LIMIT } from '../engine/rules.ts';
 import { chatCmd } from './chat.ts';
 import { listSessions, sessionDetail, cancelTurns, deleteSession } from '../core/sessions.ts';
+import { exportTranscript, transcriptEntries } from '../core/transcript-export.ts';
 import { applyNextMode } from '../core/turn-boundary.ts';
 
 import { skillCmd, usageCmd, lessonCmd, discordCmd, onOff, type Cli } from './extra.ts';
@@ -163,6 +164,7 @@ ${bold('대화')} (하네스 본체로 직접 일하기)
   iris chat --image <이미지 파일>... "이 화면에서 뭐가 잘못됐어?"     이미지를 붙여 보내기(대화 중에는 /image <파일>)
   iris chat --file <파일>... "이 녹음 내용 정리해 줘"               오디오 · 영상 · 문서 붙이기(대화 중에는 /file <파일>). 모델에는 파일 위치가 전달된다
   iris session list [--all] | show <id> | stop <id> | rm <id>
+  iris session export <id> [--format md|html] [--from <메시지 번호>] [--to <메시지 번호>] [--out <파일>]   대화를 .md · .html로(번호는 show의 #)
 
 ${bold('구성')}
   iris account add --name <이름> --runner native --provider anthropic|openai [--base-url <주소>] [--key-env <환경 변수 이름>]
@@ -847,7 +849,7 @@ function sessionCmd(db: Db, a: Args): void {
           continue;
         }
         for (const b of m.content as Row[]) {
-          if (b.type === 'text') console.log(`\n${m.role === 'user' ? c('36', m.kind === 'summary' ? '› (요약)' : '›') : c('32', '●')} ${b.text}`);
+          if (b.type === 'text') console.log(`\n${m.role === 'user' ? c('36', m.kind === 'summary' ? '› (요약)' : '›') : c('32', '●')} ${dim(`#${m.id}`)} ${b.text}`);
           else if (b.type === 'tool_use') console.log(dim(`  ⏺ ${b.name} ${clip(JSON.stringify(b.input), 120)}`));
           else if (b.type === 'tool_result') console.log(dim(`  ${b.is_error ? c('31', '✗') : '✓'} ${clip(String(b.content), 140)}`));
         }
@@ -861,8 +863,29 @@ function sessionCmd(db: Db, a: Args): void {
     return out(a, { stopped: n }, () => console.log(n ? '멈췄습니다.' : '실행 중인 요청이 없습니다.'));
   }
   if (sub === 'rm') {
-    deleteSession(db, ref, ACTOR);
-    return out(a, { ok: true }, () => console.log('세션을 지웠습니다.'));
+    const r = deleteSession(db, ref, ACTOR);
+    return out(a, r, () => console.log(`대화를 지웠습니다${r.open_inbox ? ` · 처리하지 않은 확인 요청 ${r.open_inbox}건도 함께 지움` : ''}${r.todos_unlinked ? ` · 할 일 ${r.todos_unlinked}건은 남김(대화 연결만 풂)` : ''}.`));
+  }
+  if (sub === 'export') {
+    const file = str(a, 'out');
+    const format = str(a, 'format') ?? (file && /\.html?$/i.test(file) ? 'html' : 'md');
+    if (format !== 'md' && format !== 'html') throw new IrisError('bad_args', '--format은 md 또는 html입니다.');
+    const msgNo = (k: string) => {
+      const v = str(a, k);
+      if (v === undefined) return null;
+      if (!/^\d+$/.test(v)) throw new IrisError('bad_args', `--${k}에는 메시지 번호(iris session show의 #)를 주세요.`);
+      return Number(v);
+    };
+    const d = sessionDetail(db, ref);
+    let r: ReturnType<typeof exportTranscript>;
+    try {
+      r = exportTranscript({ id: d.id, title: d.title, profile: d.profile?.name ?? null, project: d.project?.name ?? null }, transcriptEntries(d.messages, d.state?.carry), { format, from: msgNo('from'), to: msgNo('to'), now: Date.now() });
+    } catch (e) {
+      throw new IrisError('bad_args', (e as Error).message);
+    }
+    if (!file) return void process.stdout.write(r.content);
+    writeFileSync(file, r.content);
+    return out(a, { file, count: r.count, format }, () => console.log(`내보냈습니다: ${file} (메시지 ${r.count}개)`));
   }
   throw new IrisError('bad_args', `모르는 명령: session ${sub}`);
 }

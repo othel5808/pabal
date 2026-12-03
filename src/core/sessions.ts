@@ -4,7 +4,8 @@ import { IrisError, newId, now, parseJson } from './util.ts';
 import { emit } from './events.ts';
 import { inflateInbox } from './tasks.ts';
 import { CHAT_RUNNERS, resolveRef } from './config.ts';
-import { MAX_FILES_PER_TURN, MAX_IMAGES_PER_TURN, findMediaRefs, kindOf, mediaKindOf, type Attachment, type MediaRef } from './attachments.ts';
+import { rmSync } from 'node:fs';
+import { MAX_FILES_PER_TURN, MAX_IMAGES_PER_TURN, findMediaRefs, kindOf, mediaKindOf, uploadsDir, type Attachment, type MediaRef } from './attachments.ts';
 
 export type SessionKind = 'chat' | 'task' | 'review' | 'sub';
 export type SessionStatus = 'idle' | 'running' | 'waiting_approval' | 'waiting_account' | 'error';
@@ -57,7 +58,8 @@ export function listSessions(db: Db, opts: { kind?: string; limit?: number } = {
     .all(
       `SELECT s.id, s.title, s.kind, s.status, s.status_reason, s.permission_mode, s.model, s.cwd, s.project_id, s.profile_id, s.task_id, s.parent_id,
               s.input_tokens, s.output_tokens, s.created_at, s.updated_at, p.name AS project_name, pr.name AS profile_name,
-              (SELECT count(*) FROM inbox i WHERE i.session_id = s.id AND i.status = 'pending') AS pending_inbox
+              (SELECT count(*) FROM inbox i WHERE i.session_id = s.id AND i.status = 'pending') AS pending_inbox,
+              (SELECT count(*) FROM todos t WHERE t.session_id = s.id) AS todos
        FROM sessions s LEFT JOIN projects p ON p.id = s.project_id JOIN profiles pr ON pr.id = s.profile_id
        ${opts.kind ? 'WHERE s.kind = ?' : ''} ORDER BY s.updated_at DESC LIMIT ?`,
       ...(opts.kind ? [opts.kind] : []), opts.limit ?? 100,
@@ -75,21 +77,76 @@ export function patchSession(db: Db, id: string, set: Row): void {
   db.run(`UPDATE sessions SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`, ...keys.map((k) => (k === 'state' ? JSON.stringify(set[k]) : set[k])), now(), id);
 }
 
-export function deleteSession(db: Db, id: string, actor: string): void {
+export const DELETE_BUSY_MESSAGE = '실행 중인 대화는 지울 수 없습니다 — 먼저 실행을 멈추세요.';
+
+/** 그 대화와 parent_id로 이어진 하위 대화(하위 에이전트 · 검토) 전체의 id. */
+function sessionTree(db: Db, id: string): string[] {
+  return db.all('WITH RECURSIVE f(id) AS (SELECT ? UNION SELECT s.id FROM sessions s JOIN f ON s.parent_id = f.id) SELECT id FROM f', id).map((r) => String(r.id));
+}
+
+export interface DeleteResult { ok: true; open_inbox: number; todos_unlinked: number }
+
+/**
+ * 대화 삭제(R18-2). 끝나지 않은 요청(대기 · 실행 · 계정 대기 · 승인 대기)이 그 대화나 하위 대화에 있으면 409 — 대신 멈추지 않는다.
+ * 지우는 것(한 트랜잭션, 검사도 그 안): 대화와 하위 대화의 행, 메시지 · 턴 · 도구 기록 · 교훈 적용 기록 · 메신저 채널 연결 · 넘긴 일(외래 키로 함께),
+ * 확인함 항목(처리 여부와 무관 — 지운 미처리 수를 돌려준다). 할 일은 남기고 대화 연결만 푼다.
+ * 남기는 것: 활동 기록(events) · 호출 기록(model_calls) · 작업 일지 · 교훈 · 증거 · 프로젝트와 그 폴더.
+ * 첨부 폴더(앱 홈/uploads/<대화>)는 트랜잭션 뒤에 지운다. 실패해도 삭제는 성공이고 기록 한 줄을 남긴다.
+ */
+export function deleteSession(db: Db, id: string, actor: string): DeleteResult {
   const s = getSession(db, id);
-  if (s.status === 'running') throw new IrisError('bad_state', '실행 중인 세션은 지울 수 없습니다. 먼저 멈추세요.', 409);
-  // 이 세션이 돌려 둔 백그라운드 프로세스도 같이 멈춘다.
-  for (const p of db.all("SELECT id, pid FROM procs WHERE session_id = ? AND status = 'running'", id)) {
+  let procs: Row[] = [];
+  let ids: string[] = [];
+  const r = db.tx((): DeleteResult => {
+    ids = sessionTree(db, id);
+    const marks = ids.map(() => '?').join(',');
+    const busy = db.get(
+      `SELECT 1 FROM turns WHERE session_id IN (${marks}) AND status IN ('queued','running','waiting')
+       UNION ALL SELECT 1 FROM sessions WHERE id IN (${marks}) AND status IN ('running','waiting_approval')`,
+      ...ids, ...ids,
+    );
+    if (busy) throw new IrisError('busy', DELETE_BUSY_MESSAGE, 409);
+    const n = (sql: string) => db.get<{ n: number }>(sql, ...ids)!.n;
+    const counts = {
+      turns: n(`SELECT count(*) AS n FROM turns WHERE session_id IN (${marks})`),
+      messages: n(`SELECT count(*) AS n FROM messages WHERE session_id IN (${marks})`),
+      open_inbox: n(`SELECT count(*) AS n FROM inbox WHERE session_id IN (${marks}) AND status = 'pending'`),
+      todos_unlinked: n(`SELECT count(*) AS n FROM todos WHERE session_id IN (${marks})`),
+    };
+    procs = db.all(`SELECT id, pid FROM procs WHERE session_id IN (${marks}) AND status = 'running'`, ...ids);
+    db.run(`DELETE FROM inbox WHERE session_id IN (${marks})`, ...ids);
+    db.run(`UPDATE todos SET session_id = NULL WHERE session_id IN (${marks})`, ...ids);
+    db.run('DELETE FROM sessions WHERE id = ?', id);
+    emit(db, { type: 'session.deleted', actor, project_id: s.project_id, message: `대화 삭제: 요청 ${counts.turns}건 · 메시지 ${counts.messages}개 · 미처리 확인 ${counts.open_inbox}건`, data: { session_id: id, title: s.title, ...counts, children: ids.length - 1 } });
+    return { ok: true, open_inbox: counts.open_inbox, todos_unlinked: counts.todos_unlinked };
+  });
+  // 이 대화가 돌려 둔 백그라운드 프로세스도 멈춘다(행은 외래 키로 대화 연결이 풀린 채 남는다).
+  for (const p of procs) {
     try {
       if (p.pid) process.kill(-p.pid, 'SIGTERM');
     } catch {}
     db.run("UPDATE procs SET status = 'stopped', ended_at = ? WHERE id = ?", now(), p.id);
   }
-  db.tx(() => {
-    db.run("UPDATE inbox SET status='resolved', resolution='session_deleted', resolved_by=?, resolved_at=? WHERE session_id=? AND status='pending'", actor, now(), id);
-    db.run('DELETE FROM sessions WHERE id = ?', id);
-    emit(db, { type: 'session.deleted', actor, project_id: s.project_id, message: `세션 삭제: ${s.title}`, data: { session_id: id } });
-  });
+  const left: string[] = [];
+  for (const sid of ids) {
+    try {
+      rmSync(uploadsDir(db.home, sid), { recursive: true, force: true });
+    } catch (e) {
+      left.push(`${sid}: ${(e as NodeJS.ErrnoException).code ?? 'error'}`);
+    }
+  }
+  if (left.length) emit(db, { type: 'session.files_left', actor, project_id: s.project_id, message: `지운 대화의 첨부 파일을 지우지 못함(${left.length}곳) — 앱 홈의 uploads 폴더에 남아 있습니다`, data: { session_id: id, failed: left } });
+  return r;
+}
+
+/** 이름 바꾸기(R18-4): 앞뒤 공백을 빼고 120자로 자른 값이 지금과 다를 때만 바꾸고 기록 한 건을 남긴다. 빈 값은 바꾸지 않는다. 바뀌었는지 돌려준다. */
+export function renameSession(db: Db, id: string, title: string, actor: string): boolean {
+  const s = getSession(db, id);
+  const to = title.trim().slice(0, 120);
+  if (!to || to === s.title) return false;
+  patchSession(db, id, { title: to });
+  emit(db, { type: 'session.renamed', actor, project_id: s.project_id, message: `대화 이름 바꿈 (${to.length}자)`, data: { session_id: id, from: s.title, to } });
+  return true;
 }
 
 // ───────────────────────── 메시지 ─────────────────────────

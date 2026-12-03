@@ -22,6 +22,7 @@ import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, go, useData, type Row} from '../api';
 import {Block, FormDialog, Mono, Page, STAGE, STATUS, StatusBadge, Time, fmtClock, short, Pick} from '../ui';
+import {CopyMenu} from '../copy';
 import {InboxActions, Prose, Resolved} from './Inbox';
 
 const stripFake = (s: string) => (s ?? '').replace(/<fake>[\s\S]*?<\/fake>/g, '(fake 실행기 대본)').trim();
@@ -462,7 +463,7 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
       )}
 
       {task.result && (
-        <Block title="작업자 보고" hint="작업자의 자기보고입니다. 완료 판정에는 쓰이지 않습니다 — 근거는 ‘증거’ 탭을 보세요.">
+        <Block title="작업자 보고" hint="작업자의 자기보고입니다. 완료 판정에는 쓰이지 않습니다 — 근거는 ‘증거’ 탭을 보세요." actions={<CopyMenu source={task.result} label="보고 복사" />}>
           <Prose text={task.result} />
         </Block>
       )}

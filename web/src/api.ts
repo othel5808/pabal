@@ -187,11 +187,13 @@ export interface Data<T> {
   data: T | undefined;
   error: string | null;
   reload: () => void;
+  /** 서버가 그 대상을 거절했다(지워졌거나 없음 — 401을 뺀 4xx). 연결 실패 · 5xx와 구분한다. */
+  isMissing?: boolean;
 }
 
 /** GET 결과를 들고 있다가, 서버 이벤트가 오거나 30초가 지나면 다시 읽는다. path가 null이면 읽지 않는다. */
 export function useData<T = Row>(path: string | null): Data<T> {
-  const [state, setState] = useState<{path: string | null; data: T | undefined; error: string | null}>({path, data: undefined, error: null});
+  const [state, setState] = useState<{path: string | null; data: T | undefined; error: string | null; isMissing?: boolean}>({path, data: undefined, error: null});
   const tick = useTick();
   const [manual, setManual] = useState(0);
   const seq = useRef(0);
@@ -200,7 +202,7 @@ export function useData<T = Row>(path: string | null): Data<T> {
     const mine = ++seq.current;
     api<T>('GET', path).then(
       data => mine === seq.current && setState({path, data, error: null}),
-      (e: Error) => mine === seq.current && setState(prev => ({path, data: prev.path === path ? prev.data : undefined, error: e.message})),
+      (e: Error) => mine === seq.current && setState(prev => ({path, data: prev.path === path ? prev.data : undefined, error: e.message, isMissing: e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 401})),
     );
   }, [path, tick, manual]);
   useEffect(() => {
@@ -208,7 +210,7 @@ export function useData<T = Row>(path: string | null): Data<T> {
     return () => clearInterval(t);
   }, []);
   const reload = useCallback(() => setManual(m => m + 1), []);
-  return {data: state.path === path ? state.data : undefined, error: state.error, reload};
+  return {data: state.path === path ? state.data : undefined, error: state.error, reload, isMissing: state.path === path && Boolean(state.isMissing)};
 }
 
 // ── 주소(해시) 라우팅 ──
@@ -322,6 +324,17 @@ export function rememberChat(id: string): void {
   } catch {
     // 저장소를 못 쓰는 브라우저에서는 기억하지 않는다
   }
+}
+
+/** 지운 대화를 이 브라우저의 기억(마지막 대화 · 마지막 보드)에서 뺀다. */
+export function forgetSession(id: string): void {
+  try {
+    if (localStorage.getItem(CHAT_KEY) === id) localStorage.removeItem(CHAT_KEY);
+  } catch {
+    // 저장소를 못 쓰는 브라우저
+  }
+  const board = lastBoard();
+  if (board.includes(id)) rememberBoard(board.filter(x => x !== id));
 }
 
 export function addToBoard(id: string, max = 9): string {

@@ -300,7 +300,8 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     const n = continueSession(db, params[0]!, { project: body.project === undefined ? undefined : body.project === null ? null : String(body.project), profile: typeof body.profile === 'string' && body.profile ? body.profile : undefined }, ACTOR);
     return { ...n, settings: settingsState(db, n.id) };
   });
-  route('DELETE', '/api/sessions/:id', ({ params }) => (ss.deleteSession(db, params[0]!, ACTOR), { ok: true }));
+  // 대화 삭제(R18-2): 끝나지 않은 요청이 있으면 409. 지운 미처리 확인 요청 수 · 연결을 푼 할 일 수를 돌려준다.
+  route('DELETE', '/api/sessions/:id', ({ params }) => ss.deleteSession(db, params[0]!, ACTOR));
   // ── 스킬 ──
   route('GET', '/api/skills', ({ query }) => {
     const project = query.get('project') ? cfg.resolveRef(db, 'projects', query.get('project')!, '프로젝트') : null;
@@ -714,6 +715,11 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
       out.destroy();
       rmSync(tmp, { force: true });
       throw e;
+    }
+    // 본문을 받는 동안 대화가 지워졌으면 받지 않는다(검사와 파일 옮기기는 한 차례 안에서 끝난다 — 사이에 삭제가 끼지 않는다).
+    if (!db.get('SELECT 1 FROM sessions WHERE id = ?', s.id)) {
+      rmSync(tmp, { force: true });
+      throw new IrisError('not_found', '대화를 찾을 수 없습니다 — 올리는 동안 지워졌습니다.', 404);
     }
     return toFileMeta(adoptUpload(db.home, s.id, tmp, hash.digest('hex'), (url.searchParams.get('name') ?? '').slice(0, 200)));
   }

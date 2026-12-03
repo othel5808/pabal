@@ -4,7 +4,7 @@ import type { Db, Row } from './db.ts';
 import { IrisError, now } from './util.ts';
 import { emit } from './events.ts';
 import { CHAT_RUNNERS, CHAT_RUNNERS_SQL, PERMISSION_MODES, resolveRef } from './config.ts';
-import { addMessage, createSession, getSession, patchSession } from './sessions.ts';
+import { addMessage, createSession, getSession, patchSession, renameSession } from './sessions.ts';
 import { turnActive, writeSettingRecord, type SettingApplied, type SettingChange } from './turn-boundary.ts';
 import { buildCarry, carryPrefix } from './session-carry.ts';
 
@@ -133,7 +133,7 @@ export function changeSessionSettings(db: Db, id: string, patch: SettingsPatch, 
       if (b) throw blockedError(b);
     }
 
-    if (typeof patch.title === 'string' && patch.title.trim()) patchSession(db, id, { title: patch.title.trim().slice(0, 120) });
+    if (typeof patch.title === 'string') renameSession(db, id, patch.title, actor);
 
     if (projectMoves) {
       const cur = getSession(db, id);

@@ -22,16 +22,21 @@ import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/Segment
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Text} from '@astryxdesign/core/Text';
+import {TextInput} from '@astryxdesign/core/TextInput';
 import {Thumbnail} from '@astryxdesign/core/Thumbnail';
 import {Token} from '@astryxdesign/core/Token';
-import {DocumentIcon, FilmIcon, MusicalNoteIcon, PaperClipIcon, Squares2X2Icon, XMarkIcon} from '@heroicons/react/24/outline';
-import {BOARD_MAX, addToBoard, api, boardPath, fmtBytes, go, hasFiles, hasItem, lastBoard, lastChat, parseBoard, readItem, rememberChat, startItemDrag, uploadFile, useData, type Row, type Uploaded} from '../api';
+import {ArrowDownTrayIcon, DocumentIcon, FilmIcon, MusicalNoteIcon, PaperClipIcon, Squares2X2Icon, XMarkIcon} from '@heroicons/react/24/outline';
+import {BOARD_MAX, addToBoard, api, boardPath, fmtBytes, forgetSession, go, hasFiles, hasItem, lastBoard, lastChat, parseBoard, readItem, rememberChat, replaceRoute, startItemDrag, uploadFile, useData, type Row, type Uploaded} from '../api';
 import {Pick, Time, type PickOption} from '../ui';
 import {InboxActions, Prose} from './Inbox';
+import {CopyMenu, CopyableMarkdown, ExportDialog} from '../copy';
+import {DeleteDialog, RenameDialog, SessionRowMenu} from '../sessionMenu';
+import {afterDelete, filterSessions, noMatchText, shownTitle} from '../sessionList';
 import {settingLine} from '../settingLine';
 import {PROCESS_NOTE} from '../chatSettings';
 import {NO_PROFILE_TEXT, createBody, createFailure, draftInput, draftView, newDraft, retryTarget, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
-import {ADD_PROJECT, NO_PROJECT, handoverView, inputAction, profileOptions, projectOptions, resultText, settingsView, stripCarry, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SettingsState} from '../chatSettings';
+import {RELAY_HEADS, splitUserText} from '../../../src/core/transcript-export.ts';
+import {ADD_PROJECT, NO_PROJECT, handoverView, inputAction, profileOptions, projectOptions, resultText, settingsView, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SettingsState} from '../chatSettings';
 
 export const MODES: Record<string, {label: string; description: string}> = {
   plan: {label: '계획', description: '읽기만 한다. 바꾸려는 내용을 계획으로 설명한다.'},
@@ -185,22 +190,11 @@ function Files({sid, files}: {sid: string; files: Row[] | undefined}) {
   );
 }
 
-/** 사용자 메시지에서 하네스가 붙인 부분(환경 · 안내 · 첨부 설명 · 이어 온 대화의 첫 요청에 붙인 발췌)을 뗀다. */
+/** 사용자 메시지에서 하네스가 붙인 부분(환경 · 안내 · 첨부 설명 · 이어 온 대화의 첫 요청에 붙인 발췌)을 뗀다. 내보내기와 같은 규칙이다. */
 function userText(blocks: Row[], carry?: {first: boolean; carry: Row | null | undefined}): {text: string; hint: string | undefined} {
-  const raw = stripCarry(blocks.filter(b => b.type === 'text').map(b => b.text).join('\n').replace(/^<환경>[\s\S]*?<\/환경>\s*/, ''), carry?.carry, carry?.first ?? false);
-  const hint = /<하네스 안내>\n?([\s\S]*?)\n?<\/하네스 안내>/.exec(raw)?.[1];
-  const text = raw
-    .replace(/\s*<하네스 안내>[\s\S]*?<\/하네스 안내>\s*/, '')
-    .replace(/\s*<첨부 파일>[\s\S]*?<\/첨부 파일>/g, '')
-    .replace(/\s*<첨부 내용 [^>]*>[\s\S]*?<\/첨부 내용>/g, '');
-  return {text, hint};
+  return splitUserText(blocks.filter(b => b.type === 'text').map(b => b.text).join('\n'), carry?.carry ?? null, carry?.first ?? false);
 }
 
-const AGENT_ORIGIN: [RegExp, string][] = [
-  [/^【다른 대화의 에이전트가 넘긴 요청/, '다른 대화에서 넘어온 요청 — 사용자의 말이 아님'],
-  [/^【넘긴 일의 보고/, '넘긴 일의 보고 — 사용자의 말이 아님'],
-  [/^【AI 비서의 편지/, '비서의 편지 — 사용자의 말이 아님'],
-];
 const HANDOFF: Record<string, string> = {open: '진행 중', done: '완료', failed: '실패', cancelled: '멈춤'};
 
 export const TODO: Record<string, string> = {pending: '남음', doing: '하는 중', done: '끝', blocked: '막힘'};
@@ -274,7 +268,7 @@ export function Transcript({detail, live}: {detail: Row; live: string}) {
               </Banner>
             );
           // 다른 대화의 에이전트나 우편함에서 온 요청은 사용자의 말과 다르게 보여 준다.
-          const origin = AGENT_ORIGIN.find(([re]) => re.test(text));
+          const origin = RELAY_HEADS.find(([re]) => re.test(text));
           if (origin)
             return (
               <VStack key={m.id} gap={1}>
@@ -310,6 +304,7 @@ export function Transcript({detail, live}: {detail: Row; live: string}) {
               <Card variant="muted" maxWidth="80%" padding={3}>
                 <Prose text={text} />
               </Card>
+              <CopyMenu source={text} label="요청 복사" />
               {m.meta?.steer && (
                 <Text type="supporting" color="secondary">
                   진행 중에 보탠 말 — 하던 일에 바로 반영됨
@@ -318,13 +313,13 @@ export function Transcript({detail, live}: {detail: Row; live: string}) {
             </VStack>
           );
         }
+        // 답의 원문(글 블록). 복사는 화면에 그려진 모양이 아니라 이 원문에서 만든다.
+        const answer = blocks.filter(b => b.type === 'text' && b.text).map(b => String(b.text)).join('\n\n');
         return (
           <VStack key={m.id} gap={2}>
             {blocks.map((b, i) =>
               b.type === 'text' && b.text ? (
-                <Markdown key={i} contentWidth="100%" headingLevelStart={3}>
-                  {b.text}
-                </Markdown>
+                <CopyableMarkdown key={i} text={String(b.text)} />
               ) : b.type === 'tool_use' ? (
                 <ToolCall key={i} use={b} result={results.get(b.id)} />
               ) : b.type === 'thinking' && b.thinking ? (
@@ -335,6 +330,7 @@ export function Transcript({detail, live}: {detail: Row; live: string}) {
             )}
             <MediaList sid={detail.id} media={m.media} />
             {m.meta?.stop === 'refusal' && <Badge variant="warning" label="모델이 요청을 거절함" />}
+            {answer.trim() && <CopyMenu source={answer} label="답 복사" />}
           </VStack>
         );
       })}
@@ -549,8 +545,12 @@ export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, 
 
 export const isBusy = (d: Row): boolean => d.status === 'running' || d.status === 'waiting_approval' || d.turns.some((t: Row) => t.status === 'queued' || t.status === 'running');
 
-function Conversation({id, onNew}: {id: string; onNew: (project: string | null) => void}) {
+function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: string | null) => void; onMissing: () => void}) {
   const detail = useData<Row>(`/api/sessions/${id}`);
+  useEffect(() => {
+    if (detail.isMissing) onMissing();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail.isMissing]);
   const projects = useData<Row[]>('/api/projects');
   const profiles = useData<Row[]>('/api/profiles');
   const [draft, setDraft] = useState('');
@@ -558,6 +558,7 @@ function Conversation({id, onNew}: {id: string; onNew: (project: string | null) 
   const [error, setError] = useState<string | null>(null);
   // 설정 줄 · /명령의 결과 한 줄(오류는 error로).
   const [notice, setNotice] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
   const [files, setFilesState] = useState<Uploaded[]>([]);
   const [uploading, setUploading] = useState(0);
   // 올리기는 하나씩 끝난다. 한도는 "지금까지 붙은 것"으로 봐야 하므로 최신 목록을 따로 든다.
@@ -727,7 +728,9 @@ function Conversation({id, onNew}: {id: string; onNew: (project: string | null) 
                 {st.label}
               </Text>
             </HStack>
+            <IconButton label="대화 내보내기" tooltip="대화 전체나 고른 범위를 .md · .html 파일로" variant="ghost" icon={<Icon icon={ArrowDownTrayIcon} size="sm" />} onClick={() => setExporting(true)} />
             <IconButton label="보드에 올리기" tooltip="다른 대화와 나란히 보기 (목록의 대화를 이 화면 가운데로 끌어다 놓아도 됩니다)" variant="ghost" icon={<Icon icon={Squares2X2Icon} size="sm" />} onClick={() => go(`board/${addToBoard(id)}`)} />
+            {exporting && <ExportDialog detail={d} isOpen onClose={() => setExporting(false)} />}
           </HStack>
         </LayoutHeader>
       }
@@ -1078,11 +1081,11 @@ export type ChatView = 'single' | 'board';
 const LIST_HELP: Record<ChatView, string> = {
   single:
     '대화를 누르면 엽니다. 대화를 가운데로 끌어다 놓으면 지금 대화와 나란히 대화 보드에 올라갑니다. 프로젝트를 누르면 그 프로젝트에서 새 대화를 시작하고, 가운데로 끌어다 놓으면 그 프로젝트의 새 대화 초안을 나란히 올립니다. ' +
-    '위에서 ‘대화 보드’를 고르면 여러 대화를 한 화면에서 봅니다.',
+    '위에서 ‘대화 보드’를 고르면 여러 대화를 한 화면에서 봅니다. 찾기 칸에 글자를 넣으면 제목에 그 글자가 든 대화만 보이고, 줄 끝의 ‘더 보기’로 이름을 바꾸거나 지웁니다.',
   board:
     '대화를 누르거나 보드로 끌어다 놓으면 창으로 올라갑니다. 프로젝트를 누르거나 끌어다 놓으면 그 프로젝트의 새 대화 초안이 창으로 올라가고, 첫 메시지를 보낼 때 대화가 만들어집니다. ' +
     `창은 ${BOARD_MAX}개까지 올릴 수 있고, 주소를 복사하면 같은 보드가 열립니다. 창 머리의 단추로 한 창을 크게 보거나, 한 대화 보기로 열거나, 보드에서 내립니다. ` +
-    '보드의 창에서는 글만 보냅니다. 파일 첨부는 한 대화 보기에서 합니다.',
+    '보드의 창에서는 글만 보냅니다. 파일 첨부는 한 대화 보기에서 합니다. 찾기 칸으로 제목을 거르고, 줄 끝의 ‘더 보기’로 이름을 바꾸거나 지웁니다.',
 };
 
 /** 보기를 바꾼다. 보드로 갈 때는 이 브라우저의 마지막 보드(없으면 지금 대화 하나), 한 대화로 갈 때는 마지막으로 본 대화(없으면 보드의 첫 창). */
@@ -1109,10 +1112,20 @@ interface SessionListProps {
   onProject: (id: string) => void;
   /** 보드에서 대화 줄을 눌렀을 때. 한 대화 보기에서는 줄이 그 대화의 주소로 가는 링크다. */
   onSession?: (id: string) => void;
+  /** 이름을 바꾸거나 지운 뒤 목록을 다시 읽는다. */
+  onChanged: () => void;
+  /** 대화를 지웠다(서버가 성공으로 답한 뒤). 열려 있던 대화 · 보드의 창을 정리한다. */
+  onDeleted: (id: string) => void;
 }
 
-export function SessionList({view, sessions, projects, isLoaded, selected, onSwitch, onNew, onProject, onSession}: SessionListProps) {
+export function SessionList({view, sessions, projects, isLoaded, selected, onSwitch, onNew, onProject, onSession, onChanged, onDeleted}: SessionListProps) {
   const board = view === 'board';
+  // 이름으로 찾기: 화면이 가진 목록을 거르기만 한다(선택 · 보드의 창 · 주소는 그대로).
+  const [query, setQuery] = useState('');
+  const [renaming, setRenaming] = useState<Row | null>(null);
+  const [deleting, setDeleting] = useState<Row | null>(null);
+  const [result, setResult] = useState<{text: string; isError: boolean} | null>(null);
+  const shown = filterSessions(sessions, query);
   return (
     <VStack gap={3}>
       <HStack gap={1} vAlign="center">
@@ -1142,19 +1155,40 @@ export function SessionList({view, sessions, projects, isLoaded, selected, onSwi
             {board ? '대화 — 누르면 보드에 올립니다' : '대화 — 누르면 엽니다'}
           </Text>
         )}
+        {sessions.length > 0 && <TextInput type="search" label="대화 찾기" placeholder="대화 찾기" isLabelHidden size="sm" value={query} onChange={setQuery} hasClear />}
+        {result && <Banner status={result.isError ? 'error' : 'success'} title={result.text} isDismissable onDismiss={() => setResult(null)} />}
         <List density="compact">
-          {sessions.map(s => {
+          {shown.map(s => {
             const on = selected.includes(s.id);
             return (
               <ListItem
                 key={s.id}
-                label={s.title}
+                label={shownTitle(s)}
                 description={`${board && on ? '보드에 있음 · ' : ''}${s.profile_name}${s.project_name ? ` · ${s.project_name}` : ''}`}
                 isSelected={on}
                 {...(board ? {onClick: () => onSession?.(s.id)} : {href: `#/chat/${s.id}`})}
                 draggable
-                onDragStart={(e: React.DragEvent) => startItemDrag(e, {type: 'session', id: s.id})}
-                endContent={s.pending_inbox ? <Badge variant="purple" label="확인" /> : s.status !== 'idle' ? <StatusDot variant={STATUS[s.status]?.dot ?? 'neutral'} label={STATUS[s.status]?.label ?? s.status} isPulsing={s.status === 'running'} /> : <Time ms={s.updated_at} />}
+                onDragStart={(e: React.DragEvent) => {
+                  // "더 보기" 단추에서 시작한 끌기는 대화 끌기가 아니다.
+                  if ((e.target as HTMLElement).closest?.('[aria-haspopup]')) return e.preventDefault();
+                  startItemDrag(e, {type: 'session', id: s.id});
+                }}
+                endContent={
+                  <HStack gap={1} vAlign="center">
+                    {s.pending_inbox ? <Badge variant="purple" label="확인" /> : s.status !== 'idle' ? <StatusDot variant={STATUS[s.status]?.dot ?? 'neutral'} label={STATUS[s.status]?.label ?? s.status} isPulsing={s.status === 'running'} /> : <Time ms={s.updated_at} />}
+                    <SessionRowMenu
+                      s={s}
+                      onRename={() => {
+                        setResult(null);
+                        setRenaming(s);
+                      }}
+                      onDelete={() => {
+                        setResult(null);
+                        setDeleting(s);
+                      }}
+                    />
+                  </HStack>
+                }
               />
             );
           })}
@@ -1164,7 +1198,25 @@ export function SessionList({view, sessions, projects, isLoaded, selected, onSwi
             아직 대화가 없습니다.
           </Text>
         )}
+        {sessions.length > 0 && shown.length === 0 && (
+          <Text type="supporting" color="secondary">
+            {noMatchText(query)}
+          </Text>
+        )}
       </VStack>
+      {renaming && <RenameDialog s={renaming} onClose={() => setRenaming(null)} onDone={onChanged} />}
+      {deleting && (
+        <DeleteDialog
+          s={deleting}
+          onClose={() => setDeleting(null)}
+          onDeleted={id => {
+            setResult({text: '대화를 지웠습니다', isError: false});
+            onDeleted(id);
+            onChanged();
+          }}
+          onFailed={message => setResult({text: message, isError: true})}
+        />
+      )}
     </VStack>
   );
 }
@@ -1192,6 +1244,11 @@ export function ChatPage({sessionId}: {sessionId: string | null}) {
   const [seed, setSeed] = useState<{project: string | null; n: number}>({project: null, n: 0});
   const isDraft = sessionId === DRAFT_ID;
   const list = sessions.data ?? [];
+  // 열려 있던 대화를 열 수 없게 됐다(다른 곳에서 지움). 다른 대화를 열면 지운다.
+  const [missing, setMissing] = useState(false);
+  useEffect(() => {
+    if (sessionId) setMissing(false);
+  }, [sessionId]);
   // 좁은 화면에서는 목록과 대화를 나란히 두지 않는다: 대화(초안)를 열면 대화만, 아니면 목록만(옆 메뉴의 "대화"로 목록에 돌아온다).
   const narrow = useNarrow();
   useEffect(() => {
@@ -1211,6 +1268,13 @@ export function ChatPage({sessionId}: {sessionId: string | null}) {
       onSwitch={to => switchView(to, {current: isDraft ? null : sessionId, sessions: list})}
       onNew={() => startDraft(null)}
       onProject={id => startDraft(id)}
+      onChanged={sessions.reload}
+      onDeleted={id => {
+        // 이 기기의 기억에서 빼고, 지운 대화를 열고 있었으면 대화 없음 화면으로(기록 칸은 늘리지 않는다).
+        forgetSession(id);
+        const r = afterDelete({view: 'single', open: isDraft ? null : sessionId, board: []}, id);
+        if (r.route) replaceRoute(r.route);
+      }}
     />
   );
   if (narrow && !sessionId) return <Layout height="fill" content={<LayoutContent padding={2}>{lists}</LayoutContent>} />;
@@ -1228,7 +1292,17 @@ export function ChatPage({sessionId}: {sessionId: string | null}) {
         isDraft ? (
           <DraftConversation key={seed.n} project={seed.project} />
         ) : sessionId ? (
-          <Conversation key={sessionId} id={sessionId} onNew={startDraft} />
+          <Conversation
+            key={sessionId}
+            id={sessionId}
+            onNew={startDraft}
+            onMissing={() => {
+              // 다른 기기 · 탭에서 지웠거나 없는 대화: 말없이 다른 대화를 열지 않고, 알린 뒤 대화 없음 화면으로.
+              forgetSession(sessionId);
+              setMissing(true);
+              replaceRoute('chat');
+            }}
+          />
         ) : (
           <LayoutContent>
             <EmptyState
@@ -1241,6 +1315,7 @@ export function ChatPage({sessionId}: {sessionId: string | null}) {
                 </>
               }
             />
+            {missing && <Banner status="warning" title="열려 있던 대화를 열 수 없습니다" description="다른 곳에서 지웠거나 없는 대화입니다." isDismissable onDismiss={() => setMissing(false)} />}
             {(sessions.error || projects.error) && <Banner status="error" title={sessions.error ?? projects.error ?? ''} />}
           </LayoutContent>
         )
