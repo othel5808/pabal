@@ -308,7 +308,7 @@ function LoginDialog({conn, onClose}: {conn: Row; onClose: () => void}) {
           <VStack gap={2}>
             <Text wordBreak="break-word">{login.error}</Text>
             <HStack gap={2} wrap="wrap">
-              <Button size="sm" variant="primary" label="이 계정으로 계속" isLoading={busy} onClick={() => confirm(true)} />
+              <Button size="sm" variant="primary" label="이 계정으로 계속(아이디를 바꿈)" isLoading={busy} onClick={() => confirm(true)} />
               <Button size="sm" variant="secondary" label="그만두기(저장하지 않음)" isDisabled={busy} onClick={() => confirm(false)} />
             </HStack>
           </VStack>

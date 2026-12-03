@@ -42,6 +42,8 @@ export class FakeOAuthServer {
   failNext: { status: number; times: number } | null = null;
   /** 갱신 응답을 늦춘다(ms) — 동시 요청 시험. */
   refreshDelayMs = 0;
+  /** 코드 교환 응답을 늦춘다(ms) — 교환 중 로그아웃 · 새 로그인 시험. */
+  exchangeDelayMs = 0;
   private server: Server | null = null;
   port = 0;
 
@@ -160,24 +162,25 @@ export class FakeOAuthServer {
         this.failNext.times--;
         return { status: this.failNext.status, headers: { 'content-type': 'text/plain' }, body: 'busy' };
       }
-      if (p.get('client_id') !== this.clientId || p.get('client_secret') !== this.clientSecret) return this.json(401, { error: 'invalid_client', error_description: 'The OAuth client was not found.' });
+      if (p.get('client_id') !== this.clientId || p.get('client_secret') !== this.clientSecret) return this.json(401, { error: 'invalid_client', error_description: `The OAuth client was not found (${p.get('client_secret')} ${p.get('code') ?? p.get('refresh_token')}).` });
       const grant = p.get('grant_type');
       if (grant === 'authorization_code') {
         this.counts.exchange++;
+        if (this.exchangeDelayMs) await new Promise((r) => setTimeout(r, this.exchangeDelayMs));
         const c = this.codes.get(p.get('code') ?? '');
-        if (!c || c.used) return this.json(400, { error: 'invalid_grant', error_description: 'Malformed auth code.' });
+        if (!c || c.used) return this.json(400, { error: 'invalid_grant', error_description: `Malformed auth code ${p.get('code')} (secret ${p.get('client_secret')}).` });
         c.used = true;
         if (c.redirectUri !== p.get('redirect_uri')) return this.json(400, { error: 'redirect_uri_mismatch' });
         const verifier = p.get('code_verifier') ?? '';
         const ok = c.method === 'S256' && b64url(createHash('sha256').update(verifier).digest()) === c.challenge;
-        if (!ok) return this.json(400, { error: 'invalid_grant', error_description: 'Invalid code verifier.' });
+        if (!ok) return this.json(400, { error: 'invalid_grant', error_description: `Invalid code verifier ${p.get('code_verifier')} for ${p.get('code')}.` });
         return this.json(200, { ...this.issueAccess(c.scope, true), refresh_token: this.newRefresh() });
       }
       if (grant === 'refresh_token') {
         this.counts.refresh++;
         if (this.refreshDelayMs) await new Promise((r) => setTimeout(r, this.refreshDelayMs));
         const rt = p.get('refresh_token') ?? '';
-        if (!this.refreshTokens.has(rt)) return this.json(400, { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' });
+        if (!this.refreshTokens.has(rt)) return this.json(400, { error: 'invalid_grant', error_description: `Token ${rt} has been expired or revoked (secret ${p.get('client_secret')}).` });
         const out: Record<string, unknown> = this.issueAccess('', false);
         if (this.rotateRefresh) {
           this.refreshTokens.delete(rt);

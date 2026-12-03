@@ -318,7 +318,13 @@ test('로그인한 계정의 주소가 연결 계정의 아이디와 다르면 �
     const yes = await confirmLogin(v2.id, true);
     assert.equal(yes.status, 'done');
     assert.equal(h.store.get(h.conn.id), h.op.lastRefresh);
-    assert.equal(getConnection(h.db, h.store, h.conn.id).username, EMAIL, '아이디는 사용자가 바꾸지 않는 한 그대로');
+    // 받아들이면 연결 계정의 아이디를 로그인한 계정으로 바꾼다 — CalDAV 주체 경로 · IMAP · SMTP의 XOAUTH2 user가 토큰의 계정과 맞아야 한다.
+    assert.equal(getConnection(h.db, h.store, h.conn.id).username, 'someone.else@example.invalid');
+    // 실제 Google 주소였다면 CalDAV 주체 경로도 새 아이디로 바뀐다.
+    assert.match(caldavBaseUrl({ ...h.row(), caldav_host: 'apidata.googleusercontent.com', caldav_port: 443, caldav_security: 'tls' }), /someone\.else%40example\.invalid/);
+    assert.ok(listEvents(h.db).some((e) => e.type === 'connect.oauth_login' && e.message.includes('someone.else@example.invalid')), '아이디를 바꾼 것을 기록에 남긴다');
+    const sync = await syncConnection(h.db, h.store, h.conn.id);
+    assert.equal(sync.ok, true, JSON.stringify(sync.error));
   } finally {
     await h.done();
   }
@@ -330,6 +336,95 @@ test('로그인한 계정의 주소가 연결 계정의 아이디와 다르면 �
     assert.equal(getConnection(h2.db, h2.store, h2.conn.id).username, EMAIL);
   } finally {
     await h2.done();
+  }
+});
+
+test('교환 중에 로그아웃하거나 새 로그인을 시작하면, 늦게 끝난 이전 교환은 토큰을 저장하지 않고 상태를 바꾸지 않는다(받은 토큰은 폐기 요청)', async () => {
+  const h = await setup();
+  try {
+    // ① 교환 중 로그아웃
+    h.op.exchangeDelayMs = 200;
+    const v = await startLogin(h.db, h.store, h.conn.id, 'test');
+    const back = await h.op.authorize(v.auth_url);
+    const pasted = pasteLogin(v.id, back).catch((e) => e);
+    while (loginStatus(v.id).status !== 'exchanging') await new Promise((r) => setTimeout(r, 5));
+    await logoutConnection(h.db, h.store, h.conn.id, 'test');
+    const r1 = await pasted;
+    assert.ok(r1 instanceof Error, '늦게 끝난 교환은 실패로 돌려준다');
+    assert.notEqual(loginStatus(v.id).status, 'done');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(h.store.has(h.conn.id), false, '로그아웃 뒤에는 토큰을 저장하지 않는다');
+    assert.equal(h.row().status, 'login_required');
+    assert.ok(h.op.revoked.includes(h.op.lastRefresh!), '버린 토큰은 공급자에 폐기 요청');
+    assert.equal((await syncConnection(h.db, h.store, h.conn.id)).error!.kind, 'auth', '메모리의 접근 토큰도 쓰지 않는다');
+
+    // ② 교환 중 새 로그인 시작 → 이전 교환은 버리고, 새 로그인은 그대로 기다린다.
+    const a = await startLogin(h.db, h.store, h.conn.id, 'test');
+    const backA = await h.op.authorize(a.auth_url);
+    const pastedA = pasteLogin(a.id, backA).catch((e) => e);
+    while (loginStatus(a.id).status !== 'exchanging') await new Promise((r) => setTimeout(r, 5));
+    const b = await startLogin(h.db, h.store, h.conn.id, 'test');
+    assert.ok((await pastedA) instanceof Error);
+    assert.equal(loginStatus(a.id).status, 'cancelled');
+    assert.equal(loginStatus(b.id).status, 'waiting', '새 로그인은 이전 교환에 흔들리지 않는다');
+    assert.equal(h.store.has(h.conn.id), false);
+    assert.equal(h.row().status, 'login_required');
+    h.op.exchangeDelayMs = 0;
+    const done = await pasteLogin(b.id, await h.op.authorize(b.auth_url));
+    assert.equal(done.status, 'done');
+    assert.equal(h.store.get(h.conn.id), h.op.lastRefresh);
+
+    // ③ 갱신 중 로그아웃 → 늦게 온 갱신 결과(회전된 갱신 토큰 · 접근 토큰)를 저장하지 않는다.
+    h.op.rotateRefresh = true;
+    h.op.refreshDelayMs = 200;
+    const tokens = oauthTokens(h.db, h.store, h.row());
+    const stale = await tokens.get();
+    const renewing = tokens.renew(stale).catch((e) => e);
+    await new Promise((r) => setTimeout(r, 50));
+    await logoutConnection(h.db, h.store, h.conn.id, 'test');
+    assert.ok((await renewing) instanceof Error, '로그아웃 뒤 끝난 갱신은 쓰지 않는다');
+    assert.equal(h.store.has(h.conn.id), false, '회전된 갱신 토큰을 다시 넣지 않는다');
+    h.op.refreshDelayMs = 0;
+    await assert.rejects(oauthTokens(h.db, h.store, h.row()).get(), /로그인/);
+  } finally {
+    await h.done();
+  }
+});
+
+test('토큰 서버의 error_description(코드 · 토큰 · secret이 들어 있을 수 있다)을 오류 · 로그인 상태 · 동기화 오류 · 확인함에 옮기지 않는다', async () => {
+  const h = await setup();
+  try {
+    // 교환 거절(PKCE 실패): 가짜 서버는 error_description에 verifier · code를 되돌려 준다.
+    const v = await startLogin(h.db, h.store, h.conn.id, 'test');
+    const injected = new URL(await h.op.authorize(v.auth_url, { challenge: 'A'.repeat(43) }));
+    const failed = await pasteLogin(v.id, injected.href).catch((e) => e);
+    const verifier = h.op.tokenRequests.at(-1)!.get('code_verifier')!;
+    const code = injected.searchParams.get('code')!;
+    for (const s of [verifier, code, 'Invalid code verifier']) {
+      assert.equal(String(failed.message).includes(s), false, `오류에 없음: ${s.slice(0, 12)}`);
+      assert.equal(JSON.stringify(loginStatus(v.id)).includes(s), false);
+    }
+    assert.match(String(failed.message), /invalid_grant/, '오류 코드(정해진 낱말)만 보인다');
+
+    // 갱신 거절: error_description에 갱신 토큰 · secret이 들어 있다.
+    await loginVia(h);
+    const rt = h.store.get(h.conn.id)!;
+    h.op.revokeAll();
+    resetOAuthState();
+    const r = await syncConnection(h.db, h.store, h.conn.id);
+    assert.equal(r.error!.kind, 'auth');
+    // 잘못된 클라이언트(invalid_client): 다른 secret을 넣고 갱신.
+    setOAuthClient(h.db, h.store, 'google', { client_id: CLIENT_ID, client_secret: 'FAKE-wrong-secret-Q9' }, 'test');
+    h.store.set(h.conn.id, rt);
+    const r2 = await syncConnection(h.db, h.store, h.conn.id);
+    assert.equal(r2.ok, false);
+    const all = JSON.stringify([r, r2, listInbox(h.db), listEvents(h.db), h.row()]);
+    for (const s of [rt, CLIENT_SECRET, 'FAKE-wrong-secret-Q9', 'expired or revoked', 'was not found']) {
+      assert.equal(all.includes(s), false, `동기화 오류 · 확인함 · 이벤트 · 계정에 없음: ${s.slice(0, 12)}`);
+      assert.deepEqual(filesContaining(h.dir, s), [], `파일에 없음: ${s.slice(0, 12)}`);
+    }
+  } finally {
+    await h.done();
   }
 });
 
