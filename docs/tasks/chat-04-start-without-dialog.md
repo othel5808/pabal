@@ -1,6 +1,6 @@
 # 대화 설정 ④: 창 없이 대화 시작하기 (웹 · CLI)
 
-`docs/chat-settings-plan.md`의 4단계다. 계획 문서 2 · 2.4 · 5.5절과 1 ~ 3단계의 코드(`defaultChatProfile` · `GET /api/sessions/defaults` · `no_profile` · 웹 설정 줄)를 먼저 읽는다. 없으면 멈추고 보고한다.
+`docs/chat-settings-plan.md`의 4단계다. 계획 문서 2 · 2.4 · 5.5절과 1 ~ 3단계의 코드를 먼저 읽는다 — 2단계가 만든 `defaultChatProfile` · `GET /api/sessions/defaults` · `POST /api/sessions`의 `profile` 생략과 409 `no_profile`, 3단계의 웹 설정 줄. 없으면 멈추고 보고한다(이 단계에서 지어 메우지 않는다).
 
 ## 사용자가 직접 정한 것 (2026-12-03 오후, 운영자가 선택지로 물었고 사용자가 골랐다)
 - 물음: "대화 설정 계획에서, '자동' 승인으로 도는 에이전트의 셸이 Iris API를 불러 다른 대화의 승인 방식 · 프로젝트를 몰래 바꿀 수 있는 길을 어디까지 막을까요? (지금도 있는 구멍이고, 이 결정에 따라 계획의 단계 수가 달라집니다)"
@@ -35,7 +35,7 @@
 
 ## 필수 테스트 (먼저 쓰고 실패를 본다)
 - 순수 모듈: 초안 상태 + 첫 메시지 → `POST /api/sessions` 본문(고른 값 / 생략 시 기본), `no_profile` → 안내 상태.
-- 서버: `profile` 생략한 `POST /api/sessions`가 `defaultChatProfile`로 만들고 승인 방식은 그 프로필 것. 프로필 없으면 409 `no_profile`.
+- 서버 동작(`profile` 생략 · 409 `no_profile`)은 2단계가 만들고 시험한다. 이 단계는 그 응답을 받는 쪽만 시험한다: 초안이 `profile` 없이 보낸 본문으로 대화가 만들어지고, `no_profile` 응답이 안내 상태가 된다.
 - CLI(`test/cli-chat.test.ts` 방식): 메시지 없이 끝내면 세션 수가 그대로, `/project` 뒤 첫 메시지 → 그 프로젝트로 만들어짐.
 - `npm run build:web` 통과. 임시 `IRIS_HOME` · 4747 아닌 포트로 웹에서 새 대화 → 첫 메시지 → 대화 주소, 프로필 없는 홈의 안내를 직접 본다(좁은 폭 포함). 못 본 것은 못 봤다고 적는다.
 

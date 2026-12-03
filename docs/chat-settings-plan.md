@@ -86,9 +86,9 @@
 | 단계 | 지시문 | 만드는 것 | 끝나면 사용자가 할 수 있는 것 |
 |---|---|---|---|
 | ① | `chat-01-mode-boundary.md` | `turn-boundary.ts` · `changePermissionMode` · 설정 기록 한 줄(웹 · CLI 표시) · 서버 `Origin` 검사 · 도구 목록 테스트 · CLI `/mode` 연결 | 도는 중에 승인 방식을 바꾸면 "다음 턴부터"로 적용되고, 누가 바꿨는지 기록에 남는다. 에이전트 셸의 단순한 `curl`은 403 |
-| ② | `chat-02-project-profile.md` | `session-settings.ts` 나머지 · `session-carry.ts` · `chat-commands.ts` · PATCH 확장 · `continue` · `defaults` · CLI `/project` `/profile` `/continue` | 터미널에서 첫 메시지 전 프로젝트 · 프로필을 바꾸고, 뒤에는 다른 프로젝트로 이어 간다 |
+| ② | `chat-02-project-profile.md` | `session-settings.ts` 나머지 · `session-carry.ts` · `chat-commands.ts` · PATCH 확장 · `continue` · `defaults` · `POST /api/sessions`의 `profile` 생략과 409 `no_profile` · CLI `/project` `/profile` `/continue` | 터미널에서 첫 메시지 전 프로젝트 · 프로필을 바꾸고, 뒤에는 다른 프로젝트로 이어 간다 |
 | ③ | `chat-03-web-settings-row.md` | 웹 설정 줄 · 입력칸 `/명령` · "이어 온 내용" 줄 | 웹 대화 화면 안에서 모든 설정을 보고 바꾼다 |
-| ④ | `chat-04-start-without-dialog.md` | 웹 초안 대화 · `NewSessionDialog` 걷기 · CLI 첫 메시지 때 만들기 · `no_profile` 안내 | 아무것도 고르지 않고 바로 말을 건다 |
+| ④ | `chat-04-start-without-dialog.md` | 웹 초안 대화 · `NewSessionDialog` 걷기 · CLI 첫 메시지 때 만들기 · `no_profile` 화면 안내(서버 동작은 ②) | 아무것도 고르지 않고 바로 말을 건다 |
 
 각 단계는 앞 단계의 코드를 읽고 그 위에 만든다. 앞 단계의 모듈이 없으면 멈추고 보고한다.
 
