@@ -1,11 +1,10 @@
 // 연결 계정: 캘린더 · 메일 서버에 붙는 계정(CalDAV · IMAP · SMTP). AI 모델용 "AI 계정" 화면과는 다르다.
 // 비밀값(앱 비밀번호)은 가려진 칸으로 받아 비밀값 넣기 API로만 보낸다. 주소 · 브라우저 저장소 · 기록에 남기지 않고,
 // 보내면 칸을 비운다(대화상자를 닫으면 값도 사라진다). 저장된 비밀값은 다시 보여 주지 않는다 — 있음/없음만.
-// OAuth 계정(5b단계 — Google): "로그인" → 로그인 주소(새 창으로 열기 · 복사) + 돌아온 주소 붙여넣기 칸 + 진행 상태.
+// "계정 추가"(login-03)는 서비스 고르기 → 그 회사로 로그인(Google) · 앱 비밀번호 붙여 넣기(네이버) → 결과의 창(AddAccount.tsx)이다.
+// 직접 입력만 아래의 "연결 계정 추가" 대화상자(ConnectionDialog)로 간다. OAuth 계정의 "로그인" · "다시 로그인"도 같은 로그인 패널(ReloginDialog)을 쓴다.
 // 서버가 다른 컴퓨터에 있어도 되게, 로그인 뒤 "연결할 수 없음" 화면의 주소를 붙여 넣는 길을 늘 함께 보여 준다.
-import {useEffect, useState} from 'react';
-import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
-import {Layout, LayoutContent, LayoutFooter} from '@astryxdesign/core/Layout';
+import {useCallback, useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
@@ -17,7 +16,8 @@ import {Switch} from '@astryxdesign/core/Switch';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, go, useData, type Row} from '../api';
-import {Block, FormDialog, Mono, Page, Pick, Time, fmtClock} from '../ui';
+import {Block, FormDialog, Mono, Page, Pick, Time} from '../ui';
+import {AddAccountDialog, ReloginDialog, Steps, type AccountRef} from './AddAccount';
 
 const STATUS: Record<string, {label: string; variant: 'success' | 'error' | 'neutral'}> = {
   ok: {label: '정상', variant: 'success'},
@@ -65,7 +65,7 @@ interface ServerFields {
 
 function ConnectionDialog({conn, presets, onClose, onSaved}: {conn: Row | null; presets: Row[]; onClose: () => void; onSaved: (c: Row, created: boolean) => void}) {
   const editing = Boolean(conn);
-  const [preset, setPreset] = useState<string | null>(conn?.preset ?? 'naver');
+  const [preset, setPreset] = useState<string | null>(conn?.preset ?? 'custom');
   const [name, setName] = useState<string>(conn?.name ?? '');
   const [username, setUsername] = useState<string>(conn?.username ?? '');
   const p = presets.find(x => x.name === preset);
@@ -159,11 +159,11 @@ function ConnectionDialog({conn, presets, onClose, onSaved}: {conn: Row | null; 
  * 비밀값 넣기. 값은 이 대화상자 안에서만 잠깐 들고 있다가, 보내면 바로 비운다(실패해도 비운다).
  * 주소 · 브라우저 저장소 · 콘솔에 쓰지 않는다. 비밀번호 관리자가 채우거나 저장하지 않게 autocomplete를 끈다.
  */
-function SecretDialog({conn, onClose}: {conn: Row; onClose: () => void}) {
+function SecretDialog({conn, service, onClose}: {conn: Row; service?: Row; onClose: () => void}) {
   const [secret, setSecret] = useState('');
   return (
     <FormDialog
-      title={`비밀값 넣기: ${conn.name}`}
+      title={`${conn.has_secret ? '앱 비밀번호 바꾸기' : '앱 비밀번호 넣기'}: ${conn.name}`}
       subtitle={conn.has_secret ? '이미 넣어 둔 비밀값이 있습니다. 새 값을 넣으면 바뀝니다(저장된 값은 보여 주지 않습니다).' : '아직 넣은 비밀값이 없습니다.'}
       isOpen
       onClose={() => {
@@ -176,7 +176,7 @@ function SecretDialog({conn, onClose}: {conn: Row; onClose: () => void}) {
         setSecret('');
         await api('PUT', `/api/connections/${conn.id}/secret`, {secret: value});
       }}>
-      <Banner status="info" title="앱 비밀번호란" description={APP_PASSWORD_HINT} />
+      {service ? <Steps title={`${service.label} 준비 순서`} steps={service.steps ?? []} source={service.source} verified={service.verified} /> : <Banner status="info" title="앱 비밀번호란" description={APP_PASSWORD_HINT} />}
       <TextInput label="앱 비밀번호" type="password" value={secret} onChange={setSecret} isRequired hasAutoFocus autoComplete="off" description="이 컴퓨터의 키체인에만 저장합니다. Iris DB · 기록 · 에이전트에게 가는 글에는 들어가지 않습니다." />
     </FormDialog>
   );
@@ -224,158 +224,6 @@ function OAuthClientDialog({client, onClose}: {client: Row; onClose: () => void}
   );
 }
 
-const LOGIN_DONE = new Set(['done', 'failed', 'expired', 'cancelled']);
-
-/**
- * OAuth 로그인: 열면 로그인을 시작하고, 상태를 1.5초마다 읽는다. 두 길:
- *  ① Iris가 도는 컴퓨터의 브라우저 — 로그인 · 동의를 마치면 자동으로 끝난다.
- *  ② 다른 컴퓨터의 브라우저 — "연결할 수 없음" 화면의 주소창 주소 전체를 복사해 붙여 넣는다.
- * 붙여 넣은 주소는 보내면 칸을 비운다. 코드 · 토큰은 화면에 오지 않는다.
- */
-function LoginDialog({conn, onClose}: {conn: Row; onClose: () => void}) {
-  const [login, setLogin] = useState<Row | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [pasted, setPasted] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    let alive = true;
-    api<Row>('POST', `/api/connections/${conn.id}/oauth/login`, {}).then(
-      v => alive && setLogin(v),
-      e => alive && setError((e as Error).message),
-    );
-    return () => {
-      alive = false;
-    };
-  }, [conn.id]);
-
-  const id = login?.id as string | undefined;
-  const status = login?.status as string | undefined;
-  useEffect(() => {
-    if (!id || (status && LOGIN_DONE.has(status))) return;
-    const t = setInterval(() => {
-      api<Row>('GET', `/api/oauth-logins/${id}`).then(setLogin, () => {});
-    }, 1500);
-    return () => clearInterval(t);
-  }, [id, status]);
-
-  const close = () => {
-    setPasted('');
-    if (id && (status === 'waiting' || status === 'confirm')) void api('DELETE', `/api/oauth-logins/${id}`).catch(() => {});
-    onClose();
-  };
-  const paste = async () => {
-    const value = pasted;
-    setPasted('');
-    setBusy(true);
-    setError(null);
-    try {
-      setLogin(await api<Row>('POST', `/api/oauth-logins/${id}/paste`, {url: value}));
-    } catch (e) {
-      setError((e as Error).message);
-      api<Row>('GET', `/api/oauth-logins/${id}`).then(setLogin, () => {});
-    } finally {
-      setBusy(false);
-    }
-  };
-  const confirm = async (accept: boolean) => {
-    setBusy(true);
-    try {
-      setLogin(await api<Row>('POST', `/api/oauth-logins/${id}/confirm`, {accept}));
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(login!.auth_url);
-      setCopied(true);
-    } catch {
-      setError('복사하지 못했습니다(브라우저가 막음). 주소를 직접 골라 복사하세요.');
-    }
-  };
-
-  const statusBanner = () => {
-    if (!login) return null;
-    if (status === 'waiting' || status === 'exchanging')
-      return <Banner status="info" title={status === 'exchanging' ? '토큰을 받는 중…' : `로그인을 기다리는 중 — ${fmtClock(login.expires_at)}까지`} />;
-    if (status === 'confirm')
-      return (
-        <Banner status="warning" title="로그인한 계정을 확인해 주세요" collapsible={false}>
-          <VStack gap={2}>
-            <Text wordBreak="break-word">{login.error}</Text>
-            <HStack gap={2} wrap="wrap">
-              <Button size="sm" variant="primary" label="이 계정으로 계속(아이디를 바꿈)" isLoading={busy} onClick={() => confirm(true)} />
-              <Button size="sm" variant="secondary" label="그만두기(저장하지 않음)" isDisabled={busy} onClick={() => confirm(false)} />
-            </HStack>
-          </VStack>
-        </Banner>
-      );
-    if (status === 'done') return <Banner status="success" title={`로그인했습니다${login.account_email ? `: ${login.account_email}` : ''}`} description="이제 “접속 시험”으로 확인할 수 있습니다. 이 창은 닫아도 됩니다." />;
-    return <Banner status="error" title={login.status_ko} description={login.error ?? undefined} />;
-  };
-
-  const waiting = status === 'waiting';
-  return (
-    <Dialog isOpen onOpenChange={open => !open && close()} purpose="form" width={640}>
-      <Layout
-        header={<DialogHeader title={`${conn.name}: ${login?.provider_label ?? 'Google'} 로그인`} subtitle="처음에 한 번 로그인하면 Iris가 갱신 토큰을 키체인에 두고 이어서 씁니다." onOpenChange={close} />}
-        content={
-          <LayoutContent>
-            <VStack gap={4}>
-              {error && <Banner status="error" title={error} />}
-              {!login && !error && <Text color="secondary">로그인 주소를 만드는 중…</Text>}
-              {statusBanner()}
-              {login && (
-                <VStack gap={1}>
-                  <Text type="label">요청하는 권한(켠 기능에 맞춰 처음에 한 번에)</Text>
-                  {(login.scopes as Row[]).map(s => (
-                    <VStack key={s.scope} gap={0}>
-                      <Mono>{s.scope}</Mono>
-                      <Text type="supporting" color="secondary" wordBreak="break-word">{s.why}</Text>
-                    </VStack>
-                  ))}
-                </VStack>
-              )}
-              {login && waiting && (
-                <VStack gap={2}>
-                  <Text type="label">1. 이 주소를 브라우저에서 엽니다</Text>
-                  <Text type="code" wordBreak="break-all">{login.auth_url}</Text>
-                  <HStack gap={2} wrap="wrap">
-                    <Button size="sm" variant="primary" label="새 창으로 열기" onClick={() => window.open(login.auth_url, '_blank', 'noopener,noreferrer')} />
-                    <Button size="sm" variant="secondary" label={copied ? '복사했습니다' : '주소 복사'} onClick={copy} />
-                  </HStack>
-                  <Text type="label">2. 로그인 · 동의를 마친 뒤</Text>
-                  <Text type="supporting" wordBreak="break-word">· Iris가 도는 컴퓨터의 브라우저라면: 자동으로 끝납니다. 이 창에 “로그인했습니다”가 뜰 때까지 기다리세요.</Text>
-                  <Text type="supporting" wordBreak="break-word">
-                    · 다른 컴퓨터의 브라우저라면: “사이트에 연결할 수 없음” 화면이 뜹니다(정상입니다). 그 화면의 주소창 주소 전체를 복사해 아래에 붙여 넣으세요.
-                  </Text>
-                  <HStack gap={2} wrap="wrap" vAlign="end">
-                    <StackItem size="fill">
-                      <TextInput label="돌아온 주소(또는 코드)" value={pasted} onChange={setPasted} autoComplete="off" placeholder="http://127.0.0.1:…/?state=…&code=…" />
-                    </StackItem>
-                    <Button label="넣기" variant="primary" isLoading={busy} isDisabled={!pasted.trim()} onClick={paste} />
-                  </HStack>
-                </VStack>
-              )}
-            </VStack>
-          </LayoutContent>
-        }
-        footer={
-          <LayoutFooter>
-            <HStack gap={2} hAlign="end">
-              <Button label={waiting ? '그만두기' : '닫기'} variant="secondary" onClick={close} />
-            </HStack>
-          </LayoutFooter>
-        }
-      />
-    </Dialog>
-  );
-}
-
 function PermissionsDialog({conn, onClose}: {conn: Row; onClose: () => void}) {
   const [perms, setPerms] = useState<Row>({...conn.permissions});
   return (
@@ -416,15 +264,23 @@ export function ConnectionsPage() {
   const conns = useData<Row[]>('/api/connections');
   const presets = useData<Row[]>('/api/connection-presets');
   const [edit, setEdit] = useState<Row | 'new' | null>(null);
+  const [adding, setAdding] = useState(false);
+  const services = useData<Row[]>('/api/connection-services');
   const [secretFor, setSecretFor] = useState<Row | null>(null);
   const [loginFor, setLoginFor] = useState<Row | null>(null);
   const [clientFor, setClientFor] = useState<Row | null>(null);
   const clients = useData<Row[]>('/api/oauth-clients');
   const [permsFor, setPermsFor] = useState<Row | null>(null);
-  const [remove, setRemove] = useState<Row | null>(null);
+  const [remove, setRemove] = useState<Row | AccountRef | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [tests, setTests] = useState<Record<string, Row | 'running'>>({});
   const presetLabel = (name: string) => presets.data?.find(p => p.name === name)?.label ?? name;
+  /** 앱 비밀번호 바꾸기에 함께 보일 준비 순서(네이버 계정만 — 서비스 목록의 것). */
+  const serviceFor = (c: Row) => (c.preset === 'naver' ? services.data?.find(s => s.id === 'naver') : undefined);
+  const openManual = useCallback(() => {
+    setAdding(false);
+    setEdit('new');
+  }, []);
 
   /** 접속 시험: 캘린더(CalDAV) 또는 메일(IMAP 로그인 · 메일함 목록). 결과는 계정 · 종류마다 따로 보인다. */
   const runTest = async (c: Row, kind: 'calendar' | 'mail' = 'calendar') => {
@@ -485,14 +341,25 @@ export function ConnectionsPage() {
         )}
         {c.last_sync_error && <Text type="supporting" color="secondary" wordBreak="break-word">{`동기화 오류: ${c.last_sync_error}`}</Text>}
         {c.mail_last_sync_error && <Text type="supporting" color="secondary" wordBreak="break-word">{`메일 동기화 오류: ${c.mail_last_sync_error}`}</Text>}
+        {c.status === 'login_required' && (
+          <Banner
+            status="error"
+            title={c.auth === 'oauth' ? `로그인이 필요합니다 — “${c.has_secret ? '다시 로그인' : '로그인'}”을 누르세요` : `로그인이 필요합니다 — “${c.has_secret ? '앱 비밀번호 바꾸기' : '앱 비밀번호 넣기'}”로 앱 비밀번호를 넣으세요`}
+          />
+        )}
         <HStack gap={1} wrap="wrap">
           {c.auth === 'oauth' ? (
             <>
-              <Button size="sm" variant={c.has_secret ? 'secondary' : 'primary'} label={c.has_secret ? '다시 로그인' : '로그인'} onClick={() => setLoginFor(c)} />
+              <Button size="sm" variant={c.has_secret && c.status !== 'login_required' ? 'secondary' : 'primary'} label={c.has_secret ? '다시 로그인' : '로그인'} onClick={() => setLoginFor(c)} />
               {c.has_secret && <Button size="sm" variant="ghost" label="로그아웃" onClick={() => logout(c)} />}
             </>
           ) : (
-            <Button size="sm" variant={c.has_secret ? 'secondary' : 'primary'} label={c.has_secret ? '비밀값 바꾸기' : '비밀값 넣기'} onClick={() => setSecretFor(c)} />
+            <Button
+              size="sm"
+              variant={c.has_secret && c.status !== 'login_required' ? 'secondary' : 'primary'}
+              label={c.has_secret ? '앱 비밀번호 바꾸기' : '앱 비밀번호 넣기'}
+              onClick={() => setSecretFor(c)}
+            />
           )}
           {c.calendar && <Button size="sm" variant="secondary" label={c.mail ? '캘린더 접속 시험' : '접속 시험'} isLoading={tests[c.id] === 'running'} onClick={() => runTest(c)} />}
           {c.mail && <Button size="sm" variant="secondary" label="메일 접속 시험" isLoading={tests[`${c.id}:mail`] === 'running'} onClick={() => runTest(c, 'mail')} />}
@@ -511,7 +378,7 @@ export function ConnectionsPage() {
       title="연결 계정"
       description="캘린더 · 메일 서버에 붙는 계정입니다(CalDAV · IMAP · SMTP). AI 모델용 계정은 “AI 계정” 화면에 있습니다."
       error={conns.error}
-      actions={<Button label="연결 계정 추가" variant="primary" onClick={() => setEdit('new')} />}>
+      actions={<Button label="계정 추가" variant="primary" onClick={() => setAdding(true)} />}>
       <Banner status="info" title="앱 비밀번호" description={APP_PASSWORD_HINT} />
       {notice && <Banner status="success" title={notice} isDismissable onDismiss={() => setNotice(null)} />}
       {results.map(r => (
@@ -520,11 +387,15 @@ export function ConnectionsPage() {
       {!conns.data ? (
         <EmptyState title="읽는 중…" isCompact />
       ) : conns.data.length === 0 ? (
-        <EmptyState title="연결 계정이 없습니다" description="캘린더 · 메일 서버 계정을 추가하세요. 화면을 시험해 보려면 서비스로 “가짜(시험용)”를 고르세요." actions={<Button label="연결 계정 추가" variant="primary" onClick={() => setEdit('new')} />} />
+        <EmptyState
+          title="연결 계정이 없습니다"
+          description="“계정 추가”에서 Google · 네이버를 고르면 로그인 또는 앱 비밀번호만으로 추가됩니다. 화면을 시험해 보려면 “직접 입력”에서 서비스로 “가짜(시험용)”를 고르세요."
+          actions={<Button label="계정 추가" variant="primary" onClick={() => setAdding(true)} />}
+        />
       ) : (
         <VStack gap={3}>{conns.data.map(card)}</VStack>
       )}
-      <Block title="OAuth 클라이언트" hint="Google 계정(캘린더 · 메일)을 OAuth로 붙이려면 먼저 자기 Google Cloud 프로젝트의 “데스크톱 앱” 클라이언트를 넣습니다.">
+      <Block title="OAuth 클라이언트" hint="Google 로그인에 쓰는 자기 Google Cloud 프로젝트의 “데스크톱 앱” 클라이언트입니다. 처음 넣는 것은 “계정 추가” → “Google”에서도 됩니다. 여기서는 바꾸거나 지웁니다.">
         <VStack gap={2}>
           {(clients.data ?? []).map(cl => (
             <Card key={cl.provider} padding={3}>
@@ -558,6 +429,26 @@ export function ConnectionsPage() {
           <Button label="일정 화면으로" variant="secondary" onClick={() => go('calendar')} />
         </HStack>
       </Block>
+      {adding && (
+        <AddAccountDialog
+          conns={conns.data ?? []}
+          onClose={() => {
+            setAdding(false);
+            conns.reload();
+            clients.reload();
+          }}
+          onManual={openManual}
+          onChangeSecret={c => {
+            setAdding(false);
+            setSecretFor(c);
+          }}
+          onRemove={c => {
+            setAdding(false);
+            conns.reload();
+            setRemove(c);
+          }}
+        />
+      )}
       {edit && (
         <ConnectionDialog
           key={edit === 'new' ? 'new' : edit.id}
@@ -565,7 +456,7 @@ export function ConnectionsPage() {
           presets={presets.data ?? []}
           onClose={() => setEdit(null)}
           onSaved={(c, created) => {
-            setNotice(created ? (c.auth === 'oauth' ? `“${c.name}”을(를) 추가했습니다. 이제 “로그인”을 누르세요(먼저 아래의 OAuth 클라이언트를 넣어야 합니다).` : `“${c.name}”을(를) 추가했습니다. 이제 “비밀값 넣기”로 앱 비밀번호를 넣으세요.`) : `“${c.name}”을(를) 고쳤습니다.`);
+            setNotice(created ? (c.auth === 'oauth' ? `“${c.name}”을(를) 추가했습니다. 이제 “로그인”을 누르세요(먼저 아래의 OAuth 클라이언트를 넣어야 합니다).` : `“${c.name}”을(를) 추가했습니다. 이제 “앱 비밀번호 넣기”로 앱 비밀번호를 넣으세요.`) : `“${c.name}”을(를) 고쳤습니다.`);
             conns.reload();
           }}
         />
@@ -574,6 +465,7 @@ export function ConnectionsPage() {
         <SecretDialog
           key={secretFor.id}
           conn={secretFor}
+          service={serviceFor(secretFor)}
           onClose={() => {
             setSecretFor(null);
             conns.reload();
@@ -581,7 +473,7 @@ export function ConnectionsPage() {
         />
       )}
       {loginFor && (
-        <LoginDialog
+        <ReloginDialog
           key={loginFor.id}
           conn={loginFor}
           onClose={() => {
