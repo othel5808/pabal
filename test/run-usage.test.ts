@@ -10,6 +10,8 @@ import { updateAccount } from '../src/core/config.ts';
 import { listEvents } from '../src/core/events.ts';
 import { fmtTokens } from '../src/core/util.ts';
 import { createApp } from '../src/server/server.ts';
+import { readableLine } from '../src/engine/logview.ts';
+import { runUsageByAccount } from '../src/core/usage.ts';
 
 const BIN = join(import.meta.dirname, '..', 'bin', 'iris.mjs');
 const iris = (home: string, ...args: string[]) => spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', BIN, ...args, '--home', home], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', IRIS_TEST: '1' } });
@@ -145,6 +147,50 @@ test('150걸음을 넘긴 실행은 run.long 이벤트가 한 번만 남고 작�
     assert.equal(run.long_note, '이 실행은 151걸음 · 캐시 읽기 49.3M — 작업을 나누면 줄어듭니다');
     const r = iris(w.db.home, 'task', 'show', task.id);
     assert.match(r.stdout, /이 실행은 151걸음 · 캐시 읽기 49\.3M — 작업을 나누면 줄어듭니다/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('사람이 읽는 Claude 로그의 환산 비용에도 꼬리표가 붙는다', () => {
+  const line = readableLine(JSON.stringify({ type: 'result', subtype: 'success', num_turns: 3, total_cost_usd: 1.5, modelUsage: MU }))!;
+  assert.match(line, /환산 비용 \$1\.50 \(API 환산 추정 — 구독은 과금되지 않음\)/);
+  assert.doesNotMatch(readableLine(JSON.stringify({ type: 'result', subtype: 'success', num_turns: 3 }))!, /환산/, '비용이 없으면 꼬리표도 없다');
+});
+
+test('창 크기가 있어도 환산 비용을 알려 주지 않은 실행이 창 안에 있으면 0%로 보이지 않고 셀 수 없다고 보인다', async () => {
+  const w = world({ verify: ['true'], merge_policy: 'approval' });
+  try {
+    // 비용을 알려 주지 않는 실행(Codex 같은): 토큰만 있다.
+    createTask(w.db, { project: 'demo', title: '비용 모름', body: fake({ work: [{ write: { 'a.txt': '1\n' }, usage: { input: 5, cacheWrite: 0, cacheRead: 900, output: 7 } }] }) }, 'test');
+    await w.engine.drain();
+    updateAccount(w.db, 'acc-main', { usage_window_usd: 20 }, 'test');
+    const acc = runUsageByAccount(w.db, Date.now() - 3_600_000).accounts.find((a) => a.name === 'acc-main')!;
+    assert.equal(acc.window_pct, null, '비용을 모르면 퍼센트를 셈하지 않는다');
+    assert.equal(acc.window_cost_unknown_runs, 1);
+    const r = iris(w.db.home, 'usage', '--accounts');
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stdout, /창의 약 0%/);
+    assert.match(r.stdout, /창의 퍼센트를 셈할 수 없음 — 환산 비용을 알려 주지 않은 실행 1건/);
+    assert.doesNotMatch(r.stdout, /창 크기를 설정하면/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('걸음 수만 기록되고 토큰 · 비용이 없는 실행도 가장 많이 쓴 실행에 들고, 모르는 값은 빈 값이다', async () => {
+  const w = world({ verify: ['true'], merge_policy: 'approval' });
+  try {
+    createTask(w.db, { project: 'demo', title: '걸음만', body: fake({ work: [{ write: { 'a.txt': '1\n' }, steps: 40 }] }) }, 'test');
+    await w.engine.drain();
+    const acc = runUsageByAccount(w.db, Date.now() - 3_600_000).accounts.find((a) => a.name === 'acc-main')!;
+    assert.equal(acc.top.length, 1);
+    assert.equal(acc.top[0].title, '걸음만');
+    assert.equal(acc.top[0].steps, 40);
+    assert.equal(acc.top[0].cache_read, null);
+    assert.equal(acc.top[0].cost_usd, null);
+    const r = iris(w.db.home, 'usage', '--accounts');
+    assert.match(r.stdout, /걸음만 · 40걸음 · 캐시 읽기 -/);
   } finally {
     w.cleanup();
   }

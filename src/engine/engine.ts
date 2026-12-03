@@ -27,7 +27,7 @@ import { buildWorkPrompt, buildReviewPrompt, buildSupervisePrompt, parseVerdict 
 import { loadRules, rulesSection, rulesSummary, droppedNote, readFromBase, commonSection, commonCutNote } from './rules.ts';
 import { orderState, loadBrief, spawnChain } from '../core/order.ts';
 import { sandboxRequirement, writeProfile } from './sandbox.ts';
-import type { Runner, RunResult } from './runners/types.ts';
+import type { Runner, RunRequest, RunResult } from './runners/types.ts';
 import { claudeRunner } from './runners/claude.ts';
 import { codexRunner } from './runners/codex.ts';
 import { agyRunner } from './runners/agy.ts';
@@ -562,19 +562,18 @@ export class Engine {
       }
     }
     emit(this.db, { type: 'run.started', actor: 'engine', task_id: t.id, project_id: t.project_id, message: `${mode === 'work' ? '작업자' : '리뷰어'} ${profile.name} 실행 (${profile.runner}${model ? ` · ${model}` : ''}${got.account ? ` · 계정 ${got.account.name}` : ''}${sandbox ? ` · 샌드박스: 숨긴 경로 ${hide.filter((h) => !h.trim().startsWith('!')).length}곳 + Iris 데이터 · 지난 대화 기록` : ''})`, data: { run_id: runId, sandbox: sandbox ?? null } });
-    // 실행 중에 무엇을 하는지 남긴다. 줄마다 쓰면 잦으니 1초에 한 번으로 모으고, 조용해지기 전 마지막 것은 늦게라도 쓴다.
-    const prog = { activity: null as string | null, at: now(), steps: 0, model: null as string | null, wrote: 0, timer: null as ReturnType<typeof setTimeout> | null };
     // 해제 시각이 지나 "시험"으로 나간 실행이면, 모델의 첫 응답이 오는 즉시 계정을 풀어 기다리던 작업이 다음 틱에 이어지게 한다.
     const probing = isProbing(this.db, got.account?.id);
     let replied = false;
-    const flush = () => {
-      if (prog.timer) clearTimeout(prog.timer);
-      prog.timer = null;
-      prog.wrote = now();
-      try {
-        noteRunProgress(this.db, runId, { activity: prog.activity, activity_at: prog.at, steps: prog.steps, model: prog.model });
-      } catch {}
-    };
+    const prog = this.runProgress(runId, () => {
+      if (replied) return;
+      replied = true;
+      if (probing && got.account) {
+        try {
+          if (probeAnswered(this.db, got.account, `작업 ${t.id}`)) this.probeYield.delete(got.account.id);
+        } catch {}
+      }
+    });
     let res: RunResult;
     try {
       if (sandboxError) throw new Error(sandboxError);
@@ -582,23 +581,7 @@ export class Engine {
       onStart?.(runId);
       res = await runner.run({
         mode, cwd, prompt, model, account: got.account, profile, task: t, logPath, signal, seq, sandbox,
-        onProgress: (p) => {
-          if (p.reply && !replied) {
-            replied = true;
-            if (probing && got.account) {
-              try {
-                if (probeAnswered(this.db, got.account, `작업 ${t.id}`)) this.probeYield.delete(got.account.id);
-              } catch {}
-            }
-          }
-          if (p.model) prog.model = p.model;
-          if (p.step) prog.steps++;
-          if (p.activity) prog.activity = p.activity.slice(0, 200);
-          prog.at = now();
-          const wait = 1000 - (prog.at - prog.wrote);
-          if (wait <= 0) flush();
-          else if (!prog.timer) (prog.timer = setTimeout(flush, wait)).unref();
-        },
+        onProgress: prog.onProgress,
         env: workerEnv(this.home, project.kind === 'git' ? project.path : null, { [RUN_MARK]: runId }),
         timeoutMs: project.stage_timeout_min * 60_000,
         onSpawn: (pid) => this.db.run('UPDATE runs SET pid = ? WHERE id = ?', pid, runId),
@@ -607,11 +590,10 @@ export class Engine {
       res = { ok: false, exitCode: null, finalText: '', failureClass: 'error', failureDetail: `실행기 오류: ${(e as Error).message}` };
     }
     await this.sweepLeftovers(runId, { task_id: t.id, project_id: t.project_id, run_id: runId });
-    if (prog.timer) clearTimeout(prog.timer);
-    if (prog.wrote || prog.steps || prog.activity) noteRunProgress(this.db, runId, { activity: prog.activity, activity_at: prog.at, steps: prog.steps, model: prog.model });
+    prog.finish();
     const interrupted = res.failureClass === 'cancelled' && this.stopping;
     finishRun(this.db, runId, {
-      model: res.model ?? prog.model,
+      model: res.model ?? prog.model(),
       status: res.ok ? 'ok' : interrupted ? 'interrupted' : res.failureClass === 'cancelled' ? 'cancelled' : 'failed',
       exit_code: res.exitCode, failure_class: res.failureClass ?? null, summary: (res.ok ? res.finalText : res.failureDetail ?? '').slice(0, 2000), cost_usd: res.costUsd ?? null, usage: res.usage ?? null,
     });
@@ -628,6 +610,43 @@ export class Engine {
       return null;
     }
     return { res, account: got.account };
+  }
+
+  /**
+   * 실행 중에 무엇을 하는지(활동 · 걸음 수 · 모델) runs에 남긴다. 줄마다 쓰면 잦으니 1초에 한 번으로 모으고, 조용해지기 전 마지막 것은 늦게라도 쓴다.
+   * 작업자 · 리뷰어 · 감독 실행이 같이 쓴다. finish()는 실행이 끝난 뒤 finishRun 전에 부른다.
+   */
+  private runProgress(runId: string, onReply?: () => void): { onProgress: NonNullable<RunRequest['onProgress']>; finish: () => void; model: () => string | null } {
+    const prog = { activity: null as string | null, at: now(), steps: 0, model: null as string | null, wrote: 0, timer: null as ReturnType<typeof setTimeout> | null };
+    const write = () => {
+      try {
+        noteRunProgress(this.db, runId, { activity: prog.activity, activity_at: prog.at, steps: prog.steps, model: prog.model });
+      } catch {}
+    };
+    const flush = () => {
+      if (prog.timer) clearTimeout(prog.timer);
+      prog.timer = null;
+      prog.wrote = now();
+      write();
+    };
+    return {
+      onProgress: (p) => {
+        if (p.reply) onReply?.();
+        if (p.model) prog.model = p.model;
+        if (p.step) prog.steps++;
+        if (p.activity) prog.activity = p.activity.slice(0, 200);
+        prog.at = now();
+        const wait = 1000 - (prog.at - prog.wrote);
+        if (wait <= 0) flush();
+        else if (!prog.timer) (prog.timer = setTimeout(flush, wait)).unref();
+      },
+      finish: () => {
+        if (prog.timer) clearTimeout(prog.timer);
+        prog.timer = null;
+        if (prog.wrote || prog.steps || prog.activity) write();
+      },
+      model: () => prog.model,
+    };
   }
 
   /** 걸음 수가 많은 실행을 알린다(끊지 않는다). 실행이 끝날 때 한 번 부른다. */
@@ -1201,11 +1220,13 @@ export class Engine {
       }
     }
     emit(this.db, { type: 'run.started', actor: 'engine', task_id: t.id, project_id: t.project_id, message: `감독 ${profile.name} 실행 — 확인 요청 "${item.title}"에 의견 (${profile.runner}${model ? ` · ${model}` : ''}${account ? ` · 계정 ${account.name}` : ''}, 읽기 전용)`, data: { run_id: runId, inbox_id: item.id, sandbox: sandbox ?? null } });
+    const prog = this.runProgress(runId);
     let res: RunResult;
     try {
       if (sandboxError) throw new Error(sandboxError);
       res = await runner.run({
         mode: 'review', purpose: 'supervise', cwd, prompt, model, account, profile, task: t, logPath, signal, seq, sandbox,
+        onProgress: prog.onProgress,
         env: workerEnv(this.home, project.kind === 'git' ? project.path : null, { [RUN_MARK]: runId }),
         timeoutMs: project.stage_timeout_min * 60_000,
         onSpawn: (pid) => this.db.run('UPDATE runs SET pid = ? WHERE id = ?', pid, runId),
@@ -1214,9 +1235,10 @@ export class Engine {
       res = { ok: false, exitCode: null, finalText: '', failureClass: 'error', failureDetail: `실행기 오류: ${(e as Error).message}` };
     }
     await this.sweepLeftovers(runId, { task_id: t.id, project_id: t.project_id, run_id: runId });
+    prog.finish();
     const interrupted = res.failureClass === 'cancelled' && this.stopping;
     finishRun(this.db, runId, {
-      model: res.model ?? null, status: res.ok ? 'ok' : interrupted ? 'interrupted' : res.failureClass === 'cancelled' ? 'cancelled' : 'failed',
+      model: res.model ?? prog.model(), status: res.ok ? 'ok' : interrupted ? 'interrupted' : res.failureClass === 'cancelled' ? 'cancelled' : 'failed',
       exit_code: res.exitCode, failure_class: res.failureClass ?? null, summary: (res.ok ? res.finalText : res.failureDetail ?? '').slice(0, 2000), cost_usd: res.costUsd ?? null, usage: res.usage ?? null,
     });
     this.noteLongRun(t, runId);

@@ -282,8 +282,10 @@ function AccountRunUsage() {
     {key: 'cost_usd', header: '환산 비용', renderCell: a => (
       <VStack gap={0.5}>
         <Text>{a.cost_usd != null ? `$${a.cost_usd.toFixed(2)}` : '알려 주지 않음'}</Text>
-        <Text type="supporting" color="secondary">{`(${COST_NOTE})`}</Text>
-        {a.window_pct != null ? (
+        <Text type="supporting" color="secondary">{`(${COST_NOTE}${a.cost_usd != null && a.cost_unknown_runs ? `, ${a.cost_unknown_runs}건은 알려 주지 않음` : ''})`}</Text>
+        {a.window_pct == null && a.window_cost_unknown_runs ? (
+          <Text type="supporting" color="secondary">{`창의 퍼센트를 셈할 수 없음 — 환산 비용을 알려 주지 않은 실행 ${a.window_cost_unknown_runs}건(최근 5시간)`}</Text>
+        ) : a.window_pct != null ? (
           <HStack gap={2} vAlign="center" wrap="wrap">
             <Badge variant={a.window_pct >= 100 ? 'error' : a.window_pct >= 80 ? 'warning' : 'neutral'} label={`창의 약 ${a.window_pct}%`} />
             <Text type="supporting" color="secondary">{`최근 5시간 $${a.window_cost_usd.toFixed(2)} / 창 $${a.usage_window_usd}`}</Text>
@@ -303,7 +305,7 @@ function AccountRunUsage() {
       <VStack gap={0.5}>
         {a.top.map((t: Row) => (
           <Link key={t.run_id} href={`#/tasks/${t.task_id}`}>
-            {`${t.title} · ${t.steps}걸음 · 캐시 읽기 ${t.cache_read != null ? fmtTokens(t.cache_read) : '-'}`}
+            {`${t.title} · ${t.steps ? `${t.steps}걸음` : '걸음 -'} · 캐시 읽기 ${t.cache_read != null ? fmtTokens(t.cache_read) : '-'}`}
           </Link>
         ))}
       </VStack>

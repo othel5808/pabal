@@ -195,12 +195,14 @@ type Tokens = { input: number; cache_write: number; cache_read: number; output: 
 /**
  * 계정별 작업 실행 사용량: 실행 수, 환산 비용 합, 토큰 넷의 합, 가장 많이 쓴 실행 3건.
  * 토큰 · 비용을 알려 주지 않은 실행은 합에서 빠진다(0으로 세지 않는다 — 아무 실행도 알려 주지 않았으면 null).
- * 퍼센트는 usage_window_usd가 있을 때만, 최근 5시간의 환산 비용으로 셈한다.
+ * 퍼센트는 usage_window_usd가 있을 때만, 최근 5시간의 환산 비용으로 셈한다. 그 창 안에 환산 비용을 알려 주지 않은 끝난 실행이 있으면
+ * (Codex 같은) 퍼센트를 셈하지 않고 window_pct=null, window_cost_unknown_runs에 그 수를 둔다 — 모르는 비용을 0으로 보아 "약 0%"로 보이지 않는다.
+ * 가장 많이 쓴 실행: 토큰 합 → 환산 비용 → 걸음 순. 걸음만 기록된 실행도 든다(모르는 값은 null).
  */
 export function runUsageByAccount(db: Db, since: number, nowMs = now()): { since: number; window_ms: number; cost_note: string; accounts: Row[] } {
   const accounts = db.all('SELECT id, name, runner, usage_window_usd FROM accounts ORDER BY created_at').map((a) => {
     const t = db.get(
-      `SELECT count(*) AS runs, sum(cost_usd) AS cost, count(tokens_in) AS reported,
+      `SELECT count(*) AS runs, sum(cost_usd) AS cost, sum(CASE WHEN cost_usd IS NULL AND status <> 'running' THEN 1 ELSE 0 END) AS cost_unknown, count(tokens_in) AS reported,
               sum(tokens_in) AS input, sum(tokens_cache_write) AS cache_write, sum(tokens_cache_read) AS cache_read, sum(tokens_out) AS output
        FROM runs WHERE account_used = ? AND started_at >= ?`,
       a.id, since,
@@ -209,18 +211,27 @@ export function runUsageByAccount(db: Db, since: number, nowMs = now()): { since
     const top = db.all(
       `SELECT r.id AS run_id, r.task_id, t.title, r.stage, r.steps, r.cost_usd, r.tokens_cache_read AS cache_read
        FROM runs r JOIN tasks t ON t.id = r.task_id
-       WHERE r.account_used = ? AND r.started_at >= ? AND (r.tokens_in IS NOT NULL OR r.cost_usd IS NOT NULL)
+       WHERE r.account_used = ? AND r.started_at >= ? AND (r.tokens_in IS NOT NULL OR r.cost_usd IS NOT NULL OR r.steps > 0)
        ORDER BY coalesce(r.tokens_in + r.tokens_cache_write + r.tokens_cache_read + r.tokens_out, 0) DESC, coalesce(r.cost_usd, 0) DESC, r.steps DESC
        LIMIT 3`,
       a.id, since,
     );
     let windowCost: number | null = null;
     let pct: number | null = null;
+    let unknown = 0;
     if (a.usage_window_usd) {
-      windowCost = db.get<{ c: number | null }>('SELECT sum(cost_usd) AS c FROM runs WHERE account_used = ? AND started_at >= ?', a.id, nowMs - WINDOW_MS)!.c ?? 0;
-      pct = Math.round((windowCost / a.usage_window_usd) * 100);
+      const wnd = db.get<{ c: number | null; unknown: number | null }>(
+        "SELECT sum(cost_usd) AS c, sum(CASE WHEN cost_usd IS NULL AND status <> 'running' THEN 1 ELSE 0 END) AS unknown FROM runs WHERE account_used = ? AND started_at >= ?",
+        a.id, nowMs - WINDOW_MS,
+      )!;
+      unknown = wnd.unknown ?? 0;
+      windowCost = wnd.c ?? (unknown ? null : 0);
+      if (!unknown) pct = Math.round((windowCost! / a.usage_window_usd) * 100);
     }
-    return { id: a.id, name: a.name, runner: a.runner, runs: t.runs, cost_usd: t.cost ?? null, tokens, top, usage_window_usd: a.usage_window_usd ?? null, window_cost_usd: windowCost, window_pct: pct };
+    return {
+      id: a.id, name: a.name, runner: a.runner, runs: t.runs, cost_usd: t.cost ?? null, cost_unknown_runs: t.cost_unknown ?? 0, tokens, top,
+      usage_window_usd: a.usage_window_usd ?? null, window_cost_usd: windowCost, window_pct: pct, window_cost_unknown_runs: unknown,
+    };
   });
   return { since, window_ms: WINDOW_MS, cost_note: COST_NOTE, accounts };
 }

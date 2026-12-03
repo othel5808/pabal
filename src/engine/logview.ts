@@ -2,6 +2,7 @@
 import { toolBrief } from './runners/types.ts';
 import { claudeResultUsage } from './tokens.ts';
 import { fmtTokens } from '../core/util.ts';
+import { COST_NOTE } from '../core/usage.ts';
 
 function clipBlock(text: string, lines: number, chars: number): string {
   const all = text.split('\n');
@@ -44,7 +45,7 @@ export function readableLine(line: string): string | null {
     return out.length ? out.join('\n') : null;
   }
   if (ev.type === 'result' && 'subtype' in ev) {
-    const cost = typeof ev.total_cost_usd === 'number' ? ` · 환산 비용 $${ev.total_cost_usd.toFixed(2)}` : '';
+    const cost = typeof ev.total_cost_usd === 'number' ? ` · 환산 비용 $${ev.total_cost_usd.toFixed(2)} (${COST_NOTE})` : '';
     const u = claudeResultUsage(ev);
     const tok = u ? ` · 토큰: 새 입력 ${fmtTokens(u.input)} · 캐시 쓰기 ${fmtTokens(u.cacheWrite)} · 캐시 읽기 ${fmtTokens(u.cacheRead)} · 출력 ${fmtTokens(u.output)}` : '';
     return `\n[끝] ${ev.is_error ? `오류(${ev.subtype})` : '정상 종료'} · 모델 호출 ${ev.num_turns ?? '?'}번${cost}${tok}`;

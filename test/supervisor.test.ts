@@ -477,3 +477,17 @@ test('오래 선 결정: 작업에 묶인 요청이 stale_inbox_min을 넘으면
     w.cleanup();
   }
 });
+
+test('감독 실행도 걸음 수를 남기고, 150걸음을 넘기면 run.long이 한 번 남는다', async () => {
+  const { w } = supWorld();
+  try {
+    const { task } = await runTask(w, 'longsup', [{ ...advice({ class: 'fix', recommend: 'another_round' }), steps: 151 }]);
+    const run = w.db.get("SELECT * FROM runs WHERE task_id = ? AND stage = 'supervise'", task.id)!;
+    assert.equal(run.steps, 151);
+    const long = w.db.all("SELECT * FROM events WHERE task_id = ? AND type = 'run.long'", task.id);
+    assert.equal(long.length, 1);
+    assert.match(long[0]!.message, /151걸음/);
+  } finally {
+    w.cleanup();
+  }
+});
