@@ -81,25 +81,23 @@ export function createBody(d: Draft): {project?: string; profile?: string; permi
 
 export type CreateBody = ReturnType<typeof createBody>;
 
-/** 첫 메시지 때 만든 대화. messageSent: 그 대화에 메시지 보내기를 한 번이라도 시도했다(응답이 없어도 서버가 받았을 수 있다). */
+/** 첫 메시지 때 만든 대화(그 뒤 파일 · 메시지 보내기가 실패했을 때 다시 쓰려고 들고 있는다). */
 export interface CreatedSession {
   id: string;
   body: CreateBody;
-  messageSent: boolean;
 }
 
 /**
- * 첫 메시지를 보낼 대화. 앞서 대화를 만든 뒤 파일 · 메시지 보내기가 실패했으면(created) — 그 뒤 설정을 바꾸지 않았으면 그 대화를 다시 쓴다.
- * 바꿨으면 지금 설정으로 새로 만든다(화면에 보인 설정과 실제 대화가 어긋나지 않게). 앞 대화는 메시지를 보낸 적이 없어 빈 것이 확실할 때만
- * 지우고(replace), 메시지 보내기를 시도한 적이 있으면 서버가 받아 처리했을 수 있으므로 지우지 않고 남긴다(create).
+ * 첫 메시지를 보낼 대화. 앞서 대화를 만든 뒤 파일 · 메시지 보내기가 실패했으면(created) — 그 뒤 설정을 바꾸지 않았으면 그 대화를 다시 쓰고,
+ * 바꿨으면 지금 설정으로 새로 만든다(화면에 보인 설정과 실제 대화가 어긋나지 않게). 앞 대화는 어떤 경우에도 지우지 않는다
+ * (알려진 한계: 업로드 실패 뒤 설정을 바꿔 다시 보내면 빈 대화 하나가 목록에 남을 수 있다).
  */
-export function retryTarget(created: CreatedSession | null, d: Draft): {kind: 'create'} | {kind: 'reuse'; id: string} | {kind: 'replace'; id: string} {
+export function retryTarget(created: CreatedSession | null, d: Draft): {kind: 'create'} | {kind: 'reuse'; id: string} {
   if (!created) return {kind: 'create'};
   const a = createBody(d);
   const b = created.body;
   const same = a.project === b.project && a.profile === b.profile && a.permission_mode === b.permission_mode;
-  if (same) return {kind: 'reuse', id: created.id};
-  return created.messageSent ? {kind: 'create'} : {kind: 'replace', id: created.id};
+  return same ? {kind: 'reuse', id: created.id} : {kind: 'create'};
 }
 
 /** 만들기 실패 → 화면 상태. no_profile이면 안내, 그 밖은 오류 한 줄. */

@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { world } from './helpers.ts';
 import type { Row } from '../src/core/db.ts';
 import type { Db } from '../src/core/db.ts';
@@ -143,22 +144,19 @@ test('초안: 프로젝트를 바꾼 뒤 그 프로젝트의 기본값을 읽기
   assert.doesNotMatch(back.folder, /shop/);
 });
 
-test('초안: 대화를 만든 뒤 파일 · 메시지 보내기가 실패하면, 설정이 그대로면 그 대화를 다시 쓰고 바뀌었으면 그 빈 대화를 지우고 새로 만든다', () => {
+test('초안: 대화를 만든 뒤 파일 · 메시지 보내기가 실패하면, 설정이 그대로면 그 대화를 다시 쓰고 바뀌었으면 앞 대화를 지우지 않고 새로 만든다', () => {
   const d = { project: 'prj_a', profile: null, mode: null };
   assert.deepEqual(retryTarget(null, d), { kind: 'create' });
-  // 메시지를 아직 보내지 않았다(만들기 뒤 파일 올리기에서 실패) — 빈 대화가 확실하다.
-  const created = { id: 's_1', body: createBody(d), messageSent: false };
+  const created = { id: 's_1', body: createBody(d) };
   assert.deepEqual(retryTarget(created, d), { kind: 'reuse', id: 's_1' });
   assert.deepEqual(retryTarget(created, { ...d }), { kind: 'reuse', id: 's_1' });
-  for (const changed of [{ ...d, project: 'prj_b' }, { ...d, project: null }, { ...d, profile: 'pf_c' }, { ...d, mode: 'plan' }]) assert.deepEqual(retryTarget(created, changed), { kind: 'replace', id: 's_1' }, JSON.stringify(changed));
+  // 설정이 달라지면 언제나 새로 만든다 — 지우는 갈래(replace)는 없다.
+  for (const changed of [{ ...d, project: 'prj_b' }, { ...d, project: null }, { ...d, profile: 'pf_c' }, { ...d, mode: 'plan' }]) assert.deepEqual(retryTarget(created, changed), { kind: 'create' }, JSON.stringify(changed));
 });
 
-test('초안: 메시지 보내기를 한 번이라도 시도한 대화는 접수됐을 수 있으므로, 설정을 바꿔 다시 보내도 지우지 않고 남긴 채 새로 만든다', () => {
-  const d = { project: 'prj_a', profile: null, mode: null };
-  const tried = { id: 's_1', body: createBody(d), messageSent: true };
-  for (const changed of [{ ...d, project: 'prj_b' }, { ...d, profile: 'pf_c' }, { ...d, mode: 'plan' }]) assert.deepEqual(retryTarget(tried, changed), { kind: 'create' }, JSON.stringify(changed));
-  // 설정이 그대로면 그 대화에 다시 보낸다(지우지 않는다).
-  assert.deepEqual(retryTarget(tried, d), { kind: 'reuse', id: 's_1' });
+test('초안 화면은 대화를 지우는 요청을 보내지 않는다', () => {
+  const src = readFileSync(new URL('../web/src/pages/Chat.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /api\(\s*'DELETE'\s*,\s*`\/api\/sessions/);
 });
 
 // ───────────── 받는 쪽: 실제 서버 ─────────────
