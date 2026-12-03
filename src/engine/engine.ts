@@ -68,6 +68,8 @@ export class Engine {
   private chains = new Map<string, Promise<unknown>>();
   /** 확인 요청 id → 돌고 있는 감독 실행. 작업 슬롯(max_parallel)과 따로 센다 — 작업이 선 동안에만 도는 짧은 읽기 전용 실행이다. */
   private supervising = new Map<string, AbortController>();
+  /** 감독 실행이 돌고 있는 작업 id → 그 수. 감독은 작업 폴더에서 돌고 끝나며 폴더를 감독 전으로 되돌리므로, 그동안 같은 작업의 작업자를 시작하지 않는다(claim). */
+  private supervisedTasks = new Map<string, number>();
   /** 대화 세션의 턴을 돌리는 실행기. 큐 작업과 같은 엔진 틱에서 움직인다. */
   sessions: SessionRunner;
 
@@ -273,6 +275,8 @@ export class Engine {
   }
 
   private claim(id: string): boolean {
+    // 감독이 아직 이 작업의 폴더에서 돌고 있으면(사용자가 먼저 골라 취소 중이어도) 끝나 정리될 때까지 기다린다 — 정리가 새 작업자의 변경을 지우지 않게.
+    if (this.supervisedTasks.has(id)) return false;
     const t = getTask(this.db, id);
     return transition(this.db, id, { status: 'running', reason: `${STAGE_LABEL[t.stage as Stage]} 단계 시작`, actor: 'engine', from: ['queued'] });
   }
@@ -945,9 +949,14 @@ export class Engine {
     for (const item of needsSupervision(this.db)) {
       if (this.supervising.has(item.id)) continue;
       const ac = new AbortController();
+      const taskId = String(item.task_id);
       this.supervising.set(item.id, ac);
+      this.supervisedTasks.set(taskId, (this.supervisedTasks.get(taskId) ?? 0) + 1);
       const p: Promise<void> = this.supervise(item.id, ac.signal).finally(() => {
         this.supervising.delete(item.id);
+        const n = (this.supervisedTasks.get(taskId) ?? 1) - 1;
+        if (n > 0) this.supervisedTasks.set(taskId, n);
+        else this.supervisedTasks.delete(taskId);
         this.promises.delete(p);
       });
       this.promises.add(p);
@@ -1075,8 +1084,9 @@ export class Engine {
       model: res.model ?? null, status: res.ok ? 'ok' : interrupted ? 'interrupted' : res.failureClass === 'cancelled' ? 'cancelled' : 'failed',
       exit_code: res.exitCode, failure_class: res.failureClass ?? null, summary: (res.ok ? res.finalText : res.failureDetail ?? '').slice(0, 2000), cost_usd: res.costUsd ?? null,
     });
-    // 감독은 읽기 전용이다. 작업 폴더를 건드렸으면 되돌린다.
-    if (revertTo && existsSync(cwd) && (g.revParse(cwd, 'HEAD') !== revertTo || g.isDirty(cwd))) {
+    // 감독은 읽기 전용이다. 작업 폴더를 건드렸으면 되돌린다. 감독이 도는 동안 같은 작업의 작업자는 시작하지 않으므로(claim) 여기서 지우는 것은 감독이 바꾼 것뿐이다.
+    // 그래도 작업자가 이 작업을 잡고 있으면 되돌리지 않는다(작업자의 변경을 지우지 않는 쪽을 고른다).
+    if (revertTo && !this.active.has(t.id) && existsSync(cwd) && (g.revParse(cwd, 'HEAD') !== revertTo || g.isDirty(cwd))) {
       g.git(cwd, ['reset', '--hard', revertTo]);
       g.git(cwd, ['clean', '-fd']);
       emit(this.db, { type: 'supervise.reverted', actor: 'engine', task_id: t.id, project_id: project.id, message: `감독 ${profile.name}이(가) 작업 폴더를 바꿔서 감독 전 상태(${revertTo.slice(0, 8)})로 되돌림`, data: { run_id: runId } });

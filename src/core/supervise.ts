@@ -36,7 +36,7 @@ export interface ParsedAdvice {
 
 const clipStr = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
-/** 감독 출력에서 의견 JSON을 꺼낸다. 형식이 틀리면 null(추측하지 않는다). 선택지 밖의 id는 버린다. */
+/** 감독 출력에서 의견 JSON을 꺼낸다. 형식이 틀리거나 note · why · user_summary가 비면 null(추측하지 않는다). 선택지 밖의 id는 버린다. */
 export function parseAdvice(text: string, options: { id: string; label?: string }[]): ParsedAdvice | null {
   const candidates: string[] = [];
   for (const m of text.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)) candidates.push(m[1]!);
@@ -51,6 +51,8 @@ export function parseAdvice(text: string, options: { id: string; label?: string 
       continue;
     }
     if (!j || typeof j !== 'object' || !ADVICE_CLASSES.includes(j.class)) continue;
+    // 메모 · 까닭 · 요약은 필수다. 하나라도 글이 아니거나 비었으면 읽지 못한 출력으로 둔다(의견으로 받아 스스로 돌려보내지 않는다).
+    if (!clipStr(j.note, 4000) || !clipStr(j.why, 1000) || !clipStr(j.user_summary, 1000)) continue;
     const rec = typeof j.recommend === 'string' ? j.recommend.trim() : '';
     const ok = ids.includes(rec);
     return {

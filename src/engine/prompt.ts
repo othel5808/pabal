@@ -156,7 +156,7 @@ export function buildSupervisePrompt(o: { task: Row; project: Row; supervisor: R
       '- user_summary: 사용자가 읽을 세 줄 — 어느 작업이, 무엇을 만들다, 왜 섰나.',
       '',
       '## 출력',
-      '설명 뒤에, 마지막에 아래 형식의 JSON 코드 블록 하나를 반드시 붙인다.',
+      '설명 뒤에, 마지막에 아래 형식의 JSON 코드 블록 하나를 반드시 붙인다. note · why · user_summary는 비워 둘 수 없다(비면 의견을 읽지 못한 것으로 사용자에게 남는다).',
       '```json',
       '{"class": "fix" | "decide" | "unclear", "recommend": "<선택지 id>", "note": "<작업자에게 갈 메모 초안>", "why": "<한두 문장>", "user_summary": "<세 줄 요약>", "always_block": false}',
       '```',

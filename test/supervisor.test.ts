@@ -193,6 +193,57 @@ test('auto=fix: 가름 fix + "한 번 더 고치기"는 스스로 적용되고 s
   }
 });
 
+test('감독이 작업 폴더에서 도는 동안 사용자가 "한 번 더 고치기"를 고르면, 감독이 끝나 정리된 뒤에 작업자가 시작해 작업자 변경이 남는다', async () => {
+  const { w } = supWorld();
+  try {
+    const never = join(w.db.home, 'never-created');
+    const body = `race를 만든다.\n\n${fake({
+      work: [{ write: { 'race.txt': '1' } }, { write: { 'race.txt': '2', 'second.txt': 'worker' } }],
+      review: [{ verdict: 'block', blocking: ['결함 A'] }, { verdict: 'pass' }],
+      supervise: [{ write: { 'sup.txt': 'x' }, hold: never, linger: 300 }],
+    })}`;
+    const { task } = createTask(w.db, { project: 'demo', title: 'race', body }, 'test');
+    const drained = w.engine.drain(20_000);
+    const start = Date.now();
+    while (!w.db.get("SELECT 1 FROM runs WHERE task_id = ? AND stage = 'supervise' AND status = 'running'", task.id)) {
+      if (Date.now() - start > 15_000) throw new Error('감독 실행이 시작되지 않음');
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const pending = listInbox(w.db, { status: 'pending' }).find((x) => x.task_id === task.id)!;
+    resolveInbox(w.db, pending.id, 'another_round', '결함 A를 고친다', 'user:test');
+    await drained;
+    const t = getTask(w.db, task.id);
+    assert.equal(t.status, 'done', t.status_reason);
+    const sup = w.db.get("SELECT * FROM runs WHERE task_id = ? AND stage = 'supervise'", task.id)!;
+    const work2 = w.db.all("SELECT * FROM runs WHERE task_id = ? AND stage = 'work' ORDER BY started_at", task.id)[1]!;
+    assert.ok(work2.started_at >= sup.ended_at, '감독 실행이 끝나기 전에는 같은 작업의 작업자를 시작하지 않는다');
+    const files = spawnSync('git', ['-C', w.repo, 'show', `${w.project.base_branch}:second.txt`], { encoding: 'utf8' });
+    assert.equal(files.stdout, 'worker', '작업자의 두 번째 회차 변경이 반영됐다');
+    assert.notEqual(spawnSync('git', ['-C', w.repo, 'show', `${w.project.base_branch}:sup.txt`]).status, 0, '감독이 쓴 파일은 남지 않는다');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('auto=fix: 필수 메모 · 까닭 · 요약이 빠지거나 비면 읽지 못한 출력으로 사용자에게 남긴다', async () => {
+  for (const missing of ['note', 'why', 'user_summary'] as const) {
+    const { w } = supWorld({ auto: 'fix' });
+    try {
+      const a = advice({ class: 'fix', recommend: 'another_round' });
+      const step = { advice: { ...a.advice, [missing]: missing === 'note' ? undefined : '   ' } };
+      const { task, inbox } = await runTask(w, `miss_${missing}`, [step]);
+      assert.equal(getTask(w.db, task.id).status, 'needs_user', missing);
+      const i = inbox();
+      assert.equal(i.status, 'pending', missing);
+      assert.equal(i.advice.status, 'unparsable', missing);
+      assert.equal(i.advice.auto.applied, false, missing);
+      assert.equal(getTask(w.db, task.id).flags.supervisor_sends ?? 0, 0, missing);
+    } finally {
+      w.cleanup();
+    }
+  }
+});
+
 test('auto=fix: 상한(supervisor_max)을 넘으면 스스로 돌려보내지 않고 사용자에게 남긴다', async () => {
   const { w } = supWorld({ auto: 'fix', max: 1 });
   try {
@@ -377,6 +428,13 @@ test('parseAdvice: 형식 · 선택지 밖 id · 길이', () => {
   const b = parseAdvice(`\`\`\`json\n${JSON.stringify({ class: 'decide', recommend: 'approve', note: 'x'.repeat(10_000), why: 'w', user_summary: 's' })}\n\`\`\``, opts)!;
   assert.equal(b.recommend, 'approve');
   assert.ok(b.note.length <= 4000);
+  for (const k of ['note', 'why', 'user_summary']) {
+    const j: Row = { class: 'fix', recommend: 'another_round', note: 'n', why: 'w', user_summary: 's' };
+    delete j[k];
+    assert.equal(parseAdvice(`\`\`\`json\n${JSON.stringify(j)}\n\`\`\``, opts), null, `${k}가 없으면 읽지 못한 것`);
+    assert.equal(parseAdvice(`\`\`\`json\n${JSON.stringify({ ...j, [k]: ' ' })}\n\`\`\``, opts), null, `${k}가 비면 읽지 못한 것`);
+    assert.equal(parseAdvice(`\`\`\`json\n${JSON.stringify({ ...j, [k]: 3 })}\n\`\`\``, opts), null, `${k}가 글이 아니면 읽지 못한 것`);
+  }
 });
 
 // ───────────────────────── 오래 선 결정 ─────────────────────────

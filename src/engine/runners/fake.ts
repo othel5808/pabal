@@ -7,7 +7,8 @@
 //   progress(모델이 응답했다는 진행 알림 한 줄. 앞에 "시작함"을 먼저 알리고 pre ms 뒤에 보낸다. 그 뒤 sleep ms를 더 기다린다),
 //   hold(절대 경로. 그 파일이 생길 때까지 기다린다 — 시험이 실행이 끝나는 때를 정한다)
 // supervise(멈춤 감독, n번째 감독 실행 — 마지막 것이 반복): advice{class, recommend, note, why, user_summary, always_block}(JSON 블록으로 냄) | raw(그대로 냄),
-//   write{경로:내용}(작업 폴더에 씀 — 엔진이 되돌리는지 보는 시험용), exit("rate_limit"|"auth"|"error")
+//   write{경로:내용}(시작하자마자 작업 폴더에 씀 — 엔진이 되돌리는지 보는 시험용), exit("rate_limit"|"auth"|"error"),
+//   sleep · hold(위와 같음), linger(취소된 뒤에도 그만큼 더 살아 있다가 끝남 — 늦게 끝나는 프로세스를 흉내 냄)
 import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { Runner, RunRequest, RunResult } from './types.ts';
@@ -21,6 +22,7 @@ interface FakeStep {
   pre?: number;
   progress?: string;
   hold?: string;
+  linger?: number;
   reset?: number;
   verdict?: 'pass' | 'block';
   blocking?: string[];
@@ -61,6 +63,7 @@ export const fakeRunner: Runner = {
     // 받은 지시문을 남긴다(시험에서 무엇이 실렸는지 본다). shell 실행기와 같은 자리다.
     writeFileSync(`${req.logPath}.prompt.txt`, req.prompt);
     req.onSpawn?.(process.pid);
+    if (req.purpose === 'supervise') for (const [p, c] of Object.entries(step.write ?? {})) writeFileSync(join(req.cwd, p), c);
     if (step.progress) {
       // 프로세스가 떴다는 알림(모델 응답 아님) → 잠시 뒤 모델의 첫 응답.
       req.onProgress?.({ activity: '시작함' });
@@ -69,10 +72,12 @@ export const fakeRunner: Runner = {
     }
     if (step.sleep) await sleep(step.sleep, req.signal);
     while (step.hold && !existsSync(step.hold) && !req.signal.aborted) await sleep(20, req.signal);
-    if (req.signal.aborted) return { ok: false, exitCode: null, finalText: '', failureClass: 'cancelled', failureDetail: '취소됨' };
+    if (req.signal.aborted) {
+      if (step.linger) await new Promise((r) => setTimeout(r, step.linger));
+      return { ok: false, exitCode: null, finalText: '', failureClass: 'cancelled', failureDetail: '취소됨' };
+    }
 
     if (req.purpose === 'supervise') {
-      for (const [p, c] of Object.entries(step.write ?? {})) writeFileSync(join(req.cwd, p), c);
       if (step.exit === 'rate_limit') return { ok: false, exitCode: 1, finalText: '', failureClass: 'rate_limit', failureDetail: '429 usage limit reached (fake)', releaseAt: step.reset !== undefined ? Date.now() + step.reset : null };
       if (step.exit === 'auth') return { ok: false, exitCode: 1, finalText: '', failureClass: 'auth', failureDetail: '401 OAuth token has expired (fake)' };
       if (step.exit === 'error') return { ok: false, exitCode: 1, finalText: '', failureClass: 'error', failureDetail: step.say ?? '알 수 없는 오류 (fake)' };
