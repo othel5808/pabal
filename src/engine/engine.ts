@@ -8,6 +8,7 @@ import type { Db, Row } from '../core/db.ts';
 import { IrisError, matchAny, now, tail, fmtTime } from '../core/util.ts';
 import { emit } from '../core/events.ts';
 import { getProject, inflateProfile, setAccountState } from '../core/config.ts';
+import { busyFor } from '../agent/inflight.ts';
 import { pickAccount, recordMove, markLimited, markAuthBlocked, clearProbes, probeAnswered, isProbing, waitText, type Route } from '../core/routing.ts';
 import {
   getTask, transition, setTaskFields, startRun, finishRun, noteRunProgress, addEvidence, openBlockingFindings, askUser, lessonsFor, recentAdvisories,
@@ -165,7 +166,6 @@ export class Engine {
       this.releaseAccounts();
       this.releaseWaiting();
       fireDueSchedules(this.db);
-      if (!this.stopping) this.sessions.tick();
 
       const slots = getSettings(this.db).max_parallel - this.active.size;
       if (slots > 0 && !this.stopping) {
@@ -181,6 +181,8 @@ export class Engine {
           this.promises.add(p);
         }
       }
+      // 대화 턴은 큐 작업을 집은 뒤에 돌린다. 집힌 작업은 이 자리까지 실행(runs)을 기록해 두므로, 시험 상태 계정에 턴이 같이 나가지 않는다(H-11).
+      if (!this.stopping) this.sessions.tick();
     } finally {
       this.ticking = false;
     }
@@ -309,7 +311,9 @@ export class Engine {
    * 기본 계정이 막혔으면 프로필에 명시된 대체 계정으로만 옮기고, 옮긴 사실을 기록한다.
    */
   private route(profile: Row, model: string | null, reserved = new Set<string>(), busy?: (accountId: string) => boolean | string): Route {
-    return pickAccount(this.db, profile, model, reserved, busy);
+    // 대화 쪽에서 이 계정으로 호출이 나가 있거나 대화 턴이 시험을 맡고 있으면, 시험 상태 계정에 큐 작업을 같이 내보내지 않는다.
+    const chat = busyFor(null);
+    return pickAccount(this.db, profile, model, reserved, (id) => busy?.(id) || (chat(id) ? '대화 턴의 시험 호출이 진행 중이라 결과를 기다림' : false));
   }
 
   private acquire(t: Row, profile: Row, model: string | null): { account: Row | null; requested: Row | null } | null {

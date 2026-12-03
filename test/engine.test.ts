@@ -555,3 +555,19 @@ test('기준 브랜치가 체크아웃된 폴더에 겹치는 미커밋 변경�
     w.cleanup();
   }
 });
+
+test('인증 막힘으로 기다리는 작업은 "계정 한도로 기다리는 작업" 요약에 세지 않는다', async () => {
+  const w = world({ verify: ['true'] });
+  try {
+    setAccountState(w.db, w.account.id, '*', { status: 'auth_blocked', reason: '인증 실패 (시험)' }, 'test');
+    const { task } = createTask(w.db, { project: 'demo', title: 'A', body: fake({ work: [{ write: { 'a.txt': '1' } }] }) }, 'test');
+    await w.engine.drain();
+    const t = getTask(w.db, task.id);
+    assert.equal(t.status, 'waiting');
+    assert.equal(t.wait_until, null);
+    assert.deepEqual(summary(w.db).account_wait, { tasks: 0, release_at: null, probing: false });
+    assert.equal(accountWaitText(summary(w.db).account_wait), null);
+  } finally {
+    w.cleanup();
+  }
+});

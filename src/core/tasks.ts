@@ -719,11 +719,11 @@ export const ADVISORY_LABEL: Record<string, string> = { open: '열림', done: '�
 
 /**
  * 계정 때문에 기다리는 작업 요약: 몇 건이 기다리는지, 한도 상태인 계정이 가장 먼저 풀릴 예정 시각, 해제 시각이 지나 시험 중인 계정이 있는지.
- * `iris status`와 웹 작업 목록 머리에 보인다.
+ * `iris status`와 웹 작업 목록 머리에 보인다. 인증 막힘으로 기다리는 작업(해제 시각 없음 · wait_until IS NULL)은 세지 않는다.
  */
 export function accountWait(db: Db): { tasks: number; release_at: number | null; probing: boolean } {
   return {
-    tasks: db.get<{ n: number }>("SELECT count(*) AS n FROM tasks WHERE status = 'waiting'")!.n,
+    tasks: db.get<{ n: number }>("SELECT count(*) AS n FROM tasks WHERE status = 'waiting' AND wait_until IS NOT NULL")!.n,
     release_at: db.get<{ t: number | null }>("SELECT min(release_at) AS t FROM account_states WHERE status = 'limited' AND release_at IS NOT NULL")!.t ?? null,
     probing: Boolean(db.get("SELECT 1 AS x FROM account_states WHERE status = 'probe' LIMIT 1")),
   };

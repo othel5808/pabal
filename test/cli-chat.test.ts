@@ -9,7 +9,7 @@ import { tmp, world, type World } from './helpers.ts';
 import type { Row } from '../src/core/db.ts';
 import { addAccount, addProfile, listAccounts, updateProfile, setAccountState } from '../src/core/config.ts';
 import { createSession, enqueueTurn, allMessages, getSession } from '../src/core/sessions.ts';
-import { addLesson, listInbox } from '../src/core/tasks.ts';
+import { addLesson, listInbox, createTask, cancelTask } from '../src/core/tasks.ts';
 import { recentJournal } from '../src/core/learning.ts';
 import { accountUsage } from '../src/core/usage.ts';
 import { listEvents } from '../src/core/events.ts';
@@ -517,6 +517,87 @@ test('Claude CLI 대화: 시험 상태의 계정은 턴 1건만 시험하고, �
     await h.until(() => status(t3.id) === 'failed' && status(t4.id) === 'done');
     assert.equal(stateOf(), 'ok');
   } finally {
+    h.restore();
+  }
+});
+
+test('시험 상태 계정에 큐 작업과 대화 턴이 함께 기다리면, 모델 응답이 오기 전에는 엔진 틱이 시험 호출 1건만 내보낸다', async () => {
+  const h = setup();
+  // 큐 작업 쪽 실행기 대역: 부른 기록을 남기고, 시험이 응답을 낼 때까지 붙잡아 둔다.
+  const calls: { task: string; answer: () => void; finish: () => void }[] = [];
+  const runner = {
+    run: (req: Row) => new Promise<Row>((resolve) => {
+      const finish = () => resolve({ ok: false, exitCode: null, finalText: '', failureClass: 'cancelled', failureDetail: '시험 끝' });
+      req.signal.addEventListener('abort', finish);
+      calls.push({ task: req.task.id, answer: () => req.onProgress?.({ activity: '보고 있습니다', reply: true }), finish });
+    }),
+  };
+  const { Engine } = await import('../src/engine/engine.ts');
+  const engine = new Engine(h.db, { tickMs: 10, runners: { claude: runner as never } });
+  try {
+    const { account: a } = addAccount(h.db, { name: 'max-1', runner: 'claude', config_dir: join(h.bin, 'cfg1') }, 't');
+    const prof = addProfile(h.db, { name: 'max', runner: 'claude', account: a.id }, 't');
+    const probe = () => setAccountState(h.db, a.id, '*', { status: 'probe', reason: '해제 시각이 지나 시험 호출 1건을 허용(시험)' }, 'test');
+    const stateOf = () => listAccounts(h.db).find((x) => x.id === a.id)!.states[0]?.status ?? 'ok';
+    const waitingTurn = (text: string) => {
+      const s = createSession(h.db, { profile: prof.id, project: 'demo' }, 'user:test');
+      const t = enqueueTurn(h.db, s.id, text, 'user:test');
+      h.db.run("UPDATE turns SET status = 'waiting', wait_until = ? WHERE id = ?", Date.now() - 1, t.id);
+      return t;
+    };
+    const waitingTask = (title: string) => {
+      const { task } = createTask(h.db, { project: 'demo', title, body: '일', profile: prof.id }, 'test');
+      h.db.run("UPDATE tasks SET status = 'waiting', wait_until = ? WHERE id = ?", Date.now() - 1, task.id);
+      return task.id as string;
+    };
+    const turnStatus = (id: string) => h.db.get('SELECT status FROM turns WHERE id = ?', id)!.status;
+    const until = async (cond: () => boolean) => {
+      const end = Date.now() + 10_000;
+      while (!cond()) {
+        if (Date.now() > end) throw new Error('조건이 충족되지 않음(시간 초과)');
+        await engine.tick();
+        await new Promise((r) => setTimeout(r, 15));
+      }
+    };
+
+    // 1) 큐 작업과 대화 턴이 함께 기다린다: 한 틱에 시험은 1건만(큐 작업을 먼저 집어 실행을 기록한다).
+    h.plan('claude', 1, { events: [result('턴 답', 'cs-1')] });
+    probe();
+    const k1 = waitingTask('작업 하나');
+    const t1 = waitingTurn('턴 하나');
+    await engine.tick();
+    assert.equal(calls.length, 1, '큐 작업이 시험을 맡았다');
+    assert.equal(engine.sessions.active.size, 0, '응답 전에는 대화 턴을 같이 던지지 않는다');
+    await engine.tick();
+    assert.equal(turnStatus(t1.id), 'waiting');
+    assert.equal(h.read('claude', 'args', 1), '');
+    // 시험 실행에서 모델 응답이 오면 계정이 풀리고, 기다리던 턴이 이어진다(시험 실행은 아직 도는 중).
+    calls[0]!.answer();
+    assert.equal(stateOf(), 'ok');
+    await until(() => turnStatus(t1.id) === 'done');
+    assert.equal(h.db.get('SELECT status FROM tasks WHERE id = ?', k1)!.status, 'running');
+    cancelTask(h.db, k1, '시험 끝', 'test');
+
+    // 2) 대화 턴이 시험 중(응답 전)일 때 큐 작업이 깨어나도 같이 나가지 않는다.
+    const answer = JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5', content: [{ type: 'text', text: '보고 있습니다.' }] } });
+    h.plan('claude', 2, { do: `echo '${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'cs-p' })}'; sleep 0.8; echo '${answer}'; sleep 1`, events: [result('시험 턴 끝', 'cs-p')] });
+    await until(() => engine.active.size === 0 && engine.sessions.idle());
+    probe();
+    const t2 = waitingTurn('턴 둘');
+    await engine.tick();
+    assert.equal(engine.sessions.active.size, 1, '대화 턴이 시험을 맡았다');
+    const k2 = waitingTask('작업 둘');
+    await engine.tick();
+    await new Promise((r) => setTimeout(r, 200));
+    await engine.tick();
+    assert.equal(calls.length, 1, '대화 턴의 시험 응답 전에는 큐 작업을 던지지 않는다');
+    assert.equal(h.db.get('SELECT status FROM tasks WHERE id = ?', k2)!.status, 'waiting');
+    await until(() => calls.length === 2);
+    assert.equal(calls[1]!.task, k2);
+    assert.equal(turnStatus(t2.id), 'running', '대화 턴의 시험이 끝나기 전에 큐 작업이 이어졌다');
+    assert.equal(stateOf(), 'ok');
+  } finally {
+    await engine.stop();
     h.restore();
   }
 });
