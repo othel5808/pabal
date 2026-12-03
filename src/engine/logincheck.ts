@@ -1,0 +1,267 @@
+// 실제 CLI 점검: 큐 작업자가 받는 환경 그대로(workerEnv — 대리 스크립트가 앞에 선 PATH · 계정의 로그인 폴더 · 숨길 경로가 있으면 그 샌드박스)
+// 각 계정의 CLI가 로그인돼 있는지 본다. 같은 확인을 작업자 환경 밖에서도 해서, "밖에서는 되는데 안에서만 안 되는" 경우를 따로 가린다.
+// 테스트는 가짜 작업자로 돌아 이런 회귀를 못 잡는다(docs/planner-review.md 드러난 문제 11: security 대리 스크립트가 Claude Code의 로그인 읽기를 막았다).
+//
+// 모델을 부르지 않는 확인만 기본으로 쓴다(각 CLI 도움말에서 확인, 2026-12-03):
+//   claude auth status --json   로그인돼 있으면 종료 코드 0, {"loggedIn": true, …}. 아니면 1, {"loggedIn": false, …}
+//   codex login status          로그인돼 있으면 0. 아니면 1, "Not logged in"
+// agy에는 그런 명령이 없다(agy --help). --prompt를 줬을 때만 아주 짧은 요청 하나를 보낸다(사용량이 든다).
+import { accessSync, constants, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import type { Db, Row } from '../core/db.ts';
+import { addInbox } from '../core/tasks.ts';
+import { exec } from './exec.ts';
+import { ensureShims, workerEnv } from './guard.ts';
+import { sandboxAvailable, writeProfile } from './sandbox.ts';
+import { classifyFailure } from './runners/types.ts';
+
+export type LoginState = 'ok' | 'not_logged_in' | 'missing' | 'no_check' | 'error';
+export type LoginVerdict = LoginState | 'env_blocks';
+
+export interface ProbeResult {
+  state: LoginState;
+  /** 사람이 읽을 한 줄. 출력에 이메일 주소가 있으면 가린다. */
+  detail: string;
+}
+
+export interface LoginCheck {
+  account: { id: string; name: string; runner: string; config_dir: string | null };
+  /** 확인에 쓴 명령(없으면 null). */
+  method: string | null;
+  /** 큐 작업자가 받는 환경(workerEnv) 안에서. */
+  inside: ProbeResult;
+  /** 작업자 환경 밖(이 프로세스의 환경 그대로)에서. */
+  outside: ProbeResult;
+  /** 숨길 경로가 있는 프로젝트마다 그 샌드박스 안에서(macOS). */
+  sandbox: { project: string; result: ProbeResult }[];
+  /** --prompt로 짧은 요청을 보내 본 결과(확인 명령이 없는 CLI만). */
+  prompt?: ProbeResult;
+  verdict: LoginVerdict;
+  message: string;
+}
+
+export interface CheckOptions {
+  /** 확인 명령 하나의 제한 시간. */
+  timeoutMs?: number;
+  /** 확인 명령이 없는 CLI(agy)에 짧은 요청을 보낸다. 사용량이 든다. */
+  prompt?: boolean;
+  promptTimeoutMs?: number;
+}
+
+const STATUS_CMD: Record<string, string[]> = {
+  claude: ['auth', 'status', '--json'],
+  codex: ['login', 'status'],
+};
+const CHECKED = new Set(['claude', 'codex', 'agy', 'shell']);
+export const PROMPT_TEXT = 'Reply with just: OK';
+
+const redact = (s: string) => s.replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, '<이메일>').replace(/\s+/g, ' ').trim().slice(0, 300);
+
+/** env.PATH에서 실행 파일을 찾는다. spawn이 쓰는 것과 같은 PATH로 본다. */
+export function findBin(cmd: string, env: NodeJS.ProcessEnv): string | null {
+  for (const dir of (env.PATH ?? '').split(delimiter)) {
+    if (!dir) continue;
+    const p = join(dir, cmd);
+    try {
+      accessSync(p, constants.X_OK);
+      return p;
+    } catch {}
+  }
+  return null;
+}
+
+function withLoginDir(runner: string, configDir: string | null, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out = { ...env };
+  if (configDir && runner === 'claude') out.CLAUDE_CONFIG_DIR = configDir;
+  if (configDir && runner === 'codex') out.CODEX_HOME = configDir;
+  return out;
+}
+
+/** 확인 명령의 결과를 상태로 나눈다. */
+export function classifyStatus(code: number | null, output: string): ProbeResult {
+  const text = output.trim();
+  let json: Row | null = null;
+  const brace = text.indexOf('{');
+  if (brace >= 0) {
+    try {
+      json = JSON.parse(text.slice(brace));
+    } catch {}
+  }
+  if (json && typeof json.loggedIn === 'boolean') {
+    return json.loggedIn ? { state: 'ok', detail: `로그인됨${json.authMethod ? ` (${String(json.authMethod)})` : ''}` } : { state: 'not_logged_in', detail: '로그인 안 됨 (loggedIn: false)' };
+  }
+  if (code === 0) return { state: 'ok', detail: '로그인됨' };
+  if (/not logged in|login required|please (run )?(\/)?login|loggedIn"?\s*:\s*false/i.test(text) || classifyFailure(text).cls === 'auth') return { state: 'not_logged_in', detail: redact(text) || '로그인 안 됨' };
+  return { state: 'error', detail: `종료 코드 ${code}: ${redact(text) || '출력 없음'}` };
+}
+
+/** 모델을 부르지 않는 로그인 확인 하나. */
+export async function probeStatus(runner: string, configDir: string | null, env: NodeJS.ProcessEnv, timeoutMs: number, sandbox?: string): Promise<ProbeResult> {
+  const args = STATUS_CMD[runner];
+  if (!findBin(runner, env)) return { state: 'missing', detail: `${runner} 실행 파일을 PATH에서 찾지 못함` };
+  if (!args) return { state: 'no_check', detail: '모델을 부르지 않는 로그인 확인 명령이 없음' };
+  const r = await exec({ cmd: runner, args, cwd: tmpdir(), env: withLoginDir(runner, configDir, env), stdin: '', timeoutMs, sandbox, keep: 8_000 });
+  if (r.timedOut) return { state: 'error', detail: `제한 시간(${Math.round(timeoutMs / 100) / 10}초) 초과` };
+  if (r.spawnError) return { state: 'error', detail: `실행 실패: ${redact(r.spawnError)}` };
+  return classifyStatus(r.code, r.output);
+}
+
+/** 확인 명령이 없는 CLI(agy)에 아주 짧은 요청 하나를 보낸다. 사용량이 든다. */
+async function probePrompt(runner: string, env: NodeJS.ProcessEnv, timeoutMs: number, sandbox?: string): Promise<ProbeResult> {
+  if (runner !== 'agy') return { state: 'no_check', detail: '짧은 요청으로 확인하는 방법을 정해 두지 않은 실행기' };
+  if (!findBin(runner, env)) return { state: 'missing', detail: `${runner} 실행 파일을 PATH에서 찾지 못함` };
+  const r = await exec({ cmd: 'agy', args: ['-p', PROMPT_TEXT, '--output-format', 'text', '--mode', 'plan'], cwd: tmpdir(), env, stdin: '', timeoutMs, sandbox, keep: 8_000 });
+  if (r.timedOut) return { state: 'error', detail: `제한 시간(${Math.round(timeoutMs / 1000)}초) 안에 답이 없음` };
+  if (r.spawnError) return { state: 'error', detail: `실행 실패: ${redact(r.spawnError)}` };
+  if (r.code === 0 && r.output.trim()) return { state: 'ok', detail: '답이 옴' };
+  const cls = classifyFailure(r.output).cls;
+  return { state: cls === 'auth' ? 'not_logged_in' : 'error', detail: `종료 코드 ${r.code}: ${redact(r.output) || '답 없음'}` };
+}
+
+function verdictOf(inside: ProbeResult[], outside: ProbeResult): LoginVerdict {
+  const bad = inside.find((r) => r.state !== 'ok');
+  if (!bad) return 'ok';
+  if (outside.state === 'ok') return 'env_blocks';
+  if (bad.state === 'no_check' && outside.state === 'no_check') return 'no_check';
+  if (inside[0]!.state === 'missing' && outside.state === 'missing') return 'missing';
+  if (outside.state === 'not_logged_in' || outside.state === 'missing') return outside.state;
+  return outside.state === 'no_check' ? bad.state : 'error';
+}
+
+function messageOf(c: Omit<LoginCheck, 'message'>): string {
+  const where = [c.inside.state !== 'ok' ? '작업자 환경' : null, ...c.sandbox.filter((s) => s.result.state !== 'ok').map((s) => `프로젝트 ${s.project}의 샌드박스`)].filter(Boolean).join(' · ');
+  const failed = [c.inside, ...c.sandbox.map((s) => s.result)].find((r) => r.state !== 'ok');
+  switch (c.verdict) {
+    case 'ok':
+      return c.prompt ? '정상 — 작업자 환경에서 짧은 요청에 답이 옴' : '정상 — 작업자 환경에서 로그인돼 있음';
+    case 'env_blocks':
+      return `작업자 환경이 로그인을 막고 있다 — 밖에서는 로그인돼 있는데 ${where} 안에서만 안 됨 (${failed?.detail ?? ''}). 대리 스크립트(데이터 홈의 shims) · PATH · 샌드박스 규칙을 확인하세요.`;
+    case 'not_logged_in':
+      return `로그인 안 됨 — 작업자 환경 밖에서도 안 됨. 재로그인이 필요합니다.`;
+    case 'missing':
+      return `실행 파일 없음 — ${c.account.runner}를 PATH에서 찾지 못함`;
+    case 'no_check':
+      return '확인 방법 없음 — 이 CLI에는 모델을 부르지 않는 로그인 확인 명령이 없습니다. --prompt를 주면 짧은 요청 하나로 확인합니다(사용량이 듭니다).';
+    default:
+      return `확인 실패 — ${failed?.detail ?? c.outside.detail}`;
+  }
+}
+
+/** 계정 하나를 점검한다. */
+export async function checkAccount(db: Db, account: Row, projects: Row[], opts: CheckOptions = {}): Promise<LoginCheck> {
+  const timeoutMs = opts.timeoutMs ?? 15_000;
+  const runner = String(account.runner);
+  const configDir: string | null = runner === 'claude' || runner === 'codex' ? account.config_dir ?? null : null;
+  const inEnv = workerEnv(db.home, null);
+  const outEnv = { ...process.env };
+  const hidden = sandboxAvailable() ? projects.filter((p) => ((p.hide_paths as string[] | undefined) ?? []).some((h) => h.trim() && !h.trim().startsWith('!'))) : [];
+  const sbDir = hidden.length ? mkdtempSync(join(tmpdir(), 'iris-logincheck-')) : null;
+  try {
+    const sbPath = (p: Row): string | undefined => {
+      try {
+        return writeProfile(join(sbDir!, `${p.id}.sb`), { hide: p.hide_paths, irisHome: db.home, cwd: p.path, taskId: 'login-check', runner, configDir, confineWrites: runner === 'codex' ? 'workspace' : undefined });
+      } catch {
+        return undefined;
+      }
+    };
+    const [inside, outside, ...sb] = await Promise.all([
+      probeStatus(runner, configDir, inEnv, timeoutMs),
+      probeStatus(runner, configDir, outEnv, timeoutMs),
+      ...(STATUS_CMD[runner] ? hidden.map((p) => {
+        const path = sbPath(p);
+        return path ? probeStatus(runner, configDir, inEnv, timeoutMs, path) : Promise.resolve<ProbeResult>({ state: 'error', detail: '샌드박스 규칙을 만들지 못함' });
+      }) : []),
+    ]);
+    const sandbox = sb.map((result, i) => ({ project: String(hidden[i]!.name), result }));
+    const base = { account: { id: account.id, name: account.name, runner, config_dir: account.config_dir ?? null }, method: STATUS_CMD[runner] ? `${runner} ${STATUS_CMD[runner]!.join(' ')}` : null, inside: inside!, outside: outside!, sandbox };
+    let verdict = verdictOf([inside!, ...sandbox.map((s) => s.result)], outside!);
+    let prompt: ProbeResult | undefined;
+    if (opts.prompt && verdict === 'no_check' && runner === 'agy') {
+      const pt = opts.promptTimeoutMs ?? Math.max(timeoutMs, 90_000);
+      prompt = await probePrompt(runner, inEnv, pt);
+      if (prompt.state === 'ok') verdict = 'ok';
+      else {
+        // 안에서 안 되면 밖에서 한 번 더(요청 하나 더) 보내 어느 쪽 문제인지 가린다.
+        const out = await probePrompt(runner, outEnv, pt);
+        verdict = out.state === 'ok' ? 'env_blocks' : out.state === 'not_logged_in' ? 'not_logged_in' : prompt.state;
+        base.outside = out;
+        base.inside = prompt;
+      }
+    }
+    const c = { ...base, ...(prompt ? { prompt } : {}), verdict };
+    return { ...c, message: messageOf(c) };
+  } finally {
+    if (sbDir) rmSync(sbDir, { recursive: true, force: true });
+  }
+}
+
+/** 등록된 CLI 계정을 모두 동시에 점검한다. native(API) · fake 계정은 대상이 아니다. */
+export async function checkLogins(db: Db, opts: CheckOptions = {}): Promise<LoginCheck[]> {
+  // 대리 스크립트를 지금 코드로 다시 만든다(엔진이 시작할 때와 같다). 점검이 옛 스크립트를 보지 않게.
+  ensureShims(db.home);
+  const accounts = db.all('SELECT * FROM accounts ORDER BY created_at').filter((a) => CHECKED.has(a.runner));
+  const projects = db.all('SELECT * FROM projects').map((p) => ({ ...p, hide_paths: safeList(p.hide_paths) }));
+  return Promise.all(accounts.map((a) => checkAccount(db, a, projects, opts)));
+}
+
+function safeList(v: unknown): string[] {
+  try {
+    const x = JSON.parse(String(v ?? '[]'));
+    return Array.isArray(x) ? x.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 서버가 뜰 때 한 번: 모델을 부르지 않는 확인만 돌려, 작업자 환경 안에서만 안 되는 계정을 확인함에 알리고 로그에 남긴다.
+ * 서버 시작을 막지 않는다 — 호출한 쪽은 기다리지 않는다. 확인마다 제한 시간이 있고 계정끼리 동시에 돈다.
+ */
+export async function startupLoginCheck(db: Db, opts: { timeoutMs?: number; log?: (line: string) => void } = {}): Promise<LoginCheck[]> {
+  const log = opts.log ?? ((s: string) => console.log(s));
+  let res: LoginCheck[];
+  try {
+    res = await checkLogins(db, { timeoutMs: opts.timeoutMs ?? 8_000 });
+  } catch (e) {
+    log(`로그인 점검: 실패 — ${(e as Error).message}`);
+    return [];
+  }
+  for (const c of res) {
+    if (c.verdict !== 'env_blocks') continue;
+    log(`로그인 점검: 계정 ${c.account.name}(${c.account.runner}) — ${c.message}`);
+    try {
+      addInbox(db, {
+        kind: 'worker_env_login', account_id: c.account.id, title: `계정 "${c.account.name}": 작업자 환경이 로그인을 막고 있음`,
+        body: `서버를 켤 때 로그인을 확인했습니다(모델 호출 없음, ${c.method}).\n\n- 작업자 환경 밖: ${c.outside.detail}\n- 작업자 환경 안: ${c.inside.detail}${c.sandbox.map((s) => `\n- 프로젝트 ${s.project}의 샌드박스 안: ${s.result.detail}`).join('')}\n\nCLI 자체는 로그인돼 있는데 큐 작업자가 받는 환경(대리 스크립트가 앞에 선 PATH · 샌드박스)에서만 안 됩니다. 이대로면 이 계정을 쓰는 작업이 "Not logged in"으로 실패하고 계정이 인증 막힘으로 빠집니다.\n\n다시 확인: iris doctor --live`,
+        options: [{ id: 'ack', label: '확인함', effect: '알림을 닫습니다. 고친 뒤 `iris doctor --live`로 다시 확인하세요.' }],
+        dedupe_key: `worker_env_login:${c.account.id}`,
+      }, 'engine');
+    } catch {}
+  }
+  return res;
+}
+
+/** 인증 막힘 확인함에 "작업자 환경 밖에서는 어떤지"를 덧붙일지. 테스트(IRIS_TEST)에서는 실제 CLI를 부르지 않게 꺼 둔다. */
+export const authCompare = { enabled: process.env.IRIS_TEST !== '1', timeoutMs: 15_000 };
+
+/** 계정이 인증 막힘으로 빠질 때: 같은 확인을 작업자 환경 안팎에서 해 보고 그 결과를 확인함 요청에 덧붙인다. 기다리지 않는다. */
+export async function noteAuthComparison(db: Db, account: Row, inboxId: string): Promise<void> {
+  if (!authCompare.enabled || !STATUS_CMD[account.runner]) return;
+  try {
+    const configDir: string | null = account.config_dir ?? null;
+    const [outside, inside] = await Promise.all([
+      probeStatus(account.runner, configDir, { ...process.env }, authCompare.timeoutMs),
+      probeStatus(account.runner, configDir, workerEnv(db.home, null), authCompare.timeoutMs),
+    ]);
+    const how = `(모델 호출 없음: ${account.runner} ${STATUS_CMD[account.runner]!.join(' ')})`;
+    let line: string;
+    if (outside.state === 'ok' && inside.state !== 'ok') line = `CLI 자체는 로그인돼 있음 — 작업자 환경 쪽 문제일 수 있음(대리 스크립트 · PATH). 작업자 환경 안: ${inside.detail}. \`iris doctor --live\`로 확인하세요.`;
+    else if (outside.state === 'ok') line = 'CLI 자체는 로그인돼 있음 — 작업자 환경에서도 지금은 확인됨. 일시적인 오류였거나 그 사이 다시 로그인됐을 수 있음.';
+    else if (outside.state === 'not_logged_in') line = 'CLI도 로그인 안 됨 — 재로그인 필요.';
+    else line = `비교하지 못함 — ${outside.detail}`;
+    db.run("UPDATE inbox SET body = body || ? WHERE id = ? AND status = 'pending'", `\n\n로그인 비교 ${how}: ${line}`, inboxId);
+  } catch {
+    // DB가 닫혔거나(종료 중) 확인 자체가 실패해도 원래 요청은 그대로 둔다.
+  }
+}

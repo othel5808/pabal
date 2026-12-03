@@ -35,6 +35,8 @@ import { closeMcp } from '../agent/mcp.ts';
 import { accountUsage } from '../core/usage.ts';
 import { serveApprove } from '../agent/cli-approve.ts';
 import { createDiscordBridge } from '../gateway/discord.ts';
+import { checkLogins, startupLoginCheck, PROMPT_TEXT, type LoginCheck } from '../engine/logincheck.ts';
+import { loginHint } from '../core/routing.ts';
 const ACTOR = 'user:cli';
 
 interface Args {
@@ -43,7 +45,7 @@ interface Args {
 }
 
 const MULTI = new Set(['verify', 'protect', 'hide', 'fallback', 'arg', 'user', 'env', 'image', 'file', 'perm']);
-const BOOL = new Set(['json', 'help', 'force', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent', 'show']);
+const BOOL = new Set(['json', 'help', 'force', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent', 'show', 'live', 'prompt']);
 
 function parseArgs(argv: string[]): Args {
   const out: Args = { _: [], flags: {} };
@@ -147,6 +149,7 @@ ${bold('시작하기')}
   iris serve [--port 4747]          웹 화면 + 엔진 실행 (작업은 엔진이 돌 때만 진행)
   iris status                       엔진·큐·확인함 요약
   iris doctor                       실행 환경 점검
+  iris doctor --live [--prompt]     계정마다 큐 작업자가 받는 환경 그대로 CLI 로그인 확인(모델 호출 없음). --prompt: 확인 명령이 없는 CLI(agy)에 짧은 요청 1건(사용량 듦)
 
 ${bold('대화')} (하네스 본체로 직접 일하기)
   iris chat [--project <p>] [--profile <p>] [--mode plan|ask|edit|auto] ["한 번만 보낼 메시지"]
@@ -768,7 +771,39 @@ function statusCmd(db: Db, a: Args): void {
   });
 }
 
-function doctorCmd(db: Db, a: Args): void {
+const LIVE_LABEL: Record<string, [string, string]> = {
+  ok: ['32', '정상'], env_blocks: ['31', '작업자 환경이 막음'], not_logged_in: ['31', '로그인 안 됨'], missing: ['33', '실행 파일 없음'], no_check: ['2', '확인 방법 없음'], error: ['33', '확인 실패'],
+};
+
+/** iris doctor --live: 등록된 CLI 계정마다, 큐 작업자가 받는 환경 그대로 로그인 상태를 확인한다. */
+async function doctorLive(db: Db, a: Args): Promise<void> {
+  const prompt = Boolean(a.flags.prompt);
+  if (!a.flags.json) {
+    console.log(dim(`큐 작업자가 받는 환경(대리 스크립트가 앞에 선 PATH · 계정의 로그인 폴더 · 숨길 경로가 있으면 그 샌드박스)과, 그 환경 밖에서 각각 확인합니다. ${prompt ? '확인 명령이 있는 CLI(claude · codex)에는 ' : ''}모델을 부르지 않습니다.`));
+    if (prompt) console.log(c('33', `--prompt: 확인 명령이 없는 CLI(agy)에는 짧은 요청("${PROMPT_TEXT}")을 보냅니다 — 사용량이 듭니다. 작업자 환경 안에서 안 되면 밖에서 한 번 더 보냅니다.`));
+  }
+  const res: LoginCheck[] = await checkLogins(db, { prompt });
+  out(a, res, () => {
+    if (!res.length) console.log('점검할 CLI 계정이 없습니다(native · fake 계정은 대상이 아닙니다 — native는 iris doctor 의 키 확인을 보세요).');
+    for (const r of res) {
+      const [color, label] = LIVE_LABEL[r.verdict] ?? ['0', r.verdict];
+      console.log(`${c(color, r.verdict === 'ok' ? '✓' : r.verdict === 'no_check' ? '·' : '!')} ${bold(r.account.name)} (${r.account.runner}${r.account.config_dir ? ` · ${r.account.config_dir}` : ' · 기본 로그인 폴더'})  ${c(color, label)}`);
+      if (r.method) console.log(dim(`    확인 명령: ${r.method}`));
+      if (r.verdict !== 'no_check' || r.prompt) {
+        console.log(`    작업자 환경 안: ${r.inside.detail}`);
+        for (const s of r.sandbox) console.log(`    프로젝트 ${s.project}의 샌드박스 안: ${s.result.detail}`);
+        console.log(`    작업자 환경 밖: ${r.outside.detail}`);
+      }
+      if (r.prompt) console.log(dim('    (짧은 요청을 보내 확인함 — 사용량이 들었습니다)'));
+      if (r.verdict !== 'ok') console.log(`    ${r.message}`);
+      if (r.verdict === 'not_logged_in') console.log(`    재로그인: ${loginHint(r.account)}`);
+    }
+  });
+  if (res.some((r) => r.verdict === 'env_blocks' || r.verdict === 'not_logged_in' || r.verdict === 'missing')) process.exitCode = 1;
+}
+
+async function doctorCmd(db: Db, a: Args): Promise<void> {
+  if (a.flags.live) return doctorLive(db, a);
   const checks: { name: string; ok: boolean; detail: string }[] = [];
   const ver = (cmd: string, args: string[]) => {
     const r = spawnSync(cmd, args, { encoding: 'utf8' });
@@ -854,6 +889,9 @@ async function serveCmd(db: Db, a: Args): Promise<void> {
   // 에이전트의 메일 보내기 중 확인함에서 승인된 것을 보내고, 보내는 도중 멈춘 것은 "보냈는지 모름"으로 적는다(다시 보내지 않는다).
   const stopMailSends = startMailSends(db, defaultSecretStore());
   const addr = await app.listen();
+  // 계정마다 큐 작업자 환경에서 CLI 로그인을 한 번 확인한다(모델 호출 없음). 기다리지 않는다 — 시작을 막지 않는다.
+  // 작업자 환경 안에서만 안 되는 계정이 있으면 확인함에 한 번 알리고 여기 로그에 남긴다.
+  void startupLoginCheck(db, { log: (line) => console.log(c('33', line)) });
   console.log(`${bold('iris')} ${appVersion()}`);
   console.log(`웹 화면: ${bold(`http://${isLoopback(addr.host) ? '127.0.0.1' : addr.host}:${addr.port}`)}${token ? '  (접근 토큰 필요)' : ''}`);
   console.log(`데이터 홈: ${db.home}`);
@@ -969,7 +1007,7 @@ export async function main(argv: string[]): Promise<void> {
       if (cmd === 'init') initCmd(db, a);
       else if (cmd === 'serve') await serveCmd(db, a);
       else if (cmd === 'status') statusCmd(db, a);
-      else if (cmd === 'doctor') doctorCmd(db, a);
+      else if (cmd === 'doctor') await doctorCmd(db, a);
       else if (cmd === 'account' || cmd === 'accounts') accountCmd(db, a);
       else if (cmd === 'profile' || cmd === 'profiles') profileCmd(db, a);
       else if (cmd === 'project' || cmd === 'projects') projectCmd(db, a);

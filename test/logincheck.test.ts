@@ -1,0 +1,181 @@
+// 실제 CLI 점검(iris doctor --live): 큐 작업자가 받는 환경 그대로 CLI의 로그인을 확인하고,
+// "작업자 환경 밖에서는 되는데 안에서만 안 되는" 경우를 따로 가린다. 실제 CLI 대신 테스트가 만든 실행 스크립트를 쓴다.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { chmodSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { world, tmp } from './helpers.ts';
+import { addAccount, addProfile, updateProject } from '../src/core/config.ts';
+import { markAuthBlocked } from '../src/core/routing.ts';
+import { authCompare, checkLogins, startupLoginCheck } from '../src/engine/logincheck.ts';
+import { sandboxAvailable } from '../src/engine/sandbox.ts';
+
+function script(dir: string, name: string, body: string): void {
+  const p = join(dir, name);
+  writeFileSync(p, `#!/bin/sh\n${body}\n`);
+  chmodSync(p, 0o755);
+}
+
+/** 가짜 security: 무엇을 물어도 비밀값을 돌려준다(진짜 키체인을 건드리지 않는다). */
+const FAKE_SECURITY = 'echo "fake-secret-value"; exit 0';
+/** 가짜 claude: 로그인을 keychain의 서비스 이름 <svc>로 읽는다. 읽히면 로그인됨. */
+const fakeClaude = (svc: string) => `if [ "$1 $2" = "auth status" ]; then
+  if security find-generic-password -a someone -w -s "${svc}" >/dev/null 2>&1; then echo '{"loggedIn": true, "authMethod": "claude.ai"}'; exit 0; fi
+  echo '{"loggedIn": false, "authMethod": "none"}'; exit 1
+fi
+echo "unexpected: $*" >&2; exit 2`;
+
+/** 가짜 CLI가 든 폴더만 PATH에 두고(진짜 claude · codex를 가린다) fn을 돌린다. */
+async function withPath<T>(bin: string, fn: () => Promise<T>): Promise<T> {
+  const saved = process.env.PATH;
+  process.env.PATH = `${bin}:/usr/bin:/bin`;
+  try {
+    return await fn();
+  } finally {
+    process.env.PATH = saved;
+  }
+}
+
+function setup(claudeBody: string | null) {
+  const w = world();
+  const bin = tmp('bin');
+  script(bin, 'security', FAKE_SECURITY);
+  if (claudeBody !== null) script(bin, 'claude', claudeBody);
+  const cfgDir = tmp('claude-cfg');
+  const { account } = addAccount(w.db, { name: 'cl', runner: 'claude', config_dir: cfgDir }, 'test');
+  return { w, bin, account };
+}
+
+test('실제 CLI 점검: 밖에서는 로그인됨 · 작업자 환경(대리 스크립트)에서는 안 됨 → "작업자 환경이 막고 있다"로 가린다', async () => {
+  // iris.* 서비스 이름은 작업자의 security 대리 스크립트가 막는다 — 이번 회귀의 모양.
+  const { w, bin } = setup(fakeClaude('iris.fake-login'));
+  try {
+    const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000 }));
+    const r = res.find((x) => x.account.name === 'cl')!;
+    assert.equal(r.outside.state, 'ok', JSON.stringify(r));
+    assert.equal(r.inside.state, 'not_logged_in', JSON.stringify(r));
+    assert.equal(r.verdict, 'env_blocks');
+    assert.match(r.message, /작업자 환경이 로그인을 막고 있/);
+    assert.equal(res.some((x) => x.account.runner === 'fake'), false, '가짜 실행기 계정은 대상이 아니다');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('실제 CLI 점검: 둘 다 로그인됨 → 정상, 둘 다 안 됨 → 로그인 안 됨, 실행 파일 없음', async () => {
+  for (const [body, verdict] of [[fakeClaude('Claude Code-credentials'), 'ok'], ['echo "Not logged in. Run claude auth login"; exit 1', 'not_logged_in'], [null, 'missing']] as const) {
+    const { w, bin } = setup(body);
+    try {
+      const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000 }));
+      const r = res.find((x) => x.account.name === 'cl')!;
+      assert.equal(r.verdict, verdict, `${body}: ${JSON.stringify(r)}`);
+    } finally {
+      w.cleanup();
+    }
+  }
+});
+
+test('실제 CLI 점검: codex는 login status로 확인하고, agy는 "확인 방법 없음", native 계정은 대상이 아니다', async () => {
+  const w = world();
+  const bin = tmp('bin');
+  script(bin, 'security', FAKE_SECURITY);
+  script(bin, 'codex', 'if [ "$1 $2" = "login status" ]; then echo "Logged in using ChatGPT"; exit 0; fi; exit 2');
+  script(bin, 'agy', 'echo "should not be called" >&2; exit 3');
+  const codexHome = tmp('codex-home');
+  try {
+    addAccount(w.db, { name: 'cx', runner: 'codex', config_dir: codexHome }, 'test');
+    addAccount(w.db, { name: 'ag', runner: 'agy' }, 'test');
+    addAccount(w.db, { name: 'api', runner: 'native', provider: 'anthropic' }, 'test');
+    const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000 }));
+    assert.equal(res.find((x) => x.account.name === 'cx')!.verdict, 'ok');
+    const ag = res.find((x) => x.account.name === 'ag')!;
+    assert.equal(ag.verdict, 'no_check');
+    assert.equal(ag.prompt, undefined, '--prompt 없이는 모델을 부르지 않는다');
+    assert.equal(res.some((x) => x.account.name === 'api'), false);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('실제 CLI 점검: --prompt를 주면 확인 명령이 없는 CLI(agy)에 짧은 요청 하나를 보내 답을 본다', async () => {
+  const w = world();
+  const bin = tmp('bin');
+  script(bin, 'security', FAKE_SECURITY);
+  script(bin, 'agy', 'echo "OK"; exit 0');
+  try {
+    addAccount(w.db, { name: 'ag', runner: 'agy' }, 'test');
+    const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000, prompt: true }));
+    const ag = res.find((x) => x.account.name === 'ag')!;
+    assert.equal(ag.prompt?.state, 'ok', JSON.stringify(ag));
+    assert.equal(ag.verdict, 'ok');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('실제 CLI 점검: 숨길 경로가 있는 프로젝트는 그 샌드박스 안에서도 확인한다', { skip: !sandboxAvailable() }, async () => {
+  const { w, bin, account } = setup(fakeClaude('Claude Code-credentials'));
+  try {
+    const secret = tmp('secret');
+    updateProject(w.db, w.project.id, { hide_paths: [secret] }, 'test');
+    addProfile(w.db, { name: 'cl-worker', runner: 'claude', account: account.id }, 'test');
+    const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000 }));
+    const r = res.find((x) => x.account.name === 'cl')!;
+    assert.equal(r.sandbox.length, 1, JSON.stringify(r));
+    assert.equal(r.sandbox[0]!.project, 'demo');
+    assert.equal(r.sandbox[0]!.result.state, 'ok', JSON.stringify(r.sandbox));
+    assert.equal(r.verdict, 'ok');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('서버 시작 점검: 작업자 환경 안에서만 안 되는 계정을 확인함에 한 번만 알린다', async () => {
+  const { w, bin } = setup(fakeClaude('iris.fake-login'));
+  try {
+    const logs: string[] = [];
+    await withPath(bin, () => startupLoginCheck(w.db, { timeoutMs: 10_000, log: (s) => logs.push(s) }));
+    await withPath(bin, () => startupLoginCheck(w.db, { timeoutMs: 10_000, log: (s) => logs.push(s) }));
+    const items = w.db.all("SELECT * FROM inbox WHERE kind = 'worker_env_login'");
+    assert.equal(items.length, 1, '같은 알림을 쌓지 않는다');
+    assert.match(String(items[0]!.body), /작업자 환경/);
+    assert.ok(logs.some((l) => /cl/.test(l) && /작업자 환경/.test(l)), logs.join('\n'));
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('서버 시작 점검: 정상이면 알리지 않고, 제한 시간을 넘긴 확인은 끊고 넘어간다', async () => {
+  const { w, bin } = setup('sleep 30');
+  try {
+    const t0 = Date.now();
+    const res = await withPath(bin, () => startupLoginCheck(w.db, { timeoutMs: 300 }));
+    assert.ok(Date.now() - t0 < 5_000, `제한 시간 안에 끝난다(${Date.now() - t0}ms)`);
+    assert.equal(res.find((x) => x.account.name === 'cl')!.inside.state, 'error');
+    assert.equal(w.db.all("SELECT * FROM inbox WHERE kind = 'worker_env_login'").length, 0);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('인증 막힘 확인함: 작업자 환경 밖에서 해 본 결과를 덧붙인다', async () => {
+  for (const [body, re] of [[fakeClaude('iris.fake-login'), /CLI 자체는 로그인돼 있음/], ['echo "Not logged in"; exit 1', /CLI도 로그인 안 됨/]] as const) {
+    const { w, bin, account } = setup(body);
+    authCompare.enabled = true;
+    try {
+      await withPath(bin, async () => {
+        markAuthBlocked(w.db, account, 'Not logged in · Please run /login', '작업 t_x 실행 중');
+        const end = Date.now() + 8_000;
+        let item = w.db.get("SELECT * FROM inbox WHERE kind = 'account_auth'")!;
+        while (!re.test(String(item.body)) && Date.now() < end) {
+          await new Promise((r) => setTimeout(r, 50));
+          item = w.db.get("SELECT * FROM inbox WHERE kind = 'account_auth'")!;
+        }
+        assert.match(String(item.body), re);
+      });
+    } finally {
+      authCompare.enabled = false;
+      w.cleanup();
+    }
+  }
+});

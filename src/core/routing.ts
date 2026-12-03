@@ -5,6 +5,7 @@ import { emit } from './events.ts';
 import { setAccountState, clearAccountState } from './config.ts';
 import { addInbox } from './tasks.ts';
 import { getSettings } from './settings.ts';
+import { noteAuthComparison } from '../engine/logincheck.ts';
 
 export type Route =
   | { account: Row | null; requested: Row | null; moved: string | null }
@@ -89,12 +90,14 @@ export function markLimited(db: Db, account: Row, model: string | null, detail: 
 /** 인증 실패: 계정을 막고 재로그인 확인 요청을 한 번만 만든다(H-08). */
 export function markAuthBlocked(db: Db, account: Row, detail: string, who: string): void {
   setAccountState(db, account.id, '*', { status: 'auth_blocked', reason: `인증 실패 (${who}). 재로그인이 필요함`, evidence: detail.slice(0, 500) }, 'engine');
-  addInbox(db, {
+  const id = addInbox(db, {
     kind: 'account_auth', account_id: account.id, title: `계정 "${account.name}" 재로그인 필요`,
     body: `${account.runner === 'native' ? account.provider : account.runner} 쪽에서 인증 오류가 났습니다.\n\n${detail.slice(0, 500)}\n\n해결 방법: ${loginHint(account)}\n해결한 뒤 "재로그인함"을 고르면 이 계정을 기다리던 작업이 이어집니다.`,
     options: [{ id: 'relogged', label: '재로그인함', effect: '계정의 인증 막힘 상태를 풀고, 기다리던 작업을 이어서 실행합니다.' }, { id: 'later', label: '나중에', effect: '상태를 그대로 둡니다. 계정 화면에서 직접 풀 수 있습니다.' }],
     dedupe_key: `account_auth:${account.id}`,
   }, 'engine');
+  // 같은 로그인 확인을 작업자 환경 밖에서도 해 보고 결과를 덧붙인다(CLI 자체의 로그인 문제인지, 작업자 환경 쪽 문제인지). 기다리지 않는다.
+  if (id) void noteAuthComparison(db, account, id);
 }
 
 /** 시험 호출이 성공하면 계정을 정상으로 되돌린다. */
