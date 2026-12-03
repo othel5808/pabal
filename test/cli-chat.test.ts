@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import { tmp, world, type World } from './helpers.ts';
 import type { Row } from '../src/core/db.ts';
 import { addAccount, addProfile, listAccounts, updateProfile, setAccountState } from '../src/core/config.ts';
-import { createSession, enqueueTurn, allMessages, getSession } from '../src/core/sessions.ts';
+import { createSession, enqueueTurn, allMessages, getSession, addMessage, patchSession } from '../src/core/sessions.ts';
+import { continueSession } from '../src/core/session-settings.ts';
 import { addLesson, listInbox, createTask, cancelTask } from '../src/core/tasks.ts';
 import { recentJournal } from '../src/core/learning.ts';
 import { accountUsage } from '../src/core/usage.ts';
@@ -235,6 +236,39 @@ test('Codex CLI 대화: 지침은 첫 지시 앞에 붙이고, 명령 실행과 
     // 대화가 되는 실행기는 native · claude · codex 뿐이다
     const sh = addProfile(h.db, { name: 'sh', runner: 'fake' }, 't');
     assert.throws(() => createSession(h.db, { profile: sh.id, project: 'demo' }, 't'), /native · claude · codex/);
+  } finally {
+    h.restore();
+  }
+});
+
+test('Codex CLI 대화로 이어 가기: 옛 대화의 발췌는 첫 지시에만 붙고(참고 자료 표시), 기록에는 사용자가 쓴 글만, 실행기 세션은 옮기지 않는다', async () => {
+  const h = setup();
+  try {
+    const { account } = addAccount(h.db, { name: 'chatgpt', runner: 'codex' }, 't');
+    const prof = addProfile(h.db, { name: 'gpt', runner: 'codex', account: account.id, model: 'gpt-x', permission_mode: 'edit' }, 't');
+    const old = createSession(h.db, { profile: prof.id, project: 'demo' }, 'user:test');
+    addMessage(h.db, old.id, 'user', [{ type: 'text', text: '빌드 방법 알려줘' }]);
+    addMessage(h.db, old.id, 'assistant', [{ type: 'text', text: 'npm run build 입니다.' }]);
+    addMessage(h.db, old.id, 'user', [{ type: 'tool_result', tool_use_id: 't1', content: 'PASSWORD=fake-pw-123' }]);
+    patchSession(h.db, old.id, { state: { cli_session: { runner: 'codex', id: 'th-old' } } });
+    const n = continueSession(h.db, old.id, {}, 'user:test');
+    const ev = (text: string, id: string) => ({ events: [{ type: 'thread.started', thread_id: 'th-new' }, { type: 'item.completed', item: { id, type: 'agent_message', text } }, { type: 'turn.completed', usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 } }] });
+    h.plan('codex', 1, ev('네', 'i1'));
+    h.plan('codex', 2, ev('또', 'i2'));
+    enqueueTurn(h.db, n.id, '이어서 하자', 'user:test');
+    await h.settle();
+    enqueueTurn(h.db, n.id, '그다음', 'user:test');
+    await h.settle();
+    const first = h.read('codex', 'stdin', 1);
+    assert.ok(!h.read('codex', 'args', 1).includes('th-old'), '옛 실행기 세션을 이어 가지 않는다');
+    assert.match(first, /참고 자료/);
+    assert.match(first, /npm run build 입니다\./);
+    assert.match(first, /이어서 하자$/);
+    assert.ok(!first.includes('fake-pw-123'), '도구 결과는 발췌에 없다');
+    assert.equal(h.read('codex', 'stdin', 2), '그다음', '두 번째 턴에는 붙지 않는다');
+    const users = allMessages(h.db, n.id).filter((m) => m.role === 'user' && m.kind === 'normal').map((m) => (m.content as Row[])[0]!.text);
+    assert.deepEqual(users, ['이어서 하자', '그다음']);
+    assert.ok(getSession(h.db, n.id).state.carry.delivered_at > 0);
   } finally {
     h.restore();
   }

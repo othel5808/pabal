@@ -5,7 +5,8 @@ import { IrisError } from '../core/util.ts';
 import { CHAT_RUNNERS_SQL, PERMISSION_MODES, resolveRef } from '../core/config.ts';
 import { cancelTurns, createSession, enqueueTurn, getSession, allMessages } from '../core/sessions.ts';
 import { applyNextMode } from '../core/turn-boundary.ts';
-import { changePermissionMode } from '../core/session-settings.ts';
+import { changePermissionMode, changeSessionSettings, continueSession, settingsState } from '../core/session-settings.ts';
+import { COMMAND_HELP, parseCommand, type ChatCommand } from '../core/chat-commands.ts';
 import { fmtBytes, kindLabel, kindOf, saveAnyFile, type Attachment } from '../core/attachments.ts';
 import { closeMcp } from '../agent/mcp.ts';
 import { ensureShims } from '../engine/guard.ts';
@@ -43,8 +44,14 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
     session = createSession(db, { profile: profileRef, project: project?.id ?? null, permission_mode: o.mode ? checkMode(o.mode) : undefined }, 'user:cli');
   }
   session = getSession(db, session.id);
-  const profile = db.get('SELECT name, model, runner FROM profiles WHERE id = ?', session.profile_id)!;
-  const cliRunner: string | null = profile.runner === 'native' ? null : profile.runner;
+  // 첫 메시지 전에 /profile로 바꾸거나 /continue로 새 대화로 옮기면 다시 읽는다.
+  let profile: Row = db.get('SELECT name, model, runner FROM profiles WHERE id = ?', session.profile_id)!;
+  let cliRunner: string | null = profile.runner === 'native' ? null : profile.runner;
+  const refresh = () => {
+    session = getSession(db, session.id);
+    profile = db.get('SELECT name, model, runner FROM profiles WHERE id = ?', session.profile_id)!;
+    cliRunner = profile.runner === 'native' ? null : profile.runner;
+  };
 
   const interactive = Boolean(process.stdin.isTTY) && !o.message;
   const rl = interactive ? createInterface({ input: process.stdin, output: process.stdout }) : null;
@@ -141,7 +148,7 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   }
 
   console.log(`${c('1', 'iris chat')}  ${profile.name} · ${session.model ?? profile.model ?? `${cliRunner} 기본 모델`}  ${dim(`세션 ${session.id}`)}`);
-  console.log(dim(`작업 폴더 ${session.cwd}\n승인 방식: ${MODE_LABEL[session.permission_mode]}   /mode <plan|ask|edit|auto> · /file <파일> · /compact · /exit`));
+  console.log(dim(`작업 폴더 ${session.cwd}\n승인 방식: ${MODE_LABEL[session.permission_mode]}   /project · /profile · /mode · /continue · /file <파일> · /compact · /help · /exit`));
   if (cliRunner === 'agy') console.log(dim('이 대화는 Antigravity CLI(agy)가 루프와 도구를 돌립니다(Google 구독 로그인 사용). 승인이 필요한 동작은 건별로 Iris에 물어 오므로 승인 방식(계획 · 묻기 · 수정 자동 · 자동)이 그대로 적용되고, 하네스 도구(할 일 목록 · 일 넘기기 등)도 붙습니다.'));
   else if (cliRunner) console.log(dim(cliRunner === 'claude' ? '이 대화는 claude CLI가 루프와 도구를 돌립니다(구독 로그인 사용). 승인이 필요한 도구 호출은 Iris 확인함으로 옵니다 — 답하려면 다른 터미널에서 `iris inbox`, 또는 웹·Discord.' : '이 대화는 codex CLI가 루프와 도구를 돌립니다(구독 로그인 사용). Codex에는 승인을 넘겨받는 통로가 없어 승인 방식이 샌드박스로 번역됩니다: plan·ask → 읽기만, edit·auto → 작업 폴더 안 쓰기·실행.'));
   const prior = allMessages(db, session.id).filter((m) => m.active && m.role === 'assistant').at(-1);
@@ -154,22 +161,10 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
       break;
     }
     if (!line) continue;
-    if (line === '/exit' || line === '/quit') break;
-    if (line.startsWith('/mode')) {
-      const m = line.split(/\s+/)[1];
-      const cur = getSession(db, session.id);
-      if (!m) console.log(`지금: ${MODE_LABEL[cur.permission_mode]}${cur.state?.next_mode ? ` — 다음 턴부터 ${MODE_LABEL[cur.state.next_mode.mode]}` : ''}`);
-      else {
-        try {
-          console.log(modeChangeText(changePermissionMode(db, session.id, checkMode(m), 'user:cli').applied, m, cur.permission_mode));
-        } catch (e) {
-          console.log(c('31', (e as Error).message));
-        }
-      }
-      continue;
-    }
-    if (line.startsWith('/image') || line.startsWith('/file')) {
-      const f = line.replace(/^\/(?:image|file)/, '').trim().replace(/^['"]|['"]$/g, '');
+    const cmd = parseCommand(line, LOCAL_COMMANDS);
+    if (cmd.type === 'local' && (cmd.name === 'exit' || cmd.name === 'quit')) break;
+    if (cmd.type === 'local' && (cmd.name === 'image' || cmd.name === 'file')) {
+      const f = cmd.arg.replace(/^['"]|['"]$/g, '');
       if (!f) console.log(pendingImages.length ? `붙일 파일 ${pendingImages.length}개: ${pendingImages.map((a) => a.name).join(', ')}` : '쓰는 법: /file <파일> — 다음에 보내는 메시지에 붙습니다(이미지 · 오디오 · 영상 · 문서).');
       else {
         try {
@@ -182,20 +177,31 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
       }
       continue;
     }
-    if (line === '/compact' && cliRunner) {
-      console.log(dim(`대화 요약은 ${cliRunner} CLI가 스스로 합니다.`));
-      continue;
-    }
-    if (line === '/compact') {
+    if (cmd.type === 'local' && cmd.name === 'compact') {
+      if (cliRunner) {
+        console.log(dim(`대화 요약은 ${cliRunner} CLI가 스스로 합니다.`));
+        continue;
+      }
       const s = getSession(db, session.id);
       await compact({ db, call: routedCall(db, s.profile_id, { session_id: s.id, project_id: s.project_id }), signal: new AbortController().signal }, s.id, s.model, '사용자가 요청함');
       console.log(dim('대화를 요약으로 줄였습니다(원문은 기록에 남아 있습니다).'));
       continue;
     }
-    if (line.startsWith('/')) {
-      console.log(dim('명령: /mode <plan|ask|edit|auto> · /file <파일> · /compact · /exit'));
+    if (cmd.type !== 'text') {
+      const r = chatCommand(db, session.id, cmd);
+      console.log(r.error ? c('31', r.text) : r.text);
+      if (r.session && r.session.id !== session.id) {
+        // 이어 가기: 붙여 둔 파일은 옛 대화의 첨부라 새 대화로 가져가지 않는다.
+        if (pendingImages.length) console.log(dim(`붙여 둔 파일 ${pendingImages.length}개는 옛 대화에 남겨 두었습니다. 새 대화에 다시 /file 로 붙이세요.`));
+        pendingImages = [];
+        session = r.session;
+      }
+      const before = profile.runner;
+      refresh();
+      if (r.session || before !== profile.runner) console.log(dim(`${profile.name} · ${session.model ?? profile.model ?? `${cliRunner} 기본 모델`} · 작업 폴더 ${session.cwd}  세션 ${session.id}`));
       continue;
     }
+    line = cmd.text;
     await send(line);
   }
   closeMcp(db.home);
@@ -213,4 +219,85 @@ function modeChangeText(applied: string, mode: string, before: string): string {
 function checkMode(m: string): string {
   if (!PERMISSION_MODES.includes(m as any)) throw new IrisError('bad_value', `승인 방식은 ${PERMISSION_MODES.join(' | ')} 중 하나여야 합니다.`);
   return m;
+}
+
+/** iris chat이 직접 다루는 낱말(웹과 같이 쓰는 명령 밖). */
+const LOCAL_COMMANDS = ['file', 'image', 'compact', 'exit', 'quit'] as const;
+
+const listProjects = (db: Db): Row[] => db.all('SELECT id, name, path FROM projects ORDER BY created_at, name');
+const listChatProfiles = (db: Db): Row[] => db.all(`SELECT id, name, runner, model, permission_mode FROM profiles WHERE runner IN (${CHAT_RUNNERS_SQL}) ORDER BY (runner != 'native'), created_at, name`);
+
+/** 번호로 고른 것이면 목록의 그 항목 id, 아니면 받은 그대로(이름 · id · "-"). */
+function pick(list: Row[], value: string): string {
+  if (/^\d+$/.test(value)) {
+    const n = Number(value);
+    if (n >= 1 && n <= list.length) return String(list[n - 1]!.id);
+  }
+  return value;
+}
+
+/**
+ * 설정 /명령 하나를 처리하고 보여 줄 글을 돌려준다(터미널 없이 시험할 수 있게 떼어 둠). 기록의 actor는 user:cli.
+ * 이어 가기면 새 대화를 session으로 돌려준다.
+ */
+export function chatCommand(db: Db, sessionId: string, cmd: ChatCommand): { text: string; session?: Row; error?: boolean } {
+  const actor = 'user:cli';
+  try {
+    switch (cmd.type) {
+      case 'help':
+        return { text: ['명령:', ...COMMAND_HELP.map(([k, v]) => `  ${k.padEnd(36)} ${v}`), `  ${'/file <파일>'.padEnd(36)} 다음 메시지에 파일 붙이기`, `  ${'/compact'.padEnd(36)} 대화를 요약으로 줄이기`, `  ${'/exit'.padEnd(36)} 끝내기`, '  글이 /로 시작하면 //로 쓰세요(//abc → /abc).'].join('\n') };
+      case 'model':
+        return { text: cmd.message };
+      case 'unknown':
+      case 'error':
+        return { text: cmd.message, error: true };
+      case 'mode': {
+        const cur = getSession(db, sessionId);
+        if (!cmd.value) return { text: `지금: ${MODE_LABEL[cur.permission_mode]}${cur.state?.next_mode ? ` — 다음 턴부터 ${MODE_LABEL[cur.state.next_mode.mode]}` : ''}` };
+        return { text: modeChangeText(changePermissionMode(db, sessionId, cmd.value, actor).applied, cmd.value, cur.permission_mode) };
+      }
+      case 'project': {
+        const list = listProjects(db);
+        if (cmd.value === null) {
+          const st = settingsState(db, sessionId);
+          return {
+            text: [
+              `지금: ${st.project?.name ?? '기본 작업 공간'} (${st.cwd})${st.blocked.project ? ` — ${st.blocked.project.message}` : ''}`,
+              ...list.map((p, i) => `  ${i + 1}. ${p.name} — ${p.path}`),
+              '  -. 기본 작업 공간',
+              '바꾸려면: /project <번호 · 이름 | ->',
+            ].join('\n'),
+          };
+        }
+        const r = changeSessionSettings(db, sessionId, { project: pick(list, cmd.value) }, actor);
+        return { text: r.changes.length ? `프로젝트 → ${r.session.project_id ? list.find((p) => p.id === r.session.project_id)?.name : '기본 작업 공간'} (${r.session.cwd})` : '프로젝트: 그대로입니다' };
+      }
+      case 'profile': {
+        const list = listChatProfiles(db);
+        if (cmd.value === null) {
+          const st = settingsState(db, sessionId);
+          return {
+            text: [
+              `지금: ${st.profile?.name} (${st.profile?.runner} · ${st.model ?? '기본 모델'})${st.blocked.profile ? ` — ${st.blocked.profile.message}` : ''}`,
+              ...list.map((p, i) => `  ${i + 1}. ${p.name} — ${p.runner} · ${p.model ?? '기본 모델'} · ${MODE_LABEL[p.permission_mode] ?? p.permission_mode}`),
+              '바꾸려면: /profile <번호 · 이름>',
+            ].join('\n'),
+          };
+        }
+        const r = changeSessionSettings(db, sessionId, { profile: pick(list, cmd.value) }, actor);
+        if (!r.changes.length) return { text: '프로필: 그대로입니다' };
+        return { text: `프로필 → ${list.find((p) => p.id === r.session.profile_id)?.name} · 승인 방식 ${MODE_LABEL[r.session.permission_mode]}` };
+      }
+      case 'continue': {
+        const list = cmd.field === 'project' ? listProjects(db) : listChatProfiles(db);
+        const n = continueSession(db, sessionId, { [cmd.field]: pick(list, cmd.value) }, actor);
+        const carry = n.state?.carry as Row | undefined;
+        return { session: n, text: `새 대화로 이어 갑니다: ${n.id} — 옛 대화(${sessionId})는 그대로 남습니다.\n발췌 ${carry?.chars ?? 0}자${carry?.omitted ? `(${carry.omitted}자 생략)` : ''}를 첫 요청과 함께 참고 자료로 건넵니다. 승인 방식: ${MODE_LABEL[n.permission_mode]}` };
+      }
+      default:
+        return { text: '' };
+    }
+  } catch (e) {
+    return { text: (e as Error).message, error: true };
+  }
 }

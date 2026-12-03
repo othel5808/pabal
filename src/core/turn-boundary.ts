@@ -29,7 +29,7 @@ export function turnActive(db: Db, id: string): boolean {
 }
 
 const ACTOR_KO = (actor: string): string => (actor === 'user:web' ? '웹에서' : actor === 'user:cli' ? '터미널에서' : actor);
-const FIELD_KO: Record<string, string> = { permission_mode: '승인 방식' };
+const FIELD_KO: Record<string, string> = { permission_mode: '승인 방식', project: '프로젝트', profile: '프로필' };
 
 /** 기록 본문(사람이 CLI 등에서 읽는 글). 화면은 meta로 다시 그린다. */
 function recordText(changes: SettingChange[], actor: string, applied: SettingApplied): string {

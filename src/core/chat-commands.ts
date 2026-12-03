@@ -1,0 +1,70 @@
+// 대화 입력 줄의 /명령 해석. 웹 입력칸과 iris chat이 같이 쓴다 — Node 모듈을 가져오지 않는다.
+// 명령은 사용자가 친 줄에서만 해석한다. 메시지 API는 본문을 해석하지 않는다(에이전트 글 속 "/mode auto"는 그냥 글).
+
+export const COMMAND_MODES = ['plan', 'ask', 'edit', 'auto'] as const;
+export type CommandMode = (typeof COMMAND_MODES)[number];
+
+export type ChatCommand =
+  | { type: 'text'; text: string }
+  /** value가 null이면 지금 값과 고를 수 있는 것을 보여 준다. "-"는 프로젝트 없음(기본 작업 공간). */
+  | { type: 'project'; value: string | null }
+  | { type: 'profile'; value: string | null }
+  | { type: 'mode'; value: CommandMode | null }
+  | { type: 'continue'; field: 'project' | 'profile'; value: string }
+  | { type: 'help' }
+  | { type: 'model'; message: string }
+  /** 부르는 쪽이 따로 다루는 낱말(CLI의 /file · /image · /compact · /exit). */
+  | { type: 'local'; name: string; arg: string }
+  | { type: 'unknown'; name: string; message: string }
+  | { type: 'error'; message: string };
+
+export const COMMAND_HELP: [string, string][] = [
+  ['/project', '지금 프로젝트와 고를 수 있는 프로젝트'],
+  ['/project <번호 · 이름 | ->', '프로젝트 바꾸기(첫 메시지 전). "-"는 기본 작업 공간'],
+  ['/profile', '지금 프로필과 고를 수 있는 프로필'],
+  ['/profile <번호 · 이름>', '프로필 바꾸기(첫 메시지 전)'],
+  ['/mode <plan|ask|edit|auto>', '승인 방식 바꾸기(도는 중이면 다음 턴부터)'],
+  ['/continue project <번호 · 이름 | ->', '다른 프로젝트의 새 대화로 이어 가기(발췌를 들고 감)'],
+  ['/continue profile <번호 · 이름>', '다른 프로필의 새 대화로 이어 가기'],
+  ['/help', '명령 목록'],
+];
+
+const KNOWN = new Set(['project', 'profile', 'mode', 'continue', 'help', 'model']);
+const MODEL_TEXT = '모델은 프로필로 바꿉니다: /profile';
+
+/** 앞뒤 따옴표 하나씩을 뗀다("내 프로젝트"). */
+const unquote = (s: string): string => s.trim().replace(/^(["'])(.*)\1$/, '$2').trim();
+
+/**
+ * 한 줄을 해석한다. 줄이 "/영문소문자 낱말"로 시작하고 그 뒤가 공백이거나 끝일 때만 명령 후보다.
+ * "//…"은 앞 "/"를 떼고 글로, "/Users/…"처럼 붙은 글 · 대문자 낱말은 그냥 글이다. 모르는 낱말은 보내지 않고 안내한다.
+ * local: 부르는 쪽이 따로 다루는 낱말(예: CLI의 file · image · compact · exit · quit).
+ */
+export function parseCommand(line: string, local: readonly string[] = []): ChatCommand {
+  if (line.startsWith('//')) return { type: 'text', text: line.slice(1) };
+  const m = /^\/([a-z]+)(?:\s+([\s\S]*))?$/.exec(line.trimEnd());
+  if (!m) return { type: 'text', text: line };
+  const name = m[1]!;
+  const rest = (m[2] ?? '').trim();
+  if (local.includes(name)) return { type: 'local', name, arg: rest };
+  if (!KNOWN.has(name)) return { type: 'unknown', name, message: `모르는 명령입니다: /${name} — 명령 목록은 /help, 글로 보내려면 //${name}` };
+  switch (name) {
+    case 'project':
+    case 'profile':
+      return { type: name, value: rest ? unquote(rest) : null };
+    case 'mode': {
+      if (!rest) return { type: 'mode', value: null };
+      if (!(COMMAND_MODES as readonly string[]).includes(rest)) return { type: 'error', message: `승인 방식은 ${COMMAND_MODES.join(' | ')} 중 하나여야 합니다.` };
+      return { type: 'mode', value: rest as CommandMode };
+    }
+    case 'continue': {
+      const c = /^(project|profile)\s+([\s\S]+)$/.exec(rest);
+      if (!c) return { type: 'error', message: '쓰는 법: /continue project <번호 · 이름 | -> 또는 /continue profile <번호 · 이름>' };
+      return { type: 'continue', field: c[1] as 'project' | 'profile', value: unquote(c[2]!) };
+    }
+    case 'help':
+      return { type: 'help' };
+    default:
+      return { type: 'model', message: MODEL_TEXT };
+  }
+}

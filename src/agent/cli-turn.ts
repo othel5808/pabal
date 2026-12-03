@@ -24,6 +24,7 @@ import { emit } from '../core/events.ts';
 import { inflateProfile } from '../core/config.ts';
 import { pickAccount, recordMove, markLimited, markAuthBlocked, clearProbes, probeAnswered, isProbing, waitText } from '../core/routing.ts';
 import { holdProbe } from './inflight.ts';
+import { takeCarry } from '../core/session-settings.ts';
 import { activeMessages, addMessage, getSession, patchSession, setSessionStatus, takeSteer } from '../core/sessions.ts';
 import { addJournal, recentJournal, recordApplied, selectLessons } from '../core/learning.ts';
 import { checkBudget, recordHarness, recordModelCall, remainingBudgetUsd } from '../core/usage.ts';
@@ -420,6 +421,12 @@ export async function runCliTurn(db: Db, sessionId: string, input: string | null
     // 이미지가 아닌 첨부(오디오 · 영상 · 문서)는 위치를 적어 준다. CLI가 자기 도구로 연다.
     const files = (opts.attachments ?? []).filter((a) => kindOf(a) !== 'image');
     if (files.length) prompt = `${prompt}\n\n${attachmentNote(files)}`;
+    // 이어 온 대화면 옛 대화의 발췌를 첫 요청 앞에 한 번만 붙인다. 기록에는 사용자가 쓴 글만 남는다.
+    const carried = takeCarry(db, sessionId);
+    if (carried) {
+      prompt = `${carried}\n\n${prompt}`;
+      session = getSession(db, sessionId);
+    }
     // Claude Code에는 파일 위치로 알려 주고(Read 도구로 연다), Codex에는 -i 로 직접 붙인다.
     if (images.length && runner !== 'codex') prompt = `${prompt}\n\n[Iris 하네스] 사용자가 이미지 ${images.length}장을 붙였다. 아래 파일을 ${runner === 'claude' ? 'Read 도구로' : '파일 보기 도구로'} 직접 열어 보고 답하라:\n${images.map((a) => `- ${a.path}`).join('\n')}`;
     if (runner === 'codex') turnImages = images.map((a) => a.path);

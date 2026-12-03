@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import type { Db, Row } from '../core/db.ts';
 import { now, sha256, tail } from '../core/util.ts';
 import { emit } from '../core/events.ts';
+import { takeCarry } from '../core/session-settings.ts';
 import { activeMessages, addMessage, getSession, patchSession, setSessionStatus, createSession, takeSteer } from '../core/sessions.ts';
 import { addEvidence, addInbox } from '../core/tasks.ts';
 import { getSettings } from '../core/settings.ts';
@@ -189,7 +190,11 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
 
   if (input !== null) {
     const first = activeMessages(db, sessionId).length === 0;
-    let text = first ? `<환경>\n오늘 날짜: ${new Date().toISOString().slice(0, 10)}\n</환경>\n\n${input}` : input;
+    // 이어 온 대화면 옛 대화의 발췌를 첫 요청 앞에 한 번만 붙인다(참고 자료라는 표시와 함께).
+    const carried = takeCarry(db, sessionId);
+    if (carried) session = getSession(db, sessionId);
+    const asked = carried ? `${carried}\n\n${input}` : input;
+    let text = first ? `<환경>\n오늘 날짜: ${new Date().toISOString().slice(0, 10)}\n</환경>\n\n${asked}` : asked;
     const prev = turnState(session);
     patchSession(db, sessionId, { state: { ...session.state, turn: { reviews: 0, proposals: 0, searches: 0, todo_nudged: false, verify_rounds: 0, signals: {}, tree: project ? treeHash(session.cwd) : null, calls: 0, input: input.slice(0, 400) } satisfies TurnState } });
     session = getSession(db, sessionId);
