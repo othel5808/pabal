@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { world, fake, gitIn } from './helpers.ts';
 import { createTask, getTask, taskDetail, listInbox, resolveInbox, cancelTask, listLessons, addComment, transition, summary, accountWaitText } from '../src/core/tasks.ts';
@@ -314,9 +315,11 @@ const workRuns = (w: ReturnType<typeof world>, id: string): Row[] => w.db.all("S
 
 test('한도 해제 뒤 시험 실행에서 모델 응답이 오면 바로 계정을 풀어, 시험 실행이 끝나기 전에 기다리던 작업이 시작된다', async () => {
   const w = world({ verify: ['true'] });
+  // 시험 실행(A)은 이 파일이 생길 때까지 끝나지 않는다 — 시간에 기대지 않고 "A가 끝나기 전"을 보장한다.
+  const gate = join(mkdtempSync(join(tmpdir(), 'iris-gate-')), 'release');
   try {
     const [a, b, c] = await limitedThenDue(w, [
-      { title: 'A', body: fake({ work: [{ pre: 300, progress: '파일을 읽는 중', sleep: 1500, write: { 'a.txt': '1' } }] }) },
+      { title: 'A', body: fake({ work: [{ pre: 600, progress: '파일을 읽는 중', hold: gate, write: { 'a.txt': '1' } }] }) },
       { title: 'B', body: fake({ work: [{ write: { 'b.txt': '1' } }] }) },
       { title: 'C', body: fake({ work: [{ write: { 'c.txt': '1' } }] }) },
     ]);
@@ -337,9 +340,11 @@ test('한도 해제 뒤 시험 실행에서 모델 응답이 오면 바로 계�
     const cleared = listEvents(w.db).filter((e) => e.type === 'account.state' && e.data.status === 'ok');
     assert.equal(cleared.length, 1);
     assert.match(cleared[0]!.message, /응답/);
+    writeFileSync(gate, '');
     await w.engine.drain();
     assert.equal(getTask(w.db, a!).status, 'done');
   } finally {
+    writeFileSync(gate, '');
     w.cleanup();
   }
 });

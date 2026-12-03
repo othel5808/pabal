@@ -477,7 +477,7 @@ test('Claude CLI 대화: 시험 상태의 계정은 턴 1건만 시험하고, �
 
     // 1) 시험 턴: 시작 알림 → (잠시 뒤) 모델의 첫 글 → 오래 일함. 그 사이 기다리던 턴이 이어진다.
     const answer = JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5', content: [{ type: 'text', text: '보고 있습니다.' }] } });
-    h.plan('claude', 1, { do: `echo '${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'cs-p' })}'; sleep 0.4; echo '${answer}'; sleep 2`, events: [result('시험 턴 끝', 'cs-p')] });
+    h.plan('claude', 1, { do: `echo '${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'cs-p' })}'; sleep 0.4; echo '${answer}'; sleep 3`, events: [result('시험 턴 끝', 'cs-p')] });
     h.plan('claude', 2, { events: [result('둘째 턴 답', 'cs-2')] });
     probe();
     const t1 = waitingTurn('첫째');
@@ -580,7 +580,7 @@ test('시험 상태 계정에 큐 작업과 대화 턴이 함께 기다리면, �
 
     // 2) 대화 턴이 시험 중(응답 전)일 때 큐 작업이 깨어나도 같이 나가지 않는다.
     const answer = JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5', content: [{ type: 'text', text: '보고 있습니다.' }] } });
-    h.plan('claude', 2, { do: `echo '${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'cs-p' })}'; sleep 0.8; echo '${answer}'; sleep 1`, events: [result('시험 턴 끝', 'cs-p')] });
+    h.plan('claude', 2, { do: `echo '${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'cs-p' })}'; sleep 0.8; echo '${answer}'; sleep 3`, events: [result('시험 턴 끝', 'cs-p')] });
     await until(() => engine.active.size === 0 && engine.sessions.idle());
     probe();
     const t2 = waitingTurn('턴 둘');

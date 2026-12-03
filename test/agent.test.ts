@@ -589,7 +589,7 @@ function probeTurns(h: H, n: number): { sessions: Row[]; turns: Row[] } {
 const turnStatus = (h: H, id: string): string => h.db.get('SELECT status FROM turns WHERE id = ?', id)!.status;
 
 test('대화 턴: 시험 호출에서 모델의 첫 글 조각이 오면 바로 계정을 풀어, 시험 턴이 끝나기 전에 기다리던 턴이 이어진다', async () => {
-  const h = harness([{ text: '시험 답', hold: 1500 }, { text: '둘째 답' }]);
+  const h = harness([{ text: '시험 답', hold: 4000 }, { text: '둘째 답' }]);
   try {
     const { turns } = probeTurns(h, 3);
     h.runner.tick();

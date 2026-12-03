@@ -4,8 +4,9 @@
 //   {"work":[{"write":{"a.txt":"1"}},{"write":{"a.txt":"2"}}],          ← 작업 실행 1회차, 2회차…(마지막 것이 반복)
 //    "review":[{"verdict":"block","blocking":["이름이 틀림"]},{"verdict":"pass"}]}
 // work 단계 필드: write{경로:내용}, delete[경로], exit("ok"|"rate_limit"|"auth"|"error"), say, sleep(ms), reset(한도 해제까지 ms),
-//   progress(모델이 응답했다는 진행 알림 한 줄. 앞에 "시작함"을 먼저 알리고 pre ms 뒤에 보낸다. 그 뒤 sleep ms를 더 기다린다)
-import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+//   progress(모델이 응답했다는 진행 알림 한 줄. 앞에 "시작함"을 먼저 알리고 pre ms 뒤에 보낸다. 그 뒤 sleep ms를 더 기다린다),
+//   hold(절대 경로. 그 파일이 생길 때까지 기다린다 — 시험이 실행이 끝나는 때를 정한다)
+import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { Runner, RunRequest, RunResult } from './types.ts';
 
@@ -17,6 +18,7 @@ interface FakeStep {
   sleep?: number;
   pre?: number;
   progress?: string;
+  hold?: string;
   reset?: number;
   verdict?: 'pass' | 'block';
   blocking?: string[];
@@ -62,6 +64,7 @@ export const fakeRunner: Runner = {
       if (!req.signal.aborted) req.onProgress?.({ activity: step.progress, reply: true });
     }
     if (step.sleep) await sleep(step.sleep, req.signal);
+    while (step.hold && !existsSync(step.hold) && !req.signal.aborted) await sleep(20, req.signal);
     if (req.signal.aborted) return { ok: false, exitCode: null, finalText: '', failureClass: 'cancelled', failureDetail: '취소됨' };
 
     if (req.mode === 'review') {
