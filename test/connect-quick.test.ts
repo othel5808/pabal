@@ -589,6 +589,22 @@ test('차단: 에이전트 셸에서 iris connect의 바꾸는 하위 명령은 
     assert.equal(connectChange(c), null, c);
     assert.equal(shellBlocked(c), null, c);
   }
+  // 2회차 리뷰: 긴 환경 변수 대입 뒤에 iris가 없으면 백트래킹 없이 곧바로 null
+  const long = [
+    'IRIS_HOME=/Users/someone/.iris/worktrees/t_abcdefgh_ijklmnop_qrstuvwx ls',
+    'NODE_OPTIONS=--max-old-space-size=4096-and-a-longer-tail-value-here npm test',
+    `X=${'a'.repeat(200)} ls`,
+    `X=${'ab'.repeat(100)}"q"'r'${'c'.repeat(100)} echo`,
+    `X=${'a'.repeat(200)}`,
+  ];
+  for (const c of long) {
+    const t0 = Date.now();
+    assert.equal(connectChange(c), null, c);
+    assert.equal(shellBlocked(c), null, c);
+    assert.equal(bash.classify({ command: c }, ctx).blocked, undefined, c);
+    assert.ok(Date.now() - t0 < 200, `느림: ${c}`);
+  }
+  assert.ok(connectChange(`X=${'a'.repeat(200)} iris connect rm x`));
   // 키체인 읽기의 거부 글은 그대로
   const k = decide({ mode: 'auto', unattended: false, tool: 'bash', kind: 'exec', touchesHome: false, allow: [], exact: 'x', blocked: shellBlocked('security find-generic-password -w')! });
   assert.match((k as { reason: string }).reason, /키체인/);

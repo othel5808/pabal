@@ -171,7 +171,7 @@ const CONNECT_CHANGE_SUBS = new Set(['new', 'add', 'login', 'logout', 'secret', 
 // 명령 자리의 iris만 본다: 맨 앞 · 명령 구분(; & | ( ` 줄바꿈) · 따옴표(sh -c "…") · = 뒤, 또는 실행기(node · npx · env · exec …) 뒤.
 // 명령 앞 · 실행기 뒤의 환경 변수 대입(IRIS_HOME=/tmp/h iris …, env FOO=1 iris …)은 건너뛴다.
 // "echo iris connect add"처럼 다른 명령의 인자인 낱말은 보지 않는다.
-const IRIS_WORD = /(?:^|[;&|(`'"=\n])\s*(?:(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s;&|()`'"]*)+|(?:node|npx|bun|exec|env|command|nohup|time|xargs)(?:\s+-\S+)*)\s+)*(?:[\w.~-]*\/)*iris(?:\.mjs)?(?=$|[\s"'`)])/g;
+const IRIS_WORD = /(?:^|[;&|(`'"=\n])\s*(?:(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s;&|()`'"])*|(?:node|npx|bun|exec|env|command|nohup|time|xargs)(?:\s+-\S+)*)\s+)*(?:[\w.~-]*\/)*iris(?:\.mjs)?(?=$|[\s"'`)])/g;
 // 값을 받지 않는 옵션(src/cli/main.ts의 BOOL과 -h · -f). 이 밖의 --옵션은 = 없이 쓰면 다음 낱말을 값으로 먹는다(main.ts parseArgs와 같게).
 const IRIS_BOOL_FLAGS = new Set(['json', 'help', 'force', 'no-common', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent', 'show', 'live', 'prompt']);
 
