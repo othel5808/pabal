@@ -4,7 +4,7 @@ import { IrisError, newId, now, parseJson } from './util.ts';
 import { emit } from './events.ts';
 import { resolveRef, clearAccountState } from './config.ts';
 import { applyInboxEffect } from './effects.ts';
-import { viewInbox, workerChangeable, makesTask } from './inbox-view.ts';
+import { viewInbox, workerChangeable, makesTask, rerunStage } from './inbox-view.ts';
 
 export const STATUSES = ['queued', 'running', 'waiting', 'needs_user', 'done', 'cancelled'] as const;
 export type TaskStatus = (typeof STATUSES)[number];
@@ -175,6 +175,11 @@ export function taskDetail(db: Db, id: string): Row {
     evidence: db.all('SELECT * FROM evidence WHERE task_id = ? ORDER BY created_at', id),
     findings: db.all('SELECT * FROM findings WHERE task_id = ? ORDER BY round, created_at', id),
     comments: db.all('SELECT * FROM comments WHERE task_id = ? ORDER BY created_at', id),
+    // 다음 작업 실행의 지시문에 실릴 사용자 것: 확인함에서 적은 결정(feedback 안) + 아직 전달되지 않은 추가 지시(코멘트).
+    next_run: {
+      decisions: pendingDecisions(t.feedback),
+      comments: db.all('SELECT * FROM comments WHERE task_id = ? AND consumed_at IS NULL ORDER BY created_at', id),
+    },
     inbox: db.all('SELECT * FROM inbox WHERE task_id = ? ORDER BY created_at', id).map((i) => viewInbox(db, inflateInbox(i))),
     events: db.all('SELECT * FROM events WHERE task_id = ? ORDER BY id', id).map((e) => ({ ...e, data: parseJson(e.data, {}) })),
   };
@@ -260,14 +265,42 @@ export interface InboxOption {
   note_required?: boolean;
 }
 
-const NOTE_WORKER = '작업자에게 가는 지시로 전달됩니다.';
-const NOTE_RECORD_TASK = '작업 기록(상태 사유)에만 남고 작업자에게는 전달되지 않습니다.';
+const NOTE_WORKER = '메모는 작업자에게 결정으로 전달됩니다("사용자 결정"으로 다음 작업 지시문의 피드백 맨 앞에 실림).';
+const NOTE_RECORD_TASK = '메모는 기록에만 남습니다(작업 상태 사유 · 처리 기록). 작업자에게는 전달되지 않습니다.';
+
+/** 선택지 설명(effect) 끝에 붙는 메모의 행방. 작업 단계로 보내는 선택지만 메모를 작업자에게 넘긴다(resolveInbox). */
+const EFFECT_FORWARDED = '메모는 작업자에게 결정으로 전달됩니다.';
+const EFFECT_RECORD_ONLY = '메모는 기록에만 남습니다.';
+/** 작업 피드백에서 사용자 결정 한 덩어리의 머리. */
+export const DECISION_HEAD = '사용자 결정: ';
+
+/** 이 (종류, 선택지)가 작업자를 다시 돌려 메모를 지시로 넘기는지. 작업의 지금 단계(config_error의 "다시 시도")에 따라 다르다. */
+export function forwardsNote(kind: string, choice: string, taskStage?: string): boolean {
+  return rerunStage(kind, choice, taskStage) === 'work';
+}
+
+/** 메모를 결정 한 덩어리로: 앞뒤 공백을 걷고, 빈 줄은 한 줄 바꿈으로 줄인다(피드백 안에서 덩어리 경계가 빈 줄이다). */
+function decisionText(note: string | undefined | null): string | null {
+  const m = note?.trim();
+  return m ? m.replace(/\n[ \t]*(?:\n[ \t]*)+/g, '\n') : null;
+}
+
+/** 결정을 기존 피드백 앞에 둔다(결정이 지적보다 먼저 읽히게). */
+function withDecision(feedback: string | null | undefined, decision: string | null): string | null {
+  return [decision ? `${DECISION_HEAD}${decision}` : null, feedback].filter(Boolean).join('\n\n') || null;
+}
+
+/** 작업 피드백 가운데 사용자 결정들(다음 작업 실행에 실릴 것). */
+export function pendingDecisions(feedback: string | null | undefined): string[] {
+  if (!feedback) return [];
+  return feedback.split('\n\n').filter((p) => p.startsWith(DECISION_HEAD)).map((p) => p.slice(DECISION_HEAD.length));
+}
 const NOTE_UNUSED = '메모는 쓰이지 않습니다(처리 기록에만 남습니다).';
 
 /** 선택지에 메모 안내가 적혀 있지 않을 때(예전 요청 포함) 실제 처리 코드가 메모를 어떻게 쓰는지에 맞춘 기본 안내. */
 export function optionNote(kind: string, id: string, taskBound: boolean): { note: string; note_required?: boolean } {
   const k = `${kind}:${id}`;
-  if (id === 'rework' || k === 'attempts_exhausted:retry' || k === 'baseline_broken:fix') return { note: NOTE_WORKER };
+  if (id === 'rework' || k === 'attempts_exhausted:retry' || k === 'baseline_broken:fix' || k === 'review_limit:another_round') return { note: NOTE_WORKER };
   switch (k) {
     case 'lesson_guard:guard': return { note: GUARD_NOTE, note_required: true };
     case 'lesson_guard:guard_task': return { note: GUARD_TASK_NOTE };
@@ -375,9 +408,14 @@ export function addInbox(db: Db, i: { kind: string; task_id?: string | null; pro
 
 /** 작업을 확인 대기로 넘기고 확인 요청을 만든다. 응답이 없으면 만료가 아니라 대기로 남는다(H-30). */
 export function askUser(db: Db, task: Row, ask: { kind: string; title: string; body: string; options: InboxOption[]; reason: string }, actor = 'engine'): void {
+  // 선택지마다 메모가 어디로 가는지를 설명 끝에 적는다 — resolveInbox가 실제로 하는 일과 같은 판단(forwardsNote)으로.
+  const options = ask.options.map((o) => {
+    const fwd = forwardsNote(ask.kind, o.id, task.stage);
+    return { ...o, effect: `${o.effect.trim()} ${fwd ? EFFECT_FORWARDED : EFFECT_RECORD_ONLY}`, ...(fwd && !o.note ? { note: NOTE_WORKER } : {}) };
+  });
   db.tx(() => {
     transition(db, task.id, { status: 'needs_user', reason: ask.reason, actor });
-    addInbox(db, { kind: ask.kind, task_id: task.id, project_id: task.project_id, title: ask.title, body: ask.body, options: ask.options, dedupe_key: `${ask.kind}:${task.id}` }, actor);
+    addInbox(db, { kind: ask.kind, task_id: task.id, project_id: task.project_id, title: ask.title, body: ask.body, options, dedupe_key: `${ask.kind}:${task.id}` }, actor);
   });
 }
 
@@ -425,8 +463,18 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
       return done(side ?? { text: `작업이 확인 대기가 아니어서(지금: ${t.status}) 작업 상태는 바꾸지 않음`, refs });
     }
     const why = `사용자 결정(${opt.label})${note ? `: ${note}` : ''}`;
-    const go = (stage: Stage, extra: Partial<Transition> = {}) => transition(db, t.id, { status: 'queued', stage, reason: why, actor, ...extra });
-    const told = note?.trim() ? ' · 메모를 지시로 전달' : '';
+    // 작업 단계로 보내는 선택지는 모두 여기서 메모를 "사용자 결정"으로 피드백 맨 앞에 붙인다(선택지마다 따로 붙이지 않는다 —
+    // 새 선택지가 메모를 버리지 않게). 그 밖의 선택지에서 메모는 상태 사유 · 처리 기록에만 남는다.
+    const decision = decisionText(note);
+    let forwarded = false;
+    const go = (stage: Stage, extra: Partial<Transition> = {}) => {
+      let set = extra.set;
+      if (stage === 'work' && decision) {
+        set = { ...set, feedback: withDecision(set && 'feedback' in set ? set.feedback : t.feedback, decision) };
+        forwarded = true;
+      }
+      transition(db, t.id, { status: 'queued', stage, reason: why, actor, ...extra, ...(set ? { set } : {}) });
+    };
     let text: string;
 
     if (choice === 'cancel') {
@@ -434,11 +482,11 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
       text = '작업을 취소함';
     } else if (choice === 'rework') {
       // 사용자의 말을 다음 시도의 피드백으로 넘긴다.
-      go('work', { set: { attempt: 0, feedback: [t.feedback, note ? `사용자 지시: ${note}` : null].filter(Boolean).join('\n\n') || null } });
-      text = `작업을 작업자에게 되돌림 — 시도 횟수 0부터${told}`;
+      go('work', { set: { attempt: 0 } });
+      text = '작업을 작업자에게 되돌림 — 시도 횟수 0부터';
     } else if (item.kind === 'attempts_exhausted' && choice === 'retry') {
-      go('work', { set: { attempt: 0, feedback: [t.feedback, note ? `사용자 지시: ${note}` : null].filter(Boolean).join('\n\n') || null } });
-      text = `작업을 작업자에게 되돌림 — 시도 횟수 0부터${told}`;
+      go('work', { set: { attempt: 0 } });
+      text = '작업을 작업자에게 되돌림 — 시도 횟수 0부터';
     } else if (item.kind === 'protected_paths' && choice === 'approve') {
       go('verify', { flags: { protected_ok_sha: t.head_sha } });
       text = `보호 경로 변경을 받아들임(커밋 ${String(t.head_sha ?? '').slice(0, 8) || '-'}) — 검증 단계로 보냄`;
@@ -446,8 +494,8 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
       go('verify', { flags: { baseline_override: true } });
       text = '기준에서도 실패하는 검증은 넘어가기로 기록 — 검증 단계로 보냄';
     } else if (item.kind === 'baseline_broken' && choice === 'fix') {
-      go('work', { flags: { baseline_expected: true }, set: { feedback: [t.feedback, note ? `사용자 지시: ${note}` : null].filter(Boolean).join('\n\n') || null } });
-      text = `작업을 작업자에게 되돌림 — 이 실패를 고치는 것이 목표로 표시${told}`;
+      go('work', { flags: { baseline_expected: true } });
+      text = '작업을 작업자에게 되돌림 — 이 실패를 고치는 것이 목표로 표시';
     } else if (item.kind === 'baseline_broken' && choice === 'reverify') {
       // 작업자 실행 없이 검증 단계로 돌아간다. 기준이 앞서 갔으면 검증 단계가 작업 브랜치를 그 위로 다시 올린다.
       go('verify');
@@ -455,12 +503,9 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     } else if (item.kind === 'review_limit' && choice === 'approve') {
       go('merge', { flags: { review_overridden: true, ...(t.flags.review_decision ? { review_decision: null } : {}) } });
       text = '남은 결함을 받아들이고(리뷰를 넘겼다고 기록) 반영 단계로 보냄';
-    } else if (item.kind === 'review_limit' && choice === 'another_round' && t.flags.review_decision) {
-      // 검토자가 "[정해야 함]"으로 표시한 지적: 사용자의 메모가 그 결정이다. 작업자에게 결정으로 넘긴다.
-      go('work', { set: { review_round: 0, feedback: [t.feedback, note?.trim() ? `사용자 결정: ${note.trim()}` : null].filter(Boolean).join('\n\n') || null }, flags: { review_decision: null } });
-      text = `작업을 작업자에게 되돌림 — 리뷰 회차 0부터${note?.trim() ? ' · 메모를 결정으로 전달' : ''}`;
     } else if (item.kind === 'review_limit' && choice === 'another_round') {
-      go('work', { set: { review_round: 0 } });
+      // 검토자가 "[정해야 함]"을 표시했든 아니든 메모는 결정으로 작업자에게 간다(go). 표시는 여기서 내린다.
+      go('work', { set: { review_round: 0 }, ...(t.flags.review_decision ? { flags: { review_decision: null } } : {}) });
       text = '작업을 작업자에게 되돌림 — 리뷰 회차 0부터';
     } else if (item.kind === 'review_unparsable' && choice === 'retry') {
       go('review', { flags: { review_parse_failures: 0 } });
@@ -480,6 +525,7 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     } else {
       throw new IrisError('bad_choice', `이 확인 요청(${item.kind})에서 처리할 수 없는 선택입니다: ${choice}`);
     }
+    if (decision) text += forwarded ? ' · 메모를 결정으로 전달' : ' · 메모는 기록에만';
     if (change) text += reassignWorker(db, t, change.profile, change.model, actor, inboxId);
     return done({ text, refs });
   });

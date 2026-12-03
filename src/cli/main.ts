@@ -445,6 +445,12 @@ function showTask(d: Row): void {
     }
     if (d.findings.some((f: Row) => f.severity === 'advisory' && f.status === 'open')) console.log(dim('  권고 처리 표시: iris task advice done|drop <권고 id> [--note <메모>]'));
   }
+  const next = d.next_run as { decisions: string[]; comments: Row[] };
+  if (d.status !== 'done' && d.status !== 'cancelled' && (next.decisions.length || next.comments.length)) {
+    console.log(`\n${dim('── 다음 작업 실행에 실릴 사용자 결정 · 추가 지시')}`);
+    for (const x of next.decisions) console.log(`  사용자 결정: ${x.replace(/\n/g, '\n    ')}`);
+    for (const cm of next.comments) console.log(`  추가 지시: ${cm.body.replace(/\n/g, '\n    ')}  ${dim(`(${fmtTime(cm.created_at).slice(5)} · ${cm.author})`)}`);
+  }
   if (d.runs.length) {
     console.log(`\n${dim('── 실행 기록')}`);
     table(['ID', '단계', '상태', '요청 계정', '실제 계정', '모델', '시작', '걸린 시간'], d.runs.map((r: Row) => [

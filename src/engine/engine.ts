@@ -45,7 +45,8 @@ export interface EngineOptions {
 const OPT_CANCEL: InboxOption = { id: 'cancel', label: '작업 취소', effect: '작업을 취소하고 작업 폴더와 브랜치를 지웁니다.' };
 /** 검토자가 "사람이 정할 일"로 표시한 막는 결함의 머리. */
 export const DECISION_MARK = '[정해야 함]';
-const OPT_REWORK: InboxOption = { id: 'rework', label: '다시 작업', effect: '적은 메모를 지시로 붙여 작업자에게 다시 맡깁니다.' };
+const OPT_REWORK: InboxOption = { id: 'rework', label: '다시 작업', effect: '작업자에게 다시 맡깁니다.' };
+// 선택지 설명 끝의 메모 안내("메모는 작업자에게 결정으로 전달됩니다" / "메모는 기록에만 남습니다")는 askUser가 처리 코드와 같은 판단으로 붙인다.
 
 
 export class Engine {
@@ -297,7 +298,7 @@ export class Engine {
       this.ask(t, project, {
         kind: 'attempts_exhausted', title: `${attempt}번 시도했지만 통과하지 못함`, reason: `시도 상한(${project.max_attempts}) 도달: ${reason}`,
         body: `마지막 실패:\n\n${feedback}`,
-        options: [{ id: 'retry', label: '다시 시도', effect: `시도 횟수를 0으로 되돌리고 다시 맡깁니다(최대 ${project.max_attempts}번). 메모는 지시로 전달됩니다.` }, OPT_CANCEL],
+        options: [{ id: 'retry', label: '다시 시도', effect: `시도 횟수를 0으로 되돌리고 다시 맡깁니다(최대 ${project.max_attempts}번).` }, OPT_CANCEL],
       });
     } else {
       this.to(t, 'queued', 'work', `${reason} → 다시 작업 (${attempt + 1}/${project.max_attempts}번째 시도)`, { attempt, feedback });
@@ -750,7 +751,7 @@ export class Engine {
         body: `검토자가 요청의 다른 요구와 부딪힌다고 표시한 지적입니다. 작업자가 고칠 일이 아니라 정할 일이라 바로 묻습니다. "한 번 더 고치기"를 고르면 적은 메모가 결정으로 작업자에게 갑니다.\n\n정할 일:\n${decisions.map((f) => `- ${f.text}`).join('\n')}${others.length ? `\n\n함께 남은 막는 결함:\n${others.map((f) => `- ${f.text}`).join('\n')}` : ''}`,
         options: [
           { id: 'approve', label: '이대로 반영', effect: '남은 결함을 받아들이고 반영 단계로 갑니다(리뷰를 넘겼다고 기록됩니다).' },
-          { id: 'another_round', label: '한 번 더 고치기', effect: `적은 메모를 결정으로 붙여 작업자에게 다시 맡기고 리뷰 회차를 0으로 되돌립니다(최대 ${project.max_review_rounds}회).`, note: '정한 것을 적으세요. "사용자 결정"으로 작업자에게 가는 지시에 붙습니다.' },
+          { id: 'another_round', label: '한 번 더 고치기', effect: `작업자에게 다시 맡기고 리뷰 회차를 0으로 되돌립니다(최대 ${project.max_review_rounds}회).`, note: '정한 것을 적으세요. "사용자 결정"으로 작업자에게 가는 지시에 붙습니다.' },
           OPT_CANCEL,
         ],
       });
@@ -763,7 +764,7 @@ export class Engine {
         body: `리뷰가 수렴하지 않았습니다. 자동으로 승인하지 않고 결정을 기다립니다.\n\n남은 막는 결함:\n${remaining.map((f) => `- ${f.text}`).join('\n')}`,
         options: [
           { id: 'approve', label: '이대로 반영', effect: '남은 결함을 받아들이고 반영 단계로 갑니다(리뷰를 넘겼다고 기록됩니다).' },
-          { id: 'another_round', label: '한 번 더 고치기', effect: `작업자에게 다시 맡기고 리뷰 회차를 0으로 되돌립니다(최대 ${project.max_review_rounds}회).` },
+          { id: 'another_round', label: '한 번 더 고치기', effect: `작업자에게 다시 맡기고 리뷰 회차를 0으로 되돌립니다(최대 ${project.max_review_rounds}회).`, note: '정한 것 · 범위가 있으면 적으세요. "사용자 결정"으로 작업자에게 가는 지시의 맨 앞에 붙습니다.' },
           OPT_CANCEL,
         ],
       });
