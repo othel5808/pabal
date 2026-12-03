@@ -845,6 +845,15 @@ export function DraftConversation({project, pane}: {project: string | null; pane
   // 대화를 만든 뒤 파일 · 메시지 보내기가 실패하면, 다시 보낼 때 설정이 그대로면 그 대화를 쓰고 바뀌었으면 새로 만든다(retryTarget —
   // 앞 대화는 지우지 않는다).
   const created = useRef<CreatedSession | null>(null);
+  // 이 초안이 아직 화면에 있는지. 보내는 중에 "새 대화"로 새 초안을 열었거나 다른 대화로 갔으면(이 초안은 내려갔다) 늦게 온 완료가
+  // 주소를 바꿔 뒤 초안의 글을 잃게 하지 않는다 — 만든 대화는 목록에 남는다.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
 
   const root = useRef<HTMLDivElement>(null);
   const addFiles = (picked: File[]) => {
@@ -963,7 +972,7 @@ export function DraftConversation({project, pane}: {project: string | null; pane
       for (const f of filesRef.current) up.push(await uploadFile(id, f));
       await api('POST', `/api/sessions/${id}/messages`, {text: msg, files: up.map(f => ({file: f.file, name: f.name}))});
       if (pane) pane.onCreated(id);
-      else go(`chat/${id}`);
+      else if (alive.current) go(`chat/${id}`);
     } catch (e) {
       keep();
       setError((e as Error).message);

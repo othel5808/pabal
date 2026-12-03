@@ -19,7 +19,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {Token} from '@astryxdesign/core/Token';
 import {ArrowTopRightOnSquareIcon, ArrowsPointingInIcon, ArrowsPointingOutIcon, XMarkIcon} from '@heroicons/react/24/outline';
 import {BOARD_MAX, api, boardPath, go, hasFiles, hasItem, lastBoard, notifySession, parseBoard, readItem, rememberBoard, replaceRoute, useData, useSession, type Row} from '../api';
-import {closeFinishedDraftPane} from '../chatDraft';
+import {closeFinishedDraftPane, draftPaneOpener} from '../chatDraft';
 import {DraftConversation, STATUS, SessionBody, SessionList, clearBoardDraft, isBusy, peekBoardDraft, switchView, useNarrow, useWindowDrop} from './Chat';
 
 interface PaneProps {
@@ -191,11 +191,12 @@ export function BoardPage({spec}: {spec: string | null}) {
   const [focus, setFocus] = useState<{id: string; n: number}>({id: '', n: 0});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [live, setLive] = useState<Record<string, string>>({});
-  // 초안 창: 대화를 아직 만들지 않은 새 대화 하나(n은 다시 열 때 새 초안으로 갈아 끼우게 한다). 화면 상태로만 들고 주소에는 넣지 않는다.
-  // 첫 메시지를 보내면 대화가 만들어지고 이 창은 그 대화의 창으로 바뀐다. 창 한 자리를 차지한다.
+  // 초안 창: 대화를 아직 만들지 않은 새 대화 하나. 화면 상태로만 들고 주소에는 넣지 않는다. 첫 메시지를 보내면 대화가 만들어지고
+  // 이 창은 그 대화의 창으로 바뀐다. 창 한 자리를 차지한다. n은 열 때마다 새로 받는 번호(draftPaneOpener, 다시 쓰이지 않는다)다.
+  const [openPane] = useState(draftPaneOpener);
   const [draftPane, setDraftPaneState] = useState<{project: string | null; n: number} | null>(() => {
     const seed = peekBoardDraft();
-    return seed ? {project: seed.project, n: 1} : null;
+    return seed ? openPane(seed.project) : null;
   });
   const draftRef = useRef(draftPane);
   const setDraftPane = (next: {project: string | null; n: number} | null) => {
@@ -280,11 +281,11 @@ export function BoardPage({spec}: {spec: string | null}) {
     if (!cur && idsRef.current.length >= BOARD_MAX) return setNotice(`창은 ${BOARD_MAX}개까지 올릴 수 있습니다. 하나를 내리고 다시 올려 주세요.`);
     setNotice(null);
     setMax(null);
-    setDraftPane({project: projectId, n: (cur?.n ?? 0) + 1});
+    setDraftPane(openPane(projectId));
   };
   /**
-   * 초안 창 n에서 첫 메시지로 대화가 만들어졌다: 그 초안 창을 닫고 대화의 창을 올린다. 요청이 도는 사이 새 초안 창을 열었으면
-   * 그 창(작성 중인 글)은 닫지 않는다.
+   * 초안 창 n에서 첫 메시지로 대화가 만들어졌다: 지금 열린 초안이 그 n일 때만 닫고, 대화의 창을 올린다. 요청이 도는 사이 새 초안
+   * 창을 열었으면(닫았다 다시 열었거나 다른 프로젝트로 바꿨어도 번호가 다르다) 그 창과 작성 중인 글은 건드리지 않는다.
    */
   const onDraftCreated = (n: number, id: string) => {
     setDraftPane(closeFinishedDraftPane(draftRef.current, n));

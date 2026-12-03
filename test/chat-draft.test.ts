@@ -9,7 +9,7 @@ import type { Row } from '../src/core/db.ts';
 import type { Db } from '../src/core/db.ts';
 import { addAccount, addProfile } from '../src/core/config.ts';
 import { createApp } from '../src/server/server.ts';
-import { NO_PROFILE_TEXT, closeFinishedDraftPane, createBody, createFailure, draftInput, draftView, newDraft, retryTarget, type DraftDefaults } from '../web/src/chatDraft.ts';
+import { NO_PROFILE_TEXT, closeFinishedDraftPane, createBody, draftPaneOpener, createFailure, draftInput, draftView, newDraft, retryTarget, type DraftDefaults } from '../web/src/chatDraft.ts';
 
 const projects = [
   { id: 'prj_a', name: '가게', path: '/tmp/example/shop' },
@@ -188,6 +188,48 @@ test('보드: 첫 메시지를 보낸 초안의 완료는 그 초안 창만 닫�
   const board = readFileSync(new URL('../web/src/pages/Board.tsx', import.meta.url), 'utf8');
   assert.match(board, /closeFinishedDraftPane\(/);
   assert.doesNotMatch(board, /onCreated:\s*onDraftCreated\b/);
+});
+
+test('보드: 초안 창 표식은 다시 쓰이지 않는다 — 보내는 중에 무엇을 해도 늦게 온 완료는 뒤 초안과 글을 건드리지 않는다', () => {
+  // ① 보내는 중에 새 초안을 열었다.
+  {
+    const open = draftPaneOpener();
+    const a = open(null);
+    const b = open(null);
+    assert.notEqual(b.n, a.n);
+    assert.equal(closeFinishedDraftPane(b, a.n), b);
+  }
+  // ② 보내는 중에 닫았다가 다시 열었다(앞에서는 번호가 1로 돌아가 뒤 초안이 닫혔다).
+  {
+    const open = draftPaneOpener();
+    const a = open(null);
+    let cur: { project: string | null; n: number } | null = null; // 닫기
+    cur = open(null);
+    assert.notEqual(cur.n, a.n);
+    assert.equal(closeFinishedDraftPane(cur, a.n), cur);
+  }
+  // ③ 보내는 중에 다른 프로젝트 초안으로 바꿨다.
+  {
+    const open = draftPaneOpener();
+    const a = open('prj_a');
+    const b = open('prj_b');
+    assert.equal(closeFinishedDraftPane(b, a.n), b);
+    assert.equal(b.project, 'prj_b');
+  }
+  // 처음 연 초안 하나는 그대로면 닫힌다. 보드는 이 여는 함수로만 번호를 받는다(앞 번호에 1을 더하지 않는다).
+  const open = draftPaneOpener();
+  const only = open(null);
+  assert.equal(closeFinishedDraftPane(only, only.n), null);
+  const board = readFileSync(new URL('../web/src/pages/Board.tsx', import.meta.url), 'utf8');
+  assert.match(board, /useState\(draftPaneOpener\)/);
+  assert.doesNotMatch(board, /\.n \?\? 0\) \+ 1/);
+  assert.doesNotMatch(board, /n:\s*1\b/);
+});
+
+test('한 대화 보기: 보내는 중에 초안을 떠났으면(새 초안 · 다른 대화) 늦게 온 완료가 주소를 바꾸지 않는다', () => {
+  const chat = readFileSync(new URL('../web/src/pages/Chat.tsx', import.meta.url), 'utf8');
+  const draft = chat.slice(chat.indexOf('export function DraftConversation'));
+  assert.match(draft, /else if \(alive\.current\) go\(`chat\/\$\{id\}`\)/);
 });
 
 // ───────────── 받는 쪽: 실제 서버 ─────────────

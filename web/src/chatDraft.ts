@@ -108,6 +108,15 @@ export function closeFinishedDraftPane<P extends {n: number}>(current: P | null,
   return current && current.n === startedN ? null : current;
 }
 
+/**
+ * 보드: 초안 창을 여는 함수. 열 때마다 앞에 쓴 적 없는 번호(늘기만 한다)를 준다 — 닫았다 다시 열어도, 프로젝트를 바꿔 열어도
+ * 번호가 겹치지 않아서 늦게 온 완료(closeFinishedDraftPane)가 자기를 시작한 초안만 닫는다.
+ */
+export function draftPaneOpener(): (project: string | null) => {project: string | null; n: number} {
+  let last = 0;
+  return project => ({project, n: ++last});
+}
+
 /** 만들기 실패 → 화면 상태. no_profile이면 안내, 그 밖은 오류 한 줄. */
 export function createFailure(e: {code?: string; message?: string} | null | undefined): {kind: 'no_profile'} | {kind: 'error'; message: string} {
   if (e?.code === 'no_profile') return {kind: 'no_profile'};
