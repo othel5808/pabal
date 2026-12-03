@@ -6,7 +6,8 @@
 //   claude auth status --json   로그인돼 있으면 종료 코드 0, {"loggedIn": true, …}. 아니면 1, {"loggedIn": false, …}
 //   codex login status          로그인돼 있으면 0. 아니면 1, "Not logged in"
 // agy에는 그런 명령이 없다(agy --help). --prompt를 줬을 때만 아주 짧은 요청 하나를 보낸다(사용량이 든다).
-import { accessSync, constants, mkdtempSync, rmSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import type { Db, Row } from '../core/db.ts';
@@ -97,21 +98,21 @@ export function classifyStatus(code: number | null, output: string): ProbeResult
 }
 
 /** 모델을 부르지 않는 로그인 확인 하나. */
-export async function probeStatus(runner: string, configDir: string | null, env: NodeJS.ProcessEnv, timeoutMs: number, sandbox?: string): Promise<ProbeResult> {
+export async function probeStatus(runner: string, configDir: string | null, env: NodeJS.ProcessEnv, timeoutMs: number, sandbox?: string, cwd: string = tmpdir()): Promise<ProbeResult> {
   const args = STATUS_CMD[runner];
   if (!findBin(runner, env)) return { state: 'missing', detail: `${runner} 실행 파일을 PATH에서 찾지 못함` };
   if (!args) return { state: 'no_check', detail: '모델을 부르지 않는 로그인 확인 명령이 없음' };
-  const r = await exec({ cmd: runner, args, cwd: tmpdir(), env: withLoginDir(runner, configDir, env), stdin: '', timeoutMs, sandbox, keep: 8_000 });
+  const r = await exec({ cmd: runner, args, cwd, env: withLoginDir(runner, configDir, env), stdin: '', timeoutMs, sandbox, keep: 8_000 });
   if (r.timedOut) return { state: 'error', detail: `제한 시간(${Math.round(timeoutMs / 100) / 10}초) 초과` };
   if (r.spawnError) return { state: 'error', detail: `실행 실패: ${redact(r.spawnError)}` };
   return classifyStatus(r.code, r.output);
 }
 
 /** 확인 명령이 없는 CLI(agy)에 아주 짧은 요청 하나를 보낸다. 사용량이 든다. */
-async function probePrompt(runner: string, env: NodeJS.ProcessEnv, timeoutMs: number, sandbox?: string): Promise<ProbeResult> {
+async function probePrompt(runner: string, env: NodeJS.ProcessEnv, timeoutMs: number, sandbox?: string, cwd: string = tmpdir()): Promise<ProbeResult> {
   if (runner !== 'agy') return { state: 'no_check', detail: '짧은 요청으로 확인하는 방법을 정해 두지 않은 실행기' };
   if (!findBin(runner, env)) return { state: 'missing', detail: `${runner} 실행 파일을 PATH에서 찾지 못함` };
-  const r = await exec({ cmd: 'agy', args: ['-p', PROMPT_TEXT, '--output-format', 'text', '--mode', 'plan'], cwd: tmpdir(), env, stdin: '', timeoutMs, sandbox, keep: 8_000 });
+  const r = await exec({ cmd: 'agy', args: ['-p', PROMPT_TEXT, '--output-format', 'text', '--mode', 'plan'], cwd, env, stdin: '', timeoutMs, sandbox, keep: 8_000 });
   if (r.timedOut) return { state: 'error', detail: `제한 시간(${Math.round(timeoutMs / 1000)}초) 안에 답이 없음` };
   if (r.spawnError) return { state: 'error', detail: `실행 실패: ${redact(r.spawnError)}` };
   if (r.code === 0 && r.output.trim()) return { state: 'ok', detail: '답이 옴' };
@@ -157,29 +158,79 @@ function messageOf(c: Omit<LoginCheck, 'message'>): string {
   }
 }
 
-/** 계정 하나를 점검한다. */
-export async function checkAccount(db: Db, account: Row, projects: Row[], opts: CheckOptions = {}): Promise<LoginCheck> {
+/** 샌드박스 점검을 돌릴 작업 폴더. 실제 작업과 같은 곳이어야 디렉터리에 따른 설정 · 숨김 규칙이 같게 걸린다. */
+export interface Workdir {
+  cwd: string | null;
+  /** 작업 폴더를 마련하지 못한 까닭(그러면 그 프로젝트의 샌드박스 점검은 확인 실패로 둔다). */
+  error?: string;
+  cleanup: () => Promise<void>;
+}
+
+/**
+ * 프로젝트의 실제 작업 폴더를 마련한다. 엔진(Engine.workspace)과 같게:
+ * git 프로젝트는 데이터 홈의 worktrees 아래에 기준 브랜치의 worktree를 만들고(브랜치는 만들지 않는다 — detached), 끝나면 지운다.
+ * git이 아닌 프로젝트는 프로젝트 폴더 그대로다.
+ */
+export async function prepareWorkdir(home: string, project: Row, timeoutMs: number): Promise<Workdir> {
+  const none = async () => {};
+  if (project.kind !== 'git') return { cwd: String(project.path), cleanup: none };
+  const path = join(home, 'worktrees', `login-check-${randomBytes(4).toString('hex')}`);
+  const git = (args: string[], ms = timeoutMs) => exec({ cmd: 'git', args: ['-C', String(project.path), ...args], cwd: String(project.path), stdin: '', timeoutMs: ms, keep: 4_000 });
+  const cleanup = async () => {
+    try {
+      if (existsSync(path)) await git(['worktree', 'remove', '--force', path], 15_000);
+      rmSync(path, { recursive: true, force: true });
+      await git(['worktree', 'prune'], 15_000);
+    } catch {}
+  };
+  try {
+    mkdirSync(join(home, 'worktrees'), { recursive: true });
+    const r = await git(['worktree', 'add', '--detach', path, `refs/heads/${project.base_branch}`]);
+    if (r.code !== 0 || r.timedOut || r.spawnError) {
+      await cleanup();
+      return { cwd: null, error: `작업 폴더(worktree)를 만들지 못함: ${r.timedOut ? '제한 시간 초과' : redact(r.spawnError ?? r.output) || `종료 코드 ${r.code}`}`, cleanup: none };
+    }
+    return { cwd: path, cleanup };
+  } catch (e) {
+    await cleanup();
+    return { cwd: null, error: `작업 폴더(worktree)를 만들지 못함: ${redact((e as Error).message)}`, cleanup: none };
+  }
+}
+
+/** 숨길 경로가 있어 샌드박스 점검이 필요한 프로젝트(macOS에서만). */
+function hiddenProjects(projects: Row[]): Row[] {
+  return sandboxAvailable() ? projects.filter((p) => ((p.hide_paths as string[] | undefined) ?? []).some((h) => h.trim() && !h.trim().startsWith('!'))) : [];
+}
+
+/** 계정 하나를 점검한다. workdirs를 주지 않으면 샌드박스 점검에 쓸 작업 폴더를 스스로 마련하고 지운다. */
+export async function checkAccount(db: Db, account: Row, projects: Row[], opts: CheckOptions = {}, workdirs?: Map<string, Workdir>): Promise<LoginCheck> {
   const timeoutMs = opts.timeoutMs ?? 15_000;
   const runner = String(account.runner);
   const configDir: string | null = runner === 'claude' || runner === 'codex' ? account.config_dir ?? null : null;
   const inEnv = workerEnv(db.home, null);
   const outEnv = { ...process.env };
-  const hidden = sandboxAvailable() ? projects.filter((p) => ((p.hide_paths as string[] | undefined) ?? []).some((h) => h.trim() && !h.trim().startsWith('!'))) : [];
+  const hidden = hiddenProjects(projects);
   const sbDir = hidden.length ? mkdtempSync(join(tmpdir(), 'iris-logincheck-')) : null;
+  const own = !workdirs && hidden.length ? await prepareWorkdirs(db.home, hidden, timeoutMs) : null;
+  const dirs = workdirs ?? own ?? new Map<string, Workdir>();
   try {
-    const sandboxProbe = (p: Row, probe: (path: string) => Promise<ProbeResult>): Promise<ProbeResult> => {
+    // 엔진이 작업자를 돌릴 때와 같게: 그 프로젝트의 작업 폴더에서, 그 작업 폴더를 cwd로 한 샌드박스 규칙과 그 저장소의 workerEnv로.
+    const sandboxProbe = (p: Row, probe: (path: string, cwd: string, env: NodeJS.ProcessEnv) => Promise<ProbeResult>): Promise<ProbeResult> => {
+      const wd = dirs.get(String(p.id));
+      if (!wd?.cwd) return Promise.resolve({ state: 'error', detail: wd?.error ?? '작업 폴더를 마련하지 못함' });
       let path: string;
       try {
-        path = writeProfile(join(sbDir!, `${p.id}.sb`), { hide: p.hide_paths, irisHome: db.home, cwd: p.path, taskId: 'login-check', runner, configDir, confineWrites: runner === 'codex' ? 'workspace' : undefined });
+        path = writeProfile(join(sbDir!, `${p.id}.sb`), { hide: p.hide_paths, irisHome: db.home, cwd: wd.cwd, taskId: 'login-check', runner, configDir, confineWrites: runner === 'codex' ? 'workspace' : undefined,
+          writable: p.kind === 'git' ? [join(String(p.path), '.git')] : [] });
       } catch (e) {
         return Promise.resolve({ state: 'error', detail: `샌드박스 규칙을 만들지 못함: ${redact((e as Error).message)}` });
       }
-      return probe(path);
+      return probe(path, wd.cwd, workerEnv(db.home, p.kind === 'git' ? String(p.path) : null));
     };
     const [inside, outside, ...sb] = await Promise.all([
       probeStatus(runner, configDir, inEnv, timeoutMs),
       probeStatus(runner, configDir, outEnv, timeoutMs),
-      ...(STATUS_CMD[runner] ? hidden.map((p) => sandboxProbe(p, (path) => probeStatus(runner, configDir, inEnv, timeoutMs, path))) : []),
+      ...(STATUS_CMD[runner] ? hidden.map((p) => sandboxProbe(p, (path, cwd, env) => probeStatus(runner, configDir, env, timeoutMs, path, cwd))) : []),
     ]);
     const sandbox = sb.map((result, i) => ({ project: String(hidden[i]!.name), result }));
     const base = { account: { id: account.id, name: account.name, runner, config_dir: account.config_dir ?? null }, method: STATUS_CMD[runner] ? `${runner} ${STATUS_CMD[runner]!.join(' ')}` : null, inside: inside!, outside: outside!, sandbox };
@@ -188,7 +239,7 @@ export async function checkAccount(db: Db, account: Row, projects: Row[], opts: 
     if (opts.prompt && verdict === 'no_check' && runner === 'agy') {
       const pt = opts.promptTimeoutMs ?? Math.max(timeoutMs, 90_000);
       // 작업자 환경 안에서 한 번, 숨길 경로가 있는 프로젝트마다 그 샌드박스 안에서 한 번씩(요청이 그만큼 든다).
-      const [pin, ...psb] = await Promise.all([probePrompt(runner, inEnv, pt), ...hidden.map((p) => sandboxProbe(p, (path) => probePrompt(runner, inEnv, pt, path)))]);
+      const [pin, ...psb] = await Promise.all([probePrompt(runner, inEnv, pt), ...hidden.map((p) => sandboxProbe(p, (path, cwd, env) => probePrompt(runner, env, pt, path, cwd)))]);
       prompt = pin!;
       base.inside = pin!;
       base.sandbox = psb.map((result, i) => ({ project: String(hidden[i]!.name), result }));
@@ -204,7 +255,17 @@ export async function checkAccount(db: Db, account: Row, projects: Row[], opts: 
     return { ...c, message: messageOf(c) };
   } finally {
     if (sbDir) rmSync(sbDir, { recursive: true, force: true });
+    if (own) await cleanupWorkdirs(own);
   }
+}
+
+async function prepareWorkdirs(home: string, projects: Row[], timeoutMs: number): Promise<Map<string, Workdir>> {
+  const list = await Promise.all(projects.map((p) => prepareWorkdir(home, p, timeoutMs)));
+  return new Map(projects.map((p, i) => [String(p.id), list[i]!]));
+}
+
+async function cleanupWorkdirs(dirs: Map<string, Workdir>): Promise<void> {
+  await Promise.all([...dirs.values()].map((d) => d.cleanup()));
 }
 
 /** 등록된 CLI 계정을 모두 동시에 점검한다. native(API) · fake 계정은 대상이 아니다. */
@@ -213,7 +274,14 @@ export async function checkLogins(db: Db, opts: CheckOptions = {}): Promise<Logi
   ensureShims(db.home);
   const accounts = db.all('SELECT * FROM accounts ORDER BY created_at').filter((a) => CHECKED.has(a.runner));
   const projects = db.all('SELECT * FROM projects').map((p) => ({ ...p, hide_paths: safeList(p.hide_paths) }));
-  return Promise.all(accounts.map((a) => checkAccount(db, a, projects, opts)));
+  // 샌드박스 점검에 쓸 작업 폴더는 프로젝트마다 한 번 마련해 계정끼리 같이 쓰고, 끝나면 지운다.
+  const hidden = accounts.length ? hiddenProjects(projects) : [];
+  const dirs = await prepareWorkdirs(db.home, hidden, opts.timeoutMs ?? 15_000);
+  try {
+    return await Promise.all(accounts.map((a) => checkAccount(db, a, projects, opts, dirs)));
+  } finally {
+    await cleanupWorkdirs(dirs);
+  }
 }
 
 function safeList(v: unknown): string[] {

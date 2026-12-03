@@ -2,10 +2,11 @@
 // "작업자 환경 밖에서는 되는데 안에서만 안 되는" 경우를 따로 가린다. 실제 CLI 대신 테스트가 만든 실행 스크립트를 쓴다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { world, tmp } from './helpers.ts';
-import { addAccount, addProfile, updateProject } from '../src/core/config.ts';
+import { addAccount, addProfile, addProject, updateProject } from '../src/core/config.ts';
 import { markAuthBlocked } from '../src/core/routing.ts';
 import { authCompare, checkLogins, liveExitCode, startupLoginCheck, verdictOf, type LoginCheck } from '../src/engine/logincheck.ts';
 import { sandboxAvailable } from '../src/engine/sandbox.ts';
@@ -125,6 +126,86 @@ test('실제 CLI 점검: 숨길 경로가 있는 프로젝트는 그 샌드박�
     assert.equal(r.sandbox[0]!.project, 'demo');
     assert.equal(r.sandbox[0]!.result.state, 'ok', JSON.stringify(r.sandbox));
     assert.equal(r.verdict, 'ok');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('실제 CLI 점검: 샌드박스 점검은 임시 폴더가 아니라 실제 작업 폴더(git이면 데이터 홈 아래의 기준 브랜치 worktree)에서 돈다', { skip: !sandboxAvailable() }, async () => {
+  const w = world();
+  const bin = tmp('bin');
+  const log = join(tmp('log'), 'cwd.log');
+  script(bin, 'security', FAKE_SECURITY);
+  script(bin, 'claude', `echo "$(pwd -P)" >> "${log}"
+if [ "$1 $2" = "auth status" ]; then
+  echo '{"loggedIn": true}'; exit 0
+fi
+exit 2`);
+  try {
+    const secret = tmp('secret');
+    updateProject(w.db, w.project.id, { hide_paths: [secret] }, 'test');
+    addAccount(w.db, { name: 'cl', runner: 'claude', config_dir: tmp('claude-cfg') }, 'test');
+    const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000 }));
+    const r = res.find((x) => x.account.name === 'cl')!;
+    assert.equal(r.sandbox.length, 1, JSON.stringify(r));
+    assert.equal(r.sandbox[0]!.result.state, 'ok', JSON.stringify(r));
+    const dirs = readFileSync(log, 'utf8').trim().split('\n');
+    const wt = realpathSync(join(w.db.home, 'worktrees'));
+    const inWt = dirs.filter((d) => d.startsWith(`${wt}/`));
+    assert.equal(inWt.length, 1, `샌드박스 점검 하나가 데이터 홈의 worktree에서 돈다: ${dirs.join(', ')}`);
+    // 점검이 끝나면 임시 worktree는 지워지고 저장소에 흔적(worktree · 브랜치)이 남지 않는다.
+    assert.equal(existsSync(inWt[0]!), false, '임시 worktree를 지운다');
+    const list = execFileSync('git', ['-C', w.repo, 'worktree', 'list', '--porcelain'], { encoding: 'utf8' });
+    assert.doesNotMatch(list, /login-check/);
+    const branches = execFileSync('git', ['-C', w.repo, 'branch', '--list'], { encoding: 'utf8' });
+    assert.doesNotMatch(branches, /login-check/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('실제 CLI 점검: 작업 폴더에 따라 로그인이 갈리면 샌드박스 점검이 그것을 잡는다(작업 폴더의 설정이 로그인을 막는 경우)', { skip: !sandboxAvailable() }, async () => {
+  // 저장소에 든 설정 파일이 있으면 로그인이 안 되는 CLI. 임시 폴더에서 돌리면 놓친다.
+  const w = world({}, { 'README.md': 'hello\n', '.cli-breaks-login': 'x\n' });
+  const bin = tmp('bin');
+  script(bin, 'security', FAKE_SECURITY);
+  script(bin, 'claude', `if [ "$1 $2" = "auth status" ]; then
+  if [ -f .cli-breaks-login ]; then echo '{"loggedIn": false}'; exit 1; fi
+  echo '{"loggedIn": true}'; exit 0
+fi
+exit 2`);
+  try {
+    updateProject(w.db, w.project.id, { hide_paths: [tmp('secret')] }, 'test');
+    addAccount(w.db, { name: 'cl', runner: 'claude', config_dir: tmp('claude-cfg') }, 'test');
+    const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000 }));
+    const r = res.find((x) => x.account.name === 'cl')!;
+    assert.equal(r.outside.state, 'ok', JSON.stringify(r));
+    assert.equal(r.sandbox[0]!.result.state, 'not_logged_in', JSON.stringify(r));
+    assert.equal(r.verdict, 'env_blocks', JSON.stringify(r));
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('실제 CLI 점검: git이 아닌 프로젝트의 샌드박스 점검은 그 프로젝트 폴더에서 돈다', { skip: !sandboxAvailable() }, async () => {
+  const w = world();
+  const dir = tmp('plain');
+  writeFileSync(join(dir, '.cli-breaks-login'), 'x\n');
+  const bin = tmp('bin');
+  script(bin, 'security', FAKE_SECURITY);
+  script(bin, 'claude', `if [ "$1 $2" = "auth status" ]; then
+  if [ -f .cli-breaks-login ]; then echo '{"loggedIn": false}'; exit 1; fi
+  echo '{"loggedIn": true}'; exit 0
+fi
+exit 2`);
+  try {
+    addProject(w.db, { name: 'plain', path: dir, hide_paths: [tmp('secret')] }, 'test');
+    addAccount(w.db, { name: 'cl', runner: 'claude', config_dir: tmp('claude-cfg') }, 'test');
+    const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000 }));
+    const r = res.find((x) => x.account.name === 'cl')!;
+    assert.equal(r.sandbox.length, 1, JSON.stringify(r));
+    assert.equal(r.sandbox[0]!.project, 'plain');
+    assert.equal(r.sandbox[0]!.result.state, 'not_logged_in', JSON.stringify(r));
   } finally {
     w.cleanup();
   }
