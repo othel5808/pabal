@@ -542,9 +542,12 @@ async function refreshHolding(db: Db, store: SecretStore, conn: Row, p: OAuthPro
     if (e instanceof CalendarError && e.kind === 'auth') throw new CalendarError('auth', `토큰 갱신이 거절됐습니다(폐기됐거나 만료됨). 다시 로그인하세요: iris connect login "${conn.name}" — ${e.message}`);
     throw e;
   }
-  const rotated = r.refresh_token && r.refresh_token !== rt && !refreshProblem(r.refresh_token) ? r.refresh_token : null;
+  // 공급자가 새 갱신 토큰을 줬다(회전) — 예전 것은 이미 무효일 수 있다.
+  const rotated = r.refresh_token && r.refresh_token !== rt ? r.refresh_token : null;
+  const problem = rotated ? refreshProblem(rotated) : null;
   // ③ 확인과 넣기를 한 잠금 안에서: 그 사이에 다른 프로세스가 로그아웃(세대 올림 + 지움)하거나 새로 로그인할 수 없다.
-  return db.tx(() => {
+  // 잠금 안에서 던지면 되돌려지므로(자리 풀기 · 세대 올림 · 보관소 지움까지) 결과만 돌려주고 오류는 잠금 밖에서 던진다.
+  const out = db.tx((): { token: string } | { error: CalendarError } => {
     release();
     const current = store.get(conn.id);
     if (genOf(db, conn.id) !== gen || !current) {
@@ -552,17 +555,29 @@ async function refreshHolding(db: Db, store: SecretStore, conn: Row, p: OAuthPro
       // 회전된 갱신 토큰은 폐기 요청한다 — 단, 새 로그인의 토큰이 보관소에 있으면 하지 않는다(같은 승인을 함께 폐기할 수 있다).
       if (rotated && !current) void revokeToken(p, rotated);
       const c = freshToken(db, conn.id);
-      if (c) return c;
-      if (!current) throw new CalendarError('auth', `로그아웃해 로그인 정보가 없습니다. 다시 로그인하세요: iris connect login "${conn.name}"`);
-      throw new CalendarError('transient', '그사이 로그인 정보가 바뀌어 이 요청을 그만뒀습니다. 다시 하면 됩니다.');
+      if (c) return { token: c };
+      if (!current) return { error: new CalendarError('auth', `로그아웃해 로그인 정보가 없습니다. 다시 로그인하세요: iris connect login "${conn.name}"`) };
+      return { error: new CalendarError('transient', '그사이 로그인 정보가 바뀌어 이 요청을 그만뒀습니다. 다시 하면 됩니다.') };
     }
     // 공급자가 새 갱신 토큰을 주면(회전) 바꿔 둔다 — 보관소가 아직 보낸 갱신 토큰을 들고 있을 때만(다른 프로세스가 이미 바꿨으면 그것을 둔다).
-    // 넣지 못하는 모양이면(refreshProblem) 예전 것을 그대로 두고 접근 토큰만 쓴다.
-    if (rotated && current === rt) store.set(conn.id, rotated);
+    if (rotated && current === rt) {
+      if (problem) {
+        // 새 갱신 토큰을 보관소에 넣을 수 없다(한도 초과 등 — 잘라 넣지 않는다). 예전 것은 공급자가 이미 무효로 했을 수 있으므로 남겨 두지 않고,
+        // 이 갱신의 접근 토큰도 쓰지 않는다 → 로그아웃과 같이 정리하고(세대 올림 + 보관소 지움) 받은 새 갱신 토큰은 폐기 요청한다.
+        // 'auth'로 돌려 기존 로그인 실패 길(로그인 필요 + 확인함 한 번)로 간다. 글에는 까닭만 있고 토큰 값은 없다.
+        store.delete(conn.id);
+        forgetTokens(db, conn.id);
+        void revokeToken(p, rotated);
+        return { error: new CalendarError('auth', `토큰 갱신에서 ${problem} 이 연결은 더 쓸 수 없어 로그인 정보를 지웠습니다. 다시 로그인하세요: iris connect login "${conn.name}"`) };
+      }
+      store.set(conn.id, rotated);
+    }
     const expiresAt = Date.now() + r.expires_in * 1000;
     cache.set(conn.id, { token: r.access_token, expiresAt, gen });
-    return r.access_token;
+    return { token: r.access_token };
   });
+  if ('error' in out) throw out.error;
+  return out.token;
 }
 
 /** 연결 계정의 접근 토큰 공급. 같은 계정의 갱신은 동시에 하나만 간다. */

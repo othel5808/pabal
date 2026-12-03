@@ -517,6 +517,41 @@ test('갱신 토큰이 보관소 한도보다 길면 분명히 실패한다(잘�
   }
 });
 
+test('갱신 응답의 새(회전된) 갱신 토큰이 보관소 한도보다 길면 분명히 실패한다: 받은 접근 토큰을 쓰지 않고, 로그인 필요 + 확인함 한 번에 까닭을 알린다', async () => {
+  const h = await setup();
+  try {
+    await loginVia(h);
+    h.op.rotateRefresh = true;
+    h.op.refreshTokenLength = MAX_SECRET_BYTES + 200;
+    resetOAuthState();
+    h.op.expireAccess();
+    const issuedBefore = h.op.lastAccess;
+    h.dav.requests.length = 0;
+    const r = await syncConnection(h.db, h.store, h.conn.id);
+    assert.equal(r.ok, false, '조용히 넘어가지 않는다');
+    assert.equal(r.error!.kind, 'auth');
+    assert.match(r.error!.message, /한도/);
+    assert.equal(h.op.counts.refresh, 1);
+    assert.notEqual(h.op.lastAccess, issuedBefore);
+    const tok = oauthTokens(h.db, h.store, h.row());
+    assert.ok(h.dav.requests.every((q) => q.auth !== 'ok'), '그 갱신에서 받은 접근 토큰을 쓰지 않는다');
+    assert.equal(h.store.has(h.conn.id), false, '예전 갱신 토큰을 남겨 두지 않는다(공급자가 이미 무효로 했을 수 있다)');
+    assert.equal(h.row().status, 'login_required');
+    const inbox = listInbox(h.db).filter((i: Row) => i.kind === 'calendar_login');
+    assert.equal(inbox.length, 1);
+    assert.match(inbox[0]!.body, /한도/, '확인함에 까닭');
+    assert.ok(!inbox[0]!.body.includes(h.op.lastRefresh!), '토큰 값은 넣지 않는다');
+    for (let i = 0; i < 100 && !h.op.revoked.includes(h.op.lastRefresh!); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(h.op.revoked.includes(h.op.lastRefresh!), '저장하지 못한 새 갱신 토큰은 폐기 요청');
+    await assert.rejects(tok.get(), (e: Error) => /로그인/.test(e.message));
+    const again = await syncConnection(h.db, h.store, h.conn.id);
+    assert.equal(again.error!.kind, 'auth');
+    assert.equal(listInbox(h.db).filter((i: Row) => i.kind === 'calendar_login').length, 1, '확인함에는 한 번만');
+  } finally {
+    await h.done();
+  }
+});
+
 test('로그아웃: 공급자에 폐기 요청 + 보관소에서 지움 → 로그인 필요. OAuth 계정에는 비밀값을 손으로 넣지 않는다', async () => {
   const h = await setup();
   try {
