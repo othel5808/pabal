@@ -345,11 +345,16 @@ function workerChange(db: Db, item: Row, choice: string, ro: ResolveOptions): { 
   if (!hasProfile && !hasModel) return null;
   const task = item.task_id ? db.get('SELECT * FROM tasks WHERE id = ?', item.task_id) : null;
   if (!workerChangeable(item.kind, choice, Boolean(task), task?.stage)) throw new IrisError('bad_choice', `이 선택지(${choice})는 작업자가 다시 도는 선택지가 아니라 작업자 · 모델을 바꿀 수 없습니다.`);
-  const projectId = makesTask(item.kind, choice) ? (item.payload?.project_id ?? item.project_id) : task?.project_id;
+  // item은 DB에서 막 읽은 행이라 payload가 JSON 글이다 — 파싱해서 읽는다(effects.ts가 새 작업을 만들 때 쓰는 값과 같게).
+  const payload: Row = parseJson<Row | null>(item.payload, null) ?? {};
+  const newTask = makesTask(item.kind, choice);
+  const projectId = newTask ? (item.kind === 'task_proposal' ? (payload.project_id ?? item.project_id) : item.project_id) : task?.project_id;
   const project = projectId ? db.get('SELECT * FROM projects WHERE id = ?', projectId) : null;
   if (!project) throw new IrisError('not_found', '프로젝트를 찾을 수 없습니다.', 404);
   const current = task?.profile_id ?? null;
-  const profile = hasProfile ? resolveRef(db, 'profiles', String(ro.profile).trim(), '프로필') : current ? resolveRef(db, 'profiles', current, '프로필') : project.default_profile_id ? resolveRef(db, 'profiles', project.default_profile_id, '프로필') : null;
+  // 바꾸지 않을 때의 기본: 작업의 지금 프로필 → (작업 제안이면) 제안된 프로필 → 프로젝트 기본 프로필.
+  const fallback = current ?? (newTask && item.kind === 'task_proposal' && payload.profile ? String(payload.profile) : null) ?? project.default_profile_id ?? null;
+  const profile = hasProfile ? resolveRef(db, 'profiles', String(ro.profile).trim(), '프로필') : fallback ? resolveRef(db, 'profiles', fallback, '프로필') : null;
   if (!profile) throw new IrisError('no_assignee', '맡을 프로필이 없습니다. 프로필을 골라 주세요.');
   assertWorkerProfile(project, profile);
   const model = hasModel ? (String(ro.model ?? '').trim() || null) : profile.id === current ? (task?.model ?? null) : null;

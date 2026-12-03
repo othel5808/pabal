@@ -10,6 +10,7 @@ import { createSession } from '../src/core/sessions.ts';
 import { addInbox, addLesson, createTask, dismissInbox, getTask, listInbox, resolveInbox, taskDetail } from '../src/core/tasks.ts';
 import { createApp } from '../src/server/server.ts';
 import { now } from '../src/core/util.ts';
+import { setFakeScript } from '../src/agent/providers/index.ts';
 
 const BIN = join(import.meta.dirname, '..', 'bin', 'iris.mjs');
 function cli(home: string, ...args: string[]) {
@@ -309,6 +310,52 @@ test('새 작업이 올라가는 선택지(가드 만들기): 맡을 프로필�
     assert.match(r.outcome, /작업자 fixer-2\(fake-mini\)로 골라 올림/);
     const t = getTask(w.db, r.outcome_refs.task_id);
     assert.deepEqual([t.profile_id, t.model], [s.other.id, 'fake-mini']);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('native 작업: 같은 프로필로 모델만 바꿔 다시 맡기면 이어 쓰는 세션 · 다음 실행 · runs.model이 새 모델이다', async () => {
+  const w = world({ verify: ['false'], max_attempts: 1 });
+  try {
+    const { account: macc } = addAccount(w.db, { name: 'native-acc', runner: 'native', provider: 'fake' }, 't');
+    const prof = addProfile(w.db, { name: 'nat', runner: 'native', account: macc.id, model: 'fake-1', permission_mode: 'auto' }, 't');
+    const seen = setFakeScript(macc.id, [{ text: '첫 시도 끝.' }, { text: '둘째 시도 끝.' }]).seen;
+    const { task } = createTask(w.db, { project: 'demo', title: 'native 모델 바꾸기', body: '아무것도 안 해도 된다', profile: prof.id }, 'test');
+    await w.engine.drain();
+    assert.equal(getTask(w.db, task.id).status, 'needs_user');
+    const ib = listInbox(w.db).find((i) => i.task_id === task.id)!;
+    assert.equal(ib.kind, 'attempts_exhausted');
+    const firstRun = w.db.get("SELECT model FROM runs WHERE task_id = ? AND stage = 'work' ORDER BY started_at LIMIT 1", task.id)!;
+    assert.equal(firstRun.model, 'fake-1');
+    resolveInbox(w.db, ib.id, 'retry', undefined, 'user:test', { model: 'fake-2' });
+    assert.equal(getTask(w.db, task.id).model, 'fake-2');
+    await w.engine.drain();
+    const runs = w.db.all("SELECT model FROM runs WHERE task_id = ? AND stage = 'work' ORDER BY started_at, rowid", task.id);
+    assert.equal(runs.length, 2);
+    assert.equal(runs[1]!.model, 'fake-2', 'runs.model이 새 모델');
+    assert.equal(seen.length, 2);
+    assert.deepEqual(seen.map((r) => r.model), ['fake-1', 'fake-2'], '두 번째 호출은 새 모델로');
+    const sessions = w.db.all("SELECT model FROM sessions WHERE task_id = ? AND kind = 'task'", task.id);
+    assert.deepEqual(sessions.map((s) => s.model), ['fake-2'], '세션을 새로 만들지 않고 이어 쓰며 모델만 바꾼다');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('작업 제안: 프로필은 그대로 두고 모델만 골라 승인하면 제안된 프로필(프로젝트 기본이 아니라)로 만든다', () => {
+  const w = world({ verify: ['true'] });
+  try {
+    const s = setup(w);
+    const mk = (payload: Row) => addInbox(w.db, { kind: 'task_proposal', project_id: w.project.id, title: '제안', payload, options: [{ id: 'approve', label: '큐에', effect: 'x' }, { id: 'reject', label: '버림', effect: 'x' }] }, 't')!;
+    const a = resolveInbox(w.db, mk({ project_id: w.project.id, title: '제안된 작업', body: '본문', profile: 'fixer-2' }), 'approve', undefined, 'user:test', { model: 'fake-mini' });
+    const ta = getTask(w.db, a.outcome_refs.task_id);
+    assert.deepEqual([ta.profile_id, ta.model], [s.other.id, 'fake-mini']);
+    // 프로젝트 기본 프로필이 없어도 제안된 프로필이 있으면 된다
+    w.db.run('UPDATE projects SET default_profile_id = NULL WHERE id = ?', w.project.id);
+    const b = resolveInbox(w.db, mk({ project_id: w.project.id, title: '제안된 작업 2', body: '본문 2', profile: s.worker.id }), 'approve', undefined, 'user:test', { model: 'fake-x' });
+    const tb = getTask(w.db, b.outcome_refs.task_id);
+    assert.deepEqual([tb.profile_id, tb.model], [s.worker.id, 'fake-x']);
   } finally {
     w.cleanup();
   }
