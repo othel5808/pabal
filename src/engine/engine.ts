@@ -36,6 +36,7 @@ import { nativeRunner } from './runners/native.ts';
 import { SessionRunner, routedCall } from '../agent/runner.ts';
 import { reflectSession } from '../agent/loop.ts';
 import { recoverProcs, stopProcs } from '../agent/procs.ts';
+import { RUN_MARK, sweepMarks, leftoverMessage } from './leftover.ts';
 import { addJournal, hasSignal, judgeTaskEnd, learnFromReview, noteRecurrence, recordTaskUses, type Signals } from '../core/learning.ts';
 import { getSession } from '../core/sessions.ts';
 import { parseTestFailures, isTimeoutFailure, failureHeadline, recordFlaky, FLAKY_NAMES_MAX, type TestFailure } from '../core/flaky.ts';
@@ -150,13 +151,27 @@ export class Engine {
 
   /** 재시작 복구: 끊긴 실행은 "중단됨"으로 적고, 작업은 같은 단계부터 다시 큐에 넣는다(H-14). */
   private recover(): void {
-    for (const run of this.db.all("SELECT * FROM runs WHERE status = 'running'")) {
+    const dead = this.db.all("SELECT r.*, t.project_id FROM runs r LEFT JOIN tasks t ON t.id = r.task_id WHERE r.status = 'running'");
+    for (const run of dead) {
       if (run.pid && run.pid !== process.pid && pidAlive(run.pid) && sameProcess(run.pid, run.started_at)) {
         try {
           process.kill(-run.pid, 'SIGTERM');
         } catch {}
       }
       finishRun(this.db, run.id, { status: 'interrupted', summary: '엔진이 꺼지면서 끊김. 결과를 알 수 없음' });
+    }
+    // 끊긴 실행이 남긴 프로세스(새 세션으로 떠서 묶음 신호가 닿지 않은 것)를 그 실행들의 표식으로 한 번 쓸어 낸다.
+    if (dead.length) {
+      const p: Promise<void> = sweepMarks(dead.map((r) => r.id))
+        .then((found) => {
+          for (const r of dead) {
+            const procs = found.get(r.id);
+            if (procs?.length) emit(this.db, { type: 'run.leftover', actor: 'engine', task_id: r.task_id ?? null, project_id: r.project_id ?? null, message: leftoverMessage(procs, '엔진 재시작: 끊긴 실행이 남긴'), data: { run_id: r.id, mark: r.id, procs } });
+          }
+        })
+        .catch(() => {})
+        .finally(() => this.promises.delete(p));
+      this.promises.add(p);
     }
     for (const t of this.db.all("SELECT id, stage FROM tasks WHERE status = 'running'")) {
       transition(this.db, t.id, { status: 'queued', reason: `엔진 재시작: ${t.stage} 단계가 끊겨 같은 단계부터 다시 실행`, actor: 'engine' });
@@ -511,6 +526,14 @@ export class Engine {
     };
   }
 
+  /** 실행이 끝난 직후: 그 실행의 표식이 든 프로세스를 끄고, 끈 것이 있을 때만 이벤트 한 줄을 남긴다. */
+  private async sweepLeftovers(mark: string, ctx: { task_id: string | null; project_id: string | null; run_id: string | null; command?: string }): Promise<void> {
+    const procs = (await sweepMarks([mark])).get(mark);
+    if (!procs?.length) return;
+    const lead = ctx.command !== undefined ? `검증 \`${ctx.command.slice(0, 80)}\`이(가) 끝난 뒤 남은` : undefined;
+    emit(this.db, { type: 'run.leftover', actor: 'engine', task_id: ctx.task_id, project_id: ctx.project_id, message: leftoverMessage(procs, lead), data: { run_id: ctx.run_id, mark, procs } });
+  }
+
   private async runAgent(t: Row, project: Row, profile: Row, mode: 'work' | 'review', cwd: string, prompt: string, signal: AbortSignal, onStart?: (runId: string) => void): Promise<{ res: RunResult; account: Row | null } | null> {
     const model = (mode === 'work' ? t.model : null) ?? profile.model ?? null;
     const got = this.acquire(t, profile, model);
@@ -579,13 +602,14 @@ export class Engine {
           if (wait <= 0) flush();
           else if (!prog.timer) (prog.timer = setTimeout(flush, wait)).unref();
         },
-        env: workerEnv(this.home, project.kind === 'git' ? project.path : null),
+        env: workerEnv(this.home, project.kind === 'git' ? project.path : null, { [RUN_MARK]: runId }),
         timeoutMs: project.stage_timeout_min * 60_000,
         onSpawn: (pid) => this.db.run('UPDATE runs SET pid = ? WHERE id = ?', pid, runId),
       });
     } catch (e) {
       res = { ok: false, exitCode: null, finalText: '', failureClass: 'error', failureDetail: `실행기 오류: ${(e as Error).message}` };
     }
+    await this.sweepLeftovers(runId, { task_id: t.id, project_id: t.project_id, run_id: runId });
     if (prog.timer) clearTimeout(prog.timer);
     if (prog.wrote || prog.steps || prog.activity) noteRunProgress(this.db, runId, { activity: prog.activity, activity_at: prog.at, steps: prog.steps, model: prog.model });
     const interrupted = res.failureClass === 'cancelled' && this.stopping;
@@ -716,7 +740,10 @@ export class Engine {
     for (const cmd of project.verify as string[]) {
       const run = async (note?: (r: ShResult, passed: boolean) => string | null) => {
         const outPath = join(dir, `${++n}.log`);
-        const r = await sh(cmd, { cwd, env, outPath, timeoutMs: project.stage_timeout_min * 60_000, signal });
+        // 검증 명령은 runs에 적히지 않는다. 명령을 돌릴 때마다 새 표식을 쓴다.
+        const mark = newId('vrf');
+        const r = await sh(cmd, { cwd, env: { ...env, [RUN_MARK]: mark }, outPath, timeoutMs: project.stage_timeout_min * 60_000, signal });
+        await this.sweepLeftovers(mark, { task_id: t.id, project_id: project.id, run_id: null, command: cmd });
         if (r.aborted) return null;
         const passed = r.code === 0 && !r.timedOut;
         const extra = note?.(r, passed) ?? null;
@@ -803,7 +830,9 @@ export class Engine {
       const r0 = existsSync(path) ? g.git(path, ['checkout', '--detach', '-f', sha]) : g.git(project.path, ['worktree', 'add', '--detach', path, sha]);
       if (!r0.ok) return null;
       const outPath = join(this.home, 'evidence', `_baseline_${project.id}`, `${sha.slice(0, 12)}-${newId('b')}.log`);
-      const r = await sh(cmd, { cwd: path, env: workerEnv(this.home, project.path), outPath, timeoutMs: project.stage_timeout_min * 60_000, signal });
+      const mark = newId('vrf');
+      const r = await sh(cmd, { cwd: path, env: workerEnv(this.home, project.path, { [RUN_MARK]: mark }), outPath, timeoutMs: project.stage_timeout_min * 60_000, signal });
+      await this.sweepLeftovers(mark, { task_id: null, project_id: project.id, run_id: null, command: cmd });
       if (r.aborted) return null;
       const id = addEvidence(this.db, { task_id: null, project_id: project.id, kind: 'baseline', command: cmd, cwd: path, revision: sha, exit_code: r.code, passed: r.code === 0 && !r.timedOut, output_sha256: r.sha256, output_path: outPath, duration_ms: r.durationMs });
       return this.db.get('SELECT * FROM evidence WHERE id = ?', id)!;
@@ -1170,13 +1199,14 @@ export class Engine {
       if (sandboxError) throw new Error(sandboxError);
       res = await runner.run({
         mode: 'review', purpose: 'supervise', cwd, prompt, model, account, profile, task: t, logPath, signal, seq, sandbox,
-        env: workerEnv(this.home, project.kind === 'git' ? project.path : null),
+        env: workerEnv(this.home, project.kind === 'git' ? project.path : null, { [RUN_MARK]: runId }),
         timeoutMs: project.stage_timeout_min * 60_000,
         onSpawn: (pid) => this.db.run('UPDATE runs SET pid = ? WHERE id = ?', pid, runId),
       });
     } catch (e) {
       res = { ok: false, exitCode: null, finalText: '', failureClass: 'error', failureDetail: `실행기 오류: ${(e as Error).message}` };
     }
+    await this.sweepLeftovers(runId, { task_id: t.id, project_id: t.project_id, run_id: runId });
     const interrupted = res.failureClass === 'cancelled' && this.stopping;
     finishRun(this.db, runId, {
       model: res.model ?? null, status: res.ok ? 'ok' : interrupted ? 'interrupted' : res.failureClass === 'cancelled' ? 'cancelled' : 'failed',
