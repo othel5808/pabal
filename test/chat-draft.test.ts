@@ -9,7 +9,7 @@ import type { Row } from '../src/core/db.ts';
 import type { Db } from '../src/core/db.ts';
 import { addAccount, addProfile } from '../src/core/config.ts';
 import { createApp } from '../src/server/server.ts';
-import { NO_PROFILE_TEXT, createBody, createFailure, draftInput, draftView, newDraft, retryTarget, type DraftDefaults } from '../web/src/chatDraft.ts';
+import { NO_PROFILE_TEXT, closeFinishedDraftPane, createBody, createFailure, draftInput, draftView, newDraft, retryTarget, type DraftDefaults } from '../web/src/chatDraft.ts';
 
 const projects = [
   { id: 'prj_a', name: '가게', path: '/tmp/example/shop' },
@@ -173,6 +173,21 @@ test('웹에서 대화를 만드는 곳은 초안의 첫 메시지 하나뿐이�
   assert.equal((draft.match(creates) ?? []).length, 1);
   // 보드는 초안 창(DraftConversation pane)을 쓴다.
   assert.match(board, /<DraftConversation\b[^>]*\bpane=/);
+});
+
+test('보드: 첫 메시지를 보낸 초안의 완료는 그 초안 창만 닫는다 — 그 사이 새로 연 초안 창(작성 중인 글)은 그대로 둔다', () => {
+  const started = { project: null, n: 1 };
+  // 그대로면 닫는다.
+  assert.equal(closeFinishedDraftPane(started, 1), null);
+  // 요청이 도는 사이 "새 대화" · 프로젝트로 새 초안(n=2)을 열었으면 그 창은 남긴다.
+  const next = { project: 'prj_a', n: 2 };
+  assert.equal(closeFinishedDraftPane(next, 1), next);
+  // 그 사이 닫았으면 닫힌 그대로.
+  assert.equal(closeFinishedDraftPane(null, 1), null);
+  // 보드는 완료 콜백에 자기를 연 초안 번호를 묶어 이 규칙으로 닫는다.
+  const board = readFileSync(new URL('../web/src/pages/Board.tsx', import.meta.url), 'utf8');
+  assert.match(board, /closeFinishedDraftPane\(/);
+  assert.doesNotMatch(board, /onCreated:\s*onDraftCreated\b/);
 });
 
 // ───────────── 받는 쪽: 실제 서버 ─────────────

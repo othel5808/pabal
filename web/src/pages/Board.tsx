@@ -19,6 +19,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {Token} from '@astryxdesign/core/Token';
 import {ArrowTopRightOnSquareIcon, ArrowsPointingInIcon, ArrowsPointingOutIcon, XMarkIcon} from '@heroicons/react/24/outline';
 import {BOARD_MAX, api, boardPath, go, hasFiles, hasItem, lastBoard, notifySession, parseBoard, readItem, rememberBoard, replaceRoute, useData, useSession, type Row} from '../api';
+import {closeFinishedDraftPane} from '../chatDraft';
 import {DraftConversation, STATUS, SessionBody, SessionList, clearBoardDraft, isBusy, peekBoardDraft, switchView, useNarrow, useWindowDrop} from './Chat';
 
 interface PaneProps {
@@ -281,9 +282,12 @@ export function BoardPage({spec}: {spec: string | null}) {
     setMax(null);
     setDraftPane({project: projectId, n: (cur?.n ?? 0) + 1});
   };
-  /** 초안 창에서 첫 메시지로 대화가 만들어졌다: 초안 창을 그 대화의 창으로 바꾼다. */
-  const onDraftCreated = (id: string) => {
-    setDraftPane(null);
+  /**
+   * 초안 창 n에서 첫 메시지로 대화가 만들어졌다: 그 초안 창을 닫고 대화의 창을 올린다. 요청이 도는 사이 새 초안 창을 열었으면
+   * 그 창(작성 중인 글)은 닫지 않는다.
+   */
+  const onDraftCreated = (n: number, id: string) => {
+    setDraftPane(closeFinishedDraftPane(draftRef.current, n));
     sessions.reload();
     add(id);
   };
@@ -408,7 +412,7 @@ export function BoardPage({spec}: {spec: string | null}) {
                         onIdle={() => setLive(l => (l[id] ? {...l, [id]: ''} : l))}
                       />
                     ))}
-                    {draftPane && <DraftConversation key={draftPane.n} project={draftPane.project} pane={{onCreated: onDraftCreated, onClose: () => setDraftPane(null), focusTick: draftPane.n}} />}
+                    {draftPane && <DraftConversation key={draftPane.n} project={draftPane.project} pane={{onCreated: id => onDraftCreated(draftPane.n, id), onClose: () => setDraftPane(null), focusTick: draftPane.n}} />}
                   </Grid>
                 )}
               </LayoutContent>

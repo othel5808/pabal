@@ -100,6 +100,14 @@ export function retryTarget(created: CreatedSession | null, d: Draft): {kind: 'c
   return same ? {kind: 'reuse', id: created.id} : {kind: 'create'};
 }
 
+/**
+ * 보드: 초안 창 n이 첫 메시지로 대화를 만들었을 때의 초안 창 상태. 지금 창이 그 창이면 닫고, 요청이 도는 사이 새 초안 창을
+ * 열었으면(번호가 다르면) 그 창과 작성 중인 글을 그대로 둔다.
+ */
+export function closeFinishedDraftPane<P extends {n: number}>(current: P | null, startedN: number): P | null {
+  return current && current.n === startedN ? null : current;
+}
+
 /** 만들기 실패 → 화면 상태. no_profile이면 안내, 그 밖은 오류 한 줄. */
 export function createFailure(e: {code?: string; message?: string} | null | undefined): {kind: 'no_profile'} | {kind: 'error'; message: string} {
   if (e?.code === 'no_profile') return {kind: 'no_profile'};
