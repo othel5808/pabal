@@ -382,9 +382,18 @@ export interface ProjectInput {
   supervisor_auto?: string;
   /** 작업 하나에 감독이 스스로 돌려보내는 횟수 상한(기본 2). */
   supervisor_max?: number;
+  /** off(기본) | auto(새 change 작업이 크면 작업자가 지시서로 나눠 이어 올리게). git 프로젝트만. */
+  split?: string;
 }
 
 export const SUPERVISOR_AUTO = ['off', 'fix'] as const;
+export const SPLIT_MODES = ['off', 'auto'] as const;
+
+function splitFor(kind: string, v: unknown): string {
+  if (!SPLIT_MODES.includes(v as any)) throw new IrisError('bad_value', `나누기(split)는 ${SPLIT_MODES.join(' | ')} 중 하나여야 합니다: ${String(v)}`);
+  if (v === 'auto' && kind !== 'git') throw new IrisError('bad_project', '나누기(--split auto)는 git 프로젝트에서만 씁니다 — 나눈 지시서를 기준 브랜치에서 찾기 때문입니다.');
+  return String(v);
+}
 
 /** 감독 프로필은 작업자와 달라야 한다(자기 일을 자기가 돌려보내지 않게). 기본 작업자 · 끝나지 않은 작업의 작업자와 견준다. */
 function checkSupervisor(db: Db, projectId: string | null, defaultId: string | null, supervisorId: string | null): void {
@@ -474,6 +483,7 @@ export function addProject(db: Db, input: ProjectInput, actor: string): Row {
   const supId = input.supervisor_profile ? resolveRef(db, 'profiles', input.supervisor_profile, '프로필').id : null;
   checkSupervisor(db, null, defId, supId);
   if (input.supervisor_auto !== undefined) supervisorAuto(input.supervisor_auto);
+  const split = input.split !== undefined ? splitFor(kind, input.split) : 'off';
   const id = newId('proj');
   const ts = now();
   db.run(
@@ -488,6 +498,7 @@ export function addProject(db: Db, input: ProjectInput, actor: string): Row {
   if (input.hide_paths?.length) db.run('UPDATE projects SET hide_paths = ? WHERE id = ?', JSON.stringify(strList(input.hide_paths, '숨길 경로')), id);
   if (rulesFile) db.run('UPDATE projects SET rules_file = ? WHERE id = ?', rulesFile, id);
   if (commonBrief) db.run('UPDATE projects SET common_brief = ? WHERE id = ?', commonBrief, id);
+  if (split !== 'off') db.run('UPDATE projects SET split = ? WHERE id = ?', split, id);
   if (supId || input.supervisor_auto !== undefined || input.supervisor_max !== undefined)
     db.run('UPDATE projects SET supervisor_profile_id = ?, supervisor_auto = ?, supervisor_max = ? WHERE id = ?', supId, input.supervisor_auto !== undefined ? supervisorAuto(input.supervisor_auto) : 'off', input.supervisor_max !== undefined ? intIn(input.supervisor_max, 0, 20, '감독이 스스로 돌려보내는 횟수(supervisor_max)') : 2, id);
   emit(db, { type: 'project.added', actor, project_id: id, message: `프로젝트 추가: ${name} (${kind}${base ? `, 기준 ${base}` : ''})`, data: {} });
@@ -530,11 +541,12 @@ export function updateProject(db: Db, ref: string, input: ProjectInput, actor: s
   if (input.hide_paths !== undefined) next.hide_paths = JSON.stringify(strList(input.hide_paths, '숨길 경로'));
   if (input.rules_file !== undefined) next.rules_file = rulesFileFor(before.kind, input.rules_file);
   if (input.common_brief !== undefined) next.common_brief = commonBriefFor(before.kind, input.common_brief);
+  if (input.split !== undefined) next.split = splitFor(before.kind, input.split);
   const d = diff(before, next);
   if (Object.keys(d).length === 0) return inflateProject(before);
   db.run(
-    `UPDATE projects SET name=?, base_branch=?, verify=?, merge_policy=?, default_profile_id=?, reviewer_profile_id=?, max_attempts=?, max_review_rounds=?, protected=?, notify_webhook=?, stage_timeout_min=?, chat_verify=?, hide_paths=?, rules_file=?, common_brief=?, supervisor_profile_id=?, supervisor_auto=?, supervisor_max=?, updated_at=? WHERE id=?`,
-    next.name, next.base_branch, next.verify, next.merge_policy, next.default_profile_id, next.reviewer_profile_id, next.max_attempts, next.max_review_rounds, next.protected, next.notify_webhook, next.stage_timeout_min, next.chat_verify, next.hide_paths, next.rules_file ?? null, next.common_brief ?? null, next.supervisor_profile_id ?? null, next.supervisor_auto ?? 'off', next.supervisor_max ?? 2, now(), before.id,
+    `UPDATE projects SET name=?, base_branch=?, verify=?, merge_policy=?, default_profile_id=?, reviewer_profile_id=?, max_attempts=?, max_review_rounds=?, protected=?, notify_webhook=?, stage_timeout_min=?, chat_verify=?, hide_paths=?, rules_file=?, common_brief=?, supervisor_profile_id=?, supervisor_auto=?, supervisor_max=?, split=?, updated_at=? WHERE id=?`,
+    next.name, next.base_branch, next.verify, next.merge_policy, next.default_profile_id, next.reviewer_profile_id, next.max_attempts, next.max_review_rounds, next.protected, next.notify_webhook, next.stage_timeout_min, next.chat_verify, next.hide_paths, next.rules_file ?? null, next.common_brief ?? null, next.supervisor_profile_id ?? null, next.supervisor_auto ?? 'off', next.supervisor_max ?? 2, next.split ?? 'off', now(), before.id,
   );
   emit(db, { type: 'project.updated', actor, project_id: before.id, message: `프로젝트 변경: ${before.name} (${Object.keys(d).join(', ')})`, data: { changes: d } });
   return getProject(db, before.id)!;

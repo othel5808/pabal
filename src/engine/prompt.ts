@@ -6,16 +6,32 @@ const SCOPE_LABEL: Record<string, string> = { global: '공통', profile: '프로
 const ADVISORY_CLIP = 200;
 
 /**
+ * 나누기(project.split=auto)가 걸린 작업의 첫 실행에 요청 바로 뒤로 싣는 절. 작업자가 코드를 보고 크기를 가늠해 바로 하거나 지시서로 나눈다.
+ * 나눈 지시서는 반영 뒤 then_briefs(docs/tasks/split/<작업 id>-*.md)로 차례로 이어 올려진다(src/core/order.ts의 spawnChain).
+ */
+export function splitSection(taskId: string): string {
+  return [
+    '## 먼저 크기를 가늠한다',
+    '요청과 관련 코드를 훑어본 뒤(여기까지 20걸음 안쪽) 둘 중 하나로 간다.',
+    '- 한 가지 일이고, 고칠 파일이 대략 10개 안쪽이며, 60걸음 안쪽에 끝낼 수 있다 → 지금 바로 한다. 지시서를 쓰지 않는다.',
+    `- 그보다 크다 → 직접 하지 않는다. 일을 한 가지씩 2 ~ 6개로 나눠 \`docs/tasks/split/${taskId}-NN-<짧은 이름>.md\`(NN은 01부터, 실행 순서)로 지시서를 쓰고 그것만 커밋하고 끝낸다. 코드는 고치지 않는다.`,
+    '나눌 때 지시서마다 적는다: 첫 줄 `# 제목`, 원래 요청 전문(그대로 인용), 이 단계가 맡는 범위, 하지 않을 것(다른 단계의 몫), 먼저 읽을 것, 테스트, 앞 단계가 만든 것을 읽고 그 위에 만들라는 한 줄. 같은 파일을 고치는 단계는 앞뒤로 둔다. 사용자가 정한 것이 요청에 있으면 지시서마다 그대로 옮긴다.',
+    '보고 맨 앞에 "바로 함" 또는 "나눔: N단계 — <제목들>"을 적는다.',
+  ].join('\n');
+}
+
+/**
  * rules: 프로젝트 기준 문서에서 만든 "## 이 프로젝트의 작업 기준" 절(src/engine/rules.ts의 rulesSection). 없으면 싣지 않는다.
  * common: 프로젝트 공통 지시문(기준 브랜치의 common_brief 글, 길이 상한 처리를 마친 것). 본문 바로 뒤 · "## 작업 규칙" 앞에 붙는다 —
  *   본문과 같은 자리(요청)에 들어가고, 작업 규칙 · 지침 · 피드백 절은 그 뒤에 그대로 온다.
  */
-export function buildWorkPrompt(o: { task: Row; project: Row; profile: Row; lessons: Row[]; advisories?: Row[]; comments: Row[]; isGit: boolean; rules?: string | null; common?: string | null }): string {
+export function buildWorkPrompt(o: { task: Row; project: Row; profile: Row; lessons: Row[]; advisories?: Row[]; comments: Row[]; isGit: boolean; rules?: string | null; common?: string | null; split?: boolean }): string {
   const { task, project, profile } = o;
   const parts: string[] = [];
   if (profile.instructions) parts.push(profile.instructions.trim());
   parts.push(`# 작업 ${task.id}: ${task.title}`);
   if (task.body) parts.push(task.body.replace(/<fake>[\s\S]*?<\/fake>/g, '').trim());
+  if (o.split) parts.push(splitSection(task.id));
   if (o.common) parts.push(o.common.replace(/<fake>[\s\S]*?<\/fake>/g, '').trim());
 
   const rules: string[] = [];

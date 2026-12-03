@@ -32,6 +32,7 @@ function ProjectDialog({project, profiles, onClose, onSaved}: {project: Row | nu
   const [supervisor, setSupervisor] = useState<string | null>(project?.supervisor_profile_id ?? null);
   const [supAuto, setSupAuto] = useState<string | null>(project?.supervisor_auto ?? 'off');
   const [supMax, setSupMax] = useState<number>(project?.supervisor_max ?? 2);
+  const [split, setSplit] = useState<boolean>(project?.split === 'auto');
   const options = profiles.map(p => ({value: p.id, label: p.name, description: `${p.runner}${p.model ? ` · ${p.model}` : ''}`}));
   const isGit = project ? project.kind === 'git' : true;
   return (
@@ -49,6 +50,7 @@ function ProjectDialog({project, profiles, onClose, onSaved}: {project: Row | nu
         if (base) body.base_branch = base;
         if (isGit) body.rules_file = rulesFile.trim() || null;
         if (isGit) body.common_brief = commonBrief.trim() || null;
+        if (isGit) body.split = split ? 'auto' : 'off';
         if (webhook) body.notify_webhook = webhook === '-' ? null : webhook;
         if (project) await api('PATCH', `/api/projects/${project.id}`, body);
         else await api('POST', '/api/projects', {...body, path});
@@ -97,6 +99,14 @@ function ProjectDialog({project, profiles, onClose, onSaved}: {project: Row | nu
           onChange={setCommonBrief}
           description="저장소 뿌리 기준 상대 경로. 기준 브랜치의 이 파일을 모든 작업자 지시문의 본문 뒤에 붙입니다(작업마다 끌 수 있음). 작업이 이 파일을 바꾸면 보호 경로처럼 승인을 받습니다. 비우면 붙이지 않습니다."
           placeholder="docs/tasks/_common.md"
+        />
+      )}
+      {isGit && (
+        <CheckboxInput
+          label="큰 작업은 나눠서 올리기"
+          description="새 작업마다 작업자가 먼저 크기를 가늠합니다. 작으면 바로 하고, 크면 직접 하지 않고 docs/tasks/split/<작업 id>-NN-*.md 지시서만 써서 끝냅니다. 그 지시서는 검증 · 리뷰를 거쳐 반영된 뒤 차례로 작업으로 올라갑니다. 새 작업 화면에서 작업마다 끌 수 있습니다."
+          value={split}
+          onChange={setSplit}
         />
       )}
       <HStack gap={3}>
@@ -176,6 +186,11 @@ export function ProjectsPage() {
             {p.common_brief && (
               <Text type="supporting" color="secondary" maxLines={1}>
                 {`공통 지시문 ${p.common_brief}`}
+              </Text>
+            )}
+            {p.split === 'auto' && (
+              <Text type="supporting" color="secondary" maxLines={1}>
+                큰 작업은 나눠서 올림
               </Text>
             )}
           </VStack>

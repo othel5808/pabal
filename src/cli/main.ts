@@ -52,7 +52,7 @@ interface Args {
 }
 
 const MULTI = new Set(['verify', 'protect', 'hide', 'fallback', 'arg', 'user', 'env', 'image', 'file', 'perm']);
-const BOOL = new Set(['json', 'help', 'force', 'no-common', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent', 'show', 'live', 'prompt', 'as-advised', 'accounts']);
+const BOOL = new Set(['json', 'help', 'force', 'no-common', 'no-split', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent', 'show', 'live', 'prompt', 'as-advised', 'accounts']);
 
 function parseArgs(argv: string[]): Args {
   const out: Args = { _: [], flags: {} };
@@ -180,6 +180,8 @@ ${bold('구성')}
                    [--rules-file <경로>]   작업 기준 문서(저장소 뿌리 기준 상대 경로, git만). 기준 브랜치의 글을 작업 · 검토 지시문에 싣는다. 지우려면 none
                    [--supervisor <프로필>|none] [--supervisor-auto off|fix] [--supervisor-max N]   멈춤 감독: 작업에 묶인 확인 요청에 의견을 붙이는 프로필(작업자와 달라야 함).
                                            fix면 "고칠 일"로 가른 것을 작업 하나에 N번(기본 2)까지 스스로 돌려보낸다
+                   [--split off|auto]   나누기(git만, 기본 off). auto면 새 change 작업의 작업자가 먼저 크기를 가늠해, 크면 docs/tasks/split/<작업 id>-NN-*.md 지시서만 쓰고
+                                           반영 뒤 그것들이 차례로 작업으로 올라간다. 작업마다 끄려면 task add --no-split
   iris project list | set <프로젝트> [...] | rm <프로젝트>
                    상호 검토: [--description "<다른 에이전트에게 보일 한 줄 소개>"] [--reviewer <검토 프로필>] [--auto-review on|off]
   iris account usage                계정별 사용량(오늘·7일·30일), 하루 예산, 공급자가 알려 준 남은 한도
@@ -270,7 +272,7 @@ ${bold('메일')} (연결 계정들의 메일을 한 목록으로 — IMAP으로
   iris mail discard <초안 id> | copy <초안 id>   초안 버리기 · 같은 내용으로 새 초안(보냈는지 모를 때 확인한 뒤 새로 보내는 길)
 
 ${bold('작업')}
-  iris task add --project <프로젝트> "<제목>" [--body <글>|@파일] [--profile <프로필>] [--kind change|report] [--key <멱등키>] [--model <m>] [--priority N] [--fixes-baseline]
+  iris task add --project <프로젝트> "<제목>" [--body <글>|@파일] [--profile <프로필>] [--kind change|report] [--key <멱등키>] [--model <m>] [--priority N] [--fixes-baseline] [--no-split]
   iris task list [--project <p>] [--status <s>] [--all]
   iris task show <id> | diff <id> | logs <id> [--run <run id>] [-f]
   iris task say <id> "<추가 지시>" | cancel <id> [--reason <사유>] | retry <id> [--note <지시>]
@@ -422,6 +424,7 @@ function projectInput(a: Args): cfg.ProjectInput {
     protected: list(a, 'protect'), max_attempts: num(a, 'max-attempts'), max_review_rounds: num(a, 'max-review-rounds'), notify_webhook: nullable(a, 'webhook'), stage_timeout_min: num(a, 'timeout-min'),
     chat_verify: onOff(str(a, 'chat-verify'), 'chat-verify'), hide_paths: list(a, 'hide'), rules_file: nullable(a, 'rules-file'), common_brief: nullable(a, 'common-brief'),
     supervisor_profile: nullable(a, 'supervisor'), supervisor_auto: str(a, 'supervisor-auto'), supervisor_max: num(a, 'supervisor-max'),
+    split: str(a, 'split'),
   };
 }
 
@@ -446,7 +449,7 @@ function projectCmd(db: Db, a: Args): void {
   if (!ref) throw new IrisError('bad_args', '프로젝트 이름이나 ID를 주세요.');
   if (sub === 'set') {
     const p = cfg.updateProject(db, ref, projectInput(a), ACTOR);
-    return out(a, cfg.inflateProject(p, true), () => console.log(`프로젝트를 바꿨습니다: ${p.name}${str(a, 'rules-file') !== undefined ? ` · 기준 문서: ${p.rules_file ?? '없음'}` : ''}${str(a, 'common-brief') !== undefined ? ` · 공통 지시문: ${p.common_brief ?? '없음'}` : ''}${[str(a, 'supervisor'), str(a, 'supervisor-auto'), str(a, 'supervisor-max')].some((v) => v !== undefined) ? ` · 감독: ${supervisorLine(db, p)}` : ''}`));
+    return out(a, cfg.inflateProject(p, true), () => console.log(`프로젝트를 바꿨습니다: ${p.name}${str(a, 'rules-file') !== undefined ? ` · 기준 문서: ${p.rules_file ?? '없음'}` : ''}${str(a, 'common-brief') !== undefined ? ` · 공통 지시문: ${p.common_brief ?? '없음'}` : ''}${[str(a, 'supervisor'), str(a, 'supervisor-auto'), str(a, 'supervisor-max')].some((v) => v !== undefined) ? ` · 감독: ${supervisorLine(db, p)}` : ''}${str(a, 'split') !== undefined ? ` · 나누기: ${p.split === 'auto' ? '자동(큰 작업은 지시서로 나눠 이어 올림)' : '끔'}` : ''}`));
   }
   if (sub === 'rm') {
     cfg.removeProject(db, ref, ACTOR);
@@ -515,6 +518,7 @@ function orderCell(t: Row): string {
   if (t.order_text) return t.order_text;
   const ci = t.chain_info;
   if (ci?.role === 'child') return `묶음 ${ci.parent_id} ${ci.seq}/${ci.total}번째 · 반영 ${ci.done}/${ci.total}`;
+  if (ci?.role === 'parent' && ci.split) return `나눔: ${ci.total}단계 · 반영 ${ci.done}/${ci.total}`;
   if (ci?.role === 'parent') return ci.state === 'pending' ? `반영되면 ${ci.glob} 이어 올림` : ci.state === 'empty' ? '이어 올릴 지시문 없음 — 확인 필요' : `묶음 반영 ${ci.done}/${ci.total}`;
   return t.after?.length ? `앞 ${t.after.map((x: Row) => `${x.id}${x.chain ? '+' : ''}`).join(', ')}` : '-';
 }
@@ -529,7 +533,11 @@ function printOrder(d: Row): void {
   if (d.flags?.no_common) console.log(dim('공통 지시문을 붙이지 않음(--no-common)'));
   const ci = d.chain_info;
   if (ci?.role === 'child') console.log(`묶음: ${ci.parent_id} ${ci.parent_title ? clip(ci.parent_title, 24) : ''}이(가) 이어 올린 ${ci.seq}/${ci.total}번째 · 반영 ${ci.done}/${ci.total}`);
-  if (ci?.role === 'parent') {
+  if (!ci && d.then_briefs?.auto && d.chain_state === 'pending') console.log(dim(`나누기: 작업자가 첫 실행에서 크기를 가늠함 — 크면 ${d.then_briefs.glob}로 나눠 반영 뒤 차례로 올림`));
+  if (ci?.role === 'parent' && ci.split) {
+    console.log(`나눔: ${ci.total}단계 · 반영 ${ci.done}/${ci.total}`);
+    for (const x of d.chain ?? []) console.log(`  ${x.chain_seq}. ${x.id} ${clip(x.title, 40)} (${STATUS_KO[x.status] ?? x.status})`);
+  } else if (ci?.role === 'parent') {
     const what = ci.state === 'pending' ? '반영되면 찾아 올림' : ci.state === 'empty' ? '맞는 지시문 없음 — 확인함' : ci.state === 'skipped' ? '넘어감' : `${ci.total}개 올림 · 반영 ${ci.done}/${ci.total}`;
     console.log(`이어 올림: ${ci.glob} (최대 ${ci.max}개) — ${what}`);
     for (const x of d.chain ?? []) console.log(`  ${x.chain_seq}. ${x.id} ${clip(x.title, 40)} (${STATUS_KO[x.status] ?? x.status})`);
@@ -581,7 +589,7 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
       project: str(a, 'project') ?? '', title, body: readText(str(a, 'body')), profile: str(a, 'profile'), kind: str(a, 'kind'), key: str(a, 'key'), model: str(a, 'model'), priority: num(a, 'priority'),
       force: Boolean(a.flags.force), fixes_baseline: Boolean(a.flags['fixes-baseline']),
       after: str(a, 'after'), brief: str(a, 'brief'), then_briefs: str(a, 'then-briefs'), then_project: str(a, 'then-project'), then_model: str(a, 'then-model'), then_max: num(a, 'then-max'),
-      no_common: Boolean(a.flags['no-common']),
+      no_common: Boolean(a.flags['no-common']), no_split: Boolean(a.flags['no-split']),
     }, ACTOR);
     return out(a, r, () => {
       if (r.duplicate) console.log(c('33', `같은 작업이 이미 있습니다: ${r.task.id} (${STATUS_KO[r.task.status]}). 새로 만들지 않았습니다. 그래도 만들려면 --force`));
@@ -590,7 +598,8 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
         const d = tk.taskDetail(db, r.task.id);
         if (d.after.length) console.log(`앞 작업: ${d.after.map((x: Row) => `${x.id}${x.chain ? '+' : ''}`).join(', ')} — 모두 반영되면 시작합니다.`);
         if (d.brief_path) console.log(`본문: 시작할 때 기준 브랜치의 ${d.brief_path}에서 읽습니다.`);
-        if (d.then_briefs) console.log(`반영되면 기준 브랜치에서 ${d.then_briefs.glob}에 맞는 지시문을 이름순으로 최대 ${d.then_briefs.max}개 이어 올립니다.`);
+        if (d.then_briefs?.auto) console.log(`나누기: 작업자가 먼저 크기를 가늠합니다. 크면 ${d.then_briefs.glob}로 지시서만 쓰고, 반영되면 그것들이 차례로 올라갑니다(끄려면 --no-split).`);
+        else if (d.then_briefs) console.log(`반영되면 기준 브랜치에서 ${d.then_briefs.glob}에 맞는 지시문을 이름순으로 최대 ${d.then_briefs.max}개 이어 올립니다.`);
       }
       if (!engineStatus(db).running) warn(['엔진이 꺼져 있습니다. `iris serve` 를 실행해야 작업이 진행됩니다.']);
     });

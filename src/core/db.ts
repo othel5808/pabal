@@ -1051,6 +1051,11 @@ const MIGRATIONS: string[] = [
   ALTER TABLE accounts ADD COLUMN usage_window_usd REAL;
   CREATE INDEX runs_account_started ON runs(account_used, started_at);
   `,
+  // projects.split: off(기본) | auto. auto면 새 change 작업에 then_briefs(docs/tasks/split/<작업 id>-*.md, auto 표시)를 자동으로 건다 —
+  //  작업자가 첫 실행에서 크기를 가늠해 크면 지시서만 쓰고, 반영 뒤 그 지시서들이 차례로 이어 올려진다. git 프로젝트만.
+  `
+  ALTER TABLE projects ADD COLUMN split TEXT NOT NULL DEFAULT 'off';
+  `,
 ];
 
 function migrate(db: Db): void {

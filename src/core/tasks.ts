@@ -5,7 +5,7 @@ import { emit } from './events.ts';
 import { resolveRef, clearAccountState } from './config.ts';
 import { applyInboxEffect } from './effects.ts';
 import { viewInbox, workerChangeable, makesTask, rerunStage } from './inbox-view.ts';
-import { parseAfter, insertDeps, checkThenBriefs, briefTitle, withOrder, orderDetail, waiveCancelledDeps, resolveChainEmpty } from './order.ts';
+import { parseAfter, insertDeps, checkThenBriefs, briefTitle, withOrder, orderDetail, waiveCancelledDeps, resolveChainEmpty, type ThenBriefs } from './order.ts';
 import { checkRepoPath } from '../engine/rules.ts';
 import { reviewDecisionsInfo } from './decisions.ts';
 import { flakyStats } from './flaky.ts';
@@ -51,6 +51,8 @@ export interface TaskInput {
   then_max?: number | null;
   /** 프로젝트 공통 지시문(common_brief)을 붙이지 않는다. */
   no_common?: boolean;
+  /** 프로젝트가 split=auto여도 이 작업에는 나누기(자동 then_briefs · 크기 가늠)를 걸지 않는다. */
+  no_split?: boolean;
   /** 안에서만: 지시문 파일을 읽을 프로젝트(이어 올린 작업은 지시문이 있던 프로젝트). */
   brief_project?: string | null;
   /** 안에서만: 이어 올려진 작업의 원래 작업 · 차례. */
@@ -85,12 +87,14 @@ export function createTask(db: Db, input: TaskInput, actor: string): { task: Row
     titleAuto = true;
   }
   if (!title) throw new IrisError('bad_task', '작업 제목이 비어 있습니다.');
-  let thenBriefs = null;
+  let thenBriefs: (ThenBriefs & { auto?: boolean }) | null = null;
   if (input.then_briefs) {
     if (input.chain_parent) throw new IrisError('bad_task', '이어 올려진 작업은 또 지시문을 이어 올리지 못합니다(한 단계까지만).');
     if (project.kind !== 'git') throw new IrisError('bad_task', '지시문 이어 올리기(--then-briefs)는 git 프로젝트에서만 씁니다 — 기준 브랜치에서 찾기 때문입니다.');
     thenBriefs = checkThenBriefs(db, input.then_briefs, { project: input.then_project, model: input.then_model, max: input.then_max });
   } else if (input.then_project || input.then_model || input.then_max) throw new IrisError('bad_task', '--then-project · --then-model · --then-max는 --then-briefs와 함께 씁니다.');
+  // 나누기(project.split=auto): 사람이 이어 올리기를 걸지 않은 새 change 작업에 그 작업 id의 지시서 글롭을 자동으로 건다(id는 아래에서 정해진다).
+  const autoSplit = !thenBriefs && project.split === 'auto' && project.kind === 'git' && kind === 'change' && !briefPath && !input.chain_parent && !input.no_split;
   const after = parseAfter(input.after);
   const body = input.body ?? '';
   const flags: Row = {};
@@ -110,6 +114,7 @@ export function createTask(db: Db, input: TaskInput, actor: string): { task: Row
       if (ex) return { task: inflateTask(ex), duplicate: true };
     }
     const id = newId('t');
+    if (autoSplit) thenBriefs = { ...checkThenBriefs(db, splitGlob(id), { model: input.model ?? null }), auto: true };
     const ts = now();
     const reason = `생성됨 (${actor})`;
     db.run(
@@ -121,10 +126,16 @@ export function createTask(db: Db, input: TaskInput, actor: string): { task: Row
       briefPath, briefProject && briefProject.id !== project.id ? briefProject.id : null, thenBriefs ? JSON.stringify(thenBriefs) : null, thenBriefs ? 'pending' : null, input.chain_parent ?? null, input.chain_seq ?? null,
     );
     insertDeps(db, id, after);
-    const extra = [after.length ? `앞 작업 ${after.map((r) => `${r.id}${r.chain ? '+' : ''}`).join(', ')}` : null, briefPath ? `지시문 ${briefPath}` : null, thenBriefs ? `반영되면 ${thenBriefs.glob} 이어 올림` : null].filter(Boolean).join(' · ');
+    const extra = [after.length ? `앞 작업 ${after.map((r) => `${r.id}${r.chain ? '+' : ''}`).join(', ')}` : null, briefPath ? `지시문 ${briefPath}` : null, thenBriefs ? (thenBriefs.auto ? `크면 ${thenBriefs.glob}로 나눠 이어 올림` : `반영되면 ${thenBriefs.glob} 이어 올림`) : null].filter(Boolean).join(' · ');
     emit(db, { type: 'task.created', actor, task_id: id, project_id: project.id, message: `작업 생성: ${title} → ${profile.name}${extra ? ` (${extra})` : ''}`, data: { profile_id: profile.id, kind, after, brief: briefPath, then_briefs: thenBriefs } });
     return { task: getTask(db, id), duplicate: false };
   });
+}
+
+/** 나누기(split=auto)로 작업자가 쓸 지시서의 글롭. 저장소 뿌리 기준. */
+export const SPLIT_DIR = 'docs/tasks/split';
+export function splitGlob(taskId: string): string {
+  return `${SPLIT_DIR}/${taskId}-*.md`;
 }
 
 /** 이 프로젝트의 작업자가 될 수 있는 프로필인지(작업 만들기 · 확인함에서 작업자 바꾸기가 같은 검사를 탄다). */

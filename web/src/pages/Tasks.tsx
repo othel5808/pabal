@@ -40,6 +40,7 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
   const [thenBriefs, setThenBriefs] = useState('');
   const [thenMax, setThenMax] = useState<number>(8);
   const [noCommon, setNoCommon] = useState(false);
+  const [noSplit, setNoSplit] = useState(false);
   const [dup, setDup] = useState<Row | null>(null);
   const selected = projects.data?.find(p => p.id === project);
   const reset = () => {
@@ -52,6 +53,7 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
     setThenBriefs('');
     setThenMax(8);
     setNoCommon(false);
+    setNoSplit(false);
     setDup(null);
   };
   return (
@@ -69,6 +71,7 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
         const r = await api<Row>('POST', '/api/tasks', {
           project: project ?? '', title, body: brief.trim() ? undefined : body, profile: profile ?? undefined, fixes_baseline: fixes,
           after: after.trim() || undefined, brief: brief.trim() || undefined, no_common: noCommon || undefined,
+          no_split: noSplit || undefined,
           ...(thenBriefs.trim() ? {then_briefs: thenBriefs.trim(), then_max: thenMax} : {}),
         });
         if (r.duplicate) {
@@ -105,6 +108,14 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
       />
       {selected?.kind === 'git' && (
         <Switch label="기준 브랜치에서 이미 실패하는 검증을 고치는 작업" description="켜면 그 실패를 묻지 않고, 통과할 때까지 작업자에게 다시 맡깁니다." value={fixes} onChange={setFixes} />
+      )}
+      {selected?.split === 'auto' && !brief.trim() && !thenBriefs.trim() && (
+        <Switch
+          label="나누지 않기"
+          description="이 프로젝트는 큰 작업을 나눕니다 — 작업자가 먼저 크기를 가늠해 크면 지시서만 쓰고, 반영 뒤 그것들이 차례로 올라갑니다. 켜면 이 작업은 나누지 않고 바로 합니다."
+          value={noSplit}
+          onChange={setNoSplit}
+        />
       )}
       <Collapsible defaultIsOpen={false} chevronPosition="start" trigger={<Text type="label">순서와 묶음</Text>}>
         <VStack gap={3}>
@@ -278,7 +289,8 @@ function OrderCell({task: t}: {task: Row}) {
   return (
     <VStack gap={0.5}>
       {ci?.role === 'child' && <Text type="supporting" maxLines={1}>{`묶음 ${ci.parent_id} · ${ci.seq}/${ci.total}번째`}</Text>}
-      {ci?.role === 'parent' && (
+      {ci?.role === 'parent' && ci.split && <Text type="supporting" maxLines={1}>{`나눔: ${ci.total}단계`}</Text>}
+      {ci?.role === 'parent' && !ci.split && (
         <Text type="supporting" maxLines={1}>
           {ci.state === 'pending' ? `이 작업 → ${ci.glob}` : ci.state === 'empty' ? '이어 올릴 지시문 없음' : `이 작업 → 묶음 ${ci.total}개`}
         </Text>
@@ -334,7 +346,7 @@ function OrderBlock({task}: {task: Row}) {
         {ci?.role === 'parent' && (
           <VStack gap={1}>
             <Text type="supporting" color="secondary">
-              {`이어 올림: ${ci.glob} (최대 ${ci.max}개) — ${ci.state === 'pending' ? '반영되면 찾아 올림' : ci.state === 'empty' ? '맞는 지시문 없음 · 확인함' : ci.state === 'skipped' ? '넘어감' : `${ci.total}개 올림 · 묶음 진행 ${ci.done}/${ci.total}`}`}
+              {ci.split ? `나눔: ${ci.total}단계 — 작업자가 크다고 가늠해 나눈 지시서를 차례로 올림 · 묶음 진행 ${ci.done}/${ci.total}` : `이어 올림: ${ci.glob} (최대 ${ci.max}개) — ${ci.state === 'pending' ? '반영되면 찾아 올림' : ci.state === 'empty' ? '맞는 지시문 없음 · 확인함' : ci.state === 'skipped' ? '넘어감' : `${ci.total}개 올림 · 묶음 진행 ${ci.done}/${ci.total}`}`}
             </Text>
             {chain.map(c => (
               <Text key={c.id} display="block">

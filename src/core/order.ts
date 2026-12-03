@@ -52,6 +52,8 @@ export interface ThenBriefs {
   project_id: string | null;
   model: string | null;
   max: number;
+  /** 나누기(project.split=auto)가 자동으로 건 것. 맞는 지시서가 없으면("바로 함") 확인함에 묻지 않고 조용히 끝낸다. */
+  auto?: boolean;
 }
 
 /** --then-briefs 값 검사. 글롭은 저장소 안 상대 경로만. */
@@ -273,6 +275,12 @@ export function spawnChain(db: Db, parentId: string, actor = 'engine'): Row[] {
     const src = getProject(db, parent.project_id)!;
     const found = listFromBase(src, spec.glob);
     const files = found.ok ? found.files : [];
+    if (!files.length && found.ok && spec.auto) {
+      // 나누기가 자동으로 건 것이고 작업자가 지시서를 쓰지 않았다 = 바로 했다. 묻지 않고 묶음 없이 끝낸다.
+      db.run("UPDATE tasks SET chain_state = 'direct', updated_at = ? WHERE id = ?", now(), parent.id);
+      emit(db, { type: 'task.chain_state', actor, task_id: parent.id, project_id: parent.project_id, message: '나누지 않고 바로 함 — 이어 올릴 지시서 없음', data: { chain_state: 'direct', glob: spec.glob } });
+      return [];
+    }
     if (!files.length) {
       db.run("UPDATE tasks SET chain_state = 'empty', updated_at = ? WHERE id = ?", now(), parent.id);
       const why = found.ok ? `기준 브랜치 ${src.base_branch}(${found.sha.slice(0, 7)})에 "${spec.glob}"에 맞는 파일이 없음` : found.reason;
@@ -307,6 +315,13 @@ export function spawnChain(db: Db, parentId: string, actor = 'engine'): Row[] {
       message: `지시문 ${take.length}개를 작업으로 이어 올림: ${made.map((m) => `${m.id}(${m.title})`).join(' → ')}${more ? ` · 상한 ${spec.max}개라 ${more}개는 올리지 않음(${files.slice(spec.max).join(', ')})` : ''}`,
       data: { tasks: made.map((m) => m.id), files: take, skipped: files.slice(spec.max), sha: found.ok ? found.sha : null },
     });
+    if (spec.auto) {
+      emit(db, {
+        type: 'task.split', actor, task_id: parent.id, project_id: parent.project_id,
+        message: `나눔: ${made.length}단계 — ${made.map((m) => m.title).join(' → ')}`,
+        data: { tasks: made.map((m) => m.id), titles: made.map((m) => m.title), files: take },
+      });
+    }
     return made;
   });
 }
@@ -332,8 +347,10 @@ export function chainInfo(db: Db, t: Row): Row | null {
   }
   if (t.then_briefs) {
     const spec = typeof t.then_briefs === 'string' ? parseJson<Row>(t.then_briefs, {}) : t.then_briefs;
+    // 나누기가 자동으로 건 것은 실제로 나눴을 때만 보인다("바로 함"이면 · 아직 모르면 표시 없음).
+    if (spec.auto && t.chain_state !== 'spawned' && t.chain_state !== 'empty') return null;
     const p = chainProgress(db, t.id);
-    return { role: 'parent', state: t.chain_state, glob: spec.glob, max: spec.max, total: p.total, done: p.done };
+    return { role: 'parent', state: t.chain_state, glob: spec.glob, max: spec.max, total: p.total, done: p.done, ...(spec.auto && t.chain_state === 'spawned' ? { split: true } : {}) };
   }
   return null;
 }

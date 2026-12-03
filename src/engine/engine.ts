@@ -668,7 +668,9 @@ export class Engine {
     const advisories = recentAdvisories(this.db, project.id, t.id);
     const rules = this.rulesFor(t, project, 'work');
     const common = this.commonFor(t, project);
-    const prompt = buildWorkPrompt({ task: t, project, profile, lessons, advisories, comments, isGit: project.kind === 'git', rules: rules.text, common: common.text });
+    // 나누기(split=auto가 건 then_briefs): 작업 단계가 아직 한 번도 끝나지 않았을 때(첫 실행)만 크기 가늠 절을 싣는다. 재작업에는 없다.
+    const split = Boolean(t.then_briefs?.auto) && project.kind === 'git' && !this.db.get("SELECT 1 FROM runs WHERE task_id = ? AND stage = 'work' AND status = 'ok' LIMIT 1", t.id);
+    const prompt = buildWorkPrompt({ task: t, project, profile, lessons, advisories, comments, isGit: project.kind === 'git', rules: rules.text, common: common.text, split });
     const out = await this.runAgent(t, project, profile, 'work', cwd, prompt, signal, (runId) => {
       rules.onStart(runId);
       common.onStart(runId);
