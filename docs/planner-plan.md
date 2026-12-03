@@ -66,6 +66,7 @@
 | 9 | 메일 초안 · 발송(`nodemailer`) 승인 | 반영됨(실제 계정 미확인) | 마지막 확인만 |
 | 10 | Microsoft(표준 규약으로 되는 범위 확인 뒤 필요한 만큼) | | 예 |
 | 11 | 활용: 아침 요약, 메일에서 할 일 제안, 일정 충돌 알림 | | 예 |
+| login | 계정 추가를 "그 회사로 로그인"으로(Google 로그인 · 네이버 앱 비밀번호 한 번에, Microsoft는 준비 중): `docs/login-accounts-plan.md`, 지시문 `docs/tasks/login-01` ~ `login-03` | | 마지막 확인만 |
 
 Iris 자체의 개선(검토에서 드러난 문제)은 `[개선]` 작업으로 같은 프로젝트에 올린다. 목록은 `docs/planner-review.md`.
 
