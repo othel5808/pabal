@@ -111,8 +111,46 @@ function withLoginDir(runner: string, configDir: string | null, env: NodeJS.Proc
   return out;
 }
 
-/** 확인 명령의 결과를 상태로 나눈다. */
-export function classifyStatus(code: number | null, output: string, env: NodeJS.ProcessEnv = process.env): ProbeResult {
+/**
+ * CLI가 알려 주는 인증 방식 가운데 그대로 보여 줘도 되는 이름(claude auth status --json의 authMethod 등).
+ * 이 밖의 값은 비밀값이 섞였을 수 있어 보이지 않는다 — CLI가 돌려준 필드는 그대로 옮기지 않는다.
+ */
+const KNOWN_AUTH_METHODS = new Set(['claude.ai', 'console', 'oauth', 'oauth_token', 'api_key', 'apikeyhelper', 'bedrock', 'vertex', 'foundry', 'third_party', 'none', 'chatgpt']);
+function authMethodLabel(v: unknown): string {
+  if (typeof v !== 'string' || !v) return '';
+  return KNOWN_AUTH_METHODS.has(v.toLowerCase()) ? ` (${v})` : ' (인증 방식: 표시하지 않음)';
+}
+
+/**
+ * CLI 출력에서 알려진 안내 문구만 골라 낸다. CLI 출력은 그대로 옮기지 않는다 — 패턴으로 가리는 것(scrubOutput)은
+ * 이름 없는 짧은 비밀값 등을 놓칠 수 있으므로, doctor 출력 · 서버 로그 · 확인함에는 여기서 고른 고정 문구만 들어간다.
+ */
+const KNOWN_PHRASES: [RegExp, string][] = [
+  [/not logged in/i, 'Not logged in'],
+  [/please run \/?login/i, 'Please run /login'],
+  [/login required/i, 'Login required'],
+  [/invalid api key/i, 'Invalid API key'],
+  [/(oauth )?(token|session) (has )?(expired|revoked)|token_expired/i, 'Token expired or revoked'],
+  [/could not be refreshed/i, 'Token could not be refreshed'],
+  [/invalid_grant/i, 'invalid_grant'],
+  [/failed to authenticate|authentication[_ ](error|failed)/i, 'Authentication failed'],
+  [/unauthorized|\b401\b/i, 'Unauthorized (401)'],
+  [/credit balance is too low/i, 'Credit balance is too low'],
+  [/keychain|keyring/i, 'Keychain/keyring error'],
+  [/operation not permitted|permission denied|EACCES|EPERM/i, 'Permission denied'],
+  [/no such file or directory|ENOENT/i, 'No such file or directory'],
+  [/usage limit|rate.?limit|too many requests|\b429\b/i, 'Rate limited'],
+  [/ENOTFOUND|ECONNREFUSED|ECONNRESET|network|getaddrinfo/i, 'Network error'],
+  [/timed? ?out/i, 'Timed out'],
+];
+export function safeSummary(text: string): string {
+  const hits = KNOWN_PHRASES.filter(([re]) => re.test(text)).map(([, label]) => label);
+  if (hits.length) return `CLI 출력: ${hits.join(' · ')}`;
+  return text.trim() ? 'CLI 출력은 비밀값이 섞일 수 있어 옮기지 않음' : '출력 없음';
+}
+
+/** 확인 명령의 결과를 상태로 나눈다. cmd는 사람이 직접 돌려 볼 명령(출력 원문은 옮기지 않으므로). */
+export function classifyStatus(code: number | null, output: string, cmd = ''): ProbeResult {
   const text = output.trim();
   let json: Row | null = null;
   const brace = text.indexOf('{');
@@ -122,11 +160,17 @@ export function classifyStatus(code: number | null, output: string, env: NodeJS.
     } catch {}
   }
   if (json && typeof json.loggedIn === 'boolean') {
-    return json.loggedIn ? { state: 'ok', detail: `로그인됨${json.authMethod ? ` (${String(json.authMethod)})` : ''}` } : { state: 'not_logged_in', detail: '로그인 안 됨 (loggedIn: false)' };
+    return json.loggedIn ? { state: 'ok', detail: `로그인됨${authMethodLabel(json.authMethod)}` } : { state: 'not_logged_in', detail: '로그인 안 됨 (loggedIn: false)' };
   }
   if (code === 0) return { state: 'ok', detail: '로그인됨' };
-  if (/not logged in|login required|please (run )?(\/)?login|loggedIn"?\s*:\s*false/i.test(text) || classifyFailure(text).cls === 'auth') return { state: 'not_logged_in', detail: redact(text, env) || '로그인 안 됨' };
-  return { state: 'error', detail: `종료 코드 ${code}: ${redact(text, env) || '출력 없음'}` };
+  const hint = cmd ? ` — 원문은 \`${cmd}\`로 직접 확인` : '';
+  if (/not logged in|login required|please (run )?(\/)?login|loggedIn"?\s*:\s*false/i.test(text) || classifyFailure(text).cls === 'auth') return { state: 'not_logged_in', detail: `로그인 안 됨 (${safeSummary(text)})` };
+  return { state: 'error', detail: `종료 코드 ${code}: ${safeSummary(text)}${hint}` };
+}
+
+/** spawn 오류에서 오류 코드만(ENOENT 등). 메시지 원문은 옮기지 않는다. */
+function spawnCode(msg: string): string {
+  return /\b(E[A-Z]{2,})\b/.exec(msg)?.[1] ?? '알 수 없는 오류';
 }
 
 /** 모델을 부르지 않는 로그인 확인 하나. */
@@ -140,9 +184,8 @@ export async function probeStatus(runner: string, configDir: string | null, env:
   const childEnv = withLoginDir(runner, configDir, env);
   const r = await exec({ cmd: runner, args, cwd, env: childEnv, stdin: '', timeoutMs, sandbox, keep: 8_000 });
   if (r.timedOut) return { state: 'error', detail: `제한 시간(${Math.round(timeoutMs / 100) / 10}초) 초과` };
-  const known = { ...process.env, ...childEnv };
-  if (r.spawnError) return { state: 'error', detail: `실행 실패: ${redact(r.spawnError, known)}` };
-  return classifyStatus(r.code, r.output, known);
+  if (r.spawnError) return { state: 'error', detail: `실행 실패: ${spawnCode(r.spawnError)}` };
+  return classifyStatus(r.code, r.output, `${runner} ${args.join(' ')}`);
 }
 
 /** 확인 명령이 없는 CLI(agy)에 아주 짧은 요청 하나를 보낸다. 사용량이 든다. */
@@ -151,11 +194,10 @@ async function probePrompt(runner: string, env: NodeJS.ProcessEnv, timeoutMs: nu
   if (!findBin(runner, env)) return { state: 'missing', detail: `${runner} 실행 파일을 PATH에서 찾지 못함` };
   const r = await exec({ cmd: 'agy', args: ['-p', PROMPT_TEXT, '--output-format', 'text', '--mode', 'plan'], cwd, env, stdin: '', timeoutMs, sandbox, keep: 8_000 });
   if (r.timedOut) return { state: 'error', detail: `제한 시간(${Math.round(timeoutMs / 1000)}초) 안에 답이 없음` };
-  const known = { ...process.env, ...env };
-  if (r.spawnError) return { state: 'error', detail: `실행 실패: ${redact(r.spawnError, known)}` };
+  if (r.spawnError) return { state: 'error', detail: `실행 실패: ${spawnCode(r.spawnError)}` };
   if (r.code === 0 && r.output.trim()) return { state: 'ok', detail: '답이 옴' };
   const cls = classifyFailure(r.output).cls;
-  return { state: cls === 'auth' ? 'not_logged_in' : 'error', detail: `종료 코드 ${r.code}: ${redact(r.output, known) || '답 없음'}` };
+  return { state: cls === 'auth' ? 'not_logged_in' : 'error', detail: `종료 코드 ${r.code}: ${r.output.trim() ? safeSummary(r.output) : '답 없음'}` };
 }
 
 /**
@@ -183,6 +225,11 @@ function messageOf(c: Omit<LoginCheck, 'message'>): string {
   const where = blocked.map((p) => p.where).join(' · ');
   const failed = (blocked[0] ?? places.find((p) => p.result.state !== 'ok'))?.result;
   const failedAt = places.find((p) => p.result.state !== 'ok');
+  if (c.prompt && c.verdict !== 'ok') {
+    const at = c.projects[0] ? projectPlace(c.projects[0]) : '작업자 환경';
+    const what = c.verdict === 'not_logged_in' ? '로그인 안 됨' : c.verdict === 'missing' ? '실행 파일 없음' : '확인 실패';
+    return `${what} — ${at} 안에서 보낸 짧은 요청이 실패 (${c.prompt.detail}). 요청은 계정당 하나만 보내므로 작업자 환경 밖과는 비교하지 않았습니다 — 밖에서 \`agy\`를 직접 돌려 보고, 밖에서는 되면 작업자 환경(대리 스크립트 · PATH · 샌드박스 규칙) 쪽을 확인하세요.`;
+  }
   switch (c.verdict) {
     case 'ok':
       return c.prompt ? '정상 — 작업자 환경에서 짧은 요청에 답이 옴' : '정상 — 작업자 환경에서 로그인돼 있음';
@@ -202,8 +249,29 @@ function messageOf(c: Omit<LoginCheck, 'message'>): string {
   }
 }
 
-/** 점검용 git 호출에 붙이는 설정: 훅 · fsmonitor 명령을 돌리지 않는다. */
-export const NO_SIDE_EFFECTS_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
+/** 점검용 git 호출에 붙이는 설정: 훅 · fsmonitor 명령을 돌리지 않고, 하위 모듈로 내려가지(내려받지) 않는다. */
+export const NO_SIDE_EFFECTS_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'submodule.recurse=false'];
+
+/**
+ * 설정된 모든 필터(filter.<이름>.smudge · clean · process)를 빈 명령으로 덮는 -c 인자. 빈 명령이면 git은 내용을 그대로 쓴다.
+ * required=true도 끈다(필터가 "실패"했다고 checkout이 멈추지 않게). 이름에 '='나 줄바꿈이 있으면 -c로 덮을 수 없으므로 null.
+ */
+export function filterOverrides(nulSeparatedKeys: string): string[] | null {
+  const names = new Set<string>();
+  for (const key of nulSeparatedKeys.split('\0')) {
+    const k = key.trim();
+    if (!k) continue;
+    const last = k.lastIndexOf('.');
+    if (!k.toLowerCase().startsWith('filter.') || last <= 'filter.'.length) continue;
+    names.add(k.slice('filter.'.length, last));
+  }
+  const out: string[] = [];
+  for (const n of names) {
+    if (/[=\n\r]/.test(n)) return null;
+    for (const v of ['smudge=', 'clean=', 'process=', 'required=false']) out.push('-c', `filter.${n}.${v}`);
+  }
+  return out;
+}
 
 /** 프로젝트 점검을 돌릴 작업 폴더. 실제 작업과 같은 곳이어야 디렉터리에 따른 설정 · 숨김 규칙이 같게 걸린다. */
 export interface Workdir {
@@ -226,16 +294,17 @@ export async function prepareWorkdir(home: string, project: Row, timeoutMs: numb
   const path = join(home, 'worktrees', `login-check-${randomBytes(4).toString('hex')}`);
   // 점검은 사용자 승인 없이(서버 시작 · doctor --live) 돈다. 저장소의 git 훅(post-checkout · reference-transaction 등)이나
   // fsmonitor 명령 · LFS 내려받기가 외부 동작을 하지 않도록 이 점검의 모든 git 호출에서 끈다(core.hooksPath를 빈 곳으로).
-  const git = (args: string[], ms = timeoutMs) =>
+  const gitIn = (dir: string, args: string[], ms = timeoutMs) =>
     exec({
       cmd: 'git',
-      args: ['-C', String(project.path), ...NO_SIDE_EFFECTS_GIT, ...args],
-      cwd: String(project.path),
+      args: ['-C', dir, ...NO_SIDE_EFFECTS_GIT, ...args],
+      cwd: dir,
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1' },
       stdin: '',
       timeoutMs: ms,
-      keep: 4_000,
+      keep: 64_000,
     });
+  const git = (args: string[], ms = timeoutMs) => gitIn(String(project.path), args, ms);
   // 정리는 이 점검이 만든 worktree 하나만 지운다. 저장소 전체에 `git worktree prune`을 돌리면
   // 지금 보이지 않는(외장 디스크 · 옮긴 폴더 등) 다른 worktree의 관리 정보까지 지워지므로 쓰지 않는다.
   const cleanup = async () => {
@@ -253,15 +322,26 @@ export async function prepareWorkdir(home: string, project: Row, timeoutMs: numb
   };
   try {
     mkdirSync(join(home, 'worktrees'), { recursive: true });
-    const r = await git(['worktree', 'add', '--detach', path, `refs/heads/${project.base_branch}`]);
-    if (r.code !== 0 || r.timedOut || r.spawnError) {
+    const fail = async (why: string): Promise<Workdir> => {
       await cleanup();
-      return { cwd: null, error: `작업 폴더(worktree)를 만들지 못함: ${r.timedOut ? '제한 시간 초과' : redact(r.spawnError ?? r.output) || `종료 코드 ${r.code}`}`, cleanup: none };
-    }
+      return { cwd: null, error: `작업 폴더(worktree)를 만들지 못함: ${why}`, cleanup: none };
+    };
+    const why = (r: Awaited<ReturnType<typeof git>>) => (r.timedOut ? '제한 시간 초과' : r.spawnError ? spawnCode(r.spawnError) : `종료 코드 ${r.code} (${safeSummary(r.output)})`);
+    // 저장소의 smudge · process 필터(.gitattributes + 설정)는 임의 명령이다. 그래서 파일을 꺼내지 않고 worktree만 만든 뒤(--no-checkout),
+    // 그 worktree에서 보이는 모든 필터 설정을 빈 명령으로 덮고 파일을 꺼낸다 — 필터 명령이 돌지 않는다.
+    const add = await git(['worktree', 'add', '--no-checkout', '--detach', path, `refs/heads/${project.base_branch}`]);
+    if (add.code !== 0 || add.timedOut || add.spawnError) return await fail(why(add));
+    const cfg = await gitIn(path, ['config', '-z', '--name-only', '--get-regexp', '^filter\\.']);
+    // 종료 코드 1은 "필터 설정 없음"이다. 그 밖의 실패에서는 필터를 덮을 수 없으므로 파일을 꺼내지 않는다.
+    if (cfg.timedOut || cfg.spawnError || (cfg.code !== 0 && cfg.code !== 1)) return await fail(`필터 설정을 읽지 못함 — ${why(cfg)}`);
+    const overrides = filterOverrides(cfg.code === 0 ? cfg.output : '');
+    if (!overrides) return await fail('덮을 수 없는 이름의 필터 설정이 있음(필터 명령을 돌리지 않으려고 만들지 않음)');
+    const co = await gitIn(path, [...overrides, 'reset', '-q', '--hard', 'HEAD']);
+    if (co.code !== 0 || co.timedOut || co.spawnError) return await fail(why(co));
     return { cwd: path, cleanup };
   } catch (e) {
     await cleanup();
-    return { cwd: null, error: `작업 폴더(worktree)를 만들지 못함: ${redact((e as Error).message)}`, cleanup: none };
+    return { cwd: null, error: `작업 폴더(worktree)를 만들지 못함: ${spawnCode((e as Error).message)}`, cleanup: none };
   }
 }
 
@@ -333,18 +413,20 @@ export async function checkAccount(db: Db, account: Row, projects: Row[], opts: 
     let prompt: ProbeResult | undefined;
     if (opts.prompt && verdict === 'no_check' && runner === 'agy') {
       const pt = opts.promptTimeoutMs ?? Math.max(timeoutMs, 90_000);
-      // 작업자 환경 안에서 한 번, 프로젝트마다 그 작업 폴더(숨길 경로가 있으면 그 샌드박스) 안에서 한 번씩(요청이 그만큼 든다).
-      const [pin, ...psb] = await Promise.all([probePrompt(runner, inEnv, pt), ...projects.map((p) => projectProbe(p, (path, cwd, env) => probePrompt(runner, env, pt, path, cwd)))]);
-      prompt = pin!;
-      base.inside = pin!;
-      base.projects = tagged(psb);
-      const insideAll = [pin!, ...psb];
-      if (insideAll.every((r) => r.state === 'ok')) verdict = 'ok';
-      else {
-        // 안에서 안 되면 밖에서 한 번 더(요청 하나 더) 보내 어느 쪽 문제인지 가린다.
-        base.outside = await probePrompt(runner, outEnv, pt);
-        verdict = verdictOf(insideAll, base.outside);
+      // 요청은 계정당 하나만 보낸다(사용량). 작업자가 받는 환경 가운데 가장 엄한 곳 한 곳에서:
+      // 숨길 경로가 있는 프로젝트의 샌드박스 > 다른 프로젝트의 작업 폴더 > 프로젝트 없는 작업자 환경. 작업 폴더를 마련한 프로젝트만 고른다.
+      const ready = projects.filter((p) => dirs.get(String(p.id))?.cwd && dirs.get(String(p.id))?.env);
+      const target = ready.find(isSandboxed) ?? ready[0];
+      if (target) {
+        const r = await projectProbe(target, (path, cwd, env) => probePrompt(runner, env, pt, path, cwd));
+        prompt = r;
+        base.projects = [{ project: String(target.name), sandboxed: isSandboxed(target), result: r }];
+      } else {
+        prompt = await probePrompt(runner, inEnv, pt);
+        base.inside = prompt;
       }
+      // 안에서 안 돼도 밖에서 두 번째 요청을 보내지 않는다 — 그래서 "작업자 환경이 막고 있다"를 가리지 못한다(메시지에 적는다).
+      verdict = prompt.state === 'ok' ? 'ok' : prompt.state === 'no_check' ? 'error' : prompt.state;
     }
     const c = { ...base, ...(prompt ? { prompt } : {}), verdict };
     return { ...c, message: messageOf(c) };

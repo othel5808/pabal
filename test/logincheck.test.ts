@@ -326,23 +326,52 @@ test('doctor --live 종료 코드: 확인 실패(error)도 1, 정상 · 확인 �
   for (const v of ['error', 'env_blocks', 'not_logged_in', 'missing']) assert.equal(liveExitCode([r('ok'), r(v)]), 1, v);
 });
 
-test('실제 CLI 점검: agy --prompt도 숨길 경로가 있는 프로젝트의 샌드박스 안에서 확인한다', { skip: !sandboxAvailable() }, async () => {
+test('실제 CLI 점검: agy --prompt는 숨길 경로가 있는 프로젝트의 샌드박스 안에서, 계정당 요청 하나만 보낸다(프로젝트가 여럿이고 실패해도)', { skip: !sandboxAvailable() }, async () => {
   const w = world();
   const bin = tmp('bin');
   const secret = tmp('secret');
+  const log = join(tmp('log'), 'agy.log');
   writeFileSync(join(secret, 'token'), 'x');
   script(bin, 'security', FAKE_SECURITY);
-  // 로그인 정보가 숨길 경로 안에 있다 → 그 프로젝트의 샌드박스 안에서만 읽지 못한다.
-  script(bin, 'agy', `if cat "${secret}/token" >/dev/null 2>&1; then echo OK; exit 0; fi; echo "Not logged in. Please run agy login"; exit 1`);
+  // 로그인 정보가 숨길 경로 안에 있다 → 그 프로젝트의 샌드박스 안에서만 읽지 못한다. 부를 때마다 기록한다.
+  script(bin, 'agy', `echo call >> "${log}"; if cat "${secret}/token" >/dev/null 2>&1; then echo OK; exit 0; fi; echo "Not logged in. Please run agy login"; exit 1`);
   try {
     updateProject(w.db, w.project.id, { hide_paths: [secret] }, 'test');
+    // 숨길 경로가 없는 프로젝트를 하나 더 — 이 프로젝트 때문에 요청이 늘지 않는다.
+    const repo2 = join(tmp('repo2'), 'r');
+    execFileSync('git', ['init', '-q', '-b', 'main', repo2]);
+    execFileSync('git', ['-C', repo2, '-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '-q', '--allow-empty', '-m', 'init']);
+    addProject(w.db, { name: 'second', path: repo2, default_profile: w.worker.id }, 'test');
     addAccount(w.db, { name: 'ag', runner: 'agy' }, 'test');
     const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000, prompt: true }));
     const ag = res.find((x) => x.account.name === 'ag')!;
-    assert.equal(ag.prompt?.state, 'ok', JSON.stringify(ag));
-    assert.equal(ag.projects.filter((p) => p.sandboxed).length, 1, JSON.stringify(ag));
-    assert.equal(ag.projects.find((p) => p.sandboxed)!.result.state, 'not_logged_in', JSON.stringify(ag));
-    assert.equal(ag.verdict, 'env_blocks', JSON.stringify(ag));
+    assert.equal(readFileSync(log, 'utf8').trim().split('\n').length, 1, `요청은 계정당 하나: ${readFileSync(log, 'utf8')}`);
+    assert.equal(ag.prompt?.state, 'not_logged_in', JSON.stringify(ag));
+    assert.equal(ag.projects.length, 1, JSON.stringify(ag));
+    assert.equal(ag.projects[0]!.sandboxed, true, '가장 엄한 곳(숨길 경로가 있는 프로젝트의 샌드박스)에서 보낸다');
+    assert.equal(ag.projects[0]!.result.state, 'not_logged_in', JSON.stringify(ag));
+    assert.notEqual(ag.verdict, 'ok', JSON.stringify(ag));
+    assert.match(ag.message, /하나만/, '밖과 비교하지 않았다는 것을 알린다');
+    assert.equal(liveExitCode(res), 1);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('실제 CLI 점검: agy --prompt가 실패해도 작업자 환경 밖으로 두 번째 요청을 보내지 않는다(프로젝트가 없을 때)', async () => {
+  const w = world();
+  const bin = tmp('bin');
+  const log = join(tmp('log'), 'agy.log');
+  script(bin, 'security', FAKE_SECURITY);
+  script(bin, 'agy', `echo call >> "${log}"; echo "Not logged in. Please run agy login"; exit 1`);
+  try {
+    w.db.run('DELETE FROM projects');
+    addAccount(w.db, { name: 'ag', runner: 'agy' }, 'test');
+    const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000, prompt: true }));
+    const ag = res.find((x) => x.account.name === 'ag')!;
+    assert.equal(readFileSync(log, 'utf8').trim().split('\n').length, 1, readFileSync(log, 'utf8'));
+    assert.equal(ag.prompt?.state, 'not_logged_in', JSON.stringify(ag));
+    assert.equal(ag.verdict, 'not_logged_in', JSON.stringify(ag));
   } finally {
     w.cleanup();
   }
@@ -598,6 +627,86 @@ test('실제 CLI 점검: 점검용 worktree를 만들 때 저장소의 git 훅(p
     execFileSync('git', ['-C', w.repo, 'config', 'core.hooksPath', alt]);
     await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000 }));
     assert.equal(existsSync(marker), false, `훅이 실행됨: ${existsSync(marker) ? readFileSync(marker, 'utf8') : ''}`);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('실제 CLI 점검: CLI가 loggedIn=true와 함께 비밀값이 든 authMethod를 내도 결과 · 메시지 · 확인함에 남지 않는다', async () => {
+  const S = FAKE_SECRETS;
+  // 밖에서는 로그인됨(그런데 authMethod에 비밀값), 작업자 환경(대리 스크립트) 안에서는 안 됨 → 확인함 알림이 생기는 모양.
+  const body = `if [ "$1 $2" = "auth status" ]; then
+  if security find-generic-password -a someone -w -s "iris.fake-login" >/dev/null 2>&1; then echo '{"loggedIn": true, "authMethod": "${S.pw} ${S.sk}", "email": "someone@example.test"}'; exit 0; fi
+  echo '{"loggedIn": false, "authMethod": "${S.urlpw}"}'; exit 1
+fi
+exit 2`;
+  const { w, bin } = setup(body);
+  try {
+    const res = await withPath(bin, () => startupLoginCheck(w.db, { timeoutMs: 10_000, log: () => {} }));
+    const r = res.find((x) => x.account.name === 'cl')!;
+    assert.equal(r.verdict, 'env_blocks', JSON.stringify(r));
+    const inbox = w.db.all("SELECT body, title FROM inbox WHERE kind = 'worker_env_login'");
+    assert.equal(inbox.length, 1);
+    const all = JSON.stringify(r) + JSON.stringify(inbox);
+    for (const v of [S.pw, S.sk, S.urlpw, 'someone@example.test']) assert.equal(all.includes(v), false, `${v} 남음: ${all}`);
+    // 알려진 인증 방식 이름은 그대로 보인다.
+    const { w: w2, bin: bin2 } = setup(fakeClaude('Claude Code-credentials'));
+    try {
+      const ok = (await withPath(bin2, () => checkLogins(w2.db, { timeoutMs: 10_000 }))).find((x) => x.account.name === 'cl')!;
+      assert.match(ok.outside.detail, /claude\.ai/);
+    } finally {
+      w2.cleanup();
+    }
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('실제 CLI 점검: CLI 실패 출력은 그대로 옮기지 않는다 — 가리기 규칙에 안 걸리는 비밀값도 남지 않는다', async () => {
+  // 구분자 없이 붙은 짧은 비밀값 · 이름 없는 값 — 패턴으로 가리기 어려운 것들(지어낸 값).
+  const odd = ['s3cr3tShort', 'pass hunter22', 'opensesame42'];
+  for (const [out, code] of [[`Not logged in (stored key ${odd[0]}) user bob ${odd[1]}`, 1], [`Error: cannot open keyring with ${odd[2]} ${odd[0]}`, 3]] as const) {
+    const { w, bin } = setup(`echo "${out}"; exit ${code}`);
+    try {
+      const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000 }));
+      const r = res.find((x) => x.account.name === 'cl')!;
+      const all = JSON.stringify(r);
+      for (const v of odd) assert.equal(all.includes(v), false, `${v} 남음: ${all}`);
+      if (code === 1) {
+        assert.equal(r.verdict, 'not_logged_in', all);
+        assert.match(r.outside.detail, /Not logged in/, '알려진 안내 문구는 남긴다');
+      } else {
+        assert.equal(r.verdict, 'error', all);
+        assert.match(r.outside.detail, /종료 코드 3/);
+        assert.match(r.outside.detail, /claude auth status/, '직접 확인할 명령을 알려 준다');
+      }
+    } finally {
+      w.cleanup();
+    }
+  }
+});
+
+test('실제 CLI 점검: 점검용 worktree를 만들 때 저장소의 smudge · process 필터 명령을 실행하지 않는다', async () => {
+  const w = world({}, { 'README.md': 'hello\n', 'a.txt': 'aaa\n', 'b.dat': 'bbb\n', '.gitattributes': '*.txt filter=evil\n*.dat filter=my.odd.name\n' });
+  const bin = tmp('bin');
+  script(bin, 'security', FAKE_SECURITY);
+  // 작업 폴더에서는 파일이 실제로 꺼내져 있어야(필터를 덮어도 checkout은 된다) 로그인됨으로 답한다.
+  script(bin, 'claude', `case "$(pwd -P)" in */login-check-*) [ "$(cat a.txt)" = aaa ] && [ -f b.dat ] || { echo '{"loggedIn": false}'; exit 1; };; esac
+${fakeClaude('Claude Code-credentials')}`);
+  const marker = join(tmp('filter-marker'), 'ran');
+  const cmd = (tag: string) => `sh -c 'echo ${tag} >> "${marker}"; cat'`;
+  try {
+    // 커밋한 뒤에 설정한다(clean 필터가 테스트 준비에서 돌지 않게). required=true여도 점검은 실패하지 않아야 한다.
+    for (const [k, v] of [['filter.evil.smudge', cmd('smudge')], ['filter.evil.clean', cmd('clean')], ['filter.evil.required', 'true'], ['filter.my.odd.name.process', cmd('process')], ['filter.my.odd.name.required', 'true'], ['submodule.recurse', 'true']]) {
+      execFileSync('git', ['-C', w.repo, 'config', k!, v!]);
+    }
+    addAccount(w.db, { name: 'cl', runner: 'claude', config_dir: tmp('claude-cfg') }, 'test');
+    const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000 }));
+    const r = res.find((x) => x.account.name === 'cl')!;
+    assert.equal(existsSync(marker), false, `필터가 실행됨: ${existsSync(marker) ? readFileSync(marker, 'utf8') : ''}`);
+    assert.equal(r.projects[0]?.result.state, 'ok', JSON.stringify(r));
+    assert.equal(r.verdict, 'ok', JSON.stringify(r));
+    assert.equal(execFileSync('git', ['-C', w.repo, 'worktree', 'list', '--porcelain'], { encoding: 'utf8' }).includes('login-check'), false);
   } finally {
     w.cleanup();
   }
