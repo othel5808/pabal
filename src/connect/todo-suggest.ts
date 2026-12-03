@@ -2,8 +2,9 @@
 //
 // - 자동으로 할 일을 만들지 않는다. 제안은 메일 화면 · `iris mail list`에 보이고, 사용자가 받아들이면(acceptSuggestion) 그 메일과 연결된 할 일이 생긴다
 //   (기한이 읽혔으면 채워서). 닫으면(dismissSuggestion) 다시 뜨지 않는다 — 제안은 계정 + Message-ID(mail_key)로 하나라서 같은 메일을 다시 받아도 그대로다.
-// - "새로 온 메일": 동기화 한 번에 사본에 새로 들어온 메일 중 보낸 때가 최근 7일 안이고 내가 보낸 것이 아닌 것. 처음 동기화에 딸려 온 오래된 메일 ·
-//   더 오래된 메일 가져오기로 받은 메일은 보지 않는다.
+// - "새로 온 메일": 동기화 한 번에 사본에 새로 들어온 메일 중 내가 보낸 것이 아닌 것. 이미 동기화한 메일함이면 지난 동기화 뒤 서버에 들어온 것
+//   (UID가 지난 UIDNEXT 이상 — 보낸 날짜와 상관없다. 서버가 오래 꺼져 있었어도 그동안 온 메일을 본다), 처음 동기화하거나 메일함 판(UIDVALIDITY)이
+//   바뀌어 다시 받은 메일함이면 보낸 때가 최근 7일 안인 것만(mail.ts syncMail이 고른다). 더 오래된 메일 가져오기로 받은 메일은 보지 않는다.
 // - 1차는 모델 없이 규칙(ruleSuggest)으로 — 규칙과 한계는 README "메일에서 할 일 제안" 절.
 // - 설정 mail_todo_agent를 켜면 도우미(assistant.ts)가 규칙 대신 판단한다(runAgentSuggestions, 서버의 주기 실행).
 //   그 실행에는 할 일 제안 도구(todo_suggest) 하나만 준다 — 일정 쓰기 · 메일 초안 · 보내기 도구는 주지 않는다. 메일 본문은 자료 봉투(wrapMailData)로 감싼다.
@@ -20,7 +21,7 @@ import { assistantCall, assistantProfile } from './assistant.ts';
 import type { Address } from './mime.ts';
 
 const DAY = 86_400_000;
-/** 새 메일로 보는 기간(보낸 때가 동기화 때부터 이만큼 안). */
+/** 처음 동기화 · 판이 바뀐 메일함에서 새 메일로 보는 기간(보낸 때가 동기화 때부터 이만큼 안). */
 export const NEW_MAIL_DAYS = 7;
 /** 도우미가 한 번에 판단하는 메일 수. */
 const AGENT_BATCH = 20;
@@ -224,7 +225,7 @@ export function suggestForMail(db: Db, mailId: string, at = now()): string | nul
  * 동기화 한 번(계정 하나)이 끝난 뒤(mail.ts syncMail): 이번에 사본에 새로 들어온 메일을 본다.
  * 다시 받은 메일은 제안을 새 행에 잇는다(닫은 제안이 다시 뜨지 않게). 새 메일은 규칙으로 바로 보거나(기본), 에이전트 판단을 켰으면 판단 대기로 둔다.
  */
-export function onMailSynced(db: Db, connectionId: string, at: number): { suggested: number; pending: number } {
+export function onMailSynced(db: Db, connectionId: string, at: number, fresh: ReadonlySet<string>): { suggested: number; pending: number } {
   const s = getSettings(db);
   const conn = db.get('SELECT username FROM connections WHERE id = ?', connectionId);
   const me = String(conn?.username ?? '').trim().toLowerCase();
@@ -237,7 +238,7 @@ export function onMailSynced(db: Db, connectionId: string, at: number): { sugges
       continue;
     }
     if (!s.mail_todo_suggest) continue;
-    if ((r.date ?? 0) < at - NEW_MAIL_DAYS * DAY || (me && r.from_email === me)) continue;
+    if (!fresh.has(r.id) || (me && r.from_email === me)) continue;
     if (s.mail_todo_agent && !r.bulk) {
       db.run("UPDATE mail_messages SET todo_check = 'pending' WHERE id = ?", r.id);
       pending++;
@@ -264,6 +265,8 @@ export async function runAgentSuggestions(db: Db, opts: { at?: number; signal?: 
   const at = opts.at ?? now();
   const batch = db.all("SELECT m.*, n.name AS connection_name FROM mail_messages m JOIN connections n ON n.id = m.connection_id WHERE m.todo_check = 'pending' ORDER BY m.date LIMIT ?", AGENT_BATCH);
   if (!batch.length) return { judged: 0, suggested: 0 };
+  // 할 일 제안이 꺼져 있으면 대기 메일을 모델에 넘기지도, 규칙으로 보지도 않는다(다시 켜면 그때 본다).
+  if (!getSettings(db).mail_todo_suggest) return { judged: 0, suggested: 0 };
   const byRules = (why: string) => {
     let suggested = 0;
     for (const r of batch) if (suggestForMail(db, r.id, at)) suggested++;

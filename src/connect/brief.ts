@@ -5,7 +5,8 @@
 //   다듬기가 실패하면 목록 요약을 그대로 보낸다(까닭은 briefs.polish_error).
 // - 보내는 곳: 확인함의 알림(답이 필요 없는 종류 — 선택지 "확인" 하나). 기존 알림 통로가 그대로 이어 보낸다:
 //   OS 알림(osnotify.ts, inbox.added) · Discord(gateway/discord.ts, 대기 중인 확인함 항목). 설정 os_notify · Discord 설정을 그대로 따른다.
-// - 같은 날 두 번 가지 않는다(briefs.date가 열쇠 — 보내기 전에 먼저 잡는다). 서버가 그 시각에 꺼져 있었으면 켜진 뒤 한 번 보내고,
+// - 같은 날 두 번 가지 않는다(briefs.date가 열쇠 — 보내기 전에 먼저 잡는다). 서버가 그 시각에 꺼져 있었으면 켜진 뒤 한 번 보내고
+//   (켜진 뒤의 메일 · 캘린더 동기화가 한 번씩 돈 다음 — briefTick의 syncedAfter),
 //   morning_brief_until(기본 12:00)이 지났으면 그날은 보내지 않고 건너뛴 것으로 남긴다.
 // - 날짜 · 시각은 이 컴퓨터의 지역 시간이다(할 일의 기한과 같다).
 import type { Db, Row } from '../core/db.ts';
@@ -21,9 +22,8 @@ import { assistantCall } from './assistant.ts';
 import type { Address } from './mime.ts';
 
 const H = 3_600_000;
+const MIN = 60_000;
 const WEEKDAY = ['일', '월', '화', '수', '목', '금', '토'];
-/** 요약에 이름까지 적는 메일 수(나머지는 수만). */
-const MAIL_ITEMS = 10;
 
 /** 답이 필요 없는 확인함 알림의 선택지. */
 export const NOTICE_OPTIONS = [{ id: 'ok', label: '확인', effect: '알림만 닫습니다. 다른 일은 일어나지 않습니다.' }];
@@ -67,7 +67,7 @@ export function buildBrief(db: Db, at = now()): Row {
     mail: {
       total: rows.length,
       by_account: [...counts].sort((a, b) => a[0].localeCompare(b[0])).map(([name, count]) => ({ name, count })),
-      items: rows.slice(0, MAIL_ITEMS).map((r) => ({ from: addressText(parseJson<Address[]>(r.from_addr, [])[0]) || '(보낸이 없음)', subject: String(r.subject || '(제목 없음)').replace(/\s+/g, ' ').slice(0, 200), account: r.account })),
+      items: rows.map((r) => ({ from: addressText(parseJson<Address[]>(r.from_addr, [])[0]) || '(보낸이 없음)', subject: String(r.subject || '(제목 없음)').replace(/\s+/g, ' ').slice(0, 200), account: r.account })),
     },
   };
 }
@@ -101,7 +101,6 @@ function bodyHead(b: Row): string[] {
 function mailLines(b: Row): string[] {
   const out = [b.mail.total ? `새 메일(안 읽음) ${b.mail.total}통 — ${b.mail.by_account.map((a: Row) => `${a.name} ${a.count}`).join(' · ')}` : '지난 요약 뒤에 온 안 읽은 메일 없음'];
   for (const m of b.mail.items) out.push(`- ${m.from}: ${m.subject} [${m.account}]`);
-  if (b.mail.total > b.mail.items.length) out.push(`- 외 ${b.mail.total - b.mail.items.length}통`);
   return out;
 }
 
@@ -119,7 +118,9 @@ const POLISH_SYSTEM = [
 /** 도우미가 한 문단으로 다듬는다. 메일은 보낸이 · 제목만 봉투에 넣어 넘긴다(본문은 넘기지 않는다). 도구는 주지 않는다. */
 export async function polishBrief(db: Db, b: Row, signal?: AbortSignal): Promise<string> {
   const mail = mailLines(b);
-  const user = `${bodyHead(b).join('\n')}${mail[0]}\n${wrapMailData(mail.slice(1).join('\n') || '(없음)', 'brief-mail-headers', 6000)}`;
+  // 보낸이 · 제목은 모두 넘긴다(자르지 않는다 — 봉투와 지시 무시 문구가 늘 남도록 한도를 글 길이에 맞춘다).
+  const headers = mail.slice(1).join('\n');
+  const user = `${bodyHead(b).join('\n')}${mail[0]}\n${wrapMailData(headers || '(없음)', 'brief-mail-headers', headers.length + 1000)}`;
   const r = await assistantCall(db, 'brief', { system: POLISH_SYSTEM, user, tools: [], maxTokens: 800, signal });
   const text = r.text.replace(/\s+/g, ' ').trim().slice(0, 1500);
   if (!text) throw new Error('도우미가 빈 글을 돌려줬습니다.');
@@ -127,16 +128,32 @@ export async function polishBrief(db: Db, b: Row, signal?: AbortSignal): Promise
 }
 
 export interface BriefTickResult {
-  status: 'off' | 'early' | 'done_today' | 'too_late' | 'sent';
+  status: 'off' | 'early' | 'waiting_sync' | 'done_today' | 'too_late' | 'sent';
   date?: string;
   inbox_id?: string | null;
+}
+
+/**
+ * 요약 재료가 될 동기화가 syncedAfter 뒤에 한 번씩 돌았는지. 메일 · 캘린더를 쓰는 켜 둔 계정 중 주기 동기화가 도는 것
+ * (로그인 실패를 알린 채 비밀값을 다시 넣지 않은 계정은 돌지 않으니 빼고)이 모두 그 뒤에 동기화를 해 봤으면(성공 · 실패 모두) 준비된 것이다.
+ */
+function syncedSince(db: Db, after: number): boolean {
+  const mail = db.get(
+    "SELECT 1 FROM connections WHERE mail = 1 AND status != 'disabled' AND (mail_login_failed = 0 OR mail_login_notified = 0) AND (mail_last_sync_at IS NULL OR mail_last_sync_at < ?) LIMIT 1",
+    after,
+  );
+  if (mail) return false;
+  return !db.get(
+    "SELECT 1 FROM connections WHERE calendar = 1 AND status != 'disabled' AND (status = 'ok' OR login_notified = 0) AND (last_sync_at IS NULL OR last_sync_at < ?) LIMIT 1",
+    after,
+  );
 }
 
 /**
  * 때가 됐으면 오늘의 요약을 한 번 보낸다. 서버의 주기 실행(startPlanner)이 부르고, 시험이 때(at)를 정한다.
  * 같은 날의 줄을 먼저 잡고(INSERT) 보내므로 두 번 가지 않는다 — 보내는 도중 멈추면 그날은 다시 보내지 않는다.
  */
-export async function briefTick(db: Db, opts: { at?: number; signal?: AbortSignal } = {}): Promise<BriefTickResult> {
+export async function briefTick(db: Db, opts: { at?: number; signal?: AbortSignal; syncedAfter?: number } = {}): Promise<BriefTickResult> {
   const at = opts.at ?? now();
   const s = getSettings(db);
   if (!s.morning_brief) return { status: 'off' };
@@ -148,6 +165,12 @@ export async function briefTick(db: Db, opts: { at?: number; signal?: AbortSigna
       emit(db, { type: 'brief.skipped', actor: 'engine', message: `아침 요약을 보내지 않음(${date}): ${s.morning_brief_until}이 지나서 켜짐`, data: { date } });
     }
     return { status: 'too_late', date };
+  }
+  // 서버가 켜진 뒤(syncedAfter) 메일 · 캘린더 동기화가 한 번씩 돌 때까지 기다린다 — 꺼져 있던 동안 온 메일 · 바뀐 일정이 빠지지 않게.
+  // 동기화가 끝내 오지 않으면(계정 문제 등) 동기화 간격 + 5분 뒤에는 사본에 있는 것으로 보낸다.
+  if (opts.syncedAfter != null && !syncedSince(db, opts.syncedAfter)) {
+    const cap = (Math.max(s.mail_sync_min, s.calendar_sync_min) + 5) * MIN;
+    if (at < opts.syncedAfter + cap) return { status: 'waiting_sync', date };
   }
   const b = buildBrief(db, at);
   const text = briefText(b);

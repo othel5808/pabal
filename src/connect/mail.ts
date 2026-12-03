@@ -23,7 +23,7 @@ import { ImapMailAdapter, imapAdapterFor, isImapConnection, realImapConnect } fr
 import { oauthTokens } from './oauth.ts';
 import { fakeMailServerFor } from './fake-imap.ts';
 import { attachmentList, bodyNodes, decodePart, htmlToText, isReplySubject, parseHeaderBlock, previewOf, readHeaders, threadSubject, type Address, type MimeNode } from './mime.ts';
-import { onMailSynced, openSuggestions } from './todo-suggest.ts';
+import { NEW_MAIL_DAYS, onMailSynced, openSuggestions } from './todo-suggest.ts';
 import { connRow, redact } from './calendar.ts';
 import { serverText } from './accounts.ts';
 
@@ -255,6 +255,9 @@ export async function syncMail(db: Db, store: SecretStore, ref: string, opts: Ma
   running.add(conn.id);
   let secret: string | null = null;
   let adapter: MailAdapter | null = null;
+  // 할 일 제안이 "새로 온 메일"로 볼 것(todo-suggest.ts): 이어 받은 메일함은 지난 UIDNEXT 이상(보낸 날짜와 상관없이),
+  // 처음 받거나 판이 바뀐 메일함은 보낸 때가 최근 NEW_MAIL_DAYS일 안인 것.
+  const fresh = new Set<string>();
   try {
     secret = store.get(conn.id);
     adapter = (opts.adapters ?? defaultMailAdapters(db)).create({ connection: conn, secret, store });
@@ -265,8 +268,16 @@ export async function syncMail(db: Db, store: SecretStore, ref: string, opts: Ma
       res.folders++;
       try {
         const known = db.all<{ uid: number }>('SELECT uid FROM mail_messages WHERE folder_id = ?', folder.id).map((r) => r.uid);
-        const cs = await adapter.fetchChanges(folder.path, markOf(folder), known, policy);
+        const prev = markOf(folder);
+        const cs = await adapter.fetchChanges(folder.path, prev, known, policy);
         const n = applyChanges(db, conn, folder, cs, at);
+        if (n.added) {
+          const cont = prev && !cs.reset && prev.uidValidity === String(cs.mark.uidValidity);
+          const ids = cont
+            ? db.all('SELECT id FROM mail_messages WHERE folder_id = ? AND created_at = ? AND uid >= ?', folder.id, at, prev.uidNext)
+            : db.all('SELECT id FROM mail_messages WHERE folder_id = ? AND created_at = ? AND coalesce(date, internal_date, 0) >= ?', folder.id, at, at - NEW_MAIL_DAYS * 86_400_000);
+          for (const r of ids) fresh.add(r.id);
+        }
         res.added += n.added;
         res.updated += n.updated;
         res.removed += n.removed;
@@ -293,7 +304,7 @@ export async function syncMail(db: Db, store: SecretStore, ref: string, opts: Ma
   // 이번에 새로 들어온 메일에 할 일 제안을 붙인다(11단계, todo-suggest.ts). 실패해도 동기화 결과는 그대로다.
   if (res.added > 0) {
     try {
-      onMailSynced(db, conn.id, at);
+      onMailSynced(db, conn.id, at, fresh);
     } catch (e) {
       emit(db, { type: 'mail.todo_suggest_failed', actor: 'engine', message: `할 일 제안을 붙이지 못함: ${conn.name} — ${(e as Error).message.slice(0, 200)}`, data: { connection_id: conn.id } });
     }

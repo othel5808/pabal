@@ -221,6 +221,56 @@ test('아침 요약: 서버가 그 시각에 꺼져 있었으면 켜진 뒤 한 
   }
 });
 
+test('아침 요약: 요약 시각 뒤에 켜진 서버는 켜진 뒤의 메일 · 캘린더 동기화 결과를 반영한 다음 한 번 보낸다(동기화가 오지 않으면 기다림 한도 뒤 보낸다)', async () => {
+  const h = home();
+  try {
+    const w = await briefWorld(h);
+    updateSettings(h.db, { morning_brief: true, morning_brief_time: '08:00' }, 'test');
+    // 서버가 AT(09:00)에 켜짐. 마지막 동기화는 그 전(08:55) — 꺼져 있던 동안 온 메일은 아직 사본에 없다
+    w.ma.addMessage('INBOX', mail({ from: '한보냄 <han@example.test>', subject: '꺼져 있던 동안 온 메일', date: AT - 2 * 60_000, id: 'off@x', text: '내용' }), { date: AT - 2 * 60_000 });
+    assert.equal((await briefTick(h.db, { at: AT + 60_000, syncedAfter: AT })).status, 'waiting_sync');
+    assert.equal(h.db.get('SELECT count(*) AS n FROM briefs WHERE date = ?', '2026-12-03')!.n, 0, '기다리는 동안 그날을 잡지 않는다');
+    // 계정 하나만 동기화됨 → 아직 기다린다
+    assert.equal((await syncMail(h.db, h.store, w.A.id, { at: AT + 2 * 60_000 })).ok, true);
+    await syncConnection(h.db, h.store, w.A.id, { at: AT + 2 * 60_000 });
+    assert.equal((await briefTick(h.db, { at: AT + 3 * 60_000, syncedAfter: AT })).status, 'waiting_sync');
+    await syncMail(h.db, h.store, w.B.id, { at: AT + 3 * 60_000 });
+    await syncConnection(h.db, h.store, w.B.id, { at: AT + 3 * 60_000 });
+    assert.equal((await briefTick(h.db, { at: AT + 4 * 60_000, syncedAfter: AT })).status, 'sent');
+    assert.match(listInbox(h.db).find((i) => i.kind === 'morning_brief')!.body, /꺼져 있던 동안 온 메일/);
+    assert.equal((await briefTick(h.db, { at: AT + 5 * 60_000, syncedAfter: AT })).status, 'done_today');
+  } finally {
+    h.done();
+  }
+  const h2 = home();
+  try {
+    await briefWorld(h2);
+    updateSettings(h2.db, { morning_brief: true }, 'test');
+    assert.equal((await briefTick(h2.db, { at: AT + 60_000, syncedAfter: AT })).status, 'waiting_sync');
+    // 동기화가 끝내 오지 않으면(서버 문제 등) 기다림 한도 뒤에는 사본에 있는 것으로 보낸다
+    assert.equal((await briefTick(h2.db, { at: AT + 30 * 60_000, syncedAfter: AT })).status, 'sent');
+  } finally {
+    h2.done();
+  }
+});
+
+test('아침 요약: 지난 요약 뒤에 온 안 읽은 메일이 많아도 모두의 보낸이 · 제목이 들어간다', async () => {
+  const h = home();
+  try {
+    const w = await briefWorld(h);
+    for (let i = 1; i <= 14; i++) w.mb.addMessage('INBOX', mail({ from: `보낸이${i} <s${i}@example.test>`, subject: `많은 메일 ${i}번`, date: AT - 10 * 60_000, id: `many${i}@x`, text: '본문' }), { date: AT - 10 * 60_000 });
+    await syncMail(h.db, h.store, w.B.id, { at: AT - 60_000 });
+    const b = buildBrief(h.db, AT);
+    assert.equal(b.mail.total, 17);
+    assert.equal(b.mail.items.length, 17);
+    const text = briefText(b);
+    for (let i = 1; i <= 14; i++) assert.match(text, new RegExp(`보낸이${i} <s${i}@example.test>: 많은 메일 ${i}번`));
+    assert.doesNotMatch(text, /외 \d+통/);
+  } finally {
+    h.done();
+  }
+});
+
 test('아침 요약: 에이전트 다듬기를 켜면 한 문단으로 다듬되, 지시에는 메일의 보낸이 · 제목만 들어가고 본문은 들어가지 않으며 도구를 주지 않는다', async () => {
   const h = home();
   try {
@@ -494,6 +544,46 @@ test('할 일 제안(에이전트 판단): 그 실행에는 할 일 제안 도�
     assert.equal(h.db.get("SELECT count(*) AS n FROM mail_drafts")!.n, 0);
     // 한 번 판단한 메일은 다시 판단하지 않는다
     assert.equal((await runAgentSuggestions(h.db, { at: AT + 2 * 60_000 })).judged, 0);
+  } finally {
+    h.done();
+  }
+});
+
+test('할 일 제안(에이전트 판단): 판단 대기 중에 할 일 제안을 끄면 대기 메일을 모델에 넘기지도, 규칙으로 보지도 않는다', async () => {
+  const h = home();
+  try {
+    const w = twoAccounts(h);
+    w.ma.addMessage('INBOX', mail({ from: '팀장 <boss@example.test>', subject: '보고서', date: AT - H, id: 'r1@x', text: 'SECRET-PENDING-BODY 12월 10일까지 보고서 써 주세요.' }), { date: AT - H });
+    const script = assistant(h, [{ tools: [] }]);
+    updateSettings(h.db, { mail_todo_agent: true }, 'test');
+    await syncMail(h.db, h.store, w.A.id, { at: AT });
+    assert.equal(h.db.get("SELECT count(*) AS n FROM mail_messages WHERE todo_check = 'pending'")!.n, 1);
+    updateSettings(h.db, { mail_todo_suggest: false }, 'test');
+    const res = await runAgentSuggestions(h.db, { at: AT + 60_000 });
+    assert.equal(res.judged, 0);
+    assert.equal(script.seen.length, 0, '모델을 부르지 않는다');
+    assert.equal(h.db.get('SELECT count(*) AS n FROM mail_todo_suggestions')!.n, 0, '규칙으로도 붙이지 않는다');
+    // 에이전트 판단까지 꺼도 마찬가지
+    updateSettings(h.db, { mail_todo_agent: false }, 'test');
+    assert.equal((await runAgentSuggestions(h.db, { at: AT + 2 * 60_000 })).judged, 0);
+    assert.equal(h.db.get('SELECT count(*) AS n FROM mail_todo_suggestions')!.n, 0);
+  } finally {
+    h.done();
+  }
+});
+
+test('할 일 제안: 서버가 7일 넘게 꺼져 있던 동안 온 메일도 다음 동기화에서 새 메일로 본다(처음 동기화의 오래된 메일은 보지 않음)', async () => {
+  const h = home();
+  try {
+    const w = twoAccounts(h);
+    w.ma.addMessage('INBOX', mail({ from: '거래처 <vendor@example.test>', subject: '예전 요청', date: AT - 20 * DAY, id: 'oldreq@x', text: '12월 20일까지 회신 부탁드립니다.' }), { date: AT - 20 * DAY });
+    assert.equal((await syncMail(h.db, h.store, w.A.id, { at: AT })).ok, true);
+    assert.equal(sugOf(listMail(h.db), '예전 요청'), null, '처음 동기화에 딸려 온 오래된 메일');
+    // 다음 날 도착 — 서버는 열흘 뒤에야 켜져 동기화한다
+    w.ma.addMessage('INBOX', mail({ from: '팀장 <boss@example.test>', subject: '꺼진 동안 온 요청', date: AT + DAY, id: 'late@x', text: '12월 20일까지 보고서 검토 부탁드립니다.' }), { date: AT + DAY });
+    assert.equal((await syncMail(h.db, h.store, w.A.id, { at: AT + 10 * DAY })).ok, true);
+    assert.equal(sugOf(listMail(h.db), '꺼진 동안 온 요청')?.due, '2026-12-20');
+    assert.equal(sugOf(listMail(h.db), '예전 요청'), null);
   } finally {
     h.done();
   }

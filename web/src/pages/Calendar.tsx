@@ -502,7 +502,6 @@ function TodayBrief() {
               {d.mail.items.map((m: Row, i: number) => (
                 <Text key={`m-${i}`} type="supporting" wordBreak="break-word" maxLines={1}>{`${m.from}: ${m.subject}`}</Text>
               ))}
-              {d.mail.total > d.mail.items.length && <Text type="supporting" color="secondary">{`외 ${d.mail.total - d.mail.items.length}통`}</Text>}
             </VStack>
           </Grid>
         </VStack>
