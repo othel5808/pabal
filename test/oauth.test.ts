@@ -264,8 +264,9 @@ test('갱신 거절(폐기 · 만료) → 로그인 필요 + 확인함 한 번. 
   const h = await setup();
   try {
     await loginVia(h);
-    // 일시적: 공급자 503
+    // 일시적: 공급자 503 (접근 토큰이 만료돼 갱신이 필요하다 — 다른 프로세스가 나눠 둔 접근 토큰도 거절된다)
     resetOAuthState();
+    h.op.expireAccess();
     h.op.failNext = { status: 503, times: 1 };
     const t1 = await syncConnection(h.db, h.store, h.conn.id);
     assert.equal(t1.ok, false);
@@ -883,6 +884,75 @@ test('다른 프로세스: 그 프로세스에서 코드를 교환하는 사이 
     assert.equal(h.row().status, 'ok');
   } finally {
     h.op.exchangeDelayMs = 0;
+    await other.stop();
+    await h.done();
+  }
+});
+
+test('제한 시간이 코드 교환 중에 지나면: 늦게 받은 토큰을 저장하지 않고(폐기 요청), 상태는 "제한 시간 지남", 기다리는 쪽도 깨어난다', async () => {
+  const h = await setup();
+  try {
+    h.op.exchangeDelayMs = 400;
+    const v = await startLogin(h.db, h.store, h.conn.id, 'test', { timeoutMs: 150 });
+    const back = await h.op.authorize(v.auth_url);
+    const waiting = waitLogin(v.id);
+    const pasted = pasteLogin(v.id, back).catch((e) => e);
+    while (loginStatus(v.id).status === 'waiting') await new Promise((r) => setTimeout(r, 5));
+    const w = await Promise.race([waiting, new Promise<null>((r) => setTimeout(() => r(null), 1000))]);
+    assert.ok(w, '교환 중에도 제한 시간이 지나면 기다리는 쪽이 깨어난다');
+    assert.equal(w!.status, 'expired');
+    const r = await pasted;
+    assert.ok(r instanceof Error, '제한 시간 뒤에 끝난 교환은 실패');
+    assert.equal(loginStatus(v.id).status, 'expired');
+    assert.equal(h.store.has(h.conn.id), false, '기한이 지난 로그인의 토큰은 저장하지 않는다');
+    assert.notEqual(h.row().status, 'ok');
+    for (let i = 0; i < 200 && !h.op.revoked.includes(h.op.lastRefresh!); i++) await new Promise((res) => setTimeout(res, 10));
+    assert.ok(h.op.revoked.includes(h.op.lastRefresh!), '버린 토큰은 폐기 요청');
+
+    // 계정 확인을 기다리는 동안 제한 시간이 지나도 끝난다(무기한 기다리지 않는다).
+    h.op.exchangeDelayMs = 0;
+    updateConnection(h.db, h.store, h.conn.id, { username: 'someone.else@example.invalid' }, 'test');
+    const c = await startLogin(h.db, h.store, h.conn.id, 'test', { timeoutMs: 200 });
+    const cv = await pasteLogin(c.id, await h.op.authorize(c.auth_url));
+    assert.equal(cv.status, 'confirm');
+    await new Promise((res) => setTimeout(res, 300));
+    assert.equal(loginStatus(c.id).status, 'expired');
+    await assert.rejects(confirmLogin(c.id, true), /확인할 로그인이 아닙니다/);
+    assert.equal(h.store.has(h.conn.id), false);
+  } finally {
+    h.op.exchangeDelayMs = 0;
+    await h.done();
+  }
+});
+
+test('다른 프로세스: 서버와 CLI가 동시에 갱신을 일으켜도 공급자에 가는 갱신은 한 번이고 같은 접근 토큰을 쓴다(회전돼도 로그인 필요가 되지 않는다)', async () => {
+  const secretsFile = join(tmp('oauth-xproc4'), 'secrets.json');
+  const h = await setup({ secretsFile });
+  const other = otherProcess(h.dir, secretsFile, h.op.endpoints());
+  try {
+    h.op.expiresIn = 5; // 받은 접근 토큰이 곧 만료 → 두 프로세스 모두 갱신이 필요하다
+    await loginVia(h);
+    h.op.expiresIn = 3600;
+    h.op.rotateRefresh = true;
+    h.op.refreshDelayMs = 200;
+    const before = h.op.counts.refresh;
+    const [mine, theirs] = await Promise.all([oauthTokens(h.db, h.store, h.row()).get(), other.call({ op: 'refresh', connId: h.conn.id })]);
+    assert.equal(theirs.ok, true, theirs.error);
+    assert.equal(h.op.counts.refresh, before + 1, '두 프로세스의 동시 갱신이 하나로 합쳐진다');
+    assert.equal(theirs.value, mine, '같은 접근 토큰');
+    assert.equal(h.store.get(h.conn.id), h.op.lastRefresh, '회전된 갱신 토큰이 보관소에');
+    assert.equal(h.row().status, 'ok');
+    // 새로 뜬 프로세스도 아직 쓸 수 있는 접근 토큰을 다시 갱신하지 않는다.
+    const again = await other.call({ op: 'refresh', connId: h.conn.id });
+    assert.equal(again.value, mine);
+    assert.equal(h.op.counts.refresh, before + 1);
+    // 로그아웃하면 다른 프로세스도 그 접근 토큰을 쓰지 않는다.
+    await logoutConnection(h.db, h.store, h.conn.id, 'test');
+    const after = await other.call({ op: 'refresh', connId: h.conn.id });
+    assert.equal(after.ok, false);
+    assert.match(after.error!, /로그인/);
+  } finally {
+    h.op.refreshDelayMs = 0;
     await other.stop();
     await h.done();
   }
