@@ -30,7 +30,7 @@ import {Pick, Time, type PickOption} from '../ui';
 import {InboxActions, Prose} from './Inbox';
 import {settingLine} from '../settingLine';
 import {PROCESS_NOTE} from '../chatSettings';
-import {NO_PROFILE_TEXT, createBody, createFailure, draftInput, draftView, newDraft, retryTarget, type CreateBody, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
+import {NO_PROFILE_TEXT, createBody, createFailure, draftInput, draftView, newDraft, retryTarget, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
 import {ADD_PROJECT, NO_PROJECT, handoverView, inputAction, profileOptions, projectOptions, resultText, settingsView, stripCarry, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SettingsState} from '../chatSettings';
 
 export const MODES: Record<string, {label: string; description: string}> = {
@@ -831,8 +831,9 @@ function DraftConversation({project}: {project: string | null}) {
   const [notice, setNotice] = useState<string | null>(null);
   const [noProfile, setNoProfile] = useState(false);
   const [sending, setSending] = useState(false);
-  // 대화를 만든 뒤 파일 · 메시지 보내기가 실패하면, 다시 보낼 때 설정이 그대로면 그 대화를 쓰고 바뀌었으면 지우고 새로 만든다(retryTarget).
-  const created = useRef<{id: string; body: CreateBody} | null>(null);
+  // 대화를 만든 뒤 파일 · 메시지 보내기가 실패하면, 다시 보낼 때 설정이 그대로면 그 대화를 쓰고 바뀌었으면 새로 만든다(retryTarget —
+  // 메시지 보내기를 시도한 적 없는 빈 대화만 지운다).
+  const created = useRef<CreatedSession | null>(null);
 
   const addFiles = (picked: File[]) => {
     if (picked.length === 0) return;
@@ -878,7 +879,7 @@ function DraftConversation({project}: {project: string | null}) {
   };
   const send = async (raw: string) => {
     if (sending) return;
-    const act = draftInput(raw, draft, ctx);
+    const act = draftInput(raw, draft, ctx, filesRef.current.length > 0);
     const keep = () => setTimeout(() => setText(raw), 0);
     if (act.kind === 'error') {
       keep();
@@ -905,10 +906,14 @@ function DraftConversation({project}: {project: string | null}) {
       if (target.kind === 'reuse') id = target.id;
       else {
         if (target.kind === 'replace') {
-          // 앞서 만든 대화는 첫 메시지가 들어가지 않은 빈 대화다. 지우지 못하면(그새 메시지가 들어가 돌고 있는 등) 새로 만들지 않고 멈춘다.
-          await api('DELETE', `/api/sessions/${target.id}`);
-          created.current = null;
+          // 앞서 만든 대화는 메시지 보내기를 한 번도 시도하지 않은 빈 대화다. 지우지 못하면 새로 만들지 않고 멈춘다
+          // (이미 없으면 — 앞서 지우고 응답만 잃었으면 — 지운 것으로 본다).
+          await api('DELETE', `/api/sessions/${target.id}`).catch(e => {
+            if ((e as {code?: string}).code !== 'not_found') throw e;
+          });
         }
+        // 메시지를 보냈을 수 있는 앞 대화(create)는 지우지 않고 목록에 남긴다.
+        created.current = null;
         const body = createBody(draft);
         try {
           id = (await api<Row>('POST', '/api/sessions', body)).id as string;
@@ -917,10 +922,12 @@ function DraftConversation({project}: {project: string | null}) {
           if (f.kind === 'no_profile') return setNoProfile(true);
           throw e;
         }
-        created.current = {id, body};
+        created.current = {id, body, messageSent: false};
       }
       const up: Uploaded[] = [];
       for (const f of filesRef.current) up.push(await uploadFile(id, f));
+      // 여기부터는 응답이 없어도 서버가 메시지를 받았을 수 있다 — 이 대화는 다시 지우지 않는다.
+      if (created.current?.id === id) created.current.messageSent = true;
       await api('POST', `/api/sessions/${id}/messages`, {text: msg, files: up.map(f => ({file: f.file, name: f.name}))});
       go(`chat/${id}`);
     } catch (e) {

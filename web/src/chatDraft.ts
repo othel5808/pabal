@@ -81,16 +81,25 @@ export function createBody(d: Draft): {project?: string; profile?: string; permi
 
 export type CreateBody = ReturnType<typeof createBody>;
 
+/** 첫 메시지 때 만든 대화. messageSent: 그 대화에 메시지 보내기를 한 번이라도 시도했다(응답이 없어도 서버가 받았을 수 있다). */
+export interface CreatedSession {
+  id: string;
+  body: CreateBody;
+  messageSent: boolean;
+}
+
 /**
- * 첫 메시지를 보낼 대화. 앞서 대화를 만든 뒤 파일 · 메시지 보내기가 실패했으면(created) — 그 뒤 설정을 바꾸지 않았으면 그 대화를 다시 쓰고,
- * 바꿨으면 그 빈 대화를 지우고 지금 설정으로 새로 만든다(화면에 보인 설정과 실제 대화가 어긋나지 않게).
+ * 첫 메시지를 보낼 대화. 앞서 대화를 만든 뒤 파일 · 메시지 보내기가 실패했으면(created) — 그 뒤 설정을 바꾸지 않았으면 그 대화를 다시 쓴다.
+ * 바꿨으면 지금 설정으로 새로 만든다(화면에 보인 설정과 실제 대화가 어긋나지 않게). 앞 대화는 메시지를 보낸 적이 없어 빈 것이 확실할 때만
+ * 지우고(replace), 메시지 보내기를 시도한 적이 있으면 서버가 받아 처리했을 수 있으므로 지우지 않고 남긴다(create).
  */
-export function retryTarget(created: {id: string; body: CreateBody} | null, d: Draft): {kind: 'create'} | {kind: 'reuse'; id: string} | {kind: 'replace'; id: string} {
+export function retryTarget(created: CreatedSession | null, d: Draft): {kind: 'create'} | {kind: 'reuse'; id: string} | {kind: 'replace'; id: string} {
   if (!created) return {kind: 'create'};
   const a = createBody(d);
   const b = created.body;
   const same = a.project === b.project && a.profile === b.profile && a.permission_mode === b.permission_mode;
-  return same ? {kind: 'reuse', id: created.id} : {kind: 'replace', id: created.id};
+  if (same) return {kind: 'reuse', id: created.id};
+  return created.messageSent ? {kind: 'create'} : {kind: 'replace', id: created.id};
 }
 
 /** 만들기 실패 → 화면 상태. no_profile이면 안내, 그 밖은 오류 한 줄. */
@@ -111,13 +120,17 @@ function find<T extends {id: string; name: string}>(list: T[], value: string): T
 }
 
 /**
- * 초안의 입력칸에 친 글 → 할 일. /project · /profile · /mode는 들고 있는 값을 바꾸고(서버에 아무것도 보내지 않는다), 메시지로 보내지 않는다.
+ * 초안의 입력칸에 친 글(hasFiles: 붙인 파일이 있다) → 할 일. /project · /profile · /mode는 들고 있는 값을 바꾸고(서버에 아무것도 보내지 않는다), 메시지로 보내지 않는다.
  * 아직 대화가 없으므로 /continue는 받지 않는다. 그 밖은 대화 화면의 입력칸(chatSettings.ts inputAction)과 같다.
  */
-export function draftInput(text: string, d: Draft, ctx: DraftContext): DraftAction {
-  if (!text.trim()) return {kind: 'none'};
-  const cmd = parseCommand(text);
+export function draftInput(text: string, d: Draft, ctx: DraftContext, hasFiles = false): DraftAction {
   const v = draftView(d, ctx);
+  if (!text.trim()) {
+    // 글 없이 파일만 보내는 것도 첫 메시지다 — 기본값을 읽을 때까지 기다린다.
+    if (!hasFiles) return {kind: 'none'};
+    return v.ready ? {kind: 'send', text: ''} : {kind: 'error', message: LOADING_SEND_TEXT};
+  }
+  const cmd = parseCommand(text);
   const profiles = chatProfiles(ctx.profiles);
   switch (cmd.type) {
     case 'text':

@@ -126,6 +126,13 @@ test('초안: 프로젝트를 바꾼 뒤 그 프로젝트의 기본값을 읽기
   assert.equal(w.profileValue, 'pf_c');
   assert.equal(w.mode, 'edit');
   assert.deepEqual(draftInput('안녕', d, shop), { kind: 'send', text: '안녕' });
+  // 글 없이 파일만 보내도 기본값을 읽을 때까지 기다린다. 파일도 글도 없으면 아무것도 하지 않는다.
+  const f = draftInput('', d, ctx, true);
+  assert.equal(f.kind, 'error');
+  assert.match((f as { message: string }).message, /읽는 중/);
+  assert.deepEqual(draftInput('  ', d, ctx), { kind: 'none' });
+  assert.deepEqual(draftInput('', d, shop, true), { kind: 'send', text: '' });
+  assert.deepEqual(draftInput('', d, shop), { kind: 'none' });
   // 프로필 · 승인 방식을 직접 골랐으면 기본값과 상관없으니 그 값을 보인다(보내기는 기본값을 읽을 때까지 기다린다 — 폴더 등이 그 프로젝트 것이어야 한다).
   const chosen = draftView({ project: 'prj_a', profile: 'pf_n', mode: 'auto' }, ctx);
   assert.equal(chosen.profileValue, 'pf_n');
@@ -139,10 +146,19 @@ test('초안: 프로젝트를 바꾼 뒤 그 프로젝트의 기본값을 읽기
 test('초안: 대화를 만든 뒤 파일 · 메시지 보내기가 실패하면, 설정이 그대로면 그 대화를 다시 쓰고 바뀌었으면 그 빈 대화를 지우고 새로 만든다', () => {
   const d = { project: 'prj_a', profile: null, mode: null };
   assert.deepEqual(retryTarget(null, d), { kind: 'create' });
-  const created = { id: 's_1', body: createBody(d) };
+  // 메시지를 아직 보내지 않았다(만들기 뒤 파일 올리기에서 실패) — 빈 대화가 확실하다.
+  const created = { id: 's_1', body: createBody(d), messageSent: false };
   assert.deepEqual(retryTarget(created, d), { kind: 'reuse', id: 's_1' });
   assert.deepEqual(retryTarget(created, { ...d }), { kind: 'reuse', id: 's_1' });
   for (const changed of [{ ...d, project: 'prj_b' }, { ...d, project: null }, { ...d, profile: 'pf_c' }, { ...d, mode: 'plan' }]) assert.deepEqual(retryTarget(created, changed), { kind: 'replace', id: 's_1' }, JSON.stringify(changed));
+});
+
+test('초안: 메시지 보내기를 한 번이라도 시도한 대화는 접수됐을 수 있으므로, 설정을 바꿔 다시 보내도 지우지 않고 남긴 채 새로 만든다', () => {
+  const d = { project: 'prj_a', profile: null, mode: null };
+  const tried = { id: 's_1', body: createBody(d), messageSent: true };
+  for (const changed of [{ ...d, project: 'prj_b' }, { ...d, profile: 'pf_c' }, { ...d, mode: 'plan' }]) assert.deepEqual(retryTarget(tried, changed), { kind: 'create' }, JSON.stringify(changed));
+  // 설정이 그대로면 그 대화에 다시 보낸다(지우지 않는다).
+  assert.deepEqual(retryTarget(tried, d), { kind: 'reuse', id: 's_1' });
 });
 
 // ───────────── 받는 쪽: 실제 서버 ─────────────
