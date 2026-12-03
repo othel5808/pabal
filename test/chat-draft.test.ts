@@ -8,7 +8,7 @@ import type { Row } from '../src/core/db.ts';
 import type { Db } from '../src/core/db.ts';
 import { addAccount, addProfile } from '../src/core/config.ts';
 import { createApp } from '../src/server/server.ts';
-import { NO_PROFILE_TEXT, createBody, createFailure, draftInput, draftView, newDraft, type DraftDefaults } from '../web/src/chatDraft.ts';
+import { NO_PROFILE_TEXT, createBody, createFailure, draftInput, draftView, newDraft, retryTarget, type DraftDefaults } from '../web/src/chatDraft.ts';
 
 const projects = [
   { id: 'prj_a', name: '가게', path: '/tmp/example/shop' },
@@ -101,6 +101,48 @@ test('초안: 대화에 쓸 프로필이 없으면(기본값에 프로필 없음
   assert.deepEqual(createFailure({ code: 'cross_site', message: '다른 곳에서 온 요청' }), { kind: 'error', message: '다른 곳에서 온 요청' });
   // 고른 프로필이 있으면 기본값에 프로필이 없어도(그럴 일은 드물다) 안내하지 않는다.
   assert.equal(draftView({ project: null, profile: 'pf_n', mode: null }, { ...ctx, defaults: { ...defaults, profile: null } }).noProfile, false);
+});
+
+test('초안: 프로젝트를 바꾼 뒤 그 프로젝트의 기본값을 읽기 전에는 앞 프로젝트의 프로필 · 승인 방식을 보이지 않고 보내지 않는다', () => {
+  // 기본값은 기본 작업 공간(프로젝트 없음)으로 읽은 것인데 초안은 가게로 바뀌었다 — 가게의 기본 프로필은 아직 모른다.
+  const d = newDraft('prj_a');
+  const v = draftView(d, ctx);
+  assert.equal(v.ready, false);
+  assert.notEqual(v.profileValue, 'pf_n');
+  assert.doesNotMatch(v.profileLabel, /기본 · native/);
+  assert.match(v.profileLabel, /읽는 중/);
+  assert.equal(v.mode, '');
+  assert.equal(v.folder, '/tmp/example/shop');
+  assert.equal(v.noProfile, false);
+  const a = draftInput('안녕', d, ctx);
+  assert.equal(a.kind, 'error');
+  assert.match((a as { message: string }).message, /읽는 중/);
+  // 명령은 기다리지 않는다(들고 있는 값만 바꾼다).
+  assert.equal(draftInput('/mode plan', d, ctx).kind, 'draft');
+  // 가게로 읽은 기본값이 오면 그것을 보이고 보낸다.
+  const shop = { ...ctx, defaults: { ...defaults, project: projects[0]!, cwd: '/tmp/example/shop', profile: { id: 'pf_c', name: '클로드', runner: 'claude', model: null }, permission_mode: 'edit' } };
+  const w = draftView(d, shop);
+  assert.equal(w.ready, true);
+  assert.equal(w.profileValue, 'pf_c');
+  assert.equal(w.mode, 'edit');
+  assert.deepEqual(draftInput('안녕', d, shop), { kind: 'send', text: '안녕' });
+  // 프로필 · 승인 방식을 직접 골랐으면 기본값과 상관없으니 그 값을 보인다(보내기는 기본값을 읽을 때까지 기다린다 — 폴더 등이 그 프로젝트 것이어야 한다).
+  const chosen = draftView({ project: 'prj_a', profile: 'pf_n', mode: 'auto' }, ctx);
+  assert.equal(chosen.profileValue, 'pf_n');
+  assert.equal(chosen.mode, 'auto');
+  // 프로젝트 없음으로 돌아왔는데 기본값이 아직 가게 것이면, 폴더도 아직 모른다.
+  const back = draftView(newDraft(), shop);
+  assert.equal(back.ready, false);
+  assert.doesNotMatch(back.folder, /shop/);
+});
+
+test('초안: 대화를 만든 뒤 파일 · 메시지 보내기가 실패하면, 설정이 그대로면 그 대화를 다시 쓰고 바뀌었으면 그 빈 대화를 지우고 새로 만든다', () => {
+  const d = { project: 'prj_a', profile: null, mode: null };
+  assert.deepEqual(retryTarget(null, d), { kind: 'create' });
+  const created = { id: 's_1', body: createBody(d) };
+  assert.deepEqual(retryTarget(created, d), { kind: 'reuse', id: 's_1' });
+  assert.deepEqual(retryTarget(created, { ...d }), { kind: 'reuse', id: 's_1' });
+  for (const changed of [{ ...d, project: 'prj_b' }, { ...d, project: null }, { ...d, profile: 'pf_c' }, { ...d, mode: 'plan' }]) assert.deepEqual(retryTarget(created, changed), { kind: 'replace', id: 's_1' }, JSON.stringify(changed));
 });
 
 // ───────────── 받는 쪽: 실제 서버 ─────────────

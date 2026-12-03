@@ -29,16 +29,20 @@ export interface ChatOptions {
   message?: string;
   /** 첫 메시지에 붙일 이미지 파일들. */
   images?: string[];
+  /** 터미널 대신 쓸 입출력(시험용). 주면 대화형으로 돈다. */
+  io?: { input: NodeJS.ReadableStream; output: NodeJS.WritableStream };
 }
 
 export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   ensureShims(db.home);
+  const out = o.io?.output ?? process.stdout;
+  const say = (s: string) => void out.write(`${s}\n`);
   // --resume이 없으면 대화를 바로 만들지 않고 초안(draft)으로 들고 있다가 첫 메시지 때 만든다 — 메시지 없이 끝내면 빈 대화가 남지 않는다.
   let session: Row | null = null;
   let draft: ChatDraft | null = null;
   if (o.resume) {
     session = getSession(db, o.resume);
-    if (o.mode) console.log(dim(modeChangeText(changePermissionMode(db, session.id, checkMode(o.mode), 'user:cli').applied, o.mode, session.permission_mode)));
+    if (o.mode) say(dim(modeChangeText(changePermissionMode(db, session.id, checkMode(o.mode), 'user:cli').applied, o.mode, session.permission_mode)));
     session = getSession(db, session.id);
   } else draft = startDraft(db, o);
   // 지금 보이는 값: 대화가 있으면 대화의 것, 아직 없으면 초안의 것.
@@ -54,21 +58,21 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   refresh();
   const view = () => (session ? { model: session.model, cwd: session.cwd, mode: session.permission_mode as string, id: session.id as string | null } : (() => { const v = draftSettings(db, draft!); return { model: v.profile.model, cwd: v.cwd, mode: v.mode, id: null }; })());
 
-  const interactive = Boolean(process.stdin.isTTY) && !o.message;
-  const rl = interactive ? createInterface({ input: process.stdin, output: process.stdout }) : null;
+  const interactive = Boolean(o.io) || (Boolean(process.stdin.isTTY) && !o.message);
+  const rl = interactive ? createInterface({ input: o.io?.input ?? process.stdin, output: out }) : null;
   let streaming = false;
   const endLine = () => {
-    if (streaming) process.stdout.write('\n');
+    if (streaming) out.write('\n');
     streaming = false;
   };
 
   const approve = rl
     ? async (_sid: string, req: { tool: string; summary: string; reason: string; detail?: string }): Promise<ApprovalChoice> => {
         endLine();
-        console.log(c('33', `\n승인 필요 — ${req.reason}`));
-        console.log(`  ${req.summary}`);
+        say(c('33', `\n승인 필요 — ${req.reason}`));
+        say(`  ${req.summary}`);
         // 일정 쓰기처럼 무엇이 어떻게 바뀌고 누구에게 알림이 가는지 자세한 내용이 있으면 함께 보인다.
-        if (req.detail) console.log(req.detail.split('\n').map((l) => `  ${l}`).join('\n'));
+        if (req.detail) say(req.detail.split('\n').map((l) => `  ${l}`).join('\n'));
         const a = (await rl.question(dim('  [y] 이번만 허용  [a] 이 세션에서 계속 허용  [n] 거부 › '))).trim().toLowerCase();
         return a === 'y' || a === 'yes' || a === 'ㅛ' ? 'allow' : a === 'a' ? 'allow_always' : 'deny';
       }
@@ -79,18 +83,18 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
     approve,
     onEvent: (_sid, ev) => {
       if (ev.type === 'text') {
-        process.stdout.write(ev.delta);
+        out.write(ev.delta);
         streaming = true;
       } else if (ev.type === 'tool_start') {
         endLine();
-        console.log(dim(`  ⏺ ${ev.summary}`));
+        say(dim(`  ⏺ ${ev.summary}`));
       } else if (ev.type === 'tool_end') {
         endLine();
         const first = ev.result.split('\n').filter(Boolean).slice(0, ev.is_error ? 3 : 1).join(' ⏎ ').slice(0, 160);
-        console.log(dim(`  ${ev.is_error ? c('31', '✗') : '✓'} ${first}`));
+        say(dim(`  ${ev.is_error ? c('31', '✗') : '✓'} ${first}`));
       } else if (ev.type === 'status') {
         endLine();
-        console.log(dim(`  … ${ev.text}`));
+        say(dim(`  … ${ev.text}`));
       }
     },
   });
@@ -99,8 +103,9 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   let stopCurrent: (() => void) | null = null;
   rl?.on('SIGINT', () => (stopCurrent ? stopCurrent() : rl.close()));
   rl?.on('close', () => {
-    console.log(dim(session ? `\n세션 ${session.id} — 이어 가려면: iris chat --resume ${session.id}` : '\n메시지를 보내지 않아 대화를 만들지 않았습니다.'));
-    process.exit(0);
+    say(dim(session ? `\n세션 ${session.id} — 이어 가려면: iris chat --resume ${session.id}` : '\n메시지를 보내지 않아 대화를 만들지 않았습니다.'));
+    // 시험용 입출력이면 프로세스를 끝내지 않는다(돌던 루프가 입력이 닫힌 것을 보고 빠져나온다).
+    if (!o.io) process.exit(0);
   });
 
   // 다음에 보낼 메시지에 붙일 파일(--image·--file 또는 /image·/file). 이미지는 모델이 직접 보고, 그 밖의 파일은 위치로 전달된다.
@@ -147,14 +152,14 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
       endLine();
       if (!r) {
         const t = db.get('SELECT status, error FROM turns WHERE id = ?', turn.id)!;
-        if (t.status === 'waiting') console.log(c('33', `${t.error}\n계정이 풀리면 \`iris serve\`가 이어서 처리합니다. 세션: ${sid}`));
-        else if (t.status === 'failed') console.log(c('31', `오류: ${t.error}`));
-        else if (t.status === 'running' || t.status === 'queued') console.log(dim('엔진(iris serve)이 이 요청을 처리하고 있습니다. `iris session show` 로 결과를 볼 수 있습니다.'));
-      } else if (r.stop === 'cancelled') console.log(dim(abort ? '(멈춤)' : '(중단됨)'));
-      else if (r.stop === 'budget') console.log(dim('(호출 한도에 도달해 정리하고 멈췄습니다. "이어서"라고 하면 계속합니다.)'));
-      else if (r.stop === 'denied') console.log(c('33', '(승인되지 않은 동작이 이어져 멈췄습니다. 어떻게 할지 알려 주세요.)'));
-      else if (r.stop === 'refusal') console.log(c('33', '(모델이 이 요청을 거절했습니다.)'));
-      else if (r.stop === 'max_tokens') console.log(c('33', '(출력 한도에서 응답이 잘렸습니다.)'));
+        if (t.status === 'waiting') say(c('33', `${t.error}\n계정이 풀리면 \`iris serve\`가 이어서 처리합니다. 세션: ${sid}`));
+        else if (t.status === 'failed') say(c('31', `오류: ${t.error}`));
+        else if (t.status === 'running' || t.status === 'queued') say(dim('엔진(iris serve)이 이 요청을 처리하고 있습니다. `iris session show` 로 결과를 볼 수 있습니다.'));
+      } else if (r.stop === 'cancelled') say(dim(abort ? '(멈춤)' : '(중단됨)'));
+      else if (r.stop === 'budget') say(dim('(호출 한도에 도달해 정리하고 멈췄습니다. "이어서"라고 하면 계속합니다.)'));
+      else if (r.stop === 'denied') say(c('33', '(승인되지 않은 동작이 이어져 멈췄습니다. 어떻게 할지 알려 주세요.)'));
+      else if (r.stop === 'refusal') say(c('33', '(모델이 이 요청을 거절했습니다.)'));
+      else if (r.stop === 'max_tokens') say(c('33', '(출력 한도에서 응답이 잘렸습니다.)'));
     } finally {
       clearInterval(watch);
       stopCurrent = null;
@@ -172,19 +177,23 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   }
 
   const head = view();
-  console.log(`${c('1', 'iris chat')}  ${profile.name} · ${head.model ?? `${cliRunner ?? 'native'} 기본 모델`}  ${dim(head.id ? `세션 ${head.id}` : '새 대화 — 첫 메시지를 보내면 만듭니다')}`);
-  console.log(dim(`작업 폴더 ${head.cwd}\n승인 방식: ${MODE_LABEL[head.mode]}   /project · /profile · /mode · /continue · /file <파일> · /compact · /help · /exit`));
+  say(`${c('1', 'iris chat')}  ${profile.name} · ${head.model ?? `${cliRunner ?? 'native'} 기본 모델`}  ${dim(head.id ? `세션 ${head.id}` : '새 대화 — 첫 메시지를 보내면 만듭니다')}`);
+  say(dim(`작업 폴더 ${head.cwd}\n승인 방식: ${MODE_LABEL[head.mode]}   /project · /profile · /mode · /continue · /file <파일> · /compact · /help · /exit`));
   const runnerNote = () => {
-    if (cliRunner === 'agy') console.log(dim('이 대화는 Antigravity CLI(agy)가 루프와 도구를 돌립니다(Google 구독 로그인 사용). 승인이 필요한 동작은 건별로 Iris에 물어 오므로 승인 방식(계획 · 묻기 · 수정 자동 · 자동)이 그대로 적용되고, 하네스 도구(할 일 목록 · 일 넘기기 등)도 붙습니다.'));
-    else if (cliRunner) console.log(dim(cliRunner === 'claude' ? '이 대화는 claude CLI가 루프와 도구를 돌립니다(구독 로그인 사용). 승인이 필요한 도구 호출은 Iris 확인함으로 옵니다 — 답하려면 다른 터미널에서 `iris inbox`, 또는 웹·Discord.' : '이 대화는 codex CLI가 루프와 도구를 돌립니다(구독 로그인 사용). Codex에는 승인을 넘겨받는 통로가 없어 승인 방식이 샌드박스로 번역됩니다: plan·ask → 읽기만, edit·auto → 작업 폴더 안 쓰기·실행.'));
+    if (cliRunner === 'agy') say(dim('이 대화는 Antigravity CLI(agy)가 루프와 도구를 돌립니다(Google 구독 로그인 사용). 승인이 필요한 동작은 건별로 Iris에 물어 오므로 승인 방식(계획 · 묻기 · 수정 자동 · 자동)이 그대로 적용되고, 하네스 도구(할 일 목록 · 일 넘기기 등)도 붙습니다.'));
+    else if (cliRunner) say(dim(cliRunner === 'claude' ? '이 대화는 claude CLI가 루프와 도구를 돌립니다(구독 로그인 사용). 승인이 필요한 도구 호출은 Iris 확인함으로 옵니다 — 답하려면 다른 터미널에서 `iris inbox`, 또는 웹·Discord.' : '이 대화는 codex CLI가 루프와 도구를 돌립니다(구독 로그인 사용). Codex에는 승인을 넘겨받는 통로가 없어 승인 방식이 샌드박스로 번역됩니다: plan·ask → 읽기만, edit·auto → 작업 폴더 안 쓰기·실행.'));
   };
   runnerNote();
   const prior = session ? allMessages(db, session.id).filter((m) => m.active && m.role === 'assistant').at(-1) : undefined;
-  if (prior) console.log(dim(`(이어 가는 세션 — 마지막 답: ${JSON.stringify(prior.content).slice(0, 120)}…)`));
+  if (prior) say(dim(`(이어 가는 세션 — 마지막 답: ${JSON.stringify(prior.content).slice(0, 120)}…)`));
+  // 입력이 닫히면(Ctrl+D) 기다리던 물음이 끝나지 않으므로 닫힘과 겨룬다.
+  const closed = new Promise<null>((res) => rl.once('close', () => res(null)));
   for (;;) {
     let line: string;
     try {
-      line = (await rl.question(c('36', '\n› '))).trim();
+      const got = await Promise.race([rl.question(c('36', '\n› ')), closed]);
+      if (got === null) break;
+      line = got.trim();
     } catch {
       break;
     }
@@ -194,7 +203,7 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
     if (cmd.type === 'local' && (cmd.name === 'image' || cmd.name === 'file')) {
       const f = cmd.arg.replace(/^['"]|['"]$/g, '');
       const names = [...pendingImages.map((a) => a.name), ...draftFiles.map((x) => basename(x))];
-      if (!f) console.log(names.length ? `붙일 파일 ${names.length}개: ${names.join(', ')}` : '쓰는 법: /file <파일> — 다음에 보내는 메시지에 붙습니다(이미지 · 오디오 · 영상 · 문서).');
+      if (!f) say(names.length ? `붙일 파일 ${names.length}개: ${names.join(', ')}` : '쓰는 법: /file <파일> — 다음에 보내는 메시지에 붙습니다(이미지 · 오디오 · 영상 · 문서).');
       else {
         try {
           const path = f.replace(/^~(?=\/)/, process.env.HOME ?? '~');
@@ -207,25 +216,25 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
             a = checkAttachable(path);
             draftFiles.push(path);
           }
-          console.log(dim(`붙였습니다: ${a.name} (${kindLabel(a.kind)}, ${fmtBytes(a.bytes)}) — 다음 메시지와 함께 갑니다.`));
+          say(dim(`붙였습니다: ${a.name} (${kindLabel(a.kind)}, ${fmtBytes(a.bytes)}) — 다음 메시지와 함께 갑니다.`));
         } catch (e) {
-          console.log(c('31', (e as Error).message));
+          say(c('31', (e as Error).message));
         }
       }
       continue;
     }
     if (cmd.type === 'local' && cmd.name === 'compact') {
       if (!session) {
-        console.log(dim('아직 대화가 없습니다. 첫 메시지를 보내면 대화를 만듭니다.'));
+        say(dim('아직 대화가 없습니다. 첫 메시지를 보내면 대화를 만듭니다.'));
         continue;
       }
       if (cliRunner) {
-        console.log(dim(`대화 요약은 ${cliRunner} CLI가 스스로 합니다.`));
+        say(dim(`대화 요약은 ${cliRunner} CLI가 스스로 합니다.`));
         continue;
       }
       const s = getSession(db, session.id);
       await compact({ db, call: routedCall(db, s.profile_id, { session_id: s.id, project_id: s.project_id }), signal: new AbortController().signal }, s.id, s.model, '사용자가 요청함');
-      console.log(dim('대화를 요약으로 줄였습니다(원문은 기록에 남아 있습니다).'));
+      say(dim('대화를 요약으로 줄였습니다(원문은 기록에 남아 있습니다).'));
       continue;
     }
     if (cmd.type !== 'text') {
@@ -233,23 +242,23 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
       if (!session) {
         // 첫 메시지 전: 들고 있는 값만 바꾼다(대화는 아직 없다).
         const r = draftCommand(db, draft!, cmd);
-        console.log(r.error ? c('31', r.text) : r.text);
+        say(r.error ? c('31', r.text) : r.text);
         draft = r.draft;
         refresh();
         if (before !== profile.runner) runnerNote();
         continue;
       }
       const r = chatCommand(db, session.id, cmd);
-      console.log(r.error ? c('31', r.text) : r.text);
+      say(r.error ? c('31', r.text) : r.text);
       if (r.session && r.session.id !== session.id) {
         // 이어 가기: 붙여 둔 파일은 옛 대화의 첨부라 새 대화로 가져가지 않는다.
-        if (pendingImages.length) console.log(dim(`붙여 둔 파일 ${pendingImages.length}개는 옛 대화에 남겨 두었습니다. 새 대화에 다시 /file 로 붙이세요.`));
+        if (pendingImages.length) say(dim(`붙여 둔 파일 ${pendingImages.length}개는 옛 대화에 남겨 두었습니다. 새 대화에 다시 /file 로 붙이세요.`));
         pendingImages = [];
         session = r.session;
       }
       refresh();
       const v = view();
-      if (r.session || before !== profile.runner) console.log(dim(`${profile.name} · ${v.model ?? profile.model ?? `${cliRunner} 기본 모델`} · 작업 폴더 ${v.cwd}  세션 ${v.id}`));
+      if (r.session || before !== profile.runner) say(dim(`${profile.name} · ${v.model ?? profile.model ?? `${cliRunner} 기본 모델`} · 작업 폴더 ${v.cwd}  세션 ${v.id}`));
       continue;
     }
     line = cmd.text;
@@ -257,7 +266,7 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
       await send(line);
     } catch (e) {
       endLine();
-      console.log(c('31', (e as Error).message));
+      say(c('31', (e as Error).message));
     }
   }
   closeMcp(db.home);

@@ -33,6 +33,11 @@ export const NO_PROFILE_TEXT = '대화에 쓸 수 있는 프로필이 없습니�
 export const newDraft = (project: string | null = null): Draft => ({project, profile: null, mode: null});
 
 export interface DraftView {
+  /**
+   * 들고 있는 기본값이 지금 초안의 프로젝트로 읽은 것이다. 프로젝트를 바꾼 직후 새 기본값이 오기 전에는 false —
+   * 그동안은 앞 프로젝트의 프로필 · 승인 방식을 보이지 않고, 첫 메시지도 보내지 않는다(보인 것과 만들어질 대화가 어긋나지 않게).
+   */
+  ready: boolean;
   /** 대화에 쓸 프로필이 없다 — 초안 자리에 안내를 보인다. */
   noProfile: boolean;
   projectValue: string;
@@ -40,30 +45,52 @@ export interface DraftView {
   folder: string;
   profileValue: string;
   profileLabel: string;
+  /** 승인 방식. 아직 모르면(기본값을 읽는 중) ''. */
   mode: string;
 }
 
-/** 설정 줄에 보일 것. 고른 값이 먼저, 없으면 서버 기본값. */
+export const LOADING_TEXT = '기본값을 읽는 중…';
+/** 기본값을 읽기 전에 보내려 했을 때의 안내. 기본값이 오면 화면이 이 안내를 거둔다. */
+export const LOADING_SEND_TEXT = '이 프로젝트의 기본값을 읽는 중입니다. 잠시 뒤 다시 보내세요.';
+
+/** 설정 줄에 보일 것. 고른 값이 먼저, 없으면 서버 기본값(그 프로젝트로 읽은 것일 때만). */
 export function draftView(d: Draft, ctx: DraftContext): DraftView {
-  const project = d.project ? (ctx.projects.find(p => p.id === d.project) ?? ctx.defaults.project ?? {id: d.project, name: d.project}) : null;
+  const ready = (ctx.defaults.project?.id ?? null) === d.project;
+  const project = d.project ? (ctx.projects.find(p => p.id === d.project) ?? (ready ? ctx.defaults.project : null) ?? {id: d.project, name: d.project}) : null;
   const chosen = d.profile ? (ctx.profiles.find(p => p.id === d.profile) ?? null) : null;
-  const profile = chosen ?? (d.profile ? null : ctx.defaults.profile);
+  const fallback = ready ? ctx.defaults.profile : null;
+  const profile = chosen ?? (d.profile ? null : fallback);
   return {
-    noProfile: !d.profile && !ctx.defaults.profile,
+    ready,
+    noProfile: ready && !d.profile && !ctx.defaults.profile,
     projectValue: project?.id ?? NO_PROJECT,
     projectLabel: projectLabel(project),
-    // 폴더는 서버가 그 프로젝트로 알려 준 것(프로젝트 경로 또는 기본 작업 공간).
-    folder: project?.path ?? ctx.defaults.cwd,
+    // 폴더는 프로젝트 경로, 프로젝트가 없으면 서버가 알려 준 기본 작업 공간.
+    folder: project?.path ?? (ready ? ctx.defaults.cwd : LOADING_TEXT),
     profileValue: profile?.id ?? d.profile ?? '',
-    profileLabel: profile ? profileLabel(profile) : (d.profile ?? '프로필 없음'),
+    profileLabel: profile ? profileLabel(profile) : d.profile ? d.profile : ready ? '프로필 없음' : LOADING_TEXT,
     // 승인 방식을 고르지 않았으면 고른 프로필(없으면 기본 프로필)의 것 — 서버도 본문에 없으면 그 프로필 것을 쓴다.
-    mode: d.mode ?? (chosen ? String(chosen.permission_mode ?? 'ask') : (ctx.defaults.permission_mode ?? 'ask')),
+    mode: d.mode ?? (chosen ? String(chosen.permission_mode ?? 'ask') : ready ? (ctx.defaults.permission_mode ?? 'ask') : ''),
   };
 }
 
 /** 첫 메시지 때 보낼 POST /api/sessions 본문. 고르지 않은 칸은 넣지 않는다. */
 export function createBody(d: Draft): {project?: string; profile?: string; permission_mode?: string} {
   return {...(d.project ? {project: d.project} : {}), ...(d.profile ? {profile: d.profile} : {}), ...(d.mode ? {permission_mode: d.mode} : {})};
+}
+
+export type CreateBody = ReturnType<typeof createBody>;
+
+/**
+ * 첫 메시지를 보낼 대화. 앞서 대화를 만든 뒤 파일 · 메시지 보내기가 실패했으면(created) — 그 뒤 설정을 바꾸지 않았으면 그 대화를 다시 쓰고,
+ * 바꿨으면 그 빈 대화를 지우고 지금 설정으로 새로 만든다(화면에 보인 설정과 실제 대화가 어긋나지 않게).
+ */
+export function retryTarget(created: {id: string; body: CreateBody} | null, d: Draft): {kind: 'create'} | {kind: 'reuse'; id: string} | {kind: 'replace'; id: string} {
+  if (!created) return {kind: 'create'};
+  const a = createBody(d);
+  const b = created.body;
+  const same = a.project === b.project && a.profile === b.profile && a.permission_mode === b.permission_mode;
+  return same ? {kind: 'reuse', id: created.id} : {kind: 'replace', id: created.id};
 }
 
 /** 만들기 실패 → 화면 상태. no_profile이면 안내, 그 밖은 오류 한 줄. */
@@ -94,6 +121,7 @@ export function draftInput(text: string, d: Draft, ctx: DraftContext): DraftActi
   const profiles = chatProfiles(ctx.profiles);
   switch (cmd.type) {
     case 'text':
+      if (!v.ready) return {kind: 'error', message: LOADING_SEND_TEXT};
       return {kind: 'send', text: cmd.text};
     case 'mode':
       if (!cmd.value) return {kind: 'info', message: `승인 방식: ${modeLabel(v.mode)}`};

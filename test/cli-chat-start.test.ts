@@ -5,13 +5,14 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { tmp, world, makeRepo } from './helpers.ts';
-import type { Db } from '../src/core/db.ts';
+import type { Db, Row } from '../src/core/db.ts';
 import { openDb } from '../src/core/db.ts';
 import { addAccount, addProfile, addProject } from '../src/core/config.ts';
 import { allMessages } from '../src/core/sessions.ts';
 import { parseCommand } from '../src/core/chat-commands.ts';
-import { createFromDraft, draftCommand, draftSettings, startDraft } from '../src/cli/chat.ts';
+import { chatCmd, createFromDraft, draftCommand, draftSettings, startDraft, type ChatOptions } from '../src/cli/chat.ts';
 
 const count = (db: Db): number => Number(db.get<{ n: number }>("SELECT count(*) AS n FROM sessions WHERE kind = 'chat'")!.n);
 
@@ -98,6 +99,101 @@ test('iris chat 초안: 대화에 쓸 프로필이 없으면 지금의 안내 �
     assert.equal(count(w.db), 0);
   } finally {
     w.cleanup();
+  }
+});
+
+// ───────────── 실제 대화형 입력 경로(chatCmd의 입력 줄 → 명령 · 메시지) ─────────────
+// 터미널 대신 이어 붙인 입출력으로 chatCmd를 그대로 돌린다. 줄은 하나씩, 프롬프트(›)가 다시 뜬 것을 본 뒤에 넣는다(시간으로 맞추지 않는다).
+
+function typing(db: Db, o: Omit<ChatOptions, 'io'> = {}) {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let out = '';
+  let waiters: (() => void)[] = [];
+  output.on('data', (d) => {
+    out += String(d);
+    const w = waiters;
+    waiters = [];
+    w.forEach((f) => f());
+  });
+  const prompts = () => out.split('› ').length - 1;
+  const until = (cond: () => boolean) => new Promise<void>((res) => {
+    const check = () => (cond() ? res() : waiters.push(check));
+    check();
+  });
+  const done = chatCmd(db, { ...o, io: { input, output } });
+  return {
+    done,
+    out: () => out,
+    /** 프롬프트가 뜬 뒤 한 줄을 넣고, 그 줄을 처리해 다음 프롬프트가 뜰 때까지 기다린다. */
+    line: async (text: string) => {
+      const n = prompts();
+      await until(() => prompts() >= Math.max(1, n));
+      const seen = prompts();
+      input.write(`${text}\n`);
+      await until(() => prompts() > seen);
+    },
+    /** 프롬프트에서 /exit. */
+    exit: async () => {
+      await until(() => prompts() >= 1);
+      input.write('/exit\n');
+      await done;
+    },
+    /** 입력을 닫는다(Ctrl+D). */
+    eof: async () => {
+      await until(() => prompts() >= 1);
+      input.end();
+      await done;
+    },
+  };
+}
+
+test('iris chat 대화형: 명령만 치고 /exit 하거나 입력을 닫으면 대화가 남지 않는다', async () => {
+  const h = setup();
+  try {
+    const before = count(h.db);
+    let t = typing(h.db);
+    for (const l of ['/project other', '/profile wide', '/mode plan', '/project', '/help']) await t.line(l);
+    await t.exit();
+    assert.match(t.out(), /새 대화 — 첫 메시지를 보내면 만듭니다/);
+    assert.match(t.out(), /메시지를 보내지 않아 대화를 만들지 않았습니다/);
+    assert.equal(count(h.db), before);
+    t = typing(h.db);
+    await t.line('/project other');
+    await t.eof();
+    assert.match(t.out(), /메시지를 보내지 않아 대화를 만들지 않았습니다/);
+    assert.equal(count(h.db), before);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('iris chat 대화형: /project 뒤 첫 메시지 → 그 프로젝트로 대화가 만들어지고 답이 온다. --mode는 초기 값으로 들고 간다', async () => {
+  const h = setup();
+  try {
+    const before = count(h.db);
+    const t = typing(h.db, { mode: 'plan' });
+    await t.line('/project other');
+    assert.match(t.out(), /프로젝트 → other/);
+    assert.equal(count(h.db), before);
+    await t.line('/profile wide');
+    await t.line('안녕');
+    assert.equal(count(h.db), before + 1);
+    const s = h.db.get<Row>("SELECT * FROM sessions WHERE kind = 'chat' ORDER BY rowid DESC LIMIT 1")!;
+    assert.equal(s.project_id, h.other.id);
+    assert.equal(s.cwd, h.other.path);
+    assert.equal(s.profile_id, h.wide.id);
+    assert.equal(s.permission_mode, 'plan');
+    assert.match(t.out(), /\(fake\) 알겠습니다\./);
+    // 만든 뒤의 /project는 그 대화의 설정을 바꾸는 쪽(첫 메시지 뒤라 막힌다)으로 간다 — 새 대화를 또 만들지 않는다.
+    await t.line('/project demo');
+    await t.exit();
+    assert.equal(count(h.db), before + 1);
+    assert.equal(h.db.get<Row>('SELECT project_id FROM sessions WHERE id = ?', s.id)!.project_id, h.other.id);
+    assert.match(t.out(), new RegExp(`세션 ${s.id} — 이어 가려면`));
+    assert.equal(allMessages(h.db, s.id).filter((m) => m.role === 'user').length, 1);
+  } finally {
+    h.cleanup();
   }
 });
 
