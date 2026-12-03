@@ -9,11 +9,16 @@
 // "보냈는지 모름"(maybeSent): 본문을 보내기 시작한 뒤(서버가 DATA에 354로 답한 뒤) 서버의 마지막 답 없이 끊기면, 서버가 받았을 수 있다.
 //  nodemailer의 오류만으로는 어느 단계에서 끊겼는지 알 수 없어(모두 ECONNECTION) 서버의 답 줄을 보는 기록기(logger)를 붙여 354를 봤는지 본다.
 //  기록기는 아무것도 남기지 않는다(줄을 저장하지 않는다). nodemailer는 AUTH 줄의 비밀값을 가린 뒤 넘긴다.
+// OAuth 계정(5b단계 — Google): 앱 비밀번호 대신 XOAUTH2로 로그인한다. nodemailer의 auth { type: 'OAuth2', user, provisionCallback }을 쓰고,
+//  접근 토큰은 oauth.ts가 준다(nodemailer가 스스로 토큰을 만들지 않는다). 서버가 토큰을 거절하면 nodemailer가 renew=true로 다시 묻고 → 한 번 갱신.
+//  토큰을 받는 데서 난 오류는 nodemailer가 모두 EAUTH로 싸므로, 그 종류(auth · transient)를 따로 들고 있다가 그대로 쓴다.
 // 가짜(fake) 계정: 실제로 보내지 않고 nodemailer로 원문을 만들어 가짜 메일 서버의 "보낸편지함"에 넣는다(화면 확인용).
 import nodemailer from 'nodemailer';
 import type { Db, Row } from '../core/db.ts';
 import { fakeMailPath, fakeMailServerFor } from './fake-imap.ts';
-import type { CalendarErrorKind } from './adapter.ts';
+import { toCalendarError, type CalendarErrorKind } from './adapter.ts';
+import type { SecretStore } from './secrets.ts';
+import { oauthTokens, providerOf } from './oauth.ts';
 
 export interface MailAddress {
   name?: string | null;
@@ -55,9 +60,9 @@ export class SendError extends Error {
   }
 }
 
-/** 보내는 쪽(시험에서 바꿔 끼울 수 있다). 기본은 nodemailer SMTP. */
+/** 보내는 쪽(시험에서 바꿔 끼울 수 있다). 기본은 nodemailer SMTP. store는 OAuth 계정의 접근 토큰을 갱신할 때 쓴다. */
 export interface MailSender {
-  send(db: Db, conn: Row, secret: string | null, mail: OutgoingMail): Promise<SendResult>;
+  send(db: Db, conn: Row, secret: string | null, mail: OutgoingMail, store?: SecretStore | null): Promise<SendResult>;
 }
 
 const one = (s: unknown) => String(s ?? '').replace(/[\r\n]+/g, ' ').trim();
@@ -111,15 +116,41 @@ const SECURE: Record<string, Row> = {
 
 /** 실제 SMTP(nodemailer). */
 export const smtpSender: MailSender = {
-  async send(db, conn, secret, mail) {
+  async send(db, conn, secret, mail, store) {
     if (conn.preset === 'fake') return fakeSend(db, conn, mail);
     if (!conn.smtp_host || !conn.smtp_port) throw new SendError('other', `이 계정에 SMTP(메일 보내기) 서버 설정이 없습니다. iris connect set "${conn.name}" --smtp <호스트>[:<포트>]`);
-    if (!secret) throw new SendError('auth', `이 계정에 비밀값(앱 비밀번호)이 없습니다. iris connect secret "${conn.name}"`);
+    const oauth = conn.auth === 'oauth';
+    if (oauth && !providerOf(conn)) throw new SendError('other', 'OAuth 로그인은 지금 Google(미리 설정 gmail) 계정만 됩니다. 이 서버는 앱 비밀번호로 연결하세요.');
+    if (!secret) throw new SendError('auth', oauth ? `로그인하지 않았습니다. iris connect login "${conn.name}"` : `이 계정에 비밀값(앱 비밀번호)이 없습니다. iris connect secret "${conn.name}"`);
     if (!conn.username) throw new SendError('auth', `이 계정에 아이디가 없습니다. iris connect set "${conn.name}" --user <아이디>`);
+    if (oauth && !store) throw new SendError('other', 'OAuth 계정의 접근 토큰을 받을 곳이 없습니다(내부 오류: 보관소 없이 보냈다).');
     const w = watcher();
+    let tokenErr: { kind: CalendarErrorKind; message: string } | null = null;
+    let auth: Row = { user: conn.username, pass: secret };
+    if (oauth) {
+      const tokens = oauthTokens(db, store!, conn);
+      let last: string | null = null;
+      auth = {
+        type: 'OAuth2',
+        user: conn.username,
+        provisionCallback: (_user: string, renew: boolean, cb: (err: Error | null, token?: string) => void) => {
+          (renew && last ? tokens.renew(last) : tokens.get()).then(
+            (t) => {
+              last = t;
+              cb(null, t);
+            },
+            (e) => {
+              const ce = toCalendarError(e);
+              tokenErr = { kind: ce.kind, message: ce.message };
+              cb(e instanceof Error ? e : new Error(String(e)));
+            },
+          );
+        },
+      };
+    }
     const transport = nodemailer.createTransport({
       host: conn.smtp_host, port: conn.smtp_port, ...(SECURE[conn.smtp_security] ?? SECURE.tls),
-      auth: { user: conn.username, pass: secret },
+      auth,
       connectionTimeout: 30_000, greetingTimeout: 30_000, socketTimeout: 120_000, dnsTimeout: 30_000,
       logger: w.logger as never, transactionLog: true, debug: false,
       disableFileAccess: true, disableUrlAccess: true,
@@ -131,7 +162,11 @@ export const smtpSender: MailSender = {
         : (Array.isArray(info.rejected) ? info.rejected : []).map((a: unknown) => ({ address: String(a), response: '' }));
       return { messageId: String(info.messageId ?? mail.messageId), accepted: (Array.isArray(info.accepted) ? info.accepted : []).map(String), rejected, response: one(info.response).slice(0, 300) };
     } catch (e) {
-      throw classifySmtpError(e, w.dataStarted());
+      const te = tokenErr as { kind: CalendarErrorKind; message: string } | null;
+      if (te) throw new SendError(te.kind, te.message);
+      const se = classifySmtpError(e, w.dataStarted());
+      if (oauth && se.kind === 'auth') throw new SendError('auth', 'SMTP 서버가 접근 토큰을 받지 않았습니다(XOAUTH2). 다시 로그인하세요(iris connect login).');
+      throw se;
     } finally {
       transport.close();
     }

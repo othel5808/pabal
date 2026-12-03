@@ -1,0 +1,712 @@
+// OAuth 로그인(5b단계): 로그인 방식이 OAuth인 연결 계정이 공급자(지금은 Google)에 로그인하고, 그 토큰으로 CalDAV · IMAP · SMTP에 붙는다.
+// Node 내장 fetch · node:crypto · node:http만 쓴다(패키지 없음). 출처: docs/research/connect-calendar-mail.md 1.1 · 1.3.
+//
+// 흐름(권한 부여 코드 + PKCE S256 + state):
+//  1) 시작: state · code_verifier를 만들고, 127.0.0.1의 빈 포트에 이 로그인 하나만 받는 수신기(루프백)를 연다. 로그인 주소를 돌려준다.
+//     범위는 그 계정이 켠 기능에 맞춰 처음에 한 번에 요청한다(설치형 앱은 범위를 나중에 더 받지 못한다 — 조사 문서 1.1).
+//  2) 돌아옴: ① 같은 컴퓨터의 브라우저면 루프백 수신기가 받는다. ② 다른 컴퓨터의 브라우저면 "연결할 수 없음"이 뜨므로,
+//     그 주소창의 주소 전체(또는 코드만)를 Iris에 붙여 넣는다(pasteLogin). 두 길 모두 같은 검증(state · 한 번만 · 제한 시간)을 거친다.
+//  3) 교환: 코드 → 토큰. 갱신 토큰은 보관소(키체인)에 연결 ID로, 접근 토큰은 이 프로세스의 메모리에만 둔다.
+//     로그인한 계정의 주소(id_token의 email)가 연결 계정의 아이디와 다르면 확인을 받는다(confirm). 아이디가 비어 있으면 그 주소로 채운다.
+// 진행 중인 로그인(주소 · state · PKCE 값 · 확인 전의 토큰)은 이 프로세스의 메모리(logins)에만 있다. DB · 이벤트 · 오류 글 · 돌려주는 값에
+// 코드 · 토큰 · client secret · code_verifier를 넣지 않는다(돌려주는 로그인 주소에는 state와 code_challenge가 들어간다 — 공개해도 되는 값이다).
+//
+// 토큰(oauthTokens): 접근 토큰은 만료 60초 전부터 미리 갱신한다. 서버가 401(또는 XOAUTH2 거절)을 주면 renew(낡은 토큰)로 한 번만 갱신한다.
+// 같은 계정의 갱신은 동시에 여러 요청이 일으켜도 한 번만 간다(inflight). 갱신이 거절되면(invalid_grant — 폐기 · 만료) 로그인 실패(auth)로,
+// 공급자에 닿지 못하거나 5xx · 429면 일시적(transient)으로 가른다 → 동기화의 기존 처리(calendar.ts · mail.ts onFailure)가 상태 · 확인함을 맡는다.
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { createHash, randomBytes } from 'node:crypto';
+import type { Db, Row } from '../core/db.ts';
+import { IrisError, now, parseJson } from '../core/util.ts';
+import { emit } from '../core/events.ts';
+import { CalendarError } from './adapter.ts';
+import { MAX_SECRET_BYTES, checkSecret, type SecretStore } from './secrets.ts';
+
+export type OAuthProvider = 'google';
+export const OAUTH_PROVIDERS: readonly OAuthProvider[] = ['google'];
+
+interface Endpoints {
+  authorize: string;
+  token: string;
+  revoke: string;
+}
+
+/** 출처: https://developers.google.com/identity/protocols/oauth2/native-app (조사 문서 1.1 "엔드포인트"). */
+const GOOGLE_ENDPOINTS: Endpoints = {
+  authorize: 'https://accounts.google.com/o/oauth2/v2/auth',
+  token: 'https://oauth2.googleapis.com/token',
+  revoke: 'https://oauth2.googleapis.com/revoke',
+};
+
+/**
+ * 요청하는 범위. 계획(2.2)은 REST가 아니라 표준 규약(CalDAV · IMAP · SMTP)으로 붙으므로, 조사 문서 1.4의 REST 범위(calendar.events.* · gmail.*)가 아니라
+ * 그 규약들의 출처 페이지가 요구하는 범위를 쓴다:
+ *  - calendar: Google CalDAV 안내(https://developers.google.com/workspace/calendar/caldav/v2/guide — 조사 문서 1.2 "참고: Google CalDAV"의 출처).
+ *  - mail: Gmail IMAP · SMTP 안내(https://developers.google.com/workspace/gmail/imap/imap-smtp — 조사 문서 1.3 "참고: Gmail IMAP · SMTP"의 출처).
+ *    nodemailer(10.6.3)의 XOAuth2 타입 정의도 Gmail 범위의 기본값을 'https://mail.google.com/'으로 적는다.
+ *  - openid · email: 로그인한 계정의 주소(id_token)를 받아 연결 계정의 아이디와 맞춰 보려고. OpenID Connect 표준 범위.
+ * 주의: 이 단계의 작업 환경에서는 위 출처 페이지를 열지 못했다(웹 읽기가 막힘). 값은 그 페이지들의 내용에 대한 기억이다 — 사용자가 처음 로그인할 때
+ * Google 동의 화면에 나오는 권한으로 확인한다(README "Google 로그인(OAuth) 준비" 참고). 바꿔야 하면 이 표 하나만 고치면 된다.
+ */
+export const GOOGLE_SCOPES = {
+  identity: ['openid', 'email'],
+  calendar: 'https://www.googleapis.com/auth/calendar',
+  mail: 'https://mail.google.com/',
+} as const;
+
+export interface ProviderInfo {
+  label: string;
+  /** 이 공급자로 로그인하는 연결 계정의 미리 설정. */
+  presets: string[];
+  /** 클라이언트 준비 절차(짧게). 자세한 것은 README. 출처: 조사 문서 1.5. */
+  steps: string[];
+}
+
+export const PROVIDERS: Record<OAuthProvider, ProviderInfo> = {
+  google: {
+    label: 'Google',
+    presets: ['gmail'],
+    steps: [
+      'Google Cloud 콘솔에서 프로젝트를 하나 만듭니다. 혼자 쓰면 사용자 유형(Audience)을 Personal로 고릅니다(심사 없음, 7일 만료 없음, 한 번 정하면 못 바꿈).',
+      'API 라이브러리에서 Google Calendar API(캘린더)와 Gmail API(메일)를 사용 설정합니다.',
+      'Google Auth Platform → Branding에서 앱 이름 · 지원 이메일 · Audience · 연락처를 넣습니다. External(테스트)을 골랐다면 Audience → Test users에 자기 계정을 넣습니다(이때는 7일마다 다시 로그인).',
+      'Clients → Create Client → 애플리케이션 유형 "Desktop app"(데스크톱 앱)으로 만듭니다.',
+      '만들어진 클라이언트 ID와 클라이언트 secret을 Iris에 넣습니다(secret은 가려서 입력, 키체인에만 저장).',
+    ],
+  },
+};
+
+export function providerLabel(p: OAuthProvider): string {
+  return PROVIDERS[p].label;
+}
+
+/** 연결 계정 → OAuth 공급자(미리 설정으로 정한다). 모르는 곳이면 null. */
+export function providerOf(conn: Row): OAuthProvider | null {
+  for (const p of OAUTH_PROVIDERS) if (PROVIDERS[p].presets.includes(String(conn.preset))) return p;
+  return null;
+}
+
+// ───────────────────────── 엔드포인트(시험에서 바꿔 끼움) ─────────────────────────
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const testEndpoints = new Map<OAuthProvider, Endpoints>();
+
+/** 시험(IRIS_TEST=1)에서만: 공급자의 주소를 이 컴퓨터 안의 가짜 서버로 바꾼다. null이면 되돌린다. */
+export function setOAuthEndpointsForTest(p: OAuthProvider, e: Endpoints | null): void {
+  if (process.env.IRIS_TEST !== '1') throw new IrisError('test_only', '시험(IRIS_TEST=1)에서만 OAuth 주소를 바꿀 수 있습니다.');
+  if (e) testEndpoints.set(p, e);
+  else testEndpoints.delete(p);
+}
+
+function endpointsOf(p: OAuthProvider): Endpoints {
+  if (process.env.IRIS_TEST !== '1') return GOOGLE_ENDPOINTS;
+  const base = process.env.IRIS_TEST_OAUTH_BASE;
+  const e = testEndpoints.get(p) ?? (base ? { authorize: `${base}/authorize`, token: `${base}/token`, revoke: `${base}/revoke` } : null);
+  if (!e || ![e.authorize, e.token, e.revoke].every((u) => LOOPBACK_HOSTS.has(new URL(u).hostname))) {
+    throw new CalendarError('other', '시험(IRIS_TEST=1) 중에는 이 컴퓨터 밖의 OAuth 서버에 접속하지 않습니다.');
+  }
+  return e;
+}
+
+// ───────────────────────── 클라이언트 설정 ─────────────────────────
+
+const CLIENTS_KEY = 'oauth_clients';
+const clientSecretKey = (p: OAuthProvider) => `oauth_client_${p}`;
+
+function checkProvider(p: unknown): OAuthProvider {
+  if (!OAUTH_PROVIDERS.includes(p as OAuthProvider)) throw new IrisError('bad_provider', `OAuth 공급자는 ${OAUTH_PROVIDERS.join(' | ')} 중 하나입니다: ${String(p)}`);
+  return p as OAuthProvider;
+}
+
+function readClients(db: Db): Record<string, { client_id?: string }> {
+  return parseJson(db.get<{ value: string }>('SELECT value FROM meta WHERE key = ?', CLIENTS_KEY)?.value, {});
+}
+
+function writeClients(db: Db, v: Record<string, { client_id?: string }>): void {
+  db.run('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', CLIENTS_KEY, JSON.stringify(v));
+}
+
+/** 클라이언트 설정 보기: ID와 secret이 있는지만(secret 값은 돌려주지 않는다). */
+export function getOAuthClient(db: Db, store: SecretStore, provider: OAuthProvider): Row {
+  const p = checkProvider(provider);
+  return { provider: p, label: PROVIDERS[p].label, client_id: readClients(db)[p]?.client_id ?? null, has_secret: store.has(clientSecretKey(p)), steps: PROVIDERS[p].steps };
+}
+
+export function listOAuthClients(db: Db, store: SecretStore): Row[] {
+  return OAUTH_PROVIDERS.map((p) => getOAuthClient(db, store, p));
+}
+
+function cleanClientId(raw: unknown): string {
+  const v = typeof raw === 'string' ? raw.trim() : '';
+  if (!v || v.length > 300 || !/^[\x21-\x7e]+$/.test(v)) throw new IrisError('bad_oauth_client', '클라이언트 ID는 공백 없는 영문 · 숫자 · 기호(300자까지)입니다. Google Cloud 콘솔의 Clients에서 복사해 넣으세요.');
+  return v;
+}
+
+/** 클라이언트 ID(설정)와 secret(보관소)을 넣는다. secret을 주지 않으면 있던 것을 그대로 둔다. */
+export function setOAuthClient(db: Db, store: SecretStore, provider: OAuthProvider, input: { client_id?: unknown; client_secret?: unknown }, actor: string): Row {
+  const p = checkProvider(provider);
+  const all = readClients(db);
+  const id = input.client_id === undefined ? all[p]?.client_id : cleanClientId(input.client_id);
+  if (!id) throw new IrisError('bad_oauth_client', '클라이언트 ID를 주세요.');
+  const secret = input.client_secret === undefined || input.client_secret === null || input.client_secret === '' ? null : checkSecret(input.client_secret);
+  if (secret) store.set(clientSecretKey(p), secret);
+  writeClients(db, { ...all, [p]: { client_id: id } });
+  forgetAllTokens();
+  emit(db, { type: 'connect.oauth_client_set', actor, message: `OAuth 클라이언트 설정: ${PROVIDERS[p].label}${secret ? ' (secret 넣음)' : ''}`, data: { provider: p } });
+  return getOAuthClient(db, store, p);
+}
+
+export function clearOAuthClient(db: Db, store: SecretStore, provider: OAuthProvider, actor: string): Row {
+  const p = checkProvider(provider);
+  const all = readClients(db);
+  delete all[p];
+  writeClients(db, all);
+  store.delete(clientSecretKey(p));
+  forgetAllTokens();
+  emit(db, { type: 'connect.oauth_client_cleared', actor, message: `OAuth 클라이언트 설정 지움: ${PROVIDERS[p].label}`, data: { provider: p } });
+  return getOAuthClient(db, store, p);
+}
+
+function clientOf(db: Db, store: SecretStore, p: OAuthProvider): { id: string; secret: string | null } | null {
+  const id = readClients(db)[p]?.client_id;
+  if (!id) return null;
+  return { id, secret: store.get(clientSecretKey(p)) };
+}
+
+const noClient = (p: OAuthProvider) => `OAuth 클라이언트가 설정되지 않았습니다(클라이언트 ID · secret): iris connect oauth-client ${p} 또는 연결 계정 화면의 "${PROVIDERS[p].label} OAuth 클라이언트".`;
+
+// ───────────────────────── 범위 ─────────────────────────
+
+export interface ScopeInfo {
+  scope: string;
+  why: string;
+}
+
+/** 이 계정이 켠 기능에 맞춘 범위(처음에 한 번에 요청한다). */
+export function oauthScopes(conn: Row): ScopeInfo[] {
+  const out: ScopeInfo[] = [
+    { scope: 'openid', why: '로그인한 계정을 확인하려고 — 다른 계정으로 잘못 로그인하는 일을 막습니다.' },
+    { scope: 'email', why: '로그인한 계정의 메일 주소를 받아 이 연결 계정의 아이디와 맞춰 보려고.' },
+  ];
+  if (conn.calendar) out.push({ scope: GOOGLE_SCOPES.calendar, why: '캘린더(CalDAV) 읽기 · 쓰기 — Google 캘린더의 CalDAV는 OAuth로만 됩니다. 에이전트의 쓰기는 연결 계정의 쓰기 권한(자동 · 승인 · 안 함)을 따릅니다.' });
+  if (conn.mail) out.push({ scope: GOOGLE_SCOPES.mail, why: '메일 읽기(IMAP) · 보내기(SMTP)를 XOAUTH2로 — Gmail의 IMAP · SMTP는 이 범위만 받습니다(메일 전체 권한). 보내기는 Iris 안에서 늘 승인을 거칩니다.' });
+  return out;
+}
+
+// ───────────────────────── 공급자에 보내는 요청 ─────────────────────────
+
+const TIMEOUT_MS = 30_000;
+
+interface TokenResponse {
+  access_token: string;
+  expires_in: number;
+  refresh_token: string | null;
+  id_token: string | null;
+}
+
+/** 공급자의 토큰 주소에 폼을 보낸다. 오류 글에 보낸 값(코드 · 토큰 · secret)을 넣지 않는다. */
+async function tokenRequest(p: OAuthProvider, form: Record<string, string>): Promise<TokenResponse> {
+  const ep = endpointsOf(p);
+  let res: Response;
+  try {
+    res = await fetch(ep.token, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, body: new URLSearchParams(form).toString(), signal: AbortSignal.timeout(TIMEOUT_MS) });
+  } catch (e) {
+    const name = (e as Error)?.name;
+    const code = (e as { cause?: { code?: string } })?.cause?.code;
+    throw new CalendarError('transient', `${PROVIDERS[p].label} 로그인 서버에 닿지 못했습니다(${name === 'TimeoutError' || name === 'AbortError' ? '시간 초과' : code ?? 'fetch failed'}).`);
+  }
+  const text = await res.text().catch(() => '');
+  const body = parseJson<Row>(text, {});
+  if (res.status >= 500 || res.status === 429 || res.status === 408) throw new CalendarError('transient', `${PROVIDERS[p].label} 로그인 서버가 잠시 응답하지 못했습니다(HTTP ${res.status}).`);
+  if (!res.ok) {
+    const err = typeof body.error === 'string' ? body.error.replace(/[^\w.-]/g, '').slice(0, 60) : `HTTP ${res.status}`;
+    const desc = typeof body.error_description === 'string' ? `: ${body.error_description.replace(/[\r\n]+/g, ' ').slice(0, 160)}` : '';
+    const e = new CalendarError(err === 'invalid_grant' ? 'auth' : 'other', `${PROVIDERS[p].label}가 거절했습니다(${err}${desc}).`);
+    (e as CalendarError & { oauthError?: string }).oauthError = err;
+    throw e;
+  }
+  if (typeof body.access_token !== 'string' || !body.access_token) throw new CalendarError('other', `${PROVIDERS[p].label}의 응답에 접근 토큰이 없습니다.`);
+  const exp = Number(body.expires_in);
+  return {
+    access_token: body.access_token,
+    expires_in: Number.isFinite(exp) && exp > 0 ? exp : 3600,
+    refresh_token: typeof body.refresh_token === 'string' && body.refresh_token ? body.refresh_token : null,
+    id_token: typeof body.id_token === 'string' ? body.id_token : null,
+  };
+}
+
+/** 토큰 폐기 요청. 됐으면 true. 실패해도 던지지 않고 까닭을 돌려준다. */
+async function revokeToken(p: OAuthProvider, token: string): Promise<{ ok: boolean; message: string }> {
+  try {
+    const ep = endpointsOf(p);
+    const res = await fetch(ep.revoke, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ token }).toString(), signal: AbortSignal.timeout(TIMEOUT_MS) });
+    await res.text().catch(() => '');
+    if (res.ok) return { ok: true, message: `${PROVIDERS[p].label}에 토큰 폐기를 요청했고 받아들여졌습니다.` };
+    return { ok: false, message: `${PROVIDERS[p].label}가 폐기 요청을 받지 않았습니다(HTTP ${res.status} — 이미 폐기됐거나 만료된 토큰일 수 있습니다).` };
+  } catch (e) {
+    if (e instanceof CalendarError) return { ok: false, message: e.message };
+    return { ok: false, message: `${PROVIDERS[p].label}에 닿지 못해 폐기를 요청하지 못했습니다. Google 계정의 보안 설정(타사 앱 접근)에서 직접 지울 수 있습니다.` };
+  }
+}
+
+/** id_token(JWT)의 email. 토큰 주소에서 TLS로 직접 받은 것이라 서명은 따로 검사하지 않는다(누가 로그인했는지 보여 주는 데만 쓴다). */
+function emailOf(idToken: string | null): string | null {
+  if (!idToken) return null;
+  const part = idToken.split('.')[1];
+  if (!part) return null;
+  const claims = parseJson<Row>(Buffer.from(part, 'base64url').toString('utf8'), {});
+  return typeof claims.email === 'string' && claims.email.includes('@') ? claims.email.trim().toLowerCase() : null;
+}
+
+/** 보관소에 넣을 수 있는 갱신 토큰인지. 못 넣으면 까닭(값은 넣지 않는다). */
+function refreshProblem(t: string): string | null {
+  if (t.length > MAX_SECRET_BYTES) return `받은 갱신 토큰이 보관소 한도(${MAX_SECRET_BYTES}자)보다 깁니다(${t.length}자). 잘라 넣으면 쓸 수 없으므로 저장하지 않았습니다. 이 문제를 알려 주세요.`;
+  if (!/^[\x21-\x7e]+$/.test(t)) return '받은 갱신 토큰에 보관소가 받지 않는 글자가 있어 저장하지 않았습니다.';
+  return null;
+}
+
+// ───────────────────────── 접근 토큰(메모리) ─────────────────────────
+
+/** 만료 이만큼 전부터는 미리 갱신한다. */
+const MARGIN_MS = 60_000;
+const cache = new Map<string, { token: string; expiresAt: number }>();
+const inflight = new Map<string, Promise<string>>();
+
+/** 접근 토큰 공급: 어댑터(CalDAV · IMAP · SMTP)가 쓴다. */
+export interface TokenSource {
+  /** 쓸 수 있는 접근 토큰(만료가 가까우면 갱신한다). */
+  get(): Promise<string>;
+  /** 서버가 이 토큰을 받지 않았다 → 갱신한다(다른 요청이 이미 갱신했으면 그것을 준다). */
+  renew(stale: string): Promise<string>;
+}
+
+function forgetTokens(connId: string): void {
+  cache.delete(connId);
+}
+
+function forgetAllTokens(): void {
+  cache.clear();
+}
+
+async function refreshNow(db: Db, store: SecretStore, conn: Row): Promise<string> {
+  const p = providerOf(conn);
+  if (!p) throw new CalendarError('other', 'OAuth 로그인은 지금 Google(미리 설정 gmail) 계정만 됩니다.');
+  const rt = store.get(conn.id);
+  if (!rt) throw new CalendarError('auth', `로그인하지 않았습니다(갱신 토큰 없음): iris connect login "${conn.name}"`);
+  const client = clientOf(db, store, p);
+  if (!client) throw new CalendarError('other', noClient(p));
+  const form: Record<string, string> = { grant_type: 'refresh_token', refresh_token: rt, client_id: client.id };
+  if (client.secret) form.client_secret = client.secret;
+  let r: TokenResponse;
+  try {
+    r = await tokenRequest(p, form);
+  } catch (e) {
+    if (e instanceof CalendarError && e.kind === 'auth') throw new CalendarError('auth', `토큰 갱신이 거절됐습니다(폐기됐거나 만료됨). 다시 로그인하세요: iris connect login "${conn.name}" — ${e.message}`);
+    throw e;
+  }
+  // 공급자가 새 갱신 토큰을 주면(회전) 바꿔 둔다. 넣지 못하면 예전 것을 그대로 두고 접근 토큰만 쓴다.
+  if (r.refresh_token && r.refresh_token !== rt && !refreshProblem(r.refresh_token)) store.set(conn.id, r.refresh_token);
+  cache.set(conn.id, { token: r.access_token, expiresAt: Date.now() + r.expires_in * 1000 });
+  return r.access_token;
+}
+
+/** 연결 계정의 접근 토큰 공급. 같은 계정의 갱신은 동시에 하나만 간다. */
+export function oauthTokens(db: Db, store: SecretStore, conn: Row): TokenSource {
+  const id = String(conn.id);
+  const refresh = (): Promise<string> => {
+    let pr = inflight.get(id);
+    if (!pr) {
+      pr = refreshNow(db, store, conn).finally(() => inflight.delete(id));
+      inflight.set(id, pr);
+    }
+    return pr;
+  };
+  const fresh = () => {
+    const c = cache.get(id);
+    return c && c.expiresAt - MARGIN_MS > Date.now() ? c.token : null;
+  };
+  return {
+    async get() {
+      return fresh() ?? refresh();
+    },
+    async renew(stale: string) {
+      if (inflight.has(id)) return refresh();
+      const c = fresh();
+      if (c && c !== stale) return c;
+      if (cache.get(id)?.token === stale) cache.delete(id);
+      return refresh();
+    },
+  };
+}
+
+// ───────────────────────── 로그인 ─────────────────────────
+
+export type LoginStatus = 'waiting' | 'exchanging' | 'confirm' | 'done' | 'failed' | 'expired' | 'cancelled';
+export const LOGIN_STATUS_KO: Record<LoginStatus, string> = {
+  waiting: '로그인을 기다리는 중',
+  exchanging: '토큰을 받는 중',
+  confirm: '계정 확인 필요',
+  done: '로그인 끝',
+  failed: '실패',
+  expired: '제한 시간 지남',
+  cancelled: '그만둠',
+};
+
+interface Held {
+  refresh: string;
+  access: string;
+  expiresIn: number;
+}
+
+interface Pending {
+  id: string;
+  db: Db;
+  store: SecretStore;
+  actor: string;
+  connectionId: string;
+  connectionName: string;
+  provider: OAuthProvider;
+  state: string;
+  verifier: string;
+  redirectUri: string;
+  authUrl: string;
+  scopes: ScopeInfo[];
+  expiresAt: number;
+  status: LoginStatus;
+  error: string | null;
+  accountEmail: string | null;
+  expectedEmail: string | null;
+  server: Server | null;
+  timer: NodeJS.Timeout | null;
+  held: Held | null;
+  waiters: (() => void)[];
+}
+
+export interface LoginView {
+  id: string;
+  connection_id: string;
+  connection_name: string;
+  provider: OAuthProvider;
+  provider_label: string;
+  status: LoginStatus;
+  status_ko: string;
+  auth_url: string;
+  redirect_uri: string;
+  scopes: ScopeInfo[];
+  expires_at: number;
+  error: string | null;
+  account_email: string | null;
+  expected_email: string | null;
+}
+
+const logins = new Map<string, Pending>();
+/** 끝난 로그인의 상태를 이만큼 더 보여 준다(화면이 결과를 읽게). */
+const KEEP_MS = 30 * 60_000;
+export const DEFAULT_LOGIN_TIMEOUT_MS = 10 * 60_000;
+
+function view(p: Pending): LoginView {
+  return {
+    id: p.id, connection_id: p.connectionId, connection_name: p.connectionName, provider: p.provider, provider_label: PROVIDERS[p.provider].label,
+    status: p.status, status_ko: LOGIN_STATUS_KO[p.status], auth_url: p.authUrl, redirect_uri: p.redirectUri, scopes: p.scopes,
+    expires_at: p.expiresAt, error: p.error, account_email: p.accountEmail, expected_email: p.expectedEmail,
+  };
+}
+
+function pendingOf(id: string): Pending {
+  const p = logins.get(String(id));
+  if (!p) throw new IrisError('not_found', `진행 중인 로그인이 없습니다(끝난 지 오래됐거나 Iris를 다시 켰습니다): ${id}. 로그인을 새로 시작하세요.`, 404);
+  return p;
+}
+
+function closeServer(p: Pending): void {
+  const s = p.server;
+  p.server = null;
+  if (!s) return;
+  s.close();
+  s.closeIdleConnections?.();
+}
+
+/** 상태를 끝으로 바꾸고, 기다리는 쪽을 깨우고, 수신기 · 타이머를 정리한다. */
+function finish(p: Pending, status: LoginStatus, error: string | null = null): void {
+  p.status = status;
+  p.error = error;
+  closeServer(p);
+  if (p.timer) clearTimeout(p.timer);
+  p.timer = null;
+  if (status !== 'confirm') {
+    p.held = null;
+    setTimeout(() => {
+      if (logins.get(p.id) === p) logins.delete(p.id);
+    }, KEEP_MS).unref();
+  }
+  wake(p);
+}
+
+function wake(p: Pending): void {
+  const w = p.waiters.splice(0);
+  for (const f of w) f();
+}
+
+function connOf(db: Db, ref: string): Row {
+  const r = db.get('SELECT * FROM connections WHERE id = ?', ref) ?? db.get('SELECT * FROM connections WHERE name = ?', String(ref).trim());
+  if (!r) throw new IrisError('not_found', `연결 계정을 찾을 수 없습니다: ${ref}`, 404);
+  return r;
+}
+
+const b64url = (b: Buffer) => b.toString('base64url');
+
+const PAGE = (title: string, body: string) =>
+  `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Iris — ${title}</title></head><body style="font-family:system-ui,sans-serif;max-width:36rem;margin:3rem auto;padding:0 1rem;line-height:1.6"><h1 style="font-size:1.25rem">${title}</h1><p>${body}</p></body></html>`;
+
+/**
+ * 로그인을 시작한다: 루프백 수신기를 열고 로그인 주소를 돌려준다. 같은 계정의 진행 중인 로그인은 그만둔다.
+ * timeoutMs(기본 10분)가 지나면 수신기를 닫고 "제한 시간 지남"이 된다.
+ */
+export async function startLogin(db: Db, store: SecretStore, ref: string, actor: string, opts: { timeoutMs?: number } = {}): Promise<LoginView> {
+  const conn = connOf(db, ref);
+  if (conn.auth !== 'oauth') throw new IrisError('not_oauth', `이 계정의 로그인 방식은 앱 비밀번호입니다. OAuth로 바꾸려면: iris connect set "${conn.name}" --auth oauth`);
+  const provider = providerOf(conn);
+  if (!provider) throw new IrisError('oauth_unsupported', 'OAuth 로그인은 지금 Google(미리 설정 gmail) 계정만 됩니다.');
+  const client = clientOf(db, store, provider);
+  if (!client) throw new IrisError('oauth_no_client', noClient(provider));
+  if (!client.secret) throw new IrisError('oauth_no_client', `OAuth 클라이언트 secret이 없습니다: iris connect oauth-client ${provider}`);
+  let ep: Endpoints;
+  try {
+    ep = endpointsOf(provider);
+  } catch (e) {
+    throw new IrisError('oauth_unavailable', (e as Error).message);
+  }
+  for (const old of logins.values()) if (old.connectionId === conn.id && ['waiting', 'confirm'].includes(old.status)) await cancelPending(old, '같은 계정의 로그인을 새로 시작해 그만뒀습니다.');
+
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_LOGIN_TIMEOUT_MS;
+  const state = b64url(randomBytes(24));
+  const verifier = b64url(randomBytes(48));
+  const challenge = b64url(createHash('sha256').update(verifier).digest());
+  const scopes = oauthScopes(conn);
+  const id = `ol_${randomBytes(9).toString('hex')}`;
+  const p: Pending = {
+    id, db, store, actor, connectionId: conn.id, connectionName: conn.name, provider, state, verifier, redirectUri: '', authUrl: '', scopes,
+    expiresAt: now() + timeoutMs, status: 'waiting', error: null, accountEmail: null, expectedEmail: String(conn.username ?? '').trim().toLowerCase() || null,
+    server: null, timer: null, held: null, waiters: [],
+  };
+  // 루프백 수신기: 127.0.0.1의 빈 포트. 이 로그인의 응답 하나만 받는다(state가 다르면 버리고 계속 기다린다).
+  const server = createServer((req, res) => {
+    const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const q = u.searchParams;
+    const send = (status: number, title: string, body: string) => {
+      // connection: close — 한 번 받고 닫는 수신기라 연결을 남겨 두지 않는다.
+      res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', connection: 'close' });
+      res.end(PAGE(title, body));
+    };
+    if (req.method !== 'GET' || (!q.has('code') && !q.has('error'))) return send(404, '찾을 수 없음', '이 주소는 Iris 로그인의 돌아오는 주소입니다.');
+    if (q.get('state') !== p.state) return send(400, '맞지 않는 응답', '이 로그인과 맞지 않는 응답이라 버렸습니다(state가 다름). Iris에서 연 로그인 주소로 다시 로그인하세요.');
+    if (p.status !== 'waiting') return send(409, '이미 끝난 로그인', '이 로그인은 이미 끝났습니다. 이 창을 닫으세요.');
+    receive(p, { code: q.get('code'), error: q.get('error'), state: q.get('state') }).then(
+      (v) => send(200, v.status === 'confirm' ? '계정 확인이 필요합니다' : '로그인 정보를 받았습니다', v.status === 'confirm' ? 'Iris로 돌아가 로그인한 계정이 맞는지 확인해 주세요. 이 창은 닫아도 됩니다.' : '이 창을 닫고 Iris로 돌아가세요.'),
+      (e) => send(400, '로그인 실패', `Iris로 돌아가 다시 시작하세요. (${String((e as Error).message).replace(/[<>&]/g, '')})`),
+    );
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  server.unref();
+  p.server = server;
+  p.redirectUri = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const params = new URLSearchParams({
+    client_id: client.id,
+    redirect_uri: p.redirectUri,
+    response_type: 'code',
+    scope: scopes.map((s) => s.scope).join(' '),
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    state,
+    // 갱신 토큰을 확실히 받으려는 관행(조사 문서 1.1: 설치형 앱은 늘 받는다고 하나, 다시 동의할 때를 위해 붙인다 — 기억, 미확인).
+    access_type: 'offline',
+    prompt: 'consent',
+  });
+  if (p.expectedEmail) params.set('login_hint', p.expectedEmail);
+  p.authUrl = `${ep.authorize}?${params.toString()}`;
+  p.timer = setTimeout(() => {
+    if (['waiting', 'confirm'].includes(p.status)) void expire(p);
+  }, timeoutMs);
+  p.timer.unref();
+  logins.set(id, p);
+  emit(db, { type: 'connect.oauth_login_started', actor, message: `OAuth 로그인 시작: ${conn.name} (${PROVIDERS[provider].label})`, data: { connection_id: conn.id } });
+  return view(p);
+}
+
+async function expire(p: Pending): Promise<void> {
+  const held = p.held;
+  finish(p, 'expired', '로그인 제한 시간이 지났습니다. 다시 시작하세요.');
+  if (held) await revokeToken(p.provider, held.refresh);
+}
+
+async function cancelPending(p: Pending, why: string): Promise<void> {
+  const held = p.held;
+  finish(p, 'cancelled', why);
+  if (held) await revokeToken(p.provider, held.refresh);
+}
+
+/** 붙여 넣은 글(돌아온 주소 전체, "?code=…&state=…", 또는 코드만) → 매개변수. */
+function parsePaste(text: unknown): { code: string | null; error: string | null; state: string | null | undefined } {
+  const t = String(text ?? '').trim();
+  if (!t) throw new IrisError('oauth_paste', '붙여 넣은 글이 비어 있습니다. 브라우저 주소창의 주소 전체를 복사해 넣으세요.');
+  if (t.length > 8000) throw new IrisError('oauth_paste', '붙여 넣은 글이 너무 깁니다.');
+  let q: URLSearchParams | null = null;
+  if (/^https?:\/\//i.test(t)) {
+    try {
+      q = new URL(t).searchParams;
+    } catch {
+      throw new IrisError('oauth_paste', '주소를 읽을 수 없습니다. 주소창의 주소 전체를 그대로 복사해 넣으세요.');
+    }
+  } else if (/(^|[?&])(code|error)=/.test(t)) q = new URLSearchParams(t.slice(t.indexOf('?') + 1));
+  if (q) {
+    if (!q.has('code') && !q.has('error')) throw new IrisError('oauth_paste', '주소에 코드(code=)가 없습니다. 로그인을 마친 뒤 "연결할 수 없음" 화면의 주소창 주소를 넣으세요.');
+    return { code: q.get('code'), error: q.get('error'), state: q.get('state') };
+  }
+  if (/\s/.test(t) || !/^[\x21-\x7e]+$/.test(t)) throw new IrisError('oauth_paste', '코드로 볼 수 없는 글입니다. 주소창의 주소 전체를 넣으세요.');
+  return { code: t, error: null, state: undefined };
+}
+
+/** 돌아온 응답 하나를 받아 검증하고 교환한다(루프백 · 붙여넣기 공통). */
+async function receive(p: Pending, q: { code: string | null; error: string | null; state: string | null | undefined }): Promise<LoginView> {
+  if (p.status === 'expired') throw new IrisError('oauth_expired', '로그인 제한 시간이 지났습니다. 로그인을 다시 시작하세요.', 409);
+  if (p.status !== 'waiting') throw new IrisError('oauth_finished', `이미 끝난 로그인입니다(${LOGIN_STATUS_KO[p.status]}). 같은 코드는 한 번만 쓸 수 있습니다. 다시 하려면 로그인을 새로 시작하세요.`, 409);
+  // 코드만 넣었으면(state 없음) state는 볼 수 없다 — 그 코드는 이 로그인의 code_verifier로만 바꿀 수 있다(PKCE).
+  if (q.state !== undefined && q.state !== p.state) throw new IrisError('oauth_state', '이 로그인과 맞지 않는 주소입니다(state가 다름 — 다른 로그인의 주소이거나 주소가 바뀌었습니다). 이번에 연 로그인 주소로 로그인한 뒤 돌아온 주소를 넣으세요.');
+  if (q.error) {
+    const err = q.error.replace(/[^\w.-]/g, '').slice(0, 60);
+    finish(p, 'failed', err === 'access_denied' ? '로그인 화면에서 동의하지 않았습니다(access_denied).' : `${PROVIDERS[p.provider].label}가 로그인을 거절했습니다(${err}).`);
+    throw new IrisError('oauth_denied', p.error!);
+  }
+  if (!q.code) throw new IrisError('oauth_paste', '코드가 없습니다.');
+  p.status = 'exchanging';
+  closeServer(p);
+  wake(p);
+  try {
+    const client = clientOf(p.db, p.store, p.provider);
+    if (!client) throw new CalendarError('other', noClient(p.provider));
+    const form: Record<string, string> = { grant_type: 'authorization_code', code: q.code, code_verifier: p.verifier, redirect_uri: p.redirectUri, client_id: client.id };
+    if (client.secret) form.client_secret = client.secret;
+    const r = await tokenRequest(p.provider, form);
+    if (!r.refresh_token) throw new CalendarError('other', `${PROVIDERS[p.provider].label}가 갱신 토큰을 주지 않았습니다. Google 계정의 "타사 앱 접근"에서 이 앱을 지운 뒤 다시 로그인하세요.`);
+    const problem = refreshProblem(r.refresh_token);
+    if (problem) {
+      await revokeToken(p.provider, r.refresh_token);
+      throw new CalendarError('other', problem);
+    }
+    p.held = { refresh: r.refresh_token, access: r.access_token, expiresIn: r.expires_in };
+    p.accountEmail = emailOf(r.id_token);
+    const conn = connOf(p.db, p.connectionId);
+    const expected = String(conn.username ?? '').trim().toLowerCase() || null;
+    p.expectedEmail = expected;
+    if (expected && p.accountEmail !== expected) {
+      // 다른 계정으로 로그인했을 수 있다 → 사용자에게 확인을 받는다(그때까지 저장하지 않는다).
+      p.status = 'confirm';
+      p.error = p.accountEmail
+        ? `로그인한 계정(${p.accountEmail})이 이 연결 계정의 아이디(${expected})와 다릅니다. 이 계정으로 계속할지 정하세요.`
+        : `로그인한 계정의 주소를 확인하지 못했습니다(이 연결 계정의 아이디: ${expected}). 맞는 계정으로 로그인했는지 정하세요.`;
+      wake(p);
+      return view(p);
+    }
+    save(p);
+    return view(p);
+  } catch (e) {
+    if ((p.status as LoginStatus) === 'failed') throw e;
+    const msg = e instanceof CalendarError || e instanceof IrisError ? e.message : `토큰을 받지 못했습니다: ${String((e as Error)?.message ?? e).slice(0, 200)}`;
+    finish(p, 'failed', `로그인 실패: ${msg}`);
+    throw new IrisError('oauth_failed', p.error!, 400);
+  }
+}
+
+/** 받은 토큰을 저장한다: 갱신 토큰은 보관소에, 접근 토큰은 메모리에. 계정 상태는 정상으로. */
+function save(p: Pending): void {
+  const h = p.held!;
+  const db = p.db;
+  const conn = connOf(db, p.connectionId);
+  try {
+    p.store.set(conn.id, h.refresh);
+  } catch (e) {
+    void revokeToken(p.provider, h.refresh);
+    finish(p, 'failed', `로그인 실패: 갱신 토큰을 보관소에 넣지 못했습니다 — ${(e as Error).message}`);
+    throw new IrisError('oauth_failed', p.error!, 500);
+  }
+  cache.set(conn.id, { token: h.access, expiresAt: Date.now() + h.expiresIn * 1000 });
+  const at = now();
+  const fill = !String(conn.username ?? '').trim() && p.accountEmail ? p.accountEmail : null;
+  // 새로 로그인했으면 새 실패 묶음이다(accounts.ts setConnectionSecret과 같다): 알림 표시 · 일시적 오류의 대기를 되돌린다.
+  db.run(
+    `UPDATE connections SET status = ?, username = COALESCE(?, username), login_notified = 0, sync_failures = 0, sync_next_at = NULL, mail_login_notified = 0, mail_sync_failures = 0, mail_sync_next_at = NULL, updated_at = ? WHERE id = ?`,
+    conn.status === 'disabled' ? 'disabled' : 'ok', fill, at, conn.id,
+  );
+  emit(db, { type: 'connect.oauth_login', actor: p.actor, message: `OAuth 로그인 됨: ${conn.name} (${PROVIDERS[p.provider].label})`, data: { connection_id: conn.id } });
+  finish(p, 'done');
+}
+
+/** 진행 중인 로그인의 상태. */
+export function loginStatus(id: string): LoginView {
+  return view(pendingOf(id));
+}
+
+/** 다른 컴퓨터의 브라우저에서 로그인했을 때: 주소창의 주소 전체(또는 코드만)를 넣는다. */
+export async function pasteLogin(id: string, text: unknown): Promise<LoginView> {
+  const p = pendingOf(id);
+  if (p.status === 'expired') throw new IrisError('oauth_expired', '로그인 제한 시간이 지났습니다. 로그인을 다시 시작하세요.', 409);
+  return receive(p, parsePaste(text));
+}
+
+/** 로그인한 계정이 아이디와 다를 때: accept면 그대로 저장, 아니면 버리고 공급자에 폐기 요청. */
+export async function confirmLogin(id: string, accept: boolean): Promise<LoginView> {
+  const p = pendingOf(id);
+  if (p.status !== 'confirm' || !p.held) throw new IrisError('oauth_finished', `확인할 로그인이 아닙니다(${LOGIN_STATUS_KO[p.status]}).`, 409);
+  if (accept) save(p);
+  else await cancelPending(p, '다른 계정이라 저장하지 않았습니다. 맞는 계정으로 다시 로그인하세요.');
+  return view(p);
+}
+
+export async function cancelLogin(id: string): Promise<LoginView> {
+  const p = pendingOf(id);
+  if (['waiting', 'confirm'].includes(p.status)) await cancelPending(p, '로그인을 그만뒀습니다.');
+  return view(p);
+}
+
+/** 상태가 기다림(waiting · exchanging)을 벗어날 때까지 기다린다. */
+export function waitLogin(id: string): Promise<LoginView> {
+  const p = pendingOf(id);
+  return new Promise((resolve) => {
+    const check = () => {
+      if (p.status === 'waiting' || p.status === 'exchanging') p.waiters.push(check);
+      else resolve(view(p));
+    };
+    check();
+  });
+}
+
+/** 로그아웃: 공급자에 폐기를 요청하고(실패해도) 보관소에서 지운다. 계정은 "로그인 필요". */
+export async function logoutConnection(db: Db, store: SecretStore, ref: string, actor: string): Promise<{ revoked: boolean; message: string; connection_id: string; status: string }> {
+  const conn = connOf(db, ref);
+  if (conn.auth !== 'oauth') throw new IrisError('not_oauth', `OAuth 계정이 아닙니다. 앱 비밀번호를 지우려면: iris connect secret "${conn.name}" --clear`);
+  const p = providerOf(conn);
+  for (const l of logins.values()) if (l.connectionId === conn.id && ['waiting', 'confirm'].includes(l.status)) await cancelPending(l, '로그아웃해 그만뒀습니다.');
+  const rt = store.get(conn.id);
+  const r = rt && p ? await revokeToken(p, rt) : { ok: false, message: '로그인돼 있지 않았습니다(갱신 토큰 없음).' };
+  store.delete(conn.id);
+  forgetTokens(conn.id);
+  const status = conn.status === 'disabled' ? 'disabled' : 'login_required';
+  db.run('UPDATE connections SET status = ?, updated_at = ? WHERE id = ?', status, now(), conn.id);
+  emit(db, { type: 'connect.oauth_logout', actor, message: `OAuth 로그아웃: ${conn.name}${r.ok ? ' (공급자에 폐기 요청됨)' : ''}`, data: { connection_id: conn.id, revoked: r.ok } });
+  return { revoked: r.ok, message: r.message, connection_id: conn.id, status };
+}
+
+/** 시험용: 메모리 상태(접근 토큰 · 진행 중인 로그인)를 비운다. */
+export function resetOAuthState(): void {
+  cache.clear();
+  inflight.clear();
+  for (const p of logins.values()) {
+    closeServer(p);
+    if (p.timer) clearTimeout(p.timer);
+  }
+  logins.clear();
+}

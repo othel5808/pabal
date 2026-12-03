@@ -313,17 +313,17 @@ test('가짜 CalDAV 서버 둘 × 계정 둘을 붙이면 4단계의 조회로 �
   }
 });
 
-test('로그인 방식 · 미리 설정: OAuth 계정은 "아직 지원하지 않음(5b단계)"으로 접속 없이 실패, 아이디가 없으면 알려 준다, Naver 주소 · 시험 중 바깥 주소 막기', async () => {
+test('로그인 방식 · 미리 설정: 공급자를 모르는 OAuth 계정(직접 입력)은 접속 없이 실패(OAuth는 Google만), 아이디가 없으면 알려 준다, Naver 주소 · 시험 중 바깥 주소 막기', async () => {
   const h = home();
   const { s } = await server();
   try {
     const o = addConnection(h.db, h.store, { name: 'oauth 계정', preset: 'custom', username: USER, mail: false, auth: 'oauth', caldav_host: '127.0.0.1', caldav_port: s.port, caldav_security: 'none' }, 'test');
-    setConnectionSecret(h.db, h.store, o.id, PASS, 'test');
+    assert.throws(() => setConnectionSecret(h.db, h.store, o.id, PASS, 'test'), /iris connect login/, 'OAuth 계정에는 비밀값을 손으로 넣지 않는다(5b단계)');
     s.requests.length = 0;
     const r = await syncConnection(h.db, h.store, o.id);
     assert.equal(r.ok, false);
     assert.match(r.error!.message, /OAuth/);
-    assert.match(r.error!.message, /5b/);
+    assert.match(r.error!.message, /Google/);
     assert.equal(s.requests.length, 0, '접속하지 않는다');
     assert.equal(defaultAdapters(h.db).supports(h.db.get('SELECT * FROM connections WHERE id = ?', o.id)!), false, '주기 동기화는 OAuth 계정을 건너뛴다');
 

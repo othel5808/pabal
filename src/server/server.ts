@@ -19,6 +19,7 @@ import { setCalendarWriteRuntime } from '../connect/agent-calendar.ts';
 import * as ml from '../connect/mail.ts';
 import { setMailRuntime } from '../connect/agent-mail.ts';
 import * as md from '../connect/mail-drafts.ts';
+import * as oa from '../connect/oauth.ts';
 import { defaultSecretStore, type SecretStore } from '../connect/secrets.ts';
 import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
 import { diffText, diffStat, revParse } from '../engine/git.ts';
@@ -364,6 +365,17 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('DELETE', '/api/connections/:id', ({ params }) => (cn.removeConnection(db, secrets, params[0]!, ACTOR), { ok: true }));
   route('PUT', '/api/connections/:id/secret', ({ params, body }) => cn.setConnectionSecret(db, secrets, params[0]!, body.secret, ACTOR));
   route('DELETE', '/api/connections/:id/secret', ({ params }) => cn.clearConnectionSecret(db, secrets, params[0]!, ACTOR));
+  // OAuth(5b단계): 공급자별 클라이언트(ID는 설정, secret은 보관소 — 돌려주지 않는다)와 로그인.
+  // 진행 중인 로그인(state · PKCE 값)은 이 서버 프로세스의 메모리에만 있다. 응답에는 로그인 주소 · 상태만 간다(코드 · 토큰 · verifier 없음).
+  route('GET', '/api/oauth-clients', () => oa.listOAuthClients(db, secrets));
+  route('PUT', '/api/oauth-clients/:provider', ({ params, body }) => oa.setOAuthClient(db, secrets, params[0] as oa.OAuthProvider, { client_id: body.client_id, client_secret: body.client_secret }, ACTOR));
+  route('DELETE', '/api/oauth-clients/:provider', ({ params }) => oa.clearOAuthClient(db, secrets, params[0] as oa.OAuthProvider, ACTOR));
+  route('POST', '/api/connections/:id/oauth/login', ({ params }) => oa.startLogin(db, secrets, params[0]!, ACTOR));
+  route('POST', '/api/connections/:id/oauth/logout', ({ params }) => oa.logoutConnection(db, secrets, params[0]!, ACTOR));
+  route('GET', '/api/oauth-logins/:id', ({ params }) => oa.loginStatus(params[0]!));
+  route('POST', '/api/oauth-logins/:id/paste', ({ params, body }) => oa.pasteLogin(params[0]!, body.url));
+  route('POST', '/api/oauth-logins/:id/confirm', ({ params, body }) => oa.confirmLogin(params[0]!, body.accept === true));
+  route('DELETE', '/api/oauth-logins/:id', ({ params }) => oa.cancelLogin(params[0]!));
   // 접속 시험: 실제로 붙어 캘린더 목록까지 가져와 본다(DB는 바꾸지 않는다). 결과에 비밀값은 없다.
   route('POST', '/api/connections/:id/test', ({ params }) => cal.testCalendarConnection(db, secrets, params[0]!));
   // 캘린더(공통 일정 모델): 목록 · 켜고 끔 · 지금 동기화 · 기간의 일정(되풀이는 회차로 풀어, 꺼 둔 캘린더 제외).

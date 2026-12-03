@@ -17,6 +17,10 @@ export interface Preset {
   caldav?: Server;
   /** 이 서비스의 CalDAV가 OAuth만 받는지. */
   caldavOAuthOnly?: boolean;
+  /** CalDAV 찾기의 시작 경로({user} → 아이디). 없으면 "/"(.well-known부터 찾는다). 서버 주소가 미리 설정 그대로일 때만 쓴다. */
+  caldavPath?: string;
+  /** 로그인 방식을 주지 않았을 때의 기본. 없으면 앱 비밀번호. */
+  defaultAuth?: AuthMethod;
 }
 
 /**
@@ -40,7 +44,12 @@ export const PRESETS: Record<PresetName, Preset> = {
     smtp: { host: 'smtp.gmail.com', port: 465, security: 'tls' },
     // 출처: https://developers.google.com/workspace/calendar/caldav/v2/guide (조사 문서 1.2) — https://apidata.googleusercontent.com/caldav/v2/…, OAuth 2.0만 된다.
     caldav: { host: 'apidata.googleusercontent.com', port: 443, security: 'tls' },
+    // 시작 경로: 주체(principal) 주소 /caldav/v2/<캘린더 ID = 계정 주소>/user. 조사 문서에는 "caldav/v2/..."까지만 있다 — 이 꼴은 Google CalDAV 안내에 대한
+    // 기억이고 이 단계에서 출처를 다시 열지 못했다(미확인). 실제 계정의 `iris connect test`로 확인한다. 안 되면 이 값 하나만 고친다.
+    caldavPath: '/caldav/v2/{user}/user',
     caldavOAuthOnly: true,
+    // 5b단계: Gmail은 OAuth가 기본(캘린더는 OAuth로만 된다). 앱 비밀번호로 메일만 쓰려면 --auth app-password(캘린더는 꺼진다).
+    defaultAuth: 'oauth',
   },
   custom: { label: '직접 입력' },
   // 가짜 서버(src/connect/fake.ts · fake-imap.ts): 어떤 서버에도 접속하지 않는다. 테스트와 화면 확인용이다. 서버 주소가 필요 없다.
@@ -53,7 +62,7 @@ export const PRESET_NAMES = Object.keys(PRESETS) as PresetName[];
 export function presetList(): Row[] {
   return PRESET_NAMES.map((name) => {
     const p = PRESETS[name];
-    return { name, label: p.label, imap: p.imap ?? null, smtp: p.smtp ?? null, caldav: p.caldav ?? null, caldav_oauth_only: Boolean(p.caldavOAuthOnly) };
+    return { name, label: p.label, imap: p.imap ?? null, smtp: p.smtp ?? null, caldav: p.caldav ?? null, caldav_oauth_only: Boolean(p.caldavOAuthOnly), default_auth: p.defaultAuth ?? 'app_password' };
   });
 }
 
@@ -204,7 +213,7 @@ function validate(f: Fields): void {
   }
   if (!AUTH_METHODS.includes(f.auth)) throw new IrisError('bad_connection', `로그인 방식은 ${AUTH_METHODS.join(' | ')} 중 하나입니다.`);
   if (f.calendar && f.auth !== 'oauth' && PRESETS[f.preset]?.caldavOAuthOnly)
-    throw new IrisError('bad_connection', `${PRESETS[f.preset].label} 캘린더(CalDAV)는 OAuth로만 로그인됩니다. --auth oauth 로 하거나 --calendar off 로 두세요(OAuth 로그인은 뒤 단계에서 됩니다).`);
+    throw new IrisError('bad_connection', `${PRESETS[f.preset].label} 캘린더(CalDAV)는 OAuth로만 로그인됩니다. --auth oauth 로 하거나(로그인: iris connect login <이름>) --calendar off 로 두세요.`);
 }
 
 /** DB 행 → 밖에 보일 모양. 비밀값은 없고, 있는지(has_secret)만 붙는다. */
@@ -251,7 +260,7 @@ export function addConnection(db: Db, store: SecretStore, input: ConnectionInput
   if (!preset) throw new IrisError('bad_connection', `서비스 미리 설정은 ${PRESET_NAMES.join(' | ')} 중 하나입니다: ${input.preset}`);
   if (nameTaken(db, name, null)) throw new IrisError('name_taken', `이미 있는 이름입니다: ${name}`, 409);
   const p = PRESETS[preset];
-  const auth = (input.auth ?? 'app_password') as AuthMethod;
+  const auth = (input.auth ?? p.defaultAuth ?? 'app_password') as AuthMethod;
   // Gmail처럼 CalDAV가 OAuth만 받는 곳은, 앱 비밀번호로 만들 때 캘린더를 기본으로 끈다.
   const calendar = input.calendar ?? !(p.caldavOAuthOnly && auth !== 'oauth');
   const f = { preset, auth, mail: input.mail ?? preset !== 'fake', calendar } as Fields;
@@ -296,6 +305,12 @@ export function updateConnection(db: Db, store: SecretStore, ref: string, patch:
   const perms = cleanPermissions({ ...DEFAULT_PERMISSIONS, ...parseJson<Row>(r.permissions, {}) } as Permissions, patch.permissions);
   const username = patch.username === undefined ? r.username : patch.username === null ? null : String(patch.username).trim() || null;
   let status: ConnStatus = r.status;
+  // 로그인 방식을 바꾸면 예전 비밀값(앱 비밀번호 ↔ 갱신 토큰)은 새 방식에 쓸 수 없다 → 지우고 "로그인 필요".
+  const authChanged = f.auth !== r.auth;
+  if (authChanged) {
+    store.delete(r.id);
+    if (status !== 'disabled') status = 'login_required';
+  }
   if (patch.enabled === false) status = 'disabled';
   else if (patch.enabled === true && status === 'disabled') status = store.has(r.id) ? 'ok' : 'login_required';
   db.run(
@@ -319,6 +334,8 @@ export function removeConnection(db: Db, store: SecretStore, ref: string, actor:
 /** 비밀값을 보관소에 넣는다. 꺼 두지 않았으면 상태가 "정상"이 된다(실제 로그인 확인은 접속하는 뒤 단계의 일). */
 export function setConnectionSecret(db: Db, store: SecretStore, ref: string, secret: unknown, actor: string, at = now()): Row {
   const r = rowOf(db, ref);
+  // OAuth 계정의 보관소 항목은 로그인이 받은 갱신 토큰이다. 손으로 넣지 않는다(로그인: oauth.ts).
+  if (r.auth === 'oauth') throw new IrisError('oauth_login', `OAuth 계정은 비밀값을 손으로 넣지 않습니다. 로그인하세요: iris connect login "${r.name}" (또는 연결 계정 화면의 "로그인")`);
   store.set(r.id, checkSecret(secret));
   // 새 비밀값이면 새 실패 묶음이다: 로그인 실패 알림 표시와 일시적 오류의 대기를 되돌려 주기 동기화가 다시 돌고, 또 실패하면 다시 알린다.
   // (login_failed는 남겨 다음 성공 때 "로그인이 다시 됨"을 남긴다.)

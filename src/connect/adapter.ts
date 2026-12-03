@@ -4,6 +4,7 @@
 // 식별자: 캘린더와 일정은 서버 쪽 주소(href)로 가린다. 일정의 판 표식(etag)이 어긋나면 쓰기가 "서버에서 먼저 바뀜"으로 실패한다.
 // 오류는 CalendarError의 종류(kind)로 가른다. 오류 글에 비밀값을 넣지 않는다.
 import type { Row } from '../core/db.ts';
+import type { SecretStore } from './secrets.ts';
 
 export type CalendarErrorKind = 'auth' | 'transient' | 'rejected' | 'other';
 export const ERROR_KIND_KO: Record<CalendarErrorKind, string> = {
@@ -78,8 +79,10 @@ export interface CalendarAdapter {
 export interface AdapterContext {
   /** connections 표의 행(비밀값은 없다). */
   connection: Row;
-  /** 보관소(키체인)에서 읽은 비밀값. 없으면 null. 어댑터는 이 값을 오류 글 · 로그에 넣지 않는다. */
+  /** 보관소(키체인)에서 읽은 비밀값. 없으면 null. 어댑터는 이 값을 오류 글 · 로그에 넣지 않는다. OAuth 계정이면 갱신 토큰이다. */
   secret: string | null;
+  /** 보관소. OAuth 계정의 접근 토큰을 갱신할 때 쓴다(oauth.ts). */
+  store?: SecretStore;
 }
 
 export interface AdapterFactory {

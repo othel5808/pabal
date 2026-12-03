@@ -414,7 +414,7 @@ async function deliver(db: Db, id: string, o: { store?: SecretStore | null; send
   try {
     if (conn.status === 'disabled') throw new SendError('other', `꺼 둔 연결 계정입니다: ${conn.name}`);
     if (conn.preset !== 'fake') secret = storeOf(o.store).get(conn.id);
-    const res = await senderOf(o.sender).send(db, conn, secret, mail);
+    const res = await senderOf(o.sender).send(db, conn, secret, mail, conn.preset !== 'fake' ? storeOf(o.store) : null);
     const at = now();
     const partial = res.rejected.length ? `일부 받는이를 서버가 거절함: ${res.rejected.map((x) => `${x.address}${x.response ? ` (${x.response})` : ''}`).join(', ')}` : null;
     db.run(

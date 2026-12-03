@@ -20,6 +20,10 @@ export class FakeSmtpServer {
   /** 4xx로 잠시 거절할 받는이(일시적). */
   deferRcpt = new Set<string>();
   dieAt: DieAt = null;
+  /** 주면 XOAUTH2 로그인을 받는다(OAuth 흉내): 이 함수가 true를 주는 (아이디, 접근 토큰)만 받는다. 실패는 Gmail처럼 334 + 오류 → 535. */
+  xoauth2: ((user: string, token: string) => boolean) | null = null;
+  /** XOAUTH2로 받은 토큰 수(값은 남기지 않는다). */
+  xoauth2Tries = 0;
   messages: SmtpReceived[] = [];
   /** 받은 명령 줄(AUTH의 인자는 남기지 않는다). */
   log: string[] = [];
@@ -61,7 +65,7 @@ export class FakeSmtpServer {
     let authed: string | null = null;
     let from: string | null = null;
     let to: string[] = [];
-    let mode: 'cmd' | 'data' | 'auth_login_user' | 'auth_login_pass' | 'auth_plain' = 'cmd';
+    let mode: 'cmd' | 'data' | 'auth_login_user' | 'auth_login_pass' | 'auth_plain' | 'auth_xoauth2' | 'auth_xoauth2_fail' = 'cmd';
     let loginUser = '';
     let data: string[] = [];
     let buf: Buffer = Buffer.alloc(0);
@@ -75,7 +79,27 @@ export class FakeSmtpServer {
       const parts = Buffer.from(b64, 'base64').toString('utf8').split('\0');
       check(parts[1] ?? '', parts[2] ?? '');
     };
+    const xoauth2 = (b64: string) => {
+      this.xoauth2Tries++;
+      const fields = Buffer.from(b64, 'base64').toString('utf8').split('\x01');
+      const user = (fields.find((f) => f.startsWith('user=')) ?? '').slice(5);
+      const token = (/^auth=Bearer (.+)$/.exec(fields.find((f) => f.startsWith('auth=')) ?? '') ?? [])[1] ?? '';
+      if (this.xoauth2?.(user, token)) {
+        authed = user;
+        return say('235 2.7.0 Accepted');
+      }
+      mode = 'auth_xoauth2_fail';
+      say(`334 ${Buffer.from(JSON.stringify({ status: '400', schemes: 'Bearer', scope: 'https://mail.google.com/' })).toString('base64')}`);
+    };
     const onLine = (line: string) => {
+      if (mode === 'auth_xoauth2') {
+        mode = 'cmd';
+        return xoauth2(line);
+      }
+      if (mode === 'auth_xoauth2_fail') {
+        mode = 'cmd';
+        return say('535 5.7.8 Username and Password not accepted');
+      }
       if (mode === 'data') {
         if (line === '.') {
           mode = 'cmd';
@@ -113,7 +137,7 @@ export class FakeSmtpServer {
       this.log.push(v === 'AUTH' ? `AUTH ${rest[0] ?? ''}` : line);
       if (v === 'EHLO' || v === 'HELO') {
         say('250-fake.smtp.test');
-        say('250-AUTH PLAIN LOGIN');
+        say(this.xoauth2 ? '250-AUTH PLAIN LOGIN XOAUTH2' : '250-AUTH PLAIN LOGIN');
         say('250-8BITMIME');
         say('250-SMTPUTF8');
         return say('250 PIPELINING');
@@ -123,6 +147,11 @@ export class FakeSmtpServer {
         if (mech === 'PLAIN') {
           if (rest[1]) return plain(rest[1]);
           mode = 'auth_plain';
+          return say('334 ');
+        }
+        if (mech === 'XOAUTH2' && this.xoauth2) {
+          if (rest[1]) return xoauth2(rest[1]);
+          mode = 'auth_xoauth2';
           return say('334 ');
         }
         if (mech === 'LOGIN') {

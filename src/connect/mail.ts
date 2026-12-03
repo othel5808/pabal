@@ -19,7 +19,8 @@ import { addTodo, getTodo } from '../core/todos.ts';
 import type { SecretStore } from './secrets.ts';
 import { CalendarError, ERROR_KIND_KO, type CalendarErrorKind } from './adapter.ts';
 import { classifyImapError, type FetchPolicy, type FolderMark, type MailAdapter, type MailAdapterFactory, type MailChangeSet, type RemoteMailbox, type RemoteMessage } from './mail-adapter.ts';
-import { ImapMailAdapter, imapAdapterFor, isImapConnection } from './imap.ts';
+import { ImapMailAdapter, imapAdapterFor, isImapConnection, realImapConnect } from './imap.ts';
+import { oauthTokens } from './oauth.ts';
 import { fakeMailServerFor } from './fake-imap.ts';
 import { attachmentList, bodyNodes, decodePart, htmlToText, isReplySubject, previewOf, readHeaders, threadSubject, type Address, type MimeNode } from './mime.ts';
 import { connRow, redact } from './calendar.ts';
@@ -35,16 +36,16 @@ export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
 /**
  * 기본 어댑터: 미리 설정이 fake인 계정은 가짜 메일 서버(fake-imap.ts)를 IMAP 연결 자리에 끼운 IMAP 어댑터, 그 밖은 실제 IMAP.
- * 주기 동기화(supports)는 IMAP 서버 · 아이디가 있는 앱 비밀번호 계정만. OAuth 계정은 손으로 돌리면 "아직 지원하지 않음"으로 분명히 실패한다.
+ * 주기 동기화(supports)는 IMAP 서버 · 아이디가 있는 앱 비밀번호 계정과, 공급자를 아는 OAuth 계정(Google — XOAUTH2, 5b단계).
  */
 export function defaultMailAdapters(db: Db): MailAdapterFactory {
   return {
     supports: (c) => Boolean(c.mail) && (c.preset === 'fake' || isImapConnection(c)),
-    create: ({ connection, secret }) => {
+    create: ({ connection, secret, store }) => {
       if (connection.preset === 'fake') {
         return new ImapMailAdapter({ host: 'fake', port: 0, security: 'none', user: String(connection.username ?? 'fake'), pass: secret ?? '' }, fakeMailServerFor(db.home, connection.id).connect);
       }
-      return imapAdapterFor(connection, secret);
+      return imapAdapterFor(connection, secret, realImapConnect, connection.auth === 'oauth' && store ? oauthTokens(db, store, connection) : null);
     },
   };
 }
@@ -244,7 +245,7 @@ export async function syncMail(db: Db, store: SecretStore, ref: string, opts: Ma
   let adapter: MailAdapter | null = null;
   try {
     secret = store.get(conn.id);
-    adapter = (opts.adapters ?? defaultMailAdapters(db)).create({ connection: conn, secret });
+    adapter = (opts.adapters ?? defaultMailAdapters(db)).create({ connection: conn, secret, store });
     const remote = await adapter.listMailboxes();
     res.removed += reconcileFolders(db, conn, remote, at);
     const policy = mailPolicy(db, at);
@@ -310,7 +311,9 @@ function onFailure(db: Db, conn: Row, kind: string, message: string, at: number,
         addInbox(db, {
           kind: 'mail_login',
           title: `메일 로그인 필요: ${conn.name}`,
-          body: `연결 계정 "${conn.name}"의 메일 서버(IMAP)가 로그인을 받지 않았습니다(${message}).\n앱 비밀번호가 틀렸거나 만료됐을 수 있고, 서비스 설정에서 IMAP 사용을 켜야 할 수도 있습니다. 새로 발급해 \`iris connect secret "${conn.name}"\`으로 넣으면 다음 동기화 때 이어서 합니다.\n그동안 이 계정의 메일 주기 동기화는 쉽니다. 이미 가져온 메일은 그대로 보입니다.`,
+          body: conn.auth === 'oauth'
+            ? `연결 계정 "${conn.name}"의 메일 로그인이 더 이상 받아들여지지 않습니다(${message}).\nGoogle 계정에서 접근을 취소했거나 비밀번호를 바꿔 토큰이 폐기됐을 수 있습니다. \`iris connect login "${conn.name}"\`(또는 연결 계정 화면의 "로그인")으로 다시 로그인하면 다음 동기화 때 이어서 합니다.\n그동안 이 계정의 메일 주기 동기화는 쉽니다. 이미 가져온 메일은 그대로 보입니다.`
+            : `연결 계정 "${conn.name}"의 메일 서버(IMAP)가 로그인을 받지 않았습니다(${message}).\n앱 비밀번호가 틀렸거나 만료됐을 수 있고, 서비스 설정에서 IMAP 사용을 켜야 할 수도 있습니다. 새로 발급해 \`iris connect secret "${conn.name}"\`으로 넣으면 다음 동기화 때 이어서 합니다.\n그동안 이 계정의 메일 주기 동기화는 쉽니다. 이미 가져온 메일은 그대로 보입니다.`,
           options: [{ id: 'ok', label: '확인', effect: '알림만 닫습니다. 비밀값을 다시 넣기 전까지 이 계정의 메일은 동기화하지 않고, 다시 알리지도 않습니다.' }],
           dedupe_key: loginKey(conn.id),
         }, actor);
@@ -387,7 +390,7 @@ async function withAdapter<T>(db: Db, store: SecretStore, conn: Row, fn: (a: Mai
   let a: MailAdapter | null = null;
   try {
     secret = store.get(conn.id);
-    a = (adapters ?? defaultMailAdapters(db)).create({ connection: conn, secret });
+    a = (adapters ?? defaultMailAdapters(db)).create({ connection: conn, secret, store });
     return await fn(a);
   } catch (e) {
     if (e instanceof IrisError) throw e;
@@ -620,10 +623,14 @@ export interface MailTestResult {
 
 function nextStep(kind: CalendarErrorKind, conn: Row): string {
   const n = conn.name;
+  if (conn.auth === 'oauth') {
+    if (kind === 'auth') return `다시 로그인하세요: iris connect login "${n}" (또는 연결 계정 화면의 "로그인"). 로그인 때 메일 권한에 동의해야 합니다(메일을 켠 계정만 메일 권한을 요청합니다).`;
+    if (kind === 'transient') return '네트워크를 확인하고 잠시 뒤 다시 하세요(Google 로그인 서버 또는 메일 서버에 닿지 못했습니다).';
+    return `OAuth 클라이언트 설정(iris connect oauth-client google --show)과 계정 설정(iris connect show "${n}")을 확인하세요(위 오류 글).`;
+  }
   if (kind === 'auth') return `아이디와 앱 비밀번호를 확인하고, 서비스의 메일 설정에서 IMAP 사용을 켰는지 보세요. 새로 넣기: iris connect secret "${n}" (아이디: iris connect set "${n}" --user <아이디>)`;
   if (kind === 'transient') return `서버 주소 · 포트와 네트워크를 확인하고 잠시 뒤 다시 하세요: iris connect show "${n}" · iris connect set "${n}" --imap <호스트>[:<포트>]`;
   if (kind === 'rejected') return '서버가 거절했습니다. 이 계정에 메일(IMAP) 권한이 있는지, 서비스 설정에서 IMAP 접근을 켰는지 확인하세요.';
-  if (conn.auth === 'oauth') return 'OAuth 계정의 메일 접속은 아직 지원하지 않습니다. 앱 비밀번호 계정으로 연결하세요.';
   return `설정을 확인하세요(위 오류 글): iris connect show "${n}". 서버 주소가 IMAP 서버가 맞는지, 보안 방식(tls · starttls)이 맞는지 확인하세요.`;
 }
 
@@ -637,7 +644,7 @@ export async function testMailConnection(db: Db, store: SecretStore, ref: string
   let a: MailAdapter | null = null;
   try {
     secret = store.get(conn.id);
-    a = (opts.adapters ?? defaultMailAdapters(db)).create({ connection: conn, secret });
+    a = (opts.adapters ?? defaultMailAdapters(db)).create({ connection: conn, secret, store });
     const boxes = await a.listMailboxes();
     return { ...res, ok: true, mailboxes: boxes.map((b) => ({ path: b.path, name: b.name, special_use: b.specialUse })) };
   } catch (e) {

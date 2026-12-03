@@ -42,7 +42,7 @@ interface Args {
 }
 
 const MULTI = new Set(['verify', 'protect', 'hide', 'fallback', 'arg', 'user', 'env', 'image', 'file', 'perm']);
-const BOOL = new Set(['json', 'help', 'force', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent']);
+const BOOL = new Set(['json', 'help', 'force', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent', 'show']);
 
 function parseArgs(argv: string[]): Args {
   const out: Args = { _: [], flags: {} };
@@ -200,16 +200,22 @@ ${bold('할 일')} (내가 직접 할 일을 적어 두는 곳 — 적기만 하
   iris todo list [--all] [--due today|week]      기한이 가까운 순, 지난 것은 표시. today · week는 밀린 것 포함
   iris todo show <id> | edit <id> [--title <글>] [--note <글>] [--due <기한>|none] | done <id> | reopen <id> | drop <id>
 
-${bold('연결 계정')} (캘린더 · 메일 서버에 붙을 계정, 여러 개 — IMAP · SMTP · CalDAV. 캘린더는 CalDAV, 메일 읽기는 IMAP(앱 비밀번호)으로 동기화. 메일 보내기는 뒤 단계)
+${bold('연결 계정')} (캘린더 · 메일 서버에 붙을 계정, 여러 개 — IMAP · SMTP · CalDAV. 로그인은 앱 비밀번호 또는 OAuth(Google). 캘린더는 CalDAV, 메일 읽기는 IMAP, 보내기는 SMTP)
   iris connect add --name <이름> --preset naver|gmail|custom|fake(가짜 서버, 시험용) [--user <아이디>] [--mail on|off] [--calendar on|off] [--auth app-password|oauth]
                    [--imap <호스트>[:<포트>]] [--imap-port N] [--imap-security tls|starttls|none]   (--smtp · --caldav 도 같다. caldav는 tls|none)
                    [--perm <동작>=auto|approve|deny]...   동작: event_create · event_update · event_invite · event_delete · mail_draft · mail_send · mail_delete
   iris connect list | show <이름> | rm <이름>(키체인의 비밀값도 지움)
   iris connect set <이름> [--name <새 이름>] [--enabled on|off] [--perm default] [add와 같은 옵션…]
   iris connect secret <이름> [--clear]   비밀값(앱 비밀번호)을 화면에 보이지 않게 받아 키체인에 넣는다. 인자로는 받지 않는다(터미널이 아니면 표준 입력 한 줄)
-  iris connect test <이름>               그 계정으로 실제로 접속해 본다: 캘린더를 켰으면 캘린더 목록, 메일을 켰으면 IMAP 로그인 · 메일함 목록(실패하면 종류와 다음에 할 일). OAuth 계정은 아직
+  iris connect test <이름>               그 계정으로 실제로 접속해 본다: 캘린더를 켰으면 캘린더 목록, 메일을 켰으면 IMAP 로그인 · 메일함 목록(실패하면 종류와 다음에 할 일). OAuth 계정도 된다
+  iris connect oauth-client google [--client-id <ID>] | --show | --clear
+                                         Google OAuth 클라이언트(데스크톱 앱). ID는 설정에, secret은 화면에 보이지 않게 받아 키체인에(인자로는 받지 않는다)
+  iris connect login <이름> [--timeout <분>]
+                                         OAuth 로그인(미리 설정 gmail). 주소를 보여 주고, 이 컴퓨터의 브라우저면 자동으로 끝난다.
+                                         다른 컴퓨터의 브라우저면 "연결할 수 없음" 화면의 주소창 주소 전체를 복사해 붙여 넣는다
+  iris connect logout <이름>             OAuth 로그아웃: Google에 토큰 폐기를 요청하고 키체인에서 지운다
 
-${bold('캘린더')} (연결 계정들의 캘린더를 한 목록으로 — CalDAV 계정(앱 비밀번호)과 미리 설정 fake인 가짜 계정이 동기화된다)
+${bold('캘린더')} (연결 계정들의 캘린더를 한 목록으로 — CalDAV 계정(앱 비밀번호 · Google OAuth)과 미리 설정 fake인 가짜 계정이 동기화된다)
   iris calendar list [--account <계정>]        계정별 캘린더 · 켜짐 · 마지막 동기화
   iris calendar show|hide <캘린더>              켜고 끔(캘린더 ID, 이름, 또는 "계정/캘린더")
   iris calendar sync [<계정>]                   지금 동기화(계정을 안 주면 켜 둔 계정 모두). serve 중에는 설정 calendar_sync_min(기본 10분)마다 돈다

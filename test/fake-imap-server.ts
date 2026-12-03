@@ -38,6 +38,8 @@ export class WireImapServer {
   readonly pass: string;
   messages: WireMessage[] = [];
   commands: string[] = [];
+  /** 주면 AUTHENTICATE XOAUTH2(SASL-IR)를 받는다: 이 함수가 true를 주는 (아이디, 접근 토큰)만 받는다. */
+  xoauth2: ((user: string, token: string) => boolean) | null = null;
   private server: Server;
   port = 0;
 
@@ -62,7 +64,7 @@ export class WireImapServer {
     let pending: { head: string; need: number; literals: string[] } | null = null;
     const send = (s: string | Buffer) => sock.write(s);
     sock.on('error', () => {});
-    send('* OK [CAPABILITY IMAP4rev1] iris wire test ready\r\n');
+    send(`* OK [CAPABILITY ${this.caps()}] iris wire test ready\r\n`);
     sock.on('data', (d: Buffer) => {
       buf = Buffer.concat([buf, d]);
       for (;;) {
@@ -93,22 +95,33 @@ export class WireImapServer {
     });
   }
 
+  private caps(): string {
+    return `IMAP4rev1${this.xoauth2 ? ' AUTH=XOAUTH2 SASL-IR' : ''}`;
+  }
+
   private command(line: string, literals: string[], send: (s: string | Buffer) => void, sock: Socket): void {
     const sp = line.indexOf(' ');
     const tag = line.slice(0, sp);
     const rest = line.slice(sp + 1);
     const upper = rest.toUpperCase();
     // 비밀번호는 기록하지 않는다.
-    this.commands.push(upper.startsWith('LOGIN') ? 'LOGIN ***' : rest);
+    this.commands.push(upper.startsWith('LOGIN') ? 'LOGIN ***' : upper.startsWith('AUTHENTICATE') ? 'AUTHENTICATE ***' : rest);
     const ok = (t = 'completed') => send(`${tag} OK ${t}\r\n`);
     if (upper.startsWith('CAPABILITY')) {
-      send('* CAPABILITY IMAP4rev1\r\n');
+      send(`* CAPABILITY ${this.caps()}\r\n`);
       return ok();
     }
     if (upper.startsWith('LOGIN')) {
       const [, user, pass] = tokens(rest, literals);
       if (user === this.user && pass === this.pass) return ok('LOGIN completed');
       return send(`${tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n`);
+    }
+    if (upper.startsWith('AUTHENTICATE XOAUTH2 ') && this.xoauth2) {
+      const fields = Buffer.from(rest.split(' ')[2] ?? '', 'base64').toString('utf8').split('\x01');
+      const user = (fields.find((f) => f.startsWith('user=')) ?? '').slice(5);
+      const token = (/^auth=Bearer (.+)$/.exec(fields.find((f) => f.startsWith('auth=')) ?? '') ?? [])[1] ?? '';
+      if (this.xoauth2(user, token)) return ok('AUTHENTICATE completed');
+      return send(`${tag} NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)\r\n`);
     }
     if (upper.startsWith('NAMESPACE')) {
       send('* NAMESPACE (("" "/")) NIL NIL\r\n');

@@ -183,7 +183,7 @@ async function withAdapter<T>(db: Db, store: SecretStore, conn: Row, opts: Write
   let secret: string | null = null;
   try {
     secret = store.get(conn.id);
-    const adapter = (opts.adapters ?? defaultAdapters(db)).create({ connection: conn, secret });
+    const adapter = (opts.adapters ?? defaultAdapters(db)).create({ connection: conn, secret, store });
     return await fn(adapter);
   } catch (e) {
     if (e instanceof IrisError) throw e;

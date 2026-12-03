@@ -99,12 +99,14 @@ test('연결 계정: 여러 개(같은 미리 설정 둘 포함)를 추가 · �
   }
 });
 
-test('연결 계정: Gmail 미리 설정 — 캘린더(CalDAV)는 OAuth만 되므로 앱 비밀번호로는 기본 꺼짐, 켜려면 OAuth', () => {
+test('연결 계정: Gmail 미리 설정 — 기본은 OAuth(캘린더 주소까지 채움, 5b단계). 캘린더(CalDAV)는 OAuth만 되므로 앱 비밀번호로는 메일만', () => {
   const h = home();
   try {
-    const g = addConnection(h.db, h.store, { name: 'gmail 1', preset: 'gmail' }, 'user:cli');
+    const d = addConnection(h.db, h.store, { name: 'gmail 기본', preset: 'gmail' }, 'user:cli');
+    assert.deepEqual([d.auth, d.mail, d.calendar, d.caldav_host, d.imap_host, d.smtp_host], ['oauth', true, true, 'apidata.googleusercontent.com', 'imap.gmail.com', 'smtp.gmail.com']);
+    const g = addConnection(h.db, h.store, { name: 'gmail 1', preset: 'gmail', auth: 'app_password' }, 'user:cli');
     assert.deepEqual([g.imap_host, g.imap_port, g.smtp_host, g.mail, g.calendar], ['imap.gmail.com', 993, 'smtp.gmail.com', true, false]);
-    assert.throws(() => addConnection(h.db, h.store, { name: 'gmail 2', preset: 'gmail', calendar: true }, 'user:cli'), /OAuth/);
+    assert.throws(() => addConnection(h.db, h.store, { name: 'gmail 2', preset: 'gmail', auth: 'app_password', calendar: true }, 'user:cli'), /OAuth/);
     const g2 = addConnection(h.db, h.store, { name: 'gmail 2', preset: 'gmail', auth: 'oauth', calendar: true }, 'user:cli');
     assert.deepEqual([g2.auth, g2.calendar, g2.caldav_host], ['oauth', true, 'apidata.googleusercontent.com']);
   } finally {

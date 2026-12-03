@@ -1,0 +1,593 @@
+// OAuth 로그인(5b단계): 이 컴퓨터 안의 가짜 OAuth 서버(test/fake-oauth.ts)와 가짜 CalDAV(Bearer) · SMTP · IMAP(XOAUTH2) 서버로만 돈다.
+// 실제 Google 서버 · 실제 계정은 쓰지 않는다. 클라이언트 ID · secret · 주소 · 토큰은 모두 지어낸 것이다. 비밀값은 메모리 보관소(또는 시험용 파일 보관소)에만 둔다.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { join } from 'node:path';
+import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmp } from './helpers.ts';
+import { FakeOAuthServer } from './fake-oauth.ts';
+import { FakeCalDavServer } from './fake-caldav.ts';
+import { FakeSmtpServer } from './fake-smtp-server.ts';
+import { WireImapServer } from './fake-imap-server.ts';
+import type { Row } from '../src/core/db.ts';
+import { openDb } from '../src/core/db.ts';
+import { listEvents } from '../src/core/events.ts';
+import { listInbox } from '../src/core/tasks.ts';
+import { addConnection, getConnection, setConnectionSecret, updateConnection } from '../src/connect/accounts.ts';
+import { caldavBaseUrl } from '../src/connect/caldav.ts';
+import { MemorySecretStore, MAX_SECRET_BYTES } from '../src/connect/secrets.ts';
+import { syncConnection, testCalendarConnection } from '../src/connect/calendar.ts';
+import { testMailConnection } from '../src/connect/mail.ts';
+import { smtpSender } from '../src/connect/smtp.ts';
+import { createApp } from '../src/server/server.ts';
+import {
+  setOAuthEndpointsForTest, getOAuthClient, setOAuthClient, clearOAuthClient, oauthScopes, startLogin, loginStatus, pasteLogin, confirmLogin, waitLogin,
+  logoutConnection, oauthTokens, resetOAuthState, GOOGLE_SCOPES,
+} from '../src/connect/oauth.ts';
+
+const CLIENT_ID = 'fake-client-123.apps.example.invalid';
+const CLIENT_SECRET = 'FAKE-client-secret-Xy7';
+const EMAIL = 'fake.owner@example.invalid';
+
+function filesContaining(dir: string, needle: string): string[] {
+  const hits: string[] = [];
+  const walk = (d: string) => {
+    for (const f of readdirSync(d)) {
+      const p = join(d, f);
+      if (statSync(p).isDirectory()) walk(p);
+      else if (readFileSync(p).includes(Buffer.from(needle))) hits.push(p);
+    }
+  };
+  walk(dir);
+  return hits;
+}
+
+async function setup(o: { email?: string | null; mail?: boolean; username?: string | null } = {}) {
+  resetOAuthState();
+  const dir = tmp('oauth');
+  const db = openDb(dir);
+  const store = new MemorySecretStore();
+  const op = new FakeOAuthServer({ clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, email: o.email === undefined ? EMAIL : o.email });
+  await op.start();
+  setOAuthEndpointsForTest('google', op.endpoints());
+  const dav = new FakeCalDavServer({ username: 'unused', password: 'unused', bearer: (t) => op.accessTokens.has(t) });
+  await dav.start();
+  const personal = dav.addCalendar('personal', { name: '개인' });
+  dav.putEvent(personal, 'p1.ics', ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//fake//EN', 'BEGIN:VEVENT', 'UID:p1', 'DTSTAMP:20261201T000000Z', 'DTSTART:20261207T010000Z', 'DTEND:20261207T020000Z', 'SUMMARY:치과', 'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n'));
+  setOAuthClient(db, store, 'google', { client_id: CLIENT_ID, client_secret: CLIENT_SECRET }, 'test');
+  const conn = addConnection(db, store, {
+    name: '구글', preset: 'gmail', username: o.username === undefined ? EMAIL : o.username, calendar: true, mail: o.mail ?? false,
+    caldav_host: '127.0.0.1', caldav_port: dav.port, caldav_security: 'none',
+    ...(o.mail ? { imap_host: '127.0.0.1', imap_port: 1, imap_security: 'none' as const, smtp_host: '127.0.0.1', smtp_port: 1, smtp_security: 'none' as const } : {}),
+  }, 'test');
+  return {
+    dir, db, store, op, dav, conn,
+    row: () => db.get('SELECT * FROM connections WHERE id = ?', conn.id)!,
+    done: async () => {
+      resetOAuthState();
+      setOAuthEndpointsForTest('google', null);
+      await op.stop();
+      await dav.stop();
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+/** 로그인을 끝까지(루프백 길). */
+async function loginVia(h: Awaited<ReturnType<typeof setup>>, path: 'loopback' | 'paste' = 'loopback') {
+  const v = await startLogin(h.db, h.store, h.conn.id, 'test');
+  const back = await h.op.authorize(v.auth_url);
+  if (path === 'loopback') {
+    const r = await fetch(back);
+    assert.equal(r.status, 200);
+    await r.text();
+    return waitLogin(v.id);
+  }
+  return pasteLogin(v.id, back);
+}
+
+test('OAuth 클라이언트 설정: ID는 설정(DB)에, secret은 보관소에만. 보기는 있음/없음만, 지우면 둘 다 없어진다', async () => {
+  const h = await setup();
+  try {
+    const c = getOAuthClient(h.db, h.store, 'google');
+    assert.deepEqual([c.client_id, c.has_secret], [CLIENT_ID, true]);
+    assert.equal(JSON.stringify(c).includes(CLIENT_SECRET), false);
+    assert.deepEqual(filesContaining(h.dir, CLIENT_SECRET), [], 'secret은 DB · 파일에 없다');
+    assert.ok(filesContaining(h.dir, CLIENT_ID).length > 0, 'ID는 설정에 있다');
+    assert.throws(() => setOAuthClient(h.db, h.store, 'google', { client_id: 'has space' }, 'test'), /클라이언트 ID/);
+    assert.throws(() => setOAuthClient(h.db, h.store, 'nope' as 'google', { client_id: 'x' }, 'test'), /공급자/);
+    // secret 없이 ID만 바꾸면 secret은 그대로.
+    setOAuthClient(h.db, h.store, 'google', { client_id: `${CLIENT_ID}2` }, 'test');
+    assert.deepEqual(Object.values(getOAuthClient(h.db, h.store, 'google')).slice(2, 4), [`${CLIENT_ID}2`, true]);
+    clearOAuthClient(h.db, h.store, 'google', 'test');
+    const z = getOAuthClient(h.db, h.store, 'google');
+    assert.deepEqual([z.client_id, z.has_secret], [null, false]);
+    await assert.rejects(startLogin(h.db, h.store, h.conn.id, 'test'), /클라이언트/);
+    assert.equal(listEvents(h.db).some((e) => e.message.includes(CLIENT_SECRET) || JSON.stringify(e.data).includes(CLIENT_SECRET)), false);
+  } finally {
+    await h.done();
+  }
+});
+
+test('범위: 켠 기능에 맞춰 처음에 한 번에 — 캘린더만 켠 계정은 메일 범위를 요청하지 않는다. PKCE S256 · state · 루프백 주소', async () => {
+  const h = await setup();
+  try {
+    const v = await startLogin(h.db, h.store, h.conn.id, 'test');
+    const u = new URL(v.auth_url);
+    const scope = (u.searchParams.get('scope') ?? '').split(' ');
+    assert.ok(scope.includes(GOOGLE_SCOPES.calendar));
+    assert.equal(scope.includes(GOOGLE_SCOPES.mail), false, '캘린더만 → 메일 범위 없음');
+    assert.equal(u.searchParams.get('code_challenge_method'), 'S256');
+    assert.match(u.searchParams.get('code_challenge') ?? '', /^[A-Za-z0-9_-]{43}$/);
+    assert.ok((u.searchParams.get('state') ?? '').length >= 16);
+    assert.match(u.searchParams.get('redirect_uri') ?? '', /^http:\/\/127\.0\.0\.1:\d+$/);
+    assert.equal(u.searchParams.get('client_id'), CLIENT_ID);
+    assert.ok(v.scopes.every((s) => s.why.length > 0), '범위마다 왜 요청하는지 적는다');
+    assert.deepEqual(oauthScopes(h.row()).map((s) => s.scope).includes(GOOGLE_SCOPES.mail), false);
+    assert.ok(oauthScopes({ ...h.row(), mail: 1 }).map((s) => s.scope).includes(GOOGLE_SCOPES.mail), '메일도 켜면 메일 범위까지');
+    assert.equal(oauthScopes({ ...h.row(), mail: 1, calendar: 0 }).map((s) => s.scope).includes(GOOGLE_SCOPES.calendar), false);
+  } finally {
+    await h.done();
+  }
+});
+
+test('전체 왕복(루프백): 로그인 시작 → 루프백으로 코드 도착 → 갱신 토큰 보관 → 캘린더 동기화(Bearer)', async () => {
+  const h = await setup();
+  try {
+    assert.equal(h.row().status, 'login_required');
+    const v = await loginVia(h, 'loopback');
+    assert.equal(v.status, 'done', v.error ?? '');
+    assert.equal(h.store.get(h.conn.id), h.op.lastRefresh, '갱신 토큰을 보관소에');
+    assert.equal(h.row().status, 'ok');
+    const ex = h.op.tokenRequests.find((p) => p.get('grant_type') === 'authorization_code')!;
+    assert.ok(ex.get('code_verifier'), 'PKCE verifier를 보낸다');
+    assert.equal(ex.get('redirect_uri'), new URL(v.auth_url).searchParams.get('redirect_uri'));
+    const r = await syncConnection(h.db, h.store, h.conn.id);
+    assert.equal(r.ok, true, JSON.stringify(r.error));
+    assert.equal(r.added, 1);
+    assert.ok(h.dav.requests.length > 0 && h.dav.requests.every((q) => q.auth === 'ok'), 'Bearer로 붙는다');
+    assert.equal(h.op.counts.refresh, 0, '교환 때 받은 접근 토큰을 메모리에서 쓴다');
+    const t = await testCalendarConnection(h.db, h.store, h.conn.id);
+    assert.equal(t.ok, true, JSON.stringify(t.error));
+    // 루프백 수신기는 한 번 받고 닫힌다.
+    await assert.rejects(fetch(new URL(v.auth_url).searchParams.get('redirect_uri')!));
+  } finally {
+    await h.done();
+  }
+});
+
+test('붙여넣기 길: 돌아온 주소 전체(또는 코드만)를 넣어도 같은 결과', async () => {
+  const h = await setup();
+  try {
+    const v = await loginVia(h, 'paste');
+    assert.equal(v.status, 'done', v.error ?? '');
+    assert.equal(h.store.get(h.conn.id), h.op.lastRefresh);
+    const r = await syncConnection(h.db, h.store, h.conn.id);
+    assert.equal(r.ok, true, JSON.stringify(r.error));
+    // 코드만
+    const v2 = await startLogin(h.db, h.store, h.conn.id, 'test');
+    const back = new URL(await h.op.authorize(v2.auth_url));
+    const done = await pasteLogin(v2.id, `  ${back.searchParams.get('code')}  `);
+    assert.equal(done.status, 'done', done.error ?? '');
+    assert.equal(h.store.get(h.conn.id), h.op.lastRefresh);
+  } finally {
+    await h.done();
+  }
+});
+
+test('거절: state 불일치 · PKCE 검증 실패 · 제한 시간 지남 · 같은 코드 두 번', async () => {
+  const h = await setup();
+  try {
+    // state 불일치: 루프백은 버리고(400) 계속 기다린다. 붙여넣기도 거절하고 계속 기다린다.
+    const v = await startLogin(h.db, h.store, h.conn.id, 'test');
+    const back = new URL(await h.op.authorize(v.auth_url));
+    const bad = new URL(back.href);
+    bad.searchParams.set('state', 'not-the-state-0123456789');
+    const r = await fetch(bad);
+    assert.equal(r.status, 400);
+    await r.text();
+    assert.equal(loginStatus(v.id).status, 'waiting');
+    await assert.rejects(pasteLogin(v.id, bad.href), /state|다른 로그인/);
+    assert.equal(loginStatus(v.id).status, 'waiting');
+    assert.equal(h.op.counts.exchange, 0, 'state가 다르면 교환하지 않는다');
+    // 같은 코드 두 번: 첫 번은 되고, 두 번째는 끝난 로그인이라 거절.
+    const ok = await pasteLogin(v.id, back.href);
+    assert.equal(ok.status, 'done');
+    await assert.rejects(pasteLogin(v.id, back.href), /끝난|이미/);
+    assert.equal(h.op.counts.exchange, 1);
+
+    // PKCE 검증 실패: 다른 challenge로 발급된 코드(가로챈 코드 흉내)는 공급자가 거절 → 로그인 실패, 보관소는 그대로.
+    const before = h.store.get(h.conn.id);
+    const v2 = await startLogin(h.db, h.store, h.conn.id, 'test');
+    const injected = await h.op.authorize(v2.auth_url, { challenge: 'A'.repeat(43) });
+    const failed = await pasteLogin(v2.id, injected).catch((e) => e);
+    assert.match(String(failed.message ?? failed.error), /verifier|거절|invalid_grant/);
+    assert.equal(loginStatus(v2.id).status, 'failed');
+    assert.equal(h.store.get(h.conn.id), before);
+
+    // 제한 시간: 지나면 닫히고, 붙여넣기도 거절.
+    const v3 = await startLogin(h.db, h.store, h.conn.id, 'test', { timeoutMs: 120 });
+    const late = await h.op.authorize(v3.auth_url);
+    await new Promise((res) => setTimeout(res, 250));
+    assert.equal(loginStatus(v3.id).status, 'expired');
+    await assert.rejects(pasteLogin(v3.id, late), /시간|만료|끝난/);
+    await assert.rejects(fetch(late), '루프백 수신기가 닫혔다');
+  } finally {
+    await h.done();
+  }
+});
+
+test('토큰: 접근 토큰 만료 → 자동 갱신 뒤 성공(갱신 한 번), 만료가 가까우면 미리 갱신, 동시 요청도 갱신은 한 번', async () => {
+  const h = await setup();
+  try {
+    await loginVia(h);
+    h.op.expireAccess();
+    h.dav.requests.length = 0;
+    const r = await syncConnection(h.db, h.store, h.conn.id);
+    assert.equal(r.ok, true, JSON.stringify(r.error));
+    assert.equal(h.op.counts.refresh, 1, '401 뒤 한 번 갱신');
+    assert.ok(h.dav.requests.some((q) => q.status === 401));
+
+    h.op.expiresIn = 5; // 만료가 가깝다 → 다음 요청 전에 미리 갱신
+    const tok = oauthTokens(h.db, h.store, h.row());
+    await tok.renew(await tok.get());
+    const n = h.op.counts.refresh;
+    await tok.get();
+    assert.equal(h.op.counts.refresh, n + 1, '만료 직전이면 쓰기 전에 갱신');
+
+    h.op.expiresIn = 3600;
+    h.op.refreshDelayMs = 50;
+    resetOAuthState();
+    const m = h.op.counts.refresh;
+    const all = await Promise.all(Array.from({ length: 6 }, () => oauthTokens(h.db, h.store, h.row()).get()));
+    assert.equal(new Set(all).size, 1);
+    assert.equal(h.op.counts.refresh, m + 1, '동시에 여러 요청 → 갱신은 한 번');
+    // 같은 낡은 토큰으로 동시에 renew를 불러도 한 번.
+    const stale = all[0]!;
+    await Promise.all([tok.renew(stale), tok.renew(stale), tok.renew(stale)]);
+    assert.equal(h.op.counts.refresh, m + 2);
+    // 동시 동기화 두 개(같은 계정)도 갱신은 한 번.
+    h.op.expireAccess();
+    resetOAuthState();
+    const k = h.op.counts.refresh;
+    await Promise.all([testCalendarConnection(h.db, h.store, h.conn.id), testCalendarConnection(h.db, h.store, h.conn.id)]);
+    assert.equal(h.op.counts.refresh, k + 1);
+  } finally {
+    await h.done();
+  }
+});
+
+test('갱신 거절(폐기 · 만료) → 로그인 필요 + 확인함 한 번. 일시적 실패(네트워크 · 5xx)는 로그인 필요가 아니다', async () => {
+  const h = await setup();
+  try {
+    await loginVia(h);
+    // 일시적: 공급자 503
+    resetOAuthState();
+    h.op.failNext = { status: 503, times: 1 };
+    const t1 = await syncConnection(h.db, h.store, h.conn.id);
+    assert.equal(t1.ok, false);
+    assert.equal(t1.error!.kind, 'transient');
+    assert.equal(h.row().status, 'ok');
+    // 일시적: 공급자에 닿지 못함
+    setOAuthEndpointsForTest('google', { authorize: 'http://127.0.0.1:1/a', token: 'http://127.0.0.1:1/token', revoke: 'http://127.0.0.1:1/r' });
+    const t2 = await syncConnection(h.db, h.store, h.conn.id);
+    assert.equal(t2.error!.kind, 'transient');
+    assert.equal(h.row().status, 'ok');
+    assert.equal(listInbox(h.db).filter((i: Row) => i.kind === 'calendar_login').length, 0);
+    setOAuthEndpointsForTest('google', h.op.endpoints());
+
+    // 거절: 사용자가 접근을 취소함
+    h.op.revokeAll();
+    resetOAuthState();
+    const a = await syncConnection(h.db, h.store, h.conn.id);
+    assert.equal(a.error!.kind, 'auth');
+    assert.equal(h.row().status, 'login_required');
+    const b = await syncConnection(h.db, h.store, h.conn.id);
+    assert.equal(b.error!.kind, 'auth');
+    const inbox = listInbox(h.db).filter((i: Row) => i.kind === 'calendar_login');
+    assert.equal(inbox.length, 1, '확인함에는 한 번만');
+    assert.match(inbox[0]!.body, /iris connect login/, 'OAuth 계정은 다시 로그인하라고 안내');
+
+    // 다시 로그인하면 정상으로 돌아오고 동기화가 된다.
+    await loginVia(h);
+    assert.equal(h.row().status, 'ok');
+    const c = await syncConnection(h.db, h.store, h.conn.id);
+    assert.equal(c.ok, true, JSON.stringify(c.error));
+  } finally {
+    await h.done();
+  }
+});
+
+test('로그인한 계정의 주소가 연결 계정의 아이디와 다르면 확인을 받는다(받아들이면 저장, 거절하면 버리고 폐기 요청)', async () => {
+  const h = await setup({ email: 'someone.else@example.invalid' });
+  try {
+    const v = await loginVia(h);
+    assert.equal(v.status, 'confirm');
+    assert.equal(v.account_email, 'someone.else@example.invalid');
+    assert.equal(v.expected_email, EMAIL);
+    assert.equal(h.store.has(h.conn.id), false, '확인 전에는 저장하지 않는다');
+    const no = await confirmLogin(v.id, false);
+    assert.equal(no.status, 'cancelled');
+    assert.equal(h.store.has(h.conn.id), false);
+    assert.equal(h.op.counts.revoke, 1, '버린 토큰은 공급자에 폐기 요청');
+
+    const v2 = await loginVia(h);
+    assert.equal(v2.status, 'confirm');
+    const yes = await confirmLogin(v2.id, true);
+    assert.equal(yes.status, 'done');
+    assert.equal(h.store.get(h.conn.id), h.op.lastRefresh);
+    assert.equal(getConnection(h.db, h.store, h.conn.id).username, EMAIL, '아이디는 사용자가 바꾸지 않는 한 그대로');
+  } finally {
+    await h.done();
+  }
+  // 아이디가 비어 있으면 로그인한 주소로 채운다.
+  const h2 = await setup({ username: null });
+  try {
+    const v = await loginVia(h2);
+    assert.equal(v.status, 'done');
+    assert.equal(getConnection(h2.db, h2.store, h2.conn.id).username, EMAIL);
+  } finally {
+    await h2.done();
+  }
+});
+
+test('갱신 토큰이 보관소 한도보다 길면 분명히 실패한다(잘라 넣지 않는다)', async () => {
+  const h = await setup();
+  try {
+    h.op.refreshTokenLength = MAX_SECRET_BYTES + 200;
+    const v = await loginVia(h, 'paste').catch((e) => e);
+    assert.match(String(v.message ?? v.error), /한도|길/);
+    assert.equal(h.store.has(h.conn.id), false);
+    assert.equal(h.op.counts.revoke, 1, '저장하지 못한 토큰은 폐기 요청');
+  } finally {
+    await h.done();
+  }
+});
+
+test('로그아웃: 공급자에 폐기 요청 + 보관소에서 지움 → 로그인 필요. OAuth 계정에는 비밀값을 손으로 넣지 않는다', async () => {
+  const h = await setup();
+  try {
+    await loginVia(h);
+    const rt = h.store.get(h.conn.id);
+    const out = await logoutConnection(h.db, h.store, h.conn.id, 'test');
+    assert.equal(out.revoked, true);
+    assert.deepEqual(h.op.revoked, [rt]);
+    assert.equal(h.store.has(h.conn.id), false);
+    assert.equal(h.row().status, 'login_required');
+    const r = await syncConnection(h.db, h.store, h.conn.id);
+    assert.equal(r.error!.kind, 'auth');
+    assert.throws(() => setConnectionSecret(h.db, h.store, h.conn.id, 'some-token-value', 'test'), /login/);
+    // 공급자에 닿지 못해도 보관소에서는 지운다.
+    await loginVia(h);
+    setOAuthEndpointsForTest('google', { authorize: 'http://127.0.0.1:1/a', token: 'http://127.0.0.1:1/t', revoke: 'http://127.0.0.1:1/r' });
+    const out2 = await logoutConnection(h.db, h.store, h.conn.id, 'test');
+    assert.equal(out2.revoked, false);
+    assert.equal(h.store.has(h.conn.id), false);
+  } finally {
+    await h.done();
+  }
+});
+
+test('비밀이 남지 않는다: 코드 · 토큰 · secret · PKCE 값이 DB · 파일 · 이벤트 · 로그인 상태에 없다', async () => {
+  const h = await setup();
+  try {
+    const v = await startLogin(h.db, h.store, h.conn.id, 'test');
+    const back = new URL(await h.op.authorize(v.auth_url));
+    const done = await pasteLogin(v.id, back.href);
+    await syncConnection(h.db, h.store, h.conn.id);
+    const verifier = h.op.tokenRequests.find((p) => p.get('grant_type') === 'authorization_code')!.get('code_verifier')!;
+    const secrets = [back.searchParams.get('code')!, h.op.lastRefresh!, h.op.lastAccess!, CLIENT_SECRET, verifier];
+    for (const s of secrets) {
+      assert.deepEqual(filesContaining(h.dir, s), [], `파일에 없음: ${s.slice(0, 8)}…`);
+      assert.equal(listEvents(h.db).some((e) => e.message.includes(s) || JSON.stringify(e.data).includes(s)), false);
+      assert.equal(JSON.stringify(done).includes(s), false);
+      assert.equal(JSON.stringify(loginStatus(v.id)).includes(s), false);
+    }
+  } finally {
+    await h.done();
+  }
+});
+
+test('XOAUTH2: SMTP 보내기 · IMAP 접속이 접근 토큰으로 된다. 서버가 토큰을 거절하면 한 번 갱신해 다시', async () => {
+  const h = await setup({ mail: true });
+  const smtp = new FakeSmtpServer({ user: EMAIL, password: 'unused' });
+  smtp.xoauth2 = (u, t) => u === EMAIL && h.op.accessTokens.has(t);
+  await smtp.listen();
+  const imap = new WireImapServer(EMAIL, 'unused-pass');
+  imap.xoauth2 = (u, t) => u === EMAIL && h.op.accessTokens.has(t);
+  await imap.start();
+  try {
+    h.db.run('UPDATE connections SET smtp_port = ?, imap_port = ? WHERE id = ?', smtp.port, imap.port, h.conn.id);
+    const v = await loginVia(h);
+    assert.ok(new URL(v.auth_url).searchParams.get('scope')!.split(' ').includes(GOOGLE_SCOPES.mail), '메일을 켰으면 메일 범위까지');
+    const mail = { from: { address: EMAIL }, to: [{ address: 'to@example.invalid' }], cc: [], bcc: [], subject: '시험', text: '본문', messageId: '<oauth-1@example.invalid>' };
+    const sent = await smtpSender.send(h.db, h.row(), h.store.get(h.conn.id), mail, h.store);
+    assert.deepEqual(sent.accepted, ['to@example.invalid']);
+    assert.equal(smtp.messages.length, 1);
+    assert.ok(smtp.log.includes('AUTH XOAUTH2'));
+
+    const t = await testMailConnection(h.db, h.store, h.conn.id);
+    assert.equal(t.ok, true, JSON.stringify(t.error));
+    assert.ok(imap.commands.includes('AUTHENTICATE ***'));
+
+    // 토큰 만료 → 서버 거절 → 한 번 갱신해 다시
+    h.op.expireAccess();
+    const n = h.op.counts.refresh;
+    const sent2 = await smtpSender.send(h.db, h.row(), h.store.get(h.conn.id), { ...mail, messageId: '<oauth-2@example.invalid>' }, h.store);
+    assert.deepEqual(sent2.accepted, ['to@example.invalid']);
+    assert.equal(h.op.counts.refresh, n + 1);
+    h.op.expireAccess();
+    const t2 = await testMailConnection(h.db, h.store, h.conn.id);
+    assert.equal(t2.ok, true, JSON.stringify(t2.error));
+    assert.equal(h.op.counts.refresh, n + 2);
+
+    // 갱신이 거절되면 로그인 실패(auth)로
+    h.op.revokeAll();
+    resetOAuthState();
+    const err = await smtpSender.send(h.db, h.row(), h.store.get(h.conn.id), { ...mail, messageId: '<oauth-3@example.invalid>' }, h.store).catch((e) => e);
+    assert.equal(err.kind, 'auth');
+    const t3 = await testMailConnection(h.db, h.store, h.conn.id);
+    assert.equal(t3.error?.kind, 'auth');
+    // 공급자가 잠시 안 되면 일시적
+    h.op.failNext = { status: 503, times: 5 };
+    const err2 = await smtpSender.send(h.db, h.row(), h.store.get(h.conn.id), { ...mail, messageId: '<oauth-4@example.invalid>' }, h.store).catch((e) => e);
+    assert.equal(err2.kind, 'transient');
+  } finally {
+    await smtp.close();
+    await imap.stop();
+    await h.done();
+  }
+});
+
+test('API: 클라이언트 설정 · 로그인 시작 · 상태 · 붙여넣기 · 로그아웃. 응답에 코드 · 토큰 · secret · PKCE 값이 없다', async () => {
+  const h = await setup();
+  clearOAuthClient(h.db, h.store, 'google', 'test');
+  const app = createApp(h.db, { port: 0, webDir: join(h.dir, 'no-web'), secrets: h.store });
+  const { port } = await app.listen();
+  const bodies: string[] = [];
+  const call = async (method: string, path: string, body?: unknown) => {
+    const res = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: body !== undefined ? { 'content-type': 'application/json' } : {}, body: body !== undefined ? JSON.stringify(body) : undefined });
+    const text = await res.text();
+    if (!(method === 'PUT' && path.startsWith('/api/oauth-clients'))) bodies.push(text);
+    return { status: res.status, json: JSON.parse(text) };
+  };
+  try {
+    const put = await call('PUT', '/api/oauth-clients/google', { client_id: CLIENT_ID, client_secret: CLIENT_SECRET });
+    assert.equal(put.status, 200);
+    assert.equal(JSON.stringify(put.json).includes(CLIENT_SECRET), false);
+    const g = await call('GET', '/api/oauth-clients');
+    assert.deepEqual(g.json.map((c: Row) => [c.provider, c.client_id, c.has_secret]), [['google', CLIENT_ID, true]]);
+    assert.ok(g.json[0].steps.length > 0, '준비 절차를 짧게 보여 준다');
+
+    const st = await call('POST', `/api/connections/${h.conn.id}/oauth/login`, {});
+    assert.equal(st.status, 200);
+    assert.equal(st.json.status, 'waiting');
+    const back = new URL(await h.op.authorize(st.json.auth_url));
+    const pasted = await call('POST', `/api/oauth-logins/${st.json.id}/paste`, { url: back.href });
+    assert.equal(pasted.json.status, 'done', JSON.stringify(pasted.json));
+    const s2 = await call('GET', `/api/oauth-logins/${st.json.id}`);
+    assert.equal(s2.json.status, 'done');
+    const conn = await call('GET', `/api/connections/${h.conn.id}`);
+    assert.equal(conn.json.status, 'ok');
+    assert.equal(conn.json.has_secret, true);
+    const t = await call('POST', `/api/connections/${h.conn.id}/test`, {});
+    assert.equal(t.json.ok, true, JSON.stringify(t.json));
+    const verifier = h.op.tokenRequests.find((p) => p.get('grant_type') === 'authorization_code')!.get('code_verifier')!;
+    const secrets = [back.searchParams.get('code')!, h.op.lastRefresh!, h.op.lastAccess!, CLIENT_SECRET, verifier];
+    const out = await call('POST', `/api/connections/${h.conn.id}/oauth/logout`, {});
+    assert.equal(out.json.revoked, true);
+    assert.equal((await call('GET', `/api/connections/${h.conn.id}`)).json.status, 'login_required');
+    for (const s of secrets) assert.equal(bodies.some((b) => b.includes(s)), false, `API 응답에 없음: ${s.slice(0, 8)}…`);
+    assert.equal((await call('GET', '/api/oauth-logins/ol_nope')).status, 404);
+    assert.equal((await call('DELETE', '/api/oauth-clients/google')).status, 200);
+    assert.equal((await call('GET', '/api/oauth-clients')).json[0].has_secret, false);
+  } finally {
+    await app.close();
+    await h.done();
+  }
+});
+
+/** CLI를 띄우고 표준 입력 · 출력을 주고받는다. */
+function cli(dir: string, secretsFile: string, oauthBase: string, args: string[]) {
+  const bin = join(import.meta.dirname, '..', 'bin', 'iris.mjs');
+  const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', bin, ...args, '--home', dir], { env: { ...process.env, NO_COLOR: '1', IRIS_TEST: '1', IRIS_SECRETS_FILE: secretsFile, IRIS_TEST_OAUTH_BASE: oauthBase }, stdio: ['pipe', 'pipe', 'pipe'] });
+  let out = '';
+  child.stdout.on('data', (d) => (out += d));
+  child.stderr.on('data', (d) => (out += d));
+  const exit = new Promise<number>((res) => child.on('close', (c) => res(c ?? -1)));
+  return {
+    child, exit,
+    get out() { return out; },
+    async until(re: RegExp, ms = 15_000): Promise<RegExpMatchArray> {
+      const end = Date.now() + ms;
+      for (;;) {
+        const m = out.match(re);
+        if (m) return m;
+        if (Date.now() > end) throw new Error(`출력을 기다리다 시간 초과: ${re}\n${out}`);
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    },
+  };
+}
+
+test('CLI: oauth-client(가려 입력 · --show · --clear) · login(붙여넣기 / 루프백) · test · logout. 출력에 비밀이 없다', async () => {
+  const h = await setup();
+  const secretsFile = join(tmp('oauth-secrets'), 'secrets.json');
+  const run = async (args: string[], input?: string) => {
+    const c = cli(h.dir, secretsFile, h.op.base, args);
+    if (input !== undefined) c.child.stdin.end(input);
+    const code = await c.exit;
+    return { code, out: c.out };
+  };
+  const outs: string[] = [];
+  try {
+    // 비밀값을 인자로 받지 않는다.
+    assert.equal((await run(['connect', 'oauth-client', 'google', '--client-id', CLIENT_ID, '--client-secret', CLIENT_SECRET])).code, 1);
+    const set = await run(['connect', 'oauth-client', 'google', '--client-id', CLIENT_ID], `${CLIENT_SECRET}\n`);
+    outs.push(set.out);
+    assert.equal(set.code, 0, set.out);
+    assert.match(set.out, /Personal|데스크톱/, '준비 절차를 짧게 안내');
+    const show = await run(['connect', 'oauth-client', 'google', '--show']);
+    outs.push(show.out);
+    assert.match(show.out, new RegExp(CLIENT_ID.replace(/\./g, '\\.')));
+    assert.match(show.out, /있음/);
+
+    // 붙여넣기 길
+    const c = cli(h.dir, secretsFile, h.op.base, ['connect', 'login', '구글']);
+    const m = await c.until(/(http:\/\/127\.0\.0\.1:\d+\/authorize\?\S+)/);
+    await c.until(/붙여/);
+    const back = await h.op.authorize(m[1]!);
+    c.child.stdin.write(`${back}\n`);
+    assert.equal(await c.exit, 0, c.out);
+    outs.push(c.out);
+    assert.match(c.out, /로그인했습니다|로그인 완료/);
+
+    // 루프백 길
+    const c2 = cli(h.dir, secretsFile, h.op.base, ['connect', 'login', '구글']);
+    const m2 = await c2.until(/(http:\/\/127\.0\.0\.1:\d+\/authorize\?\S+)/);
+    const back2 = await h.op.authorize(m2[1]!);
+    const r = await fetch(back2);
+    await r.text();
+    assert.equal(await c2.exit, 0, c2.out);
+    outs.push(c2.out);
+
+    const t = await run(['connect', 'test', '구글']);
+    outs.push(t.out);
+    assert.equal(t.code, 0, t.out);
+    assert.match(t.out, /접속 성공/);
+
+    const lo = await run(['connect', 'logout', '구글']);
+    outs.push(lo.out);
+    assert.equal(lo.code, 0, lo.out);
+    assert.match(lo.out, /폐기/);
+    const secrets = [h.op.lastRefresh!, h.op.lastAccess!, CLIENT_SECRET, new URL(back).searchParams.get('code')!, new URL(back2).searchParams.get('code')!,
+      ...h.op.tokenRequests.filter((p) => p.get('grant_type') === 'authorization_code').map((p) => p.get('code_verifier')!)];
+    for (const s of secrets) assert.equal(outs.some((o) => o.includes(s)), false, `CLI 출력에 없음: ${s.slice(0, 8)}…`);
+    const cl = await run(['connect', 'oauth-client', 'google', '--clear']);
+    assert.equal(cl.code, 0, cl.out);
+    assert.match((await run(['connect', 'oauth-client', 'google', '--show'])).out, /없음/);
+  } finally {
+    await h.done();
+  }
+});
+
+test('미리 설정 gmail: CalDAV 시작 주소는 계정의 주체 경로, 로그인 방식을 바꾸면 예전 비밀값(앱 비밀번호 ↔ 갱신 토큰)을 지운다', async () => {
+  const dir = tmp('oauth-preset');
+  const db = openDb(dir);
+  const store = new MemorySecretStore();
+  try {
+    const g = addConnection(db, store, { name: 'g', preset: 'gmail', username: 'Fake.Owner@example.invalid' }, 'test');
+    const row = db.get('SELECT * FROM connections WHERE id = ?', g.id)!;
+    assert.equal(caldavBaseUrl(row), 'https://apidata.googleusercontent.com/caldav/v2/Fake.Owner%40example.invalid/user');
+    assert.equal(caldavBaseUrl({ ...row, caldav_host: '127.0.0.1', caldav_port: 8080, caldav_security: 'none' }), 'http://127.0.0.1:8080/', '서버 주소를 바꾸면 경로를 붙이지 않는다');
+    const m = addConnection(db, store, { name: 'm', preset: 'gmail', auth: 'app_password', username: 'x@example.invalid' }, 'test');
+    setConnectionSecret(db, store, m.id, 'FAKE-app-pass-1234', 'test');
+    const changed = updateConnection(db, store, m.id, { auth: 'oauth' }, 'test');
+    assert.deepEqual([changed.auth, changed.has_secret, changed.status], ['oauth', false, 'login_required']);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

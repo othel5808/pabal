@@ -6,6 +6,7 @@
 // 읽기만 한다: 메일함은 읽기 전용(EXAMINE)으로 열고, 본문은 PEEK로 받아 서버의 "읽음" 표시도 바꾸지 않는다.
 // 오류는 캘린더와 같은 네 종류(CalendarError의 kind: auth · transient · rejected · other)로 가른다. 오류 글에 비밀값을 넣지 않는다.
 import type { Row } from '../core/db.ts';
+import type { SecretStore } from './secrets.ts';
 import { CalendarError, type CalendarErrorKind } from './adapter.ts';
 import type { MimeNode } from './mime.ts';
 
@@ -89,8 +90,10 @@ export interface MailAdapter {
 export interface MailAdapterContext {
   /** connections 표의 행(비밀값은 없다). */
   connection: Row;
-  /** 보관소(키체인)에서 읽은 비밀값. 없으면 null. */
+  /** 보관소(키체인)에서 읽은 비밀값. 없으면 null. OAuth 계정이면 갱신 토큰이다. */
   secret: string | null;
+  /** 보관소. OAuth 계정의 접근 토큰을 갱신할 때 쓴다(oauth.ts). */
+  store?: SecretStore;
 }
 
 export interface MailAdapterFactory {

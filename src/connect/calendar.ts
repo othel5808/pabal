@@ -18,6 +18,7 @@ import type { SecretStore } from './secrets.ts';
 import { CalendarError, ERROR_KIND_KO, toCalendarError, type AdapterFactory, type CalendarErrorKind, type ChangeSet, type RemoteCalendar, type RemoteEvent } from './adapter.ts';
 import { FakeCalendarAdapter, fakeServerFor } from './fake.ts';
 import { caldavAdapterFor, caldavBaseUrl, isCalDavConnection } from './caldav.ts';
+import { oauthTokens } from './oauth.ts';
 import { parseIcs, type VEvent } from './ical.ts';
 import { expandEvents, parseRrule, toMs, type Occurrence } from './recur.ts';
 
@@ -28,15 +29,16 @@ const MAX_BACKOFF = 4 * 3_600_000;
 
 /**
  * 기본 어댑터: 미리 설정이 fake인 계정은 가짜 서버, 그 밖은 CalDAV(caldav.ts).
- * 주기 동기화(supports)는 CalDAV 서버 · 아이디가 있는 앱 비밀번호 계정만 돈다. OAuth 계정은 5b단계부터 —
- * 손으로 동기화하면 "아직 지원하지 않음"으로 분명히 실패한다(caldavAdapterFor).
+ * 주기 동기화(supports)는 CalDAV 서버 · 아이디가 있는 앱 비밀번호 계정과, 공급자를 아는 OAuth 계정(Google — 5b단계)이 돈다.
+ * OAuth 계정은 보관소의 갱신 토큰으로 접근 토큰을 받아(oauth.ts) Bearer로 붙는다.
  */
 export function defaultAdapters(db: Db): AdapterFactory {
   return {
     supports: (c) => c.preset === 'fake' || isCalDavConnection(c),
-    create: ({ connection, secret }) => {
+    create: (ctx) => {
+      const { connection, secret } = ctx;
       if (connection.preset === 'fake') return new FakeCalendarAdapter(fakeServerFor(db.home, connection.id), secret);
-      return caldavAdapterFor(connection, secret);
+      return caldavAdapterFor(connection, secret, connection.auth === 'oauth' && ctx.store ? oauthTokens(db, ctx.store, connection) : null);
     },
   };
 }
@@ -202,7 +204,7 @@ export async function syncConnection(db: Db, store: SecretStore, ref: string, op
   let secret: string | null = null;
   try {
     secret = store.get(conn.id);
-    const adapter = factory.create({ connection: conn, secret });
+    const adapter = factory.create({ connection: conn, secret, store });
     const remote = await adapter.listCalendars();
     res.removed += reconcileCalendars(db, conn, remote, at);
     for (const cal of db.all('SELECT * FROM calendars WHERE connection_id = ? AND visible = 1 ORDER BY name', conn.id)) {
@@ -266,8 +268,10 @@ function onFailure(db: Db, conn: Row, kind: string, message: string, at: number,
         addInbox(db, {
           kind: 'calendar_login',
           title: `캘린더 로그인 필요: ${conn.name}`,
-          body: `연결 계정 "${conn.name}"의 캘린더 서버가 로그인을 받지 않았습니다(${message}).\n앱 비밀번호가 틀렸거나 만료됐을 수 있습니다. 서비스의 보안 설정에서 새로 발급해 \`iris connect secret "${conn.name}"\`으로 넣으면 다음 동기화 때 이어서 합니다.\n그동안 이 계정의 주기 동기화는 쉽니다. 이미 가져온 일정은 그대로 보입니다.`,
-          options: [{ id: 'ok', label: '확인', effect: '알림만 닫습니다. 비밀값을 다시 넣기 전까지 이 계정은 동기화하지 않고, 다시 알리지도 않습니다.' }],
+          body: conn.auth === 'oauth'
+            ? `연결 계정 "${conn.name}"의 로그인이 더 이상 받아들여지지 않습니다(${message}).\nGoogle 계정에서 접근을 취소했거나, 오래 쓰지 않았거나, 비밀번호를 바꿔 토큰이 폐기됐을 수 있습니다. \`iris connect login "${conn.name}"\`(또는 연결 계정 화면의 "로그인")으로 다시 로그인하면 다음 동기화 때 이어서 합니다.\n그동안 이 계정의 주기 동기화는 쉽니다. 이미 가져온 일정은 그대로 보입니다.`
+            : `연결 계정 "${conn.name}"의 캘린더 서버가 로그인을 받지 않았습니다(${message}).\n앱 비밀번호가 틀렸거나 만료됐을 수 있습니다. 서비스의 보안 설정에서 새로 발급해 \`iris connect secret "${conn.name}"\`으로 넣으면 다음 동기화 때 이어서 합니다.\n그동안 이 계정의 주기 동기화는 쉽니다. 이미 가져온 일정은 그대로 보입니다.`,
+          options: [{ id: 'ok', label: '확인', effect: conn.auth === 'oauth' ? '알림만 닫습니다. 다시 로그인하기 전까지 이 계정은 동기화하지 않고, 다시 알리지도 않습니다.' : '알림만 닫습니다. 비밀값을 다시 넣기 전까지 이 계정은 동기화하지 않고, 다시 알리지도 않습니다.' }],
           dedupe_key: loginKey(conn.id),
         }, actor);
       }
@@ -354,10 +358,15 @@ export interface ConnectionTestResult {
 /** 실패 종류별로 사람이 다음에 할 일. */
 function nextStep(kind: CalendarErrorKind, conn: Row): string {
   const n = conn.name;
+  if (conn.auth === 'oauth') {
+    if (kind === 'auth') return `다시 로그인하세요: iris connect login "${n}" (또는 연결 계정 화면의 "로그인").`;
+    if (kind === 'transient') return '네트워크를 확인하고 잠시 뒤 다시 하세요(Google 로그인 서버 또는 캘린더 서버에 닿지 못했습니다).';
+    if (kind === 'rejected') return 'Google Cloud 프로젝트에서 Google Calendar API를 사용 설정했는지, 로그인 때 캘린더 권한에 동의했는지 확인하세요.';
+    return `OAuth 클라이언트 설정(iris connect oauth-client google --show)과 계정 설정(iris connect show "${n}")을 확인하세요(위 오류 글).`;
+  }
   if (kind === 'auth') return `아이디와 앱 비밀번호를 확인하세요. 서비스의 보안 설정에서 앱 비밀번호를 새로 발급해 넣을 수 있습니다: iris connect secret "${n}" (아이디: iris connect set "${n}" --user <아이디>)`;
   if (kind === 'transient') return `서버 주소 · 포트와 네트워크를 확인하고 잠시 뒤 다시 하세요: iris connect show "${n}" · iris connect set "${n}" --caldav <호스트>[:<포트>]`;
   if (kind === 'rejected') return '서버가 거절했습니다. 이 계정에 캘린더(CalDAV) 권한이 있는지, 서비스 설정에서 CalDAV 접근을 켰는지 확인하세요.';
-  if (conn.auth === 'oauth') return 'OAuth 로그인은 5b단계에서 붙습니다. 그때까지는 앱 비밀번호 계정으로 연결하세요.';
   return `설정을 확인하세요(위 오류 글): iris connect show "${n}". 서버 주소가 CalDAV 서버가 맞는지 확인하세요.`;
 }
 
@@ -373,7 +382,7 @@ export async function testCalendarConnection(db: Db, store: SecretStore, ref: st
   let secret: string | null = null;
   try {
     secret = store.get(conn.id);
-    const adapter = (opts.adapters ?? defaultAdapters(db)).create({ connection: conn, secret });
+    const adapter = (opts.adapters ?? defaultAdapters(db)).create({ connection: conn, secret, store });
     const cals = await adapter.listCalendars();
     return { ...res, ok: true, calendars: cals.map((c) => ({ name: String(c.name ?? '').trim() || c.href, read_only: Boolean(c.readOnly), color: c.color ?? null })) };
   } catch (e) {

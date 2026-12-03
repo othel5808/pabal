@@ -36,6 +36,8 @@ export interface FakeCalDavOptions {
   etagOnPut?: boolean;
   /** /.well-known/caldav가 보낼 곳(기본 /dav/). 다른 호스트로 보내는 서버를 흉내 낼 때. */
   wellKnownTo?: string;
+  /** 주면 Bearer 접근 토큰으로 로그인한다(OAuth 흉내): 이 함수가 true를 주는 토큰만 받는다. Basic은 받지 않는다. */
+  bearer?: ((token: string) => boolean) | null;
 }
 
 const xmlEsc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -55,7 +57,7 @@ export class FakeCalDavServer {
   readonly home = '/cal/u1/';
 
   constructor(opts: FakeCalDavOptions) {
-    this.opts = { ...opts, syncCollection: opts.syncCollection ?? true, etagOnPut: opts.etagOnPut ?? true, wellKnownTo: opts.wellKnownTo ?? '/dav/' };
+    this.opts = { ...opts, syncCollection: opts.syncCollection ?? true, etagOnPut: opts.etagOnPut ?? true, wellKnownTo: opts.wellKnownTo ?? '/dav/', bearer: opts.bearer ?? null };
   }
 
   get baseUrl(): string {
@@ -141,6 +143,10 @@ export class FakeCalDavServer {
   private authOf(req: IncomingMessage): 'ok' | 'bad' | 'none' {
     const h = req.headers.authorization;
     if (!h) return 'none';
+    if (this.opts.bearer) {
+      const b = /^Bearer (.+)$/.exec(h);
+      return b && this.opts.bearer(b[1]!) ? 'ok' : 'bad';
+    }
     const m = /^Basic (.+)$/.exec(h);
     if (!m) return 'bad';
     return Buffer.from(m[1]!, 'base64').toString('utf8') === `${this.opts.username}:${this.opts.password}` ? 'ok' : 'bad';
@@ -177,7 +183,7 @@ export class FakeCalDavServer {
       if (--f.times <= 0) this.failNext = null;
       return this.send(res, f.status, '', { 'content-type': 'text/plain' });
     }
-    if (this.authOf(req) !== 'ok') return this.send(res, 401, '', { 'www-authenticate': 'Basic realm="fake caldav"' });
+    if (this.authOf(req) !== 'ok') return this.send(res, 401, '', { 'www-authenticate': this.opts.bearer ? 'Bearer realm="fake caldav"' : 'Basic realm="fake caldav"' });
     const url = new URL(req.url ?? '/', 'http://x');
     const path = decodeURIComponent(url.pathname);
     const method = req.method ?? '';

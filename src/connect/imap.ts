@@ -13,12 +13,15 @@
 // 지워진 것(가진 범위의 UID 목록 견줌). 메일함의 판(UIDVALIDITY)이 바뀌면 처음부터.
 // 본문은 글 · HTML 부분만 한도까지 받고, 첨부 내용은 요청할 때만(크기 한도 안에서) 받는다.
 // 비밀값: 접속할 때 imapflow에 넘길 뿐 로그 · 오류 글에 넣지 않는다(imapflow 기록은 끈다).
+// OAuth 계정(5b단계 — Google): 앱 비밀번호 대신 접근 토큰으로 로그인한다(imapflow의 auth.accessToken → AUTHENTICATE XOAUTH2 또는 OAUTHBEARER).
+// 서버가 토큰을 받지 않으면 한 번만 갱신해 다시 접속한다(oauth.ts). 갱신이 거절되면 로그인 실패(auth), 공급자에 닿지 못하면 일시적.
 import { ImapFlow } from 'imapflow';
 import type { Row } from '../core/db.ts';
 import { CalendarError } from './adapter.ts';
 import { classifyImapError, type FetchPolicy, type FolderMark, type MailAdapter, type MailChangeSet, type RemoteMailbox, type RemoteMessage } from './mail-adapter.ts';
 import { bodyNodes, decodeTransfer, normalizeParams, type MimeNode } from './mime.ts';
 import type { Security } from './accounts.ts';
+import { providerOf, type TokenSource } from './oauth.ts';
 
 // ───────────────────────── 경계: 좁은 IMAP 연결 ─────────────────────────
 
@@ -28,6 +31,8 @@ export interface ImapConnOptions {
   security: Security;
   user: string;
   pass: string;
+  /** OAuth 접근 토큰. 주면 pass 대신 이것으로 로그인한다(XOAUTH2). */
+  accessToken?: string;
   /** 접속 · 응답 시간 한도(ms). */
   timeoutMs?: number;
 }
@@ -107,7 +112,7 @@ export const realImapConnect: ImapConnect = async (o) => {
     port: o.port,
     secure: o.security === 'tls',
     doSTARTTLS: o.security === 'starttls' ? true : o.security === 'none' ? false : undefined,
-    auth: { user: o.user, pass: o.pass },
+    auth: o.accessToken ? { user: o.user, accessToken: o.accessToken } : { user: o.user, pass: o.pass },
     logger: false,
     emitLogs: false,
     disableAutoIdle: true,
@@ -193,24 +198,41 @@ function uidsOf(r: number[] | false | undefined, path: string): number[] {
 export class ImapMailAdapter implements MailAdapter {
   private readonly opts: ImapConnOptions;
   private readonly connectFn: ImapConnect;
+  private readonly tokens: TokenSource | null;
+  private token: string | null = null;
   private conn: ImapConn | null = null;
 
-  constructor(opts: ImapConnOptions, connect: ImapConnect = realImapConnect) {
+  constructor(opts: ImapConnOptions, connect: ImapConnect = realImapConnect, tokens: TokenSource | null = null) {
     this.opts = opts;
     this.connectFn = connect;
+    this.tokens = tokens;
   }
 
-  /** 오류를 네 종류로 가르고, 혹시 오류 글에 비밀값이 섞였으면 지운다. */
+  /** 오류를 네 종류로 가르고, 혹시 오류 글에 비밀값(앱 비밀번호 · 접근 토큰)이 섞였으면 지운다. */
   private fail(e: unknown): CalendarError {
-    const ce = classifyImapError(e);
-    const pass = this.opts.pass;
-    if (pass && pass.length >= 3 && ce.message.includes(pass)) return new CalendarError(ce.kind, ce.message.split(pass).join('***'), { conflict: ce.conflict });
-    return ce;
+    let ce = classifyImapError(e);
+    if (this.tokens && ce.kind === 'auth' && !(e instanceof CalendarError)) ce = new CalendarError('auth', '메일 서버가 접근 토큰을 받지 않았습니다(XOAUTH2). 다시 로그인하세요(iris connect login).');
+    let msg = ce.message;
+    for (const v of [this.opts.pass, this.token]) if (v && v.length >= 3 && msg.includes(v)) msg = msg.split(v).join('***');
+    return msg === ce.message ? ce : new CalendarError(ce.kind, msg, { conflict: ce.conflict });
+  }
+
+  /** 접속 한 번. OAuth면 접근 토큰으로, 서버가 받지 않으면 한 번만 갱신해 다시. */
+  private async connectOnce(): Promise<ImapConn> {
+    if (!this.tokens) return this.connectFn(this.opts);
+    this.token = await this.tokens.get();
+    try {
+      return await this.connectFn({ ...this.opts, pass: '', accessToken: this.token });
+    } catch (e) {
+      if (classifyImapError(e).kind !== 'auth') throw e;
+      this.token = await this.tokens.renew(this.token);
+      return await this.connectFn({ ...this.opts, pass: '', accessToken: this.token });
+    }
   }
 
   private async guard<T>(fn: (c: ImapConn) => Promise<T>): Promise<T> {
     try {
-      this.conn ??= await this.connectFn(this.opts);
+      this.conn ??= await this.connectOnce();
       return await fn(this.conn);
     } catch (e) {
       throw this.fail(e);
@@ -376,20 +398,26 @@ export class ImapMailAdapter implements MailAdapter {
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1']);
 
-/** 이 계정의 메일을 IMAP 어댑터로 돌릴 수 있는지(주기 동기화 대상). OAuth 계정은 아직 아니다. */
+/** 이 계정의 메일을 IMAP 어댑터로 돌릴 수 있는지(주기 동기화 대상): 아이디가 있는 앱 비밀번호 계정, 또는 공급자를 아는 OAuth 계정(Google). */
 export function isImapConnection(c: Row): boolean {
-  return c.preset !== 'fake' && Boolean(c.mail) && Boolean(c.imap_host) && c.auth === 'app_password' && Boolean(String(c.username ?? '').trim());
+  if (c.preset === 'fake' || !c.mail || !c.imap_host || !String(c.username ?? '').trim()) return false;
+  return c.auth === 'oauth' ? providerOf(c) !== null : c.auth === 'app_password';
 }
 
-/** 연결 계정 + 보관소의 비밀값 → IMAP 어댑터. 접속할 수 없는 설정이면 접속하기 전에 분명한 오류를 낸다. */
-export function imapAdapterFor(conn: Row, secret: string | null, connect: ImapConnect = realImapConnect): ImapMailAdapter {
+/**
+ * 연결 계정 + 보관소의 비밀값 → IMAP 어댑터. 접속할 수 없는 설정이면 접속하기 전에 분명한 오류를 낸다.
+ * OAuth 계정은 secret이 갱신 토큰(있는지만 본다)이고, 접근 토큰은 tokens(oauth.ts)가 준다.
+ */
+export function imapAdapterFor(conn: Row, secret: string | null, connect: ImapConnect = realImapConnect, tokens: TokenSource | null = null): ImapMailAdapter {
   if (!conn.imap_host) throw new CalendarError('other', `IMAP 서버 주소가 없습니다: iris connect set "${conn.name}" --imap <호스트>[:<포트>]`);
-  if (conn.auth === 'oauth') throw new CalendarError('other', 'OAuth로 로그인하는 계정의 메일(IMAP) 접속은 아직 지원하지 않습니다. 지금은 앱 비밀번호 계정만 됩니다.');
+  const oauth = conn.auth === 'oauth';
+  if (oauth && !providerOf(conn)) throw new CalendarError('other', 'OAuth 로그인은 지금 Google(미리 설정 gmail) 계정만 됩니다. 이 서버는 앱 비밀번호로 연결하세요(iris connect set --auth app-password).');
   const user = String(conn.username ?? '').trim();
   if (!user) throw new CalendarError('other', `아이디가 없어 IMAP에 로그인할 수 없습니다: iris connect set "${conn.name}" --user <아이디>`);
-  if (!secret) throw new CalendarError('auth', `비밀값(앱 비밀번호)이 없습니다: iris connect secret "${conn.name}"`);
+  if (!secret) throw new CalendarError('auth', oauth ? `로그인하지 않았습니다: iris connect login "${conn.name}" (또는 연결 계정 화면의 "로그인")` : `비밀값(앱 비밀번호)이 없습니다: iris connect secret "${conn.name}"`);
+  if (oauth && !tokens) throw new CalendarError('other', 'OAuth 계정의 접근 토큰을 받을 곳이 없습니다(내부 오류: 보관소 없이 어댑터를 만들었다).');
   if (process.env.IRIS_TEST === '1' && !LOOPBACK.has(String(conn.imap_host))) {
     throw new CalendarError('other', `시험(IRIS_TEST=1) 중에는 이 컴퓨터 밖의 서버(${conn.imap_host})에 접속하지 않습니다.`);
   }
-  return new ImapMailAdapter({ host: String(conn.imap_host), port: Number(conn.imap_port), security: (conn.imap_security ?? 'tls') as Security, user, pass: secret }, connect);
+  return new ImapMailAdapter({ host: String(conn.imap_host), port: Number(conn.imap_port), security: (conn.imap_security ?? 'tls') as Security, user, pass: oauth ? '' : secret }, connect, oauth ? tokens : null);
 }
