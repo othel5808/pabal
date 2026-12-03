@@ -6,8 +6,9 @@
 // - 보내는 곳: 확인함의 알림(답이 필요 없는 종류 — 선택지 "확인" 하나). 기존 알림 통로가 그대로 이어 보낸다:
 //   OS 알림(osnotify.ts, inbox.added) · Discord(gateway/discord.ts, 대기 중인 확인함 항목). 설정 os_notify · Discord 설정을 그대로 따른다.
 // - 같은 날 두 번 가지 않는다(briefs.date가 열쇠 — 보내기 전에 먼저 잡는다). 서버가 그 시각에 꺼져 있었으면 켜진 뒤 한 번 보내고
-//   (켜진 뒤의 메일 · 캘린더 동기화가 한 번씩 돈 다음 — briefTick의 syncedAfter),
-//   morning_brief_until(기본 12:00)이 지났으면 그날은 보내지 않고 건너뛴 것으로 남긴다.
+//   (켜진 뒤의 메일 · 캘린더 동기화가 한 번씩 돈 다음 — briefTick의 syncedAfter. 동기화 쪽은 켜진 뒤 처음에 간격을 기다리지 않고 돈다),
+//   morning_brief_until(기본 12:00)이 지나서 켜졌으면 그날은 보내지 않고 건너뛴 것으로 남긴다.
+//   그 전에 켜졌으면 동기화를 기다리다 늦은 시각을 넘겨도 기다림 한도(동기화 간격 + 5분) 안에서는 보낸다.
 // - 날짜 · 시각은 이 컴퓨터의 지역 시간이다(할 일의 기한과 같다).
 import type { Db, Row } from '../core/db.ts';
 import { now, parseJson } from '../core/util.ts';
@@ -160,18 +161,20 @@ export async function briefTick(db: Db, opts: { at?: number; signal?: AbortSigna
   const date = localDate(at);
   if (db.get('SELECT 1 FROM briefs WHERE date = ?', date)) return { status: 'done_today', date };
   if (at < wall(date, s.morning_brief_time)) return { status: 'early', date };
-  if (at >= wall(date, s.morning_brief_until)) {
+  // 서버가 켜진 뒤(syncedAfter) 메일 · 캘린더 동기화가 한 번씩 돌 때까지 기다린다 — 꺼져 있던 동안 온 메일 · 바뀐 일정이 빠지지 않게.
+  // 동기화 쪽도 켜진 뒤 처음에는 간격을 기다리지 않고 돈다(startMailSync · startCalendarSync의 since).
+  // 동기화가 끝내 오지 않으면(계정 문제 등) 켜진 뒤 동기화 간격 + 5분이 지나면 사본에 있는 것으로 보낸다.
+  const until = wall(date, s.morning_brief_until);
+  const cap = (Math.max(s.mail_sync_min, s.calendar_sync_min) + 5) * MIN;
+  // 늦은 시각 전에 켜진 서버가 그 동기화를 기다리는 동안 늦은 시각을 넘겼으면, 기다림 한도까지는 보낼 수 있다.
+  const catchingUp = opts.syncedAfter != null && localDate(opts.syncedAfter) === date && opts.syncedAfter < until && at < opts.syncedAfter + cap;
+  if (at >= until && !catchingUp) {
     if (db.run("INSERT OR IGNORE INTO briefs (date, status, created_at) VALUES (?, 'skipped', ?)", date, at).changes) {
-      emit(db, { type: 'brief.skipped', actor: 'engine', message: `아침 요약을 보내지 않음(${date}): ${s.morning_brief_until}이 지나서 켜짐`, data: { date } });
+      emit(db, { type: 'brief.skipped', actor: 'engine', message: `아침 요약을 보내지 않음(${date}): ${s.morning_brief_until}까지 보내지 못함`, data: { date } });
     }
     return { status: 'too_late', date };
   }
-  // 서버가 켜진 뒤(syncedAfter) 메일 · 캘린더 동기화가 한 번씩 돌 때까지 기다린다 — 꺼져 있던 동안 온 메일 · 바뀐 일정이 빠지지 않게.
-  // 동기화가 끝내 오지 않으면(계정 문제 등) 동기화 간격 + 5분 뒤에는 사본에 있는 것으로 보낸다.
-  if (opts.syncedAfter != null && !syncedSince(db, opts.syncedAfter)) {
-    const cap = (Math.max(s.mail_sync_min, s.calendar_sync_min) + 5) * MIN;
-    if (at < opts.syncedAfter + cap) return { status: 'waiting_sync', date };
-  }
+  if (opts.syncedAfter != null && at < opts.syncedAfter + cap && !syncedSince(db, opts.syncedAfter)) return { status: 'waiting_sync', date };
   const b = buildBrief(db, at);
   const text = briefText(b);
   const claimed = db.run("INSERT OR IGNORE INTO briefs (date, status, since, created_at, text, data) VALUES (?, 'sending', ?, ?, ?, ?)", date, b.since, at, text, JSON.stringify(b)).changes;

@@ -69,6 +69,8 @@ export interface MailSyncOptions {
   at?: number;
   adapters?: MailAdapterFactory;
   actor?: string;
+  /** syncMailDue: 이 때 전에 마지막으로 동기화한 계정은 간격과 상관없이 때가 된 것으로 본다(서버가 켜진 뒤 첫 동기화 — 실패 뒤 미루기는 그대로 따른다). */
+  since?: number;
 }
 
 export function mailPolicy(db: Db, at: number): FetchPolicy {
@@ -375,7 +377,8 @@ export async function syncMailDue(db: Db, store: SecretStore, opts: MailSyncOpti
   const out: MailSyncResult[] = [];
   for (const c of eligible(db, factory)) {
     const retryLogin = c.mail_login_failed && !c.mail_login_notified;
-    const due = retryLogin || (c.mail_sync_failures > 0 && c.mail_sync_next_at ? c.mail_sync_next_at <= at : c.mail_last_sync_at == null || c.mail_last_sync_at + interval <= at);
+    const stale = c.mail_last_sync_at == null || c.mail_last_sync_at + interval <= at || (opts.since != null && c.mail_last_sync_at < opts.since);
+    const due = retryLogin || (c.mail_sync_failures > 0 && c.mail_sync_next_at ? c.mail_sync_next_at <= at : stale);
     if (!due) continue;
     try {
       out.push(await syncMail(db, store, c.id, { ...opts, at, adapters: factory }));
@@ -395,13 +398,17 @@ export async function syncMailNow(db: Db, store: SecretStore, ref?: string | nul
   return out;
 }
 
-/** 서버가 돌 때 주기 동기화를 건다. 돌려주는 함수를 부르면 멈춘다. */
+/**
+ * 서버가 돌 때 주기 동기화를 건다. 돌려주는 함수를 부르면 멈춘다.
+ * 켜진 뒤 처음에는 켜지기 전에 동기화한 계정을 간격을 기다리지 않고 한 번 돈다(꺼져 있던 동안 온 메일 — 아침 요약이 이것을 기다린다).
+ */
 export function startMailSync(db: Db, store: SecretStore, everyMs = 30_000): () => void {
   let busy = false;
+  const startedAt = now();
   const run = (): void => {
     if (busy) return;
     busy = true;
-    syncMailDue(db, store)
+    syncMailDue(db, store, { since: startedAt })
       .catch((e) => { try { emit(db, { type: 'mail.sync_failed', actor: 'engine', message: `메일 주기 동기화 오류: ${(e as Error).message.slice(0, 250)}`, data: {} }); } catch {} })
       .finally(() => { busy = false; });
   };

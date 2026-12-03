@@ -189,6 +189,8 @@ export interface SyncOptions {
   at?: number;
   adapters?: AdapterFactory;
   actor?: string;
+  /** syncDue: 이 때 전에 마지막으로 동기화한 계정은 간격과 상관없이 때가 된 것으로 본다(서버가 켜진 뒤 첫 동기화 — 실패 뒤 미루기는 그대로 따른다). */
+  since?: number;
 }
 
 /** 연결 계정 하나의 캘린더를 동기화한다. 실패해도 던지지 않고 결과에 적는다(찾을 수 없는 계정만 던진다). */
@@ -310,7 +312,8 @@ export async function syncDue(db: Db, store: SecretStore, opts: SyncOptions = {}
   for (const c of eligible(db, factory)) {
     // 로그인 실패 뒤 비밀값을 새로 넣은 계정(login_failed인데 아직 알리지 않음)은 간격을 기다리지 않고 바로 다시 해 본다.
     const retryLogin = c.login_failed && !c.login_notified;
-    const due = retryLogin || (c.sync_failures > 0 && c.sync_next_at ? c.sync_next_at <= at : c.last_sync_at == null || c.last_sync_at + interval <= at);
+    const stale = c.last_sync_at == null || c.last_sync_at + interval <= at || (opts.since != null && c.last_sync_at < opts.since);
+    const due = retryLogin || (c.sync_failures > 0 && c.sync_next_at ? c.sync_next_at <= at : stale);
     if (!due) continue;
     try {
       out.push(await syncConnection(db, store, c.id, { ...opts, at, adapters: factory }));
@@ -332,14 +335,15 @@ export async function syncNow(db: Db, store: SecretStore, ref?: string | null, o
 
 /**
  * 서버가 돌 때 주기 동기화를 건다(우편함 확인과 같은 방식: 짧은 간격으로 깨어 때가 된 계정만 돈다).
- * 돌려주는 함수를 부르면 멈춘다.
+ * 돌려주는 함수를 부르면 멈춘다. 켜진 뒤 처음에는 켜지기 전에 동기화한 계정을 간격을 기다리지 않고 한 번 돈다(아침 요약이 이것을 기다린다).
  */
 export function startCalendarSync(db: Db, store: SecretStore, everyMs = 30_000): () => void {
   let busy = false;
+  const startedAt = now();
   const run = (): void => {
     if (busy) return;
     busy = true;
-    syncDue(db, store)
+    syncDue(db, store, { since: startedAt })
       .catch((e) => { try { emit(db, { type: 'calendar.sync_failed', actor: 'engine', message: `캘린더 주기 동기화 오류: ${(e as Error).message.slice(0, 250)}`, data: {} }); } catch {} })
       .finally(() => { busy = false; });
   };

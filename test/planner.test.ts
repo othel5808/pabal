@@ -20,8 +20,8 @@ import { addConnection, setConnectionSecret } from '../src/connect/accounts.ts';
 import { MemorySecretStore } from '../src/connect/secrets.ts';
 import { FakeCalendarServer, registerFakeServer } from '../src/connect/fake.ts';
 import { FakeMailServer, registerFakeMailServer } from '../src/connect/fake-imap.ts';
-import { syncConnection, listOccurrences } from '../src/connect/calendar.ts';
-import { syncMail, listMail } from '../src/connect/mail.ts';
+import { syncConnection, syncDue, listOccurrences } from '../src/connect/calendar.ts';
+import { syncMail, syncMailDue, listMail } from '../src/connect/mail.ts';
 import { buildBrief, briefText, briefTick, todayView } from '../src/connect/brief.ts';
 import { conflictPairs, checkConflicts, annotateConflicts } from '../src/connect/conflicts.ts';
 import { type RuleInput, ruleSuggest, acceptSuggestion, dismissSuggestion, suggestForMail, runAgentSuggestions, SUGGEST_TOOL } from '../src/connect/todo-suggest.ts';
@@ -249,6 +249,54 @@ test('아침 요약: 요약 시각 뒤에 켜진 서버는 켜진 뒤의 메일 
     assert.equal((await briefTick(h2.db, { at: AT + 60_000, syncedAfter: AT })).status, 'waiting_sync');
     // 동기화가 끝내 오지 않으면(서버 문제 등) 기다림 한도 뒤에는 사본에 있는 것으로 보낸다
     assert.equal((await briefTick(h2.db, { at: AT + 30 * 60_000, syncedAfter: AT })).status, 'sent');
+  } finally {
+    h2.done();
+  }
+});
+
+test('아침 요약: 늦은 시각 바로 전에 켜진 서버는 켜자마자 동기화를 한 번 하고(간격을 기다리지 않음), 늦은 시각을 넘겨 끝나도 그 결과로 한 번 보낸다', async () => {
+  const h = home();
+  try {
+    const w = await briefWorld(h);
+    updateSettings(h.db, { morning_brief: true, morning_brief_time: '08:00', mail_sync_min: 10, calendar_sync_min: 10 }, 'test');
+    // 마지막 동기화 11:58, 서버는 11:59에 켜짐 — 간격(10분)대로라면 다음 동기화는 12:08이다
+    const last = local(2026, 12, 3, 11, 58);
+    const start = local(2026, 12, 3, 11, 59);
+    for (const c of [w.A, w.B]) {
+      await syncMail(h.db, h.store, c.id, { at: last });
+      await syncConnection(h.db, h.store, c.id, { at: last });
+    }
+    w.ma.addMessage('INBOX', mail({ from: '한보냄 <han@example.test>', subject: '켜지기 직전 온 메일', date: start - 30_000, id: 'late@x', text: '내용' }), { date: start - 30_000 });
+    assert.equal((await briefTick(h.db, { at: start + 4000, syncedAfter: start })).status, 'waiting_sync');
+    // 간격만 보면 아직 때가 아니다
+    assert.equal((await syncMailDue(h.db, h.store, { at: start + 5000 })).length, 0);
+    assert.equal((await syncDue(h.db, h.store, { at: start + 5000 })).length, 0);
+    // 켜진 뒤 첫 동기화(since: 켜진 때)는 켜지기 전에 동기화한 계정을 모두 바로 돈다 — 그리고 한 번만
+    const mr = await syncMailDue(h.db, h.store, { at: local(2026, 12, 3, 12, 0), since: start });
+    assert.deepEqual(mr.map((r) => r.ok), [true, true]);
+    assert.deepEqual((await syncDue(h.db, h.store, { at: local(2026, 12, 3, 12, 0), since: start })).map((r) => r.ok), [true, true]);
+    assert.equal((await syncMailDue(h.db, h.store, { at: local(2026, 12, 3, 12, 1), since: start })).length, 0, '켜진 뒤 동기화한 계정은 다시 돌지 않는다');
+    // 동기화가 12:00에 끝났다 — 늦은 시각(12:00)을 넘겼어도 켜진 때가 그 전이었으니 한 번 보낸다
+    const r = await briefTick(h.db, { at: local(2026, 12, 3, 12, 0) + 30_000, syncedAfter: start });
+    assert.equal(r.status, 'sent');
+    assert.match(listInbox(h.db).find((i) => i.kind === 'morning_brief')!.body, /켜지기 직전 온 메일/);
+    assert.equal((await briefTick(h.db, { at: local(2026, 12, 3, 12, 5), syncedAfter: start })).status, 'done_today');
+  } finally {
+    h.done();
+  }
+  // 늦은 시각 전에 켜졌어도 기다림 한도가 지나도록 보낼 수 없었으면 그날은 건너뛴다. 늦은 시각 뒤에 켜진 서버는 기다리지 않고 건너뛴다.
+  const h2 = home();
+  try {
+    await briefWorld(h2);
+    updateSettings(h2.db, { morning_brief: true, mail_sync_min: 10, calendar_sync_min: 10 }, 'test');
+    const start = local(2026, 12, 3, 11, 59);
+    assert.equal((await briefTick(h2.db, { at: start + 4000, syncedAfter: start })).status, 'waiting_sync');
+    assert.equal((await briefTick(h2.db, { at: local(2026, 12, 3, 12, 5), syncedAfter: start })).status, 'waiting_sync');
+    assert.equal((await briefTick(h2.db, { at: start + 16 * 60_000, syncedAfter: start })).status, 'too_late');
+    assert.equal(listInbox(h2.db).filter((i) => i.kind === 'morning_brief').length, 0);
+    assert.equal((await briefTick(h2.db, { at: local(2026, 12, 4, 12, 1), syncedAfter: local(2026, 12, 4, 12, 0) })).status, 'too_late');
+    // 오래 돌던 서버에서 정오 뒤에 요약을 켜도 그날은 보내지 않는다
+    assert.equal((await briefTick(h2.db, { at: local(2026, 12, 5, 12, 30), syncedAfter: local(2026, 12, 3, 7, 0) })).status, 'too_late');
   } finally {
     h2.done();
   }
