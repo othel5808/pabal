@@ -442,8 +442,44 @@ exec "${realGit}" "$@"`);
     const r = res.find((x) => x.account.name === 'cl')!;
     assert.equal(r.inside.state, 'ok', JSON.stringify(r));
     assert.equal(r.projects.length, 1, JSON.stringify(r));
+    // 원격 목록을 못 읽었으면 실제 작업자 환경을 만들 수 없다 — origin만 막은 대체 환경으로 점검하지 않고 확인 실패로 둔다.
+    assert.equal(r.projects[0]!.result.state, 'error', JSON.stringify(r));
+    assert.match(r.projects[0]!.result.detail, /원격 목록/);
+    assert.notEqual(r.verdict, 'ok', JSON.stringify(r));
   } finally {
     clearInterval(timer);
+    w.cleanup();
+  }
+});
+
+test('실제 CLI 점검: 프로젝트 원격 목록 조회가 실패하면 대체 환경으로 점검하지 않고 그 프로젝트를 확인 실패로 둔다', async () => {
+  const w = world({}, { 'README.md': 'hello\n' });
+  const bin = tmp('bin');
+  const log = join(tmp('log'), 'calls.log');
+  script(bin, 'security', FAKE_SECURITY);
+  script(bin, 'claude', `echo "$(pwd -P)" >> "${log}"
+${fakeClaude('Claude Code-credentials')}`);
+  // 가짜 git: 원격 목록(`git … remote`)을 물으면 실패한다. 나머지는 진짜 git으로 넘긴다.
+  const realGit = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  script(bin, 'git', `for a; do last="$a"; done
+if [ "$last" = remote ]; then echo "fatal: broken config" >&2; exit 128; fi
+exec "${realGit}" "$@"`);
+  try {
+    addAccount(w.db, { name: 'cl', runner: 'claude', config_dir: tmp('claude-cfg') }, 'test');
+    const logs: string[] = [];
+    const res = await withPath(bin, () => startupLoginCheck(w.db, { timeoutMs: 10_000, log: (s) => logs.push(s) }));
+    const r = res.find((x) => x.account.name === 'cl')!;
+    assert.equal(r.inside.state, 'ok', JSON.stringify(r));
+    assert.equal(r.projects.length, 1, JSON.stringify(r));
+    assert.equal(r.projects[0]!.result.state, 'error', JSON.stringify(r));
+    assert.match(r.projects[0]!.result.detail, /원격 목록/);
+    assert.equal(r.verdict, 'error', JSON.stringify(r));
+    assert.equal(liveExitCode(res), 1, 'doctor --live는 실패로 끝난다');
+    const wt = realpathSync(join(w.db.home, 'worktrees'));
+    const calls = existsSync(log) ? readFileSync(log, 'utf8') : '';
+    assert.equal(calls.split('\n').some((l) => l.startsWith(`${wt}/`)), false, `작업 폴더에서 CLI를 돌리지 않는다:\n${calls}`);
+    assert.equal(execFileSync('git', ['-C', w.repo, 'worktree', 'list', '--porcelain'], { encoding: 'utf8' }).includes('login-check'), false, '점검용 worktree는 남지 않는다');
+  } finally {
     w.cleanup();
   }
 });

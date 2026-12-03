@@ -98,13 +98,16 @@ export function workerEnv(home: string, repo: string | null, extra: Record<strin
 
 /**
  * workerEnv와 같되, 원격 목록을 제한 시간이 있는 비동기 git 호출로 읽는다(이벤트 루프를 막지 않는다).
- * 서버 시작 점검처럼 서버가 응답하는 동안 도는 곳에서 쓴다. 시간을 넘기거나 실패하면 원격이 없는 저장소처럼(origin만) 막는다.
+ * 서버 시작 점검처럼 서버가 응답하는 동안 도는 곳에서 쓴다.
+ * 원격 목록을 읽지 못하면(시간 초과 · 실패) 실제 작업자 환경을 알 수 없으므로 대체 환경을 만들지 않고 오류를 던진다.
  */
 export async function workerEnvAsync(home: string, repo: string | null, timeoutMs: number, extra: Record<string, string> = {}): Promise<NodeJS.ProcessEnv> {
   let names: string[] = [];
   if (repo) {
     const r = await exec({ cmd: 'git', args: ['-C', repo, 'remote'], cwd: repo, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, stdin: '', timeoutMs, keep: 64_000 });
-    if (r.code === 0 && !r.timedOut) names = r.output.split('\n').map((l) => l.trim()).filter(Boolean);
+    if (r.timedOut) throw new Error('원격 목록(git remote)을 읽지 못함: 제한 시간 초과');
+    if (r.spawnError || r.code !== 0) throw new Error(`원격 목록(git remote)을 읽지 못함: ${r.spawnError ? 'git을 실행하지 못함' : `종료 코드 ${r.code}`}`);
+    names = r.output.split('\n').map((l) => l.trim()).filter(Boolean);
   }
   return workerEnvFor(home, names, extra);
 }

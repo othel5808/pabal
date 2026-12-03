@@ -13,7 +13,7 @@ import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import type { Db, Row } from '../core/db.ts';
 import { addInbox } from '../core/tasks.ts';
 import { exec } from './exec.ts';
-import { ensureShims, workerEnv, workerEnvAsync, workerEnvFor } from './guard.ts';
+import { ensureShims, workerEnv, workerEnvAsync } from './guard.ts';
 import { sandboxAvailable, writeProfile } from './sandbox.ts';
 import { classifyFailure } from './runners/types.ts';
 
@@ -260,7 +260,8 @@ export async function checkAccount(db: Db, account: Row, projects: Row[], opts: 
     const projectProbe = (p: Row, probe: (path: string | undefined, cwd: string, env: NodeJS.ProcessEnv) => Promise<ProbeResult>): Promise<ProbeResult> => {
       const wd = dirs.get(String(p.id));
       if (!wd?.cwd) return Promise.resolve({ state: 'error', detail: wd?.error ?? '작업 폴더를 마련하지 못함' });
-      const env = wd.env ?? workerEnvFor(db.home, []);
+      if (!wd.env) return Promise.resolve({ state: 'error', detail: '작업자 환경을 만들지 못함' });
+      const env = wd.env;
       if (!isSandboxed(p)) return probe(undefined, wd.cwd, env);
       let path: string;
       try {
@@ -306,7 +307,12 @@ export async function checkAccount(db: Db, account: Row, projects: Row[], opts: 
 async function prepareWorkdirs(home: string, projects: Row[], timeoutMs: number): Promise<Map<string, Workdir>> {
   // 엔진은 workerEnv(동기 git)로 만들지만, 점검은 서버가 응답하는 동안 돌므로 제한 시간이 있는 비동기 판으로 만든다.
   const list = await Promise.all(projects.map(async (p) => {
-    const [wd, env] = await Promise.all([prepareWorkdir(home, p, timeoutMs), workerEnvAsync(home, p.kind === 'git' ? String(p.path) : null, timeoutMs)]);
+    const [wd, env] = await Promise.all([
+      prepareWorkdir(home, p, timeoutMs),
+      workerEnvAsync(home, p.kind === 'git' ? String(p.path) : null, timeoutMs).catch((e: Error) => new Error(redact(e.message))),
+    ]);
+    // 원격 목록을 못 읽어 그 저장소의 workerEnv를 만들 수 없으면, 다른(대체) 환경으로 점검하지 않고 그 프로젝트를 확인 실패로 둔다.
+    if (env instanceof Error) return { ...wd, cwd: null, error: wd.error ?? `작업자 환경을 만들지 못함: ${env.message}` };
     return { ...wd, env };
   }));
   return new Map(projects.map((p, i) => [String(p.id), list[i]!]));
