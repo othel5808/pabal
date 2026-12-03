@@ -527,11 +527,11 @@ export class DiscordBridge {
 
   /** 다른 곳(웹·CLI)에서 답한 확인 요청은 버튼을 닫는다. */
   private async closeResolved(): Promise<void> {
-    const rows = this.db.all("SELECT d.*, i.resolution, i.options, i.resolved_by, i.title FROM deliveries d JOIN inbox i ON i.id = d.ref WHERE d.platform = ? AND d.kind = 'inbox' AND d.status = 'sent' AND i.status = 'resolved' LIMIT 10", PLATFORM);
+    const rows = this.db.all("SELECT d.*, i.resolution, i.options, i.resolved_by, i.title, i.outcome FROM deliveries d JOIN inbox i ON i.id = d.ref WHERE d.platform = ? AND d.kind = 'inbox' AND d.status = 'sent' AND i.status = 'resolved' LIMIT 10", PLATFORM);
     for (const r of rows) {
       this.setDelivery('inbox', r.ref, 'closed');
       const label = parseJson<Row[]>(r.options, []).find((o) => o.id === r.resolution)?.label ?? r.resolution;
-      await this.t.edit(r.channel_id, r.message_id, { content: `**[처리됨]** ${r.title}\n→ ${label} (${String(r.resolved_by).startsWith('user:discord') ? 'Discord' : String(r.resolved_by).replace('user:', '')})`, components: [] }).catch(() => {});
+      await this.t.edit(r.channel_id, r.message_id, { content: `**[처리됨]** ${r.title}\n→ ${label} (${String(r.resolved_by).startsWith('user:discord') ? 'Discord' : String(r.resolved_by).replace('user:', '')})${r.outcome ? `\n결과: ${String(r.outcome).slice(0, 300)}` : ''}`, components: [] }).catch(() => {});
     }
   }
 
@@ -575,14 +575,15 @@ export class DiscordBridge {
     else if (needsNote(item.kind, choice)) {
       return void (await this.t.respond(d.id, d.token, { type: 9, data: { custom_id: `iris:${inboxId}:${choice}`, title: String(option.label).slice(0, 45), components: [{ type: 1, components: [{ type: 4, custom_id: 'note', style: 2, label: item.kind === 'lesson_guard' ? '검증 명령' : '답', required: true, max_length: 2000 }] }] } }));
     }
+    let done: Row;
     try {
       // 웹·CLI와 같은 함수다. 그 사이 다른 곳에서 먼저 답했으면 여기서 오류가 나고 반영되지 않는다.
-      resolveInbox(db, inboxId, choice, note, `user:discord:${user.id}`);
+      done = resolveInbox(db, inboxId, choice, note, `user:discord:${user.id}`);
     } catch (e) {
       return void (await reply(`반영하지 못했습니다: ${(e as Error).message.slice(0, 300)}`));
     }
     this.setDelivery('inbox', inboxId, 'closed');
-    await this.t.respond(d.id, d.token, { type: 7, data: { content: `**[처리됨]** ${item.title}\n→ ${option.label}${note ? `: ${note.slice(0, 300)}` : ''}`, components: [] } });
+    await this.t.respond(d.id, d.token, { type: 7, data: { content: `**[처리됨]** ${item.title}\n→ ${option.label}${note ? `: ${note.slice(0, 300)}` : ''}${done.outcome ? `\n결과: ${String(done.outcome).slice(0, 300)}` : ''}`, components: [] } });
   }
 }
 

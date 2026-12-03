@@ -927,6 +927,11 @@ const MIGRATIONS: string[] = [
   CREATE UNIQUE INDEX mail_send_requests_call ON mail_send_requests(session_id, tool_use_id) WHERE tool_use_id IS NOT NULL;
   CREATE INDEX mail_send_requests_draft ON mail_send_requests(draft_id, status);
   `,
+  // 18: 확인함 — 고른 뒤 실제로 일어난 일(한두 줄)과 관련된 것(JSON {task_id, project_id, lesson_id}). 예전에 처리된 요청은 둘 다 NULL이다.
+  `
+  ALTER TABLE inbox ADD COLUMN outcome TEXT;
+  ALTER TABLE inbox ADD COLUMN outcome_refs TEXT;
+  `,
 ];
 
 function migrate(db: Db): void {

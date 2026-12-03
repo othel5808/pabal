@@ -586,8 +586,13 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
       if (i.session_id) console.log(`세션: ${i.session_title ?? ''} (${i.session_id})`);
       console.log(`\n${i.body}\n`);
       console.log(dim('── 선택지'));
-      for (const o of i.options) console.log(`  ${bold(o.id)}  ${o.label} — ${o.effect}`);
+      for (const o of i.options) console.log(`  ${bold(o.id)}  ${o.label} — ${o.effect}${i.status === 'pending' && o.note ? dim(`\n        메모: ${o.note}`) : ''}`);
       if (i.status === 'pending') console.log(dim(`\n처리: iris inbox resolve ${i.id} <선택> [--note 메모]`));
+      else {
+        if (i.resolved_note) console.log(`\n메모: ${i.resolved_note}`);
+        if (i.outcome) console.log(`${i.resolved_note ? '' : '\n'}결과: ${i.outcome}`);
+      }
+      if (i.task_now) console.log(`작업 지금: ${taskNowLine(i.task_now)}`);
     });
   }
   if (sub === 'resolve') {
@@ -597,18 +602,27 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
     if (i.kind === 'calendar_write' && choice === 'approve') {
       await runApprovedCalendarWrites(db);
       const w = db.get('SELECT status, error FROM calendar_agent_writes WHERE id = ?', String(i.payload?.write_id ?? ''));
-      return out(a, { ...i, calendar_write: w ?? null }, () => console.log(`처리했습니다: ${i.title} → ${choice} — ${w?.status === 'done' ? '실행함' : `실행 결과: ${w?.status ?? '?'}${w?.error ? ` — ${w.error}` : ''}`}`));
+      return out(a, { ...i, calendar_write: w ?? null }, () => console.log(`처리했습니다: ${i.title} → ${choice} — ${w?.status === 'done' ? '실행함' : `실행 결과: ${w?.status ?? '?'}${w?.error ? ` — ${w.error}` : ''}`}${i.outcome ? `\n결과: ${i.outcome}` : ''}`));
     }
     // 에이전트의 메일 보내기를 승인했으면 이 프로세스에서 바로 보낸다(같은 초안은 한 번만 나간다).
     if (i.kind === 'email_send' && choice === 'approve') {
       const draftId = String(i.payload?.draft_id ?? '');
       await runApprovedMailSends(db, { store: defaultSecretStore(), only: draftId });
       const d = db.get('SELECT status, error FROM mail_drafts WHERE id = ?', draftId);
-      return out(a, { ...i, mail_draft: d ?? null }, () => console.log(`처리했습니다: ${i.title} → ${choice} — ${d?.status === 'sent' ? '보냄' : `결과: ${d?.status ?? '?'}${d?.error ? ` — ${d.error}` : ''}`}`));
+      return out(a, { ...i, mail_draft: d ?? null }, () => console.log(`처리했습니다: ${i.title} → ${choice} — ${d?.status === 'sent' ? '보냄' : `보내기 상태: ${d?.status ?? '?'}${d?.error ? ` — ${d.error}` : ''}`}${i.outcome ? `\n결과: ${i.outcome}` : ''}`));
     }
-    return out(a, i, () => console.log(`처리했습니다: ${i.title} → ${choice}`));
+    return out(a, i, () => {
+      console.log(`처리했습니다: ${i.title} → ${choice}`);
+      if (i.outcome) console.log(`결과: ${i.outcome}`);
+      if (i.task_now) console.log(`작업 지금: ${taskNowLine(i.task_now)}`);
+    });
   }
   throw new IrisError('bad_args', `모르는 명령: inbox ${sub}`);
+}
+
+/** 확인 요청에 묶인(또는 고른 결과로 만들어진) 작업의 지금 상태 한 줄. */
+function taskNowLine(t: Row): string {
+  return `${t.title} (${t.id}) — ${STATUS_KO[t.status] ?? t.status}${t.status === 'done' || t.status === 'cancelled' ? '' : ` · ${STAGE_KO[t.stage] ?? t.stage} 단계`}${t.status_reason ? ` · ${clip(t.status_reason, 80)}` : ''}`;
 }
 
 function scheduleCmd(db: Db, a: Args): void {

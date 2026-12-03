@@ -248,10 +248,39 @@ export interface InboxOption {
   label: string;
   /** 선택하면 무엇이 일어나는지 미리 보여 준다. */
   effect: string;
+  /** 이 선택지에서 메모가 무엇으로 쓰이는지. 없으면 종류 · 선택지로 정한 기본 안내(optionNote)를 붙인다. */
+  note?: string;
+  /** 메모가 비어 있으면 처리되지 않는 선택지. */
+  note_required?: boolean;
 }
 
+const NOTE_WORKER = '작업자에게 가는 지시로 전달됩니다.';
+const NOTE_RECORD_TASK = '작업 기록(상태 사유)에만 남고 작업자에게는 전달되지 않습니다.';
+const NOTE_UNUSED = '메모는 쓰이지 않습니다(처리 기록에만 남습니다).';
+
+/** 선택지에 메모 안내가 적혀 있지 않을 때(예전 요청 포함) 실제 처리 코드가 메모를 어떻게 쓰는지에 맞춘 기본 안내. */
+export function optionNote(kind: string, id: string, taskBound: boolean): { note: string; note_required?: boolean } {
+  const k = `${kind}:${id}`;
+  if (id === 'rework' || k === 'attempts_exhausted:retry' || k === 'baseline_broken:fix') return { note: NOTE_WORKER };
+  switch (k) {
+    case 'lesson_guard:guard': return { note: GUARD_NOTE, note_required: true };
+    case 'lesson_guard:guard_task': return { note: GUARD_TASK_NOTE };
+    case 'task_proposal:approve': return { note: '만들어질 작업 본문에 추가 지시로 붙습니다(작업자에게 가는 지시).' };
+    case 'schedule_proposal:approve': return { note: 'cron 식을 적으면 제안된 주기 대신 그것을 씁니다(예: 0 9 * * 1). 비우면 제안된 주기.' };
+    case 'user_question:answer': return { note: '에이전트에게 전할 답(필수).', note_required: true };
+    case 'tool_approval:deny': return { note: '거부 이유로 에이전트에게 함께 전합니다.' };
+    case 'mail_letter:reply': return { note: '비서에게 보낼 답장 내용(필수).', note_required: true };
+    case 'mail_send:approve': return { note: '편지 끝에 덧붙습니다.' };
+    case 'calendar_write:reject': case 'email_send:reject': return { note: '거절 사유로 기록됩니다.' };
+  }
+  return { note: taskBound ? NOTE_RECORD_TASK : NOTE_UNUSED };
+}
+export const GUARD_NOTE = '검증 명령(필수). 프로젝트 폴더에서 실행되고, 실패하면 작업이 통과하지 못합니다.';
+export const GUARD_TASK_NOTE = '만들어질 작업에 추가 지시로 붙습니다(선택).';
+
 export function inflateInbox(i: Row): Row {
-  return { ...i, options: parseJson<InboxOption[]>(i.options, []), payload: parseJson<Row | null>(i.payload, null) };
+  const options = parseJson<InboxOption[]>(i.options, []).map((o) => ({ ...optionNote(i.kind, o.id, Boolean(i.task_id)), ...o }));
+  return { ...i, options, payload: parseJson<Row | null>(i.payload, null), outcome: i.outcome ?? null, outcome_refs: parseJson<Row | null>(i.outcome_refs ?? null, null) };
 }
 
 export function listInbox(db: Db, opts: { status?: string; limit?: number } = {}): Row[] {
@@ -262,7 +291,17 @@ export function listInbox(db: Db, opts: { status?: string; limit?: number } = {}
      ${status === 'all' ? '' : 'WHERE i.status = ?'} ORDER BY i.created_at DESC LIMIT ?`,
     ...(status === 'all' ? [] : [status]), opts.limit ?? 200,
   );
-  return rows.map(inflateInbox);
+  return rows.map((r) => withTaskNow(db, inflateInbox(r)));
+}
+
+/**
+ * 요청이 묶인 작업(또는 고른 결과로 만들어진 작업)의 "지금" 상태를 붙인다. 저장해 둔 글이 아니라 읽을 때의 값이다.
+ * 작업이 없으면 task_now는 null.
+ */
+export function withTaskNow(db: Db, i: Row): Row {
+  const tid = i.task_id ?? i.outcome_refs?.task_id ?? null;
+  const t = tid ? db.get('SELECT id, title, status, stage, status_reason, merged_sha FROM tasks WHERE id = ?', tid) : null;
+  return { ...i, task_now: t ?? null };
 }
 
 /** 확인 요청을 만든다. 같은 dedupe_key의 대기 항목이 있으면 새로 만들지 않는다. */
@@ -285,8 +324,15 @@ export function askUser(db: Db, task: Row, ask: { kind: string; title: string; b
   });
 }
 
+/** 고른 뒤 실제로 일어난 일. 처리 코드가 한 일에서 만들고, 요청에 저장해 화면 · CLI · Discord가 같은 줄을 보인다. */
+export interface InboxOutcome {
+  text: string;
+  refs?: { task_id?: string; project_id?: string; lesson_id?: string };
+}
+
 /**
  * 확인 요청에 답한다. 답의 효과는 작업 상태 전이로만 나타나고, 실제 실행은 엔진이 큐에서 꺼내 한다.
+ * 그래서 일어난 일(outcome)을 같은 트랜잭션에서 그 요청에 적는다 — 처리가 예외로 실패하면 답도 결과 줄도 남지 않는다.
  */
 export function resolveInbox(db: Db, inboxId: string, choice: string, note: string | undefined, actor: string): Row {
   return db.tx(() => {
@@ -300,53 +346,91 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     db.run("UPDATE inbox SET status='resolved', resolution=?, resolved_note=?, resolved_by=?, resolved_at=? WHERE id=?", choice, note ?? null, actor, now(), inboxId);
     emit(db, { type: 'inbox.resolved', actor, task_id: item.task_id, project_id: item.project_id, message: `확인 처리: ${item.title} → ${opt.label}${note ? ` (${note})` : ''}`, data: { inbox_id: inboxId, kind: item.kind, choice } });
 
+    const done = (o: InboxOutcome | null): Row => {
+      if (o) db.run('UPDATE inbox SET outcome = ?, outcome_refs = ? WHERE id = ?', o.text.slice(0, 500), o.refs ? JSON.stringify(o.refs) : null, inboxId);
+      return withTaskNow(db, inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!));
+    };
+
     if (item.kind === 'account_auth' && item.account_id) {
       if (choice === 'relogged') clearAccountState(db, item.account_id, null, `사용자가 재로그인을 확인함${note ? `: ${note}` : ''}`, actor);
-      return inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!);
+      return done({ text: choice === 'relogged' ? '계정의 인증 막힘을 풀었음 — 이 계정을 기다리던 작업이 다시 배정될 수 있음' : '그대로 둠 — 계정 상태는 바뀐 것 없음' });
     }
-    if (applyInboxEffect(db, inflateInbox(item), choice, note, actor)) return inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!);
-    if (!item.task_id) return inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!);
+    const eff = applyInboxEffect(db, inflateInbox(item), choice, note, actor);
+    if (eff) return done(eff);
+    const side = sessionOutcome(item, choice, note);
+    if (!item.task_id) return done(side);
 
     const t = getTask(db, item.task_id);
-    if (t.status !== 'needs_user') return inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!);
+    const refs = { task_id: t.id };
+    if (t.status !== 'needs_user') return done(side ?? { text: `작업이 확인 대기가 아니어서(지금: ${t.status}) 작업 상태는 바꾸지 않음`, refs });
     const why = `사용자 결정(${opt.label})${note ? `: ${note}` : ''}`;
     const go = (stage: Stage, extra: Partial<Transition> = {}) => transition(db, t.id, { status: 'queued', stage, reason: why, actor, ...extra });
+    const told = note?.trim() ? ' · 메모를 지시로 전달' : '';
+    let text: string;
 
     if (choice === 'cancel') {
       transition(db, t.id, { status: 'cancelled', reason: why, actor });
+      text = '작업을 취소함';
     } else if (choice === 'rework') {
       // 사용자의 말을 다음 시도의 피드백으로 넘긴다.
       go('work', { set: { attempt: 0, feedback: [t.feedback, note ? `사용자 지시: ${note}` : null].filter(Boolean).join('\n\n') || null } });
+      text = `작업을 작업자에게 되돌림 — 시도 횟수 0부터${told}`;
     } else if (item.kind === 'attempts_exhausted' && choice === 'retry') {
       go('work', { set: { attempt: 0, feedback: [t.feedback, note ? `사용자 지시: ${note}` : null].filter(Boolean).join('\n\n') || null } });
+      text = `작업을 작업자에게 되돌림 — 시도 횟수 0부터${told}`;
     } else if (item.kind === 'protected_paths' && choice === 'approve') {
       go('verify', { flags: { protected_ok_sha: t.head_sha } });
+      text = `보호 경로 변경을 받아들임(커밋 ${String(t.head_sha ?? '').slice(0, 8) || '-'}) — 검증 단계로 보냄`;
     } else if (item.kind === 'baseline_broken' && choice === 'override') {
       go('verify', { flags: { baseline_override: true } });
+      text = '기준에서도 실패하는 검증은 넘어가기로 기록 — 검증 단계로 보냄';
     } else if (item.kind === 'baseline_broken' && choice === 'fix') {
       go('work', { flags: { baseline_expected: true }, set: { feedback: [t.feedback, note ? `사용자 지시: ${note}` : null].filter(Boolean).join('\n\n') || null } });
+      text = `작업을 작업자에게 되돌림 — 이 실패를 고치는 것이 목표로 표시${told}`;
     } else if (item.kind === 'baseline_broken' && choice === 'reverify') {
       // 작업자 실행 없이 검증 단계로 돌아간다. 기준이 앞서 갔으면 검증 단계가 작업 브랜치를 그 위로 다시 올린다.
       go('verify');
+      text = '작업자 실행 없이 검증 단계로 다시 보냄';
     } else if (item.kind === 'review_limit' && choice === 'approve') {
       go('merge', { flags: { review_overridden: true } });
+      text = '남은 결함을 받아들이고(리뷰를 넘겼다고 기록) 반영 단계로 보냄';
     } else if (item.kind === 'review_limit' && choice === 'another_round') {
       go('work', { set: { review_round: 0 } });
+      text = '작업을 작업자에게 되돌림 — 리뷰 회차 0부터';
     } else if (item.kind === 'review_unparsable' && choice === 'retry') {
       go('review', { flags: { review_parse_failures: 0 } });
+      text = '리뷰 단계로 다시 보냄';
     } else if (item.kind === 'review_unparsable' && choice === 'skip') {
       go('merge', { flags: { review_overridden: true } });
+      text = '리뷰를 건너뛴 것으로 기록하고 반영 단계로 보냄';
     } else if (item.kind === 'merge_approval' && choice === 'approve') {
       go('merge', { flags: { merge_approved_sha: t.head_sha } });
+      text = `커밋 ${String(t.head_sha ?? '').slice(0, 8) || '-'}의 반영을 승인함 — 반영 단계로 보냄`;
     } else if (item.kind === 'merge_blocked' && choice === 'retry') {
       go('merge');
+      text = '반영 단계로 다시 보냄';
     } else if (item.kind === 'config_error' && choice === 'retry') {
       go(t.stage as Stage);
+      text = `같은 단계(${STAGE_KO[t.stage as Stage] ?? t.stage})로 다시 보냄`;
     } else {
       throw new IrisError('bad_choice', `이 확인 요청(${item.kind})에서 처리할 수 없는 선택입니다: ${choice}`);
     }
-    return inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!);
+    return done({ text, refs });
   });
+}
+
+const STAGE_KO: Record<Stage, string> = { work: '작업', verify: '검증', review: '리뷰', merge: '반영' };
+
+/** 대화(세션)에 묶인 요청: 답은 기다리던 대화가 읽어 간다. 여기서는 그 사실만 적는다. */
+function sessionOutcome(item: Row, choice: string, note: string | undefined): InboxOutcome | null {
+  if (item.kind === 'tool_approval') {
+    if (choice === 'allow') return { text: '이 호출을 한 번 허용함 — 기다리던 대화가 이어서 실행' };
+    if (choice === 'allow_always') return { text: '이 세션에서 같은 종류의 동작을 계속 허용함 — 기다리던 대화가 이어서 실행' };
+    if (choice === 'deny') return { text: `거부함 — 실행하지 않고 에이전트에게 알림${note?.trim() ? '(메모도 함께)' : ''}` };
+  }
+  if (item.kind === 'user_question') return { text: '답을 기다리던 대화의 에이전트에게 전함' };
+  if (item.kind === 'calendar_login' || item.kind === 'mail_login') return { text: '알림을 닫음 — 다시 로그인하거나 비밀값을 다시 넣기 전까지 이 계정은 동기화하지 않음' };
+  return null;
 }
 
 // ───────────────────────── 학습(계층) ─────────────────────────
