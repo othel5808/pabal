@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { world, tmp } from './helpers.ts';
 import { addAccount, addProfile, addProject, updateProject } from '../src/core/config.ts';
 import { markAuthBlocked } from '../src/core/routing.ts';
-import { authCompare, checkLogins, liveExitCode, startupLoginCheck, verdictOf, type LoginCheck } from '../src/engine/logincheck.ts';
+import { authCompare, checkLogins, liveExitCode, removeOwnAdmin, startupLoginCheck, verdictOf, type LoginCheck } from '../src/engine/logincheck.ts';
 import { sandboxAvailable } from '../src/engine/sandbox.ts';
 
 function script(dir: string, name: string, body: string): void {
@@ -145,9 +145,9 @@ test('실제 CLI 점검: 숨길 경로가 있는 프로젝트는 그 샌드박�
     addProfile(w.db, { name: 'cl-worker', runner: 'claude', account: account.id }, 'test');
     const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000 }));
     const r = res.find((x) => x.account.name === 'cl')!;
-    assert.equal(r.sandbox.length, 1, JSON.stringify(r));
-    assert.equal(r.sandbox[0]!.project, 'demo');
-    assert.equal(r.sandbox[0]!.result.state, 'ok', JSON.stringify(r.sandbox));
+    assert.equal(r.projects.filter((p) => p.sandboxed).length, 1, JSON.stringify(r));
+    assert.equal(r.projects.find((p) => p.sandboxed)!.project, 'demo');
+    assert.equal(r.projects.find((p) => p.sandboxed)!.result.state, 'ok', JSON.stringify(r.projects));
     assert.equal(r.verdict, 'ok');
   } finally {
     w.cleanup();
@@ -170,8 +170,8 @@ exit 2`);
     addAccount(w.db, { name: 'cl', runner: 'claude', config_dir: tmp('claude-cfg') }, 'test');
     const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000 }));
     const r = res.find((x) => x.account.name === 'cl')!;
-    assert.equal(r.sandbox.length, 1, JSON.stringify(r));
-    assert.equal(r.sandbox[0]!.result.state, 'ok', JSON.stringify(r));
+    assert.equal(r.projects.filter((p) => p.sandboxed).length, 1, JSON.stringify(r));
+    assert.equal(r.projects.find((p) => p.sandboxed)!.result.state, 'ok', JSON.stringify(r));
     const dirs = readFileSync(log, 'utf8').trim().split('\n');
     const wt = realpathSync(join(w.db.home, 'worktrees'));
     const inWt = dirs.filter((d) => d.startsWith(`${wt}/`));
@@ -203,7 +203,7 @@ exit 2`);
     const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000 }));
     const r = res.find((x) => x.account.name === 'cl')!;
     assert.equal(r.outside.state, 'ok', JSON.stringify(r));
-    assert.equal(r.sandbox[0]!.result.state, 'not_logged_in', JSON.stringify(r));
+    assert.equal(r.projects.find((p) => p.sandboxed)!.result.state, 'not_logged_in', JSON.stringify(r));
     assert.equal(r.verdict, 'env_blocks', JSON.stringify(r));
   } finally {
     w.cleanup();
@@ -226,9 +226,9 @@ exit 2`);
     addAccount(w.db, { name: 'cl', runner: 'claude', config_dir: tmp('claude-cfg') }, 'test');
     const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000 }));
     const r = res.find((x) => x.account.name === 'cl')!;
-    assert.equal(r.sandbox.length, 1, JSON.stringify(r));
-    assert.equal(r.sandbox[0]!.project, 'plain');
-    assert.equal(r.sandbox[0]!.result.state, 'not_logged_in', JSON.stringify(r));
+    assert.equal(r.projects.filter((p) => p.sandboxed).length, 1, JSON.stringify(r));
+    assert.equal(r.projects.find((p) => p.sandboxed)!.project, 'plain');
+    assert.equal(r.projects.find((p) => p.sandboxed)!.result.state, 'not_logged_in', JSON.stringify(r));
   } finally {
     w.cleanup();
   }
@@ -337,9 +337,79 @@ test('실제 CLI 점검: agy --prompt도 숨길 경로가 있는 프로젝트의
     const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000, prompt: true }));
     const ag = res.find((x) => x.account.name === 'ag')!;
     assert.equal(ag.prompt?.state, 'ok', JSON.stringify(ag));
-    assert.equal(ag.sandbox.length, 1, JSON.stringify(ag));
-    assert.equal(ag.sandbox[0]!.result.state, 'not_logged_in', JSON.stringify(ag));
+    assert.equal(ag.projects.filter((p) => p.sandboxed).length, 1, JSON.stringify(ag));
+    assert.equal(ag.projects.find((p) => p.sandboxed)!.result.state, 'not_logged_in', JSON.stringify(ag));
     assert.equal(ag.verdict, 'env_blocks', JSON.stringify(ag));
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('실제 CLI 점검: 숨길 경로가 없는 프로젝트도 실제 작업 폴더(기준 브랜치 worktree)에서 그 저장소의 workerEnv로 확인한다', async () => {
+  // 저장소에 든 설정 파일이 있거나, 저장소의 원격(upstream)에 맞춘 push 차단 환경이면 로그인이 안 되는 CLI.
+  const w = world({}, { 'README.md': 'hello\n', '.cli-breaks-login': 'x\n' });
+  const bin = tmp('bin');
+  const log = join(tmp('log'), 'env.log');
+  script(bin, 'security', FAKE_SECURITY);
+  script(bin, 'claude', `echo "$(pwd -P) $GIT_CONFIG_KEY_0" >> "${log}"
+if [ "$1 $2" = "auth status" ]; then
+  if [ -f .cli-breaks-login ]; then echo '{"loggedIn": false}'; exit 1; fi
+  echo '{"loggedIn": true}'; exit 0
+fi
+exit 2`);
+  try {
+    execFileSync('git', ['-C', w.repo, 'remote', 'add', 'upstream', 'https://example.invalid/repo.git']);
+    addAccount(w.db, { name: 'cl', runner: 'claude', config_dir: tmp('claude-cfg') }, 'test');
+    const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000 }));
+    const r = res.find((x) => x.account.name === 'cl')!;
+    assert.equal(r.outside.state, 'ok', JSON.stringify(r));
+    assert.equal(r.inside.state, 'ok', JSON.stringify(r));
+    assert.equal(r.projects.length, 1, JSON.stringify(r));
+    assert.equal(r.projects[0]!.project, 'demo');
+    assert.equal(r.projects[0]!.sandboxed, false);
+    assert.equal(r.projects[0]!.result.state, 'not_logged_in', JSON.stringify(r));
+    assert.equal(r.verdict, 'env_blocks', JSON.stringify(r));
+    assert.match(r.message, /프로젝트 demo/);
+    const wt = realpathSync(join(w.db.home, 'worktrees'));
+    const lines = readFileSync(log, 'utf8').trim().split('\n').filter((l) => l.startsWith(`${wt}/`));
+    assert.equal(lines.length, 1, readFileSync(log, 'utf8'));
+    assert.match(lines[0]!, /remote\.upstream\.pushurl/, '그 저장소의 원격에 맞춘 workerEnv를 받는다');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('실제 CLI 점검: 임시 worktree 정리는 자기 것만 지우고 저장소의 다른(접근 불가) worktree 관리 정보는 건드리지 않는다', async () => {
+  const { w, bin } = setup(fakeClaude('Claude Code-credentials'));
+  try {
+    // 다른 작업의 worktree — 폴더가 지금 보이지 않는다(prune하면 관리 정보가 지워지는 상태).
+    const other = join(tmp('other-wt'), 'wt');
+    execFileSync('git', ['-C', w.repo, 'worktree', 'add', '--detach', other, 'HEAD'], { stdio: 'ignore' });
+    const hiddenAway = `${other}.away`;
+    execFileSync('mv', [other, hiddenAway]);
+    const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000 }));
+    assert.equal(res.find((x) => x.account.name === 'cl')!.verdict, 'ok', JSON.stringify(res));
+    const list = execFileSync('git', ['-C', w.repo, 'worktree', 'list', '--porcelain'], { encoding: 'utf8' });
+    assert.match(list, /other-wt/, `다른 worktree의 관리 정보가 남아 있다:\n${list}`);
+    assert.doesNotMatch(list, /login-check/, '점검용 worktree는 남지 않는다');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('worktree 관리 정보 정리: gitdir이 이 worktree를 가리키는 것만 지운다(remove가 실패해 관리 정보만 남은 경우)', () => {
+  const w = world();
+  try {
+    const base = tmp('wts');
+    const mine = join(base, 'login-check-mine');
+    const other = join(base, 'other');
+    for (const p of [mine, other]) execFileSync('git', ['-C', w.repo, 'worktree', 'add', '--detach', p, 'HEAD'], { stdio: 'ignore' });
+    execFileSync('rm', ['-rf', mine, other]);
+    const common = execFileSync('git', ['-C', w.repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' }).trim();
+    removeOwnAdmin(common, mine);
+    const list = execFileSync('git', ['-C', w.repo, 'worktree', 'list', '--porcelain'], { encoding: 'utf8' });
+    assert.doesNotMatch(list, /login-check-mine/, list);
+    assert.match(list, /\/other\n/, list);
   } finally {
     w.cleanup();
   }

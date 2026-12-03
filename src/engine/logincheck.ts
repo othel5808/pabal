@@ -7,9 +7,9 @@
 //   codex login status          로그인돼 있으면 0. 아니면 1, "Not logged in"
 // agy에는 그런 명령이 없다(agy --help). --prompt를 줬을 때만 아주 짧은 요청 하나를 보낸다(사용량이 든다).
 import { randomBytes } from 'node:crypto';
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import type { Db, Row } from '../core/db.ts';
 import { addInbox } from '../core/tasks.ts';
 import { exec } from './exec.ts';
@@ -34,8 +34,11 @@ export interface LoginCheck {
   inside: ProbeResult;
   /** 작업자 환경 밖(이 프로세스의 환경 그대로)에서. */
   outside: ProbeResult;
-  /** 숨길 경로가 있는 프로젝트마다 그 샌드박스 안에서(macOS). */
-  sandbox: { project: string; result: ProbeResult }[];
+  /**
+   * 등록된 프로젝트마다, 엔진이 작업자를 돌릴 때와 같게: 그 프로젝트의 실제 작업 폴더(git이면 기준 브랜치 worktree)에서
+   * 그 저장소의 workerEnv로. 숨길 경로가 있으면(macOS) 그 샌드박스 안에서(sandboxed).
+   */
+  projects: { project: string; sandboxed: boolean; result: ProbeResult }[];
   /** --prompt로 짧은 요청을 보내 본 결과(확인 명령이 없는 CLI만). */
   prompt?: ProbeResult;
   verdict: LoginVerdict;
@@ -137,8 +140,13 @@ export function verdictOf(inside: ProbeResult[], outside: ProbeResult): LoginVer
   return outside.state === 'no_check' ? bad[0]!.state : 'error';
 }
 
+/** 프로젝트 점검 한 곳을 사람이 읽는 이름으로. */
+export function projectPlace(p: { project: string; sandboxed: boolean }): string {
+  return p.sandboxed ? `프로젝트 ${p.project}의 샌드박스` : `프로젝트 ${p.project}의 작업 폴더`;
+}
+
 function messageOf(c: Omit<LoginCheck, 'message'>): string {
-  const places = [{ where: '작업자 환경', result: c.inside }, ...c.sandbox.map((s) => ({ where: `프로젝트 ${s.project}의 샌드박스`, result: s.result }))];
+  const places = [{ where: '작업자 환경', result: c.inside }, ...c.projects.map((s) => ({ where: projectPlace(s), result: s.result }))];
   const blocked = places.filter((p) => p.result.state === 'not_logged_in');
   const where = blocked.map((p) => p.where).join(' · ');
   const failed = (blocked[0] ?? places.find((p) => p.result.state !== 'ok'))?.result;
@@ -147,7 +155,7 @@ function messageOf(c: Omit<LoginCheck, 'message'>): string {
     case 'ok':
       return c.prompt ? '정상 — 작업자 환경에서 짧은 요청에 답이 옴' : '정상 — 작업자 환경에서 로그인돼 있음';
     case 'env_blocks':
-      return `작업자 환경이 로그인을 막고 있다 — 밖에서는 로그인돼 있는데 ${where} 안에서만 안 됨 (${failed?.detail ?? ''}). 대리 스크립트(데이터 홈의 shims) · PATH · 샌드박스 규칙을 확인하세요.`;
+      return `작업자 환경이 로그인을 막고 있다 — 밖에서는 로그인돼 있는데 ${where} 안에서만 안 됨 (${failed?.detail ?? ''}). 대리 스크립트(데이터 홈의 shims) · PATH · 작업 폴더의 설정 · 샌드박스 규칙을 확인하세요.`;
     case 'not_logged_in':
       return `로그인 안 됨 — 작업자 환경 밖에서도 안 됨. 재로그인이 필요합니다.`;
     case 'missing':
@@ -162,10 +170,10 @@ function messageOf(c: Omit<LoginCheck, 'message'>): string {
   }
 }
 
-/** 샌드박스 점검을 돌릴 작업 폴더. 실제 작업과 같은 곳이어야 디렉터리에 따른 설정 · 숨김 규칙이 같게 걸린다. */
+/** 프로젝트 점검을 돌릴 작업 폴더. 실제 작업과 같은 곳이어야 디렉터리에 따른 설정 · 숨김 규칙이 같게 걸린다. */
 export interface Workdir {
   cwd: string | null;
-  /** 작업 폴더를 마련하지 못한 까닭(그러면 그 프로젝트의 샌드박스 점검은 확인 실패로 둔다). */
+  /** 작업 폴더를 마련하지 못한 까닭(그러면 그 프로젝트의 점검은 확인 실패로 둔다). */
   error?: string;
   cleanup: () => Promise<void>;
 }
@@ -180,11 +188,19 @@ export async function prepareWorkdir(home: string, project: Row, timeoutMs: numb
   if (project.kind !== 'git') return { cwd: String(project.path), cleanup: none };
   const path = join(home, 'worktrees', `login-check-${randomBytes(4).toString('hex')}`);
   const git = (args: string[], ms = timeoutMs) => exec({ cmd: 'git', args: ['-C', String(project.path), ...args], cwd: String(project.path), stdin: '', timeoutMs: ms, keep: 4_000 });
+  // 정리는 이 점검이 만든 worktree 하나만 지운다. 저장소 전체에 `git worktree prune`을 돌리면
+  // 지금 보이지 않는(외장 디스크 · 옮긴 폴더 등) 다른 worktree의 관리 정보까지 지워지므로 쓰지 않는다.
   const cleanup = async () => {
     try {
       if (existsSync(path)) await git(['worktree', 'remove', '--force', path], 15_000);
+    } catch {}
+    try {
       rmSync(path, { recursive: true, force: true });
-      await git(['worktree', 'prune'], 15_000);
+    } catch {}
+    // remove가 실패했거나(시간 초과 · 만드는 도중 끊김) 관리 정보만 남았으면, gitdir이 이 worktree를 가리키는 것만 지운다.
+    try {
+      const r = await git(['rev-parse', '--git-common-dir'], 15_000);
+      if (r.code === 0) removeOwnAdmin(resolve(String(project.path), r.output.trim()), path);
     } catch {}
   };
   try {
@@ -201,27 +217,49 @@ export async function prepareWorkdir(home: string, project: Row, timeoutMs: numb
   }
 }
 
-/** 숨길 경로가 있어 샌드박스 점검이 필요한 프로젝트(macOS에서만). */
-function hiddenProjects(projects: Row[]): Row[] {
-  return sandboxAvailable() ? projects.filter((p) => ((p.hide_paths as string[] | undefined) ?? []).some((h) => h.trim() && !h.trim().startsWith('!'))) : [];
+/** <commonDir>/worktrees/* 가운데 gitdir 파일이 정확히 <path>/.git을 가리키는 관리 정보만 지운다(다른 worktree는 건드리지 않는다). */
+export function removeOwnAdmin(commonDir: string, path: string): void {
+  const root = join(commonDir, 'worktrees');
+  if (!existsSync(root)) return;
+  const parent = dirname(path);
+  const targets = new Set([join(path, '.git')]);
+  try {
+    targets.add(join(realpathSync(parent), basename(path), '.git'));
+  } catch {}
+  for (const name of readdirSync(root)) {
+    const admin = join(root, name);
+    let gitdir: string;
+    try {
+      gitdir = readFileSync(join(admin, 'gitdir'), 'utf8').trim();
+    } catch {
+      continue;
+    }
+    if (targets.has(gitdir)) rmSync(admin, { recursive: true, force: true });
+  }
 }
 
-/** 계정 하나를 점검한다. workdirs를 주지 않으면 샌드박스 점검에 쓸 작업 폴더를 스스로 마련하고 지운다. */
+/** 숨길 경로가 있어 엔진이 작업자를 샌드박스 안에서 돌리는 프로젝트인지(macOS에서만). */
+function isSandboxed(p: Row): boolean {
+  return sandboxAvailable() && ((p.hide_paths as string[] | undefined) ?? []).some((h) => h.trim() && !h.trim().startsWith('!'));
+}
+
+/** 계정 하나를 점검한다. workdirs를 주지 않으면 프로젝트 점검에 쓸 작업 폴더를 스스로 마련하고 지운다. */
 export async function checkAccount(db: Db, account: Row, projects: Row[], opts: CheckOptions = {}, workdirs?: Map<string, Workdir>): Promise<LoginCheck> {
   const timeoutMs = opts.timeoutMs ?? 15_000;
   const runner = String(account.runner);
   const configDir: string | null = runner === 'claude' || runner === 'codex' ? account.config_dir ?? null : null;
   const inEnv = workerEnv(db.home, null);
   const outEnv = { ...process.env };
-  const hidden = hiddenProjects(projects);
-  const sbDir = hidden.length ? mkdtempSync(join(tmpdir(), 'iris-logincheck-')) : null;
-  const own = !workdirs && hidden.length ? await prepareWorkdirs(db.home, hidden, timeoutMs) : null;
+  const sbDir = projects.some(isSandboxed) ? mkdtempSync(join(tmpdir(), 'iris-logincheck-')) : null;
+  const own = !workdirs && projects.length ? await prepareWorkdirs(db.home, projects, timeoutMs) : null;
   const dirs = workdirs ?? own ?? new Map<string, Workdir>();
   try {
-    // 엔진이 작업자를 돌릴 때와 같게: 그 프로젝트의 작업 폴더에서, 그 작업 폴더를 cwd로 한 샌드박스 규칙과 그 저장소의 workerEnv로.
-    const sandboxProbe = (p: Row, probe: (path: string, cwd: string, env: NodeJS.ProcessEnv) => Promise<ProbeResult>): Promise<ProbeResult> => {
+    // 엔진이 작업자를 돌릴 때와 같게: 그 프로젝트의 작업 폴더에서 그 저장소의 workerEnv로. 숨길 경로가 있으면 그 작업 폴더를 cwd로 한 샌드박스 규칙 안에서.
+    const projectProbe = (p: Row, probe: (path: string | undefined, cwd: string, env: NodeJS.ProcessEnv) => Promise<ProbeResult>): Promise<ProbeResult> => {
       const wd = dirs.get(String(p.id));
       if (!wd?.cwd) return Promise.resolve({ state: 'error', detail: wd?.error ?? '작업 폴더를 마련하지 못함' });
+      const env = workerEnv(db.home, p.kind === 'git' ? String(p.path) : null);
+      if (!isSandboxed(p)) return probe(undefined, wd.cwd, env);
       let path: string;
       try {
         path = writeProfile(join(sbDir!, `${p.id}.sb`), { hide: p.hide_paths, irisHome: db.home, cwd: wd.cwd, taskId: 'login-check', runner, configDir, confineWrites: runner === 'codex' ? 'workspace' : undefined,
@@ -229,24 +267,24 @@ export async function checkAccount(db: Db, account: Row, projects: Row[], opts: 
       } catch (e) {
         return Promise.resolve({ state: 'error', detail: `샌드박스 규칙을 만들지 못함: ${redact((e as Error).message)}` });
       }
-      return probe(path, wd.cwd, workerEnv(db.home, p.kind === 'git' ? String(p.path) : null));
+      return probe(path, wd.cwd, env);
     };
+    const tagged = (results: ProbeResult[]) => results.map((result, i) => ({ project: String(projects[i]!.name), sandboxed: isSandboxed(projects[i]!), result }));
     const [inside, outside, ...sb] = await Promise.all([
       probeStatus(runner, configDir, inEnv, timeoutMs),
       probeStatus(runner, configDir, outEnv, timeoutMs),
-      ...(STATUS_CMD[runner] ? hidden.map((p) => sandboxProbe(p, (path, cwd, env) => probeStatus(runner, configDir, env, timeoutMs, path, cwd))) : []),
+      ...(STATUS_CMD[runner] ? projects.map((p) => projectProbe(p, (path, cwd, env) => probeStatus(runner, configDir, env, timeoutMs, path, cwd))) : []),
     ]);
-    const sandbox = sb.map((result, i) => ({ project: String(hidden[i]!.name), result }));
-    const base = { account: { id: account.id, name: account.name, runner, config_dir: account.config_dir ?? null }, method: STATUS_CMD[runner] ? `${runner} ${STATUS_CMD[runner]!.join(' ')}` : null, inside: inside!, outside: outside!, sandbox };
-    let verdict = verdictOf([inside!, ...sandbox.map((s) => s.result)], outside!);
+    const base = { account: { id: account.id, name: account.name, runner, config_dir: account.config_dir ?? null }, method: STATUS_CMD[runner] ? `${runner} ${STATUS_CMD[runner]!.join(' ')}` : null, inside: inside!, outside: outside!, projects: tagged(sb) };
+    let verdict = verdictOf([inside!, ...base.projects.map((s) => s.result)], outside!);
     let prompt: ProbeResult | undefined;
     if (opts.prompt && verdict === 'no_check' && runner === 'agy') {
       const pt = opts.promptTimeoutMs ?? Math.max(timeoutMs, 90_000);
-      // 작업자 환경 안에서 한 번, 숨길 경로가 있는 프로젝트마다 그 샌드박스 안에서 한 번씩(요청이 그만큼 든다).
-      const [pin, ...psb] = await Promise.all([probePrompt(runner, inEnv, pt), ...hidden.map((p) => sandboxProbe(p, (path, cwd, env) => probePrompt(runner, env, pt, path, cwd)))]);
+      // 작업자 환경 안에서 한 번, 프로젝트마다 그 작업 폴더(숨길 경로가 있으면 그 샌드박스) 안에서 한 번씩(요청이 그만큼 든다).
+      const [pin, ...psb] = await Promise.all([probePrompt(runner, inEnv, pt), ...projects.map((p) => projectProbe(p, (path, cwd, env) => probePrompt(runner, env, pt, path, cwd)))]);
       prompt = pin!;
       base.inside = pin!;
-      base.sandbox = psb.map((result, i) => ({ project: String(hidden[i]!.name), result }));
+      base.projects = tagged(psb);
       const insideAll = [pin!, ...psb];
       if (insideAll.every((r) => r.state === 'ok')) verdict = 'ok';
       else {
@@ -278,9 +316,8 @@ export async function checkLogins(db: Db, opts: CheckOptions = {}): Promise<Logi
   ensureShims(db.home);
   const accounts = db.all('SELECT * FROM accounts ORDER BY created_at').filter((a) => CHECKED.has(a.runner));
   const projects = db.all('SELECT * FROM projects').map((p) => ({ ...p, hide_paths: safeList(p.hide_paths) }));
-  // 샌드박스 점검에 쓸 작업 폴더는 프로젝트마다 한 번 마련해 계정끼리 같이 쓰고, 끝나면 지운다.
-  const hidden = accounts.length ? hiddenProjects(projects) : [];
-  const dirs = await prepareWorkdirs(db.home, hidden, opts.timeoutMs ?? 15_000);
+  // 프로젝트 점검에 쓸 작업 폴더는 프로젝트마다 한 번 마련해 계정끼리 같이 쓰고, 끝나면 지운다.
+  const dirs = await prepareWorkdirs(db.home, accounts.length ? projects : [], opts.timeoutMs ?? 15_000);
   try {
     return await Promise.all(accounts.map((a) => checkAccount(db, a, projects, opts, dirs)));
   } finally {
@@ -316,7 +353,7 @@ export async function startupLoginCheck(db: Db, opts: { timeoutMs?: number; log?
     try {
       addInbox(db, {
         kind: 'worker_env_login', account_id: c.account.id, title: `계정 "${c.account.name}": 작업자 환경이 로그인을 막고 있음`,
-        body: `서버를 켤 때 로그인을 확인했습니다(모델 호출 없음, ${c.method}).\n\n- 작업자 환경 밖: ${c.outside.detail}\n- 작업자 환경 안: ${c.inside.detail}${c.sandbox.map((s) => `\n- 프로젝트 ${s.project}의 샌드박스 안: ${s.result.detail}`).join('')}\n\nCLI 자체는 로그인돼 있는데 큐 작업자가 받는 환경(대리 스크립트가 앞에 선 PATH · 샌드박스)에서만 안 됩니다. 이대로면 이 계정을 쓰는 작업이 "Not logged in"으로 실패하고 계정이 인증 막힘으로 빠집니다.\n\n다시 확인: iris doctor --live`,
+        body: `서버를 켤 때 로그인을 확인했습니다(모델 호출 없음, ${c.method}).\n\n- 작업자 환경 밖: ${c.outside.detail}\n- 작업자 환경 안: ${c.inside.detail}${c.projects.map((s) => `\n- ${projectPlace(s)} 안: ${s.result.detail}`).join('')}\n\nCLI 자체는 로그인돼 있는데 큐 작업자가 받는 환경(대리 스크립트가 앞에 선 PATH · 프로젝트 작업 폴더 · 샌드박스)에서만 안 됩니다. 이대로면 이 계정을 쓰는 작업이 "Not logged in"으로 실패하고 계정이 인증 막힘으로 빠집니다.\n\n다시 확인: iris doctor --live`,
         options: [{ id: 'ack', label: '확인함', effect: '알림을 닫습니다. 고친 뒤 `iris doctor --live`로 다시 확인하세요.' }],
         dedupe_key: `worker_env_login:${c.account.id}`,
       }, 'engine');
