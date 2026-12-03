@@ -87,7 +87,10 @@ function startsBlock(lines: string[], i: number): boolean {
   return FENCE.test(l) || HR.test(l) || HEADING.test(l) || QUOTE.test(l) || isTableStart(lines, i) || (LIST.test(l) && indentOf(l) <= 3 && !blank(l.replace(LIST, '')));
 }
 
-function parseLines(lines: string[]): Located[] {
+/** 인용 · 목록 안(depth > 0)에서 찾은 표 · 코드 블록의 원문 조각을 받는다. */
+type PartSink = (kind: 'table' | 'code', source: string) => void;
+
+function parseLines(lines: string[], sink?: PartSink, depth = 0): Located[] {
   const out: Located[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -113,6 +116,7 @@ function parseLines(lines: string[]): Located[] {
         i++;
       }
       out.push({ block: { type: 'code', lang: lang ?? '', code: body.join('\n') }, from, to: i });
+      if (sink && depth > 0) sink('code', lines.slice(from, i).join('\n'));
       continue;
     }
     if (HR.test(line)) {
@@ -131,21 +135,24 @@ function parseLines(lines: string[]): Located[] {
       i += 2;
       while (i < lines.length && !blank(lines[i]!) && lines[i]!.includes('|') && !FENCE.test(lines[i]!)) {
         const cells = splitRow(lines[i]!);
+        // 머리보다 칸이 많은 줄은 표의 행이 아니다(넘치는 칸을 버리지 않도록 표를 여기서 끝내고 그 줄은 글로 둔다).
+        if (cells.length > header.length) break;
         rows.push(header.map((_, k) => cells[k] ?? ''));
         i++;
       }
       out.push({ block: { type: 'table', align, header, rows }, from, to: i });
+      if (sink && depth > 0) sink('table', lines.slice(from, i).join('\n'));
       continue;
     }
     if (QUOTE.test(line)) {
       const body: string[] = [];
       while (i < lines.length && QUOTE.test(lines[i]!)) body.push(lines[i++]!.replace(QUOTE, ''));
-      out.push({ block: { type: 'quote', blocks: parseLines(body).map((x) => x.block) }, from, to: i });
+      out.push({ block: { type: 'quote', blocks: parseLines(body, sink, depth + 1).map((x) => x.block) }, from, to: i });
       continue;
     }
     const lm = LIST.exec(line);
     if (lm && indentOf(line) <= 3) {
-      const r = parseList(lines, i);
+      const r = parseList(lines, i, sink, depth);
       out.push({ block: r.block, from, to: r.end });
       i = r.end;
       continue;
@@ -158,7 +165,7 @@ function parseLines(lines: string[]): Located[] {
   return out;
 }
 
-function parseList(lines: string[], start: number): { block: MdBlock; end: number } {
+function parseList(lines: string[], start: number, sink?: PartSink, depth = 0): { block: MdBlock; end: number } {
   const first = LIST.exec(lines[start]!)!;
   const base = indentOf(lines[start]!);
   const ordered = /\d/.test(first[2]!);
@@ -200,7 +207,7 @@ function parseList(lines: string[], start: number): { block: MdBlock; end: numbe
       break;
     }
     while (body.length && blank(body[body.length - 1]!)) body.pop();
-    items.push(parseLines(body).map((x) => x.block));
+    items.push(parseLines(body, sink, depth + 1).map((x) => x.block));
   }
   return { block: { type: 'list', ordered, start: ordered ? Number.parseInt(first[2]!, 10) : 1, items }, end: i };
 }
@@ -554,20 +561,31 @@ export function buildCopy(src: string, format: CopyFormat, kind: SourceKind = 'm
   }
 }
 
-/** 메시지를 화면에 그릴 조각: 표와 코드 블록은 따로(각각 복사 단추를 단다), 그 밖은 이어서. 조각은 원문 줄 그대로다. */
-export function mdSegments(src: string): { kind: 'text' | 'table' | 'code'; source: string }[] {
+export interface MdPart { kind: 'table' | 'code'; source: string }
+export interface MdSegment { kind: 'text' | 'table' | 'code'; source: string; parts?: MdPart[] }
+
+/**
+ * 메시지를 화면에 그릴 조각: 표와 코드 블록은 따로(각각 복사 단추를 단다), 그 밖은 이어서. 조각은 원문 줄 그대로다.
+ * 글 조각 안(인용 · 목록)에 든 표 · 코드 블록은 parts로 함께 내놓는다 — 들여쓰기 · 인용 표시를 덜어 낸 원문이다.
+ */
+export function mdSegments(src: string): MdSegment[] {
   const lines = toLines(src);
-  const out: { kind: 'text' | 'table' | 'code'; source: string }[] = [];
+  const out: MdSegment[] = [];
   let textFrom = -1;
   let textTo = -1;
   const flushText = () => {
-    if (textFrom >= 0) out.push({ kind: 'text', source: lines.slice(textFrom, textTo).join('\n') });
+    if (textFrom >= 0) {
+      const part = lines.slice(textFrom, textTo);
+      const parts: MdPart[] = [];
+      parseLines(part, (kind, source) => parts.push({ kind, source: source.replace(/\n+$/, '') }));
+      out.push({ kind: 'text', source: part.join('\n'), ...(parts.length ? { parts } : {}) });
+    }
     textFrom = -1;
   };
   for (const x of parseLines(lines)) {
     if (x.block.type === 'table' || x.block.type === 'code') {
       flushText();
-      out.push({ kind: x.block.type, source: lines.slice(x.from, x.to).join('\n').replace(/\n+$/, '') });
+      out.push({ kind: x.block.type, source: lines.slice(x.from, x.to).join('\n') });
     } else {
       if (textFrom < 0) textFrom = x.from;
       textTo = x.to;

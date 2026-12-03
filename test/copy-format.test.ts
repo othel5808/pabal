@@ -169,3 +169,35 @@ test('글 그대로인 본문(메일): Markdown으로 읽지 않는다 — 서�
   assert.equal(h.html, '<p>안녕하세요,<br>\n*별표*는 그대로 &lt;b&gt;태그&lt;/b&gt;도 글자로</p>\n<p>- 목록처럼 보이는 줄</p>');
   assert.equal(h.text, mail);
 });
+
+test('표 경계: 빈 줄 없이 이어진 줄이 머리보다 칸이 많으면 표가 끝나고 그 줄은 글로 남는다(내용을 버리지 않는다)', () => {
+  const src = '| 이름 | 값 |\n|---|---|\n| a | 1 |\nA | B | C\n뒤 문장';
+  const blocks = parseMarkdown(src);
+  assert.deepEqual(blocks.map((b) => b.type), ['table', 'paragraph']);
+  assert.deepEqual((blocks[0] as { rows: string[][] }).rows, [['a', '1']]);
+  assert.equal((blocks[1] as { text: string }).text, 'A | B | C\n뒤 문장');
+  const html = mdToHtml(src);
+  assert.match(html, /<p>A \| B \| C\n뒤 문장<\/p>/);
+  assert.match(mdToPlain(src), /A \| B \| C/);
+  assert.match(mdToMessenger(src), /A \| B \| C/);
+  assert.equal(buildCopy(src, 'tsv').text, '이름\t값\na\t1');
+  // 조각도 같은 경계: 표 조각 뒤에 그 줄이 글 조각으로 남는다.
+  const segs = mdSegments(src);
+  assert.deepEqual(segs.map((s) => [s.kind, s.source]), [['table', '| 이름 | 값 |\n|---|---|\n| a | 1 |'], ['text', 'A | B | C\n뒤 문장']]);
+  // 칸이 모자란 줄은 표 행으로 받는다(빈 칸으로 채운다 — 잃는 글이 없다).
+  assert.deepEqual((parseMarkdown('| a | b |\n|---|---|\n| 1 |')[0] as { rows: string[][] }).rows, [['1', '']]);
+});
+
+test('겹친 조각: 인용 · 목록 안의 표와 코드 블록도 원문 조각으로 따로 내놓는다(각각 복사 단추)', () => {
+  const src = '앞 글\n\n> 인용 안 표\n> | a | b |\n> |---|---|\n> | 1, 2 | "x" |\n\n- 항목\n  ```sh\n  echo 1\n  ```\n  - 안쪽\n\n    | 가 |\n    |---|\n    | 나 |';
+  const segs = mdSegments(src);
+  assert.deepEqual(segs.map((s) => s.kind), ['text']);
+  const parts = segs[0]!.parts ?? [];
+  assert.deepEqual(parts.map((p) => p.kind), ['table', 'code', 'table']);
+  assert.equal(parts[0]!.source, '| a | b |\n|---|---|\n| 1, 2 | "x" |');
+  assert.equal(buildCopy(parts[0]!.source, 'csv').text, 'a,b\r\n"1, 2","""x"""');
+  assert.equal(buildCopy(parts[1]!.source, 'plain').text, 'echo 1');
+  assert.equal(buildCopy(parts[2]!.source, 'tsv').text, '가\n나');
+  // 겹친 조각이 없는 글 조각에는 parts가 없다.
+  assert.equal(mdSegments('그냥 글')[0]!.parts, undefined);
+});

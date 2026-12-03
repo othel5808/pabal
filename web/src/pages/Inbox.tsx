@@ -15,7 +15,7 @@ import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, useData, type Row} from '../api';
 import {Page, Pick, StatusBadge, Time} from '../ui';
-import {CopyMenu} from '../copy';
+import {CopyMenu, CopyableProse} from '../copy';
 
 const KIND: Record<string, string> = {
   merge_approval: '반영 승인', attempts_exhausted: '시도 상한', protected_paths: '보호 경로', baseline_broken: '기준 실패', review_limit: '리뷰 상한',
@@ -449,7 +449,7 @@ function InboxCard({item, fresh, onDone, onDismiss}: {item: Row; fresh?: boolean
         <AdviceBlock key={`${item.id}:${item.advice?.at ?? ''}`} item={item} onDone={onDone} />
         <Collapsible defaultIsOpen={pending} chevronPosition="start" trigger={<Text type="supporting" color="secondary">요청 내용</Text>}>
           <VStack gap={1}>
-            <Prose text={item.body} />
+            <CopyableProse text={item.body ?? ''} render={t => <Prose text={t} />} />
             {item.body && <CopyMenu source={item.body} label="요청 내용 복사" />}
           </VStack>
         </Collapsible>

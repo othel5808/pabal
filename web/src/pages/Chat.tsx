@@ -29,7 +29,7 @@ import {ArrowDownTrayIcon, DocumentIcon, FilmIcon, MusicalNoteIcon, PaperClipIco
 import {BOARD_MAX, addToBoard, api, boardPath, fmtBytes, forgetSession, go, hasFiles, hasItem, lastBoard, lastChat, parseBoard, readItem, rememberChat, replaceRoute, startItemDrag, uploadFile, useData, type Row, type Uploaded} from '../api';
 import {Pick, Time, type PickOption} from '../ui';
 import {InboxActions, Prose} from './Inbox';
-import {CopyMenu, CopyableMarkdown, ExportDialog} from '../copy';
+import {CopyMenu, CopyableMarkdown, CopyableProse, ExportDialog} from '../copy';
 import {DeleteDialog, RenameDialog, SessionRowMenu} from '../sessionMenu';
 import {afterDelete, filterSessions, noMatchText, shownTitle} from '../sessionList';
 import {settingLine} from '../settingLine';
@@ -292,6 +292,7 @@ export function Transcript({detail, live}: {detail: Row; live: string}) {
                 <Card variant="muted" maxWidth="80%" padding={3}>
                   <Prose text={text} />
                 </Card>
+                <CopyMenu source={text} label="요청 복사" />
                 <Text type="supporting" color="secondary">
                   {`하네스가 붙인 안내 — ${hint.replace(/\s+/g, ' ').slice(0, 220)}`}
                 </Text>
@@ -432,7 +433,8 @@ export function SessionBody({d, live, onChanged}: {d: Row; live: string; onChang
       {d.inbox.map((item: Row) => (
         <Banner key={item.id} status="warning" title={item.title} collapsible={{defaultIsOpen: true}}>
           <VStack gap={3}>
-            <Prose text={item.body} />
+            <CopyableProse text={item.body ?? ''} render={t => <Prose text={t} />} />
+            {item.body && <CopyMenu source={item.body} label="요청 내용 복사" />}
             <Divider />
             <InboxActions item={item} onDone={onChanged} />
           </VStack>

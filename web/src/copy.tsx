@@ -1,6 +1,6 @@
 // 복사 · 내보내기 부품(R11). 어느 화면이든(대화 · 보드의 창 · 작업 보고 · 확인함 · 메일 본문) 같은 복사를 쓴다.
 // 복사할 글은 화면에 그려진 모양이 아니라 원문에서 만든다(src/core/copy-format.ts) — 화면 폭이 달라도 결과가 같다.
-import {useEffect, useMemo, useRef, useState} from 'react';
+import {useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
@@ -13,7 +13,7 @@ import {Markdown} from '@astryxdesign/core/Markdown';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
 import {Text} from '@astryxdesign/core/Text';
 import {ClipboardDocumentIcon} from '@heroicons/react/24/outline';
-import {COPY_FORMATS, buildCopy, copyFormats, mdSegments, type CopyFormat, type SourceKind} from '../../src/core/copy-format.ts';
+import {COPY_FORMATS, buildCopy, copyFormats, mdSegments, type CopyFormat, type MdPart, type SourceKind} from '../../src/core/copy-format.ts';
 import {exportTranscript, transcriptEntries, type ExportEntry} from '../../src/core/transcript-export.ts';
 import type {Row} from './api';
 import {Pick} from './ui';
@@ -94,16 +94,37 @@ export function CopyMenu({source, label, kind = 'markdown'}: {source: string; la
   );
 }
 
-/** 에이전트의 답을 그린다. 표와 코드 블록마다 따로 복사 단추를 단다(조각은 원문 줄 그대로). */
+const PART_LABEL = {table: '표 복사', code: '코드 복사'} as const;
+
+/** 글 조각 안(인용 · 목록)에 든 표 · 코드 블록의 복사 단추들. 몇 번째 것인지 이름에 붙인다. */
+function InnerParts({parts}: {parts: MdPart[] | undefined}) {
+  if (!parts?.length) return null;
+  const nth = {table: 0, code: 0};
+  return (
+    <HStack gap={2} vAlign="center" wrap="wrap">
+      <Text type="supporting" color="secondary">
+        인용 · 목록 안
+      </Text>
+      {parts.map((p, i) => (
+        <CopyMenu key={i} source={p.source} label={`${PART_LABEL[p.kind]} ${++nth[p.kind]}`} />
+      ))}
+    </HStack>
+  );
+}
+
+/** 에이전트의 답을 그린다. 표와 코드 블록마다(인용 · 목록 안의 것까지) 따로 복사 단추를 단다(조각은 원문 줄 그대로). */
 export function CopyableMarkdown({text}: {text: string}) {
   const segs = mdSegments(text);
   return (
     <VStack gap={2}>
       {segs.map((s, i) =>
         s.kind === 'text' ? (
-          <Markdown key={i} contentWidth="100%" headingLevelStart={3}>
-            {s.source}
-          </Markdown>
+          <VStack key={i} gap={1}>
+            <Markdown contentWidth="100%" headingLevelStart={3}>
+              {s.source}
+            </Markdown>
+            <InnerParts parts={s.parts} />
+          </VStack>
         ) : (
           <HStack key={i} gap={1} vAlign="start">
             <StackItem size="fill">
@@ -111,7 +132,33 @@ export function CopyableMarkdown({text}: {text: string}) {
                 {s.source}
               </Markdown>
             </StackItem>
-            <CopyMenu source={s.source} label={s.kind === 'table' ? '표 복사' : '코드 복사'} />
+            <CopyMenu source={s.source} label={PART_LABEL[s.kind]} />
+          </HStack>
+        ),
+      )}
+    </VStack>
+  );
+}
+
+/**
+ * 글 그대로 보이는 본문(작업자 보고 · 확인함의 요청 내용)을 그린다. 보이는 모양은 render(기존 Prose)가 정하고,
+ * 원문에 든 표 · 코드 블록마다(인용 · 목록 안의 것까지) 원문 조각으로 복사 단추를 단다.
+ */
+export function CopyableProse({text, render}: {text: string; render: (text: string) => ReactNode}) {
+  const segs = mdSegments(text);
+  if (!segs.some(s => s.kind !== 'text' || s.parts?.length)) return <>{render(text)}</>;
+  return (
+    <VStack gap={2}>
+      {segs.map((s, i) =>
+        s.kind === 'text' ? (
+          <VStack key={i} gap={1}>
+            {render(s.source)}
+            <InnerParts parts={s.parts} />
+          </VStack>
+        ) : (
+          <HStack key={i} gap={1} vAlign="start">
+            <StackItem size="fill">{render(s.source)}</StackItem>
+            <CopyMenu source={s.source} label={PART_LABEL[s.kind]} />
           </HStack>
         ),
       )}
