@@ -11,7 +11,8 @@ import { createTask, cancelTask, getTask, taskDetail } from '../src/core/tasks.t
 import { addAccount, addProfile } from '../src/core/config.ts';
 import { Engine } from '../src/engine/engine.ts';
 import { sh, pidAlive } from '../src/engine/exec.ts';
-import { markedPidsPs, markedPidsProc, RUN_MARK } from '../src/engine/leftover.ts';
+import { markedPidsPs, markedPidsProc, sweepMarks, RUN_MARK } from '../src/engine/leftover.ts';
+import { setFakeScript } from '../src/agent/providers/index.ts';
 import type { Runner, RunRequest, RunResult } from '../src/engine/runners/types.ts';
 import { tmp, world, type World } from './helpers.ts';
 
@@ -90,25 +91,65 @@ function leftoverEvents(w: World, taskId: string) {
   return taskDetail(w.db, taskId).events.filter((e: any) => e.type === 'run.leftover');
 }
 
-test('표식 찾기(macOS ps eww 꼴): 표식이 그 값으로 따로 선 환경 변수일 때만 잡는다', () => {
-  const ps = [
+test('표식 찾기(macOS ps eww 꼴): 명령 인자를 떼어 낸 환경에서, 표식이 그 값으로 따로 선 환경 변수일 때만 잡는다', () => {
+  // 앞: ps eww(명령 인자 뒤에 환경), 뒤: ps ww(명령 인자만).
+  const env = [
     '  101 node server.js PATH=/usr/bin IRIS_RUN_MARK=run_a HOME=/Users/x',
     '  102 node other.js IRIS_RUN_MARK=run_ab HOME=/Users/x',
     '  103 node x.js X=IRIS_RUN_MARK=run_a HOME=/Users/x',
     '  104 node y.js HOME=/Users/x IRIS_RUN_MARK=run_a',
     '  105 node z.js IRIS_RUN_MARK=run_b',
     '  106 sleep 300',
+    // 명령 인자에만 표식 글이 있다(표식 없는 프로세스) — 잡지 않는다.
+    '  108 grep IRIS_RUN_MARK=run_a log.txt HOME=/Users/x',
+    '  109 sh -c echo IRIS_RUN_MARK=run_a',
+    // 명령 인자에도 있고 환경에도 진짜 표식이 있다 — 잡는다.
+    '  110 grep IRIS_RUN_MARK=run_a f IRIS_RUN_MARK=run_a',
+    // 명령 인자 줄이 없거나(두 번 읽는 사이에 생김) 맞지 않으면(사이에 바뀜) 잡지 않는다.
+    '  111 node new.js IRIS_RUN_MARK=run_a',
+    '  112 node changed.js IRIS_RUN_MARK=run_a',
     'garbage line',
     '',
-    '107 node w.js FOO=bar\tIRIS_RUN_MARK=run_a',
+    '107 node w.js FOO=bar IRIS_RUN_MARK=run_a',
   ].join('\n');
-  assert.deepEqual(markedPidsPs(ps, 'run_a'), [101, 104, 107]);
-  assert.deepEqual(markedPidsPs(ps, 'run_b'), [105]);
-  assert.deepEqual(markedPidsPs(ps, 'run_'), []);
+  const args = [
+    '  101 node server.js',
+    '  102 node other.js',
+    '  103 node x.js',
+    '  104 node y.js',
+    '  105 node z.js',
+    '  106 sleep 300',
+    '  108 grep IRIS_RUN_MARK=run_a log.txt',
+    '  109 sh -c echo IRIS_RUN_MARK=run_a',
+    '  110 grep IRIS_RUN_MARK=run_a f',
+    '  112 node other.js',
+    '107 node w.js   ',
+  ].join('\n');
+  assert.deepEqual(markedPidsPs(env, args, 'run_a'), [101, 104, 110, 107]);
+  assert.deepEqual(markedPidsPs(env, args, 'run_b'), [105]);
+  assert.deepEqual(markedPidsPs(env, args, 'run_'), []);
   // 정규식 글자가 든 표식도 글자 그대로 비교한다.
-  assert.deepEqual(markedPidsPs('  9 a IRIS_RUN_MARK=r.n', 'r.n'), [9]);
-  assert.deepEqual(markedPidsPs('  9 a IRIS_RUN_MARK=rXn', 'r.n'), []);
+  assert.deepEqual(markedPidsPs('  9 a IRIS_RUN_MARK=r.n', '  9 a', 'r.n'), [9]);
+  assert.deepEqual(markedPidsPs('  9 a IRIS_RUN_MARK=rXn', '  9 a', 'r.n'), []);
   assert.equal(RUN_MARK, 'IRIS_RUN_MARK');
+});
+
+test('표식 찾기(실제 ps): 명령 인자에 표식 글이 든, 표식 없는 프로세스는 끄지 않는다', async () => {
+  const noMark = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== RUN_MARK));
+  const file = join(dir, `argv-${Math.random().toString(36).slice(2)}.pid`);
+  // 남는 프로세스의 명령 인자에 표식 글을 넣는다(환경에는 없다).
+  const r = spawnSync(process.execPath, ['-e', `
+const { spawn } = require('node:child_process');
+const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)', 'x', ' ${RUN_MARK}=run_argv_only ', 'y'], { detached: true, stdio: 'ignore', env: ${JSON.stringify(noMark)} });
+c.unref();
+require('node:fs').writeFileSync(${JSON.stringify(file)}, String(c.pid));
+`], { stdio: 'ignore', env: noMark });
+  assert.equal(r.status, 0);
+  const [pid] = pidsIn(file);
+  assert.ok(pid && pidAlive(pid));
+  const found = await sweepMarks(['run_argv_only']);
+  assert.equal(found.size, 0);
+  assert.ok(pidAlive(pid!), '표식 없는 프로세스는 남아야 함');
 });
 
 test('표식 찾기(Linux /proc/<pid>/environ 꼴): 항목 전체가 표식과 같을 때만 잡는다', () => {
@@ -243,12 +284,39 @@ test('엔진이 죽었다 다시 뜨면 "돌던 중"으로 남은 실행의 표�
     const pid = leaveFromTest({ ...process.env, [RUN_MARK]: 'run_dead_mark' });
     const keep = leaveFromTest({ ...process.env, [RUN_MARK]: 'run_alive_elsewhere' });
     w.engine.start();
-    await until(() => leftoverEvents(w, task.id).length > 0, '재시작 쓸어 내기 이벤트');
+    // 쓸어 내기는 실행을 "끊김"으로 적기 전에 끝난다: start()가 돌아왔을 때 이미 이벤트가 있고 프로세스에 신호가 갔다.
+    // (쓸어 내기 전에 "끊김"으로 적으면, 그 사이 엔진이 또 죽었을 때 다음 시작에서 표식을 찾지 못한다.)
+    assert.equal(leftoverEvents(w, task.id).length, 1);
+    assert.equal(w.db.get("SELECT status FROM runs WHERE id = 'run_dead_mark'")!.status, 'interrupted');
     await until(() => !pidAlive(pid), '남은 프로세스가 꺼짐');
     const ev = leftoverEvents(w, task.id)[0];
     assert.equal(ev.data.run_id, 'run_dead_mark');
     assert.ok(ev.data.procs.some((p: any) => p.pid === pid));
     assert.ok(pidAlive(keep));
+  } finally {
+    await w.engine.stop();
+    w.cleanup();
+  }
+});
+
+test('native 실행기(Iris 안에서 도는 작업자)의 셸 도구가 띄운 프로세스도 실행이 끝난 뒤 끈다', async () => {
+  const w = world({ verify: ['true'] });
+  const file = join(dir, 'native.pid');
+  const { account } = addAccount(w.db, { name: 'model', runner: 'native', provider: 'fake' }, 'test');
+  const p = addProfile(w.db, { name: 'nat', runner: 'native', account: account.id, model: 'fake-1' }, 'test');
+  setFakeScript(account.id, [
+    { tools: [{ name: 'bash', input: { command: `"${process.execPath}" "${launcher}" "${file}" && echo 1 > a.txt` } }] },
+    { text: '끝냈습니다.' },
+  ]);
+  try {
+    const { task } = createTask(w.db, { project: 'demo', title: 't', body: '남기고 끝남', profile: p.id }, 'test');
+    await w.engine.drain(30_000);
+    const [pid] = pidsIn(file);
+    assert.ok(pid, '도구가 프로세스를 띄웠어야 함');
+    await until(() => !pidAlive(pid!), '남은 프로세스가 꺼짐');
+    const evs = leftoverEvents(w, task.id);
+    assert.equal(evs.length, 1);
+    assert.ok(evs[0].data.procs.some((x: any) => x.pid === pid));
   } finally {
     await w.engine.stop();
     w.cleanup();

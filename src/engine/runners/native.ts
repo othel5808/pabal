@@ -7,6 +7,7 @@ import { runTurn } from '../../agent/loop.ts';
 import { fixedCall, routedCall } from '../../agent/runner.ts';
 import { ProviderError } from '../../agent/types.ts';
 import type { Runner, RunRequest, RunResult } from './types.ts';
+import { RUN_MARK } from '../leftover.ts';
 
 export function nativeRunner(db: Db): Runner {
   return {
@@ -36,8 +37,10 @@ export function nativeRunner(db: Db): Runner {
       const timeout = AbortSignal.timeout(req.timeoutMs);
       const signal = AbortSignal.any([req.signal, timeout]);
       try {
+        // 하네스 본체는 엔진 프로세스 안에서 돈다. 실행의 표식은 도구가 띄우는 프로세스의 환경으로 넘긴다(끝난 뒤 쓸어 내기).
+        const mark = req.env?.[RUN_MARK];
         const r = await runTurn({
-          db, call: fixedCall(db, req.account, { profile_id: req.profile.id, session_id: session.id, task_id: req.task.id, project_id: req.task.project_id }), signal,
+          db, env: mark ? { [RUN_MARK]: mark } : undefined, call: fixedCall(db, req.account, { profile_id: req.profile.id, session_id: session.id, task_id: req.task.id, project_id: req.task.project_id }), signal,
           callFor: (profileId, sessionId) => routedCall(db, profileId, { session_id: sessionId, project_id: req.task.project_id, task_id: req.task.id }),
           onEvent: (ev) => {
             if (ev.type === 'assistant') {

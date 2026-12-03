@@ -36,7 +36,7 @@ import { nativeRunner } from './runners/native.ts';
 import { SessionRunner, routedCall } from '../agent/runner.ts';
 import { reflectSession } from '../agent/loop.ts';
 import { recoverProcs, stopProcs } from '../agent/procs.ts';
-import { RUN_MARK, sweepMarks, leftoverMessage } from './leftover.ts';
+import { RUN_MARK, sweepMarks, sweepMarksSync, leftoverMessage } from './leftover.ts';
 import { addJournal, hasSignal, judgeTaskEnd, learnFromReview, noteRecurrence, recordTaskUses, type Signals } from '../core/learning.ts';
 import { getSession } from '../core/sessions.ts';
 import { parseTestFailures, isTimeoutFailure, failureHeadline, recordFlaky, FLAKY_NAMES_MAX, type TestFailure } from '../core/flaky.ts';
@@ -158,21 +158,17 @@ export class Engine {
           process.kill(-run.pid, 'SIGTERM');
         } catch {}
       }
-      finishRun(this.db, run.id, { status: 'interrupted', summary: '엔진이 꺼지면서 끊김. 결과를 알 수 없음' });
     }
-    // 끊긴 실행이 남긴 프로세스(새 세션으로 떠서 묶음 신호가 닿지 않은 것)를 그 실행들의 표식으로 한 번 쓸어 낸다.
+    // 끊긴 실행이 남긴 프로세스(새 세션으로 떠서 묶음 신호가 닿지 않은 것)를 그 실행들의 표식으로 쓸어 낸 **뒤에** "끊김"으로 적는다.
+    // 그 사이 엔진이 또 죽어도 실행은 "돌던 중"으로 남아 다음 시작에서 다시 쓸어 낸다.
     if (dead.length) {
-      const p: Promise<void> = sweepMarks(dead.map((r) => r.id))
-        .then((found) => {
-          for (const r of dead) {
-            const procs = found.get(r.id);
-            if (procs?.length) emit(this.db, { type: 'run.leftover', actor: 'engine', task_id: r.task_id ?? null, project_id: r.project_id ?? null, message: leftoverMessage(procs, '엔진 재시작: 끊긴 실행이 남긴'), data: { run_id: r.id, mark: r.id, procs } });
-          }
-        })
-        .catch(() => {})
-        .finally(() => this.promises.delete(p));
-      this.promises.add(p);
+      const found = sweepMarksSync(dead.map((r) => r.id));
+      for (const r of dead) {
+        const procs = found.get(r.id);
+        if (procs?.length) emit(this.db, { type: 'run.leftover', actor: 'engine', task_id: r.task_id ?? null, project_id: r.project_id ?? null, message: leftoverMessage(procs, '엔진 재시작: 끊긴 실행이 남긴'), data: { run_id: r.id, mark: r.id, procs } });
+      }
     }
+    for (const run of dead) finishRun(this.db, run.id, { status: 'interrupted', summary: '엔진이 꺼지면서 끊김. 결과를 알 수 없음' });
     for (const t of this.db.all("SELECT id, stage FROM tasks WHERE status = 'running'")) {
       transition(this.db, t.id, { status: 'queued', reason: `엔진 재시작: ${t.stage} 단계가 끊겨 같은 단계부터 다시 실행`, actor: 'engine' });
     }

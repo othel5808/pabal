@@ -6,7 +6,8 @@
 //
 // 알려진 한계: 환경을 지우고(env -i 등) 띄운 프로세스는 표식이 없어 잡지 못한다.
 // macOS는 시스템 실행 파일(/bin/sleep 등 Apple 서명 바이너리)의 환경을 다른 프로세스에 보여 주지 않아 그런 프로세스도 잡지 못한다.
-import { execFile } from 'node:child_process';
+// macOS의 ps eww는 환경을 공백으로 이어 보여 주므로, 다른 환경 변수의 값에 공백으로 둘러싸인 표식 글이 들어 있으면 가려내지 못한다(명령 인자는 떼어 내고 본다).
+import { execFile, execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { pidAlive } from './exec.ts';
 
@@ -25,18 +26,33 @@ function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/**
- * macOS `ps eww -o pid=,command=` 출력에서 환경에 표식이 든 pid를 뽑는다.
- * 줄은 "pid 명령 인자… 변수=값 …" 꼴이다. 표식은 공백 뒤에 따로 선 `IRIS_RUN_MARK=<mark>`일 때만 잡는다
- * (다른 변수의 값 일부로 든 `X=IRIS_RUN_MARK=…`이나, 표식이 더 긴 값의 앞부분인 경우는 잡지 않는다).
- */
-export function markedPidsPs(text: string, mark: string): number[] {
-  const re = new RegExp(`\\s${RUN_MARK}=${escapeRe(mark)}(?=\\s|$)`);
-  const out: number[] = [];
+function psLines(text: string): Map<number, string> {
+  const out = new Map<number, string>();
   for (const line of text.split('\n')) {
-    const m = /^\s*(\d+)\s(.*)$/.exec(line);
-    if (!m) continue;
-    if (re.test(m[2]!)) out.push(Number(m[1]));
+    const m = /^\s*(\d+) (.*)$/.exec(line);
+    if (m) out.set(Number(m[1]), m[2]!);
+  }
+  return out;
+}
+
+/**
+ * macOS: `ps eww -o pid=,command=`(명령 인자 뒤에 환경이 붙는다)와 `ps ww -o pid=,command=`(명령 인자만) 두 출력에서 환경에 표식이 든 pid를 뽑는다.
+ * 앞 출력의 줄에서 명령 인자(뒤 출력의 같은 pid 줄)를 떼어 낸 나머지 — 환경 — 에서만 찾으므로, 명령 인자에 든 표식 글은 잡지 않는다.
+ * 뒤 출력에 그 pid가 없거나 명령 인자가 맞지 않으면(두 번 읽는 사이에 바뀐 프로세스) 잡지 않는다.
+ * 환경 안에서는 공백 뒤에 따로 선 `IRIS_RUN_MARK=<mark>`일 때만 잡는다(`X=IRIS_RUN_MARK=…`처럼 다른 변수 값의 앞에 붙은 것이나, 표식이 더 긴 값의 앞부분인 경우는 잡지 않는다).
+ */
+export function markedPidsPs(envText: string, argsText: string, mark: string): number[] {
+  const re = new RegExp(`(?:^| )${RUN_MARK}=${escapeRe(mark)}(?= |$)`);
+  const args = psLines(argsText);
+  const out: number[] = [];
+  for (const [pid, line] of psLines(envText)) {
+    const a = args.get(pid);
+    if (a === undefined) continue;
+    const cmd = a.trimEnd();
+    if (!line.startsWith(cmd)) continue;
+    const env = line.slice(cmd.length);
+    if (!env.startsWith(' ')) continue;
+    if (re.test(env.slice(1))) out.push(pid);
   }
   return out;
 }
@@ -53,54 +69,73 @@ function run(cmd: string, args: string[]): Promise<string | null> {
   });
 }
 
-/** 표식마다 그 표식이 든 이 사용자의 프로세스(엔진 자신은 빼고). 프로세스 목록을 읽지 못하면 빈 결과. */
-async function findMarked(marks: string[]): Promise<Map<string, Leftover[]>> {
+function runSync(cmd: string, args: string[]): string | null {
+  try {
+    return execFileSync(cmd, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: 15_000, stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch (e) {
+    const out = (e as { stdout?: string }).stdout;
+    return out ? out : null;
+  }
+}
+
+/** Linux: /proc에서 이 사용자의 프로세스 환경을 읽어 표식마다 고른다. */
+function findProc(uid: number, marks: string[]): Map<string, Leftover[]> {
   const found = new Map<string, Leftover[]>();
-  if (!marks.length) return found;
-  const uid = process.getuid?.();
-  if (uid === undefined) return found;
-  if (process.platform === 'linux') {
-    const entries: [number, string][] = [];
-    const cmds = new Map<number, string>();
-    let names: string[] = [];
-    try {
-      names = readdirSync('/proc');
-    } catch {
-      return found;
-    }
-    for (const n of names) {
-      if (!/^\d+$/.test(n)) continue;
-      const pid = Number(n);
-      try {
-        if (statSync(`/proc/${n}`).uid !== uid) continue;
-        entries.push([pid, readFileSync(`/proc/${n}/environ`, 'latin1')]);
-        cmds.set(pid, readFileSync(`/proc/${n}/cmdline`, 'utf8').replace(/\0+$/, '').replace(/\0/g, ' '));
-      } catch {}
-    }
-    for (const mark of marks) {
-      const pids = markedPidsProc(entries, mark).filter((p) => p !== process.pid);
-      if (pids.length) found.set(mark, pids.map((pid) => ({ pid, command: (cmds.get(pid) ?? '').slice(0, COMMAND_MAX) })));
-    }
+  const entries: [number, string][] = [];
+  const cmds = new Map<number, string>();
+  let names: string[] = [];
+  try {
+    names = readdirSync('/proc');
+  } catch {
     return found;
   }
-  const text = await run('ps', ['eww', '-o', 'pid=,command=', '-U', String(uid)]);
-  if (text === null) return found;
-  const all = new Set<number>();
-  const byMark = new Map<string, number[]>();
+  for (const n of names) {
+    if (!/^\d+$/.test(n)) continue;
+    const pid = Number(n);
+    try {
+      if (statSync(`/proc/${n}`).uid !== uid) continue;
+      entries.push([pid, readFileSync(`/proc/${n}/environ`, 'latin1')]);
+      cmds.set(pid, readFileSync(`/proc/${n}/cmdline`, 'utf8').replace(/\0+$/, '').replace(/\0/g, ' '));
+    } catch {}
+  }
   for (const mark of marks) {
-    const pids = markedPidsPs(text, mark).filter((p) => p !== process.pid);
-    if (pids.length) byMark.set(mark, pids);
-    for (const p of pids) all.add(p);
+    const pids = markedPidsProc(entries, mark).filter((p) => p !== process.pid);
+    if (pids.length) found.set(mark, pids.map((pid) => ({ pid, command: (cmds.get(pid) ?? '').slice(0, COMMAND_MAX) })));
   }
-  if (!all.size) return found;
-  // 보여 줄 명령은 환경 없이 다시 읽는다(환경 글이 섞이지 않게).
-  const cmds = new Map<number, string>();
-  const plain = await run('ps', ['-o', 'pid=,command=', '-p', [...all].join(',')]);
-  for (const line of (plain ?? '').split('\n')) {
-    const m = /^\s*(\d+)\s(.*)$/.exec(line);
-    if (m) cmds.set(Number(m[1]), m[2]!.trim());
+  return found;
+}
+
+/** 표식마다 그 표식이 든 이 사용자의 프로세스(엔진 자신은 빼고). 프로세스 목록을 읽지 못하면 빈 결과. */
+async function findMarked(marks: string[]): Promise<Map<string, Leftover[]>> {
+  const uid = process.getuid?.();
+  if (!marks.length || uid === undefined) return new Map();
+  if (process.platform === 'linux') return findProc(uid, marks);
+  const u = String(uid);
+  const envText = await run('ps', ['eww', '-o', 'pid=,command=', '-U', u]);
+  const argsText = envText === null ? null : await run('ps', ['ww', '-o', 'pid=,command=', '-U', u]);
+  if (envText === null || argsText === null) return new Map();
+  return pickPs(envText, argsText, marks);
+}
+
+/** findMarked와 같되 동기로 읽는다(엔진 시작 복구용). */
+function findMarkedSync(marks: string[]): Map<string, Leftover[]> {
+  const uid = process.getuid?.();
+  if (!marks.length || uid === undefined) return new Map();
+  if (process.platform === 'linux') return findProc(uid, marks);
+  const u = String(uid);
+  const envText = runSync('ps', ['eww', '-o', 'pid=,command=', '-U', u]);
+  const argsText = envText === null ? null : runSync('ps', ['ww', '-o', 'pid=,command=', '-U', u]);
+  if (envText === null || argsText === null) return new Map();
+  return pickPs(envText, argsText, marks);
+}
+
+function pickPs(envText: string, argsText: string, marks: string[]): Map<string, Leftover[]> {
+  const found = new Map<string, Leftover[]>();
+  const cmds = psLines(argsText);
+  for (const mark of marks) {
+    const pids = markedPidsPs(envText, argsText, mark).filter((p) => p !== process.pid);
+    if (pids.length) found.set(mark, pids.map((pid) => ({ pid, command: (cmds.get(pid) ?? '').trim().slice(0, COMMAND_MAX) })));
   }
-  for (const [mark, pids] of byMark) found.set(mark, pids.map((pid) => ({ pid, command: (cmds.get(pid) ?? '').slice(0, COMMAND_MAX) })));
   return found;
 }
 
@@ -117,19 +152,48 @@ export async function sweepMarks(marks: string[]): Promise<Map<string, Leftover[
   }
   const pids = [...found.values()].flat().map((l) => l.pid);
   if (!pids.length) return found;
+  term(pids);
+  const end = Date.now() + GRACE_MS;
+  while (pids.some(pidAlive) && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+  kill(pids);
+  return found;
+}
+
+function term(pids: number[]): void {
   for (const pid of pids) {
     try {
       process.kill(pid, 'SIGTERM');
     } catch {}
   }
-  const end = Date.now() + GRACE_MS;
-  while (pids.some(pidAlive) && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
+}
+
+function kill(pids: number[]): void {
   for (const pid of pids) {
     if (!pidAlive(pid)) continue;
     try {
       process.kill(pid, 'SIGKILL');
     } catch {}
   }
+}
+
+/**
+ * sweepMarks와 같되 동기로 한다(엔진 시작 복구용 — 쓸어 낸 뒤에야 실행을 "끊김"으로 적기 위해).
+ * TERM 뒤 기다림은 모두 끝나면 바로 멈춘다. TERM을 무시하는 프로세스가 있을 때만 최대 2초 막힌다.
+ */
+export function sweepMarksSync(marks: string[]): Map<string, Leftover[]> {
+  let found: Map<string, Leftover[]>;
+  try {
+    found = findMarkedSync(marks);
+  } catch {
+    return new Map();
+  }
+  const pids = [...found.values()].flat().map((l) => l.pid);
+  if (!pids.length) return found;
+  term(pids);
+  const nap = new Int32Array(new SharedArrayBuffer(4));
+  const end = Date.now() + GRACE_MS;
+  while (pids.some(pidAlive) && Date.now() < end) Atomics.wait(nap, 0, 0, 50);
+  kill(pids);
   return found;
 }
 

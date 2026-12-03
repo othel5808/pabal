@@ -66,6 +66,8 @@ export interface LoopDeps {
   depth?: number;
   /** 승인 대기 중 DB를 다시 보는 간격(ms). */
   pollMs?: number;
+  /** 도구가 띄우는 프로세스(셸 · 백그라운드 프로세스)의 환경에 더할 값. 엔진 실행의 표식(IRIS_RUN_MARK)을 넘길 때 쓴다. */
+  env?: Record<string, string>;
 }
 
 /** denied: 승인되지 않은 동작이 이어져 하네스가 도구 쓰기를 멈추고 보고하게 한 것. */
@@ -253,7 +255,7 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
     const s = getSession(db, sessionId);
     const repo = project?.kind === 'git' ? project.path : null;
     const ctx: ToolContext = {
-      cwd: s.cwd, home: db.home, repo, signal: deps.signal, session: s,
+      cwd: s.cwd, home: db.home, repo, env: deps.env, signal: deps.signal, session: s,
       attach: (img) => { if (attached.length < MAX_IMAGES_PER_TURN) attached.push(img); },
       hooks: {
         delegate: depth < MAX_DEPTH ? (task, title, to) => delegate(deps, s, task, title, to, depth) : undefined,
@@ -315,7 +317,7 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
           const r = await generateMedia(db, mediaUrl, input, { cwd: s.cwd, session_id: sessionId, signal: deps.signal });
           return { path: r.path, image: input.kind !== 'music', text: `만들었습니다: ${r.rel} (${r.detail}).` };
         } : undefined,
-        proc: { start: (command) => startProc(db, s, command, workerEnv(db.home, repo)), status: (id, lines) => procStatus(db, s, id, lines), stop: (id) => stopProc(db, id) },
+        proc: { start: (command) => startProc(db, s, command, workerEnv(db.home, repo, deps.env)), status: (id, lines) => procStatus(db, s, id, lines), stop: (id) => stopProc(db, id) },
         review: top ? (focus, reviewer) => peerReview(deps, s, focus, reviewer, false).then((r) => r.text) : undefined,
         proposeTask: top && s.project_id ? (title, body, to) => {
           if (turnState(getSession(db, sessionId)).proposals >= PROPOSAL_BUDGET) throw new Error(`한 요청에서 제안할 수 있는 작업·일정은 ${PROPOSAL_BUDGET}건까지입니다. 나머지는 보고에 적으세요.`);

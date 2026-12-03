@@ -18,6 +18,8 @@ export interface ToolContext {
   home: string;
   /** git 저장소 경로(push 차단용). 없으면 null. */
   repo: string | null;
+  /** 셸 명령의 환경에 더할 값(엔진 실행의 표식 등). */
+  env?: Record<string, string>;
   signal: AbortSignal;
   session: Row;
   /** 도구가 이미지를 모델에게 보여 줄 때 쓴다. 이미지는 이 도구들의 결과 메시지 뒤에 붙는다. 이미지를 붙일 수 없는 실행에는 없다. */
@@ -464,7 +466,7 @@ const bash: Tool = {
   },
   async run(input, ctx) {
     const timeoutMs = Math.min(Math.max(Number(input.timeout_sec) || 120, 1), 600) * 1000;
-    const r = await sh(str(input.command), { cwd: ctx.cwd, env: workerEnv(ctx.home, ctx.repo), timeoutMs, signal: ctx.signal, keep: 200_000 });
+    const r = await sh(str(input.command), { cwd: ctx.cwd, env: workerEnv(ctx.home, ctx.repo, ctx.env), timeoutMs, signal: ctx.signal, keep: 200_000 });
     const out = r.output.trimEnd();
     const status = r.timedOut ? `제한 시간(${timeoutMs / 1000}초) 초과로 중단` : r.spawnError ? `실행 실패: ${r.spawnError}` : `종료 코드 ${r.code}`;
     return capResult(`${out || '(출력 없음)'}\n[${status}]`);
