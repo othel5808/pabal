@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { world, gitIn, type World } from './helpers.ts';
 import type { Row } from '../src/core/db.ts';
 import { addAccount, addProfile, updateProfile, updateProject, listAccounts } from '../src/core/config.ts';
-import { createSession, enqueueTurn, getSession, activeMessages, allMessages, cancelTurns, addMessage, sessionDetail } from '../src/core/sessions.ts';
+import { createSession, enqueueTurn, getSession, activeMessages, allMessages, cancelTurns, addMessage, sessionDetail, boardPanes } from '../src/core/sessions.ts';
 import { listInbox, resolveInbox, listLessons, createTask, taskDetail } from '../src/core/tasks.ts';
 import { listEvents, emit } from '../src/core/events.ts';
 import { SessionRunner } from '../src/agent/runner.ts';
@@ -499,6 +499,13 @@ test('사용자에게 묻기와 기억하기: 질문은 확인함에서 답을 �
     assert.equal(item.kind, 'user_question');
     assert.deepEqual(item.options.map((o: Row) => o.label), ['SQLite', 'Postgres', '직접 답하기']);
     assert.match(getSession(h.db, s.id).status_reason, /답변 대기/);
+    // 대화 · 보드 화면도 같은 선택지별 메모 안내를 받는다(공용 InboxActions가 쓴다).
+    for (const pending of [sessionDetail(h.db, s.id).inbox[0], boardPanes(h.db, [s.id])[0]!.inbox[0]]) {
+      const answer = pending.options.find((o: Row) => o.id === 'answer');
+      assert.equal(answer.note_required, true);
+      assert.match(answer.note, /필수/);
+      assert.ok(pending.options.every((o: Row) => typeof o.note === 'string'));
+    }
     resolveInbox(h.db, item.id, 'opt1', '가볍게 가자', 'user:test');
     await h.settle();
     assert.equal(results(h, s.id)[0]!.content, 'SQLite — 가볍게 가자');

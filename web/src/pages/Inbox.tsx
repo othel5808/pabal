@@ -79,7 +79,10 @@ export function InboxActions({item, onDone}: {item: Row; onDone?: (resolved: Row
       <TextInput
         label="메모"
         isOptional={required.length === 0}
-        description={required.length ? `${required.map(o => `「${o.label}」`).join(' · ')}을(를) 고르려면 메모가 있어야 합니다. 다른 선택지에서 메모가 무엇으로 쓰이는지는 위에 적혀 있습니다.` : '선택지마다 메모가 쓰이는 곳이 위에 적혀 있습니다.'}
+        description={[
+          required.length ? `${required.map(o => `「${o.label}」`).join(' · ')}을(를) 고르려면 메모가 있어야 합니다.` : '',
+          options.some(o => o.note) ? '선택지마다 메모가 쓰이는 곳이 위에 적혀 있습니다.' : '',
+        ].filter(Boolean).join(' ') || undefined}
         value={note}
         onChange={setNote}
         placeholder={item.kind === 'lesson_guard' ? '예: npm run lint' : '예: 테스트는 고치지 말고 구현만 수정'}
