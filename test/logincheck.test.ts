@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { world, tmp } from './helpers.ts';
 import { addAccount, addProfile, addProject, updateProject } from '../src/core/config.ts';
 import { markAuthBlocked } from '../src/core/routing.ts';
+import { resolveInbox } from '../src/core/tasks.ts';
 import { authCompare, checkLogins, liveExitCode, removeOwnAdmin, startupLoginCheck, verdictOf, type LoginCheck } from '../src/engine/logincheck.ts';
 import { sandboxAvailable } from '../src/engine/sandbox.ts';
 
@@ -244,6 +245,8 @@ test('서버 시작 점검: 작업자 환경 안에서만 안 되는 계정을 �
     assert.equal(items.length, 1, '같은 알림을 쌓지 않는다');
     assert.match(String(items[0]!.body), /작업자 환경/);
     assert.ok(logs.some((l) => /cl/.test(l) && /작업자 환경/.test(l)), logs.join('\n'));
+    const done = resolveInbox(w.db, String(items[0]!.id), 'ack', undefined, 'test');
+    assert.match(String(done.outcome), /doctor --live/, '닫은 뒤 무슨 일이 일어났는지 남는다');
   } finally {
     w.cleanup();
   }
