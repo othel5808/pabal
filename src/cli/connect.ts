@@ -16,9 +16,13 @@ import { testMailConnection, type MailTestResult } from '../connect/mail.ts';
 import { onOff, type Cli } from './extra.ts';
 import { createInterface } from 'node:readline';
 import {
-  getOAuthClient, setOAuthClient, clearOAuthClient, startLogin, pasteLogin, confirmLogin, cancelLogin, waitLogin, loginStatus, logoutConnection, PROVIDERS, DEFAULT_LOGIN_TIMEOUT_MS,
-  type OAuthProvider, type LoginView,
+  getOAuthClient, setOAuthClient, clearOAuthClient, startLogin, startSignin, pasteLogin, confirmLogin, cancelLogin, waitLogin, waitLoginCheck, loginStatus, logoutConnection,
+  getSigninRuntime, setSigninRuntime, setSigninServersForTest, PROVIDERS, DEFAULT_LOGIN_TIMEOUT_MS,
+  type OAuthProvider, type LoginView, type LoginCheck,
 } from '../connect/oauth.ts';
+import { firstSyncAfterLogin } from '../connect/signin-sync.ts';
+import { addAccountWithSecret, setQuickServersForTest, type QuickFeatureTest } from '../connect/quick-add.ts';
+import { NAVER_STEPS } from '../connect/services.ts';
 
 /** 여러 번 줄 수 있는 옵션(--user 등)은 마지막 값을 쓴다. */
 const flag = (x: Cli, k: string): string | undefined => {
@@ -186,14 +190,18 @@ function permLine(c: Row): string {
 export async function connectCmd(db: Db, x: Cli, store: SecretStore = defaultSecretStore()): Promise<void> {
   const [sub, ref] = x.a._.slice(1);
   const secretFlag = SECRET_FLAGS.find((k) => x.a.flags[k] !== undefined);
-  if (secretFlag) throw new IrisError('bad_args', `비밀값은 명령줄 인자(--${secretFlag})로 받지 않습니다(다른 프로세스가 볼 수 있다). 계정을 만든 뒤 iris connect secret <이름> 으로 넣으세요.`);
+  if (secretFlag) {
+    throw new IrisError('bad_args', sub === 'new'
+      ? `비밀값은 명령줄 인자(--${secretFlag})로 받지 않습니다(다른 프로세스가 볼 수 있다). --${secretFlag} 없이 다시 하면 화면에 보이지 않게 묻습니다(터미널이 아니면 표준 입력 한 줄).`
+      : `비밀값은 명령줄 인자(--${secretFlag})로 받지 않습니다(다른 프로세스가 볼 수 있다). 계정을 만든 뒤 iris connect secret <이름> 으로 넣으세요.`);
+  }
   const status = (c: Row) => (c.status === 'ok' ? x.c('32', STATUS_KO.ok) : c.status === 'disabled' ? x.dim(STATUS_KO.disabled) : x.c('33', STATUS_KO[c.status as ConnStatus]));
   const uses = (c: Row) => [c.mail ? '메일' : '', c.calendar ? '캘린더' : ''].filter(Boolean).join(' · ');
 
   if (!sub || sub === 'list' || sub === 'ls') {
     const rows = listConnections(db, store);
     return x.out(rows, () => {
-      if (!rows.length) return console.log(`연결 계정이 없습니다. 추가: iris connect add --name <이름> --preset naver|gmail|custom [--user <아이디>]`);
+      if (!rows.length) return console.log(`연결 계정이 없습니다. 추가: iris connect new google | iris connect new naver --user <아이디> (직접 입력: iris connect add --name <이름> --preset custom …)`);
       x.table(['이름', '서비스', '쓰는 기능', '아이디', '로그인', '비밀값', '상태'], rows.map((c) => [c.name, PRESETS[c.preset as PresetName]?.label ?? c.preset, uses(c), c.username ?? x.dim('-'), AUTH_KO[c.auth as AuthMethod], secretText(c), status(c)]));
     });
   }
@@ -208,6 +216,7 @@ export async function connectCmd(db: Db, x: Cli, store: SecretStore = defaultSec
     });
   }
   if (sub === 'oauth-client') return oauthClientCmd(db, x, store, ref);
+  if (sub === 'new') return newCmd(db, x, store, ref);
   if (!ref) throw new IrisError('bad_args', '연결 계정의 이름이나 ID를 주세요. 목록: iris connect list');
   if (sub === 'login') return loginCmd(db, x, store, ref);
   if (sub === 'logout') {
@@ -376,5 +385,149 @@ async function loginCmd(db: Db, x: Cli, store: SecretStore, ref: string): Promis
   return x.out(end!, () => {
     if (end.status === 'done') console.log(`${x.c('32', '로그인했습니다')}: ${c.name}${end.account_email ? ` (${end.account_email})` : ''} — ${STATUS_KO[c.status as ConnStatus]}. 접속 확인: iris connect test "${c.name}"`);
     else console.log(`${x.c('31', '로그인하지 못했습니다')}: ${c.name} — ${end.error ?? end.status_ko}`);
+  });
+}
+
+// ───────────────────────── iris connect new google | naver ─────────────────────────
+
+/** 시험(IRIS_TEST=1)에서만: IRIS_TEST_SERVERS(JSON {미리 설정: 서버 주소})로 새로 만드는 계정의 서버를 이 컴퓨터 안의 가짜 서버로. */
+function testServersFromEnv(): void {
+  if (process.env.IRIS_TEST !== '1' || !process.env.IRIS_TEST_SERVERS) return;
+  const m = JSON.parse(process.env.IRIS_TEST_SERVERS) as Record<string, Row>;
+  if (m.gmail) setSigninServersForTest('google', m.gmail);
+  if (m.naver) setQuickServersForTest('naver', m.naver);
+}
+
+/** 첫 동기화 결과(login-01의 LoginCheck)를 줄로. 비밀값은 결과에 없다(오류 글은 지운 것). */
+function checkLines(x: Cli, check: LoginCheck | 'running' | null): string[] {
+  if (check === null) return [x.dim('첫 동기화는 돌리지 않았습니다. 지금 하려면: iris calendar sync · iris mail sync')];
+  if (check === 'running') return [x.dim('첫 동기화가 아직 도는 중입니다.')];
+  const out: string[] = [];
+  if (check.error) out.push(x.c('33', check.error));
+  if (check.calendar) {
+    const c = check.calendar;
+    if (c.ok) out.push(`${x.c('32', '캘린더 동기화')}: 캘린더 ${c.calendars.length}개${c.calendars.length ? ` — ${c.calendars.map((k) => k.name + (k.read_only ? '(읽기 전용)' : '')).join(' · ')}` : ''}`);
+    else if (c.error) out.push(`${x.c('31', '캘린더 동기화 실패')} — ${c.error.kind_ko}: ${c.error.message}`, `  다음에 할 일: ${c.error.next}`);
+    else out.push(`캘린더 동기화: ${c.skipped ?? '돌지 않음'}`);
+  }
+  if (check.mail) {
+    const m = check.mail;
+    if (m.ok) out.push(`${x.c('32', '메일 동기화')}: 받은편지함에서 메일 ${m.added}통`);
+    else if (m.error) out.push(`${x.c('31', '메일 동기화 실패')} — ${m.error.kind_ko}: ${m.error.message}`, `  다음에 할 일: ${m.error.next}`);
+    else out.push(`메일 동기화: ${m.skipped ?? '돌지 않음'}`);
+  }
+  return out;
+}
+
+/** 기능 플래그(--calendar · --mail on|off). 주지 않으면 켠 것(계획 6절 1). */
+function newFeatures(x: Cli): { calendar: boolean; mail: boolean } {
+  const f = { calendar: onOff(flag(x, 'calendar'), 'calendar') ?? true, mail: onOff(flag(x, 'mail'), 'mail') ?? true };
+  if (!f.calendar && !f.mail) throw new IrisError('bad_args', '캘린더와 메일 중 하나 이상을 켜야 합니다(--calendar on 또는 --mail on).');
+  return f;
+}
+
+/** 첫 동기화의 실행 고리(login-01)를 이 CLI 프로세스에 끼우고 fn을 돌린 뒤 되돌린다. */
+async function withFirstSync<T>(fn: () => Promise<T>): Promise<T> {
+  const before = getSigninRuntime();
+  setSigninRuntime(before ?? { afterLogin: firstSyncAfterLogin });
+  try {
+    return await fn();
+  } finally {
+    setSigninRuntime(before);
+  }
+}
+
+/** iris connect new google|naver: 계정 하나를 명령 한 줄로 추가한다. */
+async function newCmd(db: Db, x: Cli, store: SecretStore, service: string | undefined): Promise<void> {
+  testServersFromEnv();
+  if (service === 'google') return newGoogleCmd(db, x, store);
+  if (service === 'naver') return newNaverCmd(db, x, store);
+  if (service === 'microsoft') throw new IrisError('bad_args', 'Microsoft는 아직 추가할 수 없습니다: 메일 · 캘린더를 읽는 기능이 아직 없습니다(계획 단계 10).');
+  throw new IrisError('bad_args', '서비스를 주세요: iris connect new google | iris connect new naver --user <아이디>   (그 밖의 메일 서버: iris connect add --preset custom …)');
+}
+
+/** iris connect new google: 계정 없이 로그인을 시작(login-01 startSignin)하고, 루프백 또는 붙여넣기로 이어서 계정을 만들거나 기존 계정에 넣는다. */
+async function newGoogleCmd(db: Db, x: Cli, store: SecretStore): Promise<void> {
+  const features = newFeatures(x);
+  const tm = flag(x, 'timeout');
+  const minutes = tm === undefined ? null : Number(tm);
+  if (minutes !== null && (!Number.isFinite(minutes) || minutes <= 0 || minutes > 60)) throw new IrisError('bad_args', '--timeout 은 1~60(분)입니다.');
+  const client = getOAuthClient(db, store, 'google');
+  if (!client.client_id || !client.has_secret) {
+    throw new IrisError('oauth_no_client', `Google OAuth 클라이언트가 아직 없습니다(${client.client_id ? 'secret 없음' : 'ID · secret 없음'}). 먼저 한 번 넣으세요: iris connect oauth-client google --client-id <ID> (준비 순서도 그때 보입니다)`);
+  }
+  await withFirstSync(async () => {
+    const v = await startSignin(db, store, { provider: 'google', calendar: features.calendar, mail: features.mail }, x.actor, { timeoutMs: minutes ? minutes * 60_000 : DEFAULT_LOGIN_TIMEOUT_MS });
+    const say = (s: string) => (x.a.flags.json ? process.stderr.write(`${s}\n`) : console.log(s));
+    say(`${x.bold('Google 계정 추가')} — 로그인한 Google 계정의 (확인된) 주소로 연결 계정을 만듭니다. 처음에 한 번에 요청하는 권한:`);
+    for (const sc of v.scopes) say(x.dim(`  · ${sc.scope} — ${sc.why}`));
+    say('');
+    say('아래 주소를 브라우저에서 여세요:');
+    say(v.auth_url);
+    say('');
+    say('· 이 컴퓨터의 브라우저라면: 로그인 · 동의를 마치면 자동으로 이어집니다.');
+    say('· 다른 컴퓨터의 브라우저라면: 로그인 · 동의 뒤 "사이트에 연결할 수 없음" 화면이 뜹니다(정상입니다). 그 화면의 주소창 주소 전체를 복사해 여기에 붙여 넣고 Enter를 누르세요.');
+    say(x.dim(`(제한 시간 ${Math.round((v.expires_at - Date.now()) / 60_000)}분. 그만두려면 Ctrl-C)`));
+    if (process.stdin.isTTY) say(x.dim('(붙여 넣은 주소는 화면에 보이지 않습니다 — 붙여 넣고 Enter만 누르면 됩니다.)'));
+    const rl = readInputLines(process.stdin, {
+      write: (s) => process.stderr.write(s),
+      onCancel: () => void cancelLogin(v.id).catch(() => {}),
+      onLine: (raw) => {
+        const line = raw.trim();
+        if (!line || loginStatus(v.id).status !== 'waiting') return;
+        pasteLogin(v.id, line).catch((e) => {
+          if (loginStatus(v.id).status === 'waiting') say(x.c('33', `${(e as Error).message} — 다시 붙여 넣으세요.`));
+        });
+      },
+    });
+    let end: LoginView;
+    try {
+      // 끝(또는 실패)과 첫 동기화를 함께 기다린다.
+      end = await waitLoginCheck(v.id);
+    } finally {
+      rl.close();
+      process.stdin.destroy();
+    }
+    if (end.status !== 'done') process.exitCode = 1;
+    return x.out(end, () => {
+      if (end.status !== 'done') return console.log(`${x.c('31', '계정을 추가하지 못했습니다')} — ${end.error ?? end.status_ko}`);
+      if (end.created) console.log(`${x.c('32', '새 계정을 만들었습니다')}: ${end.connection_name}${end.account_email ? ` (${end.account_email})` : ''}  ${x.dim(end.connection_id ?? '')}`);
+      else console.log(`${x.c('32', '기존 계정')} "${end.connection_name}"에 로그인을 넣었습니다${end.account_email ? ` (${end.account_email})` : ''} — 새 계정은 만들지 않았습니다.`);
+      if (end.features_changed) {
+        const ko = (f: { calendar: boolean; mail: boolean }) => [f.calendar ? '캘린더' : '', f.mail ? '메일' : ''].filter(Boolean).join(' · ') || '없음';
+        console.log(x.dim(`쓰는 기능을 ${ko(end.features_changed.before)} → ${ko(end.features_changed.after)}(으)로 바꿨습니다.`));
+      }
+      for (const l of checkLines(x, end.check)) console.log(l);
+    });
+  });
+}
+
+/** 접속 시험 결과 한 줄(기능 하나). */
+function testLines(x: Cli, label: string, t: QuickFeatureTest): string[] {
+  if (t.ok) {
+    const what = t.calendars ? `캘린더 ${t.calendars.length}개` : t.mailboxes ? `메일함 ${t.mailboxes.length}개` : '';
+    return [`${x.c('32', `${label} 접속 성공`)}${t.server ? x.dim(` (${t.server})`) : ''}${what ? ` — ${what}` : ''}`];
+  }
+  const e = t.error;
+  return [`${x.c('31', `${label} 접속 실패`)}${t.server ? x.dim(` (${t.server})`) : ''}${e ? ` — ${e.kind_ko}` : ''}`, ...(e ? [`  ${e.message}`, `  다음에 할 일: ${e.next}`] : [])];
+}
+
+/** iris connect new naver --user <아이디>: 앱 비밀번호를 가려 받아 먼저 접속 시험, 통과하면 계정을 만들고 첫 동기화. */
+async function newNaverCmd(db: Db, x: Cli, store: SecretStore): Promise<void> {
+  const user = flag(x, 'user');
+  if (!user || !user.trim()) throw new IrisError('bad_args', '네이버 아이디를 주세요: iris connect new naver --user <아이디> (앱 비밀번호는 그다음에 화면에 보이지 않게 묻습니다)');
+  const features = newFeatures(x);
+  const say = (s: string) => (x.a.flags.json ? process.stderr.write(`${s}\n`) : console.log(s));
+  say(`${x.bold('네이버 계정 추가')} — 준비(경로는 블로그 출처, 미확인):`);
+  NAVER_STEPS.slice(0, 3).forEach((st, i) => say(x.dim(`  ${i + 1}. ${st}`)));
+  const secret = await readSecret('네이버 앱 비밀번호(화면에 보이지 않음): ');
+  const r = await withFirstSync(() => addAccountWithSecret(db, store, { preset: 'naver', username: user, calendar: features.calendar, mail: features.mail, secret }, x.actor));
+  if (!r.ok) process.exitCode = 1;
+  return x.out(r, () => {
+    if (r.tests.calendar) for (const l of testLines(x, '캘린더', r.tests.calendar)) console.log(l);
+    if (r.tests.mail) for (const l of testLines(x, '메일', r.tests.mail)) console.log(l);
+    if (!r.ok || !r.connection) return console.log(`${x.c('31', '계정을 만들지 않았습니다')} — 접속 시험이 통과하지 않았습니다(앱 비밀번호도 저장하지 않았습니다). 위 "다음에 할 일"을 하고 다시 하세요.`);
+    console.log(`${x.c('32', '새 계정을 만들었습니다')}: ${r.connection.name}  ${x.dim(r.connection.id)} — 앱 비밀번호는 ${store.kind === 'keychain' ? '키체인' : '보관소'}에만 둡니다.`);
+    for (const l of checkLines(x, r.check)) console.log(l);
   });
 }

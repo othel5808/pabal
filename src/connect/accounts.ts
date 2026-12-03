@@ -341,6 +341,70 @@ export function prepareSigninConnection(db: Db, input: SigninConnectionInput, at
   return { id, name, insert };
 }
 
+/** 앱 비밀번호로 한 번에 추가(quick-add.ts)하는 계정의 값. 비밀값은 여기 없다(따로 받아 시험 · 보관소에만). */
+export interface SecretConnectionInput {
+  /** naver(서버 주소는 미리 설정) 또는 custom(servers로 준다). */
+  preset: PresetName;
+  username: string;
+  mail: boolean;
+  calendar: boolean;
+  /** custom의 서버 주소. 시험에서는 미리 설정 대신 이 컴퓨터 안의 가짜 서버. */
+  servers?: Partial<Record<`${Kind}_${'host' | 'port' | 'security'}`, unknown>> | null;
+}
+
+/** 한 번에 추가하는 계정의 표시 이름 바탕: 네이버는 "네이버 <아이디>", 그 밖은 아이디. */
+function secretNameBase(preset: PresetName, username: string): string {
+  return preset === 'naver' ? `네이버 ${username}` : username;
+}
+
+/**
+ * 앱 비밀번호로 한 번에 추가할 계정의 모양을 만든다(저장하지 않는다 — DB · 보관소에 아무것도 쓰지 않는다).
+ * 접속 시험(calendar.ts testCalendarShape · mail.ts testMailShape)이 이 모양으로 어댑터를 만든다. 로그인 방식은 앱 비밀번호, 쓰기 권한은 기본값.
+ * 아이디는 넣은 그대로 쓴다(계획 6절 13 — "@naver.com"을 붙이거나 떼지 않는다). name은 바탕 이름이고, 넣을 때 겹치지 않게 다시 정한다(insertSecretConnection).
+ */
+export function secretConnectionShape(input: SecretConnectionInput, at = now()): Row {
+  const preset = PRESETS[input.preset as PresetName] ? (input.preset as PresetName) : null;
+  if (!preset) throw new IrisError('bad_connection', `서비스 미리 설정은 ${PRESET_NAMES.join(' | ')} 중 하나입니다: ${String(input.preset)}`);
+  const p = PRESETS[preset];
+  const f = { preset, auth: 'app_password', mail: Boolean(input.mail), calendar: Boolean(input.calendar) } as Fields;
+  const s = (input.servers ?? {}) as Row;
+  for (const k of KINDS) {
+    f[`${k}_host`] = s[`${k}_host`] !== undefined ? cleanHost(s[`${k}_host`], k) : p[k]?.host ?? null;
+    f[`${k}_port`] = s[`${k}_port`] !== undefined ? cleanPort(s[`${k}_port`], k) : p[k]?.port ?? null;
+    f[`${k}_security`] = s[`${k}_security`] !== undefined ? cleanSecurity(s[`${k}_security`], k) : p[k]?.security ?? (f[`${k}_host`] ? 'tls' : null);
+    if (f[`${k}_host`] && !f[`${k}_port`]) f[`${k}_port`] = STD_PORT[k][f[`${k}_security`] as Security] ?? null;
+  }
+  validate(f);
+  const username = typeof input.username === 'string' ? input.username.trim() : '';
+  if (!username) throw new IrisError('bad_connection', '아이디를 주세요.');
+  if (/[\r\n]/.test(username) || username.length > 254) throw new IrisError('bad_connection', '아이디는 한 줄, 254자까지입니다.');
+  return {
+    id: newId('cn'), name: secretNameBase(preset, username).slice(0, 60), preset, mail: f.mail ? 1 : 0, calendar: f.calendar ? 1 : 0,
+    imap_host: f.imap_host, imap_port: f.imap_port, imap_security: f.imap_security,
+    smtp_host: f.smtp_host, smtp_port: f.smtp_port, smtp_security: f.smtp_security,
+    caldav_host: f.caldav_host, caldav_port: f.caldav_port, caldav_security: f.caldav_security,
+    username, auth: 'app_password', permissions: JSON.stringify({ ...DEFAULT_PERMISSIONS }), status: 'ok', created_at: at, updated_at: at,
+  };
+}
+
+/** 같은 미리 설정 · 같은 아이디(앞뒤 공백 · 대소문자 무시)의 계정. 없으면 undefined. */
+export function sameUsername(db: Db, preset: string, username: string): Row | undefined {
+  return db.get('SELECT * FROM connections WHERE preset = ? AND lower(trim(username)) = ? ORDER BY created_at', preset, String(username).trim().toLowerCase());
+}
+
+/** 모양(secretConnectionShape)을 행으로 넣는다. 표시 이름은 겹치지 않게(" (2)" …) 여기서 정한다. 부르는 쪽의 잠금(db.tx) 안에서 부른다. 넣은 이름을 돌려준다. */
+export function insertSecretConnection(db: Db, shape: Row): string {
+  const name = cleanName(freeName(db, secretNameBase(shape.preset as PresetName, String(shape.username)), PRESETS[shape.preset as PresetName].label));
+  db.run(
+    `INSERT INTO connections (id, name, preset, mail, calendar, imap_host, imap_port, imap_security, smtp_host, smtp_port, smtp_security, caldav_host, caldav_port, caldav_security, username, auth, permissions, status, created_at, updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    shape.id, name, shape.preset, shape.mail, shape.calendar,
+    shape.imap_host, shape.imap_port, shape.imap_security, shape.smtp_host, shape.smtp_port, shape.smtp_security, shape.caldav_host, shape.caldav_port, shape.caldav_security,
+    shape.username, 'app_password', shape.permissions, 'ok', shape.created_at, shape.updated_at,
+  );
+  return name;
+}
+
 export function updateConnection(db: Db, store: SecretStore, ref: string, patch: ConnectionPatch, actor: string, at = now()): Row {
   noSecretFields(patch);
   const r = rowOf(db, ref);

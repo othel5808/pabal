@@ -211,6 +211,12 @@ ${bold('할 일')} (내가 직접 할 일을 적어 두는 곳 — 적기만 하
   iris todo show <id> | edit <id> [--title <글>] [--note <글>] [--due <기한>|none] | done <id> | reopen <id> | drop <id>
 
 ${bold('연결 계정')} (캘린더 · 메일 서버에 붙을 계정, 여러 개 — IMAP · SMTP · CalDAV. 로그인은 앱 비밀번호 또는 OAuth(Google). 캘린더는 CalDAV, 메일 읽기는 IMAP, 보내기는 SMTP)
+  iris connect new google [--calendar on|off] [--mail on|off] [--timeout <분>]
+                                         Google 로그인 한 번으로 계정 추가(먼저 한 번: iris connect oauth-client google). 로그인한 계정의 확인된 주소로
+                                         계정을 만들거나(같은 주소의 계정이 있으면 거기에 넣는다) 첫 동기화 결과까지 보인다. 다른 컴퓨터면 주소창 주소를 붙여 넣는다
+  iris connect new naver --user <아이디> [--calendar on|off] [--mail on|off]
+                                         네이버 아이디 + 앱 비밀번호(화면에 보이지 않게 묻는다 — 인자로는 받지 않는다)로 추가. 먼저 접속 시험을 하고
+                                         통과해야 계정을 만든다(실패하면 계정 · 비밀값을 남기지 않는다). 같은 아이디의 계정이 있으면 만들지 않는다
   iris connect add --name <이름> --preset naver|gmail|custom|fake(가짜 서버, 시험용) [--user <아이디>] [--mail on|off] [--calendar on|off] [--auth app-password|oauth]
                    [--imap <호스트>[:<포트>]] [--imap-port N] [--imap-security tls|starttls|none]   (--smtp · --caldav 도 같다. caldav는 tls|none)
                    [--perm <동작>=auto|approve|deny]...   동작: event_create · event_update · event_invite · event_delete · mail_draft · mail_send · mail_delete

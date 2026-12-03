@@ -162,6 +162,40 @@ export function keychainRead(command: string): string | null {
   return null;
 }
 
+// ───────────────────────── 연결 계정을 바꾸는 iris connect 차단 ─────────────────────────
+// 연결 계정의 추가 · 로그인 · 로그아웃 · 비밀값 · 지우기 · 고치기는 사용자가 화면이나 터미널에서 직접 한다(계획 6절 15).
+// 에이전트 셸에서 `iris connect`의 바꾸는 하위 명령은 키체인 읽기와 같은 자리에서 승인 방식과 상관없이 거부한다. 보기(list · show)와 접속 시험(test)은 막지 않는다.
+// 키체인 읽기 차단과 같은 약한 장치다(글자 모양으로만 본다): 변수 · eval · 따옴표로 쪼갠 이름 · 다른 이름의 실행 파일 · 직접 API 호출(curl)은 놓친다.
+
+const CONNECT_CHANGE_SUBS = new Set(['new', 'add', 'login', 'logout', 'secret', 'oauth-client', 'rm', 'set']);
+// 명령 자리의 iris만 본다: 맨 앞 · 명령 구분(; & | ( ` 줄바꿈) · 따옴표(sh -c "…") · = 뒤, 또는 실행기(node · npx · env · exec …) 뒤.
+// "echo iris connect add"처럼 다른 명령의 인자인 낱말은 보지 않는다.
+const IRIS_WORD = /(?:^|[;&|(`'"=\n])\s*(?:(?:node|npx|bun|exec|env|command|nohup|time|xargs)(?:\s+-\S+)*\s+)*(?:[\w.~-]*\/)*iris(?:\.mjs)?(?=$|[\s"'`)])/g;
+
+/** `iris connect <바꾸는 하위 명령>` 모양이면 그 모양(예: "iris connect logout")을, 아니면 null. 경로로 부르는 것(bin/iris.mjs 등)과 앞의 옵션(--json 등)도 본다. */
+export function connectChange(command: string): string | null {
+  for (const m of command.matchAll(IRIS_WORD)) {
+    const rest = command.slice(m.index! + m[0].length).split(/[;&|\n)]/)[0]!;
+    const toks = rest.split(/[\s"'`]+/).filter(Boolean);
+    let i = 0;
+    // iris 앞쪽 옵션(--json · --home <폴더> 등)은 건너뛴다. 처음 나오는 옵션 아닌 낱말이 connect가 아니면, 옵션 값일 수 있으니 하나 더 본다.
+    let seen = 0;
+    while (i < toks.length && toks[i] !== 'connect') {
+      if (!toks[i]!.startsWith('-') && ++seen > 1) break;
+      i++;
+    }
+    if (toks[i] !== 'connect') continue;
+    const sub = toks.slice(i + 1).find((t) => !t.startsWith('-'));
+    if (sub && CONNECT_CHANGE_SUBS.has(sub)) return `iris connect ${sub}`;
+  }
+  return null;
+}
+
+/** 에이전트 셸에서 승인 방식과 상관없이 막는 명령: 키체인 읽기, 연결 계정을 바꾸는 iris connect. 거부 글은 permissions.ts decide가 정한다. */
+export function shellBlocked(command: string): string | null {
+  return keychainRead(command) ?? connectChange(command);
+}
+
 // ───────────────────────── 셸 명령 분류 ─────────────────────────
 
 const READONLY_CMDS = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'grep', 'rg', 'pwd', 'echo', 'which', 'file', 'stat', 'du', 'df', 'date', 'whoami', 'uname', 'tree', 'diff', 'sort', 'uniq', 'cut', 'true', 'test', '[', 'basename', 'dirname', 'realpath', 'printf', 'jq', 'env', 'printenv', 'cd']);
@@ -412,7 +446,7 @@ const bash: Tool = {
     input_schema: { type: 'object', properties: { command: { type: 'string' }, timeout_sec: { type: 'integer' } }, required: ['command'] },
   },
   classify(input) {
-    return { kind: classifyCommand(str(input.command)), guarded: commandGuard(str(input.command)) ?? undefined, blocked: keychainRead(str(input.command)) ?? undefined, summary: `$ ${str(input.command).replace(/\s+/g, ' ').slice(0, 200)}` };
+    return { kind: classifyCommand(str(input.command)), guarded: commandGuard(str(input.command)) ?? undefined, blocked: shellBlocked(str(input.command)) ?? undefined, summary: `$ ${str(input.command).replace(/\s+/g, ' ').slice(0, 200)}` };
   },
   async run(input, ctx) {
     const timeoutMs = Math.min(Math.max(Number(input.timeout_sec) || 120, 1), 600) * 1000;

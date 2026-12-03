@@ -376,12 +376,21 @@ function nextStep(kind: CalendarErrorKind, conn: Row): string {
  */
 export async function testCalendarConnection(db: Db, store: SecretStore, ref: string, opts: { adapters?: AdapterFactory } = {}): Promise<ConnectionTestResult> {
   const conn = connRow(db, ref);
+  return testCalendarShape(db, conn, () => store.get(conn.id), { adapters: opts.adapters, store });
+}
+
+/**
+ * 연결 확인의 몸통: 계정 모양(저장된 행이든, 아직 저장하지 않은 모양이든)과 비밀값 읽기로 접속해 캘린더 목록까지 가져와 본다.
+ * DB · 보관소에 아무것도 쓰지 않는다. 앱 비밀번호로 한 번에 추가(quick-add.ts)가 저장하기 전에 쓴다 — 그때 store는 주지 않는다(앱 비밀번호 계정은 받은 secret으로 붙는다).
+ */
+export async function testCalendarShape(db: Db, conn: Row, readSecret: () => string | null, opts: { adapters?: AdapterFactory; store?: SecretStore } = {}): Promise<ConnectionTestResult> {
+  const store = opts.store;
   const res: ConnectionTestResult = { ok: false, connection_id: conn.id, name: conn.name, server: conn.preset !== 'fake' && conn.caldav_host ? caldavBaseUrl(conn) : null, calendars: [] };
   const fail = (kind: CalendarErrorKind, message: string, secret: string | null): ConnectionTestResult => ({ ...res, error: { kind, kind_ko: ERROR_KIND_KO[kind], message: redact(message, secret), next: nextStep(kind, conn) } });
   if (!conn.calendar) return fail('other', '이 계정은 캘린더를 쓰지 않습니다(메일 접속 확인은 POST /api/connections/<id>/test-mail · iris connect test). 켜려면: iris connect set "' + conn.name + '" --calendar on', null);
   let secret: string | null = null;
   try {
-    secret = store.get(conn.id);
+    secret = readSecret();
     const adapter = (opts.adapters ?? defaultAdapters(db)).create({ connection: conn, secret, store });
     const cals = await adapter.listCalendars();
     return { ...res, ok: true, calendars: cals.map((c) => ({ name: String(c.name ?? '').trim() || c.href, read_only: Boolean(c.readOnly), color: c.color ?? null })) };

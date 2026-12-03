@@ -23,6 +23,8 @@ import { setMailRuntime } from '../connect/agent-mail.ts';
 import * as md from '../connect/mail-drafts.ts';
 import * as oa from '../connect/oauth.ts';
 import { firstSyncAfterLogin } from '../connect/signin-sync.ts';
+import { addAccountWithSecret } from '../connect/quick-add.ts';
+import { connectionServices } from '../connect/services.ts';
 import { defaultSecretStore, type SecretStore } from '../connect/secrets.ts';
 import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
 import { diffText, diffStat, revParse } from '../engine/git.ts';
@@ -373,6 +375,13 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   // 서비스 미리 설정(서버 주소). /api/connections/:id 보다 앞에 둔다.
   route('GET', '/api/connection-presets', () => cn.presetList());
   route('POST', '/api/connections', ({ body }) => cn.addConnection(db, secrets, body as cn.ConnectionInput, ACTOR));
+  // 계정 추가 첫 화면의 서비스 목록(Google · 네이버 · Microsoft(준비 중) · 직접 입력). 비밀값 · 클라이언트 ID는 싣지 않는다(있는지만).
+  route('GET', '/api/connection-services', () => connectionServices(db, secrets));
+  // 앱 비밀번호로 한 번에 추가(네이버): 먼저 접속 시험, 통과해야 만든다. 비밀값은 보관소에만 — 응답 · 이벤트 · 오류 글에 없다.
+  // /api/connections/:id 보다 앞에 둔다.
+  route('POST', '/api/connections/quick', ({ body }) => addAccountWithSecret(db, secrets, {
+    preset: String(body.preset ?? '') as cn.PresetName, username: body.username, calendar: body.calendar, mail: body.mail, secret: body.secret, servers: body.servers ?? undefined,
+  }, ACTOR));
   route('GET', '/api/connections/:id', ({ params }) => cn.getConnection(db, secrets, params[0]!));
   route('PATCH', '/api/connections/:id', ({ params, body }) => cn.updateConnection(db, secrets, params[0]!, body as cn.ConnectionPatch, ACTOR));
   route('DELETE', '/api/connections/:id', ({ params }) => (cn.removeConnection(db, secrets, params[0]!, ACTOR), { ok: true }));

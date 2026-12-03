@@ -28,7 +28,7 @@ export interface DecideInput {
   exact: string;
   /** 작업 폴더 안이지만 자동으로 바꾸지 않는 경로(git 내부 · 셸/도구 설정 · 자격 파일)를 바꾸면 그 경로. tools.ts의 protectedPath · commandGuard가 정한다. */
   guarded?: string;
-  /** 승인 방식 · 허용 기억과 상관없이 막는 명령(키체인 읽기). tools.ts의 keychainRead가 정한다. */
+  /** 승인 방식 · 허용 기억과 상관없이 막는 명령(키체인 읽기, 연결 계정을 바꾸는 iris connect). tools.ts의 shellBlocked가 정한다. */
   blocked?: string;
 }
 
@@ -37,6 +37,7 @@ export const allowKey = (tool: string, kind: ActionKind, exact: string, guarded 
 
 export function decide(i: DecideInput): Decision {
   if (i.touchesHome) return { action: 'deny', reason: '하네스의 데이터 폴더는 에이전트가 읽거나 쓸 수 없습니다.' };
+  if (i.blocked?.startsWith('iris connect')) return { action: 'deny', reason: `연결 계정의 추가 · 로그인 · 로그아웃은 사용자가 화면이나 터미널에서 직접 합니다(${i.blocked} — 에이전트에게는 승인 방식과 상관없이 막혀 있습니다). 보기(iris connect list · show)와 접속 시험(iris connect test)은 됩니다.` };
   if (i.blocked) return { action: 'deny', reason: `키체인의 비밀값을 읽는 명령(${i.blocked})은 에이전트에게 막혀 있습니다(승인 방식과 상관없이). 연결 계정의 비밀값은 Iris만 다룹니다.` };
   const ask = (reason: string): Decision => (i.unattended ? { action: 'deny', reason: `${reason} — 지켜보는 사용자가 없는 실행이라 승인을 받을 수 없어 막았습니다.` } : { action: 'ask', reason });
   const remembered = i.allow.includes(allowKey(i.tool, i.kind, i.exact));

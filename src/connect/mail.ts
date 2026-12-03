@@ -637,13 +637,22 @@ function nextStep(kind: CalendarErrorKind, conn: Row): string {
 /** 메일 접속 확인: 그 계정으로 실제로 로그인해 메일함 목록까지 가져와 본다(DB는 바꾸지 않는다). 결과 · 오류 글에 비밀값이 없다. */
 export async function testMailConnection(db: Db, store: SecretStore, ref: string, opts: { adapters?: MailAdapterFactory } = {}): Promise<MailTestResult> {
   const conn = connRow(db, ref);
+  return testMailShape(db, conn, () => store.get(conn.id), { adapters: opts.adapters, store });
+}
+
+/**
+ * 메일 접속 확인의 몸통: 계정 모양(저장된 행이든, 아직 저장하지 않은 모양이든)과 비밀값 읽기로 IMAP 로그인 · 메일함 목록까지.
+ * DB · 보관소에 아무것도 쓰지 않는다. 한 번에 추가(quick-add.ts)는 store 없이 부른다(앱 비밀번호 계정은 받은 secret으로 붙는다).
+ */
+export async function testMailShape(db: Db, conn: Row, readSecret: () => string | null, opts: { adapters?: MailAdapterFactory; store?: SecretStore } = {}): Promise<MailTestResult> {
+  const store = opts.store;
   const res: MailTestResult = { ok: false, connection_id: conn.id, name: conn.name, server: conn.preset !== 'fake' ? serverText(conn, 'imap') : null, mailboxes: [] };
   const fail = (kind: CalendarErrorKind, message: string, secret: string | null): MailTestResult => ({ ...res, error: { kind, kind_ko: ERROR_KIND_KO[kind], message: redact(message, secret), next: nextStep(kind, conn) } });
   if (!conn.mail) return fail('other', `이 계정은 메일을 쓰지 않습니다. 켜려면: iris connect set "${conn.name}" --mail on`, null);
   let secret: string | null = null;
   let a: MailAdapter | null = null;
   try {
-    secret = store.get(conn.id);
+    secret = readSecret();
     a = (opts.adapters ?? defaultMailAdapters(db)).create({ connection: conn, secret, store });
     const boxes = await a.listMailboxes();
     return { ...res, ok: true, mailboxes: boxes.map((b) => ({ path: b.path, name: b.name, special_use: b.specialUse })) };
