@@ -1,0 +1,958 @@
+# Iris 인수인계 문서
+
+> 기준 커밋 `878d923` (커밋 시각 2026-12-03 12:16 +0900, 브랜치 `iris/t_h7azw921` ← 기준 `planner-next`) · 쓴 날 2026-12-03
+> 코드에서 확인한 것만 적음 · 운영 사실은 운영자가 알려 준 것(그 부분은 "운영자가 알려 줌"으로 표시).
+
+이 문서는 Iris를 처음 넘겨받는 사람(또는 에이전트)이 "무엇이 어디에 있고, 어떻게 돌리고, 어디를 고치면 되는지"를 찾아가게 만든 지도다. 문장마다 근거 파일(필요하면 함수)을 괄호로 단다. 경로는 저장소 뿌리 기준이다. 코드로 확인하지 못한 것은 "확인 못 함"이라고 적었다.
+
+<a id="glossary"></a>
+## 처음 보는 낱말
+
+| 낱말 | 뜻 | 근거 |
+|---|---|---|
+| 데이터 홈 | Iris가 DB · 로그 · 작업 폴더를 두는 폴더. 기본 `~/.iris`, `IRIS_HOME` 또는 `--home`으로 바꾼다 | `src/core/util.ts` `resolveHome` |
+| 작업(큐 작업) | 넣으면 엔진이 작업자에게 맡겨 실행하는 일. 표 `tasks` | `src/core/tasks.ts` |
+| 할 일 | 사용자가 적어 두기만 하는 목록. 실행되지 않는다. 표 `todos` | `src/core/todos.ts` |
+| 예약 실행(일정) | 정해진 때에 작업을 큐에 넣는 cron. 표 `schedules`. 캘린더 일정과 다르다 | `src/core/schedules.ts` |
+| 캘린더 일정 | 연결 계정(CalDAV)에서 가져온 사본. 표 `calendar_events` | `src/connect/calendar.ts` |
+| 우편함 | AI 비서와 깃 저장소로 주고받는 편지(`iris mailbox`). 이메일이 아니다 | `src/gateway/mailbox.ts` |
+| 메일 | 연결 계정의 IMAP 사본 · SMTP 보내기(`iris mail`) | `src/connect/mail.ts` |
+| 확인함 | 사용자가 결정할 일이 모이는 곳. 만료되지 않는다. 표 `inbox` | `src/core/tasks.ts` `addInbox` · `resolveInbox` |
+| 실행기(runner) | 일을 실제로 돌리는 것: `native`(Iris 자체 대화 루프) · `claude` · `codex` · `agy` · `shell` · `fake` | `src/core/config.ts` `RUNNERS` |
+| AI 계정 | 실행기가 쓰는 로그인/공급자(표 `accounts`). 아래 "연결 계정"과 다르다 | `src/core/config.ts` |
+| 연결 계정 | 캘린더 · 메일 서버에 붙는 계정(표 `connections`) | `src/connect/accounts.ts` |
+| 프로필 | 역할. 실행기 · AI 계정 · 모델 · 승인 방식 · 지침을 묶는다(표 `profiles`) | `src/core/config.ts` |
+| 프로젝트 | 저장소 하나와 "기준 브랜치 · 검증 명령 · 반영 방식 · 검토자"(표 `projects`) | `src/core/config.ts` |
+| 증거 | 시스템이 직접 돌린 검증 · 리뷰 · 반영의 결과(표 `evidence`). 작업자의 자기보고와 구분한다 | `src/core/tasks.ts` `addEvidence` |
+| 막는 결함 · 권고 | 독립 리뷰의 지적. 막는 결함(`blocking`)은 반영을 막고, 권고(`advisory`)는 막지 않는다(표 `findings`) | `src/engine/engine.ts` `stageReview` |
+| 교훈 | 실패 · 리뷰 지적에서 만든 한 줄 지침. 다음 실행의 지시에 실린다(표 `lessons`) | `src/core/learning.ts` |
+| 가드 | 문구(교훈)로 안 막히는 실패를, 프로젝트 검증 명령으로 바꿔 시스템이 직접 확인하게 하는 것 | `src/core/effects.ts` `lesson_guard` |
+| 대리 스크립트(shim) | 작업자 환경의 PATH 맨 앞에 두는 `git` · `gh` · `security` 가짜 명령. 위험한 하위 명령만 막는다 | `src/engine/guard.ts` `ensureShims` |
+| 진행 단계 | 대화 안에서 에이전트가 자기 진행을 적는 목록(도구 이름 `todo`). "할 일"과 다르다 | `src/agent/harness-ops.ts` |
+| 모음 브랜치 | 큐 작업이 자동으로 반영되는 브랜치(`planner-next`). 운영 방식이다(코드 개념 아님) — 운영자가 알려 줌 | 10절 |
+
+---
+
+<a id="at-a-glance"></a>
+## 1. 한눈에
+
+**Iris는** 에이전트에게 일을 맡기고, 그 결과를 **시스템이 직접** 검증하고, 다른 에이전트가 독립 검토하고, 통과하면 기준 브랜치에 반영까지 굴리는 하네스다. 그 위에 대화(터미널 · 웹 · Discord), 학습(교훈), 확인함, 할 일 · 캘린더 · 메일 연결이 붙어 있다(`README.md` 첫 절, `src/engine/engine.ts` 머리 주석).
+
+- 저장소: `/Users/othels/github/iris` (원격 없음 — 운영자가 알려 줌). 이 문서는 작업 폴더(worktree)에서 썼다.
+- 기준 커밋: `878d923`, 2026-12-03 12:16:46 +0900 (`git rev-parse --short HEAD`, `git log -1`).
+- 테스트: `npm test` 319개 중 318 통과 · 1 건너뜀(실제 키체인 시험, `IRIS_TEST_KEYCHAIN=1`일 때만) · 0 실패. `npm run typecheck` 통과. (이 문서를 쓰며 돌린 결과)
+
+### 지금 되는 것
+
+| 기능 | 근거 |
+|---|---|
+| 큐 작업: 작업 폴더 → 작업자 → 시스템 검증 → 독립 리뷰 → 빨리감기 반영, 상한에서 확인함 | `src/engine/engine.ts` |
+| 대화: native(Anthropic · OpenAI 호환 API) · Claude Code · Codex · Antigravity(agy) CLI | `src/agent/loop.ts`, `src/agent/cli-turn.ts` |
+| 도구 승인(plan · ask · edit · auto)과 확인함 | `src/agent/permissions.ts`, `src/core/tasks.ts` |
+| 학습: 교훈 → 지시에 실림 → 쓰임 기록 → 판정 → 되돌리기 · 가드 후보 | `src/core/learning.ts` |
+| 할 일(적어 두기만) | `src/core/todos.ts` |
+| 연결 계정(여러 개) · 비밀값 키체인 보관 · CalDAV 캘린더 동기화 · 내 일정 쓰기 | `src/connect/` |
+| 메일 읽기(IMAP 사본) · 초안 · 승인 뒤 보내기(SMTP) | `src/connect/mail.ts`, `mail-drafts.ts`, `smtp.ts` |
+| Google OAuth 로그인(5b단계) | `src/connect/oauth.ts` |
+| 웹 화면(React + Vite + Astryx), 실시간 갱신(SSE) | `web/src/`, `src/server/server.ts` |
+| 스킬 마켓 · 외부 도구 서버(MCP) · Discord · 우편함 · OS 알림 · launchd 자동 시작 | `src/skills/`, `src/agent/mcp.ts`, `src/gateway/`, `src/cli/more.ts` |
+
+### 안 되는 것 · 확인 안 된 것
+
+| 항목 | 근거 |
+|---|---|
+| 실제 Google · Naver 계정으로 캘린더 · 메일을 붙여 본 적 없음(가짜 서버로만 시험) | `docs/planner-review.md` 5 · 8 · 9단계 줄, 운영자가 알려 줌 |
+| Microsoft(10단계) · 활용(11단계: 아침 요약 등) 없음 | `docs/planner-plan.md` 3절 표 |
+| Discord 실제 연결 안 함 | `README.md` "검증한 것과 못 한 것", 운영자가 알려 줌 |
+| Codex 대화의 요청별 도구 승인 없음 | `README.md` "알려진 한계" |
+| 작업별 검증 명령 없음(프로젝트 단위만) | `docs/planner-review.md` 드러난 문제 4, `src/core/db.ts` `projects.verify` |
+| OS 격리 아님(앱 수준 경계) | `src/engine/guard.ts` 머리 주석 |
+| **진행 중**(이 문서 기준 커밋 뒤에 바뀔 수 있음): 로그인으로 연결 계정 추가(`docs/tasks/plan-login.md`), 대화 안에서 설정 바꾸기(`docs/tasks/plan-chat.md`) | 두 계획 지시문 |
+
+---
+
+<a id="run-env"></a>
+## 2. 돌리는 환경
+
+### Node
+
+- **Node 22.18 이상**(`package.json` `engines`, `iris doctor`가 검사 — `src/cli/main.ts` `doctorCmd`).
+- 이유 1: DB가 Node 내장 `node:sqlite`(`DatabaseSync`)다(`src/core/db.ts`). 외부 SQLite 패키지가 없다.
+- 이유 2: TypeScript를 빌드 없이 바로 실행한다(Node의 타입 제거). `bin/iris.mjs`가 `../src/cli/main.ts`를 그대로 `import`한다. 그래서 `tsconfig.json`에 `erasableSyntaxOnly` · `allowImportingTsExtensions` · `noEmit`이 있다(enum 같은 지울 수 없는 문법을 쓰면 안 된다).
+- `bin/iris.mjs`는 `ExperimentalWarning`만 숨긴다.
+- 운영 컴퓨터에는 Iris 전용 Node(v22)가 `~/.iris/node`에 있고, `iris` 명령(`~/.local/bin/iris`)은 그 Node로 `bin/iris.mjs`를 부르는 감싸개다. 기본 `node`는 다른 도구(Hermes)의 것이라 쓰지 않는다 — **운영자가 알려 줌(코드로 확인 못 함)**.
+
+### 의존 패키지 (`package.json`)
+
+| 패키지 | 버전(적힌 그대로) | 쓰는 곳 |
+|---|---|---|
+| `@anthropic-ai/sdk` | `^1.15.0` | native 실행기의 Anthropic 공급자 (`src/agent/providers/anthropic.ts`) |
+| `imapflow` | `2.12.2` | IMAP 연결을 만드는 한 곳 `realImapConnect` (`src/connect/imap.ts`) |
+| `nodemailer` | `10.6.3` | SMTP 보내기 (`src/connect/smtp.ts`) |
+| `tsdav` | `2.5.2` | CalDAV의 HTTP · WebDAV (`src/connect/caldav.ts`) |
+| `typescript` (dev) | `^5.9.3` | `npm run typecheck` |
+| `@types/node` (dev) | `^22.20.5` | 타입 |
+
+웹(`web/package.json`): `react` · `react-dom` `^19.3.1`, `@astryxdesign/core` · `@astryxdesign/cli` `^0.7.11`, `@astryxdesign/theme-neutral` `^0.7.17`, `@heroicons/react` `^2.2.0`, dev로 `vite` `^8.3.7` · `typescript` · `@types/react(-dom)`. Vite 설정: 소스 `web/src`, 빌드 결과 `web/dist`, 개발 서버 4748이 `/api`를 4747로 넘긴다(`web/vite.config.ts`). 서버는 `web/dist`를 그대로 내보낸다(`src/server/server.ts` `createApp`의 `webDir`).
+
+운영에서는 의존 패키지 폴더(`node_modules`, `web/node_modules`)를 원본 저장소 것으로 작업 폴더에서 연결해 같이 쓴다 — **운영자가 알려 줌**(검증 명령 앞의 `ln -sfn …`이 그 연결).
+
+### 명령 (`package.json` scripts 그대로)
+
+| 이름 | 명령 |
+|---|---|
+| `start` | `node bin/iris.mjs serve` |
+| `test` | `IRIS_TEST=1 node --disable-warning=ExperimentalWarning --test --test-timeout=60000 test/*.test.ts` |
+| `typecheck` | `tsc --noEmit` |
+| `build:web` | `npm --prefix web run build` (= `tsc --noEmit -p . && vite build`) |
+| `dev:web` | `npm --prefix web run dev` |
+
+실행: `node bin/iris.mjs <명령>` 또는 `iris <명령>`. 모든 명령에 `--json`, `--home <폴더>`(`src/cli/main.ts` 도움말).
+
+### 환경 변수
+
+Iris가 읽는 것(`process.env`를 찾아 모음):
+
+| 이름 | 뜻 | 읽는 파일 |
+|---|---|---|
+| `IRIS_HOME` | 데이터 홈(기본 `~/.iris`). CLI 대화의 도구 서버 자식 프로세스에도 넘긴다 | `src/core/util.ts` `resolveHome`, `src/agent/cli-turn.ts` |
+| `IRIS_TEST` | `1`이면 시험 모드: 운영 홈 열기 금지, 비밀값은 메모리(또는 파일) 보관소, CalDAV · IMAP · OAuth는 루프백 주소에만 접속 | `src/core/util.ts`, `src/connect/secrets.ts` · `oauth.ts` · `caldav.ts` · `imap.ts`, `src/agent/cli-turn.ts` |
+| `IRIS_SECRETS_FILE` | 시험용 파일 보관소 경로(`IRIS_TEST=1`일 때만) | `src/connect/secrets.ts` `defaultSecretStore` |
+| `IRIS_TEST_OAUTH_BASE` | 시험용 OAuth 서버 주소(루프백만) | `src/connect/oauth.ts` |
+| `IRIS_PORT` | `iris serve` 포트(`--port`가 없을 때, 기본 4747) | `src/cli/main.ts` `serveCmd` |
+| `IRIS_TOKEN` | 서버 접근 토큰(`--token`이 없을 때) | `src/cli/main.ts` `serveCmd`, `src/cli/more.ts` |
+| `IRIS_LAUNCH_AGENTS` | launchd 설정 파일을 둘 폴더(기본 `~/Library/LaunchAgents`) | `src/cli/more.ts` `serviceCmd` |
+| `IRIS_STEER_POLL_MS` | Claude Code 대화에서 도중에 보탠 말을 확인하는 간격(기본 700ms) | `src/agent/cli-turn.ts` |
+| `GITHUB_TOKEN` · `GH_TOKEN` | 스킬 마켓의 GitHub API 호출 | `src/skills/hub.ts` |
+| `NO_COLOR` | 터미널 색 끄기 | `src/cli/main.ts`, `src/cli/chat.ts` |
+| `PATH` · `HOME` · `TMPDIR` | node 폴더를 맨 앞으로 · 대리 스크립트 찾기 / 붙일 파일 경로의 `~` / `iris demo` 임시 폴더 | `src/cli/main.ts`, `src/engine/guard.ts`, `src/cli/chat.ts` |
+| (이름이 설정에 있는 것) AI 계정의 `key_env` | native 공급자의 API 키. 이름만 DB에 있고 값은 Iris를 띄운 셸에서 읽는다 | `src/agent/providers/anthropic.ts` · `openai.ts` |
+| (이름이 설정에 있는 것) MCP 서버의 `env` · `auth_env`, Discord의 `token_env` | 외부 도구 서버 · Discord 봇에 넘길 값 | `src/agent/mcp.ts`, `src/gateway/discord.ts` |
+
+테스트가 쓰는 것:
+
+| 이름 | 뜻 | 파일 |
+|---|---|---|
+| `IRIS_TEST=1` | `npm test` 스크립트가 붙인다. 위 시험 모드 | `package.json` |
+| `IRIS_TEST_KEYCHAIN=1` | 실제 macOS 키체인 시험을 켠다(서비스 `iris.connect.test`, 끝나면 지움). 없으면 그 시험 1개를 건너뛴다 | `test/connect.test.ts` |
+| `IRIS_STEER_POLL_MS` | CLI 대화 시험에서 짧게 | `test/cli-chat.test.ts` |
+| `IRIS_HOME_PROBE` · `IRIS_HOME` | 작업자 환경에 `IRIS_*`가 새지 않는지 확인 | `test/core.test.ts` |
+| `TZ` | 시간대 시험 | `test/calendar.test.ts` |
+| `PATH`(앞에 대역 스크립트) | 진짜 CLI 대신 대역 `claude` · `codex` · `agy` | `test/cli-chat.test.ts`, `test/runners.test.ts`, `test/handoff-agy-mail.test.ts` |
+| 지어낸 키 이름(`TEST_ANTHROPIC_KEY`, `STUB_SECRET` 등) | 공급자 · MCP 시험의 가짜 값 | `test/providers.test.ts`, `test/extend.test.ts` |
+
+`test/helpers.ts`는 바깥 Iris 작업자 환경에서 물려받은 대리 스크립트 폴더(`PATH`)와 `GIT_CONFIG_*`를 걷어 낸다 — Iris가 Iris를 검증할 때도 테스트가 같은 결과를 내게 하려는 것(`docs/planner-review.md` 드러난 문제 1).
+
+Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 작업자 환경의 `GIT_TERMINAL_PROMPT` · `GIT_CONFIG_*`(6절), `CLAUDE_CONFIG_DIR` · `CODEX_HOME`(AI 계정의 설정 폴더), `MCP_TOOL_TIMEOUT=24h`(Claude Code 대화가 승인을 오래 기다리게), shell 실행기의 `IRIS_PROMPT_FILE` · `IRIS_MODE` · `IRIS_MODEL` · `IRIS_TASK_ID`(`src/engine/runners/shell.ts`).
+
+---
+
+<a id="folder-map"></a>
+## 3. 폴더 지도
+
+### 뿌리
+
+| 경로 | 하는 일 |
+|---|---|
+| `bin/iris.mjs` | CLI 진입점. `src/cli/main.ts`의 `main()`을 부른다 |
+| `src/` | 본체(아래) |
+| `web/` | 웹 화면(React + Vite + Astryx). `web/AGENTS.md` · `web/GEMINI.md`는 화면 작업 지침, `astryx-themes.js`는 테마 |
+| `test/` | `node --test` 테스트와 가짜 서버들 |
+| `docs/` | 설계 · 계획 · 검토 기록 · 작업 지시문 |
+
+### `src/` 폴더 사이의 의존 방향
+
+`import` 문을 세어 본 결과(`from '../<폴더>/'`):
+
+- `core`는 거의 바닥이다. 예외: `src/core/effects.ts`가 `agent/skills.ts` · `connect/agent-calendar.ts` · `connect/mail-drafts.ts` · `gateway/mailbox.ts`를 부른다(확인함 답의 효과를 나눠 주는 곳).
+- `connect` → `core`만.
+- `agent` → `core`, `connect`, `engine`, `gateway`.
+- `engine` → `core`, `agent`(native 실행기 · 회고).
+- `gateway` → `core`, `engine`.
+- `skills` → `core`, `agent`.
+- `server` · `cli` → 거의 모두(가장 위).
+
+### `src/agent` — 대화 루프 · 도구 · 승인 · 공급자 (하네스 본체)
+
+| 파일 | 하는 일 |
+|---|---|
+| `loop.ts` | native 대화 루프: 모델 호출 → 도구 실행 → 결과를 끝날 때까지. 승인 · 위임 · 상호 검토 · 끝날 때 검증 · 회고(`runTurn`, `reflectSession`) |
+| `runner.ts` | 턴 실행기 `SessionRunner`: 큐의 턴을 꺼내 루프(또는 CLI 대화)를 돌린다. 계정 라우팅 호출 `routedCall` · `fixedCall` |
+| `cli-turn.ts` | CLI 실행기(claude · codex · agy)로 하는 대화 한 턴 |
+| `cli-approve.ts` | CLI 대화용 도구 서버(MCP): 도구 승인을 Iris로 가져오고, 하네스 도구(진행 단계 · 할 일 · 일정 · 메일 · 기록 찾기 …)를 내준다. `iris mcp-approve`가 띄운다 |
+| `acp.ts` | Antigravity `agy acp`와 JSON-RPC로 말하는 클라이언트 |
+| `permissions.ts` | 도구 승인 판정(동작 종류 × 승인 방식) |
+| `tools.ts` | 기본 도구(파일 · 셸 · 웹 …)와 동작 종류 분류. 키체인 읽기 명령 판정 `keychainRead` |
+| `harness-tools.ts` | 하네스 기능 도구의 스키마(진행 단계 `todo`, `user_todo`, `calendar` · `calendar_write`, `email` · `email_draft` · `email_send`, 기록 찾기, 위임, 검토, 제안, 스킬) |
+| `harness-ops.ts` | 위 도구들의 실제 동작(native와 CLI가 같이 쓴다) |
+| `toolset.ts` | 기본 도구 전체 목록과 "하네스 기능" 분류 |
+| `system.ts` | 시스템 프롬프트(세션 시작 때 한 번 고정)와 턴마다 붙는 안내 |
+| `skills.ts` | 스킬 읽기 · 저장 제안(`<홈>/skills`, `<프로젝트>/.iris/skills`) |
+| `recall.ts` | 과거 대화 · 작업 글 찾기 |
+| `procs.ts` | 백그라운드 프로세스(개발 서버 등) |
+| `mcp.ts` | 사용자가 추가한 외부 도구 서버(MCP) 연결 |
+| `media.ts` | 이 컴퓨터의 미디어 생성 서버(mlx-serve) 호출 |
+| `websearch.ts` | 웹 검색(SearXNG 또는 Anthropic 내장 검색) |
+| `types.ts` | 공급자 중립 메시지 형식, `ProviderError` |
+| `providers/anthropic.ts` · `openai.ts` · `index.ts` | Anthropic Messages API, OpenAI 호환 Chat Completions, 공급자 고르기 · 시험용 대본 공급자 |
+
+### `src/cli` — 명령
+
+| 파일 | 하는 일 |
+|---|---|
+| `main.ts` | 디스패처 `main()`, 도움말, task · inbox · account · profile · project · schedule · session · events · status · doctor · init · serve · demo |
+| `chat.ts` | `iris chat` |
+| `connect.ts` | `iris connect`(연결 계정 · OAuth) |
+| `calendar.ts` | `iris calendar` |
+| `mail.ts` | `iris mail`(메일 읽기 · 초안 · 보내기) |
+| `todo.ts` | `iris todo` |
+| `extra.ts` | `iris skill` · `lesson` · `usage` · `discord` |
+| `more.ts` | `iris mcp` · `mailbox` · `service`(launchd) |
+
+### `src/connect` — 연결 계정 · 캘린더 · 메일
+
+| 파일 | 하는 일 |
+|---|---|
+| `accounts.ts` | 연결 계정 저장(서버 주소 · 로그인 방식 · 권한). 접속하지 않는다 |
+| `secrets.ts` | 비밀값 보관소(운영: macOS 키체인, 시험: 메모리 · 파일) |
+| `oauth.ts` | OAuth 로그인(지금은 Google): 클라이언트 설정 · 로그인 · 갱신 · 로그아웃 |
+| `adapter.ts` | 캘린더 어댑터 규격 |
+| `caldav.ts` | CalDAV 어댑터(tsdav) |
+| `fake.ts` | 가짜 캘린더 서버 · 어댑터(미리 설정 `fake`) |
+| `calendar.ts` | 공통 일정 모델 · 동기화 · 회차 조회 |
+| `calendar-write.ts` | 화면(사용자)의 일정 만들기 · 고치기 · 지우기 |
+| `agent-calendar.ts` | 에이전트의 일정 도구와 쓰기 승인 규칙(`calendarWriteRule`) |
+| `ical.ts` · `icalwrite.ts` · `recur.ts` | iCalendar 읽기 · 쓰기, 되풀이 규칙 풀기(패키지 없이 직접) |
+| `mail-adapter.ts` | 메일 어댑터 규격 |
+| `imap.ts` | IMAP 어댑터(imapflow는 `realImapConnect` 한 곳에서만) |
+| `fake-imap.ts` | 가짜 IMAP 연결(미리 설정 `fake`) |
+| `mail.ts` | 메일 사본 · 동기화 |
+| `mime.ts` | MIME 풀기(패키지 없이 직접) |
+| `agent-mail.ts` | 에이전트의 메일 읽기 · 초안 · 보내기 요청 도구 |
+| `mail-drafts.ts` | 초안 · 보내기 · 보내기 승인 |
+| `smtp.ts` | SMTP 보내기(nodemailer) |
+
+### `src/core` — 저장소와 규칙(DB만 다룬다)
+
+| 파일 | 하는 일 |
+|---|---|
+| `db.ts` | `node:sqlite` 래퍼 `Db`, 데이터 홈 폴더 만들기, 마이그레이션 `MIGRATIONS` |
+| `util.ts` | `IrisError`, ID(`newId`), 데이터 홈 결정 `resolveHome` |
+| `config.ts` | AI 계정 · 프로필 · 프로젝트 저장과 검증 |
+| `tasks.ts` | 작업 상태 전이 `transition`, 실행 · 증거 · 지적, 확인함(`addInbox` · `askUser` · `resolveInbox`), 교훈 저장 · 취소된 작업의 교훈, 리뷰 권고 |
+| `effects.ts` | 작업에 묶이지 않은 확인함 답의 효과 `applyInboxEffect` |
+| `events.ts` | 이벤트 기록 `emit` · `listEvents` |
+| `sessions.ts` | 세션 · 메시지 · 턴 저장 |
+| `learning.ts` | 교훈 고르기 · 쓰임 기록 · 판정 · 리뷰 지적 → 교훈 · 회고 · 일지 |
+| `routing.ts` | 계정 고르기 `pickAccount`(한도 · 인증 막힘 → 대체 계정) |
+| `schedules.ts` | 예약 실행(cron) |
+| `settings.ts` | 전역 설정(`meta.settings`), 엔진 잠금, 실행 중 버전 |
+| `todos.ts` | 할 일 |
+| `handoff.ts` | 대화끼리 일 넘기기 |
+| `usage.ts` | 도구 · 모델 호출 집계, 하루 예산 |
+| `attachments.ts` | 붙인 파일(`uploads/<세션>/`) |
+| `osnotify.ts` | macOS 알림 |
+
+### `src/engine` — 큐 운영 층
+
+| 파일 | 하는 일 |
+|---|---|
+| `engine.ts` | `Engine`: 틱마다 큐를 집어 작업 → 검증 → 리뷰 → 반영, 재시작 복구 |
+| `guard.ts` | 작업자 환경(대리 스크립트 · 환경 변수 · push 주소 덮기) |
+| `git.ts` | 시스템이 하는 git 동작(worktree · 커밋 · diff · patch-id · 빨리감기) |
+| `exec.ts` | 프로세스 실행 · 출력 기록 |
+| `prompt.ts` | 작업 · 리뷰 지시문, 리뷰 판정 JSON 읽기 `parseVerdict` |
+| `sandbox.ts` | 숨길 경로가 있을 때 macOS `sandbox-exec` 규칙 |
+| `notify.ts` | 프로젝트별 웹훅 알림 |
+| `logview.ts` | CLI JSON 로그를 읽을 수 있는 글로 |
+| `runners/` | `claude.ts` · `codex.ts` · `agy.ts` · `shell.ts` · `native.ts` · `fake.ts` · `types.ts`(실패 분류 `classifyFailure`) |
+
+### `src/gateway` · `src/server` · `src/skills`
+
+| 파일 | 하는 일 |
+|---|---|
+| `gateway/discord.ts` | Discord 연동(지시 받기 · 답 · 버튼 승인) |
+| `gateway/mailbox.ts` | AI 비서 우편함(깃 저장소) |
+| `server/server.ts` | JSON API + SSE + 정적 파일 `createApp`, 토큰 파일 `fileToken`, `isLoopback` |
+| `skills/hub.ts` | 스킬 마켓(받기 → 격리 → 검사 → 설치) |
+| `skills/guard.ts` | 스킬 설치 전 정규식 검사 |
+
+### `web/src` — 화면
+
+| 파일 | 하는 일 |
+|---|---|
+| `main.tsx` | 진입: Astryx CSS와 테마(`web/astryx-themes.js`)로 감싸 `App`을 그린다 |
+| `App.tsx` | 틀: 사이드 메뉴(운영 · 구성 · 기록), 해시 경로(`#/화면/…`)로 화면 고르기, 토큰이 필요하면 `Login`, 엔진 꺼짐 경고 |
+| `api.ts` | `api()` 호출, 실시간 갱신(`EventSource('/api/stream')` → 250ms 모아 다시 읽기, 30초마다도), `useData` · `useSession`, 해시 경로 `readRoute` · `go` |
+| `ui.tsx` | 함께 쓰는 부품(`Page`, `FormDialog`, `Block`, `Pick`)과 상태 표기 |
+| `addr.ts` | 메일 주소 칸 ↔ 주소 목록(테스트에서 바로 부른다) |
+| `index.html` | HTML 껍데기 |
+| `pages/*.tsx` | 화면 하나씩(7절 표) |
+
+### `test/` — 무엇을 지키는가
+
+모두 `node --test`(`npm test`)로 돈다. 임시 데이터 홈만 쓰고(`IRIS_TEST=1`이면 운영 홈을 열 수 없다 — `resolveHome`), 실제 서버 대신 이 컴퓨터 안의 가짜 서버를 쓴다(각 파일 머리 주석).
+
+| 묶음 | 파일(테스트 수) | 지키는 것 |
+|---|---|---|
+| 큐 · 운영 | `engine.test.ts`(29), `core.test.ts`(19), `runners.test.ts`(7), `server.test.ts`(8) | 단계 진행 · 재시작 복구 · 기준 브랜치 실패 묻기 · 승인 이어받기, ID/이름 · 사유 없는 전이 금지 · push · gh 차단, 실행기 출력 해석, API · 토큰 · DNS 리바인딩 |
+| 학습 | `learning-queue.test.ts`(10), `features.test.ts`(13) | 리뷰 지적 → 교훈 → 지시에 실림 → 쓰임 → 판정, 취소된 작업의 교훈, 권고 보존; 회고 · 일지 · 진행 단계 · 위임 · 검토 |
+| 대화 · 하네스 | `agent.test.ts`(19), `cli-chat.test.ts`(8), `providers.test.ts`(9), `handoff-agy-mail.test.ts`(13), `extend.test.ts`(12), `media-board.test.ts`(7), `hub.test.ts`(4) | 루프 · 승인 · 압축 · 재개, CLI 대화(대역 스크립트), 공급자 요청 모양, 일 넘기기 · agy · 우편함, MCP · 이미지 · 일정 제안 · OS 알림 · launchd 내용, 첨부 · 보드, 스킬 마켓 |
+| Discord | `discord.test.ts`(2), `gateway.test.ts`(3) | 허용 사용자 · 버튼 승인, 접속 코드(모의 서버) |
+| 할 일 | `todos.test.ts`(10) | 코어 · CLI · API · 대화 도구 `user_todo` |
+| 연결 · 캘린더 | `connect.test.ts`(11), `calendar.test.ts`(17), `caldav.test.ts`(11), `calendar-write.test.ts`(9), `agent-calendar.test.ts`(18), `ical.test.ts`(7), `oauth.test.ts`(26), `cli-hidden-input.test.ts`(2) | 연결 계정 · 보관소 · 키체인 읽기 차단, 동기화 틀, CalDAV(가짜 서버), 화면 쓰기 API, 에이전트 쓰기 승인 규칙 표, iCalendar 왕복, OAuth(가짜 OAuth 서버), 붙여넣기 숨김 입력 |
+| 메일 | `mail.test.ts`(19), `imap-wire.test.ts`(2), `mail-send.test.ts`(15), `mime.test.ts`(6), `mail-addr-input.test.ts`(2) | 메일 사본 · 에이전트 읽기 도구, imapflow 실제 호출(가짜 IMAP 서버), 초안 · 승인 · 보내기(가짜 SMTP), MIME, 주소 칸 |
+| 도우미(테스트 아님) | `helpers.ts`, `fake-caldav.ts`, `fake-imap-server.ts`, `fake-smtp-server.ts`, `fake-oauth.ts`, `oauth-worker.ts` | 임시 홈 · 작업자 환경 걷어 내기, 가짜 서버들, "다른 Iris 프로세스" 흉내 |
+
+### `docs/`
+
+| 경로 | 무엇 |
+|---|---|
+| `docs/DESIGN.md` | 설계(Hermes 문제 → 대응) |
+| `docs/planner-plan.md` | 할 일 · 일정 · 메일 통합 계획과 단계 표 |
+| `docs/planner-review.md` | 단계별 검토 기록 · 드러난 문제 |
+| `docs/planner-chain.log` | 모음 브랜치 자동 진행 기록 |
+| `docs/research/connect-calendar-mail.md` | 연결 방식 조사(0단계) |
+| `docs/tasks/` | 큐 작업 지시문과 공통 규칙 `_common.md` |
+| `docs/HANDOFF.md` · `docs/handoff/index.html` | 이 문서 |
+
+---
+
+<a id="data"></a>
+## 4. 데이터
+
+### 데이터 홈의 짜임
+
+데이터 홈 = `--home` → `IRIS_HOME` → `~/.iris` 순서(`src/core/util.ts` `resolveHome`). `IRIS_TEST=1`이면 `~/.iris`를 열지 못하게 막는다.
+
+| 경로(데이터 홈 아래) | 무엇 | 만드는 곳 |
+|---|---|---|
+| `iris.db` (+ `-wal`, `-shm`) | SQLite DB. WAL · `busy_timeout 5000` · 외래 키 켬 | `src/core/db.ts` `Db` 생성자 |
+| `logs/<작업 ID>/work-N.log` · `review-N.log` | 큐 실행 로그(CLI 원본 JSON 줄). 샌드박스 규칙 `*.sb`도 여기 | `src/engine/engine.ts` `runAgent` |
+| `logs/session-<세션>.log` | CLI 대화 로그 | `src/agent/cli-turn.ts` |
+| `logs/procs/<id>.log` | 백그라운드 프로세스 출력 | `src/agent/procs.ts` |
+| `logs/serve.log` | launchd로 띄운 서버의 출력 | `src/cli/more.ts` `servicePlist` |
+| `evidence/<작업 ID>/N.log` | 검증 명령 출력(증거) | `engine.ts` `stageVerify` |
+| `evidence/_baseline_<프로젝트>/…` | 기준 브랜치 검증 출력 | `engine.ts` `baseline` |
+| `evidence/<세션>/…` | 대화 중 시스템 검증 출력 | `src/agent/loop.ts` |
+| `worktrees/<작업 ID>` | 작업 폴더(git worktree, 브랜치 `iris/<작업 ID>`) | `engine.ts` `workspace` |
+| `worktrees/_baseline_<프로젝트>` | 기준 브랜치 검증용 폴더 | `engine.ts` `baseline` |
+| `shims/` (`git`, `gh`, `security`) | 대리 스크립트 | `src/engine/guard.ts` `ensureShims` |
+| `skills/<이름>/SKILL.md`, `skills/.pending/`, `skills/.hub/` | 스킬, 저장 제안 대기, 마켓 격리 · 기록 | `src/agent/skills.ts`, `src/skills/hub.ts` |
+| `workspace/` | 프로젝트 없이 연 대화의 기본 작업 폴더 | `src/core/sessions.ts` `createSession` |
+| `uploads/<세션>/` | 붙인 파일 | `src/core/attachments.ts` |
+| `access-token` | 서버 접근 토큰(한 줄). **코드는 읽기만 하고 만들지 않는다** | `src/server/server.ts` `fileToken` |
+| `fake-calendar/<연결 ID>.json`, `fake-mail/<연결 ID>.json` | 미리 설정 `fake` 계정의 가짜 서버 상태 | `src/connect/fake.ts`, `fake-imap.ts` |
+| (로그인 폴더) | 코드가 만들지 않는다. AI 계정의 `--config-dir`로 사용자가 정한 폴더가 `CLAUDE_CONFIG_DIR` · `CODEX_HOME`으로 넘어간다 | `src/engine/runners/claude.ts` · `codex.ts` |
+
+운영 컴퓨터의 `~/.iris/node`(전용 Node)는 코드가 만들지 않는다 — 운영자가 알려 줌. 비밀값 파일 보관소의 위치는 5.5절.
+
+### DB 테이블 전부
+
+마이그레이션 17개(`src/core/db.ts` `MIGRATIONS`, 적용 판수는 `schema_version`).
+
+| 테이블 | 담는 것 | 주로 읽고 쓰는 모듈 |
+|---|---|---|
+| `schema_version` | 적용한 마이그레이션 번호 | `db.ts` `migrate` |
+| `meta` | 키-값: `settings`(전역 설정 JSON), `engine_lock` 등 | `core/settings.ts` |
+| `accounts` | AI 계정(실행기 · 설정 폴더 · 공급자 · 키 **환경 변수 이름** · 단가 · 하루 예산) | `core/config.ts` |
+| `account_states` | 계정×모델 상태(limited · auth_blocked · probe, 사유 · 해제 시각) | `core/routing.ts`, `config.ts` |
+| `account_limits` | 공급자가 알려 준 한도(마지막 값) | `agent/runner.ts`·`core/usage.ts` |
+| `profiles` | 프로필(실행기 · 계정 · 대체 계정 · 모델 · 지침 · 승인 방식 · 최대 호출 · 검토자) | `core/config.ts` |
+| `projects` | 프로젝트(경로 · 종류 git/dir · 기준 브랜치 · 검증 명령 · 반영 방식 · 작업자 · 검토자 · 시도/리뷰 상한 · 보호 경로 · 웹훅 · 단계 제한 시간 · 숨길 경로) | `core/config.ts`, `engine.ts` |
+| `tasks` | 큐 작업(상태 · 단계 · 사유 · 시도 · 리뷰 회차 · 브랜치 · 작업 폴더 · SHA · 피드백 · 결과 · flags) | `core/tasks.ts`, `engine.ts` |
+| `runs` | 작업자 · 리뷰어 실행 한 번(계정 · 모델 · pid · 결과 · 진행 표시) | `tasks.ts`, `engine.ts` |
+| `evidence` | 시스템 증거(verify · baseline · review · merge · rebase · note) | `tasks.ts` `addEvidence` |
+| `findings` | 리뷰 지적(blocking · advisory, 처리 표시) | `engine.ts` `stageReview`, `tasks.ts` |
+| `comments` | 작업에 더한 지시(`iris task say`) — 다음 작업자 실행에 실린다 | `tasks.ts`, `engine.ts` `stageWork` |
+| `inbox` | 확인함 | `tasks.ts`, `effects.ts` |
+| `lessons` | 교훈(범위 · 종류 · 적용 조건 · 근거 · 기대 효과 · 판 · 판정 수) | `tasks.ts`, `learning.ts` |
+| `lesson_uses` | 교훈이 어느 실행(세션 또는 작업 · 실행)에 실렸고 판정이 무엇인지 | `learning.ts` |
+| `lesson_changes` | 교훈 변경 기록(add · status · edit · recur) | `tasks.ts`, `learning.ts` |
+| `lesson_origins` | 교훈이 나온 작업 · 지적 | `learning.ts` `learnFromReview` |
+| `journal` | 끝난 요청 · 작업의 한 줄 일지 | `learning.ts` `addJournal` |
+| `schedules` | 예약 실행(cron) | `core/schedules.ts` |
+| `events` | 모든 상태 변경 기록(추가만) | `core/events.ts` `emit` |
+| `sessions` | 대화 세션(실행기 · 승인 방식 · 시스템 프롬프트 · 상태 · 토큰 수) | `core/sessions.ts` |
+| `messages` | 대화 메시지(추가만, 압축되면 `active=0`) | `sessions.ts`, `agent/loop.ts` |
+| `turns` | 사용자 요청 한 번(큐 항목, 출처 `origin`, 붙인 파일) | `sessions.ts`, `agent/runner.ts` |
+| `tool_calls` | 도구 호출 집계 | `core/usage.ts` |
+| `model_calls` | 모델 호출(계정 · 용도 · 토큰) | `core/usage.ts` |
+| `procs` | 백그라운드 프로세스 | `agent/procs.ts` |
+| `handoffs` | 대화끼리 넘긴 일 | `core/handoff.ts` |
+| `mcp_servers` | 사용자가 추가한 MCP 서버(비밀값 없음 — 환경 변수 이름만) | `agent/mcp.ts` |
+| `inbound` · `channel_sessions` · `deliveries` | Discord 받은 글 · 채널별 세션 · 보낸 글 | `gateway/discord.ts` |
+| `mail_letters` · `mail_outbox` | 우편함 받은 편지 처리 · 보낼 편지 | `gateway/mailbox.ts` |
+| `todos` | 할 일(기한 · 상태 · 누가 · 연결된 메일) | `core/todos.ts` |
+| `connections` | 연결 계정(서버 주소 · 로그인 방식 · 권한 · 상태 · 캘린더/메일 동기화 상태). **비밀값 열 없음** | `connect/accounts.ts`, `calendar.ts`, `mail.ts` |
+| `calendars` · `calendar_events` | 캘린더 · 일정 사본(원문 iCalendar 보관) | `connect/calendar.ts` |
+| `calendar_agent_writes` | 에이전트의 일정 쓰기 기록 · 승인 대기 | `connect/agent-calendar.ts` |
+| `mail_folders` · `mail_threads` · `mail_messages` | 메일함 · 대화 묶음 · 메일 사본 | `connect/mail.ts` |
+| `mail_drafts` · `mail_send_requests` | 초안 · 에이전트 보내기 요청 | `connect/mail-drafts.ts` |
+
+### 마이그레이션을 더하는 법
+
+1. `src/core/db.ts`의 `MIGRATIONS` 배열 **맨 끝**에 SQL 글 하나를 더한다(앞의 것은 고치지 않는다 — `docs/tasks/_common.md`). 번호 주석을 단다(지금 마지막이 17).
+2. 열 추가는 `ALTER TABLE … ADD COLUMN`. `NOT NULL`이면 `DEFAULT`를 준다. `session_id`처럼 제약을 바꿔야 하면 새 테이블로 옮긴다(12번 `lesson_uses_v11`이 예).
+3. 다음에 `Db`를 열 때 `migrate()`가 `schema_version` 이후의 것을 트랜잭션으로 하나씩 적용한다.
+4. 테이블 정의는 `STRICT`를 쓴다(기존 관례).
+
+### 이벤트 기록
+
+- 모든 상태 변경은 `emit(db, {type, actor, message, task_id?, project_id?, data?})`로 `events`에 추가만 된다(`src/core/events.ts`).
+- `actor`는 호출 경로가 정한다: `user:cli`, `user:web`, `engine`, `worker:<프로필>`, `reviewer:<프로필>`, `agent:<프로필>` 등.
+- 작업 상태 전이는 `transition()` 한 곳에서만, **사유 없이는 저장하지 않는다**(`src/core/tasks.ts`).
+- 웹은 SSE로 새 이벤트를 받아 다시 읽는다(7절), OS 알림도 이벤트를 본다(`src/core/osnotify.ts` `startOsNotifier`). CLI: `iris events [-f]`.
+
+---
+
+<a id="flows"></a>
+## 5. 큰 흐름 다섯 가지
+
+<a id="flow-queue"></a>
+### 5.1 큐 작업
+
+**상태**(`src/core/tasks.ts` `STATUSES`): `queued`(대기열) · `running`(엔진이 잡음) · `waiting`(계정 한도 · 인증으로 자동 재개 대기 — 시도 횟수를 쓰지 않음) · `needs_user`(확인함 답 대기, 만료 없음) · `done`(반영됨) · `cancelled`.
+**단계**(`STAGES`): `work` → `verify` → `review`(검토자가 있을 때) → `merge`. 단계가 체크포인트라 엔진이 꺼졌다 켜져도 같은 단계부터 다시 한다(`Engine.recover`).
+
+1. **추가** — `iris task add` / `POST /api/tasks` / 확인함의 작업 제안 승인 → `createTask`(`src/core/tasks.ts`). 프로젝트 · 담당 프로필(없으면 프로젝트 기본) 확인, 검토자와 같은 프로필이면 거부, 같은 제목 · 본문의 열린 작업이나 같은 `--key`가 있으면 새로 만들지 않음. `queued/work`로 들어간다. 예약 실행도 이 함수로 넣는다(`fireDueSchedules`).
+2. **잡기** — `Engine.tick`(1초마다, `iris serve`가 띄움)이 설정 `max_parallel`(기본 3)만큼 `queued`를 우선순위 · 생성 순으로 잡아 `running`으로 바꾼다(`claim`, CAS). 엔진은 데이터 홈마다 하나(`meta.engine_lock` + 하트비트).
+3. **작업 폴더** — git 프로젝트면 `worktrees/<작업 ID>`에 브랜치 `iris/<작업 ID>`를 기준 브랜치에서 만든다(`workspace`, `g.ensureWorktree`). git이 아닌 프로젝트는 그 폴더에서 바로 돈다.
+4. **작업자 실행**(`stageWork`) — 지시문 = 작업 본문 + 피드백 + 코멘트 + 교훈(바깥 CLI 작업자만) + 앞 작업 리뷰 권고(최대 5개)(`buildWorkPrompt`). 계정을 고르고(`pickAccount`, 막혔으면 대체 계정 또는 `waiting`) `runs`에 적고 실행기를 부른다(`runAgent`). 환경은 `workerEnv`(6절). 끝나면 시스템이 모든 변경을 커밋(`g.commitAll`)하고 `queued/verify`. 실패면 `failAttempt`: 상한(`max_attempts`, 기본 3) 안이면 피드백을 붙여 다시 `work`, 넘으면 확인함 `attempts_exhausted`. 한도 · 인증 실패는 계정 상태로 올리고 다시 고른다(`accountFailure`).
+5. **시스템 검증**(`stageVerify`) — 기준 브랜치가 앞서 갔으면 `git rebase`(충돌이면 실패 처리). 바뀐 파일이 없으면 `change` 작업은 실패. 보호 경로(`projects.protected`)를 바꿨으면 확인함 `protected_paths`. 그다음 프로젝트 검증 명령을 **차례로 시스템이 돌려** 증거로 남긴다. 실패하면 같은 명령을 기준 브랜치에서도 돌려 보고(`baseline`, 결과 재사용), 기준에서도 실패하면 확인함 `baseline_broken`(무시 · 이 작업이 고칠 대상 · 검증만 다시 · 취소), 아니면 `failAttempt`. 다 통과하면 검토자가 있으면 `review`, 없으면 `merge`.
+6. **독립 리뷰**(`stageReview`) — 검토자 프로필이 작업자와 같으면 오류. 지시문에 diff(최대 12만 자) · 검증 증거 · 열린 막는 결함(`buildReviewPrompt`). 리뷰어는 읽기 전용(claude `--permission-mode plan`, codex `-s read-only`, agy `--mode plan`, native `plan`). 리뷰어가 파일을 건드리면 되돌린다. 출력에서 판정 JSON을 못 읽으면 다시, 2번 연속이면 확인함 `review_unparsable`. 막는 결함이 남으면 피드백을 붙여 `work`로, 회차가 `max_review_rounds`(기본 3)에 닿으면 확인함 `review_limit`(이대로 반영 · 한 번 더 고치기 · 취소). 막는 결함은 학습으로도 간다(5.4).
+7. **반영**(`stageMerge`) — 반영 방식(`merge_policy`): `none`이면 브랜치만 남기고 `done`, `approval`이면 그 커밋에 대한 확인함 `merge_approval`, `auto`면 바로. 기준이 그 사이 앞서 갔으면 `verify`로 돌려보낸다 — 승인한 커밋이면 커밋별 `git patch-id` 지문을 들고 가서, 다시 올린 뒤에도 같으면 검증만 다시 하고 리뷰 · 승인은 이어받는다(`approved_patches`, `approval_carried_sha`). 반영은 원본 저장소에서 **빨리감기만**(`g.fastForward`). 실패면 확인함 `merge_blocked`. 성공하면 `done`, `merged_sha`. **Iris는 push하지 않는다.**
+8. **끝난 뒤** — 일지 한 줄(`addJournal`), 바깥 CLI 작업자면 `judgeTaskEnd`, native 작업자면 실패가 있었을 때만 회고(`afterTask` → `reflectSession`). 웹훅 알림(`notify`). `done` · `cancelled` 작업의 작업 폴더는 다음 틱에 지운다(`cleanupWorkspaces`).
+
+**프로젝트 설정이 읽히는 때**: 엔진은 단계마다 `getProject()`로 프로젝트 행을 새로 읽는다(`Engine.process` 루프 시작). 그래서 기준 브랜치 · 검증 명령 · 반영 방식 · 검토자 · 상한을 바꾸면 **다음 단계부터** 적용된다. 작업자 프로필은 작업을 만들 때 정해져 `tasks.profile_id`에 남는다. 검토자는 리뷰 단계 시작 때 `projects.reviewer_profile_id`로 읽는다. 검증 명령 목록은 `stageVerify` 시작 때 그때의 것을 쓴다.
+
+**확인함 → 작업**: 작업에 묶인 확인함 답은 `resolveInbox`가 상태 전이로 바꾸고, 실제 실행은 엔진이 다음 틱에 한다(5.3 표).
+
+<a id="flow-chat"></a>
+### 5.2 대화
+
+대화는 "세션(대화 하나) → 턴(사용자 요청 한 번, 큐 항목) → 메시지"로 저장된다. 대화 창을 닫아도 턴은 DB에 남아 이어진다(`src/agent/runner.ts` 머리 주석).
+
+1. **세션 만들기** — `createSession`(`src/core/sessions.ts`). 웹 `POST /api/sessions`, `iris chat`(`src/cli/chat.ts`), Discord(`src/gateway/discord.ts`)가 부른다. 프로필의 실행기가 대화용(`CHAT_RUNNERS` = native · claude · codex · agy)이 아니면 거부한다 — shell · fake는 큐 작업 전용(`src/core/config.ts`). 작업 폴더는 프로젝트 경로, 없으면 `<데이터 홈>/workspace`. 승인 방식 · 모델은 프로필 값이 기본. 세션 종류: `chat` · `task`(native 큐 작업) · `review`(상호 검토, plan · 지켜보지 않음) · `sub`(위임 하위 세션).
+2. **턴 넣기** — `enqueueTurn`이 `turns`에 `queued`로 넣는다(제목이 '새 대화'면 입력 앞 60자로). 출처(`origin`)는 다른 대화가 넘긴 일 · 그 보고 · 우편함 편지일 때만 채운다(`src/core/handoff.ts`).
+3. **턴 집기** — `SessionRunner.tick`(`src/agent/runner.ts`). `iris serve`에서는 엔진 틱마다(`engine.ts` `tick` → `sessions.tick()`), `iris chat`에서는 그 프로세스가 따로 만든 실행기가 돈다. 둘이 같이 돌아도 `claimTurn`이 `queued|waiting`일 때만 `running`으로 바꿔 한 번만 돈다. 세션당 동시 1턴, 전체 상한 4. 계정이 없으면 턴 `waiting`, 세션 `waiting_account`.
+4. **한 턴 돌리기** — `SessionRunner.run`: 프로필 실행기가 claude · codex · agy면 `runCliTurn`(`src/agent/cli-turn.ts`), native면 `runTurn`(`src/agent/loop.ts`). 진행 중에 보탠 말은 `takeSteer`가 같은 턴에 합친다.
+5. **끝** — 턴 `done` · `failed` · `cancelled`, 세션 `idle` · `error`. 출처가 있는 턴이면 `settleHandoff` · 우편함 답장. 일지 한 줄. native만 회고(5.4).
+
+**상태 값**: 턴 `queued | running | waiting | done | failed | cancelled`, 세션 `idle | running | waiting_approval | waiting_account | error`(`src/core/sessions.ts`). 루프가 멈춘 이유 `end_turn | budget | refusal | max_tokens | cancelled | denied`(`src/agent/loop.ts`).
+
+**실행기별 차이(대화)**
+
+| 실행기 | 루프를 누가 | 시스템 프롬프트 | Iris 도구 | 로그인 · 계정 | 그 밖 |
+|---|---|---|---|---|---|
+| native | Iris(`runTurn`) | `buildSystem`이 세션당 한 번 고정 + 턴마다 `turnHints`(맞는 스킬 · 관련 교훈) | 기본 도구 + 하네스 도구 + 사용자가 붙인 MCP 서버 도구 | 공급자 `anthropic` · `openai`(호환) · `fake`(대본). 키는 `key_env`가 가리키는 환경 변수 | 끝내기 전 확인 `beforeDone`(남은 진행 단계 · 시스템 검증 · 자동 검토), 회고 |
+| claude | Claude Code CLI(`claude -p --input-format stream-json …`) | `--append-system-prompt` | Iris 도구 서버(`iris mcp-approve --session <id>`)를 `--mcp-config`로 | 계정의 설정 폴더 → `CLAUDE_CONFIG_DIR` | 도중에 보탠 말을 같은 입력 통로로, `--max-turns`(프로필) · `--max-budget-usd`(하루 예산 남은 금액) |
+| codex | Codex CLI(`codex exec --json …`, 이어 가기 `exec resume`) | 붙이는 옵션이 없어 첫 지시 앞에 | 같은 도구 서버를 `-c mcp_servers.iris.*`로(`--tools-only`, 승인 도구 없음) | `CODEX_HOME` | 요청별 도구 승인 통로 없음 |
+| agy | Antigravity `agy acp`(JSON-RPC, `src/agent/acp.ts`) | `_meta.antigravity.systemPrompt.append` | 같은 도구 서버(`--tools-only`) | 로그인 폴더를 바꾸지 않음(방법을 확인 못 했다는 주석) | 프로필 `runner_args`를 붙이지 않음 |
+| shell · fake | 대화 불가(`createSession`이 막음). 큐 작업 전용 | | | | |
+
+세 CLI 실행기 공통: 계정 고르기(`pickAccount`), 대화 기록 저장, 파일이 바뀌면 시스템 검증(`chatVerify`) 뒤 실패를 CLI에 돌려보내기(최대 3번), 일지. **회고는 하지 않는다**(`runCliTurn`에 회고 호출 없음). 사용자가 붙인 MCP 서버는 native에만 붙는다.
+
+**승인 방식이 실행기마다 옮겨지는 모양**
+
+판정 함수는 하나다: `decide()`(`src/agent/permissions.ts`). 도구 호출을 동작 종류(`read < write < exec < network < destructive / external`, `src/agent/tools.ts`)로 나눠 승인 방식과 맞춘다.
+
+| 실행기 | plan | ask | edit | auto |
+|---|---|---|---|---|
+| native | 읽기만 | 쓰기 · 실행 · 네트워크 · 외부 · 파괴적 모두 묻기 | 쓰기 · 네트워크 자동, 실행 · 외부 · 파괴적 묻기 | 쓰기 · 네트워크 · 실행 자동, 외부 · 파괴적만 묻기 |
+| claude | `--permission-mode plan`(Iris 승인 도구를 붙이지 않음 — Claude Code 자체 plan에 맡김, 세부는 확인 못 함) | `--permission-mode default --permission-prompt-tool mcp__iris__approve` → `decideCliTool` → `decide(ask)` | 같은 플래그, `decide(edit)` | 같은 플래그, `decide(auto)` |
+| codex | `-c sandbox_mode="read-only"` | `read-only`(건별 승인 통로가 없어 쓰기 자체가 막힘) | `workspace-write` | `workspace-write`(edit과 같음) |
+| agy | `session/set_mode plan` + 승인 요청마다 `decide(plan)` | `default` + `decide(ask)` | `default` + `decide(edit)` | `default` + `decide(auto)` |
+
+- 다른 에이전트 · 우편함에서 온 턴(출처 있음)이면 `auto`를 `edit`으로 낮춘다(`src/core/handoff.ts` `effectiveMode`). codex는 이것을 쓰지 않고 `session.permission_mode`를 그대로 읽는다(`cli-turn.ts` `codexArgs`).
+- "묻기"는 확인함 `tool_approval`로 간다(native `loop.ts` `requestApproval`, CLI `cli-approve.ts` `decideCliTool`). 선택지 허용 · 이 세션에서 계속 허용 · 거부. 거부 메모는 에이전트에게 그대로 간다. 터미널 `iris chat`에서는 그 자리에서 묻는다(`chat.ts`).
+- 지켜보지 않는 세션(`unattended`, 큐 작업 · 검토)에서는 "묻기"가 "거부"가 된다.
+- 승인 방식은 `iris chat` 안의 `/mode <plan|ask|edit|auto>`와 웹의 `PATCH /api/sessions/:id`로 바꾼다. 대화 안에서 프로젝트 · 프로필까지 바꾸는 것은 **진행 중**(`docs/tasks/plan-chat.md`).
+
+<a id="flow-inbox"></a>
+### 5.3 확인함
+
+확인함 요청은 모두 `addInbox()`로 만든다(`src/core/tasks.ts`). 선택지마다 "고르면 무엇이 일어나는지"(`effect`) 글이 붙고, 같은 `dedupe_key`의 대기 항목이 있으면 새로 만들지 않는다. 만료되지 않는다. 답은 `resolveInbox()` 한 곳(웹 `POST /api/inbox/:id/resolve`, `iris inbox resolve <id> <선택지> [--note]`, Discord 버튼)이 받는다. 처리 순서: `account_auth`는 그 자리에서 → `applyInboxEffect`(`src/core/effects.ts`, 작업에 묶이지 않은 것) → 작업에 묶인 것은 작업 상태 전이. 모든 답은 `inbox.resolution` · `resolved_note` · `resolved_by`와 이벤트 `inbox.resolved`로 남는다.
+
+**작업에 묶인 요청**(엔진이 `askUser`로 작업을 `needs_user`로 바꾸며 만든다 — `src/engine/engine.ts`, 처리 `src/core/tasks.ts` `resolveInbox`)
+
+| 종류 | 언제 | 선택지 | 고르면 | 결과가 남는 곳 |
+|---|---|---|---|---|
+| `config_error` | 단계 실행 중 예외, 기본 로그인 인증 실패 | 다시 시도 · 작업 취소 | 같은 단계로 `queued` / `cancelled` | `tasks` 상태 · 사유, `events` |
+| `attempts_exhausted` | 시도 상한 도달 | 다시 시도 · 취소 | 시도 0으로, 메모를 지시로 붙여 `work` | `tasks.attempt` · `feedback` |
+| `protected_paths` | 보호 경로를 바꿈 | 변경 승인 · 다시 작업 · 취소 | `verify`(그 커밋을 `flags.protected_ok_sha`로) / 메모를 붙여 `work` | `tasks.flags` |
+| `baseline_broken` | 검증이 기준 브랜치에서도 실패 | 무시하고 진행 · 이 작업이 고칠 대상 · 검증만 다시 · 취소 | `verify`(`baseline_override`) / `work`(`baseline_expected`) / 작업자 없이 `verify` | `tasks.flags`, `evidence` |
+| `review_unparsable` | 리뷰 판정 JSON을 2번 못 읽음 | 리뷰 다시 · 리뷰 없이 진행 · 취소 | `review` / `merge`(`review_overridden`) | `tasks.flags` |
+| `review_limit` | 리뷰 상한에도 막는 결함 | 이대로 반영 · 한 번 더 고치기 · 취소 | `merge`(`review_overridden`) / 리뷰 회차 0으로 `work` | `tasks.review_round` · `flags` |
+| `merge_approval` | 반영 방식 `approval` | 반영 승인 · 다시 작업 · 취소 | `merge`(`flags.merge_approved_sha`=그 커밋) | `tasks.flags`, 반영되면 `merged_sha` · `evidence(merge)` |
+| `merge_blocked` | 빨리감기 실패 | 다시 시도 · 취소 | `merge` | `evidence(merge)` |
+
+`iris task cancel` · `retry`도 대기 중인 요청을 `task_cancelled` · `retry`로 닫는다(`cancelTask` · `retryTask`).
+
+**작업에 묶이지 않은 요청**
+
+| 종류 | 누가 만드나 | 선택지 | 고르면 | 결과가 남는 곳 |
+|---|---|---|---|---|
+| `tool_approval` | 에이전트 도구 승인(`src/agent/loop.ts` `requestApproval`, `src/agent/cli-approve.ts` `decideCliTool`) | 허용 · 계속 허용 · 거부 | 기다리던 루프 · 도구 서버가 답을 읽고 이어 간다(효과 함수 없음) | `inbox`, 메시지 · `tool_calls` |
+| `user_question` | 에이전트의 질문(`loop.ts` `askUser`) | 에이전트가 준 선택지 + 직접 답하기(메모 필수) | 답이 에이전트에게 간다 | `inbox.resolved_note`, 메시지 |
+| `task_proposal` | 에이전트의 작업 제안(`src/agent/harness-ops.ts` `proposeTask`) | 승인 · 거절 | `createTask`(메모는 "사용자 추가 지시"로 붙음) | `tasks`, 이벤트 `task.proposed_approved` |
+| `schedule_proposal` | 예약 실행 제안(`proposeSchedule`) | 승인 · 거절 | `addSchedule`(메모에 cron을 적으면 그것으로) | `schedules` |
+| `skill_proposal` | 에이전트의 스킬 저장 제안(`loop.ts`) | 승인 · 거절 | `skills/.pending/<이름>`을 `skills/<이름>`으로 옮김 / 버림 | 스킬 폴더, 이벤트 `skill.saved` |
+| `lesson_revert` | 해롭다는 판정이 쌓임(`src/core/learning.ts` `judgeUse`) | 교훈 끄기 · 그대로 둠 | `retired` | `lessons.status`, `lesson_changes` |
+| `lesson_guard` | 실린 교훈인데 같은 실패가 되풀이(`learning.ts` `recur`) | 가드로 올리기(메모에 검증 명령 필수) · 그대로 둠 · 교훈 끄기 | 프로젝트 검증 명령에 추가 / 끔 | `projects.verify`, 이벤트 `project.guard_added` |
+| `calendar_write` | 에이전트의 일정 쓰기 중 승인이 필요한 것(`src/connect/agent-calendar.ts` `calendarWrite`) | 실행 · 거절 | `applyCalendarWriteEffect` → 승인된 쓰기를 비동기로 실행 | `calendar_agent_writes.status` · `result` · `error`, 이벤트 `calendar.agent_write*` |
+| `email_send` | 에이전트의 메일 보내기 요청(`src/connect/mail-drafts.ts` `createSendRequest`) | 보내기 · 거절 | `applyMailSendEffect` → 판 · 내용 지문이 같으면 보내기, 다르면 `stale`, 거절이면 초안으로 | `mail_send_requests`, `mail_drafts.status`, 이벤트 `mail.sent` 등 |
+| `email_unknown` | 보냈는지 모름(`mail-drafts.ts` `notifyUnknown`) | 확인 | 아무것도 안 함(다시 보내지 않는다) | `mail_drafts.status=unknown` |
+| `calendar_login` · `mail_login` | 동기화 로그인 실패, 실패 묶음마다 한 번(`src/connect/calendar.ts` · `mail.ts` `onFailure`) | 확인 | 효과 없음. 다시 성공하면 `recovered`로 저절로 닫힘 | `connections.login_*`, `inbox` |
+| `account_auth` | AI 계정 인증 실패(`src/core/routing.ts` `markAuthBlocked`) | 재로그인함 · 나중에 | 계정 막힘 상태를 풀어 기다리던 작업이 이어짐 | `account_states` |
+| `mail_letter` | 비서 우편함의 편지(`src/gateway/mailbox.ts`) | 답장(메모 필수) · 보관 · 그대로 | 답장을 보낼 편지로 / 처리됨 표시 | `mail_letters`, `mail_outbox` |
+| `mail_send` | 에이전트가 비서에게 쓰는 편지(`mailbox.ts` `requestMail`, 설정 `mailbox_send=ask`) | 보내기 · 보내지 않음 | `mail_outbox.status` approved/rejected | `mail_outbox` |
+| `mail_tampered` | 우편함 저장소에서 편지 밖 파일이 바뀜 | 확인했음 · 우편함 끄기 · 멈춘 채로 | 처리 다시 시작 / `mailbox_repo` 끔 | 설정, 이벤트 `mail.trusted` |
+
+주의: `applyInboxEffect`는 종류가 `mail_`로 시작하면 모두 우편함 처리기(`applyMailEffect`)로 보낸다(`src/core/effects.ts`). 그래서 메일 동기화의 `mail_login`도 그쪽으로 간다 — 거기서 아무것도 하지 않고 `false`를 돌려주고 작업에도 묶이지 않아 해는 없지만, 새 종류 이름을 `mail_`로 시작하면 우편함 처리기를 지난다는 점을 기억해야 한다.
+
+웹 확인함(`web/src/pages/Inbox.tsx`)은 선택지를 그대로 단추로 그리고 메모 칸을 둔다. 작업 · 대화 · 메일 화면도 같은 부품(`InboxActions`)으로 그 자리에서 답한다(7절). OS 알림(`src/core/osnotify.ts`)과 Discord는 사본이고, 정본은 확인함이다.
+
+<a id="flow-learning"></a>
+### 5.4 학습
+
+교훈(`lessons`)의 범위는 `global | profile | project | project_profile`, 종류는 `rule | fact | pitfall`, 상태는 `active | proposed(승인 대기) | retired(꺼짐)`(`src/core/tasks.ts`). 교훈은 지우지 않고 끈다. 바뀔 때마다 `lesson_changes`에 남는다(`add` · `status` · `edit` · `recur`).
+
+**1. 만들어지는 곳**
+
+| 길 | 함수 | 결과 |
+|---|---|---|
+| 큐 작업(바깥 CLI 작업자)의 리뷰 막는 결함 | `engine.ts` `stageReview` → `learnFromReview`(`src/core/learning.ts`) | ① 이번 실행에 실렸던 교훈과 비슷하면(겹침 ≥ 0.45) 그 교훈의 되풀이(새로 안 만듦) ② `condenseFinding`으로 경로 · 줄 번호를 걷어 앞 두 문장 · 200자로 줄이고, 남는 낱말이 3개 미만이면 만들지 않음(이벤트 `lesson.skipped`) ③ 비슷한 교훈(≥ 0.7, 꺼진 것 포함)이 있으면 되풀이로 셈(취소로 꺼진 것이면 되살림) ④ 아니면 `project_profile` · `pitfall` · `active`로 새로 만듦. 원문은 근거(작업 · 지적 ID)로만 연결(`lesson_origins`) |
+| native 대화 · native 큐 작업의 회고 | `loop.ts` `reflectSession` → `applyReflection` → `learnFromFailure` | 실패 신호(검증 실패 · 리뷰 막힘 · 사용자 교정 · 거부, 도구 오류 4번 이상 — `hasSignal`)가 있을 때만 돈다. 설정 `learning`이 `auto`면 `active`, `propose`면 `proposed`, `off`면 회고 안 함 |
+| 에이전트의 `remember` 도구 | `src/agent/harness-ops.ts` `rememberLesson` | `global`은 `proposed`, 그 밖은 프로젝트×프로필(없으면 프로필)에 `active` |
+| 사람 | `iris lesson add` · 웹 학습 화면 → `addLesson` | 기본 `global` · `active` |
+
+native 작업자는 리뷰 단계에서 새 교훈을 만들지 않고(`noteRecurrence`만), 작업이 끝난 뒤 회고에서 만든다(`engine.ts` 주석). CLI 대화(claude · codex · agy)는 회고를 돌리지 않는다.
+
+**2. 프롬프트에 실림**
+
+- native 대화 · 작업: `selectLessons`(규칙 → 함정 → 사실, 도움−해로움 큰 순, 6000자 예산)로 골라 시스템 프롬프트 "지침" 절에(`src/agent/system.ts` `buildSystem`). 예산을 넘친 것 중 요청과 관련 있는 것(≥ 0.34)은 턴마다 최대 4개를 요청 글에 붙인다(`turnHints`). 리뷰 세션에는 싣지 않는다.
+- CLI 대화: 첫 지시문(`cli-turn.ts` `preamble`)에 `selectLessons`.
+- 바깥 CLI 큐 작업자: `lessonsFor`가 켜진 교훈을 범위 순서로 **예산 없이 전부** 가져와 작업 지시문 "지침"에(`engine.ts` `stageWork` → `buildWorkPrompt`). 리뷰 지시문에는 싣지 않는다.
+
+**3. 쓰임 기록** — `lesson_uses`. 대화 · native 작업은 세션마다 한 번(`recordApplied`), 바깥 CLI 작업자는 작업자 실행마다(`recordTaskUses`, 실행이 시작될 때 `runAgent`의 `onStart`). 쓰임마다 `lessons.applied` +1.
+
+**4. 판정** — 쓰임 하나에 한 번(`judgeUse`).
+- 회고 모델이 `helped` · `hurt` · `no_effect`(· `confounded`)를 낸다(`reflectPrompt` → `parseReflection`).
+- 실렸던 교훈과 같은 실패가 또 나오면 자동으로 `no_effect` + `recurred` +1(`recur`: 대화 · native는 `noteRecurrence`, CLI 작업은 `noteTaskRecurrence`).
+- 바깥 CLI 작업이 반영되고 리뷰 1회차에 막는 결함 없이 통과했으면 실렸던 교훈에 `maybe_helped`(약한 신호, `judgeTaskEnd`).
+
+**5. 되돌리기 · 가드 후보**
+- `hurt`가 2번 이상이고 `helped`보다 많으면 확인함 `lesson_revert`(끄기 · 그대로). 자동으로 끄지 않는다.
+- 실린 채로 같은 실패가 2번 이상 되풀이되면 확인함 `lesson_guard`(가드로 올리기 · 그대로 · 끄기). "가드로 올리기"는 메모의 명령을 프로젝트 검증 명령(`projects.verify`)에 더해 다음부터 시스템이 직접 돌리게 한다(`src/core/effects.ts`).
+- 다시 켜기: `iris lesson restore`(또는 웹). 본문을 이전 판으로 되돌리는 함수는 없다 — `lesson_changes`의 before/after와 `lesson_uses.revision`만 남는다.
+
+**6. 취소된 작업의 교훈** — 작업이 `cancelled`가 되면 그 작업에서만 나온 교훈을 끈다(`transition` → `retireCancelledTaskLessons`). 대상: 작업에서 나온 교훈(`origin_task_id` 있음)이고, 나온 작업들(`origin_task_id` + `lesson_origins`)이 모두 취소됐고, 사람이 고치거나 직접 켠 적이 없는 것. 작업을 다시 돌리거나(`retryTask`) 다른 작업에서 같은 지적이 나오면 끄기 직전 상태(`active` 또는 `proposed`)로 되돌린다. 손으로: `iris lesson cleanup [--apply]`.
+
+`src/skills/guard.ts`는 이름만 비슷하고 학습과 무관하다(스킬 설치 전 정규식 검사).
+
+<a id="flow-connect"></a>
+### 5.5 연결 계정 · 캘린더 · 메일
+
+**1. 연결 계정**(`src/connect/accounts.ts`, 표 `connections`) — 저장만 하고 접속하지 않는다.
+- 미리 설정(`PRESETS`): `naver`(imap.naver.com:993 · smtp.naver.com:465 · caldav.calendar.naver.com:443, 코드 주석상 "미확인"), `gmail`(imap.gmail.com:993 · smtp.gmail.com:465 · CalDAV apidata.googleusercontent.com, CalDAV 경로는 "미확인", 캘린더는 OAuth만, 기본 로그인 방식 OAuth), `custom`(직접 입력), `fake`(가짜 서버, 기본 캘린더만).
+- 로그인 방식: `app_password` | `oauth`. 방식을 바꾸면 보관소 값을 지우고 `login_required`로.
+- 상태: `ok` | `login_required` | `disabled`. 보안 `none`은 루프백 주소에만.
+- 에이전트 쓰기 권한(`permissions` JSON, `DEFAULT_PERMISSIONS`): `event_create` · `event_update` = auto, `event_invite` · `event_delete` · `mail_send` · `mail_delete` = approve(이 넷은 auto로 둘 수 없음 — `NO_AUTO`), `mail_draft` = auto(auto 또는 deny만).
+- 비밀값 필드를 같이 보내면 거절한다(`noSecretFields`). 바깥에는 `has_secret`만 보인다.
+
+**2. 비밀값 보관소**(`src/connect/secrets.ts`)
+- 운영: macOS 키체인 일반 암호 항목. 서비스 이름 `iris.connect`, 계정 이름 = 항목 이름. 값은 `security -i`의 표준 입력으로 넣어 명령줄 인자에 나오지 않게 한다(`KeychainSecretStore`).
+- 항목 이름: `<연결 ID>`(앱 비밀번호, OAuth 계정이면 갱신 토큰), `oauth_client_google`(OAuth client secret). 이메일 주소를 이름에 넣지 않는다(`^[a-z0-9_]{1,64}$`만).
+- 시험: `IRIS_TEST=1`이면 메모리 보관소, `IRIS_SECRETS_FILE`도 있으면 평문 파일 보관소(`defaultSecretStore`).
+- OAuth: 접근 토큰은 프로세스 메모리에만(다른 Iris 프로세스에는 로컬 유닉스 소켓으로 건넨다), client ID와 갱신 세대 · 자리는 DB `meta`(`oauth_clients`, `oauth_gen:*`, `oauth_refresh:*`)(`src/connect/oauth.ts`).
+- 비밀값 넣기: CLI `iris connect secret <이름>`(화면에 보이지 않게 입력, 인자로 받지 않음 — `src/cli/connect.ts`), 웹 `PUT /api/connections/:id/secret`(읽는 API는 없다).
+
+**3. OAuth 로그인**(5b단계, Google만 — `src/connect/oauth.ts`)
+1. `startLogin`: OAuth 계정 · client ID/secret 확인 → state · PKCE(S256) → `127.0.0.1` 빈 포트에 루프백 수신기 → 범위 `openid email` + (캘린더) `…/auth/calendar` + (메일) `https://mail.google.com/` → 기본 10분 제한.
+2. 돌아옴: 같은 컴퓨터 브라우저면 루프백 수신기가, 다른 컴퓨터면 주소창 주소를 붙여 넣는다(`pasteLogin`).
+3. `receive`: 코드를 토큰으로, 갱신 토큰이 없으면 실패, 로그인한 주소가 아이디와 다르면 확인(`confirmLogin`).
+4. `save`: 갱신 토큰을 보관소에, 접근 토큰을 메모리에, 상태 `ok`.
+5. 갱신: 만료 60초 전 · 401 때 한 번, 프로세스 사이에는 DB 자리로 합친다. 로그아웃(`logoutConnection`)은 보관소를 지우고 공급자에 폐기 요청.
+- 부르는 곳: `iris connect oauth-client google` · `login` · `logout`, API `/api/oauth-clients`, `/api/connections/:id/oauth/login|logout`, `/api/oauth-logins/:id[/paste|/confirm]`.
+- 코드 주석상 미확인: 범위 값 · `access_type`/`prompt` 관행 · Gmail CalDAV 경로. **실제 Google 계정으로 확인한 기록 없음.** "로그인 단추로 계정 추가"는 **진행 중**(`docs/tasks/plan-login.md`).
+
+**4. 어댑터**
+
+| 쪽 | 파일 | 라이브러리 | 인증 | 언제 쓰나 |
+|---|---|---|---|---|
+| 캘린더 | `caldav.ts`(규격 `adapter.ts`) | tsdav | Basic(앱 비밀번호) 또는 Bearer(OAuth) | `isCalDavConnection`: fake가 아니고 캘린더 켬 · CalDAV 주소 있음 |
+| 메일 읽기 | `imap.ts`(규격 `mail-adapter.ts`) | imapflow | 비밀번호 또는 XOAUTH2. 늘 읽기 전용(EXAMINE · BODY.PEEK) | `isImapConnection` |
+| 메일 보내기 | `smtp.ts` | nodemailer | 비밀번호 또는 OAuth2 | `smtpSender` |
+| 가짜 | `fake.ts` · `fake-imap.ts` | 없음 | — | 미리 설정 `fake`(환경 변수가 아니라 미리 설정으로 고른다). 상태 파일 `<데이터 홈>/fake-calendar/`, `fake-mail/`. 예시 채우기: 숨은 명령 `iris calendar fake-seed` · `iris mail fake-seed` |
+
+**5. 동기화**
+- `iris serve`가 거는 주기 루프(`src/cli/main.ts` `serveCmd`): 캘린더 `startCalendarSync`(`calendar.ts`, 30초마다 깨어 설정 `calendar_sync_min`(기본 10분)이 지난 계정만 `syncDue`), 메일 `startMailSync`(`mail.ts`, 같은 방식, `mail_sync_min` 기본 10분, 처음에는 `mail_recent_days` 30일 · `mail_recent_count` 500통), 승인된 일정 쓰기 실행 `startCalendarWrites`(15초), 승인된 메일 보내기 `startMailSends`(15초).
+- 손으로: `iris calendar sync` · `iris mail sync` · `iris mail older`, API `POST /api/calendars/sync` · `/api/mail/sync` · `/api/mail/older`.
+- 실패: 인증 실패면 `login_required` + 확인함 `calendar_login`/`mail_login`(실패 묶음마다 한 번), 일시 오류면 간격을 두 배씩(상한 4시간 또는 간격), 그 밖은 기록만. 비밀값을 새로 넣거나 다시 로그인하면 곧 다시 시도.
+- 이벤트: `calendar.synced` · `calendar.sync_failed` · `calendar.login_required` · `calendar.login_ok`, `mail.synced` · `mail.sync_failed` · `mail.login_required` · `mail.login_ok`.
+- 메일 사본의 읽음 · 별표는 서버 표시를 옮겨 적은 것이고 Iris는 서버에 쓰지 않는다(마이그레이션 16 주석).
+
+**6. 에이전트 도구와 승인 규칙**
+- 도구(`src/agent/harness-tools.ts`): `calendar`(읽기), `calendar_write`, `email`(찾기 · 읽기 · 대화 묶음), `email_draft`, `email_send`, `user_todo`. native 루프와 CLI 도구 서버(`src/agent/cli-approve.ts` `IRIS_CLI_TOOLS`, 이름 `mcp__iris__<도구>`)가 같은 함수를 쓴다.
+- **내 일정만 자동**: `calendarWriteRule`(`src/connect/agent-calendar.ts`) — 꺼진 계정 · 로그인 필요 · 읽기 전용 캘린더 · 주최자가 내가 아닌 일정은 거부, 참석자 없는 내 일정의 만들기 · 고치기는 자동, 참석자가 있으면(초대) 승인, 지우기는 승인. 실행 직전에 규칙과 판 표식(etag)을 다시 본다(서버가 412면 "그 사이 바뀜", 덮어쓰지 않음). 참석자 넣기는 에이전트 길에서만 열려 있고 화면 · API에서는 막힌다(`calendar-write.ts`).
+- **메일 보내기는 승인**: `agentMailLevel`(`src/connect/mail-drafts.ts`) — `mail_send`는 deny가 아니면 늘 approve. 초안 쓰기는 승인 없이(설정이 deny면 금지). 에이전트는 자기가 쓴 초안만 고치고 버린다.
+- **메일을 읽은 실행은 초안까지만**: 메일 본문을 읽으면 세션 상태에 표시(`markMailRead`, `src/connect/agent-mail.ts`). 그 뒤로 `email_send`(와 아직 없는 `email_delete`)는 네 곳에서 막힌다 — native 도구 목록에서 뺌(`loop.ts`), 같은 요청 도중 읽었으면 호출 거절(`loop.ts`), CLI 도구 서버의 목록에서 뺌(`cli-approve.ts`), `emailSend` 자신이 `mail_read` 오류(403).
+- 메일 · 일정 내용은 자료로 감싼다: `<untrusted_mail_data …>`(`wrapMailData`, 16,000자 상한을 봉투 안에서 지킴, 지시 무시 문구 `MAIL_DATA_NOTE`), `<untrusted_calendar_data>`(`wrapCalendarData`).
+- 지켜보지 않는 실행은 승인을 기다리지 않고 "승인 대기로 남김"을 돌려준다. 대화를 멈추면 대기 요청을 취소한다.
+- 할 일 등록 · 고치기는 자동(`user_todo` → `src/core/todos.ts`). 메일에서 할 일 만들기(`todoFromMail`)는 사람용(CLI · API)이고 에이전트 도구가 아니다.
+
+---
+
+<a id="safety"></a>
+## 6. 안전 장치
+
+> 코드 주석 그대로: "앱 수준 경계다: 실수를 막는 장치이지, 악의적 우회를 막는 OS 격리가 아니다."(`src/engine/guard.ts` 머리) · "이것은 앱 수준 경계일 뿐 보안 격리는 아니다."(`src/core/util.ts` `resolveHome`)
+
+### 작업자 실행 환경 (`src/engine/guard.ts`)
+
+큐 작업의 작업자 · 리뷰어 실행과 검증 명령(기준 브랜치 검증 포함)은 `workerEnv()`가 만든 환경으로 돈다(`engine.ts` `runAgent` · `stageVerify` · `baseline`). 엔진이 시작될 때 `ensureShims()`가 `<데이터 홈>/shims/`에 대리 스크립트 셋을 쓴다.
+
+| 대리 스크립트 | 막는 것 | 지나가게 하는 것 | 이유 |
+|---|---|---|---|
+| `gh` | `pr create/merge/close/reopen/review/comment`, `repo create/delete/fork/edit`, `release create/delete/upload`, `issue create/close/comment`, `gist create`, `workflow run`, `api …` (종료 코드 97) | 그 밖의 하위 명령은 진짜 `gh`로 | 외부에 글을 쓰는 공개 동작은 사용자가 직접 한다 |
+| `git` | 전역 옵션(`-C` · `-c` 등)을 건너뛴 첫 하위 명령이 `push` · `send-pack`이면 막음 | 나머지 전부 | 반영은 시스템이 검증 뒤에 하고 원격 공개는 사용자가 한다 |
+| `security` | `find-internet-password`, `dump-keychain`, 대화형(`-i` · `-p`가 든 옵션), 서비스 이름(`-s`)이 없거나 하나라도 "Claude Code"로 시작하지 않는 `find-generic-password` | 서비스 이름이 모두 "Claude Code…"인 `find-generic-password`, 그 밖의 하위 명령 | 연결 계정의 비밀값이 키체인(`iris.connect`)에 있다. Claude Code CLI는 자기 로그인을 `security find-generic-password … -s "Claude Code-…"`로 읽으므로 그것만 연다(2026-12-03 실측 — 주석, `docs/planner-review.md` 드러난 문제 11) |
+
+`workerEnv()`가 하는 일:
+- `IRIS_`로 시작하는 환경 변수와 `GIT_CONFIG_`로 시작하는 것을 **넘기지 않는다**(운영 홈 경로 · 토큰이 작업자에게 가지 않게).
+- `PATH` 맨 앞에 `<데이터 홈>/shims`.
+- `GIT_TERMINAL_PROMPT=0`.
+- **push 주소 덮기**: 저장소의 모든 원격(없으면 `origin`)에 대해 `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_i=remote.<이름>.pushurl`/`GIT_CONFIG_VALUE_i=disabled://iris-blocks-push`를 넣는다. 저장소 설정 파일은 건드리지 않는다. 대리 스크립트를 피해 진짜 git을 경로로 불러도 push 주소가 막혀 있다(`test/core.test.ts`).
+
+겹쳐 둔 장치: Claude Code 작업자에게는 `--disallowedTools 'Bash(git push:*)' 'Bash(gh pr create:*)' …`도 준다(`src/engine/runners/claude.ts`). 작업자 기본 도구는 `--permission-mode acceptEdits` + `--allowedTools Bash Read Edit Write Glob Grep`(프로필 `runner_args`로 바꿀 수 있다).
+
+숨길 경로(`projects.hide_paths`)가 있으면 CLI 작업자 · 리뷰어를 macOS `sandbox-exec` 안에서 돌린다 — 숨긴 경로 · 데이터 홈 · 지난 대화 기록의 읽기 · 목록 · 쓰기를 막고 네트워크는 막지 않는다. native 실행기는 넣을 수 없어 실패로 끝낸다(`src/engine/sandbox.ts`, `engine.ts` `runAgent`).
+
+### 에이전트 도구 쪽 판정
+
+`decide()`(`src/agent/permissions.ts`)가 native 루프와 CLI 도구 서버 양쪽의 판정을 한다. 승인 방식과 상관없이:
+- 하네스 데이터 홈을 건드리면 거부.
+- 키체인을 읽는 셸 명령(`security find-generic-password` 등, `/usr/bin/security`를 경로로 부르는 모양까지)은 거부 — `keychainRead`(`src/agent/tools.ts`). 대리 스크립트를 피해 가는 모양을 여기서 막는다(`guard.ts` 주석).
+- 작업 폴더 밖 읽기는 묻기, plan이 아닌 방식에서 작업 폴더 밖 쓰기는 묻기, 보호 경로(git 내부 · 셸/도구 설정 · 자격 파일)는 묻기.
+- 지켜보지 않는 실행에서는 묻기 → 거부. 한 요청에서 연속 3번 또는 합계 20번 거부되면 더 묻지 않고 막는다(`noteDecision`).
+- 다른 에이전트 · 우편함에서 온 턴은 `auto`를 `edit`으로 낮춘다(`effectiveMode`).
+- 셸 명령의 동작 종류는 정규식 분류(`classifyCommand`)라 교묘한 명령은 "일반 실행"으로 분류될 수 있다(`README.md` "알려진 한계"). 사용자가 붙인 MCP 서버 도구의 종류는 서버가 스스로 적은 표시(`destructiveHint` · `readOnlyHint`)로 정한다(`src/agent/mcp.ts` `mcpKind`).
+- 메일을 읽은 실행의 보내기 금지와 일정 쓰기 규칙은 5.5절.
+
+### 비밀값이 가지 않는 곳
+
+- DB에 비밀값 열이 없다: `connections`(마이그레이션 11 주석: "열도 없다"), `accounts`는 키가 든 **환경 변수 이름**(`key_env`)만, `mcp_servers`는 넘길 환경 변수 **이름**만(`src/core/db.ts`).
+- AI 계정(Claude Code · Codex · agy)의 로그인 토큰은 각 CLI가 관리하고 Iris는 읽지도 저장하지도 않는다(`src/engine/runners/claude.ts` · `src/agent/cli-turn.ts` 머리 주석).
+- 연결 계정 비밀값은 보관소에만(5.5). 웹은 비밀값을 가려진 칸으로 받아 넣기 API로만 보내고 다시 보여 주지 않는다(`web/src/pages/Connections.tsx` 머리 주석).
+- launchd 설정 파일에 토큰을 적지 않는다(`src/cli/more.ts` `servicePlist`).
+- 프로젝트 웹훅 주소는 목록에서 가려 보인다(`src/core/config.ts` `inflateProject` mask).
+
+### 서버 접근
+
+- 기본 주소는 `127.0.0.1`(루프백), 포트 4747(`serveCmd`, `createApp`). 루프백 = `127.0.0.1` · `localhost` · `::1`(`isLoopback`).
+- 토큰 = `--token` → `IRIS_TOKEN` → (루프백이 아닐 때만) `<데이터 홈>/access-token` 파일 첫 줄(`fileToken`). **루프백이 아닌 주소인데 토큰이 없으면 서버가 뜨지 않는다**(`token_required`).
+- 토큰을 받는 법: `Authorization: Bearer <토큰>` 헤더 또는 `iris_token` 쿠키(`POST /api/login`이 구워 줌, HttpOnly · SameSite=Strict · 30일). 주소의 쿼리로는 받지 않는다. 비교는 `timingSafeEqual`(`authorized`).
+- 인증 없이 열리는 것: `POST /api/login`과 `/api/` 밖의 정적 파일. 그 밖의 `/api/*`(SSE 포함)는 모두 인증.
+- DNS 리바인딩 막기: 루프백으로 열었으면 `Host` 머리도 루프백이어야 한다(`hostAllowed`, 403 `bad_host`). 다른 사이트 막기: `Origin`이 있으면 `Host`와 같아야 한다(403 `cross_site`), GET · DELETE가 아닌 요청은 `application/json`이어야 한다(415). CORS 머리는 보내지 않는다.
+- 본문 상한 2MB(메시지 보내기만 30MB). 사용자 파일은 CSP `sandbox allow-scripts`를 붙여 보내고 모르는 확장자는 404(`sendFile`).
+- 운영 서버가 모든 주소에서 받는다는 것은 운영자가 알려 준 사실이다 — 그렇다면 위 규칙상 토큰(파일)이 반드시 있어야 뜬다.
+
+---
+
+<a id="server-api-web"></a>
+## 7. 서버 · API · 화면
+
+### `iris serve`가 띄우는 것 (`src/cli/main.ts` `serveCmd`)
+
+| 것 | 함수 | 간격 · 비고 |
+|---|---|---|
+| PATH 맨 앞에 지금 node의 폴더 | `serveCmd` 첫 줄 | 검증 명령의 `npm` · `node`가 서버와 같은 node를 쓰게 |
+| HTTP 서버(JSON API · SSE · `web/dist` 정적 파일) | `createApp`(`src/server/server.ts`), `app.listen()` | 4747 |
+| 엔진(큐 작업 + 대화 턴 + 예약 실행) | `new Engine(db).start()` | 1초 틱. `--no-engine`이면 끔 |
+| Discord | `createDiscordBridge` | 설정이 있을 때만 |
+| OS 알림 | `startOsNotifier` | 1.5초, 설정 `os_notify` |
+| 비서 우편함 | `startMailbox` | 1분 |
+| 캘린더 · 메일 동기화 | `startCalendarSync` · `startMailSync` | 30초마다 깨어 설정 간격(기본 10분) |
+| 승인된 일정 쓰기 · 메일 보내기 실행 | `startCalendarWrites` · `startMailSends` | 15초 |
+| 종료 | SIGINT · SIGTERM → 루프 정지 → Discord → 엔진 → MCP → 서버 → DB 닫고 `exit(0)` | |
+
+### API (`src/server/server.ts` `createApp`의 `route(…)` 표)
+
+| 묶음 | 경로 | 하는 일 | 처리 함수 |
+|---|---|---|---|
+| 인증 · 상태 | `POST /api/login` | 토큰 확인 → 쿠키 | `createApp` 안(라우트 표 밖) |
+| | `GET /api/state` | 버전 · 홈 · 엔진 · 설정 · 요약 · 마지막 이벤트 · 인증 여부 | `appVersion` · `engineStatus` · `getSettings` · `summary` |
+| | `PATCH /api/settings` | 설정 바꾸기 | `updateSettings` |
+| 실시간(SSE) | `GET /api/stream` | `events`를 0.7초마다 읽어 흘림(`Last-Event-ID` · `?after=`), 실행 진행 `run.progress` | `stream` |
+| | `GET /api/sessions/:id/stream` | 대화 하나의 실시간 조각 | `sessionStream` |
+| | `GET /api/board/stream?ids=` | 여러 대화를 한 연결로 | `boardStream` |
+| | `GET /api/events` | 이벤트 목록 | `listEvents` |
+| AI 계정 | `GET/POST /api/accounts`, `PATCH/DELETE /api/accounts/:id`, `POST /api/accounts/:id/clear`, `GET /api/accounts/usage` | 목록 · 추가 · 고치기 · 삭제 · 막힘 풀기 · 사용량 | `config.ts` `listAccounts` 등, `usage.ts` `accountUsage` |
+| 프로필 · 프로젝트 | `GET/POST /api/profiles`, `PATCH/DELETE /api/profiles/:id`, 같은 모양의 `/api/projects` | 구성 | `config.ts` |
+| 작업 | `GET/POST /api/tasks`, `GET /api/tasks/:id`, `POST /api/tasks/:id/cancel` · `retry` · `comments`, `GET /api/tasks/:id/diff` | 큐 작업 | `tasks.ts` `listTasks` · `createTask` · `taskDetail` · `cancelTask` · `retryTask` · `addComment`, `git.ts` |
+| | `GET /api/runs/:id/log`(`?raw`), `GET /api/evidence/:id/output` | 실행 로그 · 증거 출력 | `readableLog` |
+| 확인함 | `GET /api/inbox`, `POST /api/inbox/:id/resolve` | 목록 · 답 | `listInbox` · `resolveInbox` |
+| 학습 | `GET/POST /api/lessons`, `GET/PATCH/DELETE /api/lessons/:id` | 교훈 · 이력 · 상태/본문 | `tasks.ts`, `learning.ts` `lessonHistory` |
+| 예약 실행 · 기록 | `GET/POST /api/schedules`, `PATCH/DELETE /api/schedules/:id`, `GET /api/journal`, `GET /api/usage` | | `schedules.ts`, `usage.ts` `usageReport` |
+| 할 일 | `GET/POST /api/todos`, `GET/PATCH /api/todos/:id`, `POST /api/todos/:id/status` | | `todos.ts` |
+| 대화 | `GET/POST /api/sessions`, `GET/PATCH/DELETE /api/sessions/:id`, `POST /api/sessions/:id/messages` · `stop` · `uploads`, `GET /api/sessions/:id/attachments/:file` · `files/*`, `GET /api/board` | 세션 · 턴 넣기 · 멈춤 · 파일 | `sessions.ts` `createSession` · `enqueueTurn` · `cancelTurns` · `patchSession` · `boardPanes`, `attachments.ts` |
+| 스킬 | `GET /api/skills`, `GET /api/skills/audit` · `search`, `POST /api/skills/inspect` · `install` · `update`, `GET/DELETE /api/skills/:name` | | `agent/skills.ts`, `skills/hub.ts` |
+| 외부 도구 · 미디어 | `GET/POST /api/mcp`, `PATCH/DELETE /api/mcp/:id`, `POST /api/mcp/:id/test`, `GET /api/media`, `POST /api/media/unlock` | | `agent/mcp.ts`, `agent/media.ts` |
+| Discord · 우편함 | `GET/PATCH /api/discord`, `GET /api/mailbox`, `GET /api/mailbox/letter`, `POST /api/mailbox/setup` · `off` · `pull` · `trust` · `send` · `ack` · `forward` · `outbox/:id/retry` | | `gateway/discord.ts`, `gateway/mailbox.ts` |
+| 연결 계정 · OAuth | `GET/POST /api/connections`, `GET/PATCH/DELETE /api/connections/:id`, `PUT/DELETE /api/connections/:id/secret`, `POST /api/connections/:id/test` · `test-mail`, `GET /api/connection-presets`, `GET /api/oauth-clients`, `PUT/DELETE /api/oauth-clients/:provider`, `POST /api/connections/:id/oauth/login` · `logout`, `GET/DELETE /api/oauth-logins/:id`, `POST /api/oauth-logins/:id/paste` · `confirm` | | `connect/accounts.ts`, `calendar.ts` `testCalendarConnection`, `mail.ts` `testMailConnection`, `oauth.ts` |
+| 캘린더 | `GET /api/calendars`, `PATCH /api/calendars/:id`, `POST /api/calendars/sync`, `GET/POST /api/calendar-events`, `PATCH/DELETE /api/calendar-events/:id` | 목록 · 켜고 끔 · 동기화 · 회차 조회 · 내 일정 쓰기 | `calendar.ts` `listOccurrences` 등, `calendar-write.ts` |
+| 메일 | `GET /api/mail`, `GET /api/mail/threads`, `GET /api/mail-folders`, `POST /api/mail/sync` · `older`, `GET /api/mail/:id`, `POST /api/mail/:id/todo`, `GET /api/mail/:id/attachments/:part`, `GET/POST /api/mail/drafts`, `GET/PATCH /api/mail/drafts/:id`, `POST /api/mail/drafts/:id/discard` · `copy` · `send`(`revision`이 다르면 409) | | `mail.ts`, `mail-drafts.ts` |
+
+서버에는 있지만 웹이 부르지 않는 경로: `GET /api/board`, `DELETE /api/sessions/:id`, `PATCH /api/sessions/:id`의 제목, `GET /api/skills/audit`, `POST /api/skills/update`, `GET /api/todos/:id`, `GET /api/connections/:id`, `DELETE /api/connections/:id/secret`(웹 검색 결과).
+
+### 화면 (`web/src/App.tsx` 메뉴, 해시 경로)
+
+메뉴: **운영**(대화 · 할 일 · 일정 · 메일 · 작업 · 확인함) · **구성**(프로젝트 · 프로필 · 연결 계정 · AI 계정 · 스킬 · 외부 도구 · 학습 · 예약 실행 · Discord · 비서 우편함) · **기록**(기능 사용 · 활동 기록 · 시스템). 첫 화면은 대화, `#/board`는 메뉴에 없다. 모든 화면이 `GET /api/state`와 `/api/stream`을 쓴다.
+
+| 화면 | 파일 | 쓰는 API |
+|---|---|---|
+| `#/chat`, `#/chat/<세션>` | `pages/Chat.tsx` | `/api/sessions`(목록 · 만들기 · 상세 · stream · messages · uploads · stop · PATCH), `/api/projects`, `/api/profiles`, 확인함 답 |
+| `#/board/<id>,<id>` | `pages/Board.tsx` | `/api/sessions/:id`, `/api/board/stream`, messages · stop |
+| `#/todos` | `pages/Todos.tsx` | `/api/todos`(목록 · 추가 · PATCH · status) |
+| `#/calendar[/<보기>/<날짜>]` | `pages/Calendar.tsx` | `/api/calendar-events`, `/api/calendars`(목록 · PATCH · sync), `/api/connections`, `/api/todos` |
+| `#/mail` | `pages/Mail.tsx` | `/api/mail`(목록 · 묶음 · 열기 · todo · 첨부 · sync · older), `/api/mail-folders`, `/api/mail/drafts`(전부), `/api/connections`, `/api/inbox` |
+| `#/tasks`, `#/tasks/<id>` | `pages/Tasks.tsx` | `/api/tasks`(전부), `/api/runs/:id/log`, `/api/evidence/:id/output`, `/api/projects`, `/api/profiles` |
+| `#/inbox` | `pages/Inbox.tsx` | `/api/inbox`, `/api/inbox/:id/resolve` |
+| `#/projects` | `pages/Projects.tsx` | `/api/projects`, `/api/profiles` |
+| `#/profiles` | `pages/Profiles.tsx` | `/api/profiles`, `/api/accounts` |
+| `#/connections` | `pages/Connections.tsx` | `/api/connections`(전부 · secret · test · test-mail · oauth), `/api/connection-presets`, `/api/oauth-clients`, `/api/oauth-logins` |
+| `#/accounts` | `pages/Accounts.tsx` | `/api/accounts`, `/api/accounts/usage`, clear |
+| `#/skills` · `#/mcp` · `#/usage` · `#/discord` | `pages/Harness.tsx`(`SkillsPage` · `McpPage` · `UsagePage` · `DiscordPage`) | `/api/skills/*` · `/api/mcp/*` · `/api/usage` · `/api/journal` · `/api/discord` |
+| `#/lessons` · `#/schedules` · `#/events` · `#/system` | `pages/Others.tsx`(`LessonsPage` · `SchedulesPage` · `EventsPage` · `SystemPage`) | `/api/lessons/*` · `/api/schedules/*` · `/api/events` · `/api/media` · `/api/settings` |
+| `#/mailbox` | `pages/Mailbox.tsx` | `/api/mailbox/*`, `/api/sessions`, `/api/settings` |
+
+모르는 해시는 빈 본문이 된다(대체 화면 없음). 401이 오면 `Login` 화면으로 바뀐다(`api.ts` `authStore`).
+
+---
+
+<a id="commands"></a>
+## 8. 명령 지도
+
+디스패처는 `src/cli/main.ts` `main()`. 도움말은 고정 글 하나(`main.ts`의 도움말 문자열)라 `iris help` · `-h` · `iris <명령> --help`가 모두 같은 전체 도움말을 낸다. 복수형(`tasks` · `profiles` 등)은 단수형과 같고, `email`은 `mail`과 같다. 모든 명령에 `--json` · `--home`. 기본 홈에 `iris.db`가 없으면 `init` · `serve` 말고는 안내만 하고 끝난다.
+
+| 묶음 | 명령 | 하는 일 | 구현 |
+|---|---|---|---|
+| 시작 | `iris init` · `iris demo` · `iris version` | 데이터 홈 만들고 안내 / 임시 저장소 · 가짜 작업자로 전체 흐름 시연 / 버전 | `main.ts` `initCmd` · `demoCmd` |
+| 작업 큐 | `iris task list · add · show · diff · logs [-f] [--raw] · say · cancel · retry · advice [done\|drop\|open]` | 큐 작업, 리뷰 권고 처리 표시 | `main.ts` `taskCmd` |
+| | `iris schedule list · add · on · off · rm` | 예약 실행(cron) | `main.ts` `scheduleCmd` |
+| | `iris events [--task] [-f]` | 이벤트 | `main.ts` `eventsCmd` |
+| 확인함 | `iris inbox [list] [--all] · show · resolve <id> <선택지> [--note]` | 확인함. 일정 쓰기 · 메일 보내기를 승인하면 그 프로세스가 바로 실행 | `main.ts` `inboxCmd` |
+| 대화 | `iris chat [--project] [--profile] [--mode] [--resume <id>] [--image/--file] ["메시지"]` | 터미널 대화. 안에서 `/mode` · `/file` · `/compact` · `/exit` | `chat.ts` `chatCmd` |
+| | `iris session list · show · stop · rm` | 세션 | `main.ts` `sessionCmd` |
+| 구성 | `iris account list · add · rename · set · rm · clear · usage` | AI 계정, 막힘 풀기, 사용량 | `main.ts` `accountCmd` · `accountUsageCmd` |
+| | `iris profile list · add · set · rm` | 프로필 | `main.ts` `profileCmd` |
+| | `iris project list · add · set · rm` | 프로젝트 | `main.ts` `projectCmd` |
+| | `iris settings [--max-parallel …]` | 전역 설정 | `main.ts` `main()` 안 |
+| 학습 · 기능 | `iris lesson list · add · show · approve · retire · restore · rm · cleanup [--apply]` | 교훈 | `extra.ts` `lessonCmd` |
+| | `iris usage` | 하네스 기능 사용 집계 | `extra.ts` `usageCmd` |
+| | `iris skill list · show · audit · search · inspect · install · update · rm` | 스킬 · 마켓 | `extra.ts` `skillCmd` |
+| | `iris mcp list · add · test · on · off · rm` | 외부 도구 서버 | `more.ts` `mcpCmd` |
+| 연결 · 캘린더 · 메일 | `iris connect list · add · show · set · rm · test · secret [--clear]` | 연결 계정. 비밀값은 인자로 받지 않음 | `connect.ts` `connectCmd` |
+| | `iris connect oauth-client google [--client-id] \| --show \| --clear` · `login <이름> [--timeout]` · `logout <이름>` | OAuth | `connect.ts` `oauthClientCmd` · `loginCmd` |
+| | `iris calendar list · show · hide · sync · events · default · agent-writes` (+ 숨은 `fake-seed`) | 캘린더 | `calendar.ts` `calendarCmd` |
+| | `iris mail list · show · sync · older · folders · todo · draft · drafts · send [--yes] · discard · copy` (+ 숨은 `fake-seed`) | 메일 | `mail.ts` `mailCmd` |
+| 할 일 | `iris todo list · add · show · edit · done · reopen · drop` | 할 일 | `todo.ts` `todoCmd` |
+| 우편함 · Discord | `iris mailbox [status] · setup · set · off · pull · trust · show · send · ack · forward` | 비서 우편함 | `more.ts` `mailboxCmd` |
+| | `iris discord status · setup · on · off · bind · unbind · dm` | Discord | `extra.ts` `discordCmd` |
+| 서버 · 점검 | `iris serve [--port] [--host] [--token] [--no-engine]` | 서버 + 엔진 + 루프들 | `main.ts` `serveCmd` |
+| | `iris status` · `iris doctor` | 상태 · 점검(9절) | `main.ts` `statusCmd` · `doctorCmd` |
+| | `iris service [status] · install [--port] [--host] · uninstall · print` | launchd 자동 시작 | `more.ts` `serviceCmd` · `servicePlist` |
+| 내부 | `iris mcp-approve --session <id> [--tools-only]` | CLI 대화가 띄우는 Iris 도구 서버(사람이 직접 쓰지 않음) | `main.ts` → `cli-approve.ts` `serveApprove` |
+
+도움말과 코드가 다른 곳은 13절.
+
+---
+
+<a id="operations"></a>
+## 9. 운영
+
+### 운영자가 알려 준 사실 (코드로 확인할 수 없다)
+
+- 저장소 `/Users/othels/github/iris`. 원격 저장소 없음.
+- 서버는 macOS launchd로 자동 시작한다: 이름 `dev.iris.serve`, 설정 파일 `~/Library/LaunchAgents/dev.iris.serve.plist`, 포트 4747, 모든 주소에서 받음(같은 공유기 · Tailscale로 접속).
+- 다시 시작: `launchctl kickstart -k gui/$(id -u)/dev.iris.serve`. 로그: `~/.iris/logs/serve.log`.
+- Iris 전용 Node가 `~/.iris/node`(v22). `iris` 명령(`~/.local/bin/iris`)은 그 Node로 `bin/iris.mjs`를 부르는 감싸개. 이 컴퓨터의 기본 `node`는 Hermes의 것이라 쓰지 않는다.
+- 접근 토큰은 `~/.iris/access-token` 파일에서 읽는다(값은 여기 적지 않는다).
+- 큐 프로젝트 둘이 같은 저장소를 가리킨다: `planner`(검토자 agy) · `planner-cx`(검토자 Codex). 둘 다 기준 브랜치 `planner-next`, 자동 반영, 작업자 Claude Code(Opus 5.5), 검증 명령은 의존 폴더 연결 뒤 `npm run typecheck` · `npm test` · `npm run build:web`.
+- 의존 패키지 폴더(`node_modules`, `web/node_modules`)는 원본 저장소 것을 작업 폴더에서 연결해 같이 쓴다.
+- 외부 로그인: Claude Code · Codex · Antigravity(agy) CLI는 각자의 구독 로그인을 쓴다. Iris는 그 토큰을 저장하지 않는다. Discord는 아직 실제로 연결하지 않았다. 캘린더 · 메일은 가짜 서버로만 시험했고 실제 계정은 아직 붙이지 않았다.
+- 참고만 하는 저장소(읽기 전용, 고치지 않는다): `~/github/jang-teamjang`(이전 시스템의 요구사항 원문).
+
+### 코드에서 확인되는 부분
+
+- **서비스 설치 명령** `iris service install [--port N] [--host H]`(`src/cli/more.ts` `serviceCmd` · `servicePlist`): 이름 `dev.iris.serve`, 파일 `~/Library/LaunchAgents/dev.iris.serve.plist`(`IRIS_LAUNCH_AGENTS`로 바꿀 수 있음). 실행 내용은 `/bin/zsh -lc "exec '<install을 실행한 node 절대 경로>' '<저장소>/bin/iris.mjs' serve --home '<데이터 홈>' [--port] [--host]"` — 그래서 **install을 어느 node로 실행했는지가 서버의 node가 된다**. `RunAtLoad` 켬, `KeepAlive`는 `SuccessfulExit=false`(비정상 종료일 때만 다시 띄움 — 서버가 SIGTERM으로 정상 종료하면 `exit(0)`이라 저절로 다시 뜨지 않는다), `ThrottleInterval` 10, 출력 · 오류 모두 `<데이터 홈>/logs/serve.log`. 등록은 `launchctl bootout` 뒤 `bootstrap gui/<uid>`. `iris service print`는 내용만 보인다. 토큰은 설정 파일에 넣지 않는다.
+- 로그인 셸(`zsh -l`)로 띄우므로 `~/.zprofile` · `~/.zshenv`의 환경 변수를 읽고 `~/.zshrc`는 읽지 않는다(`servicePlist` 주석, install 안내 문구).
+- **토큰 파일 읽기**: 루프백이 아닌 주소로 열 때 `--token` · `IRIS_TOKEN`이 없으면 `<데이터 홈>/access-token`의 첫 줄(`src/server/server.ts` `fileToken`, `serveCmd`). 이 파일을 만드는 코드는 없다 — install은 없을 때 "권한 600으로 한 줄 적어 두라"고 경고만 한다(`::1`은 이 경고 검사에서 루프백으로 치지 않는다).
+- **서버가 자기 node 폴더를 PATH 앞에 둔다**: `serveCmd` 첫 부분(`dirname(process.execPath)`를 PATH 맨 앞으로). 검증 명령의 `npm` · `node`가 서버와 같은 node를 쓰게 하려는 것(`docs/planner-review.md` 드러난 문제 12).
+- 서버 주소의 기본값은 `127.0.0.1`이다. 운영자가 말한 "모든 주소에서 받음"은 설치 때 `--host`를 준 결과일 것으로 보이나, 운영 설정 파일을 읽지 않았으므로 **확인 못 함**.
+
+### 순서: 다시 시작 · 로그 · 상태 점검
+
+1. 코드를 반영한 뒤에는 서버를 다시 켜야 새 코드가 돈다(엔진도 서버 프로세스 안에 있다 — `serveCmd`가 `new Engine(db).start()`). `docs/planner-plan.md` 6절도 같은 말.
+2. 다시 시작: `launchctl kickstart -k gui/$(id -u)/dev.iris.serve`(운영자가 알려 줌). 끌 때 서버는 SIGTERM을 받아 동기화 · 엔진을 멈추고 끈다(`serveCmd` `shutdown`). 실행 중이던 단계는 다음 시작 때 같은 단계부터 이어진다(`Engine.recover`).
+3. 로그 보기: `tail -f ~/.iris/logs/serve.log`(경로는 `servicePlist`의 `StandardOutPath`와 같다). 작업별 로그: `iris task logs <작업 ID> [-f] [--raw]`. 이벤트: `iris events -f`.
+4. 상태: `iris status` — 버전 · 데이터 홈 · 엔진 실행 여부(pid · 버전 · 동시 수) · 작업 상태별 수 · 확인함 대기 · 막힌 계정(`statusCmd`). `iris service status` — launchd 등록 · pid.
+5. 점검: `iris doctor` — Node 22.18 이상, git, 프로필이 쓰는 CLI(claude · codex · agy)가 있는지, 엔진, 프로젝트마다 폴더 · 검증 명령 · 기본 작업자, 웹 빌드(`web/dist/index.html`)(`doctorCmd`).
+6. 엔진 · 작업자 환경을 바꾸는 변경은 반영 전에 실제 CLI 작업 한 건을 새 코드로 돌려 본다 — 가짜 작업자 테스트로는 못 잡은 회귀가 있었다(`docs/planner-review.md` 드러난 문제 11의 교훈).
+
+---
+
+<a id="workflow"></a>
+## 10. 일하는 방식
+
+### 브랜치 (운영자가 알려 줌)
+
+- `handoff-agy-mailbox`: 작업 브랜치. 사용자가 확인한 것이 모이는 곳.
+- `planner-next`: 모음 브랜치. 큐 작업이 자동으로 반영되는 곳. 사용자가 한꺼번에 보고 `handoff-agy-mailbox`로 합친다.
+- `main`으로의 병합은 아직 하지 않았다.
+- 큐 작업은 `iris/<작업 ID>` 브랜치에서 하고 빨리감기로 기준 브랜치에 들어간다(코드: `engine.ts` `workspace` · `stageMerge`).
+
+### 문서
+
+| 문서 | 쓰임 |
+|---|---|
+| `docs/tasks/*.md` | 큐 작업 하나의 지시문. 파일 이름은 단계 번호(`00-…` ~ `11-…`), 개선은 `x1-…` ~ `x5-…`, 계획 작업은 `plan-…` |
+| `docs/tasks/_common.md` | 모든 단계에 붙는 공통 규칙(의존 폴더 연결, 패키지 추가 방법, 확인 명령, 테스트 먼저, 비밀값, 마이그레이션은 끝에, 운영 홈 금지, 웹 규칙, README 고치기, 마지막 보고 형식) |
+| `docs/planner-plan.md` | 할 일 · 일정 · 메일 통합 계획. 3절의 단계 표가 진행 상태 |
+| `docs/planner-review.md` | 단계별 검토 표와 "드러난 문제" |
+| `docs/planner-chain.log` | 모음 브랜치에서 "앞 단계 반영 → 다음 단계 올림"을 돌린 기록. 그 스크립트 자체는 이 저장소에 없다(확인 못 함) |
+
+### 새 작업을 올리는 법
+
+```bash
+# 지시문을 파일로 쓰고, 본문으로 넘긴다(@파일). 프로젝트의 기본 작업자 · 검토자가 쓰인다.
+iris task add --project planner "[개선] 무엇을 고친다" --body @docs/tasks/x6-무엇.md
+# 다른 작업자 프로필 · 우선순위 · 같은 작업 막기 키
+iris task add --project planner-cx "제목" --body @지시문.md --profile <프로필> --priority 5 --key <멱등 키>
+# 기준 브랜치에서 이미 실패하는 검증을 고치는 작업이면
+iris task add --project planner "제목" --body @지시문.md --fixes-baseline
+iris status ; iris task list --project planner ; iris task logs <작업 ID> -f
+iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
+```
+
+(플래그 근거: `src/cli/main.ts` `taskCmd`. 프로젝트 이름 `planner` · `planner-cx`는 운영자가 알려 준 것.) 지시문에 공통 규칙을 붙이는 방식은 이 작업의 지시문 모양에서 본 것이고, 붙이는 도구는 이 저장소에 없다(확인 못 함).
+
+---
+
+<a id="known-issues"></a>
+## 11. 알려진 문제와 남은 일
+
+`docs/planner-review.md` "드러난 문제"와 `docs/planner-plan.md` 단계 표에서, 이 커밋의 코드로 보아 지금도 유효한 것만 남겼다.
+
+### 아직 유효
+
+| 문제 | 근거 | 상태 |
+|---|---|---|
+| **실제 계정으로 확인되지 않은 범위**: CalDAV(Naver · Google), IMAP · SMTP(실제 서버로 보내기), Google OAuth 로그인 전부. 미리 설정의 서버 주소 · Gmail CalDAV 경로 · OAuth 범위 값은 코드 주석에 "미확인"으로 적혀 있다 | `docs/planner-review.md` 5 · 8 · 9단계 줄, `src/connect/accounts.ts` `PRESETS` 주석, `src/connect/oauth.ts` 주석 | 남음 |
+| 작업별 검증 명령이 없다(프로젝트 단위만) | 드러난 문제 4, `projects.verify`만 있음(`tasks`에 칸 없음) | 남음 |
+| 검토자 비교(agy · Codex)는 결론이 없다 | 드러난 문제 8 | 운영 과제 |
+| 할 일의 여러 줄 메모가 한 줄로 보인다 | 드러난 문제 10. `web/src/pages/Todos.tsx`의 메모 출력에 줄바꿈 보존 처리가 따로 보이지 않는다 | 고쳐졌다는 근거 못 찾음(화면으로는 확인 못 함) |
+| 엔진 · 작업자 환경 변경은 가짜 작업자 테스트로 못 잡는다 | 드러난 문제 11의 교훈. `docs/tasks/x5-live-check.md`가 그 개선 지시문 | 지시문이 있음. 반영 여부는 코드에서 따로 확인하지 않음 |
+| 요구가 서로 부딪혀 리뷰 회차를 늘려도 안 풀리는 멈춤(5b) | 드러난 문제 14 · 15 | 운영 교훈(지시서에 범위를 적는다) |
+| Codex 대화: 요청별 승인 통로가 없어 `ask`는 읽기 전용, `edit` = `auto`, 출처 있는 턴에서도 승인 방식이 낮아지지 않는다 | `src/agent/cli-turn.ts` `codexArgs` | 남음 |
+| CLI 대화(claude · codex · agy)는 회고를 하지 않고 턴마다의 교훈 안내도 없다 | `cli-turn.ts` `runCliTurn` · `preamble` | 남음(설계상일 수 있음) |
+| 바깥 CLI 큐 작업자의 교훈은 예산 없이 전부 실린다(native는 6000자) | `src/core/tasks.ts` `lessonsFor`, `engine.ts` `stageWork` | 남음 |
+| 리뷰 지적 → 교훈(`learnFromReview`)은 설정 `learning`(off 포함)을 보지 않는다 | `engine.ts` `stageReview` | 남음 |
+| `mail_login` 확인함이 우편함 처리기를 지난다(해는 없음, 이름 겹침) | `src/core/effects.ts` 첫 줄 분기 | 남음 |
+| CLI 도구 서버의 `calendar` 결과를 봉투로 감싼 뒤 16,000자에서 자른다 — 메일에서 고친 "닫는 태그가 잘림"과 같은 모양. 실제로 16,000자를 넘는지는 확인 못 함 | `src/agent/cli-approve.ts` `runIrisTool`의 `calendarRead(...).slice(0, 16_000)` | 확인 필요 |
+| 앞 작업 리뷰 권고(이번 지시문에 실린 것): 연결 계정 화면의 "메일은 뒤 단계" 문구, 보낸 기록 보기에서 승인 대기 배너 없음, `iris chat`의 일정 쓰기 승인에 "[a] 계속 허용"이 보임, 예약 실행 화면의 "일정" 문구, CalDAV ctag 캐시 | `web/src/pages/Connections.tsx`, `Mail.tsx`, `src/cli/chat.ts`, `web/src/pages/Others.tsx`, `src/connect/caldav.ts` | 문구 셋은 코드에서 그대로 확인함. 나머지는 확인 못 함 |
+| 계획 단계 10(Microsoft) · 11(활용: 아침 요약 · 메일에서 할 일 제안 · 일정 충돌 알림) | `docs/planner-plan.md` 3절, `docs/tasks/11-uses.md` | 코드 없음 |
+| 진행 중: 로그인으로 연결 계정 추가, 대화 안에서 설정 바꾸기 | `docs/tasks/plan-login.md`, `docs/tasks/plan-chat.md` | 진행 중 |
+| Discord 실제 연결 안 함, Codex · agy 실제 승인 왕복 일부 미확인 | `README.md` "검증한 것과 못 한 것", 운영자가 알려 줌 | 남음 |
+
+드러난 문제 2(시간에 기대는 테스트)는 `t_c9evqva0`으로 고쳤다고 적혀 있지만, 어느 테스트를 어떻게 고쳤는지 코드로 따로 대조하지 않았다(확인 못 함).
+
+### 고쳐져서 뺀 것 (코드로 확인)
+
+| 문제 | 확인한 곳 |
+|---|---|
+| 1. 검증 단계에서 push 차단 장치 때문에 우편함 테스트 실패 | `test/helpers.ts` 머리 주석(물려받은 장치를 걷어 냄) |
+| 3. 확인함에 "검증만 다시"가 없음 | `engine.ts` `baseline_broken`의 `reverify`, `tasks.ts` `resolveInbox` |
+| 5 · 7. 리뷰 권고가 이어지지 않음 | `tasks.ts` `recentAdvisories`(다음 작업 지시에 최대 5개), `iris task advice` |
+| 6. 승인이 연쇄로 다시 옴 | `engine.ts` `stageMerge` · `stageVerify`의 `approved_patches` · `approval_carried_sha` |
+| 9. 큐 작업의 교훈 쓰임 기록이 없음 | `learning.ts` `recordTaskUses`(`engine.ts` `stageWork`) — 코드는 있다. 운영 DB에 실제로 쌓이는지는 확인 못 함(운영 홈을 읽지 않음) |
+| 11. `security` 대리 스크립트가 Claude Code 로그인 읽기를 막음 | `guard.ts`의 "Claude Code" 예외 |
+| 12. 자동 시작 서버의 node가 다른 것 | `main.ts` `serveCmd`가 자기 node 폴더를 PATH 맨 앞에 |
+| 지침 목록의 학습 결함 세 가지(취소 정리가 작업 밖 교훈을 끔, 꺼진 교훈과 같은 글이 영구 누락, 복원이 무조건 active) | `tasks.ts` `cancelledTaskLessons`(`origin_task_id IS NOT NULL`), `learning.ts` `learnFromReview`(꺼진 교훈까지 찾음), `tasks.ts` `restoreIfCancelRetired`(`before`로 복원) |
+
+---
+
+<a id="first-changes"></a>
+## 12. 처음 고칠 때 읽는 순서
+
+모든 경우에 공통: 먼저 테스트를 쓰고 실패를 본 뒤 고친다. 끝나면 `npm run typecheck` · `npm test`(웹을 고쳤으면 `npm run build:web`). README의 기능 · 명령 표도 고친다(`docs/tasks/_common.md`). 손으로 돌릴 때는 `IRIS_HOME=<임시 폴더>`와 4747이 아닌 포트.
+
+### 새 CLI 명령
+
+1. `src/cli/main.ts` — `main()`의 분기(어느 파일의 무슨 함수로 갈지)와 도움말 문자열.
+2. 명령 파일(`src/cli/<묶음>.ts`): 기존 `xxxCmd(db, a)` 모양을 따른다. 출력은 `out(a, 데이터, 사람용 출력)`(`--json` 처리), 오류는 `IrisError`.
+3. 실제 동작은 `src/core/`(또는 `src/connect/`)의 함수로 — CLI · API · 대화 도구가 같은 함수를 쓰게. 상태를 바꾸면 `emit()`으로 이벤트를 남긴다. 행위자 문자열은 `user:cli`.
+4. 테스트: 비슷한 명령의 테스트(예: `test/todos.test.ts`의 CLI 부분).
+
+### 새 API와 화면
+
+1. 코어 함수(`src/core/` 또는 `src/connect/`).
+2. `src/server/server.ts` `createApp` 안에 `route('GET', '/api/…/:id', ({ params, query, body }) => …)`를 더한다(`params`는 배열 — `params[0]`). 인증 · Origin · JSON 검사는 앞에서 저절로 된다. 행위자는 `user:web`.
+3. 테스트: `test/server.test.ts`의 서버 띄우기 모양.
+4. `web/src/api.ts`의 `api()` · `useData()`로 부른다. 실시간이 필요하면 서버 쪽이 `emit()`만 하면 `/api/stream`이 화면을 다시 읽게 한다.
+5. `web/src/pages/<화면>.tsx` — `ui.tsx`의 `Page`와 Astryx 부품으로(기존 화면 짜임 · 부품을 따르고 날것의 `<div>` · 직접 쓴 색 · px 값을 새로 들이지 않는다 — `_common.md`, `web/AGENTS.md`).
+6. `web/src/App.tsx` — 메뉴 항목(`SideNavItem`)과 `page === '…'` 분기.
+
+### 새 에이전트 도구
+
+1. `src/agent/harness-tools.ts` — 도구 스키마 · 설명 · 동작 종류, `HARNESS_TOOLS` 목록.
+2. 실제 동작: `src/agent/harness-ops.ts`(또는 `src/connect/agent-*.ts`). native와 CLI가 같은 함수를 쓰게 한다.
+3. native 연결: `src/agent/loop.ts`의 도구 훅(맨 위 대화 · 작업 세션에만 주는 조건, 메일 읽은 실행 금지 같은 거름).
+4. CLI 연결: `src/agent/cli-approve.ts`의 `IRIS_CLI_TOOLS`와 `runIrisTool` 분기(Claude Code의 `--allowedTools`는 `irisCliToolNames()`가 이 목록으로 만든다). 결과 길이 상한을 둘 때 자료 봉투가 잘리지 않게(메일의 `wrapMailData` 참고).
+5. `src/agent/toolset.ts` `FEATURE_OF`(기능 사용 집계), `src/agent/system.ts`(언제 쓰는지 안내).
+6. 승인: 일반 도구면 동작 종류로 `decide()`가 판정. 도메인 규칙이 있으면 `calendarWriteRule`처럼 한 함수에 모으고 표로 시험한다(`test/agent-calendar.test.ts`).
+7. 테스트: `test/agent.test.ts`(대본 공급자), `test/cli-chat.test.ts`(대역 CLI).
+
+### 새 확인함 종류
+
+1. 만들기: `addInbox(db, {kind, title, body, options: [{id, label, effect}], dedupe_key, payload, …}, actor)`(`src/core/tasks.ts`). 작업을 멈추게 하는 것이면 `askUser()`(작업이 `needs_user`가 된다).
+2. 답의 효과: 작업에 묶인 것은 `resolveInbox()`의 분기에, 묶이지 않은 것은 `src/core/effects.ts` `applyInboxEffect()`의 `case`에. **이름을 `mail_`로 시작하면 우편함 처리기로 먼저 간다**(5.3절 주의). 효과 함수에서 예외를 던지면 답 자체가 취소된다(같은 트랜잭션).
+3. 메모가 꼭 필요한 선택지면 `resolveInbox`의 검사와 Discord의 `needsNote`(`src/gateway/discord.ts` — 지금은 `user_question/answer`와 `lesson_guard/guard`만)에도 더한다.
+4. 웹은 선택지를 그대로 단추로 그리므로(`web/src/pages/Inbox.tsx` `InboxActions`) 보통 고칠 것이 없다.
+5. 테스트: 비슷한 종류의 테스트(예: `test/learning-queue.test.ts`, `test/mail-send.test.ts`).
+
+### DB 칸 추가
+
+1. `src/core/db.ts` `MIGRATIONS` 맨 끝에 `ALTER TABLE … ADD COLUMN …`(4절).
+2. 그 표를 쓰는 모듈의 `INSERT` · `UPDATE`. 특히 `src/core/config.ts`의 `updateAccount` · `updateProfile` · `updateProject`는 `UPDATE`의 칸 목록을 손으로 적어 두었으므로 거기에 더해야 저장된다. JSON 칸이면 `inflate…` 함수(`inflateProject` 등)도.
+3. 입력 통로: CLI 플래그(`src/cli/main.ts`의 `…Input` 함수), API 본문, 웹 폼.
+4. 비밀값은 DB 칸으로 두지 않는다 — 보관소(`src/connect/secrets.ts`)로.
+5. 테스트: 새 홈에서 열어 마이그레이션이 적용되는지, 기존 행의 기본값.
+
+---
+
+<a id="doc-code-diff"></a>
+## 13. 문서와 코드가 다른 곳
+
+찾은 것만 적는다. 어느 쪽도 고치지 않았다(이 작업은 두 파일만 만든다).
+
+| 문서(또는 화면 · 주석) | 문서가 하는 말 | 코드 |
+|---|---|---|
+| `README.md` "개발" | `npm test` "134개" | 지금 319개(`npm test` 결과) |
+| `README.md` "개발"의 폴더 표 | `src/agent` · `core` · `engine` · `skills` · `gateway` · `server` · `cli` · `web` | `src/connect/`(연결 계정 · 캘린더 · 메일, 19개 파일)가 빠져 있다 |
+| CLI 도움말(`src/cli/main.ts`) | `project set`에 `--description` · `--auto-review` | 이 둘은 프로필 입력(`profileInput`)에서만 읽는다. `project set`에 주면 무시된다. 프로필 도움말에는 빠져 있다 |
+| CLI 도움말 | `iris mailbox`에 `set`이 없다 | `src/cli/more.ts` `mailboxCmd`에 `set [--auto] [--roster] [--send]`가 있다 |
+| CLI 도움말 | `iris serve`에 `--port`만 | `--host` · `--token` · `--no-engine`, 환경 변수 `IRIS_PORT` · `IRIS_TOKEN`도 받는다(`serveCmd`) |
+| `iris connect add` 오류 문구 | `--preset naver\|gmail\|custom` | 도움말 · 코드는 `fake`도 받는다(`src/cli/connect.ts`) |
+| `docs/planner-plan.md` 3절 표 | 5b(OAuth) 상태 칸이 비어 있다 | 기준 브랜치에 5b 커밋들(`878d923` 등)과 `src/connect/oauth.ts`가 들어 있다. 실제 Google 계정 확인은 없다 |
+| `docs/planner-plan.md` 6절 | 첫 줄 "프로젝트 `planner` … 반영은 승인" | 같은 절 뒤쪽과 운영자 설명은 "자동 반영"(모음 브랜치). 운영 DB를 읽지 않아 지금 값은 확인 못 함 |
+| `docs/DESIGN.md` 1.1 표 | "브라우저 · 이미지 분석 · MCP는 없다" | 외부 도구 서버(MCP)가 있다(`src/agent/mcp.ts`, 표 `mcp_servers`), 이미지 입력도 있다(`src/core/attachments.ts`) |
+| `docs/DESIGN.md` 1절 | "Iris는 키나 토큰을 저장하지 않는다" | AI 계정에 대해서는 그대로다. 연결 계정의 앱 비밀번호 · OAuth 갱신 토큰 · client secret은 Iris가 키체인 보관소에 둔다(`src/connect/secrets.ts`). DB에는 없다 |
+| `docs/DESIGN.md` 1.1 표 "메시징 게이트웨이" | "Discord만" | 비서 우편함(`src/gateway/mailbox.ts`)도 있다 |
+| 웹 `web/src/pages/Connections.tsx` 메일 스위치 설명 | "메일 읽기 · 보내기는 뒤 단계에서 붙습니다" | 메일 읽기 · 보내기가 이미 있다(`src/connect/mail.ts`, `mail-drafts.ts`, `/api/mail*`) |
+| 웹 `web/src/App.tsx` 로그인 안내 | "서버를 시작할 때 지정한 토큰을 넣으세요" | 토큰은 `access-token` 파일에서도 온다(`serveCmd`) |
+| 웹 `web/src/pages/Others.tsx` 예약 실행 화면 | 제목은 "예약 실행", 단추 · 빈 상태는 "일정 추가" · "일정이 없습니다" | 같은 것(`schedules`)이다. "일정"은 캘린더 화면과 겹친다 |
+| 코드 주석 `src/connect/accounts.ts` 머리 | "메일은 뒤 단계" | 메일이 있다 |
+| 코드 주석 `src/cli/calendar.ts` · `src/connect/calendar.ts` 머리 | 동기화 대상 = "CalDAV(앱 비밀번호) 계정과 fake" | OAuth CalDAV 계정도 동기화한다(`calendar.ts` `defaultAdapters` → `oauthTokens`) |
+| 지시서(이 작업) | 확인함의 묶이지 않은 요청 = `src/core/effects.ts` | 맞다. 다만 `tool_approval` · `user_question` · `calendar_login` · `mail_login`은 `effects.ts`에 효과가 없고(앞 둘은 기다리던 루프가 답을 읽는다), `account_auth`는 `effects.ts`보다 앞에서 `resolveInbox`가 직접 처리한다 |
