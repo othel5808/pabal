@@ -182,8 +182,8 @@ export interface PickOption {
   description?: string;
 }
 
-/** 목록에서 하나 고르기. hasClear면 비울 수 있다(값 null). */
-export function Pick({label, options, value, onChange, hasClear, description, placeholder, variant, isLabelHidden}: {
+/** 목록에서 하나 고르기. hasClear면 비울 수 있다(값 null). isDisabled면 고를 수 없고 disabledMessage로 까닭을 알린다. */
+export function Pick({label, options, value, onChange, hasClear, description, placeholder, variant, isLabelHidden, isDisabled, disabledMessage, size}: {
   label: string;
   options: PickOption[];
   value: string | null;
@@ -193,7 +193,11 @@ export function Pick({label, options, value, onChange, hasClear, description, pl
   placeholder?: string;
   variant?: 'input' | 'secondary' | 'ghost';
   isLabelHidden?: boolean;
+  isDisabled?: boolean;
+  disabledMessage?: string;
+  size?: 'sm' | 'md' | 'lg';
 }) {
-  if (hasClear) return <Selector label={label} options={options} value={value} onChange={onChange} hasClear description={description} placeholder={placeholder} variant={variant} isLabelHidden={isLabelHidden} />;
-  return <Selector label={label} options={options} value={value ?? undefined} onChange={v => onChange(v)} description={description} placeholder={placeholder} variant={variant} isLabelHidden={isLabelHidden} />;
+  const common = {label, options, description, placeholder, variant, isLabelHidden, isDisabled, disabledMessage, size};
+  if (hasClear) return <Selector {...common} value={value} onChange={onChange} hasClear />;
+  return <Selector {...common} value={value ?? undefined} onChange={v => onChange(v)} />;
 }

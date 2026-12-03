@@ -1,0 +1,221 @@
+// 웹 대화 화면의 설정 줄과 입력칸 /명령(docs/chat-settings-plan.md 5.5). 보이는 글과 "고를 수 있는지"는 여기서 정하고,
+// 화면(pages/Chat.tsx)은 그리기만 한다. 화면 없이 시험한다(test/chat-settings-row.test.ts).
+// 바꿀 수 있는지의 최종 판단은 서버다(GET /api/sessions/:id 의 settings.blocked, PATCH의 409). 여기서는 서버가 준 것을 보여 준다.
+// 설정 값은 주소(경로 · 쿼리 · #)에서 읽지 않는다 — 서버 응답과 사용자가 고른 것만.
+import {COMMAND_HELP, parseCommand} from '../../src/core/chat-commands.ts';
+import {MODE_SHORT, nextModeText} from './settingLine.ts';
+
+type Ref = {id: string; name: string; [k: string]: unknown};
+export type ProjectRef = Ref & {path?: string};
+export type ProfileRef = Ref & {runner: string; model?: string | null; permission_mode?: string};
+export type Blocked = {code: string; message: string} | null;
+
+/** GET /api/sessions/:id 의 settings(src/core/session-settings.ts settingsState). */
+export interface SettingsState {
+  session_id: string;
+  kind: string;
+  project: ProjectRef | null;
+  cwd: string;
+  profile: ProfileRef | null;
+  model: string | null;
+  permission_mode: string;
+  next_mode: {mode?: string; [k: string]: unknown} | null;
+  started: boolean;
+  busy: boolean;
+  blocked: {project: Blocked; profile: Blocked; permission_mode: Blocked};
+  carry?: unknown;
+  [k: string]: unknown;
+}
+
+/** 프로젝트 고르기의 "기본 작업 공간"(프로젝트 없음). 서버도 "-"를 프로젝트 없음으로 받는다. */
+export const NO_PROJECT = '-';
+/** 프로젝트 고르기 목록 끝의 "프로젝트 추가…" — 고르면 프로젝트 화면으로 간다(대화에서 만들지 않는다). */
+export const ADD_PROJECT = '__add_project__';
+export const PROCESS_NOTE = '이전 명령이 띄워 둔 프로세스는 그때 권한으로 계속 돌 수 있습니다.';
+const CHAT_RUNNERS = ['native', 'claude', 'codex', 'agy'];
+
+export const modeLabel = (m: string | null | undefined): string => MODE_SHORT[String(m)] ?? String(m ?? '');
+const runnerText = (runner: string): string => (runner === 'native' ? 'native' : `${runner} CLI`);
+export const projectLabel = (p: ProjectRef | null | undefined): string => p?.name ?? '기본 작업 공간';
+export const profileLabel = (p: ProfileRef | null | undefined, model?: string | null): string => (p ? `${p.name} · ${runnerText(p.runner)} · ${model ?? p.model ?? '기본 모델'}` : '프로필 없음');
+
+/** pick: 지금 고를 수 있음 · continue: 첫 메시지 뒤라 "이어 가기" · "새 대화"만 · blocked: 서버가 막음(이유를 보임). */
+export type FieldState = 'pick' | 'continue' | 'blocked';
+export interface FieldView {
+  label: string;
+  state: FieldState;
+  reason: string | null;
+}
+export interface SettingsView {
+  project: FieldView;
+  profile: FieldView;
+  folder: string;
+  mode: {value: string; label: string; next: string | null; canUndo: boolean; note: string};
+}
+
+function field(s: SettingsState, label: string, b: Blocked): FieldView {
+  // 사용자 대화가 아니면(하위 대화 등) 이어 가기도 안 된다.
+  if (b?.code === 'not_chat') return {label, state: 'blocked', reason: b.message};
+  if (s.started) return {label, state: 'continue', reason: b?.message ?? null};
+  if (b) return {label, state: 'blocked', reason: b.message};
+  return {label, state: 'pick', reason: null};
+}
+
+/** 설정 줄에 보일 것. */
+export function settingsView(s: SettingsState): SettingsView {
+  return {
+    project: field(s, projectLabel(s.project), s.blocked?.project ?? null),
+    profile: field(s, profileLabel(s.profile, s.model), s.blocked?.profile ?? null),
+    folder: s.cwd,
+    mode: {value: s.permission_mode, label: modeLabel(s.permission_mode), next: nextModeText(s.next_mode), canUndo: Boolean(s.next_mode?.mode), note: PROCESS_NOTE},
+  };
+}
+
+export interface Option {
+  value: string;
+  label: string;
+  description?: string;
+}
+
+export function projectOptions(projects: ProjectRef[]): Option[] {
+  return [
+    {value: NO_PROJECT, label: '기본 작업 공간', description: '프로젝트 없이 Iris의 작업 공간에서'},
+    ...projects.map(p => ({value: p.id, label: p.name, description: p.path})),
+    {value: ADD_PROJECT, label: '프로젝트 추가…', description: '프로젝트 화면에서 폴더를 등록합니다'},
+  ];
+}
+
+/** 대화에 쓸 수 있는 프로필만, native 먼저(새 대화 창 · createSessionIn과 같은 순서). /profile <번호>도 이 순서다. */
+export function chatProfiles<T extends ProfileRef>(profiles: T[]): T[] {
+  return profiles.filter(p => CHAT_RUNNERS.includes(p.runner)).sort((a, b) => Number(a.runner !== 'native') - Number(b.runner !== 'native'));
+}
+
+export function profileOptions(profiles: ProfileRef[]): Option[] {
+  // 고른 값이 설정 줄에 그대로 보이므로 이름표에 실행기 · 모델을 함께 적는다.
+  return chatProfiles(profiles).map(p => ({value: p.id, label: profileLabel(p), description: p.permission_mode ? `기본 승인 방식 ${modeLabel(p.permission_mode)}` : undefined}));
+}
+
+// ───────────────────────── 입력칸 /명령 ─────────────────────────
+
+export type PatchBody = {project?: string | null; profile?: string; permission_mode?: string};
+export type ContinueBody = {project?: string | null; profile?: string};
+export type InputAction =
+  | {kind: 'none'}
+  | {kind: 'send'; text: string}
+  | {kind: 'patch'; body: PatchBody}
+  | {kind: 'continue'; body: ContinueBody}
+  | {kind: 'info'; message: string}
+  | {kind: 'error'; message: string};
+
+export interface InputContext {
+  settings: SettingsState;
+  projects: ProjectRef[];
+  profiles: ProfileRef[];
+}
+
+/** 번호면 목록의 그 항목 id, 아니면 받은 그대로(이름 · id — 서버가 찾는다). "-"는 프로젝트 없음. */
+function pick(list: Ref[], value: string): string {
+  if (/^\d+$/.test(value)) {
+    const n = Number(value);
+    if (n >= 1 && n <= list.length) return list[n - 1]!.id;
+  }
+  return value;
+}
+const projectValue = (projects: ProjectRef[], v: string): string | null => (v === NO_PROJECT ? null : pick(projects, v));
+
+/**
+ * 사용자가 입력칸에 친 글 → 할 일. 명령이면 메시지로 보내지 않는다. 모르는 명령은 보내지 않고 안내한다.
+ * "//…"는 앞 "/"를 떼고 글로 보낸다. 이 함수는 입력칸에서만 부른다(에이전트 글 · 기록 속 "/…"는 해석하지 않는다).
+ */
+export function inputAction(text: string, ctx: InputContext): InputAction {
+  if (!text.trim()) return {kind: 'none'};
+  const cmd = parseCommand(text);
+  const s = ctx.settings;
+  const profiles = chatProfiles(ctx.profiles);
+  switch (cmd.type) {
+    case 'text':
+      return {kind: 'send', text: cmd.text};
+    case 'mode':
+      if (!cmd.value) return {kind: 'info', message: `승인 방식: ${modeLabel(s.permission_mode)}${s.next_mode?.mode ? ` — ${nextModeText(s.next_mode)}` : ''}`};
+      return {kind: 'patch', body: {permission_mode: cmd.value}};
+    case 'project': {
+      if (cmd.value === null) {
+        const b = s.blocked?.project;
+        const list = [...ctx.projects.map((p, i) => `${i + 1} ${p.name}`), `${NO_PROJECT} 기본 작업 공간`].join(' · ');
+        return {kind: 'info', message: `지금: ${projectLabel(s.project)} (${s.cwd})${b ? ` — ${b.message}` : ''} · 고를 수 있는 것: ${list} · 바꾸려면 /project <번호 · 이름 | ->`};
+      }
+      return {kind: 'patch', body: {project: projectValue(ctx.projects, cmd.value)}};
+    }
+    case 'profile': {
+      if (cmd.value === null) {
+        const b = s.blocked?.profile;
+        const list = profiles.map((p, i) => `${i + 1} ${p.name}`).join(' · ');
+        return {kind: 'info', message: `지금: ${profileLabel(s.profile, s.model)}${b ? ` — ${b.message}` : ''} · 고를 수 있는 것: ${list || '없음'} · 바꾸려면 /profile <번호 · 이름>`};
+      }
+      return {kind: 'patch', body: {profile: pick(profiles, cmd.value)}};
+    }
+    case 'continue':
+      return {kind: 'continue', body: cmd.field === 'project' ? {project: projectValue(ctx.projects, cmd.value)} : {profile: pick(profiles, cmd.value)}};
+    case 'help':
+      return {kind: 'info', message: `명령: ${COMMAND_HELP.map(([k, v]) => `${k} — ${v}`).join(' · ')} · 글이 /로 시작하면 //로 쓰세요`};
+    case 'model':
+      return {kind: 'info', message: cmd.message};
+    case 'unknown':
+    case 'error':
+      return {kind: 'error', message: cmd.message};
+    case 'local':
+      // 웹은 따로 다루는 낱말이 없다(parseCommand에 local을 주지 않는다). 모르는 명령으로 다룬다.
+      return {kind: 'error', message: `모르는 명령입니다: /${cmd.name} — 명령 목록은 /help, 글로 보내려면 //${cmd.name}`};
+  }
+}
+
+/** 받침이 있으면 "으로", 없거나 ㄹ이면 "로". */
+const ro = (word: string): string => {
+  const c = word.charCodeAt(word.length - 1) - 0xac00;
+  return c >= 0 && c <= 11171 && c % 28 !== 0 && c % 28 !== 8 ? '으로' : '로';
+};
+
+/** PATCH /api/sessions/:id 의 결과를 한 줄로(설정 줄의 고르기와 /명령이 같이 쓴다). */
+export function resultText(body: PatchBody, res: {mode_change?: string | null; settings: SettingsState}): string {
+  const s = res.settings;
+  const parts: string[] = [];
+  if (body.project !== undefined) parts.push(`프로젝트 → ${projectLabel(s.project)} (${s.cwd})`);
+  if (body.profile !== undefined) parts.push(`프로필 → ${s.profile?.name ?? body.profile} · 승인 방식 ${modeLabel(s.permission_mode)}`);
+  if (body.permission_mode !== undefined) {
+    const to = modeLabel(body.permission_mode);
+    const cur = modeLabel(s.permission_mode);
+    if (res.mode_change === 'requested') parts.push(`승인 방식: 지금 요청이 끝난 뒤 ${to}${ro(to)} 바뀝니다 (지금은 ${cur})`);
+    else if (res.mode_change === 'withdrawn') parts.push(`승인 방식: 걸어 둔 변경을 거두고 ${cur} 그대로 둡니다`);
+    else if (res.mode_change === 'unchanged') parts.push(`승인 방식: 이미 ${cur}`);
+    else parts.push(`승인 방식 → ${to}`);
+  }
+  return parts.join(' · ');
+}
+
+// ───────────────────────── 기록 속 "이어 온 내용" ─────────────────────────
+
+/** 이어 온 대화의 첫 요청 글 앞에 하네스가 붙인 발췌(<이어 온 대화>…</이어 온 대화>)를 말풍선에서 뗀다. 발췌는 "이어 온 내용" 줄에서 접어 보인다. */
+export const stripCarry = (text: string): string => text.replace(/^\s*<이어 온 대화>[\s\S]*?<\/이어 온 대화>\s*/, '');
+
+export interface HandoverView {
+  title: string;
+  /** 어느 대화에서 왔는지(링크할 대화 id). */
+  from: string;
+  /** 접어 둘 발췌. 이 대화가 들고 있는 발췌가 그 대화 것이 아니면 null. */
+  excerpt: string | null;
+  delivered: string;
+}
+
+const num = (n: unknown): string => Number(n ?? 0).toLocaleString('en-US');
+
+/** kind = 'handover' 기록(meta)과 대화의 state.carry로 "이어 온 내용" 줄을 만든다. */
+export function handoverView(meta: {from_session?: unknown; from_title?: unknown; chars?: unknown; omitted?: unknown}, carry: {from_session?: unknown; text?: unknown; delivered_at?: unknown} | null | undefined): HandoverView {
+  const omitted = Number(meta.omitted ?? 0);
+  const mine = carry && carry.from_session === meta.from_session;
+  return {
+    title: `이어 온 내용 · 「${String(meta.from_title ?? '')}」에서 사람 · 에이전트의 글 ${num(meta.chars)}자${omitted ? ` (${num(omitted)}자 생략)` : ''}`,
+    from: String(meta.from_session ?? ''),
+    excerpt: mine && typeof carry.text === 'string' ? carry.text : null,
+    delivered: mine && carry.delivered_at ? '첫 요청과 함께 참고 자료로 건넸습니다' : '첫 요청과 함께 참고 자료로 건넵니다',
+  };
+}

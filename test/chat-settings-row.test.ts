@@ -1,0 +1,155 @@
+// 웹 대화 화면의 설정 줄과 입력칸 /명령(docs/chat-settings-plan.md 5.5). 화면 없이 순수 모듈만 시험한다.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { ADD_PROJECT, NO_PROJECT, PROCESS_NOTE, handoverView, inputAction, profileOptions, projectOptions, resultText, settingsView, stripCarry, type SettingsState } from '../web/src/chatSettings.ts';
+
+const projects = [
+  { id: 'prj_a', name: '가게', path: '/tmp/example/shop' },
+  { id: 'prj_b', name: '블로그', path: '/tmp/example/blog' },
+];
+const profiles = [
+  { id: 'pf_n', name: '기본', runner: 'native', model: 'model-x', permission_mode: 'ask' },
+  { id: 'pf_c', name: '클로드', runner: 'claude', model: null, permission_mode: 'edit' },
+];
+
+const base: SettingsState = {
+  session_id: 's_1',
+  kind: 'chat',
+  project: null,
+  cwd: '/tmp/example/home/workspace',
+  profile: profiles[0]!,
+  model: 'model-x',
+  permission_mode: 'ask',
+  next_mode: null,
+  started: false,
+  busy: false,
+  blocked: { project: null, profile: null, permission_mode: null },
+  carry: null,
+};
+
+test('설정 줄: 프로젝트가 없으면 기본 작업 공간, 폴더 · 프로필(실행기 · 모델) · 승인 방식을 보이고 고를 수 있다', () => {
+  const v = settingsView(base);
+  assert.equal(v.project.label, '기본 작업 공간');
+  assert.equal(v.project.state, 'pick');
+  assert.equal(v.project.reason, null);
+  assert.equal(v.folder, '/tmp/example/home/workspace');
+  assert.equal(v.profile.label, '기본 · native · model-x');
+  assert.equal(v.profile.state, 'pick');
+  assert.equal(v.mode.label, '묻기');
+  assert.equal(v.mode.next, null);
+  assert.equal(v.mode.canUndo, false);
+  assert.equal(v.mode.note, PROCESS_NOTE);
+  assert.match(PROCESS_NOTE, /이전 명령이 띄워 둔 프로세스는 그때 권한으로 계속 돌 수 있습니다/);
+});
+
+test('설정 줄: 프로젝트 이름 · CLI 실행기 · 모델 없음', () => {
+  const v = settingsView({ ...base, project: projects[0]!, cwd: projects[0]!.path, profile: profiles[1]!, model: null });
+  assert.equal(v.project.label, '가게');
+  assert.equal(v.folder, '/tmp/example/shop');
+  assert.equal(v.profile.label, '클로드 · claude CLI · 기본 모델');
+});
+
+test('설정 줄: next_mode면 "다음 턴부터 △△"와 되돌리기', () => {
+  const v = settingsView({ ...base, busy: true, next_mode: { mode: 'auto', actor: 'user:web', requested_at: 1 } });
+  assert.equal(v.mode.label, '묻기');
+  assert.equal(v.mode.next, '다음 턴부터 자동');
+  assert.equal(v.mode.canUndo, true);
+});
+
+test('설정 줄: 막힌 항목은 서버가 준 이유를 보이고 고를 수 없다', () => {
+  const busy = { code: 'busy', message: '요청이 끝난 뒤에 바꿀 수 있습니다. 지금 끝내려면 멈춤을 누르세요' };
+  const proc = { code: 'procs_running', message: '이 대화가 띄운 백그라운드 프로세스가 돌고 있습니다.' };
+  const v = settingsView({ ...base, busy: true, blocked: { project: busy, profile: proc, permission_mode: null } });
+  assert.equal(v.project.state, 'blocked');
+  assert.equal(v.project.reason, busy.message);
+  assert.equal(v.profile.state, 'blocked');
+  assert.equal(v.profile.reason, proc.message);
+  const nc = settingsView({ ...base, kind: 'sub', started: true, blocked: { project: { code: 'not_chat', message: '사용자 대화에서만 바꿀 수 있습니다.' }, profile: { code: 'not_chat', message: '사용자 대화에서만 바꿀 수 있습니다.' }, permission_mode: null } });
+  assert.equal(nc.project.state, 'blocked');
+  assert.equal(nc.profile.state, 'blocked');
+});
+
+test('설정 줄: 첫 메시지 뒤 프로젝트 · 프로필 칸은 "이어 가기"', () => {
+  const v = settingsView({
+    ...base,
+    started: true,
+    blocked: {
+      project: { code: 'started', message: '첫 메시지를 보낸 뒤에는 프로젝트를 바꿀 수 없습니다. 이어 가기(/continue project …)로 새 대화를 여세요' },
+      profile: { code: 'profile_started', message: '첫 메시지를 보낸 뒤에는 프로필을 바꿀 수 없습니다. 이어 가기(/continue profile …)로 새 대화를 여세요' },
+      permission_mode: null,
+    },
+  });
+  assert.equal(v.project.state, 'continue');
+  assert.equal(v.profile.state, 'continue');
+  assert.match(v.project.reason ?? '', /첫 메시지를 보낸 뒤/);
+});
+
+test('고르기 목록: 기본 작업 공간 · 프로젝트들 · 끝에 "프로젝트 추가…"; 프로필은 대화용만', () => {
+  const opts = projectOptions(projects);
+  assert.deepEqual(opts.map((o) => o.value), [NO_PROJECT, 'prj_a', 'prj_b', ADD_PROJECT]);
+  assert.equal(opts.at(-1)!.label, '프로젝트 추가…');
+  const p = profileOptions([...profiles, { id: 'pf_s', name: '셸', runner: 'shell', model: null, permission_mode: 'auto' }]);
+  assert.deepEqual(p.map((o) => o.value), ['pf_n', 'pf_c']);
+});
+
+test('입력 글 → 할 일의 표', () => {
+  const ctx = { settings: base, projects, profiles };
+  const rows: [string, unknown][] = [
+    ['고쳐 줘', { kind: 'send', text: '고쳐 줘' }],
+    ['/Users/me/a.txt 읽어 줘', { kind: 'send', text: '/Users/me/a.txt 읽어 줘' }],
+    ['//mode auto', { kind: 'send', text: '/mode auto' }],
+    ['   ', { kind: 'none' }],
+    ['/mode auto', { kind: 'patch', body: { permission_mode: 'auto' } }],
+    ['/mode', { kind: 'info', message: '승인 방식: 묻기' }],
+    ['/mode yolo', { kind: 'error', message: '승인 방식은 plan | ask | edit | auto 중 하나여야 합니다.' }],
+    ['/project 2', { kind: 'patch', body: { project: 'prj_b' } }],
+    ['/project 블로그', { kind: 'patch', body: { project: '블로그' } }],
+    ['/project -', { kind: 'patch', body: { project: null } }],
+    ['/profile 2', { kind: 'patch', body: { profile: 'pf_c' } }],
+    ['/continue project 1', { kind: 'continue', body: { project: 'prj_a' } }],
+    ['/continue project -', { kind: 'continue', body: { project: null } }],
+    ['/continue profile 클로드', { kind: 'continue', body: { profile: '클로드' } }],
+    ['/model', { kind: 'info', message: '모델은 프로필로 바꿉니다: /profile' }],
+    ['/file a.png', { kind: 'error', message: '모르는 명령입니다: /file — 명령 목록은 /help, 글로 보내려면 //file' }],
+    ['/zzz', { kind: 'error', message: '모르는 명령입니다: /zzz — 명령 목록은 /help, 글로 보내려면 //zzz' }],
+  ];
+  for (const [text, want] of rows) assert.deepEqual(inputAction(text, ctx), want, text);
+  const list = inputAction('/project', ctx);
+  assert.equal(list.kind, 'info');
+  assert.match((list as { message: string }).message, /지금: 기본 작업 공간 .*1 가게 · 2 블로그 · - 기본 작업 공간/);
+  const pf = inputAction('/profile', ctx);
+  assert.match((pf as { message: string }).message, /지금: 기본 · native · model-x .*1 기본 · 2 클로드/);
+  const help = inputAction('/help', ctx);
+  assert.equal(help.kind, 'info');
+  assert.match((help as { message: string }).message, /\/mode/);
+  const next = inputAction('/mode', { ...ctx, settings: { ...base, next_mode: { mode: 'auto' } } });
+  assert.deepEqual(next, { kind: 'info', message: '승인 방식: 묻기 — 다음 턴부터 자동' });
+  const blocked = inputAction('/project', { ...ctx, settings: { ...base, started: true, blocked: { project: { code: 'started', message: '막힘 이유' }, profile: null, permission_mode: null } } });
+  assert.match((blocked as { message: string }).message, /막힘 이유/);
+});
+
+test('결과 한 줄: 승인 방식(바로 · 다음 턴부터 · 거둠 · 그대로) · 프로젝트 · 프로필', () => {
+  const s = (over: Partial<SettingsState>) => ({ ...base, ...over });
+  assert.equal(resultText({ permission_mode: 'auto' }, { mode_change: 'now', settings: s({ permission_mode: 'auto' }) }), '승인 방식 → 자동');
+  assert.equal(resultText({ permission_mode: 'auto' }, { mode_change: 'requested', settings: s({ next_mode: { mode: 'auto' } }) }), '승인 방식: 지금 요청이 끝난 뒤 자동으로 바뀝니다 (지금은 묻기)');
+  assert.equal(resultText({ permission_mode: 'ask' }, { mode_change: 'withdrawn', settings: s({}) }), '승인 방식: 걸어 둔 변경을 거두고 묻기 그대로 둡니다');
+  assert.equal(resultText({ permission_mode: 'ask' }, { mode_change: 'unchanged', settings: s({}) }), '승인 방식: 이미 묻기');
+  assert.equal(resultText({ project: 'prj_a' }, { mode_change: null, settings: s({ project: projects[0]!, cwd: projects[0]!.path }) }), '프로젝트 → 가게 (/tmp/example/shop)');
+  assert.equal(resultText({ project: null }, { mode_change: null, settings: s({}) }), '프로젝트 → 기본 작업 공간 (/tmp/example/home/workspace)');
+  assert.equal(resultText({ profile: 'pf_c' }, { mode_change: null, settings: s({ profile: profiles[1]!, permission_mode: 'ask' }) }), '프로필 → 클로드 · 승인 방식 묻기');
+});
+
+test('"이어 온 내용" 줄: 어느 대화에서 왔는지와 발췌; 첫 요청 글에 붙은 발췌는 말풍선에서 뗀다', () => {
+  const meta = { from_session: 's_old', from_title: '옛 대화', chars: 1200, omitted: 30 };
+  const carry = { from_session: 's_old', text: '사람: 안녕\n\n에이전트: 네', delivered_at: null };
+  const v = handoverView(meta, carry);
+  assert.equal(v.from, 's_old');
+  assert.equal(v.title, '이어 온 내용 · 「옛 대화」에서 사람 · 에이전트의 글 1,200자 (30자 생략)');
+  assert.equal(v.excerpt, '사람: 안녕\n\n에이전트: 네');
+  assert.equal(v.delivered, '첫 요청과 함께 참고 자료로 건넵니다');
+  assert.equal(handoverView(meta, { ...carry, delivered_at: 5 }).delivered, '첫 요청과 함께 참고 자료로 건넸습니다');
+  assert.equal(handoverView(meta, { ...carry, from_session: 's_other' }).excerpt, null);
+  assert.equal(handoverView(meta, null).excerpt, null);
+  assert.equal(stripCarry('<이어 온 대화>\n[Iris 하네스] 발췌\n사람: 안녕\n</이어 온 대화>\n\n새 요청'), '새 요청');
+  assert.equal(stripCarry('그냥 글'), '그냥 글');
+});

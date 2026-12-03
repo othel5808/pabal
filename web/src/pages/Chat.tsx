@@ -26,9 +26,10 @@ import {Thumbnail} from '@astryxdesign/core/Thumbnail';
 import {Token} from '@astryxdesign/core/Token';
 import {DocumentIcon, FilmIcon, MusicalNoteIcon, PaperClipIcon, Squares2X2Icon} from '@heroicons/react/24/outline';
 import {BOARD_MAX, addToBoard, api, boardPath, fmtBytes, go, hasFiles, hasItem, lastBoard, lastChat, parseBoard, readItem, rememberChat, startItemDrag, uploadFile, useData, type Row, type Uploaded} from '../api';
-import {CHAT_RUNNERS, FormDialog, Pick, Time} from '../ui';
+import {CHAT_RUNNERS, FormDialog, Pick, Time, type PickOption} from '../ui';
 import {InboxActions, Prose} from './Inbox';
-import {nextModeText, settingLine} from '../settingLine';
+import {settingLine} from '../settingLine';
+import {ADD_PROJECT, NO_PROJECT, handoverView, inputAction, profileOptions, projectOptions, resultText, settingsView, stripCarry, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SettingsState} from '../chatSettings';
 
 export const MODES: Record<string, {label: string; description: string}> = {
   plan: {label: '계획', description: '읽기만 한다. 바꾸려는 내용을 계획으로 설명한다.'},
@@ -226,7 +227,7 @@ function Files({sid, files}: {sid: string; files: Row[] | undefined}) {
 
 /** 사용자 메시지에서 하네스가 붙인 부분(환경 · 안내 · 첨부 설명)을 뗀다. */
 function userText(blocks: Row[]): {text: string; hint: string | undefined} {
-  const raw = blocks.filter(b => b.type === 'text').map(b => b.text).join('\n').replace(/^<환경>[\s\S]*?<\/환경>\s*/, '');
+  const raw = stripCarry(blocks.filter(b => b.type === 'text').map(b => b.text).join('\n').replace(/^<환경>[\s\S]*?<\/환경>\s*/, ''));
   const hint = /<하네스 안내>\n?([\s\S]*?)\n?<\/하네스 안내>/.exec(raw)?.[1];
   const text = raw
     .replace(/\s*<하네스 안내>[\s\S]*?<\/하네스 안내>\s*/, '')
@@ -262,6 +263,32 @@ export function Transcript({detail, live}: {detail: Row; live: string}) {
               {settingLine(m.meta ?? {}, m.created_at)}
             </Text>
           );
+        // 이어 온 대화: 어느 대화에서 왔는지와, 접어 둔 발췌. 발췌는 참고 자료다(사람의 새 요청이 아니다).
+        if (m.kind === 'handover') {
+          const h = handoverView(m.meta ?? {}, detail.state?.carry);
+          return (
+            <VStack key={m.id} gap={1}>
+              <HStack gap={2} vAlign="center" wrap="wrap">
+                <Text type="supporting" color="secondary">
+                  {h.title}
+                </Text>
+                {h.from && <Link href={`#/chat/${h.from}`} type="supporting">옛 대화 열기</Link>}
+              </HStack>
+              {h.excerpt !== null && (
+                <Collapsible
+                  defaultIsOpen={false}
+                  chevronPosition="start"
+                  trigger={
+                    <Text type="supporting" color="secondary">
+                      {`발췌 보기 — ${h.delivered}`}
+                    </Text>
+                  }>
+                  <CodeBlock code={h.excerpt || '(발췌할 글이 없습니다)'} isWrapped hasCopyButton={false} hasLanguageLabel={false} maxHeight={320} />
+                </Collapsible>
+              )}
+            </VStack>
+          );
+        }
         if (m.role === 'user') {
           // 하네스가 이 요청에 붙인 안내(맞는 스킬·관련 교훈)는 사용자의 말과 따로 보여 준다.
           const {text, hint} = userText(blocks);
@@ -463,13 +490,112 @@ export function SessionBody({d, live, onChanged}: {d: Row; live: string; onChang
   );
 }
 
+/** 설정 줄의 한 칸: 작은 이름표와 그 값(또는 고르기). */
+function SettingField({label, children}: {label: string; children: React.ReactNode}) {
+  return (
+    <HStack gap={1} vAlign="center" wrap="wrap">
+      <Text type="supporting" color="secondary" textWrap="nowrap">
+        {label}
+      </Text>
+      {children}
+    </HStack>
+  );
+}
+
+/** 프로젝트 · 프로필 한 칸. 고를 수 있으면 고르기, 첫 메시지 뒤면 "이어 가기" · "새 대화", 서버가 막았으면 까닭과 함께 잠근 고르기. */
+function SettingChoice({name, view, options, value, onPick, onContinue, onNew}: {name: string; view: FieldView; options: PickOption[]; value: string; onPick: (v: string) => void; onContinue: (v: string) => void; onNew?: () => void}) {
+  if (view.state === 'continue')
+    return (
+      <SettingField label={name}>
+        <Text type="supporting" maxLines={1}>
+          {view.label}
+        </Text>
+        <Pick label={`다른 ${name}로 이어 가기`} isLabelHidden variant="ghost" size="sm" placeholder="이어 가기…" options={options.filter(o => o.value !== value)} value={null} onChange={v => v && onContinue(v)} />
+        {onNew && <Button label="새 대화" variant="ghost" size="sm" onClick={onNew} />}
+        {view.reason && <InfoTip label={`${name} — 바꿀 수 없는 까닭`} content={view.reason} />}
+      </SettingField>
+    );
+  return (
+    <SettingField label={name}>
+      <Pick label={name} isLabelHidden variant="ghost" size="sm" options={options} value={value} onChange={v => v && v !== value && onPick(v)} isDisabled={view.state === 'blocked'} disabledMessage={view.reason ?? undefined} />
+      {view.state === 'blocked' && view.reason && (
+        <Text type="supporting" color="secondary">
+          {view.reason}
+        </Text>
+      )}
+    </SettingField>
+  );
+}
+
+/**
+ * 입력칸 위 설정 줄: 프로젝트 · 폴더 · 프로필 · 승인 방식. 값은 서버 응답(settings)에서만 읽는다(주소에서 읽지 않는다).
+ * 바꾸면 PATCH /api/sessions/:id, 첫 메시지 뒤의 프로젝트 · 프로필은 POST /api/sessions/:id/continue 로 새 대화를 열어 그리로 간다.
+ * onResult에는 결과 한 줄(오류면 isError)을 넘긴다.
+ */
+export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, onNew}: {d: Row; projects: Row[]; profiles: Row[]; onChanged: () => void; onResult: (text: string, isError?: boolean) => void; onNew?: () => void}) {
+  const s = d.settings as SettingsState | undefined;
+  if (!s) return null;
+  const v = settingsView(s);
+  const patch = async (body: PatchBody) => {
+    try {
+      const r = await api<Row>('PATCH', `/api/sessions/${d.id}`, body);
+      onResult(resultText(body, r as {mode_change?: string | null; settings: SettingsState}));
+    } catch (e) {
+      onResult((e as Error).message, true);
+    }
+    onChanged();
+  };
+  const cont = async (body: ContinueBody) => {
+    try {
+      const n = await api<Row>('POST', `/api/sessions/${d.id}/continue`, body);
+      go(`chat/${n.id}`);
+    } catch (e) {
+      onResult((e as Error).message, true);
+    }
+  };
+  const mode = MODES[v.mode.value];
+  return (
+    <HStack gap={3} vAlign="center" wrap="wrap">
+      <SettingChoice
+        name="프로젝트"
+        view={v.project}
+        options={projectOptions(projects as ProjectRef[])}
+        value={s.project?.id ?? NO_PROJECT}
+        onPick={p => (p === ADD_PROJECT ? go('projects') : void patch({project: p === NO_PROJECT ? null : p}))}
+        onContinue={p => (p === ADD_PROJECT ? go('projects') : void cont({project: p === NO_PROJECT ? null : p}))}
+        onNew={onNew}
+      />
+      <SettingField label="폴더">
+        <Text type="supporting" maxLines={1}>
+          {v.folder}
+        </Text>
+      </SettingField>
+      <SettingChoice name="프로필" view={v.profile} options={profileOptions(profiles as ProfileRef[])} value={s.profile?.id ?? ''} onPick={p => void patch({profile: p})} onContinue={p => void cont({profile: p})} onNew={onNew} />
+      <SettingField label="승인 방식">
+        <Pick label="승인 방식" isLabelHidden variant="ghost" size="sm" options={Object.entries(MODES).map(([value, m]) => ({value, label: m.label, description: m.description}))} value={v.mode.value} onChange={m => m && void patch({permission_mode: m})} />
+        <InfoTip label="승인 방식 설명" content={`${mode?.description ?? ''} 도는 중에 바꾸면 다음 턴부터 적용됩니다. ${v.mode.note}`} />
+        {v.mode.next && (
+          <Text type="supporting" color="secondary" textWrap="nowrap">
+            {v.mode.next}
+          </Text>
+        )}
+        {v.mode.canUndo && <Button label="되돌리기" tooltip={`${v.mode.label} 그대로 둡니다`} variant="ghost" size="sm" onClick={() => void patch({permission_mode: v.mode.value})} />}
+      </SettingField>
+    </HStack>
+  );
+}
+
 export const isBusy = (d: Row): boolean => d.status === 'running' || d.status === 'waiting_approval' || d.turns.some((t: Row) => t.status === 'queued' || t.status === 'running');
 
-function Conversation({id}: {id: string}) {
+function Conversation({id, onNew}: {id: string; onNew: (project: string | null) => void}) {
   const detail = useData<Row>(`/api/sessions/${id}`);
+  const projects = useData<Row[]>('/api/projects');
+  const profiles = useData<Row[]>('/api/profiles');
   const [draft, setDraft] = useState('');
   const [live, setLive] = useState('');
   const [error, setError] = useState<string | null>(null);
+  // 설정 줄 · /명령의 결과 한 줄(오류는 error로).
+  const [notice, setNotice] = useState<string | null>(null);
   const [files, setFilesState] = useState<Uploaded[]>([]);
   const [uploading, setUploading] = useState(0);
   // 올리기는 하나씩 끝난다. 한도는 "지금까지 붙은 것"으로 봐야 하므로 최신 목록을 따로 든다.
@@ -559,10 +685,52 @@ function Conversation({id}: {id: string}) {
   if (!d) return <Layout content={<LayoutContent>{null}</LayoutContent>} />;
   const st = STATUS[d.status] ?? STATUS.idle!;
   const busy = isBusy(d);
-  const send = async (text: string) => {
+  const settings = d.settings as SettingsState | undefined;
+  const onResult = (text: string, isError?: boolean) => {
+    if (isError) {
+      setNotice(null);
+      setError(text);
+    } else {
+      setError(null);
+      setNotice(text || null);
+    }
+  };
+  const send = async (raw: string) => {
+    // 입력칸에 친 글만 /명령으로 해석한다(에이전트 글 · 기록 속 "/…"는 해석하지 않는다). 명령은 메시지로 보내지 않는다.
+    const act = settings ? inputAction(raw, {settings, projects: (projects.data ?? []) as ProjectRef[], profiles: (profiles.data ?? []) as ProfileRef[]}) : ({kind: 'send', text: raw} as const);
+    // 입력칸은 보내면 글을 비운다. 보내지 않은 명령(모르는 명령 · 실패)은 고칠 수 있게 글을 되돌려 둔다.
+    const keep = () => setTimeout(() => setDraft(raw), 0);
+    if (act.kind === 'error') {
+      keep();
+      return onResult(act.message, true);
+    }
+    if (act.kind === 'info') {
+      setDraft('');
+      return onResult(act.message);
+    }
+    if (act.kind === 'patch' || act.kind === 'continue') {
+      setError(null);
+      setNotice(null);
+      try {
+        if (act.kind === 'continue') {
+          const n = await api<Row>('POST', `/api/sessions/${id}/continue`, act.body);
+          setDraft('');
+          return go(`chat/${n.id}`);
+        }
+        const r = await api<Row>('PATCH', `/api/sessions/${id}`, act.body);
+        setDraft('');
+        onResult(resultText(act.body, r as {mode_change?: string | null; settings: SettingsState}));
+      } catch (e) {
+        keep();
+        onResult((e as Error).message, true);
+      }
+      return detail.reload();
+    }
+    const text = act.kind === 'send' ? act.text : '';
     if (!text.trim() && files.length === 0) return;
     if (uploading > 0) return setError('파일을 올리는 중입니다. 다 올라간 뒤에 보내 주세요.');
     setError(null);
+    setNotice(null);
     try {
       await api('POST', `/api/sessions/${id}/messages`, {text, files: files.map(f => ({file: f.file, name: f.name}))});
       setDraft('');
@@ -598,12 +766,6 @@ function Conversation({id}: {id: string}) {
               </Text>
             </HStack>
             <IconButton label="보드에 올리기" tooltip="다른 대화와 나란히 보기 (목록의 대화를 이 화면 가운데로 끌어다 놓아도 됩니다)" variant="ghost" icon={<Icon icon={Squares2X2Icon} size="sm" />} onClick={() => go(`board/${addToBoard(id)}`)} />
-            <Pick label="승인 방식" isLabelHidden variant="secondary" options={Object.entries(MODES).map(([value, m]) => ({value, label: `승인: ${m.label}`, description: m.description}))} value={d.permission_mode} onChange={async v => { await api('PATCH', `/api/sessions/${id}`, {permission_mode: v}); detail.reload(); }} />
-            {nextModeText(d.next_mode) && (
-              <Text type="supporting" color="secondary" textWrap="nowrap">
-                {nextModeText(d.next_mode)}
-              </Text>
-            )}
           </HStack>
         </LayoutHeader>
       }
@@ -620,11 +782,17 @@ function Conversation({id}: {id: string}) {
           <VStack gap={2}>
             {over === 'files' && <Banner status="info" title="여기에 놓으면 이 대화에 붙입니다" description="이미지 · 오디오 · 영상 · 문서를 받습니다." />}
             {over === 'item' && <Banner status="info" title="여기에 놓으면 이 대화와 나란히 대화 보드에 올립니다" description="프로젝트를 놓으면 그 프로젝트에서 새 대화를 만들어 나란히 올립니다." />}
+            <SessionSettingsRow d={d} projects={projects.data ?? []} profiles={profiles.data ?? []} onChanged={detail.reload} onResult={onResult} onNew={() => onNew(null)} />
+            {notice && (
+              <Text type="supporting" color="secondary">
+                {notice}
+              </Text>
+            )}
             <ChatComposer
               value={draft}
               onChange={setDraft}
               onSubmit={send}
-              placeholder={files.length ? '붙인 파일로 무엇을 할지 적으세요' : busy ? (['native', 'claude'].includes(d.profile?.runner) ? '보탤 말을 적으세요 — 지금 하고 있는 일에 바로 반영됩니다' : '지금 요청이 끝나면 이어서 처리합니다…') : '무엇을 할지 적으세요 (파일은 붙여넣거나 끌어다 놓을 수 있습니다)'}
+              placeholder={files.length ? '붙인 파일로 무엇을 할지 적으세요' : busy ? (['native', 'claude'].includes(d.profile?.runner) ? '보탤 말을 적으세요 — 지금 하고 있는 일에 바로 반영됩니다' : '지금 요청이 끝나면 이어서 처리합니다…') : '무엇을 할지 적으세요 (파일은 붙여넣거나 끌어다 놓을 수 있습니다 · 명령은 /help)'}
               headerActions={<IconButton label="파일 붙이기" tooltip={`이미지 · 오디오 · 영상 · 문서를 붙입니다 (한 번에 ${MAX_FILES}개, 이미지는 ${MAX_IMAGES}장 · 장당 5MB, 그 밖은 100MB까지)`} variant="ghost" size="sm" icon={<Icon icon={PaperClipIcon} size="sm" />} clickAction={async () => attach(await pickFiles())} />}
               drawer={
                 files.length > 0 || uploading > 0 ? (
@@ -809,7 +977,7 @@ export function ChatPage({sessionId}: {sessionId: string | null}) {
         }
         content={
           sessionId ? (
-            <Conversation key={sessionId} id={sessionId} />
+            <Conversation key={sessionId} id={sessionId} onNew={project => setNew({project})} />
           ) : (
             <LayoutContent>
               <EmptyState
