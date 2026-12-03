@@ -225,16 +225,32 @@ export function continueSession(db: Db, id: string, input: { project?: string | 
   });
 }
 
+/** 아직 건네지 않은 발췌가 있으면 요청 앞에 붙일 글. 표시는 남기지 않는다(CLI 실행기는 실제로 건넨 뒤 markCarryDelivered). */
+export function pendingCarry(db: Db, id: string): string | null {
+  const s = getSession(db, id);
+  const c = s.state?.carry as Row | undefined;
+  if (!c || c.delivered_at || s.kind !== 'chat') return null;
+  return carryPrefix({ from_session: String(c.from_session), from_title: String(c.from_title ?? ''), text: String(c.text ?? ''), omitted: Number(c.omitted ?? 0) });
+}
+
+/** 발췌를 건넸다고 남긴다(at = 실행기에 요청을 보낸 때). 이미 남았으면 그대로 둔다. */
+export function markCarryDelivered(db: Db, id: string, at: number = now()): void {
+  db.tx(() => {
+    const s = getSession(db, id);
+    const c = s.state?.carry as Row | undefined;
+    if (!c || c.delivered_at) return;
+    patchSession(db, id, { state: { ...s.state, carry: { ...c, delivered_at: at } } });
+  });
+}
+
 /**
- * 이어 온 대화의 첫 턴에서 부른다: 아직 건네지 않은 발췌가 있으면 요청 앞에 붙일 글을 돌려주고 delivered_at을 남긴다.
- * 한 번 건넨 뒤에는 null(두 번째 턴부터는 붙지 않는다).
+ * 이어 온 대화의 첫 턴에서 부른다(native): 아직 건네지 않은 발췌가 있으면 요청 앞에 붙일 글을 돌려주고 delivered_at을 남긴다.
+ * native는 발췌가 사용자 메시지에 함께 기록돼 계정 대기 뒤에도 대화 기록으로 모델에게 간다. 한 번 건넨 뒤에는 null.
  */
 export function takeCarry(db: Db, id: string): string | null {
   return db.tx(() => {
-    const s = getSession(db, id);
-    const c = s.state?.carry as Row | undefined;
-    if (!c || c.delivered_at || s.kind !== 'chat') return null;
-    patchSession(db, id, { state: { ...s.state, carry: { ...c, delivered_at: now() } } });
-    return carryPrefix({ from_session: String(c.from_session), from_title: String(c.from_title ?? ''), text: String(c.text ?? ''), omitted: Number(c.omitted ?? 0) });
+    const text = pendingCarry(db, id);
+    if (text) markCarryDelivered(db, id);
+    return text;
   });
 }

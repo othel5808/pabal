@@ -274,6 +274,61 @@ test('Codex CLI 대화로 이어 가기: 옛 대화의 발췌는 첫 지시에�
   }
 });
 
+test('Claude CLI 대화로 이어 가기: 첫 요청이 계정 대기에 들어가도 발췌는 대기 뒤 실제 실행기 요청에 붙고, 그때 전달 기록이 남는다', async () => {
+  const h = setup();
+  try {
+    const { account: a } = addAccount(h.db, { name: 'max-1', runner: 'claude', config_dir: join(h.bin, 'cfg1') }, 't');
+    const prof = addProfile(h.db, { name: 'max', runner: 'claude', account: a.id }, 't');
+    const old = createSession(h.db, { profile: prof.id, project: 'demo' }, 'user:test');
+    addMessage(h.db, old.id, 'user', [{ type: 'text', text: '배포 방법 알려줘' }]);
+    addMessage(h.db, old.id, 'assistant', [{ type: 'text', text: '배포는 make ship 입니다.' }]);
+    const status = (id: string) => h.db.get('SELECT status FROM turns WHERE id = ?', id)!.status;
+    const release = (id: string) => {
+      h.db.run('DELETE FROM account_states WHERE account_id = ?', a.id);
+      h.db.run('UPDATE turns SET wait_until = ? WHERE id = ?', Date.now() - 1, id);
+    };
+    const carryOf = (id: string) => getSession(h.db, id).state.carry;
+
+    // 1) 실행기를 부르기 전에 계정이 막혀 기다린다 → 그동안 전달 기록이 없다 → 풀린 뒤 첫 실제 요청에 발췌가 붙는다.
+    setAccountState(h.db, a.id, '*', { status: 'limited', reason: '시험용 한도', release_at: Date.now() + 3_600_000 }, 'test');
+    const n1 = continueSession(h.db, old.id, {}, 'user:test');
+    const t1 = enqueueTurn(h.db, n1.id, '이어서 하자', 'user:test');
+    await h.until(() => status(t1.id) === 'waiting' && h.runner.active.size === 0);
+    assert.equal(h.read('claude', 'stdin', 1), '', '실행기를 아직 부르지 않았다');
+    assert.equal(carryOf(n1.id).delivered_at, null, '건네지 않은 발췌를 건넸다고 적지 않는다');
+    h.plan('claude', 1, { events: [result('네', 'cs-n1')] });
+    release(t1.id);
+    await h.until(() => status(t1.id) === 'done');
+    const first = h.read('claude', 'stdin', 1);
+    assert.match(first, /참고 자료/);
+    assert.match(first, /배포는 make ship 입니다\./);
+    assert.match(first, /이어서 하자/);
+    assert.ok(carryOf(n1.id).delivered_at > 0);
+
+    // 2) 첫 실제 요청이 한도로 실패해 기다리게 되면 → 풀린 뒤 다시 보내는 요청에도 발췌가 붙는다.
+    const n2 = continueSession(h.db, old.id, {}, 'user:test');
+    const reset = Math.floor(Date.now() / 1000) + 3 * 3600;
+    h.plan('claude', 2, { exit: 1, events: [{ type: 'result', subtype: 'success', is_error: true, result: `Claude AI usage limit reached|${reset}`, session_id: 'cs-l' }] });
+    const t2 = enqueueTurn(h.db, n2.id, '다시 이어서', 'user:test');
+    await h.until(() => status(t2.id) === 'waiting' && h.runner.active.size === 0);
+    assert.match(h.read('claude', 'stdin', 2), /배포는 make ship 입니다\./);
+    assert.equal(carryOf(n2.id).delivered_at, null, '한도로 실패한 요청은 건넨 것으로 치지 않는다');
+    h.plan('claude', 3, { events: [result('네', 'cs-n2')] });
+    release(t2.id);
+    await h.until(() => status(t2.id) === 'done');
+    assert.match(h.read('claude', 'stdin', 3), /참고 자료[\s\S]*배포는 make ship 입니다\.[\s\S]*다시 이어서/);
+    assert.ok(carryOf(n2.id).delivered_at > 0);
+    h.plan('claude', 4, { events: [result('또 네', 'cs-n2')] });
+    enqueueTurn(h.db, n2.id, '그다음', 'user:test');
+    await h.settle();
+    assert.equal(h.read('claude', 'stdin', 4), '그다음', '건넨 뒤에는 붙지 않는다');
+    const users = allMessages(h.db, n2.id).filter((m) => m.role === 'user' && m.kind === 'normal').map((m) => (m.content as Row[])[0]!.text);
+    assert.deepEqual(users, ['다시 이어서', '그다음'], '기록에는 사용자가 쓴 글만');
+  } finally {
+    h.restore();
+  }
+});
+
 test('CLI 승인 다리: Claude Code의 도구 호출을 하네스 본체와 같은 규칙으로 판정하고, 물어야 하면 확인함에서 답을 기다린다', async () => {
   const h = setup();
   try {
