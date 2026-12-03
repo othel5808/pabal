@@ -389,8 +389,6 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
 
   const runTools = async (uses: ToolUseBlock[], resumed: boolean): Promise<void> => {
     const results: (ToolResultBlock | undefined)[] = new Array(uses.length);
-    // 걸음 수: 이 요청에서 모델이 부른 도구 호출 수(거부 · 오류 포함). 나누기 알림의 문턱에 쓴다.
-    patchTurn(db, sessionId, (t) => { t.steps = (t.steps ?? 0) + uses.length; });
     attached = [];
     try {
       // 순서대로 실행하되, 위임·검토처럼 서로 독립인 호출이 이어지면 그 묶음은 동시에 돌린다. 결과는 한 메시지에 모두 담는다.
@@ -429,10 +427,17 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
       try {
         const { res, account, requested } = await deps.call(req, 'main');
         const st = getSession(db, sessionId);
-        addMessage(db, sessionId, 'assistant', res.content, { meta: { model: res.model, usage: res.usage, account_requested: requested?.id ?? null, account_used: account?.id ?? null, stop: res.stopReason } });
-        patchSession(db, sessionId, {
-          input_tokens: st.input_tokens + res.usage.input + res.usage.cacheRead + res.usage.cacheWrite, output_tokens: st.output_tokens + res.usage.output,
-          state: { ...st.state, last_input_tokens: res.usage.input + res.usage.cacheRead + res.usage.cacheWrite + res.usage.output },
+        // 걸음 수: 이 요청에서 모델이 부른 도구 호출 수(거부 · 오류 포함). 나누기 알림의 문턱에 쓴다.
+        // 호출을 저장하는 것과 한 묶음으로 센다 — 결과 전에 끊겨 이어 갈 때(끊긴 호출 다시 처리) 같은 호출을 다시 세지 않는다.
+        // 잘리거나 거절된 응답의 호출은 실행하지 않으니 세지 않는다.
+        const counted = withTools && res.stopReason !== 'max_tokens' && res.stopReason !== 'refusal' ? res.content.filter(isToolUse).length : 0;
+        const turn = counted ? { ...turnState(st), steps: (turnState(st).steps ?? 0) + counted } : st.state.turn;
+        db.tx(() => {
+          addMessage(db, sessionId, 'assistant', res.content, { meta: { model: res.model, usage: res.usage, account_requested: requested?.id ?? null, account_used: account?.id ?? null, stop: res.stopReason } });
+          patchSession(db, sessionId, {
+            input_tokens: st.input_tokens + res.usage.input + res.usage.cacheRead + res.usage.cacheWrite, output_tokens: st.output_tokens + res.usage.output,
+            state: { ...st.state, ...(turn ? { turn } : {}), last_input_tokens: res.usage.input + res.usage.cacheRead + res.usage.cacheWrite + res.usage.output },
+          });
         });
         for (const n of res.notes ?? []) emit(db, { type: 'model.note', actor: 'engine', project_id: st.project_id, task_id: st.task_id, message: n, data: { session_id: sessionId } });
         deps.onEvent?.({ type: 'assistant', content: res.content });
@@ -505,14 +510,17 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
   const canSplit = session.kind !== 'sub' && session.kind !== 'review' && tools.some((t) => t.spec.name === 'delegate');
   const splitNudge = (): void => {
     if (!canSplit) return;
-    const t = turnState(getSession(db, sessionId));
-    const steps = t.steps ?? 0;
-    const due = dueSplitNudge(getSettings(db).split_nudge_steps, steps, t.split_nudges ?? 0);
-    if (!due) return;
-    patchTurn(db, sessionId, (x) => { x.split_nudges = (x.split_nudges ?? 0) + 1; });
-    addMessage(db, sessionId, 'user', [{ type: 'text', text: splitNudgeText(steps, due.second) }], { kind: 'harness', meta: { split_nudge: steps } });
-    noteSplitNudge(db, getSession(db, sessionId), steps, due.second);
-    deps.onEvent?.({ type: 'status', text: splitNudgeLine(steps) });
+    // 한 응답의 호출 묶음이 두 문턱을 함께 넘었으면 두 알림을 모두 이번 호출 앞에 끼운다.
+    for (;;) {
+      const t = turnState(getSession(db, sessionId));
+      const steps = t.steps ?? 0;
+      const due = dueSplitNudge(getSettings(db).split_nudge_steps, steps, t.split_nudges ?? 0);
+      if (!due) return;
+      patchTurn(db, sessionId, (x) => { x.split_nudges = (x.split_nudges ?? 0) + 1; });
+      addMessage(db, sessionId, 'user', [{ type: 'text', text: splitNudgeText(steps, due.second) }], { kind: 'harness', meta: { split_nudge: steps } });
+      noteSplitNudge(db, getSession(db, sessionId), steps, due.second);
+      deps.onEvent?.({ type: 'status', text: splitNudgeLine(steps) });
+    }
   };
 
   try {

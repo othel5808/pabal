@@ -6,7 +6,7 @@ import { recentJournal, relevance, selectLessons } from '../core/learning.ts';
 import { fmtTime } from '../core/util.ts';
 import { MODE_LABEL } from './permissions.ts';
 import { listSkills, matchSkills } from './skills.ts';
-import { splitGuide } from './split-nudge.ts';
+import { splitGuide, splitGuideHint } from './split-nudge.ts';
 
 const SCOPE: Record<string, string> = { global: '공통', profile: '프로필', project: '프로젝트', project_profile: '프로젝트×프로필' };
 const KIND: Record<string, string> = { rule: '규칙', pitfall: '함정', fact: '사실' };
@@ -143,6 +143,9 @@ export function turnHints(db: Db, session: Row, profile: Row, project: Row | nul
   const applied = new Set(db.all('SELECT lesson_id FROM lesson_uses WHERE session_id = ?', session.id).map((r) => r.lesson_id));
   const { picked, rest } = selectLessons(db, project?.id ?? null, profile.id);
   const extra = [...picked, ...rest].filter((l) => !applied.has(l.id)).map((l) => ({ l, score: relevance(input, l) })).filter((x) => x.score >= 0.34).sort((a, b) => b.score - a.score).slice(0, 4).map((x) => x.l);
+  // 큰 일 가늠 안내가 없는 시스템 글로 시작한 기존 대화면 이 요청에 붙인다(하위 에이전트 · 검토자 제외).
+  const guide = session.kind === 'sub' || session.kind === 'review' ? '' : splitGuideHint(session.system);
+  if (guide) lines.push(guide);
   if (extra.length) lines.push(`이 요청과 관련된 교훈:\n${extra.map((l) => `- [${KIND[l.kind] ?? l.kind}] ${l.text}`).join('\n')}`);
   return { text: lines.length ? `<하네스 안내>\n${lines.join('\n')}\n</하네스 안내>` : '', skills: skills.map((s) => s.name), lessons: extra };
 }

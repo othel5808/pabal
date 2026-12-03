@@ -14,6 +14,18 @@ export function splitGuide(opts: { todo?: string; cli?: boolean } = {}): string 
   return `- 일이 크다(서로 독립된 부분이 셋 이상이거나, 고칠 파일이 10개를 넘거나, 40걸음 안에 끝나지 않을 것 같다) → 혼자 밀고 가지 않는다. ${todo}에 한 가지씩 나눠 적고, 독립된 항목은 ${by} 맡겨 결과만 받는다. 나는 나눈 것을 잇고 마지막에 전체를 검증한다. 맡길 때는 목표 · 관련 파일 · 끝난 상태의 기준 · 하지 않을 것을 적는다.`;
 }
 
+/** 시스템 글에 가늠 안내가 이미 들어 있는지 보는 표지. */
+const GUIDE_MARK = '일이 크다(서로 독립된 부분이 셋 이상';
+
+/**
+ * 저장된 시스템 글에 가늠 안내가 없으면(이 기능 전에 시작한 대화) 새 요청에 붙일 안내 글. 있으면 빈 글.
+ * 시스템 글은 캐시 때문에 도중에 다시 만들지 않으므로, 요청 쪽에 붙여 기존 대화에도 전달한다.
+ */
+export function splitGuideHint(system: string | null | undefined, opts: { todo?: string; cli?: boolean } = {}): string {
+  if (String(system ?? '').includes(GUIDE_MARK)) return '';
+  return splitGuide(opts).replace(/^- /, '');
+}
+
 /** 문턱에 닿았을 때 다음 모델 호출 앞에 끼우는 글. */
 export function splitNudgeText(steps: number, second: boolean, cli = false): string {
   const by = cli ? '그 CLI의 하위 에이전트 기능으로' : '`delegate`로';

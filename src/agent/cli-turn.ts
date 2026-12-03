@@ -35,7 +35,7 @@ import { workerEnv } from '../engine/guard.ts';
 import { classifyFailure, looksLikeAccountNotice } from '../engine/runners/types.ts';
 import type { Block } from './types.ts';
 import { changedFiles, chatVerify, patchTurn, treeHash, turnState, type LoopEvent, type TurnResult } from './loop.ts';
-import { dueSplitNudge, noteSplitNudge, splitGuide, splitNudgeLine, splitNudgeText } from './split-nudge.ts';
+import { dueSplitNudge, noteSplitNudge, splitGuide, splitGuideHint, splitNudgeLine, splitNudgeText } from './split-nudge.ts';
 import { listSkills, matchSkills } from './skills.ts';
 
 export const CLI_CHAT_RUNNERS = ['claude', 'codex', 'agy'] as const;
@@ -202,14 +202,17 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
     if (!calls || !stdin || session.kind === 'sub' || session.kind === 'review') return;
     const t = patchTurn(db, session.id, (x) => { x.steps = (x.steps ?? 0) + calls; });
     const steps = t.steps ?? 0;
-    const due = dueSplitNudge(getSettings(db).split_nudge_steps, steps, t.split_nudges ?? 0);
-    if (!due) return;
-    patchTurn(db, session.id, (x) => { x.split_nudges = (x.split_nudges ?? 0) + 1; });
-    const text = splitNudgeText(steps, due.second, true);
-    addMessage(db, session.id, 'user', [{ type: 'text', text }], { kind: 'harness', meta: { via: runner, split_nudge: steps } });
-    stdin.write(userLine(text));
-    noteSplitNudge(db, getSession(db, session.id), steps, due.second);
-    onEvent?.({ type: 'status', text: splitNudgeLine(steps) });
+    // 한 응답의 호출 묶음이 두 문턱을 함께 넘었으면 두 알림을 모두 보낸다.
+    for (let sent = t.split_nudges ?? 0; ; sent++) {
+      const due = dueSplitNudge(getSettings(db).split_nudge_steps, steps, sent);
+      if (!due) return;
+      patchTurn(db, session.id, (x) => { x.split_nudges = sent + 1; });
+      const text = splitNudgeText(steps, due.second, true);
+      addMessage(db, session.id, 'user', [{ type: 'text', text }], { kind: 'harness', meta: { via: runner, split_nudge: steps } });
+      stdin.write(userLine(text));
+      noteSplitNudge(db, getSession(db, session.id), steps, due.second);
+      onEvent?.({ type: 'status', text: splitNudgeLine(steps) });
+    }
   };
 
   const onClaude = (ev: Row) => {
@@ -440,6 +443,9 @@ export async function runCliTurn(db: Db, sessionId: string, input: string | null
     const skills = matchSkills(listSkills(db.home, project?.path ?? null), input);
     prompt = skills.length ? `${input}\n\n[Iris 하네스 안내] 이 요청에 맞아 보이는 절차 문서가 있다. 해당하면 먼저 읽고 따르라: ${skills.map((s) => `${s.name} — ${s.path}`).join(' , ')}` : input;
     if (skills.length) recordHarness(db, session, '스킬 안내');
+    // 큰 일 가늠 안내가 없는 지침으로 시작한 기존 대화면 이 요청에 붙인다(지침은 도중에 다시 만들지 않는다 — Codex는 첫 실행에만 받는다).
+    const guide = session.kind === 'sub' || session.kind === 'review' ? '' : splitGuideHint(session.system, { todo: runner === 'claude' ? 'mcp__iris__todo' : 'iris 서버의 todo', cli: true });
+    if (guide) prompt = `${prompt}\n\n[Iris 하네스 안내] ${guide}`;
     // 붙인 이미지는 파일 위치로 알려 준다. CLI가 자기 도구로 그 파일을 열어 본다.
     const images = (opts.attachments ?? []).filter((a) => kindOf(a) === 'image');
     // 이미지가 아닌 첨부(오디오 · 영상 · 문서)는 위치를 적어 준다. CLI가 자기 도구로 연다.

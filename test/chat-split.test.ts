@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { tmp, world, type World } from './helpers.ts';
 import type { Row } from '../src/core/db.ts';
 import { addAccount, addProfile } from '../src/core/config.ts';
-import { createSession, enqueueTurn, allMessages, getSession } from '../src/core/sessions.ts';
+import { createSession, enqueueTurn, allMessages, getSession, addMessage, patchSession } from '../src/core/sessions.ts';
 import { getSettings, updateSettings } from '../src/core/settings.ts';
 import { usageReport } from '../src/core/usage.ts';
 import { listEvents } from '../src/core/events.ts';
@@ -140,6 +140,74 @@ test('나누기 알림: 하위 에이전트 대화에는 보내지 않는다. �
   }
 });
 
+test('나누기 알림: 한 응답의 도구 호출 묶음이 두 문턱을 함께 넘으면 다음 모델 호출 앞에 두 알림이 모두 들어간다', async () => {
+  const h = harness([{ tools: Array.from({ length: 7 }, () => ({ name: 'read_file', input: { path: 'README.md' } })) }, { text: '끝.' }]);
+  try {
+    updateSettings(h.db, { split_nudge_steps: 3 }, 'test');
+    const s = createSession(h.db, { profile: h.prof.id, project: 'demo' }, 'user:test');
+    enqueueTurn(h.db, s.id, '큰 일', 'user:test');
+    await h.settle();
+    assert.equal(h.seen.length, 2);
+    const got = nudgesIn(h.seen[1]!);
+    assert.equal(got.length, 2, '첫 번째와 두 번째 알림이 모두 다음 호출 앞에 들어간다');
+    assert.match(got[0]!, /^\[하네스\] 이 요청에 7걸음을 썼다\./);
+    assert.doesNotMatch(got[0]!, /두 번째 알림/);
+    assert.match(got[1]!, /두 번째 알림$/);
+    const ev = listEvents(h.db, { limit: 200 }).filter((e) => e.type === 'turn.split_nudge');
+    assert.equal(ev.length, 2);
+    assert.deepEqual(ev.map((e) => e.data.second).sort(), [false, true]);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('나누기 알림: 도구 호출을 센 뒤 결과 저장 전에 끊긴 요청을 이어 가도 같은 호출을 다시 세지 않는다', async () => {
+  const h = harness([{ text: '이어서 끝냈습니다.' }]);
+  try {
+    updateSettings(h.db, { split_nudge_steps: 4 }, 'test');
+    const s = createSession(h.db, { profile: h.prof.id, project: 'demo' }, 'user:test');
+    const turn = enqueueTurn(h.db, s.id, '큰 일', 'user:test');
+    // 세 걸음째의 도구 호출이 저장 · 세어진 직후(결과 전) 프로세스가 죽은 상황.
+    h.db.run("UPDATE turns SET status = 'running', started_at = ?, owner = 'dead' WHERE id = ?", Date.now(), turn.id);
+    addMessage(h.db, s.id, 'user', [{ type: 'text', text: '큰 일' }]);
+    addMessage(h.db, s.id, 'assistant', [{ type: 'tool_use', id: 'tu_a', name: 'read_file', input: { path: 'README.md' } }]);
+    patchSession(h.db, s.id, { state: { ...getSession(h.db, s.id).state, turn: { reviews: 0, proposals: 0, searches: 0, todo_nudged: false, verify_rounds: 0, signals: {}, tree: null, calls: 0, input: '큰 일', steps: 3 } } });
+    h.runner.recover();
+    await h.settle();
+    assert.equal(h.seen.length, 1);
+    assert.deepEqual(nudgesIn(h.seen[0]!), [], '이어 간 호출을 다시 세면 4걸음이 되어 알림이 잘못 들어간다');
+    assert.equal(turnSteps(h, s.id), 3);
+  } finally {
+    h.cleanup();
+  }
+});
+
+const SPLIT_LINE = '일이 크다(서로 독립된 부분이 셋 이상';
+const lastUserText = (req: Row): string => {
+  const m = (req.messages as Row[]).filter((x) => x.role === 'user').at(-1)!;
+  return (m.content as Row[]).filter((b) => b.type === 'text').map((b) => String(b.text)).join('\n');
+};
+const turnSteps = (h: World, id: string): number => getSession(h.db, id).state.turn?.steps ?? 0;
+
+test('시작 안내: 안내가 없는 시스템 글로 시작한 기존 대화의 새 요청에도 큰 일 안내가 전달되고, 안내가 있는 대화에는 겹쳐 붙이지 않는다', async () => {
+  const h = harness([{ text: '네.' }, { text: '네.' }]);
+  try {
+    const old = createSession(h.db, { profile: h.prof.id, project: 'demo' }, 'user:test');
+    patchSession(h.db, old.id, { system: '예전에 조립된 시스템 글(나누기 안내 없음)' });
+    enqueueTurn(h.db, old.id, '이것 좀 해줘', 'user:test');
+    await h.settle();
+    assert.ok(lastUserText(h.seen[0]!).includes(SPLIT_LINE), '기존 대화의 새 요청에 안내가 붙는다');
+    assert.ok(lastUserText(h.seen[0]!).includes('`delegate`로 맡겨'));
+    const fresh = createSession(h.db, { profile: h.prof.id, project: 'demo' }, 'user:test');
+    enqueueTurn(h.db, fresh.id, '이것 좀 해줘', 'user:test');
+    await h.settle();
+    assert.ok((h.seen[1]!.system as string).includes(SPLIT_LINE));
+    assert.ok(!lastUserText(h.seen[1]!).includes(SPLIT_LINE), '시스템 글에 이미 있으면 요청에 겹쳐 붙이지 않는다');
+  } finally {
+    h.cleanup();
+  }
+});
+
 test('시스템 글: 큰 일을 가늠하는 항목이 대화에 있고, 하위 에이전트 · 리뷰 대화에는 없다', () => {
   const w = world();
   try {
@@ -251,6 +319,45 @@ test('CLI 대화: 진행 중 피드백 길이 없는 Codex에는 시작할 때�
     assert.match(readFileSync(join(h.bin, 'codex.stdin.1'), 'utf8'), /그 CLI의 하위 에이전트 기능/, 'Codex는 첫 지시 앞에 안내가 붙는다');
     assert.equal(listEvents(h.db, { limit: 200 }).filter((e) => e.type === 'turn.split_nudge').length, 0);
     assert.ok(!allMessages(h.db, s.id).some((m) => m.meta?.split_nudge));
+  } finally {
+    h.restore();
+  }
+});
+
+test('CLI 대화: 안내가 없는 시스템 글로 시작한 기존 대화의 새 요청에도 큰 일 안내가 전달된다', async () => {
+  const h = cliSetup();
+  try {
+    const prof = addProfile(h.db, { name: 'max', runner: 'claude', permission_mode: 'auto' }, 't');
+    writeFileSync(join(h.bin, 'claude.out.1'), `${resultLine}\n`);
+    const s = createSession(h.db, { profile: prof.id, project: 'demo' }, 'user:test');
+    patchSession(h.db, s.id, { system: '예전에 조립된 시스템 글(나누기 안내 없음)' });
+    enqueueTurn(h.db, s.id, '이것 좀 해줘', 'user:test');
+    await h.settle();
+    const first = readFileSync(join(h.bin, 'claude.stdin.1'), 'utf8');
+    assert.ok(first.includes(SPLIT_LINE), '요청에 안내가 붙는다');
+    assert.ok(first.includes('그 CLI의 하위 에이전트 기능'));
+  } finally {
+    h.restore();
+  }
+});
+
+test('CLI 대화: 한 응답의 도구 호출 묶음이 두 문턱을 함께 넘으면 Claude Code에 두 알림을 모두 보낸다', async () => {
+  const h = cliSetup();
+  try {
+    updateSettings(h.db, { split_nudge_steps: 3 }, 'test');
+    const prof = addProfile(h.db, { name: 'max', runner: 'claude', permission_mode: 'auto' }, 't');
+    const batch = JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5', content: Array.from({ length: 7 }, (_, i) => ({ type: 'tool_use', id: `tb${i}`, name: 'Read', input: { file_path: 'README.md' } })) } });
+    writeFileSync(join(h.bin, 'events.txt'), `${batch}\n`);
+    writeFileSync(join(h.bin, 'claude.do.1'), `cat "$(dirname "$0")/events.txt"; IFS= read -r a; printf '%s\\n' "$a" > "$(dirname "$0")/claude.got.1"; IFS= read -r b; printf '%s\\n' "$b" >> "$(dirname "$0")/claude.got.1"`);
+    writeFileSync(join(h.bin, 'claude.out.1'), `${resultLine}\n`);
+    const s = createSession(h.db, { profile: prof.id, project: 'demo' }, 'user:test');
+    enqueueTurn(h.db, s.id, '큰 일', 'user:test');
+    await h.settle();
+    const got = readFileSync(join(h.bin, 'claude.got.1'), 'utf8').trim().split('\n').map((l) => (JSON.parse(l).message.content as Row[]).map((b) => b.text).join(''));
+    assert.equal(got.length, 2);
+    assert.match(got[0]!, /^\[하네스\] 이 요청에 7걸음을 썼다\./);
+    assert.match(got[1]!, /두 번째 알림$/);
+    assert.equal(listEvents(h.db, { limit: 200 }).filter((e) => e.type === 'turn.split_nudge').length, 2);
   } finally {
     h.restore();
   }
