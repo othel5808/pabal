@@ -14,7 +14,7 @@ import type { Row } from '../src/core/db.ts';
 import { openDb } from '../src/core/db.ts';
 import { listEvents } from '../src/core/events.ts';
 import { listInbox } from '../src/core/tasks.ts';
-import { addConnection, getConnection, setConnectionSecret, updateConnection } from '../src/connect/accounts.ts';
+import { addConnection, getConnection, removeConnection, setConnectionSecret, updateConnection } from '../src/connect/accounts.ts';
 import { caldavBaseUrl } from '../src/connect/caldav.ts';
 import { MemorySecretStore, MAX_SECRET_BYTES } from '../src/connect/secrets.ts';
 import { syncConnection, testCalendarConnection } from '../src/connect/calendar.ts';
@@ -387,6 +387,79 @@ test('교환 중에 로그아웃하거나 새 로그인을 시작하면, 늦게 
     h.op.refreshDelayMs = 0;
     await assert.rejects(oauthTokens(h.db, h.store, h.row()).get(), /로그인/);
   } finally {
+    await h.done();
+  }
+});
+
+test('로그아웃의 폐기 요청을 기다리는 사이 새 로그인이 끝나도, 그 로그아웃이 새 갱신 토큰을 지우거나 상태를 되돌리지 않는다', async () => {
+  const h = await setup();
+  try {
+    await loginVia(h);
+    const oldRt = h.store.get(h.conn.id)!;
+    h.op.revokeDelayMs = 300;
+    const out = logoutConnection(h.db, h.store, h.conn.id, 'test');
+    // 로그아웃은 폐기 요청을 기다리기 전에 지우고 상태를 바꾼다.
+    assert.equal(h.store.has(h.conn.id), false);
+    assert.equal(h.row().status, 'login_required');
+    const v = await startLogin(h.db, h.store, h.conn.id, 'test');
+    const done = await pasteLogin(v.id, await h.op.authorize(v.auth_url));
+    assert.equal(done.status, 'done');
+    const newRt = h.store.get(h.conn.id)!;
+    assert.notEqual(newRt, oldRt);
+    const r = await out;
+    assert.equal(r.status, 'login_required');
+    assert.ok(h.op.revoked.includes(oldRt), '예전 갱신 토큰은 폐기 요청');
+    assert.equal(h.store.get(h.conn.id), newRt, '새 갱신 토큰은 그대로');
+    assert.equal(h.row().status, 'ok', '새 로그인의 정상 상태는 그대로');
+  } finally {
+    h.op.revokeDelayMs = 0;
+    await h.done();
+  }
+});
+
+test('로그인 중에 로그인 방식을 앱 비밀번호로 바꾸거나 계정을 지우면, 늦게 끝난 로그인은 토큰을 저장하지 않는다(앱 비밀번호를 덮지 않는다)', async () => {
+  const h = await setup({ mail: true });
+  try {
+    // ① 교환 중에 바꿈
+    h.op.exchangeDelayMs = 200;
+    const v = await startLogin(h.db, h.store, h.conn.id, 'test');
+    const pasted = pasteLogin(v.id, await h.op.authorize(v.auth_url)).catch((e) => e);
+    while (loginStatus(v.id).status !== 'exchanging') await new Promise((r) => setTimeout(r, 5));
+    updateConnection(h.db, h.store, h.conn.id, { auth: 'app_password', calendar: false }, 'test');
+    assert.equal(loginStatus(v.id).status, 'cancelled', '방식을 바꾸면 진행 중인 로그인은 그만둔다');
+    setConnectionSecret(h.db, h.store, h.conn.id, 'fake-app-password-1', 'test');
+    assert.ok((await pasted) instanceof Error);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(h.store.get(h.conn.id), 'fake-app-password-1', '앱 비밀번호를 갱신 토큰으로 덮지 않는다');
+    assert.equal(h.row().auth, 'app_password');
+    assert.ok(h.op.revoked.includes(h.op.lastRefresh!), '받은 토큰은 공급자에 폐기 요청');
+    h.op.exchangeDelayMs = 0;
+
+    // ② 계정 확인(confirm) 대기 중에 바꿈 → 받아들여도 저장하지 않는다.
+    updateConnection(h.db, h.store, h.conn.id, { auth: 'oauth', username: 'other.owner@example.invalid' }, 'test');
+    const c = await startLogin(h.db, h.store, h.conn.id, 'test');
+    const waiting = await pasteLogin(c.id, await h.op.authorize(c.auth_url));
+    assert.equal(waiting.status, 'confirm');
+    const held = h.op.lastRefresh!;
+    updateConnection(h.db, h.store, h.conn.id, { auth: 'app_password', calendar: false }, 'test');
+    setConnectionSecret(h.db, h.store, h.conn.id, 'fake-app-password-2', 'test');
+    await assert.rejects(confirmLogin(c.id, true), /확인할 로그인이 아닙니다|OAuth가 아니게/);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(h.store.get(h.conn.id), 'fake-app-password-2');
+    assert.equal(h.row().username, 'other.owner@example.invalid', '아이디도 바꾸지 않는다');
+    assert.ok(h.op.revoked.includes(held), '들고 있던 토큰은 폐기 요청');
+
+    // ③ 교환 중에 계정을 지움
+    updateConnection(h.db, h.store, h.conn.id, { auth: 'oauth', username: EMAIL }, 'test');
+    h.op.exchangeDelayMs = 200;
+    const d = await startLogin(h.db, h.store, h.conn.id, 'test');
+    const pd = pasteLogin(d.id, await h.op.authorize(d.auth_url)).catch((e) => e);
+    while (loginStatus(d.id).status !== 'exchanging') await new Promise((r) => setTimeout(r, 5));
+    removeConnection(h.db, h.store, h.conn.id, 'test');
+    assert.ok((await pd) instanceof Error);
+    assert.equal(h.store.has(h.conn.id), false, '지운 계정의 자리에 토큰을 넣지 않는다');
+  } finally {
+    h.op.exchangeDelayMs = 0;
     await h.done();
   }
 });

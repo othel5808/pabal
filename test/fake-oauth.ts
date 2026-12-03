@@ -44,6 +44,8 @@ export class FakeOAuthServer {
   refreshDelayMs = 0;
   /** 코드 교환 응답을 늦춘다(ms) — 교환 중 로그아웃 · 새 로그인 시험. */
   exchangeDelayMs = 0;
+  /** 폐기 요청 응답을 늦춘다(ms) — 로그아웃의 폐기 요청 중 새 로그인 시험. */
+  revokeDelayMs = 0;
   private server: Server | null = null;
   port = 0;
 
@@ -192,6 +194,7 @@ export class FakeOAuthServer {
     }
     if (method === 'POST' && url.pathname === '/revoke') {
       this.counts.revoke++;
+      if (this.revokeDelayMs) await new Promise((r) => setTimeout(r, this.revokeDelayMs));
       const t = new URLSearchParams(body).get('token') ?? '';
       this.revoked.push(t);
       const known = this.refreshTokens.delete(t) || this.accessTokens.delete(t);

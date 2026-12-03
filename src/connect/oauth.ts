@@ -669,7 +669,18 @@ function save(p: Pending): void {
   const db = p.db;
   // 끝난(그만둔 · 로그아웃한) 로그인은 저장하지 않는다.
   if (p.status !== 'exchanging' && p.status !== 'confirm') throw new IrisError('oauth_finished', `이미 끝난 로그인입니다(${LOGIN_STATUS_KO[p.status]}).`, 409);
-  const conn = connOf(db, p.connectionId);
+  let conn: Row | undefined;
+  try {
+    conn = connOf(db, p.connectionId);
+  } catch {
+    conn = undefined;
+  }
+  // 로그인하는 사이 계정을 지웠거나 로그인 방식(앱 비밀번호)을 바꿨다 → 저장하지 않는다(보관소의 앱 비밀번호를 덮지 않게).
+  if (!conn || conn.auth !== 'oauth' || providerOf(conn) !== p.provider) {
+    void revokeToken(p.provider, h.refresh);
+    finish(p, 'cancelled', conn ? '로그인하는 사이 이 계정의 로그인 방식이 OAuth가 아니게 바뀌어 받은 토큰을 저장하지 않았습니다.' : '로그인하는 사이 이 연결 계정이 지워졌습니다.');
+    throw new IrisError('oauth_finished', p.error!, 409);
+  }
   try {
     p.store.set(conn.id, h.refresh);
   } catch (e) {
@@ -733,20 +744,48 @@ export function waitLogin(id: string): Promise<LoginView> {
   });
 }
 
-/** 로그아웃: 공급자에 폐기를 요청하고(실패해도) 보관소에서 지운다. 계정은 "로그인 필요". */
+/**
+ * 계정의 진행 중인 로그인을 모두 그만두고 메모리의 접근 토큰을 버린다(동기 — 기다리는 일 없이 끝난다).
+ * 확인 대기 중에 들고 있던 갱신 토큰은 돌려준다(부르는 쪽이 공급자에 폐기 요청).
+ */
+function dropLogins(connId: string, why: string): string[] {
+  forgetTokens(connId);
+  const held: string[] = [];
+  for (const l of logins.values()) {
+    if (l.connectionId !== connId || !ACTIVE.includes(l.status)) continue;
+    if (l.held) held.push(l.held.refresh);
+    finish(l, 'cancelled', why);
+  }
+  return held;
+}
+
+/**
+ * 연결 계정의 로그인 방식이 바뀌었거나 계정을 지웠을 때(accounts.ts가 부른다): 진행 중인 OAuth 로그인을 그만두고
+ * 접근 토큰을 버린다. 그 로그인의 교환이 늦게 끝나도 저장하지 않는다(receive · save가 상태를 본다).
+ */
+export function connectionAuthChanged(connId: string, provider: OAuthProvider | null, why: string): void {
+  const held = dropLogins(connId, why);
+  if (provider) for (const t of held) void revokeToken(provider, t);
+}
+
+/**
+ * 로그아웃: 보관소에서 지우고 계정을 "로그인 필요"로 바꾼 다음, 공급자에 폐기를 요청한다(실패해도).
+ * 지우기 · 상태 바꾸기는 기다리는 일 없이 먼저 끝낸다 — 폐기 요청을 기다리는 사이 새 로그인이 끝나도
+ * 이 로그아웃이 그 새 갱신 토큰을 지우거나 상태를 되돌리지 않게.
+ */
 export async function logoutConnection(db: Db, store: SecretStore, ref: string, actor: string): Promise<{ revoked: boolean; message: string; connection_id: string; status: string }> {
   const conn = connOf(db, ref);
   if (conn.auth !== 'oauth') throw new IrisError('not_oauth', `OAuth 계정이 아닙니다. 앱 비밀번호를 지우려면: iris connect secret "${conn.name}" --clear`);
   const p = providerOf(conn);
-  // 먼저 세대를 올린다: 이 사이에 끝나는 갱신이 토큰을 다시 넣지 않게.
-  forgetTokens(conn.id);
-  for (const l of logins.values()) if (l.connectionId === conn.id && ACTIVE.includes(l.status)) await cancelPending(l, '로그아웃해 그만뒀습니다.');
+  // 세대를 올리고 진행 중인 로그인을 그만둔다: 이 사이에 끝나는 갱신 · 교환이 토큰을 다시 넣지 않게.
+  const held = dropLogins(conn.id, '로그아웃해 그만뒀습니다.');
   const rt = store.get(conn.id);
-  const r = rt && p ? await revokeToken(p, rt) : { ok: false, message: '로그인돼 있지 않았습니다(갱신 토큰 없음).' };
   store.delete(conn.id);
-  forgetTokens(conn.id);
   const status = conn.status === 'disabled' ? 'disabled' : 'login_required';
   db.run('UPDATE connections SET status = ?, updated_at = ? WHERE id = ?', status, now(), conn.id);
+  // 여기부터는 공급자에 폐기 요청만 한다(보관소 · DB는 다시 건드리지 않는다).
+  if (p) for (const t of held) void revokeToken(p, t);
+  const r = rt && p ? await revokeToken(p, rt) : { ok: false, message: '로그인돼 있지 않았습니다(갱신 토큰 없음).' };
   emit(db, { type: 'connect.oauth_logout', actor, message: `OAuth 로그아웃: ${conn.name}${r.ok ? ' (공급자에 폐기 요청됨)' : ''}`, data: { connection_id: conn.id, revoked: r.ok } });
   return { revoked: r.ok, message: r.message, connection_id: conn.id, status };
 }

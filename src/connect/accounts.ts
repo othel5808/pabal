@@ -6,6 +6,7 @@ import type { Db, Row } from '../core/db.ts';
 import { IrisError, newId, now, parseJson } from '../core/util.ts';
 import { emit } from '../core/events.ts';
 import { checkSecret, type SecretStore } from './secrets.ts';
+import { connectionAuthChanged, providerOf } from './oauth.ts';
 
 export type Security = 'tls' | 'starttls' | 'none';
 export interface Server { host: string; port: number; security: Security }
@@ -308,6 +309,8 @@ export function updateConnection(db: Db, store: SecretStore, ref: string, patch:
   // 로그인 방식을 바꾸면 예전 비밀값(앱 비밀번호 ↔ 갱신 토큰)은 새 방식에 쓸 수 없다 → 지우고 "로그인 필요".
   const authChanged = f.auth !== r.auth;
   if (authChanged) {
+    // 진행 중인 OAuth 로그인을 먼저 그만둔다: 늦게 끝난 교환이 새 방식의 비밀값(앱 비밀번호) 자리에 갱신 토큰을 넣지 않게.
+    if (r.auth === 'oauth') connectionAuthChanged(r.id, providerOf(r), `로그인 방식을 ${AUTH_KO[f.auth]}(으)로 바꿔 그만뒀습니다.`);
     store.delete(r.id);
     if (status !== 'disabled') status = 'login_required';
   }
@@ -326,6 +329,7 @@ export function updateConnection(db: Db, store: SecretStore, ref: string, patch:
 /** 계정을 지운다. 보관소(키체인)의 비밀값을 먼저 지우고, 그게 실패하면 계정도 남겨 둔다(고아 항목이 남지 않게). */
 export function removeConnection(db: Db, store: SecretStore, ref: string, actor: string): void {
   const r = rowOf(db, ref);
+  if (r.auth === 'oauth') connectionAuthChanged(r.id, providerOf(r), '연결 계정을 지워 그만뒀습니다.');
   store.delete(r.id);
   db.run('DELETE FROM connections WHERE id = ?', r.id);
   emit(db, { type: 'connect.removed', actor, message: `연결 계정 지움: ${r.name}`, data: { connection_id: r.id } });
