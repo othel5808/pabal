@@ -10,6 +10,7 @@ import { createTask, taskDetail, listInbox, getTask, listTasks } from '../src/co
 import { readableLog } from '../src/engine/logview.ts';
 import { buildProfile, sandboxAvailable } from '../src/engine/sandbox.ts';
 import { mkdirSync } from 'node:fs';
+import type { Row } from '../src/core/db.ts';
 
 const CLAUDE_STUB = `#!/bin/sh
 prompt=$(cat)
@@ -308,5 +309,44 @@ test('샌드박스 규칙: Codex 홈은 쓰게 두고 지난 대화만 읽지 �
     assert.match(text, /\(allow file-read-data file-write\* \(subpath "[^"]*codex-home[^"]*"\)\)/);
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// 한도가 풀렸는지 시험하는 실행에서 "모델이 응답했다"는 증거(reply)만 골라 내는지 본다.
+// 시작 알림(init)과, 한도에 닿았을 때 CLI가 스스로 만든 글(model "<synthetic>")은 증거가 아니다.
+test('진행 알림의 응답 증거: claude의 시작 알림 · 한도 안내 글은 응답으로 치지 않고, 모델의 글 · 도구 호출만 응답으로 친다', async () => {
+  const { claudeRunner } = await import('../src/engine/runners/claude.ts');
+  const bin = tmp('reply-bin');
+  const cwd = tmp('reply-cwd');
+  const run = async (lines: Row[], exit: number) => {
+    writeFileSync(join(bin, 'claude'), `#!/bin/sh\ncat > /dev/null\n${lines.map((l) => `printf '%s\\n' '${JSON.stringify(l)}'`).join('\n')}\nexit ${exit}\n`);
+    chmodSync(join(bin, 'claude'), 0o755);
+    const seen: Row[] = [];
+    const res = await claudeRunner.run({
+      mode: 'work', cwd, prompt: 'x', model: null, account: null, profile: { runner: 'claude', runner_args: ['--permission-mode', 'acceptEdits'] }, task: { id: 't', body: '' },
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, logPath: join(cwd, `log-${seen.length}-${Date.now()}`), timeoutMs: 10_000, signal: new AbortController().signal, seq: 1,
+      onProgress: (p) => seen.push(p),
+    });
+    return { res, replies: seen.filter((p) => p.reply).map((p) => p.activity) };
+  };
+  try {
+    const limited = await run([
+      { type: 'system', subtype: 'init', model: 'claude-real-1' },
+      { type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text: 'Claude AI usage limit reached|1893456000' }] } },
+      { type: 'result', subtype: 'success', is_error: true, result: 'Claude AI usage limit reached|1893456000' },
+    ], 1);
+    assert.equal(limited.res.failureClass, 'rate_limit');
+    assert.deepEqual(limited.replies, [], '한도 안내 글과 시작 알림은 응답 증거가 아니다');
+
+    const ok = await run([
+      { type: 'system', subtype: 'init', model: 'claude-real-1' },
+      { type: 'assistant', message: { model: 'claude-real-1', content: [{ type: 'text', text: '읽어 보겠습니다' }, { type: 'tool_use', name: 'Read', input: { file_path: 'a' } }] } },
+      { type: 'result', subtype: 'success', is_error: false, result: '끝' },
+    ], 0);
+    assert.equal(ok.res.ok, true);
+    assert.deepEqual(ok.replies, ['읽어 보겠습니다', 'Read: a']);
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true });
   }
 });

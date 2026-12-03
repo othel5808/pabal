@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { world, fake, gitIn } from './helpers.ts';
-import { createTask, getTask, taskDetail, listInbox, resolveInbox, cancelTask, listLessons, addComment, transition } from '../src/core/tasks.ts';
-import { addAccount, addProfile, updateProfile, updateProject, listAccounts } from '../src/core/config.ts';
+import { createTask, getTask, taskDetail, listInbox, resolveInbox, cancelTask, listLessons, addComment, transition, summary, accountWaitText } from '../src/core/tasks.ts';
+import { addAccount, addProfile, updateProfile, updateProject, listAccounts, setAccountState } from '../src/core/config.ts';
 import { listEvents } from '../src/core/events.ts';
 import type { Row } from '../src/core/db.ts';
 
@@ -282,6 +282,97 @@ test('한도에 걸리면 계정 상태에 사유·근거·해제 시각이 남�
     assert.equal(listAccounts(w.db)[0].states.length, 0);
     const types = listEvents(w.db).filter((e) => e.type === 'account.state').map((e) => e.data.status);
     assert.deepEqual(types, ['limited', 'probe', 'ok']);
+  } finally {
+    w.cleanup();
+  }
+});
+
+/** 계정을 한도 상태로 두고 작업들을 대기(계정)로 만든 뒤, 해제 시각을 지나게 한다. */
+async function limitedThenDue(w: ReturnType<typeof world>, tasks: { title: string; body: string }[]): Promise<string[]> {
+  const release = new Date(2030, 0, 1, 9, 5).getTime();
+  setAccountState(w.db, w.account.id, '*', { status: 'limited', reason: '한도 도달 (시험)', release_at: release }, 'test');
+  const ids = tasks.map((x) => createTask(w.db, { project: 'demo', ...x }, 'test').task.id);
+  await w.engine.drain();
+  for (const id of ids) assert.equal(getTask(w.db, id).status, 'waiting');
+  // iris status · 웹 작업 목록 머리에 보이는 요약
+  assert.deepEqual(summary(w.db).account_wait, { tasks: ids.length, release_at: release, probing: false });
+  assert.equal(accountWaitText(summary(w.db).account_wait), `계정 한도로 기다리는 작업 ${ids.length}건 · 해제 예정 09:05`);
+  w.db.run('UPDATE account_states SET release_at = ?', Date.now() - 1);
+  return ids;
+}
+
+async function tickUntil(w: ReturnType<typeof world>, cond: () => boolean, ms = 15_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error('조건이 충족되지 않음(시간 초과)');
+    await w.engine.tick();
+    await new Promise((r) => setTimeout(r, 15));
+  }
+}
+
+const workRuns = (w: ReturnType<typeof world>, id: string): Row[] => w.db.all("SELECT * FROM runs WHERE task_id = ? AND stage = 'work' ORDER BY started_at", id);
+
+test('한도 해제 뒤 시험 실행에서 모델 응답이 오면 바로 계정을 풀어, 시험 실행이 끝나기 전에 기다리던 작업이 시작된다', async () => {
+  const w = world({ verify: ['true'] });
+  try {
+    const [a, b, c] = await limitedThenDue(w, [
+      { title: 'A', body: fake({ work: [{ pre: 300, progress: '파일을 읽는 중', sleep: 1500, write: { 'a.txt': '1' } }] }) },
+      { title: 'B', body: fake({ work: [{ write: { 'b.txt': '1' } }] }) },
+      { title: 'C', body: fake({ work: [{ write: { 'c.txt': '1' } }] }) },
+    ]);
+    // 시험 실행이 떠 있지만 아직 응답이 없는 동안에는 시험 1건만 돈다(프로세스가 떴다는 것만으로는 풀지 않는다).
+    await tickUntil(w, () => workRuns(w, a!).length === 1);
+    const wait = summary(w.db).account_wait;
+    assert.deepEqual({ tasks: wait.tasks, probing: wait.probing }, { tasks: 2, probing: true });
+    assert.equal(accountWaitText(wait), '계정 한도로 기다리는 작업 2건 · 지금 시험 중');
+    await w.engine.tick();
+    assert.equal(workRuns(w, b!).length + workRuns(w, c!).length, 0, '응답이 오기 전에는 다른 작업을 던지지 않는다');
+    assert.equal(listAccounts(w.db)[0].states[0].status, 'probe');
+
+    await tickUntil(w, () => getTask(w.db, b!).status === 'done' && getTask(w.db, c!).status === 'done');
+    const runA = workRuns(w, a!)[0]!;
+    assert.equal(runA.status, 'running', '기다리던 작업들이 시험 실행이 끝나기 전에 시작돼 끝났다');
+    assert.ok(workRuns(w, b!)[0]!.started_at < Date.now());
+    assert.equal(listAccounts(w.db)[0].states.length, 0, '첫 응답에서 계정 상태가 풀렸다');
+    const cleared = listEvents(w.db).filter((e) => e.type === 'account.state' && e.data.status === 'ok');
+    assert.equal(cleared.length, 1);
+    assert.match(cleared[0]!.message, /응답/);
+    await w.engine.drain();
+    assert.equal(getTask(w.db, a!).status, 'done');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('시험 실행이 응답 뒤 한도 오류로 실패하면 다시 한도 상태가 되고 새 해제 시각을 쓴다', async () => {
+  const w = world({ verify: ['true'] });
+  try {
+    const [a] = await limitedThenDue(w, [{ title: 'A', body: fake({ work: [{ progress: '시작합니다', sleep: 200, exit: 'rate_limit', reset: 3_600_000 }, { write: { 'a.txt': '1' } }] }) }]);
+    await tickUntil(w, () => getTask(w.db, a!).status === 'waiting' && workRuns(w, a!).length === 1);
+    const st = listAccounts(w.db)[0].states[0];
+    assert.equal(st.status, 'limited');
+    assert.ok(st.release_at > Date.now() + 3_000_000, '새 해제 시각(공급자 응답)을 쓴다');
+    assert.deepEqual(listEvents(w.db).filter((e) => e.type === 'account.state').map((e) => e.data.status), ['limited', 'probe', 'ok', 'limited']);
+    assert.equal(getTask(w.db, a!).attempt, 0, '한도 실패는 시도 횟수를 쓰지 않는다');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('시험 실행이 응답 없이 다른 까닭으로 실패하면 시험을 다음 작업으로 넘긴다(계정이 시험 상태에 갇히지 않는다)', async () => {
+  const w = world({ verify: ['true'], max_attempts: 3 });
+  try {
+    const [a, b] = await limitedThenDue(w, [
+      { title: 'A', body: fake({ work: [{ exit: 'error', say: '작업 탓 실패' }, { write: { 'a.txt': '1' } }] }) },
+      { title: 'B', body: fake({ work: [{ write: { 'b.txt': '1' } }] }) },
+    ]);
+    await w.engine.drain();
+    assert.equal(getTask(w.db, a!).status, 'done');
+    assert.equal(getTask(w.db, b!).status, 'done');
+    const order = w.db.all("SELECT task_id, status FROM runs WHERE stage = 'work' ORDER BY started_at, rowid").map((r) => `${r.task_id === a ? 'A' : 'B'}:${r.status}`);
+    assert.deepEqual(order, ['A:failed', 'B:ok', 'A:ok'], '실패한 시험 작업이 바로 다시 시험하지 않고 다음 작업이 시험으로 돈다');
+    assert.equal(listAccounts(w.db)[0].states.length, 0);
+    assert.ok(listEvents(w.db).some((e) => e.type === 'account.probe_handed' && e.task_id === a), '시험을 넘긴 사실을 남긴다');
   } finally {
     w.cleanup();
   }

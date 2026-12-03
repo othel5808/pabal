@@ -767,6 +767,8 @@ function statusCmd(db: Db, a: Args): void {
     console.log(`엔진: ${state.engine.running ? c('32', `실행 중 (pid ${state.engine.pid}, 버전 ${state.engine.version}, 동시 ${state.settings.max_parallel}개)`) : c('33', '꺼짐 — `iris serve` 로 시작')}`);
     console.log(`작업: ${c('34', `실행 ${s.tasks.running}`)} · 대기열 ${s.tasks.queued} · ${c('33', `계정 대기 ${s.tasks.waiting}`)} · ${c('35', `확인 필요 ${s.tasks.needs_user}`)} · ${c('32', `완료 ${s.tasks.done}`)} · 취소 ${s.tasks.cancelled}`);
     console.log(`확인함: ${s.inbox_pending ? c('35', `${s.inbox_pending}건 대기 — iris inbox`) : '비어 있음'}   막힌 계정: ${s.accounts_blocked ? c('31', String(s.accounts_blocked)) : '0'}`);
+    const wait = tk.accountWaitText(s.account_wait);
+    if (wait) console.log(c('33', wait));
     console.log(dim(`프로젝트 ${s.projects} · 프로필 ${s.profiles} · 계정 ${s.accounts}`));
   });
 }

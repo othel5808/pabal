@@ -717,6 +717,25 @@ export const ADVISORY_LABEL: Record<string, string> = { open: '열림', done: '�
 
 // ───────────────────────── 요약 ─────────────────────────
 
+/**
+ * 계정 때문에 기다리는 작업 요약: 몇 건이 기다리는지, 한도 상태인 계정이 가장 먼저 풀릴 예정 시각, 해제 시각이 지나 시험 중인 계정이 있는지.
+ * `iris status`와 웹 작업 목록 머리에 보인다.
+ */
+export function accountWait(db: Db): { tasks: number; release_at: number | null; probing: boolean } {
+  return {
+    tasks: db.get<{ n: number }>("SELECT count(*) AS n FROM tasks WHERE status = 'waiting'")!.n,
+    release_at: db.get<{ t: number | null }>("SELECT min(release_at) AS t FROM account_states WHERE status = 'limited' AND release_at IS NOT NULL")!.t ?? null,
+    probing: Boolean(db.get("SELECT 1 AS x FROM account_states WHERE status = 'probe' LIMIT 1")),
+  };
+}
+
+/** 위 요약을 한 줄로. 기다리는 작업이 없으면 null. */
+export function accountWaitText(w: { tasks: number; release_at: number | null; probing: boolean }): string | null {
+  if (!w.tasks) return null;
+  const hhmm = (ms: number) => new Date(ms).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
+  return [`계정 한도로 기다리는 작업 ${w.tasks}건`, w.release_at ? `해제 예정 ${hhmm(w.release_at)}` : null, w.probing ? '지금 시험 중' : null].filter(Boolean).join(' · ');
+}
+
 export function summary(db: Db): Row {
   const counts: Row = {};
   for (const s of STATUSES) counts[s] = 0;
@@ -725,6 +744,7 @@ export function summary(db: Db): Row {
     tasks: counts,
     inbox_pending: db.get<{ n: number }>("SELECT count(*) AS n FROM inbox WHERE status = 'pending'")!.n,
     accounts_blocked: db.get<{ n: number }>("SELECT count(DISTINCT account_id) AS n FROM account_states WHERE status != 'probe'")!.n,
+    account_wait: accountWait(db),
     projects: db.get<{ n: number }>('SELECT count(*) AS n FROM projects')!.n,
     profiles: db.get<{ n: number }>('SELECT count(*) AS n FROM profiles')!.n,
     accounts: db.get<{ n: number }>('SELECT count(*) AS n FROM accounts')!.n,

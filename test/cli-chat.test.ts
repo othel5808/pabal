@@ -7,7 +7,7 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmp, world, type World } from './helpers.ts';
 import type { Row } from '../src/core/db.ts';
-import { addAccount, addProfile, listAccounts, updateProfile } from '../src/core/config.ts';
+import { addAccount, addProfile, listAccounts, updateProfile, setAccountState } from '../src/core/config.ts';
 import { createSession, enqueueTurn, allMessages, getSession } from '../src/core/sessions.ts';
 import { addLesson, listInbox } from '../src/core/tasks.ts';
 import { recentJournal } from '../src/core/learning.ts';
@@ -455,6 +455,67 @@ test('CLI 승인 다리 — 보호 경로와 거부 누적 차단기', async () 
     const d5 = (await quick('Bash', { command: 'git push origin main' }, 'g5')) as Row;
     assert.match(d5.message, /앞선 거부가 이어져 이번 요청에서는 더 묻지 않습니다/);
     assert.equal(listInbox(h.db).length, 0);
+  } finally {
+    h.restore();
+  }
+});
+
+test('Claude CLI 대화: 시험 상태의 계정은 턴 1건만 시험하고, 모델의 첫 응답이 오면 끝나기 전에 계정을 풀어 기다리던 턴이 이어진다. CLI의 한도 안내 글은 응답으로 치지 않는다', async () => {
+  const h = setup();
+  try {
+    const { account: a } = addAccount(h.db, { name: 'max-1', runner: 'claude', config_dir: join(h.bin, 'cfg1') }, 't');
+    const prof = addProfile(h.db, { name: 'max', runner: 'claude', account: a.id }, 't');
+    const probe = () => setAccountState(h.db, a.id, '*', { status: 'probe', reason: '해제 시각이 지나 시험 호출 1건을 허용(시험)' }, 'test');
+    const waitingTurn = (text: string) => {
+      const s = createSession(h.db, { profile: prof.id, project: 'demo' }, 'user:test');
+      const t = enqueueTurn(h.db, s.id, text, 'user:test');
+      h.db.run("UPDATE turns SET status = 'waiting', wait_until = ? WHERE id = ?", Date.now() - 1, t.id);
+      return t;
+    };
+    const status = (id: string) => h.db.get('SELECT status FROM turns WHERE id = ?', id)!.status;
+    const stateOf = () => listAccounts(h.db).find((x) => x.id === a.id)!.states[0]?.status ?? 'ok';
+
+    // 1) 시험 턴: 시작 알림 → (잠시 뒤) 모델의 첫 글 → 오래 일함. 그 사이 기다리던 턴이 이어진다.
+    const answer = JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5', content: [{ type: 'text', text: '보고 있습니다.' }] } });
+    h.plan('claude', 1, { do: `echo '${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'cs-p' })}'; sleep 0.4; echo '${answer}'; sleep 2`, events: [result('시험 턴 끝', 'cs-p')] });
+    h.plan('claude', 2, { events: [result('둘째 턴 답', 'cs-2')] });
+    probe();
+    const t1 = waitingTurn('첫째');
+    const t2 = waitingTurn('둘째');
+    h.runner.tick();
+    assert.equal(h.runner.active.size, 1, '응답이 오기 전에는 시험 턴 1건만 깨운다');
+    await new Promise((r) => setTimeout(r, 200));
+    h.runner.tick();
+    assert.equal(status(t2.id), 'waiting', 'CLI가 떴다는 것만으로는 풀지 않는다');
+    assert.equal(stateOf(), 'probe');
+    await h.until(() => status(t2.id) === 'done');
+    assert.equal(status(t1.id), 'running', '시험 턴이 끝나기 전에 기다리던 턴이 이어졌다');
+    assert.equal(stateOf(), 'ok');
+    await h.settle();
+    assert.equal(status(t1.id), 'done');
+
+    // 2) 시험 턴이 CLI의 한도 안내 글(모델 응답 아님)과 함께 한도 오류로 끝나면: 풀지 않고 다시 한도 상태(새 해제 시각).
+    const reset = Math.floor(Date.now() / 1000) + 3 * 3600;
+    h.plan('claude', 3, { exit: 1, events: [
+      { type: 'system', subtype: 'init', session_id: 'cs-l' },
+      { type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text: `Claude AI usage limit reached|${reset}` }] } },
+      { type: 'result', subtype: 'success', is_error: true, result: `Claude AI usage limit reached|${reset}`, session_id: 'cs-l' },
+    ] });
+    probe();
+    const t3 = waitingTurn('셋째');
+    const t4 = waitingTurn('넷째');
+    await h.until(() => status(t3.id) === 'waiting' && stateOf() === 'limited' && h.runner.active.size === 0);
+    assert.equal(listAccounts(h.db).find((x) => x.id === a.id)!.states[0]!.release_at, reset * 1000, '새 해제 시각을 쓴다');
+    assert.equal(status(t4.id), 'waiting');
+    assert.equal(h.read('claude', 'args', 4), '', '한도 오류를 가린 채 다른 턴을 던지지 않았다');
+    assert.ok(!listEvents(h.db).filter((e) => e.type === 'account.state').slice(-2).some((e) => e.data.status === 'ok'), '한도 안내 글로는 풀지 않는다');
+
+    // 3) 시험 턴이 응답 없이 다른 까닭으로 실패하면: 계정은 시험 상태로 남고 다음 턴이 시험한다.
+    h.plan('claude', 4, { exit: 1, events: [{ type: 'result', subtype: 'error', is_error: true, result: '알 수 없는 오류', session_id: 'cs-e' }] });
+    h.plan('claude', 5, { events: [result('넷째 턴 답', 'cs-4')] });
+    probe();
+    await h.until(() => status(t3.id) === 'failed' && status(t4.id) === 'done');
+    assert.equal(stateOf(), 'ok');
   } finally {
     h.restore();
   }

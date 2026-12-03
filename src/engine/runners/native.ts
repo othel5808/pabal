@@ -45,11 +45,12 @@ export function nativeRunner(db: Db): Runner {
                 if (b.type !== 'text') continue;
                 const text = (b as { text: string }).text;
                 log(`\n[에이전트] ${text}`);
-                if (text.trim()) req.onProgress?.({ activity: text.trim().split('\n')[0]!.slice(0, 160) });
+                // 공급자 API가 답을 돌려준 뒤에만 오는 이벤트다 — 모델 응답이 온 증거.
+                if (text.trim()) req.onProgress?.({ activity: text.trim().split('\n')[0]!.slice(0, 160), reply: true });
               }
             } else if (ev.type === 'tool_start') {
               log(`  ⏺ ${ev.summary}`);
-              req.onProgress?.({ activity: String(ev.summary).replace(/\s+/g, ' ').slice(0, 160), step: true });
+              req.onProgress?.({ activity: String(ev.summary).replace(/\s+/g, ' ').slice(0, 160), step: true, reply: true });
             }
             else if (ev.type === 'tool_end') log(`  ${ev.is_error ? '✗' : '✓'} ${ev.result.split('\n').slice(0, 12).join('\n    ').slice(0, 1200)}`);
             else if (ev.type === 'status') log(`  … ${ev.text}`);

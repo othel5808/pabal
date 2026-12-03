@@ -1,7 +1,7 @@
 // Codex CLI를 헤드리스로 부린다. 로그인은 CLI가 맡는다(CODEX_HOME으로 계정을 고른다).
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { exec } from '../exec.ts';
-import { classifyFailure, sayBrief, toolBrief, type Runner, type RunRequest, type RunResult } from './types.ts';
+import { classifyFailure, looksLikeAccountNotice, sayBrief, toolBrief, type Runner, type RunRequest, type RunResult } from './types.ts';
 
 export const codexRunner: Runner = {
   async run(req: RunRequest): Promise<RunResult> {
@@ -25,9 +25,9 @@ export const codexRunner: Runner = {
           const ev = JSON.parse(line);
           if (ev.type === 'item.completed' && ev.item?.type === 'agent_message' && ev.item.text) {
             texts.push(ev.item.text);
-            req.onProgress?.({ activity: sayBrief(String(ev.item.text)) });
+            req.onProgress?.({ activity: sayBrief(String(ev.item.text)), reply: !looksLikeAccountNotice(String(ev.item.text)) });
           } else if (ev.type === 'item.started' && ev.item?.type && ev.item.type !== 'agent_message' && ev.item.type !== 'reasoning') {
-            req.onProgress?.({ activity: toolBrief(String(ev.item.type), ev.item), step: true });
+            req.onProgress?.({ activity: toolBrief(String(ev.item.type), ev.item), step: true, reply: true });
           }
           if (ev.type === 'error' && ev.message) errors.push(String(ev.message));
           else if (ev.type === 'turn.failed') errors.push(String(ev.error?.message ?? 'turn failed'));

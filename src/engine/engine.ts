@@ -8,7 +8,7 @@ import type { Db, Row } from '../core/db.ts';
 import { IrisError, matchAny, now, tail, fmtTime } from '../core/util.ts';
 import { emit } from '../core/events.ts';
 import { getProject, inflateProfile, setAccountState } from '../core/config.ts';
-import { pickAccount, recordMove, markLimited, markAuthBlocked, clearProbes, waitText, type Route } from '../core/routing.ts';
+import { pickAccount, recordMove, markLimited, markAuthBlocked, clearProbes, probeAnswered, isProbing, waitText, type Route } from '../core/routing.ts';
 import {
   getTask, transition, setTaskFields, startRun, finishRun, noteRunProgress, addEvidence, openBlockingFindings, askUser, lessonsFor, recentAdvisories,
   type Stage, type TaskStatus, type InboxOption,
@@ -53,6 +53,8 @@ export class Engine {
   owner = `${process.pid}:${randomBytes(4).toString('hex')}`;
   active = new Map<string, AbortController>();
   private promises = new Set<Promise<void>>();
+  /** 계정 → 시험 실행이 응답 없이 작업 탓으로 실패한 작업. 그 작업은 다른 작업이 먼저 시험할 때까지 기다린다. */
+  private probeYield = new Map<string, string>();
   private runners: Record<string, Runner>;
   private timer: NodeJS.Timeout | null = null;
   private ticking = false;
@@ -198,21 +200,33 @@ export class Engine {
 
   private releaseWaiting(): void {
     const probed = new Set<string>();
+    // 시험을 넘긴 작업은 다른 작업이 먼저 시험하게 맨 뒤로 미룬다. 다른 작업이 그 계정을 쓰지 않으면 그대로 다시 시험한다.
+    const yielded = new Set(this.probeYield.values());
+    const later: Row[] = [];
     for (const t of this.db.all("SELECT * FROM tasks WHERE status = 'waiting' ORDER BY priority DESC, created_at ASC")) {
-      const profileId = t.stage === 'review' ? this.db.get('SELECT reviewer_profile_id AS id FROM projects WHERE id = ?', t.project_id)?.id : t.profile_id;
-      const profile = profileId ? this.profile(profileId) : null;
-      if (!profile) {
-        transition(this.db, t.id, { status: 'queued', reason: '프로필 구성이 바뀌어 다시 확인', actor: 'engine', from: ['waiting'] });
-        continue;
-      }
-      const route = this.route(profile, t.model ?? profile.model, probed);
-      if ('wait' in route) {
-        if (route.wait.until !== t.wait_until) setTaskFields(this.db, t.id, { wait_until: route.wait.until });
-        continue;
-      }
-      if (route.account) probed.add(route.account.id);
-      transition(this.db, t.id, { status: 'queued', reason: `계정 ${route.account?.name ?? '기본 로그인'} 사용 가능 → 이어서 실행`, actor: 'engine', from: ['waiting'] });
+      if (yielded.has(t.id)) later.push(t);
+      else this.wake(t, probed);
     }
+    for (const t of later) this.wake(t, probed);
+  }
+
+  private wake(t: Row, probed: Set<string>): void {
+    const profileId = t.stage === 'review' ? this.db.get('SELECT reviewer_profile_id AS id FROM projects WHERE id = ?', t.project_id)?.id : t.profile_id;
+    const profile = profileId ? this.profile(profileId) : null;
+    if (!profile) {
+      transition(this.db, t.id, { status: 'queued', reason: '프로필 구성이 바뀌어 다시 확인', actor: 'engine', from: ['waiting'] });
+      return;
+    }
+    const route = this.route(profile, t.model ?? profile.model, probed);
+    if ('wait' in route) {
+      if (route.wait.until !== t.wait_until) setTaskFields(this.db, t.id, { wait_until: route.wait.until });
+      return;
+    }
+    if (route.account) {
+      probed.add(route.account.id);
+      if (this.probeYield.get(route.account.id) === t.id) this.probeYield.delete(route.account.id);
+    }
+    transition(this.db, t.id, { status: 'queued', reason: `계정 ${route.account?.name ?? '기본 로그인'} 사용 가능 → 이어서 실행`, actor: 'engine', from: ['waiting'] });
   }
 
   private cleanupWorkspaces(): void {
@@ -294,17 +308,19 @@ export class Engine {
    * 이 실행이 쓸 계정을 정한다. 모든 호출 경로(작업·리뷰)가 이 한 곳을 지난다(H-07).
    * 기본 계정이 막혔으면 프로필에 명시된 대체 계정으로만 옮기고, 옮긴 사실을 기록한다.
    */
-  private route(profile: Row, model: string | null, reserved = new Set<string>()): Route {
-    return pickAccount(this.db, profile, model, reserved);
+  private route(profile: Row, model: string | null, reserved = new Set<string>(), busy?: (accountId: string) => boolean | string): Route {
+    return pickAccount(this.db, profile, model, reserved, busy);
   }
 
   private acquire(t: Row, profile: Row, model: string | null): { account: Row | null; requested: Row | null } | null {
-    const route = this.route(profile, model);
+    // 시험을 넘긴 작업은 곧바로 다시 시험하지 않고 기다린다(다음 틱에 다른 작업이 먼저 시험한다).
+    const route = this.route(profile, model, new Set(), (id) => (this.probeYield.get(id) === t.id ? '시험 실행이 응답 없이 실패해 시험을 다음 작업에 넘김' : false));
     if ('wait' in route) {
       this.to(t, 'waiting', t.stage, waitText(route.wait), { wait_until: route.wait.until });
       return null;
     }
     recordMove(this.db, route, { task_id: t.id, project_id: t.project_id });
+    if (route.account && this.probeYield.has(route.account.id) && this.probeYield.get(route.account.id) !== t.id) this.probeYield.delete(route.account.id);
     return { account: route.account, requested: route.requested };
   }
 
@@ -410,6 +426,9 @@ export class Engine {
     emit(this.db, { type: 'run.started', actor: 'engine', task_id: t.id, project_id: t.project_id, message: `${mode === 'work' ? '작업자' : '리뷰어'} ${profile.name} 실행 (${profile.runner}${model ? ` · ${model}` : ''}${got.account ? ` · 계정 ${got.account.name}` : ''}${sandbox ? ` · 샌드박스: 숨긴 경로 ${hide.filter((h) => !h.trim().startsWith('!')).length}곳 + Iris 데이터 · 지난 대화 기록` : ''})`, data: { run_id: runId, sandbox: sandbox ?? null } });
     // 실행 중에 무엇을 하는지 남긴다. 줄마다 쓰면 잦으니 1초에 한 번으로 모으고, 조용해지기 전 마지막 것은 늦게라도 쓴다.
     const prog = { activity: null as string | null, at: now(), steps: 0, model: null as string | null, wrote: 0, timer: null as ReturnType<typeof setTimeout> | null };
+    // 해제 시각이 지나 "시험"으로 나간 실행이면, 모델의 첫 응답이 오는 즉시 계정을 풀어 기다리던 작업이 다음 틱에 이어지게 한다.
+    const probing = isProbing(this.db, got.account?.id);
+    let replied = false;
     const flush = () => {
       if (prog.timer) clearTimeout(prog.timer);
       prog.timer = null;
@@ -424,6 +443,14 @@ export class Engine {
       res = await runner.run({
         mode, cwd, prompt, model, account: got.account, profile, task: t, logPath, signal, seq, sandbox,
         onProgress: (p) => {
+          if (p.reply && !replied) {
+            replied = true;
+            if (probing && got.account) {
+              try {
+                if (probeAnswered(this.db, got.account, `작업 ${t.id}`)) this.probeYield.delete(got.account.id);
+              } catch {}
+            }
+          }
           if (p.model) prog.model = p.model;
           if (p.step) prog.steps++;
           if (p.activity) prog.activity = p.activity.slice(0, 200);
@@ -448,6 +475,11 @@ export class Engine {
       exit_code: res.exitCode, failure_class: res.failureClass ?? null, summary: (res.ok ? res.finalText : res.failureDetail ?? '').slice(0, 2000), cost_usd: res.costUsd ?? null,
     });
     if (res.ok) clearProbes(this.db, got.account, `작업 ${t.id}`);
+    else if (probing && !replied && got.account && res.failureClass !== 'cancelled' && res.failureClass !== 'rate_limit' && res.failureClass !== 'auth' && isProbing(this.db, got.account.id)) {
+      // 응답 없이 작업 탓으로 실패했다: 한도가 풀렸는지 아직 모른다. 이 작업이 곧바로 다시 시험하지 않고 다음 작업에 시험을 넘긴다.
+      this.probeYield.set(got.account.id, t.id);
+      emit(this.db, { type: 'account.probe_handed', actor: 'engine', task_id: t.id, project_id: t.project_id, message: `계정 ${got.account.name} 시험 실행이 응답 없이 실패(${res.failureClass}) → 시험을 다음 작업에 넘김`, data: { account_id: got.account.id, run_id: runId } });
+    }
     if (res.failureClass === 'cancelled') return null;
     if (res.failureClass === 'rate_limit' || res.failureClass === 'auth') {
       this.accountFailure(t, got.account, model, res);

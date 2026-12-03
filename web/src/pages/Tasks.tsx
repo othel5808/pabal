@@ -437,6 +437,11 @@ export function TasksPage({taskId, summary}: {taskId: string | null; summary: Ro
   );
 
   const counts = summary?.tasks;
+  // 계정 한도로 기다리는 작업 요약(서버 summary.account_wait). iris status와 같은 문장이다.
+  const wait = summary?.account_wait as {tasks: number; release_at: number | null; probing: boolean} | undefined;
+  const waitTitle = wait?.tasks
+    ? [`계정 한도로 기다리는 작업 ${wait.tasks}건`, wait.release_at ? `해제 예정 ${new Date(wait.release_at).toLocaleTimeString('ko-KR', {hour: '2-digit', minute: '2-digit', hour12: false})}` : null, wait.probing ? '지금 시험 중' : null].filter(Boolean).join(' · ')
+    : null;
   return (
     <>
       <Page
@@ -455,6 +460,7 @@ export function TasksPage({taskId, summary}: {taskId: string | null; summary: Ro
             <Button label="새 작업" variant="primary" onClick={() => setNew(true)} />
           </>
         }>
+        {waitTitle && <Banner status="warning" title={waitTitle} description={wait?.probing ? '해제 시각이 지나 작업 하나로 시험하고 있습니다. 모델의 첫 응답이 오면 기다리던 작업이 바로 이어집니다.' : '해제 시각이 지나면 작업 하나로 먼저 시험하고, 모델이 응답하면 나머지가 이어집니다.'} />}
         <Table
           data={tasks.data ?? []}
           columns={columns}

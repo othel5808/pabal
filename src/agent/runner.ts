@@ -6,7 +6,8 @@ import { now, parseJson } from '../core/util.ts';
 import type { Attachment } from '../core/attachments.ts';
 import { emit } from '../core/events.ts';
 import { inflateProfile } from '../core/config.ts';
-import { pickAccount, recordMove, markLimited, markAuthBlocked, clearProbes, waitText } from '../core/routing.ts';
+import { pickAccount, recordMove, markLimited, markAuthBlocked, clearProbes, probeAnswered, isProbing, waitText } from '../core/routing.ts';
+import { busyFor, enterCall, holdProbe } from './inflight.ts';
 import { claimTurn, finishTurn, getSession, setSessionStatus } from '../core/sessions.ts';
 import { settleHandoff, sweepHandoffs } from '../core/handoff.ts';
 import { settleMail } from '../gateway/mailbox.ts';
@@ -26,7 +27,6 @@ export class WaitAccount extends Error {
   }
 }
 
-const inflight = new Map<string, number>();
 const BACKOFF = [1000, 3000, 8000];
 
 /**
@@ -38,15 +38,27 @@ export function routedCall(db: Db, profileId: string, ctx: { session_id: string;
     let transient = 0;
     for (;;) {
       const profile = inflateProfile(db.get('SELECT * FROM profiles WHERE id = ?', profileId)!);
-      const route = pickAccount(db, profile, req.model, new Set(), (id) => (inflight.get(id) ?? 0) > 0);
+      const route = pickAccount(db, profile, req.model, new Set(), busyFor(ctx.session_id));
       if ('wait' in route) throw new WaitAccount(waitText(route.wait), route.wait.until);
       recordMove(db, route, ctx);
       const account = route.account!;
-      inflight.set(account.id, (inflight.get(account.id) ?? 0) + 1);
+      const leave = enterCall(account.id);
       const t0 = now();
       const rec = { account_id: account.id, profile_id: profileId, session_id: ctx.session_id, task_id: ctx.task_id ?? null, project_id: ctx.project_id ?? null, model: req.model, purpose };
+      // 시험 호출이면 첫 글 조각(모델이 실제로 답하기 시작함)에서 바로 계정을 푼다. 응답이 끝나기를 기다리지 않는다.
+      let call = req;
+      if (isProbing(db, account.id)) {
+        let answered = false;
+        call = { ...req, onText: (delta) => {
+          if (!answered && delta) {
+            answered = true;
+            try { probeAnswered(db, account, `세션 ${ctx.session_id}`); } catch {}
+          }
+          req.onText?.(delta);
+        } };
+      }
       try {
-        const res = await providerFor(account).complete(req);
+        const res = await providerFor(account).complete(call);
         clearProbes(db, account, `세션 ${ctx.session_id}`);
         recordModelCall(db, { ...rec, model: res.model || req.model, duration_ms: now() - t0, ok: true, usage: res.usage, limits: res.limits });
         // 하루 예산을 넘겼으면 다음 호출부터 이 계정은 "한도 대기"다(이번 응답은 그대로 쓴다).
@@ -63,7 +75,7 @@ export function routedCall(db: Db, profileId: string, ctx: { session_id: string;
           transient++;
         } else throw e;
       } finally {
-        inflight.set(account.id, (inflight.get(account.id) ?? 1) - 1);
+        leave();
       }
     }
   };
@@ -141,21 +153,24 @@ export class SessionRunner {
     let started = 0;
     for (const turn of due) {
       if (started >= slots) break;
+      let release = () => {};
       if (busy.has(turn.session_id)) continue;
       const s = this.db.get('SELECT profile_id, kind FROM sessions WHERE id = ?', turn.session_id);
       if (!s) continue;
       if (turn.status === 'waiting') {
         // 계정이 아직 막혀 있으면 깨우지 않는다.
         const profile = inflateProfile(this.db.get('SELECT * FROM profiles WHERE id = ?', s.profile_id)!);
-        const route = pickAccount(this.db, profile, profile.model, new Set(), (id) => (inflight.get(id) ?? 0) > 0);
+        const route = pickAccount(this.db, profile, profile.model, new Set(), busyFor(turn.session_id));
         if ('wait' in route) {
           if (route.wait.until !== turn.wait_until) this.db.run('UPDATE turns SET wait_until = ? WHERE id = ?', route.wait.until, turn.id);
           continue;
         }
+        // 시험 상태의 계정이면 이 턴이 시험을 맡는다. 모델 응답이 와서 계정이 풀릴 때까지 다른 턴은 깨우지 않는다.
+        if (route.account && isProbing(this.db, route.account.id)) release = holdProbe(route.account.id, turn.session_id);
       }
       busy.add(turn.session_id);
       started++;
-      const p: Promise<void> = this.run(turn).then(() => undefined).finally(() => this.promises.delete(p));
+      const p: Promise<void> = this.run(turn).then(() => undefined).finally(() => { release(); this.promises.delete(p); });
       this.promises.add(p);
     }
   }
@@ -177,7 +192,7 @@ export class SessionRunner {
       // CLI 실행기 프로필이면 공식 CLI가 루프를 돌린다(구독 요금제로 대화하는 길).
       const runnerKind = this.db.get<{ runner: string }>('SELECT runner FROM profiles WHERE id = ?', s.profile_id)?.runner ?? 'native';
       const r = isCliChat(runnerKind)
-        ? await runCliTurn(this.db, s.id, resumed ? null : turn.input, { signal: ac.signal, onEvent: publish, busy: (id) => (inflight.get(id) ?? 0) > 0, attachments })
+        ? await runCliTurn(this.db, s.id, resumed ? null : turn.input, { signal: ac.signal, onEvent: publish, busy: busyFor(s.id), attachments })
         : await runTurn(
         {
           db: this.db, signal: ac.signal, onEvent: publish, approve: this.opts.approve ? (req) => this.opts.approve!(s.id, req) : undefined, tools: this.opts.tools,

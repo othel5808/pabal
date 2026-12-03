@@ -3,7 +3,8 @@
 // 대본 예:
 //   {"work":[{"write":{"a.txt":"1"}},{"write":{"a.txt":"2"}}],          ← 작업 실행 1회차, 2회차…(마지막 것이 반복)
 //    "review":[{"verdict":"block","blocking":["이름이 틀림"]},{"verdict":"pass"}]}
-// work 단계 필드: write{경로:내용}, delete[경로], exit("ok"|"rate_limit"|"auth"|"error"), say, sleep(ms), reset(한도 해제까지 ms)
+// work 단계 필드: write{경로:내용}, delete[경로], exit("ok"|"rate_limit"|"auth"|"error"), say, sleep(ms), reset(한도 해제까지 ms),
+//   progress(모델이 응답했다는 진행 알림 한 줄. 앞에 "시작함"을 먼저 알리고 pre ms 뒤에 보낸다. 그 뒤 sleep ms를 더 기다린다)
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { Runner, RunRequest, RunResult } from './types.ts';
@@ -14,6 +15,8 @@ interface FakeStep {
   exit?: 'ok' | 'rate_limit' | 'auth' | 'error';
   say?: string;
   sleep?: number;
+  pre?: number;
+  progress?: string;
   reset?: number;
   verdict?: 'pass' | 'block';
   blocking?: string[];
@@ -52,6 +55,12 @@ export const fakeRunner: Runner = {
     // 받은 지시문을 남긴다(시험에서 무엇이 실렸는지 본다). shell 실행기와 같은 자리다.
     writeFileSync(`${req.logPath}.prompt.txt`, req.prompt);
     req.onSpawn?.(process.pid);
+    if (step.progress) {
+      // 프로세스가 떴다는 알림(모델 응답 아님) → 잠시 뒤 모델의 첫 응답.
+      req.onProgress?.({ activity: '시작함' });
+      if (step.pre) await sleep(step.pre, req.signal);
+      if (!req.signal.aborted) req.onProgress?.({ activity: step.progress, reply: true });
+    }
     if (step.sleep) await sleep(step.sleep, req.signal);
     if (req.signal.aborted) return { ok: false, exitCode: null, finalText: '', failureClass: 'cancelled', failureDetail: '취소됨' };
 

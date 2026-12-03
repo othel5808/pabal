@@ -5,7 +5,8 @@ import { openaiProvider } from './openai.ts';
 
 /**
  * 시험용 공급자. 대본(응답 배열)을 순서대로 돌려준다. 대본 항목:
- *   { text?, tools?: [{name, input}], error?: 'rate_limit'|'auth'|'overflow'|'overloaded', reset?: ms, stop?: 'refusal'|'max_tokens' }
+ *   { text?, tools?: [{name, input}], error?: 'rate_limit'|'auth'|'overflow'|'overloaded', reset?: ms, stop?: 'refusal'|'max_tokens',
+ *     delay?: 답 전 대기 ms, hold?: 글 조각(onText)을 보낸 뒤 응답을 끝내기까지 대기 ms }
  * 대본은 계정 메모(note)의 JSON이거나, 시험이 직접 넣은 것이다. 계정마다 따로 센다.
  */
 export const fakeScripts = new Map<string, { steps: Row[]; i: number; seen: ModelRequest[] }>();
@@ -38,6 +39,7 @@ function fakeProvider(account: Row): Provider {
       if (step.text) {
         content.push({ type: 'text', text: step.text });
         req.onText?.(step.text);
+        if (step.hold) await new Promise<void>((res) => { const t = setTimeout(res, step.hold); req.signal?.addEventListener('abort', () => { clearTimeout(t); res(); }, { once: true }); });
       }
       // 대본이 블록을 그대로 줄 수도 있다(공급자 쪽 도구의 결과 블록 등).
       if (Array.isArray(step.blocks)) content.push(...(step.blocks as Block[]));

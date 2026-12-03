@@ -22,7 +22,8 @@ import { attachmentNote, kindOf, toFileMeta, toImageRef, type Attachment } from 
 import { now } from '../core/util.ts';
 import { emit } from '../core/events.ts';
 import { inflateProfile } from '../core/config.ts';
-import { pickAccount, recordMove, markLimited, markAuthBlocked, clearProbes, waitText } from '../core/routing.ts';
+import { pickAccount, recordMove, markLimited, markAuthBlocked, clearProbes, probeAnswered, isProbing, waitText } from '../core/routing.ts';
+import { holdProbe } from './inflight.ts';
 import { activeMessages, addMessage, getSession, patchSession, setSessionStatus, takeSteer } from '../core/sessions.ts';
 import { addJournal, recentJournal, recordApplied, selectLessons } from '../core/learning.ts';
 import { checkBudget, recordHarness, recordModelCall, remainingBudgetUsd } from '../core/usage.ts';
@@ -30,7 +31,7 @@ import { breakerTripped } from './permissions.ts';
 import { fmtTime } from '../core/util.ts';
 import { exec } from '../engine/exec.ts';
 import { workerEnv } from '../engine/guard.ts';
-import { classifyFailure } from '../engine/runners/types.ts';
+import { classifyFailure, looksLikeAccountNotice } from '../engine/runners/types.ts';
 import type { Block } from './types.ts';
 import { changedFiles, chatVerify, treeHash, turnState, type LoopEvent, type TurnResult } from './loop.ts';
 import { listSkills, matchSkills } from './skills.ts';
@@ -174,7 +175,16 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
   let stdin: { write: (s: string) => void; end: () => void } | null = null;
   const userLine = (text: string): string => `${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } })}\n`;
   const save = (role: 'user' | 'assistant', content: Block[]) => { if (content.length) addMessage(db, session.id, role, content, { meta: { via: runner } }); };
+  // 시험 상태의 계정이면, 모델이 실제로 답한 첫 증거(모델의 글 · 도구 호출)에서 바로 계정을 푼다. 실행이 끝나기를 기다리지 않는다.
+  // CLI가 띄워졌다는 알림이나, 한도에 닿았을 때 CLI가 스스로 만든 안내 글은 증거가 아니다.
+  let answered = !account || !isProbing(db, account.id);
+  const replied = (text?: string) => {
+    if (answered || (text !== undefined && (!text.trim() || looksLikeAccountNotice(text)))) return;
+    answered = true;
+    try { probeAnswered(db, account, `세션 ${session.id}`); } catch {}
+  };
   const say = (text: string) => {
+    replied(text);
     out.text = text;
     onEvent?.({ type: 'text', delta: text });
     save('assistant', [{ type: 'text', text }]);
@@ -185,6 +195,7 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
     if (ev.session_id) out.cliSession = ev.session_id;
     if (ev.type === 'assistant') {
       const blocks = ((ev.message?.content ?? []) as Row[]).filter((b) => b.type === 'text' || b.type === 'tool_use');
+      if (ev.message?.model !== '<synthetic>' && typeof ev.error !== 'string') for (const b of blocks) replied(b.type === 'text' ? String(b.text ?? '') : undefined);
       for (const b of blocks) {
         if (b.type === 'text' && b.text) { out.text = b.text; onEvent?.({ type: 'text', delta: b.text }); }
         else if (b.type === 'tool_use') onEvent?.({ type: 'tool_start', id: b.id, name: b.name, summary: `${b.name} ${JSON.stringify(b.input ?? {}).slice(0, 160)}` });
@@ -247,12 +258,14 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
       const id = `cli_${session.id}_${now()}_${n++}`;
       if (it.type === 'agent_message' && it.text) say(String(it.text));
       else if (it.type === 'command_execution') {
+        replied();
         const failed = it.exit_code != null && it.exit_code !== 0;
         onEvent?.({ type: 'tool_start', id, name: 'bash', summary: `$ ${String(it.command ?? '').slice(0, 200)}` });
         onEvent?.({ type: 'tool_end', id, name: 'bash', summary: '', is_error: failed, result: String(it.aggregated_output ?? '').slice(0, 2000) });
         save('assistant', [{ type: 'tool_use', id, name: 'bash', input: { command: String(it.command ?? '') } }]);
         save('user', [{ type: 'tool_result', tool_use_id: id, content: `${String(it.aggregated_output ?? '').slice(0, 30_000) || '(출력 없음)'}\n[종료 코드 ${it.exit_code ?? '?'}]`, ...(failed ? { is_error: true } : {}) }]);
       } else if (it.type === 'file_change') {
+        replied();
         const changes = (Array.isArray(it.changes) ? it.changes : []).map((c: Row) => `${c.kind ?? '변경'} ${c.path ?? ''}`).join(', ');
         onEvent?.({ type: 'tool_start', id, name: 'edit_file', summary: `파일 변경: ${changes.slice(0, 200)}` });
         save('assistant', [{ type: 'tool_use', id, name: 'edit_file', input: { changes: it.changes ?? [] } }]);
@@ -268,6 +281,7 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
       const t = buf.trim();
       buf = '';
       if (!t) return;
+      replied(t);
       out.text = t;
       save('assistant', [{ type: 'text', text: t }]);
     };
@@ -279,11 +293,14 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
         const t = String(u.content?.text ?? '');
         buf += t;
         if (t) onEvent?.({ type: 'text', delta: t });
+        // 조각만으로는 한도 안내인지 알 수 없어, 한 줄 이상 모인 글로 판단한다.
+        if (buf.length >= 80 || buf.includes('\n')) replied(buf);
         return;
       }
       if ((kind !== 'tool_call' && kind !== 'tool_call_update') || !u.toolCallId) return;
       let t = tools.get(String(u.toolCallId));
       if (!t) {
+        replied();
         flush(); // 도구를 부르기 전에 한 말을 먼저 남긴다
         const raw = (u.rawInput ?? u.args ?? {}) as Row;
         const isBash = u.kind === 'execute' && typeof raw.CommandLine === 'string';
@@ -425,7 +442,14 @@ export async function runCliTurn(db: Db, sessionId: string, input: string | null
     recordMove(db, route, { session_id: sessionId, project_id: session.project_id });
     const account = route.account;
     const t0 = now();
-    const r = await runCli(db, getSession(db, sessionId), profile, account, project, prompt, session.system, opts.signal, opts.onEvent, round === 0 ? turnImages : []);
+    // 시험 상태의 계정이면 이 턴이 시험을 맡는다(응답이 와서 풀릴 때까지 다른 턴은 이 계정을 쓰지 않는다).
+    const release = account && isProbing(db, account.id) ? holdProbe(account.id, sessionId) : () => {};
+    let r: CliRun;
+    try {
+      r = await runCli(db, getSession(db, sessionId), profile, account, project, prompt, session.system, opts.signal, opts.onEvent, round === 0 ? turnImages : []);
+    } finally {
+      release();
+    }
     if (r.cliSession) {
       const st = getSession(db, sessionId);
       patchSession(db, sessionId, { state: { ...st.state, cli_session: { runner, id: r.cliSession } }, input_tokens: st.input_tokens + r.usage.input + r.usage.cacheRead + r.usage.cacheWrite, output_tokens: st.output_tokens + r.usage.output });

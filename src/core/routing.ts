@@ -17,9 +17,9 @@ const STATE_LABEL: Record<string, string> = { limited: '한도 대기', auth_blo
 /**
  * 프로필의 기본 계정을 쓰되, 막혀 있으면 프로필에 명시된 대체 계정으로만 옮긴다.
  * 해제 시각이 지난 계정(probe)은 시험 호출 1건만 허용한다(H-11).
- * @param busy 지금 이 계정으로 진행 중인 호출이 있는지(시험 호출 중복 방지)
+ * @param busy 지금 이 계정으로 진행 중인 호출이 있는지(시험 호출 중복 방지). 글을 돌려주면 그 글을 기다리는 사유로 쓴다.
  */
-export function pickAccount(db: Db, profile: Row, model: string | null, reserved = new Set<string>(), busy: (accountId: string) => boolean = () => false): Route {
+export function pickAccount(db: Db, profile: Row, model: string | null, reserved = new Set<string>(), busy: (accountId: string) => boolean | string = () => false): Route {
   if (!profile.account_id) return { account: null, requested: null, moved: null };
   const ids: string[] = [profile.account_id, ...profile.fallback_account_ids];
   const blocked: { account: Row; state: Row }[] = [];
@@ -36,8 +36,9 @@ export function pickAccount(db: Db, profile: Row, model: string | null, reserved
     }
     if (state?.status === 'probe') {
       const running = db.get<{ n: number }>("SELECT count(*) AS n FROM runs WHERE status = 'running' AND account_used = ?", id)!.n;
-      if (running || reserved.has(id) || busy(id)) {
-        blocked.push({ account, state: { ...state, release_at: now() + 5000, reason: `시험 호출이 진행 중이라 결과를 기다림 (${state.reason})` } });
+      const b = running || reserved.has(id) ? true : busy(id);
+      if (b) {
+        blocked.push({ account, state: { ...state, release_at: now() + 5000, reason: `${typeof b === 'string' ? b : '시험 호출이 진행 중이라 결과를 기다림'} (${state.reason})` } });
         continue;
       }
     }
@@ -100,10 +101,22 @@ export function markAuthBlocked(db: Db, account: Row, detail: string, who: strin
   if (id) void noteAuthComparison(db, account, id);
 }
 
-/** 시험 호출이 성공하면 계정을 정상으로 되돌린다. */
-export function clearProbes(db: Db, account: Row | null, who: string): void {
-  if (!account) return;
-  for (const p of db.all("SELECT model FROM account_states WHERE account_id = ? AND status = 'probe'", account.id)) clearAccountState(db, account.id, p.model, `시험 호출 성공 (${who})`, 'engine');
+/** 시험 호출이 성공하면 계정을 정상으로 되돌린다. 돌려준 값은 푼 상태의 수. */
+export function clearProbes(db: Db, account: Row | null, who: string, why = '시험 호출 성공'): number {
+  if (!account) return 0;
+  let n = 0;
+  for (const p of db.all("SELECT model FROM account_states WHERE account_id = ? AND status = 'probe'", account.id)) n += clearAccountState(db, account.id, p.model, `${why} (${who})`, 'engine');
+  return n;
+}
+
+/** 시험 호출에서 모델의 응답이 실제로 왔다 = 한도가 풀렸다는 첫 증거. 호출이 끝나기를 기다리지 않고 계정을 정상으로 되돌린다. */
+export function probeAnswered(db: Db, account: Row | null, who: string): number {
+  return clearProbes(db, account, who, '시험 호출에서 모델 응답이 옴 — 끝나기 전에 풀어 줌');
+}
+
+/** 이 계정이 지금 "시험" 상태인지(해제 시각이 지나 시험 호출 1건만 허용하는 중). */
+export function isProbing(db: Db, accountId: string | null | undefined): boolean {
+  return Boolean(accountId && db.get("SELECT 1 AS x FROM account_states WHERE account_id = ? AND status = 'probe'", accountId));
 }
 
 export function waitText(w: { until: number | null; reason: string }): string {

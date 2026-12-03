@@ -31,6 +31,12 @@ export interface RunProgress {
   model?: string;
   /** 도구 호출 하나를 시작했으면 true. */
   step?: boolean;
+  /**
+   * 모델의 응답이 실제로 왔다는 알림이면 true(모델이 한 말 · 모델이 고른 도구 호출).
+   * 실행 시작 · 프로세스가 떴다는 알림, CLI가 스스로 만든 한도 안내 글에는 붙이지 않는다.
+   * 한도가 풀렸는지 시험하는 실행에서 이것이 오면 엔진이 끝나기를 기다리지 않고 계정 상태를 푼다.
+   */
+  reply?: boolean;
 }
 
 /** 도구 호출을 한 줄로 줄인다: 이름과, 입력에서 사람이 알아볼 만한 값 하나. */
@@ -67,6 +73,11 @@ export interface Runner {
 
 const RATE_RE = /(usage limit|rate.?limit|hit your limit|limit reached|too many requests|\b429\b|quota exceeded|overloaded|exceeded your current quota)/i;
 const AUTH_RE = /(invalid api key|please run \/login|not logged in|oauth (token|session) (has )?(expired|revoked)|failed to authenticate|authentication[_ ](error|failed)|could not be refreshed|unauthorized|\b401\b|invalid_grant|token_expired|login required|credit balance is too low)/i;
+
+/** 모델이 한 말처럼 보이지만 실은 한도 · 인증 안내인 글(CLI가 스스로 만든 글)이면 true. 이런 글은 "응답이 왔다"는 증거로 치지 않는다. */
+export function looksLikeAccountNotice(text: string): boolean {
+  return classifyFailure(text).cls !== 'error';
+}
 
 /** 실패 출력을 한도/인증/기타로 나눈다. "대기(한도)"와 "막힘(오류)"을 서로 다른 상태로 다루기 위해서다(H-12). */
 export function classifyFailure(text: string): { cls: FailureClass; releaseAt: number | null } {

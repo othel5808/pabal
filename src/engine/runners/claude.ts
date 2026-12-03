@@ -1,6 +1,6 @@
 // Claude Code CLI를 헤드리스로 부린다. 로그인·토큰 갱신은 CLI가 단독으로 맡고 Iris는 토큰을 읽지도 저장하지도 않는다(H-08).
 import { exec } from '../exec.ts';
-import { classifyFailure, sayBrief, toolBrief, type Runner, type RunRequest, type RunResult } from './types.ts';
+import { classifyFailure, looksLikeAccountNotice, sayBrief, toolBrief, type Runner, type RunRequest, type RunResult } from './types.ts';
 
 export const claudeRunner: Runner = {
   async run(req: RunRequest): Promise<RunResult> {
@@ -40,11 +40,13 @@ export const claudeRunner: Runner = {
             model = ev.model;
             req.onProgress?.({ model: ev.model, activity: '시작함' });
           } else if (ev.type === 'assistant') {
+            // 한도에 닿으면 CLI가 모델 대신 만든 글("…usage limit reached|…", model "<synthetic>")을 assistant로 낸다. 그것은 모델 응답이 아니다.
+            const real = ev.message?.model !== '<synthetic>' && typeof ev.error !== 'string';
             for (const c of ev.message?.content ?? []) {
               if (c.type === 'text' && c.text) {
                 texts.push(c.text);
-                req.onProgress?.({ activity: sayBrief(c.text) });
-              } else if (c.type === 'tool_use') req.onProgress?.({ activity: toolBrief(String(c.name), c.input), step: true });
+                req.onProgress?.({ activity: sayBrief(c.text), reply: real && !looksLikeAccountNotice(c.text) });
+              } else if (c.type === 'tool_use') req.onProgress?.({ activity: toolBrief(String(c.name), c.input), step: true, reply: real });
             }
           } else if (ev.type === 'result') {
             resultSeen = true;

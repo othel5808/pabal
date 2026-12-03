@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { world, gitIn, type World } from './helpers.ts';
 import type { Row } from '../src/core/db.ts';
-import { addAccount, addProfile, updateProfile, updateProject, listAccounts } from '../src/core/config.ts';
+import { addAccount, addProfile, updateProfile, updateProject, listAccounts, setAccountState } from '../src/core/config.ts';
 import { createSession, enqueueTurn, getSession, activeMessages, allMessages, cancelTurns, addMessage, sessionDetail, boardPanes } from '../src/core/sessions.ts';
 import { listInbox, resolveInbox, listLessons, createTask, taskDetail } from '../src/core/tasks.ts';
 import { listEvents, emit } from '../src/core/events.ts';
@@ -569,6 +569,57 @@ test('큐 작업을 하네스 본체로 실행: 작업 → 시스템 검증 → 
     assert.match(r[1]!.content, /외부에 공개.*승인을 받을 수 없어 막았습니다/, '지켜보는 사람이 없는 실행에서 외부 공개는 묻지 않고 막는다');
     assert.equal(listInbox(h.db).length, 0);
     assert.match(readFileSync(d.runs[0].log_path, 'utf8'), /⏺ 쓰기 a\.txt/);
+  } finally {
+    h.cleanup();
+  }
+});
+
+/** 계정을 "시험" 상태(해제 시각이 지남)로 두고 세션마다 기다리는(계정) 턴을 하나씩 만든다. */
+function probeTurns(h: H, n: number): { sessions: Row[]; turns: Row[] } {
+  // 한도는 계정 × 모델로 남는다(프로필 모델 fake-1). 해제 시각이 지나 엔진이 "시험"으로 바꾼 상태를 흉내 낸다.
+  setAccountState(h.db, h.acc.id, 'fake-1', { status: 'probe', reason: '해제 시각이 지나 시험 호출 1건을 허용(시험)' }, 'test');
+  const sessions = Array.from({ length: n }, () => h.session());
+  const turns = sessions.map((s, i) => {
+    const t = h.say(s.id, `안녕 ${i + 1}`);
+    h.db.run("UPDATE turns SET status = 'waiting', wait_until = ? WHERE id = ?", Date.now() - 1, t.id);
+    return t;
+  });
+  return { sessions, turns };
+}
+const turnStatus = (h: H, id: string): string => h.db.get('SELECT status FROM turns WHERE id = ?', id)!.status;
+
+test('대화 턴: 시험 호출에서 모델의 첫 글 조각이 오면 바로 계정을 풀어, 시험 턴이 끝나기 전에 기다리던 턴이 이어진다', async () => {
+  const h = harness([{ text: '시험 답', hold: 1500 }, { text: '둘째 답' }]);
+  try {
+    const { turns } = probeTurns(h, 3);
+    h.runner.tick();
+    assert.equal(h.runner.active.size, 1, '증거가 오기 전에는 시험 턴 1건만 깨운다');
+    await h.until(() => turnStatus(h, turns[1]!.id) === 'done' && turnStatus(h, turns[2]!.id) === 'done');
+    assert.equal(turnStatus(h, turns[0]!.id), 'running', '기다리던 턴들이 시험 턴이 끝나기 전에 이어졌다');
+    assert.equal(listAccounts(h.db).find((a) => a.id === h.acc.id)!.states.length, 0);
+    assert.match(listEvents(h.db).find((e) => e.type === 'account.state' && e.data.status === 'ok')!.message, /응답/);
+    await h.settle();
+    assert.equal(turnStatus(h, turns[0]!.id), 'done');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('대화 턴: 시험 호출이 한도 오류로 실패하면 다시 한도 상태가 되고, 응답 없이 다른 까닭으로 실패하면 다음 턴이 시험한다', async () => {
+  const h = harness([{ error: 'rate_limit', reset: 3_600_000 }]);
+  try {
+    const { turns } = probeTurns(h, 2);
+    await h.until(() => listAccounts(h.db).find((a) => a.id === h.acc.id)!.states[0]?.status === 'limited' && h.runner.active.size === 0);
+    const st = listAccounts(h.db).find((a) => a.id === h.acc.id)!.states[0]!;
+    assert.ok(st.release_at > Date.now() + 3_000_000, '새 해제 시각을 쓴다');
+    assert.deepEqual(turns.map((t) => turnStatus(h, t.id)), ['waiting', 'waiting']);
+    assert.equal(h.seen.length, 1, '한도 오류를 가린 채 둘째 턴을 던지지 않았다');
+
+    // 다른 까닭(작업 탓)으로 실패: 계정은 시험 상태로 남고, 다음 턴이 시험으로 돈다.
+    setFakeScript(h.acc.id, [{ error: 'bad_request' }, { text: '다음 턴이 시험해 답함' }]);
+    h.db.run("UPDATE account_states SET status = 'probe', release_at = NULL");
+    await h.until(() => turnStatus(h, turns[0]!.id) === 'failed' && turnStatus(h, turns[1]!.id) === 'done');
+    assert.equal(listAccounts(h.db).find((a) => a.id === h.acc.id)!.states.length, 0);
   } finally {
     h.cleanup();
   }

@@ -1,7 +1,7 @@
 // Antigravity CLI(agy)를 헤드리스로 부린다. 로그인은 CLI가 맡는다(Google 구독).
 // 작업 큐의 실행은 전용 작업 폴더에서 사람 없이 돌므로 작업은 auto, 리뷰는 plan(읽기와 계획만)으로 돌린다.
 import { exec } from '../exec.ts';
-import { classifyFailure, sayBrief, toolBrief, type Runner, type RunRequest, type RunResult } from './types.ts';
+import { classifyFailure, looksLikeAccountNotice, sayBrief, toolBrief, type Runner, type RunRequest, type RunResult } from './types.ts';
 
 export const agyRunner: Runner = {
   async run(req: RunRequest): Promise<RunResult> {
@@ -35,11 +35,11 @@ export const agyRunner: Runner = {
               texts.delete(i);
               if (t) {
                 said.push(t);
-                req.onProgress?.({ activity: sayBrief(t) });
+                req.onProgress?.({ activity: sayBrief(t), reply: !looksLikeAccountNotice(t) });
               }
             }
           } else if (su?.step_type === 'tool' && su.state === 'ACTIVE') {
-            req.onProgress?.({ activity: toolBrief(String(su.tool_name ?? '도구'), su.tool_info?.parameters), step: true });
+            req.onProgress?.({ activity: toolBrief(String(su.tool_name ?? '도구'), su.tool_info?.parameters), step: true, reply: true });
           } else if (ev.event === 'result') {
             resultSeen = true;
             const res = ev.result ?? {};
