@@ -1,6 +1,6 @@
 // iris CLI. 읽기·쓰기는 저장소(DB)에 직접 하고, 실행은 엔진(iris serve)이 맡는다.
 import { existsSync, mkdirSync, readFileSync, writeFileSync, watch } from 'node:fs';
-import { join } from 'node:path';
+import { join, dirname, delimiter } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { openDb, type Db, type Row } from '../core/db.ts';
@@ -739,6 +739,11 @@ function initCmd(db: Db, a: Args): void {
 let discordRef: ReturnType<typeof createDiscordBridge>['bridge'] = null;
 
 async function serveCmd(db: Db, a: Args): Promise<void> {
+  // 서버가 부리는 명령(검증 명령의 npm · node 등)이 이 서버를 돌리는 것과 같은 node를 쓰게, 그 폴더를 PATH 맨 앞에 둔다.
+  // (자동 시작으로 뜨면 PATH의 node가 다른 프로그램에 딸린 것일 수 있다.)
+  const nodeBin = dirname(process.execPath);
+  const paths = (process.env.PATH ?? '').split(delimiter).filter(Boolean);
+  if (paths[0] !== nodeBin) process.env.PATH = [nodeBin, ...paths.filter((d) => d !== nodeBin)].join(delimiter);
   const host = str(a, 'host') ?? '127.0.0.1';
   const port = num(a, 'port') ?? Number(process.env.IRIS_PORT ?? 4747);
   // 루프백이 아닌 주소로 열 때 토큰을 따로 주지 않았으면 데이터 홈의 access-token 파일을 쓴다(자동 시작은 환경 변수를 받지 못한다).
