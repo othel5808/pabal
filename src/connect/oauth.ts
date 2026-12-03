@@ -6,21 +6,24 @@
 //     범위는 그 계정이 켠 기능에 맞춰 처음에 한 번에 요청한다(설치형 앱은 범위를 나중에 더 받지 못한다 — 조사 문서 1.1).
 //  2) 돌아옴: ① 같은 컴퓨터의 브라우저면 루프백 수신기가 받는다. ② 다른 컴퓨터의 브라우저면 "연결할 수 없음"이 뜨므로,
 //     그 주소창의 주소 전체(또는 코드만)를 Iris에 붙여 넣는다(pasteLogin). 두 길 모두 같은 검증(state · 한 번만 · 제한 시간)을 거친다.
-//  3) 교환: 코드 → 토큰. 갱신 토큰은 보관소(키체인)에 연결 ID로, 접근 토큰은 이 프로세스의 메모리와 (다른 프로세스와 나눠 쓰려고) 보관소의 oauth_access_<연결 ID>에 둔다.
+//  3) 교환: 코드 → 토큰. 갱신 토큰은 보관소(키체인)에 연결 ID로, 접근 토큰은 이 프로세스의 메모리에만 둔다(어디에도 저장하지 않는다).
 //     로그인한 계정의 주소(id_token의 email)가 연결 계정의 아이디와 다르면 확인을 받는다(confirm). 받아들이면(또는 아이디가 비어 있으면) 아이디를 그 주소로 맞춘다.
 // 진행 중인 로그인(주소 · state · PKCE 값 · 확인 전의 토큰)은 이 프로세스의 메모리(logins)에만 있다. DB · 이벤트 · 오류 글 · 돌려주는 값에
 // 코드 · 토큰 · client secret · code_verifier를 넣지 않는다(돌려주는 로그인 주소에는 state와 code_challenge가 들어간다 — 공개해도 되는 값이다).
 //
 // 토큰(oauthTokens): 접근 토큰은 만료 60초 전부터 미리 갱신한다. 서버가 401(또는 XOAUTH2 거절)을 주면 renew(낡은 토큰)로 한 번만 갱신한다.
-// 같은 계정의 갱신은 동시에 여러 요청이 일으켜도 한 번만 간다(프로세스 안: inflight, 프로세스 사이: DB의 갱신 자리 + 나눠 쓰는 접근 토큰). 갱신이 거절되면(invalid_grant — 폐기 · 만료) 로그인 실패(auth)로,
+// 같은 계정의 갱신은 동시에 여러 요청이 일으켜도 한 번만 간다(프로세스 안: inflight, 프로세스 사이: DB의 갱신 자리 + 로컬 소켓으로 결과 건네기). 갱신이 거절되면(invalid_grant — 폐기 · 만료) 로그인 실패(auth)로,
 // 공급자에 닿지 못하거나 5xx · 429면 일시적(transient)으로 가른다 → 동기화의 기존 처리(calendar.ts · mail.ts onFailure)가 상태 · 확인함을 맡는다.
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer as createNetServer, connect as connectNet, type AddressInfo, type Server as NetServer, type Socket } from 'node:net';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import type { Db, Row } from '../core/db.ts';
 import { IrisError, now, parseJson } from '../core/util.ts';
 import { emit } from '../core/events.ts';
-import { CalendarError } from './adapter.ts';
+import { CalendarError, type CalendarErrorKind } from './adapter.ts';
 import { MAX_SECRET_BYTES, checkSecret, type SecretStore } from './secrets.ts';
 
 export type OAuthProvider = 'google';
@@ -342,47 +345,135 @@ function freshToken(db: Db, connId: string): string | null {
 }
 
 /**
- * 프로세스 사이의 갱신 합치기(서버 · CLI가 같은 계정의 갱신을 동시에 일으킬 때 공급자에 가는 갱신을 한 번으로):
- *  - 갱신 자리(lease): DB(meta)의 `oauth_refresh:<연결 ID>`에 "주인 기한"을 쓴 프로세스만 공급자에 갱신을 보낸다. 자리를 잡고 확인하는 일은
- *    db.tx(모든 프로세스가 함께 쓰는 쓰기 잠금) 안에서 한다. 자리가 차 있으면 풀릴 때까지 기다린다(기한이 지나면 — 그 프로세스가 죽었으면 — 빼앗는다).
- *  - 나눠 쓰는 접근 토큰: 갱신한 프로세스는 받은 접근 토큰을 "기한 세대 토큰"으로 보관소(키체인)의 `oauth_access_<연결 ID>`에 넣는다.
- *    기다리던 프로세스는 자리가 풀리면 그것을 읽어 쓴다(공급자에 다시 보내지 않는다). 세대가 다르면(로그아웃 · 새 로그인 · 클라이언트 바꿈) 쓰지 않는다.
- *    지시서는 "접근 토큰은 메모리에만"이지만, 다른 프로세스와 결과를 나누려면 둘 다 볼 수 있는 곳이 있어야 해 비밀값 보관소에 둔다(DB · 파일 · 로그에는 두지 않는다).
+ * 프로세스 사이의 갱신 합치기(서버 · CLI가 같은 계정의 갱신을 동시에 일으킬 때 공급자에 가는 갱신을 한 번으로).
+ * 접근 토큰은 어디에도 저장하지 않는다(DB · 보관소 · 파일 모두 아님) — 각 프로세스의 메모리에만 있고, 다른 프로세스에는 로컬 소켓으로 건넨다:
+ *  - 갱신 자리(lease): DB(meta)의 `oauth_refresh:<연결 ID>`에 "표식 기한 소켓 경로"를 쓴 프로세스만 공급자에 갱신을 보낸다. 자리를 잡고 확인하는 일은
+ *    db.tx(모든 프로세스가 함께 쓰는 쓰기 잠금) 안에서 한다. 기한이 지나면(그 프로세스가 죽었으면) 다른 프로세스가 빼앗는다.
+ *  - 건네기(handoff): 자리를 잡은 프로세스는 갱신하는 동안 로컬 소켓(유닉스 소켓 — 이 사용자만 들어갈 수 있는 임시 폴더 안, Windows는 이름 붙은 파이프)을 연다.
+ *    자리가 차 있어 기다리는 프로세스는 그 소켓에 붙어 자리의 표식을 보내고(DB를 읽을 수 있는 같은 사용자의 프로세스만 안다), 갱신이 끝나면 결과
+ *    (접근 토큰 · 만료 · 세대, 또는 오류의 종류와 글)를 받는다. 받은 세대가 지금 세대와 다르면(로그아웃 · 새 로그인) 쓰지 않는다.
+ *    갱신이 끝나면 소켓을 닫고 지운다. 결과를 받지 못한 프로세스(늦게 와서 소켓이 이미 닫혔다 등)는 자리가 풀린 뒤 스스로 갱신한다 — 동시가 아니라 차례로다.
  */
 const LEASE_MS = TIMEOUT_MS + 10_000;
 const LEASE_POLL_MS = 50;
 const leaseKey = (connId: string) => `oauth_refresh:${connId}`;
-const accessKey = (connId: string) => `oauth_access_${connId}`;
 
-/** 보관소의 나눠 쓰는 접근 토큰 중 쓸 수 있는 것(세대가 같고 만료 전이고, 서버가 거절한 그 토큰이 아니다). */
-function sharedToken(store: SecretStore, connId: string, gen: string, stale: string | null): { token: string; expiresAt: number } | null {
-  let v: string | null;
-  try {
-    v = store.get(accessKey(connId));
-  } catch {
-    return null;
-  }
+interface Lease {
+  nonce: string;
+  until: number;
+  sock: string;
+}
+
+function parseLease(v: string | undefined): Lease | null {
   if (!v) return null;
-  const [exp, g, token] = v.split(' ');
-  const expiresAt = Number(exp);
-  if (g !== gen || !token || token === stale || !Number.isFinite(expiresAt) || expiresAt - MARGIN_MS <= Date.now()) return null;
-  return { token, expiresAt };
+  const [nonce, until, ...rest] = v.split(' ');
+  const t = Number(until);
+  if (!nonce || !Number.isFinite(t)) return null;
+  return { nonce, until: t, sock: rest.join(' ') };
 }
 
-function putShared(store: SecretStore, connId: string, gen: string, token: string, expiresAt: number): void {
-  try {
-    store.set(accessKey(connId), `${expiresAt} ${gen} ${token}`);
-  } catch {
-    // 넣지 못해도(모양 · 보관소 오류) 이 프로세스의 메모리에는 있다 — 다른 프로세스가 한 번 더 갱신할 뿐이다.
+type Outcome = { ok: true; token: string; expiresAt: number; gen: string } | { ok: false; kind: CalendarErrorKind; message: string };
+const KINDS: readonly CalendarErrorKind[] = ['auth', 'transient', 'rejected', 'other'];
+
+/** 갱신하는 쪽: 기다리는 다른 프로세스에 결과를 건네는 소켓. 접근 토큰은 메모리에서 소켓으로만 간다. */
+class Handoff {
+  readonly sock: string;
+  private dir: string | null = null;
+  private server: NetServer | null = null;
+  private waiters = new Set<Socket>();
+  private result: string | null = null;
+  private nonce: string;
+
+  constructor(nonce: string) {
+    this.nonce = nonce;
+    if (process.platform === 'win32') {
+      this.sock = `\\\\.\\pipe\\iris-oauth-${nonce}`;
+    } else {
+      try {
+        // mkdtemp는 이 사용자만 들어갈 수 있는 폴더(0700)를 만든다.
+        this.dir = mkdtempSync(join(tmpdir(), 'iris-oauth-'));
+        this.sock = join(this.dir, 's');
+      } catch {
+        this.sock = '';
+      }
+    }
+  }
+
+  open(): void {
+    if (!this.sock) return;
+    const srv = createNetServer((s) => {
+      let buf = '';
+      s.setEncoding('utf8');
+      s.on('error', () => s.destroy());
+      s.on('data', (d: string) => {
+        if (this.waiters.has(s)) return;
+        buf += d;
+        if (buf.length > 200) return void s.destroy();
+        const nl = buf.indexOf('\n');
+        if (nl < 0) return;
+        if (buf.slice(0, nl) !== this.nonce) return void s.destroy();
+        this.waiters.add(s);
+        s.on('close', () => this.waiters.delete(s));
+        if (this.result) s.end(this.result);
+      });
+    });
+    srv.on('error', () => this.close());
+    srv.listen(this.sock);
+    srv.unref();
+    this.server = srv;
+  }
+
+  finish(o: Outcome): void {
+    this.result = `${JSON.stringify(o)}\n`;
+    for (const s of this.waiters) s.end(this.result);
+    this.close();
+  }
+
+  private close(): void {
+    this.server?.close();
+    this.server = null;
+    if (this.dir) {
+      try {
+        rmSync(this.dir, { recursive: true, force: true });
+      } catch {
+        // 임시 폴더 — 남아도 비어 있는 소켓 자리뿐이다.
+      }
+      this.dir = null;
+    }
   }
 }
 
-function dropShared(store: SecretStore, connId: string): void {
-  try {
-    store.delete(accessKey(connId));
-  } catch {
-    // 세대가 바뀌었으므로 남아 있어도 쓰이지 않는다.
-  }
+/** 기다리는 쪽: 갱신하는 프로세스의 소켓에 붙어 결과를 받는다. 붙지 못하거나 결과 없이 끊기면 null. */
+function fromHolder(lease: Lease): Promise<Outcome | null> {
+  if (!lease.sock) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let buf = '';
+    let done = false;
+    const end = (v: Outcome | null) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      s.destroy();
+      resolve(v);
+    };
+    const timer = setTimeout(() => end(null), Math.max(0, lease.until - Date.now()) + 1000);
+    timer.unref();
+    const s = connectNet(lease.sock);
+    s.setEncoding('utf8');
+    s.on('connect', () => s.write(`${lease.nonce}\n`));
+    s.on('error', () => end(null));
+    s.on('close', () => end(null));
+    s.on('data', (d: string) => {
+      buf += d;
+      if (buf.length > 64 * 1024) return end(null);
+      const nl = buf.indexOf('\n');
+      if (nl < 0) return;
+      const o = parseJson<Outcome | null>(buf.slice(0, nl), null);
+      if (o && o.ok === true && typeof o.token === 'string' && typeof o.gen === 'string' && Number.isFinite(o.expiresAt)) return end(o);
+      if (o && o.ok === false && KINDS.includes(o.kind) && typeof o.message === 'string') return end(o);
+      end(null);
+    });
+  });
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -390,37 +481,54 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function refreshNow(db: Db, store: SecretStore, conn: Row, stale: string | null): Promise<string> {
   const p = providerOf(conn);
   if (!p) throw new CalendarError('other', 'OAuth 로그인은 지금 Google(미리 설정 gmail) 계정만 됩니다.');
-  const lease = `${randomBytes(9).toString('hex')} ${Date.now() + LEASE_MS}`;
   const giveUp = Date.now() + LEASE_MS * 2;
-  let gen = '';
-  let rt = '';
   for (;;) {
-    // ② 세대 · 나눠 쓰는 접근 토큰 · 갱신 자리 · 갱신 토큰을 한 잠금 안에서 읽는다: 다른 프로세스의 로그아웃(①)이 세대만 올리고 아직 보관소를 지우지 않은 순간을 읽지 않게.
-    const step = db.tx((): { kind: 'token'; token: string } | { kind: 'wait' } | { kind: 'none' } | { kind: 'go'; gen: string; rt: string } => {
+    // ② 세대 · 갱신 자리 · 갱신 토큰을 한 잠금 안에서 읽는다: 다른 프로세스의 로그아웃(①)이 세대만 올리고 아직 보관소를 지우지 않은 순간을 읽지 않게.
+    const step = db.tx((): { kind: 'wait'; lease: Lease } | { kind: 'none' } | { kind: 'go'; gen: string; rt: string; handoff: Handoff; lease: string } => {
       const g = genOf(db, conn.id);
-      const shared = sharedToken(store, conn.id, g, stale);
-      if (shared) {
-        cache.set(conn.id, { token: shared.token, expiresAt: shared.expiresAt, gen: g });
-        return { kind: 'token', token: shared.token };
-      }
       const r = store.get(conn.id);
       if (!r) return { kind: 'none' };
-      const held = db.get<{ value: string }>('SELECT value FROM meta WHERE key = ?', leaseKey(conn.id))?.value;
-      if (held && Number(held.split(' ')[1]) > Date.now()) return { kind: 'wait' };
+      const held = parseLease(db.get<{ value: string }>('SELECT value FROM meta WHERE key = ?', leaseKey(conn.id))?.value);
+      if (held && held.until > Date.now()) return { kind: 'wait', lease: held };
+      const nonce = randomBytes(18).toString('hex');
+      const handoff = new Handoff(nonce);
+      const lease = `${nonce} ${Date.now() + LEASE_MS} ${handoff.sock}`;
       db.run('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', leaseKey(conn.id), lease);
-      return { kind: 'go', gen: g, rt: r };
+      return { kind: 'go', gen: g, rt: r, handoff, lease };
     });
-    if (step.kind === 'token') return step.token;
-    if (step.kind === 'none') throw new CalendarError('auth', `로그인하지 않았습니다(갱신 토큰 없음): iris connect login "${conn.name}"`);
     if (step.kind === 'go') {
-      gen = step.gen;
-      rt = step.rt;
-      break;
+      const { handoff } = step;
+      handoff.open();
+      try {
+        const token = await refreshHolding(db, store, conn, p, step.gen, step.rt, step.lease);
+        const c = cache.get(conn.id);
+        handoff.finish(c && c.token === token ? { ok: true, token, expiresAt: c.expiresAt, gen: c.gen } : { ok: false, kind: 'transient', message: '다른 Iris 프로세스의 토큰 갱신 결과를 받지 못했습니다. 다시 하면 됩니다.' });
+        return token;
+      } catch (e) {
+        const kind = e instanceof CalendarError ? e.kind : 'other';
+        handoff.finish({ ok: false, kind, message: e instanceof CalendarError ? e.message : '토큰 갱신이 실패했습니다.' });
+        throw e;
+      }
     }
-    // 다른 프로세스가 갱신하는 중이다 → 끝나면 그 결과(나눠 쓰는 접근 토큰)를 쓴다.
+    if (step.kind === 'none') throw new CalendarError('auth', `로그인하지 않았습니다(갱신 토큰 없음): iris connect login "${conn.name}"`);
+    // 다른 프로세스가 갱신하는 중이다 → 그 소켓에서 결과를 받는다.
+    const o = await fromHolder(step.lease);
+    if (o && !o.ok) throw new CalendarError(o.kind, o.message);
+    if (o && o.ok) {
+      const took = db.tx(() => {
+        if (o.token === stale || o.expiresAt - MARGIN_MS <= Date.now() || genOf(db, conn.id) !== o.gen || !store.get(conn.id)) return null;
+        cache.set(conn.id, { token: o.token, expiresAt: o.expiresAt, gen: o.gen });
+        return o.token;
+      });
+      if (took) return took;
+    }
     if (Date.now() > giveUp) throw new CalendarError('transient', '다른 Iris 프로세스의 토큰 갱신이 끝나지 않아 이 요청을 그만뒀습니다. 다시 하면 됩니다.');
     await sleep(LEASE_POLL_MS);
   }
+}
+
+/** 갱신 자리를 쥔 채 공급자에 갱신을 보내고 결과를 반영한다(끝나면 자리를 푼다). */
+async function refreshHolding(db: Db, store: SecretStore, conn: Row, p: OAuthProvider, gen: string, rt: string, lease: string): Promise<string> {
   const release = () => db.run('DELETE FROM meta WHERE key = ? AND value = ?', leaseKey(conn.id), lease);
   let r: TokenResponse;
   try {
@@ -453,7 +561,6 @@ async function refreshNow(db: Db, store: SecretStore, conn: Row, stale: string |
     if (rotated && current === rt) store.set(conn.id, rotated);
     const expiresAt = Date.now() + r.expires_in * 1000;
     cache.set(conn.id, { token: r.access_token, expiresAt, gen });
-    putShared(store, conn.id, gen, r.access_token, expiresAt);
     return r.access_token;
   });
 }
@@ -780,7 +887,7 @@ async function receive(p: Pending, q: { code: string | null; error: string | nul
   }
 }
 
-/** 받은 토큰을 저장한다: 갱신 토큰은 보관소에, 접근 토큰은 메모리와 보관소(나눠 쓰는 것)에. 계정 상태는 정상으로. */
+/** 받은 토큰을 저장한다: 갱신 토큰은 보관소에, 접근 토큰은 메모리에만. 계정 상태는 정상으로. */
 function save(p: Pending): void {
   const h = p.held!;
   const db = p.db;
@@ -816,7 +923,6 @@ function save(p: Pending): void {
     forgetTokens(db, conn.id);
     const expiresAt = Date.now() + h.expiresIn * 1000;
     cache.set(conn.id, { token: h.access, expiresAt, gen: genOf(db, conn.id) });
-    putShared(p.store, conn.id, genOf(db, conn.id), h.access, expiresAt);
     // 아이디는 로그인한 계정의 주소로 맞춘다: 비어 있으면 채우고, 다른 계정을 사용자가 받아들였으면 바꾼다.
     // CalDAV 주체 경로와 IMAP · SMTP의 XOAUTH2 user가 토큰의 계정과 같아야 붙는다. 주소를 모르면(id_token 없음) 그대로 둔다.
     const before = String(conn.username ?? '').trim();
@@ -897,9 +1003,8 @@ function dropLogins(db: Db, connId: string, why: string): string[] {
  * 연결 계정의 로그인 방식이 바뀌었거나 계정을 지웠을 때(accounts.ts가 부른다): 진행 중인 OAuth 로그인을 그만두고
  * 접근 토큰을 버린다. 그 로그인의 교환이 늦게 끝나도 저장하지 않는다(receive · save가 상태를 본다).
  */
-export function connectionAuthChanged(db: Db, connId: string, provider: OAuthProvider | null, why: string, store?: SecretStore): void {
+export function connectionAuthChanged(db: Db, connId: string, provider: OAuthProvider | null, why: string): void {
   const held = dropLogins(db, connId, why);
-  if (store) dropShared(store, connId);
   if (provider) for (const t of held) void revokeToken(provider, t);
 }
 
@@ -920,7 +1025,6 @@ export async function logoutConnection(db: Db, store: SecretStore, ref: string, 
     oauthTestHooks.logoutCritical?.();
     const rt = store.get(conn.id);
     store.delete(conn.id);
-    dropShared(store, conn.id);
     db.run('UPDATE connections SET status = ?, updated_at = ? WHERE id = ?', status, now(), conn.id);
     return { held, rt };
   });

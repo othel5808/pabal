@@ -17,6 +17,7 @@ import { listEvents } from '../src/core/events.ts';
 import { listInbox } from '../src/core/tasks.ts';
 import { addConnection, getConnection, removeConnection, setConnectionSecret, updateConnection } from '../src/connect/accounts.ts';
 import { caldavBaseUrl } from '../src/connect/caldav.ts';
+import type { CalendarError } from '../src/connect/adapter.ts';
 import { MemorySecretStore, FileSecretStore, MAX_SECRET_BYTES, type SecretStore } from '../src/connect/secrets.ts';
 import { syncConnection, testCalendarConnection } from '../src/connect/calendar.ts';
 import { testMailConnection } from '../src/connect/mail.ts';
@@ -264,7 +265,7 @@ test('갱신 거절(폐기 · 만료) → 로그인 필요 + 확인함 한 번. 
   const h = await setup();
   try {
     await loginVia(h);
-    // 일시적: 공급자 503 (접근 토큰이 만료돼 갱신이 필요하다 — 다른 프로세스가 나눠 둔 접근 토큰도 거절된다)
+    // 일시적: 공급자 503 (접근 토큰이 만료돼 갱신이 필요하다)
     resetOAuthState();
     h.op.expireAccess();
     h.op.failNext = { status: 503, times: 1 };
@@ -925,7 +926,7 @@ test('제한 시간이 코드 교환 중에 지나면: 늦게 받은 토큰을 �
   }
 });
 
-test('다른 프로세스: 서버와 CLI가 동시에 갱신을 일으켜도 공급자에 가는 갱신은 한 번이고 같은 접근 토큰을 쓴다(회전돼도 로그인 필요가 되지 않는다)', async () => {
+test('다른 프로세스: 서버와 CLI가 동시에 갱신을 일으켜도 공급자에 가는 갱신은 한 번이고 같은 접근 토큰을 쓴다(회전돼도 로그인 필요가 되지 않는다) — 접근 토큰은 보관소 · DB에 남지 않는다', async () => {
   const secretsFile = join(tmp('oauth-xproc4'), 'secrets.json');
   const h = await setup({ secretsFile });
   const other = otherProcess(h.dir, secretsFile, h.op.endpoints());
@@ -942,15 +943,44 @@ test('다른 프로세스: 서버와 CLI가 동시에 갱신을 일으켜도 공
     assert.equal(theirs.value, mine, '같은 접근 토큰');
     assert.equal(h.store.get(h.conn.id), h.op.lastRefresh, '회전된 갱신 토큰이 보관소에');
     assert.equal(h.row().status, 'ok');
-    // 새로 뜬 프로세스도 아직 쓸 수 있는 접근 토큰을 다시 갱신하지 않는다.
-    const again = await other.call({ op: 'refresh', connId: h.conn.id });
-    assert.equal(again.value, mine);
-    assert.equal(h.op.counts.refresh, before + 1);
+    // 접근 토큰은 각 프로세스의 메모리에만 있다: 보관소 파일 · DB에 없다(건네기는 로컬 소켓으로만).
+    assert.ok(!readFileSync(secretsFile, 'utf8').includes(mine), '보관소에 접근 토큰이 없다');
+    assert.deepEqual(Object.keys(JSON.parse(readFileSync(secretsFile, 'utf8'))).filter((k) => k !== h.conn.id && !k.startsWith('oauth_client')), [], '보관소에는 갱신 토큰(과 클라이언트 secret)만');
+    assert.deepEqual(filesContaining(h.dir, mine), [], 'DB · 파일에 접근 토큰이 없다');
+    // 그래서 동시가 아닌 나중의 갱신(새로 뜬 프로세스 · 서버가 거절한 토큰)은 스스로 공급자에 간다.
+    const again = await oauthTokens(h.db, h.store, h.row()).renew(mine);
+    assert.notEqual(again, mine);
+    assert.equal(h.op.counts.refresh, before + 2);
     // 로그아웃하면 다른 프로세스도 그 접근 토큰을 쓰지 않는다.
     await logoutConnection(h.db, h.store, h.conn.id, 'test');
     const after = await other.call({ op: 'refresh', connId: h.conn.id });
     assert.equal(after.ok, false);
     assert.match(after.error!, /로그인/);
+  } finally {
+    h.op.refreshDelayMs = 0;
+    await other.stop();
+    await h.done();
+  }
+});
+
+test('다른 프로세스: 갱신이 거절되면 기다리던 프로세스도 같은 거절(로그인 실패)을 받고, 공급자에 가는 갱신은 한 번이다', async () => {
+  const secretsFile = join(tmp('oauth-xproc5'), 'secrets.json');
+  const h = await setup({ secretsFile });
+  const other = otherProcess(h.dir, secretsFile, h.op.endpoints());
+  try {
+    h.op.expiresIn = 5;
+    await loginVia(h);
+    h.op.revokeAll();
+    h.op.refreshDelayMs = 200;
+    const before = h.op.counts.refresh;
+    const [mine, theirs] = await Promise.all([
+      oauthTokens(h.db, h.store, h.row()).get().then(() => null, (e) => e as CalendarError),
+      other.call({ op: 'refresh', connId: h.conn.id }),
+    ]);
+    assert.equal(mine?.kind, 'auth');
+    assert.equal(theirs.ok, false);
+    assert.match(theirs.error!, /거절/);
+    assert.equal(h.op.counts.refresh, before + 1, '거절도 한 번의 갱신으로 합쳐진다');
   } finally {
     h.op.refreshDelayMs = 0;
     await other.stop();
