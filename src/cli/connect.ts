@@ -16,7 +16,7 @@ import { testMailConnection, type MailTestResult } from '../connect/mail.ts';
 import { onOff, type Cli } from './extra.ts';
 import { createInterface } from 'node:readline';
 import {
-  getOAuthClient, setOAuthClient, clearOAuthClient, startLogin, pasteLogin, confirmLogin, waitLogin, loginStatus, logoutConnection, PROVIDERS, DEFAULT_LOGIN_TIMEOUT_MS,
+  getOAuthClient, setOAuthClient, clearOAuthClient, startLogin, pasteLogin, confirmLogin, cancelLogin, waitLogin, loginStatus, logoutConnection, PROVIDERS, DEFAULT_LOGIN_TIMEOUT_MS,
   type OAuthProvider, type LoginView,
 } from '../connect/oauth.ts';
 
@@ -129,6 +129,52 @@ async function readSecret(prompt: string): Promise<string> {
   const again = await once('한 번 더: ');
   if (first !== again) throw new IrisError('bad_secret', '두 번 넣은 값이 다릅니다. 다시 하세요.');
   return first;
+}
+
+type LineInput = NodeJS.ReadableStream & { isTTY?: boolean; setRawMode?: (on: boolean) => unknown };
+
+/**
+ * 로그인 중 표준 입력을 줄 단위로 받는다. 터미널이면 raw 모드로 에코를 끈다 — 붙여 넣은 주소 · 인증 코드가 화면과 터미널 기록에 남지 않는다.
+ * 받은 줄은 내용 없이 "받았습니다"만 알린다. raw 모드에서는 Ctrl-C가 신호로 오지 않으므로 onCancel을 부른다.
+ * 터미널이 아니면(파이프) 에코가 없으므로 줄을 그대로 읽는다.
+ */
+export function readInputLines(input: LineInput, h: { write: (s: string) => void; onLine: (line: string) => void; onCancel: () => void }): { close: () => void } {
+  if (!input.isTTY || typeof input.setRawMode !== 'function') {
+    const rl = createInterface({ input, terminal: false });
+    rl.on('line', (l) => h.onLine(l));
+    return { close: () => rl.close() };
+  }
+  const setRaw = input.setRawMode.bind(input);
+  setRaw(true);
+  input.setEncoding('utf8');
+  input.resume();
+  let buf = '';
+  let closed = false;
+  const onData = (chunk: string | Buffer) => {
+    // 괄호 붙여넣기 표시(ESC[200~ · ESC[201~)는 버린다.
+    const s = String(chunk).replace(/\u001b\[20[01]~/g, '');
+    for (const ch of s) {
+      if (closed) return;
+      if (ch === '\r' || ch === '\n') {
+        const line = buf;
+        buf = '';
+        if (line.trim()) h.write(`(입력을 받았습니다 — ${line.trim().length}자, 화면에는 보이지 않음)\n`);
+        h.onLine(line);
+      } else if (ch === '\u0003' || ch === '\u0004') h.onCancel();
+      else if (ch === '\u007f' || ch === '\b') buf = buf.slice(0, -1);
+      else if (ch >= ' ') buf += ch;
+    }
+  };
+  input.on('data', onData);
+  return {
+    close: () => {
+      if (closed) return;
+      closed = true;
+      input.off('data', onData);
+      setRaw(false);
+      input.pause();
+    },
+  };
 }
 
 const secretText = (c: Row) => (c.auth === 'oauth' ? (c.has_secret ? '로그인됨' : '로그인 안 됨') : c.has_secret ? '있음' : '없음');
@@ -282,27 +328,30 @@ async function loginCmd(db: Db, x: Cli, store: SecretStore, ref: string): Promis
   say('· 이 컴퓨터의 브라우저라면: 로그인 · 동의를 마치면 자동으로 이어집니다.');
   say('· 다른 컴퓨터의 브라우저라면: 로그인 · 동의 뒤 "사이트에 연결할 수 없음" 화면이 뜹니다(정상입니다). 그 화면의 주소창 주소 전체를 복사해 여기에 붙여 넣고 Enter를 누르세요.');
   say(x.dim(`(제한 시간 ${Math.round((v.expires_at - Date.now()) / 60_000)}분. 그만두려면 Ctrl-C)`));
-  const rl = createInterface({ input: process.stdin, terminal: false });
+  if (process.stdin.isTTY) say(x.dim('(붙여 넣은 주소는 화면에 보이지 않습니다 — 붙여 넣고 Enter만 누르면 됩니다.)'));
   let asking = false;
   const ask = (status: LoginView) => {
     asking = true;
     say(x.c('33', status.error ?? '계정 확인이 필요합니다.'));
     process.stderr.write('이 계정으로 계속할까요? [y/N] ');
   };
-  rl.on('line', (raw) => {
-    const line = raw.trim();
-    if (!line) return;
-    if (asking) {
-      asking = false;
-      void confirmLogin(v.id, /^(y|yes|예|네)$/i.test(line)).catch((e) => say(x.c('31', (e as Error).message)));
-      return;
-    }
-    if (loginStatus(v.id).status !== 'waiting') return;
-    pasteLogin(v.id, line).catch((e) => {
-      if (loginStatus(v.id).status === 'waiting') say(x.c('33', `${(e as Error).message} — 다시 붙여 넣으세요.`));
-    });
+  const rl = readInputLines(process.stdin, {
+    write: (s) => process.stderr.write(s),
+    onCancel: () => void cancelLogin(v.id).catch(() => {}),
+    onLine: (raw) => {
+      const line = raw.trim();
+      if (!line) return;
+      if (asking) {
+        asking = false;
+        void confirmLogin(v.id, /^(y|yes|예|네)$/i.test(line)).catch((e) => say(x.c('31', (e as Error).message)));
+        return;
+      }
+      if (loginStatus(v.id).status !== 'waiting') return;
+      pasteLogin(v.id, line).catch((e) => {
+        if (loginStatus(v.id).status === 'waiting') say(x.c('33', `${(e as Error).message} — 다시 붙여 넣으세요.`));
+      });
+    },
   });
-  rl.on('close', () => {});
   let end: LoginView;
   try {
     for (;;) {
