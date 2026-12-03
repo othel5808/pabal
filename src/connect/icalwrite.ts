@@ -7,7 +7,7 @@
 // 시간대가 붙은 시각(TZID)을 새로 쓰면 그 시간대의 정의(VTIMEZONE)도 붙인다. 원문에 같은 시간대의 정의가 있으면 그 TZID 이름을 그대로 쓴다.
 import { IrisError } from '../core/util.ts';
 import { fold, normalizeTzid, parseIcs, parseLine, type Attendee, type IcsTime, type VEvent } from './ical.ts';
-import { offsetAt } from './recur.ts';
+import { offsetAt, toMs } from './recur.ts';
 
 const DAY = 86_400_000;
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -199,7 +199,13 @@ function logicalLines(raw: string): Logical[] {
 
 const nameOf = (l: Logical) => parseLine(l.text)?.name ?? '';
 const valueOf = (l: Logical) => parseLine(l.text)?.value.trim() ?? '';
-const sameTime = (a: IcsTime | null, b: IcsTime | null) => Boolean(a && b && a.date === b.date && a.time === b.time && a.tz === b.tz);
+/** 같은 때인지. 시각이면 순간(UTC ms)으로 견준다 — 회차 ID가 UTC(Occurrence.recurrence_id)로 와도 원문의 TZID 값과 맞춰 본다. 날짜는 날짜끼리. */
+const sameTime = (a: IcsTime | null, b: IcsTime | null) => {
+  if (!a || !b) return false;
+  if (!a.time || !b.time) return !a.time && !b.time && a.date === b.date;
+  if (a.date === b.date && a.time === b.time && a.tz === b.tz) return true;
+  return toMs(a) === toMs(b);
+};
 
 interface VeventSpan {
   begin: number;

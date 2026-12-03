@@ -255,7 +255,8 @@ export class ImapMailAdapter implements MailAdapter {
     return this.guard(async (c) => {
       const box = await this.open(c, path);
       const uv = String(box.uidValidity);
-      const modseq = box.highestModseq != null ? String(box.highestModseq) : null;
+      // 0은 표식이 아니다(RFC 7162: 표식을 쓰지 않는 메일함). 그때는 CONDSTORE 없이 표시를 다시 받는다.
+      const modseq = box.highestModseq != null && box.highestModseq > 0n ? String(box.highestModseq) : null;
       if (!mark || mark.uidValidity !== uv) {
         // 처음(또는 판이 바뀜): 기간 안의 메일 중 가장 최근 maxCount통.
         const found = box.exists > 0 ? uidsOf(await c.search({ since: new Date(policy.sinceMs) }, { uid: true }), path) : [];

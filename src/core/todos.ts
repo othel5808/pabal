@@ -5,7 +5,7 @@
 // 기한은 사용자의 지역 시간대 기준 "벽시계" 값으로 둔다: 날짜(YYYY-MM-DD)와, 있으면 시각(HH:MM).
 // 날짜만 있는 항목은 그날 하루 전체가 기한이다 — 그날이 지나야 "지남"이 된다.
 import type { Db, Row } from './db.ts';
-import { IrisError, newId, now } from './util.ts';
+import { IrisError, fmtTime, newId, now } from './util.ts';
 import { emit } from './events.ts';
 
 export type TodoStatus = 'open' | 'done' | 'dropped';
@@ -86,6 +86,15 @@ export function isOverdue(t: Row, at = now()): boolean {
   const [y, mo, d] = String(t.due_date).split('-').map(Number);
   const [h, mi] = String(t.due_time).split(':').map(Number);
   return at > new Date(y!, mo! - 1, d!, h!, mi!).getTime();
+}
+
+/** 열린 할 일 수와 그중 기한이 지난 수(/api/state). 목록(상한 1000)을 읽지 않고 센다 — 오늘 시각이 있는 것만 읽어 isOverdue와 같은 기준으로 본다. */
+export function todoCounts(db: Db, at = now()): { todos_open: number; todos_overdue: number } {
+  const today = localDate(at);
+  const open = db.get<{ n: number }>("SELECT count(*) AS n FROM todos WHERE status = 'open'")!.n;
+  const before = db.get<{ n: number }>("SELECT count(*) AS n FROM todos WHERE status = 'open' AND due_date IS NOT NULL AND due_date < ?", today)!.n;
+  const todayTimed = db.all("SELECT status, due_date, due_time FROM todos WHERE status = 'open' AND due_date = ? AND due_time IS NOT NULL", today).filter((t) => isOverdue(t, at)).length;
+  return { todos_open: open, todos_overdue: before + todayTimed };
 }
 
 /** 화면에 보일 기한: "2026-12-03" 또는 "2026-12-03 14:30". */
@@ -175,7 +184,7 @@ export interface TodoQuery {
   status?: TodoStatus | 'all';
   /** today: 오늘 기한까지(밀린 것 포함) · week: 이번 주 일요일까지(밀린 것 포함). */
   due?: 'today' | 'week';
-  /** 기한 날짜 범위(지역 날짜, 양끝 포함). due보다 뒤에 적용된다. */
+  /** 기한 날짜 범위(지역 날짜, 양끝 포함). due와 함께 주면 둘 다 적용된다(끝 날짜는 둘 중 이른 것). */
   from?: string;
   to?: string;
   /** 기한 없는 것도 넣을지. 기한으로 거르지 않으면 기본 넣고, 거르면 기본 뺀다. */
@@ -194,11 +203,12 @@ export function listTodos(db: Db, q: TodoQuery = {}): Row[] {
     where.push('status = ?');
     params.push(status);
   }
-  let to = q.to;
-  if (q.due === 'today') to = localDate(at);
-  else if (q.due === 'week') to = weekEnd(at);
-  else if (q.due !== undefined) throw new IrisError('bad_args', `기한 거르기는 today 또는 week 입니다: ${q.due}`);
   for (const d of [q.from, q.to]) if (d !== undefined && !validDate(d)) throw new IrisError('bad_due', `날짜는 YYYY-MM-DD 꼴입니다: ${d}`);
+  let to = q.to;
+  const dueEnd = q.due === 'today' ? localDate(at) : q.due === 'week' ? weekEnd(at) : undefined;
+  if (q.due !== undefined && dueEnd === undefined) throw new IrisError('bad_args', `기한 거르기는 today 또는 week 입니다: ${q.due}`);
+  // 둘 다 있으면 이른 쪽(YYYY-MM-DD는 글자 비교가 날짜 비교와 같다).
+  if (dueEnd !== undefined) to = to === undefined || dueEnd < to ? dueEnd : to;
   const ranged = to !== undefined || q.from !== undefined;
   const dated: string[] = [];
   if (q.from !== undefined) {
@@ -221,6 +231,17 @@ export function listTodos(db: Db, q: TodoQuery = {}): Row[] {
 }
 
 /** 대화 도구 · 화면에 쓸 한 줄. */
+/** 할 일 하나 자세히(에이전트의 user_todo show): 메모 전문(줄바꿈 그대로) · 적은 까닭 · 대화 · 시각. 목록 한 줄(todoLine)과 달리 자르지 않는다. */
+export function todoDetail(t: Row): string {
+  const lines = [`[${t.id}] ${t.title}`, `상태: ${TODO_STATUS_KO[t.status as TodoStatus] ?? t.status}`, `기한: ${t.due ? `${t.due}${t.overdue ? ' (지남)' : ''}` : '없음'}`];
+  lines.push(`적은 이: ${t.created_by === 'agent' ? `에이전트(${t.actor})` : '사용자'}`);
+  if (t.reason) lines.push(`까닭: ${t.reason}`);
+  if (t.session_id) lines.push(`대화: ${t.session_id}`);
+  if (t.mail?.subject) lines.push(`연결된 메일: ${t.mail.subject}`);
+  lines.push(`만든 때: ${fmtTime(t.created_at)} · 고친 때: ${fmtTime(t.updated_at)}${t.done_at ? ` · 끝낸 때: ${fmtTime(t.done_at)}` : ''}`);
+  return `${lines.join('\n')}\n메모:${t.note ? `\n${t.note}` : ' (없음)'}`;
+}
+
 export function todoLine(t: Row): string {
   const bits = [`[${t.id}] ${t.title}`];
   if (t.due) bits.push(`기한 ${t.due}${t.overdue ? ' (지남)' : ''}`);

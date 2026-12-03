@@ -112,7 +112,7 @@ function parseTimeValue(value: string, params: Record<string, string>): { t: Ics
   const m = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?$/.exec(value.trim());
   if (!m) return null;
   const date = `${m[1]}-${m[2]}-${m[3]}`;
-  if (!m[4] || params.VALUE === 'DATE') return { t: { date, time: null, tz: null }, tzUnknown: false };
+  if (!m[4] || params.VALUE?.toUpperCase() === 'DATE') return { t: { date, time: null, tz: null }, tzUnknown: false };
   const time = `${m[4]}:${m[5]}:${m[6]}`;
   if (m[7]) return { t: { date, time, tz: 'UTC' }, tzUnknown: false };
   if (params.TZID) {
@@ -180,7 +180,7 @@ export function parseIcs(text: string): VEvent[] {
       case 'DTEND': cur.end = time(); break;
       case 'DURATION': cur.durationMs = parseDuration(p.value); break;
       case 'RRULE': cur.rrule = p.value.trim(); break;
-      case 'RDATE': if (p.params.VALUE !== 'PERIOD') cur.rdates.push(...times()); break;
+      case 'RDATE': if (p.params.VALUE?.toUpperCase() !== 'PERIOD') cur.rdates.push(...times()); break;
       case 'EXDATE': cur.exdates.push(...times()); break;
       case 'RECURRENCE-ID': cur.recurrenceId = time(); break;
       case 'STATUS': cur.status = p.value.trim().toLowerCase(); break;

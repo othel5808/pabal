@@ -91,7 +91,8 @@ function eventFields(ev: RemoteEvent, conn: Row): Row | null {
     const rule = m.rrule ? parseRrule(m.rrule) : null;
     // 끝이 정해진 규칙(UNTIL)이고 따로 바뀐 회차 · 더한 날짜가 없을 때만 끝을 안다. 그 밖은 끝이 없는 것으로 둔다.
     rangeEnd = rule?.until && comps.length === 1 && !m.rdates.length ? toMs(rule.until) + (endAt - startAt) + TZ_MARGIN + 86_400_000 : null;
-    if (comps.length > 1) rangeStart = null;
+    // 따로 바뀐 회차(옮겨져 앞설 수 있다)나 더한 날짜(RDATE — DTSTART보다 앞설 수 있다)가 있으면 시작도 모르는 것으로 둔다.
+    if (comps.length > 1 || m.rdates.length) rangeStart = null;
   }
   const me = String(conn.username ?? '').trim().toLowerCase();
   return {
@@ -589,12 +590,13 @@ export function listOccurrences(db: Db, q: OccurrenceQuery): Row[] {
 function agentWrites(db: Db, ids: Set<string>): Map<string, Row> {
   const out = new Map<string, Row>();
   if (!ids.size) return out;
+  // 보이는 일정의 기록만 읽는다(calendar_agent_writes_event 색인). 모든 기록을 훑지 않는다.
   const rows = db.all(
     `SELECT w.event_id, w.op, w.session_id, w.actor, w.done_at, s.title AS session_title FROM calendar_agent_writes w LEFT JOIN sessions s ON s.id = w.session_id
-     WHERE w.status = 'done' AND w.op IN ('create', 'update') AND w.event_id IS NOT NULL ORDER BY w.done_at`,
+     WHERE w.event_id IN (SELECT value FROM json_each(?)) AND w.status = 'done' AND w.op IN ('create', 'update') ORDER BY w.done_at`,
+    JSON.stringify([...ids]),
   );
   for (const r of rows) {
-    if (!ids.has(r.event_id)) continue;
     const cur = out.get(r.event_id) ?? { created: null, updated: null };
     cur[r.op === 'create' ? 'created' : 'updated'] = { session_id: r.session_id, session_title: r.session_title ?? null, actor: r.actor, at: r.done_at };
     out.set(r.event_id, cur);

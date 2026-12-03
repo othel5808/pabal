@@ -544,13 +544,14 @@ function AccountsPanel({conns, folders, onError, onDone}: {conns: Row[]; folders
   );
 }
 
-export function MailPage() {
+/** mailId: 주소(#/mail/<메일 ID>)로 바로 열 메일(할 일의 "연결된 메일" 링크 등). */
+export function MailPage({mailId = null}: {mailId?: string | null} = {}) {
   const [view, setView] = useState<View>('mail');
   const [account, setAccount] = useState<string | null>(null);
   const [unread, setUnread] = useState(false);
   const [search, setSearch] = useState('');
   const [q, setQ] = useState('');
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(mailId);
   const [openDraft, setOpenDraft] = useState<string | null>(null);
   const [compose, setCompose] = useState<{reply: Row | null} | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -567,7 +568,9 @@ export function MailPage() {
   const threads = useData<Row[]>(view === 'threads' ? `/api/mail/threads?${qs}` : null);
   const drafts = useData<Row[]>(`/api/mail/drafts?box=${view === 'sent' ? 'sent' : 'drafts'}${account ? `&account=${encodeURIComponent(account)}` : ''}`);
   const isDraftView = view === 'drafts' || view === 'sent';
-  const pendingAgent = view === 'sent' ? [] : (drafts.data ?? []).filter(d => d.status === 'pending' && d.author === 'agent');
+  // 승인 대기 중인 에이전트 메일은 보낸 기록(sent)을 볼 때도 알린다 — 그때는 초안 목록을 따로 읽는다.
+  const pendingDrafts = useData<Row[]>(view === 'sent' ? `/api/mail/drafts?box=drafts${account ? `&account=${encodeURIComponent(account)}` : ''}` : null);
+  const pendingAgent = ((view === 'sent' ? pendingDrafts.data : drafts.data) ?? []).filter(d => d.status === 'pending' && d.author === 'agent');
   const connections = useData<Row[]>('/api/connections');
   const folders = useData<Row[]>('/api/mail-folders');
   const conns = (connections.data ?? []).filter(c => c.mail);

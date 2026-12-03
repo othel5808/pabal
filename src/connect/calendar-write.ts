@@ -145,7 +145,7 @@ export function cleanAttendees(v: unknown, prev: Attendee[] = []): Attendee[] {
 }
 
 /** 주최자로 적을 계정의 아이디(이메일). 없으면 초대를 보낼 수 없다. */
-function organizerOf(conn: Row): string {
+export function organizerOf(conn: Row): string {
   const me = String(conn.username ?? '').trim().toLowerCase();
   if (!EMAIL.test(me)) throw new IrisError('no_organizer', `연결 계정 "${conn.name}"의 아이디가 이메일 주소가 아니라 주최자로 적을 수 없습니다. 참석자 없이 만들거나 계정의 아이디를 이메일로 고치세요.`, 409);
   return me;
@@ -203,8 +203,9 @@ function viewOf(db: Db, id: string): Row {
   if (!r) throw new IrisError('not_found', '저장한 일정을 다시 읽지 못했습니다.', 500);
   const start = r.all_day ? toMs({ date: r.start_date, time: null, tz: null }) : r.start_at;
   const end = r.all_day ? toMs({ date: r.end_date ?? addDays(r.start_date, 1), time: null, tz: null }) : r.end_at;
-  // 종일은 어느 시간대에서 봐도 걸리게 넉넉히 잡고 이 일정만 고른다.
-  const rows = listOccurrences(db, { from: start - 86_400_000, to: Math.max(end, start + 1) + 86_400_000, calendar: r.calendar_id, includeCancelled: true });
+  // 종일은 어느 시간대에서 봐도 걸리게 넉넉히 잡고 이 일정만 고른다. 시작 앞뒤 하루만 본다 — 조회는 걸치는 일정을 고르므로
+  // 아주 긴 일정(조회 상한 400일 넘게)도 시작 근처의 창에서 찾는다.
+  const rows = listOccurrences(db, { from: start - 86_400_000, to: start + 2 * 86_400_000, calendar: r.calendar_id, includeCancelled: true });
   const hit = rows.find((o) => o.event_id === id);
   if (hit) return hit;
   // 꺼 둔 캘린더라 조회에 안 보이면 행에서 바로 만든다.

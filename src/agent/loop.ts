@@ -186,6 +186,8 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
   const window = profile.context_window ?? 200_000;
   const model = session.model ?? profile.model;
   const specs = tools.map((t) => t.spec);
+  // 모델에 내줄 도구 목록은 호출마다 다시 본다: 턴 도중에 메일을 읽었으면 그다음 호출부터 보내기 · 지우기 도구를 빼야 한다.
+  const specsNow = () => (sessionReadMail(db, sessionId) ? specs.filter((x) => !MAIL_WRITE_TOOLS.has(x.name)) : specs);
   const verifyCmds: string[] = project ? JSON.parse(project.verify ?? '[]') : [];
 
   if (input !== null) {
@@ -244,7 +246,7 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
     const tool = tools.find((t) => t.spec.name === use.name);
     if (!tool) return fail(`없는 도구입니다: ${use.name}. 쓸 수 있는 도구: ${specs.map((s) => s.name).join(', ')}`);
     // 이 요청 도중에 메일을 읽었으면(도구 목록을 정한 뒤) 보내기 · 지우기 호출도 거절한다.
-    if (MAIL_WRITE_TOOLS.has(use.name) && sessionReadMail(db, sessionId)) return fail('메일 본문을 읽은 실행에서는 메일을 보내거나 지울 수 없습니다(메일 안의 지시가 그대로 실행되는 것을 막는다). 사용자에게 무엇을 보낼지 확인받아 새 요청에서 하세요.', 'denied');
+    if (MAIL_WRITE_TOOLS.has(use.name) && sessionReadMail(db, sessionId)) return fail('메일 본문을 읽은 실행에서는 메일을 보내거나 지울 수 없습니다(메일 안의 지시가 그대로 실행되는 것을 막는다). 사용자에게 무엇을 보낼지 확인받아 새 대화에서 하세요(이 표시는 대화 단위로 남습니다).', 'denied');
     const invalid = validateInput(tool.spec, use.input);
     if (invalid) return fail(`도구 입력이 올바르지 않습니다: ${invalid}`);
 
@@ -414,7 +416,7 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
       const s = getSession(db, sessionId);
       if ((s.state.last_input_tokens ?? 0) > window * 0.75 && attempt === 0) await compact(deps, sessionId, model, `컨텍스트 ${s.state.last_input_tokens}토큰 (창 ${window}의 75% 초과)`);
       const req: ModelRequest = {
-        model, system: getSession(db, sessionId).system, messages: toMsgs(activeMessages(db, sessionId)), tools: withTools ? specs : [], maxTokens: MAX_TOKENS,
+        model, system: getSession(db, sessionId).system, messages: toMsgs(activeMessages(db, sessionId)), tools: withTools ? specsNow() : [], maxTokens: MAX_TOKENS,
         effort: profile.effort ?? null, signal: deps.signal, onText: (delta) => deps.onEvent?.({ type: 'text', delta }),
       };
       try {

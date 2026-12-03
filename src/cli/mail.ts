@@ -206,6 +206,8 @@ export async function mailCmd(db: Db, x: Cli, store: SecretStore = defaultSecret
       if (!ok) return x.out({ sent: false, draft: d }, () => console.log('보내지 않았습니다.'));
     }
     const r = await sendDraft(db, store, d.id, { revision: d.revision, actor: x.actor });
+    // 보내지 못했거나(failed) 보냈는지 모르면(unknown) 실패로 끝낸다(스크립트가 알 수 있게).
+    if (r.status !== 'sent') process.exitCode = 1;
     return x.out(r, () => {
       if (r.status === 'sent') {
         console.log(`${x.c('32', '보냈습니다')}: ${r.subject || '(제목 없음)'} → ${(r.result?.accepted ?? []).join(', ')}  ${x.dim(`메시지 ID ${r.message_id}`)}`);

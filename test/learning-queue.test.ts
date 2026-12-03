@@ -5,9 +5,9 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { world, fake, type World } from './helpers.ts';
 import { createTask, getTask, taskDetail, listInbox, resolveInbox, listLessons, cancelTask, retryTask, addLesson, setAdvisoryStatus, recentAdvisories, cancelledTaskLessons, retireCancelledTaskLessons, setLessonStatus } from '../src/core/tasks.ts';
-import { addProfile, updateProject } from '../src/core/config.ts';
+import { addAccount, addProfile, updateProject } from '../src/core/config.ts';
 import { listEvents } from '../src/core/events.ts';
-import { condenseFinding, lessonHistory } from '../src/core/learning.ts';
+import { condenseFinding, learnFromReview, lessonHistory } from '../src/core/learning.ts';
 import type { Row } from '../src/core/db.ts';
 
 function withReviewer(w: World): Row {
@@ -314,6 +314,53 @@ test('취소한 작업을 다시 돌리면 꺼졌던 교훈을 취소 전 상태
     assert.equal(st.get(proposed.id), 'proposed', '사용자 승인 없이 켜지지 않는다');
     assert.equal(st.get(active.id), 'active');
     cancelTask(w.db, t.id, 'x', 'test');
+  } finally {
+    w.cleanup();
+  }
+});
+
+// ───────────────────────── 리뷰 권고 정리(t_emqsj53k) ─────────────────────────
+
+test('줄이기: 백틱으로 감싼 경로 뒤의 조사(에서 · 의)도 함께 걷어 낸다', () => {
+  assert.equal(condenseFinding('`src/a.ts:10`에서 빈 입력을 처리하지 않아 오류가 난다.').text, '빈 입력을 처리하지 않아 오류가 난다.');
+  assert.equal(condenseFinding('`web/src/pages/Todos.tsx`의 메모가 여러 줄이면 한 줄로 합쳐진다.').text, '메모가 여러 줄이면 한 줄로 합쳐진다.');
+});
+
+test('리뷰 지적 → 교훈: 같은 프로젝트의 다른 작업자 프로필 교훈과는 같은 것으로 보지 않는다(프로필 간에 섞이지 않게)', () => {
+  const w = world({ verify: ['true'] });
+  try {
+    const pa = addProfile(w.db, { name: 'worker-a', runner: 'fake' }, 'test');
+    const pb = addProfile(w.db, { name: 'worker-b', runner: 'fake' }, 'test');
+    const text = '저장하기 전에 빈 제목을 걸러 내지 않으면 빈 할 일이 저장된다.';
+    const la = addLesson(w.db, { scope: 'project_profile', profile: pa.id, project: 'demo', text, source: 'test', kind: 'pitfall' }, 'test')!;
+    const t = createTask(w.db, { project: 'demo', title: 'B', profile: pb.id, body: 'x' }, 'test').task;
+    const r = learnFromReview(w.db, { task: getTask(w.db, t.id), projectId: w.project.id, round: 1, reviewer: 'r', findingId: 'f_1', text }, 'test');
+    assert.equal(r.outcome, 'added', JSON.stringify(r));
+    assert.equal(r.lessons[0]!.profile_id, pb.id);
+    assert.equal(w.db.get<{ recurred: number }>('SELECT recurred FROM lessons WHERE id = ?', la.id)!.recurred, 0, '다른 프로필의 교훈에 되풀이로 세지 않는다');
+    // 같은 프로필의 것이면 예전처럼 되풀이.
+    const t2 = createTask(w.db, { project: 'demo', title: 'C', profile: pa.id, body: 'x' }, 'test').task;
+    assert.equal(learnFromReview(w.db, { task: getTask(w.db, t2.id), projectId: w.project.id, round: 1, reviewer: 'r', findingId: 'f_2', text }, 'test').outcome, 'duplicate');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('작업자가 실제로 돌지 못한 시도(샌드박스 규칙을 만들 수 없음)는 교훈의 쓰임(lesson_uses · applied)으로 세지 않는다', { skip: process.platform !== 'darwin' && 'macOS 샌드박스가 있는 곳에서만' }, async () => {
+  const w = world({ verify: ['true'] });
+  try {
+    // 바깥 CLI 실행기(교훈이 지시문에 실린다). 숨길 경로가 아주 많아 샌드박스 규칙이 한도를 넘으면 CLI를 부르기 전에 실패한다.
+    const { account } = addAccount(w.db, { name: 'cli', runner: 'claude' }, 't');
+    const prof = addProfile(w.db, { name: 'cli-worker', runner: 'claude', account: account.id }, 't');
+    updateProject(w.db, 'demo', { hide_paths: Array.from({ length: 700 }, (_, i) => `/tmp/iris-advice-hidden-${String(i).padStart(4, '0')}-${'x'.repeat(80)}`) }, 'test');
+    const l = addLesson(w.db, { scope: 'project', project: 'demo', text: '저장하기 전에 빈 입력을 검증해야 한다', source: 'test' }, 'test')!;
+    const t = createTask(w.db, { project: 'demo', title: 'x', profile: prof.id, body: 'x' }, 'test').task;
+    await w.engine.drain();
+    const runs = w.db.all("SELECT * FROM runs WHERE task_id = ? AND stage = 'work'", t.id);
+    assert.ok(runs.length >= 1, '실행 기록은 남는다');
+    assert.ok(runs.every((r) => /샌드박스|숨길 경로/.test(String(r.error ?? r.summary ?? JSON.stringify(r)))), JSON.stringify(runs.map((r) => r.error)));
+    assert.equal(w.db.get<{ n: number }>('SELECT count(*) AS n FROM lesson_uses WHERE task_id = ?', t.id)!.n, 0);
+    assert.equal(w.db.get<{ applied: number }>('SELECT applied FROM lessons WHERE id = ?', l.id)!.applied, 0);
   } finally {
     w.cleanup();
   }

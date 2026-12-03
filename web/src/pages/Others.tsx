@@ -138,7 +138,7 @@ export function LessonsPage() {
   );
 }
 
-// ───────────────────────── 일정 ─────────────────────────
+// ───────────────────────── 예약 실행 ─────────────────────────
 
 export function SchedulesPage() {
   const schedules = useData<Row[]>('/api/schedules');
@@ -152,7 +152,7 @@ export function SchedulesPage() {
 
   const columns: TableColumn<Row>[] = [
     {
-      key: 'name', header: '일정',
+      key: 'name', header: '예약',
       renderCell: s => (
         <VStack gap={0.5}>
           <Text weight="semibold">{s.name}</Text>
@@ -174,10 +174,10 @@ export function SchedulesPage() {
       title="예약 실행"
       description="정해진 시각에 작업을 큐에 넣습니다(캘린더 일정은 “일정” 화면). 실행·검증·반영은 다른 작업과 똑같이 엔진이 맡습니다. 같은 회차는 한 번만 만들고, 꺼져 있던 동안 밀린 회차는 몰아서 만들지 않습니다."
       error={schedules.error}
-      actions={<Button label="일정 추가" variant="primary" onClick={() => setNew(true)} />}>
-      <Table data={schedules.data ?? []} columns={columns} idKey="id" verticalAlign="top" emptyState={<EmptyState title="일정이 없습니다" description="반복해서 돌릴 작업이 있으면 추가하세요." />} />
+      actions={<Button label="예약 추가" variant="primary" onClick={() => setNew(true)} />}>
+      <Table data={schedules.data ?? []} columns={columns} idKey="id" verticalAlign="top" emptyState={<EmptyState title="예약 실행이 없습니다" description="반복해서 돌릴 작업이 있으면 추가하세요." />} />
       <FormDialog
-        title="일정 추가"
+        title="예약 추가"
         isOpen={isNew}
         onClose={() => setNew(false)}
         onSubmit={async () => {
@@ -187,7 +187,7 @@ export function SchedulesPage() {
           setBody('');
           schedules.reload();
         }}>
-        <TextInput label="일정 이름" value={name} onChange={setName} isRequired placeholder="예: 야간 의존성 점검" />
+        <TextInput label="예약 이름" value={name} onChange={setName} isRequired placeholder="예: 야간 의존성 점검" />
         <Pick label="프로젝트" options={(projects.data ?? []).map(p => ({value: p.id, label: p.name}))} value={project} onChange={setProject} />
         <TextInput label="주기" value={cron} onChange={setCron} isRequired description='cron 5칸 "분 시 일 월 요일"(이 컴퓨터 시각) 또는 "@every 30m" / "@every 2h" / "@every 1d"' />
         <TextInput label="만들 작업의 제목" value={title} onChange={setTitle} isRequired />

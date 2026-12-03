@@ -374,6 +374,8 @@ test('일정 제안: 에이전트가 되풀이 일을 제안하면 확인함에 
 
 test('OS 알림: 내 결정이 필요한 일만(기본), 설정에 따라 끝난 일도 알리고, 켜기 전에 생긴 일은 몰아서 띄우지 않는다', async () => {
   const h = harness();
+  // 시험이 도중에 실패해도 알림기 타이머를 finally에서 멈춘다.
+  let stop: () => void = () => {};
   try {
     assert.equal(getSettings(h.db).os_notify, 'inbox');
     addInbox(h.db, { kind: 'user_question', title: '옛 질문', options: [{ id: 'a', label: 'a', effect: '' }] }, 'engine');
@@ -389,7 +391,7 @@ test('OS 알림: 내 결정이 필요한 일만(기본), 설정에 따라 끝난
       },
     });
     const caughtUp = async () => { const mark = polls; await h.until(() => polls > mark); };
-    const stop = startOsNotifier(counted, (n) => got.push(n), 15);
+    stop = startOsNotifier(counted, (n) => got.push(n), 15);
     const s = createSession(h.db, { profile: h.prof.id, project: 'demo' }, 'user:test');
     addInbox(h.db, { kind: 'user_question', session_id: s.id, title: '질문: 어느 쪽으로 할까요 "A" \\ B', options: [{ id: 'a', label: 'a', effect: '' }] }, 'engine');
     h.script([{ text: '네.' }]);
@@ -407,8 +409,8 @@ test('OS 알림: 내 결정이 필요한 일만(기본), 설정에 따라 끝난
     assert.equal(noticeFor(h.db, { type: 'turn.done', data: { session_id: sub.id } }, 'all'), null);
     assert.equal(noticeFor(h.db, { type: 'inbox.added', message: '확인 요청: x' }, 'off'), null);
     assert.throws(() => updateSettings(h.db, { os_notify: 'loud' as any }, 't'), /off \| inbox \| all/);
-    stop();
   } finally {
+    stop();
     h.cleanup();
   }
 });

@@ -29,6 +29,7 @@ import { CalendarError } from '../src/connect/adapter.ts';
 import { classifyImapError, type FetchPolicy } from '../src/connect/mail-adapter.ts';
 import { ImapMailAdapter } from '../src/connect/imap.ts';
 import { FakeMailServer, registerFakeMailServer, fakeMailPath } from '../src/connect/fake-imap.ts';
+import { listDrafts } from '../src/connect/mail-drafts.ts';
 import { syncMail, syncMailNow, syncMailDue, listMail, listThreads, getMail, openMail, fetchOlderMail, mailAttachment, todoFromMail, testMailConnection } from '../src/connect/mail.ts';
 import { mailRead, sessionReadMail, MAIL_WRITE_TOOLS, MAIL_DATA_NOTE } from '../src/connect/agent-mail.ts';
 
@@ -650,7 +651,7 @@ test('메일을 읽은 실행에는 보내기 · 지우기 도구를 주지 않�
   setMailRuntime({ store });
   const r2 = new SessionRunner(db, { owner: 'test2', backoff: [1, 1, 1], tools: [...ALL_TOOLS, sendTool] } as any);
   try {
-    setFakeScript(acc.id, [
+    const { seen } = setFakeScript(acc.id, [
       { tools: [{ name: 'email', input: { action: 'search', q: '긴급' } }] },
       { tools: [{ name: sendTool.spec.name, input: {} }] },
       { text: '끝' },
@@ -668,10 +669,56 @@ test('메일을 읽은 실행에는 보내기 · 지우기 도구를 주지 않�
     assert.match(String(results[0]?.content ?? ''), /untrusted_mail_data/);
     assert.equal(results[1]?.is_error, true);
     assert.match(String(results[1]?.content ?? ''), /메일 본문을 읽은 실행/);
+    assert.match(String(results[1]?.content ?? ''), /새 대화/, '표시는 대화(세션) 단위다 — "새 요청"이 아니라 "새 대화"에서 하라고 알린다');
     assert.equal(sessionReadMail(db, s.id), true);
+    // 턴 도중에 메일을 읽으면 그다음 모델 호출부터 보내기 도구를 내주지 않는다(이미 받은 목록을 그대로 쓰지 않는다).
+    const names = (i: number) => (seen[i]?.tools ?? []).map((t) => t.name);
+    assert.ok(names(0).includes(sendTool.spec.name), '읽기 전에는 있다');
+    assert.ok(names(1).length > 0 && !names(1).includes(sendTool.spec.name), `읽은 뒤의 호출: ${names(1).join(',')}`);
+    assert.ok(!names(2).includes(sendTool.spec.name));
   } finally {
     for (const ac of runner.active.values()) ac.abort();
     for (const ac of r2.active.values()) ac.abort();
+    setMailRuntime({ store: null });
     w.cleanup();
   }
+});
+
+// ───────────────────────── 리뷰 권고 정리(t_emqsj53k) ─────────────────────────
+
+test('숫자가 아닌 개수(NaN · 글자)가 와도 기본값으로: 목록 · 묶음 목록이 오류(datatype mismatch)를 내지 않고, 오래된 메일 가져오기도 기본 개수로', async () => {
+  const h = home();
+  try {
+    updateSettings(h.db, { mail_recent_count: 2 }, 'test');
+    const c = addConnection(h.db, h.store, { name: '개수', preset: 'fake', mail: true, calendar: false }, 'test');
+    setConnectionSecret(h.db, h.store, c.id, PASS_A, 'test');
+    registerFakeMailServer(c.id, inboxServer());
+    await syncMail(h.db, h.store, c.id, { at: AT });
+    assert.equal(listMail(h.db, { limit: Number('abc'), offset: Number.NaN }).length, 2);
+    assert.equal(listThreads(h.db, { limit: Number.NaN }).length, 2);
+    assert.deepEqual(listDrafts(h.db, { limit: Number('abc') }), [], '초안 목록도(GET /api/mail/drafts?limit=abc)');
+    const older = await fetchOlderMail(h.db, h.store, c.id, { count: Number('x'), at: AT });
+    assert.equal(older.added, 4, '기본 개수(100)로 — 남은 4통');
+    assert.equal(older.has_older, false);
+  } finally {
+    h.done();
+  }
+});
+
+test('IMAP: 서버가 HIGHESTMODSEQ 0을 알려도 CONDSTORE 표식으로 쓰지 않고 표시(읽음 등) 바뀜을 가져온다', async () => {
+  const s = inboxServer();
+  // 표식을 늘 0으로 알리는 서버(CONDSTORE는 알리지만 표식을 쓰지 않는다).
+  const connect: typeof s.connect = async (o) => {
+    const c = await s.connect(o);
+    const open = c.mailboxOpen.bind(c);
+    return Object.assign(c, { mailboxOpen: async (p: string, po: { readOnly: true }) => ({ ...(await open(p, po)), highestModseq: 0n }) });
+  };
+  const ad = new ImapMailAdapter({ host: 'fake', port: 1, security: 'none', user: 'u', pass: PASS_A }, connect);
+  const policy = { sinceMs: AT - 100 * DAY, maxCount: 100, maxTextBytes: 100_000 };
+  const first = await ad.fetchChanges('INBOX', null, [], policy);
+  const uids = first.added.map((m) => m.uid);
+  const target = first.added.find((m) => !m.flags.includes('\\Seen'))!;
+  s.setFlags('INBOX', target.uid, ['\\Seen']);
+  const next = await ad.fetchChanges('INBOX', first.mark, uids, policy);
+  assert.ok(next.flags.some((f) => f.uid === target.uid && f.flags.includes('\\Seen')), JSON.stringify(next.flags));
 });

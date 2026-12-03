@@ -58,6 +58,8 @@ export const PRESETS: Record<PresetName, Preset> = {
   fake: { label: '가짜(시험용)' },
 };
 export const PRESET_NAMES = Object.keys(PRESETS) as PresetName[];
+/** 미리 설정 이름이면 그 이름, 아니면 null. PRESETS의 자기 키만 본다(toString · constructor 같은 프로토타입 키를 받지 않는다). */
+export const presetName = (raw: unknown): PresetName | null => (typeof raw === 'string' && Object.hasOwn(PRESETS, raw) ? (raw as PresetName) : null);
 
 /** 화면에 줄 서비스 미리 설정(고르면 서버 주소가 채워진다). */
 export function presetList(): Row[] {
@@ -137,6 +139,19 @@ const SECRET_KEYS = ['secret', 'password', 'app_password', 'token', 'refresh_tok
 function noSecretFields(input: object): void {
   const k = Object.keys(input).find((x) => SECRET_KEYS.includes(x));
   if (k) throw new IrisError('secret_not_here', `비밀값(${k})은 계정 정보와 함께 받지 않습니다. 따로 넣으세요: iris connect secret <이름> 또는 PUT /api/connections/<id>/secret`);
+}
+
+/**
+ * HTTP(JSON)로 온 값의 형을 본다: 켜기 · 끄기는 참 · 거짓, 이름 · 아이디 · 로그인 방식 · 서버 주소 · 보안 방식은 글자(지우기는 null), 포트는 숫자 또는 숫자 글자.
+ * 형이 틀린 값을 String()으로 바꿔 저장하지 않는다("[object Object]" · "yes"가 켬으로 읽히는 것 등).
+ */
+function checkInputTypes(input: object): void {
+  const r = input as Row;
+  const bad = (k: string, what: string) => new IrisError('bad_connection', `${k}의 값은 ${what}이어야 합니다.`);
+  for (const k of ['mail', 'calendar', 'enabled']) if (r[k] != null && typeof r[k] !== 'boolean') throw bad(k, '참 · 거짓(true · false)');
+  for (const k of ['name', 'preset', 'auth']) if (r[k] !== undefined && typeof r[k] !== 'string') throw bad(k, '글자');
+  for (const k of ['username', ...KINDS.flatMap((x) => [`${x}_host`, `${x}_security`])]) if (r[k] != null && typeof r[k] !== 'string') throw bad(k, '글자 또는 null');
+  for (const k of KINDS.map((x) => `${x}_port`)) if (r[k] != null && typeof r[k] !== 'number' && !(typeof r[k] === 'string' && /^\d*$/.test(r[k]))) throw bad(k, '숫자 또는 null');
 }
 
 function cleanName(raw: unknown): string {
@@ -256,8 +271,9 @@ export function listConnections(db: Db, store: SecretStore): Row[] {
 
 export function addConnection(db: Db, store: SecretStore, input: ConnectionInput, actor: string, at = now()): Row {
   noSecretFields(input);
+  checkInputTypes(input);
   const name = cleanName(input.name);
-  const preset = PRESETS[input.preset as PresetName] ? (input.preset as PresetName) : null;
+  const preset = presetName(input.preset);
   if (!preset) throw new IrisError('bad_connection', `서비스 미리 설정은 ${PRESET_NAMES.join(' | ')} 중 하나입니다: ${input.preset}`);
   if (nameTaken(db, name, null)) throw new IrisError('name_taken', `이미 있는 이름입니다: ${name}`, 409);
   const p = PRESETS[preset];
@@ -266,10 +282,17 @@ export function addConnection(db: Db, store: SecretStore, input: ConnectionInput
   const calendar = input.calendar ?? !(p.caldavOAuthOnly && auth !== 'oauth');
   const f = { preset, auth, mail: input.mail ?? preset !== 'fake', calendar } as Fields;
   for (const k of KINDS) {
-    const host = cleanHost((input as Row)[`${k}_host`], k);
-    f[`${k}_host`] = host ?? p[k]?.host ?? null;
-    f[`${k}_port`] = cleanPort((input as Row)[`${k}_port`], k) ?? p[k]?.port ?? null;
-    f[`${k}_security`] = cleanSecurity((input as Row)[`${k}_security`], k) ?? p[k]?.security ?? (f[`${k}_host`] ? 'tls' : null);
+    const r = input as Row;
+    // 서버를 명시적으로 비웠으면(null · "" — CLI의 --caldav none) 미리 설정 주소로 채우지 않는다.
+    const cleared = r[`${k}_host`] === null || r[`${k}_host`] === '';
+    const host = cleanHost(r[`${k}_host`], k);
+    const sec = cleanSecurity(r[`${k}_security`], k);
+    const port = cleanPort(r[`${k}_port`], k);
+    const pre = cleared || host ? null : p[k] ?? null;
+    f[`${k}_host`] = host ?? pre?.host ?? null;
+    f[`${k}_security`] = sec ?? pre?.security ?? (f[`${k}_host`] ? 'tls' : null);
+    // 미리 설정의 포트는 그 보안 방식의 것이다. 보안 방식만 바꿨으면 바꾼 방식의 표준 포트를 쓴다(starttls에 465가 남지 않게).
+    f[`${k}_port`] = port ?? (pre && (!sec || sec === pre.security) ? pre.port : null);
     if (f[`${k}_host`] && !f[`${k}_port`]) f[`${k}_port`] = STD_PORT[k][f[`${k}_security`] as Security] ?? null;
   }
   validate(f);
@@ -314,9 +337,9 @@ function freeName(db: Db, raw: string, label: string): string {
  * 로그인 방식은 OAuth, 서버 주소는 미리 설정, 쓰기 권한은 기본값, 상태는 정상(갱신 토큰이 함께 들어간다). 이벤트는 부르는 쪽이 남긴다.
  */
 export function prepareSigninConnection(db: Db, input: SigninConnectionInput, at = now()): { id: string; name: string; insert: () => void } {
-  const preset = input.preset;
+  const preset = presetName(input.preset);
+  if (!preset) throw new IrisError('bad_connection', `서비스 미리 설정은 ${PRESET_NAMES.join(' | ')} 중 하나입니다: ${String(input.preset)}`);
   const p = PRESETS[preset];
-  if (!p) throw new IrisError('bad_connection', `서비스 미리 설정은 ${PRESET_NAMES.join(' | ')} 중 하나입니다: ${preset}`);
   const f = { preset, auth: 'oauth', mail: input.mail, calendar: input.calendar } as Fields;
   const s = (input.servers ?? {}) as Row;
   for (const k of KINDS) {
@@ -363,7 +386,7 @@ function secretNameBase(preset: PresetName, username: string): string {
  * 아이디는 넣은 그대로 쓴다(계획 6절 13 — "@naver.com"을 붙이거나 떼지 않는다). name은 바탕 이름이고, 넣을 때 겹치지 않게 다시 정한다(insertSecretConnection).
  */
 export function secretConnectionShape(input: SecretConnectionInput, at = now()): Row {
-  const preset = PRESETS[input.preset as PresetName] ? (input.preset as PresetName) : null;
+  const preset = presetName(input.preset);
   if (!preset) throw new IrisError('bad_connection', `서비스 미리 설정은 ${PRESET_NAMES.join(' | ')} 중 하나입니다: ${String(input.preset)}`);
   const p = PRESETS[preset];
   const f = { preset, auth: 'app_password', mail: Boolean(input.mail), calendar: Boolean(input.calendar) } as Fields;
@@ -407,6 +430,7 @@ export function insertSecretConnection(db: Db, shape: Row): string {
 
 export function updateConnection(db: Db, store: SecretStore, ref: string, patch: ConnectionPatch, actor: string, at = now()): Row {
   noSecretFields(patch);
+  checkInputTypes(patch);
   const r = rowOf(db, ref);
   const f = { preset: r.preset, auth: patch.auth ?? r.auth, mail: patch.mail ?? Boolean(r.mail), calendar: patch.calendar ?? Boolean(r.calendar) } as Fields;
   for (const k of KINDS) {

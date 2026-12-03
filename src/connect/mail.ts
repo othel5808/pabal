@@ -444,7 +444,7 @@ export async function fetchOlderMail(db: Db, store: SecretStore, ref: string, op
   const conn = connRow(db, ref);
   if (!conn.mail) throw new IrisError('bad_args', `메일을 쓰지 않는 계정입니다: ${conn.name}`);
   const at = opts.at ?? now();
-  const count = Math.min(Math.max(1, Math.floor(opts.count ?? 100)), 1000);
+  const count = clampInt(opts.count, 100, 1, 1000);
   let added = 0;
   let hasOlder = false;
   await withAdapter(db, store, conn, async (a) => {
@@ -545,6 +545,12 @@ export function getMail(db: Db, id: string): Row {
   };
 }
 
+/** 개수 · 자리 값: 숫자가 아니면(NaN · 글자 · 무한) 기본값, 그 밖은 정수로 내려 [lo, hi]로 묶는다. */
+function clampInt(v: unknown, def: number, lo: number, hi: number): number {
+  const n = typeof v === 'number' && Number.isFinite(v) ? Math.floor(v) : def;
+  return Math.min(Math.max(lo, n), hi);
+}
+
 export interface MailQuery {
   /** 연결 계정(이름 또는 ID). */
   account?: string | null;
@@ -595,8 +601,8 @@ export function listMail(db: Db, q: MailQuery = {}): Row[] {
     where.push('(m.folder_id = ? OR f.path = ?)');
     params.push(q.folder, q.folder);
   }
-  const limit = Math.min(Math.max(1, Math.floor(q.limit ?? 200)), 2000);
-  const offset = Math.max(0, Math.floor(q.offset ?? 0));
+  const limit = clampInt(q.limit, 200, 1, 2000);
+  const offset = clampInt(q.offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const rows = db.all(`${MSG_SELECT} ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY m.date DESC, m.id DESC LIMIT ? OFFSET ?`, ...params, limit, offset).map(listView);
   // 할 일 제안(11단계): 열린 제안이 있는 메일에 붙인다(없으면 null).
   const sug = openSuggestions(db, rows.map((m) => m.id));
@@ -621,7 +627,7 @@ export function listThreads(db: Db, q: MailQuery = {}): Row[] {
     const who = m.from?.name || m.from?.address;
     if (who && !t.participants.includes(who)) t.participants.push(who);
   }
-  const limit = Math.min(Math.max(1, Math.floor(q.limit ?? 200)), 2000);
+  const limit = clampInt(q.limit, 200, 1, 2000);
   return [...out.values()].slice(0, limit);
 }
 

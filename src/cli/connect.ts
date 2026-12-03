@@ -48,9 +48,11 @@ function serverFlags(x: Cli): Row {
         out[`${k}_port`] = null;
         out[`${k}_security`] = null;
       } else {
-        const m = /^(.*?)(?::(\d+))?$/.exec(v.trim())!;
-        out[`${k}_host`] = m[1];
-        if (m[2]) out[`${k}_port`] = Number(m[2]);
+        // <호스트>[:<포트>]. IPv6는 [::1]:8443처럼 대괄호로 묶어 포트를 붙이고, 대괄호 없이 콜론이 둘 이상이면(::1) 통째로 호스트다.
+        const t = v.trim();
+        const m = /^(\[[^\]]*\]|[^:]*)(?::(\d+))?$/.exec(t);
+        out[`${k}_host`] = m ? m[1] : t;
+        if (m?.[2]) out[`${k}_port`] = Number(m[2]);
       }
     }
     const port = flag(x, `${k}-port`);
@@ -207,7 +209,7 @@ export async function connectCmd(db: Db, x: Cli, store: SecretStore = defaultSec
   }
   if (sub === 'add') {
     const input = drop({ ...commonFlags(x), name: flag(x, 'name') ?? '', preset: flag(x, 'preset') ?? '' }) as unknown as ConnectionInput;
-    if (!flag(x, 'preset')) throw new IrisError('bad_args', '--preset naver|gmail|custom 을 주세요.');
+    if (!flag(x, 'preset')) throw new IrisError('bad_args', '--preset naver|gmail|custom|fake 를 주세요(fake는 어디에도 접속하지 않는 가짜 서버 — 시험 · 화면 확인용).');
     const c = addConnection(db, store, input, x.actor);
     return x.out(c, () => {
       console.log(`연결 계정을 추가했습니다: ${c.name}  ${x.dim(c.id)}`);
@@ -283,6 +285,8 @@ export async function connectCmd(db: Db, x: Cli, store: SecretStore = defaultSec
     });
   }
   if (sub === 'secret') {
+    // 이름 뒤에 낱말이 더 오면 비밀값을 명령줄에 넣은 실수일 수 있다 — 기다리지 않고 거부한다(값은 다시 보이지 않는다).
+    if (x.a._.length > 3) throw new IrisError('bad_args', '비밀값은 명령줄 인자로 받지 않습니다(다른 프로세스 · 셸 기록에 남는다). 이름에 띄어쓰기가 있으면 따옴표로 묶고, 값 없이 iris connect secret "<이름>" 으로 다시 하면 화면에 보이지 않게 묻습니다. 명령줄에 넣은 값은 이미 셸 기록에 남았을 수 있으니 바꾸는 것이 안전합니다.');
     const c0 = getConnection(db, store, ref);
     if (x.a.flags.clear) {
       const c = clearConnectionSecret(db, store, c0.id, x.actor);

@@ -16,7 +16,7 @@ import { runIrisTool, IRIS_CLI_TOOLS } from '../src/agent/cli-approve.ts';
 import { addConnection, setConnectionSecret, updateConnection, DEFAULT_PERMISSIONS, type Permissions } from '../src/connect/accounts.ts';
 import { MemorySecretStore } from '../src/connect/secrets.ts';
 import { FakeCalendarServer, registerFakeServer } from '../src/connect/fake.ts';
-import { syncConnection, listOccurrences } from '../src/connect/calendar.ts';
+import { syncConnection, listOccurrences, defaultAdapters } from '../src/connect/calendar.ts';
 import { parseIcs } from '../src/connect/ical.ts';
 import {
   calendarWriteRule, PERMISSION_PRESETS, calendarRead, calendarWrite, findFreeSlots, runApprovedCalendarWrites, setCalendarWriteRuntime,
@@ -580,6 +580,67 @@ test('바깥 CLI 대화(Claude Code 등)의 Iris 도구 서버에서도 같은 �
     assert.equal(db.get("SELECT actor FROM calendar_agent_writes WHERE title = '혼자 장보기'")!.actor, 'agent:max');
     assert.match(await runIrisTool(db, s.id, 'calendar', { action: 'list', from: '2026-12-17', to: '2026-12-17' }, new AbortController().signal), /혼자 장보기/);
   } finally {
+    w.cleanup();
+  }
+});
+
+// ───────────────────────── 리뷰 권고 정리(t_emqsj53k) ─────────────────────────
+
+test('참석자 있는 쓰기: 계정 아이디가 이메일이 아니면 승인을 묻기 전에 거절한다(승인한 뒤 no_organizer로 실패하지 않게)', async () => {
+  const { w, db, store, A, ctx } = await setup();
+  try {
+    updateConnection(db, store, A.id, { username: 'not-an-email' }, 'test');
+    await assert.rejects(
+      calendarWrite(ctx({ unattended: true }), { action: 'create', calendar: '개인/내 캘린더', title: '초대', start: '2026-12-14T10:00', tz: 'Asia/Seoul', attendees: ['kim@iris.fake'] }),
+      (e: any) => e.code === 'no_organizer',
+    );
+    assert.equal(listInbox(db).filter((i) => i.kind === 'calendar_write').length, 0, '확인함에 요청을 올리지 않았다');
+    assert.equal(db.get<{ n: number }>('SELECT count(*) AS n FROM calendar_agent_writes')!.n, 0);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('승인된 일정 쓰기를 실행하는 중에 다른 승인이 들어와도 다음 주기를 기다리지 않고 이어서 실행한다', async () => {
+  const { w, db, store, ctx } = await setup();
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let calls = 0;
+  const base = defaultAdapters(db);
+  setCalendarWriteRuntime({
+    store,
+    adapters: {
+      supports: base.supports,
+      create: (c) => {
+        const a = base.create(c);
+        const orig = a.createEvent.bind(a);
+        a.createEvent = async (href, ics) => {
+          calls++;
+          if (calls === 1) await gate;
+          return orig(href, ics);
+        };
+        return a;
+      },
+    },
+  });
+  try {
+    for (const title of ['초대 하나', '초대 둘']) await calendarWrite(ctx({ unattended: true }), { action: 'create', calendar: '개인/내 캘린더', title, start: '2026-12-14T10:00', tz: 'Asia/Seoul', attendees: ['kim@iris.fake'] });
+    const items = listInbox(db).filter((i) => i.kind === 'calendar_write');
+    assert.equal(items.length, 2);
+    resolveInbox(db, items[0]!.id, 'approve', undefined, 'user:test');
+    for (let i = 0; i < 1000 && calls < 1; i++) await new Promise((r) => setTimeout(r, 5));
+    assert.equal(calls, 1, '첫 쓰기가 시작됐다');
+    resolveInbox(db, items[1]!.id, 'approve', undefined, 'user:test');
+    // 두 번째 승인의 실행 신호가 첫 쓰기가 걸려 있을 때 처리되게 한 바퀴 돌린 뒤 푼다(순서로 맞춘다).
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    release();
+    const done = () => db.get<{ n: number }>("SELECT count(*) AS n FROM calendar_agent_writes WHERE status = 'done'")!.n;
+    for (let i = 0; i < 1000 && done() < 2; i++) await new Promise((r) => setTimeout(r, 5));
+    assert.equal(done(), 2, '둘 다 실행됐다');
+  } finally {
+    release();
+    setCalendarWriteRuntime({ store });
     w.cleanup();
   }
 });

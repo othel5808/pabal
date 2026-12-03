@@ -192,6 +192,50 @@ test('기준 실패 확인 요청에서 "검증만 다시"를 고르면 작업�
   }
 });
 
+test('기준 실패 확인 요청: "이 작업이 고칠 대상" · "취소"를 직접 고르고, "무시하고 진행" · "검증만 다시" 뒤에는 기준 실패 피드백이 남지 않는다', async () => {
+  const w = world({ verify: ['test -f a.txt', 'test -f never.txt'] });
+  try {
+    const ask = async (work: Row[]) => {
+      const { task } = createTask(w.db, { project: 'demo', title: 't', body: fake({ work }) }, 'test');
+      await w.engine.drain();
+      const item = listInbox(w.db).find((i: any) => i.task_id === task.id && i.kind === 'baseline_broken');
+      assert.ok(item, '기준 실패 확인 요청');
+      assert.match(getTask(w.db, task.id).feedback ?? '', /기준 브랜치에서도 실패/);
+      return { task, item };
+    };
+    const workRuns = (id: string) => taskDetail(w.db, id).runs.filter((r: any) => r.stage === 'work').length;
+
+    // 취소.
+    const c = await ask([{ write: { 'a.txt': '1' } }]);
+    resolveInbox(w.db, c.item.id, 'cancel', undefined, 'user:test');
+    await w.engine.drain();
+    assert.equal(getTask(w.db, c.task.id).status, 'cancelled');
+    assert.equal(workRuns(c.task.id), 1);
+
+    // 무시하고 진행: 이전 기준 실패 피드백이 반영 승인 화면 등에 남지 않는다.
+    const o = await ask([{ write: { 'a.txt': '1' } }]);
+    resolveInbox(w.db, o.item.id, 'override', undefined, 'user:test');
+    assert.equal(getTask(w.db, o.task.id).feedback, null, '넘어가기로 한 뒤에는 기준 실패 피드백을 지운다');
+    await w.engine.drain();
+    assert.equal(getTask(w.db, o.task.id).status, 'done');
+
+    // 검증만 다시: 다시 실패하면 같은 피드백이 다시 적히지만, 다시 보내는 순간에는 지운다.
+    const r = await ask([{ write: { 'r.txt': '1' } }]);
+    resolveInbox(w.db, r.item.id, 'reverify', undefined, 'user:test');
+    assert.equal(getTask(w.db, r.task.id).feedback, null);
+    await w.engine.drain();
+
+    // 마지막에(이 작업이 기준을 고치므로): 고칠 대상: 작업자에게 다시 맡긴다(피드백에 기준 실패가 실려 간다) → 이번에는 never.txt를 만들어 통과.
+    const f = await ask([{ write: { 'f.txt': '1' } }, { write: { 'never.txt': '1' } }]);
+    resolveInbox(w.db, f.item.id, 'fix', undefined, 'user:test');
+    await w.engine.drain();
+    assert.equal(getTask(w.db, f.task.id).status, 'done');
+    assert.equal(workRuns(f.task.id), 2, '작업자가 한 번 더 돌았다');
+  } finally {
+    w.cleanup();
+  }
+});
+
 test('독립 리뷰: 막는 결함이 나오면 다시 작업하고, 다음 회차에 통과하면 반영한다. 적발 내용은 학습에 쌓인다', async () => {
   const w = world({ verify: ['true'] });
   try {

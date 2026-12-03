@@ -576,14 +576,15 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
       go('verify', { flags: { protected_ok_sha: t.head_sha } });
       text = `보호 경로 변경을 받아들임(커밋 ${String(t.head_sha ?? '').slice(0, 8) || '-'}) — 검증 단계로 보냄`;
     } else if (item.kind === 'baseline_broken' && choice === 'override') {
-      go('verify', { flags: { baseline_override: true } });
+      // 엔진이 물을 때 적어 둔 기준 실패 피드백은 지운다 — 넘어가기로 했으니 반영 승인 화면 등에 남지 않게(다시 실패하면 다시 적힌다).
+      go('verify', { flags: { baseline_override: true }, set: { feedback: null } });
       text = '기준에서도 실패하는 검증은 넘어가기로 기록 — 검증 단계로 보냄';
     } else if (item.kind === 'baseline_broken' && choice === 'fix') {
       go('work', { flags: { baseline_expected: true } });
       text = '작업을 작업자에게 되돌림 — 이 실패를 고치는 것이 목표로 표시';
     } else if (item.kind === 'baseline_broken' && choice === 'reverify') {
       // 작업자 실행 없이 검증 단계로 돌아간다. 기준이 앞서 갔으면 검증 단계가 작업 브랜치를 그 위로 다시 올린다.
-      go('verify');
+      go('verify', { set: { feedback: null } });
       text = '작업자 실행 없이 검증 단계로 다시 보냄';
     } else if (item.kind === 'review_limit' && choice === 'approve') {
       go('merge', { flags: { review_overridden: true, ...(t.flags.review_decision ? { review_decision: null } : {}) } });

@@ -522,7 +522,6 @@ export class Engine {
     mkdirSync(logDir, { recursive: true });
     const logPath = join(logDir, `${mode}-${seq}.log`);
     const runId = startRun(this.db, { task_id: t.id, stage: mode, attempt: seq, profile_id: profile.id, account_requested: got.requested?.id ?? null, account_used: got.account?.id ?? null, model, log_path: logPath });
-    onStart?.(runId);
     // 프로젝트에 숨길 경로가 있으면 CLI를 샌드박스 안에서 돌린다. 못 돌리는 경우에는 숨기지 않고 돌리는 대신 실패로 끝낸다.
     const hide: string[] = (project.hide_paths as string[] | undefined) ?? [];
     let sandbox: string | undefined;
@@ -559,6 +558,8 @@ export class Engine {
     let res: RunResult;
     try {
       if (sandboxError) throw new Error(sandboxError);
+      // 실행기를 실제로 부를 때만 "실행이 시작됨"으로 친다(교훈의 쓰임 · 실은 기준 문서의 기록). 샌드박스를 못 만들어 부르지도 못한 시도는 세지 않는다.
+      onStart?.(runId);
       res = await runner.run({
         mode, cwd, prompt, model, account: got.account, profile, task: t, logPath, signal, seq, sandbox,
         onProgress: (p) => {

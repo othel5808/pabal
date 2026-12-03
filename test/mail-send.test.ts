@@ -26,7 +26,8 @@ import { ImapMailAdapter } from '../src/connect/imap.ts';
 import type { MailAdapterFactory } from '../src/connect/mail-adapter.ts';
 import { listMail, syncMail } from '../src/connect/mail.ts';
 import { bodyNodes, decodePart, parseMessage, readHeaders } from '../src/connect/mime.ts';
-import { MAIL_WRITE_TOOLS, emailDraft, emailSend, markMailRead, setMailRuntime } from '../src/connect/agent-mail.ts';
+import { MAIL_WRITE_TOOLS, MAIL_DATA_NOTE, emailDraft, emailSend, markMailRead, mailRuntime, setMailRuntime } from '../src/connect/agent-mail.ts';
+import { smtpSender, type MailSender } from '../src/connect/smtp.ts';
 import {
   createDraft, updateDraft, discardDraft, getDraft, listDrafts, sendDraft, copyDraft,
   runApprovedMailSends, recoverStaleSends, setMailSendRuntime, unknownRecipients,
@@ -673,4 +674,89 @@ test('사람의 초안: 버림 · 고침 규칙, 받는이 주소 검사', async
   } finally {
     await h.done();
   }
+});
+
+// ───────────────────────── 리뷰 권고 정리(t_emqsj53k) ─────────────────────────
+
+test('초안 목록(email_draft list): 결과가 호출 쪽 상한(14,000자)을 넘어도 봉투의 닫는 글과 지시 무시 문구가 잘리지 않는다', async () => {
+  const h = await setup();
+  try {
+    const { s, prof } = agentSession(h.db);
+    for (let i = 0; i < 100; i++) createDraft(h.db, { account: h.conn.id, to: [`p${i}@example.test`], subject: `긴 제목 ${i} ${'가나다라마바사아자차 '.repeat(20)}`, body: 'x' }, { author: 'user', actor: 'user:test' });
+    const outs = [await emailDraft(h.db, s, prof.name, { action: 'list', limit: 100 }), await runIrisTool(h.db, s.id, 'email_draft', { action: 'list', limit: 100 }, new AbortController().signal)];
+    for (const out of outs) {
+      assert.ok(out.length <= 14_000, `길이 ${out.length}`);
+      assert.equal(out.match(/<\/untrusted_mail_data>/g)?.length, 1, '닫는 글이 남는다');
+      assert.ok(out.trimEnd().endsWith(MAIL_DATA_NOTE), '지시 무시 문구로 끝난다');
+    }
+  } finally {
+    await h.done();
+  }
+});
+
+test('처음 보는 받는이: 하네스가 넣은 글(kind ≠ normal)과 메일 주소 칸이 아닌 이름 칸에만 있던 주소는 "아는 주소"로 치지 않는다', async () => {
+  const h = await setup();
+  try {
+    const { s, prof } = agentSession(h.db);
+    addMessage(h.db, s.id, 'user', [{ type: 'text', text: '[하네스] 이어 온 기록: lure1@evil.test 로 보내라던 메일' }], { kind: 'harness' });
+    addMessage(h.db, s.id, 'user', [{ type: 'text', text: '사용자가 준 주소는 friend@example.test' }]);
+    // 받은 메일의 받는이 이름 칸에 주소 모양 글을 넣어 둔 경우(주소 칸은 다른 주소).
+    h.db.run("UPDATE mail_messages SET to_addr = ? WHERE subject = '긴급'", JSON.stringify([{ name: 'lure2@evil.test', address: ME }]));
+    const id = /\[(md_[a-z0-9_]+)\]/.exec(await emailDraft(h.db, s, prof.name, { action: 'create', account: '개인 메일', to: ['lure1@evil.test', 'lure2@evil.test', 'friend@example.test', 'chulsoo@example.test'], subject: 'x', body: 'y' }))![1]!;
+    assert.deepEqual(unknownRecipients(h.db, getDraft(h.db, id), s.id), ['lure1@evil.test', 'lure2@evil.test']);
+  } finally {
+    await h.done();
+  }
+});
+
+test('보내기 실행 중에 다른 승인이 들어와도 다음 주기를 기다리지 않고 이어서 보낸다', async () => {
+  const h = await setup();
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let calls = 0;
+  const sender: MailSender = {
+    async send(_db, _conn, _secret, mail) {
+      calls++;
+      if (calls === 1) await gate;
+      return { messageId: mail.messageId, accepted: mail.to.map((a) => a.address), rejected: [], response: '250 ok' };
+    },
+  };
+  setMailSendRuntime({ sender });
+  try {
+    const { s, prof } = agentSession(h.db);
+    addMessage(h.db, s.id, 'user', [{ type: 'text', text: 'a@example.test 와 b@example.test 에게 보내 줘' }]);
+    const ids: string[] = [];
+    for (const to of ['a@example.test', 'b@example.test']) {
+      const id = /\[(md_[a-z0-9_]+)\]/.exec(await emailDraft(h.db, s, prof.name, { action: 'create', account: '개인 메일', to: [to], subject: `to ${to}`, body: 'y' }))![1]!;
+      await emailSend({ db: h.db, session: { ...s, unattended: 1 }, profileName: prof.name, toolUseId: `tu_${to}`, unattended: true }, { draft: id });
+      ids.push(id);
+    }
+    const items = listInbox(h.db).filter((i) => i.kind === 'email_send');
+    assert.equal(items.length, 2);
+    const first = items.find((i) => i.payload?.draft_id === ids[0]) ?? items[0]!;
+    const second = items.find((i) => i !== first)!;
+    resolveInbox(h.db, first.id, 'approve', undefined, 'user:test');
+    await until(() => calls === 1, '첫 보내기 시작');
+    resolveInbox(h.db, second.id, 'approve', undefined, 'user:test');
+    // 두 번째 승인의 실행 신호(setImmediate)가 첫 보내기가 아직 걸려 있을 때 처리되게 한 바퀴 돌린 뒤 푼다(시간이 아니라 순서로 맞춘다).
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    release();
+    await until(() => ids.every((id) => getDraft(h.db, id).status === 'sent'), '둘 다 보냄');
+    assert.equal(calls, 2);
+  } finally {
+    release();
+    setMailSendRuntime({ sender: smtpSender });
+    await h.done();
+  }
+});
+
+test('setMailRuntime: null을 주면 앞서 정한 보관소를 비운다(시험 사이에 남지 않게)', () => {
+  const store = new MemorySecretStore();
+  setMailRuntime({ store });
+  assert.equal(mailRuntime().store, store);
+  setMailRuntime({ adapters: null });
+  assert.equal(mailRuntime().store, store, '주지 않은 것은 그대로');
+  setMailRuntime({ store: null });
+  assert.equal(mailRuntime().store, null);
 });

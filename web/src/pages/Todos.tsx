@@ -18,6 +18,7 @@ import {TextInput} from '@astryxdesign/core/TextInput';
 import {ArrowUturnLeftIcon, PencilSquareIcon, TrashIcon} from '@heroicons/react/24/outline';
 import {api, useData, type Row} from '../api';
 import {Block, FormDialog, Page} from '../ui';
+import {Prose} from './Inbox';
 
 const DUE_HINT = '예: 2026-12-03, 2026-12-03 14:30, 오늘, 내일 9:00. 비우면 기한 없음.';
 
@@ -67,7 +68,7 @@ function groupOf(t: Row, today: string, sunday: string): GroupKey {
   return 'later';
 }
 
-function EditDialog({todo, onClose}: {todo: Row | null; onClose: () => void}) {
+function EditDialog({todo, onClose, onSaved}: {todo: Row | null; onClose: () => void; onSaved: () => void}) {
   const [title, setTitle] = useState(todo?.title ?? '');
   const [due, setDue] = useState(todo?.due ?? '');
   const [note, setNote] = useState(todo?.note ?? '');
@@ -77,7 +78,11 @@ function EditDialog({todo, onClose}: {todo: Row | null; onClose: () => void}) {
       subtitle={todo?.created_by === 'agent' ? `에이전트가 적은 항목입니다${todo.reason ? ` — ${todo.reason}` : ''}` : undefined}
       isOpen={todo !== null}
       onClose={onClose}
-      onSubmit={() => api('PATCH', `/api/todos/${todo!.id}`, {title, due: due.trim() || null, note})}>
+      onSubmit={async () => {
+        await api('PATCH', `/api/todos/${todo!.id}`, {title, due: due.trim() || null, note});
+        // 실시간 알림을 기다리지 않고 바로 다시 읽는다(알림이 끊겼거나 늦어도 쓴 것이 곧 보이게).
+        onSaved();
+      }}>
       <TextInput label="제목" value={title} onChange={setTitle} isRequired hasAutoFocus />
       <TextInput label="기한" isOptional description={DUE_HINT} value={due} onChange={setDue} placeholder="기한 없음" />
       <TextArea label="메모" isOptional value={note} onChange={setNote} />
@@ -85,7 +90,7 @@ function EditDialog({todo, onClose}: {todo: Row | null; onClose: () => void}) {
   );
 }
 
-function TodoRow({todo, today, onEdit, onError}: {todo: Row; today: Date; onEdit: (t: Row) => void; onError: (m: string | null) => void}) {
+function TodoRow({todo, today, onEdit, onError, onChanged}: {todo: Row; today: Date; onEdit: (t: Row) => void; onError: (m: string | null) => void; onChanged: () => void}) {
   const open = todo.status === 'open';
   const setStatus = async (status: string) => {
     onError(null);
@@ -93,6 +98,9 @@ function TodoRow({todo, today, onEdit, onError}: {todo: Row; today: Date; onEdit
       await api('POST', `/api/todos/${todo.id}/status`, {status});
     } catch (e) {
       onError((e as Error).message);
+    } finally {
+      // 바로 다시 읽는다: 체크 표시가 알림을 기다리는 동안 되돌아가 보이지 않게, 실패했으면 실제 상태로.
+      onChanged();
     }
   };
   const due = dueLabel(todo, today);
@@ -117,7 +125,7 @@ function TodoRow({todo, today, onEdit, onError}: {todo: Row; today: Date; onEdit
               {todo.status === 'dropped' && <Badge variant="neutral" label="버림" />}
               {todo.created_by === 'agent' && <Badge variant="purple" label="에이전트가 적음" />}
               {todo.created_by === 'agent' && todo.session_id && <Link href={`#/chat/${todo.session_id}`}>적은 대화</Link>}
-              {todo.mail && <Link href="#/mail">{`메일: ${todo.mail.subject || '(제목 없음)'}`}</Link>}
+              {todo.mail && <Link href={`#/mail/${todo.mail.id}`}>{`메일: ${todo.mail.subject || '(제목 없음)'}`}</Link>}
             </HStack>
           )}
           {todo.created_by === 'agent' && todo.reason && (
@@ -125,11 +133,8 @@ function TodoRow({todo, today, onEdit, onError}: {todo: Row; today: Date; onEdit
               {`이유: ${todo.reason}`}
             </Text>
           )}
-          {todo.note && (
-            <Text type="supporting" display="block" wordBreak="break-word">
-              {todo.note}
-            </Text>
-          )}
+          {/* 메모는 여러 줄로 적을 수 있다 — 줄바꿈을 그대로 보인다. */}
+          {todo.note && <Prose text={todo.note} />}
         </VStack>
       </StackItem>
       <HStack gap={1} vAlign="center">
@@ -145,7 +150,7 @@ function TodoRow({todo, today, onEdit, onError}: {todo: Row; today: Date; onEdit
 }
 
 /** 맨 위의 빠른 추가: 제목만 치고 Enter. 기한과 메모는 펼쳐서 넣는다(선택). */
-function QuickAdd() {
+function QuickAdd({onAdded}: {onAdded: () => void}) {
   const [title, setTitle] = useState('');
   const [due, setDue] = useState('');
   const [note, setNote] = useState('');
@@ -161,6 +166,7 @@ function QuickAdd() {
       setTitle('');
       setDue('');
       setNote('');
+      onAdded();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -212,7 +218,7 @@ export function TodosPage() {
       description="내가 직접 할 일을 적어 두는 곳입니다. 적어 두기만 하고 실행되지는 않습니다 — 에이전트에게 맡기려면 대화에서 말로 넘기세요."
       width={880}
       error={todos.error}>
-      <QuickAdd />
+      <QuickAdd onAdded={todos.reload} />
       <HStack hAlign="end">
         <CheckboxInput label="끝낸 것 · 버린 것 보기" value={showClosed} onChange={setShowClosed} />
       </HStack>
@@ -231,7 +237,7 @@ export function TodosPage() {
                   {rows.map((t, i) => (
                     <VStack key={t.id} gap={3}>
                       {i > 0 && <Divider />}
-                      <TodoRow todo={t} today={now} onEdit={setEditing} onError={setError} />
+                      <TodoRow todo={t} today={now} onEdit={setEditing} onError={setError} onChanged={todos.reload} />
                     </VStack>
                   ))}
                 </VStack>
@@ -240,7 +246,7 @@ export function TodosPage() {
           );
         })
       )}
-      <EditDialog key={editing?.id ?? 'none'} todo={editing} onClose={() => setEditing(null)} />
+      <EditDialog key={editing?.id ?? 'none'} todo={editing} onClose={() => setEditing(null)} onSaved={todos.reload} />
     </Page>
   );
 }

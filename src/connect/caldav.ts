@@ -65,6 +65,8 @@ export class CalDavAdapter implements CalendarAdapter {
   private readonly timeoutMs: number;
   private account: DAVAccount | null = null;
   private cals = new Map<string, DAVCalendar>();
+  /** 목록을 물은 뒤 아직 변경분 견주기에 쓰지 않은 캘린더(그 ctag가 새것). */
+  private freshCtag = new Set<string>();
 
   constructor(opts: CalDavOptions) {
     this.baseUrl = slash(opts.baseUrl);
@@ -84,6 +86,9 @@ export class CalDavAdapter implements CalendarAdapter {
       if (url.protocol !== base.protocol || url.host !== base.host) {
         throw new CalendarError('rejected', `서버가 다른 주소(${url.protocol}//${url.host})로 보냈습니다. 비밀값을 그곳에 보내지 않습니다. 그 주소가 맞으면 CalDAV 서버로 직접 적으세요(iris connect set <이름> --caldav ${url.host}).`);
       }
+      // 한 번 시간 초과됐으면 이 작업의 나머지 요청은 기다리지 않고 바로 실패한다. tsdav의 찾기(.well-known → 주체 → 캘린더 집)는
+      // 앞 요청의 오류를 삼키고 다음으로 가서, 응답 없는 서버에서는 시간 초과가 여러 번 쌓인다.
+      if (trace.timeout) throw Object.assign(new Error('앞 요청이 시간 초과되어 더 묻지 않음'), { name: 'TimeoutError' });
       const headers = new Headers(init?.headers);
       headers.set('authorization', authorization);
       try {
@@ -176,10 +181,12 @@ export class CalDavAdapter implements CalendarAdapter {
       fetch: f,
     });
     this.cals.clear();
+    this.freshCtag.clear();
     const out: RemoteCalendar[] = [];
     for (const c of raw) {
       if (c.components?.length && !c.components.includes('VEVENT')) continue;
       this.cals.set(c.url, c);
+      this.freshCtag.add(c.url);
       const priv = (c.projectedProps?.currentUserPrivilegeSet as { privilege?: unknown } | undefined)?.privilege;
       const privs = (Array.isArray(priv) ? priv : priv ? [priv] : []).flatMap((p) => Object.keys((p as object) ?? {}));
       const color = c.calendarColor && /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(c.calendarColor) ? c.calendarColor.slice(0, 7) : null;
@@ -195,15 +202,19 @@ export class CalDavAdapter implements CalendarAdapter {
 
   async fetchChanges(calendarHref: string, syncToken: string | null, known?: ReadonlyMap<string, string>): Promise<ChangeSet> {
     return this.run('변경분 가져오기', async (f) => {
-      if (!this.cals.has(calendarHref)) await this.loadCalendars(f);
+      // 컬렉션 표식(ctag)은 한 번 견주는 데만 쓴다: 이미 쓴 것이면 목록을 다시 물어 새 표식을 받는다
+      // (같은 어댑터로 listCalendars 없이 여러 번 불러도 그 사이 바뀐 것을 놓치지 않게).
+      if (!this.cals.has(calendarHref) || !this.freshCtag.has(calendarHref)) await this.loadCalendars(f);
       const cal = this.cals.get(calendarHref);
       if (!cal) throw new CalendarError('rejected', '서버에 그 캘린더가 없습니다(지워졌거나 주소가 바뀜).');
       if (cal.reports?.includes('syncCollection')) return this.viaSyncCollection(f, cal, syncToken?.startsWith('sync:') ? syncToken.slice(5) : null, known);
+      this.freshCtag.delete(calendarHref);
       return this.viaEtags(f, cal, syncToken, known);
     });
   }
 
-  /** 일정 주소(절대) 목록 → 내용. 바뀐 사이에 지워진 것은 빠진다. */
+  /** 일정 주소(절대) 목록 → 내용. 도중에 지워진 것(멀티스테이터스 안의 404)이 있으면 tsdav(collectionQuery)가 오류를 던져 이번 동기화는 실패하고,
+   *  다음 동기화가 새 목록으로 다시 견줘 회복한다. 아래의 !r.ok 거르기는 그 밖의 실패 항목만 건너뛴다. */
   private async multiget(f: Fetch, cal: DAVCalendar, urls: string[]): Promise<RemoteEvent[]> {
     const out: RemoteEvent[] = [];
     for (let i = 0; i < urls.length; i += MULTIGET_CHUNK) {

@@ -115,15 +115,18 @@ export class KeychainSecretStore implements SecretStore {
   /** 시험에서 어떤 인자로 security를 불렀는지 본다(비밀값이 인자에 없는지 확인용). */
   onSpawn: ((args: string[]) => void) | null = null;
   readonly service: string;
-  constructor(service = 'iris.connect') {
+  private readonly bin: string;
+  /** bin은 시험에서 가짜 security를 쓰려고만 바꾼다(운영은 /usr/bin/security). */
+  constructor(service = 'iris.connect', bin = SECURITY) {
     this.service = service;
+    this.bin = bin;
     if (!/^[a-z0-9.]+$/.test(service)) throw new IrisError('bad_secret_id', '키체인 서비스 이름이 올바르지 않습니다.');
   }
 
   private run(args: string[], input?: string): { code: number | null; stdout: string } {
     if (process.platform !== 'darwin') throw new IrisError('keychain_unavailable', '비밀값 보관(키체인)은 macOS에서만 됩니다.');
     this.onSpawn?.(args);
-    const r = spawnSync(SECURITY, args, { input: input ?? '', encoding: 'utf8', timeout: 20_000, stdio: ['pipe', 'pipe', 'pipe'] });
+    const r = spawnSync(this.bin, args, { input: input ?? '', encoding: 'utf8', timeout: 20_000, stdio: ['pipe', 'pipe', 'pipe'] });
     // 오류 글(stderr)은 옮기지 않는다: -i 실패 때 넘긴 명령(16진수 값)이 그대로 찍힌다.
     if (r.error) throw new IrisError('keychain_error', `키체인을 부르지 못했습니다(${(r.error as NodeJS.ErrnoException).code ?? 'error'}). 키체인이 잠겨 있거나 응답이 없을 수 있습니다.`, 500);
     return { code: r.status, stdout: r.stdout };
@@ -151,11 +154,17 @@ export class KeychainSecretStore implements SecretStore {
   set(id: string, value: string): void {
     const v = checkSecret(value);
     const hex = Buffer.from(v, 'utf8').toString('hex');
+    // security -i는 안의 명령이 실패해도 종료 코드 0으로 끝날 수 있다 → 넣기 전 값을 알아 두고, 다시 읽은 값과 견준다.
+    const prev = this.get(id);
     // 명령줄 인자는 "-i" 하나. 넣을 명령(값 포함)은 표준 입력으로만 간다.
     const r = this.run(['-i'], `add-generic-password -U -s ${this.service} -a ${checkId(id)} -X ${hex}\n`);
     if (r.code !== 0) this.fail('저장', r.code);
-    // 잘리거나 바뀌어 들어가지 않았는지 다시 읽어 확인한다. 틀리면 망가진 항목을 남기지 않는다.
-    if (this.get(id) !== v) {
+    const got = this.get(id);
+    if (got === v) return;
+    // 그대로면(넣기가 실패해 아무것도 바뀌지 않았다) 예전의 유효한 값을 지우지 않는다.
+    if (got === prev) throw new IrisError('keychain_error', '키체인 저장에 실패했습니다(값이 바뀌지 않았습니다 — 예전 값은 그대로입니다). 키체인이 잠겨 있으면 풀고 다시 하세요.', 500);
+    // 잘리거나 바뀌어 들어갔다. 망가진 항목을 남기지 않는다.
+    {
       try {
         this.delete(id);
       } catch {}

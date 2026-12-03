@@ -204,6 +204,8 @@ test('역할 위임: delegate에 프로필을 주면 그 역할의 모델·계�
   const GATE_FALLBACK = 5_000;
   const order: string[] = [];
   const waiting: (() => void)[] = [];
+  // harness()를 먼저 만든다: 만들다 실패해도 바꾼 setTimeout이 남지 않게(바꾸기는 try 바로 앞, 되돌리기는 finally).
+  const h = harness();
   const realSetTimeout = globalThis.setTimeout;
   globalThis.setTimeout = ((fn: (...a: unknown[]) => void, ms?: number, ...args: unknown[]) => {
     if (ms !== GATE) return realSetTimeout(fn, ms, ...args);
@@ -215,7 +217,6 @@ test('역할 위임: delegate에 프로필을 주면 그 역할의 모델·계�
     if (waiting.length === 2) for (const f of waiting) realSetTimeout(f, 0);
     return fallback;
   }) as typeof setTimeout;
-  const h = harness();
   try {
     const { account: racc } = addAccount(h.db, { name: 'model-b', runner: 'native', provider: 'fake' }, 't');
     const scout = addProfile(h.db, { name: 'scout', runner: 'native', account: racc.id, model: 'fake-2', description: '코드베이스를 넓게 조사' }, 't');

@@ -150,7 +150,7 @@ export function App() {
       {page === 'usage' && <UsagePage />}
       {page === 'discord' && <DiscordPage />}
       {page === 'mailbox' && <MailboxPage />}
-      {page === 'mail' && <MailPage />}
+      {page === 'mail' && <MailPage key={route[1] ?? ''} mailId={route[1] ?? null} />}
       {page === 'schedules' && <SchedulesPage />}
       {page === 'events' && <EventsPage />}
       {page === 'system' && <SystemPage state={s} reload={state.reload} />}

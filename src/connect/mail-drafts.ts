@@ -192,7 +192,7 @@ export function listDrafts(db: Db, q: { box?: 'drafts' | 'sent' | 'all'; account
     where.push('d.author = ?');
     params.push(q.author);
   }
-  const limit = Math.min(Math.max(1, Math.floor(q.limit ?? 200)), 1000);
+  const limit = Math.min(Math.max(1, Number.isFinite(q.limit) ? Math.floor(q.limit!) : 200), 1000);
   return db.all(`${SELECT} ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY coalesce(d.sent_at, d.updated_at) DESC, d.id DESC LIMIT ?`, ...params, limit).map((r) => view(db, r));
 }
 
@@ -468,16 +468,19 @@ export function unknownRecipients(db: Db, draft: Row, sessionId: string | null):
   }
   let said = '';
   if (sessionId) {
-    for (const m of db.all("SELECT content FROM messages WHERE session_id = ? AND role = 'user'", sessionId)) {
+    // 사용자가 쓴 글만(kind normal). 하네스가 넣은 글 · 설정 바꿈 · 넘겨받은 대화 요약에는 메일에서 온 주소가 섞일 수 있다.
+    for (const m of db.all("SELECT content FROM messages WHERE session_id = ? AND role = 'user' AND kind = 'normal'", sessionId)) {
       for (const b of parseJson<Row[]>(m.content, [])) if (b?.type === 'text' && typeof b.text === 'string') said += `\n${b.text.toLowerCase()}`;
     }
   }
   return all.filter((a) => {
     if (known.has(a)) return false;
     if (said && new RegExp(`(^|[^a-z0-9._%+-])${escapeRe(a)}($|[^a-z0-9-]|\\.(?![a-z0-9]))`).test(said)) return false;
+    // 주소 칸(address)만 본다 — 이름 칸에 주소 모양 글을 넣은 메일로 "아는 주소"가 되지 않게. 글자 찾기(instr)로 먼저 좁힌 뒤 칸을 견준다.
     const q = JSON.stringify(a);
-    if (db.get('SELECT 1 FROM mail_messages WHERE instr(lower(from_addr), ?) > 0 OR instr(lower(to_addr), ?) > 0 OR instr(lower(cc_addr), ?) > 0 OR instr(lower(reply_to), ?) > 0 LIMIT 1', q, q, q, q)) return false;
-    if (db.get("SELECT 1 FROM mail_drafts WHERE status = 'sent' AND (instr(lower(to_addr), ?) > 0 OR instr(lower(cc_addr), ?) > 0 OR instr(lower(bcc_addr), ?) > 0) LIMIT 1", q, q, q)) return false;
+    const has = (col: string) => `(instr(lower(${col}), ?) > 0 AND EXISTS (SELECT 1 FROM json_each(${col}) j WHERE lower(json_extract(j.value, '$.address')) = ?))`;
+    if (db.get(`SELECT 1 FROM mail_messages WHERE ${['from_addr', 'to_addr', 'cc_addr', 'reply_to'].map(has).join(' OR ')} LIMIT 1`, q, a, q, a, q, a, q, a)) return false;
+    if (db.get(`SELECT 1 FROM mail_drafts WHERE status = 'sent' AND (${['to_addr', 'cc_addr', 'bcc_addr'].map(has).join(' OR ')}) LIMIT 1`, q, a, q, a, q, a)) return false;
     return true;
   });
 }
@@ -573,11 +576,23 @@ export function applyMailSendEffect(db: Db, item: Row, choice: string, note: str
 }
 
 let kicking = false;
+/** 실행 중에 또 승인이 들어왔다 — 끝나면 한 번 더 돈다(다음 주기까지 밀리지 않게). */
+let again = false;
 function kick(db: Db): void {
   setImmediate(() => {
-    if (kicking) return;
+    if (kicking) {
+      again = true;
+      return;
+    }
     kicking = true;
-    runApprovedMailSends(db).catch(() => 0).finally(() => { kicking = false; });
+    const loop = (): void => {
+      again = false;
+      runApprovedMailSends(db).catch(() => 0).finally(() => {
+        if (again) loop();
+        else kicking = false;
+      });
+    };
+    loop();
   });
 }
 

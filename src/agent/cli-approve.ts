@@ -25,7 +25,7 @@ import { insideUploads } from '../core/attachments.ts';
 import { proposeSchedule, proposeTask, recallHistory, rememberLesson, saveTodo, userTodoOp } from './harness-ops.ts';
 import { fmtTime } from '../core/util.ts';
 import { calendarRead, calendarWrite } from '../connect/agent-calendar.ts';
-import { mailRead, emailDraft, emailSend, sessionReadMail, MAIL_WRITE_TOOLS } from '../connect/agent-mail.ts';
+import { mailRead, emailDraft, emailSend, sessionReadMail, MAIL_WRITE_TOOLS, DRAFT_RESULT_MAX } from '../connect/agent-mail.ts';
 
 export const APPROVE_TOOL = 'mcp__iris__approve';
 /** CLI 안의 모델에게 내주는 하네스 도구(이름은 하네스 본체와 같다). CLI에서는 `mcp__iris__<이름>`으로 보인다. */
@@ -178,7 +178,7 @@ export async function runIrisTool(db: Db, sessionId: string, name: string, a: Ro
       // 상한은 wrapMailData가 봉투 안에서 지킨다 — 여기서 자르면 닫는 글 · 지시 무시 문구가 떨어진다.
       out = await mailRead(db, s, a, { actor: `agent:${profile.name}` });
     } else if (name === 'email_draft') {
-      out = (await emailDraft(db, s, profile.name, a)).slice(0, 14_000);
+      out = (await emailDraft(db, s, profile.name, a)).slice(0, DRAFT_RESULT_MAX);
     } else if (name === 'email_send') {
       // 메일 본문을 읽은 실행에서는 거절한다(emailSend가 스스로 본다). 바깥 CLI에는 도구 호출 ID가 오지 않아 같은 호출 막기는 없다 — 승인은 같다.
       out = (await emailSend({ db, session: s, profileName: profile.name, toolUseId: null, unattended: Boolean(s.unattended), planMode: effectiveMode(db, s) === 'plan', signal }, a)).slice(0, 12_000);

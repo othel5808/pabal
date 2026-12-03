@@ -245,7 +245,8 @@ export function condenseFinding(raw: string): { ok: boolean; text: string; reaso
   for (const re of LOCATION_RES) s = s.replace(re, MARK);
   s = s
     .replace(new RegExp(`\\b(?:in|at|on|of|see|from)\\s+(?=[\\s(\`]*${MARK})`, 'gi'), '')
-    .replace(new RegExp(`${MARK}[\\s,:;]*(?:(?:에서는|에서|에는|에|의|은|는)(?=[\\s,:;)]|$))?[\\s,:;]*`, 'g'), ' ')
+    // 경로를 감싼 따옴표 · 백틱(`src/a.ts:10`에서)도 함께 걷어 내야 뒤의 조사가 떨어진다.
+    .replace(new RegExp(`[\`'"]?${MARK}[\`'"]?[\\s,:;]*(?:(?:에서는|에서|에는|에|의|은|는)(?=[\\s,:;)]|$))?[\\s,:;]*`, 'g'), ' ')
     .replace(/`\s*`/g, '')
     .replace(/[(\[{]\s*[,:;·]?\s*[)\]}]/g, '')
     .replace(/\s+([,.:;)])/g, '$1')
@@ -296,7 +297,11 @@ export function learnFromReview(db: Db, o: { task: Row; projectId: string; round
   };
   // 켜져 있거나 승인 대기인 것을 먼저, 없으면 꺼진 것까지 본다. addLesson은 꺼진 교훈과 같은 글도 막으므로
   // 꺼진 것을 여기서 찾지 않으면 새 교훈도 안 생기고 되풀이도 남지 않는다.
-  const pool = db.all("SELECT * FROM lessons WHERE project_id IS ? OR scope = 'global' ORDER BY (status = 'retired'), created_at", o.projectId);
+  // 이 작업에 실릴 수 있는 교훈만 견준다: 전역 · 이 프로필의 것 · 이 프로젝트의 것(프로필 없음 또는 이 프로필). 다른 프로필의 교훈과 섞지 않는다.
+  const pool = db.all(
+    "SELECT * FROM lessons WHERE scope = 'global' OR (scope = 'profile' AND profile_id IS ?) OR (project_id IS ? AND (profile_id IS NULL OR profile_id IS ?)) ORDER BY (status = 'retired'), created_at",
+    task.profile_id, o.projectId, task.profile_id,
+  );
   const dup = pool.find((l) => l.text === c.text || similarity(l.text, c.text) >= 0.7);
   if (dup) return duplicate(dup);
   const made = addLesson(db, {

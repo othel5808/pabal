@@ -285,11 +285,14 @@ function AgentWrite({label, w}: {label: string; w: Row}) {
   );
 }
 
+/** "12월 3일 (목) 14:30" 꼴. 여러 날에 걸친 시각 일정은 끝도 날짜와 함께 보인다. */
+const longTime = (ms: number) => new Date(ms).toLocaleString('ko-KR', {month: 'long', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false});
+
 function EventDetail({e, onClose, onEdit, onDelete}: {e: Row | null; onClose: () => void; onEdit: (e: Row) => void; onDelete: (e: Row) => void}) {
   if (!e) return null;
   const when = e.all_day
     ? `${e.start}${e.end && ymd(plusDays(parseYmd(e.end), -1)) !== e.start ? ` ~ ${ymd(plusDays(parseYmd(e.end), -1))}` : ''} (종일)`
-    : `${new Date(e.start_at).toLocaleString('ko-KR', {month: 'long', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false})} – ${hm(e.end_at)}${e.tz ? ` (${e.tz})` : ''}`;
+    : `${longTime(e.start_at)} – ${ymd(new Date(e.end_at)) === ymd(new Date(e.start_at)) ? hm(e.end_at) : longTime(e.end_at)}${e.tz ? ` (${e.tz})` : ''}`;
   return (
     <Drawer isOpen onOpenChange={o => !o && onClose()} label="일정 자세히" padding={4} experimental={{isFullWidthOnMobile: true}}>
       <VStack gap={4}>
@@ -589,7 +592,7 @@ export function CalendarPage() {
       title="일정"
       description="여러 연결 계정의 캘린더 일정과 기한이 있는 할 일을 한 목록에서 봅니다."
       width={1100}
-      error={events.error ?? dated.error ?? calendars.error}
+      error={events.error ?? dated.error ?? calendars.error ?? connections.error ?? open.error}
       actions={
         <HStack gap={2} wrap="wrap" vAlign="center">
           <Button label="지금 동기화" variant="secondary" icon={<Icon icon={ArrowPathIcon} size="sm" />} isLoading={syncing} onClick={syncNow} />

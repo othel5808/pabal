@@ -159,10 +159,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   const route = (method: string, path: string, h: Handler) => routes.push([method, new RegExp(`^${path.replace(/:[a-z]+/g, '([^/]+)')}$`), h]);
 
   /** 메뉴에 보일 열린 할 일 수와 그중 기한이 지난 수. */
-  const todoCounts = () => {
-    const open = td.listTodos(db, { status: 'open' });
-    return { todos_open: open.length, todos_overdue: open.filter((t) => t.overdue).length };
-  };
+  const todoCounts = () => td.todoCounts(db);
 
   // ── 상태 ──
   route('GET', '/api/state', () => ({

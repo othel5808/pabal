@@ -5,7 +5,7 @@ import { fmtTime, now, sha256 } from '../core/util.ts';
 import { getSession, patchSession } from '../core/sessions.ts';
 import { addInbox, addLesson } from '../core/tasks.ts';
 import { nextRun } from '../core/schedules.ts';
-import { addTodo, editTodo, getTodo, listTodos, setTodoStatus, todoLine, type TodoQuery } from '../core/todos.ts';
+import { addTodo, editTodo, getTodo, listTodos, setTodoStatus, todoDetail, todoLine, type TodoQuery } from '../core/todos.ts';
 import { renderRecall, searchHistory } from './recall.ts';
 
 export interface TodoItem { text: string; status: 'pending' | 'doing' | 'done' | 'blocked' }
@@ -85,7 +85,7 @@ export function userTodoOp(db: Db, s: Row, profileName: string, a: Row): string 
       return `사용자의 할 일 ${rows.length}건(기한 가까운 순, 오늘 ${fmtTime(now()).slice(0, 10)}):\n${rows.map(todoLine).join('\n')}`;
     }
     case 'show':
-      return todoLine(getTodo(db, need()));
+      return todoDetail(getTodo(db, need()));
     case 'add': {
       if (!str(a.reason).trim()) throw new Error('reason이 비어 있습니다. 왜 적는지(예: 사용자가 "할 일에 넣어 줘"라고 함, 사용자 일정에 관해) 한 줄로 적으세요.');
       const t = addTodo(db, { title: str(a.title), note: str(a.note), due: str(a.due) || null, agent: { session_id: s.id, reason: str(a.reason) } }, actor);

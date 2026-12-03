@@ -21,6 +21,22 @@ const tty = process.stdout.isTTY && !process.env.NO_COLOR;
 const c = (code: string, s: string) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
 const dim = (s: string) => c('2', s);
 
+/** 한 번만 허용으로 도는 승인(일정 쓰기 · 메일 보내기 요청 — agent/loop.ts가 "계속 허용"도 이번 한 번으로 본다). "계속 허용"을 보이지 않는다. */
+const ONE_SHOT_APPROVALS = new Set(['calendar_write', 'email_send']);
+
+/** 터미널 승인 질문. */
+export function approvalPrompt(tool: string): string {
+  return ONE_SHOT_APPROVALS.has(tool) ? '  [y] 실행  [n] 거부 › ' : '  [y] 이번만 허용  [a] 이 세션에서 계속 허용  [n] 거부 › ';
+}
+
+/** 터미널 승인 답 → 선택. 한 번만 허용인 도구에서는 a도 이번 한 번(allow)이다. */
+export function approvalAnswer(tool: string, raw: string): ApprovalChoice {
+  const a = raw.trim().toLowerCase();
+  if (a === 'y' || a === 'yes' || a === 'ㅛ') return 'allow';
+  if (a === 'a') return ONE_SHOT_APPROVALS.has(tool) ? 'allow' : 'allow_always';
+  return 'deny';
+}
+
 export interface ChatOptions {
   profile?: string;
   project?: string;
@@ -73,8 +89,7 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
         say(`  ${req.summary}`);
         // 일정 쓰기처럼 무엇이 어떻게 바뀌고 누구에게 알림이 가는지 자세한 내용이 있으면 함께 보인다.
         if (req.detail) say(req.detail.split('\n').map((l) => `  ${l}`).join('\n'));
-        const a = (await rl.question(dim('  [y] 이번만 허용  [a] 이 세션에서 계속 허용  [n] 거부 › '))).trim().toLowerCase();
-        return a === 'y' || a === 'yes' || a === 'ㅛ' ? 'allow' : a === 'a' ? 'allow_always' : 'deny';
+        return approvalAnswer(req.tool, await rl.question(dim(approvalPrompt(req.tool))));
       }
     : undefined;
 

@@ -149,10 +149,12 @@ const SECURITY_WORD = /(?:^|[\s;&|(`'"=])(?:[\w.~-]*\/)*security(?=$|[\s"'`)])/g
 export function keychainRead(command: string): string | null {
   for (const m of command.matchAll(SECURITY_WORD)) {
     const rest = command.slice(m.index! + m[0].length).split(/[;&|\n)]/)[0]!;
-    for (const tok of rest.split(/[\s"'`]+/).filter(Boolean)) {
+    // 리다이렉션(<, >)도 낱말 경계로 본다: "security -i<cmds.txt"의 옵션은 "-i"다.
+    for (const tok of rest.split(/[\s"'`<>]+/).filter(Boolean)) {
       if (tok.startsWith('-')) {
-        // -i: 대화형(표준 입력으로 아무 명령이나 받는다), -p: 프롬프트를 정하며 -i를 뜻한다.
-        if (/^-[a-z]*[ip][a-z]*$/.test(tok)) return 'security -i(대화형)';
+        // security의 전역 옵션은 getopt 꼴(-hilqv, -p <프롬프트>)이고 값을 받는 것은 -p뿐이다(-l은 값을 받지 않는다 — man security).
+        // -i: 대화형(표준 입력으로 아무 명령이나 받는다), -p: 프롬프트를 정하며 -i를 뜻한다. 묶어 쓴 것(-qi)과 값을 붙인 것(-p1)도 본다.
+        if (/^-[hlqv]*[ip]/.test(tok)) return 'security -i(대화형)';
         continue;
       }
       if (KEYCHAIN_SUBS.has(tok)) return `security ${tok}`;

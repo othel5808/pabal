@@ -18,7 +18,7 @@ export function todoCmd(db: Db, x: Cli): void {
     const rows = listTodos(db, { status: x.a.flags.all ? 'all' : 'open', due: d as 'today' | 'week' | undefined });
     return x.out(rows, () => {
       x.table(['ID', '기한', '제목', ...(x.a.flags.all ? ['상태'] : []), '적은 이'], rows.map((t) => [t.id, due(t), x.clip(t.title, 50), ...(x.a.flags.all ? [status(t)] : []), by(t)]));
-      if (!x.a.flags.all) console.log(x.dim('끝낸 것·버린 것까지 보려면 --all   추가: iris todo add "<제목>" [--due 2026-12-03 14:30]'));
+      if (!x.a.flags.all) console.log(x.dim('끝낸 것·버린 것까지 보려면 --all   추가: iris todo add "<제목>" [--due "2026-12-03 14:30"]'));
     });
   }
   if (sub === 'add') {

@@ -108,6 +108,8 @@ function watcher(): { logger: Row; dataStarted: () => boolean } {
   return { logger, dataStarted: () => started };
 }
 
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1']);
+
 const SECURE: Record<string, Row> = {
   tls: { secure: true },
   starttls: { secure: false, requireTLS: true },
@@ -124,6 +126,8 @@ export const smtpSender: MailSender = {
     if (!secret) throw new SendError('auth', oauth ? `로그인하지 않았습니다. iris connect login "${conn.name}"` : `이 계정에 비밀값(앱 비밀번호)이 없습니다. iris connect secret "${conn.name}"`);
     if (!conn.username) throw new SendError('auth', `이 계정에 아이디가 없습니다. iris connect set "${conn.name}" --user <아이디>`);
     if (oauth && !store) throw new SendError('other', 'OAuth 계정의 접근 토큰을 받을 곳이 없습니다(내부 오류: 보관소 없이 보냈다).');
+    // IMAP 어댑터(imap.ts imapAdapterFor)와 같게: 시험 중에는 이 컴퓨터 밖의 서버에 접속하지 않는다.
+    if (process.env.IRIS_TEST === '1' && !LOOPBACK.has(String(conn.smtp_host))) throw new SendError('other', `시험(IRIS_TEST=1) 중에는 이 컴퓨터 밖의 서버(${conn.smtp_host})에 접속하지 않습니다.`);
     const w = watcher();
     let tokenErr: { kind: CalendarErrorKind; message: string } | null = null;
     let auth: Row = { user: conn.username, pass: secret };

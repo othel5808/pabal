@@ -15,6 +15,7 @@ import {NumberInput} from '@astryxdesign/core/NumberInput';
 import {Switch} from '@astryxdesign/core/Switch';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
+import {allowedLevels, normalizePerms, type PermLevel} from '../connPerms';
 import {api, go, useData, type Row} from '../api';
 import {Block, FormDialog, Mono, Page, Pick, Time} from '../ui';
 import {AddAccountDialog, ReloginDialog, Steps, type AccountRef} from './AddAccount';
@@ -50,10 +51,6 @@ const PERM_LEVELS = [
   {value: 'approve', label: '승인 후'},
   {value: 'deny', label: '안 함'},
 ];
-/** 승인 없이(자동)로 둘 수 없는 동작: 다른 사람에게 알림이 가는 초대, 일정 지우기, 메일 보내기 · 지우기. */
-const NO_AUTO = new Set(['event_invite', 'event_delete', 'mail_send', 'mail_delete']);
-/** 승인 단계가 없는 동작: 메일 초안 쓰기(보내지 않는다) — 자동 또는 안 함. */
-const NO_APPROVE = new Set(['mail_draft']);
 const APP_PASSWORD_HINT =
   '앱 비밀번호는 서비스의 보안 설정(보통 2단계 인증을 켠 뒤 “앱 비밀번호” 항목)에서 이 용도로 따로 발급받는 비밀번호입니다. 평소 로그인 비밀번호를 넣지 마세요.';
 
@@ -117,7 +114,7 @@ function ConnectionDialog({conn, presets, onClose, onSaved}: {conn: Row | null; 
       <TextInput label="표시 이름" value={name} onChange={setName} isRequired placeholder="예: 네이버 개인, 회사 메일" />
       {!isFake && <TextInput label="아이디" value={username} onChange={setUsername} placeholder="보통 메일 주소 전체" autoComplete="off" />}
       <HStack gap={4} wrap="wrap">
-        <Switch label="메일" value={mail} onChange={setMail} description="메일 읽기 · 보내기는 뒤 단계에서 붙습니다" />
+        <Switch label="메일" value={mail} onChange={setMail} description="받은편지함 읽기(IMAP) · 초안 · 승인 뒤 보내기(SMTP)에 씁니다" />
         <Switch label="캘린더" value={calendar} onChange={setCalendar} />
         {editing && <Switch label="켜 둠" value={enabled} onChange={setEnabled} description="끄면 동기화하지 않습니다" />}
       </HStack>
@@ -224,18 +221,22 @@ function OAuthClientDialog({client, onClose}: {client: Row; onClose: () => void}
   );
 }
 
-function PermissionsDialog({conn, onClose}: {conn: Row; onClose: () => void}) {
-  const [perms, setPerms] = useState<Row>({...conn.permissions});
+function PermissionsDialog({conn, onClose, onSaved}: {conn: Row; onClose: () => void; onSaved: () => void}) {
+  // 예전에 저장된, 지금은 고를 수 없는 값은 서버가 실제로 쓰는 수준으로 보인다(connPerms.ts).
+  const [perms, setPerms] = useState<Row>(() => normalizePerms(conn.permissions, PERM_ACTIONS.map(a => a.key)));
   return (
     <FormDialog
       title={`에이전트 쓰기 권한: ${conn.name}`}
       subtitle="에이전트가 이 계정으로 할 수 있는 쓰기. 자동은 바로, 승인 후는 확인함에서 승인해야 실행됩니다. 읽기(일정 보기)는 늘 됩니다."
       isOpen
       onClose={onClose}
-      onSubmit={() => api('PATCH', `/api/connections/${conn.id}`, {permissions: perms})}>
+      onSubmit={async () => {
+        await api('PATCH', `/api/connections/${conn.id}`, {permissions: Object.fromEntries(Object.entries(perms).filter(([, v]) => v))});
+        onSaved();
+      }}>
       {PERM_ACTIONS.map(a => (
         // 초대 · 일정 지우기는 더 조일 수만 있다(승인 없이 둘 수 없다).
-        <Pick key={a.key} label={a.label} options={PERM_LEVELS.filter(l => !(NO_AUTO.has(a.key) && l.value === 'auto') && !(NO_APPROVE.has(a.key) && l.value === 'approve'))} value={perms[a.key] ?? null} onChange={v => v && setPerms(p => ({...p, [a.key]: v}))} />
+        <Pick key={a.key} label={a.label} options={PERM_LEVELS.filter(l => allowedLevels(a.key).includes(l.value as PermLevel))} value={perms[a.key] ?? null} onChange={v => v && setPerms(p => ({...p, [a.key]: v}))} />
       ))}
       <Button label="기본값으로" variant="ghost" onClick={() => setPerms({event_create: 'auto', event_update: 'auto', event_invite: 'approve', event_delete: 'approve', mail_draft: 'auto', mail_send: 'approve', mail_delete: 'approve'})} />
     </FormDialog>
@@ -492,11 +493,11 @@ export function ConnectionsPage() {
           }}
         />
       )}
-      {permsFor && <PermissionsDialog key={permsFor.id} conn={permsFor} onClose={() => setPermsFor(null)} />}
+      {permsFor && <PermissionsDialog key={permsFor.id} conn={permsFor} onClose={() => setPermsFor(null)} onSaved={conns.reload} />}
       {remove && (
         <FormDialog
           title={`연결 계정 “${remove.name}” 지우기`}
-          subtitle="이 계정과 키체인의 비밀값, 이 계정에서 가져온 캘린더 · 일정 사본을 지웁니다. 서버에 있는 일정 자체는 건드리지 않습니다."
+          subtitle="이 계정과 키체인의 비밀값, 이 계정에서 가져온 캘린더 · 일정 · 메일 사본과 이 계정의 메일 초안을 지웁니다. 서버에 있는 일정 · 메일 자체는 건드리지 않습니다."
           isOpen
           onClose={() => setRemove(null)}
           submitLabel="지우기"
@@ -504,6 +505,9 @@ export function ConnectionsPage() {
           onSubmit={async () => {
             await api('DELETE', `/api/connections/${remove.id}`);
             setNotice(null);
+            // 지운 계정의 접속 시험 결과(캘린더 · 메일)도 치운다.
+            const gone = remove.id;
+            setTests(t => Object.fromEntries(Object.entries(t).filter(([k]) => k !== gone && k !== `${gone}:mail`)));
             conns.reload();
           }}>
           <Text>

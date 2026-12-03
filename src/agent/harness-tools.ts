@@ -2,6 +2,7 @@
 // 도구는 얇다. 실제 동작은 루프가 넣어 주는 hooks(세션·DB를 아는 쪽)에 있다.
 import type { Row } from '../core/db.ts';
 import { capResult, classifyCommand, commandGuard, shellBlocked, type Tool } from './tools.ts';
+import { DRAFT_RESULT_MAX } from '../connect/agent-mail.ts';
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 
@@ -184,7 +185,7 @@ const emailDraft: Tool = {
   },
   async run(input, ctx) {
     if (!ctx.hooks.emailDraft) throw new Error('이 세션에서는 메일 초안을 쓸 수 없습니다.');
-    return capResult(await ctx.hooks.emailDraft(input), 14_000);
+    return capResult(await ctx.hooks.emailDraft(input), DRAFT_RESULT_MAX);
   },
 };
 

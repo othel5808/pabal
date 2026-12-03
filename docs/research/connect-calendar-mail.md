@@ -32,10 +32,11 @@
 
 **엔드포인트**
 - 인가: `https://accounts.google.com/o/oauth2/v2/auth`
-  - 매개변수: `response_type=code`, `redirect_uri`, `scope`, `code_challenge`, `code_challenge_method`, `state`
+  - 매개변수: `client_id`, `response_type=code`, `redirect_uri`, `scope`, `code_challenge`, `code_challenge_method`, `state`
 - 코드 교환: `POST https://oauth2.googleapis.com/token`
   - 매개변수: `client_id`, `client_secret`(선택), `code`, `code_verifier`, `grant_type=authorization_code`, `redirect_uri`
-- 갱신: 같은 주소에 `grant_type=refresh_token`, `refresh_token`
+- 갱신: 같은 주소에 `client_id`, `client_secret`(선택), `grant_type=refresh_token`, `refresh_token`
+  - (2026-12-03 보탬) `client_secret`이 데스크톱 앱 클라이언트에서 실제로 꼭 필요한지는 이 문서에서 확인하지 못했다. 구현(src/connect/oauth.ts)은 secret을 선택으로 두고, 있으면 코드 교환 · 갱신에 함께 보낸다. 실제 Google로는 확인하지 않았다.
 - 폐기: `POST https://oauth2.googleapis.com/revoke`
 
 출처: https://developers.google.com/identity/protocols/oauth2/native-app
@@ -68,6 +69,7 @@
   - 동의는 7일 뒤 만료되고, 오프라인 갱신 토큰도 함께 만료된다.
   - 그래서 Iris에 쓰면 **매주 다시 로그인해야 한다.**
 - External + In production(미심사): 민감 · 제한 범위를 쓰면 "확인되지 않은 앱" 화면이 뜬다. 사용자는 누적 100명까지다. https://support.google.com/cloud/answer/15549945
+  - (2026-12-03 보탬) 7일 만료는 위 출처에서 테스트 상태(Testing)의 조건으로만 적혀 있다. 미심사 운영 상태에도 7일 만료가 걸리는지는 출처에 없어 확인하지 못했다(미확인).
 - 심사 면제: 혼자 쓰는 앱은 Personal로 만들 수 있다. 100명 미만, 개발 · 테스트용, Internal 전용도 면제다. https://support.google.com/cloud/answer/13464323 , https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification
 - 심사를 받는다면:
   - restricted 범위 데이터를 서버에 저장 · 전송하면 보안 평가가 필요하고 매년 다시 받는다. 몇 주가 걸린다. https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification
@@ -77,7 +79,7 @@
 **Workspace(회사) 계정이면**
 - 관리자가 Gmail · Calendar 같은 서비스를 "Restricted"로 두면 신뢰하지 않은 앱은 막힌다. 이미 받은 토큰도 폐기된다. https://knowledge.workspace.google.com/admin/apps/control-which-apps-access-google-workspace-data (support.google.com/a/answer/7281227에서 넘어감)
 - 이 페이지의 고위험 Gmail 범위 목록에 gmail.readonly · compose · send · modify가 모두 들어 있다. 같은 출처.
-- Personal 유형은 만든 계정 하나만 쓸 수 있다. 개인 gmail.com 계정의 프로젝트로 회사 계정을 연결할 수는 없다. 회사 계정은 External(테스트 또는 미심사 운영)이나 회사 조직의 Internal 앱이 필요하다. 이 결론은 위 사용자 유형 정의에서 추론했다.
+- Personal 유형은 만든 계정 하나만 쓸 수 있다. 개인 Gmail 계정이 둘 이상이어도 Personal 프로젝트 하나를 함께 쓸 수 없다(계정마다 자기 프로젝트가 필요하다). 개인 gmail.com 계정의 프로젝트로 회사 계정을 연결할 수는 없다. 회사 계정은 External(테스트 또는 미심사 운영)이나 회사 조직의 Internal 앱이 필요하다. 이 결론은 위 사용자 유형 정의에서 추론했다.
 
 ### 1.2 캘린더 (Calendar API v3)
 
@@ -182,6 +184,8 @@
 
 ### 1.4 최소 권한 범위 (Google)
 
+표의 범위는 접두사를 뗀 이름이다. 실제로 요청할 때는 `https://www.googleapis.com/auth/`를 앞에 붙인다(예: `https://www.googleapis.com/auth/calendar.events.owned`).
+
 Gmail 분류의 출처는 https://developers.google.com/workspace/gmail/api/auth/scopes 다. Calendar 범위 설명의 출처는 https://developers.google.com/workspace/calendar/api/auth 다. 메서드별 허용 범위의 출처는 각 레퍼런스 페이지다.
 
 | 필요 | 범위 | 분류 · 비고 |
@@ -260,6 +264,7 @@ Gmail 분류의 출처는 https://developers.google.com/workspace/gmail/api/auth
   - **참석자가 있으면 초대가 자동으로 나간다.** 이것은 "can't be configured"다.
   - Iris 정책상 참석자가 있는 일정은 반드시 승인 뒤에만 만든다. Google처럼 `sendUpdates=none` 같은 도피구가 없다.
 - 읽기 최소 권한: Calendars.Read. https://learn.microsoft.com/en-us/graph/api/event-delta
+- (2026-12-03 보탬, 기억 · 미확인 — 10단계 전에 문서로 확인한다) 고치기: `PATCH /me/events/{id}`. 캘린더별 증분: `GET /me/calendars/{id}/calendarView/delta?startDateTime=...&endDateTime=...`(여러 캘린더를 따로 추적할 때).
 - 범위를 "내 일정"으로만 좁히는 권한은 없다. Calendars.ReadWrite는 사용자 캘린더 전체에 쓴다. https://learn.microsoft.com/en-us/graph/permissions-reference
 
 ### 2.3 메일
@@ -268,6 +273,7 @@ Gmail 분류의 출처는 https://developers.google.com/workspace/gmail/api/auth
   - 지우거나 다른 폴더로 옮긴 메일은 `@removed`로 온다. https://learn.microsoft.com/en-us/graph/api/message-delta
   - 최소 권한은 Mail.ReadBasic이다. 본문이 필요하면 Mail.Read다. https://learn.microsoft.com/en-us/graph/api/message-delta , https://learn.microsoft.com/en-us/graph/permissions-reference
 - 초안: `POST /me/messages`(Mail.ReadWrite). 초안함에 저장된다. https://learn.microsoft.com/en-us/graph/api/user-post-messages
+- (2026-12-03 보탬, 기억 · 미확인 — 10단계 전에 문서로 확인한다) 메일 폴더 목록: `GET /me/mailFolders`(증분할 폴더 ID를 얻는다). 초안 고치기: `PATCH /me/messages/{id}`.
 - 초안 보내기: `POST /me/messages/{id}/send`(Mail.Send). 202를 받고 보낸편지함에 저장된다. https://learn.microsoft.com/en-us/graph/api/message-send
 - 바로 보내기: `POST /me/sendMail`(Mail.Send). https://learn.microsoft.com/en-us/graph/api/user-sendmail
   - 202는 처리 완료가 아니다.

@@ -28,7 +28,7 @@ import { DEFAULT_PERMISSIONS, PERM_ACTION_KO, type PermAction, type PermLevel, t
 import { defaultSecretStore, type SecretStore } from './secrets.ts';
 import type { AdapterFactory } from './adapter.ts';
 import { connRow, eventLockFacts, listCalendars, listOccurrences, parseRange, resolveCalendar, syncConnection } from './calendar.ts';
-import { cleanAttendees, createCalendarEvent, deleteCalendarEvent, planEventTime, previewEventInput, updateCalendarEvent, type EventEdit, type EventInput } from './calendar-write.ts';
+import { cleanAttendees, organizerOf, createCalendarEvent, deleteCalendarEvent, planEventTime, previewEventInput, updateCalendarEvent, type EventEdit, type EventInput } from './calendar-write.ts';
 import { parseIcs, validZone, type Attendee, type IcsTime } from './ical.ts';
 import { addDays, toMs } from './recur.ts';
 
@@ -448,6 +448,8 @@ async function planWrite(ctx: WriteCtx, a: Row): Promise<{ plan: Plan; facts: Wr
     const input: Row = { title: a.title, start: a.start, end: a.end ?? null, all_day: Boolean(a.all_day), tz: a.tz ?? null, location: a.location ?? null, description: a.description ?? null, attendees: a.attendees ?? null };
     const pv = previewEventInput(input as EventInput);
     const notify = pv.attendees.map((x) => x.email!).filter(Boolean);
+    // 초대를 보내려면 계정 아이디(이메일)가 주최자로 적혀야 한다. 승인을 묻기 전에 본다(승인한 뒤 실패하지 않게).
+    if (notify.length) organizerOf(conn);
     const after = [`제목 ${pv.title}`, `때 ${fmtTimeOf(pv.start, pv.all_day)} ~ ${fmtTimeOf(pv.end, pv.all_day)}${pv.all_day ? ' (종일, 끝은 그날 제외)' : ''}`, pv.location ? `장소 ${pv.location}` : '', pv.description ? `설명 ${val(pv.description)}` : '', notify.length ? `참석자 ${pv.attendees.map(attendeeText).join(', ')}` : ''].filter(Boolean).join(' · ');
     return {
       plan: { op, connection_id: conn.id, calendar_id: cal.id, event_id: null, account: conn.name, calendar: cal.name, input, base_etag: null, title: pv.title, diff: ['전: (없음)', `후: ${after}`], notify, notify_kind: notify.length ? '초대가 나감' : null, attendees: notify.length > 0, reason: '' },
@@ -486,6 +488,8 @@ async function planWrite(ctx: WriteCtx, a: Row): Promise<{ plan: Plan; facts: Wr
   let after: Attendee[] = prevAtt;
   if (edit.attendees !== undefined) {
     after = cleanAttendees(edit.attendees, prevAtt);
+    // 주최자가 없는 일정에 참석자를 넣으면 계정 아이디를 주최자로 적는다(calendar-write.ts) — 이메일이 아니면 승인 전에 거절.
+    if (after.length && !r.organizer) organizerOf(conn);
     diff.push(`- 참석자: ${prevAtt.length ? prevAtt.map(attendeeText).join(', ') : '(없음)'} → ${after.length ? after.map((x) => `<${x.email}>`).join(', ') : '(없음)'}`);
   }
   const notify = [...new Set([...prevEmails, ...after.map((x) => x.email!).filter(Boolean)])];
@@ -700,11 +704,23 @@ export function applyCalendarWriteEffect(db: Db, item: Row, choice: string, note
 }
 
 let kicking = false;
+/** 실행 중에 또 승인이 들어왔다 — 끝나면 한 번 더 돈다(다음 주기까지 밀리지 않게). */
+let again = false;
 function kick(db: Db): void {
   setImmediate(() => {
-    if (kicking) return;
+    if (kicking) {
+      again = true;
+      return;
+    }
     kicking = true;
-    runApprovedCalendarWrites(db).catch(() => 0).finally(() => { kicking = false; });
+    const loop = (): void => {
+      again = false;
+      runApprovedCalendarWrites(db).catch(() => 0).finally(() => {
+        if (again) loop();
+        else kicking = false;
+      });
+    };
+    loop();
   });
 }
 

@@ -209,7 +209,8 @@ test('알림: 완료·확인 필요를 프로젝트 웹훅으로 보내고, 전�
     await s.call('POST', '/api/tasks', { project: 'demo', title: '실패할 알림', body: fake({ work: [{ write: { 'b.txt': '1' } }] }) });
     await s.w.engine.drain();
     const events = async () => (await s.call('GET', '/api/events?limit=50')).json as any[];
-    await waitFor(async () => (await events()).some((e: any) => e.type === 'notify.failed'));
+    // 첫 웹훅은 서버가 받은 뒤(got.push) 응답을 받아야 notify.sent가 기록된다 — 둘 다 기록될 때까지 기다린다.
+    await waitFor(async () => { const ev = await events(); return ev.some((e: any) => e.type === 'notify.failed') && ev.some((e: any) => e.type === 'notify.sent'); });
     const ev = await events();
     assert.ok(ev.some((e: any) => e.type === 'notify.sent'));
     const failed = ev.find((e: any) => e.type === 'notify.failed');
