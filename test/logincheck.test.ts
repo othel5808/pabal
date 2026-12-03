@@ -583,3 +583,22 @@ test('실제 CLI 점검: 확인 명령이 실패하며 비밀값을 출력해도
     }
   }
 });
+
+test('실제 CLI 점검: 점검용 worktree를 만들 때 저장소의 git 훅(post-checkout 등)을 실행하지 않는다', async () => {
+  const { w, bin } = setup(fakeClaude('Claude Code-credentials'));
+  try {
+    const marker = join(tmp('hook-marker'), 'ran');
+    const hooks = join(w.repo, '.git', 'hooks');
+    for (const h of ['post-checkout', 'reference-transaction', 'post-index-change']) script(hooks, h, `echo "${h}" >> "${marker}"`);
+    // core.hooksPath로 다른 폴더를 가리키는 저장소도 같게.
+    const alt = tmp('alt-hooks');
+    script(alt, 'post-checkout', `echo alt >> "${marker}"`);
+    const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000 }));
+    assert.equal(res.find((x) => x.account.name === 'cl')!.verdict, 'ok', JSON.stringify(res));
+    execFileSync('git', ['-C', w.repo, 'config', 'core.hooksPath', alt]);
+    await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000 }));
+    assert.equal(existsSync(marker), false, `훅이 실행됨: ${existsSync(marker) ? readFileSync(marker, 'utf8') : ''}`);
+  } finally {
+    w.cleanup();
+  }
+});

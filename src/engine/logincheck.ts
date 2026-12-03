@@ -202,6 +202,9 @@ function messageOf(c: Omit<LoginCheck, 'message'>): string {
   }
 }
 
+/** 점검용 git 호출에 붙이는 설정: 훅 · fsmonitor 명령을 돌리지 않는다. */
+export const NO_SIDE_EFFECTS_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
+
 /** 프로젝트 점검을 돌릴 작업 폴더. 실제 작업과 같은 곳이어야 디렉터리에 따른 설정 · 숨김 규칙이 같게 걸린다. */
 export interface Workdir {
   cwd: string | null;
@@ -221,7 +224,18 @@ export async function prepareWorkdir(home: string, project: Row, timeoutMs: numb
   const none = async () => {};
   if (project.kind !== 'git') return { cwd: String(project.path), cleanup: none };
   const path = join(home, 'worktrees', `login-check-${randomBytes(4).toString('hex')}`);
-  const git = (args: string[], ms = timeoutMs) => exec({ cmd: 'git', args: ['-C', String(project.path), ...args], cwd: String(project.path), stdin: '', timeoutMs: ms, keep: 4_000 });
+  // 점검은 사용자 승인 없이(서버 시작 · doctor --live) 돈다. 저장소의 git 훅(post-checkout · reference-transaction 등)이나
+  // fsmonitor 명령 · LFS 내려받기가 외부 동작을 하지 않도록 이 점검의 모든 git 호출에서 끈다(core.hooksPath를 빈 곳으로).
+  const git = (args: string[], ms = timeoutMs) =>
+    exec({
+      cmd: 'git',
+      args: ['-C', String(project.path), ...NO_SIDE_EFFECTS_GIT, ...args],
+      cwd: String(project.path),
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1' },
+      stdin: '',
+      timeoutMs: ms,
+      keep: 4_000,
+    });
   // 정리는 이 점검이 만든 worktree 하나만 지운다. 저장소 전체에 `git worktree prune`을 돌리면
   // 지금 보이지 않는(외장 디스크 · 옮긴 폴더 등) 다른 worktree의 관리 정보까지 지워지므로 쓰지 않는다.
   const cleanup = async () => {
@@ -392,7 +406,7 @@ export async function startupLoginCheck(db: Db, opts: { timeoutMs?: number; log?
   try {
     res = await checkLogins(db, { timeoutMs: opts.timeoutMs ?? 8_000 });
   } catch (e) {
-    log(`로그인 점검: 실패 — ${(e as Error).message}`);
+    log(`로그인 점검: 실패 — ${redact((e as Error).message)}`);
     return [];
   }
   for (const c of res) {
