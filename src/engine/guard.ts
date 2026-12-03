@@ -2,6 +2,7 @@
 // 앱 수준 경계다: 실수를 막는 장치이지, 악의적 우회를 막는 OS 격리가 아니다.
 import { chmodSync, existsSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
+import { exec } from './exec.ts';
 import { remotes } from './git.ts';
 
 const GH_BLOCKED = ['pr create', 'pr merge', 'pr close', 'pr reopen', 'pr review', 'pr comment', 'repo create', 'repo delete', 'repo fork', 'repo edit', 'release create', 'release delete', 'release upload', 'issue create', 'issue close', 'issue comment', 'gist create', 'workflow run', 'api'];
@@ -92,6 +93,24 @@ ${realSecurity ? `exec "${realSecurity}" "$@"` : 'echo "security: not installed"
 }
 
 export function workerEnv(home: string, repo: string | null, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  return workerEnvFor(home, repo ? remotes(repo) : [], extra);
+}
+
+/**
+ * workerEnv와 같되, 원격 목록을 제한 시간이 있는 비동기 git 호출로 읽는다(이벤트 루프를 막지 않는다).
+ * 서버 시작 점검처럼 서버가 응답하는 동안 도는 곳에서 쓴다. 시간을 넘기거나 실패하면 원격이 없는 저장소처럼(origin만) 막는다.
+ */
+export async function workerEnvAsync(home: string, repo: string | null, timeoutMs: number, extra: Record<string, string> = {}): Promise<NodeJS.ProcessEnv> {
+  let names: string[] = [];
+  if (repo) {
+    const r = await exec({ cmd: 'git', args: ['-C', repo, 'remote'], cwd: repo, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, stdin: '', timeoutMs, keep: 64_000 });
+    if (r.code === 0 && !r.timedOut) names = r.output.split('\n').map((l) => l.trim()).filter(Boolean);
+  }
+  return workerEnvFor(home, names, extra);
+}
+
+/** 원격 이름 목록이 주어졌을 때의 작업자 환경. */
+export function workerEnvFor(home: string, remoteNames: string[], extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (k.startsWith('IRIS_') || k.startsWith('GIT_CONFIG_')) continue;
@@ -100,8 +119,7 @@ export function workerEnv(home: string, repo: string | null, extra: Record<strin
   env.PATH = `${join(home, 'shims')}${delimiter}${process.env.PATH ?? ''}`;
   env.GIT_TERMINAL_PROMPT = '0';
   // 모든 원격의 push URL을 쓸 수 없는 값으로 덮는다. 저장소 설정 파일은 건드리지 않는다.
-  const names = repo ? remotes(repo) : [];
-  const keys = names.length ? names : ['origin'];
+  const keys = remoteNames.length ? remoteNames : ['origin'];
   env.GIT_CONFIG_COUNT = String(keys.length);
   keys.forEach((name, i) => {
     env[`GIT_CONFIG_KEY_${i}`] = `remote.${name}.pushurl`;

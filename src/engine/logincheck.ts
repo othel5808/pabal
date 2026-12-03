@@ -13,7 +13,7 @@ import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import type { Db, Row } from '../core/db.ts';
 import { addInbox } from '../core/tasks.ts';
 import { exec } from './exec.ts';
-import { ensureShims, workerEnv } from './guard.ts';
+import { ensureShims, workerEnv, workerEnvAsync, workerEnvFor } from './guard.ts';
 import { sandboxAvailable, writeProfile } from './sandbox.ts';
 import { classifyFailure } from './runners/types.ts';
 
@@ -175,6 +175,8 @@ export interface Workdir {
   cwd: string | null;
   /** 작업 폴더를 마련하지 못한 까닭(그러면 그 프로젝트의 점검은 확인 실패로 둔다). */
   error?: string;
+  /** 그 프로젝트의 작업자 환경(workerEnv). 원격 목록을 제한 시간이 있는 비동기 git 호출로 읽어 만든다(이벤트 루프를 막지 않게). */
+  env?: NodeJS.ProcessEnv;
   cleanup: () => Promise<void>;
 }
 
@@ -258,7 +260,7 @@ export async function checkAccount(db: Db, account: Row, projects: Row[], opts: 
     const projectProbe = (p: Row, probe: (path: string | undefined, cwd: string, env: NodeJS.ProcessEnv) => Promise<ProbeResult>): Promise<ProbeResult> => {
       const wd = dirs.get(String(p.id));
       if (!wd?.cwd) return Promise.resolve({ state: 'error', detail: wd?.error ?? '작업 폴더를 마련하지 못함' });
-      const env = workerEnv(db.home, p.kind === 'git' ? String(p.path) : null);
+      const env = wd.env ?? workerEnvFor(db.home, []);
       if (!isSandboxed(p)) return probe(undefined, wd.cwd, env);
       let path: string;
       try {
@@ -302,7 +304,11 @@ export async function checkAccount(db: Db, account: Row, projects: Row[], opts: 
 }
 
 async function prepareWorkdirs(home: string, projects: Row[], timeoutMs: number): Promise<Map<string, Workdir>> {
-  const list = await Promise.all(projects.map((p) => prepareWorkdir(home, p, timeoutMs)));
+  // 엔진은 workerEnv(동기 git)로 만들지만, 점검은 서버가 응답하는 동안 돌므로 제한 시간이 있는 비동기 판으로 만든다.
+  const list = await Promise.all(projects.map(async (p) => {
+    const [wd, env] = await Promise.all([prepareWorkdir(home, p, timeoutMs), workerEnvAsync(home, p.kind === 'git' ? String(p.path) : null, timeoutMs)]);
+    return { ...wd, env };
+  }));
   return new Map(projects.map((p, i) => [String(p.id), list[i]!]));
 }
 

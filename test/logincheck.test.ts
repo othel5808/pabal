@@ -414,3 +414,36 @@ test('worktree 관리 정보 정리: gitdir이 이 worktree를 가리키는 것�
     w.cleanup();
   }
 });
+
+test('서버 시작 점검: 프로젝트별 workerEnv를 만들 때 git이 멈춰도 이벤트 루프를 막지 않고 제한 시간 안에 끝난다', async () => {
+  const w = world({}, { 'README.md': 'hello\n' });
+  const bin = tmp('bin');
+  script(bin, 'security', FAKE_SECURITY);
+  script(bin, 'claude', fakeClaude('Claude Code-credentials'));
+  // 가짜 git: 원격 목록(`git … remote`)을 물으면 멈춘다. 나머지는 진짜 git으로 넘긴다.
+  const realGit = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  script(bin, 'git', `for a; do last="$a"; done
+if [ "$last" = remote ]; then sleep 6; fi
+exec "${realGit}" "$@"`);
+  let maxGap = 0;
+  let prev = Date.now();
+  const timer = setInterval(() => {
+    const now = Date.now();
+    maxGap = Math.max(maxGap, now - prev);
+    prev = now;
+  }, 20);
+  try {
+    addAccount(w.db, { name: 'cl', runner: 'claude', config_dir: tmp('claude-cfg') }, 'test');
+    const t0 = Date.now();
+    const res = await withPath(bin, () => startupLoginCheck(w.db, { timeoutMs: 1_500 }));
+    const took = Date.now() - t0;
+    assert.ok(took < 5_000, `제한 시간 안에 끝난다(${took}ms)`);
+    assert.ok(maxGap < 1_000, `이벤트 루프가 막히지 않는다(가장 긴 틈 ${maxGap}ms)`);
+    const r = res.find((x) => x.account.name === 'cl')!;
+    assert.equal(r.inside.state, 'ok', JSON.stringify(r));
+    assert.equal(r.projects.length, 1, JSON.stringify(r));
+  } finally {
+    clearInterval(timer);
+    w.cleanup();
+  }
+});
