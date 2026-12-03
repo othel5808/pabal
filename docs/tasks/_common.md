@@ -1,5 +1,6 @@
 
 ## 이 환경의 규칙 (모든 단계 공통)
+- `docs/working-rules.md`의 "작업자" 기준(W-01 ~ W-05)을 지킨다. 검토 지적이 지시서의 다른 요구와 부딪히면 장치를 더해 맞추지 말고 보고 맨 앞에 적는다.
 - 이 단계는 앞 단계들이 반영된 브랜치 위에서 시작한다. **앞 단계가 만든 코드를 먼저 읽고 그 위에 만든다.** 이 지시서의 이름 · 구조가 실제 코드와 다르면 코드를 따르고, 다르게 한 것을 보고에 적는다. 필요한 앞 단계의 결과가 없으면(예: 테이블이나 모듈이 없다) 지어내어 메우지 말고 멈추고 보고한다.
 - 작업 폴더에는 의존 패키지 폴더가 없다. 먼저 `ln -sfn /Users/othels/github/iris/node_modules node_modules && ln -sfn /Users/othels/github/iris/web/node_modules web/node_modules`를 한다(커밋되지 않는다). 그 폴더 안을 고치거나 `npm install`로 바꾸지 않는다(다른 작업과 같이 쓴다).
 - npm 패키지는 지시서가 이름과 버전을 적은 것만 쓴다. 그 패키지들은 이미 위 폴더에 깔려 있다. `package.json`과 `package-lock.json`에는 `npm install --package-lock-only --save-exact <이름>@<버전>`으로만 더한다. 다른 패키지를 더하지 않는다.
