@@ -297,6 +297,13 @@ export interface TokenSource {
  * Iris 프로세스가 같은 DB를 보므로, 한 프로세스의 로그아웃을 다른 프로세스의 갱신 · 메모리의 접근 토큰이 알아챈다.
  * 갱신 요청은 보낼 때의 세대를 쥐고, 답을 받았을 때 세대가 바뀌었으면 그 답(회전된 갱신 토큰 · 접근 토큰)을 쓰지도 저장하지도 않는다.
  * 메모리의 접근 토큰도 받았을 때의 세대와 지금 세대가 다르면 버린다.
+ *
+ * 프로세스 사이의 순서는 DB의 쓰기 잠금(db.tx = BEGIN IMMEDIATE — 같은 DB 파일을 여는 모든 프로세스가 함께 쓰는 잠금)으로 맞춘다.
+ * 세대와 보관소를 함께 읽거나 바꾸는 네 곳은 모두 이 잠금 안에서만 한다(보관소는 DB 밖이라 잠금이 없으므로 이 잠금이 그 자리를 맡는다):
+ *  ① 로그아웃 · 로그인 방식 바꿈 · 계정 지움: 세대 올림 + 보관소 지움
+ *  ② 갱신 시작: 세대 + 갱신 토큰 읽기 — ①의 한가운데(세대는 새것, 갱신 토큰은 아직 예전 것)를 읽지 못한다
+ *  ③ 갱신 끝: 세대 · 보관소 확인 + 회전된 갱신 토큰 넣기 + 접근 토큰 받아들임
+ *  ④ 로그인 저장: 로그인을 시작할 때의 세대와 같은지 확인 + 갱신 토큰 넣기 + 세대 올림 — 다른 프로세스의 로그아웃 뒤에 끝난 교환은 저장하지 않는다
  */
 const GEN_ALL = 'oauth_gen:*';
 const genKey = (connId: string) => `oauth_gen:${connId}`;
@@ -337,9 +344,8 @@ function freshToken(db: Db, connId: string): string | null {
 async function refreshNow(db: Db, store: SecretStore, conn: Row): Promise<string> {
   const p = providerOf(conn);
   if (!p) throw new CalendarError('other', 'OAuth 로그인은 지금 Google(미리 설정 gmail) 계정만 됩니다.');
-  // 세대는 보관소를 읽기 전에 쥔다: 그 뒤의 로그아웃 · 새 로그인은 모두 세대를 바꾼다.
-  const gen = genOf(db, conn.id);
-  const rt = store.get(conn.id);
+  // ② 세대와 갱신 토큰을 한 잠금 안에서 함께 읽는다: 다른 프로세스의 로그아웃(①)이 세대만 올리고 아직 보관소를 지우지 않은 순간을 읽지 않게.
+  const { gen, rt } = db.tx(() => ({ gen: genOf(db, conn.id), rt: store.get(conn.id) }));
   if (!rt) throw new CalendarError('auth', `로그인하지 않았습니다(갱신 토큰 없음): iris connect login "${conn.name}"`);
   const client = clientOf(db, store, p);
   if (!client) throw new CalendarError('other', noClient(p));
@@ -352,36 +358,25 @@ async function refreshNow(db: Db, store: SecretStore, conn: Row): Promise<string
     if (e instanceof CalendarError && e.kind === 'auth') throw new CalendarError('auth', `토큰 갱신이 거절됐습니다(폐기됐거나 만료됨). 다시 로그인하세요: iris connect login "${conn.name}" — ${e.message}`);
     throw e;
   }
-  const rotated = r.refresh_token && r.refresh_token !== rt ? r.refresh_token : null;
-  /** 그사이 (이 프로세스든 다른 프로세스든) 로그아웃했거나 새로 로그인했다 → 이 답은 버린다. */
-  const discard = (wrote: boolean): string => {
+  const rotated = r.refresh_token && r.refresh_token !== rt && !refreshProblem(r.refresh_token) ? r.refresh_token : null;
+  // ③ 확인과 넣기를 한 잠금 안에서: 그 사이에 다른 프로세스가 로그아웃(세대 올림 + 지움)하거나 새로 로그인할 수 없다.
+  return db.tx(() => {
     const current = store.get(conn.id);
-    // 이 답의 회전된 갱신 토큰을 넣어 버렸으면 되돌린다(그 뒤 다른 프로세스가 넣은 값은 건드리지 않는다).
-    if (wrote && current === rotated) store.delete(conn.id);
-    // 회전된 갱신 토큰은 폐기 요청한다 — 단, 새 로그인의 토큰이 보관소에 있으면 하지 않는다(같은 승인을 함께 폐기할 수 있다).
-    const loggedOut = !current || (wrote && current === rotated);
-    if (rotated && loggedOut) void revokeToken(p, rotated);
-    const c = freshToken(db, conn.id);
-    if (c) return c;
-    if (loggedOut) throw new CalendarError('auth', `로그아웃해 로그인 정보가 없습니다. 다시 로그인하세요: iris connect login "${conn.name}"`);
-    throw new CalendarError('transient', '그사이 로그인 정보가 바뀌어 이 요청을 그만뒀습니다. 다시 하면 됩니다.');
-  };
-  if (genOf(db, conn.id) !== gen) return discard(false);
-  // 공급자가 새 갱신 토큰을 주면(회전) 바꿔 둔다 — 보관소가 아직 보낸 갱신 토큰을 들고 있을 때만(다른 프로세스가 이미 바꿨으면 그것을 둔다).
-  // 넣지 못하면 예전 것을 그대로 두고 접근 토큰만 쓴다.
-  let wrote = false;
-  if (rotated && !refreshProblem(rotated)) {
-    const current = store.get(conn.id);
-    if (!current) return discard(false);
-    if (current === rt) {
-      store.set(conn.id, rotated);
-      wrote = true;
+    if (genOf(db, conn.id) !== gen || !current) {
+      // 그사이 (이 프로세스든 다른 프로세스든) 로그아웃했거나 새로 로그인했다 → 이 답(접근 토큰 · 회전된 갱신 토큰)은 쓰지도 저장하지도 않는다.
+      // 회전된 갱신 토큰은 폐기 요청한다 — 단, 새 로그인의 토큰이 보관소에 있으면 하지 않는다(같은 승인을 함께 폐기할 수 있다).
+      if (rotated && !current) void revokeToken(p, rotated);
+      const c = freshToken(db, conn.id);
+      if (c) return c;
+      if (!current) throw new CalendarError('auth', `로그아웃해 로그인 정보가 없습니다. 다시 로그인하세요: iris connect login "${conn.name}"`);
+      throw new CalendarError('transient', '그사이 로그인 정보가 바뀌어 이 요청을 그만뒀습니다. 다시 하면 됩니다.');
     }
-  }
-  // 넣은 뒤 세대를 다시 본다: 검사와 넣기 사이에 다른 프로세스가 로그아웃했으면(세대를 올리고 지운 뒤) 넣은 것을 되돌린다.
-  if (genOf(db, conn.id) !== gen) return discard(wrote);
-  cache.set(conn.id, { token: r.access_token, expiresAt: Date.now() + r.expires_in * 1000, gen });
-  return r.access_token;
+    // 공급자가 새 갱신 토큰을 주면(회전) 바꿔 둔다 — 보관소가 아직 보낸 갱신 토큰을 들고 있을 때만(다른 프로세스가 이미 바꿨으면 그것을 둔다).
+    // 넣지 못하는 모양이면(refreshProblem) 예전 것을 그대로 두고 접근 토큰만 쓴다.
+    if (rotated && current === rt) store.set(conn.id, rotated);
+    cache.set(conn.id, { token: r.access_token, expiresAt: Date.now() + r.expires_in * 1000, gen });
+    return r.access_token;
+  });
 }
 
 /** 연결 계정의 접근 토큰 공급. 같은 계정의 갱신은 동시에 하나만 간다. */
@@ -440,6 +435,8 @@ interface Pending {
   connectionId: string;
   connectionName: string;
   provider: OAuthProvider;
+  /** 로그인을 시작할 때의 세대. 저장할 때 다르면(그사이 어느 프로세스에서든 로그아웃 · 방식 바꿈 · 다른 로그인 저장) 저장하지 않는다. */
+  gen: string;
   state: string;
   verifier: string;
   redirectUri: string;
@@ -562,7 +559,7 @@ export async function startLogin(db: Db, store: SecretStore, ref: string, actor:
   const scopes = oauthScopes(conn);
   const id = `ol_${randomBytes(9).toString('hex')}`;
   const p: Pending = {
-    id, db, store, actor, connectionId: conn.id, connectionName: conn.name, provider, state, verifier, redirectUri: '', authUrl: '', scopes,
+    id, db, store, actor, connectionId: conn.id, connectionName: conn.name, provider, gen: genOf(db, conn.id), state, verifier, redirectUri: '', authUrl: '', scopes,
     expiresAt: now() + timeoutMs, status: 'waiting', error: null, accountEmail: null, expectedEmail: String(conn.username ?? '').trim().toLowerCase() || null,
     server: null, timer: null, held: null, waiters: [],
   };
@@ -709,37 +706,47 @@ function save(p: Pending): void {
   const db = p.db;
   // 끝난(그만둔 · 로그아웃한) 로그인은 저장하지 않는다.
   if (p.status !== 'exchanging' && p.status !== 'confirm') throw new IrisError('oauth_finished', `이미 끝난 로그인입니다(${LOGIN_STATUS_KO[p.status]}).`, 409);
-  let conn: Row | undefined;
-  try {
-    conn = connOf(db, p.connectionId);
-  } catch {
-    conn = undefined;
+  // ④ 확인 · 넣기 · 세대 올림 · 상태 바꿈을 한 잠금 안에서(다른 프로세스의 로그아웃 · 방식 바꿈과 겹치지 않게).
+  const out = db.tx((): { ok: true; conn: Row; fill: string | null; before: string } | { ok: false; why: string; code: number; revoke: boolean } => {
+    let conn: Row | undefined;
+    try {
+      conn = connOf(db, p.connectionId);
+    } catch {
+      conn = undefined;
+    }
+    // 로그인하는 사이 계정을 지웠거나 로그인 방식(앱 비밀번호)을 바꿨다 → 저장하지 않는다(보관소의 앱 비밀번호를 덮지 않게).
+    if (!conn || conn.auth !== 'oauth' || providerOf(conn) !== p.provider) {
+      return { ok: false, code: 409, revoke: true, why: conn ? '로그인하는 사이 이 계정의 로그인 방식이 OAuth가 아니게 바뀌어 받은 토큰을 저장하지 않았습니다.' : '로그인하는 사이 이 연결 계정이 지워졌습니다.' };
+    }
+    // 로그인하는 사이 (다른 프로세스에서도) 로그아웃했거나, 다른 로그인이 먼저 저장됐거나, 클라이언트를 바꿨다 → 저장하지 않는다.
+    // 받은 토큰은 보관소가 비어 있을 때만 폐기 요청한다(다른 로그인의 토큰이 있으면 같은 승인을 함께 폐기할 수 있다).
+    if (genOf(db, conn.id) !== p.gen) {
+      return { ok: false, code: 409, revoke: !p.store.has(conn.id), why: '로그인하는 사이 이 계정에서 로그아웃했거나 다른 곳(서버 · CLI)에서 로그인 정보가 바뀌어 받은 토큰을 저장하지 않았습니다. 다시 로그인하세요.' };
+    }
+    try {
+      p.store.set(conn.id, h.refresh);
+    } catch (e) {
+      return { ok: false, code: 500, revoke: true, why: `로그인 실패: 갱신 토큰을 보관소에 넣지 못했습니다 — ${(e as Error).message}` };
+    }
+    forgetTokens(db, conn.id);
+    cache.set(conn.id, { token: h.access, expiresAt: Date.now() + h.expiresIn * 1000, gen: genOf(db, conn.id) });
+    // 아이디는 로그인한 계정의 주소로 맞춘다: 비어 있으면 채우고, 다른 계정을 사용자가 받아들였으면 바꾼다.
+    // CalDAV 주체 경로와 IMAP · SMTP의 XOAUTH2 user가 토큰의 계정과 같아야 붙는다. 주소를 모르면(id_token 없음) 그대로 둔다.
+    const before = String(conn.username ?? '').trim();
+    const fill = p.accountEmail && p.accountEmail !== before.toLowerCase() ? p.accountEmail : null;
+    // 새로 로그인했으면 새 실패 묶음이다(accounts.ts setConnectionSecret과 같다): 알림 표시 · 일시적 오류의 대기를 되돌린다.
+    db.run(
+      `UPDATE connections SET status = ?, username = COALESCE(?, username), login_notified = 0, sync_failures = 0, sync_next_at = NULL, mail_login_notified = 0, mail_sync_failures = 0, mail_sync_next_at = NULL, updated_at = ? WHERE id = ?`,
+      conn.status === 'disabled' ? 'disabled' : 'ok', fill, now(), conn.id,
+    );
+    return { ok: true, conn, fill, before };
+  });
+  if (!out.ok) {
+    if (out.revoke) void revokeToken(p.provider, h.refresh);
+    finish(p, out.code === 500 ? 'failed' : 'cancelled', out.why);
+    throw new IrisError(out.code === 500 ? 'oauth_failed' : 'oauth_finished', p.error!, out.code);
   }
-  // 로그인하는 사이 계정을 지웠거나 로그인 방식(앱 비밀번호)을 바꿨다 → 저장하지 않는다(보관소의 앱 비밀번호를 덮지 않게).
-  if (!conn || conn.auth !== 'oauth' || providerOf(conn) !== p.provider) {
-    void revokeToken(p.provider, h.refresh);
-    finish(p, 'cancelled', conn ? '로그인하는 사이 이 계정의 로그인 방식이 OAuth가 아니게 바뀌어 받은 토큰을 저장하지 않았습니다.' : '로그인하는 사이 이 연결 계정이 지워졌습니다.');
-    throw new IrisError('oauth_finished', p.error!, 409);
-  }
-  try {
-    p.store.set(conn.id, h.refresh);
-  } catch (e) {
-    void revokeToken(p.provider, h.refresh);
-    finish(p, 'failed', `로그인 실패: 갱신 토큰을 보관소에 넣지 못했습니다 — ${(e as Error).message}`);
-    throw new IrisError('oauth_failed', p.error!, 500);
-  }
-  forgetTokens(db, conn.id);
-  cache.set(conn.id, { token: h.access, expiresAt: Date.now() + h.expiresIn * 1000, gen: genOf(db, conn.id) });
-  const at = now();
-  // 아이디는 로그인한 계정의 주소로 맞춘다: 비어 있으면 채우고, 다른 계정을 사용자가 받아들였으면 바꾼다.
-  // CalDAV 주체 경로와 IMAP · SMTP의 XOAUTH2 user가 토큰의 계정과 같아야 붙는다. 주소를 모르면(id_token 없음) 그대로 둔다.
-  const before = String(conn.username ?? '').trim();
-  const fill = p.accountEmail && p.accountEmail !== before.toLowerCase() ? p.accountEmail : null;
-  // 새로 로그인했으면 새 실패 묶음이다(accounts.ts setConnectionSecret과 같다): 알림 표시 · 일시적 오류의 대기를 되돌린다.
-  db.run(
-    `UPDATE connections SET status = ?, username = COALESCE(?, username), login_notified = 0, sync_failures = 0, sync_next_at = NULL, mail_login_notified = 0, mail_sync_failures = 0, mail_sync_next_at = NULL, updated_at = ? WHERE id = ?`,
-    conn.status === 'disabled' ? 'disabled' : 'ok', fill, at, conn.id,
-  );
+  const { conn, fill, before } = out;
   const changed = fill && before ? ` — 아이디를 ${before}에서 ${fill}(으)로 바꿈` : fill ? ` — 아이디: ${fill}` : '';
   emit(db, { type: 'connect.oauth_login', actor: p.actor, message: `OAuth 로그인 됨: ${conn.name} (${PROVIDERS[p.provider].label})${changed}`, data: { connection_id: conn.id } });
   finish(p, 'done');
@@ -817,18 +824,26 @@ export async function logoutConnection(db: Db, store: SecretStore, ref: string, 
   const conn = connOf(db, ref);
   if (conn.auth !== 'oauth') throw new IrisError('not_oauth', `OAuth 계정이 아닙니다. 앱 비밀번호를 지우려면: iris connect secret "${conn.name}" --clear`);
   const p = providerOf(conn);
-  // 세대를 올리고 진행 중인 로그인을 그만둔다: 이 사이에 끝나는 갱신 · 교환이 토큰을 다시 넣지 않게.
-  const held = dropLogins(db, conn.id, '로그아웃해 그만뒀습니다.');
-  const rt = store.get(conn.id);
-  store.delete(conn.id);
   const status = conn.status === 'disabled' ? 'disabled' : 'login_required';
-  db.run('UPDATE connections SET status = ?, updated_at = ? WHERE id = ?', status, now(), conn.id);
+  // ① 세대 올림 · 진행 중인 로그인 그만둠 · 보관소 지움 · 상태 바꿈을 한 잠금 안에서: 다른 프로세스의 갱신 · 로그인 저장이
+  // 이 한가운데(세대는 새것, 갱신 토큰은 아직 예전 것)를 읽거나 그 사이에 토큰을 다시 넣지 못한다.
+  const { held, rt } = db.tx(() => {
+    const held = dropLogins(db, conn.id, '로그아웃해 그만뒀습니다.');
+    oauthTestHooks.logoutCritical?.();
+    const rt = store.get(conn.id);
+    store.delete(conn.id);
+    db.run('UPDATE connections SET status = ?, updated_at = ? WHERE id = ?', status, now(), conn.id);
+    return { held, rt };
+  });
   // 여기부터는 공급자에 폐기 요청만 한다(보관소 · DB는 다시 건드리지 않는다).
   if (p) for (const t of held) void revokeToken(p, t);
   const r = rt && p ? await revokeToken(p, rt) : { ok: false, message: '로그인돼 있지 않았습니다(갱신 토큰 없음).' };
   emit(db, { type: 'connect.oauth_logout', actor, message: `OAuth 로그아웃: ${conn.name}${r.ok ? ' (공급자에 폐기 요청됨)' : ''}`, data: { connection_id: conn.id, revoked: r.ok } });
   return { revoked: r.ok, message: r.message, connection_id: conn.id, status };
 }
+
+/** 시험용 끼워 넣기: 로그아웃이 세대를 올린 뒤 · 보관소를 지우기 전(다른 프로세스와 겹치는 순간을 시험에서 만든다). 운영에서는 비어 있다. */
+export const oauthTestHooks: { logoutCritical?: () => void } = {};
 
 /** 시험용: 이 프로세스의 메모리 상태(접근 토큰 · 진행 중인 로그인)를 비운다(DB의 세대는 그대로 — 다른 프로세스가 새로 뜬 것과 같다). */
 export function resetOAuthState(): void {

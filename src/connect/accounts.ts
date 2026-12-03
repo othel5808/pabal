@@ -310,8 +310,11 @@ export function updateConnection(db: Db, store: SecretStore, ref: string, patch:
   const authChanged = f.auth !== r.auth;
   if (authChanged) {
     // 진행 중인 OAuth 로그인을 먼저 그만둔다: 늦게 끝난 교환이 새 방식의 비밀값(앱 비밀번호) 자리에 갱신 토큰을 넣지 않게.
-    if (r.auth === 'oauth') connectionAuthChanged(db, r.id, providerOf(r), `로그인 방식을 ${AUTH_KO[f.auth]}(으)로 바꿔 그만뒀습니다.`);
-    store.delete(r.id);
+    // 세대 올림과 지움을 한 잠금(db.tx) 안에서: 다른 프로세스의 갱신이 그 사이를 읽지 못하게(oauth.ts 세대 설명 ①).
+    db.tx(() => {
+      if (r.auth === 'oauth') connectionAuthChanged(db, r.id, providerOf(r), `로그인 방식을 ${AUTH_KO[f.auth]}(으)로 바꿔 그만뒀습니다.`);
+      store.delete(r.id);
+    });
     if (status !== 'disabled') status = 'login_required';
   }
   if (patch.enabled === false) status = 'disabled';
@@ -329,9 +332,11 @@ export function updateConnection(db: Db, store: SecretStore, ref: string, patch:
 /** 계정을 지운다. 보관소(키체인)의 비밀값을 먼저 지우고, 그게 실패하면 계정도 남겨 둔다(고아 항목이 남지 않게). */
 export function removeConnection(db: Db, store: SecretStore, ref: string, actor: string): void {
   const r = rowOf(db, ref);
-  if (r.auth === 'oauth') connectionAuthChanged(db, r.id, providerOf(r), '연결 계정을 지워 그만뒀습니다.');
-  store.delete(r.id);
-  db.run('DELETE FROM connections WHERE id = ?', r.id);
+  db.tx(() => {
+    if (r.auth === 'oauth') connectionAuthChanged(db, r.id, providerOf(r), '연결 계정을 지워 그만뒀습니다.');
+    store.delete(r.id);
+    db.run('DELETE FROM connections WHERE id = ?', r.id);
+  });
   emit(db, { type: 'connect.removed', actor, message: `연결 계정 지움: ${r.name}`, data: { connection_id: r.id } });
 }
 

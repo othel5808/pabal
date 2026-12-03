@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { Worker } from 'node:worker_threads';
 import { join } from 'node:path';
 import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmp } from './helpers.ts';
@@ -23,7 +24,7 @@ import { smtpSender } from '../src/connect/smtp.ts';
 import { createApp } from '../src/server/server.ts';
 import {
   setOAuthEndpointsForTest, getOAuthClient, setOAuthClient, clearOAuthClient, oauthScopes, startLogin, loginStatus, pasteLogin, confirmLogin, waitLogin,
-  logoutConnection, oauthTokens, resetOAuthState, GOOGLE_SCOPES,
+  logoutConnection, oauthTokens, resetOAuthState, oauthTestHooks, GOOGLE_SCOPES,
 } from '../src/connect/oauth.ts';
 
 const CLIENT_ID = 'fake-client-123.apps.example.invalid';
@@ -802,6 +803,87 @@ test('다른 프로세스(CLI)의 로그아웃이 이 프로세스의 갱신과 
     assert.equal(h.row().status, 'ok');
   } finally {
     h.op.refreshGate = null;
+    await h.done();
+  }
+});
+
+/** 다른 Iris 프로세스 흉내(worker_threads): 모듈 상태가 따로이고 같은 DB 파일 · 같은 파일 보관소를 다른 연결로 연다. */
+function otherProcess(dir: string, secretsFile: string, endpoints: { authorize: string; token: string; revoke: string }) {
+  const w = new Worker(new URL('./oauth-worker.ts', import.meta.url), { workerData: { dir, secretsFile, endpoints }, env: { ...process.env, IRIS_TEST: '1' } });
+  let seq = 0;
+  const waiting = new Map<number, (r: { ok: boolean; value?: any; error?: string }) => void>();
+  w.on('message', (m: { id: number; ok: boolean; value?: unknown; error?: string }) => waiting.get(m.id)?.(m));
+  const call = (msg: Record<string, unknown>) => new Promise<{ ok: boolean; value?: any; error?: string }>((res) => {
+    const id = ++seq;
+    waiting.set(id, res);
+    w.postMessage({ ...msg, id });
+  });
+  return { call, stop: () => w.terminate() };
+}
+
+test('다른 프로세스: 로그아웃이 세대를 올린 뒤 · 보관소를 지우기 전에 시작한 갱신도 이전 갱신 토큰으로 접근 토큰을 받지 않는다', async () => {
+  const secretsFile = join(tmp('oauth-xproc2'), 'secrets.json');
+  const h = await setup({ secretsFile });
+  const other = otherProcess(h.dir, secretsFile, h.op.endpoints());
+  try {
+    await loginVia(h);
+    const rt = h.store.get(h.conn.id)!;
+    const signal = new Int32Array(new SharedArrayBuffer(4));
+    const box: { pending?: Promise<{ ok: boolean; value?: any; error?: string }> } = {};
+    // 로그아웃의 한가운데(세대를 올렸고 아직 보관소를 지우지 않음)에서 다른 프로세스가 갱신을 시작한다.
+    oauthTestHooks.logoutCritical = () => {
+      box.pending = other.call({ op: 'refresh', connId: h.conn.id, signal });
+      Atomics.wait(signal, 0, 0, 5000); // 다른 프로세스가 갱신을 막 시작했다
+      Atomics.wait(signal, 0, 1, 300); // 그 갱신이 보관소 · 세대를 읽을 틈을 준다
+    };
+    const before = h.op.counts.refresh;
+    await logoutConnection(h.db, h.store, h.conn.id, 'test');
+    oauthTestHooks.logoutCritical = undefined;
+    assert.ok(box.pending, '다른 프로세스가 갱신을 시작했다');
+    const r = await box.pending;
+    assert.equal(r.ok, false, `로그아웃 뒤에는 접근 토큰을 받지 않는다: ${JSON.stringify(r)}`);
+    assert.match(r.error!, /로그인/);
+    assert.equal(h.op.counts.refresh, before, '이전 갱신 토큰으로 공급자에 갱신을 보내지 않는다');
+    assert.equal(h.store.has(h.conn.id), false);
+    assert.ok(h.op.revoked.includes(rt));
+    assert.equal(h.row().status, 'login_required');
+  } finally {
+    oauthTestHooks.logoutCritical = undefined;
+    await other.stop();
+    await h.done();
+  }
+});
+
+test('다른 프로세스: 그 프로세스에서 코드를 교환하는 사이 이 프로세스가 로그아웃하면, 늦게 받은 토큰을 저장하지 않는다(다시 로그인 상태가 되지 않는다)', async () => {
+  const secretsFile = join(tmp('oauth-xproc3'), 'secrets.json');
+  const h = await setup({ secretsFile });
+  const other = otherProcess(h.dir, secretsFile, h.op.endpoints());
+  try {
+    const s = await other.call({ op: 'start', connId: h.conn.id });
+    assert.equal(s.ok, true, s.error);
+    const back = await h.op.authorize(s.value.auth_url);
+    h.op.exchangeDelayMs = 300;
+    const before = h.op.counts.exchange;
+    const pasted = other.call({ op: 'paste', loginId: s.value.id, text: back });
+    while (h.op.counts.exchange === before) await new Promise((r) => setTimeout(r, 5));
+    await logoutConnection(h.db, h.store, h.conn.id, 'test');
+    const r = await pasted;
+    assert.equal(r.ok, false, `로그아웃 뒤에 끝난 교환은 실패: ${JSON.stringify(r)}`);
+    assert.equal(h.store.has(h.conn.id), false, '늦게 받은 갱신 토큰을 넣지 않는다');
+    assert.equal(h.row().status, 'login_required');
+    for (let i = 0; i < 200 && !h.op.revoked.includes(h.op.lastRefresh!); i++) await new Promise((res) => setTimeout(res, 10));
+    assert.ok(h.op.revoked.includes(h.op.lastRefresh!), '버린 토큰은 폐기 요청');
+
+    // 로그아웃 뒤 새로 시작한 로그인(다른 프로세스)은 그대로 된다.
+    h.op.exchangeDelayMs = 0;
+    const s2 = await other.call({ op: 'start', connId: h.conn.id });
+    const r2 = await other.call({ op: 'paste', loginId: s2.value.id, text: await h.op.authorize(s2.value.auth_url) });
+    assert.equal(r2.ok, true, r2.error);
+    assert.equal(h.store.get(h.conn.id), h.op.lastRefresh);
+    assert.equal(h.row().status, 'ok');
+  } finally {
+    h.op.exchangeDelayMs = 0;
+    await other.stop();
     await h.done();
   }
 });
