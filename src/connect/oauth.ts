@@ -152,7 +152,7 @@ export function setOAuthClient(db: Db, store: SecretStore, provider: OAuthProvid
   const secret = input.client_secret === undefined || input.client_secret === null || input.client_secret === '' ? null : checkSecret(input.client_secret);
   if (secret) store.set(clientSecretKey(p), secret);
   writeClients(db, { ...all, [p]: { client_id: id } });
-  forgetAllTokens();
+  forgetAllTokens(db);
   emit(db, { type: 'connect.oauth_client_set', actor, message: `OAuth 클라이언트 설정: ${PROVIDERS[p].label}${secret ? ' (secret 넣음)' : ''}`, data: { provider: p } });
   return getOAuthClient(db, store, p);
 }
@@ -163,7 +163,7 @@ export function clearOAuthClient(db: Db, store: SecretStore, provider: OAuthProv
   delete all[p];
   writeClients(db, all);
   store.delete(clientSecretKey(p));
-  forgetAllTokens();
+  forgetAllTokens(db);
   emit(db, { type: 'connect.oauth_client_cleared', actor, message: `OAuth 클라이언트 설정 지움: ${PROVIDERS[p].label}`, data: { provider: p } });
   return getOAuthClient(db, store, p);
 }
@@ -280,7 +280,8 @@ function refreshProblem(t: string): string | null {
 
 /** 만료 이만큼 전부터는 미리 갱신한다. */
 const MARGIN_MS = 60_000;
-const cache = new Map<string, { token: string; expiresAt: number }>();
+/** 접근 토큰(이 프로세스의 메모리). gen: 받았을 때의 세대 — 세대가 바뀌면(다른 프로세스의 로그아웃 포함) 쓰지 않는다. */
+const cache = new Map<string, { token: string; expiresAt: number; gen: string }>();
 const inflight = new Map<string, Promise<string>>();
 
 /** 접근 토큰 공급: 어댑터(CalDAV · IMAP · SMTP)가 쓴다. */
@@ -292,34 +293,58 @@ export interface TokenSource {
 }
 
 /**
- * 계정별 세대. 로그아웃 · 새 로그인 저장 · 클라이언트 바꿈 때 올린다. 갱신 요청은 보낼 때의 세대를 쥐고, 답을 받았을 때 세대가 바뀌었으면
- * 그 답(회전된 갱신 토큰 · 접근 토큰)을 저장하지 않는다 — 로그아웃 뒤에 늦게 온 갱신이 토큰을 되살리지 않게.
+ * 계정별 세대. 로그아웃 · 새 로그인 저장 · 로그인 방식 바꿈 · 클라이언트 바꿈 때 올린다. DB(meta)에 둔다 — 서버 · CLI처럼 서로 다른
+ * Iris 프로세스가 같은 DB를 보므로, 한 프로세스의 로그아웃을 다른 프로세스의 갱신 · 메모리의 접근 토큰이 알아챈다.
+ * 갱신 요청은 보낼 때의 세대를 쥐고, 답을 받았을 때 세대가 바뀌었으면 그 답(회전된 갱신 토큰 · 접근 토큰)을 쓰지도 저장하지도 않는다.
+ * 메모리의 접근 토큰도 받았을 때의 세대와 지금 세대가 다르면 버린다.
  */
-const generation = new Map<string, number>();
-const genOf = (connId: string) => generation.get(connId) ?? 0;
+const GEN_ALL = 'oauth_gen:*';
+const genKey = (connId: string) => `oauth_gen:${connId}`;
 
-function forgetTokens(connId: string): void {
-  cache.delete(connId);
-  inflight.delete(connId);
-  generation.set(connId, genOf(connId) + 1);
+function genOf(db: Db, connId: string): string {
+  const rows = db.all<{ key: string; value: string }>('SELECT key, value FROM meta WHERE key IN (?, ?)', GEN_ALL, genKey(connId));
+  const v = (k: string) => rows.find((r) => r.key === k)?.value ?? '0';
+  return `${v(GEN_ALL)}.${v(genKey(connId))}`;
 }
 
-function forgetAllTokens(): void {
-  for (const id of new Set([...cache.keys(), ...inflight.keys(), ...generation.keys()])) generation.set(id, genOf(id) + 1);
+function bumpGen(db: Db, key: string): void {
+  db.run(`INSERT INTO meta (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)`, key);
+}
+
+function forgetTokens(db: Db, connId: string): void {
+  bumpGen(db, genKey(connId));
+  cache.delete(connId);
+  inflight.delete(connId);
+}
+
+function forgetAllTokens(db: Db): void {
+  bumpGen(db, GEN_ALL);
   cache.clear();
   inflight.clear();
+}
+
+/** 메모리의 접근 토큰 중 아직 쓸 수 있는 것(만료 전이고 세대가 같다). */
+function freshToken(db: Db, connId: string): string | null {
+  const c = cache.get(connId);
+  if (!c || c.expiresAt - MARGIN_MS <= Date.now()) return null;
+  if (c.gen !== genOf(db, connId)) {
+    cache.delete(connId);
+    return null;
+  }
+  return c.token;
 }
 
 async function refreshNow(db: Db, store: SecretStore, conn: Row): Promise<string> {
   const p = providerOf(conn);
   if (!p) throw new CalendarError('other', 'OAuth 로그인은 지금 Google(미리 설정 gmail) 계정만 됩니다.');
+  // 세대는 보관소를 읽기 전에 쥔다: 그 뒤의 로그아웃 · 새 로그인은 모두 세대를 바꾼다.
+  const gen = genOf(db, conn.id);
   const rt = store.get(conn.id);
   if (!rt) throw new CalendarError('auth', `로그인하지 않았습니다(갱신 토큰 없음): iris connect login "${conn.name}"`);
   const client = clientOf(db, store, p);
   if (!client) throw new CalendarError('other', noClient(p));
   const form: Record<string, string> = { grant_type: 'refresh_token', refresh_token: rt, client_id: client.id };
   if (client.secret) form.client_secret = client.secret;
-  const gen = genOf(conn.id);
   let r: TokenResponse;
   try {
     r = await tokenRequest(p, form);
@@ -327,17 +352,35 @@ async function refreshNow(db: Db, store: SecretStore, conn: Row): Promise<string
     if (e instanceof CalendarError && e.kind === 'auth') throw new CalendarError('auth', `토큰 갱신이 거절됐습니다(폐기됐거나 만료됨). 다시 로그인하세요: iris connect login "${conn.name}" — ${e.message}`);
     throw e;
   }
-  if (genOf(conn.id) !== gen) {
-    // 그사이 로그아웃했거나 새로 로그인했다 → 이 답은 버린다(회전된 갱신 토큰은 공급자에 폐기 요청).
-    if (r.refresh_token && r.refresh_token !== rt) void revokeToken(p, r.refresh_token);
-    const c = cache.get(conn.id);
-    if (c && c.expiresAt - MARGIN_MS > Date.now()) return c.token;
-    if (!store.has(conn.id)) throw new CalendarError('auth', `로그아웃해 로그인 정보가 없습니다. 다시 로그인하세요: iris connect login "${conn.name}"`);
+  const rotated = r.refresh_token && r.refresh_token !== rt ? r.refresh_token : null;
+  /** 그사이 (이 프로세스든 다른 프로세스든) 로그아웃했거나 새로 로그인했다 → 이 답은 버린다. */
+  const discard = (wrote: boolean): string => {
+    const current = store.get(conn.id);
+    // 이 답의 회전된 갱신 토큰을 넣어 버렸으면 되돌린다(그 뒤 다른 프로세스가 넣은 값은 건드리지 않는다).
+    if (wrote && current === rotated) store.delete(conn.id);
+    // 회전된 갱신 토큰은 폐기 요청한다 — 단, 새 로그인의 토큰이 보관소에 있으면 하지 않는다(같은 승인을 함께 폐기할 수 있다).
+    const loggedOut = !current || (wrote && current === rotated);
+    if (rotated && loggedOut) void revokeToken(p, rotated);
+    const c = freshToken(db, conn.id);
+    if (c) return c;
+    if (loggedOut) throw new CalendarError('auth', `로그아웃해 로그인 정보가 없습니다. 다시 로그인하세요: iris connect login "${conn.name}"`);
     throw new CalendarError('transient', '그사이 로그인 정보가 바뀌어 이 요청을 그만뒀습니다. 다시 하면 됩니다.');
+  };
+  if (genOf(db, conn.id) !== gen) return discard(false);
+  // 공급자가 새 갱신 토큰을 주면(회전) 바꿔 둔다 — 보관소가 아직 보낸 갱신 토큰을 들고 있을 때만(다른 프로세스가 이미 바꿨으면 그것을 둔다).
+  // 넣지 못하면 예전 것을 그대로 두고 접근 토큰만 쓴다.
+  let wrote = false;
+  if (rotated && !refreshProblem(rotated)) {
+    const current = store.get(conn.id);
+    if (!current) return discard(false);
+    if (current === rt) {
+      store.set(conn.id, rotated);
+      wrote = true;
+    }
   }
-  // 공급자가 새 갱신 토큰을 주면(회전) 바꿔 둔다. 넣지 못하면 예전 것을 그대로 두고 접근 토큰만 쓴다.
-  if (r.refresh_token && r.refresh_token !== rt && !refreshProblem(r.refresh_token)) store.set(conn.id, r.refresh_token);
-  cache.set(conn.id, { token: r.access_token, expiresAt: Date.now() + r.expires_in * 1000 });
+  // 넣은 뒤 세대를 다시 본다: 검사와 넣기 사이에 다른 프로세스가 로그아웃했으면(세대를 올리고 지운 뒤) 넣은 것을 되돌린다.
+  if (genOf(db, conn.id) !== gen) return discard(wrote);
+  cache.set(conn.id, { token: r.access_token, expiresAt: Date.now() + r.expires_in * 1000, gen });
   return r.access_token;
 }
 
@@ -355,10 +398,7 @@ export function oauthTokens(db: Db, store: SecretStore, conn: Row): TokenSource 
     }
     return pr;
   };
-  const fresh = () => {
-    const c = cache.get(id);
-    return c && c.expiresAt - MARGIN_MS > Date.now() ? c.token : null;
-  };
+  const fresh = () => freshToken(db, id);
   return {
     async get() {
       return fresh() ?? refresh();
@@ -688,8 +728,8 @@ function save(p: Pending): void {
     finish(p, 'failed', `로그인 실패: 갱신 토큰을 보관소에 넣지 못했습니다 — ${(e as Error).message}`);
     throw new IrisError('oauth_failed', p.error!, 500);
   }
-  forgetTokens(conn.id);
-  cache.set(conn.id, { token: h.access, expiresAt: Date.now() + h.expiresIn * 1000 });
+  forgetTokens(db, conn.id);
+  cache.set(conn.id, { token: h.access, expiresAt: Date.now() + h.expiresIn * 1000, gen: genOf(db, conn.id) });
   const at = now();
   // 아이디는 로그인한 계정의 주소로 맞춘다: 비어 있으면 채우고, 다른 계정을 사용자가 받아들였으면 바꾼다.
   // CalDAV 주체 경로와 IMAP · SMTP의 XOAUTH2 user가 토큰의 계정과 같아야 붙는다. 주소를 모르면(id_token 없음) 그대로 둔다.
@@ -748,8 +788,8 @@ export function waitLogin(id: string): Promise<LoginView> {
  * 계정의 진행 중인 로그인을 모두 그만두고 메모리의 접근 토큰을 버린다(동기 — 기다리는 일 없이 끝난다).
  * 확인 대기 중에 들고 있던 갱신 토큰은 돌려준다(부르는 쪽이 공급자에 폐기 요청).
  */
-function dropLogins(connId: string, why: string): string[] {
-  forgetTokens(connId);
+function dropLogins(db: Db, connId: string, why: string): string[] {
+  forgetTokens(db, connId);
   const held: string[] = [];
   for (const l of logins.values()) {
     if (l.connectionId !== connId || !ACTIVE.includes(l.status)) continue;
@@ -763,8 +803,8 @@ function dropLogins(connId: string, why: string): string[] {
  * 연결 계정의 로그인 방식이 바뀌었거나 계정을 지웠을 때(accounts.ts가 부른다): 진행 중인 OAuth 로그인을 그만두고
  * 접근 토큰을 버린다. 그 로그인의 교환이 늦게 끝나도 저장하지 않는다(receive · save가 상태를 본다).
  */
-export function connectionAuthChanged(connId: string, provider: OAuthProvider | null, why: string): void {
-  const held = dropLogins(connId, why);
+export function connectionAuthChanged(db: Db, connId: string, provider: OAuthProvider | null, why: string): void {
+  const held = dropLogins(db, connId, why);
   if (provider) for (const t of held) void revokeToken(provider, t);
 }
 
@@ -778,7 +818,7 @@ export async function logoutConnection(db: Db, store: SecretStore, ref: string, 
   if (conn.auth !== 'oauth') throw new IrisError('not_oauth', `OAuth 계정이 아닙니다. 앱 비밀번호를 지우려면: iris connect secret "${conn.name}" --clear`);
   const p = providerOf(conn);
   // 세대를 올리고 진행 중인 로그인을 그만둔다: 이 사이에 끝나는 갱신 · 교환이 토큰을 다시 넣지 않게.
-  const held = dropLogins(conn.id, '로그아웃해 그만뒀습니다.');
+  const held = dropLogins(db, conn.id, '로그아웃해 그만뒀습니다.');
   const rt = store.get(conn.id);
   store.delete(conn.id);
   const status = conn.status === 'disabled' ? 'disabled' : 'login_required';
@@ -790,11 +830,10 @@ export async function logoutConnection(db: Db, store: SecretStore, ref: string, 
   return { revoked: r.ok, message: r.message, connection_id: conn.id, status };
 }
 
-/** 시험용: 메모리 상태(접근 토큰 · 진행 중인 로그인)를 비운다. */
+/** 시험용: 이 프로세스의 메모리 상태(접근 토큰 · 진행 중인 로그인)를 비운다(DB의 세대는 그대로 — 다른 프로세스가 새로 뜬 것과 같다). */
 export function resetOAuthState(): void {
   cache.clear();
   inflight.clear();
-  generation.clear();
   for (const p of logins.values()) {
     closeServer(p);
     if (p.timer) clearTimeout(p.timer);

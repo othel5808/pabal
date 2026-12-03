@@ -42,6 +42,8 @@ export class FakeOAuthServer {
   failNext: { status: number; times: number } | null = null;
   /** 갱신 응답을 늦춘다(ms) — 동시 요청 시험. */
   refreshDelayMs = 0;
+  /** 있으면 갱신 응답을 다 만든 뒤(토큰을 이미 내준 뒤) 이것이 풀릴 때까지 보내지 않는다 — 다른 프로세스의 로그아웃과 겹치는 시험. */
+  refreshGate: Promise<void> | null = null;
   /** 코드 교환 응답을 늦춘다(ms) — 교환 중 로그아웃 · 새 로그인 시험. */
   exchangeDelayMs = 0;
   /** 폐기 요청 응답을 늦춘다(ms) — 로그아웃의 폐기 요청 중 새 로그인 시험. */
@@ -188,6 +190,7 @@ export class FakeOAuthServer {
           this.refreshTokens.delete(rt);
           out.refresh_token = this.newRefresh();
         }
+        if (this.refreshGate) await this.refreshGate;
         return this.json(200, out);
       }
       return this.json(400, { error: 'unsupported_grant_type' });

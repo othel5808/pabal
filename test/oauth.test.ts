@@ -16,7 +16,7 @@ import { listEvents } from '../src/core/events.ts';
 import { listInbox } from '../src/core/tasks.ts';
 import { addConnection, getConnection, removeConnection, setConnectionSecret, updateConnection } from '../src/connect/accounts.ts';
 import { caldavBaseUrl } from '../src/connect/caldav.ts';
-import { MemorySecretStore, MAX_SECRET_BYTES } from '../src/connect/secrets.ts';
+import { MemorySecretStore, FileSecretStore, MAX_SECRET_BYTES, type SecretStore } from '../src/connect/secrets.ts';
 import { syncConnection, testCalendarConnection } from '../src/connect/calendar.ts';
 import { testMailConnection } from '../src/connect/mail.ts';
 import { smtpSender } from '../src/connect/smtp.ts';
@@ -43,11 +43,11 @@ function filesContaining(dir: string, needle: string): string[] {
   return hits;
 }
 
-async function setup(o: { email?: string | null; mail?: boolean; username?: string | null } = {}) {
+async function setup(o: { email?: string | null; mail?: boolean; username?: string | null; secretsFile?: string } = {}) {
   resetOAuthState();
   const dir = tmp('oauth');
   const db = openDb(dir);
-  const store = new MemorySecretStore();
+  const store: SecretStore = o.secretsFile ? new FileSecretStore(o.secretsFile) : new MemorySecretStore();
   const op = new FakeOAuthServer({ clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, email: o.email === undefined ? EMAIL : o.email });
   await op.start();
   setOAuthEndpointsForTest('google', op.endpoints());
@@ -737,6 +737,71 @@ test('CLI: oauth-client(가려 입력 · --show · --clear) · login(붙여넣�
     assert.equal(cl.code, 0, cl.out);
     assert.match((await run(['connect', 'oauth-client', 'google', '--show'])).out, /없음/);
   } finally {
+    await h.done();
+  }
+});
+
+test('다른 프로세스(CLI)의 로그아웃이 이 프로세스의 갱신과 겹쳐도: 늦게 온 갱신 결과를 쓰거나 저장하지 않고, 메모리의 접근 토큰도 버린다', async () => {
+  const secretsFile = join(tmp('oauth-xproc'), 'secrets.json');
+  const h = await setup({ secretsFile });
+  try {
+    await loginVia(h);
+    const tokens = oauthTokens(h.db, h.store, h.row());
+    const cached = await tokens.get();
+
+    // ① 메모리에 들고 있던 접근 토큰: 다른 프로세스가 로그아웃하면 더는 내주지 않는다.
+    const lo1 = cli(h.dir, secretsFile, h.op.base, ['connect', 'logout', '구글']);
+    assert.equal(await lo1.exit, 0, lo1.out);
+    assert.equal(h.store.has(h.conn.id), false);
+    await assert.rejects(tokens.get(), /로그인/, '다른 프로세스의 로그아웃 뒤에는 메모리의 접근 토큰을 쓰지 않는다');
+    assert.equal(h.op.counts.refresh, 0);
+    void cached;
+
+    // ② 갱신 요청이 공급자에서 이미 처리된(회전된 갱신 토큰 · 새 접근 토큰이 나온) 뒤 응답이 오기 전에 다른 프로세스가 로그아웃한다.
+    await loginVia(h);
+    h.op.rotateRefresh = true;
+    let release!: () => void;
+    h.op.refreshGate = new Promise<void>((r) => (release = r));
+    const t2 = oauthTokens(h.db, h.store, h.row());
+    const stale = await t2.get();
+    const before = h.op.counts.refresh;
+    const renewing = t2.renew(stale).catch((e) => e);
+    while (h.op.counts.refresh === before) await new Promise((r) => setTimeout(r, 5));
+    const lo2 = cli(h.dir, secretsFile, h.op.base, ['connect', 'logout', '구글']);
+    assert.equal(await lo2.exit, 0, lo2.out);
+    release();
+    const late = await renewing;
+    assert.ok(late instanceof Error, '로그아웃 뒤에 도착한 접근 토큰을 쓰지 않는다');
+    assert.equal(h.store.has(h.conn.id), false, '회전된 갱신 토큰을 보관소에 다시 넣지 않는다');
+    assert.equal(h.row().status, 'login_required');
+    h.op.refreshGate = null;
+    await assert.rejects(oauthTokens(h.db, h.store, h.row()).get(), /로그인/);
+    assert.equal((await syncConnection(h.db, h.store, h.conn.id)).error!.kind, 'auth');
+
+    // ③ 다른 프로세스에서 다시 로그인했다면: 이 프로세스의 늦은 갱신이 새 갱신 토큰을 덮지 않는다.
+    await loginVia(h);
+    h.op.refreshGate = new Promise<void>((r) => (release = r));
+    const t3 = oauthTokens(h.db, h.store, h.row());
+    const stale3 = await t3.get();
+    const b3 = h.op.counts.refresh;
+    const renewing3 = t3.renew(stale3).catch((e) => e);
+    while (h.op.counts.refresh === b3) await new Promise((r) => setTimeout(r, 5));
+    const lo3 = cli(h.dir, secretsFile, h.op.base, ['connect', 'logout', '구글']);
+    assert.equal(await lo3.exit, 0, lo3.out);
+    const c = cli(h.dir, secretsFile, h.op.base, ['connect', 'login', '구글']);
+    const m = await c.until(/(http:\/\/127\.0\.0\.1:\d+\/authorize\?\S+)/);
+    await (await fetch(await h.op.authorize(m[1]!))).text();
+    assert.equal(await c.exit, 0, c.out);
+    const newRt = h.store.get(h.conn.id)!;
+    assert.ok(newRt);
+    release();
+    assert.ok((await renewing3) instanceof Error);
+    assert.equal(h.store.get(h.conn.id), newRt, '다른 프로세스가 새로 넣은 갱신 토큰은 그대로');
+    assert.equal(h.op.revoked.includes(newRt), false, '새 로그인의 토큰을 폐기 요청하지 않는다');
+    h.op.refreshGate = null;
+    assert.equal(h.row().status, 'ok');
+  } finally {
+    h.op.refreshGate = null;
     await h.done();
   }
 });
