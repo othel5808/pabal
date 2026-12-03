@@ -980,6 +980,10 @@ const MIGRATIONS: string[] = [
   ALTER TABLE inbox ADD COLUMN advice TEXT;
   ALTER TABLE inbox ADD COLUMN stale_notified_at INTEGER;
   `,
+  // 23: 검증 차례. tasks.verify_since: 검증 단계에 새로 들어온 시각(같은 저장소의 검증은 이 순서로 하나씩 돈다).
+  `
+  ALTER TABLE tasks ADD COLUMN verify_since INTEGER;
+  `,
 ];
 
 function migrate(db: Db): void {

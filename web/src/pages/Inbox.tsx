@@ -21,7 +21,7 @@ const KIND: Record<string, string> = {
   review_unparsable: '리뷰 판정 없음', merge_blocked: '반영 막힘', account_auth: '계정 인증', config_error: '오류', calendar_login: '캘린더 로그인',
   calendar_write: '일정 쓰기', email_send: '메일 보내기', email_unknown: '보냈는지 모름', mail_login: '메일 로그인', worker_env_login: '작업자 환경 로그인',
   lesson_guard: '가드 제안', lesson_revert: '교훈 되돌리기', task_proposal: '작업 제안', schedule_proposal: '예약 제안', skill_proposal: '스킬 제안',
-  tool_approval: '도구 승인', user_question: '질문',
+  tool_approval: '도구 승인', user_question: '질문', flaky_test: '흔들리는 시험',
 };
 
 const ADVICE_CLASS: Record<string, {label: string; variant: 'success' | 'warning' | 'neutral'}> = {

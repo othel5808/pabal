@@ -46,8 +46,9 @@ export function buildWorkPrompt(o: { task: Row; project: Row; profile: Row; less
 
 /**
  * rules: 프로젝트 기준 문서에서 만든 "## 이 프로젝트의 검토 기준" 절. "판정 기준" 앞에 싣는다. 출력 형식 절은 언제나 맨 뒤다.
+ * decisions: 사용자가 이 작업에 대해 정한 것(src/core/decisions.ts의 decisionsSection). 작업 요청 바로 뒤에 싣는다. 없으면 절이 없다.
  */
-export function buildReviewPrompt(o: { task: Row; project: Row; reviewer: Row; diff: string; stat: string; open: Row[]; round: number; evidence: Row[]; rules?: string | null }): string {
+export function buildReviewPrompt(o: { task: Row; project: Row; reviewer: Row; diff: string; stat: string; open: Row[]; round: number; evidence: Row[]; rules?: string | null; decisions?: string | null }): string {
   const { task } = o;
   const parts: string[] = [];
   if (o.reviewer.instructions) parts.push(o.reviewer.instructions.trim());
@@ -55,6 +56,7 @@ export function buildReviewPrompt(o: { task: Row; project: Row; reviewer: Row; d
     `# 독립 리뷰 — 작업 ${task.id} (${o.round}회차)\n너는 이 변경을 만든 작업자와 다른 리뷰어다. 지금 폴더(읽기 전용으로 다룬다)에 변경이 적용돼 있다. 파일을 고치지 않는다.`,
   );
   parts.push(`## 작업 요청\n**${task.title}**\n\n${(task.body ?? '').replace(/<fake>[\s\S]*?<\/fake>/g, '').trim()}`);
+  if (o.decisions) parts.push(o.decisions);
   if (o.evidence.length) parts.push(`## 시스템이 수집한 검증 결과\n${o.evidence.map((e) => `- \`${e.command}\` → ${e.passed ? '통과' : '실패'} (종료 코드 ${e.exit_code})`).join('\n')}`);
   parts.push(`## 변경 요약\n\`\`\`\n${o.stat}\n\`\`\``);
   parts.push(`## 변경 내용 (기준 ${o.project.base_branch} 대비)\n\`\`\`diff\n${o.diff}\n\`\`\``);

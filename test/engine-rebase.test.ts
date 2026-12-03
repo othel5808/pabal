@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { updateSettings } from '../src/core/settings.ts';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -149,6 +150,8 @@ test('승인을 이어받아 다시 검증한 뒤 반영 전에 기준이 또 �
   // 나중 쪽은 이어받은 승인(approval_carried_sha)으로 반영 단계에 와서 기준이 또 앞서 간 것을 본다.
   const w = world({ merge_policy: 'approval', verify: ['true'] });
   try {
+    // 둘째 · 셋째의 다시 검증이 같이 돌아야 "검증 뒤 기준이 또 앞서 감"이 생긴다. 같은 저장소의 검증은 기본으로 하나씩 돌므로 이 시험에서는 같이 돌게 한다.
+    updateSettings(w.db, { verify_parallel: 3 }, 'test');
     const reviewer = addProfile(w.db, { name: 'reviewer', runner: 'fake' }, 'test');
     updateProject(w.db, 'demo', { reviewer_profile: reviewer.id }, 'test');
     const mk = (title: string, file: string) => createTask(w.db, { project: 'demo', title, body: fake({ work: [{ write: { [file]: `${title}\n` } }, {}] }) }, 'test').task;

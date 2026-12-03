@@ -41,10 +41,12 @@ export interface Settings {
   mail_recent_count: number;
   /** 작업에 묶인 확인 요청이 이만큼(분) 넘게 대기면 알린다(그 뒤로는 한 시간에 한 번까지만). 0이면 끔. */
   stale_inbox_min: number;
+  /** 같은 저장소(프로젝트 경로)에서 동시에 돌릴 검증 단계 수. 작업 · 검토 단계는 이 값과 상관없이 같이 돈다. */
+  verify_parallel: number;
 }
 
 export const LEARNING_MODES = ['auto', 'propose', 'off'] as const;
-const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30 };
+const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1 };
 
 export function getSettings(db: Db): Settings {
   const row = db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'settings'");
@@ -54,8 +56,8 @@ export function getSettings(db: Db): Settings {
 export function updateSettings(db: Db, patch: Partial<Settings>, actor: string): Settings {
   const before = getSettings(db);
   const next = { ...before };
-  const MAX: Record<string, number> = { max_parallel: 16, mail_recent_days: 3650, mail_recent_count: 5000 };
-  for (const k of ['max_parallel', 'limit_wait_min', 'calendar_sync_min', 'mail_sync_min', 'mail_recent_days', 'mail_recent_count'] as const) {
+  const MAX: Record<string, number> = { max_parallel: 16, verify_parallel: 16, mail_recent_days: 3650, mail_recent_count: 5000 };
+  for (const k of ['max_parallel', 'verify_parallel', 'limit_wait_min', 'calendar_sync_min', 'mail_sync_min', 'mail_recent_days', 'mail_recent_count'] as const) {
     if (patch[k] === undefined) continue;
     const n = Number(patch[k]);
     if (!Number.isInteger(n) || n < 1 || n > (MAX[k] ?? 1440)) throw new IrisError('bad_value', `${k} 값이 올바르지 않습니다: ${patch[k]}`);

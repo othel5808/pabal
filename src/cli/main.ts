@@ -39,6 +39,7 @@ import { serveApprove } from '../agent/cli-approve.ts';
 import { createDiscordBridge } from '../gateway/discord.ts';
 import { checkLogins, liveExitCode, projectPlace, startupLoginCheck, PROMPT_TEXT, type LoginCheck } from '../engine/logincheck.ts';
 import { loginHint } from '../core/routing.ts';
+import { flakyStats, FLAKY_ALERT_OVER } from '../core/flaky.ts';
 const ACTOR = 'user:cli';
 
 interface Args {
@@ -179,6 +180,7 @@ ${bold('구성')}
   iris account usage                계정별 사용량(오늘·7일·30일), 하루 예산, 공급자가 알려 준 남은 한도
                    단가·예산(account add/set): [--price-in <$/100만 토큰>] [--price-out <$>] [--daily-tokens <토큰>] [--daily-budget <$>]  (지우려면 none)
   iris settings [--max-parallel N] [--limit-wait-min N] [--learning auto|propose|off] [--search auto|off] [--searxng-url <주소>|none] [--os-notify off|inbox|all] [--media-url <주소>|none] [--calendar-sync-min N]
+                [--verify-parallel N]   같은 저장소(프로젝트 경로)에서 동시에 돌릴 검증 단계 수(기본 1 — 차례로). 작업 · 검토 단계는 같이 돈다
                 [--stale-inbox-min N]   작업에 묶인 결정이 N분(기본 30) 넘게 서 있으면 알림(그 뒤 한 시간에 한 번까지). 0이면 끔
                 [--mail-sync-min N] [--mail-recent-days N] [--mail-recent-count N]   메일 동기화 간격(분), 처음 받을 메일의 기간(일) · 개수(메일함마다)
 
@@ -458,6 +460,13 @@ function showTask(d: Row): void {
       console.log(`  ${f.severity === 'blocking' ? c('31', '막는 결함') : dim('권고')} ${f.round}회차 ${f.status === 'resolved' ? c('32', `(해결 ${f.resolved_round}회차)`) : f.severity === 'blocking' ? c('33', '(열림)') : dim(adv)} ${f.text}${f.severity === 'advisory' ? dim(` [${f.id}]`) : ''}`);
     }
     if (d.findings.some((f: Row) => f.severity === 'advisory' && f.status === 'open')) console.log(dim('  권고 처리 표시: iris task advice done|drop <권고 id> [--note <메모>]'));
+  }
+  const rd = d.review_decisions as { loaded: number | null; next: number; dropped: number } | undefined;
+  if (rd && (rd.loaded !== null || rd.next)) console.log(`\n${dim('── 검토자에게 실린 사용자 결정')}\n  ${rd.loaded !== null ? `마지막 검토에 실린 결정 ${rd.loaded}건` : '아직 검토 전'} · 다음 검토에 실릴 결정 ${rd.next}건${rd.dropped ? ` (앞선 ${rd.dropped}건은 길이 때문에 빠짐)` : ''}`);
+  const flaky = (d.flaky_tests ?? []) as { name: string; count: number; this_task: boolean }[];
+  if (flaky.length) {
+    console.log(`\n${dim('── 최근 7일 흔들린 시험 (이 프로젝트 · 다시 돌려 통과한 검증)')}`);
+    for (const f of flaky.slice(0, 10)) console.log(`  ${f.count}번  ${f.name}${f.this_task ? dim(' · 이 작업에서도') : ''}`);
   }
   const next = d.next_run as { decisions: string[]; supervisor_notes?: string[]; comments: Row[] };
   if (d.status !== 'done' && d.status !== 'cancelled' && (next.decisions.length || next.comments.length || next.supervisor_notes?.length)) {
@@ -944,6 +953,13 @@ async function doctorCmd(db: Db, a: Args): Promise<void> {
     const f = readFromBase(p, p.common_brief);
     checks.push({ name: `공통 지시문 ${p.name}`, ok: f.ok, detail: f.ok ? `${f.path}@${f.sha.slice(0, 7)} · ${f.text.length.toLocaleString()}자${f.text.length > COMMON_LIMIT ? ` — 상한 ${COMMON_LIMIT.toLocaleString()}자를 넘어 앞부분만 실림` : ''}` : `${f.reason} — 작업자 지시문에 붙이지 못함` });
   }
+  // 흔들린 시험: 최근 7일 첫 번째 실행에서 떨어지고 다시 돌려 통과한 시험(이벤트 verify.flaky).
+  const projName = new Map(cfg.listProjects(db).map((p) => [p.id, p.name]));
+  const flaky = flakyStats(db);
+  checks.push({
+    name: '흔들린 시험(7일)', ok: !flaky.some((f) => f.count > FLAKY_ALERT_OVER),
+    detail: flaky.length ? flaky.slice(0, 10).map((f) => `${f.name} ${f.count}번${projName.get(f.project_id) ? ` (${projName.get(f.project_id)})` : ''}`).join(' · ') + (flaky.length > 10 ? ` · 외 ${flaky.length - 10}개` : '') : '없음',
+  });
   const web = existsSync(new URL('../../web/dist/index.html', import.meta.url));
   checks.push({ name: '웹 화면', ok: web, detail: web ? '빌드됨' : '빌드 안 됨 — npm run build:web' });
   out(a, checks, () => {
@@ -1146,8 +1162,8 @@ export async function main(argv: string[]): Promise<void> {
       else if (cmd === 'settings') {
         const su = str(a, 'searxng-url');
         const mu = str(a, 'media-url');
-        const s = updateSettings(db, { max_parallel: num(a, 'max-parallel'), limit_wait_min: num(a, 'limit-wait-min'), learning: str(a, 'learning') as any, search: str(a, 'search') as any, searxng_url: su === undefined ? undefined : su === 'none' ? null : su, os_notify: str(a, 'os-notify') as any, media_url: mu === undefined ? undefined : mu === 'none' ? null : mu, calendar_sync_min: num(a, 'calendar-sync-min'), mail_sync_min: num(a, 'mail-sync-min'), mail_recent_days: num(a, 'mail-recent-days'), mail_recent_count: num(a, 'mail-recent-count'), stale_inbox_min: num(a, 'stale-inbox-min') }, ACTOR);
-        out(a, s, () => console.log(`동시 실행 ${s.max_parallel}개 · 한도 해제 시각을 모를 때 대기 ${s.limit_wait_min}분 · 회고 학습 ${s.learning} · 웹 검색 ${s.search === 'off' ? '끔' : s.searxng_url ? `검색 서버 ${s.searxng_url}` : '계정 공급자의 내장 검색(Anthropic 계정일 때만)'} · OS 알림 ${s.os_notify === 'off' ? '끔' : s.os_notify === 'inbox' ? '확인이 필요할 때만' : '확인 필요 + 끝났을 때'} · 미디어 생성 ${s.media_url ? `켬(${s.media_url})` : '끔'} · 캘린더 동기화 ${s.calendar_sync_min}분마다 · 메일 동기화 ${s.mail_sync_min}분마다(처음에는 최근 ${s.mail_recent_days}일 · ${s.mail_recent_count}통까지) · 오래 선 결정 알림 ${s.stale_inbox_min ? `${s.stale_inbox_min}분` : '끔'}`));
+        const s = updateSettings(db, { max_parallel: num(a, 'max-parallel'), verify_parallel: num(a, 'verify-parallel'), limit_wait_min: num(a, 'limit-wait-min'), learning: str(a, 'learning') as any, search: str(a, 'search') as any, searxng_url: su === undefined ? undefined : su === 'none' ? null : su, os_notify: str(a, 'os-notify') as any, media_url: mu === undefined ? undefined : mu === 'none' ? null : mu, calendar_sync_min: num(a, 'calendar-sync-min'), mail_sync_min: num(a, 'mail-sync-min'), mail_recent_days: num(a, 'mail-recent-days'), mail_recent_count: num(a, 'mail-recent-count'), stale_inbox_min: num(a, 'stale-inbox-min') }, ACTOR);
+        out(a, s, () => console.log(`동시 실행 ${s.max_parallel}개 · 같은 저장소의 검증 동시 ${s.verify_parallel}개 · 한도 해제 시각을 모를 때 대기 ${s.limit_wait_min}분 · 회고 학습 ${s.learning} · 웹 검색 ${s.search === 'off' ? '끔' : s.searxng_url ? `검색 서버 ${s.searxng_url}` : '계정 공급자의 내장 검색(Anthropic 계정일 때만)'} · OS 알림 ${s.os_notify === 'off' ? '끔' : s.os_notify === 'inbox' ? '확인이 필요할 때만' : '확인 필요 + 끝났을 때'} · 미디어 생성 ${s.media_url ? `켬(${s.media_url})` : '끔'} · 캘린더 동기화 ${s.calendar_sync_min}분마다 · 메일 동기화 ${s.mail_sync_min}분마다(처음에는 최근 ${s.mail_recent_days}일 · ${s.mail_recent_count}통까지) · 오래 선 결정 알림 ${s.stale_inbox_min ? `${s.stale_inbox_min}분` : '끔'}`));
       } else throw new IrisError('bad_args', `모르는 명령: ${cmd}. iris help 를 보세요.`);
     } finally {
       try {

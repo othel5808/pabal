@@ -7,6 +7,8 @@ import { applyInboxEffect } from './effects.ts';
 import { viewInbox, workerChangeable, makesTask, rerunStage } from './inbox-view.ts';
 import { parseAfter, insertDeps, checkThenBriefs, briefTitle, withOrder, orderDetail, waiveCancelledDeps, resolveChainEmpty } from './order.ts';
 import { checkRepoPath } from '../engine/rules.ts';
+import { reviewDecisionsInfo } from './decisions.ts';
+import { flakyStats } from './flaky.ts';
 
 export const STATUSES = ['queued', 'running', 'waiting', 'needs_user', 'done', 'cancelled'] as const;
 export type TaskStatus = (typeof STATUSES)[number];
@@ -155,6 +157,8 @@ export function transition(db: Db, taskId: string, tr: Transition): boolean {
     if (tr.status === 'done' || tr.status === 'cancelled') cols.finished_at = now();
     else cols.finished_at = null;
     if (tr.status !== 'waiting') cols.wait_until = cols.wait_until ?? null;
+    // 검증 단계에 새로 들어온 시각: 같은 저장소의 검증 차례(먼저 온 작업이 먼저)를 정한다. 검증 단계 안에서 대기열 ↔ 실행을 오갈 때는 그대로 둔다.
+    if (stage === 'verify' && (tr.status === 'queued' || tr.status === 'running') && !(t.stage === 'verify' && (t.status === 'queued' || t.status === 'running'))) cols.verify_since = now();
     const keys = Object.keys(cols);
     db.run(`UPDATE tasks SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...keys.map((k) => cols[k]), taskId);
     emit(db, {
@@ -229,10 +233,24 @@ export function taskDetail(db: Db, id: string): Row {
       supervisor_notes: pendingSupervisorNotes(t.feedback),
       comments: db.all('SELECT * FROM comments WHERE task_id = ? AND consumed_at IS NULL ORDER BY created_at', id),
     },
+    // 검토 지시문의 "사용자가 정한 것" 절: 마지막 검토에 실린 수(증거)와 다음 검토에 실릴 수.
+    review_decisions: reviewDecisionsDetail(db, id),
+    // 이 작업의 프로젝트에서 최근 7일 흔들린 시험(다시 돌려 통과한 검증)과 횟수.
+    flaky_tests: flakyStats(db, { project_id: t.project_id }).map(({ name, count, tasks }) => ({ name, count, this_task: tasks.includes(id) })),
     inbox: db.all('SELECT * FROM inbox WHERE task_id = ? ORDER BY created_at', id).map((i) => viewInbox(db, inflateInbox(i))),
     events: db.all('SELECT * FROM events WHERE task_id = ? ORDER BY id', id).map((e) => ({ ...e, data: parseJson(e.data, {}) })),
     ...orderDetail(db, t),
   };
+}
+
+function reviewDecisionsDetail(db: Db, id: string): Row {
+  const next = reviewDecisionsInfo(db, id);
+  const last = db.get("SELECT note, created_at FROM evidence WHERE task_id = ? AND kind = 'decisions' ORDER BY created_at DESC LIMIT 1", id);
+  const loaded = last ? Number(/(\d+)건을 실음/.exec(last.note ?? '')?.[1] ?? 0) : null;
+  const lastReview = db.get("SELECT started_at FROM runs WHERE task_id = ? AND stage = 'review' ORDER BY started_at DESC LIMIT 1", id);
+  // 마지막 검토 실행에 실린 결정 수(실린 것이 없었으면 0, 검토가 아직 없으면 null).
+  const atLast = lastReview ? (last && last.created_at >= lastReview.started_at ? loaded : 0) : null;
+  return { loaded: atLast, next: next.count, dropped: next.dropped, total: next.total };
 }
 
 export function addComment(db: Db, taskId: string, body: string, actor: string): Row {
@@ -363,7 +381,7 @@ export function optionNote(kind: string, id: string, taskBound: boolean): { note
   if (id === 'rework' || k === 'attempts_exhausted:retry' || k === 'baseline_broken:fix' || k === 'review_limit:another_round') return { note: NOTE_WORKER };
   switch (k) {
     case 'lesson_guard:guard': return { note: GUARD_NOTE, note_required: true };
-    case 'lesson_guard:guard_task': return { note: GUARD_TASK_NOTE };
+    case 'lesson_guard:guard_task': case 'flaky_test:fix_task': return { note: GUARD_TASK_NOTE };
     case 'task_proposal:approve': return { note: '만들어질 작업 본문에 추가 지시로 붙습니다(작업자에게 가는 지시).' };
     case 'schedule_proposal:approve': return { note: 'cron 식을 적으면 제안된 주기 대신 그것을 씁니다(예: 0 9 * * 1). 비우면 제안된 주기.' };
     case 'user_question:answer': return { note: '에이전트에게 전할 답(필수).', note_required: true };

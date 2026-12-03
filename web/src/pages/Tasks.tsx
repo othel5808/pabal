@@ -371,6 +371,11 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
           <Time ms={task.created_at} />
         </MetadataListItem>
         {task.wait_until && <MetadataListItem label="자동 재개">{fmtClock(task.wait_until)}</MetadataListItem>}
+        {task.review_decisions && (task.review_decisions.loaded !== null || task.review_decisions.next > 0) && (
+          <MetadataListItem label="검토자에게 실린 결정">
+            {`${task.review_decisions.loaded !== null ? `마지막 검토 ${task.review_decisions.loaded}건` : '아직 검토 전'} · 다음 검토 ${task.review_decisions.next}건${task.review_decisions.dropped ? ` (앞선 ${task.review_decisions.dropped}건은 길이 때문에 빠짐)` : ''}`}
+          </MetadataListItem>
+        )}
       </MetadataList>
 
       <OrderBlock task={task} />
@@ -428,6 +433,21 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
                 <Badge variant="neutral" label="추가 지시" />
                 <StackItem size="fill">
                   <Text>{c.body}</Text>
+                </StackItem>
+              </HStack>
+            ))}
+          </VStack>
+        </Block>
+      )}
+
+      {(task.flaky_tests ?? []).length > 0 && (
+        <Block title="최근 7일 흔들린 시험" hint="이 프로젝트에서 첫 번째 실행에 떨어지고 다시 돌려 통과한 시험입니다. 시스템은 시험을 건너뛰거나 고치지 않습니다.">
+          <VStack gap={2}>
+            {(task.flaky_tests as Row[]).slice(0, 10).map((f: Row) => (
+              <HStack gap={2} key={f.name} vAlign="start">
+                <Badge variant={f.this_task ? 'warning' : 'neutral'} label={`${f.count}번${f.this_task ? ' · 이 작업' : ''}`} />
+                <StackItem size="fill">
+                  <Text>{f.name}</Text>
                 </StackItem>
               </HStack>
             ))}

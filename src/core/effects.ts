@@ -60,6 +60,22 @@ export function applyInboxEffect(db: Db, item: Row, choice: string, note: string
       if (q.status === 'stale') return { text: '승인 무효 — 요청 뒤에 초안이 바뀌어 보내지 않고 초안으로 돌림' };
       return { text: '보내지 않음 — 초안으로 돌림' };
     }
+    case 'flaky_test': {
+      if (choice !== 'fix_task') return { text: '알림을 닫음 — 이 시험으로는 다시 알리지 않음', refs: item.project_id ? { project_id: item.project_id } : undefined };
+      const project = item.project_id ? db.get('SELECT * FROM projects WHERE id = ?', item.project_id) : null;
+      if (!project) throw new IrisError('not_found', '프로젝트를 찾을 수 없습니다.', 404);
+      const body = [
+        `아래 시험이 최근 7일 동안 ${p.count ?? '여러'}번 흔들렸다(첫 번째 실행에서 떨어지고 같은 커밋을 다시 돌리면 통과). 부하 · 타이밍에 기대지 않게 고쳐라.`,
+        `- 시험: ${p.test ?? '(이름 모름)'}`,
+        `- 검증 명령: \`${p.command ?? '-'}\``,
+        `- 흔들린 작업: ${Array.isArray(p.tasks) ? p.tasks.join(', ') : '-'}`,
+        '- 시험을 지우거나 건너뛰거나 제한 시간을 늘려 감추지 않는다. 고정된 기다림 대신 상태가 될 때까지 기다리게 한다.',
+        note?.trim() ? `## 사용자 추가 지시\n${note.trim()}` : '',
+        `(확인함 요청 ${item.id}에서 올림)`,
+      ].filter(Boolean).join('\n\n');
+      const { task, duplicate } = createTask(db, { project: project.id, title: `흔들리는 시험 고치기: ${String(p.test ?? '').replace(/\s+/g, ' ').slice(0, 60)}`, body, profile: worker?.profile ?? null, model: worker?.model ?? null }, actor);
+      return { text: duplicate ? `같은 작업이 이미 있어 새로 만들지 않음: ${task.id}` : `작업 큐에 넣음: ${task.id}${workerNote(db, task, worker)}`, refs: { task_id: task.id, project_id: project.id } };
+    }
     case 'email_unknown':
       return { text: '알림을 닫음 — 다시 보내지 않음' };
     case 'lesson_revert':

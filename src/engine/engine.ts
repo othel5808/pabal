@@ -1,7 +1,7 @@
 // 엔진: 큐에서 작업을 꺼내 작업 → 검증 → 리뷰 → 반영 단계를 돌린다.
 // 진행은 대화 턴이 아니라 저장된 단계(체크포인트)에 묶인다(X7). 완료는 시스템이 모은 증거로만 판정한다(X6).
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, readSync, closeSync, fstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { Db, Row } from '../core/db.ts';
@@ -18,7 +18,7 @@ import { needsSupervision, saveAdvice, applySupervisorAdvice, parseAdvice, check
 import { fireDueSchedules } from '../core/schedules.ts';
 import { getSettings, readEngineLock, writeEngineLock, appVersion, LOCK_STALE_MS } from '../core/settings.ts';
 import { newId } from '../core/util.ts';
-import { sh, pidAlive } from './exec.ts';
+import { sh, pidAlive, type ExecResult as ShResult } from './exec.ts';
 import * as g from './git.ts';
 import { ensureShims, workerEnv } from './guard.ts';
 import { notify } from './notify.ts';
@@ -38,6 +38,8 @@ import { reflectSession } from '../agent/loop.ts';
 import { recoverProcs, stopProcs } from '../agent/procs.ts';
 import { addJournal, hasSignal, judgeTaskEnd, learnFromReview, noteRecurrence, recordTaskUses, type Signals } from '../core/learning.ts';
 import { getSession } from '../core/sessions.ts';
+import { parseTestFailures, isTimeoutFailure, failureHeadline, recordFlaky, FLAKY_NAMES_MAX, type TestFailure } from '../core/flaky.ts';
+import { userDecisions, decisionsSection } from '../core/decisions.ts';
 
 export interface EngineOptions {
   tickMs?: number;
@@ -200,6 +202,7 @@ export class Engine {
           if (slots <= 0) break;
           if (this.active.has(row.id)) continue;
           if (!this.readyToStart(row.id)) continue;
+          if (this.verifyWait(row.id)) continue;
           if (!this.claim(row.id)) continue;
           slots--;
           const ac = new AbortController();
@@ -358,6 +361,8 @@ export class Engine {
         return;
       }
       if (after.status !== 'queued' || this.stopping || ac.signal.aborted) return;
+      // 같은 저장소의 다른 검증이 돌고 있으면 슬롯을 놓고 대기열에서 차례를 기다린다(틱이 다시 집는다).
+      if (this.verifyWait(id)) return;
       if (!this.claim(id)) return;
     }
   }
@@ -705,17 +710,51 @@ export class Engine {
     const env = workerEnv(this.home, isGit ? project.path : null);
     const dir = join(this.home, 'evidence', t.id);
     let n = this.db.get<{ n: number }>('SELECT count(*) AS n FROM evidence WHERE task_id = ?', t.id)!.n;
+    // 흔들린 검증을 다시 돌리는 것은 작업당 · 커밋당 한 번이다(통과할 때까지 되풀이하지 않는다).
+    const retryKey = head ?? '-';
     for (const cmd of project.verify as string[]) {
-      const outPath = join(dir, `${++n}.log`);
-      const r = await sh(cmd, { cwd, env, outPath, timeoutMs: project.stage_timeout_min * 60_000, signal });
-      if (r.aborted) return;
-      const passed = r.code === 0 && !r.timedOut;
-      addEvidence(this.db, { task_id: t.id, project_id: project.id, kind: 'verify', command: cmd, cwd, revision: head, exit_code: r.code, passed, output_sha256: r.sha256, output_path: outPath, duration_ms: r.durationMs, note: r.timedOut ? '제한 시간 초과' : (r.spawnError ?? null) });
-      emit(this.db, { type: 'verify.result', actor: 'engine', task_id: t.id, project_id: project.id, message: `검증 \`${cmd}\` → ${passed ? '통과' : `실패(종료 코드 ${r.code})`}`, data: { passed, exit_code: r.code } });
-      if (passed) continue;
+      const run = async (note?: (r: ShResult, passed: boolean) => string | null) => {
+        const outPath = join(dir, `${++n}.log`);
+        const r = await sh(cmd, { cwd, env, outPath, timeoutMs: project.stage_timeout_min * 60_000, signal });
+        if (r.aborted) return null;
+        const passed = r.code === 0 && !r.timedOut;
+        const extra = note?.(r, passed) ?? null;
+        addEvidence(this.db, { task_id: t.id, project_id: project.id, kind: 'verify', command: cmd, cwd, revision: head, exit_code: r.code, passed, output_sha256: r.sha256, output_path: outPath, duration_ms: r.durationMs, note: [r.timedOut ? '제한 시간 초과' : (r.spawnError ?? null), extra].filter(Boolean).join(' · ') || null });
+        emit(this.db, { type: 'verify.result', actor: 'engine', task_id: t.id, project_id: project.id, message: `검증 \`${cmd}\` → ${passed ? '통과' : `실패(종료 코드 ${r.code})`}${extra ? ` · ${extra}` : ''}`, data: { passed, exit_code: r.code } });
+        return { r, passed, failures: passed ? [] : parseTestFailures(fullOutput(outPath, r.output)) };
+      };
+      let cur = await run();
+      if (!cur) return;
+      if (cur.passed) continue;
+      let base: Row | null | undefined;
+      if (t.flags.verify_retry_sha !== retryKey) {
+        // 부하로 흔들린 실패인지 본다: 같은 커밋이 이 명령을 통과한 적이 있거나, 제한 시간 초과이거나,
+        // 기준 브랜치에서도 실패하는데 그 기준 커밋이 이 명령을 통과한 기록이 있으면 사람에게 묻기 전에 그 명령만 한 번 다시 돌린다.
+        let why = this.flakyReason(t, project, cmd, head, cur.r.timedOut, cur.failures);
+        if (!why && isGit) {
+          base = await this.baseline(project, baseTip!, cmd, signal);
+          if (signal.aborted) return;
+          if (base && !base.passed && this.passedOn(project, baseTip!, cmd)) why = `기준에서도 실패했지만 기준 커밋 ${baseTip!.slice(0, 8)}이(가) 이 명령을 통과한 기록이 있음`;
+        }
+        if (why) {
+          t.flags = { ...t.flags, verify_retry_sha: retryKey };
+          setTaskFields(this.db, t.id, { flags: JSON.stringify(t.flags) });
+          const first = cur.failures;
+          const names = first.slice(0, FLAKY_NAMES_MAX).map((f) => f.name);
+          emit(this.db, { type: 'verify.retry', actor: 'engine', task_id: t.id, project_id: project.id, message: `검증 \`${cmd}\` 실패 → 흔들림 의심(${why}) · 그 명령만 한 번 다시 돌림`, data: { command: cmd, revision: head, why } });
+          const again = await run((_r, ok) => ok ? `첫 번째 실패 → 다시 돌려 통과 (${why})${names.length ? ` · 첫 번째에 떨어진 시험: ${names.join(', ')}` : ''}` : `다시 돌려도 실패 (${why})`);
+          if (!again) return;
+          if (again.passed) {
+            recordFlaky(this.db, { task_id: t.id, project_id: project.id, command: cmd, revision: head, why, failures: first });
+            continue;
+          }
+          cur = again;
+        }
+      }
+      const r = cur.r;
       if (isGit) {
         // 기준 브랜치에서도 실패하는지 본다. 원래 깨져 있던 것을 작업자 탓으로 돌려 재시도를 태우지 않는다(N-08).
-        const base = await this.baseline(project, baseTip!, cmd, signal);
+        if (base === undefined) base = await this.baseline(project, baseTip!, cmd, signal);
         if (signal.aborted) return;
         if (base && !base.passed) {
           if (t.flags.baseline_override) {
@@ -726,7 +765,7 @@ export class Engine {
             setTaskFields(this.db, t.id, { feedback: `시스템이 돌린 검증 명령이 실패했습니다(기준 브랜치에서도 실패하던 명령).\n명령: ${cmd}\n종료 코드: ${r.code}\n출력(끝부분):\n${tail(r.output, 4000)}` });
             this.ask(t, project, {
               kind: 'baseline_broken', title: '기준 브랜치에서 이미 실패하는 검증', reason: `검증 \`${cmd}\`가 기준 ${project.base_branch}(${baseTip!.slice(0, 8)})에서도 실패`,
-              body: `이 작업의 변경과 무관하게 기준 브랜치가 이미 이 검증에 실패합니다. 작업자에게 재시도를 시켜도 풀리지 않을 수 있어 먼저 묻습니다.\n\n명령: ${cmd}\n작업 브랜치 출력(끝부분):\n${tail(r.output, 1500)}`,
+              body: `${failureHeadline(cur.failures, r)}\n\n이 작업의 변경과 무관하게 기준 브랜치가 이미 이 검증에 실패합니다. 작업자에게 재시도를 시켜도 풀리지 않을 수 있어 먼저 묻습니다.\n\n명령: ${cmd}\n작업 브랜치 출력(끝부분):\n${tail(r.output, 1500)}`,
               options: [
                 { id: 'override', label: '무시하고 진행', effect: '기준에서도 실패하는 명령은 넘어간 것으로 기록하고 다음 단계로 갑니다.' },
                 { id: 'fix', label: '이 작업이 고칠 대상', effect: '이 실패를 고치는 것이 작업 목표라고 보고, 통과할 때까지 작업자에게 다시 맡깁니다.' },
@@ -770,6 +809,39 @@ export class Engine {
     });
   }
 
+  /** 다시 돌려 볼 까닭(없으면 null): 같은 작업의 같은 커밋이 이 명령을 통과한 기록이 있음 · 제한 시간 초과. */
+  private flakyReason(t: Row, project: Row, cmd: string, head: string | null, timedOut: boolean, failures: TestFailure[]): string | null {
+    if (head && this.db.get("SELECT 1 FROM evidence WHERE task_id = ? AND kind = 'verify' AND revision = ? AND command = ? AND passed = 1", t.id, head, cmd)) return `같은 커밋 ${head.slice(0, 8)}이(가) 이 명령을 통과한 기록이 있음`;
+    if (isTimeoutFailure(timedOut, failures)) return timedOut ? '명령이 제한 시간을 넘음' : '떨어진 시험이 모두 시간 초과';
+    return null;
+  }
+
+  /** 이 커밋 위에서 이 명령이 통과한 기록(다른 작업의 검증 · 기준 결과 포함)이 있는가. */
+  private passedOn(project: Row, sha: string, cmd: string): boolean {
+    return Boolean(this.db.get("SELECT 1 FROM evidence WHERE project_id = ? AND revision = ? AND command = ? AND passed = 1 AND kind IN ('verify','baseline')", project.id, sha, cmd));
+  }
+
+  /**
+   * 같은 저장소(projects.path)의 검증은 설정 verify_parallel개까지만 같이 돈다. 먼저 검증 단계에 들어온 작업(verify_since)이 먼저 돈다.
+   * 기다려야 하면 사유를 적고 true. 기다리는 동안 작업은 대기열에 그대로 있고 실행 슬롯을 잡지 않는다.
+   */
+  private verifyWait(id: string): boolean {
+    const t = this.db.get('SELECT t.id, t.stage, t.status_reason, t.verify_since, t.created_at, p.path FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.id = ?', id);
+    if (!t || t.stage !== 'verify') return false;
+    const limit = getSettings(this.db).verify_parallel;
+    const others = this.db.all("SELECT t.id, t.status, t.verify_since, t.created_at FROM tasks t JOIN projects p ON p.id = t.project_id WHERE p.path = ? AND t.stage = 'verify' AND t.status IN ('running','queued') AND t.id != ?", t.path, id);
+    const since = (r: Row) => r.verify_since ?? r.created_at;
+    const running = others.filter((o) => o.status === 'running');
+    const ahead = others.filter((o) => o.status === 'queued' && (since(o) < since(t) || (since(o) === since(t) && o.id < t.id))).sort((a, b) => since(a) - since(b));
+    if (running.length + ahead.length < limit) return false;
+    const reason = `다른 작업의 검증이 끝나기를 기다림(${[...running, ...ahead].map((o) => o.id).join(', ')})`;
+    if (t.status_reason !== reason) {
+      setTaskFields(this.db, id, { status_reason: reason });
+      emit(this.db, { type: 'verify.waiting', actor: 'engine', task_id: id, message: reason, data: { running: running.map((o) => o.id), ahead: ahead.map((o) => o.id), limit } });
+    }
+    return true;
+  }
+
   private serial<T>(key: string, fn: () => Promise<T>): Promise<T> {
     const prev = this.chains.get(key) ?? Promise.resolve();
     const next = prev.then(fn, fn);
@@ -794,12 +866,22 @@ export class Engine {
     const open = openBlockingFindings(this.db, t.id);
     const evidence = this.db.all("SELECT * FROM evidence WHERE task_id = ? AND kind = 'verify' AND revision IS ?", t.id, t.head_sha);
     const rules = this.rulesFor(t, project, 'review');
+    // 사용자가 이 작업에 대해 정한 것(사용자가 쓴 추가 지시 · 확인함 메모만). 검토자가 결정과 어긋나는 지적을 되풀이하지 않게 싣는다.
+    const userSec = decisionsSection(userDecisions(this.db, t.id));
     const prompt = buildReviewPrompt({
-      task: t, project, reviewer, round, open, evidence, rules: rules.text,
+      task: t, project, reviewer, round, open, evidence, rules: rules.text, decisions: userSec.text,
       diff: isGit ? g.diffText(cwd, baseTip!, 'HEAD', 120_000) : '(git 프로젝트가 아니라 diff가 없습니다. 작업 폴더를 직접 읽어라.)',
       stat: isGit ? g.diffStat(cwd, baseTip!) : '',
     });
-    const out = await this.runAgent(t, project, reviewer, 'review', cwd, prompt, signal, rules.onStart);
+    const out = await this.runAgent(t, project, reviewer, 'review', cwd, prompt, signal, (runId) => {
+      rules.onStart(runId);
+      if (userSec.text) {
+        addEvidence(this.db, {
+          task_id: t.id, project_id: project.id, kind: 'decisions', command: '이 실행에 실린 사용자 결정 — 검토자', revision: t.head_sha ?? null, passed: true,
+          note: `사용자 결정 ${userSec.kept}건을 실음${userSec.dropped ? ` · 앞선 ${userSec.dropped}건은 길이 때문에 뺌` : ''}`,
+        });
+      }
+    });
     // 리뷰어가 파일을 건드렸으면 되돌린다. 리뷰는 읽기 전용이다.
     if (isGit && t.head_sha && existsSync(cwd) && (g.revParse(cwd, 'HEAD') !== t.head_sha || g.isDirty(cwd))) {
       g.git(cwd, ['reset', '--hard', t.head_sha]);
@@ -1151,4 +1233,22 @@ function sameProcess(pid: number, startedAt: number): boolean {
   if (r.status !== 0) return false;
   const t = Date.parse(r.stdout.trim());
   return !Number.isNaN(t) && Math.abs(t - startedAt) < 15_000;
+}
+
+/** 검증 출력 전체(파일)에서 떨어진 시험을 읽는다. 아주 크면 끝 4MB만. 파일을 못 읽으면 메모리에 남은 끝부분. */
+function fullOutput(path: string, fallback: string): string {
+  try {
+    const fd = openSync(path, 'r');
+    try {
+      const size = fstatSync(fd).size;
+      const len = Math.min(size, 4 * 1024 * 1024);
+      const buf = Buffer.alloc(len);
+      readSync(fd, buf, 0, len, size - len);
+      return buf.toString('utf8');
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return fallback;
+  }
 }

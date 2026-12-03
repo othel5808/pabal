@@ -1,0 +1,70 @@
+// 사용자가 이 작업에 대해 정한 것: 검토 지시문의 "## 사용자가 정한 것" 절.
+// 사용자(웹 · CLI · 허용된 Discord 사용자)가 쓴 것만 싣는다 — 에이전트 · 작업자 · 감독이 남긴 글은 싣지 않는다.
+import type { Db, Row } from './db.ts';
+import { fmtTime, parseJson } from './util.ts';
+
+/** 절 본문(머리글 · 고정 글 제외)의 길이 상한(글자). */
+export const DECISIONS_LIMIT = 4000;
+
+export const DECISIONS_HEAD = [
+  '## 사용자가 정한 것',
+  "아래는 사용자가 이 작업에 대해 정한 것이다. 이 결정과 어긋나는 지적은 막는 결함으로 내지 않는다. 결정이 위험하다고 보면 권고에 '[결정 재검토]'를 붙여 적는다. 단, 비밀값 유출 · 데이터 손실 · 승인 없는 외부 동작은 결정과 상관없이 막는 결함이다.",
+].join('\n');
+
+/** 사용자가 쓴 것인가. 사용자 조작 경로(웹 user:web · CLI user:cli · Discord user:discord:<id>)는 모두 user: 로 시작한다. */
+export function byUser(actor: string | null | undefined): boolean {
+  return typeof actor === 'string' && actor.startsWith('user:');
+}
+
+const WHERE: Record<string, string> = { 'user:web': '웹', 'user:cli': 'CLI' };
+function whereOf(actor: string): string {
+  if (WHERE[actor]) return WHERE[actor]!;
+  if (actor.startsWith('user:discord:')) return 'Discord';
+  return actor.replace(/^user:/, '');
+}
+
+const oneLine = (s: string) => s.replace(/\s*\n\s*/g, ' / ').replace(/\s+/g, ' ').trim();
+
+/** 이 작업에 대해 사용자가 정한 것들(시간순): 추가 지시(코멘트)와 확인함에서 답하며 적은 메모. */
+export function userDecisions(db: Db, taskId: string): { at: number; text: string }[] {
+  const out: { at: number; text: string }[] = [];
+  for (const c of db.all('SELECT author, body, created_at FROM comments WHERE task_id = ? ORDER BY created_at', taskId)) {
+    if (!byUser(c.author) || !String(c.body ?? '').trim()) continue;
+    out.push({ at: c.created_at, text: `[${fmtTime(c.created_at)} · 추가 지시 · ${whereOf(c.author)}] ${oneLine(c.body)}` });
+  }
+  for (const i of db.all("SELECT title, options, resolution, resolved_note, resolved_by, resolved_at FROM inbox WHERE task_id = ? AND status = 'resolved' AND resolved_note IS NOT NULL ORDER BY resolved_at", taskId)) {
+    if (!byUser(i.resolved_by) || !String(i.resolved_note).trim()) continue;
+    const label = parseJson<Row[]>(i.options, []).find((o) => o.id === i.resolution)?.label ?? i.resolution;
+    out.push({ at: i.resolved_at, text: `[${fmtTime(i.resolved_at)} · 확인함 · ${whereOf(i.resolved_by)}] "${oneLine(i.title)}" → ${label}: ${oneLine(i.resolved_note)}` });
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+/**
+ * 검토 지시문에 실을 절. 결정이 없으면 text는 null.
+ * 본문이 상한을 넘으면 오래된 것부터 빼고 뺀 수를 적는다. 가장 새 결정 하나가 혼자 상한을 넘으면 그 끝을 줄인다.
+ */
+export function decisionsSection(entries: { text: string }[], limit = DECISIONS_LIMIT): { text: string | null; kept: number; dropped: number } {
+  if (!entries.length) return { text: null, kept: 0, dropped: 0 };
+  const lines: string[] = [];
+  let size = 0;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const line = `- ${entries[i]!.text}`;
+    if (size + line.length + 1 > limit) {
+      if (!lines.length) lines.unshift(`${line.slice(0, Math.max(0, limit - 2))}…`);
+      break;
+    }
+    lines.unshift(line);
+    size += line.length + 1;
+  }
+  const dropped = entries.length - lines.length;
+  const note = dropped ? `\n(앞선 결정 ${dropped}건은 길이 때문에 싣지 않음)` : '';
+  return { text: `${DECISIONS_HEAD}\n${lines.join('\n')}${note}`, kept: lines.length, dropped };
+}
+
+/** 작업 상세: 다음 검토에 실릴 결정 수(뺀 것 포함). */
+export function reviewDecisionsInfo(db: Db, taskId: string): { count: number; dropped: number; total: number } {
+  const all = userDecisions(db, taskId);
+  const s = decisionsSection(all);
+  return { count: s.kept, dropped: s.dropped, total: all.length };
+}

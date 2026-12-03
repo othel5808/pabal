@@ -223,7 +223,7 @@ export function rerunStage(kind: string, choice: string, taskStage?: string): St
 
 /** 새 작업을 올리는 선택지(그 작업을 맡을 프로필을 바꿀 수 있다). */
 export function makesTask(kind: string, choice: string): boolean {
-  return (kind === 'task_proposal' && choice === 'approve') || (kind === 'lesson_guard' && choice === 'guard_task');
+  return (kind === 'task_proposal' && choice === 'approve') || (kind === 'lesson_guard' && choice === 'guard_task') || (kind === 'flaky_test' && choice === 'fix_task');
 }
 
 /** 이 선택지에서 작업자 프로필 · 모델을 바꿀 수 있는지: 작업자가 다시 도는 선택지와 새 작업을 올리는 선택지. */
