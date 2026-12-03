@@ -6,7 +6,9 @@
 //
 // 알려진 한계: 환경을 지우고(env -i 등) 띄운 프로세스는 표식이 없어 잡지 못한다.
 // macOS는 시스템 실행 파일(/bin/sleep 등 Apple 서명 바이너리)의 환경을 다른 프로세스에 보여 주지 않아 그런 프로세스도 잡지 못한다.
-// macOS의 ps eww는 환경을 공백으로 이어 보여 주므로, 다른 환경 변수의 값에 공백으로 둘러싸인 표식 글이 들어 있으면 가려내지 못한다(명령 인자는 떼어 내고 본다).
+// macOS의 ps eww는 환경을 공백으로 이어 보여 주어 항목의 경계를 알 수 없다(다른 변수 값 · 명령 인자에 공백으로 둘러싸인 표식 글과 진짜 표식을 글만으로는 가려내지 못한다).
+// 그래서 ps eww로는 후보만 고르고, 끄기 전에 커널이 주는 그 프로세스의 인자 · 환경(KERN_PROCARGS2, NUL로 나뉜 항목)을 읽어 항목 하나가 정확히 표식인지 확인한다.
+// 이 읽기는 macOS에 딸린 /usr/bin/perl의 syscall로 한다(Node에는 sysctl을 부를 길이 없다). 읽지 못하면 끄지 않는다.
 import { execFile, execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { pidAlive } from './exec.ts';
@@ -63,6 +65,55 @@ export function markedPidsProc(entries: [number, string][], mark: string): numbe
   return entries.filter(([, env]) => env.split('\0').includes(want)).map(([pid]) => pid);
 }
 
+/**
+ * macOS KERN_PROCARGS2 버퍼(argc, 실행 파일 경로, 채움 NUL, 명령 인자 argc개, 환경, 빈 항목, apple 문자열)에서 환경 항목만 뽑는다.
+ * 버퍼가 모자라 명령 인자를 다 읽지 못하면 null.
+ */
+export function procargsEnv(buf: Buffer): string[] | null {
+  if (buf.length < 4) return null;
+  const argc = buf.readInt32LE(0);
+  if (argc < 0) return null;
+  let pos = buf.indexOf(0, 4);
+  if (pos < 0) return null;
+  while (pos < buf.length && buf[pos] === 0) pos++;
+  const next = (): string | null => {
+    if (pos >= buf.length) return null;
+    let end = buf.indexOf(0, pos);
+    if (end < 0) end = buf.length;
+    const s = buf.toString('latin1', pos, end);
+    pos = end + 1;
+    return s;
+  };
+  for (let i = 0; i < argc; i++) if (next() === null) return null;
+  const env: string[] = [];
+  for (let s = next(); s !== null && s !== ''; s = next()) env.push(s);
+  return env;
+}
+
+/** macOS: 프로세스 인자 · 환경 글(한 줄에 `<pid> <KERN_PROCARGS2 버퍼의 16진수>`)에서 환경 항목 하나가 정확히 `IRIS_RUN_MARK=<mark>`인 pid를 뽑는다. */
+export function markedPidsProcargs(text: string, mark: string): number[] {
+  const want = `${RUN_MARK}=${mark}`;
+  const out: number[] = [];
+  for (const line of text.split('\n')) {
+    const m = /^(\d+) ((?:[0-9a-f]{2})*)$/.exec(line.trim());
+    if (!m) continue;
+    const env = procargsEnv(Buffer.from(m[2]!, 'hex'));
+    if (env?.includes(want)) out.push(Number(m[1]));
+  }
+  return out;
+}
+
+// 인자로 받은 pid마다 KERN_PROCARGS2(CTL_KERN=1, 49)를 읽어 `<pid> <16진수>` 한 줄로 쓴다. 버퍼 크기는 KERN_ARGMAX(CTL_KERN=1, 8). 202 = SYS___sysctl.
+const PROCARGS_PL = `
+my $m = pack("i2", 1, 8); my $a = "\\0" x 4; my $l = pack("Q", 4);
+my $max = syscall(202, $m, 2, $a, $l, 0, 0) == 0 ? unpack("i", $a) : 1048576;
+for my $pid (@ARGV) {
+  my $mib = pack("i3", 1, 49, $pid); my $buf = "\\0" x $max; my $len = pack("Q", $max);
+  next if syscall(202, $mib, 3, $buf, $len, 0, 0) != 0;
+  print $pid, " ", unpack("H*", substr($buf, 0, unpack("Q", $len))), "\\n";
+}`;
+const PERL = '/usr/bin/perl';
+
 function run(cmd: string, args: string[]): Promise<string | null> {
   return new Promise((res) => {
     execFile(cmd, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: 15_000 }, (err, stdout) => res(err && !stdout ? null : stdout));
@@ -114,7 +165,10 @@ async function findMarked(marks: string[]): Promise<Map<string, Leftover[]>> {
   const envText = await run('ps', ['eww', '-o', 'pid=,command=', '-U', u]);
   const argsText = envText === null ? null : await run('ps', ['ww', '-o', 'pid=,command=', '-U', u]);
   if (envText === null || argsText === null) return new Map();
-  return pickPs(envText, argsText, marks);
+  const cand = candidatesPs(envText, argsText, marks);
+  if (!cand.length) return new Map();
+  const procargs = await run(PERL, ['-e', PROCARGS_PL, ...cand.map(String)]);
+  return pickProcargs(procargs ?? '', argsText, marks);
 }
 
 /** findMarked와 같되 동기로 읽는다(엔진 시작 복구용). */
@@ -126,14 +180,24 @@ function findMarkedSync(marks: string[]): Map<string, Leftover[]> {
   const envText = runSync('ps', ['eww', '-o', 'pid=,command=', '-U', u]);
   const argsText = envText === null ? null : runSync('ps', ['ww', '-o', 'pid=,command=', '-U', u]);
   if (envText === null || argsText === null) return new Map();
-  return pickPs(envText, argsText, marks);
+  const cand = candidatesPs(envText, argsText, marks);
+  if (!cand.length) return new Map();
+  const procargs = runSync(PERL, ['-e', PROCARGS_PL, ...cand.map(String)]);
+  return pickProcargs(procargs ?? '', argsText, marks);
 }
 
-function pickPs(envText: string, argsText: string, marks: string[]): Map<string, Leftover[]> {
+/** ps 글에서 어느 표식이든 보이는 pid(엔진 자신은 빼고) — 확인 전의 후보. */
+function candidatesPs(envText: string, argsText: string, marks: string[]): number[] {
+  const set = new Set<number>();
+  for (const mark of marks) for (const p of markedPidsPs(envText, argsText, mark)) if (p !== process.pid) set.add(p);
+  return [...set];
+}
+
+function pickProcargs(procargs: string, argsText: string, marks: string[]): Map<string, Leftover[]> {
   const found = new Map<string, Leftover[]>();
   const cmds = psLines(argsText);
   for (const mark of marks) {
-    const pids = markedPidsPs(envText, argsText, mark).filter((p) => p !== process.pid);
+    const pids = markedPidsProcargs(procargs, mark).filter((p) => p !== process.pid);
     if (pids.length) found.set(mark, pids.map((pid) => ({ pid, command: (cmds.get(pid) ?? '').trim().slice(0, COMMAND_MAX) })));
   }
   return found;

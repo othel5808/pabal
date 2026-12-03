@@ -11,7 +11,7 @@ import { createTask, cancelTask, getTask, taskDetail } from '../src/core/tasks.t
 import { addAccount, addProfile } from '../src/core/config.ts';
 import { Engine } from '../src/engine/engine.ts';
 import { sh, pidAlive } from '../src/engine/exec.ts';
-import { markedPidsPs, markedPidsProc, sweepMarks, RUN_MARK } from '../src/engine/leftover.ts';
+import { markedPidsPs, markedPidsProc, markedPidsProcargs, sweepMarks, RUN_MARK } from '../src/engine/leftover.ts';
 import { setFakeScript } from '../src/agent/providers/index.ts';
 import type { Runner, RunRequest, RunResult } from '../src/engine/runners/types.ts';
 import { tmp, world, type World } from './helpers.ts';
@@ -150,6 +150,51 @@ require('node:fs').writeFileSync(${JSON.stringify(file)}, String(c.pid));
   const found = await sweepMarks(['run_argv_only']);
   assert.equal(found.size, 0);
   assert.ok(pidAlive(pid!), '표식 없는 프로세스는 남아야 함');
+});
+
+/** macOS KERN_PROCARGS2 꼴 버퍼: argc, 실행 파일 경로, 채움 NUL, 명령 인자, 환경, 빈 항목, apple 문자열. */
+function procargs2(args: string[], env: string[], apple: string[] = []): Buffer {
+  const argc = Buffer.alloc(4);
+  argc.writeInt32LE(args.length);
+  const z = (s: string) => Buffer.from(s + '\0', 'latin1');
+  return Buffer.concat([argc, z('/usr/local/bin/node'), Buffer.alloc(5), ...args.map(z), ...env.map(z), Buffer.alloc(1), ...apple.map(z)]);
+}
+
+test('표식 찾기(macOS 프로세스 인자 · 환경 글): 환경 항목 하나가 정확히 표식일 때만 잡는다', () => {
+  const line = (pid: number, b: Buffer) => `${pid} ${b.toString('hex')}`;
+  const text = [
+    line(301, procargs2(['node', 'a.js'], ['PATH=/usr/bin', `${RUN_MARK}=run_a`, 'HOME=/x'])),
+    // 다른 환경 변수의 값에 공백으로 둘러싸인 표식 글 — 잡지 않는다.
+    line(302, procargs2(['node', 'b.js'], [`FOO=a ${RUN_MARK}=run_a b`, 'HOME=/x'])),
+    // 명령 인자에 공백으로 둘러싸인 표식 글 — 잡지 않는다.
+    line(303, procargs2(['node', '-e', '1', ` ${RUN_MARK}=run_a `, 'y'], ['HOME=/x'])),
+    // 다른 변수 값의 앞에 붙은 것, 더 긴 값 — 잡지 않는다.
+    line(304, procargs2(['node'], [`X=${RUN_MARK}=run_a`, `${RUN_MARK}=run_ab`])),
+    // 환경이 끝난 뒤의 apple 문자열 — 잡지 않는다.
+    line(305, procargs2(['node'], ['HOME=/x'], [`${RUN_MARK}=run_a`])),
+    // 명령 인자가 빈 글이어도 개수대로 센다.
+    line(306, procargs2(['node', '', 'z'], [`${RUN_MARK}=run_a`])),
+    line(307, procargs2(['node'], [`${RUN_MARK}=run_b`])),
+    // 깨진 줄 · 짧은 버퍼는 넘긴다.
+    '308 zz',
+    '309 0100',
+    'garbage',
+    '',
+  ].join('\n');
+  assert.deepEqual(markedPidsProcargs(text, 'run_a'), [301, 306]);
+  assert.deepEqual(markedPidsProcargs(text, 'run_b'), [307]);
+  assert.deepEqual(markedPidsProcargs(text, 'run_'), []);
+});
+
+test('표식 찾기(실제): 다른 환경 변수 값에 표식 글이 든, 표식 없는 프로세스는 끄지 않는다', async () => {
+  const noMark = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== RUN_MARK));
+  const fake = leaveFromTest({ ...noMark, IRIS_TEST_FAKE: `a ${RUN_MARK}=run_envval_only b` });
+  const real = leaveFromTest({ ...noMark, IRIS_TEST_FAKE: `a ${RUN_MARK}=run_envval_only b`, [RUN_MARK]: 'run_envval_real' });
+  const found = await sweepMarks(['run_envval_only', 'run_envval_real']);
+  assert.equal(found.get('run_envval_only'), undefined);
+  assert.deepEqual(found.get('run_envval_real')?.map((l) => l.pid), [real]);
+  assert.ok(pidAlive(fake), '표식 없는 프로세스는 남아야 함');
+  await until(() => !pidAlive(real), '표식 있는 프로세스가 꺼짐');
 });
 
 test('표식 찾기(Linux /proc/<pid>/environ 꼴): 항목 전체가 표식과 같을 때만 잡는다', () => {
