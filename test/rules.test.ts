@@ -85,11 +85,11 @@ test('뽑기: 표로 — 묶음이 없거나 기준 절이 없으면 빈 결과'
   }
 });
 
-test('뽑기: 저장소의 docs/working-rules.md를 읽는다(검토자 8개 · 작업자 5개)', () => {
+test('뽑기: 저장소의 docs/working-rules.md를 읽는다(검토자 8개 · 작업자 6개)', () => {
   const md = readFileSync(new URL('../docs/working-rules.md', import.meta.url), 'utf8');
   const r = parseRules(md);
   assert.equal(r.groups.reviewer.length, 8);
-  assert.equal(r.groups.worker.length, 5);
+  assert.equal(r.groups.worker.length, 6);
   assert.equal(r.skipped, 0);
   assert.ok(r.groups.reviewer.every((x) => x.why), '모든 기준에 "왜"가 있다');
 });
