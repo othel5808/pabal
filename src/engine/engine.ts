@@ -862,6 +862,20 @@ export class Engine {
     const cwd = this.workspace(t, project);
     const isGit = project.kind === 'git';
     const baseTip = isGit ? g.revParse(project.path, `refs/heads/${project.base_branch}`)! : null;
+    // 검증 뒤에 기준 브랜치가 앞으로 갔으면 낡은 기준에서 갈라진 나무를 보이지 않는다.
+    // 리뷰어를 띄우지 않고 검증으로 되돌린다 — 검증 단계가 기준 위로 다시 올리고(충돌이면 작업자에게) 검증한 뒤 다시 리뷰로 온다.
+    // 회차 · 시도 횟수는 그대로 둔다.
+    if (isGit && !g.isAncestor(cwd, baseTip!, 'HEAD')) {
+      const oldBase = (t.base_sha as string | null) ?? g.mergeBase(cwd, baseTip!, 'HEAD');
+      emit(this.db, {
+        type: 'review.rebased', actor: 'engine', task_id: t.id, project_id: project.id,
+        message: `검토 전에 기준 ${project.base_branch}가 ${oldBase?.slice(0, 8) ?? '?'} → ${baseTip!.slice(0, 8)}로 앞으로 감 → 리뷰어를 띄우지 않고 검증으로 되돌림`,
+        data: { old_base: oldBase, new_base: baseTip },
+      });
+      this.to(t, 'queued', 'verify', '검토 전에 기준 브랜치가 앞으로 감 → 기준 위로 다시 올려 검증');
+      return;
+    }
+    const fork = isGit ? (g.mergeBase(cwd, baseTip!, 'HEAD') ?? baseTip!) : null;
     const round = t.review_round + 1;
     const open = openBlockingFindings(this.db, t.id);
     const evidence = this.db.all("SELECT * FROM evidence WHERE task_id = ? AND kind = 'verify' AND revision IS ?", t.id, t.head_sha);
@@ -872,6 +886,7 @@ export class Engine {
       task: t, project, reviewer, round, open, evidence, rules: rules.text, decisions: userSec.text,
       diff: isGit ? g.diffText(cwd, baseTip!, 'HEAD', 120_000) : '(git 프로젝트가 아니라 diff가 없습니다. 작업 폴더를 직접 읽어라.)',
       stat: isGit ? g.diffStat(cwd, baseTip!) : '',
+      fork: fork?.slice(0, 8) ?? null,
     });
     const out = await this.runAgent(t, project, reviewer, 'review', cwd, prompt, signal, (runId) => {
       rules.onStart(runId);

@@ -48,7 +48,7 @@ export function buildWorkPrompt(o: { task: Row; project: Row; profile: Row; less
  * rules: 프로젝트 기준 문서에서 만든 "## 이 프로젝트의 검토 기준" 절. "판정 기준" 앞에 싣는다. 출력 형식 절은 언제나 맨 뒤다.
  * decisions: 사용자가 이 작업에 대해 정한 것(src/core/decisions.ts의 decisionsSection). 작업 요청 바로 뒤에 싣는다. 없으면 절이 없다.
  */
-export function buildReviewPrompt(o: { task: Row; project: Row; reviewer: Row; diff: string; stat: string; open: Row[]; round: number; evidence: Row[]; rules?: string | null; decisions?: string | null }): string {
+export function buildReviewPrompt(o: { task: Row; project: Row; reviewer: Row; diff: string; stat: string; open: Row[]; round: number; evidence: Row[]; rules?: string | null; decisions?: string | null; fork?: string | null }): string {
   const { task } = o;
   const parts: string[] = [];
   if (o.reviewer.instructions) parts.push(o.reviewer.instructions.trim());
@@ -59,7 +59,11 @@ export function buildReviewPrompt(o: { task: Row; project: Row; reviewer: Row; d
   if (o.decisions) parts.push(o.decisions);
   if (o.evidence.length) parts.push(`## 시스템이 수집한 검증 결과\n${o.evidence.map((e) => `- \`${e.command}\` → ${e.passed ? '통과' : '실패'} (종료 코드 ${e.exit_code})`).join('\n')}`);
   parts.push(`## 변경 요약\n\`\`\`\n${o.stat}\n\`\`\``);
-  parts.push(`## 변경 내용 (기준 ${o.project.base_branch} 대비)\n\`\`\`diff\n${o.diff}\n\`\`\``);
+  // 갈라진 커밋(git 프로젝트일 때만): 검토자가 작업 폴더를 직접 견줄 때 점 둘로 견줘 기준에만 있는 변경을 "지웠다"고 읽지 않게 한다.
+  const forkLine = o.fork
+    ? `이 작업은 기준 \`${o.project.base_branch}\`의 커밋 \`${o.fork}\`에서 갈라졌다. 작업 폴더를 직접 견줄 때는 \`git diff ${o.fork}...HEAD\`(점 셋)를 쓴다. \`git diff ${o.project.base_branch}\`(점 둘)는 기준에만 있는 변경을 이 작업이 지운 것처럼 보이게 한다.\n\n`
+    : '';
+  parts.push(`## 변경 내용 (기준 ${o.project.base_branch} 대비)\n${forkLine}\`\`\`diff\n${o.diff}\n\`\`\``);
   if (o.open.length) {
     parts.push(
       `## 이전 회차의 막는 결함 — 먼저 해결 여부를 판정한다\n${o.open.map((f) => `- [${f.id}] ${f.text}`).join('\n')}\n\n해결된 것은 "resolved"에 id를 넣고, 아직 남은 것은 넣지 않는다(다시 적지 않아도 열린 채로 남는다).`,
