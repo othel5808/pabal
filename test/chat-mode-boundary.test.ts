@@ -69,6 +69,21 @@ test('쉬는 대화: 승인 방식이 바로 바뀌고 기록 한 줄(now, 누�
   }
 });
 
+test('지금 값을 다시 고르는 것도 사용자가 고른 것이다: 기록은 남기지 않지만 mode_touched는 저장된다', () => {
+  const h = setup();
+  try {
+    const s = h.chat('auto');
+    assert.notEqual(getSession(h.db, s.id).state?.mode_touched, true);
+    assert.equal(changePermissionMode(h.db, s.id, 'auto', 'user:web').applied, 'unchanged');
+    const after = getSession(h.db, s.id);
+    assert.equal(after.permission_mode, 'auto');
+    assert.equal(after.state.mode_touched, true);
+    assert.equal(records(h, s.id).length, 0);
+  } finally {
+    h.cleanup();
+  }
+});
+
 test('도는 대화(running 턴): 지금 값은 그대로, next_mode만 걸리고(requested) 턴이 끝나면 적용된다. 지금 값을 다시 고르면 취소(withdrawn)', () => {
   const h = setup();
   try {

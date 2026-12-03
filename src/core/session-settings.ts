@@ -24,7 +24,11 @@ export function changePermissionMode(db: Db, id: string, mode: string, actor: st
     const state = { ...rest, mode_touched: true };
     let applied: ModeChange['applied'];
     if (mode === s.permission_mode) {
-      if (!next) return { applied: 'unchanged' as const, session: s };
+      if (!next) {
+        // 지금 값을 다시 고른 것도 사용자가 고른 것이다 — 기록은 남기지 않지만 mode_touched는 저장한다.
+        if (s.state?.mode_touched !== true) patchSession(db, id, { state });
+        return { applied: 'unchanged' as const, session: getSession(db, id) };
+      }
       patchSession(db, id, { state });
       writeSettingRecord(db, id, { changes: [{ field: 'permission_mode', from: s.permission_mode, to: next.mode }], actor, applied: (applied = 'withdrawn') });
     } else if (turnActive(db, id)) {
