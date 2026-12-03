@@ -9,7 +9,7 @@ import { world, tmp } from './helpers.ts';
 import { addAccount, addProfile, addProject, updateProject } from '../src/core/config.ts';
 import { markAuthBlocked } from '../src/core/routing.ts';
 import { resolveInbox } from '../src/core/tasks.ts';
-import { authCompare, checkLogins, liveExitCode, removeOwnAdmin, startupLoginCheck, verdictOf, type LoginCheck } from '../src/engine/logincheck.ts';
+import { authCompare, checkLogins, liveExitCode, removeOwnAdmin, scrubOutput, startupLoginCheck, verdictOf, type LoginCheck } from '../src/engine/logincheck.ts';
 import { sandboxAvailable, sandboxRequirement } from '../src/engine/sandbox.ts';
 
 function script(dir: string, name: string, body: string): void {
@@ -531,5 +531,55 @@ test('실제 CLI 점검: 숨길 경로가 "!"(열어 둘 곳)뿐이어도 엔진
     assert.equal(p.result.state, 'ok', JSON.stringify(r));
   } finally {
     w.cleanup();
+  }
+});
+
+// 지어낸 비밀값들 — 실제 값이 아니다.
+const FAKE_SECRETS = {
+  sk: 'sk-ant-oat01-Zx9fakeFAKEfake0123456789abcdefFAKE',
+  jwt: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.Zm9vYmFyYmF6cXV4ZmFrZQ',
+  pw: 'hunter2pass',
+  bearer: 'abc.DEF_ghi',
+  urlpw: 'p4ssw0rdX',
+  q: 'qv-fake-77',
+  hex: '0123456789abcdef0123456789abcdef',
+  envSecret: 'envfake-shortish',
+};
+
+test('CLI 실패 출력 가리기: 이메일만이 아니라 토큰 · 비밀번호 · 키 · URL의 비밀 부분 · 환경 변수의 비밀값을 지운다', () => {
+  const S = FAKE_SECRETS;
+  const raw = [
+    'user someone@example.test failed',
+    `token: ${S.sk}`,
+    `jwt ${S.jwt}`,
+    `password=${S.pw}`,
+    `"refresh_token": "${S.pw}x"`,
+    `Authorization: Bearer ${S.bearer}`,
+    `https://bob:${S.urlpw}@proxy.example.test/x?key=${S.q}&a=1`,
+    `sha ${S.hex}`,
+    `-----BEGIN PRIVATE KEY-----\nMIIfakefake\n-----END PRIVATE KEY-----`,
+    `api says ${S.envSecret}`,
+  ].join('\n');
+  const out = scrubOutput(raw, { ANTHROPIC_API_KEY: S.envSecret, PATH: '/usr/bin' });
+  for (const [k, v] of Object.entries(S)) assert.equal(out.includes(v), false, `${k} 남음: ${out}`);
+  for (const v of ['someone@example.test', `${S.pw}x`, 'MIIfakefake']) assert.equal(out.includes(v), false, `${v} 남음: ${out}`);
+  assert.match(out, /failed/, '진단에 쓸 일반 글은 남긴다');
+  assert.ok(out.length <= 300);
+  // 경로 · 일반 안내 문구는 남긴다.
+  assert.equal(scrubOutput('Not logged in · Please run /login (config /Users/me/.claude)'), 'Not logged in · Please run /login (config /Users/me/.claude)');
+});
+
+test('실제 CLI 점검: 확인 명령이 실패하며 비밀값을 출력해도 결과 · 메시지에 남지 않는다', async () => {
+  const S = FAKE_SECRETS;
+  for (const code of [1, 3]) {
+    const { w, bin } = setup(`echo "login failed for someone@example.test token=${S.pw} key ${S.sk}"; echo "Authorization: Bearer ${S.bearer}" >&2; exit ${code}`);
+    try {
+      const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000 }));
+      const r = res.find((x) => x.account.name === 'cl')!;
+      const all = JSON.stringify(r);
+      for (const v of [S.pw, S.sk, S.bearer, 'someone@example.test']) assert.equal(all.includes(v), false, `${v} 남음: ${all}`);
+    } finally {
+      w.cleanup();
+    }
   }
 });

@@ -22,7 +22,7 @@ export type LoginVerdict = LoginState | 'env_blocks';
 
 export interface ProbeResult {
   state: LoginState;
-  /** 사람이 읽을 한 줄. 출력에 이메일 주소가 있으면 가린다. */
+  /** 사람이 읽을 한 줄. CLI 출력은 scrubOutput으로 비밀값(이메일 · 토큰 · 비밀번호 · 키)을 가린 뒤에만 넣는다. */
   detail: string;
 }
 
@@ -62,7 +62,34 @@ const STATUS_CMD: Record<string, string[]> = {
 const CHECKED = new Set(['claude', 'codex', 'agy', 'shell']);
 export const PROMPT_TEXT = 'Reply with just: OK';
 
-const redact = (s: string) => s.replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, '<이메일>').replace(/\s+/g, ' ').trim().slice(0, 300);
+const SECRET_NAME = /(token|secret|passw(or)?d|passwd|pwd|api[_-]?key|apikey|access[_-]?key|private[_-]?key|credential|cookie|session|auth)/i;
+const HIDE = '<가림>';
+
+/**
+ * CLI 출력을 doctor 출력 · 서버 로그 · 확인함에 넣기 전에 비밀값을 지운다(이메일만이 아니라).
+ * - env에서 이름이 비밀값 같은 변수(…TOKEN · …KEY · …SECRET · …PASSWORD 등)의 값
+ * - PEM 블록, `Bearer/Basic/token <값>`, `이름=값` · `"이름": "값"`(이름이 비밀값 같은 것), URL의 사용자 정보 · 쿼리 값
+ * - 이메일 주소, 숫자와 글자가 섞인 20자 이상의 불투명한 문자열(API 키 · JWT · 해시)
+ * 그 뒤 공백을 한 칸으로 줄이고 300자로 자른다(가린 뒤에 자르므로 비밀값 일부가 남지 않는다).
+ */
+export function scrubOutput(s: string, env: NodeJS.ProcessEnv = process.env): string {
+  let t = s;
+  const vals = Object.entries(env)
+    .filter(([k, v]) => v && v.length >= 6 && SECRET_NAME.test(k))
+    .map(([, v]) => v!)
+    .sort((a, b) => b.length - a.length);
+  for (const v of vals) t = t.split(v).join(HIDE);
+  t = t
+    .replace(/-----BEGIN [^-\n]+-----[\s\S]*?(-----END [^-\n]+-----|$)/g, HIDE)
+    .replace(/\b(bearer|basic|token)(\s+)[^\s"',;]+/gi, `$1$2${HIDE}`)
+    .replace(/(["']?[\w.-]*(?:token|secret|passw(?:or)?d|passwd|pwd|api[_-]?key|apikey|access[_-]?key|private[_-]?key|credential|cookie|session|auth)[\w.-]*["']?\s*[:=]\s*)("[^"]*"?|'[^']*'?|[^\s,;&}]+)/gi, `$1${HIDE}`)
+    .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, `$1${HIDE}@`)
+    .replace(/([?&#][^=\s&#?]+=)[^\s&#]+/g, `$1${HIDE}`)
+    .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, '<이메일>')
+    .replace(/[A-Za-z0-9_\-+/=.~]{20,}/g, (m) => (/\d/.test(m) && /[A-Za-z]/.test(m) ? HIDE : m));
+  return t.replace(/\s+/g, ' ').trim().slice(0, 300);
+}
+const redact = (s: string, env?: NodeJS.ProcessEnv) => scrubOutput(s, env);
 
 /** env.PATH에서 실행 파일을 찾는다. spawn이 쓰는 것과 같은 PATH로 본다. */
 export function findBin(cmd: string, env: NodeJS.ProcessEnv): string | null {
@@ -85,7 +112,7 @@ function withLoginDir(runner: string, configDir: string | null, env: NodeJS.Proc
 }
 
 /** 확인 명령의 결과를 상태로 나눈다. */
-export function classifyStatus(code: number | null, output: string): ProbeResult {
+export function classifyStatus(code: number | null, output: string, env: NodeJS.ProcessEnv = process.env): ProbeResult {
   const text = output.trim();
   let json: Row | null = null;
   const brace = text.indexOf('{');
@@ -98,8 +125,8 @@ export function classifyStatus(code: number | null, output: string): ProbeResult
     return json.loggedIn ? { state: 'ok', detail: `로그인됨${json.authMethod ? ` (${String(json.authMethod)})` : ''}` } : { state: 'not_logged_in', detail: '로그인 안 됨 (loggedIn: false)' };
   }
   if (code === 0) return { state: 'ok', detail: '로그인됨' };
-  if (/not logged in|login required|please (run )?(\/)?login|loggedIn"?\s*:\s*false/i.test(text) || classifyFailure(text).cls === 'auth') return { state: 'not_logged_in', detail: redact(text) || '로그인 안 됨' };
-  return { state: 'error', detail: `종료 코드 ${code}: ${redact(text) || '출력 없음'}` };
+  if (/not logged in|login required|please (run )?(\/)?login|loggedIn"?\s*:\s*false/i.test(text) || classifyFailure(text).cls === 'auth') return { state: 'not_logged_in', detail: redact(text, env) || '로그인 안 됨' };
+  return { state: 'error', detail: `종료 코드 ${code}: ${redact(text, env) || '출력 없음'}` };
 }
 
 /** 모델을 부르지 않는 로그인 확인 하나. */
@@ -110,10 +137,12 @@ export async function probeStatus(runner: string, configDir: string | null, env:
   if (runner === 'shell') return { state: 'no_check', detail: '임의 명령(account.command) 계정 — 로그인 확인 방법이 없음' };
   if (!findBin(runner, env)) return { state: 'missing', detail: `${runner} 실행 파일을 PATH에서 찾지 못함` };
   if (!args) return { state: 'no_check', detail: '모델을 부르지 않는 로그인 확인 명령이 없음' };
-  const r = await exec({ cmd: runner, args, cwd, env: withLoginDir(runner, configDir, env), stdin: '', timeoutMs, sandbox, keep: 8_000 });
+  const childEnv = withLoginDir(runner, configDir, env);
+  const r = await exec({ cmd: runner, args, cwd, env: childEnv, stdin: '', timeoutMs, sandbox, keep: 8_000 });
   if (r.timedOut) return { state: 'error', detail: `제한 시간(${Math.round(timeoutMs / 100) / 10}초) 초과` };
-  if (r.spawnError) return { state: 'error', detail: `실행 실패: ${redact(r.spawnError)}` };
-  return classifyStatus(r.code, r.output);
+  const known = { ...process.env, ...childEnv };
+  if (r.spawnError) return { state: 'error', detail: `실행 실패: ${redact(r.spawnError, known)}` };
+  return classifyStatus(r.code, r.output, known);
 }
 
 /** 확인 명령이 없는 CLI(agy)에 아주 짧은 요청 하나를 보낸다. 사용량이 든다. */
@@ -122,10 +151,11 @@ async function probePrompt(runner: string, env: NodeJS.ProcessEnv, timeoutMs: nu
   if (!findBin(runner, env)) return { state: 'missing', detail: `${runner} 실행 파일을 PATH에서 찾지 못함` };
   const r = await exec({ cmd: 'agy', args: ['-p', PROMPT_TEXT, '--output-format', 'text', '--mode', 'plan'], cwd, env, stdin: '', timeoutMs, sandbox, keep: 8_000 });
   if (r.timedOut) return { state: 'error', detail: `제한 시간(${Math.round(timeoutMs / 1000)}초) 안에 답이 없음` };
-  if (r.spawnError) return { state: 'error', detail: `실행 실패: ${redact(r.spawnError)}` };
+  const known = { ...process.env, ...env };
+  if (r.spawnError) return { state: 'error', detail: `실행 실패: ${redact(r.spawnError, known)}` };
   if (r.code === 0 && r.output.trim()) return { state: 'ok', detail: '답이 옴' };
   const cls = classifyFailure(r.output).cls;
-  return { state: cls === 'auth' ? 'not_logged_in' : 'error', detail: `종료 코드 ${r.code}: ${redact(r.output) || '답 없음'}` };
+  return { state: cls === 'auth' ? 'not_logged_in' : 'error', detail: `종료 코드 ${r.code}: ${redact(r.output, known) || '답 없음'}` };
 }
 
 /**
