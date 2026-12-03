@@ -14,7 +14,7 @@ import type { Db, Row } from '../core/db.ts';
 import { addInbox } from '../core/tasks.ts';
 import { exec } from './exec.ts';
 import { ensureShims, workerEnv, workerEnvAsync } from './guard.ts';
-import { sandboxAvailable, writeProfile } from './sandbox.ts';
+import { sandboxAvailable, sandboxRequirement, writeProfile } from './sandbox.ts';
 import { classifyFailure } from './runners/types.ts';
 
 export type LoginState = 'ok' | 'not_logged_in' | 'missing' | 'no_check' | 'error';
@@ -51,6 +51,8 @@ export interface CheckOptions {
   /** 확인 명령이 없는 CLI(agy)에 짧은 요청을 보낸다. 사용량이 든다. */
   prompt?: boolean;
   promptTimeoutMs?: number;
+  /** 샌드박스를 쓸 수 있는지 판정을 바꾼다(테스트용). 기본은 sandboxAvailable. */
+  sandboxAvailable?: () => boolean;
 }
 
 const STATUS_CMD: Record<string, string[]> = {
@@ -240,9 +242,9 @@ export function removeOwnAdmin(commonDir: string, path: string): void {
   }
 }
 
-/** 숨길 경로가 있어 엔진이 작업자를 샌드박스 안에서 돌리는 프로젝트인지(macOS에서만). */
-function isSandboxed(p: Row): boolean {
-  return sandboxAvailable() && ((p.hide_paths as string[] | undefined) ?? []).some((h) => h.trim() && !h.trim().startsWith('!'));
+/** 엔진이 이 계정의 실행기로 이 프로젝트의 작업자를 돌릴 때의 샌드박스 조건(엔진과 같은 sandboxRequirement). */
+function sandboxNeed(p: Row, runner: string, opts: CheckOptions): { sandbox: boolean; error: string | null } {
+  return sandboxRequirement(p.hide_paths as string[] | undefined, runner, (opts.sandboxAvailable ?? sandboxAvailable)());
 }
 
 /** 계정 하나를 점검한다. workdirs를 주지 않으면 프로젝트 점검에 쓸 작업 폴더를 스스로 마련하고 지운다. */
@@ -252,6 +254,7 @@ export async function checkAccount(db: Db, account: Row, projects: Row[], opts: 
   const configDir: string | null = runner === 'claude' || runner === 'codex' ? account.config_dir ?? null : null;
   const inEnv = workerEnv(db.home, null);
   const outEnv = { ...process.env };
+  const isSandboxed = (p: Row) => sandboxNeed(p, runner, opts).sandbox;
   const sbDir = projects.some(isSandboxed) ? mkdtempSync(join(tmpdir(), 'iris-logincheck-')) : null;
   const own = !workdirs && projects.length ? await prepareWorkdirs(db.home, projects, timeoutMs) : null;
   const dirs = workdirs ?? own ?? new Map<string, Workdir>();
@@ -262,7 +265,10 @@ export async function checkAccount(db: Db, account: Row, projects: Row[], opts: 
       if (!wd?.cwd) return Promise.resolve({ state: 'error', detail: wd?.error ?? '작업 폴더를 마련하지 못함' });
       if (!wd.env) return Promise.resolve({ state: 'error', detail: '작업자 환경을 만들지 못함' });
       const env = wd.env;
-      if (!isSandboxed(p)) return probe(undefined, wd.cwd, env);
+      const need = sandboxNeed(p, runner, opts);
+      if (!need.sandbox) return probe(undefined, wd.cwd, env);
+      // 작업자는 이 경우 숨기지 않고 돌리는 대신 실패한다. 점검도 샌드박스 없이 정상 판정하지 않는다.
+      if (need.error) return Promise.resolve({ state: 'error', detail: need.error });
       let path: string;
       try {
         path = writeProfile(join(sbDir!, `${p.id}.sb`), { hide: p.hide_paths, irisHome: db.home, cwd: wd.cwd, taskId: 'login-check', runner, configDir, confineWrites: runner === 'codex' ? 'workspace' : undefined,

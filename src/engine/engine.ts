@@ -22,7 +22,7 @@ import { ensureShims, workerEnv } from './guard.ts';
 import { notify } from './notify.ts';
 import { buildWorkPrompt, buildReviewPrompt, parseVerdict } from './prompt.ts';
 import { loadRules, rulesSection, rulesSummary, droppedNote } from './rules.ts';
-import { sandboxAvailable, writeProfile } from './sandbox.ts';
+import { sandboxRequirement, writeProfile } from './sandbox.ts';
 import type { Runner, RunResult } from './runners/types.ts';
 import { claudeRunner } from './runners/claude.ts';
 import { codexRunner } from './runners/codex.ts';
@@ -392,9 +392,9 @@ export class Engine {
     const hide: string[] = (project.hide_paths as string[] | undefined) ?? [];
     let sandbox: string | undefined;
     let sandboxError: string | null = null;
-    if (hide.length && profile.runner !== 'fake') {
-      if (profile.runner === 'native') sandboxError = '이 프로젝트에는 숨길 경로가 있는데, native 실행기는 Iris 안에서 돌아 샌드박스에 넣을 수 없습니다. CLI 실행기(claude · codex · agy · shell) 프로필을 쓰세요.';
-      else if (!sandboxAvailable()) sandboxError = '이 프로젝트에는 숨길 경로가 있는데, 이 컴퓨터에는 샌드박스(macOS sandbox-exec)가 없습니다.';
+    const need = sandboxRequirement(hide, profile.runner);
+    if (need.sandbox) {
+      if (need.error) sandboxError = need.error;
       else {
         try {
           sandbox = writeProfile(join(logDir, `${mode}-${seq}.sb`), { hide, irisHome: this.home, cwd, taskId: t.id, runner: profile.runner, configDir: got.account?.config_dir ?? null,

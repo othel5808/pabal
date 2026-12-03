@@ -11,6 +11,18 @@ export function sandboxAvailable(): boolean {
   return process.platform === 'darwin' && existsSync(SANDBOX_EXEC);
 }
 
+/**
+ * 프로젝트의 숨길 경로와 실행기로 작업자를 샌드박스 안에서 돌려야 하는지, 그럴 수 없으면 왜인지.
+ * 엔진(작업자 실행)과 실제 CLI 점검(iris doctor --live)이 같은 규칙을 쓰도록 한 곳에 둔다.
+ * 숨길 경로가 하나라도 있으면("!"뿐이어도) 샌드박스가 필요하다. 쓸 수 없으면 숨기지 않고 돌리는 대신 실패해야 한다(error).
+ */
+export function sandboxRequirement(hide: string[] | undefined, runner: string, available: boolean = sandboxAvailable()): { sandbox: boolean; error: string | null } {
+  if (!hide?.length || runner === 'fake') return { sandbox: false, error: null };
+  if (runner === 'native') return { sandbox: true, error: '이 프로젝트에는 숨길 경로가 있는데, native 실행기는 Iris 안에서 돌아 샌드박스에 넣을 수 없습니다. CLI 실행기(claude · codex · agy · shell) 프로필을 쓰세요.' };
+  if (!available) return { sandbox: true, error: '이 프로젝트에는 숨길 경로가 있는데, 이 컴퓨터에는 샌드박스(macOS sandbox-exec)가 없습니다.' };
+  return { sandbox: true, error: null };
+}
+
 /** "~" 풀기, 절대 경로로, 심볼릭 링크는 실제 경로로(샌드박스는 실제 경로로 판정한다). */
 export function realPath(p: string): string {
   let abs = p === '~' ? homedir() : p.startsWith('~/') ? join(homedir(), p.slice(2)) : p;

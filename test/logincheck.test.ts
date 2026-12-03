@@ -10,7 +10,7 @@ import { addAccount, addProfile, addProject, updateProject } from '../src/core/c
 import { markAuthBlocked } from '../src/core/routing.ts';
 import { resolveInbox } from '../src/core/tasks.ts';
 import { authCompare, checkLogins, liveExitCode, removeOwnAdmin, startupLoginCheck, verdictOf, type LoginCheck } from '../src/engine/logincheck.ts';
-import { sandboxAvailable } from '../src/engine/sandbox.ts';
+import { sandboxAvailable, sandboxRequirement } from '../src/engine/sandbox.ts';
 
 function script(dir: string, name: string, body: string): void {
   const p = join(dir, name);
@@ -482,6 +482,53 @@ exec "${realGit}" "$@"`);
     const calls = existsSync(log) ? readFileSync(log, 'utf8') : '';
     assert.equal(calls.split('\n').some((l) => l.startsWith(`${wt}/`)), false, `작업 폴더에서 CLI를 돌리지 않는다:\n${calls}`);
     assert.equal(execFileSync('git', ['-C', w.repo, 'worktree', 'list', '--porcelain'], { encoding: 'utf8' }).includes('login-check'), false, '점검용 worktree는 남지 않는다');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('샌드박스 판정: 엔진과 점검이 같은 규칙(sandboxRequirement)을 쓴다 — 숨길 경로가 하나라도 있으면 샌드박스, 못 쓰면 오류', () => {
+  assert.deepEqual(sandboxRequirement([], 'claude', true), { sandbox: false, error: null });
+  assert.deepEqual(sandboxRequirement(undefined, 'claude', false), { sandbox: false, error: null });
+  assert.deepEqual(sandboxRequirement(['/x'], 'claude', true), { sandbox: true, error: null });
+  // "!"만 있어도 엔진은 샌드박스 안에서 돌린다.
+  assert.deepEqual(sandboxRequirement(['!/x/open'], 'codex', true), { sandbox: true, error: null });
+  const off = sandboxRequirement(['/x'], 'claude', false);
+  assert.equal(off.sandbox, true);
+  assert.match(off.error ?? '', /샌드박스/);
+  assert.match(sandboxRequirement(['/x'], 'native', true).error ?? '', /native/);
+  assert.deepEqual(sandboxRequirement(['/x'], 'fake', false), { sandbox: false, error: null });
+});
+
+test('실제 CLI 점검: 숨길 경로가 있는데 샌드박스를 쓸 수 없으면 샌드박스 없이 정상 판정하지 않고 확인 실패로 둔다(작업자는 그 경우 실패한다)', async () => {
+  const { w, bin } = setup(fakeClaude('Claude Code-credentials'));
+  try {
+    updateProject(w.db, w.project.id, { hide_paths: [tmp('secret')] }, 'test');
+    const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000, sandboxAvailable: () => false }));
+    const r = res.find((x) => x.account.name === 'cl')!;
+    assert.equal(r.outside.state, 'ok', JSON.stringify(r));
+    assert.equal(r.inside.state, 'ok', JSON.stringify(r));
+    const p = r.projects.find((x) => x.project === 'demo')!;
+    assert.equal(p.sandboxed, true, JSON.stringify(r));
+    assert.equal(p.result.state, 'error', JSON.stringify(r));
+    assert.match(p.result.detail, /샌드박스/);
+    assert.notEqual(r.verdict, 'ok', JSON.stringify(r));
+    assert.notEqual(r.verdict, 'env_blocks', '로그인 차단으로 단정하지 않는다');
+    assert.equal(liveExitCode(res), 1);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('실제 CLI 점검: 숨길 경로가 "!"(열어 둘 곳)뿐이어도 엔진처럼 샌드박스 안에서 확인한다', { skip: !sandboxAvailable() }, async () => {
+  const { w, bin } = setup(fakeClaude('Claude Code-credentials'));
+  try {
+    updateProject(w.db, w.project.id, { hide_paths: [`!${tmp('open')}`] }, 'test');
+    const res = await withPath(bin, () => checkLogins(w.db, { timeoutMs: 10_000 }));
+    const r = res.find((x) => x.account.name === 'cl')!;
+    const p = r.projects.find((x) => x.project === 'demo')!;
+    assert.equal(p.sandboxed, true, JSON.stringify(r));
+    assert.equal(p.result.state, 'ok', JSON.stringify(r));
   } finally {
     w.cleanup();
   }
