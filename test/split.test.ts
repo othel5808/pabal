@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { createApp } from '../src/server/server.ts';
 import { world, tmp, type World } from './helpers.ts';
 import { createTask, getTask, taskDetail, listInbox, listTasks, resolveInbox } from '../src/core/tasks.ts';
-import { updateProject, addProject, getProject } from '../src/core/config.ts';
+import { updateProject, addProject, addProfile, getProject } from '../src/core/config.ts';
 import { listEvents } from '../src/core/events.ts';
 import type { Row } from '../src/core/db.ts';
 
@@ -116,6 +116,48 @@ test('split auto: 재작업(2회차 이후) 지시문에는 크기 가늠 절이
     assert.equal(workRuns(w, t.id).length, 2);
     assert.match(promptOf(w, t.id, 1), SECTION);
     assert.doesNotMatch(promptOf(w, t.id, 2), SECTION);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('split auto: 첫 작업 실행이 끝나지 못하고(한도) 다시 돌면, 그 재시도 지시문에는 크기 가늠 절이 없다', async () => {
+  const w = world({ verify: ['true'] });
+  try {
+    updateProject(w.db, 'demo', { split: 'auto' }, 'test');
+    const t = createTask(w.db, { project: 'demo', title: '작은 요청' }, 'test').task;
+    setScript(w, t.id, { work: [{ exit: 'rate_limit', reset: 60_000 }, { write: { 'a.txt': '1' } }] });
+    await w.engine.drain();
+    assert.equal(getTask(w.db, t.id).status, 'waiting');
+    w.db.run('UPDATE account_states SET release_at = ?', Date.now() - 1);
+    await w.engine.drain();
+    assert.equal(getTask(w.db, t.id).status, 'done');
+    const runs = workRuns(w, t.id);
+    assert.equal(runs.length, 2);
+    assert.notEqual(runs[0].status, 'ok');
+    assert.match(promptOf(w, t.id, 1), SECTION);
+    assert.doesNotMatch(promptOf(w, t.id, 2), SECTION, '실제 첫 실행에만 싣는다');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('split auto: 기본이 아닌 프로필(모델이 다름)로 만든 작업을 나누면 이어 올린 작업도 같은 프로필 · 같은 모델로 돈다', async () => {
+  const w = world({ verify: ['true'] });
+  try {
+    updateProject(w.db, 'demo', { split: 'auto' }, 'test');
+    w.db.run("UPDATE profiles SET model = 'm-default' WHERE id = ?", w.worker.id);
+    const other = addProfile(w.db, { name: 'other', runner: 'fake', account: w.account.id, model: 'm-other' }, 'test');
+    const t = createTask(w.db, { project: 'demo', title: '큰 요청', profile: other.id }, 'test').task;
+    const brief = `# 단계 a\n${fk({ work: [{ write: { 'out/a.txt': 'a' } }] })}\n`;
+    setScript(w, t.id, { work: [{ write: { [`docs/tasks/split/${t.id}-01-a.md`]: brief } }] });
+    await w.engine.drain();
+    assert.equal(workRuns(w, t.id)[0].model, 'm-other');
+    const [c] = taskDetail(w.db, t.id).chain;
+    assert.ok(c, '이어 올린 작업');
+    assert.equal(getTask(w.db, c.id).profile_id, other.id);
+    assert.equal(getTask(w.db, c.id).status, 'done');
+    assert.equal(workRuns(w, c.id)[0].model, 'm-other');
   } finally {
     w.cleanup();
   }

@@ -303,6 +303,8 @@ export function spawnChain(db: Db, parentId: string, actor = 'engine'): Row[] {
     take.forEach((path, i) => {
       const { task } = createTask(db, {
         project: projectRef, title: briefTitle(src, path), brief: path, brief_project: src.id, model: spec.model, key: `chain:${parent.id}:${path}`,
+        // 나누기가 건 것은 원래 작업과 같은 프로필로 올린다 — 모델을 생략한 작업은 프로필의 모델로 돌므로 그래야 같은 모델이 된다.
+        ...(spec.auto ? { profile: parent.profile_id, model: spec.model ?? parent.model ?? null } : {}),
         after: prev, chain_parent: parent.id, chain_seq: i + 1, title_from_brief: true,
       }, actor);
       made.push(task);
