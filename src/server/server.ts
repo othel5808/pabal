@@ -10,6 +10,7 @@ import { IrisError } from '../core/util.ts';
 import { listEvents, lastEventId } from '../core/events.ts';
 import * as cfg from '../core/config.ts';
 import * as tk from '../core/tasks.ts';
+import { setTaskAfter } from '../core/order.ts';
 import * as sch from '../core/schedules.ts';
 import * as td from '../core/todos.ts';
 import * as cn from '../connect/accounts.ts';
@@ -190,6 +191,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('GET', '/api/tasks/:id', ({ params }) => tk.taskDetail(db, params[0]!));
   route('POST', '/api/tasks/:id/cancel', ({ params, body }) => (tk.cancelTask(db, params[0]!, body.reason ?? '', ACTOR), tk.getTask(db, params[0]!)));
   route('POST', '/api/tasks/:id/retry', ({ params, body }) => (tk.retryTask(db, params[0]!, body.note, ACTOR), tk.getTask(db, params[0]!)));
+  route('POST', '/api/tasks/:id/after', ({ params, body }) => (setTaskAfter(db, params[0]!, body.after ?? null, ACTOR), tk.taskDetail(db, params[0]!)));
   route('POST', '/api/tasks/:id/comments', ({ params, body }) => tk.addComment(db, params[0]!, body.body, ACTOR));
   route('GET', '/api/tasks/:id/diff', ({ params }) => {
     const t = tk.getTask(db, params[0]!);

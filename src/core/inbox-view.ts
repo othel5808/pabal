@@ -212,7 +212,7 @@ export function rerunStage(kind: string, choice: string, taskStage?: string): St
   if (choice === 'cancel') return 'cancel';
   if (choice === 'rework') return 'work';
   switch (`${kind}:${choice}`) {
-    case 'attempts_exhausted:retry': case 'baseline_broken:fix': case 'review_limit:another_round': return 'work';
+    case 'attempts_exhausted:retry': case 'baseline_broken:fix': case 'review_limit:another_round': case 'after_cancelled:start': case 'brief_missing:retry': return 'work';
     case 'protected_paths:approve': case 'baseline_broken:override': case 'baseline_broken:reverify': return 'verify';
     case 'review_unparsable:retry': return 'review';
     case 'review_limit:approve': case 'review_unparsable:skip': case 'merge_approval:approve': case 'merge_blocked:retry': return 'merge';
@@ -294,6 +294,8 @@ export function optionNext(db: Db, item: Row, choice: string, origin: Row): Row 
       return agent ? { runs_model: true, text: `${agent}이(가) 이어서 합니다`, steps: [{ stage: 'chat', role: 'agent', actor: s.actor }], worker_changeable: false } : NONE('기다리던 대화가 없습니다');
     case 'tool_approval:deny':
       return agent ? { runs_model: true, text: `실행하지 않고 ${agent}에게 거부를 알립니다(에이전트가 이어서 답합니다)`, steps: [{ stage: 'chat', role: 'agent', actor: s.actor }], worker_changeable: false } : NONE('실행하지 않습니다');
+    case 'chain_empty:rescan': return NONE('기준 브랜치에서 지시문 파일을 다시 찾아 작업으로 올립니다(올라간 작업은 차례로 돕니다)');
+    case 'chain_empty:skip': return NONE('이어 올리지 않고 묶음을 끝난 것으로 둡니다 — 이 묶음 뒤를 기다리던 작업이 시작됩니다');
     case 'calendar_write:approve': return NONE('Iris가 일정 서버에 직접 씁니다(결과는 대화의 에이전트에게 알림)');
     case 'email_send:approve': return NONE('Iris가 메일 서버로 직접 보냅니다(결과는 대화의 에이전트에게 알림)');
     case 'schedule_proposal:approve': {

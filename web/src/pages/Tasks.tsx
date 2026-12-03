@@ -11,6 +11,7 @@ import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {Layout, LayoutContent, LayoutFooter} from '@astryxdesign/core/Layout';
 import {Link} from '@astryxdesign/core/Link';
 import {MetadataList, MetadataListItem} from '@astryxdesign/core/MetadataList';
+import {NumberInput} from '@astryxdesign/core/NumberInput';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
 import {Switch} from '@astryxdesign/core/Switch';
@@ -20,7 +21,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, go, useData, type Row} from '../api';
-import {Block, FormDialog, Mono, Page, STAGE, StatusBadge, Time, fmtClock, short, Pick} from '../ui';
+import {Block, FormDialog, Mono, Page, STAGE, STATUS, StatusBadge, Time, fmtClock, short, Pick} from '../ui';
 import {InboxActions, Prose, Resolved} from './Inbox';
 
 const stripFake = (s: string) => (s ?? '').replace(/<fake>[\s\S]*?<\/fake>/g, '(fake 실행기 대본)').trim();
@@ -33,6 +34,11 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
   const [body, setBody] = useState('');
   const [profile, setProfile] = useState<string | null>(null);
   const [fixes, setFixes] = useState(false);
+  const [after, setAfter] = useState('');
+  const [brief, setBrief] = useState('');
+  const [thenBriefs, setThenBriefs] = useState('');
+  const [thenMax, setThenMax] = useState<number>(8);
+  const [noCommon, setNoCommon] = useState(false);
   const [dup, setDup] = useState<Row | null>(null);
   const selected = projects.data?.find(p => p.id === project);
   const reset = () => {
@@ -40,6 +46,11 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
     setBody('');
     setProfile(null);
     setFixes(false);
+    setAfter('');
+    setBrief('');
+    setThenBriefs('');
+    setThenMax(8);
+    setNoCommon(false);
     setDup(null);
   };
   return (
@@ -54,7 +65,11 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
         onClose();
       }}
       onSubmit={async () => {
-        const r = await api<Row>('POST', '/api/tasks', {project: project ?? '', title, body, profile: profile ?? undefined, fixes_baseline: fixes});
+        const r = await api<Row>('POST', '/api/tasks', {
+          project: project ?? '', title, body: brief.trim() ? undefined : body, profile: profile ?? undefined, fixes_baseline: fixes,
+          after: after.trim() || undefined, brief: brief.trim() || undefined, no_common: noCommon || undefined,
+          ...(thenBriefs.trim() ? {then_briefs: thenBriefs.trim(), then_max: thenMax} : {}),
+        });
         if (r.duplicate) {
           setDup(r.task);
           throw new Error(`같은 작업이 이미 있어 새로 만들지 않았습니다: ${r.task.id}`);
@@ -68,8 +83,16 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
         </Text>
       )}
       <Pick label="프로젝트" options={(projects.data ?? []).map(p => ({value: p.id, label: p.name, description: p.path}))} value={project} onChange={setProject} placeholder="프로젝트 고르기" />
-      <TextInput label="제목" value={title} onChange={setTitle} placeholder="예: 로그인 실패 시 오류 문구 보여 주기" isRequired />
-      <TextArea label="요청 내용" value={body} onChange={setBody} placeholder="무엇을, 어디까지 해야 하는지. 바꾸면 안 되는 범위가 있으면 함께 적습니다." />
+      <TextInput
+        label="제목"
+        value={title}
+        onChange={setTitle}
+        placeholder="예: 로그인 실패 시 오류 문구 보여 주기"
+        isRequired={!brief.trim()}
+        isOptional={Boolean(brief.trim())}
+        description={brief.trim() ? '비우면 지시문 파일의 첫 “# ” 줄을 씁니다.' : undefined}
+      />
+      {!brief.trim() && <TextArea label="요청 내용" value={body} onChange={setBody} placeholder="무엇을, 어디까지 해야 하는지. 바꾸면 안 되는 범위가 있으면 함께 적습니다." />}
       <Pick
         label="작업자 프로필"
         description={selected?.default_profile_id ? '비워 두면 프로젝트의 기본 작업자가 맡습니다.' : '이 프로젝트에는 기본 작업자가 없어 골라야 합니다.'}
@@ -82,6 +105,42 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
       {selected?.kind === 'git' && (
         <Switch label="기준 브랜치에서 이미 실패하는 검증을 고치는 작업" description="켜면 그 실패를 묻지 않고, 통과할 때까지 작업자에게 다시 맡깁니다." value={fixes} onChange={setFixes} />
       )}
+      <Collapsible defaultIsOpen={false} chevronPosition="start" trigger={<Text type="label">순서와 묶음</Text>}>
+        <VStack gap={3}>
+          <TextInput
+            label="앞 작업"
+            isOptional
+            value={after}
+            onChange={setAfter}
+            placeholder="t_abc123, t_def456+"
+            description="쉼표로 여럿. 모두 반영되면 시작합니다. ID 뒤에 +를 붙이면 그 작업이 이어 올린 작업까지 모두 기다립니다. 다른 프로젝트의 작업이어도 됩니다."
+          />
+          {selected?.kind === 'git' && (
+            <>
+              <TextInput
+                label="지시문 파일"
+                isOptional
+                value={brief}
+                onChange={setBrief}
+                placeholder="docs/tasks/01-login.md"
+                description="저장소 안 상대 경로. 작업이 시작될 때 기준 브랜치의 이 파일을 읽어 요청 내용으로 씁니다(앞 작업이 고친 최신 글)."
+              />
+              <TextInput
+                label="반영되면 이어 올릴 지시문"
+                isOptional
+                value={thenBriefs}
+                onChange={setThenBriefs}
+                placeholder="docs/tasks/next-*.md"
+                description="이 작업이 반영되면 기준 브랜치에서 이 글롭에 맞는 파일을 이름순으로 찾아 앞뒤를 이어 작업으로 올립니다."
+              />
+              {thenBriefs.trim() && <NumberInput label="이어 올릴 최대 수" value={thenMax} onChange={setThenMax} description="1~20" />}
+            </>
+          )}
+          {selected?.common_brief && (
+            <Switch label="공통 지시문을 붙이지 않기" description={`이 프로젝트는 ${selected.common_brief}를 작업자 지시문 본문 뒤에 붙입니다. 켜면 이 작업에는 붙이지 않습니다.`} value={noCommon} onChange={setNoCommon} />
+          )}
+        </VStack>
+      </Collapsible>
     </FormDialog>
   );
 }
@@ -115,14 +174,14 @@ function Output({path}: {path: string}) {
   );
 }
 
-const EVIDENCE_KIND: Record<string, string> = {verify: '검증', rebase: '기준 맞춤', review: '독립 리뷰', merge: '반영', note: '참고', baseline: '기준 결과', rules: '실린 기준'};
+const EVIDENCE_KIND: Record<string, string> = {verify: '검증', rebase: '기준 맞춤', review: '독립 리뷰', merge: '반영', note: '참고', baseline: '기준 결과', rules: '실린 기준', common: '공통 지시문'};
 
 function EvidenceTab({task}: {task: Row}) {
   const [open, setOpen] = useState<string | null>(null);
   const columns: TableColumn<Row>[] = [
     {key: 'created_at', header: '시각', width: pixel(120), renderCell: e => <Text type="supporting">{fmtClock(e.created_at)}</Text>},
     {key: 'kind', header: '종류', width: pixel(90), renderCell: e => EVIDENCE_KIND[e.kind] ?? e.kind},
-    {key: 'passed', header: '결과', width: pixel(90), renderCell: e => (e.kind === 'rules' ? <Badge variant="info" label="실음" /> : <Badge variant={e.passed ? 'success' : 'error'} label={e.passed ? '통과' : e.exit_code !== null ? `실패 (${e.exit_code})` : '실패'} />)},
+    {key: 'passed', header: '결과', width: pixel(90), renderCell: e => (e.kind === 'rules' || e.kind === 'common' ? <Badge variant="info" label="실음" /> : <Badge variant={e.passed ? 'success' : 'error'} label={e.passed ? '통과' : e.exit_code !== null ? `실패 (${e.exit_code})` : '실패'} />)},
     {
       key: 'command', header: '명령 · 비고',
       renderCell: e => (
@@ -194,6 +253,89 @@ function DiffTab({task}: {task: Row}) {
   );
 }
 
+const DEP_STATE: Record<string, string> = {done: '반영됨', waiting: '기다림', needs_user: '결정 대기', cancelled: '취소됨', waived: '넘어감'};
+const depRef = (d: Row) => `${d.id}${d.chain ? '+' : ''}`;
+
+/** 목록의 순서 칸: 앞 → 뒤 모양과 묶음 진행. */
+function OrderCell({task: t}: {task: Row}) {
+  const ci = t.chain_info as Row | null;
+  const after = (t.after ?? []) as Row[];
+  if (!ci && !after.length) return <Text color="secondary">-</Text>;
+  return (
+    <VStack gap={0.5}>
+      {ci?.role === 'child' && <Text type="supporting" maxLines={1}>{`묶음 ${ci.parent_id} · ${ci.seq}/${ci.total}번째`}</Text>}
+      {ci?.role === 'parent' && (
+        <Text type="supporting" maxLines={1}>
+          {ci.state === 'pending' ? `이 작업 → ${ci.glob}` : ci.state === 'empty' ? '이어 올릴 지시문 없음' : `이 작업 → 묶음 ${ci.total}개`}
+        </Text>
+      )}
+      {ci && ci.total > 0 && <Text type="supporting" color="secondary">{`묶음 진행 ${ci.done}/${ci.total}`}</Text>}
+      {after.length > 0 && ci?.role !== 'child' && <Text type="supporting" maxLines={1}>{`${after.map(depRef).join(', ')} → 이 작업`}</Text>}
+      {t.order_text && (
+        <Text type="supporting" color="secondary" maxLines={2}>
+          {t.order_text}
+        </Text>
+      )}
+    </VStack>
+  );
+}
+
+/** 상세: 앞 작업 · 뒤 작업 · 이어 올린 작업. */
+function OrderBlock({task}: {task: Row}) {
+  const after = (task.after ?? []) as Row[];
+  const before = (task.before ?? []) as Row[];
+  const chain = (task.chain ?? []) as Row[];
+  const ci = task.chain_info as Row | null;
+  if (!after.length && !before.length && !ci && !task.brief_path) return null;
+  return (
+    <Block title="순서와 묶음" hint="앞 작업이 모두 반영되면 시작합니다. +는 그 작업이 이어 올린 작업까지 기다린다는 뜻입니다.">
+      <VStack gap={2}>
+        {task.order_text && <Banner status="info" title={task.order_text} />}
+        {after.map(d => (
+          <Text key={d.id} display="block">
+            <Text type="supporting" color="secondary">{'앞 작업 — '}</Text>
+            <Link href={`#/tasks/${d.id}`}>{`${depRef(d)} ${d.title ?? ''}`}</Link>
+            <Text type="supporting" color="secondary">{` · ${DEP_STATE[d.state] ?? d.state}${d.chain_total != null ? ` · 묶음 ${d.chain_done}/${d.chain_total}` : ''}`}</Text>
+          </Text>
+        ))}
+        {before.map(d => (
+          <Text key={d.id} display="block">
+            <Text type="supporting" color="secondary">{'뒤 작업 — '}</Text>
+            <Link href={`#/tasks/${d.id}`}>{`${d.id} ${d.title}`}</Link>
+            <Text type="supporting" color="secondary">{` · ${STATUS[d.status]?.label ?? d.status}`}</Text>
+          </Text>
+        ))}
+        {task.brief_path && (
+          <Text type="supporting" color="secondary">
+            {`본문: 기준 브랜치의 ${task.brief_path}${task.flags?.brief_sha ? `@${short(task.flags.brief_sha)}에서 읽음` : ' — 시작할 때 읽음'}${task.flags?.no_common ? ' · 공통 지시문 붙이지 않음' : ''}`}
+          </Text>
+        )}
+        {ci?.role === 'child' && (
+          <Text type="supporting" color="secondary">
+            {`묶음: `}
+            <Link href={`#/tasks/${ci.parent_id}`}>{ci.parent_id}</Link>
+            {` 이(가) 이어 올린 ${ci.seq}/${ci.total}번째 · 묶음 진행 ${ci.done}/${ci.total}`}
+          </Text>
+        )}
+        {ci?.role === 'parent' && (
+          <VStack gap={1}>
+            <Text type="supporting" color="secondary">
+              {`이어 올림: ${ci.glob} (최대 ${ci.max}개) — ${ci.state === 'pending' ? '반영되면 찾아 올림' : ci.state === 'empty' ? '맞는 지시문 없음 · 확인함' : ci.state === 'skipped' ? '넘어감' : `${ci.total}개 올림 · 묶음 진행 ${ci.done}/${ci.total}`}`}
+            </Text>
+            {chain.map(c => (
+              <Text key={c.id} display="block">
+                <Text type="supporting" color="secondary">{`${c.chain_seq}. `}</Text>
+                <Link href={`#/tasks/${c.id}`}>{c.title}</Link>
+                <Text type="supporting" color="secondary">{` · ${STATUS[c.status]?.label ?? c.status}`}</Text>
+              </Text>
+            ))}
+          </VStack>
+        )}
+      </VStack>
+    </Block>
+  );
+}
+
 function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
   const [comment, setComment] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -230,6 +372,8 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
         </MetadataListItem>
         {task.wait_until && <MetadataListItem label="자동 재개">{fmtClock(task.wait_until)}</MetadataListItem>}
       </MetadataList>
+
+      <OrderBlock task={task} />
 
       {task.body && (
         <Block title="요청">
@@ -451,6 +595,7 @@ export function TasksPage({taskId, summary}: {taskId: string | null; summary: Ro
         ),
       },
       {key: 'status', header: '상태', width: pixel(150), renderCell: t => <StatusBadge task={t} />},
+      {key: 'order_text', header: '순서', width: proportional(1, {minWidth: 160}), renderCell: t => <OrderCell task={t} />},
       {key: 'project_name', header: '프로젝트', width: pixel(140)},
       {key: 'profile_name', header: '작업자', width: pixel(120)},
       {key: 'attempt', header: '재시도', width: pixel(70), align: 'end', renderCell: t => String(t.attempt)},

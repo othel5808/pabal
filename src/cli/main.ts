@@ -8,13 +8,14 @@ import { IrisError, fmtTime, resolveHome, defaultHome } from '../core/util.ts';
 import { readableLine, readableLog } from '../engine/logview.ts';
 import * as cfg from '../core/config.ts';
 import * as tk from '../core/tasks.ts';
+import { setTaskAfter } from '../core/order.ts';
 import * as sch from '../core/schedules.ts';
 import { listEvents } from '../core/events.ts';
 import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
 import { Engine } from '../engine/engine.ts';
 import { createApp, isLoopback, fileToken } from '../server/server.ts';
 import { diffText, diffStat, revParse } from '../engine/git.ts';
-import { loadRules, rulesSummary } from '../engine/rules.ts';
+import { loadRules, rulesSummary, readFromBase, COMMON_LIMIT } from '../engine/rules.ts';
 import { chatCmd } from './chat.ts';
 import { listSessions, sessionDetail, cancelTurns, deleteSession } from '../core/sessions.ts';
 
@@ -45,7 +46,7 @@ interface Args {
 }
 
 const MULTI = new Set(['verify', 'protect', 'hide', 'fallback', 'arg', 'user', 'env', 'image', 'file', 'perm']);
-const BOOL = new Set(['json', 'help', 'force', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent', 'show', 'live', 'prompt']);
+const BOOL = new Set(['json', 'help', 'force', 'no-common', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent', 'show', 'live', 'prompt']);
 
 function parseArgs(argv: string[]): Args {
   const out: Args = { _: [], flags: {} };
@@ -390,7 +391,7 @@ function projectInput(a: Args): cfg.ProjectInput {
   return {
     name: str(a, 'name'), path: str(a, 'path'), base_branch: str(a, 'base'), verify: list(a, 'verify'), merge_policy: str(a, 'merge'), default_profile: nullable(a, 'profile'), reviewer_profile: nullable(a, 'reviewer'),
     protected: list(a, 'protect'), max_attempts: num(a, 'max-attempts'), max_review_rounds: num(a, 'max-review-rounds'), notify_webhook: nullable(a, 'webhook'), stage_timeout_min: num(a, 'timeout-min'),
-    chat_verify: onOff(str(a, 'chat-verify'), 'chat-verify'), hide_paths: list(a, 'hide'), rules_file: nullable(a, 'rules-file'),
+    chat_verify: onOff(str(a, 'chat-verify'), 'chat-verify'), hide_paths: list(a, 'hide'), rules_file: nullable(a, 'rules-file'), common_brief: nullable(a, 'common-brief'),
   };
 }
 
@@ -415,7 +416,7 @@ function projectCmd(db: Db, a: Args): void {
   if (!ref) throw new IrisError('bad_args', '프로젝트 이름이나 ID를 주세요.');
   if (sub === 'set') {
     const p = cfg.updateProject(db, ref, projectInput(a), ACTOR);
-    return out(a, cfg.inflateProject(p, true), () => console.log(`프로젝트를 바꿨습니다: ${p.name}${str(a, 'rules-file') !== undefined ? ` · 기준 문서: ${p.rules_file ?? '없음'}` : ''}`));
+    return out(a, cfg.inflateProject(p, true), () => console.log(`프로젝트를 바꿨습니다: ${p.name}${str(a, 'rules-file') !== undefined ? ` · 기준 문서: ${p.rules_file ?? '없음'}` : ''}${str(a, 'common-brief') !== undefined ? ` · 공통 지시문: ${p.common_brief ?? '없음'}` : ''}`));
   }
   if (sub === 'rm') {
     cfg.removeProject(db, ref, ACTOR);
@@ -432,6 +433,7 @@ function showTask(d: Row): void {
   console.log(`프로젝트: ${d.project.name}   작업자: ${d.profile?.name}   종류: ${d.kind}   시도: ${d.attempt}   리뷰 회차: ${d.review_round}`);
   if (d.branch) console.log(`브랜치: ${d.branch}  기준: ${d.project.base_branch}  head: ${d.head_sha?.slice(0, 8) ?? '-'}  반영: ${d.merged_sha ? c('32', d.merged_sha.slice(0, 8)) : '-'}`);
   if (d.wait_until) console.log(`자동 재개: ${fmtTime(d.wait_until)}`);
+  printOrder(d);
   if (d.body) console.log(`\n${dim('── 요청')}\n${d.body.replace(/<fake>[\s\S]*?<\/fake>/g, '(fake 대본)').trim()}`);
   if (d.evidence.length) {
     console.log(`\n${dim('── 시스템이 수집한 증거')}`);
@@ -464,6 +466,32 @@ function showTask(d: Row): void {
     for (const i of pending) console.log(`  ${i.id}  ${i.title}\n  → iris inbox show ${i.id}`);
   }
   if (d.result) console.log(`\n${dim('── 작업자 보고 (자기보고 — 완료 판정의 근거 아님)')}\n${d.result.trim().slice(0, 3000)}`);
+}
+
+/** 목록의 순서 칸: 기다리는 앞 작업 또는 묶음 진행. */
+function orderCell(t: Row): string {
+  if (t.order_text) return t.order_text;
+  const ci = t.chain_info;
+  if (ci?.role === 'child') return `묶음 ${ci.parent_id} ${ci.seq}/${ci.total}번째 · 반영 ${ci.done}/${ci.total}`;
+  if (ci?.role === 'parent') return ci.state === 'pending' ? `반영되면 ${ci.glob} 이어 올림` : ci.state === 'empty' ? '이어 올릴 지시문 없음 — 확인 필요' : `묶음 반영 ${ci.done}/${ci.total}`;
+  return t.after?.length ? `앞 ${t.after.map((x: Row) => `${x.id}${x.chain ? '+' : ''}`).join(', ')}` : '-';
+}
+
+/** 상세의 앞 · 뒤 작업과 묶음. */
+function printOrder(d: Row): void {
+  const st: Record<string, string> = { done: '반영됨', waiting: '기다림', needs_user: '결정 대기', cancelled: '취소됨', waived: '넘어감' };
+  if (d.after?.length) console.log(`앞 작업: ${d.after.map((x: Row) => `${x.id}${x.chain ? '+' : ''} ${x.title ? clip(x.title, 24) : ''} (${st[x.state] ?? x.state}${x.chain_total != null ? ` · 묶음 ${x.chain_done}/${x.chain_total}` : ''})`).join(', ')}`);
+  if (d.order_text) console.log(c('33', `순서: ${d.order_text}`));
+  if (d.before?.length) console.log(`뒤 작업: ${d.before.map((x: Row) => `${x.id} ${clip(x.title, 24)} (${STATUS_KO[x.status] ?? x.status})`).join(', ')}`);
+  if (d.brief_path) console.log(`본문: 기준 브랜치의 ${d.brief_path}${d.flags?.brief_sha ? `@${String(d.flags.brief_sha).slice(0, 7)}에서 읽음` : ' — 시작할 때 읽음'}`);
+  if (d.flags?.no_common) console.log(dim('공통 지시문을 붙이지 않음(--no-common)'));
+  const ci = d.chain_info;
+  if (ci?.role === 'child') console.log(`묶음: ${ci.parent_id} ${ci.parent_title ? clip(ci.parent_title, 24) : ''}이(가) 이어 올린 ${ci.seq}/${ci.total}번째 · 반영 ${ci.done}/${ci.total}`);
+  if (ci?.role === 'parent') {
+    const what = ci.state === 'pending' ? '반영되면 찾아 올림' : ci.state === 'empty' ? '맞는 지시문 없음 — 확인함' : ci.state === 'skipped' ? '넘어감' : `${ci.total}개 올림 · 반영 ${ci.done}/${ci.total}`;
+    console.log(`이어 올림: ${ci.glob} (최대 ${ci.max}개) — ${what}`);
+    for (const x of d.chain ?? []) console.log(`  ${x.chain_seq}. ${x.id} ${clip(x.title, 40)} (${STATUS_KO[x.status] ?? x.status})`);
+  }
 }
 
 async function follow(path: string, readable = false): Promise<void> {
@@ -499,20 +527,29 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
   if (!sub || sub === 'list') {
     const rows = tk.listTasks(db, { project: str(a, 'project'), status: str(a, 'status'), open: !a.flags.all && !str(a, 'status'), limit: num(a, 'limit') });
     return out(a, rows, () => {
-      table(['ID', '상태', '프로젝트', '작업자', '제목', '사유', '갱신'], rows.map((t) => [t.id, statusText(t), t.project_name, t.profile_name, clip(t.title, 34), clip(t.status === 'running' && t.run_activity ? `지금: ${t.run_activity} (${t.run_steps ?? 0}번째 도구 · ${ago(t.run_activity_at ?? t.updated_at)})` : t.status_reason, 60), fmtTime(t.updated_at).slice(5, 16)]));
+      table(['ID', '상태', '프로젝트', '작업자', '제목', '순서', '사유', '갱신'], rows.map((t) => [t.id, statusText(t), t.project_name, t.profile_name, clip(t.title, 34), clip(orderCell(t), 40), clip(t.status === 'running' && t.run_activity ? `지금: ${t.run_activity} (${t.run_steps ?? 0}번째 도구 · ${ago(t.run_activity_at ?? t.updated_at)})` : t.status_reason, 60), fmtTime(t.updated_at).slice(5, 16)]));
       if (!a.flags.all && !str(a, 'status')) console.log(dim('끝난 작업까지 보려면 --all'));
     });
   }
   if (sub === 'add') {
+    // 제목은 위치 인자 또는 --title. --brief를 주면 비워도 된다(그 파일의 첫 "# " 줄).
     const title = ref ?? str(a, 'title');
-    if (!title) throw new IrisError('bad_args', '작업 제목을 주세요: iris task add --project <p> "<제목>"');
+    if (!title && !str(a, 'brief')) throw new IrisError('bad_args', '작업 제목을 주세요: iris task add --project <p> "<제목>" (또는 --brief <저장소 안 파일>)');
     const r = tk.createTask(db, {
       project: str(a, 'project') ?? '', title, body: readText(str(a, 'body')), profile: str(a, 'profile'), kind: str(a, 'kind'), key: str(a, 'key'), model: str(a, 'model'), priority: num(a, 'priority'),
       force: Boolean(a.flags.force), fixes_baseline: Boolean(a.flags['fixes-baseline']),
+      after: str(a, 'after'), brief: str(a, 'brief'), then_briefs: str(a, 'then-briefs'), then_project: str(a, 'then-project'), then_model: str(a, 'then-model'), then_max: num(a, 'then-max'),
+      no_common: Boolean(a.flags['no-common']),
     }, ACTOR);
     return out(a, r, () => {
       if (r.duplicate) console.log(c('33', `같은 작업이 이미 있습니다: ${r.task.id} (${STATUS_KO[r.task.status]}). 새로 만들지 않았습니다. 그래도 만들려면 --force`));
-      else console.log(`작업을 큐에 넣었습니다: ${bold(r.task.id)}`);
+      else {
+        console.log(`작업을 큐에 넣었습니다: ${bold(r.task.id)}${r.task.title !== title ? ` — ${r.task.title}` : ''}`);
+        const d = tk.taskDetail(db, r.task.id);
+        if (d.after.length) console.log(`앞 작업: ${d.after.map((x: Row) => `${x.id}${x.chain ? '+' : ''}`).join(', ')} — 모두 반영되면 시작합니다.`);
+        if (d.brief_path) console.log(`본문: 시작할 때 기준 브랜치의 ${d.brief_path}에서 읽습니다.`);
+        if (d.then_briefs) console.log(`반영되면 기준 브랜치에서 ${d.then_briefs.glob}에 맞는 지시문을 이름순으로 최대 ${d.then_briefs.max}개 이어 올립니다.`);
+      }
       if (!engineStatus(db).running) warn(['엔진이 꺼져 있습니다. `iris serve` 를 실행해야 작업이 진행됩니다.']);
     });
   }
@@ -569,6 +606,13 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
   if (sub === 'cancel') {
     tk.cancelTask(db, ref, str(a, 'reason') ?? '', ACTOR);
     return out(a, tk.getTask(db, ref), () => console.log('작업을 취소했습니다. 실행 중이던 프로세스와 작업 폴더는 엔진이 정리합니다.'));
+  }
+  if (sub === 'after') {
+    // 아직 시작하지 않은 작업의 앞 작업을 바꾼다: iris task after <작업> <앞 작업,...> | --clear
+    if (!extra && !a.flags.clear) throw new IrisError('bad_args', '사용법: iris task after <작업> <앞 작업>[,<앞 작업>…] (그 작업이 이어 올린 것까지: <id>+) | --clear');
+    setTaskAfter(db, ref, a.flags.clear ? null : extra, ACTOR);
+    const d = tk.taskDetail(db, ref);
+    return out(a, d, () => console.log(d.after.length ? `앞 작업: ${d.after.map((x: Row) => `${x.id}${x.chain ? '+' : ''}`).join(', ')}` : '앞 작업을 지웠습니다.'));
   }
   if (sub === 'retry') {
     tk.retryTask(db, ref, str(a, 'note'), ACTOR);
@@ -843,6 +887,12 @@ async function doctorCmd(db: Db, a: Args): Promise<void> {
       const empty = !l.parsed.groups.reviewer.length && !l.parsed.groups.worker.length;
       checks.push({ name: `기준 문서 ${p.name}`, ok: !empty, detail: empty ? `${l.path}@${l.sha.slice(0, 7)}에서 "### 검토자" · "### 작업자" 묶음의 기준을 하나도 못 읽음 — 문서 형식을 확인하세요` : `${rulesSummary(l)}${l.parsed.skipped ? ` · 형식이 깨져 건너뛴 항목 ${l.parsed.skipped}개` : ''}` });
     }
+  }
+  // 공통 지시문: 설정됐는데 기준 브랜치에 없으면 알린다(작업자 지시문에 붙지 못함).
+  for (const p of cfg.listProjects(db)) {
+    if (!p.common_brief) continue;
+    const f = readFromBase(p, p.common_brief);
+    checks.push({ name: `공통 지시문 ${p.name}`, ok: f.ok, detail: f.ok ? `${f.path}@${f.sha.slice(0, 7)} · ${f.text.length.toLocaleString()}자${f.text.length > COMMON_LIMIT ? ` — 상한 ${COMMON_LIMIT.toLocaleString()}자를 넘어 앞부분만 실림` : ''}` : `${f.reason} — 작업자 지시문에 붙이지 못함` });
   }
   const web = existsSync(new URL('../../web/dist/index.html', import.meta.url));
   checks.push({ name: '웹 화면', ok: web, detail: web ? '빌드됨' : '빌드 안 됨 — npm run build:web' });

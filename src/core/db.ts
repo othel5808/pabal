@@ -940,6 +940,33 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE projects ADD COLUMN rules_file TEXT;
   `,
+  // 21: 작업 순서와 묶음.
+  //  task_deps: 작업(task_id)은 앞 작업(after_id)이 반영(done)될 때까지 잡히지 않는다. chain=1이면 "앞 작업과 그것이 이어 올린 작업 전부".
+  //    waived_at: 앞 작업이 취소돼 사용자가 "그래도 시작"을 고른 것(그 뒤로 이 줄은 기다리지 않는다).
+  //  tasks.brief_path · brief_project_id: 본문을 시작할 때 그 프로젝트 기준 브랜치의 이 파일에서 읽는다.
+  //  tasks.then_briefs(JSON {glob, project_id, model, max}) · chain_state(pending | spawned | empty | skipped): 반영되면 지시문 파일들을 작업으로 이어 올린다.
+  //  tasks.chain_parent · chain_seq: 이어 올려진 작업이면 원래 작업과 그 안의 차례(1부터).
+  //  projects.common_brief: 작업자 지시문 본문 뒤에 붙일 공통 지시문(저장소 뿌리 기준 상대 경로, 기준 브랜치의 글).
+  `
+  CREATE TABLE task_deps (
+    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    after_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    chain INTEGER NOT NULL DEFAULT 0,
+    waived_at INTEGER,
+    waived_by TEXT,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (task_id, after_id)
+  ) STRICT;
+  CREATE INDEX task_deps_after ON task_deps(after_id);
+  ALTER TABLE tasks ADD COLUMN brief_path TEXT;
+  ALTER TABLE tasks ADD COLUMN brief_project_id TEXT;
+  ALTER TABLE tasks ADD COLUMN then_briefs TEXT;
+  ALTER TABLE tasks ADD COLUMN chain_state TEXT;
+  ALTER TABLE tasks ADD COLUMN chain_parent TEXT;
+  ALTER TABLE tasks ADD COLUMN chain_seq INTEGER;
+  CREATE INDEX tasks_chain_parent ON tasks(chain_parent, chain_seq);
+  ALTER TABLE projects ADD COLUMN common_brief TEXT;
+  `,
 ];
 
 function migrate(db: Db): void {

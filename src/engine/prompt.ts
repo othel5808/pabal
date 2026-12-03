@@ -7,13 +7,16 @@ const ADVISORY_CLIP = 200;
 
 /**
  * rules: 프로젝트 기준 문서에서 만든 "## 이 프로젝트의 작업 기준" 절(src/engine/rules.ts의 rulesSection). 없으면 싣지 않는다.
+ * common: 프로젝트 공통 지시문(기준 브랜치의 common_brief 글, 길이 상한 처리를 마친 것). 본문 바로 뒤 · "## 작업 규칙" 앞에 붙는다 —
+ *   본문과 같은 자리(요청)에 들어가고, 작업 규칙 · 지침 · 피드백 절은 그 뒤에 그대로 온다.
  */
-export function buildWorkPrompt(o: { task: Row; project: Row; profile: Row; lessons: Row[]; advisories?: Row[]; comments: Row[]; isGit: boolean; rules?: string | null }): string {
+export function buildWorkPrompt(o: { task: Row; project: Row; profile: Row; lessons: Row[]; advisories?: Row[]; comments: Row[]; isGit: boolean; rules?: string | null; common?: string | null }): string {
   const { task, project, profile } = o;
   const parts: string[] = [];
   if (profile.instructions) parts.push(profile.instructions.trim());
   parts.push(`# 작업 ${task.id}: ${task.title}`);
   if (task.body) parts.push(task.body.replace(/<fake>[\s\S]*?<\/fake>/g, '').trim());
+  if (o.common) parts.push(o.common.replace(/<fake>[\s\S]*?<\/fake>/g, '').trim());
 
   const rules: string[] = [];
   if (o.isGit) {
@@ -26,6 +29,7 @@ export function buildWorkPrompt(o: { task: Row; project: Row; profile: Row; less
   if (project.verify.length) rules.push(`완료 판정은 네 보고가 아니라 시스템이 직접 돌리는 검증 명령의 결과로 한다: ${project.verify.map((c: string) => `\`${c}\``).join(', ')}`);
   if (project.protected.length) rules.push(`보호 경로(${project.protected.join(', ')})를 바꾸면 사용자 승인이 필요하다. 검증을 통과시키려고 테스트를 고치거나 끄지 않는다.`);
   if (o.isGit && project.rules_file) rules.push(`이 프로젝트의 기준 문서(${project.rules_file})를 바꾸면 사용자 승인이 필요하다.`);
+  if (o.isGit && project.common_brief) rules.push(`이 프로젝트의 공통 지시문(${project.common_brief})을 바꾸면 사용자 승인이 필요하다.`);
   rules.push('요청 범위 밖은 건드리지 않는다. 마지막 메시지에 무엇을 왜 바꿨는지 짧게 적는다.');
   parts.push(`## 작업 규칙\n${rules.map((r) => `- ${r}`).join('\n')}`);
   if (o.rules) parts.push(o.rules);

@@ -11,7 +11,7 @@ import { getProject, inflateProfile, setAccountState } from '../core/config.ts';
 import { busyFor } from '../agent/inflight.ts';
 import { pickAccount, recordMove, markLimited, markAuthBlocked, clearProbes, probeAnswered, isProbing, waitText, type Route } from '../core/routing.ts';
 import {
-  getTask, transition, setTaskFields, startRun, finishRun, noteRunProgress, addEvidence, openBlockingFindings, askUser, lessonsFor, recentAdvisories,
+  getTask, transition, setTaskFields, startRun, finishRun, noteRunProgress, addEvidence, openBlockingFindings, askUser, addInbox, lessonsFor, recentAdvisories,
   type Stage, type TaskStatus, type InboxOption,
 } from '../core/tasks.ts';
 import { fireDueSchedules } from '../core/schedules.ts';
@@ -22,7 +22,8 @@ import * as g from './git.ts';
 import { ensureShims, workerEnv } from './guard.ts';
 import { notify } from './notify.ts';
 import { buildWorkPrompt, buildReviewPrompt, parseVerdict } from './prompt.ts';
-import { loadRules, rulesSection, rulesSummary, droppedNote } from './rules.ts';
+import { loadRules, rulesSection, rulesSummary, droppedNote, readFromBase, commonSection, commonCutNote } from './rules.ts';
+import { orderState, loadBrief, spawnChain } from '../core/order.ts';
 import { sandboxRequirement, writeProfile } from './sandbox.ts';
 import type { Runner, RunResult } from './runners/types.ts';
 import { claudeRunner } from './runners/claude.ts';
@@ -116,11 +117,23 @@ export class Engine {
     const end = Date.now() + timeoutMs;
     for (;;) {
       await this.tick();
-      const busy = this.db.get<{ n: number }>("SELECT count(*) AS n FROM tasks WHERE status IN ('queued','running')")!.n;
-      if (!busy && this.active.size === 0 && this.sessions.idle()) return;
+      if (!this.busy() && this.active.size === 0 && this.sessions.idle()) return;
       if (Date.now() > end) throw new Error('drain 시간 초과');
       await new Promise((r) => setTimeout(r, 20));
     }
+  }
+
+  /**
+   * 엔진이 할 일이 남았는가: 실행 중 · 잡을 수 있는 대기열 작업 · 이어 올릴 묶음.
+   * 앞 작업을 기다리는 대기열 작업은 세지 않는다(앞 작업이 결정 대기면 언제 풀릴지 모른다). 앞 작업이 취소된 것은 확인함에 물어야 하니 센다.
+   */
+  private busy(): boolean {
+    if (this.db.get("SELECT 1 FROM tasks WHERE status = 'running' OR (status = 'done' AND chain_state = 'pending') LIMIT 1")) return true;
+    for (const r of this.db.all("SELECT id FROM tasks WHERE status = 'queued'")) {
+      const st = orderState(this.db, r.id);
+      if (!st.blocked || st.cancelled.length) return true;
+    }
+    return false;
   }
 
   private heartbeat(): void {
@@ -167,12 +180,16 @@ export class Engine {
       this.releaseAccounts();
       this.releaseWaiting();
       fireDueSchedules(this.db);
+      this.spawnChains();
 
-      const slots = getSettings(this.db).max_parallel - this.active.size;
+      let slots = getSettings(this.db).max_parallel - this.active.size;
       if (slots > 0 && !this.stopping) {
-        for (const row of this.db.all("SELECT id FROM tasks WHERE status = 'queued' ORDER BY priority DESC, created_at ASC LIMIT ?", slots)) {
+        for (const row of this.db.all("SELECT id FROM tasks WHERE status = 'queued' ORDER BY priority DESC, created_at ASC")) {
+          if (slots <= 0) break;
           if (this.active.has(row.id)) continue;
+          if (!this.readyToStart(row.id)) continue;
           if (!this.claim(row.id)) continue;
+          slots--;
           const ac = new AbortController();
           this.active.set(row.id, ac);
           const p = this.process(row.id, ac).finally(() => {
@@ -187,6 +204,62 @@ export class Engine {
     } finally {
       this.ticking = false;
     }
+  }
+
+  /** 반영된 작업의 지시문을 이어 올린다(--then-briefs). DB의 chain_state로 이어지므로 엔진이 다시 켜져도 빠지지 않는다. */
+  private spawnChains(): void {
+    for (const p of this.db.all("SELECT id FROM tasks WHERE status = 'done' AND chain_state = 'pending' ORDER BY finished_at")) {
+      try {
+        spawnChain(this.db, p.id);
+      } catch (e) {
+        // 이어 올리다 실패하면(예: 이어 올릴 프로젝트가 지워짐) 확인함에 묻고 넘어간다 — 다음 틱마다 되풀이하지 않게 상태를 바꾼다.
+        this.db.run("UPDATE tasks SET chain_state = 'empty' WHERE id = ?", p.id);
+        const t = getTask(this.db, p.id);
+        addInbox(this.db, {
+          kind: 'chain_empty', task_id: t.id, project_id: t.project_id, dedupe_key: `chain_empty:${t.id}`, title: `지시문을 이어 올리지 못함 — ${t.title}`,
+          body: `${(e as Error).message}\n\n원인을 고친 뒤 "다시 찾기"를 고르세요.`,
+          options: [{ id: 'rescan', label: '다시 찾기', effect: '기준 브랜치에서 다시 찾아 맞는 지시문을 작업으로 올립니다.' }, { id: 'skip', label: '넘어가기', effect: '이어 올릴 작업 없이 묶음을 끝난 것으로 둡니다.' }],
+        }, 'engine');
+      }
+    }
+  }
+
+  /**
+   * 대기열 작업을 지금 잡아도 되는가. 앞 작업이 반영되지 않았으면 기다린다(상태는 대기열 그대로).
+   * 앞 작업이 취소됐으면 저절로 시작하지도 취소하지도 않고 확인함에 묻는다. 지시문 파일(--brief)은 여기서 처음 읽는다.
+   */
+  private readyToStart(id: string): boolean {
+    const st = orderState(this.db, id);
+    if (st.cancelled.length) {
+      const t = getTask(this.db, id);
+      const project = getProject(this.db, t.project_id)!;
+      askUser(this.db, t, {
+        kind: 'after_cancelled', title: `앞 작업이 취소됨 — ${t.title}`, reason: `앞 작업 ${st.cancelled.map((d) => d.id).join(', ')}이(가) 취소되어 시작 전 확인 대기`,
+        body: `이 작업이 기다리던 앞 작업이 취소됐습니다. 저절로 시작하지도 취소하지도 않고 묻습니다.\n\n${st.cancelled.map((d) => `- ${d.note}: ${d.title ?? ''} (${d.id})`).join('\n')}`,
+        options: [
+          { id: 'start', label: '그래도 시작', effect: '취소된 앞 작업은 기다리지 않고 이 작업을 대기열에 올립니다. 다른 앞 작업이 남아 있으면 그것은 계속 기다립니다.' },
+          { id: 'cancel', label: '이 작업도 취소', effect: '이 작업도 취소합니다.' },
+        ],
+      });
+      void notify(this.db, project, t, `**[확인 필요]** ${project.name} · ${t.title} (${t.id})\n앞 작업이 취소됨`);
+      return false;
+    }
+    if (st.blocked) return false;
+    const t = getTask(this.db, id);
+    if (t.stage === 'work' && t.brief_path && !t.flags.brief_sha) {
+      const r = loadBrief(this.db, id);
+      if (!r.ok) {
+        const project = getProject(this.db, t.project_id)!;
+        askUser(this.db, t, {
+          kind: 'brief_missing', title: `지시문 파일을 읽지 못함 — ${t.title}`, reason: `지시문 ${t.brief_path}를 읽지 못해 시작하지 않음: ${r.reason}`,
+          body: `이 작업의 본문은 기준 브랜치의 ${t.brief_path}에서 읽습니다. 시작하려 했지만 읽지 못했습니다.\n\n${r.reason}\n\n파일을 기준 브랜치에 넣은 뒤 "다시 읽기"를 고르세요.`,
+          options: [{ id: 'retry', label: '다시 읽기', effect: '기준 브랜치에서 지시문 파일을 다시 읽어 시작합니다.' }, { id: 'cancel', label: '작업 취소', effect: '작업을 취소합니다.' }],
+        });
+        void notify(this.db, project, t, `**[확인 필요]** ${project.name} · ${t.title} (${t.id})\n지시문 파일을 읽지 못함`);
+        return false;
+      }
+    }
+    return true;
   }
 
   private claim(id: string): boolean {
@@ -397,6 +470,28 @@ export class Engine {
     };
   }
 
+  /**
+   * 프로젝트 공통 지시문(common_brief)을 기준 브랜치에서 읽는다(rules_file과 같은 방식). 작업이 끄면(--no-common) 싣지 않는다.
+   * 실행이 시작될 때 무엇을 실었는지 증거로, 못 읽었거나 줄였으면 이벤트로 남긴다.
+   */
+  private commonFor(t: Row, project: Row): { text: string | null; onStart: (runId: string) => void } {
+    const path: string | null = project.common_brief ?? null;
+    if (!path || t.flags.no_common) return { text: null, onStart: () => {} };
+    const f = readFromBase(project, path);
+    if (!f.ok) {
+      return { text: null, onStart: () => emit(this.db, { type: 'common.missing', actor: 'engine', task_id: t.id, project_id: project.id, message: `공통 지시문 ${path}를 읽지 못해 이번 작업자 실행에 싣지 않음: ${f.reason}`, data: { path } }) };
+    }
+    const sec = commonSection(f.text);
+    return {
+      text: sec.text,
+      onStart: (runId) => {
+        const cut = sec.kept < sec.total;
+        addEvidence(this.db, { task_id: t.id, project_id: project.id, kind: 'common', command: '이 실행에 실린 공통 지시문 — 작업자', revision: f.sha, passed: true, note: `${path}@${f.sha.slice(0, 7)} · ${sec.kept.toLocaleString()}자를 본문 뒤에 실음${cut ? ` · ${commonCutNote(sec.total, sec.kept)}` : ''}` });
+        if (cut) emit(this.db, { type: 'common.truncated', actor: 'engine', task_id: t.id, project_id: project.id, message: `공통 지시문 ${path}: ${commonCutNote(sec.total, sec.kept)}`, data: { path, total: sec.total, kept: sec.kept, run_id: runId } });
+      },
+    };
+  }
+
   private async runAgent(t: Row, project: Row, profile: Row, mode: 'work' | 'review', cwd: string, prompt: string, signal: AbortSignal, onStart?: (runId: string) => void): Promise<{ res: RunResult; account: Row | null } | null> {
     const model = (mode === 'work' ? t.model : null) ?? profile.model ?? null;
     const got = this.acquire(t, profile, model);
@@ -502,9 +597,11 @@ export class Engine {
     const lessons = profile.runner === 'native' ? [] : lessonsFor(this.db, project.id, profile.id);
     const advisories = recentAdvisories(this.db, project.id, t.id);
     const rules = this.rulesFor(t, project, 'work');
-    const prompt = buildWorkPrompt({ task: t, project, profile, lessons, advisories, comments, isGit: project.kind === 'git', rules: rules.text });
+    const common = this.commonFor(t, project);
+    const prompt = buildWorkPrompt({ task: t, project, profile, lessons, advisories, comments, isGit: project.kind === 'git', rules: rules.text, common: common.text });
     const out = await this.runAgent(t, project, profile, 'work', cwd, prompt, signal, (runId) => {
       rules.onStart(runId);
+      common.onStart(runId);
       if (lessons.length) recordTaskUses(this.db, t.id, runId, lessons);
     });
     if (!out) return;
@@ -578,12 +675,13 @@ export class Engine {
       // 보호 경로(테스트 등)를 바꿨으면 사용자 승인 없이는 넘어가지 않는다(H-17).
       // 프로젝트의 기준 문서(rules_file)도 같다 — projects.protected에 적혀 있지 않아도 사람이 본다.
       const rulesFile: string | null = project.rules_file ?? null;
-      const hits = files.filter((f) => matchAny(project.protected, f) || f === rulesFile);
+      const commonFile: string | null = project.common_brief ?? null;
+      const hits = files.filter((f) => matchAny(project.protected, f) || f === rulesFile || f === commonFile);
       // 승인한 변경을 내용 그대로 다시 올린 것이면 보호 경로 변경도 이미 사용자가 본 그대로다.
       if (hits.length && t.flags.protected_ok_sha !== head && !carried) {
         this.ask(t, project, {
           kind: 'protected_paths', title: `보호 경로 ${hits.length}개를 바꿈`, reason: `보호 경로 변경 승인 대기: ${hits.slice(0, 3).join(', ')}${hits.length > 3 ? ' 외' : ''}`,
-          body: `작업자가 보호 경로의 파일을 바꿨습니다. 검증을 통과시키려고 테스트를 고친 것은 아닌지 확인하세요.${rulesFile && hits.includes(rulesFile) ? `\n${rulesFile}는 이 프로젝트의 기준 문서입니다(작업 · 검토 지시문에 실림). 반영되면 다음 작업부터 기준이 바뀝니다.` : ''}\n\n${hits.map((h) => `- ${h}${h === rulesFile ? ' (기준 문서)' : ''}`).join('\n')}\n\n변경 요약:\n${g.diffStat(cwd, baseTip, head)}`,
+          body: `작업자가 보호 경로의 파일을 바꿨습니다. 검증을 통과시키려고 테스트를 고친 것은 아닌지 확인하세요.${rulesFile && hits.includes(rulesFile) ? `\n${rulesFile}는 이 프로젝트의 기준 문서입니다(작업 · 검토 지시문에 실림). 반영되면 다음 작업부터 기준이 바뀝니다.` : ''}${commonFile && hits.includes(commonFile) ? `\n${commonFile}는 이 프로젝트의 공통 지시문입니다(모든 작업자 지시문에 붙음). 반영되면 다음 작업부터 지시가 바뀝니다.` : ''}\n\n${hits.map((h) => `- ${h}${h === rulesFile ? ' (기준 문서)' : h === commonFile ? ' (공통 지시문)' : ''}`).join('\n')}\n\n변경 요약:\n${g.diffStat(cwd, baseTip, head)}`,
           options: [{ id: 'approve', label: '변경 승인', effect: '이 커밋의 보호 경로 변경을 받아들이고 검증을 이어갑니다.' }, OPT_REWORK, OPT_CANCEL],
         });
         return;

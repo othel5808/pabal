@@ -28,6 +28,7 @@ function ProjectDialog({project, profiles, onClose, onSaved}: {project: Row | nu
   const [chatVerify, setChatVerify] = useState<boolean>(project ? Boolean(project.chat_verify) : true);
   const [webhook, setWebhook] = useState('');
   const [rulesFile, setRulesFile] = useState<string>(project?.rules_file ?? '');
+  const [commonBrief, setCommonBrief] = useState<string>(project?.common_brief ?? '');
   const options = profiles.map(p => ({value: p.id, label: p.name, description: `${p.runner}${p.model ? ` · ${p.model}` : ''}`}));
   const isGit = project ? project.kind === 'git' : true;
   return (
@@ -43,6 +44,7 @@ function ProjectDialog({project, profiles, onClose, onSaved}: {project: Row | nu
         };
         if (base) body.base_branch = base;
         if (isGit) body.rules_file = rulesFile.trim() || null;
+        if (isGit) body.common_brief = commonBrief.trim() || null;
         if (webhook) body.notify_webhook = webhook === '-' ? null : webhook;
         if (project) await api('PATCH', `/api/projects/${project.id}`, body);
         else await api('POST', '/api/projects', {...body, path});
@@ -81,6 +83,16 @@ function ProjectDialog({project, profiles, onClose, onSaved}: {project: Row | nu
           onChange={setRulesFile}
           description="저장소 뿌리 기준 상대 경로. 기준 브랜치의 이 문서에서 “### 검토자” · “### 작업자” 기준을 뽑아 검토 · 작업 지시문에 싣습니다. 작업이 이 문서를 바꾸면 보호 경로처럼 승인을 받습니다. 비우면 싣지 않습니다."
           placeholder="docs/working-rules.md"
+        />
+      )}
+      {isGit && (
+        <TextInput
+          label="공통 지시문"
+          isOptional
+          value={commonBrief}
+          onChange={setCommonBrief}
+          description="저장소 뿌리 기준 상대 경로. 기준 브랜치의 이 파일을 모든 작업자 지시문의 본문 뒤에 붙입니다(작업마다 끌 수 있음). 작업이 이 파일을 바꾸면 보호 경로처럼 승인을 받습니다. 비우면 붙이지 않습니다."
+          placeholder="docs/tasks/_common.md"
         />
       )}
       <HStack gap={3}>
@@ -132,6 +144,11 @@ export function ProjectsPage() {
             {p.rules_file && (
               <Text type="supporting" color="secondary" maxLines={1}>
                 {`기준 문서 ${p.rules_file}`}
+              </Text>
+            )}
+            {p.common_brief && (
+              <Text type="supporting" color="secondary" maxLines={1}>
+                {`공통 지시문 ${p.common_brief}`}
               </Text>
             )}
           </VStack>

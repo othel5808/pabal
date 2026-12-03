@@ -5,6 +5,8 @@ import { emit } from './events.ts';
 import { resolveRef, clearAccountState } from './config.ts';
 import { applyInboxEffect } from './effects.ts';
 import { viewInbox, workerChangeable, makesTask, rerunStage } from './inbox-view.ts';
+import { parseAfter, insertDeps, checkThenBriefs, briefTitle, withOrder, orderDetail, waiveCancelledDeps, resolveChainEmpty } from './order.ts';
+import { checkRepoPath } from '../engine/rules.ts';
 
 export const STATUSES = ['queued', 'running', 'waiting', 'needs_user', 'done', 'cancelled'] as const;
 export type TaskStatus = (typeof STATUSES)[number];
@@ -12,7 +14,7 @@ export const STAGES = ['work', 'verify', 'review', 'merge'] as const;
 export type Stage = (typeof STAGES)[number];
 
 export function inflateTask(t: Row): Row {
-  return { ...t, flags: parseJson<Row>(t.flags, {}) };
+  return { ...t, flags: parseJson<Row>(t.flags, {}), then_briefs: parseJson<Row | null>(t.then_briefs ?? null, null) };
 }
 
 export function getTask(db: Db, id: string): Row {
@@ -23,7 +25,8 @@ export function getTask(db: Db, id: string): Row {
 
 export interface TaskInput {
   project: string;
-  title: string;
+  /** 비우면 지시문 파일(brief)의 첫 "# " 줄. */
+  title?: string;
   body?: string;
   profile?: string | null;
   kind?: string;
@@ -34,13 +37,31 @@ export interface TaskInput {
   schedule_id?: string | null;
   /** 기준 브랜치에서 이미 실패하는 검증을 고치는 작업이면 true. 그 실패를 사용자에게 묻지 않고 재시도한다. */
   fixes_baseline?: boolean;
+  /** 앞 작업: "t_a,t_b+" 또는 목록. 모두 반영(done)될 때까지 엔진이 잡지 않는다. `<id>+`는 그 작업이 이어 올린 작업까지. */
+  after?: string | string[] | null;
+  /** 본문을 이 파일(저장소 뿌리 기준 상대 경로)에서 — 작업이 시작될 때 기준 브랜치의 글을 읽는다. body와 함께 줄 수 없다. */
+  brief?: string | null;
+  /** 반영되면 기준 브랜치에서 이 글롭에 맞는 지시문 파일들을 이름순으로 작업으로 이어 올린다. */
+  then_briefs?: string | null;
+  then_project?: string | null;
+  then_model?: string | null;
+  then_max?: number | null;
+  /** 프로젝트 공통 지시문(common_brief)을 붙이지 않는다. */
+  no_common?: boolean;
+  /** 안에서만: 지시문 파일을 읽을 프로젝트(이어 올린 작업은 지시문이 있던 프로젝트). */
+  brief_project?: string | null;
+  /** 안에서만: 이어 올려진 작업의 원래 작업 · 차례. */
+  chain_parent?: string | null;
+  chain_seq?: number | null;
+  /** 안에서만: 제목을 지시문 파일의 첫 "# " 줄로 정했다(시작할 때 다시 읽는다). */
+  title_from_brief?: boolean;
 }
 
 /**
  * 작업 생성은 멱등이다(H-21). 모든 작업은 프로젝트에 속하고(H-23), 담당 프로필이 실제로 있어야 한다(P-10).
  */
 export function createTask(db: Db, input: TaskInput, actor: string): { task: Row; duplicate: boolean } {
-  if (!input.title?.trim()) throw new IrisError('bad_task', '작업 제목이 비어 있습니다.');
+  if (!input.title?.trim() && !input.brief) throw new IrisError('bad_task', '작업 제목이 비어 있습니다.');
   if (!input.project) throw new IrisError('bad_task', '작업은 프로젝트에 속해야 합니다(--project).');
   const project = resolveRef(db, 'projects', input.project, '프로젝트');
   const profileRef = input.profile || project.default_profile_id;
@@ -50,8 +71,29 @@ export function createTask(db: Db, input: TaskInput, actor: string): { task: Row
   const kind = input.kind ?? (project.kind === 'git' ? 'change' : 'report');
   if (kind !== 'change' && kind !== 'report') throw new IrisError('bad_task', '작업 종류는 change | report 중 하나여야 합니다.');
   if (kind === 'change' && project.kind !== 'git') throw new IrisError('bad_task', 'change 작업은 git 프로젝트에서만 만들 수 있습니다. --kind report 를 쓰세요.');
-  const title = input.title.trim();
+  const briefPath = checkRepoPath(input.brief ?? null, '작업 지시문');
+  if (briefPath && input.body?.trim()) throw new IrisError('bad_task', '지시문 파일(--brief)과 본문(--body)은 함께 줄 수 없습니다 — 본문은 시작할 때 그 파일에서 읽습니다.');
+  const briefProject = briefPath ? (input.brief_project ? resolveRef(db, 'projects', input.brief_project, '프로젝트') : project) : null;
+  if (briefProject && briefProject.kind !== 'git') throw new IrisError('bad_task', '지시문 파일(--brief)은 git 프로젝트에서만 씁니다 — 기준 브랜치의 글을 읽기 때문입니다.');
+  let title = input.title?.trim() ?? '';
+  let titleAuto = Boolean(input.title_from_brief && briefPath);
+  if (!title && briefPath) {
+    title = briefTitle(briefProject!, briefPath);
+    titleAuto = true;
+  }
+  if (!title) throw new IrisError('bad_task', '작업 제목이 비어 있습니다.');
+  let thenBriefs = null;
+  if (input.then_briefs) {
+    if (input.chain_parent) throw new IrisError('bad_task', '이어 올려진 작업은 또 지시문을 이어 올리지 못합니다(한 단계까지만).');
+    if (project.kind !== 'git') throw new IrisError('bad_task', '지시문 이어 올리기(--then-briefs)는 git 프로젝트에서만 씁니다 — 기준 브랜치에서 찾기 때문입니다.');
+    thenBriefs = checkThenBriefs(db, input.then_briefs, { project: input.then_project, model: input.then_model, max: input.then_max });
+  } else if (input.then_project || input.then_model || input.then_max) throw new IrisError('bad_task', '--then-project · --then-model · --then-max는 --then-briefs와 함께 씁니다.');
+  const after = parseAfter(input.after);
   const body = input.body ?? '';
+  const flags: Row = {};
+  if (input.fixes_baseline) flags.baseline_expected = true;
+  if (input.no_common) flags.no_common = true;
+  if (titleAuto) flags.brief_title_auto = true;
 
   return db.tx(() => {
     if (input.key) {
@@ -59,8 +101,8 @@ export function createTask(db: Db, input: TaskInput, actor: string): { task: Row
       if (ex) return { task: inflateTask(ex), duplicate: true };
     } else if (!input.force) {
       const ex = db.get(
-        "SELECT * FROM tasks WHERE project_id = ? AND title = ? AND body = ? AND status NOT IN ('done','cancelled')",
-        project.id, title, body,
+        "SELECT * FROM tasks WHERE project_id = ? AND title = ? AND body = ? AND brief_path IS ? AND status NOT IN ('done','cancelled')",
+        project.id, title, body, briefPath,
       );
       if (ex) return { task: inflateTask(ex), duplicate: true };
     }
@@ -68,12 +110,16 @@ export function createTask(db: Db, input: TaskInput, actor: string): { task: Row
     const ts = now();
     const reason = `생성됨 (${actor})`;
     db.run(
-      `INSERT INTO tasks (id, project_id, profile_id, title, body, kind, status, stage, status_reason, priority, idem_key, model, schedule_id, flags, created_by, created_at, updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO tasks (id, project_id, profile_id, title, body, kind, status, stage, status_reason, priority, idem_key, model, schedule_id, flags, created_by, created_at, updated_at,
+         brief_path, brief_project_id, then_briefs, chain_state, chain_parent, chain_seq)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       id, project.id, profile.id, title, body, kind, 'queued', 'work', reason, input.priority ?? 0, input.key ?? null, input.model ?? null, input.schedule_id ?? null,
-      JSON.stringify(input.fixes_baseline ? { baseline_expected: true } : {}), actor, ts, ts,
+      JSON.stringify(flags), actor, ts, ts,
+      briefPath, briefProject && briefProject.id !== project.id ? briefProject.id : null, thenBriefs ? JSON.stringify(thenBriefs) : null, thenBriefs ? 'pending' : null, input.chain_parent ?? null, input.chain_seq ?? null,
     );
-    emit(db, { type: 'task.created', actor, task_id: id, project_id: project.id, message: `작업 생성: ${title} → ${profile.name}`, data: { profile_id: profile.id, kind } });
+    insertDeps(db, id, after);
+    const extra = [after.length ? `앞 작업 ${after.map((r) => `${r.id}${r.chain ? '+' : ''}`).join(', ')}` : null, briefPath ? `지시문 ${briefPath}` : null, thenBriefs ? `반영되면 ${thenBriefs.glob} 이어 올림` : null].filter(Boolean).join(' · ');
+    emit(db, { type: 'task.created', actor, task_id: id, project_id: project.id, message: `작업 생성: ${title} → ${profile.name}${extra ? ` (${extra})` : ''}`, data: { profile_id: profile.id, kind, after, brief: briefPath, then_briefs: thenBriefs } });
     return { task: getTask(db, id), duplicate: false };
   });
 }
@@ -156,7 +202,7 @@ export function listTasks(db: Db, f: TaskFilter = {}): Row[] {
      ORDER BY t.created_at DESC LIMIT ?`,
     ...params, Math.min(f.limit ?? 300, 2000),
   );
-  return rows.map(inflateTask);
+  return withOrder(db, rows.map(inflateTask));
 }
 
 export function taskDetail(db: Db, id: string): Row {
@@ -182,6 +228,7 @@ export function taskDetail(db: Db, id: string): Row {
     },
     inbox: db.all('SELECT * FROM inbox WHERE task_id = ? ORDER BY created_at', id).map((i) => viewInbox(db, inflateInbox(i))),
     events: db.all('SELECT * FROM events WHERE task_id = ? ORDER BY id', id).map((e) => ({ ...e, data: parseJson(e.data, {}) })),
+    ...orderDetail(db, t),
   };
 }
 
@@ -453,6 +500,11 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     }
     const eff = applyInboxEffect(db, inflateInbox(item), choice, note, actor, change ? { profile: change.profile.id, model: change.model } : undefined);
     if (eff) return done(eff);
+    if (item.kind === 'chain_empty' && item.task_id && (choice === 'rescan' || choice === 'skip')) {
+      // 묶음 처리는 작업 단계로 보내지 않는다 — 메모는 기록에만 남는다.
+      const o = resolveChainEmpty(db, item.task_id, choice, actor);
+      return done(decisionText(note) ? { ...o, text: `${o.text} · 메모는 기록에만` } : o);
+    }
     const side = sessionOutcome(item, choice, note);
     if (!item.task_id) return done(side);
 
@@ -519,6 +571,13 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     } else if (item.kind === 'merge_blocked' && choice === 'retry') {
       go('merge');
       text = '반영 단계로 다시 보냄';
+    } else if (item.kind === 'after_cancelled' && choice === 'start') {
+      const waived = waiveCancelledDeps(db, t.id, actor);
+      go('work');
+      text = `취소된 앞 작업 ${waived.join(', ') || '-'}을(를) 빼고 대기열에 올림${db.get('SELECT 1 FROM task_deps WHERE task_id = ? AND waived_at IS NULL', t.id) ? ' — 남은 앞 작업은 계속 기다림' : ''}`;
+    } else if (item.kind === 'brief_missing' && choice === 'retry') {
+      go('work');
+      text = '지시문 파일을 기준 브랜치에서 다시 읽도록 대기열에 올림';
     } else if (item.kind === 'config_error' && choice === 'retry') {
       go(t.stage as Stage);
       text = `같은 단계(${STAGE_KO[t.stage as Stage] ?? t.stage})로 다시 보냄`;
