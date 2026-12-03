@@ -2,8 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, request } from 'node:http';
 import { join } from 'node:path';
+import { writeFileSync } from 'node:fs';
 import { world, fake } from './helpers.ts';
-import { createApp } from '../src/server/server.ts';
+import { createApp, fileToken } from '../src/server/server.ts';
 import { updateProject } from '../src/core/config.ts';
 
 /** 조건이 맞을 때까지 기다린다. 넉넉한 상한은 고장 났을 때 멈춰 있지 않게 하는 것일 뿐, 통과 판정은 조건으로 한다. */
@@ -216,5 +217,18 @@ test('알림: 완료·확인 필요를 프로젝트 웹훅으로 보내고, 전�
   } finally {
     await s.close();
     hook.close();
+  }
+});
+
+test('접근 토큰 파일: 데이터 홈의 access-token 한 줄을 읽는다. 없거나 비었으면 null', () => {
+  const w = world();
+  try {
+    assert.equal(fileToken(w.db.home), null);
+    writeFileSync(join(w.db.home, 'access-token'), '  \n');
+    assert.equal(fileToken(w.db.home), null);
+    writeFileSync(join(w.db.home, 'access-token'), 'tok-file-123\n');
+    assert.equal(fileToken(w.db.home), 'tok-file-123');
+  } finally {
+    w.cleanup();
   }
 });

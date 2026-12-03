@@ -11,6 +11,7 @@ import type { Cli } from './extra.ts';
 import { fmtTime } from '../core/util.ts';
 import { updateSettings } from '../core/settings.ts';
 import { ackLetter, forwardLetter, mailboxLetter, mailboxView, pullMailbox, sendOwnerLetter, setupMailbox, trustMailbox } from '../gateway/mailbox.ts';
+import { fileToken } from '../server/server.ts';
 
 const flag = (x: Cli, k: string): string | undefined => (typeof x.a.flags[k] === 'string' ? (x.a.flags[k] as string) : undefined);
 const KIND_KO: Record<string, string> = { network: '읽기(바깥)', exec: '실행', destructive: '되돌리기 어려움' };
@@ -116,7 +117,7 @@ export function serviceCmd(db: Db, x: Cli): void {
     return x.out({ installed, loaded, pid, path }, () => console.log(!installed ? '설치돼 있지 않습니다. 설치: iris service install [--port 4747]' : `설치됨: ${path}\n상태: ${loaded ? (pid ? `실행 중 (pid ${pid})` : '등록됨(실행 중 아님 — 로그: ' + join(db.home, 'logs', 'serve.log') + ')') : '등록 안 됨 — iris service install 을 다시 실행하세요'}`));
   }
   if (sub === 'install') {
-    if (host && host !== '127.0.0.1' && host !== 'localhost' && !process.env.IRIS_TOKEN) console.log(x.c('33', '주의: 루프백이 아닌 주소로 열려면 IRIS_TOKEN이 필요합니다. ~/.zprofile 에 export IRIS_TOKEN=… 을 두세요(이 파일에는 적지 않습니다).'));
+    if (host && host !== '127.0.0.1' && host !== 'localhost' && !process.env.IRIS_TOKEN && !fileToken(db.home)) console.log(x.c('33', `주의: 루프백이 아닌 주소로 열려면 접근 토큰이 필요합니다. ${join(db.home, 'access-token')} 파일에 토큰 한 줄을 적어 두세요(권한 600). 설정 파일에는 적지 않습니다.`));
     mkdirSync(agents, { recursive: true });
     ctl('bootout', `${domain}/${SERVICE_LABEL}`);
     writeFileSync(path, plist);

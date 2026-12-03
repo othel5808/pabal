@@ -54,14 +54,32 @@ exec "${realGit}" "$@"
 
   // security 대리 스크립트: 키체인을 읽는 하위 명령과 대화형(-i · -p)만 막는다. 연결 계정의 비밀값이 키체인에 있다(src/connect/secrets.ts).
   // /usr/bin/security를 경로로 직접 부르면 이 스크립트를 지나지 않는다 — 그 모양은 에이전트 도구의 판정(agent/tools.ts keychainRead)이 막는다.
+  // 예외 하나: Claude Code CLI는 자기 로그인을 `security find-generic-password -a <사용자> -w -s "Claude Code-…"`로 읽는다(2026-12-03 실측).
+  // 이것까지 막으면 작업자 · 리뷰어 CLI가 "Not logged in"으로 끝난다. 그래서 서비스 이름(-s)이 모두 "Claude Code"로 시작할 때만 지나가게 한다.
+  // 서비스 이름이 없거나 하나라도 다른 이름이면(연결 계정의 iris.connect 포함) 막는다.
   const realSecurity = findOnPath('security', dir);
   const securityScript = `#!/bin/sh
 # iris가 만든 파일. 작업자가 키체인의 비밀값을 읽지 못하게 한다.
+blocked() { echo "iris: 키체인을 읽는 명령(security $1)은 작업자에게 막혀 있습니다." >&2; exit 97; }
 for a in "$@"; do
   case "$a" in
     -*i*|-*p*) echo "iris: security 대화형(-i)은 작업자에게 막혀 있습니다(키체인의 비밀값을 읽을 수 있다)." >&2; exit 97;;
     -*) ;;
-    find-generic-password|find-internet-password|dump-keychain) echo "iris: 키체인을 읽는 명령(security $a)은 작업자에게 막혀 있습니다." >&2; exit 97;;
+    find-internet-password|dump-keychain) blocked "$a";;
+    find-generic-password)
+      seen=0; prev=""
+      for b in "$@"; do
+        svc=""; has=0
+        if [ "$prev" = "-s" ]; then svc="$b"; has=1; fi
+        case "$b" in -s?*) svc="\${b#-s}"; has=1;; esac
+        if [ "$has" = 1 ]; then
+          seen=1
+          case "$svc" in "Claude Code"*) ;; *) blocked "$a";; esac
+        fi
+        prev="$b"
+      done
+      [ "$seen" = 1 ] || blocked "$a"
+      break;;
     *) break;;
   esac
 done

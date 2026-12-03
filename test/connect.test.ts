@@ -443,9 +443,20 @@ test('차단: 작업자 환경의 security 대리 스크립트가 키체인 읽�
       assert.equal(r.code, 97, `${c}: ${r.output}`);
       assert.match(r.output, /키체인/);
     }
+    // 서비스 이름이 없거나, 하나라도 "Claude Code"로 시작하지 않으면 막는다.
+    for (const c of ['security find-generic-password -a someone -w', 'security find-generic-password -siris.connect -w', 'security find-generic-password -s "Claude Code-x" -s iris.connect -w', 'security find-generic-password -w -s']) {
+      const r = await sh(c, { cwd: w.repo, env });
+      assert.equal(r.code, 97, `${c}: ${r.output}`);
+    }
     if (process.platform === 'darwin') {
       const ok = await sh('security help >/dev/null 2>&1; echo "code=$?"', { cwd: w.repo, env });
       assert.match(ok.output, /code=0/, '무관한 하위 명령은 그대로 된다');
+      // Claude Code CLI가 자기 로그인을 읽는 모양은 지나간다(없는 항목이라 진짜 security가 "찾지 못함"으로 끝난다 — 97이 아니다).
+      for (const c of ['security find-generic-password -a nobody-iris-test -w -s "Claude Code-credentials-iris-test"', 'security find-generic-password -a nobody-iris-test -w "-sClaude Code-iris-test"']) {
+        const r = await sh(`${c} >/dev/null 2>&1; echo "code=$?"`, { cwd: w.repo, env });
+        assert.doesNotMatch(r.output, /code=97/, `${c}: ${r.output}`);
+        assert.match(r.output, /code=\d+/);
+      }
     }
   } finally {
     w.cleanup();

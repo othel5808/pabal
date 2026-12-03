@@ -12,7 +12,7 @@ import * as sch from '../core/schedules.ts';
 import { listEvents } from '../core/events.ts';
 import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
 import { Engine } from '../engine/engine.ts';
-import { createApp, isLoopback } from '../server/server.ts';
+import { createApp, isLoopback, fileToken } from '../server/server.ts';
 import { diffText, diffStat, revParse } from '../engine/git.ts';
 import { chatCmd } from './chat.ts';
 import { listSessions, sessionDetail, cancelTurns, deleteSession } from '../core/sessions.ts';
@@ -741,7 +741,8 @@ let discordRef: ReturnType<typeof createDiscordBridge>['bridge'] = null;
 async function serveCmd(db: Db, a: Args): Promise<void> {
   const host = str(a, 'host') ?? '127.0.0.1';
   const port = num(a, 'port') ?? Number(process.env.IRIS_PORT ?? 4747);
-  const token = str(a, 'token') ?? process.env.IRIS_TOKEN ?? null;
+  // 루프백이 아닌 주소로 열 때 토큰을 따로 주지 않았으면 데이터 홈의 access-token 파일을 쓴다(자동 시작은 환경 변수를 받지 못한다).
+  const token = str(a, 'token') ?? process.env.IRIS_TOKEN ?? (isLoopback(host) ? null : fileToken(db.home));
   const app = createApp(db, { host, port, token, discordStatus: () => discordRef?.t.status() ?? null });
   let engine: Engine | null = null;
   if (!a.flags['no-engine']) {

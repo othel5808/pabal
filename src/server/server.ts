@@ -1,6 +1,6 @@
 // 웹 서비스: JSON API + 실시간 이벤트(SSE) + 웹 화면(정적 파일).
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, statSync, openSync, readSync, closeSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, statSync, openSync, readSync, closeSync, readFileSync } from 'node:fs';
 import { dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -122,6 +122,16 @@ export function splitCommand(line: string): string[] {
 }
 
 type Handler = (ctx: { params: string[]; query: URLSearchParams; body: Row; req: IncomingMessage; res: ServerResponse }) => unknown | Promise<unknown>;
+
+/** 데이터 홈의 access-token 파일에 적힌 접근 토큰(없거나 비었으면 null). 로그인 때 자동 시작처럼 환경 변수를 줄 수 없는 실행이 쓴다. */
+export function fileToken(home: string): string | null {
+  try {
+    const t = readFileSync(join(home, 'access-token'), 'utf8').trim();
+    return t || null;
+  } catch {
+    return null;
+  }
+}
 
 export function isLoopback(host: string): boolean {
   return host === '127.0.0.1' || host === 'localhost' || host === '::1';
