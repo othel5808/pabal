@@ -43,10 +43,26 @@ export interface Settings {
   stale_inbox_min: number;
   /** 같은 저장소(프로젝트 경로)에서 동시에 돌릴 검증 단계 수. 작업 · 검토 단계는 이 값과 상관없이 같이 돈다. */
   verify_parallel: number;
+  /** 아침 요약(src/connect/brief.ts): 정해진 시각에 오늘의 일정 · 할 일 · 새 메일을 한 번 알린다. 기본 꺼짐. */
+  morning_brief: boolean;
+  /** 아침 요약을 보낼 지역 시각(HH:MM). */
+  morning_brief_time: string;
+  /** 서버가 그 시각에 꺼져 있었을 때, 켜진 뒤 이 시각(HH:MM)까지만 보낸다. 그 뒤면 그날은 보내지 않는다. */
+  morning_brief_until: string;
+  /** 아침 요약을 에이전트(assistant_profile)가 한 문단으로 다듬는다. 메일은 보낸이 · 제목만 넘긴다. 기본 꺼짐. */
+  morning_brief_agent: boolean;
+  /** 일정 충돌 알림(src/connect/conflicts.ts): 동기화 뒤 앞으로 7일 안의 새 충돌을 알리고 일정 화면에 표시한다. 기본 켜짐. */
+  calendar_conflicts: boolean;
+  /** 메일에서 할 일 제안(src/connect/todo-suggest.ts, 규칙): 새 메일에 "할 일로" 제안을 붙인다(자동으로 만들지 않는다). 기본 켜짐. */
+  mail_todo_suggest: boolean;
+  /** 할 일 제안을 규칙 대신 에이전트(assistant_profile)가 판단한다. 그 실행에는 할 일 제안 도구 하나만 준다. 기본 꺼짐. */
+  mail_todo_agent: boolean;
+  /** 위 두 에이전트 기능(다듬기 · 판단)을 돌릴 프로필(native 실행기). 없으면 에이전트 기능은 규칙으로 대신한다. */
+  assistant_profile: string | null;
 }
 
 export const LEARNING_MODES = ['auto', 'propose', 'off'] as const;
-const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1 };
+const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null };
 
 export function getSettings(db: Db): Settings {
   const row = db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'settings'");
@@ -123,6 +139,30 @@ export function updateSettings(db: Db, patch: Partial<Settings>, actor: string):
       if (!c) throw new IrisError('bad_value', `기본 캘린더로 둘 캘린더를 찾을 수 없습니다: ${id}. 목록: iris calendar list`);
       if (c.read_only) throw new IrisError('bad_value', `"${c.name}"은(는) 읽기 전용 캘린더라 기본 캘린더로 둘 수 없습니다.`);
       next.calendar_default = c.id;
+    }
+  }
+  for (const k of ['morning_brief', 'morning_brief_agent', 'calendar_conflicts', 'mail_todo_suggest', 'mail_todo_agent'] as const) {
+    if (patch[k] === undefined) continue;
+    if (typeof patch[k] !== 'boolean') throw new IrisError('bad_value', `${k} 값은 true | false 중 하나여야 합니다.`);
+    next[k] = patch[k];
+  }
+  for (const k of ['morning_brief_time', 'morning_brief_until'] as const) {
+    if (patch[k] === undefined) continue;
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(patch[k] ?? '').trim());
+    if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) throw new IrisError('bad_value', `${k} 값은 HH:MM 꼴의 시각이어야 합니다(예: 08:00): ${patch[k]}`);
+    next[k] = `${m[1]!.padStart(2, '0')}:${m[2]}`;
+  }
+  if ((patch.morning_brief_time !== undefined || patch.morning_brief_until !== undefined) && next.morning_brief_time >= next.morning_brief_until) {
+    throw new IrisError('bad_value', `아침 요약 시각(${next.morning_brief_time})이 "늦으면 보내지 않는" 시각(${next.morning_brief_until})보다 늦거나 같습니다. 요약 시각을 앞당기거나 morning_brief_until을 늦추세요.`);
+  }
+  if (patch.assistant_profile !== undefined) {
+    const ref = patch.assistant_profile ? String(patch.assistant_profile).trim() : '';
+    if (!ref) next.assistant_profile = null;
+    else {
+      const p = db.get('SELECT id, name, runner FROM profiles WHERE id = ? OR name = ?', ref, ref);
+      if (!p) throw new IrisError('bad_value', `도우미로 쓸 프로필을 찾을 수 없습니다: ${ref}. 목록: iris profile list`);
+      if (p.runner !== 'native') throw new IrisError('bad_value', `도우미 프로필은 native 실행기여야 합니다(모델을 직접 부른다): ${p.name}은(는) ${p.runner}`);
+      next.assistant_profile = p.id;
     }
   }
   if (JSON.stringify(before) === JSON.stringify(next)) return before;

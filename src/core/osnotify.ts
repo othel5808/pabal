@@ -10,6 +10,9 @@ export const OS_NOTIFY_MODES = ['off', 'inbox', 'all'] as const;
 
 export interface Notice { title: string; body: string }
 
+/** 답이 필요 없는 확인함 알림의 종류(선택지 "확인" 하나): 아침 요약 · 일정 겹침(src/connect/brief.ts · conflicts.ts). */
+export const NOTICE_KINDS: Record<string, string> = { morning_brief: '오늘 요약', calendar_conflict: '일정 겹침' };
+
 const clean = (s: string, max: number) => s.replace(/\s+/g, ' ').trim().slice(0, max);
 
 /** 이 컴퓨터의 알림으로 띄운다. macOS만 지원한다(다른 OS에서는 아무것도 하지 않고 false). */
@@ -30,7 +33,10 @@ export function sendOsNotice(n: Notice): boolean {
 /** 기록(이벤트) 하나가 알림 대상이면 알림 내용을 만든다. 하위 실행·검토자의 일은 알리지 않는다. */
 export function noticeFor(db: Db, ev: Row, mode: OsNotifyMode): Notice | null {
   if (mode === 'off') return null;
-  if (ev.type === 'inbox.added') return { title: 'Iris — 확인 필요', body: String(ev.message).replace(/^확인 요청:\s*/, '') };
+  if (ev.type === 'inbox.added') {
+    const notice = NOTICE_KINDS[String(ev.data?.kind ?? '')];
+    return { title: notice ? `Iris — ${notice}` : 'Iris — 확인 필요', body: String(ev.message).replace(/^확인 요청:\s*/, '') };
+  }
   // 오래 선 결정(src/core/supervise.ts checkStaleInbox): 처음 한 번, 그 뒤 한 시간에 한 번까지만 생긴다.
   if (ev.type === 'inbox.stale') return { title: 'Iris — 결정 대기 중', body: String(ev.message) };
   if (mode !== 'all') return null;

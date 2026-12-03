@@ -21,6 +21,9 @@ import { setCalendarWriteRuntime } from '../connect/agent-calendar.ts';
 import * as ml from '../connect/mail.ts';
 import { setMailRuntime } from '../connect/agent-mail.ts';
 import * as md from '../connect/mail-drafts.ts';
+import { todayView } from '../connect/brief.ts';
+import { annotateConflicts } from '../connect/conflicts.ts';
+import { acceptSuggestion, dismissSuggestion } from '../connect/todo-suggest.ts';
 import * as oa from '../connect/oauth.ts';
 import { firstSyncAfterLogin } from '../connect/signin-sync.ts';
 import { addAccountWithSecret } from '../connect/quick-add.ts';
@@ -419,8 +422,11 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('POST', '/api/calendars/sync', ({ body }) => cal.syncNow(db, secrets, body.account ? String(body.account) : null, { actor: ACTOR }));
   route('GET', '/api/calendar-events', ({ query }) => {
     const { from, to } = cal.parseRange(query.get('from'), query.get('to'));
-    return cal.listOccurrences(db, { from, to, connection: query.get('account'), calendar: query.get('calendar') });
+    // 겹치는 일정 표시(11단계): 회차마다 conflicts(겹치는 회차 목록). 설정 calendar_conflicts를 끄면 빈 목록.
+    return annotateConflicts(db, cal.listOccurrences(db, { from, to, connection: query.get('account'), calendar: query.get('calendar') }));
   });
+  // 오늘 요약(11단계): 지금 만든 요약 + 오늘 보낸 요약(있으면). 아무것도 보내지 않는다.
+  route('GET', '/api/today', () => todayView(db));
   // 내 일정 만들기 · 고치기 · 지우기(사람의 손). 읽기 전용 · 참석자 있는 일정은 막는다(calendar-write.ts).
   route('POST', '/api/calendar-events', ({ body }) => calw.createCalendarEvent(db, secrets, body as calw.EventInput, ACTOR));
   route('PATCH', '/api/calendar-events/:id', ({ params, body }) => calw.updateCalendarEvent(db, secrets, params[0]!, body as calw.EventEdit, ACTOR));
@@ -456,6 +462,9 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('POST', '/api/mail/drafts/:id/copy', ({ params }) => md.copyDraft(db, params[0]!, ME));
   route('POST', '/api/mail/drafts/:id/send', ({ params, body }) => md.sendDraft(db, secrets, params[0]!, { revision: body.revision == null ? null : Number(body.revision), actor: ACTOR }));
   route('GET', '/api/mail/:id', ({ params }) => ml.openMail(db, secrets, params[0]!));
+  // 메일에서 할 일 제안(11단계): 받아들이면 그 메일과 연결된 할 일(제안의 제목 · 기한), 닫으면 다시 뜨지 않는다.
+  route('POST', '/api/mail/:id/suggestion/accept', ({ params }) => acceptSuggestion(db, params[0]!, ACTOR));
+  route('POST', '/api/mail/:id/suggestion/dismiss', ({ params }) => dismissSuggestion(db, params[0]!, ACTOR));
   route('POST', '/api/mail/:id/todo', ({ params, body }) => ml.todoFromMail(db, params[0]!, ACTOR, { title: typeof body.title === 'string' ? body.title : null, due: typeof body.due === 'string' ? body.due : null }));
   // 첨부는 요청할 때만 서버에서 받아 내려 준다(그 메일의 첨부 목록에 있는 것만, 25MB까지). 브라우저가 열지 않고 내려받게 한다.
   route('GET', '/api/mail/:id/attachments/:part', async ({ params, res }) => {

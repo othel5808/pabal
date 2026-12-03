@@ -2,6 +2,7 @@
 // 기본은 이번 주의 날짜별 목록(시간 순). 좁은 화면에서도 날짜별 목록만으로 다 쓸 수 있게, 달 보기도 칸 아래에 같은 목록을 둔다.
 // 캘린더 켜고 끔은 동기화가 보는 값과 같다(꺼 두면 목록에서 빠지고 동기화도 건너뛴다).
 // 다른 곳(CLI · 주기 동기화 · 에이전트)에서 바뀌면 실시간 알림(/api/stream)이 와서 다시 읽는다.
+// 11단계: 위쪽 "오늘 요약"(/api/today — 지금 만든 요약, 오늘 보낸 요약이 있으면 다듬은 문단까지)과 겹치는 일정의 표시(회차의 conflicts).
 import {useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
@@ -154,7 +155,11 @@ function whenText(e: Row, day: Date): string {
   return '종일(이어짐)';
 }
 
+/** 겹치는 일정의 이름들(표시용). */
+const overlapText = (e: Row) => (e.conflicts ?? []).map((c: Row) => c.title || '(제목 없음)').join(', ');
+
 function EventRow({e, day, color, onOpen}: {e: Row; day: Date; color: TokenColor; onOpen: (e: Row) => void}) {
+  const overlaps = e.conflicts?.length > 0;
   return (
     <ListItem
       itemKey={`${e.occurrence_id}`}
@@ -163,9 +168,10 @@ function EventRow({e, day, color, onOpen}: {e: Row; day: Date; color: TokenColor
       label={<Text weight="medium" wordBreak="break-word" hasStrikethrough={e.status === 'cancelled'}>{e.title || '(제목 없음)'}</Text>}
       description={
         <Text type="supporting" color="secondary" wordBreak="break-word">
-          {[`${e.connection_name} / ${e.calendar_name}`, e.location, e.status === 'tentative' ? '미정' : '', e.recurring ? '되풀이' : '', e.read_only ? '읽기 전용' : ''].filter(Boolean).join(' · ')}
+          {[`${e.connection_name} / ${e.calendar_name}`, e.location, e.status === 'tentative' ? '미정' : '', e.recurring ? '되풀이' : '', e.read_only ? '읽기 전용' : '', overlaps ? `겹침: ${overlapText(e)}` : ''].filter(Boolean).join(' · ')}
         </Text>
       }
+      endContent={overlaps ? <Badge variant="warning" label="겹침" /> : undefined}
       onClick={() => onOpen(e)}
     />
   );
@@ -291,6 +297,15 @@ function EventDetail({e, onClose, onEdit, onDelete}: {e: Row | null; onClose: ()
           <Heading level={2}>{e.title || '(제목 없음)'}</Heading>
           <Text type="supporting" color="secondary">{`${e.connection_name} / ${e.calendar_name}`}</Text>
         </VStack>
+        {e.conflicts?.length > 0 && (
+          <Banner status="warning" title="다른 일정과 겹칩니다" collapsible={false}>
+            <VStack gap={0.5}>
+              {(e.conflicts as Row[]).map(c => (
+                <Text key={c.occurrence_id} wordBreak="break-word">{`${c.title || '(제목 없음)'} — ${hm(c.start_at)}–${hm(c.end_at)} · ${c.connection_name} / ${c.calendar_name}`}</Text>
+              ))}
+            </VStack>
+          </Banner>
+        )}
         {!e.editable && e.lock_reason && <Banner status="info" title="여기서 고칠 수 없는 일정" description={e.lock_reason} />}
         {e.recurrence_incomplete && <Banner status="warning" title="되풀이 규칙을 다 풀지 못했습니다" description="지원하지 않는 되풀이 규칙이라 일부 회차가 빠졌을 수 있습니다." />}
         <MetadataList>
@@ -454,6 +469,48 @@ function SyncPanel({conns, calendars, colorOf, onError}: {conns: Row[]; calendar
   );
 }
 
+/** 오늘 요약: 오늘의 일정 · 오늘과 지난 기한의 할 일 · 지난 요약 뒤에 온 안 읽은 메일(보낸이 · 제목만). 오늘 보낸 요약이 있으면 그 문단(도우미가 다듬은 것)도. */
+function TodayBrief() {
+  const t = useData<Row>('/api/today');
+  if (!t.data) return null;
+  const {data: d, sent, settings} = t.data;
+  const todos: Row[] = [...d.todos.overdue, ...d.todos.today];
+  const status = sent ? `${hm(sent.at)} 보냄` : t.data.skipped ? '오늘은 안 보냄' : settings.morning_brief ? `${settings.morning_brief_time} 예정` : '알림 꺼짐';
+  return (
+    <Block title="오늘 요약" hint="지금 기준으로 만든 요약입니다. 아침 알림은 시스템 화면의 설정에서 켜고 끕니다." actions={<Badge variant={sent ? 'success' : 'neutral'} label={status} />}>
+      <Card padding={3}>
+        <VStack gap={3}>
+          {sent?.polished && <Text wordBreak="break-word">{sent.polished}</Text>}
+          <Grid columns={{minWidth: 220, max: 3}} gap={3} align="start">
+            <VStack gap={1}>
+              <Text weight="semibold">{d.events.length ? `일정 ${d.events.length}건` : '일정 없음'}</Text>
+              {d.events.map((e: Row, i: number) => (
+                <Text key={`ev-${i}`} type="supporting" wordBreak="break-word">{`${e.all_day ? '종일' : `${hm(e.start_at)}–${hm(e.end_at)}`} ${e.title} · ${e.connection_name}`}</Text>
+              ))}
+            </VStack>
+            <VStack gap={1}>
+              <Text weight="semibold">{todos.length ? `할 일 ${todos.length}건${d.todos.overdue.length ? ` (지남 ${d.todos.overdue.length})` : ''}` : '오늘 기한인 할 일 없음'}</Text>
+              {d.todos.overdue.map((x: Row) => (
+                <Text key={x.id} type="supporting" color="secondary" wordBreak="break-word">{`지남(${x.due}) ${x.title}`}</Text>
+              ))}
+              {d.todos.today.map((x: Row) => (
+                <Text key={x.id} type="supporting" wordBreak="break-word">{`${x.due_time ?? '오늘'} ${x.title}`}</Text>
+              ))}
+            </VStack>
+            <VStack gap={1}>
+              <Text weight="semibold">{d.mail.total ? `새 메일 ${d.mail.total}통 — ${d.mail.by_account.map((a: Row) => `${a.name} ${a.count}`).join(' · ')}` : '새 안 읽은 메일 없음'}</Text>
+              {d.mail.items.map((m: Row, i: number) => (
+                <Text key={`m-${i}`} type="supporting" wordBreak="break-word" maxLines={1}>{`${m.from}: ${m.subject}`}</Text>
+              ))}
+              {d.mail.total > d.mail.items.length && <Text type="supporting" color="secondary">{`외 ${d.mail.total - d.mail.items.length}통`}</Text>}
+            </VStack>
+          </Grid>
+        </VStack>
+      </Card>
+    </Block>
+  );
+}
+
 function OpenTodos({todos, onError}: {todos: Row[]; onError: (m: string | null) => void}) {
   return (
     <Block title="기한 없는 할 일" hint="열린 것만. 고치거나 더하려면 할 일 화면에서." actions={<Button size="sm" variant="ghost" label="할 일 화면" onClick={() => go('todos')} />}>
@@ -555,6 +612,7 @@ export function CalendarPage() {
         </Banner>
       )}
       {error && <Banner status="error" title={error} isDismissable onDismiss={() => setError(null)} />}
+      <TodayBrief />
       <HStack gap={2} vAlign="center" wrap="wrap">
         <SegmentedControl label="보기" size="sm" value={view} onChange={v => setRoute(v as View, v === 'day' && view !== 'day' ? today : anchor)}>
           {VIEWS.map(v => (

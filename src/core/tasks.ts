@@ -648,6 +648,7 @@ function sessionOutcome(item: Row, choice: string, note: string | undefined): In
   if (item.kind === 'user_question') return { text: '답을 기다리던 대화의 에이전트에게 전함' };
   if (item.kind === 'calendar_login' || item.kind === 'mail_login') return { text: '알림을 닫음 — 다시 로그인하거나 비밀값을 다시 넣기 전까지 이 계정은 동기화하지 않음' };
   if (item.kind === 'worker_env_login') return { text: '알림을 닫음 — 계정 상태는 바뀐 것 없음. 고친 뒤 `iris doctor --live`로 다시 확인' };
+  if (item.kind === 'morning_brief' || item.kind === 'calendar_conflict') return { text: '알림을 닫음 — 다른 일은 일어나지 않음' };
   return null;
 }
 

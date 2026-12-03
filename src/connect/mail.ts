@@ -22,7 +22,8 @@ import { classifyImapError, type FetchPolicy, type FolderMark, type MailAdapter,
 import { ImapMailAdapter, imapAdapterFor, isImapConnection, realImapConnect } from './imap.ts';
 import { oauthTokens } from './oauth.ts';
 import { fakeMailServerFor } from './fake-imap.ts';
-import { attachmentList, bodyNodes, decodePart, htmlToText, isReplySubject, previewOf, readHeaders, threadSubject, type Address, type MimeNode } from './mime.ts';
+import { attachmentList, bodyNodes, decodePart, htmlToText, isReplySubject, parseHeaderBlock, previewOf, readHeaders, threadSubject, type Address, type MimeNode } from './mime.ts';
+import { onMailSynced, openSuggestions } from './todo-suggest.ts';
 import { connRow, redact } from './calendar.ts';
 import { serverText } from './accounts.ts';
 
@@ -135,6 +136,16 @@ function assignThread(db: Db, connId: string, m: { id: string; message_id: strin
   return keep;
 }
 
+/** 소식지 · 광고 머리말이 있는지(할 일 제안이 광고를 거르는 데 쓴다 — todo-suggest.ts). */
+export function isBulkHeader(raw: Buffer | string): boolean {
+  const h = parseHeaderBlock(raw);
+  const one = (k: string) => String(h.get(k)?.[0] ?? '').trim().toLowerCase();
+  if (h.has('list-unsubscribe') || h.has('list-id')) return true;
+  if (/^(bulk|list|junk)$/.test(one('precedence'))) return true;
+  const auto = one('auto-submitted');
+  return Boolean(auto && auto !== 'no');
+}
+
 /** 서버의 메일 하나를 사본에 넣는다(같은 메일함 · UID가 있으면 덮어쓴다). */
 function storeMessage(db: Db, conn: Row, folder: Row, rm: RemoteMessage, at: number): 'added' | 'updated' {
   const h = readHeaders(rm.header);
@@ -149,6 +160,7 @@ function storeMessage(db: Db, conn: Row, folder: Row, rm: RemoteMessage, at: num
     subject: h.subject, date: h.date ?? rm.internalDate ?? at, internal_date: rm.internalDate,
     ...flagCols(rm.flags), preview, body_text: b.text, body_html: b.html, body_state: b.state,
     attachments: JSON.stringify(attachments), structure: JSON.stringify(rm.root), size: rm.size,
+    bulk: isBulkHeader(rm.header) ? 1 : 0,
   };
   const cur = db.get('SELECT id, thread_id FROM mail_messages WHERE folder_id = ? AND uid = ?', folder.id, rm.uid);
   const keys = Object.keys(cols);
@@ -277,6 +289,14 @@ export async function syncMail(db: Db, store: SecretStore, ref: string, opts: Ma
   } finally {
     await adapter?.close();
     running.delete(conn.id);
+  }
+  // 이번에 새로 들어온 메일에 할 일 제안을 붙인다(11단계, todo-suggest.ts). 실패해도 동기화 결과는 그대로다.
+  if (res.added > 0) {
+    try {
+      onMailSynced(db, conn.id, at);
+    } catch (e) {
+      emit(db, { type: 'mail.todo_suggest_failed', actor: 'engine', message: `할 일 제안을 붙이지 못함: ${conn.name} — ${(e as Error).message.slice(0, 200)}`, data: { connection_id: conn.id } });
+    }
   }
   return res;
 }
@@ -503,6 +523,7 @@ export function getMail(db: Db, id: string): Row {
     attachments: parseJson<Row[]>(r.attachments, []),
     thread,
     todos: db.all("SELECT id, title, status FROM todos WHERE mail_message_id = ? ORDER BY created_at", r.id),
+    todo_suggestion: openSuggestions(db, [r.id]).get(r.id) ?? null,
   };
 }
 
@@ -558,7 +579,10 @@ export function listMail(db: Db, q: MailQuery = {}): Row[] {
   }
   const limit = Math.min(Math.max(1, Math.floor(q.limit ?? 200)), 2000);
   const offset = Math.max(0, Math.floor(q.offset ?? 0));
-  return db.all(`${MSG_SELECT} ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY m.date DESC, m.id DESC LIMIT ? OFFSET ?`, ...params, limit, offset).map(listView);
+  const rows = db.all(`${MSG_SELECT} ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY m.date DESC, m.id DESC LIMIT ? OFFSET ?`, ...params, limit, offset).map(listView);
+  // 할 일 제안(11단계): 열린 제안이 있는 메일에 붙인다(없으면 null).
+  const sug = openSuggestions(db, rows.map((m) => m.id));
+  return rows.map((m) => ({ ...m, todo_suggestion: sug.get(m.id) ?? null }));
 }
 
 /** 대화 묶음 목록: 마지막 메일이 최신인 순. 거르기는 listMail과 같다(거른 메일이 든 묶음만, 수도 거른 것 기준). */
@@ -606,6 +630,8 @@ export function todoFromMail(db: Db, id: string, actor: string, opts: { title?: 
   const note = [String(opts.note ?? '').trim(), `메일: ${r.subject || '(제목 없음)'} — ${from}${r.date ? ` · ${fmtDate(r.date)}` : ''} [${r.connection_name}]`].filter(Boolean).join('\n');
   const t = addTodo(db, { title, note, due: opts.due ?? null }, actor);
   db.run('UPDATE todos SET mail_message_id = ? WHERE id = ?', r.id, t.id);
+  // 이 메일에 열린 할 일 제안이 있었으면 받아들인 것으로 둔다(같은 일을 두 번 제안하지 않게).
+  db.run("UPDATE mail_todo_suggestions SET status = 'accepted', todo_id = ?, decided_at = ?, decided_by = ? WHERE mail_message_id = ? AND status = 'open'", t.id, now(), actor, r.id);
   emit(db, { type: 'todo.updated', actor, message: `할 일을 메일과 연결: ${t.title}`, data: { todo_id: t.id, mail_message_id: r.id } });
   return getTodo(db, t.id);
 }

@@ -984,6 +984,63 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE tasks ADD COLUMN verify_since INTEGER;
   `,
+  // 24: 11단계 활용 — 아침 요약 · 일정 충돌 · 메일에서 할 일 제안(src/connect/brief.ts · conflicts.ts · todo-suggest.ts).
+  //  briefs: 날마다 한 줄(지역 날짜). status: sending(보내는 중 — 같은 날 두 번 가지 않게 먼저 잡는다) | sent | skipped(너무 늦음).
+  //  calendar_conflicts: 알린 충돌(두 회차의 짝). 풀리면 resolved_at. 같은 짝은 다시 알리지 않는다(풀렸다가 다시 생기면 새로 알린다).
+  //  mail_todo_suggestions: 메일에서 할 일 제안. mail_key(계정 + Message-ID)로 하나 — 닫은(dismissed) 제안은 같은 메일을 다시 받아도 다시 뜨지 않는다.
+  //  mail_messages.bulk: 소식지 · 광고 머리말(List-Unsubscribe · List-Id · Precedence bulk …)이 있는 메일.
+  //  mail_messages.todo_check: NULL(보지 않음 — 이 기능 전의 메일 · 새 메일이 아님) | pending(에이전트 판단 대기) | done.
+  `
+  CREATE TABLE briefs (
+    date TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
+    since INTEGER,
+    created_at INTEGER NOT NULL,
+    text TEXT NOT NULL DEFAULT '',
+    polished TEXT,
+    source TEXT NOT NULL DEFAULT 'rules',
+    polish_error TEXT,
+    data TEXT NOT NULL DEFAULT '{}',
+    inbox_id TEXT
+  ) STRICT;
+  CREATE TABLE calendar_conflicts (
+    key TEXT PRIMARY KEY,
+    a_occurrence TEXT NOT NULL,
+    b_occurrence TEXT NOT NULL,
+    a_title TEXT NOT NULL DEFAULT '',
+    b_title TEXT NOT NULL DEFAULT '',
+    start_at INTEGER NOT NULL,
+    end_at INTEGER NOT NULL,
+    first_seen_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    notified_at INTEGER,
+    resolved_at INTEGER,
+    inbox_id TEXT
+  ) STRICT;
+  CREATE INDEX calendar_conflicts_open ON calendar_conflicts(resolved_at, start_at);
+  CREATE TABLE mail_todo_suggestions (
+    id TEXT PRIMARY KEY,
+    mail_key TEXT NOT NULL UNIQUE,
+    mail_message_id TEXT REFERENCES mail_messages(id) ON DELETE SET NULL,
+    connection_id TEXT NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    due_date TEXT,
+    due_time TEXT,
+    reasons TEXT NOT NULL DEFAULT '[]',
+    -- rules | agent
+    source TEXT NOT NULL,
+    -- open | accepted | dismissed
+    status TEXT NOT NULL DEFAULT 'open',
+    todo_id TEXT REFERENCES todos(id) ON DELETE SET NULL,
+    created_at INTEGER NOT NULL,
+    decided_at INTEGER,
+    decided_by TEXT
+  ) STRICT;
+  CREATE INDEX mail_todo_suggestions_mail ON mail_todo_suggestions(mail_message_id);
+  ALTER TABLE mail_messages ADD COLUMN bulk INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE mail_messages ADD COLUMN todo_check TEXT;
+  CREATE INDEX mail_messages_todo_check ON mail_messages(todo_check);
+  `,
 ];
 
 function migrate(db: Db): void {

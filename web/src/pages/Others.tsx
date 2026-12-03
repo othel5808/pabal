@@ -1,6 +1,7 @@
 // 학습 · 일정 · 활동 기록 · 시스템.
 import {useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
+import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
@@ -13,6 +14,7 @@ import {Table, pixel, type TableColumn} from '@astryxdesign/core/Table';
 import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
+import {TimeInput, type ISOTimeString} from '@astryxdesign/core/TimeInput';
 import {api, useData, type Row} from '../api';
 import {Block, FormDialog, Mono, Page, SCOPE, Time, fmtClock, Pick} from '../ui';
 
@@ -215,6 +217,57 @@ export function EventsPage() {
 
 // ───────────────────────── 시스템 ─────────────────────────
 
+/**
+ * 11단계 활용(아침 요약 · 일정 충돌 알림 · 메일에서 할 일 제안)의 설정. 바꾼 칸만 저장한다.
+ * 에이전트 기능(다듬기 · 판단)은 도우미 프로필(native 실행기)이 있어야 돌고, 없으면 규칙으로 대신한다.
+ */
+function PlannerSettings({settings, reload}: {settings: Row; reload: () => void}) {
+  const profiles = useData<Row[]>('/api/profiles');
+  const [patch, setPatch] = useState<Row>({});
+  const [error, setError] = useState<string | null>(null);
+  const v = (k: string) => (k in patch ? patch[k] : settings[k]);
+  const set = (k: string, x: unknown) => setPatch(p => ({...p, [k]: x}));
+  const natives = (profiles.data ?? []).filter(p => p.runner === 'native');
+  const save = async () => {
+    setError(null);
+    try {
+      await api('PATCH', '/api/settings', patch);
+      setPatch({});
+      reload();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  return (
+    <Block title="오늘 요약 · 일정 겹침 · 메일에서 할 일" hint="모두 확인함 알림(답이 필요 없는 종류)으로 오고, 이 컴퓨터의 알림 · Discord는 위 알림 설정을 그대로 따릅니다.">
+      <VStack gap={3}>
+        {error && <Banner status="error" title={error} isDismissable onDismiss={() => setError(null)} />}
+        <Switch label="아침 요약" description="정한 시각에 오늘의 일정 · 오늘과 지난 기한의 할 일 · 지난 요약 뒤에 온 안 읽은 메일(보낸이 · 제목만)을 한 번 알립니다. 같은 날 두 번 가지 않습니다." value={Boolean(v('morning_brief'))} onChange={x => set('morning_brief', x)} />
+        <HStack gap={3} wrap="wrap">
+          <TimeInput label="보낼 시각" value={v('morning_brief_time') as ISOTimeString} onChange={x => set('morning_brief_time', x)} hourFormat="24h" description="이 컴퓨터의 지역 시간입니다." />
+          <TimeInput label="늦으면 보내지 않는 시각" value={v('morning_brief_until') as ISOTimeString} onChange={x => set('morning_brief_until', x)} hourFormat="24h" description="서버가 그 시각에 꺼져 있었으면 켜진 뒤 이 시각 전까지만 보냅니다." />
+        </HStack>
+        <Switch label="도우미가 한 문단으로 다듬기" description="메일은 보낸이 · 제목만 넘기고 본문은 넘기지 않습니다. 실패하면 목록 그대로 보냅니다." value={Boolean(v('morning_brief_agent'))} onChange={x => set('morning_brief_agent', x)} />
+        <Switch label="일정 충돌 알림" description="동기화 뒤 앞으로 7일 안에 새로 겹치는 일정(종일 · 취소 · 내가 거절한 일정 제외)을 한 번 알리고, 일정 화면에 표시합니다." value={Boolean(v('calendar_conflicts'))} onChange={x => set('calendar_conflicts', x)} />
+        <Switch label="메일에서 할 일 제안" description="새 메일 중 요청 · 기한이 있는 것에 “할 일로” 제안을 붙입니다(규칙). 자동으로 할 일을 만들지 않습니다." value={Boolean(v('mail_todo_suggest'))} onChange={x => set('mail_todo_suggest', x)} />
+        <Switch label="도우미가 제안을 판단" description="규칙 대신 도우미가 봅니다. 그 실행에는 할 일 제안 도구 하나만 주고, 메일 본문은 자료로 감싸 넘깁니다." value={Boolean(v('mail_todo_agent'))} onChange={x => set('mail_todo_agent', x)} />
+        <Pick
+          label="도우미 프로필"
+          hasClear
+          placeholder="없음 — 에이전트 기능은 규칙으로 대신"
+          description="다듬기 · 판단을 돌릴 프로필(native 실행기만)."
+          options={natives.map(p => ({value: p.id, label: `${p.name}${p.model ? ` · ${p.model}` : ''}`}))}
+          value={(v('assistant_profile') as string | null) ?? null}
+          onChange={x => set('assistant_profile', x)}
+        />
+        <HStack>
+          <Button label="저장" variant="primary" isDisabled={!Object.keys(patch).length} clickAction={save} />
+        </HStack>
+      </VStack>
+    </Block>
+  );
+}
+
 export function SystemPage({state, reload}: {state: Row | undefined; reload: () => void}) {
   const [parallel, setParallel] = useState<number | null>(null);
   const [wait, setWait] = useState<number | null>(null);
@@ -356,6 +409,7 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
           </HStack>
         </VStack>
       </Block>
+      <PlannerSettings settings={state.settings} reload={reload} />
     </Page>
   );
 }

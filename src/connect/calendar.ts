@@ -21,6 +21,7 @@ import { caldavAdapterFor, caldavBaseUrl, isCalDavConnection } from './caldav.ts
 import { oauthTokens } from './oauth.ts';
 import { parseIcs, type VEvent } from './ical.ts';
 import { expandEvents, parseRrule, toMs, type Occurrence } from './recur.ts';
+import { checkConflicts } from './conflicts.ts';
 
 const MIN = 60_000;
 /** 종일 일정의 기간 거르기 여유(어느 시간대에서 봐도 걸리게). */
@@ -227,6 +228,12 @@ export async function syncConnection(db: Db, store: SecretStore, ref: string, op
     }
     onSuccess(db, conn, res, at, actor);
     res.ok = true;
+    // 동기화 뒤 앞으로 7일의 일정 충돌을 맞춘다(11단계, conflicts.ts — 새 충돌만 알린다). 실패해도 동기화 결과는 그대로다.
+    try {
+      checkConflicts(db, at);
+    } catch (e) {
+      emit(db, { type: 'calendar.conflict_failed', actor: 'engine', message: `일정 충돌을 확인하지 못함: ${(e as Error).message.slice(0, 200)}`, data: { connection_id: conn.id } });
+    }
   } catch (e) {
     const ce = e instanceof IrisError ? new CalendarError('other', e.message) : toCalendarError(e);
     res.error = { kind: ce.kind, message: redact(ce.message, secret) };

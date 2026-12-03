@@ -29,6 +29,8 @@ import { calendarCmd } from './calendar.ts';
 import { mailCmd } from './mail.ts';
 import { startCalendarSync } from '../connect/calendar.ts';
 import { startMailSync } from '../connect/mail.ts';
+import { startPlanner } from '../connect/planner.ts';
+import { todayView } from '../connect/brief.ts';
 import { runApprovedCalendarWrites, startCalendarWrites } from '../connect/agent-calendar.ts';
 import { runApprovedMailSends, startMailSends } from '../connect/mail-drafts.ts';
 import { defaultSecretStore } from '../connect/secrets.ts';
@@ -184,6 +186,11 @@ ${bold('구성')}
                 [--verify-parallel N]   같은 저장소(프로젝트 경로)에서 동시에 돌릴 검증 단계 수(기본 1 — 차례로). 작업 · 검토 단계는 같이 돈다
                 [--stale-inbox-min N]   작업에 묶인 결정이 N분(기본 30) 넘게 서 있으면 알림(그 뒤 한 시간에 한 번까지). 0이면 끔
                 [--mail-sync-min N] [--mail-recent-days N] [--mail-recent-count N]   메일 동기화 간격(분), 처음 받을 메일의 기간(일) · 개수(메일함마다)
+                [--morning-brief on|off] [--morning-brief-time HH:MM] [--morning-brief-until HH:MM] [--morning-brief-agent on|off]
+                                        아침 요약(기본 꺼짐, 08:00). 서버가 꺼져 있었으면 켜진 뒤 until(기본 12:00) 전까지만 보낸다. agent: 도우미가 한 문단으로 다듬음
+                [--calendar-conflicts on|off]   동기화 뒤 앞으로 7일의 새 일정 충돌 알림 · 일정 화면 표시(기본 켜짐)
+                [--mail-todo-suggest on|off] [--mail-todo-agent on|off]   새 메일에 "할 일로" 제안(규칙, 기본 켜짐) · 규칙 대신 도우미가 판단(기본 꺼짐)
+                [--assistant-profile <프로필>|none]   다듬기 · 판단을 돌릴 프로필(native 실행기). 없으면 에이전트 기능은 규칙으로 대신한다
 
 ${bold('스킬')} (Hermes 스킬 마켓과 같은 형식)
   iris skill list | show <이름> | audit
@@ -207,6 +214,9 @@ ${bold('우편함')} (AI 비서와 깃 저장소로 편지 주고받기 — pick
   iris mailbox setup <받아 둔 저장소 폴더> [--auto on|off] [--roster on|off] [--send ask|auto]
   iris mailbox [status] | pull | show <편지> | ack <편지> | forward <편지> <대화> | trust | off
   iris mailbox send --subject <제목> --body <글> [--reply-to <편지>]
+
+${bold('오늘')}
+  iris today                     오늘 요약을 바로 보여 준다(오늘의 일정 · 오늘과 지난 기한의 할 일 · 지난 요약 뒤에 온 안 읽은 메일). 알림은 보내지 않는다
 
 ${bold('할 일')} (내가 직접 할 일을 적어 두는 곳 — 적기만 하고 실행되지 않는다. 에이전트에게 맡길 일은 작업)
   iris todo add "<제목>" [--due <날짜|날짜 시각>] [--note <글>]     기한 예: 2026-12-03 · "2026-12-03 14:30" · 내일 · "내일 9:00"
@@ -249,6 +259,7 @@ ${bold('메일')} (연결 계정들의 메일을 한 목록으로 — IMAP으로
   iris mail older <계정> [--count N]            더 오래된 메일을 가져온다(머리말만, 본문은 열 때)
   iris mail folders [--account <계정>]          계정별 메일함 · 동기화 여부 · 메일 수
   iris mail todo <id> [--title <제목>] [--due <기한>]   그 메일과 연결된 할 일을 만든다
+  iris mail accept <id> | dismiss <id>         "할 일로" 제안을 받아들인다(제안의 제목 · 기한으로 연결된 할 일) · 닫는다(다시 뜨지 않음). 목록의 "제안" 칸
   iris mail draft --account <계정> --to <주소> --subject <제목> [--body <글>|@파일] [--cc <주소>] [--bcc <주소>] [--reply-to <메일 id>]
                                                초안만 쓴다(보내지 않음). 주소 여럿은 쉼표로. 답장이면 계정 · 받는이 · 제목을 비워도 원래 메일에서 채운다(답장 머리말 포함)
   iris mail drafts [<초안 id>] [--sent | --all] [--account <계정>]   초안 목록(승인 대기인 에이전트 초안 포함) · --sent는 보낸 기록 · id를 주면 전체 내용
@@ -1016,6 +1027,8 @@ async function serveCmd(db: Db, a: Args): Promise<void> {
   const stopCalendar = startCalendarSync(db, defaultSecretStore());
   // 연결 계정의 메일(IMAP): 메일을 켠 계정을 설정 mail_sync_min(기본 10분) 간격으로 동기화한다(읽기만).
   const stopMail = startMailSync(db, defaultSecretStore());
+  // 아침 요약(설정 morning_brief) · 할 일 제안의 에이전트 판단(설정 mail_todo_agent)을 때가 되면 돌린다.
+  const stopPlanner = startPlanner(db);
   // 에이전트의 일정 쓰기 중 확인함에서 승인된 것(지켜보지 않는 실행이 남긴 것 등)을 실행한다.
   const stopCalendarWrites = startCalendarWrites(db, defaultSecretStore());
   // 에이전트의 메일 보내기 중 확인함에서 승인된 것을 보내고, 보내는 도중 멈춘 것은 "보냈는지 모름"으로 적는다(다시 보내지 않는다).
@@ -1040,6 +1053,7 @@ async function serveCmd(db: Db, a: Args): Promise<void> {
     stopMailbox();
     stopCalendar();
     stopMail();
+    stopPlanner();
     stopCalendarWrites();
     stopMailSends();
     await discord.bridge?.stop();
@@ -1166,11 +1180,20 @@ export async function main(argv: string[]): Promise<void> {
       }
       else if (cmd === 'schedule' || cmd === 'schedules') scheduleCmd(db, a);
       else if (cmd === 'events') await eventsCmd(db, a);
+      else if (cmd === 'today') {
+        const v = todayView(db);
+        out(a, v, () => {
+          console.log(v.text);
+          if (v.sent?.polished) console.log(`\n${dim(`오늘 보낸 요약(${new Date(v.sent.at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false })}, 도우미가 다듬음):`)}\n${v.sent.polished}`);
+          else if (v.sent) console.log(dim(`\n오늘 요약은 ${new Date(v.sent.at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false })}에 확인함으로 보냈습니다.`));
+          if (!v.settings.morning_brief) console.log(dim('\n아침 요약 알림은 꺼져 있습니다. 켜기: iris settings --morning-brief on [--morning-brief-time 08:00]'));
+        });
+      }
       else if (cmd === 'settings') {
         const su = str(a, 'searxng-url');
         const mu = str(a, 'media-url');
-        const s = updateSettings(db, { max_parallel: num(a, 'max-parallel'), verify_parallel: num(a, 'verify-parallel'), limit_wait_min: num(a, 'limit-wait-min'), learning: str(a, 'learning') as any, search: str(a, 'search') as any, searxng_url: su === undefined ? undefined : su === 'none' ? null : su, os_notify: str(a, 'os-notify') as any, media_url: mu === undefined ? undefined : mu === 'none' ? null : mu, calendar_sync_min: num(a, 'calendar-sync-min'), mail_sync_min: num(a, 'mail-sync-min'), mail_recent_days: num(a, 'mail-recent-days'), mail_recent_count: num(a, 'mail-recent-count'), stale_inbox_min: num(a, 'stale-inbox-min') }, ACTOR);
-        out(a, s, () => console.log(`동시 실행 ${s.max_parallel}개 · 같은 저장소의 검증 동시 ${s.verify_parallel}개 · 한도 해제 시각을 모를 때 대기 ${s.limit_wait_min}분 · 회고 학습 ${s.learning} · 웹 검색 ${s.search === 'off' ? '끔' : s.searxng_url ? `검색 서버 ${s.searxng_url}` : '계정 공급자의 내장 검색(Anthropic 계정일 때만)'} · OS 알림 ${s.os_notify === 'off' ? '끔' : s.os_notify === 'inbox' ? '확인이 필요할 때만' : '확인 필요 + 끝났을 때'} · 미디어 생성 ${s.media_url ? `켬(${s.media_url})` : '끔'} · 캘린더 동기화 ${s.calendar_sync_min}분마다 · 메일 동기화 ${s.mail_sync_min}분마다(처음에는 최근 ${s.mail_recent_days}일 · ${s.mail_recent_count}통까지) · 오래 선 결정 알림 ${s.stale_inbox_min ? `${s.stale_inbox_min}분` : '끔'}`));
+        const s = updateSettings(db, { max_parallel: num(a, 'max-parallel'), verify_parallel: num(a, 'verify-parallel'), limit_wait_min: num(a, 'limit-wait-min'), learning: str(a, 'learning') as any, search: str(a, 'search') as any, searxng_url: su === undefined ? undefined : su === 'none' ? null : su, os_notify: str(a, 'os-notify') as any, media_url: mu === undefined ? undefined : mu === 'none' ? null : mu, calendar_sync_min: num(a, 'calendar-sync-min'), mail_sync_min: num(a, 'mail-sync-min'), mail_recent_days: num(a, 'mail-recent-days'), mail_recent_count: num(a, 'mail-recent-count'), stale_inbox_min: num(a, 'stale-inbox-min'), morning_brief: onOff(str(a, 'morning-brief'), 'morning-brief'), morning_brief_time: str(a, 'morning-brief-time'), morning_brief_until: str(a, 'morning-brief-until'), morning_brief_agent: onOff(str(a, 'morning-brief-agent'), 'morning-brief-agent'), calendar_conflicts: onOff(str(a, 'calendar-conflicts'), 'calendar-conflicts'), mail_todo_suggest: onOff(str(a, 'mail-todo-suggest'), 'mail-todo-suggest'), mail_todo_agent: onOff(str(a, 'mail-todo-agent'), 'mail-todo-agent'), assistant_profile: str(a, 'assistant-profile') === undefined ? undefined : str(a, 'assistant-profile') === 'none' ? null : str(a, 'assistant-profile') }, ACTOR);
+        out(a, s, () => console.log(`동시 실행 ${s.max_parallel}개 · 같은 저장소의 검증 동시 ${s.verify_parallel}개 · 한도 해제 시각을 모를 때 대기 ${s.limit_wait_min}분 · 회고 학습 ${s.learning} · 웹 검색 ${s.search === 'off' ? '끔' : s.searxng_url ? `검색 서버 ${s.searxng_url}` : '계정 공급자의 내장 검색(Anthropic 계정일 때만)'} · OS 알림 ${s.os_notify === 'off' ? '끔' : s.os_notify === 'inbox' ? '확인이 필요할 때만' : '확인 필요 + 끝났을 때'} · 미디어 생성 ${s.media_url ? `켬(${s.media_url})` : '끔'} · 캘린더 동기화 ${s.calendar_sync_min}분마다 · 메일 동기화 ${s.mail_sync_min}분마다(처음에는 최근 ${s.mail_recent_days}일 · ${s.mail_recent_count}통까지) · 오래 선 결정 알림 ${s.stale_inbox_min ? `${s.stale_inbox_min}분` : '끔'} · 아침 요약 ${s.morning_brief ? `${s.morning_brief_time}(늦으면 ${s.morning_brief_until}까지)${s.morning_brief_agent ? ' · 도우미가 다듬음' : ''}` : '끔'} · 일정 충돌 알림 ${s.calendar_conflicts ? '켬' : '끔'} · 메일 할 일 제안 ${s.mail_todo_suggest ? (s.mail_todo_agent ? '켬(도우미 판단)' : '켬(규칙)') : '끔'} · 도우미 프로필 ${s.assistant_profile ?? '없음'}`));
       } else throw new IrisError('bad_args', `모르는 명령: ${cmd}. iris help 를 보세요.`);
     } finally {
       try {

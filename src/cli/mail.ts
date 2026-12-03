@@ -12,6 +12,7 @@ import { ERROR_KIND_KO, type CalendarErrorKind } from '../connect/adapter.ts';
 import { addressText, fetchOlderMail, listFolders, listMail, listThreads, openMail, syncMailNow, todoFromMail, type MailSyncResult } from '../connect/mail.ts';
 import { fakeMailPath, fakeMailServerFor, seedFakeMail } from '../connect/fake-imap.ts';
 import { copyDraft, createDraft, discardDraft, getDraft, listDrafts, sendDraft } from '../connect/mail-drafts.ts';
+import { acceptSuggestion, dismissSuggestion } from '../connect/todo-suggest.ts';
 import type { Cli } from './extra.ts';
 
 const flag = (x: Cli, k: string): string | undefined => {
@@ -95,9 +96,13 @@ export async function mailCmd(db: Db, x: Cli, store: SecretStore = defaultSecret
     return x.out(rows, () => {
       if (!rows.length) return console.log(q.account || q.unread || q.from || q.q ? '조건에 맞는 메일이 없습니다.' : '메일이 없습니다. 메일을 켠 연결 계정을 동기화하세요: iris mail sync');
       x.table(
-        ['때', '계정', '보낸이', '제목', '표시', 'ID'],
-        rows.map((m) => [when(m.date), m.connection_name, x.clip(m.from_text || '-', 28), x.clip(m.subject || '(제목 없음)', 50), [m.seen ? '' : x.c('33', '안 읽음'), m.flagged ? '별표' : '', m.has_attachments ? `첨부 ${m.attachment_count}` : ''].filter(Boolean).join(' · '), x.dim(m.id)]),
+        ['때', '계정', '보낸이', '제목', '표시', '제안', 'ID'],
+        rows.map((m) => [
+          when(m.date), m.connection_name, x.clip(m.from_text || '-', 28), x.clip(m.subject || '(제목 없음)', 50), [m.seen ? '' : x.c('33', '안 읽음'), m.flagged ? '별표' : '', m.has_attachments ? `첨부 ${m.attachment_count}` : ''].filter(Boolean).join(' · '),
+          m.todo_suggestion ? x.c('36', `할 일로?${m.todo_suggestion.due ? ` (기한 ${m.todo_suggestion.due})` : ''}`) : '', x.dim(m.id),
+        ]),
       );
+      if (rows.some((m) => m.todo_suggestion)) console.log(x.dim('"할 일로?" 제안: 받아들이기 iris mail accept <ID> · 닫기 iris mail dismiss <ID> (자동으로 만들지 않습니다)'));
     });
   }
 
@@ -112,6 +117,7 @@ export async function mailCmd(db: Db, x: Cli, store: SecretStore = defaultSecret
       console.log(`때: ${m.date ? fmtTime(m.date) : '-'} · ${m.connection_name}/${m.folder_name}${m.seen ? '' : ' · 안 읽음'}${m.flagged ? ' · 별표' : ''}`);
       const att = (m.attachments as Row[]).filter((a) => !a.inline);
       if (att.length) console.log(`첨부: ${att.map((a) => `${a.name} (${a.type}, ${a.size}바이트)`).join(', ')}`);
+      if (m.todo_suggestion) console.log(x.c('36', `할 일로? "${m.todo_suggestion.title}"${m.todo_suggestion.due ? ` · 기한 ${m.todo_suggestion.due}` : ''} — ${m.todo_suggestion.reasons.join(' · ')}`) + x.dim(`  (iris mail accept ${m.id} · dismiss ${m.id})`));
       if (m.thread.length > 1) console.log(x.dim(`대화 묶음 ${m.thread.length}통: ${m.thread.map((t: Row) => `${when(t.date)} ${t.from_text}`).join(' → ')}`));
       if (m.body_source === 'html') console.log(x.dim('(HTML 메일을 글로 바꿔 보입니다 — 그림 · 스크립트는 뺐습니다)'));
       if (m.body_error) console.log(x.c('33', `본문을 가져오지 못했습니다: ${m.body_error}`));
@@ -148,6 +154,16 @@ export async function mailCmd(db: Db, x: Cli, store: SecretStore = defaultSecret
     if (!ref) throw new IrisError('bad_args', 'iris mail todo <메일 ID> [--title <제목>] [--due <기한>]');
     const t = todoFromMail(db, ref, x.actor, { title: flag(x, 'title') ?? null, due: flag(x, 'due') ?? null });
     return x.out(t, () => console.log(`할 일을 만들었습니다: ${t.title}  ${x.dim(t.id)} (메일과 연결)`));
+  }
+
+  if (sub === 'accept' || sub === 'dismiss') {
+    if (!ref) throw new IrisError('bad_args', `iris mail ${sub} <메일 ID>  ("할 일로" 제안이 붙은 메일 — iris mail list의 "제안" 칸)`);
+    if (sub === 'accept') {
+      const t = acceptSuggestion(db, ref, x.actor);
+      return x.out(t, () => console.log(`할 일을 만들었습니다: ${t.title}${t.due ? ` (기한 ${t.due})` : ''}  ${x.dim(t.id)} (메일과 연결)`));
+    }
+    const s = dismissSuggestion(db, ref, x.actor);
+    return x.out(s, () => console.log(`제안을 닫았습니다: ${s.title} — 이 메일에는 다시 뜨지 않습니다.`));
   }
 
   if (sub === 'draft') {

@@ -11,6 +11,7 @@ import { applyNextMode } from '../core/turn-boundary.ts';
 import { CHAT_RUNNERS_SQL } from '../core/config.ts';
 import { createTask, inflateInbox, resolveInbox, summary } from '../core/tasks.ts';
 import { chunk } from '../engine/notify.ts';
+import { NOTICE_KINDS } from '../core/osnotify.ts';
 import { MAX_FILES_PER_TURN, MAX_IMAGE_BYTES, MAX_IMAGES_PER_TURN, kindOf, saveFile, type Attachment } from '../core/attachments.ts';
 
 /** Discord에서 받는 첨부 하나의 상한(Discord의 일반 상한과 같게). */
@@ -511,7 +512,7 @@ export class DiscordBridge {
       db.run('INSERT OR IGNORE INTO deliveries (platform, kind, ref, channel_id, status, created_at) VALUES (?,?,?,?,?,?)', PLATFORM, 'inbox', item.id, channel ?? '', channel ? 'sending' : 'no_channel', now());
       if (!channel) continue;
       try {
-        const parts = chunk(`**[확인 필요]** ${item.title}\n${item.body}`);
+        const parts = chunk(`**[${NOTICE_KINDS[item.kind] ? '알림' : '확인 필요'}]** ${item.title}\n${item.body}`);
         const cut = parts.length > MAX_CHUNKS;
         const shown = cut ? parts.slice(0, MAX_CHUNKS - 1) : parts;
         for (const p of shown.slice(0, -1)) await this.t.send(channel, { content: p });

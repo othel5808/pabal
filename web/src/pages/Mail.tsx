@@ -115,6 +115,7 @@ function MailRow({m, onOpen, isSelected}: {m: Row; onOpen: (id: string) => void;
           <HStack gap={1} wrap="wrap" hAlign="end">
             {!m.seen && <Badge variant="info" label="안 읽음" />}
             {m.flagged && <Badge variant="warning" label="별표" />}
+            {m.todo_suggestion && <Badge variant="purple" label="할 일로?" />}
             {m.has_attachments && <Icon icon={PaperClipIcon} size="sm" color="secondary" />}
           </HStack>
         </VStack>
@@ -181,6 +182,21 @@ function MailDetail({id, onClose, onOpen, onReply}: {id: string; onClose: () => 
       setBusy(false);
     }
   };
+  // "할 일로" 제안(11단계): 받아들이면 그 메일과 연결된 할 일(제안의 제목 · 기한), 닫으면 다시 뜨지 않는다. 자동으로 만들지 않는다.
+  const decide = async (what: 'accept' | 'dismiss') => {
+    setBusy(true);
+    setNote(null);
+    try {
+      const r = await api<Row>('POST', `/api/mail/${encodeURIComponent(id)}/suggestion/${what}`, {});
+      setNote({ok: true, text: what === 'accept' ? `할 일을 만들었습니다: ${r.title}${r.due ? ` (기한 ${r.due})` : ''}` : '제안을 닫았습니다. 이 메일에는 다시 뜨지 않습니다.'});
+      mail.reload();
+    } catch (e) {
+      setNote({ok: false, text: (e as Error).message});
+    } finally {
+      setBusy(false);
+    }
+  };
+  const sug: Row | null = m?.todo_suggestion ?? null;
   const attachments = (m?.attachments ?? []).filter((a: Row) => !a.inline);
   return (
     <Drawer isOpen onOpenChange={o => !o && onClose()} label="메일 자세히" padding={4} experimental={{isFullWidthOnMobile: true}}>
@@ -193,6 +209,19 @@ function MailDetail({id, onClose, onOpen, onReply}: {id: string; onClose: () => 
             <Text type="supporting" color="secondary">{`${m.connection_name} / ${m.folder_name}`}</Text>
           </VStack>
           {note && <Banner status={note.ok ? 'success' : 'error'} title={note.text} isDismissable onDismiss={() => setNote(null)} endContent={note.ok ? <Button size="sm" variant="secondary" label="할 일 화면" onClick={() => go('todos')} /> : undefined} />}
+          {sug && (
+            <Banner
+              status="info"
+              title={`할 일로 만들까요? “${sug.title}”${sug.due ? ` · 기한 ${sug.due}` : ''}`}
+              description={`${sug.source === 'agent' ? '도우미의 판단' : '규칙으로 찾음'} — ${(sug.reasons as string[]).join(' · ')}`}
+              endContent={
+                <HStack gap={2} wrap="wrap">
+                  <Button size="sm" variant="primary" label="할 일로 만들기" isLoading={busy} onClick={() => decide('accept')} />
+                  <Button size="sm" variant="secondary" label="제안 닫기" isDisabled={busy} onClick={() => decide('dismiss')} />
+                </HStack>
+              }
+            />
+          )}
           {m.body_error && <Banner status="warning" title="본문을 서버에서 가져오지 못했습니다" description={m.body_error} />}
           <MetadataList>
             <MetadataListItem label="보낸이">{addr(m.from) || '-'}</MetadataListItem>
