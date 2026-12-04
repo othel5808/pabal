@@ -1220,7 +1220,7 @@ export class Engine {
     for (const r of this.db.all("SELECT * FROM inbox WHERE task_id = ? AND status = 'resolved' ORDER BY resolved_at", t.id)) {
       const i = inflateInbox(r);
       const label = (i.options as Row[]).find((o) => o.id === i.resolution)?.label ?? i.resolution;
-      notes.push(`${i.title} → ${label} (${i.resolved_by})${i.resolved_note ? `: ${i.resolved_note}` : ''}${i.advice?.status === 'ok' ? ` · 그때 감독 의견: ${i.advice.class}${i.advice.recommend ? `/${i.advice.recommend}` : ''}` : ''}`);
+      notes.push(`${i.title} → ${label} (처리: ${i.resolver_label ?? i.resolved_by})${i.resolved_note ? `: ${i.resolved_note}` : ''}${i.advice?.status === 'ok' ? ` · 그때 감독 의견: ${i.advice.class}${i.advice.recommend ? `/${i.advice.recommend}` : ''}` : ''}`);
     }
     for (const c of this.db.all('SELECT * FROM comments WHERE task_id = ? ORDER BY created_at', t.id)) notes.push(`추가 지시(${c.author}): ${c.body}`);
     const evidence = this.db.all("SELECT * FROM evidence WHERE task_id = ? AND kind IN ('verify','review','rebase','merge') ORDER BY created_at DESC LIMIT 15", t.id).reverse();

@@ -93,20 +93,37 @@ export const AGENT_NOTE_WORK_HEAD = [
   '아래는 에이전트(사용자를 대신해 CLI로 Iris를 부리는 AI — 이 작업의 작업자 · 검토자, Iris 안의 대화 에이전트가 아니다)가 적은 의견이다. 사용자가 정한 것이 아니다. 참고해 따져 보고, 지시서 · 사용자 결정과 어긋나면 지시서 · 사용자 결정을 따르고 마지막 메시지에 그렇게 했다고 적는다.',
 ].join('\n');
 
+/** 새 작업 본문에서 에이전트가 옮긴 사용자 말(원문)을 싣는 절 머리. */
+export const RELAYED_NOTE_TASK_HEAD = '## 사용자 추가 지시 (에이전트가 옮긴 사용자 말)';
+
 /**
  * 확인함에서 새 작업을 올릴 때(작업 제안 승인 · 흔들린 시험 고치기 · 가드 만들기) 메모를 새 작업 본문에 넣는 절.
  * 에이전트 메모면 에이전트 의견 절, 그 밖(사용자 등)은 지금처럼 "## 사용자 추가 지시". 메모가 비면 ''.
+ * 에이전트가 옮긴 사용자 말(relayed)이 있으면 그 원문을 "## 사용자 추가 지시 (에이전트가 옮긴 사용자 말)" 절에 먼저 싣고, 메모는 위 규칙대로 따로.
  */
-export function noteSectionForNewTask(note: string | null | undefined, actor: string): string {
+export function noteSectionForNewTask(note: string | null | undefined, actor: string, relayed?: string | null): string {
   const t = String(note ?? '').trim();
-  if (!t) return '';
-  return noteAuthor(actor, t) === 'agent' ? `${AGENT_NOTE_WORK_HEAD}\n${t}` : `## 사용자 추가 지시\n${t}`;
+  const r = String(relayed ?? '').trim();
+  return [
+    r ? `${RELAYED_NOTE_TASK_HEAD}\n${quoted(r)}` : '',
+    t ? (noteAuthor(actor, t) === 'agent' ? `${AGENT_NOTE_WORK_HEAD}\n${t}` : `## 사용자 추가 지시\n${t}`) : '',
+  ].filter(Boolean).join('\n\n');
+}
+
+/** 옮긴 사용자 말을 따옴표로 감싸 인용한다(줄바꿈은 그대로 — 피드백 덩어리 안에서는 빈 줄만 한 줄로 줄인다). */
+export function quoted(words: string): string {
+  return `"${words.trim().replace(/\n[ \t]*(?:\n[ \t]*)+/g, '\n')}"`;
 }
 
 /** 작업 피드백에서 사용자 결정 한 덩어리의 머리. */
 export const DECISION_HEAD = '사용자 결정: ';
 /** 작업 피드백에서 에이전트가 확인함 · 다시 실행에서 적은 메모 한 덩어리의 머리. 머리만 읽어도 사용자 결정이 아님을 알게 한다. */
 export const AGENT_NOTE_HEAD = '에이전트 의견(사용자 결정 아님): ';
+/**
+ * 작업 피드백에서 에이전트가 옮긴 사용자 말(inbox.relayed_words) 한 덩어리의 머리. 뒤에 원문을 따옴표로 싣는다.
+ * 사용자 결정으로 센다(pendingDecisions) — 돌려줄 때 이 머리를 남겨 "에이전트가 옮김"이 보이게 한다.
+ */
+export const RELAYED_DECISION_HEAD = '사용자 결정(에이전트가 옮김): ';
 
 /** 피드백 한 덩어리가 에이전트 메모인가: 에이전트 머리, 또는 예전의 "사용자 결정: [운영자]…" · "사용자 결정: [에이전트]…". 에이전트 것이면 머리를 뗀 본문, 아니면 null. */
 export function agentNoteChunk(chunk: string): string | null {
@@ -146,9 +163,13 @@ function notesBy(db: Db, taskId: string, who: 'user' | 'agent'): { at: number; t
     if (noteAuthor(c.author, c.body) !== who || !String(c.body ?? '').trim()) continue;
     out.push({ at: c.created_at, text: `[${fmtTime(c.created_at)} · 추가 지시 · ${whereOf(c.author)}] ${oneLine(c.body)}` });
   }
-  for (const i of db.all("SELECT title, options, resolution, resolved_note, resolved_by, resolved_at FROM inbox WHERE task_id = ? AND status = 'resolved' AND resolved_note IS NOT NULL ORDER BY resolved_at", taskId)) {
-    if (noteAuthor(i.resolved_by, i.resolved_note) !== who || !String(i.resolved_note).trim()) continue;
+  for (const i of db.all("SELECT title, options, resolution, resolved_note, resolved_by, resolved_at, relayed_words FROM inbox WHERE task_id = ? AND status = 'resolved' AND (resolved_note IS NOT NULL OR relayed_words IS NOT NULL) ORDER BY resolved_at", taskId)) {
     const label = parseJson<Row[]>(i.options, []).find((o) => o.id === i.resolution)?.label ?? i.resolution;
+    // 에이전트가 옮긴 사용자 말은 사용자 쪽에 원문과 함께. 같은 처리의 에이전트 메모는 아래에서 지금처럼 따로 간다.
+    if (who === 'user' && typeof i.relayed_words === 'string' && i.relayed_words.trim()) {
+      out.push({ at: i.resolved_at, text: `[${fmtTime(i.resolved_at)} · 확인함 · 에이전트가 옮긴 사용자 말] "${oneLine(i.title)}" → ${label}: 사용자 말 "${oneLine(i.relayed_words)}"` });
+    }
+    if (i.resolved_note == null || noteAuthor(i.resolved_by, i.resolved_note) !== who || !String(i.resolved_note).trim()) continue;
     out.push({ at: i.resolved_at, text: `[${fmtTime(i.resolved_at)} · 확인함 · ${whereOf(i.resolved_by)}] "${oneLine(i.title)}" → ${label}: ${oneLine(i.resolved_note)}` });
   }
   return out.sort((a, b) => a.at - b.at);

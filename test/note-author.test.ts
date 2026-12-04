@@ -9,7 +9,7 @@ import { world, fake, type World } from './helpers.ts';
 import type { Row } from '../src/core/db.ts';
 import { addProfile, getProject, updateProject } from '../src/core/config.ts';
 import { addComment, addInbox, askUser, createTask, getTask, listInbox, resolveInbox, retryTask, taskDetail } from '../src/core/tasks.ts';
-import { noteAuthor, agentNoteDecisions, agentNoteSection, userDecisions, decisionsSection, AGENT_NOTE_HEAD } from '../src/core/decisions.ts';
+import { noteAuthor, agentNoteDecisions, agentNoteSection, userDecisions, decisionsSection, AGENT_NOTE_HEAD, RELAYED_DECISION_HEAD } from '../src/core/decisions.ts';
 import { buildReviewPrompt, buildWorkPrompt } from '../src/engine/prompt.ts';
 
 const BIN = join(import.meta.dirname, '..', 'bin', 'iris.mjs');
@@ -377,6 +377,100 @@ test('저장된 operator:cli 글과 "[운영자]" · "[에이전트]"로 시작�
     const wp2 = buildWorkPrompt({ task: t, project: getProject(w.db, w.project.id)!, profile: w.worker, lessons: [], comments: [], isGit: true });
     assert.match(wp2, /에이전트 의견\(사용자 결정 아님\): \[에이전트\] 확인함 메모/);
     assert.deepEqual(taskDetail(w.db, task.id).comments.map((c: Row) => c.note_author), ['agent', 'agent', 'agent', 'user']);
+  } finally {
+    w.cleanup();
+  }
+});
+
+// ── 에이전트가 옮긴 사용자 말(docs/tasks/a2-actor-relay-prompt.md) ──
+const RELAY_USER_SECTION = '## 사용자 추가 지시 (에이전트가 옮긴 사용자 말)';
+
+function reviewSections(w: World, taskId: string): { user: string; agent: string } {
+  return {
+    user: decisionsSection(userDecisions(w.db, taskId)).text ?? '',
+    agent: agentNoteSection(agentNoteDecisions(w.db, taskId)).text ?? '',
+  };
+}
+
+test('검토 지시문: 옮긴 사용자 말은 "사용자가 정한 것"에 원문과 함께, 같은 처리의 에이전트 메모는 에이전트 의견 절에만', () => {
+  const w = world();
+  try {
+    const { task, item } = limited(w, '옮김 + 메모');
+    resolveInbox(w.db, item.id, 'another_round', '에이전트가 덧붙인 메모', 'ext-agent:cli', { relayed_words: '시험용 사용자 말 하나' });
+    const s = reviewSections(w, task.id);
+    assert.ok(s.user.includes('에이전트가 옮긴 사용자 말'), s.user);
+    assert.ok(s.user.includes('사용자 말 "시험용 사용자 말 하나"'), s.user);
+    assert.match(s.user, /· 확인함 · 에이전트가 옮긴 사용자 말\] "상한" → 한 번 더 고치기: 사용자 말 "시험용 사용자 말 하나"/);
+    assert.ok(!s.user.includes('에이전트가 덧붙인 메모'));
+    assert.ok(s.agent.includes('에이전트가 덧붙인 메모'), s.agent);
+    assert.ok(!s.agent.includes('시험용 사용자 말 하나'));
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('검토 지시문: 메모 없이 말만 옮긴 처리도 "사용자가 정한 것"에 실리고 에이전트 절은 없다', () => {
+  const w = world();
+  try {
+    const { task, item } = limited(w, '옮김만');
+    resolveInbox(w.db, item.id, 'another_round', undefined, 'ext-agent:cli', { relayed_words: '메모 없는 사용자 말' });
+    const s = reviewSections(w, task.id);
+    assert.ok(s.user.includes('사용자 말 "메모 없는 사용자 말"'), s.user);
+    assert.equal(s.agent, '');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('작업 피드백: 옮긴 말은 새 머리 덩어리, 에이전트 메모는 에이전트 머리 덩어리로 따로 · next_run.decisions에 옮긴 말 · 상태 사유', () => {
+  const w = world();
+  try {
+    const { task, item } = limited(w, '피드백');
+    resolveInbox(w.db, item.id, 'another_round', '에이전트 메모 글', 'ext-agent:cli', { relayed_words: '옮긴 사용자 말 글' });
+    const t = getTask(w.db, task.id);
+    const chunks = String(t.feedback).split('\n\n');
+    assert.ok(chunks.includes(`${RELAYED_DECISION_HEAD}"옮긴 사용자 말 글"`), t.feedback);
+    assert.ok(chunks.includes(`${AGENT_NOTE_HEAD}에이전트 메모 글`), t.feedback);
+    assert.ok(chunks.findIndex((c) => c.startsWith(RELAYED_DECISION_HEAD)) < chunks.findIndex((c) => c.startsWith(AGENT_NOTE_HEAD)));
+    assert.ok(!chunks.some((c) => c.startsWith('사용자 결정: ')), '옮긴 말이 그냥 사용자 결정 머리로 붙지 않는다');
+    const d = taskDetail(w.db, task.id);
+    assert.deepEqual(d.next_run.decisions, [`${RELAYED_DECISION_HEAD}"옮긴 사용자 말 글"`]);
+    assert.deepEqual(d.next_run.agent_notes, ['에이전트 메모 글']);
+    assert.equal(lastReason(w, task.id), '사용자 결정 — 에이전트가 옮김(한 번 더 고치기): "옮긴 사용자 말 글" · 에이전트 메모: 에이전트 메모 글');
+    const wp = buildWorkPrompt({ task: t, project: getProject(w.db, w.project.id)!, profile: w.worker, lessons: [], comments: [], isGit: true });
+    assert.ok(wp.includes(`${RELAYED_DECISION_HEAD}"옮긴 사용자 말 글"`), '작업 지시문에 실린다');
+  } finally {
+    w.cleanup();
+  }
+});
+
+const lastReason = (w: World, taskId: string) => JSON.parse(w.db.get("SELECT data FROM events WHERE task_id = ? AND type = 'task.status' ORDER BY rowid DESC LIMIT 1", taskId)!.data).reason;
+
+test('상태 사유: 말만 옮기면 "사용자 결정 — 에이전트가 옮김(선택)", 옮긴 말 없는 에이전트 처리는 그대로 "에이전트 의견(선택)"', () => {
+  const w = world();
+  try {
+    const a = limited(w, '말만');
+    resolveInbox(w.db, a.item.id, 'another_round', undefined, 'ext-agent:cli', { relayed_words: '원문' });
+    assert.equal(lastReason(w, a.task.id), '사용자 결정 — 에이전트가 옮김(한 번 더 고치기): "원문"');
+    const b = limited(w, '에이전트');
+    resolveInbox(w.db, b.item.id, 'another_round', '메모', 'ext-agent:cli');
+    assert.equal(lastReason(w, b.task.id), '에이전트 의견(한 번 더 고치기): 메모');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('새 작업 본문: 작업 제안 승인을 옮긴 말로 처리하면 "사용자 추가 지시 (에이전트가 옮긴 사용자 말)" 절, 에이전트 메모는 에이전트 의견 절에 따로', () => {
+  const w = world();
+  try {
+    const mk = (title: string) => addInbox(w.db, { kind: 'task_proposal', project_id: w.project.id, title, payload: { project_id: w.project.id, title, body: '제안 본문' }, options: [{ id: 'approve', label: 'x', effect: 'x' }] }, 't')!;
+    let t = getTask(w.db, resolveInbox(w.db, mk('옮김 제안'), 'approve', '에이전트 메모 붙임', 'ext-agent:cli', { relayed_words: '이걸로 해 줘' }).outcome_refs.task_id);
+    assert.ok(t.body.includes(`${RELAY_USER_SECTION}\n"이걸로 해 줘"`), t.body);
+    assert.match(t.body, new RegExp(`${OP_SECTION.replace(/[()]/g, '\\$&')}[\\s\\S]*에이전트 메모 붙임`));
+    assert.ok(!t.body.includes('## 사용자 추가 지시\n'));
+    t = getTask(w.db, resolveInbox(w.db, mk('옮김만 제안'), 'approve', undefined, 'ext-agent:cli', { relayed_words: '말만' }).outcome_refs.task_id);
+    assert.ok(t.body.includes(`${RELAY_USER_SECTION}\n"말만"`), t.body);
+    assert.ok(!t.body.includes(OP_SECTION));
   } finally {
     w.cleanup();
   }

@@ -7,7 +7,7 @@ import { applyInboxEffect } from './effects.ts';
 import { viewInbox, workerChangeable, makesTask, rerunStage } from './inbox-view.ts';
 import { parseAfter, insertDeps, checkThenBriefs, briefTitle, withOrder, orderDetail, waiveCancelledDeps, resolveChainEmpty, type ThenBriefs } from './order.ts';
 import { checkRepoPath } from '../engine/rules.ts';
-import { reviewDecisionsInfo, noteAuthor, agentNoteChunk, inboxResolver, checkRelayedWords, DECISION_HEAD, AGENT_NOTE_HEAD, AGENT_NOTE_ACTOR } from './decisions.ts';
+import { reviewDecisionsInfo, noteAuthor, agentNoteChunk, inboxResolver, checkRelayedWords, quoted, DECISION_HEAD, AGENT_NOTE_HEAD, RELAYED_DECISION_HEAD, AGENT_NOTE_ACTOR } from './decisions.ts';
 import { flakyStats } from './flaky.ts';
 import { longRunNote } from './usage.ts';
 import { getSettings } from './settings.ts';
@@ -379,7 +379,7 @@ const NOTE_RECORD_TASK = '메모는 기록에만 남습니다(작업 상태 사�
 /** 선택지 설명(effect) 끝에 붙는 메모의 행방. 작업 단계로 보내는 선택지만 메모를 작업자에게 넘긴다(resolveInbox). */
 const EFFECT_FORWARDED = '메모는 작업자에게 결정으로 전달됩니다.';
 const EFFECT_RECORD_ONLY = '메모는 기록에만 남습니다.';
-export { DECISION_HEAD, AGENT_NOTE_HEAD };
+export { DECISION_HEAD, AGENT_NOTE_HEAD, RELAYED_DECISION_HEAD };
 
 /** 이 (종류, 선택지)가 작업자를 다시 돌려 메모를 지시로 넘기는지. 작업의 지금 단계(config_error의 "다시 시도")에 따라 다르다. */
 export function forwardsNote(kind: string, choice: string, taskStage?: string): boolean {
@@ -407,10 +407,13 @@ export function pendingSupervisorNotes(feedback: string | null | undefined): str
   return feedback.split('\n\n').filter((p) => SUPERVISOR_HEAD_RE.test(p));
 }
 
-/** 작업 피드백 가운데 사용자 결정들(다음 작업 실행에 실릴 것). 예전 "사용자 결정: [운영자]…" · "사용자 결정: [에이전트]…"는 에이전트 것이라 빠진다. */
+/**
+ * 작업 피드백 가운데 사용자 결정들(다음 작업 실행에 실릴 것). 예전 "사용자 결정: [운영자]…" · "사용자 결정: [에이전트]…"는 에이전트 것이라 빠진다.
+ * 사용자가 직접 정한 것은 머리를 뗀 본문, 에이전트가 옮긴 사용자 말은 머리(RELAYED_DECISION_HEAD)를 남긴 채 — "에이전트가 옮김"이 보이게.
+ */
 export function pendingDecisions(feedback: string | null | undefined): string[] {
   if (!feedback) return [];
-  return feedback.split('\n\n').filter((p) => p.startsWith(DECISION_HEAD) && agentNoteChunk(p) === null).map((p) => p.slice(DECISION_HEAD.length));
+  return feedback.split('\n\n').flatMap((p) => (p.startsWith(RELAYED_DECISION_HEAD) ? [p] : p.startsWith(DECISION_HEAD) && agentNoteChunk(p) === null ? [p.slice(DECISION_HEAD.length)] : []));
 }
 
 /** 작업 피드백 가운데 에이전트 의견들(다음 작업 실행에 실릴 것, 머리를 뗀 본문). 예전 "사용자 결정: [운영자]…" · "사용자 결정: [에이전트]…"도 여기다. */
@@ -581,7 +584,7 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
       if (choice === 'relogged') clearAccountState(db, item.account_id, null, `사용자가 재로그인을 확인함${note ? `: ${note}` : ''}`, actor);
       return done({ text: choice === 'relogged' ? '계정의 인증 막힘을 풀었음 — 이 계정을 기다리던 작업이 다시 배정될 수 있음' : '그대로 둠 — 계정 상태는 바뀐 것 없음' });
     }
-    const eff = applyInboxEffect(db, inflateInbox(item), choice, note, actor, change ? { profile: change.profile.id, model: change.model } : undefined);
+    const eff = applyInboxEffect(db, { ...inflateInbox(item), relayed_words: relayed }, choice, note, actor, change ? { profile: change.profile.id, model: change.model } : undefined);
     if (eff) return done(eff);
     if (item.kind === 'chain_empty' && item.task_id && (choice === 'rescan' || choice === 'skip')) {
       // 묶음 처리는 작업 단계로 보내지 않는다 — 메모는 기록에만 남는다.
@@ -601,15 +604,22 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     const bySupervisor = actor.startsWith('supervisor:');
     // 에이전트(ext-agent:cli, 또는 예전처럼 "[운영자]" · "[에이전트]"로 시작하는 메모)가 고른 것은 사용자 결정이 아니라 에이전트 의견으로 남긴다.
     const byAgentNote = noteAuthor(actor, note) === 'agent';
-    const why = `${bySupervisor ? `감독 결정(${actor})` : byAgentNote ? '에이전트 의견' : '사용자 결정'}(${opt.label})${note ? `: ${note}` : ''}`;
+    // 에이전트가 사용자 말을 옮겨 처리했으면 그 원문은 사용자 결정(에이전트가 옮김)으로, 에이전트 메모는 따로 에이전트 의견으로 남긴다.
+    const why = relayed !== null
+      ? `사용자 결정 — 에이전트가 옮김(${opt.label}): ${quoted(relayed)}${note ? ` · 에이전트 메모: ${note}` : ''}`
+      : `${bySupervisor ? `감독 결정(${actor})` : byAgentNote ? '에이전트 의견' : '사용자 결정'}(${opt.label})${note ? `: ${note}` : ''}`;
     // 작업 단계로 보내는 선택지는 모두 여기서 메모를 "사용자 결정"으로 피드백 맨 앞에 붙인다(선택지마다 따로 붙이지 않는다 —
     // 새 선택지가 메모를 버리지 않게). 그 밖의 선택지에서 메모는 상태 사유 · 처리 기록에만 남는다.
     const decision = decisionText(note);
     let forwarded = false;
     const go = (stage: Stage, extra: Partial<Transition> = {}) => {
       let set = extra.set;
-      if (stage === 'work' && decision) {
-        set = { ...set, feedback: withDecision(set && 'feedback' in set ? set.feedback : t.feedback, decision, bySupervisor ? supervisorHead(actor) : byAgentNote ? AGENT_NOTE_HEAD : DECISION_HEAD) };
+      if (stage === 'work' && (decision || relayed !== null)) {
+        // 덩어리 차례: 옮긴 사용자 말 → 메모(에이전트 의견 등) → 기존 피드백.
+        let fb = set && 'feedback' in set ? set.feedback : t.feedback;
+        if (decision) fb = withDecision(fb, decision, bySupervisor ? supervisorHead(actor) : byAgentNote ? AGENT_NOTE_HEAD : DECISION_HEAD);
+        if (relayed !== null) fb = withDecision(fb, quoted(relayed), RELAYED_DECISION_HEAD);
+        set = { ...set, feedback: fb };
         forwarded = true;
       }
       transition(db, t.id, { status: 'queued', stage, reason: why, actor, ...extra, ...(set ? { set } : {}) });
@@ -677,6 +687,7 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     } else {
       throw new IrisError('bad_choice', `이 확인 요청(${item.kind})에서 처리할 수 없는 선택입니다: ${choice}`);
     }
+    if (relayed !== null) text += forwarded ? ' · 옮긴 사용자 말을 결정으로 전달' : ' · 옮긴 사용자 말은 기록에만';
     if (decision) text += forwarded ? (bySupervisor ? ' · 감독 메모를 작업자에게 전달' : byAgentNote ? ' · 에이전트 의견을 작업자에게 전달' : ' · 메모를 결정으로 전달') : ' · 메모는 기록에만';
     if (change) text += reassignWorker(db, t, change.profile, change.model, actor, inboxId);
     return done({ text, refs });

@@ -20,7 +20,7 @@ export function applyInboxEffect(db: Db, item: Row, choice: string, note: string
   switch (item.kind) {
     case 'task_proposal': {
       if (choice !== 'approve') return { text: '작업을 만들지 않음' };
-      const body = [p.body, noteSectionForNewTask(note, actor)].filter(Boolean).join('\n\n');
+      const body = [p.body, noteSectionForNewTask(note, actor, item.relayed_words)].filter(Boolean).join('\n\n');
       // 제안한 대화가 어디였는지 남겨, 작업자가 필요하면 recall로 찾을 수 있게 한다.
       // 제목은 대화 에이전트가 썼고 사람이 앞에 없으므로 거부하지 않고 한 줄로 줄인다(아래 흔들리는 시험 · 가드 작업과 같다).
       const { task, duplicate } = createTask(db, { project: p.project_id, title: oneLineTitle(String(p.title ?? '')), body: `${body}\n\n(대화 ${item.session_id ?? '-'}에서 제안됨)`, profile: worker?.profile ?? (p.profile || null), model: worker?.model ?? null }, actor);
@@ -72,7 +72,7 @@ export function applyInboxEffect(db: Db, item: Row, choice: string, note: string
         `- 검증 명령: \`${p.command ?? '-'}\``,
         `- 흔들린 작업: ${Array.isArray(p.tasks) ? p.tasks.join(', ') : '-'}`,
         '- 시험을 지우거나 건너뛰거나 제한 시간을 늘려 감추지 않는다. 고정된 기다림 대신 상태가 될 때까지 기다리게 한다.',
-        noteSectionForNewTask(note, actor),
+        noteSectionForNewTask(note, actor, item.relayed_words),
         `(확인함 요청 ${item.id}에서 올림)`,
       ].filter(Boolean).join('\n\n');
       const { task, duplicate } = createTask(db, { project: project.id, title: `흔들리는 시험 고치기: ${String(p.test ?? '').replace(/\s+/g, ' ').slice(0, 60)}`, body, profile: worker?.profile ?? null, model: worker?.model ?? null }, actor);
@@ -129,7 +129,7 @@ function guardTask(db: Db, item: Row, note: string | undefined, actor: string, w
     '- 그 실패가 다시 나면 테스트가 실패하고, 고쳐진 지금 코드에서는 통과해야 한다.',
     `## 교훈\n${lesson?.text ?? '(교훈을 찾을 수 없음)'}`,
     `## 마지막 실패\n${String(p.failure ?? '').trim() || '(기록 없음 — 확인 요청 글을 보라)'}`,
-    noteSectionForNewTask(note, actor),
+    noteSectionForNewTask(note, actor, item.relayed_words),
     `(확인함 요청 ${item.id}에서 올림)`,
   ].filter(Boolean).join('\n\n');
   const title = `가드 만들기: ${String(lesson?.text ?? item.title).replace(/\s+/g, ' ').slice(0, 60)}`;
