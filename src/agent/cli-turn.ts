@@ -28,7 +28,9 @@ import { markCarryDelivered, pendingCarry } from '../core/session-settings.ts';
 import { activeMessages, addMessage, getSession, patchSession, setSessionStatus, takeSteer } from '../core/sessions.ts';
 import { addJournal, recentJournal, recordApplied, selectLessons } from '../core/learning.ts';
 import { checkBudget, recordHarness, recordModelCall, recordRateLimits, remainingBudgetUsd } from '../core/usage.ts';
-import { rateLimitCollector, type RateLimitSeen } from '../engine/tokens.ts';
+import { codexRateLimits, rateLimitCollector, type RateLimitSeen } from '../engine/tokens.ts';
+import { readCodexRolloutLimits } from '../engine/runners/codex.ts';
+import { homedir } from 'node:os';
 import { breakerTripped } from './permissions.ts';
 import { fmtTime } from '../core/util.ts';
 import { exec } from '../engine/exec.ts';
@@ -160,7 +162,7 @@ interface CliRun {
   failure: { cls: string; detail: string; releaseAt: number | null } | null;
   /** CLI가 상한에 닿아 스스로 멈췄으면 무엇에 닿았는지. 실패가 아니다 — 이어서 하라고 하면 계속된다. */
   limit?: 'turns' | 'budget';
-  /** Claude CLI가 실행 중에 알려 준 계정 한도 사용률(창마다 마지막 관측). */
+  /** CLI가 알려 준 계정 한도 사용률(창마다 마지막 관측). Claude: 출력 흐름, Codex: 출력 흐름 또는 이번 실행의 rollout 파일. */
   rateLimits?: RateLimitSeen[];
 }
 
@@ -175,7 +177,8 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
   const lastMsg = join(db.home, 'logs', `session-${session.id}.last.txt`);
   const out: CliRun = { ok: false, text: '', cliSession: resume, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, model: session.model ?? null, costUsd: null, cancelled: false, failure: null };
   const errors: string[] = [];
-  const rateLimits = rateLimitCollector();
+  const rateLimits = runner === 'codex' ? rateLimitCollector(codexRateLimits) : rateLimitCollector();
+  const startedAt = Date.now();
   let resultSeen = false;
   let isError = false;
   let limit: CliRun['limit'];
@@ -276,6 +279,7 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
 
   let n = 0;
   const onCodex = (ev: Row) => {
+    rateLimits.see(ev);
     if (ev.type === 'thread.started' && ev.thread_id) out.cliSession = ev.thread_id;
     else if (ev.type === 'error' && ev.message && !/^Reconnecting/.test(String(ev.message))) errors.push(String(ev.message));
     else if (ev.type === 'turn.failed') errors.push(String(ev.error?.message ?? 'turn failed'));
@@ -402,6 +406,10 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
   if (poll) clearInterval(poll);
   stdin = null;
   out.rateLimits = rateLimits.list();
+  // Codex가 출력 흐름에 한도를 알려 주지 않았으면 이번 실행이 남긴 rollout 파일에서 숫자만 보충한다(계정이 있을 때만 — 저장도 계정이 있을 때만 한다).
+  if (runner === 'codex' && out.rateLimits.length === 0 && !r.spawnError && account) {
+    out.rateLimits = readCodexRolloutLimits(account.config_dir || env.CODEX_HOME || join(homedir(), '.codex'), { threadId: out.cliSession, sinceMs: startedAt });
+  }
   if (runner === 'codex' && existsSync(lastMsg)) {
     const t = readFileSync(lastMsg, 'utf8').trim();
     if (t && !out.text) say(t);

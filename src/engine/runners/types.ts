@@ -70,7 +70,7 @@ export interface RunResult {
   usage?: RunUsage | null;
   /** 실제로 응답한 모델(알 수 있으면). */
   model?: string | null;
-  /** 실행 중에 CLI가 알려 준 계정 한도 사용률(창마다 마지막 관측). 보여 주기용 — 한도 판단에는 쓰지 않는다. Claude만 알려 준다. */
+  /** 실행 중에 CLI가 알려 준 계정 한도 사용률(창마다 마지막 관측). 보여 주기용 — 한도 판단에는 쓰지 않는다. Claude(rate_limit_event)와 Codex(rate_limits — 출력 흐름 또는 rollout 파일)가 알려 준다. */
   rateLimits?: RateLimitSeen[];
 }
 
@@ -102,18 +102,22 @@ export function classifyFailure(text: string): { cls: FailureClass; releaseAt: n
 }
 
 /**
- * 출력에서 Claude CLI의 관측 줄(`"type":"rate_limit_event"`)을 뺀다. 이 줄은 실행마다 오는 사용률 알림이라
+ * 출력에서 한도 관측 줄(Claude CLI의 `"type":"rate_limit_event"`, Codex의 `rate_limits`를 실은 줄)을 뺀다. 이 줄은 실행마다 오는 사용률 알림이라
  * 이벤트 이름이 한도 정규식에 걸려도 실패의 근거가 아니다. 한도 판단은 실제 실패 출력(result · 오류 글)으로만 한다.
  * 줄 단위로 보므로 출력 전체에 먼저 쓰고 그다음에 꼬리를 자른다(잘린 조각은 어느 줄인지 알 수 없다).
  * JSON으로 풀리지 않는 줄도 맨 앞이 그 꼴이면 뺀다. 다른 줄은 그대로 둔다.
  */
 export function withoutRateLimitEvents(text: string): string {
-  if (!text.includes('rate_limit_event')) return text;
+  if (!text.includes('rate_limit_event') && !text.includes('"rate_limits"')) return text;
   return text.split('\n').filter((line) => {
     const s = line.trim();
     if (!s.startsWith('{')) return true;
     try {
-      return JSON.parse(s)?.type !== 'rate_limit_event';
+      const ev = JSON.parse(s);
+      if (ev?.type === 'rate_limit_event') return false;
+      // Codex: 줄 맨 위나 payload에 rate_limits 객체를 실은 관측 줄. 실제 한도 실패는 error · turn.failed 줄로 온다.
+      const rl = ev?.rate_limits ?? ev?.payload?.rate_limits;
+      return !(rl && typeof rl === 'object' && ev?.type !== 'error' && ev?.type !== 'turn.failed');
     } catch {
       return !/^\{\s*"type"\s*:\s*"rate_limit_event"/.test(s);
     }

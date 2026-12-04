@@ -50,7 +50,7 @@ export function usageFromLog(text: string): RunUsage | null {
   return claude ?? codex;
 }
 
-// ───────────────────────── 계정 한도 사용률(Claude) ─────────────────────────
+// ───────────────────────── 계정 한도 사용률(Claude · Codex) ─────────────────────────
 
 export type LimitWindow = 'five_hour' | 'seven_day';
 const LIMIT_WINDOWS: readonly LimitWindow[] = ['five_hour', 'seven_day'];
@@ -97,12 +97,40 @@ export function claudeRateLimits(ev: unknown): RateLimitObs[] {
   }
 }
 
-/** 한 실행에서 본 관측을 창마다 마지막 하나로 모은다. */
-export function rateLimitCollector(): { see: (ev: unknown, at?: number) => void; list: () => RateLimitSeen[] } {
+const CODEX_WINDOWS: Record<number, LimitWindow> = { 300: 'five_hour', 10080: 'seven_day' };
+
+/**
+ * Codex의 `rate_limits` 객체(rollout 줄의 `payload.rate_limits`, 또는 줄 맨 위의 `rate_limits`) → 창별 관측.
+ * primary · secondary의 window_minutes가 300이면 5시간 창, 10080이면 7일 창. used_percent(0~100) → 0~1, resets_at(초) → ms.
+ * limit_id가 'codex'가 아닌 버킷은 무시한다(기본 창을 덮어쓰지 않게). 상태 문자열은 오지 않으므로 status는 null.
+ * credits · plan_type 등 나머지 칸은 옮기지 않는다. 꼴이 다르면 버린다 — 예외를 던지지 않는다.
+ */
+export function codexRateLimits(ev: unknown): RateLimitObs[] {
+  try {
+    const e: any = typeof ev === 'string' ? JSON.parse(ev) : ev;
+    if (!e || typeof e !== 'object') return [];
+    const rl = e.rate_limits ?? e.payload?.rate_limits;
+    if (!rl || typeof rl !== 'object') return [];
+    if (typeof rl.limit_id === 'string' && rl.limit_id !== '' && rl.limit_id !== 'codex') return [];
+    const out: RateLimitObs[] = [];
+    for (const w of [rl.primary, rl.secondary]) {
+      if (!w || typeof w !== 'object') continue;
+      const window = num(w.window_minutes) ? CODEX_WINDOWS[w.window_minutes] : undefined;
+      if (!window || !num(w.used_percent) || w.used_percent < 0 || w.used_percent > 100 || !num(w.resets_at) || w.resets_at <= 0) continue;
+      out.push({ window, utilization: Math.round(w.used_percent * 100) / 10000, resets_at: Math.round(w.resets_at * 1000), status: null });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/** 한 실행에서 본 관측을 창마다 마지막 하나로 모은다. parse: 줄 하나 → 관측(기본은 Claude의 rate_limit_event). */
+export function rateLimitCollector(parse: (ev: unknown) => RateLimitObs[] = claudeRateLimits): { see: (ev: unknown, at?: number) => void; list: () => RateLimitSeen[] } {
   const last = new Map<LimitWindow, RateLimitSeen>();
   return {
     see(ev, at = Date.now()) {
-      for (const o of claudeRateLimits(ev)) last.set(o.window, { ...o, observed_at: at });
+      for (const o of parse(ev)) last.set(o.window, { ...o, observed_at: at });
     },
     list: () => [...last.values()],
   };
