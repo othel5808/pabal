@@ -247,6 +247,7 @@ for (const token of [undefined, 'fake-token-123']) {
       const noOrigin = await a.call('POST', '/api/sessions', { profile: a.h.prof.id });
       assert.equal(noOrigin.status, 403);
       assert.equal(noOrigin.json.error.code, 'origin_required');
+      assert.match(noOrigin.json.error.message, /\/model/);
       const cross = await a.call('POST', '/api/sessions', { profile: a.h.prof.id }, { origin: 'http://evil.example.test' });
       assert.equal(cross.status, 403);
       assert.equal(cross.json.error.code, 'cross_site');
@@ -257,6 +258,7 @@ for (const token of [undefined, 'fake-token-123']) {
       const p1 = await a.call('PATCH', `/api/sessions/${id}`, { permission_mode: 'auto' });
       assert.equal(p1.status, 403);
       assert.equal(p1.json.error.code, 'origin_required');
+      assert.match(p1.json.error.message, /\/model/);
       const p2 = await a.call('PATCH', `/api/sessions/${id}`, { permission_mode: 'auto' }, { origin: 'http://127.0.0.1:1' });
       assert.equal(p2.status, 403);
       assert.equal(p2.json.error.code, 'cross_site');

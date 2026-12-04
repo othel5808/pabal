@@ -10,9 +10,9 @@ import { tmp, world, makeRepo } from './helpers.ts';
 import type { Db, Row } from '../src/core/db.ts';
 import { openDb } from '../src/core/db.ts';
 import { addAccount, addProfile, addProject } from '../src/core/config.ts';
-import { allMessages } from '../src/core/sessions.ts';
+import { addMessage, allMessages } from '../src/core/sessions.ts';
 import { parseCommand } from '../src/core/chat-commands.ts';
-import { chatCmd, createFromDraft, draftCommand, draftSettings, startDraft, type ChatOptions } from '../src/cli/chat.ts';
+import { chatCmd, createFromDraft, draftCommand, draftSettings, lastAnswerLine, pipedCommand, startDraft, type ChatOptions } from '../src/cli/chat.ts';
 
 const count = (db: Db): number => Number(db.get<{ n: number }>("SELECT count(*) AS n FROM sessions WHERE kind = 'chat'")!.n);
 
@@ -237,4 +237,82 @@ test('iris chat(터미널 아닌 입력): 메시지가 비었거나 프로필이
   d = openDb(home);
   assert.equal(count(d), 0);
   d.close();
+});
+
+// ───────────── 작은 결함 셋(t_gpwwd6p1) ─────────────
+
+test('pipedCommand: 파이프 글의 첫 줄(앞 빈 줄 · 공백을 건너뜀)만 보고 명령이면 그 낱말, 아니면 null', () => {
+  assert.equal(pipedCommand('/model\n/model x'), 'model');
+  assert.equal(pipedCommand('/model x\n안녕\n'), 'model');
+  assert.equal(pipedCommand('\n  /help\n'), 'help');
+  assert.equal(pipedCommand('/exit\n'), 'exit');
+  assert.equal(pipedCommand('/file a.png\n'), 'file');
+  assert.equal(pipedCommand('/nosuch\n'), 'nosuch');
+  assert.equal(pipedCommand('/mode zzz\n'), 'mode', '쓰는 법 오류도 명령이다');
+  assert.equal(pipedCommand('/continue\n'), 'continue');
+  assert.equal(pipedCommand('고쳐 줘\n/model x\n'), null);
+  assert.equal(pipedCommand('/Users/me/a.txt 봐 줘\n'), null);
+  assert.equal(pipedCommand('//model 이라는 글\n'), null);
+  assert.equal(pipedCommand(''), null);
+});
+
+test('iris chat(파이프 입력): 첫 줄이 /명령이면 보내지 않고 멈춘다(대화 없음). 아니면 입력 전체를 메시지 하나로 보낸다', async () => {
+  const home = tmp('home');
+  let d = openDb(home);
+  const { account } = addAccount(d, { name: 'model', runner: 'native', provider: 'fake' }, 't');
+  addProfile(d, { name: 'agent', runner: 'native', account: account.id, model: 'fake-1' }, 't');
+  d.close();
+  for (const [input, word] of [['/model x\n안녕\n', 'model'], ['\n  /help\n', 'help'], ['/exit\n', 'exit'], ['/nosuch\n', 'nosuch']] as const) {
+    const r = await cli(home, ['chat'], input);
+    assert.notEqual(r.code, 0, input);
+    assert.match(r.out, new RegExp(`"/${word}`), input);
+    assert.match(r.out, /보내지 않았습니다/, input);
+    d = openDb(home);
+    assert.equal(count(d), 0, input);
+    d.close();
+  }
+  let r = await cli(home, ['chat'], '고쳐 줘\n/model x\n');
+  assert.equal(r.code, 0, r.out);
+  d = openDb(home);
+  assert.equal(count(d), 1);
+  const s = d.get<Row>("SELECT id FROM sessions WHERE kind = 'chat'")!;
+  const users = allMessages(d, s.id).filter((m) => m.role === 'user');
+  assert.equal(users.length, 1);
+  const body = JSON.stringify(users[0]!.content);
+  assert.match(body, /고쳐 줘/);
+  assert.match(body, /\/model x/);
+  d.close();
+  r = await cli(home, ['chat'], '/Users/me/a.txt 봐 줘\n');
+  assert.equal(r.code, 0, r.out);
+  d = openDb(home);
+  assert.equal(count(d), 2);
+  d.close();
+});
+
+test('lastAnswerLine: 글 블록만 한 줄로, 120자를 넘을 때만 자르고, 글이 없으면 짧은 안내', () => {
+  assert.equal(lastAnswerLine([{ type: 'text', text: '네' }]), '(이어 가는 세션 — 마지막 답: 네)');
+  assert.equal(lastAnswerLine([{ type: 'text', text: '첫 줄\n둘째 줄' }]), '(이어 가는 세션 — 마지막 답: 첫 줄 둘째 줄)');
+  assert.equal(lastAnswerLine([{ type: 'tool_use', id: 't1', name: 'read_file', input: {} }]), '(이어 가는 세션 — 마지막 답에 글이 없습니다)');
+  const long = lastAnswerLine([{ type: 'text', text: '가'.repeat(130) }]);
+  assert.equal(long, `(이어 가는 세션 — 마지막 답: ${'가'.repeat(120)}…)`);
+  assert.equal(lastAnswerLine([{ type: 'text', text: '가'.repeat(120) }]), `(이어 가는 세션 — 마지막 답: ${'가'.repeat(120)})`);
+});
+
+test('iris chat --resume: 첫 줄 "마지막 답"이 답의 글로 찍힌다(JSON 아님)', async () => {
+  const h = setup();
+  try {
+    const sid = createFromDraft(h.db, startDraft(h.db, {})).id as string;
+    addMessage(h.db, sid, 'assistant', [{ type: 'text', text: '네' }]);
+    let t = typing(h.db, { resume: sid });
+    await t.exit();
+    assert.match(t.out(), /마지막 답: 네\)/);
+    assert.doesNotMatch(t.out(), /"type"|\[\{/);
+    addMessage(h.db, sid, 'assistant', [{ type: 'tool_use', id: 't1', name: 'read_file', input: {} }]);
+    t = typing(h.db, { resume: sid });
+    await t.exit();
+    assert.match(t.out(), /마지막 답에 글이 없습니다/);
+    assert.doesNotMatch(t.out(), /"type"|\[\{/);
+  } finally {
+    h.cleanup();
+  }
 });

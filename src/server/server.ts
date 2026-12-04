@@ -583,7 +583,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
           return send(res, 200, { ok: true });
         }
         if (!authorized(req)) return send(res, 401, { error: { code: 'unauthorized', message: '접근 토큰이 필요합니다.' } });
-        if (originRequired(req, path) && !req.headers.origin) return send(res, 403, { error: { code: 'origin_required', message: '대화를 만들거나 설정을 바꾸는 요청은 웹 화면에서만 받습니다(Origin 없음). 터미널에서는 iris chat의 /mode · /project · /profile · /continue를 쓰세요.' } });
+        if (originRequired(req, path) && !req.headers.origin) return send(res, 403, { error: { code: 'origin_required', message: '대화를 만들거나 설정을 바꾸는 요청은 웹 화면에서만 받습니다(Origin 없음). 터미널에서는 iris chat의 /mode · /model · /project · /profile · /continue를 쓰세요.' } });
         if (path === '/api/stream') return stream(req, res, url);
         const live = /^\/api\/sessions\/([^/]+)\/stream$/.exec(path);
         if (live && req.method === 'GET') return sessionStream(req, res, decodeURIComponent(live[1]!));

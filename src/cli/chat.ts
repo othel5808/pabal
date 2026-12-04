@@ -15,6 +15,7 @@ import { ensureShims } from '../engine/guard.ts';
 import { SessionRunner } from '../agent/runner.ts';
 import { MODE_LABEL } from '../agent/permissions.ts';
 import { compact, type ApprovalChoice } from '../agent/loop.ts';
+import { textOf, type Block } from '../agent/types.ts';
 import { routedCall } from '../agent/runner.ts';
 
 const tty = process.stdout.isTTY && !process.env.NO_COLOR;
@@ -35,6 +36,26 @@ export function approvalAnswer(tool: string, raw: string): ApprovalChoice {
   if (a === 'y' || a === 'yes' || a === 'ㅛ') return 'allow';
   if (a === 'a') return ONE_SHOT_APPROVALS.has(tool) ? 'allow' : 'allow_always';
   return 'deny';
+}
+
+/**
+ * 표준 입력(파이프)으로 받은 글의 첫 줄(앞 빈 줄 · 공백을 건너뜀)이 /명령이면 그 낱말, 아니면 null.
+ * 파이프 글은 메시지 하나로 그대로 보내므로, 첫 줄이 명령이면 Iris를 거치지 않고 실행기로 넘어가지 않게 부르는 쪽이 멈춘다.
+ * 첫 줄만 parseCommand에 넣는다 — 여러 줄 통째를 넣으면 다음 줄이 명령의 값으로 읽힌다.
+ */
+export function pipedCommand(text: string): string | null {
+  const first = text.trimStart().split(/\r?\n/, 1)[0] ?? '';
+  const cmd = parseCommand(first.trim(), LOCAL_COMMANDS);
+  if (cmd.type === 'text') return null;
+  return /^\/([a-z]+)/.exec(first)?.[1] ?? null;
+}
+
+/** iris chat --resume 첫 줄: 마지막 답의 글 블록만 한 줄로, 120자를 넘을 때만 잘라 "…"를 붙인다. */
+export function lastAnswerLine(content: Block[]): string {
+  const text = textOf(content).replace(/\s*\n\s*/g, ' ');
+  if (!text) return '(이어 가는 세션 — 마지막 답에 글이 없습니다)';
+  const chars = [...text];
+  return `(이어 가는 세션 — 마지막 답: ${chars.length > 120 ? `${chars.slice(0, 120).join('')}…` : text})`;
 }
 
 export interface ChatOptions {
@@ -185,6 +206,9 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   if (!rl) {
     const text = o.message ?? (await new Promise<string>((res) => { let b = ''; process.stdin.on('data', (d) => (b += d)); process.stdin.on('end', () => res(b)); }));
     if (!text.trim() && !pendingCount()) throw new IrisError('bad_args', '메시지가 비어 있습니다.');
+    // 파이프 글은 메시지 하나로 그대로 보낸다. 첫 줄이 /명령이면 실행기가 자기 명령으로 읽지 않게 보내지 않고 멈춘다(대화도 만들지 않는다).
+    const word = o.message === undefined ? pipedCommand(text) : null;
+    if (word !== null) throw new IrisError('bad_args', `표준 입력(파이프)으로 받은 글은 메시지 하나로 그대로 보냅니다. 첫 줄 "/${word.slice(0, 40)}"이 명령이라 보내지 않았습니다 — /명령은 터미널에서 iris chat을 열고 치거나 --project · --profile · --mode 옵션을 쓰세요.`);
     await send(text);
     closeMcp(db.home);
     console.error(dim(`세션 ${session!.id} — 이어 가려면: iris chat --resume ${session!.id}`));
@@ -200,7 +224,7 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   };
   runnerNote();
   const prior = session ? allMessages(db, session.id).filter((m) => m.active && m.role === 'assistant').at(-1) : undefined;
-  if (prior) say(dim(`(이어 가는 세션 — 마지막 답: ${JSON.stringify(prior.content).slice(0, 120)}…)`));
+  if (prior) say(dim(lastAnswerLine(prior.content as Block[])));
   // 입력이 닫히면(Ctrl+D) 기다리던 물음이 끝나지 않으므로 닫힘과 겨룬다.
   const closed = new Promise<null>((res) => rl.once('close', () => res(null)));
   for (;;) {
