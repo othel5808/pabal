@@ -4,13 +4,14 @@ import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
+import {Link} from '@astryxdesign/core/Link';
 import {NumberInput} from '@astryxdesign/core/NumberInput';
 import {HStack, VStack} from '@astryxdesign/core/Stack';
 import {Table, pixel, type TableColumn} from '@astryxdesign/core/Table';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, useData, type Row} from '../api';
-import {ACCOUNT_STATE, Block, FormDialog, Mono, Page, RUNNERS, fmtClock, Pick, narrowColumns, useNarrow} from '../ui';
+import {ACCOUNT_STATE, Block, COST_NOTE, FormDialog, Mono, Page, RUNNERS, fmtClock, fmtHM, fmtTokens, Pick, narrowColumns, useNarrow} from '../ui';
 
 const PURPOSE: Record<string, string> = {main: '대화', compact: '요약', reflect: '회고', search: '검색'};
 
@@ -108,6 +109,119 @@ function AccountDialog({account, isOpen, onClose, onSaved}: {account: Row | null
   );
 }
 
+/**
+ * 사용량 표의 "공급자가 알려 준 남은 한도" 칸에 값이 없을 때의 글(실행기별).
+ * 그 값은 native 공급자의 응답 머리글로만 쌓인다 — Claude 계정의 창 사용률은 바로 아래 표에 있다.
+ * 여기에 없는 실행기(codex · agy 등 CLI)는 NO_LIMITS_CLI.
+ */
+const NO_LIMITS: Record<string, string> = {
+  native: '알려 주지 않음',
+  claude: '응답 머리글로는 알려 주지 않음 — 5시간 · 7일 창은 아래 "계정별 작업 실행 사용량"의 창 사용률',
+};
+const NO_LIMITS_CLI = 'CLI가 남은 양을 알려 주지 않음 — 쓴 양만 앎';
+
+// 이 화면의 표에는 자세히 화면이 없으므로, 좁은 폭에서는 계정 칸 하나에 다른 칸의 내용을 머리글과 함께 줄로 붙인다(사용량 · 작업 실행 사용량 표).
+const usageLine = (label: string, value: ReactNode) => (
+  <VStack gap={0.5}>
+    <Text type="supporting" color="secondary">{label}</Text>
+    {value}
+  </VStack>
+);
+
+/** CLI가 실행 중에 알려 준 창 하나의 사용률(초기화 전인 관측만 온다). */
+function ObservedWindow({label, obs}: {label: string; obs: Row}) {
+  const pct = Math.round(obs.utilization * 100);
+  const tag = obs.status === 'allowed_warning' ? ' · 경고' : obs.status === 'rejected' ? ' · 한도' : '';
+  return (
+    <HStack gap={2} vAlign="center" wrap="wrap">
+      <Badge variant={obs.status === 'rejected' ? 'error' : obs.status === 'allowed_warning' ? 'warning' : 'neutral'} label={`${label} ${pct}%${tag}`} />
+      <Text type="supporting" color="secondary">{`CLI 관측 · ${fmtHM(obs.observed_at)}에 봄 · ${fmtHM(obs.resets_at)}에 초기화`}</Text>
+    </HStack>
+  );
+}
+
+/** 계정별 작업 실행 사용량(실행 기록 기준): 실행 수 · 환산 비용 · 토큰 넷 · 가장 많이 쓴 실행 3건, 창 크기를 적었으면 퍼센트. (시스템 화면에서 옮겨 옴) */
+function AccountRunUsage({isNarrow}: {isNarrow: boolean}) {
+  const [since, setSince] = useState<string | null>('5h');
+  const data = useData<Row>(`/api/accounts/run-usage?since=${since ?? '5h'}`);
+  const nameCell = (a: Row) => (
+    <VStack gap={0.5}>
+      <Text weight="semibold">{a.name}</Text>
+      <Text type="supporting" color="secondary">{`${a.runner} · 실행 ${a.runs}건`}</Text>
+    </VStack>
+  );
+  const costCell = (a: Row) => (
+    <VStack gap={0.5}>
+      <Text>{a.cost_usd != null ? `$${a.cost_usd.toFixed(2)}` : '알려 주지 않음'}</Text>
+      <Text type="supporting" color="secondary">{`(${COST_NOTE}${a.cost_usd != null && a.cost_unknown_runs ? `, ${a.cost_unknown_runs}건은 알려 주지 않음` : ''})`}</Text>
+    </VStack>
+  );
+  const windowCell = (a: Row) => (
+    <VStack gap={1}>
+      {a.limits?.five_hour ? (
+        <ObservedWindow label="5시간 창" obs={a.limits.five_hour} />
+      ) : a.window_pct != null ? (
+        <HStack gap={2} vAlign="center" wrap="wrap">
+          <Badge variant={a.window_pct >= 100 ? 'error' : a.window_pct >= 80 ? 'warning' : 'neutral'} label={`5시간 창 약 ${a.window_pct}%`} />
+          <Text type="supporting" color="secondary">{`어림값 — 최근 5시간 $${a.window_cost_usd.toFixed(2)} / 창 $${a.usage_window_usd}`}</Text>
+        </HStack>
+      ) : a.window_cost_unknown_runs ? (
+        <Text type="supporting" color="secondary">{`창의 퍼센트를 셈할 수 없음 — 환산 비용을 알려 주지 않은 실행 ${a.window_cost_unknown_runs}건(최근 5시간, 어림값)`}</Text>
+      ) : (
+        <Text type="supporting" color="secondary">창 크기를 설정하면 퍼센트를 보입니다</Text>
+      )}
+      {a.limits?.seven_day && <ObservedWindow label="7일 창" obs={a.limits.seven_day} />}
+    </VStack>
+  );
+  const tokensCell = (a: Row) => (a.tokens ? (
+    <VStack gap={0.5}>
+      <Text type="supporting">{`새 입력 ${fmtTokens(a.tokens.input)} · 캐시 쓰기 ${fmtTokens(a.tokens.cache_write)}`}</Text>
+      <Text type="supporting">{`캐시 읽기 ${fmtTokens(a.tokens.cache_read)} · 출력 ${fmtTokens(a.tokens.output)}`}</Text>
+    </VStack>
+  ) : <Text color="secondary">{a.runs ? '알려 주지 않음' : '-'}</Text>);
+  const topCell = (a: Row) => (a.top.length ? (
+    <VStack gap={0.5}>
+      {a.top.map((t: Row) => (
+        <Link key={t.run_id} href={`#/tasks/${t.task_id}`}>
+          {`${t.title} · ${t.steps ? `${t.steps}걸음` : '걸음 -'} · 캐시 읽기 ${t.cache_read != null ? fmtTokens(t.cache_read) : '-'}`}
+        </Link>
+      ))}
+    </VStack>
+  ) : <Text color="secondary">-</Text>);
+  const columns: TableColumn<Row>[] = [
+    {key: 'name', header: '계정', renderCell: nameCell},
+    {key: 'cost_usd', header: '환산 비용', renderCell: costCell},
+    {key: 'limits', header: '창 사용률', renderCell: windowCell},
+    {key: 'tokens', header: '토큰', renderCell: tokensCell},
+    {key: 'top', header: '가장 많이 쓴 실행', renderCell: topCell},
+  ];
+  return (
+    <Block
+      title="계정별 작업 실행 사용량"
+      hint="작업 실행이 남긴 환산 비용과 토큰(실행기가 알려 준 것만)을 계정별로 더합니다. 걸음은 도구 호출 수입니다. 창 사용률: Claude 계정은 CLI가 실행 중에 알려 준 값(CLI 관측 — 마지막 실행 때의 값)을 보입니다. 관측이 없거나 초기화가 지났으면 계정 편집에서 적은 5시간 창 크기로 셈한 어림값입니다(Codex · agy는 CLI가 알려 주지 않음)."
+      actions={<Pick label="기간" isLabelHidden size="sm" options={[{value: '5h', label: '최근 5시간'}, {value: '24h', label: '최근 24시간'}, {value: '7d', label: '최근 7일'}]} value={since} onChange={setSince} />}>
+      {data.error && <Banner status="error" title={data.error} />}
+      <Table
+        data={data.data?.accounts ?? []}
+        columns={narrowColumns(columns, isNarrow, {
+          name: {header: '계정 · 작업 실행 사용량', renderCell: a => (
+            <VStack gap={2}>
+              {nameCell(a)}
+              {usageLine('환산 비용', costCell(a))}
+              {usageLine('창 사용률', windowCell(a))}
+              {usageLine('토큰', tokensCell(a))}
+              {usageLine('가장 많이 쓴 실행', topCell(a))}
+            </VStack>
+          )},
+        })}
+        idKey="id"
+        verticalAlign="top"
+        emptyState={<EmptyState title="계정이 없습니다" isCompact />}
+      />
+    </Block>
+  );
+}
+
 export function AccountsPage() {
   const accounts = useData<Row[]>('/api/accounts');
   const [edit, setEdit] = useState<Row | 'new' | null>(null);
@@ -146,7 +260,7 @@ export function AccountsPage() {
         <Text>{[u.limits.requests_remaining != null ? `요청 ${u.limits.requests_remaining}/${u.limits.requests_limit ?? '?'}` : '', u.limits.tokens_remaining != null ? `토큰 ${tok(u.limits.tokens_remaining)}/${u.limits.tokens_limit != null ? tok(u.limits.tokens_limit) : '?'}` : ''].filter(Boolean).join(' · ')}</Text>
         <Text type="supporting" color="secondary">{`${u.limits.tokens_reset ? `리셋까지 ${u.limits.tokens_reset} · ` : ''}${fmtClock(u.limits.measured_at)} 기준`}</Text>
       </VStack>
-    ) : <Text color="secondary">알려 주지 않음</Text>;
+    ) : <Text color="secondary">{NO_LIMITS[u.runner] ?? NO_LIMITS_CLI}</Text>;
   const usageColumns: TableColumn<Row>[] = [
     {key: 'name', header: '계정', renderCell: u => <Text weight="semibold">{u.name}</Text>},
     {key: 'today', header: '오늘', renderCell: todayCell},
@@ -155,13 +269,6 @@ export function AccountsPage() {
     {key: 'budget_used', header: '하루 예산', width: pixel(170), renderCell: budgetCell},
     {key: 'limits', header: '공급자가 알려 준 남은 한도', renderCell: limitsCell},
   ];
-  // 사용량 표에는 자세히 화면이 없으므로, 좁은 폭에서는 계정 칸 하나에 다른 칸의 내용을 머리글과 함께 줄로 붙인다.
-  const usageLine = (label: string, value: ReactNode) => (
-    <VStack gap={0.5}>
-      <Text type="supporting" color="secondary">{label}</Text>
-      {value}
-    </VStack>
-  );
 
   const columns: TableColumn<Row>[] = [
     {
@@ -272,6 +379,7 @@ export function AccountsPage() {
           })}
           idKey="id" verticalAlign="top" emptyState={<EmptyState title="아직 사용 기록이 없습니다" isCompact />} />
       </Block>
+      <AccountRunUsage isNarrow={isNarrow} />
       {edit && (
         <AccountDialog
           key={edit === 'new' ? 'new' : edit.id}
