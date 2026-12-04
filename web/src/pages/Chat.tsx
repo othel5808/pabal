@@ -1475,8 +1475,11 @@ function AccountLine({account}: {account: SessionAccount | null}) {
         label="계정 · 한도 자세히"
         content={
           <VStack gap={0.5}>
+            <Text type="supporting" color="inherit" weight="semibold">
+              {v.full}
+            </Text>
             {v.detail.split('\n').map(line => (
-              <Text key={line} type="supporting">
+              <Text key={line} type="supporting" color="inherit">
                 {line}
               </Text>
             ))}

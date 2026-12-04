@@ -79,6 +79,17 @@ test('source profile이면 자세히에 "아직 부른 적 없음"', () => {
   assert.doesNotMatch(accountLineView(claude({ kind: 'not_observed' }), fmt).detail, /부른 적이 없어/);
 });
 
+test('full: 줄이 잘려도 툴팁에서 볼 수 있게 배지 · 줄 전체를 한 글로', () => {
+  const longName = 'claude-very-long-account-name-for-narrow-screen';
+  const p = accountLineView({ id: 'acc_n', name: longName, runner: 'native', source: 'last_call', last_call_at: NOW, state: { status: 'limited', release_at: NOW + H }, limits: { kind: 'provider', requests_remaining: 40, requests_limit: 50, tokens_remaining: 9000, tokens_limit: 10000, measured_at: NOW } }, fmt);
+  assert.equal(p.full, `한도 대기 · T${NOW + H} 이후 · ${longName} · 남은 요청 40/50 · 남은 토큰 9000/10000`);
+  const hidden = accountLineView(claude({ kind: 'observed', five_hour: five(0.1), seven_day: seven(1, 'rejected') }), fmt);
+  assert.equal(hidden.full, `7일 창 한도 · claude-a · 5시간 창 10% · T${NOW + 2 * H} 초기화`);
+  const plain = accountLineView(claude({ kind: 'unknown' }), fmt);
+  assert.equal(plain.full, 'claude-a · 쓴 양만 앎');
+  assert.equal(accountLineView(null, fmt).full, '계정 지정 없음 · CLI 기본 로그인');
+});
+
 test('계정 이름 말고 다른 계정 값은 글에 나오지 않는다', () => {
   const leaky = { ...claude({ kind: 'unknown' }), identity: 'someone@example.test', config_dir: '/tmp/example/claude-a', key_env: 'MADE_UP_KEY' } as SessionAccount;
   const v = accountLineView(leaky, fmt);

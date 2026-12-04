@@ -374,7 +374,10 @@ export interface AccountLineView {
   toneBadge: {label: string; variant: Variant} | null;
   /** 자세히(툴팁) — 줄마다 하나씩, 줄바꿈으로 나눔. */
   detail: string;
+  /** 배지 · 줄 전체를 한 글로(좁은 화면 · 긴 이름으로 줄이 잘려도 툴팁 첫 줄에서 다 보게). */
+  full: string;
 }
+const fullLine = (text: string, ...badges: ({label: string} | null)[]): string => [...badges.filter(b => b != null).map(b => b.label), text].join(' · ');
 const windowTone = (w: WindowObs | null | undefined): AccountTone => (w?.status === 'rejected' ? 'error' : w?.status === 'allowed_warning' ? 'warning' : 'normal');
 const pct = (w: WindowObs): number => Math.round(w.utilization * 100);
 const remain = (label: string, n: number | null, m: number | null): string | null => (n == null ? null : m == null ? `${label} ${n}` : `${label} ${n}/${m}`);
@@ -385,7 +388,10 @@ export const UNKNOWN_LIMIT_NOTE = '이 실행기는 남은 양을 알려 주지 
  * 시각 글은 fmt로 만든다(화면은 ui.tsx fmtHM을 넘긴다). account가 null이면 계정 지정 없이 CLI 기본 로그인으로 부른다는 뜻.
  */
 export function accountLineView(account: SessionAccount | null, fmt: (ms: number) => string): AccountLineView {
-  if (!account) return {text: '계정 지정 없음 · CLI 기본 로그인', badge: null, tone: 'normal', toneBadge: null, detail: '이 대화의 프로필에 계정이 없어 실행기가 기본 로그인으로 부릅니다.'};
+  if (!account) {
+    const text = '계정 지정 없음 · CLI 기본 로그인';
+    return {text, badge: null, tone: 'normal', toneBadge: null, detail: '이 대화의 프로필에 계정이 없어 실행기가 기본 로그인으로 부릅니다.', full: text};
+  }
   const name = account.name;
   const lim = account.limits;
   let text: string;
@@ -424,5 +430,5 @@ export function accountLineView(account: SessionAccount | null, fmt: (ms: number
   const badge = st && account.state ? {label: account.state.status === 'limited' && account.state.release_at ? `${st.label} · ${fmt(account.state.release_at)} 이후` : st.label, variant: st.variant} : null;
   if (account.source === 'profile') detail.push('아직 이 대화로 부른 적이 없어 프로필의 기본 계정을 보입니다.');
   const toneBadge = tone === 'normal' ? null : {label: toneFrom + ACCOUNT_TONE_BADGE[tone].label, variant: ACCOUNT_TONE_BADGE[tone].variant};
-  return {text, badge, tone, toneBadge, detail: detail.join('\n')};
+  return {text, badge, tone, toneBadge, detail: detail.join('\n'), full: fullLine(text, badge, toneBadge)};
 }
