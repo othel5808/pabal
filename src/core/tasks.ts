@@ -7,7 +7,7 @@ import { applyInboxEffect } from './effects.ts';
 import { viewInbox, workerChangeable, makesTask, rerunStage } from './inbox-view.ts';
 import { parseAfter, insertDeps, checkThenBriefs, briefTitle, withOrder, orderDetail, waiveCancelledDeps, resolveChainEmpty, type ThenBriefs } from './order.ts';
 import { checkRepoPath } from '../engine/rules.ts';
-import { reviewDecisionsInfo } from './decisions.ts';
+import { reviewDecisionsInfo, noteAuthor, operatorChunk, DECISION_HEAD, OPERATOR_HEAD } from './decisions.ts';
 import { flakyStats } from './flaky.ts';
 import { longRunNote } from './usage.ts';
 
@@ -239,12 +239,13 @@ export function taskDetail(db: Db, id: string): Row {
     })),
     evidence: db.all('SELECT * FROM evidence WHERE task_id = ? ORDER BY created_at', id),
     findings: db.all('SELECT * FROM findings WHERE task_id = ? ORDER BY round, created_at', id),
-    comments: db.all('SELECT * FROM comments WHERE task_id = ? ORDER BY created_at', id),
-    // 다음 작업 실행의 지시문에 실릴 사용자 것: 확인함에서 적은 결정(feedback 안) + 아직 전달되지 않은 추가 지시(코멘트).
+    comments: db.all('SELECT * FROM comments WHERE task_id = ? ORDER BY created_at', id).map(withNoteAuthor),
+    // 다음 작업 실행의 지시문에 실릴 것: 확인함에서 적은 사용자 결정 · 운영자 의견(feedback 안) + 아직 전달되지 않은 추가 지시(코멘트, 줄마다 글쓴이).
     next_run: {
       decisions: pendingDecisions(t.feedback),
+      operator_notes: pendingOperatorNotes(t.feedback),
       supervisor_notes: pendingSupervisorNotes(t.feedback),
-      comments: db.all('SELECT * FROM comments WHERE task_id = ? AND consumed_at IS NULL ORDER BY created_at', id),
+      comments: db.all('SELECT * FROM comments WHERE task_id = ? AND consumed_at IS NULL ORDER BY created_at', id).map(withNoteAuthor),
     },
     // 검토 지시문의 "사용자가 정한 것" 절: 마지막 검토에 실린 수(증거)와 다음 검토에 실릴 수.
     review_decisions: reviewDecisionsDetail(db, id),
@@ -254,6 +255,11 @@ export function taskDetail(db: Db, id: string): Row {
     events: db.all('SELECT * FROM events WHERE task_id = ? ORDER BY id', id).map((e) => ({ ...e, data: parseJson(e.data, {}) })),
     ...orderDetail(db, t),
   };
+}
+
+/** 코멘트 행에 글쓴이 종류(user | operator | other)를 붙인다(보여 주기용 — 저장하지 않는다). */
+function withNoteAuthor(c: Row): Row {
+  return { ...c, note_author: noteAuthor(c.author, c.body) };
 }
 
 function reviewDecisionsDetail(db: Db, id: string): Row {
@@ -293,7 +299,10 @@ export function retryTask(db: Db, taskId: string, note: string | undefined, acto
   db.tx(() => {
     db.run("UPDATE inbox SET status='resolved', resolution='retry', resolved_by=?, resolved_at=? WHERE task_id=? AND status='pending'", actor, now(), taskId);
     if (t.status === 'cancelled') restoreCancelledTaskLessons(db, taskId, actor);
-    transition(db, taskId, { status: 'queued', stage: 'work', reason: `다시 실행 (${actor})${note ? `: ${note}` : ''}`, actor, set: { attempt: 0, review_round: 0, feedback: note ?? t.feedback } });
+    // 운영자가 적은 메모는 운영자 머리를 붙여 넣는다(사용자 결정으로 읽히지 않게). 사용자 메모는 지금처럼 그대로.
+    const opNote = note && noteAuthor(actor, note) === 'operator' ? decisionText(note) : null;
+    const feedback = opNote ? `${OPERATOR_HEAD}${opNote}` : note ?? t.feedback;
+    transition(db, taskId, { status: 'queued', stage: 'work', reason: `다시 실행 (${actor})${note ? `: ${note}` : ''}`, actor, set: { attempt: 0, review_round: 0, feedback } });
   });
 }
 
@@ -354,8 +363,7 @@ const NOTE_RECORD_TASK = '메모는 기록에만 남습니다(작업 상태 사�
 /** 선택지 설명(effect) 끝에 붙는 메모의 행방. 작업 단계로 보내는 선택지만 메모를 작업자에게 넘긴다(resolveInbox). */
 const EFFECT_FORWARDED = '메모는 작업자에게 결정으로 전달됩니다.';
 const EFFECT_RECORD_ONLY = '메모는 기록에만 남습니다.';
-/** 작업 피드백에서 사용자 결정 한 덩어리의 머리. */
-export const DECISION_HEAD = '사용자 결정: ';
+export { DECISION_HEAD, OPERATOR_HEAD };
 
 /** 이 (종류, 선택지)가 작업자를 다시 돌려 메모를 지시로 넘기는지. 작업의 지금 단계(config_error의 "다시 시도")에 따라 다르다. */
 export function forwardsNote(kind: string, choice: string, taskStage?: string): boolean {
@@ -383,10 +391,16 @@ export function pendingSupervisorNotes(feedback: string | null | undefined): str
   return feedback.split('\n\n').filter((p) => SUPERVISOR_HEAD_RE.test(p));
 }
 
-/** 작업 피드백 가운데 사용자 결정들(다음 작업 실행에 실릴 것). */
+/** 작업 피드백 가운데 사용자 결정들(다음 작업 실행에 실릴 것). 예전 "사용자 결정: [운영자]…"는 운영자 것이라 빠진다. */
 export function pendingDecisions(feedback: string | null | undefined): string[] {
   if (!feedback) return [];
-  return feedback.split('\n\n').filter((p) => p.startsWith(DECISION_HEAD)).map((p) => p.slice(DECISION_HEAD.length));
+  return feedback.split('\n\n').filter((p) => p.startsWith(DECISION_HEAD) && operatorChunk(p) === null).map((p) => p.slice(DECISION_HEAD.length));
+}
+
+/** 작업 피드백 가운데 운영자 의견들(다음 작업 실행에 실릴 것, 머리를 뗀 본문). 예전 "사용자 결정: [운영자]…"도 여기다. */
+export function pendingOperatorNotes(feedback: string | null | undefined): string[] {
+  if (!feedback) return [];
+  return feedback.split('\n\n').map(operatorChunk).filter((x): x is string => x !== null);
 }
 const NOTE_UNUSED = '메모는 쓰이지 않습니다(처리 기록에만 남습니다).';
 
@@ -412,7 +426,7 @@ export const GUARD_TASK_NOTE = '만들어질 작업에 추가 지시로 붙습�
 
 export function inflateInbox(i: Row): Row {
   const options = parseJson<InboxOption[]>(i.options, []).map((o) => ({ ...optionNote(i.kind, o.id, Boolean(i.task_id)), ...o }));
-  return { ...i, options, payload: parseJson<Row | null>(i.payload, null), outcome: i.outcome ?? null, outcome_refs: parseJson<Row | null>(i.outcome_refs ?? null, null), advice: parseJson<Row | null>(i.advice ?? null, null) };
+  return { ...i, options, note_author: i.resolved_note ? noteAuthor(i.resolved_by, i.resolved_note) : null, payload: parseJson<Row | null>(i.payload, null), outcome: i.outcome ?? null, outcome_refs: parseJson<Row | null>(i.outcome_refs ?? null, null), advice: parseJson<Row | null>(i.advice ?? null, null) };
 }
 
 /** "방금 처리한 것": 이만큼 안에 처리했고 치우지 않은 것, 최대 RECENT_LIMIT개. */
@@ -562,7 +576,9 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     }
     // 감독이 스스로 적용한 것(actor supervisor:<프로필>)은 사용자 결정이 아니라 감독 결정 · 감독 메모로 남긴다.
     const bySupervisor = actor.startsWith('supervisor:');
-    const why = `${bySupervisor ? `감독 결정(${actor})` : '사용자 결정'}(${opt.label})${note ? `: ${note}` : ''}`;
+    // 운영자(operator:cli, 또는 예전처럼 "[운영자]"로 시작하는 메모)가 고른 것은 사용자 결정이 아니라 운영자 의견으로 남긴다.
+    const byOperator = noteAuthor(actor, note) === 'operator';
+    const why = `${bySupervisor ? `감독 결정(${actor})` : byOperator ? '운영자 의견' : '사용자 결정'}(${opt.label})${note ? `: ${note}` : ''}`;
     // 작업 단계로 보내는 선택지는 모두 여기서 메모를 "사용자 결정"으로 피드백 맨 앞에 붙인다(선택지마다 따로 붙이지 않는다 —
     // 새 선택지가 메모를 버리지 않게). 그 밖의 선택지에서 메모는 상태 사유 · 처리 기록에만 남는다.
     const decision = decisionText(note);
@@ -570,7 +586,7 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     const go = (stage: Stage, extra: Partial<Transition> = {}) => {
       let set = extra.set;
       if (stage === 'work' && decision) {
-        set = { ...set, feedback: withDecision(set && 'feedback' in set ? set.feedback : t.feedback, decision, bySupervisor ? supervisorHead(actor) : DECISION_HEAD) };
+        set = { ...set, feedback: withDecision(set && 'feedback' in set ? set.feedback : t.feedback, decision, bySupervisor ? supervisorHead(actor) : byOperator ? OPERATOR_HEAD : DECISION_HEAD) };
         forwarded = true;
       }
       transition(db, t.id, { status: 'queued', stage, reason: why, actor, ...extra, ...(set ? { set } : {}) });
@@ -633,7 +649,7 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     } else {
       throw new IrisError('bad_choice', `이 확인 요청(${item.kind})에서 처리할 수 없는 선택입니다: ${choice}`);
     }
-    if (decision) text += forwarded ? (bySupervisor ? ' · 감독 메모를 작업자에게 전달' : ' · 메모를 결정으로 전달') : ' · 메모는 기록에만';
+    if (decision) text += forwarded ? (bySupervisor ? ' · 감독 메모를 작업자에게 전달' : byOperator ? ' · 운영자 의견을 작업자에게 전달' : ' · 메모를 결정으로 전달') : ' · 메모는 기록에만';
     if (change) text += reassignWorker(db, t, change.profile, change.model, actor, inboxId);
     return done({ text, refs });
   });

@@ -376,15 +376,27 @@ function TaskNow({task}: {task: Row}) {
   );
 }
 
+/** 메모 · 추가 지시의 글쓴이(서버가 붙인 note_author: user | operator). 그 밖(감독 · 에이전트 등)이면 아무것도 보이지 않는다. */
+export function AuthorBadge({author}: {author?: string | null}) {
+  if (author === 'operator') return <Badge variant="warning" label="운영자" />;
+  if (author === 'user') return <Badge variant="info" label="사용자" />;
+  return null;
+}
+
 /** 처리된 요청: 고른 것 · 누가 · 메모, 그래서 일어난 일(결과 줄), 관련된 곳으로 가는 링크. 예전 요청은 결과 줄이 없을 수 있다. */
 export function Resolved({item}: {item: Row}) {
   const refs: Row = item.outcome_refs ?? {};
   return (
     <VStack gap={2}>
-      <Text type="supporting" color="secondary" wordBreak="break-word">
-        처리됨: {item.options.find((o: Row) => o.id === item.resolution)?.label ?? item.resolution} · {item.resolved_by}
-        {item.resolved_note ? ` · “${item.resolved_note}”` : ''}
-      </Text>
+      <HStack gap={2} vAlign="start" wrap="wrap">
+        {item.resolved_note && <AuthorBadge author={item.note_author} />}
+        <StackItem size="fill">
+          <Text type="supporting" color="secondary" wordBreak="break-word">
+            처리됨: {item.options.find((o: Row) => o.id === item.resolution)?.label ?? item.resolution} · {item.resolved_by}
+            {item.resolved_note ? ` · “${item.resolved_note}”` : ''}
+          </Text>
+        </StackItem>
+      </HStack>
       {item.outcome && (
         <Text display="block" wordBreak="break-word">
           {`결과: ${item.outcome}`}

@@ -23,7 +23,7 @@ import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, go, useData, type Row} from '../api';
 import {Block, COST_NOTE, FormDialog, Mono, Page, STAGE, STATUS, StatusBadge, Time, fmtClock, fmtTokens, short, Pick} from '../ui';
 import {CopyMenu, CopyableProse} from '../copy';
-import {InboxActions, Prose, Resolved} from './Inbox';
+import {AuthorBadge, InboxActions, Prose, Resolved} from './Inbox';
 
 const stripFake = (s: string) => (s ?? '').replace(/<fake>[\s\S]*?<\/fake>/g, '(fake 실행기 대본)').trim();
 
@@ -435,12 +435,24 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
         </Block>
       )}
 
-      {open && (task.next_run?.decisions?.length > 0 || task.next_run?.comments?.length > 0 || task.next_run?.supervisor_notes?.length > 0) && (
-        <Block title="다음 작업 실행에 실릴 사용자 결정 · 추가 지시" hint="확인함에서 적은 결정과 아직 전달되지 않은 추가 지시입니다. 다음 작업 실행의 지시문에 그대로 실립니다.">
+      {open && (task.next_run?.decisions?.length > 0 || task.next_run?.operator_notes?.length > 0 || task.next_run?.comments?.length > 0 || task.next_run?.supervisor_notes?.length > 0) && (
+        <Block
+          title={`다음 작업 실행에 실릴 사용자 결정 · ${(task.next_run.operator_notes ?? []).length > 0 || (task.next_run.comments as Row[]).some((c: Row) => c.note_author === 'operator') ? '운영자 의견 · ' : ''}추가 지시`}
+          hint="확인함에서 적은 결정 · 의견과 아직 전달되지 않은 추가 지시입니다. 다음 작업 실행의 지시문에 그대로 실립니다. 운영자(사람 대신 Iris를 부리는 AI)가 적은 것은 사용자 결정이 아니라 운영자 의견으로 실립니다.">
           <VStack gap={2}>
             {(task.next_run.decisions as string[]).map((d, i) => (
-              <HStack gap={2} key={`d${i}`} vAlign="start">
+              <HStack gap={2} key={`d${i}`} vAlign="start" wrap="wrap">
+                <AuthorBadge author="user" />
                 <Badge variant="info" label="사용자 결정" />
+                <StackItem size="fill">
+                  <Prose text={d} />
+                </StackItem>
+              </HStack>
+            ))}
+            {((task.next_run.operator_notes ?? []) as string[]).map((d, i) => (
+              <HStack gap={2} key={`o${i}`} vAlign="start" wrap="wrap">
+                <AuthorBadge author="operator" />
+                <Badge variant="neutral" label="운영자 의견 · 사용자 결정 아님" />
                 <StackItem size="fill">
                   <Prose text={d} />
                 </StackItem>
@@ -455,7 +467,8 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
               </HStack>
             ))}
             {(task.next_run.comments as Row[]).map((c: Row) => (
-              <HStack gap={2} key={c.id} vAlign="start">
+              <HStack gap={2} key={c.id} vAlign="start" wrap="wrap">
+                <AuthorBadge author={c.note_author} />
                 <Badge variant="neutral" label="추가 지시" />
                 <StackItem size="fill">
                   <Text>{c.body}</Text>
@@ -496,10 +509,15 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
       <Block title="추가 지시" hint={open ? '남기면 다음 작업 실행 때 작업자에게 전달됩니다.' : '끝난 작업에는 지시를 더할 수 없습니다. 새 작업을 만드세요.'}>
         <VStack gap={2}>
           {task.comments.map((c: Row) => (
-            <Text key={c.id} display="block">
-              <Text type="supporting" color="secondary">{`${fmtClock(c.created_at)} · ${c.author}${c.consumed_at ? ' · 전달됨' : ' · 전달 대기'} — `}</Text>
-              {c.body}
-            </Text>
+            <HStack gap={2} key={c.id} vAlign="start" wrap="wrap">
+              <AuthorBadge author={c.note_author} />
+              <StackItem size="fill">
+                <Text display="block" wordBreak="break-word">
+                  <Text type="supporting" color="secondary">{`${fmtClock(c.created_at)} · ${c.author}${c.consumed_at ? ' · 전달됨' : ' · 전달 대기'} — `}</Text>
+                  {c.body}
+                </Text>
+              </StackItem>
+            </HStack>
           ))}
           {error && <Banner status="error" title={error} />}
           {open && (

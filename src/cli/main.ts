@@ -10,6 +10,7 @@ import * as cfg from '../core/config.ts';
 import * as tk from '../core/tasks.ts';
 import { setTaskAfter } from '../core/order.ts';
 import { resolveAsAdvised, CLASS_KO } from '../core/supervise.ts';
+import { OPERATOR_ACTOR } from '../core/decisions.ts';
 import * as sch from '../core/schedules.ts';
 import { listEvents } from '../core/events.ts';
 import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
@@ -45,6 +46,22 @@ import { checkLogins, liveExitCode, projectPlace, startupLoginCheck, PROMPT_TEXT
 import { loginHint } from '../core/routing.ts';
 import { flakyStats, FLAKY_ALERT_OVER } from '../core/flaky.ts';
 const ACTOR = 'user:cli';
+
+/**
+ * 작업 · 검토 지시문에 실리는 글을 남기는 명령(task say · task retry --note · inbox resolve --note)의 글쓴이.
+ * --as <user|operator>, 없으면 IRIS_ACTOR, 그것도 없으면 user. operator면 operator:cli(운영자 — 사용자 결정으로 싣지 않는다).
+ * 신원 확인이 아니라 호출한 쪽이 준 이름표를 믿는다.
+ */
+function noteActor(a: Args): string {
+  const flag = a.flags.as;
+  if (flag !== undefined && typeof flag !== 'string') throw new IrisError('bad_args', '--as 에는 user 또는 operator를 주세요.');
+  const v = flag ?? (process.env.IRIS_ACTOR || 'user');
+  if (v === 'user') return ACTOR;
+  if (v === 'operator') return OPERATOR_ACTOR;
+  throw new IrisError('bad_args', flag !== undefined ? `--as 는 user 또는 operator여야 합니다(받은 값: ${v}).` : `IRIS_ACTOR 는 user 또는 operator여야 합니다(받은 값: ${v}).`);
+}
+const WHO: Record<string, string> = { user: '[사용자]', operator: '[운영자]' };
+const who = (k: string | null | undefined) => (k && WHO[k] ? WHO[k]! : '');
 
 interface Args {
   _: string[];
@@ -276,15 +293,17 @@ ${bold('작업')}
   iris task add --project <프로젝트> "<제목>" [--body <글>|@파일] [--profile <프로필>] [--kind change|report] [--key <멱등키>] [--model <m>] [--priority N] [--fixes-baseline] [--no-split]
   iris task list [--project <p>] [--status <s>] [--all]
   iris task show <id> | diff <id> | logs <id> [--run <run id>] [-f]
-  iris task say <id> "<추가 지시>" | cancel <id> [--reason <사유>] | retry <id> [--note <지시>]
+  iris task say <id> "<추가 지시>" [--as user|operator] | cancel <id> [--reason <사유>] | retry <id> [--note <지시>] [--as user|operator]
   iris task advice [--project <p>] [--all] | advice done|drop|open <권고 id> [--note <메모>]     반영된 작업의 리뷰 권고(다음 작업 지시에 참고로 실림)
 
 ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
   iris inbox [--all]
   iris inbox show <id>
-  iris inbox resolve <id> <선택> [--note <메모>] [--profile <프로필>] [--model <모델>|default]   작업이 다시 도는 선택지에서 작업자를 바꿔 맡기기
-  iris inbox resolve <id> --as-advised [--note <고친 메모>]   감독 의견대로: 권하는 선택지를 메모 초안(또는 고친 메모)과 함께 적용
+  iris inbox resolve <id> <선택> [--note <메모>] [--as user|operator] [--profile <프로필>] [--model <모델>|default]   작업이 다시 도는 선택지에서 작업자를 바꿔 맡기기
+  iris inbox resolve <id> --as-advised [--note <고친 메모>] [--as user|operator]   감독 의견대로: 권하는 선택지를 메모 초안(또는 고친 메모)과 함께 적용
   iris inbox dismiss <id>       "방금 처리한 것"에서 치우기(처리됨 목록에는 남음)
+  --as operator (또는 환경 변수 IRIS_ACTOR=operator): 사람 대신 Iris를 부리는 AI(운영자)가 남기는 글. 작업자 · 검토자에게 "사용자 결정"이 아니라 "운영자 의견"으로 실림.
+    task say · task retry --note · inbox resolve --note에만 쓰임. 신원 확인이 아니라 붙이는 이름표다(주지 않으면 사용자로 기록).
 
 ${bold('그 밖')}
   iris lesson list [--all] | show <id> | approve <id> | retire <id> | restore <id> | rm <id>
@@ -488,12 +507,15 @@ function showTask(d: Row): void {
     console.log(`\n${dim('── 최근 7일 흔들린 시험 (이 프로젝트 · 다시 돌려 통과한 검증)')}`);
     for (const f of flaky.slice(0, 10)) console.log(`  ${f.count}번  ${f.name}${f.this_task ? dim(' · 이 작업에서도') : ''}`);
   }
-  const next = d.next_run as { decisions: string[]; supervisor_notes?: string[]; comments: Row[] };
-  if (d.status !== 'done' && d.status !== 'cancelled' && (next.decisions.length || next.comments.length || next.supervisor_notes?.length)) {
-    console.log(`\n${dim('── 다음 작업 실행에 실릴 사용자 결정 · 추가 지시')}`);
-    for (const x of next.decisions) console.log(`  사용자 결정: ${x.replace(/\n/g, '\n    ')}`);
+  const next = d.next_run as { decisions: string[]; operator_notes?: string[]; supervisor_notes?: string[]; comments: Row[] };
+  const ops = next.operator_notes ?? [];
+  if (d.status !== 'done' && d.status !== 'cancelled' && (next.decisions.length || ops.length || next.comments.length || next.supervisor_notes?.length)) {
+    const anyOp = ops.length > 0 || next.comments.some((cm) => cm.note_author === 'operator');
+    console.log(`\n${dim(`── 다음 작업 실행에 실릴 사용자 결정 · ${anyOp ? '운영자 의견 · ' : ''}추가 지시`)}`);
+    for (const x of next.decisions) console.log(`  [사용자] 사용자 결정: ${x.replace(/\n/g, '\n    ')}`);
+    for (const x of ops) console.log(`  [운영자] ${tk.OPERATOR_HEAD}${x.replace(/\n/g, '\n    ')}`);
     for (const x of next.supervisor_notes ?? []) console.log(`  ${x.replace(/\n/g, '\n    ')}`);
-    for (const cm of next.comments) console.log(`  추가 지시: ${cm.body.replace(/\n/g, '\n    ')}  ${dim(`(${fmtTime(cm.created_at).slice(5)} · ${cm.author})`)}`);
+    for (const cm of next.comments) console.log(`  ${who(cm.note_author) ? `${who(cm.note_author)} ` : ''}추가 지시: ${cm.body.replace(/\n/g, '\n    ')}  ${dim(`(${fmtTime(cm.created_at).slice(5)} · ${cm.author})`)}`);
   }
   if (d.runs.length) {
     console.log(`\n${dim('── 실행 기록')}`);
@@ -652,7 +674,7 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
   }
   if (sub === 'say') {
     if (!extra) throw new IrisError('bad_args', '지시 내용을 주세요: iris task say <id> "<내용>"');
-    const cm = tk.addComment(db, ref, extra, ACTOR);
+    const cm = tk.addComment(db, ref, extra, noteActor(a));
     return out(a, cm, () => console.log('지시를 남겼습니다. 다음 작업 실행 때 작업자에게 전달됩니다.'));
   }
   if (sub === 'cancel') {
@@ -667,7 +689,7 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
     return out(a, d, () => console.log(d.after.length ? `앞 작업: ${d.after.map((x: Row) => `${x.id}${x.chain ? '+' : ''}`).join(', ')}` : '앞 작업을 지웠습니다.'));
   }
   if (sub === 'retry') {
-    tk.retryTask(db, ref, str(a, 'note'), ACTOR);
+    tk.retryTask(db, ref, str(a, 'note'), noteActor(a));
     return out(a, tk.getTask(db, ref), () => console.log('작업을 다시 큐에 넣었습니다.'));
   }
   throw new IrisError('bad_args', `모르는 명령: task ${sub}`);
@@ -709,7 +731,7 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
       }
       if (i.status === 'pending') console.log(dim(`\n처리: iris inbox resolve ${i.id} <선택> [--note 메모] [--profile <프로필>] [--model <모델>]${i.advice?.status === 'ok' && i.advice.recommend ? `\n의견대로: iris inbox resolve ${i.id} --as-advised [--note <고친 메모>]` : ''}`));
       else {
-        if (i.resolved_note) console.log(`\n메모: ${i.resolved_note}`);
+        if (i.resolved_note) console.log(`\n메모${who(i.note_author) ? ` ${who(i.note_author)}` : ''}: ${i.resolved_note}`);
         if (i.outcome) console.log(`${i.resolved_note ? '' : '\n'}결과: ${i.outcome}`);
       }
       if (i.task_now) console.log(`작업 지금: ${taskNowLine(i.task_now)}`);
@@ -717,7 +739,7 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
   }
   if (sub === 'resolve' && a.flags['as-advised']) {
     if (choice) throw new IrisError('bad_args', '--as-advised에는 선택을 함께 주지 않습니다(감독이 권한 선택지를 씁니다).');
-    const i = resolveAsAdvised(db, ref, ACTOR, str(a, 'note'));
+    const i = resolveAsAdvised(db, ref, noteActor(a), str(a, 'note'));
     return out(a, i, () => {
       console.log(`의견대로 처리했습니다: ${i.title} → ${i.resolution}`);
       if (i.outcome) console.log(`결과: ${i.outcome}`);
@@ -728,7 +750,7 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
     if (!choice) throw new IrisError('bad_args', '선택을 주세요: iris inbox resolve <id> <선택>  (감독 의견대로면 --as-advised)');
     // --profile · --model: 작업자를 바꿔 다시 맡기기(작업이 다시 도는 선택지에서만). --model default면 프로필 기본 모델.
     const model = str(a, 'model');
-    const i = tk.resolveInbox(db, ref, choice, str(a, 'note'), ACTOR, { profile: str(a, 'profile'), model: model === undefined ? undefined : model === 'default' ? null : model });
+    const i = tk.resolveInbox(db, ref, choice, str(a, 'note'), noteActor(a), { profile: str(a, 'profile'), model: model === undefined ? undefined : model === 'default' ? null : model });
     // 에이전트의 일정 쓰기를 승인했으면 이 프로세스에서 바로 실행한다(서버가 꺼져 있어도 된다. 같은 요청은 한 번만 실행된다).
     if (i.kind === 'calendar_write' && choice === 'approve') {
       await runApprovedCalendarWrites(db);
