@@ -9,6 +9,7 @@ import { createTask, getTask, taskDetail, listInbox, resolveInbox } from '../src
 import { updateProject, addProfile } from '../src/core/config.ts';
 import { listEvents } from '../src/core/events.ts';
 import type { Row } from '../src/core/db.ts';
+import { splitOutcome } from '../src/core/order.ts';
 
 function fk(script: Row): string {
   return `<fake>${JSON.stringify(script).replace(/<\//g, '<\\/')}</fake>`;
@@ -145,13 +146,24 @@ test('split auto: 지시서가 보호 경로에 걸리면 먼저 확인함으로
   }
 });
 
-test('사람이 건 --then-briefs 작업은 지시서만 바꿔도 검증 명령을 돈다', async () => {
+test('사람이 건 --then-briefs 작업은 이 작업 id의 docs/tasks/split/<id>-*.md만 바꿔도 검증 명령을 돈다(자동 나누기만 건너뛴다)', async () => {
   const { w } = splitWorld();
   try {
-    const t = createTask(w.db, { project: 'demo', title: '계획', then_briefs: 'docs/plan/*.md', body: fk({ work: [{ write: { 'docs/plan/01-a.md': `# 계획 a\n` } }], review: [{ verdict: 'pass' }] }) }, 'test').task;
+    const t = createTask(w.db, { project: 'demo', title: '계획', then_briefs: 'docs/tasks/split/*.md' }, 'test').task;
+    assert.ok(t.then_briefs && !t.then_briefs.auto, '사람이 건 것이라 auto가 없다');
+    const path = `docs/tasks/split/${t.id}-01-a.md`;
+    setScript(w, t.id, { work: [{ write: { [path]: `# 계획 a\n${fk({ work: [{ write: { 'a.txt': 'a' } }] })}\n` } }], review: [{ verdict: 'pass' }] });
     await w.engine.drain();
-    assert.ok(verifyEvidence(w, t.id).length > 0);
+    const done = getTask(w.db, t.id);
+    assert.equal(done.status, 'done');
+    // 바뀐 파일이 splitOutcome으로는 'split'이다 — 건너뛰지 않는 까닭은 auto가 없어서뿐이다.
+    assert.equal(splitOutcome(t.id, [path]), 'split');
+    const changed = w.db.all("SELECT * FROM evidence WHERE task_id = ? AND kind = 'verify'", t.id);
+    assert.ok(changed.length > 0, '검증 명령이 돌았다');
+    assert.ok(changed.every((e: Row) => e.revision === done.head_sha));
+    assert.ok(eventsOf(w, t.id, 'verify.result').length > 0);
     assert.equal(eventsOf(w, t.id, 'verify.skipped').length, 0);
+    assert.equal(skipEvidence(w, t.id).length, 0);
   } finally {
     w.cleanup();
   }
