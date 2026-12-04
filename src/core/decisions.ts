@@ -103,16 +103,20 @@ export const RELAYED_NOTE_TASK_HEAD = '## 사용자 추가 지시 (에이전트�
  */
 export function noteSectionForNewTask(note: string | null | undefined, actor: string, relayed?: string | null): string {
   const t = String(note ?? '').trim();
-  const r = String(relayed ?? '').trim();
+  const r = typeof relayed === 'string' && relayed.trim() ? relayed : null;
   return [
-    r ? `${RELAYED_NOTE_TASK_HEAD}\n${quoted(r)}` : '',
+    r !== null ? `${RELAYED_NOTE_TASK_HEAD}\n${quoted(r)}` : '',
     t ? (noteAuthor(actor, t) === 'agent' ? `${AGENT_NOTE_WORK_HEAD}\n${t}` : `## 사용자 추가 지시\n${t}`) : '',
   ].filter(Boolean).join('\n\n');
 }
 
-/** 옮긴 사용자 말을 따옴표로 감싸 인용한다(줄바꿈은 그대로 — 피드백 덩어리 안에서는 빈 줄만 한 줄로 줄인다). */
+/**
+ * 옮긴 사용자 말을 따옴표로 감싸 인용한다 — JSON 문자열 글(JSON.stringify). 줄바꿈 · 빈 줄 · 연속 공백 · 앞뒤 공백을
+ * 그대로 두되(줄바꿈은 \n, 따옴표는 \" 로 적힌다) 한 줄이 되어, 빈 줄로 나뉘는 피드백 덩어리를 깨지 않는다.
+ * JSON.parse로 원문을 그대로 되찾는다. 줄바꿈 · 따옴표 · 역빗금이 없는 글은 "원문" 꼴 그대로다.
+ */
 export function quoted(words: string): string {
-  return `"${words.trim().replace(/\n[ \t]*(?:\n[ \t]*)+/g, '\n')}"`;
+  return JSON.stringify(words);
 }
 
 /** 작업 피드백에서 사용자 결정 한 덩어리의 머리. */
@@ -120,7 +124,7 @@ export const DECISION_HEAD = '사용자 결정: ';
 /** 작업 피드백에서 에이전트가 확인함 · 다시 실행에서 적은 메모 한 덩어리의 머리. 머리만 읽어도 사용자 결정이 아님을 알게 한다. */
 export const AGENT_NOTE_HEAD = '에이전트 의견(사용자 결정 아님): ';
 /**
- * 작업 피드백에서 에이전트가 옮긴 사용자 말(inbox.relayed_words) 한 덩어리의 머리. 뒤에 원문을 따옴표로 싣는다.
+ * 작업 피드백에서 에이전트가 옮긴 사용자 말(inbox.relayed_words) 한 덩어리의 머리. 뒤에 원문을 quoted()(JSON 문자열 글)로 싣는다.
  * 사용자 결정으로 센다(pendingDecisions) — 돌려줄 때 이 머리를 남겨 "에이전트가 옮김"이 보이게 한다.
  */
 export const RELAYED_DECISION_HEAD = '사용자 결정(에이전트가 옮김): ';
@@ -167,7 +171,7 @@ function notesBy(db: Db, taskId: string, who: 'user' | 'agent'): { at: number; t
     const label = parseJson<Row[]>(i.options, []).find((o) => o.id === i.resolution)?.label ?? i.resolution;
     // 에이전트가 옮긴 사용자 말은 사용자 쪽에 원문과 함께. 같은 처리의 에이전트 메모는 아래에서 지금처럼 따로 간다.
     if (who === 'user' && typeof i.relayed_words === 'string' && i.relayed_words.trim()) {
-      out.push({ at: i.resolved_at, text: `[${fmtTime(i.resolved_at)} · 확인함 · 에이전트가 옮긴 사용자 말] "${oneLine(i.title)}" → ${label}: 사용자 말 "${oneLine(i.relayed_words)}"` });
+      out.push({ at: i.resolved_at, text: `[${fmtTime(i.resolved_at)} · 확인함 · 에이전트가 옮긴 사용자 말] "${oneLine(i.title)}" → ${label}: 사용자 말 ${quoted(i.relayed_words)}` });
     }
     if (i.resolved_note == null || noteAuthor(i.resolved_by, i.resolved_note) !== who || !String(i.resolved_note).trim()) continue;
     out.push({ at: i.resolved_at, text: `[${fmtTime(i.resolved_at)} · 확인함 · ${whereOf(i.resolved_by)}] "${oneLine(i.title)}" → ${label}: ${oneLine(i.resolved_note)}` });

@@ -475,3 +475,29 @@ test('새 작업 본문: 작업 제안 승인을 옮긴 말로 처리하면 "사
     w.cleanup();
   }
 });
+
+test('옮긴 사용자 말: 여러 줄 · 빈 줄 · 연속 공백 · 앞뒤 공백 · 따옴표가 있어도 검토 지시문 · 작업 피드백 · next_run · 새 작업 본문에 손실 없이 실린다', () => {
+  const w = world();
+  try {
+    const words = '  첫 줄   두 칸 띄움\n\n\n  둘째 문단\t탭 "따옴표" \\ 끝  \n';
+    const lit = JSON.stringify(words);
+    const { task, item } = limited(w, '여러 줄');
+    resolveInbox(w.db, item.id, 'another_round', '메모 한 줄', 'ext-agent:cli', { relayed_words: words });
+    const s = reviewSections(w, task.id);
+    assert.ok(s.user.includes(`사용자 말 ${lit}`), s.user);
+    const t = getTask(w.db, task.id);
+    const chunks = String(t.feedback).split('\n\n');
+    const relayChunk = chunks.find((c) => c.startsWith(RELAYED_DECISION_HEAD));
+    assert.equal(relayChunk, `${RELAYED_DECISION_HEAD}${lit}`, t.feedback);
+    assert.equal(JSON.parse(relayChunk!.slice(RELAYED_DECISION_HEAD.length)), words);
+    assert.ok(chunks.includes(`${AGENT_NOTE_HEAD}메모 한 줄`), t.feedback);
+    const d = taskDetail(w.db, task.id);
+    assert.deepEqual(d.next_run.decisions, [`${RELAYED_DECISION_HEAD}${lit}`]);
+    assert.deepEqual(d.next_run.agent_notes, ['메모 한 줄']);
+    const mk = (title: string) => addInbox(w.db, { kind: 'task_proposal', project_id: w.project.id, title, payload: { project_id: w.project.id, title, body: '제안 본문' }, options: [{ id: 'approve', label: 'x', effect: 'x' }] }, 't')!;
+    const nt = getTask(w.db, resolveInbox(w.db, mk('여러 줄 제안'), 'approve', undefined, 'ext-agent:cli', { relayed_words: words }).outcome_refs.task_id);
+    assert.ok(nt.body.includes(`${RELAY_USER_SECTION}\n${lit}`), nt.body);
+  } finally {
+    w.cleanup();
+  }
+});
