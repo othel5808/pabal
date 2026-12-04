@@ -1,6 +1,6 @@
 # Iris 인수인계 문서
 
-> 기준 커밋 `7f2bce2` (커밋 시각 2026-12-04 12:20 +0900, 브랜치 `iris/t_nhbn93vg` ← 기준 `planner-next`) · 쓴 날 2026-12-04 · 14절은 2026-12-03에 더함 · 머리 줄 · 1절 · 4절 · 8절은 `5d856d0` 기준으로, 5절 · 11절은 이 기준으로 갱신함
+> 기준 커밋 `afcc3f3` (커밋 시각 2026-12-04 12:34 +0900, 브랜치 `iris/t_nhbn93vg` ← 기준 `planner-next`) · 쓴 날 2026-12-04 · 14절은 2026-12-03에 더함 · 머리 줄 · 1절 · 4절 · 8절은 `5d856d0` 기준으로, 5절 · 11절은 이 기준으로 갱신함
 > 코드에서 확인한 것만 적음 · 운영 사실은 운영자가 알려 준 것(그 부분은 "운영자가 알려 줌"으로 표시).
 
 이 문서는 Iris를 처음 넘겨받는 사람(또는 에이전트)이 "무엇이 어디에 있고, 어떻게 돌리고, 어디를 고치면 되는지"를 찾아가게 만든 지도다. 문장마다 근거 파일(필요하면 함수)을 괄호로 단다. 경로는 저장소 뿌리 기준이다. 코드로 확인하지 못한 것은 "확인 못 함"이라고 적었다.
@@ -461,7 +461,7 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 **상태**(`src/core/tasks.ts` `STATUSES`): `queued`(대기열) · `running`(엔진이 잡음) · `waiting`(계정 한도 · 인증으로 자동 재개 대기 — 시도 횟수를 쓰지 않음) · `needs_user`(확인함 답 대기, 만료 없음) · `done`(반영됨) · `cancelled`.
 **단계**(`STAGES`): `work` → `verify` → `review`(검토자가 있을 때) → `merge`. 단계가 체크포인트라 엔진이 꺼졌다 켜져도 같은 단계부터 다시 한다(`Engine.recover`).
 
-1. **추가** — `iris task add` / `POST /api/tasks` / 확인함의 작업 제안 승인 → `createTask`(`src/core/tasks.ts`). 프로젝트 · 담당 프로필(없으면 프로젝트 기본) 확인, 검토자와 같은 프로필이면 거부, 같은 제목 · 본문의 열린 작업이나 같은 `--key`가 있으면 새로 만들지 않음. `queued/work`로 들어간다. 예약 실행도 이 함수로 넣는다(`fireDueSchedules`). 앞 작업(`--after`)과 지시서 파일(`--brief`)을 걸 수 있고, 프로젝트 `split`이 `auto`면 나누기 표시를 붙인다(아래 "큰 작업 나누기" · "작업 순서").
+1. **추가** — `iris task add` / `POST /api/tasks` / 확인함의 작업 제안 승인 → `createTask`(`src/core/tasks.ts`). 프로젝트 · 담당 프로필(없으면 프로젝트 기본) 확인, 검토자와 같은 프로필이면 거부, 같은 제목 · 본문의 열린 작업이나 같은 `--key`가 있으면 새로 만들지 않음. 제목에 줄바꿈(`\n` · `\r` · U+2028 · U+2029, 앞뒤에만 붙은 것도)이 있으면 `bad_task`로 거절하고(`assertOneLineTitle`), 예약 실행은 저장할 때 같은 검사로 `bad_schedule`. 대화 에이전트가 제안한 작업 · 일정은 확인함 승인 때 공백을 한 칸으로 줄여 만든다(`oneLineTitle`, `src/core/effects.ts`, 커밋 `56d198b` · `afcc3f3`). `queued/work`로 들어간다. 예약 실행도 이 함수로 넣는다(`fireDueSchedules`). 앞 작업(`--after`)과 지시서 파일(`--brief`)을 걸 수 있고, 프로젝트 `split`이 `auto`면 나누기 표시를 붙인다(아래 "큰 작업 나누기" · "작업 순서").
 2. **잡기** — `Engine.tick`(1초마다, `iris serve`가 띄움)이 설정 `max_parallel`(기본 3)만큼 `queued`를 우선순위 · 생성 순으로 잡아 `running`으로 바꾼다(`claim`, CAS). 엔진은 데이터 홈마다 하나(`meta.engine_lock` + 하트비트). 잡기 전에 앞 작업이 안 끝난 작업(`readyToStart` → `orderState`)과 같은 저장소 검증 자리를 기다리는 작업(`verifyWait`)은 건너뛴다. 틱 순서: 작업 폴더 치우기 → 계정 풀기 → 기다리던 작업 풀기 → 예약 실행 → 나눈 지시서 이어 올리기(`spawnChains`) → 멈춤 감독(`superviseTick` · `staleTick`) → 잡기 → 대화 턴(`engine.ts` `tick`).
 3. **작업 폴더** — git 프로젝트면 `worktrees/<작업 ID>`에 브랜치 `iris/<작업 ID>`를 기준 브랜치에서 만든다(`workspace`, `g.ensureWorktree`). git이 아닌 프로젝트는 그 폴더에서 바로 돈다.
 4. **작업자 실행**(`stageWork`) — 지시문(`src/engine/prompt.ts` `buildWorkPrompt`)의 차례: 프로필 지침 → 제목 · 본문 → 나누기 절(`splitSection`, 첫 작업 실행에만) 또는 지시서만 고치라는 절(`splitReworkSection`, 다시 돌 때 바뀐 것이 지시서뿐이면) → 공통 지시문(`common_brief`) → 작업 규칙 → 작업 기준 문서(`rules_file`)의 작업자 몫 → 교훈(바깥 CLI 작업자만) → 앞 작업 리뷰 권고(최대 5개, `ADVISORY_LIMIT`) → 피드백 → 사용자 추가 지시 → 에이전트 의견(5.3). 계정을 고르고(`pickAccount`, 막혔으면 대체 계정 또는 `waiting`) `runs`에 적고 실행기를 부른다(`runAgent`). 환경은 `workerEnv`(6절). 실행마다 환경 변수 `IRIS_RUN_MARK`(값은 실행 ID)를 주고, 실행이 끝나면 그 표식을 지닌 남은 프로세스를 끈다(아래 "남은 프로세스"). 실행 중 1초마다 걸음(도구 호출) 수 · 활동을 `runs`에 적고, 끝나면 토큰(`tokens_in` · `tokens_cache_write` · `tokens_cache_read` · `tokens_out`, 실행기가 알려 줄 때만)을 적는다. 걸음이 150(`src/core/usage.ts` `LONG_RUN_STEPS`)을 넘으면 이벤트 `run.long`을 남긴다 — 알림일 뿐 실행을 멈추지 않는다(`Engine.noteLongRun`, 커밋 `2e7497b`). 끝나면 시스템이 모든 변경을 커밋(`g.commitAll`)하고 `queued/verify`. 실패면 `failAttempt`: 상한(`max_attempts`, 기본 3) 안이면 피드백을 붙여 다시 `work`, 넘으면 확인함 `attempts_exhausted`. 한도 · 인증 실패는 계정 상태로 올리고 다시 고른다(`accountFailure`).
@@ -961,7 +961,7 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 <a id="known-issues"></a>
 ## 11. 알려진 문제와 남은 일
 
-`docs/planner-review.md` "드러난 문제"와 `docs/planner-plan.md` 단계 표, 그리고 `878d923` 뒤의 지시서 · 커밋 · README "알려진 한계"에서, 기준 커밋 `7f2bce2`의 코드로 보아 지금도 유효한 것만 남겼다. 인수인계 페이지(`docs/handoff/index.html`)의 '문제와 개선' 탭에 자세히 적힌 것은 한 줄로 줄이고 그 탭의 번호(고N · 남N)로 가리킨다.
+`docs/planner-review.md` "드러난 문제"와 `docs/planner-plan.md` 단계 표, 그리고 `878d923` 뒤의 지시서 · 커밋 · README "알려진 한계"에서, 기준 커밋 `afcc3f3`의 코드로 보아 지금도 유효한 것만 남겼다. 인수인계 페이지(`docs/handoff/index.html`)의 '문제와 개선' 탭에 자세히 적힌 것은 한 줄로 줄이고 그 탭의 번호(고N · 남N)로 가리킨다.
 
 ### 아직 유효
 
