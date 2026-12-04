@@ -323,7 +323,7 @@ test('확인함에서 새 작업을 올리는 선택지(작업 제안 · 흔들�
   }
 });
 
-test('Iris 안의 에이전트(agent:<프로필>)가 쓴 코멘트는 "에이전트 의견" · "사용자 추가 지시" · "사용자가 정한 것" 어디에도 실리지 않는다', () => {
+test('Iris 안의 에이전트(agent:<프로필>)가 쓴 코멘트는 "에이전트 의견" 절과 검토 지시문의 "사용자가 정한 것"에 실리지 않고, 작업 지시문에서 실리는 자리는 이 작업 전과 같다', () => {
   const w = world();
   try {
     const { task } = createTask(w.db, { project: 'demo', title: 'inner agent', body: '본문' }, 'test');
@@ -338,6 +338,8 @@ test('Iris 안의 에이전트(agent:<프로필>)가 쓴 코멘트는 "에이전
     // 작업 지시문에서 그 밖(other) 글쓴이 코멘트를 어디에 싣는지는 이 작업 전 그대로 둔다(동작 불변).
     assert.ok(!wp.includes(OP_SECTION), '안쪽 에이전트 글로 에이전트 의견 절이 생기지 않는다');
     assert.ok(!comments.some((c: Row) => noteAuthor(c.author, c.body) !== 'other'));
+    // 이 작업 전(커밋 29a796c)과 같은 자리: 에이전트 메모가 아닌 글쓴이의 코멘트는 "사용자 추가 지시"에 그대로 실린다.
+    assert.ok(wp.includes('## 사용자 추가 지시\n- 안쪽 에이전트 글\n- [에이전트] 안쪽 에이전트 머리표 글'), '작업 지시문에서 실리는 자리는 이 작업 전과 같다');
     const rp = buildReviewPrompt({ task: getTask(w.db, task.id), project: getProject(w.db, w.project.id)!, reviewer: w.worker, diff: '', stat: '', open: [], round: 1, evidence: [],
       decisions: decisionsSection(userDecisions(w.db, task.id)).text, agentNotes: agentNoteSection(agentNoteDecisions(w.db, task.id)).text });
     assert.ok(!rp.includes('## 사용자가 정한 것'));
