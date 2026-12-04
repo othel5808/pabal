@@ -9,7 +9,7 @@ import type { Row } from '../src/core/db.ts';
 import type { Db } from '../src/core/db.ts';
 import { addAccount, addProfile } from '../src/core/config.ts';
 import { createApp } from '../src/server/server.ts';
-import { NO_PROFILE_TEXT, closeFinishedDraftPane, createBody, draftPaneOpener, createFailure, draftInput, draftView, newDraft, retryTarget, type DraftDefaults } from '../web/src/chatDraft.ts';
+import { NO_PROFILE_TEXT, changeDraft, closeFinishedDraftPane, createBody, draftPaneOpener, createFailure, draftInput, draftView, newDraft, retryTarget, settleDraft, type DraftDefaults } from '../web/src/chatDraft.ts';
 
 const projects = [
   { id: 'prj_a', name: '가게', path: '/tmp/example/shop' },
@@ -187,21 +187,58 @@ test('초안 /model: 들고 있는 값만 바꾸고, /profile이면 버리고, �
   assert.match((draftInput('/help', newDraft(), ctx) as { message: string }).message, /\/model <이름 \| ->/);
 });
 
-test('초안 /model 뒤 설정 줄 선택기로 프로필만 바꿔도(화면은 {...draft, profile}) 고른 모델이 새 프로필로 넘어가지 않는다', () => {
-  // 화면(pages/Chat.tsx)의 프로필 선택기는 model을 건드리지 않고 profile만 바꾼다 — 그대로 흉내 낸다.
+test('초안 /model 뒤 실제로 쓰일 프로필이 바뀌면(선택기 · 프로젝트의 기본 프로필) 고른 모델을 버리고, 되돌아와도 되살리지 않는다', () => {
   const chosen = (draftInput('/model gpt-y', newDraft(), ctx) as { draft: ReturnType<typeof newDraft> }).draft;
-  const picked = { ...chosen, profile: 'pf_c' };
+  assert.deepEqual(createBody(chosen), { model: 'gpt-y' });
+  // 설정 줄의 프로필 선택기(화면은 changeDraft를 거친다)로 다른 프로필 → 버림.
+  const picked = changeDraft(chosen, { profile: 'pf_c' }, ctx);
+  assert.equal(picked.model, null);
   assert.deepEqual(createBody(picked), { profile: 'pf_c' }, '앞 프로필에서 고른 모델은 본문에 실리지 않는다');
   assert.equal(draftView(picked, ctx).model, '기본 모델');
   assert.match((draftInput('/model', picked, ctx) as { message: string }).message, /^모델: 기본 모델 \(프로필 기본\)/);
-  // 프로필을 고른 뒤 고른 모델은 그대로 실린다. 같은 프로필로 다시 골라도 그대로다.
-  const again = (draftInput('/model gpt-z', picked, ctx) as { draft: ReturnType<typeof newDraft> }).draft;
-  assert.deepEqual(createBody(again), { profile: 'pf_c', model: 'gpt-z' });
-  assert.deepEqual(createBody({ ...again, profile: 'pf_c' }), { profile: 'pf_c', model: 'gpt-z' });
-  assert.deepEqual(createBody({ ...again, profile: 'pf_n' }), { profile: 'pf_n' });
+  // 원래 프로필(기본 프로필 pf_n)로 돌아와도 버린 모델은 돌아오지 않는다.
+  const back = changeDraft(picked, { profile: 'pf_n' }, ctx);
+  assert.equal(back.model, null);
+  assert.deepEqual(createBody(back), { profile: 'pf_n' });
+  // 실제로 쓰일 프로필이 같으면(기본 프로필 pf_n을 선택기로 명시) 그대로 둔다.
+  assert.deepEqual(createBody(changeDraft(chosen, { profile: 'pf_n' }, ctx)), { profile: 'pf_n', model: 'gpt-y' });
+  // 승인 방식만 바꾸면 그대로.
+  assert.equal(changeDraft(chosen, { mode: 'plan' }, ctx).model, 'gpt-y');
   // 다시 쓰기 판단도 실제로 보낼 본문으로 견준다.
   const created = { id: 's_1', body: createBody(chosen) };
   assert.deepEqual(retryTarget(created, picked), { kind: 'create' });
+});
+
+test('초안 /model 뒤 기본 프로필이 다른 프로젝트로 바꾸면, 그 프로젝트의 기본값이 온 뒤 고른 모델을 버린다', () => {
+  const chosen = (draftInput('/model gpt-y', newDraft(), ctx) as { draft: ReturnType<typeof newDraft> }).draft;
+  // 프로젝트를 바꾼 직후 — 새 기본값은 아직 없다(앞 프로젝트의 것을 들고 있다). 새 기본 프로필을 모르므로 아직 정하지 않는다.
+  const moved = changeDraft(chosen, { project: 'prj_a' }, ctx);
+  assert.equal(draftView(moved, ctx).ready, false);
+  // 새 기본값(기본 프로필 pf_c)이 오면 버린다.
+  const shop = { ...ctx, defaults: { ...defaults, project: projects[0]!, cwd: '/tmp/example/shop', profile: { id: 'pf_c', name: '클로드', runner: 'claude', model: null }, permission_mode: 'edit' } };
+  const settled = settleDraft(moved, shop);
+  assert.equal(settled.model, null);
+  assert.deepEqual(createBody(settled), { project: 'prj_a' });
+  // 원래 프로젝트로 돌아와도 되살아나지 않는다.
+  const home = settleDraft(changeDraft(settled, { project: null }, shop), ctx);
+  assert.equal(home.model, null);
+  assert.deepEqual(createBody(home), {});
+  // 기본 프로필이 같은 프로젝트(pf_n)면 그대로 둔다. 바뀔 것이 없으면 같은 객체를 돌려준다(화면이 다시 그리지 않게).
+  const same = { ...ctx, defaults: { ...defaults, project: projects[1]!, cwd: '/tmp/example/blog' } };
+  const kept = settleDraft(changeDraft(chosen, { project: 'prj_b' }, ctx), same);
+  assert.equal(kept.model, 'gpt-y');
+  assert.equal(settleDraft(kept, same), kept);
+  // 프로필을 고른 초안은 프로젝트가 바뀌어도 쓰일 프로필이 같다 — 그대로.
+  const fixed = (draftInput('/model gpt-z', { ...newDraft(), profile: 'pf_n' }, ctx) as { draft: ReturnType<typeof newDraft> }).draft;
+  assert.equal(settleDraft(changeDraft(fixed, { project: 'prj_a' }, ctx), shop).model, 'gpt-z');
+  // 기본값을 읽는 중(프로필을 고르지 않음)에는 /model로 고르지 않는다 — 어느 프로필의 모델인지 모른다.
+  assert.equal(draftInput('/model gpt-y', moved, ctx).kind, 'error');
+  // 화면의 프로젝트 · 프로필 선택기는 changeDraft를 거치고, 기본값이 오면 settleDraft를 거친다.
+  const src = readFileSync(new URL('../web/src/pages/Chat.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /setDraft\(\{\s*\.\.\.draft\s*,\s*(project|profile)\s*:/);
+  assert.match(src, /changeDraft\(draft, \{project:/);
+  assert.match(src, /changeDraft\(draft, \{profile:/);
+  assert.match(src, /settleDraft\(draft, ctx\)/);
 });
 
 test('초안 화면은 대화를 지우는 요청을 보내지 않는다', () => {

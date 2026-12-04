@@ -11,17 +11,11 @@ export interface Draft {
   project: string | null;
   profile: string | null;
   mode: string | null;
-  /** 고른 모델. null = 프로필 기본(본문에서 뺀다). 프로필을 바꾸면 null로 돌아간다. */
+  /** 고른 모델. null = 프로필 기본(본문에서 뺀다). 실제로 쓰일 프로필이 바뀌면 null로 돌아간다(changeDraft · settleDraft). */
   model: string | null;
-  /**
-   * model을 고를 때의 profile(없으면 null). 화면의 프로필 선택기는 profile만 바꾸므로, 지금 profile과 다르면
-   * 고른 모델을 없는 것으로 본다(draftModel) — 앞 프로필에서 고른 모델이 다른 실행기로 넘어가지 않게.
-   */
+  /** model을 고를 때 실제로 쓰일 프로필(고른 것, 없으면 그 프로젝트의 기본 프로필)의 id. model이 null이면 의미 없다. */
   modelFor?: string | null;
 }
-
-/** 초안이 실제로 쓸 고른 모델. 고른 뒤 프로필이 바뀌었으면 null(프로필 기본). */
-export const draftModel = (d: Draft): string | null => (d.model !== null && (d.modelFor ?? null) === d.profile ? d.model : null);
 
 /** GET /api/sessions/defaults?project= 의 응답(초안의 지금 프로젝트로 읽은 것). */
 export interface DraftDefaults {
@@ -35,6 +29,28 @@ export interface DraftContext {
   defaults: DraftDefaults;
   projects: ProjectRef[];
   profiles: ProfileRef[];
+}
+
+/** 초안이 실제로 쓸 프로필의 id. 고른 것, 없으면 지금 프로젝트로 읽은 기본 프로필. 기본값을 읽는 중이면 undefined(모름). */
+function usedProfile(d: Draft, ctx: DraftContext): string | null | undefined {
+  if (d.profile) return d.profile;
+  return (ctx.defaults.project?.id ?? null) === d.project ? (ctx.defaults.profile?.id ?? null) : undefined;
+}
+
+/**
+ * 고른 모델을 정리한 초안. 실제로 쓰일 프로필이 모델을 고를 때와 다르면 고른 모델을 버린다(다른 실행기의 모델이 넘어가지 않게 —
+ * 버린 모델은 원래 프로필로 돌아와도 되살아나지 않는다). 쓰일 프로필을 아직 모르면(기본값을 읽는 중) 그대로 두고, 바뀔 것이 없으면 같은 객체를 돌려준다.
+ * 화면은 기본값이 올 때마다 이것을 거친다(프로젝트를 바꿔 기본 프로필이 달라지는 경우).
+ */
+export function settleDraft(d: Draft, ctx: DraftContext): Draft {
+  if (d.model === null) return d;
+  const used = usedProfile(d, ctx);
+  return used === undefined || used === (d.modelFor ?? null) ? d : {...d, model: null, modelFor: null};
+}
+
+/** 설정 줄의 선택기로 프로젝트 · 프로필 · 승인 방식을 바꾼 초안. 실제로 쓰일 프로필이 바뀌면 고른 모델을 버린다(settleDraft). */
+export function changeDraft(d: Draft, change: Partial<Pick<Draft, 'project' | 'profile' | 'mode'>>, ctx: DraftContext): Draft {
+  return settleDraft({...d, ...change}, ctx);
 }
 
 export const NO_PROFILE_TEXT = '대화에 쓸 수 있는 프로필이 없습니다. 계정과 프로필을 먼저 만드세요';
@@ -83,13 +99,13 @@ export function draftView(d: Draft, ctx: DraftContext): DraftView {
     profileLabel: profile ? profileLabel(profile) : d.profile ? d.profile : ready ? '프로필 없음' : LOADING_TEXT,
     // 승인 방식을 고르지 않았으면 고른 프로필(없으면 기본 프로필)의 것 — 서버도 본문에 없으면 그 프로필 것을 쓴다.
     mode: d.mode ?? (chosen ? String(chosen.permission_mode ?? 'ask') : ready ? (ctx.defaults.permission_mode ?? 'ask') : ''),
-    model: draftModel(d) ?? (profile ? profile.model || '기본 모델' : d.profile || !ready ? LOADING_TEXT : '기본 모델'),
+    model: d.model ?? (profile ? profile.model || '기본 모델' : d.profile || !ready ? LOADING_TEXT : '기본 모델'),
   };
 }
 
 /** 첫 메시지 때 보낼 POST /api/sessions 본문. 고르지 않은 칸은 넣지 않는다. */
 export function createBody(d: Draft): {project?: string; profile?: string; permission_mode?: string; model?: string} {
-  return {...(d.project ? {project: d.project} : {}), ...(d.profile ? {profile: d.profile} : {}), ...(d.mode ? {permission_mode: d.mode} : {}), ...(draftModel(d) ? {model: draftModel(d)!} : {})};
+  return {...(d.project ? {project: d.project} : {}), ...(d.profile ? {profile: d.profile} : {}), ...(d.mode ? {permission_mode: d.mode} : {}), ...(d.model ? {model: d.model} : {})};
 }
 
 export type CreateBody = ReturnType<typeof createBody>;
@@ -173,10 +189,10 @@ export function draftInput(text: string, d: Draft, ctx: DraftContext, hasFiles =
         const list = [...ctx.projects.map((p, i) => `${i + 1} ${p.name}`), `${NO_PROJECT} 기본 작업 공간`].join(' · ');
         return {kind: 'info', message: `지금: ${v.projectLabel} (${v.folder}) · 고를 수 있는 것: ${list} · 바꾸려면 /project <번호 · 이름 | ->`};
       }
-      if (cmd.value === NO_PROJECT) return {kind: 'draft', draft: {...d, project: null}, message: '프로젝트 → 기본 작업 공간'};
+      if (cmd.value === NO_PROJECT) return {kind: 'draft', draft: changeDraft(d, {project: null}, ctx), message: '프로젝트 → 기본 작업 공간'};
       const p = find(ctx.projects, cmd.value);
       if (!p) return {kind: 'error', message: `프로젝트를 찾을 수 없습니다: ${cmd.value} — 목록은 /project`};
-      return {kind: 'draft', draft: {...d, project: p.id}, message: `프로젝트 → ${p.name}${p.path ? ` (${p.path})` : ''}`};
+      return {kind: 'draft', draft: changeDraft(d, {project: p.id}, ctx), message: `프로젝트 → ${p.name}${p.path ? ` (${p.path})` : ''}`};
     }
     case 'profile': {
       if (cmd.value === null) {
@@ -186,8 +202,8 @@ export function draftInput(text: string, d: Draft, ctx: DraftContext, hasFiles =
       const p = find(profiles, cmd.value);
       if (!p) return {kind: 'error', message: `대화에 쓸 수 있는 프로필 중에 없습니다: ${cmd.value} — 목록은 /profile`};
       const mode = d.mode ?? String(p.permission_mode ?? '');
-      // 고른 모델은 버린다 — 다른 실행기의 모델이 남아 엉뚱한 실행기로 넘어가지 않게.
-      return {kind: 'draft', draft: {...d, profile: p.id, model: null}, message: `프로필 → ${p.name}${mode ? ` · 승인 방식 ${modeLabel(mode)}` : ''}`};
+      // 실제로 쓰일 프로필이 바뀌면 고른 모델은 버린다 — 다른 실행기의 모델이 남아 엉뚱한 실행기로 넘어가지 않게.
+      return {kind: 'draft', draft: changeDraft(d, {profile: p.id}, ctx), message: `프로필 → ${p.name}${mode ? ` · 승인 방식 ${modeLabel(mode)}` : ''}`};
     }
     case 'continue':
       return {kind: 'error', message: '아직 대화를 만들지 않았습니다. 첫 메시지 전에는 /project · /profile로 바로 바꿉니다.'};
@@ -195,9 +211,12 @@ export function draftInput(text: string, d: Draft, ctx: DraftContext, hasFiles =
       return {kind: 'info', message: `명령: ${COMMAND_HELP.filter(([k]) => !k.startsWith('/continue')).map(([k, v]) => `${k} — ${v}`).join(' · ')} · 글이 /로 시작하면 //로 쓰세요`};
     case 'model': {
       const profile = (d.profile ? ctx.profiles.find(p => p.id === d.profile) : v.ready ? ctx.defaults.profile : null) ?? null;
-      if (cmd.value === null) return {kind: 'info', message: modelInfoText(v.model, draftModel(d) ? 'session' : 'profile', profile?.runner, ctx.profiles)};
-      if (cmd.value === PROFILE_MODEL) return {kind: 'draft', draft: {...d, model: null}, message: modelResultText(null, profile ? profile.model : null)};
-      return {kind: 'draft', draft: {...d, model: cmd.value, modelFor: d.profile}, message: modelResultText(cmd.value, cmd.value)};
+      if (cmd.value === null) return {kind: 'info', message: modelInfoText(v.model, d.model ? 'session' : 'profile', profile?.runner, ctx.profiles)};
+      if (cmd.value === PROFILE_MODEL) return {kind: 'draft', draft: {...d, model: null, modelFor: null}, message: modelResultText(null, profile ? profile.model : null)};
+      // 어느 프로필의 모델인지 알아야 고른다 — 프로필을 고르지 않았고 이 프로젝트의 기본값을 읽는 중이면 기다린다.
+      const used = usedProfile(d, ctx);
+      if (used === undefined) return {kind: 'error', message: LOADING_SEND_TEXT};
+      return {kind: 'draft', draft: {...d, model: cmd.value, modelFor: used}, message: modelResultText(cmd.value, cmd.value)};
     }
     case 'unknown':
     case 'error':

@@ -438,6 +438,12 @@ export function draftSettings(db: Db, d: ChatDraft): { project: Row | null; cwd:
   return { project, cwd: project?.path ?? `${db.home}/workspace`, profile, mode: d.mode ?? String(profile.permission_mode), model: d.model ?? profile.model ?? null };
 }
 
+/** 프로젝트를 바꿔 실제로 쓰일 프로필(고르지 않았으면 그 프로젝트의 기본 프로필)이 달라지면 고른 모델을 버린다(다른 실행기로 넘어가지 않게). */
+function keepModel(db: Db, before: ChatDraft, after: ChatDraft): ChatDraft {
+  if (after.model === null || after.profile) return after;
+  return defaultChatProfile(db, before.project)?.id === defaultChatProfile(db, after.project)?.id ? after : { ...after, model: null };
+}
+
 /**
  * 첫 메시지 전의 설정 /명령: 들고 있는 값만 바꾸고 대화는 만들지 않는다(기록도 없다 — 대화가 아직 없다).
  * 받지 못한 값이면 초안을 그대로 돌려주고 error. 아직 대화가 없으니 /continue는 받지 않는다.
@@ -452,9 +458,9 @@ export function draftCommand(db: Db, d: ChatDraft, cmd: ChatCommand): { text: st
       case 'project': {
         const list = listProjects(db);
         if (cmd.value === null) return { text: [`지금: ${v.project?.name ?? '기본 작업 공간'} (${v.cwd})`, ...list.map((p, i) => `  ${i + 1}. ${p.name} — ${p.path}`), '  -. 기본 작업 공간', '바꾸려면: /project <번호 · 이름 | ->'].join('\n'), draft: d };
-        if (cmd.value === '-') return { text: `프로젝트 → 기본 작업 공간 (${db.home}/workspace)`, draft: { ...d, project: null } };
+        if (cmd.value === '-') return { text: `프로젝트 → 기본 작업 공간 (${db.home}/workspace)`, draft: keepModel(db, d, { ...d, project: null }) };
         const p = resolveRef(db, 'projects', pick(list, cmd.value), '프로젝트');
-        return { text: `프로젝트 → ${p.name} (${p.path})`, draft: { ...d, project: p.id } };
+        return { text: `프로젝트 → ${p.name} (${p.path})`, draft: keepModel(db, d, { ...d, project: p.id }) };
       }
       case 'profile': {
         const list = listChatProfiles(db);

@@ -34,7 +34,7 @@ import {DeleteDialog, RenameDialog, SessionRowMenu} from '../sessionMenu';
 import {afterDelete, filterSessions, noMatchText, shownTitle} from '../sessionList';
 import {settingLine} from '../settingLine';
 import {PROCESS_NOTE} from '../chatSettings';
-import {NO_PROFILE_TEXT, createBody, createFailure, draftInput, draftView, newDraft, retryTarget, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
+import {NO_PROFILE_TEXT, changeDraft, createBody, createFailure, draftInput, draftView, newDraft, retryTarget, settleDraft, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
 import {RELAY_HEADS, splitUserText} from '../../../src/core/transcript-export.ts';
 import {ADD_PROJECT, NO_PROJECT, handoverView, inputAction, profileOptions, projectOptions, resultText, sessionHeadText, settingsView, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SessionHead, type SettingsState} from '../chatSettings';
 
@@ -980,6 +980,9 @@ export function DraftConversation({project, pane}: {project: string | null; pane
   if (!d && (defaults.error || projects.error || profiles.error)) return bare(<Banner status="error" title={defaults.error ?? projects.error ?? profiles.error ?? ''} />);
   if (!d) return bare(null);
   const ctx = {defaults: d, projects: (projects.data ?? []) as ProjectRef[], profiles: (profiles.data ?? []) as ProfileRef[]};
+  // 프로젝트를 바꿔 기본 프로필이 달라졌으면(새 기본값이 왔을 때) 고른 모델을 버린다.
+  const settled = settleDraft(draft, ctx);
+  if (settled !== draft) setDraftState(settled);
   const v = draftView(draft, ctx);
   if (noProfile || v.noProfile) return bare(<EmptyState title={NO_PROFILE_TEXT} description="AI 계정을 추가한 뒤 프로필 화면에서 native · claude · codex · agy 실행기 프로필을 만들면 바로 대화할 수 있습니다." actions={<Button label="프로필 화면" variant="primary" onClick={() => go('profiles')} />} isCompact={Boolean(pane)} />);
   const setDraft = (next: Draft, message: string) => {
@@ -1080,13 +1083,13 @@ export function DraftConversation({project, pane}: {project: string | null; pane
             {over === 'files' && <Banner status="info" title="여기에 놓으면 첫 메시지에 붙입니다" description="이미지 · 오디오 · 영상 · 문서를 받습니다." />}
             <SettingRow>
               <SettingField label="프로젝트">
-                <Pick label="프로젝트" isLabelHidden variant="ghost" size="sm" options={projectOptions(ctx.projects)} value={v.projectValue} onChange={p => (p === ADD_PROJECT ? go('projects') : p && setDraft({...draft, project: p === NO_PROJECT ? null : p}, ''))} />
+                <Pick label="프로젝트" isLabelHidden variant="ghost" size="sm" options={projectOptions(ctx.projects)} value={v.projectValue} onChange={p => (p === ADD_PROJECT ? go('projects') : p && setDraft(changeDraft(draft, {project: p === NO_PROJECT ? null : p}, ctx), ''))} />
               </SettingField>
               <SettingField label="폴더">
                 {folderValue(v.folder)}
               </SettingField>
               <SettingField label="프로필">
-                <Pick label="프로필" isLabelHidden variant="ghost" size="sm" options={profileOptions(ctx.profiles)} value={v.profileValue || null} placeholder={v.profileLabel} onChange={p => p && setDraft({...draft, profile: p}, '')} />
+                <Pick label="프로필" isLabelHidden variant="ghost" size="sm" options={profileOptions(ctx.profiles)} value={v.profileValue || null} placeholder={v.profileLabel} onChange={p => p && setDraft(changeDraft(draft, {profile: p}, ctx), '')} />
               </SettingField>
               <SettingField label="승인 방식">
                 <Pick label="승인 방식" isLabelHidden variant="ghost" size="sm" options={Object.entries(MODES).map(([value, m]) => ({value, label: m.label, description: m.description}))} value={v.mode || null} placeholder={LOADING_TEXT} onChange={m => m && setDraft({...draft, mode: m}, '')} />

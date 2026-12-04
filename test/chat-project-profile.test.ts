@@ -591,6 +591,30 @@ test('CLI 초안 /model: 들고 있는 값만 바꾸고, /profile이면 버리�
   }
 });
 
+test('CLI 초안 /model 뒤 /project로 기본 프로필이 다른 프로젝트로 가면 고른 모델을 버리고, 되돌아와도 되살리지 않는다', () => {
+  const h = setup();
+  try {
+    h.db.run('UPDATE projects SET default_profile_id = ? WHERE id = ?', h.careful.id, h.other.id);
+    let r = draftCommand(h.db, startDraft(h.db, {}), parseCommand('/model gpt-y'));
+    assert.equal(r.draft.model, 'gpt-y');
+    // 기본 프로필이 같은 프로젝트(demo — 대화용 기본 프로필이 없어 agent)로는 그대로.
+    const same = draftCommand(h.db, r.draft, parseCommand('/project demo'));
+    assert.ok(!same.error, same.text);
+    assert.equal(same.draft.model, 'gpt-y');
+    r = draftCommand(h.db, r.draft, parseCommand(`/project other`));
+    assert.ok(!r.error, r.text);
+    assert.equal(r.draft.model, null, '쓰일 프로필이 agent → careful로 바뀌었다');
+    r = draftCommand(h.db, r.draft, parseCommand('/project -'));
+    assert.equal(r.draft.model, null, '되돌아와도 되살아나지 않는다');
+    // 프로필을 고른 초안은 프로젝트가 바뀌어도 그대로.
+    r = draftCommand(h.db, startDraft(h.db, { profile: 'agent' }), parseCommand('/model gpt-z'));
+    r = draftCommand(h.db, r.draft, parseCommand('/project other'));
+    assert.equal(r.draft.model, 'gpt-z');
+  } finally {
+    h.cleanup();
+  }
+});
+
 // ───────────── 서버 ─────────────
 
 async function withApp(h: H) {
