@@ -16,7 +16,7 @@ import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {TimeInput, type ISOTimeString} from '@astryxdesign/core/TimeInput';
 import {api, useData, type Row} from '../api';
-import {Block, COST_NOTE, FormDialog, Mono, Page, SCOPE, Time, fmtClock, fmtTokens, Pick, narrowColumns, useNarrow} from '../ui';
+import {Block, COST_NOTE, FormDialog, Mono, Page, SCOPE, Time, fmtClock, fmtHM, fmtTokens, Pick, narrowColumns, useNarrow} from '../ui';
 
 // ───────────────────────── 학습 ─────────────────────────
 
@@ -282,13 +282,6 @@ function PlannerSettings({settings, reload}: {settings: Row; reload: () => void}
 }
 
 /** 계정별 작업 실행 사용량(실행 기록 기준): 실행 수 · 환산 비용 · 토큰 넷 · 가장 많이 쓴 실행 3건, 창 크기를 적었으면 퍼센트. */
-/** 시각을 "14:32"로, 오늘이 아니면 "12. 05. 14:32"로. */
-function fmtHM(ms: number): string {
-  const d = new Date(ms);
-  const sameDay = d.toDateString() === new Date().toDateString();
-  return d.toLocaleString('ko-KR', {...(sameDay ? {} : {month: '2-digit', day: '2-digit'}), hour: '2-digit', minute: '2-digit', hour12: false});
-}
-
 /** CLI가 실행 중에 알려 준 창 하나의 사용률(초기화 전인 관측만 온다). */
 function ObservedWindow({label, obs}: {label: string; obs: Row}) {
   const pct = Math.round(obs.utilization * 100);

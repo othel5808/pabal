@@ -27,7 +27,7 @@ import {Thumbnail} from '@astryxdesign/core/Thumbnail';
 import {Token} from '@astryxdesign/core/Token';
 import {ArrowDownTrayIcon, DocumentIcon, FilmIcon, MusicalNoteIcon, PaperClipIcon, Squares2X2Icon, XMarkIcon} from '@heroicons/react/24/outline';
 import {BOARD_MAX, addToBoard, api, boardPath, fmtBytes, forgetSession, go, hasFiles, hasItem, lastBoard, lastChat, parseBoard, readItem, rememberChat, replaceRoute, startItemDrag, uploadFile, useData, type Row, type Uploaded} from '../api';
-import {FormDialog, Pick, Time, useNarrow, type PickOption} from '../ui';
+import {FormDialog, Pick, Time, fmtHM, useNarrow, type PickOption} from '../ui';
 import {InboxActions, Prose} from './Inbox';
 import {CopyMenu, CopyableMarkdown, CopyableProse, ExportDialog} from '../copy';
 import {DeleteDialog, RenameDialog, SessionRowMenu} from '../sessionMenu';
@@ -36,7 +36,7 @@ import {settingLine} from '../settingLine';
 import {PROCESS_NOTE} from '../chatSettings';
 import {NO_PROFILE_TEXT, changeDraft, checkModel, chooseDraftModel, createBody, createFailure, draftInput, draftView, newDraft, retryTarget, settleDraft, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
 import {RELAY_HEADS, splitUserText} from '../../../src/core/transcript-export.ts';
-import {ADD_PROJECT, MODEL_NOTE, NO_PROJECT, handoverView, inputAction, modelOptions, modelPick, profileOptions, projectOptions, resultText, sessionHeadText, settingsView, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SessionHead, type SettingsState} from '../chatSettings';
+import {ADD_PROJECT, MODEL_NOTE, NO_PROJECT, accountLineView, handoverView, inputAction, modelOptions, modelPick, profileOptions, projectOptions, resultText, sessionHeadText, settingsView, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SessionAccount, type SessionHead, type SettingsState} from '../chatSettings';
 
 export const MODES: Record<string, {label: string; description: string}> = {
   plan: {label: '계획', description: '읽기만 한다. 바꾸려는 내용을 계획으로 설명한다.'},
@@ -822,27 +822,30 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
       contentWidth={900}
       header={
         <LayoutHeader hasDivider padding={3}>
-          <HStack gap={3} vAlign="center">
-            <StackItem size="fill">
-              <VStack gap={0.5}>
-                <Heading level={2} maxLines={1}>
-                  {d.title}
-                </Heading>
-                <Text type="supporting" color="secondary" maxLines={1}>
-                  {sessionHeadText(d as SessionHead)}
+          <VStack gap={0.5}>
+            <HStack gap={3} vAlign="center">
+              <StackItem size="fill">
+                <VStack gap={0.5}>
+                  <Heading level={2} maxLines={1}>
+                    {d.title}
+                  </Heading>
+                  <Text type="supporting" color="secondary" maxLines={1}>
+                    {sessionHeadText(d as SessionHead)}
+                  </Text>
+                </VStack>
+              </StackItem>
+              <HStack gap={2} vAlign="center">
+                <StatusDot variant={st.dot} label={st.label} isPulsing={d.status === 'running'} />
+                <Text type="supporting" textWrap="nowrap">
+                  {st.label}
                 </Text>
-              </VStack>
-            </StackItem>
-            <HStack gap={2} vAlign="center">
-              <StatusDot variant={st.dot} label={st.label} isPulsing={d.status === 'running'} />
-              <Text type="supporting" textWrap="nowrap">
-                {st.label}
-              </Text>
+              </HStack>
+              <IconButton label="대화 내보내기" tooltip="대화 전체나 고른 범위를 .md · .html 파일로" variant="ghost" icon={<Icon icon={ArrowDownTrayIcon} size="sm" />} onClick={() => setExporting(true)} />
+              <IconButton label="보드에 올리기" tooltip="다른 대화와 나란히 보기 (목록의 대화를 이 화면 가운데로 끌어다 놓아도 됩니다)" variant="ghost" icon={<Icon icon={Squares2X2Icon} size="sm" />} onClick={() => go(`board/${addToBoard(id)}`)} />
+              {exporting && <ExportDialog detail={d} isOpen onClose={() => setExporting(false)} />}
             </HStack>
-            <IconButton label="대화 내보내기" tooltip="대화 전체나 고른 범위를 .md · .html 파일로" variant="ghost" icon={<Icon icon={ArrowDownTrayIcon} size="sm" />} onClick={() => setExporting(true)} />
-            <IconButton label="보드에 올리기" tooltip="다른 대화와 나란히 보기 (목록의 대화를 이 화면 가운데로 끌어다 놓아도 됩니다)" variant="ghost" icon={<Icon icon={Squares2X2Icon} size="sm" />} onClick={() => go(`board/${addToBoard(id)}`)} />
-            {exporting && <ExportDialog detail={d} isOpen onClose={() => setExporting(false)} />}
-          </HStack>
+            {'account' in d && <AccountLine account={d.account as SessionAccount | null} />}
+          </VStack>
         </LayoutHeader>
       }
       content={
@@ -1453,5 +1456,33 @@ export function ChatPage({sessionId}: {sessionId: string | null}) {
         )
       }
     />
+  );
+}
+
+/** 머리줄 아래 줄: 이 대화의 계정과 남은 양 한 줄(chatSettings accountLineView). 줄 전체가 AI 계정 화면으로 가는 링크 — 쓴 양 · 창 표가 거기 있다. */
+function AccountLine({account}: {account: SessionAccount | null}) {
+  const v = accountLineView(account, fmtHM);
+  return (
+    <HStack gap={1} vAlign="center">
+      {v.badge && <Badge variant={v.badge.variant} label={v.badge.label} />}
+      {v.toneBadge && <Badge variant={v.toneBadge.variant} label={v.toneBadge.label} />}
+      <StackItem size="fill">
+        <Link href="#/accounts" type="supporting" color="secondary" maxLines={1}>
+          {v.text}
+        </Link>
+      </StackItem>
+      <InfoTip
+        label="계정 · 한도 자세히"
+        content={
+          <VStack gap={0.5}>
+            {v.detail.split('\n').map(line => (
+              <Text key={line} type="supporting">
+                {line}
+              </Text>
+            ))}
+          </VStack>
+        }
+      />
+    </HStack>
   );
 }

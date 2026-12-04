@@ -331,3 +331,98 @@ export function handoverView(meta: {from_session?: unknown; from_title?: unknown
     delivered: mine && carry.delivered_at ? '첫 요청과 함께 참고 자료로 건넸습니다' : '첫 요청과 함께 참고 자료로 건넵니다',
   };
 }
+
+/** 창 하나의 CLI 관측(c4 accountCliLimits — 초기화 전인 것만). */
+export interface WindowObs {
+  utilization: number;
+  resets_at: number;
+  status: string;
+  observed_at: number;
+}
+/** GET /api/sessions/:id 의 account(c4 src/core/usage.ts sessionAccount). 이름 말고 계정의 다른 값은 오지 않고, 와도 쓰지 않는다. */
+export interface SessionAccount {
+  id: string;
+  name: string;
+  runner: string;
+  source: 'last_call' | 'profile' | string;
+  last_call_at: number | null;
+  state: {status: string; release_at: number | null} | null;
+  limits:
+    | {kind: 'observed'; five_hour: WindowObs | null; seven_day: WindowObs | null}
+    | {kind: 'not_observed'}
+    | {kind: 'provider'; requests_remaining: number | null; requests_limit: number | null; tokens_remaining: number | null; tokens_limit: number | null; measured_at: number}
+    | {kind: 'unknown'};
+}
+type Variant = 'warning' | 'error' | 'info';
+/** 계정 상태 이름표 — ui.tsx의 ACCOUNT_STATE와 같은 말(ui.tsx는 Astryx를 가져와 순수 모듈에서 가져올 수 없다). */
+const ACCOUNT_STATE_LABEL: Record<string, {label: string; variant: Variant}> = {
+  limited: {label: '한도 대기', variant: 'warning'},
+  auth_blocked: {label: '인증 막힘', variant: 'error'},
+  probe: {label: '시험 중', variant: 'info'},
+};
+export type AccountTone = 'normal' | 'warning' | 'error';
+/** 강조가 있을 때 줄 앞에 붙이는 배지 — 시스템 화면 ObservedWindow의 "경고" · "한도"와 같은 말. */
+const ACCOUNT_TONE_BADGE: Record<Exclude<AccountTone, 'normal'>, {label: string; variant: Variant}> = {
+  warning: {label: '경고', variant: 'warning'},
+  error: {label: '한도', variant: 'error'},
+};
+export interface AccountLineView {
+  text: string;
+  badge: {label: string; variant: Variant} | null;
+  tone: AccountTone;
+  /** 강조의 배지(보통이면 null). 줄에 없는 7일 창 때문이면 "7일 창 경고"처럼 창을 밝힌다. */
+  toneBadge: {label: string; variant: Variant} | null;
+  /** 자세히(툴팁) — 줄마다 하나씩, 줄바꿈으로 나눔. */
+  detail: string;
+}
+const windowTone = (w: WindowObs | null | undefined): AccountTone => (w?.status === 'rejected' ? 'error' : w?.status === 'allowed_warning' ? 'warning' : 'normal');
+const pct = (w: WindowObs): number => Math.round(w.utilization * 100);
+const remain = (label: string, n: number | null, m: number | null): string | null => (n == null ? null : m == null ? `${label} ${n}` : `${label} ${n}/${m}`);
+export const UNKNOWN_LIMIT_NOTE = '이 실행기는 남은 양을 알려 주지 않습니다. 쓴 양은 AI 계정 화면에서 봅니다.';
+
+/**
+ * 대화 머리줄의 계정 한 줄. 줄에는 "계정 이름 · 5시간 창 n% · 초기화 시각"(5시간 창이 없으면 7일 창), 7일 창 · 관측 시각은 자세히(툴팁)에.
+ * 시각 글은 fmt로 만든다(화면은 ui.tsx fmtHM을 넘긴다). account가 null이면 계정 지정 없이 CLI 기본 로그인으로 부른다는 뜻.
+ */
+export function accountLineView(account: SessionAccount | null, fmt: (ms: number) => string): AccountLineView {
+  if (!account) return {text: '계정 지정 없음 · CLI 기본 로그인', badge: null, tone: 'normal', toneBadge: null, detail: '이 대화의 프로필에 계정이 없어 실행기가 기본 로그인으로 부릅니다.'};
+  const name = account.name;
+  const lim = account.limits;
+  let text: string;
+  let tone: AccountTone = 'normal';
+  let toneFrom = '';
+  const detail: string[] = [];
+  if (lim.kind === 'observed') {
+    const shown = lim.five_hour ?? lim.seven_day;
+    const label = lim.five_hour ? '5시간 창' : '7일 창';
+    text = shown ? `${name} · ${label} ${pct(shown)}% · ${fmt(shown.resets_at)} 초기화` : `${name} · 한도 관측 전(응답이 오면 보임)`;
+    // 강조는 줄에 쓴 창의 상태로. 줄에 없는 7일 창은 한도(rejected)일 때만 — 그 계정은 막혀 있다(경고는 자세히에만).
+    tone = windowTone(shown);
+    if (shown !== lim.seven_day && windowTone(lim.seven_day) === 'error' && tone !== 'error') {
+      tone = 'error';
+      toneFrom = '7일 창 ';
+    }
+    for (const [l, w] of [['5시간 창', lim.five_hour], ['7일 창', lim.seven_day]] as const) {
+      if (!w) continue;
+      const t = windowTone(w);
+      detail.push(`${l} ${pct(w)}% · ${fmt(w.resets_at)} 초기화${t === 'normal' ? '' : ` · ${ACCOUNT_TONE_BADGE[t].label}`}`);
+    }
+    const seen = Math.max(lim.five_hour?.observed_at ?? 0, lim.seven_day?.observed_at ?? 0);
+    if (seen) detail.push(`CLI 관측 · ${fmt(seen)}에 봄(마지막 응답 때의 값)`);
+  } else if (lim.kind === 'not_observed') {
+    text = `${name} · 한도 관측 전(응답이 오면 보임)`;
+    detail.push('이 계정은 응답이 오면 CLI가 알려 준 5시간 · 7일 창 사용률이 보입니다.');
+  } else if (lim.kind === 'provider') {
+    const parts = [remain('남은 요청', lim.requests_remaining, lim.requests_limit), remain('남은 토큰', lim.tokens_remaining, lim.tokens_limit)].filter(Boolean);
+    text = [name, ...parts].join(' · ');
+    detail.push(`공급자 응답 머리글 · ${fmt(lim.measured_at)}에 봄`);
+  } else {
+    text = `${name} · 쓴 양만 앎`;
+    detail.push(UNKNOWN_LIMIT_NOTE);
+  }
+  const st = account.state ? ACCOUNT_STATE_LABEL[account.state.status] : undefined;
+  const badge = st && account.state ? {label: account.state.status === 'limited' && account.state.release_at ? `${st.label} · ${fmt(account.state.release_at)} 이후` : st.label, variant: st.variant} : null;
+  if (account.source === 'profile') detail.push('아직 이 대화로 부른 적이 없어 프로필의 기본 계정을 보입니다.');
+  const toneBadge = tone === 'normal' ? null : {label: toneFrom + ACCOUNT_TONE_BADGE[tone].label, variant: ACCOUNT_TONE_BADGE[tone].variant};
+  return {text, badge, tone, toneBadge, detail: detail.join('\n')};
+}

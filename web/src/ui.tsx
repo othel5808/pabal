@@ -53,6 +53,13 @@ export function fmtClock(ms: number | null | undefined): string {
   return new Date(ms).toLocaleString('ko-KR', {month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
 }
 
+/** 시각을 "14:32"로, 오늘이 아니면 "12. 05. 14:32"로. */
+export function fmtHM(ms: number): string {
+  const d = new Date(ms);
+  const sameDay = d.toDateString() === new Date().toDateString();
+  return d.toLocaleString('ko-KR', {...(sameDay ? {} : {month: '2-digit', day: '2-digit'}), hour: '2-digit', minute: '2-digit', hour12: false});
+}
+
 /** 토큰 수를 짧게: 1.2M · 340k · 999. */
 export function fmtTokens(n: number): string {
   if (n >= 999_500) return `${(n / 1_000_000).toFixed(1)}M`;
