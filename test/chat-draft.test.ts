@@ -209,12 +209,19 @@ test('초안 /model 뒤 실제로 쓰일 프로필이 바뀌면(선택기 · 프
   assert.deepEqual(retryTarget(created, picked), { kind: 'create' });
 });
 
-test('초안 /model 뒤 기본 프로필이 다른 프로젝트로 바꾸면, 그 프로젝트의 기본값이 온 뒤 고른 모델을 버린다', () => {
+test('초안 /model 뒤 프로필을 고르지 않고 프로젝트를 바꾸면(새 기본 프로필을 아직 모름) 고른 모델을 바로 버린다 — 응답 순서와 관계없이', () => {
   const chosen = (draftInput('/model gpt-y', newDraft(), ctx) as { draft: ReturnType<typeof newDraft> }).draft;
-  // 프로젝트를 바꾼 직후 — 새 기본값은 아직 없다(앞 프로젝트의 것을 들고 있다). 새 기본 프로필을 모르므로 아직 정하지 않는다.
+  // 프로젝트를 바꾼 직후 — 새 기본값은 아직 없다(앞 프로젝트의 것을 들고 있다). 새 기본 프로필을 모르므로 바로 버린다.
   const moved = changeDraft(chosen, { project: 'prj_a' }, ctx);
   assert.equal(draftView(moved, ctx).ready, false);
-  // 새 기본값(기본 프로필 pf_c)이 오면 버린다.
+  assert.equal(moved.model, null);
+  assert.deepEqual(createBody(moved), { project: 'prj_a' });
+  // 중간 프로젝트의 기본값이 오기 전에 원래 프로젝트로 돌아와도(그 응답은 오지 않는다) 되살아나지 않는다.
+  const returned = changeDraft(moved, { project: null }, ctx);
+  assert.equal(returned.model, null);
+  assert.deepEqual(createBody(settleDraft(returned, ctx)), {});
+  assert.equal(draftView(returned, ctx).ready, true);
+  // 새 기본값(기본 프로필 pf_c)이 온 뒤에도 그대로 버린 채다.
   const shop = { ...ctx, defaults: { ...defaults, project: projects[0]!, cwd: '/tmp/example/shop', profile: { id: 'pf_c', name: '클로드', runner: 'claude', model: null }, permission_mode: 'edit' } };
   const settled = settleDraft(moved, shop);
   assert.equal(settled.model, null);
@@ -223,11 +230,14 @@ test('초안 /model 뒤 기본 프로필이 다른 프로젝트로 바꾸면, �
   const home = settleDraft(changeDraft(settled, { project: null }, shop), ctx);
   assert.equal(home.model, null);
   assert.deepEqual(createBody(home), {});
-  // 기본 프로필이 같은 프로젝트(pf_n)면 그대로 둔다. 바뀔 것이 없으면 같은 객체를 돌려준다(화면이 다시 그리지 않게).
+  // 기본 프로필이 같은 프로젝트(pf_n)라도 바꿀 때는 아직 모르므로 버린다. 기본값이 온 뒤 다시 고르면 그대로 둔다.
+  // 바뀔 것이 없으면 settleDraft는 같은 객체를 돌려준다(화면이 다시 그리지 않게).
   const same = { ...ctx, defaults: { ...defaults, project: projects[1]!, cwd: '/tmp/example/blog' } };
-  const kept = settleDraft(changeDraft(chosen, { project: 'prj_b' }, ctx), same);
+  assert.equal(settleDraft(changeDraft(chosen, { project: 'prj_b' }, ctx), same).model, null);
+  const kept = (draftInput('/model gpt-y', changeDraft(chosen, { project: 'prj_b' }, ctx), same) as { draft: ReturnType<typeof newDraft> }).draft;
   assert.equal(kept.model, 'gpt-y');
   assert.equal(settleDraft(kept, same), kept);
+  assert.equal(changeDraft(kept, { mode: 'plan' }, same).model, 'gpt-y');
   // 프로필을 고른 초안은 프로젝트가 바뀌어도 쓰일 프로필이 같다 — 그대로.
   const fixed = (draftInput('/model gpt-z', { ...newDraft(), profile: 'pf_n' }, ctx) as { draft: ReturnType<typeof newDraft> }).draft;
   assert.equal(settleDraft(changeDraft(fixed, { project: 'prj_a' }, ctx), shop).model, 'gpt-z');

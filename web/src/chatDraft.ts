@@ -48,9 +48,16 @@ export function settleDraft(d: Draft, ctx: DraftContext): Draft {
   return used === undefined || used === (d.modelFor ?? null) ? d : {...d, model: null, modelFor: null};
 }
 
-/** 설정 줄의 선택기로 프로젝트 · 프로필 · 승인 방식을 바꾼 초안. 실제로 쓰일 프로필이 바뀌면 고른 모델을 버린다(settleDraft). */
+/**
+ * 설정 줄의 선택기로 프로젝트 · 프로필 · 승인 방식을 바꾼 초안. 실제로 쓰일 프로필이 바뀌면 고른 모델을 버린다(settleDraft).
+ * 바꾼 뒤 쓰일 프로필을 아직 모르면(프로필을 고르지 않고 프로젝트를 바꿔 새 기본값을 읽어야 하면) 그때 바로 버린다 —
+ * 그 프로젝트의 기본값 응답은 프로젝트를 다시 바꾸면 오지 않으므로, 기다렸다 정하면 중간 프로젝트를 거쳐 원래 프로젝트로 돌아온 경우
+ * 다른 실행기의 모델이 남는다. 다시 고르려면 기본값이 온 뒤 /model을 친다.
+ */
 export function changeDraft(d: Draft, change: Partial<Pick<Draft, 'project' | 'profile' | 'mode'>>, ctx: DraftContext): Draft {
-  return settleDraft({...d, ...change}, ctx);
+  const next = {...d, ...change};
+  if (next.model !== null && next.project !== d.project && usedProfile(next, ctx) === undefined) return {...next, model: null, modelFor: null};
+  return settleDraft(next, ctx);
 }
 
 export const NO_PROFILE_TEXT = '대화에 쓸 수 있는 프로필이 없습니다. 계정과 프로필을 먼저 만드세요';
