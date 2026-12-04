@@ -33,7 +33,7 @@ import { breakerTripped } from './permissions.ts';
 import { fmtTime } from '../core/util.ts';
 import { exec } from '../engine/exec.ts';
 import { workerEnv } from '../engine/guard.ts';
-import { classifyFailure, looksLikeAccountNotice } from '../engine/runners/types.ts';
+import { classifyFailure, looksLikeAccountNotice, withoutRateLimitEvents } from '../engine/runners/types.ts';
 import type { Block } from './types.ts';
 import { changedFiles, chatVerify, patchTurn, treeHash, turnState, type LoopEvent, type TurnResult } from './loop.ts';
 import { dueSplitNudge, noteSplitNudge, splitGuide, splitGuideHint, splitNudgeLine, splitNudgeText } from './split-nudge.ts';
@@ -413,8 +413,10 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
   // 상한에 닿아 멈춘 것은 실패가 아니다(CLI는 이때 오류로 끝난다). 어디까지 했는지는 CLI의 대화에 남아 있어 이어 갈 수 있다.
   if (resultSeen && limit) return { ...out, ok: true, limit };
   if (r.code === 0 && resultSeen && !isError && !errors.length) return { ...out, ok: true };
-  const { cls, releaseAt } = classifyFailure(`${errors.join('\n')}\n${out.text}\n${r.output.slice(-4000)}`);
-  return { ...out, failure: { cls, detail: (errors.join('\n') || out.text || r.output.slice(-600)).trim().slice(0, 800), releaseAt } };
+  // Claude CLI의 관측 줄(rate_limit_event)은 실패의 근거가 아니다 — 빼고 나서 꼬리를 자르고 분류한다.
+  const output = withoutRateLimitEvents(r.output);
+  const { cls, releaseAt } = classifyFailure(`${errors.join('\n')}\n${out.text}\n${output.slice(-4000)}`);
+  return { ...out, failure: { cls, detail: (errors.join('\n') || out.text || output.slice(-600)).trim().slice(0, 800), releaseAt } };
 }
 
 const loginHelp = (runner: string, account: Row | null): string =>

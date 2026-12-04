@@ -91,6 +91,17 @@ test('claudeRunner: 실행 중 같은 창이 두 번 오면 마지막 관측이 
     const failed = await run([FULL, { type: 'result', subtype: 'success', is_error: true, result: 'Claude AI usage limit reached|1893456000' }], 1);
     assert.equal(failed.failureClass, 'rate_limit');
     assert.equal(failed.rateLimits?.length, 2, '한도로 끝나도 싣는다');
+
+    // 관측 줄(rate_limit_event)이 출력에 있어도, 한도와 무관한 오류로 끝나면 한도 실패로 분류하지 않는다.
+    const other = await run([FULL, { type: 'result', subtype: 'error_during_execution', is_error: true, result: 'API Error: 500 Internal server error' }], 1);
+    assert.equal(other.failureClass, 'error', '관측 줄의 이벤트 이름은 한도 실패의 근거가 아니다');
+    assert.equal(other.rateLimits?.length, 2);
+    assert.doesNotMatch(other.failureDetail ?? '', /rate_limit_event/);
+    const noResult = await run([FULL, 'segfault'], 2);
+    assert.equal(noResult.failureClass, 'error', 'result 줄 없이 끝나도 관측 줄로 한도라 하지 않는다');
+    assert.doesNotMatch(noResult.failureDetail ?? '', /rate_limit_event/, '실패 설명에 관측 줄을 옮기지 않는다');
+    const rejected = await run([{ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', unifiedWindows: { five_hour: { utilization: 1, resetsAt: 1764830000, status: 'rejected' } } } }, { type: 'result', is_error: true, result: 'API Error: 500' }], 1);
+    assert.equal(rejected.failureClass, 'error', '한도 판단은 실패 출력으로 한다 — 관측의 status로 하지 않는다');
   } finally {
     rmSync(bin, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });

@@ -713,6 +713,14 @@ test('Claude CLI 대화: CLI가 알려 준 한도 사용률은 계정이 있는 
     await h.until(() => h.db.get('SELECT status FROM turns WHERE id = ?', t2.id)!.status === 'done');
     assert.equal(h.db.get('SELECT utilization FROM account_cli_limits WHERE account_id = ?', a.id)!.utilization, 0.3, '계정 없이 돈 대화는 남기지 않는다');
     assert.equal(h.db.get<{ n: number }>('SELECT count(*) AS n FROM account_cli_limits')!.n, 1);
+
+    // 관측 줄을 낸 뒤 한도와 무관한 오류로 끝나면: 한도 대기가 아니라 실패. 계정도 한도로 표시하지 않는다.
+    h.plan('claude', 3, { exit: 1, events: [rl(0.5), { type: 'result', subtype: 'error_during_execution', is_error: true, result: 'API Error: 500 Internal server error', session_id: 'cs-rl' }] });
+    const t3 = enqueueTurn(h.db, s.id, '다시', 'user:test');
+    await h.until(() => ['failed', 'waiting', 'done'].includes(h.db.get('SELECT status FROM turns WHERE id = ?', t3.id)!.status) && h.runner.active.size === 0);
+    assert.equal(h.db.get('SELECT status FROM turns WHERE id = ?', t3.id)!.status, 'failed');
+    assert.equal(h.db.get<{ n: number }>("SELECT count(*) AS n FROM account_states WHERE account_id = ? AND status = 'limited'", a.id)?.n ?? 0, 0, '계정을 한도로 표시하지 않는다');
+    assert.equal(h.db.get('SELECT utilization FROM account_cli_limits WHERE account_id = ?', a.id)!.utilization, 0.5, '실패로 끝나도 관측은 남긴다');
   } finally {
     h.restore();
   }

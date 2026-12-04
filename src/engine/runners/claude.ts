@@ -1,7 +1,7 @@
 // Claude Code CLI를 헤드리스로 부린다. 로그인·토큰 갱신은 CLI가 단독으로 맡고 Iris는 토큰을 읽지도 저장하지도 않는다(H-08).
 import { exec } from '../exec.ts';
 import { claudeResultUsage, rateLimitCollector } from '../tokens.ts';
-import { classifyFailure, looksLikeAccountNotice, sayBrief, toolBrief, type Runner, type RunRequest, type RunResult } from './types.ts';
+import { classifyFailure, looksLikeAccountNotice, withoutRateLimitEvents, sayBrief, toolBrief, type Runner, type RunRequest, type RunResult } from './types.ts';
 
 export const claudeRunner: Runner = {
   async run(req: RunRequest): Promise<RunResult> {
@@ -68,8 +68,10 @@ export const claudeRunner: Runner = {
     if (r.timedOut) return { ok: false, exitCode: r.code, finalText, failureClass: 'timeout', failureDetail: `제한 시간(${Math.round(req.timeoutMs / 60000)}분) 초과`, costUsd: cost, usage, model, rateLimits: limits.list() };
     if (r.spawnError) return { ok: false, exitCode: null, finalText, failureClass: 'error', failureDetail: `claude 실행 실패: ${r.spawnError}`, rateLimits: limits.list() };
     if (r.code === 0 && resultSeen && !isError) return { ok: true, exitCode: 0, finalText, costUsd: cost, usage, model, rateLimits: limits.list() };
-    const blob = `${errors.join('\n')}\n${finalText}\n${r.output.slice(-4000)}`;
+    // 관측 줄(rate_limit_event)은 실패의 근거가 아니다 — 빼고 나서 꼬리를 자르고 분류한다.
+    const output = withoutRateLimitEvents(r.output);
+    const blob = `${errors.join('\n')}\n${finalText}\n${output.slice(-4000)}`;
     const { cls, releaseAt } = classifyFailure(blob);
-    return { ok: false, exitCode: r.code, finalText, failureClass: cls, failureDetail: (finalText || r.output.slice(-600)).trim().slice(0, 800), releaseAt, costUsd: cost, usage, model, rateLimits: limits.list() };
+    return { ok: false, exitCode: r.code, finalText, failureClass: cls, failureDetail: (finalText || output.slice(-600)).trim().slice(0, 800), releaseAt, costUsd: cost, usage, model, rateLimits: limits.list() };
   },
 };

@@ -101,6 +101,25 @@ export function classifyFailure(text: string): { cls: FailureClass; releaseAt: n
   return { cls: 'error', releaseAt: null };
 }
 
+/**
+ * 출력에서 Claude CLI의 관측 줄(`"type":"rate_limit_event"`)을 뺀다. 이 줄은 실행마다 오는 사용률 알림이라
+ * 이벤트 이름이 한도 정규식에 걸려도 실패의 근거가 아니다. 한도 판단은 실제 실패 출력(result · 오류 글)으로만 한다.
+ * 줄 단위로 보므로 출력 전체에 먼저 쓰고 그다음에 꼬리를 자른다(잘린 조각은 어느 줄인지 알 수 없다).
+ * JSON으로 풀리지 않는 줄도 맨 앞이 그 꼴이면 뺀다. 다른 줄은 그대로 둔다.
+ */
+export function withoutRateLimitEvents(text: string): string {
+  if (!text.includes('rate_limit_event')) return text;
+  return text.split('\n').filter((line) => {
+    const s = line.trim();
+    if (!s.startsWith('{')) return true;
+    try {
+      return JSON.parse(s)?.type !== 'rate_limit_event';
+    } catch {
+      return !/^\{\s*"type"\s*:\s*"rate_limit_event"/.test(s);
+    }
+  }).join('\n');
+}
+
 /** 출력에서 한도 해제 시각을 찾는다. 못 찾으면 null(호출한 쪽이 기본 대기 시간을 쓴다). */
 export function parseReset(text: string, nowMs = Date.now()): number | null {
   const epoch = /limit reached\|(\d{10})/.exec(text);
