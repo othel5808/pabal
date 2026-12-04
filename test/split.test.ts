@@ -539,10 +539,10 @@ test('split auto 사건 재현: --after <id>(+ 없이)로 세운 뒤 작업은 �
     assert.equal(st.text, want0);
     assert.equal(taskDetail(w.db, b.id).after[0].note, want0, 'depView가 돌려주는 글 전체');
 
-    // CLI: 목록 "순서" 칸은 기존 표시 코드(40칸 자르기)를 그대로 쓴다 — 글의 앞부분이 보이고, 원문 전체는 --json · 상세에 있다.
+    // CLI: 목록 "순서" 칸(48칸)에 글 전체가 잘리지 않고 보인다.
     let r = irisCli(w, 'task', 'list');
     assert.equal(r.status, 0, r.stderr);
-    assert.ok(r.stdout.includes(`앞 작업 ${p.id}의 조각(0/2)`), r.stdout);
+    assert.ok(r.stdout.includes(want0), r.stdout);
     r = irisCli(w, 'task', 'list', '--json');
     assert.equal(r.status, 0, r.stderr);
     assert.equal(JSON.parse(r.stdout).find((x: Row) => x.id === b.id).order_text, want0);
