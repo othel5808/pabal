@@ -380,8 +380,9 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
     out.usage = r.usage;
     if (r.model) out.model = r.model;
     // 계정의 모델 묶음별 남은 양(`agy -p "/usage"`, 모델을 부르지 않는다). 저장은 runCliTurn이 recordRateLimits로 한다.
-    if (!r.aborted && !r.timedOut && !r.spawnError && account) out.rateLimits = await probeAgyUsage(env);
-    if (r.aborted) return { ...out, cancelled: true };
+    if (!r.aborted && !r.timedOut && !r.spawnError && account) out.rateLimits = await probeAgyUsage(env, { signal });
+    // 한도를 읽는 사이에 취소돼도 취소로 끝낸다.
+    if (r.aborted || signal.aborted) return { ...out, cancelled: true };
     if (r.spawnError) return { ...out, failure: { cls: 'error', detail: `agy 명령을 실행하지 못했습니다: ${r.spawnError}. CLI가 설치돼 있고 PATH에 있는지 확인하세요.`, releaseAt: null } };
     if (r.timedOut) return { ...out, failure: { cls: 'error', detail: `제한 시간(${TIMEOUT_MS / 60_000}분) 초과`, releaseAt: null } };
     if (r.ok) return { ...out, ok: true };

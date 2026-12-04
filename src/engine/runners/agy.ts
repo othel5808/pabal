@@ -23,9 +23,23 @@ export function resetAgyUsageCache(): void {
  * agy 계정의 한도 관측. 꺼져 있거나 쿨다운 안이면 [], 동시에 부르면 진행 중인 조회 하나를 함께 쓴다.
  * 실패(0이 아닌 종료 · 시간 초과 · 중단 · 실행 실패)는 조용히 [] — 실행을 실패시키지 않고 계정 상태를 바꾸지 않는다.
  * 작업 폴더를 건드리지 않게 임시 폴더에서 부른다(작업 샌드박스는 쓰지 않는다).
+ * signal은 부른 쪽 하나의 기다림만 끊는다(취소되면 곧바로 []) — 함께 쓰는 조회 자체는 다른 실행을 위해 제한 시간까지 둔다.
  */
-export function probeAgyUsage(env: NodeJS.ProcessEnv, opts?: { nowMs?: number; force?: boolean; cwd?: string }): Promise<RateLimitSeen[]> {
-  if (!agyUsageProbe.enabled) return Promise.resolve([]);
+export function probeAgyUsage(env: NodeJS.ProcessEnv, opts?: { nowMs?: number; force?: boolean; cwd?: string; signal?: AbortSignal }): Promise<RateLimitSeen[]> {
+  if (!agyUsageProbe.enabled || opts?.signal?.aborted) return Promise.resolve([]);
+  return untilAborted(sharedProbe(env, opts), opts?.signal);
+}
+
+function untilAborted(p: Promise<RateLimitSeen[]>, signal?: AbortSignal): Promise<RateLimitSeen[]> {
+  if (!signal) return p;
+  return new Promise((resolve) => {
+    const onAbort = () => resolve([]);
+    signal.addEventListener('abort', onAbort, { once: true });
+    void p.then(resolve, () => resolve([])).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
+function sharedProbe(env: NodeJS.ProcessEnv, opts?: { nowMs?: number; force?: boolean; cwd?: string }): Promise<RateLimitSeen[]> {
   if (inflight) return inflight;
   if (!opts?.force && lastProbeAt && Date.now() - lastProbeAt < agyUsageProbe.minIntervalMs) return Promise.resolve([]);
   lastProbeAt = Date.now();
@@ -96,9 +110,10 @@ export const agyRunner: Runner = {
     });
     const finalText = said.at(-1) ?? response;
     // 계정을 아는 실행만 한도를 읽는다(저장은 엔진이 recordRateLimits로 한다). 실행의 성패와는 따로다.
-    const rateLimits = !r.aborted && !r.timedOut && !r.spawnError && req.account ? await probeAgyUsage(req.env) : [];
+    const rateLimits = !r.aborted && !r.timedOut && !r.spawnError && req.account ? await probeAgyUsage(req.env, { signal: req.signal }) : [];
     const rl = rateLimits.length ? { rateLimits } : {};
-    if (r.aborted) return { ok: false, exitCode: r.code, finalText, failureClass: 'cancelled', failureDetail: '취소됨' };
+    // 본 실행이 끝난 뒤 한도를 읽는 사이에 취소돼도 취소로 끝낸다.
+    if (r.aborted || req.signal.aborted) return { ok: false, exitCode: r.code, finalText, failureClass: 'cancelled', failureDetail: '취소됨' };
     if (r.timedOut) return { ok: false, exitCode: r.code, finalText, failureClass: 'timeout', failureDetail: `제한 시간(${Math.round(req.timeoutMs / 60000)}분) 초과` };
     if (r.spawnError) return { ok: false, exitCode: null, finalText, failureClass: 'error', failureDetail: `agy 실행 실패: ${r.spawnError}` };
     if (r.code === 0 && resultSeen && errors.length === 0) return { ok: true, exitCode: 0, finalText, ...rl };

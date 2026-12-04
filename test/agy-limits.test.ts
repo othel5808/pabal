@@ -69,12 +69,16 @@ const d = __dirname;
 const argv = process.argv.slice(2);
 fs.appendFileSync(path.join(d, 'agy.calls'), JSON.stringify(argv) + '\\n');
 if (argv[0] === '-p' && argv[1] === '/usage') {
-  const f = path.join(d, 'agy.usage');
-  if (fs.existsSync(f)) process.stdout.write(fs.readFileSync(f, 'utf8'));
-  const e = path.join(d, 'agy.usage.exit');
-  process.exit(fs.existsSync(e) ? Number(fs.readFileSync(e, 'utf8')) : 0);
-}
-if (argv[0] === 'acp') {
+  const done = () => {
+    const f = path.join(d, 'agy.usage');
+    if (fs.existsSync(f)) process.stdout.write(fs.readFileSync(f, 'utf8'));
+    const e = path.join(d, 'agy.usage.exit');
+    process.exit(fs.existsSync(e) ? Number(fs.readFileSync(e, 'utf8')) : 0);
+  };
+  // agy.usage.hang이 있으면 시험이 agy.usage.release를 만들 때까지 답하지 않는다(조회 중 취소 시험용).
+  if (!fs.existsSync(path.join(d, 'agy.usage.hang'))) done();
+  else setInterval(() => { if (fs.existsSync(path.join(d, 'agy.usage.release'))) done(); }, 10);
+} else if (argv[0] === 'acp') {
   const out = (o) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...o }) + '\\n');
   readline.createInterface({ input: process.stdin }).on('line', (l) => {
     const m = JSON.parse(l);
@@ -92,14 +96,24 @@ if (argv[0] === 'acp') {
 }
 `;
 
-function stubBin(usage: string | null = USAGE_TEXT, exit = 0): { bin: string; calls: () => string[][] } {
+function stubBin(usage: string | null = USAGE_TEXT, exit = 0, hang = false): { bin: string; calls: () => string[][]; release: () => void } {
   const bin = tmp('agy-bin');
   writeFileSync(join(bin, 'agy'), AGY_STUB);
   chmodSync(join(bin, 'agy'), 0o755);
   if (usage !== null) writeFileSync(join(bin, 'agy.usage'), usage);
   if (exit) writeFileSync(join(bin, 'agy.usage.exit'), String(exit));
+  if (hang) writeFileSync(join(bin, 'agy.usage.hang'), '');
   const f = join(bin, 'agy.calls');
-  return { bin, calls: () => (existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []) };
+  return { bin, calls: () => (existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []), release: () => writeFileSync(join(bin, 'agy.usage.release'), '') };
+}
+
+/** cond가 참이 될 때까지 기다린다(고정된 기다림 없이 상태를 본다). */
+async function until(cond: () => boolean, what: string, limitMs = 20_000): Promise<void> {
+  const end = Date.now() + limitMs;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error(`${what}: 기다리다 지침`);
+    await new Promise((r) => setTimeout(r, 10));
+  }
 }
 
 const usageCalls = (calls: string[][]) => calls.filter((a) => a[0] === '-p' && a[1] === '/usage').length;
@@ -118,11 +132,38 @@ async function withProbe<T>(fn: () => Promise<T>, minIntervalMs = agyUsageProbe.
   }
 }
 
-test('probeAgyUsage: 기본 시험 실행(IRIS_TEST=1)에서는 꺼져 있어 agy를 부르지 않는다', async () => {
-  assert.equal(agyUsageProbe.enabled, false);
-  const { bin, calls } = stubBin();
-  assert.deepEqual(await probeAgyUsage({ ...process.env, PATH: `${bin}:${process.env.PATH}` }), []);
-  assert.deepEqual(calls(), []);
+test('probeAgyUsage: 초기값은 IRIS_TEST=1일 때만 꺼져 있고, 꺼져 있으면 agy를 부르지 않는다', async () => {
+  // 시험 실행기(npm test)와 node --test 직접 실행 모두에서 맞도록 환경에 따른 초기값을 확인하고, 끈 상태는 명시적으로 만든다.
+  assert.equal(agyUsageProbe.enabled, process.env.IRIS_TEST !== '1');
+  const saved = agyUsageProbe.enabled;
+  agyUsageProbe.enabled = false;
+  resetAgyUsageCache();
+  try {
+    const { bin, calls } = stubBin();
+    assert.deepEqual(await probeAgyUsage({ ...process.env, PATH: `${bin}:${process.env.PATH}` }, { force: true }), []);
+    assert.deepEqual(calls(), []);
+  } finally {
+    agyUsageProbe.enabled = saved;
+    resetAgyUsageCache();
+  }
+});
+
+test('probeAgyUsage: 부른 쪽의 signal이 취소되면 함께 쓰는 조회를 기다리지 않고 []를 돌려주고, 다른 쪽은 결과를 받는다', async () => {
+  const s = stubBin(USAGE_TEXT, 0, true);
+  const env = { ...process.env, PATH: `${s.bin}:${process.env.PATH}` };
+  await withProbe(async () => {
+    const ac = new AbortController();
+    const cut = probeAgyUsage(env, { nowMs: NOW, signal: ac.signal });
+    const other = probeAgyUsage(env, { nowMs: NOW });
+    await until(() => usageCalls(s.calls()) === 1, '/usage 호출');
+    ac.abort();
+    assert.deepEqual(await cut, []);
+    s.release();
+    assert.equal((await other).length, 4);
+    assert.equal(usageCalls(s.calls()), 1);
+    assert.deepEqual(await probeAgyUsage(env, { force: true, signal: AbortSignal.abort() }), [], '이미 취소된 signal이면 부르지 않는다');
+    assert.equal(usageCalls(s.calls()), 1);
+  });
 });
 
 test('probeAgyUsage: 켜면 4개 관측을 돌려주고, 쿨다운 안의 재호출 · 동시 호출은 agy를 한 번만 부른다', async () => {
@@ -203,13 +244,31 @@ test('accountUsage: claude · codex · agy에는 cli_limits가 실리고 native 
 
 // ───────────── 실행기 · 대화 ─────────────
 
-async function runAgy(account: Row | null, bin: string) {
+async function runAgy(account: Row | null, bin: string, signal = new AbortController().signal) {
   const work = tmp('work');
   return agyRunner.run({
     mode: 'work', cwd: work, prompt: '해 줘', model: null, account, profile: {}, task: {},
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, logPath: join(work, 'run.log'), timeoutMs: 30_000, signal: new AbortController().signal, seq: 1,
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, logPath: join(work, 'run.log'), timeoutMs: 30_000, signal, seq: 1,
   });
 }
+
+test('agyRunner: 본 실행 뒤 /usage를 읽는 사이에 취소되면 성공이 아니라 취소로 끝난다', async () => {
+  await withProbe(async () => {
+    const s = stubBin(USAGE_TEXT, 0, true);
+    const ac = new AbortController();
+    const run = runAgy({ id: 'a1', name: 'x', runner: 'agy' }, s.bin, ac.signal);
+    try {
+      await until(() => usageCalls(s.calls()) === 1, '/usage 호출');
+      ac.abort();
+    } finally {
+      s.release();
+    }
+    const res = await run;
+    assert.equal(res.ok, false);
+    assert.equal(res.failureClass, 'cancelled');
+    assert.ok(!res.rateLimits?.length);
+  });
+});
 
 test('agyRunner: 계정이 있으면 실행 뒤 /usage 관측을 결과에 싣고, 계정이 없으면 부르지 않는다', async () => {
   await withProbe(async () => {
@@ -227,9 +286,9 @@ test('agyRunner: 계정이 있으면 실행 뒤 /usage 관측을 결과에 싣�
   });
 });
 
-async function chatTurn(withAccount: boolean): Promise<{ rows: Row[]; calls: string[][] }> {
+async function chatTurn(withAccount: boolean, cancelDuringProbe = false): Promise<{ rows: Row[]; calls: string[][]; status: string }> {
   const w = world({ verify: [] });
-  const { bin, calls } = stubBin();
+  const { bin, calls, release } = stubBin(USAGE_TEXT, 0, cancelDuringProbe);
   const path = process.env.PATH;
   process.env.PATH = `${bin}:${path}`;
   const runner = new SessionRunner(w.db, { owner: 'test', backoff: [1, 1, 1] });
@@ -237,7 +296,16 @@ async function chatTurn(withAccount: boolean): Promise<{ rows: Row[]; calls: str
     const acc = withAccount ? addAccount(w.db, { name: 'google', runner: 'agy' }, 't').account : null;
     const prof = addProfile(w.db, { name: 'anti', runner: 'agy', ...(acc ? { account: acc.id } : {}), permission_mode: 'edit' }, 't');
     const s = createSession(w.db, { profile: prof.id, project: 'demo' }, 'user:test');
-    enqueueTurn(w.db, s.id, '안녕', 'user:test');
+    const turn = enqueueTurn(w.db, s.id, '안녕', 'user:test');
+    if (cancelDuringProbe) {
+      try {
+        runner.tick();
+        await until(() => usageCalls(calls()) === 1, '/usage 호출');
+        for (const ac of runner.active.values()) ac.abort();
+      } finally {
+        release();
+      }
+    }
     const end = Date.now() + 20_000;
     const busy = () => runner.active.size > 0 || w.db.get<{ n: number }>("SELECT count(*) AS n FROM turns WHERE status IN ('queued','running')")!.n > 0;
     do {
@@ -245,7 +313,8 @@ async function chatTurn(withAccount: boolean): Promise<{ rows: Row[]; calls: str
       runner.tick();
       await new Promise((r) => setTimeout(r, 15));
     } while (busy());
-    return { rows: w.db.all('SELECT window, utilization, resets_at, status FROM account_cli_limits ORDER BY window'), calls: calls() };
+    const status = w.db.get<{ status: string }>('SELECT status FROM turns WHERE id = ?', turn.id)!.status;
+    return { rows: w.db.all('SELECT window, utilization, resets_at, status FROM account_cli_limits ORDER BY window'), calls: calls(), status };
   } finally {
     process.env.PATH = path;
     for (const ac of runner.active.values()) ac.abort();
@@ -268,5 +337,12 @@ test('agy CLI 대화: 계정이 없으면 /usage를 부르지 않고 남기지 �
   const { rows, calls } = await withProbe(() => chatTurn(false));
   assert.ok(calls.some((a) => a[0] === 'acp'));
   assert.equal(usageCalls(calls), 0);
+  assert.deepEqual(rows, []);
+});
+
+test('agy CLI 대화: 답한 뒤 /usage를 읽는 사이에 멈추면 요청이 취소로 끝나고 한도를 남기지 않는다', async () => {
+  const { rows, calls, status } = await withProbe(() => chatTurn(true, true));
+  assert.equal(usageCalls(calls), 1);
+  assert.equal(status, 'cancelled');
   assert.deepEqual(rows, []);
 });
