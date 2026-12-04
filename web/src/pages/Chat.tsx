@@ -57,7 +57,14 @@ export const STATUS: Record<string, {label: string; dot: 'success' | 'warning' |
 
 // ── 대화 보기 방식 (기본 / 추론 보기 / 자세히) — 브라우저에 기억하고, 한 대화 보기와 보드의 모든 창이 같이 바뀐다 ──
 
-const viewStorage = () => (typeof localStorage !== 'undefined' ? localStorage : null);
+// localStorage를 읽는 것만으로 예외가 나는 브라우저(저장소 차단)도 있어, 얻는 단계부터 감싼다.
+const viewStorage = (): Storage | null => {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null;
+  } catch {
+    return null;
+  }
+};
 let transcriptView: TranscriptView = readTranscriptView(viewStorage());
 const viewListeners = new Set<() => void>();
 const emitView = () => viewListeners.forEach(f => f());
@@ -218,12 +225,11 @@ function ActivityGroup({item, rules}: {item: Extract<TranscriptItem, {kind: 'act
       </VStack>
     </Collapsible>
   );
-  if (!summary) return group;
-  // 감싸는 짜임은 열고 닫아도 그대로 둔다(바뀌면 Collapsible이 새로 그려져 다시 닫힌다).
+  // 감싸는 짜임은 열고 닫아도, 첫 추론이 들어와 요약이 생겨도 그대로 둔다(바뀌면 Collapsible이 새로 그려져 다시 닫힌다).
   return (
     <VStack gap={1}>
       {group}
-      {!isOpen && (
+      {summary && !isOpen && (
         <Text type="supporting" color="secondary" maxLines={3}>
           {summary}
         </Text>
