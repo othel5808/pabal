@@ -42,11 +42,10 @@ export function toolCallHead(use: Row): string {
   return oneLine(raw).slice(0, 160);
 }
 
-/** bash 명령이 한 줄 제목에 다 담기지 않는가(여러 줄이거나 160자를 넘는다). 그러면 펼쳤을 때 원문을 따로 보인다. */
+/** bash 명령 원문을 펼친 본문에 보일까. 제목 줄은 좁은 화면에서 한 줄로 잘리므로, 명령이 비지 않았으면 길이와 상관없이 늘 보인다. */
 export function bashNeedsBody(use: Row): boolean {
   if (!isBash(use.name)) return false;
-  const cmd = String(use.input?.command ?? '');
-  return cmd.includes('\n') || `$ ${cmd}`.length > 160;
+  return String(use.input?.command ?? '') !== '';
 }
 
 /** 추론 글을 한 줄로 정리해 앞 max자(잘리면 …). */
@@ -106,7 +105,9 @@ function closeBuffer(buf: ActivityEntry[], sessionStatus: string | undefined): T
           : pendingTool !== null
             ? 'pending'
             : 'done';
-  const nth = toolCount > 1 ? ` (${toolCount}번째)` : '';
+  // 진행 중 요약에도 앞선 실패를 남긴다(실패는 접힌 줄에서도 보여야 한다). 진행 상태가 맨 앞이다.
+  const marks = [toolCount > 1 ? `${toolCount}번째` : '', errorCount > 0 ? `실패 ${errorCount}` : ''].filter(Boolean).join(' · ');
+  const nth = marks ? ` (${marks})` : '';
   let summary: string;
   if (status === 'waiting_approval') summary = `승인 대기${nth} — ${pendingTool}`;
   else if (status === 'running') summary = `실행 중${nth} — ${pendingTool}`;

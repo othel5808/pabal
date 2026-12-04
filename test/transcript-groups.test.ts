@@ -1,7 +1,7 @@
 // 대화 기록의 잇단 도구 호출 · 추론 묶기(web/src/transcriptGroups.ts). 화면 없이 순수 함수만 시험한다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildTranscriptItems, thinkingPreview, toolCallHead, toolCategory, type TranscriptItem } from '../web/src/transcriptGroups.ts';
+import { bashNeedsBody, buildTranscriptItems, thinkingPreview, toolCallHead, toolCategory, type TranscriptItem } from '../web/src/transcriptGroups.ts';
 
 type Row = Record<string, any>;
 let seq = 0;
@@ -198,4 +198,30 @@ test('단독 추론 여러 건은 한 묶음', () => {
   assert.deepEqual(kinds(items), ['thinking', 'text']);
   assert.ok(items[0]!.kind === 'thinking');
   assert.deepEqual(items[0]!.blocks, ['하나', '둘']);
+});
+
+test('bash 명령 원문: 짧은 한 줄이라도 펼친 본문에 보인다(좁은 화면에서 제목 줄이 잘려도 잃지 않게)', () => {
+  assert.equal(bashNeedsBody({ name: 'bash', input: { command: 'ls' } }), true);
+  assert.equal(bashNeedsBody({ name: 'Bash', input: { command: 'x'.repeat(120) } }), true);
+  assert.equal(bashNeedsBody({ name: 'bash', input: { command: 'a\nb' } }), true);
+  assert.equal(bashNeedsBody({ name: 'bash', input: { command: '' } }), false);
+  assert.equal(bashNeedsBody({ name: 'bash', input: {} }), false);
+  assert.equal(bashNeedsBody({ name: 'Read', input: { command: 'ls' } }), false);
+});
+
+test('요약 줄 · 상태: 실패 뒤 다음 도구가 실행 중 · 승인 대기여도 접힌 줄에 실패가 보인다', () => {
+  const ms = [msg('assistant', [use('a', 'Bash', { command: 'make' })]), msg('user', [res('a', 'boom', true)]), msg('assistant', [use('b', 'Bash', { command: 'npm test' })])];
+  const [r] = build(ms, { sessionStatus: 'running' });
+  assert.ok(r!.kind === 'activity');
+  assert.equal(r.status, 'running');
+  assert.equal(r.errorCount, 1);
+  assert.equal(r.summary, '실행 중 (2번째 · 실패 1) — $ npm test');
+  const [w] = build(ms, { sessionStatus: 'waiting_approval' });
+  assert.ok(w!.kind === 'activity');
+  assert.equal(w.status, 'waiting_approval');
+  assert.equal(w.summary, '승인 대기 (2번째 · 실패 1) — $ npm test');
+  const [p] = build(ms, { sessionStatus: 'idle' });
+  assert.ok(p!.kind === 'activity');
+  assert.equal(p.status, 'error');
+  assert.equal(p.summary, '도구 2번 (실패 1) — 명령 2');
 });
