@@ -7,7 +7,7 @@ import { world, makeRepo, type World } from './helpers.ts';
 import type { Row } from '../src/core/db.ts';
 import { addAccount, addProfile, addProject } from '../src/core/config.ts';
 import { addMessage, allMessages, createSession, enqueueTurn, getSession, patchSession } from '../src/core/sessions.ts';
-import { changeSessionSettings, continueSession, defaultChatProfile, sessionStarted, settingsState } from '../src/core/session-settings.ts';
+import { changeSessionSettings, checkModelName, continueSession, defaultChatProfile, sessionStarted, settingsState } from '../src/core/session-settings.ts';
 import { buildCarry, carryPrefix } from '../src/core/session-carry.ts';
 import { parseCommand } from '../src/core/chat-commands.ts';
 import { SessionRunner } from '../src/agent/runner.ts';
@@ -191,6 +191,103 @@ test('프로필 바꾸기: profile_id · model · system · cli_session. 승인 
     const u = h.chat();
     changeSessionSettings(h.db, u.id, { profile: 'careful', permission_mode: 'plan' }, 'user:web');
     assert.equal(getSession(h.db, u.id).permission_mode, 'plan');
+  } finally {
+    h.cleanup();
+  }
+});
+
+// ───────────── 대화의 모델 (첫 메시지 뒤에도) ─────────────
+
+test('모델 바꾸기: 첫 메시지 뒤에도 바뀌고 기록 한 줄, null이면 프로필 기본, 같은 값이면 기록 없음, 실행기 세션은 남는다', () => {
+  const h = setup();
+  try {
+    const s = h.chat();
+    const t = enqueueTurn(h.db, s.id, '안녕', 'user:test');
+    h.db.run("UPDATE turns SET status = 'done' WHERE id = ?", t.id);
+    patchSession(h.db, s.id, { state: { cli_session: { runner: 'claude', id: 'x' } } });
+    assert.equal(settingsState(h.db, s.id).model_source, 'profile');
+    assert.equal(settingsState(h.db, s.id).blocked.model, null);
+    const r = changeSessionSettings(h.db, s.id, { model: 'model-y' }, 'user:web');
+    assert.equal(getSession(h.db, s.id).model, 'model-y');
+    assert.deepEqual(r.changes.map((c) => c.field), ['model']);
+    let rec = records(h, s.id);
+    assert.equal(rec.length, 1);
+    assert.equal(rec[0]!.meta.changes[0].field, 'model');
+    assert.equal(rec[0]!.meta.changes[0].from_label, 'fake-1');
+    assert.equal(rec[0]!.meta.changes[0].to_label, 'model-y');
+    assert.match(String((rec[0]!.content as Row[])[0]!.text), /모델 fake-1 → model-y/);
+    let st = settingsState(h.db, s.id);
+    assert.equal(st.model, 'model-y');
+    assert.equal(st.model_source, 'session');
+    assert.deepEqual(getSession(h.db, s.id).state.cli_session, { runner: 'claude', id: 'x' }, '같은 대화를 이어 간다');
+    // 같은 값이면 기록하지 않는다(앞뒤 공백은 뗀다).
+    changeSessionSettings(h.db, s.id, { model: ' model-y ' }, 'user:web');
+    assert.equal(records(h, s.id).length, 1);
+    // null · ''은 프로필 기본
+    changeSessionSettings(h.db, s.id, { model: null }, 'user:web');
+    assert.equal(getSession(h.db, s.id).model, 'fake-1');
+    st = settingsState(h.db, s.id);
+    assert.equal(st.model_source, 'profile');
+    assert.equal(records(h, s.id).length, 2);
+    changeSessionSettings(h.db, s.id, { model: '' }, 'user:web');
+    assert.equal(records(h, s.id).length, 2, '이미 프로필 기본');
+    // 모델 칸이 빈 프로필: 기본으로 돌아가면 null, 기록 글은 "기본 모델"
+    const bare = addProfile(h.db, { name: 'bare', runner: 'claude', permission_mode: 'auto' }, 't');
+    const b = createSession(h.db, { profile: bare.id, project: 'demo' }, 'user:test');
+    assert.equal(settingsState(h.db, b.id).model_source, 'profile');
+    changeSessionSettings(h.db, b.id, { model: 'qwen2.5:7b' }, 'user:web');
+    changeSessionSettings(h.db, b.id, { model: null }, 'user:web');
+    assert.equal(getSession(h.db, b.id).model, null);
+    rec = records(h, b.id);
+    assert.equal(rec[0]!.meta.changes[0].from_label, '기본 모델');
+    assert.equal(rec[1]!.meta.changes[0].to_label, '기본 모델');
+    assert.equal(settingsState(h.db, b.id).model_source, 'profile');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('모델 바꾸기: 도는 중이면 409 busy(값 그대로), 사용자 대화가 아니면 not_chat, 틀린 이름은 bad_value, 프로필과 함께 주면 준 모델', () => {
+  const h = setup();
+  try {
+    const s = h.chat();
+    const t = enqueueTurn(h.db, s.id, '안녕', 'user:test');
+    h.db.run("UPDATE turns SET status = 'running' WHERE id = ?", t.id);
+    assert.equal(code(() => changeSessionSettings(h.db, s.id, { model: 'model-y' }, 'user:web')), '409:busy');
+    assert.equal(getSession(h.db, s.id).model, 'fake-1');
+    assert.equal(settingsState(h.db, s.id).blocked.model.code, 'busy');
+    assert.equal(records(h, s.id).length, 0);
+
+    const sub = h.chat({ kind: 'sub', parent_id: s.id });
+    assert.equal(code(() => changeSessionSettings(h.db, sub.id, { model: 'model-y' }, 'user:web')), '409:not_chat');
+
+    const u = h.chat();
+    for (const bad of ['-x', 'a b', 'a\nb', 'x'.repeat(129), '.x', 'a;b'])
+      assert.equal(code(() => changeSessionSettings(h.db, u.id, { model: bad }, 'user:web')), '400:bad_value', bad);
+    assert.equal(getSession(h.db, u.id).model, 'fake-1');
+    for (const ok of ['claude-opus-5-5', 'claude-opus-5-5[1m]', 'gpt-5.1-codex', 'qwen2.5:7b', 'anthropic/claude-x', 'x'.repeat(128)]) assert.equal(checkModelName(ok), ok);
+    assert.equal(checkModelName('  gpt-5  '), 'gpt-5');
+
+    changeSessionSettings(h.db, u.id, { profile: 'careful', model: 'model-z' }, 'user:web');
+    const a = getSession(h.db, u.id);
+    assert.equal(a.profile_id, h.careful.id);
+    assert.equal(a.model, 'model-z');
+    assert.deepEqual(records(h, u.id).map((m) => m.meta.changes[0].field), ['profile', 'permission_mode', 'model']);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('모델 바꾸기: native 둘째 턴의 요청이 새 모델로 간다', async () => {
+  const h = setup();
+  try {
+    const s = h.chat();
+    const seen = setFakeScript(h.acc.id, [{ text: '네' }, { text: '또 네' }]).seen;
+    const runner = new SessionRunner(h.db, { owner: 'test', backoff: [1, 1, 1] });
+    await runner.run(enqueueTurn(h.db, s.id, '하나', 'user:test'));
+    changeSessionSettings(h.db, s.id, { model: 'fake-9' }, 'user:web');
+    await runner.run(enqueueTurn(h.db, s.id, '둘', 'user:test'));
+    assert.deepEqual(seen.map((r) => r.model), ['fake-1', 'fake-9']);
   } finally {
     h.cleanup();
   }
@@ -496,6 +593,57 @@ test('서버: 확장된 PATCH · continue는 Origin이 없으면 403, GET에 set
     assert.equal(r.json.settings.carry.text, undefined, '설정 상태에는 발췌의 크기만 싣는다');
     const nd = await a.call('GET', `/api/sessions/${r.json.id}`);
     assert.equal(nd.json.messages[0].kind, 'handover');
+  } finally {
+    await a.close();
+    h.cleanup();
+  }
+});
+
+test('서버: POST · PATCH의 model, 응답 settings.model_source · blocked.model', async () => {
+  const h = setup();
+  const a = await withApp(h);
+  try {
+    let r = await a.call('POST', '/api/sessions', { profile: 'agent', model: 'model-y' }, a.same);
+    assert.equal(r.status, 200);
+    assert.equal(r.json.model, 'model-y');
+    const before = h.db.get<{ n: number }>('SELECT count(*) AS n FROM sessions')!.n;
+    r = await a.call('POST', '/api/sessions', { profile: 'agent', model: '-rf' }, a.same);
+    assert.equal(r.status, 400);
+    assert.equal(r.json.error.code, 'bad_value');
+    assert.equal(h.db.get<{ n: number }>('SELECT count(*) AS n FROM sessions')!.n, before, '대화가 생기지 않는다');
+    r = await a.call('POST', '/api/sessions', { profile: 'agent', model: '' }, a.same);
+    assert.equal(r.json.model, 'fake-1');
+
+    const s = h.chat();
+    const t = enqueueTurn(h.db, s.id, '안녕', 'user:test');
+    h.db.run("UPDATE turns SET status = 'done' WHERE id = ?", t.id);
+    r = await a.call('PATCH', `/api/sessions/${s.id}`, { model: 'model-y' });
+    assert.equal(r.status, 403);
+    assert.equal(r.json.error.code, 'origin_required');
+    assert.equal(getSession(h.db, s.id).model, 'fake-1');
+    r = await a.call('PATCH', `/api/sessions/${s.id}`, { model: 'model-y' }, a.same);
+    assert.equal(r.status, 200);
+    assert.equal(r.json.model, 'model-y');
+    assert.equal(r.json.settings.model, 'model-y');
+    assert.equal(r.json.settings.model_source, 'session');
+    r = await a.call('PATCH', `/api/sessions/${s.id}`, { model: 'a b' }, a.same);
+    assert.equal(r.status, 400);
+    r = await a.call('PATCH', `/api/sessions/${s.id}`, { model: null }, a.same);
+    assert.equal(r.json.settings.model, 'fake-1');
+    assert.equal(r.json.settings.model_source, 'profile');
+    // 제목만 바꾸면 모델은 그대로
+    await a.call('PATCH', `/api/sessions/${s.id}`, { model: 'model-y' }, a.same);
+    r = await a.call('PATCH', `/api/sessions/${s.id}`, { title: '제목' }, a.same);
+    assert.equal(r.json.settings.model, 'model-y');
+
+    let g = await a.call('GET', `/api/sessions/${s.id}`);
+    assert.equal(g.json.settings.blocked.model, null);
+    h.db.run("UPDATE turns SET status = 'running' WHERE id = ?", t.id);
+    g = await a.call('GET', `/api/sessions/${s.id}`);
+    assert.equal(g.json.settings.blocked.model.code, 'busy');
+    r = await a.call('PATCH', `/api/sessions/${s.id}`, { model: 'model-z' }, a.same);
+    assert.equal(r.status, 409);
+    assert.equal(r.json.error.code, 'busy');
   } finally {
     await a.close();
     h.cleanup();

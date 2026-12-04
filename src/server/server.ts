@@ -34,7 +34,7 @@ import { diffText, diffStat, revParse } from '../engine/git.ts';
 import * as ss from '../core/sessions.ts';
 import { sessionHandoffs } from '../core/handoff.ts';
 import { applyNextMode } from '../core/turn-boundary.ts';
-import { NO_PROFILE_MESSAGE, changeSessionSettings, continueSession, defaultChatProfile, settingsState } from '../core/session-settings.ts';
+import { NO_PROFILE_MESSAGE, changeSessionSettings, checkModelName, continueSession, defaultChatProfile, settingsState } from '../core/session-settings.ts';
 import { sessionBus } from '../agent/runner.ts';
 import { listSkills, readSkill } from '../agent/skills.ts';
 import { FEATURE_OF } from '../agent/toolset.ts';
@@ -233,8 +233,10 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     if (body.permission_mode !== undefined && body.permission_mode !== null && body.permission_mode !== '' && !cfg.PERMISSION_MODES.includes(body.permission_mode)) throw new IrisError('bad_value', `승인 방식은 ${cfg.PERMISSION_MODES.join(' | ')} 중 하나여야 합니다.`);
     let profile = typeof body.profile === 'string' && body.profile ? body.profile : null;
     if (!profile) profile = defaultChatProfile(db, project)?.id ?? null;
+    // model: 글이면 검사한 그 모델, 없거나 null · ''이면 프로필의 모델.
+    const model = body.model === undefined || body.model === null || (typeof body.model === 'string' && body.model.trim() === '') ? undefined : checkModelName(body.model);
     if (!profile) throw new IrisError('no_profile', NO_PROFILE_MESSAGE, 409);
-    return ss.createSession(db, { profile, project, permission_mode: body.permission_mode || undefined, title: body.title }, ACTOR);
+    return ss.createSession(db, { profile, project, permission_mode: body.permission_mode || undefined, title: body.title, model }, ACTOR);
   });
   // 새 대화를 만들 때 쓰일 값(읽기 전용): 프로필 · 승인 방식 · 폴더. /api/sessions/:id 보다 앞에 둔다.
   route('GET', '/api/sessions/defaults', ({ query }) => {
@@ -289,6 +291,8 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
       profile: typeof body.profile === 'string' && body.profile ? body.profile : undefined,
       permission_mode: body.permission_mode === undefined ? undefined : String(body.permission_mode),
       title: typeof body.title === 'string' ? body.title : undefined,
+      // undefined = 그대로, null · '' = 프로필 기본, 글 = 그 모델(첫 메시지 뒤에도, 도는 중이면 409 busy)
+      model: body.model as string | null | undefined,
     };
     const r = changeSessionSettings(db, id, patch, ACTOR);
     return { ...r.session, next_mode: r.session.state?.next_mode ?? null, mode_change: r.mode_change, settings: settingsState(db, id) };

@@ -89,6 +89,35 @@ function blockedReason(db: Db, s: Row, field: 'project' | 'profile'): Blocked | 
   return null;
 }
 
+/** 모델을 바꿀 수 없는 이유. 첫 메시지 뒤에도 바꿀 수 있다 — 사용자 대화가 아니거나 도는 중일 때만 막는다. */
+function modelBlockedReason(db: Db, s: Row): Blocked | null {
+  if (s.kind !== 'chat') return { code: 'not_chat', message: '사용자 대화에서만 바꿀 수 있습니다.' };
+  if (turnActive(db, s.id)) return { code: 'busy', message: '요청이 끝난 뒤에 바꿀 수 있습니다. 지금 끝내려면 멈춤을 누르세요' };
+  return null;
+}
+
+const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]+-]{0,127}$/;
+
+/**
+ * 모델 이름 검사: 앞뒤 공백을 떼고, 영문 · 숫자로 시작하고 영문 · 숫자 · `. _ : / @ [ ] + -`만, 128자까지.
+ * 값이 CLI 인자(--model · -m)로 넘어가므로 `-`로 시작하거나 공백 · 줄바꿈이 든 값을 받지 않는다. 실제로 있는 모델인지는 보지 않는다.
+ * 어긋나면 400 bad_value. 고친 이름(공백 뗀 것)을 돌려준다.
+ */
+export function checkModelName(v: unknown): string {
+  const name = typeof v === 'string' ? v.trim() : '';
+  if (!MODEL_NAME.test(name)) throw new IrisError('bad_value', '모델 이름은 영문 · 숫자로 시작하고 영문 · 숫자 · . _ : / @ [ ] + - 만 128자까지 쓸 수 있습니다.');
+  return name;
+}
+
+/** 모델 값 해석: undefined = 바꾸지 않음, null · '' · 공백 = 프로필 기본(null로 돌려줌), 글 = 검사한 이름. */
+function modelPatch(v: unknown): string | null | undefined {
+  if (v === undefined) return undefined;
+  if (v === null || (typeof v === 'string' && v.trim() === '')) return null;
+  return checkModelName(v);
+}
+
+const modelLabel = (m: unknown): string => (m ? String(m) : '기본 모델');
+
 const blockedError = (b: Blocked) => new IrisError(b.code, b.message, 409);
 
 /** 대화용 프로필을 찾는다. 대화에 못 쓰는 실행기면 409 no_profile. */
@@ -108,7 +137,14 @@ function projectOf(db: Db, ref: unknown): Row | null {
 const projectLabel = (db: Db, id: string | null): string => (id ? String(db.get<{ name: string }>('SELECT name FROM projects WHERE id = ?', id)?.name ?? id) : '기본 작업 공간');
 const profileLabel = (db: Db, id: string): string => String(db.get<{ name: string }>('SELECT name FROM profiles WHERE id = ?', id)?.name ?? id);
 
-export interface SettingsPatch { project?: string | null; profile?: string; permission_mode?: string; title?: string }
+export interface SettingsPatch {
+  project?: string | null;
+  profile?: string;
+  permission_mode?: string;
+  title?: string;
+  /** undefined = 바꾸지 않음, null · '' = 프로필 기본(그 프로필의 model, 비어 있을 수 있음), 글 = 그 모델. 첫 메시지 뒤에도 바꾼다. */
+  model?: string | null;
+}
 export interface SettingsResult { session: Row; changes: SettingChange[]; mode_change: ModeChange['applied'] | null }
 
 /**
@@ -117,6 +153,7 @@ export interface SettingsResult { session: Row; changes: SettingChange[]; mode_c
  */
 export function changeSessionSettings(db: Db, id: string, patch: SettingsPatch, actor: string): SettingsResult {
   if (patch.permission_mode !== undefined && !(PERMISSION_MODES as readonly string[]).includes(patch.permission_mode)) throw new IrisError('bad_value', `승인 방식은 ${PERMISSION_MODES.join(' | ')} 중 하나여야 합니다.`);
+  const model = modelPatch(patch.model);
   return db.tx(() => {
     const s = getSession(db, id);
     const changes: SettingChange[] = [];
@@ -130,6 +167,13 @@ export function changeSessionSettings(db: Db, id: string, patch: SettingsPatch, 
     }
     if (profileMoves) {
       const b = blockedReason(db, s, 'profile');
+      if (b) throw blockedError(b);
+    }
+    // 모델은 프로필을 (바꾼다면 바꾼 뒤의) 기준으로 견준다. 바뀌는 경우에만 막힘을 본다.
+    const modelTo = model === undefined ? undefined : model ?? ((profileMoves ? profile!.model : db.get<{ model: string | null }>('SELECT model FROM profiles WHERE id = ?', s.profile_id)?.model) ?? null);
+    const modelMoves = modelTo !== undefined && modelTo !== (profileMoves ? profile!.model ?? null : s.model ?? null);
+    if (modelMoves) {
+      const b = modelBlockedReason(db, s);
       if (b) throw blockedError(b);
     }
 
@@ -165,6 +209,15 @@ export function changeSessionSettings(db: Db, id: string, patch: SettingsPatch, 
       }
     }
 
+    if (modelMoves) {
+      // 실행기 세션(state.cli_session)은 그대로 둔다 — 같은 대화를 다음 턴부터 새 모델로 이어 간다.
+      const from = getSession(db, id).model ?? null;
+      patchSession(db, id, { model: modelTo });
+      const c: SettingChange = { field: 'model', from, to: modelTo, from_label: modelLabel(from), to_label: modelLabel(modelTo) };
+      writeSettingRecord(db, id, { changes: [c], actor, applied: 'now' });
+      changes.push(c);
+    }
+
     let mode_change: ModeChange['applied'] | null = null;
     if (patch.permission_mode !== undefined) {
       const before = getSession(db, id).permission_mode;
@@ -191,12 +244,14 @@ export function settingsState(db: Db, id: string): Row {
     cwd: s.cwd,
     profile,
     model: s.model ?? profile?.model ?? null,
+    // 대화의 모델이 프로필의 모델과 같으면(둘 다 비어도) 프로필 기본. 출처는 저장하지 않고 견줘 낸다.
+    model_source: (s.model ?? null) === (profile?.model ?? null) ? 'profile' : 'session',
     permission_mode: s.permission_mode,
     next_mode: s.state?.next_mode ?? null,
     mode_touched: s.state?.mode_touched === true,
     started: sessionStarted(db, s.id),
     busy: turnActive(db, s.id),
-    blocked: { project: blockedReason(db, s, 'project'), profile: blockedReason(db, s, 'profile'), permission_mode: null },
+    blocked: { project: blockedReason(db, s, 'project'), profile: blockedReason(db, s, 'profile'), permission_mode: null, model: modelBlockedReason(db, s) },
     carry: carry ? { from_session: carry.from_session, from_title: carry.from_title ?? null, chars: carry.chars ?? 0, omitted: carry.omitted ?? 0, delivered_at: carry.delivered_at ?? null } : null,
   };
 }

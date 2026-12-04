@@ -9,7 +9,7 @@ import { tmp, world, type World } from './helpers.ts';
 import type { Row } from '../src/core/db.ts';
 import { addAccount, addProfile, listAccounts, updateProfile, setAccountState } from '../src/core/config.ts';
 import { createSession, enqueueTurn, allMessages, getSession, addMessage, patchSession } from '../src/core/sessions.ts';
-import { continueSession } from '../src/core/session-settings.ts';
+import { changeSessionSettings, continueSession } from '../src/core/session-settings.ts';
 import { addLesson, listInbox, createTask, cancelTask } from '../src/core/tasks.ts';
 import { recentJournal } from '../src/core/learning.ts';
 import { accountUsage } from '../src/core/usage.ts';
@@ -721,6 +721,45 @@ test('Claude CLI 대화: CLI가 알려 준 한도 사용률은 계정이 있는 
     assert.equal(h.db.get('SELECT status FROM turns WHERE id = ?', t3.id)!.status, 'failed');
     assert.equal(h.db.get<{ n: number }>("SELECT count(*) AS n FROM account_states WHERE account_id = ? AND status = 'limited'", a.id)?.n ?? 0, 0, '계정을 한도로 표시하지 않는다');
     assert.equal(h.db.get('SELECT utilization FROM account_cli_limits WHERE account_id = ?', a.id)!.utilization, 0.5, '실패로 끝나도 관측은 남긴다');
+  } finally {
+    h.restore();
+  }
+});
+
+test('대화의 모델을 첫 메시지 뒤에 바꾸면 이어 가는 턴의 CLI 인자에 새 모델이 간다(codex -m · claude --model)', async () => {
+  const h = setup();
+  try {
+    const { account } = addAccount(h.db, { name: 'chatgpt', runner: 'codex' }, 't');
+    const gpt = addProfile(h.db, { name: 'gpt', runner: 'codex', account: account.id, model: 'gpt-x', permission_mode: 'edit' }, 't');
+    const done = (text: string) => ({ events: [{ type: 'thread.started', thread_id: 'th-1' }, { type: 'item.completed', item: { id: 'i', type: 'agent_message', text } }, { type: 'turn.completed', usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 } }] });
+    h.plan('codex', 1, done('하나'));
+    h.plan('codex', 2, done('둘'));
+    const s = createSession(h.db, { profile: gpt.id, project: 'demo' }, 'user:test');
+    enqueueTurn(h.db, s.id, '하나', 'user:test');
+    await h.settle();
+    const a1 = h.read('codex', 'args', 1).split('\n');
+    assert.equal(a1[a1.indexOf('-m') + 1], 'gpt-x');
+    changeSessionSettings(h.db, s.id, { model: 'gpt-y' }, 'user:web');
+    enqueueTurn(h.db, s.id, '둘', 'user:test');
+    await h.settle();
+    const a2 = h.read('codex', 'args', 2).split('\n');
+    assert.deepEqual(a2.slice(0, 3), ['exec', 'resume', 'th-1']);
+    assert.equal(a2[a2.indexOf('-m') + 1], 'gpt-y');
+
+    const max = addProfile(h.db, { name: 'max', runner: 'claude', model: 'claude-a', permission_mode: 'auto' }, 't');
+    h.plan('claude', 1, { events: [{ type: 'system', subtype: 'init', session_id: 'cs-1' }, result('하나')] });
+    h.plan('claude', 2, { events: [result('둘')] });
+    const c = createSession(h.db, { profile: max.id, project: 'demo' }, 'user:test');
+    enqueueTurn(h.db, c.id, '하나', 'user:test');
+    await h.settle();
+    const c1 = h.read('claude', 'args', 1).split('\n');
+    assert.equal(c1[c1.indexOf('--model') + 1], 'claude-a');
+    changeSessionSettings(h.db, c.id, { model: 'claude-b[1m]' }, 'user:web');
+    enqueueTurn(h.db, c.id, '둘', 'user:test');
+    await h.settle();
+    const c2 = h.read('claude', 'args', 2).split('\n');
+    assert.equal(c2[c2.indexOf('--resume') + 1], 'cs-1');
+    assert.equal(c2[c2.indexOf('--model') + 1], 'claude-b[1m]');
   } finally {
     h.restore();
   }
