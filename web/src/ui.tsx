@@ -13,19 +13,12 @@ import type {TableColumn} from '@astryxdesign/core/Table';
 import {Text} from '@astryxdesign/core/Text';
 import {Timestamp} from '@astryxdesign/core/Timestamp';
 import type {Row} from './api';
+import {TASK_STAGE, TASK_STATUS, taskStatusView, type BadgeVariant} from './plannedTasks.ts';
 
-type BadgeVariant = 'neutral' | 'info' | 'success' | 'warning' | 'error' | 'purple';
+// 상태 글 · 색은 순수 모듈(plannedTasks.ts)에 둔다 — planned(예정) 포함, Node 시험이 같은 표를 본다.
+export const STATUS: Record<string, {label: string; variant: BadgeVariant}> = TASK_STATUS;
 
-export const STATUS: Record<string, {label: string; variant: BadgeVariant}> = {
-  queued: {label: '대기열', variant: 'neutral'},
-  running: {label: '실행 중', variant: 'info'},
-  waiting: {label: '계정 대기', variant: 'warning'},
-  needs_user: {label: '확인 필요', variant: 'purple'},
-  done: {label: '완료', variant: 'success'},
-  cancelled: {label: '취소', variant: 'neutral'},
-};
-
-export const STAGE: Record<string, string> = {work: '작업', verify: '검증', review: '리뷰', merge: '반영'};
+export const STAGE: Record<string, string> = TASK_STAGE;
 export const RUNNERS = ['native', 'claude', 'codex', 'agy', 'shell', 'fake'];
 /** 대화를 할 수 있는 실행기. */
 export const CHAT_RUNNERS = ['native', 'claude', 'codex', 'agy'];
@@ -38,9 +31,9 @@ export const ACCOUNT_STATE: Record<string, {label: string; variant: BadgeVariant
 };
 
 export function StatusBadge({task}: {task: Row}) {
-  const s = STATUS[task.status] ?? {label: task.status, variant: 'neutral' as const};
-  const open = task.status !== 'done' && task.status !== 'cancelled';
-  return <Badge variant={s.variant} label={open ? `${s.label} · ${STAGE[task.stage] ?? task.stage}` : s.label} />;
+  // 예정은 단계 없이 "예정" / "결정 필요", 그 밖은 "상태 · 단계"(목록 · 서랍 · 확인함 어디서나 같은 글).
+  const s = taskStatusView(task);
+  return <Badge variant={s.variant} label={s.label} />;
 }
 
 export function Time({ms}: {ms: number | null | undefined}) {

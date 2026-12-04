@@ -1,5 +1,5 @@
 // 작업: 큐에 있는 일과 그 진행. 상세는 옆 서랍에서 본다.
-import {useMemo, useState} from 'react';
+import {useMemo, useState, type ReactNode} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
@@ -26,6 +26,7 @@ import {Block, COST_NOTE, FormDialog, Mono, Page, STAGE, STATUS, StatusBadge, Ti
 import {CopyMenu, CopyableProse} from '../copy';
 import {actorText, decisionView, eventActorText} from '../actors';
 import {AuthorBadge, InboxActions, Prose, Resolved} from './Inbox';
+import {hasPendingDecision, isAgentCreated, plannedSummaryLine, queueSummaryText, splitQueueTasks} from '../plannedTasks.ts';
 
 const stripFake = (s: string) => (s ?? '').replace(/<fake>[\s\S]*?<\/fake>/g, '(fake 실행기 대본)').trim();
 
@@ -43,6 +44,9 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
   const [thenMax, setThenMax] = useState<number>(8);
   const [noCommon, setNoCommon] = useState(false);
   const [noSplit, setNoSplit] = useState(false);
+  const [planned, setPlanned] = useState(false);
+  const [note, setNote] = useState('');
+  const [question, setQuestion] = useState('');
   const [dup, setDup] = useState<Row | null>(null);
   const selected = projects.data?.find(p => p.id === project);
   const reset = () => {
@@ -56,6 +60,9 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
     setThenMax(8);
     setNoCommon(false);
     setNoSplit(false);
+    setPlanned(false);
+    setNote('');
+    setQuestion('');
     setDup(null);
   };
   return (
@@ -64,13 +71,16 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
       subtitle="큐에 넣으면 엔진이 작업 → 검증 → 리뷰 → 반영 순서로 진행합니다."
       isOpen={isOpen}
       width={600}
-      submitLabel="큐에 넣기"
+      submitLabel={planned ? '예정으로 올리기' : '큐에 넣기'}
       onClose={() => {
         reset();
         onClose();
       }}
       onSubmit={async () => {
-        const r = await api<Row>('POST', '/api/tasks', {
+        // 예정: 제목 · 메모 · 결정 물음만. 지시서는 나중에 서랍의 "지시서 붙여 대기열로"에서 붙인다.
+        const r = planned
+          ? await api<Row>('POST', '/api/tasks', {project: project ?? '', title, profile: profile ?? undefined, planned: true, note: note.trim() || undefined, needs_decision: question.trim() || undefined})
+          : await api<Row>('POST', '/api/tasks', {
           project: project ?? '', title, body: brief.trim() ? undefined : body, profile: profile ?? undefined, fixes_baseline: fixes,
           after: after.trim() || undefined, brief: brief.trim() || undefined, no_common: noCommon || undefined,
           no_split: noSplit || undefined,
@@ -94,11 +104,23 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
         value={title}
         onChange={setTitle}
         placeholder="예: 로그인 실패 시 오류 문구 보여 주기"
-        isRequired={!brief.trim()}
-        isOptional={Boolean(brief.trim())}
-        description={brief.trim() ? '비우면 지시문 파일의 첫 “# ” 줄을 씁니다.' : undefined}
+        isRequired={planned || !brief.trim()}
+        isOptional={!planned && Boolean(brief.trim())}
+        description={!planned && brief.trim() ? '비우면 지시문 파일의 첫 “# ” 줄을 씁니다.' : undefined}
       />
-      {!brief.trim() && <TextArea label="요청 내용" value={body} onChange={setBody} placeholder="무엇을, 어디까지 해야 하는지. 바꾸면 안 되는 범위가 있으면 함께 적습니다." />}
+      <Switch
+        label="예정으로 먼저 올리기"
+        description="지시서 없이 제목만 먼저 큐에 올려 둡니다. 엔진은 실행하지 않고, 지시서를 붙이면 대기열로 넘어갑니다."
+        value={planned}
+        onChange={setPlanned}
+      />
+      {planned && (
+        <>
+          <TextArea label="메모" isOptional value={note} onChange={setNote} placeholder="무엇을 할 일인지 짧게. 지시서는 나중에 붙입니다." />
+          <TextInput label="결정 필요 물음" isOptional value={question} onChange={setQuestion} placeholder="예: A안과 B안 중 어느 쪽으로?" description="적으면 확인함에 결정 요청이 올라가고, 답하기 전에는 대기열로 넘기지 않습니다." />
+        </>
+      )}
+      {!planned && !brief.trim() && <TextArea label="요청 내용" value={body} onChange={setBody} placeholder="무엇을, 어디까지 해야 하는지. 바꾸면 안 되는 범위가 있으면 함께 적습니다." />}
       <Pick
         label="작업자 프로필"
         description={selected?.default_profile_id ? '비워 두면 프로젝트의 기본 작업자가 맡습니다.' : '이 프로젝트에는 기본 작업자가 없어 골라야 합니다.'}
@@ -108,10 +130,10 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
         hasClear
         placeholder="프로젝트 기본 작업자"
       />
-      {selected?.kind === 'git' && (
+      {!planned && selected?.kind === 'git' && (
         <Switch label="기준 브랜치에서 이미 실패하는 검증을 고치는 작업" description="켜면 그 실패를 묻지 않고, 통과할 때까지 작업자에게 다시 맡깁니다." value={fixes} onChange={setFixes} />
       )}
-      {selected?.split === 'auto' && !brief.trim() && !thenBriefs.trim() && (
+      {!planned && selected?.split === 'auto' && !brief.trim() && !thenBriefs.trim() && (
         <Switch
           label="나누지 않기"
           description="이 프로젝트는 큰 작업을 나눕니다 — 작업자가 먼저 크기를 가늠해 크면 지시서만 쓰고, 반영 뒤 그것들이 차례로 올라갑니다. 켜면 이 작업은 나누지 않고 바로 합니다."
@@ -119,6 +141,7 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
           onChange={setNoSplit}
         />
       )}
+      {!planned && (
       <Collapsible defaultIsOpen={false} chevronPosition="start" trigger={<Text type="label">순서와 묶음</Text>}>
         <VStack gap={3}>
           <TextInput
@@ -155,6 +178,7 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
           )}
         </VStack>
       </Collapsible>
+      )}
     </FormDialog>
   );
 }
@@ -408,6 +432,12 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
 
       <OrderBlock task={task} />
 
+      {task.plan_note && (
+        <Block title="메모">
+          <Prose text={task.plan_note} />
+        </Block>
+      )}
+
       {task.body && (
         <Block title="요청">
           <Prose text={stripFake(task.body)} />
@@ -552,12 +582,80 @@ function HistoryTab({task}: {task: Row}) {
   return <Table data={task.events} columns={columns} idKey="id" density="compact" verticalAlign="top" />;
 }
 
+/** 예정 작업에 지시서(본문 또는 지시문 파일)를 붙여 대기열로 넘긴다(POST /api/tasks/:id/ready). */
+function ReadyDialog({task, isOpen, onClose, onDone}: {task: Row; isOpen: boolean; onClose: () => void; onDone: () => void}) {
+  const [body, setBody] = useState('');
+  const [brief, setBrief] = useState('');
+  const isGit = task.project?.kind === 'git';
+  return (
+    <FormDialog
+      title="지시서 붙여 대기열로"
+      subtitle="지시서가 붙으면 대기열로 넘어가고, 엔진이 작업 → 검증 → 리뷰 → 반영 순서로 진행합니다."
+      isOpen={isOpen}
+      width={600}
+      submitLabel="대기열로 넘기기"
+      onClose={onClose}
+      onSubmit={async () => {
+        await api('POST', `/api/tasks/${task.id}/ready`, brief.trim() ? {brief: brief.trim()} : {body});
+        setBody('');
+        setBrief('');
+        onDone();
+      }}>
+      {!brief.trim() && <TextArea label="요청 내용" value={body} onChange={setBody} placeholder="무엇을, 어디까지 해야 하는지. 바꾸면 안 되는 범위가 있으면 함께 적습니다." />}
+      {isGit && (
+        <TextInput
+          label="지시문 파일"
+          isOptional
+          value={brief}
+          onChange={setBrief}
+          placeholder="docs/tasks/01-login.md"
+          description="저장소 안 상대 경로. 적으면 요청 내용 대신 작업이 시작될 때 기준 브랜치의 이 파일을 읽습니다."
+        />
+      )}
+    </FormDialog>
+  );
+}
+
+/** 예정 작업의 제목 · 메모 고치기(PATCH /api/tasks/:id). 답을 기다리는 결정이 없을 때만 새 결정 물음을 붙일 수 있다. */
+function EditPlannedDialog({task, canAsk, isOpen, onClose, onDone}: {task: Row; canAsk: boolean; isOpen: boolean; onClose: () => void; onDone: () => void}) {
+  const [title, setTitle] = useState<string>(task.title ?? '');
+  const [note, setNote] = useState<string>(task.plan_note ?? '');
+  const [question, setQuestion] = useState('');
+  return (
+    <FormDialog
+      title="제목 · 메모 고치기"
+      isOpen={isOpen}
+      width={560}
+      onClose={() => {
+        setTitle(task.title ?? '');
+        setNote(task.plan_note ?? '');
+        setQuestion('');
+        onClose();
+      }}
+      onSubmit={async () => {
+        const patch: Row = {};
+        if (title !== task.title) patch.title = title;
+        if (note.trim() !== (task.plan_note ?? '')) patch.note = note.trim() ? note : null;
+        if (canAsk && question.trim()) patch.needs_decision = question;
+        await api('PATCH', `/api/tasks/${task.id}`, patch);
+        setQuestion('');
+        onDone();
+      }}>
+      <TextInput label="제목" value={title} onChange={setTitle} isRequired />
+      <TextArea label="메모" isOptional value={note} onChange={setNote} description="비우면 메모를 지웁니다." />
+      {canAsk && <TextInput label="결정 필요 물음" isOptional value={question} onChange={setQuestion} placeholder="예: A안과 B안 중 어느 쪽으로?" description="적으면 확인함에 결정 요청이 올라갑니다." />}
+    </FormDialog>
+  );
+}
+
 function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => void}) {
   const detail = useData<Row>(taskId ? `/api/tasks/${taskId}` : null);
   const [tab, setTab] = useState('overview');
-  const [confirm, setConfirm] = useState<'cancel' | null>(null);
+  const [confirm, setConfirm] = useState<'cancel' | 'ready' | 'edit' | null>(null);
   const [reason, setReason] = useState('');
   const task = detail.data;
+  const isPlanned = task?.status === 'planned';
+  const decisionWaiting = task ? hasPendingDecision(task) : false;
   const pending = task?.inbox.filter((i: Row) => i.status === 'pending') ?? [];
   const answered = task?.inbox.filter((i: Row) => i.status !== 'pending') ?? [];
   const open = task && task.status !== 'done' && task.status !== 'cancelled';
@@ -625,8 +723,20 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
         footer={
           task && (open || task.status === 'cancelled') ? (
             <LayoutFooter>
-              <HStack gap={2} hAlign="end">
-                {(task.status === 'needs_user' || (task.status === 'cancelled' && !task.merged_sha)) && (
+              <HStack gap={2} hAlign="end" wrap="wrap">
+                {isPlanned && (
+                  <>
+                    <Button label="제목 · 메모 고치기" variant="secondary" onClick={() => setConfirm('edit')} />
+                    <Button
+                      label="지시서 붙여 대기열로"
+                      variant="primary"
+                      isDisabled={decisionWaiting}
+                      tooltip={decisionWaiting ? '답을 기다리는 결정이 있습니다. 위 확인 요청에 먼저 답하세요.' : '본문이나 지시문 파일을 붙여 대기열로 넘깁니다.'}
+                      onClick={() => setConfirm('ready')}
+                    />
+                  </>
+                )}
+                {(task.status === 'needs_user' || (task.status === 'cancelled' && !task.merged_sha && !task.flags?.planned)) && (
                   <Button label="처음부터 다시 실행" clickAction={async () => { await api('POST', `/api/tasks/${task.id}/retry`, {}); detail.reload(); }} />
                 )}
                 {open && <Button label="작업 취소" variant="destructive" onClick={() => setConfirm('cancel')} />}
@@ -649,6 +759,12 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
         }}>
         <TextInput label="사유 (선택)" value={reason} onChange={setReason} />
       </FormDialog>
+      {task && isPlanned && (
+        <>
+          <ReadyDialog task={task} isOpen={confirm === 'ready'} onClose={() => setConfirm(null)} onDone={detail.reload} />
+          <EditPlannedDialog key={`${task.title}\n${task.plan_note ?? ''}`} task={task} canAsk={!decisionWaiting} isOpen={confirm === 'edit'} onClose={() => setConfirm(null)} onDone={detail.reload} />
+        </>
+      )}
     </Drawer>
   );
 }
@@ -658,6 +774,7 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
 /** 작업 목록의 보기. 넓은 폭은 SegmentedControl, 좁은 폭은 같은 칸의 고르기(Pick)로 보인다. */
 const TASK_VIEWS = [
   {value: 'open', label: '진행 중'},
+  {value: 'planned', label: '예정'},
   {value: 'needs_user', label: '확인 필요'},
   {value: 'done', label: '완료'},
   {value: 'all', label: '전체'},
@@ -698,36 +815,69 @@ export function TasksPage({taskId, summary}: {taskId: string | null; summary: Ro
     [],
   );
 
-  const counts = summary?.tasks;
-  // 계정 한도로 기다리는 작업 요약(서버 summary.account_wait). iris status와 같은 문장이다.
-  const wait = summary?.account_wait as {tasks: number; release_at: number | null; probing: boolean} | undefined;
-  const waitTitle = wait?.tasks
-    ? [`계정 한도로 기다리는 작업 ${wait.tasks}건`, wait.release_at ? `해제 예정 ${new Date(wait.release_at).toLocaleTimeString('ko-KR', {hour: '2-digit', minute: '2-digit', hour12: false})}` : null, wait.probing ? '지금 시험 중' : null].filter(Boolean).join(' · ')
-    : null;
-  return (
-    <>
-      <Page
-        title="작업"
-        description={counts ? `실행 ${counts.running} · 대기열 ${counts.queued} · 계정 대기 ${counts.waiting} · 확인 필요 ${counts.needs_user} · 완료 ${counts.done}` : '큐에 있는 작업과 진행 상태'}
-        error={tasks.error}
-        actions={
-          <>
-            <Pick label="프로젝트" isLabelHidden variant="secondary" options={(projects.data ?? []).map(p => ({value: p.id, label: p.name}))} value={project} onChange={setProject} hasClear placeholder="모든 프로젝트" />
-            {isNarrow ? (
-              <Pick label="보기" isLabelHidden variant="secondary" options={TASK_VIEWS} value={view} onChange={v => v && setView(v)} />
-            ) : (
-              <SegmentedControl label="보기" value={view} onChange={setView}>
-                {TASK_VIEWS.map(o => (
-                  <SegmentedControlItem key={o.value} value={o.value} label={o.label} />
-                ))}
-              </SegmentedControl>
-            )}
-            <Button label="새 작업" variant="primary" onClick={() => setNew(true)} />
-          </>
-        }>
-        {waitTitle && <Banner status="warning" title={waitTitle} description={wait?.probing ? '해제 시각이 지나 작업 하나로 시험하고 있습니다. 모델의 첫 응답이 오면 기다리던 작업이 바로 이어집니다.' : '해제 시각이 지나면 작업 하나로 먼저 시험하고, 모델이 응답하면 나머지가 이어집니다.'} />}
+  // 예정(planned) 표: 제목 칸에 [에이전트] 꼬리표와 메모 한 줄. 순서 칸 대신 메모를 보이고, 폭 규칙은 위 표와 같다(최소 합 1010 이하).
+  const plannedColumns = useMemo<TableColumn<Row>[]>(
+    () => [
+      {
+        key: 'title', header: '예정 작업', width: proportional(2, {minWidth: 280}),
+        renderCell: t => (
+          <VStack gap={0.5}>
+            <HStack gap={2} vAlign="center" wrap="wrap">
+              <Link href={`#/tasks/${t.id}`}>{t.title}</Link>
+              {isAgentCreated(t) && <Badge variant="warning" label="에이전트" />}
+            </HStack>
+            <Text type="supporting" color="secondary" maxLines={1}>
+              {plannedSummaryLine(t)}
+            </Text>
+          </VStack>
+        ),
+      },
+      {key: 'status', header: '상태', width: pixel(150), renderCell: t => <StatusBadge task={t} />},
+      {key: 'order_text', header: '순서', width: proportional(1, {minWidth: 140}), renderCell: t => <OrderCell task={t} />},
+      {key: 'project_name', header: '프로젝트', width: pixel(140)},
+      {key: 'created_by', header: '만든 이', width: pixel(120), renderCell: t => <Text type="supporting">{actorText(t.created_by)}</Text>},
+      {key: 'created_at', header: '만든 시각', width: pixel(110), renderCell: t => <Time ms={t.created_at} />},
+    ],
+    [],
+  );
+  const plannedTable = (rows: Row[], empty?: ReactNode) => (
+    <Table
+      data={rows}
+      columns={narrowColumns(plannedColumns, isNarrow, {
+        // 좁은 폭: 제목 칸 하나에 [에이전트] · 상태 · 만든 시각 · 메모 한 줄.
+        title: {
+          width: proportional(1),
+          renderCell: t => (
+            <VStack gap={0.5}>
+              <Link href={`#/tasks/${t.id}`}>{t.title}</Link>
+              <HStack gap={2} vAlign="center" wrap="wrap">
+                {isAgentCreated(t) && <Badge variant="warning" label="에이전트" />}
+                <StatusBadge task={t} />
+                <Time ms={t.created_at} />
+              </HStack>
+              <Text type="supporting" color="secondary" maxLines={1}>
+                {plannedSummaryLine(t)}
+              </Text>
+            </VStack>
+          ),
+        },
+      })}
+      idKey="id"
+      hasHover
+      verticalAlign="top"
+      emptyState={empty}
+    />
+  );
+  const plannedBlock = (rows: Row[]) => (
+    <Block title={`예정 (${rows.length})`} hint="지시서가 붙기 전의 예정 작업입니다. 엔진은 실행하지 않습니다.">
+      {plannedTable(rows)}
+    </Block>
+  );
+  const split = useMemo(() => splitQueueTasks(tasks.data ?? []), [tasks.data]);
+
+  const mainTable = (rows: Row[]) => (
         <Table
-          data={tasks.data ?? []}
+          data={rows}
           columns={narrowColumns(columns, isNarrow, {
             // 좁은 폭: 제목 칸 하나에 상태와 갱신 시각을 붙인다. 순서 · 프로젝트 · 작업자 · 재시도는 작업 상세에서 본다.
             title: {
@@ -761,6 +911,53 @@ export function TasksPage({taskId, summary}: {taskId: string | null; summary: Ro
             )
           }
         />
+  );
+
+  const counts = summary?.tasks;
+  // 계정 한도로 기다리는 작업 요약(서버 summary.account_wait). iris status와 같은 문장이다.
+  const wait = summary?.account_wait as {tasks: number; release_at: number | null; probing: boolean} | undefined;
+  const waitTitle = wait?.tasks
+    ? [`계정 한도로 기다리는 작업 ${wait.tasks}건`, wait.release_at ? `해제 예정 ${new Date(wait.release_at).toLocaleTimeString('ko-KR', {hour: '2-digit', minute: '2-digit', hour12: false})}` : null, wait.probing ? '지금 시험 중' : null].filter(Boolean).join(' · ')
+    : null;
+  return (
+    <>
+      <Page
+        title="작업"
+        description={counts ? queueSummaryText(summary!) : '큐에 있는 작업과 진행 상태'}
+        error={tasks.error}
+        actions={
+          <>
+            <Pick label="프로젝트" isLabelHidden variant="secondary" options={(projects.data ?? []).map(p => ({value: p.id, label: p.name}))} value={project} onChange={setProject} hasClear placeholder="모든 프로젝트" />
+            {isNarrow ? (
+              <Pick label="보기" isLabelHidden variant="secondary" options={TASK_VIEWS} value={view} onChange={v => v && setView(v)} />
+            ) : (
+              <SegmentedControl label="보기" value={view} onChange={setView}>
+                {TASK_VIEWS.map(o => (
+                  <SegmentedControlItem key={o.value} value={o.value} label={o.label} />
+                ))}
+              </SegmentedControl>
+            )}
+            <Button label="새 작업" variant="primary" onClick={() => setNew(true)} />
+          </>
+        }>
+        {waitTitle && <Banner status="warning" title={waitTitle} description={wait?.probing ? '해제 시각이 지나 작업 하나로 시험하고 있습니다. 모델의 첫 응답이 오면 기다리던 작업이 바로 이어집니다.' : '해제 시각이 지나면 작업 하나로 먼저 시험하고, 모델이 응답하면 나머지가 이어집니다.'} />}
+        {view === 'planned' ? (
+          plannedTable(split.planned, tasks.data ? <EmptyState title="예정된 작업이 없습니다" description="새 작업에서 “예정으로 먼저 올리기”를 켜면 지시서 없이 제목만 먼저 올려 둘 수 있습니다." /> : <EmptyState title="읽는 중…" isCompact />)
+        ) : view === 'open' && split.planned.length > 0 ? (
+          split.active.length === 0 ? (
+            <VStack gap={5}>
+              <EmptyState title="지금 실행 중이거나 대기열에 올라간 작업이 없습니다" description="아래 예정 작업에 지시서를 붙이면 대기열로 넘어갑니다." isCompact />
+              {plannedBlock(split.planned)}
+            </VStack>
+          ) : (
+            <VStack gap={5}>
+              {mainTable(split.active)}
+              {plannedBlock(split.planned)}
+            </VStack>
+          )
+        ) : (
+          mainTable(tasks.data ?? [])
+        )}
       </Page>
       <NewTaskDialog isOpen={isNew} onClose={() => setNew(false)} defaultProject={project} />
       <TaskDrawer key={taskId ?? 'none'} taskId={taskId} onClose={() => go('tasks')} />

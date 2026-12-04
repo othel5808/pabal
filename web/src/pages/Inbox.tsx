@@ -25,6 +25,7 @@ const KIND: Record<string, string> = {
   calendar_write: '일정 쓰기', email_send: '메일 보내기', email_unknown: '보냈는지 모름', mail_login: '메일 로그인', worker_env_login: '작업자 환경 로그인',
   lesson_guard: '가드 제안', lesson_revert: '교훈 되돌리기', task_proposal: '작업 제안', schedule_proposal: '예약 제안', skill_proposal: '스킬 제안',
   tool_approval: '도구 승인', user_question: '질문', flaky_test: '흔들리는 시험', morning_brief: '오늘 요약', calendar_conflict: '일정 겹침',
+  plan_decision: '계획 결정',
 };
 
 const ADVICE_CLASS: Record<string, {label: string; variant: 'success' | 'warning' | 'neutral'}> = {
@@ -296,7 +297,7 @@ export function InboxOrigin({origin, isPending = true}: {origin: Row | undefined
             </Text>
           )}
           <Text type="supporting" color="secondary" display="block" wordBreak="break-word">
-            {`${isPending ? '멈춘 단계' : '지금 단계'}: ${t.stage_label}${t.status_reason ? ` — ${t.status_reason}` : ''}`}
+            {`${t.status === 'planned' ? '상태: 예정' : `${isPending ? '멈춘 단계' : '지금 단계'}: ${t.stage_label}`}${t.status_reason ? ` — ${t.status_reason}` : ''}`}
           </Text>
           <Text type="supporting" color="secondary" display="block" wordBreak="break-word">
             {`작업자 ${actorText(t.worker)}${t.reviewer ? ` · 검토자 ${actorText(t.reviewer)}` : ' · 검토자 없음'}`}

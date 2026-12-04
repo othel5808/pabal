@@ -195,6 +195,16 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('GET', '/api/tasks', ({ query }) => tk.listTasks(db, { status: query.get('status') ?? undefined, project: query.get('project') ?? undefined, open: query.get('open') === '1', limit: Number(query.get('limit') ?? 300) }));
   route('POST', '/api/tasks', ({ body }) => tk.createTask(db, body as tk.TaskInput, ACTOR));
   route('GET', '/api/tasks/:id', ({ params }) => tk.taskDetail(db, params[0]!));
+  // 예정(planned) 작업 고치기: 주어진 필드만 넘긴다(note: null은 메모 지움).
+  route('PATCH', '/api/tasks/:id', ({ params, body }) => {
+    const patch: { title?: string; note?: string | null; needs_decision?: string } = {};
+    if (body.title !== undefined) patch.title = String(body.title);
+    if (body.note !== undefined) patch.note = body.note === null ? null : String(body.note);
+    if (body.needs_decision !== undefined && body.needs_decision !== null) patch.needs_decision = String(body.needs_decision);
+    return tk.editPlannedTask(db, params[0]!, patch, ACTOR);
+  });
+  // 예정 작업에 지시서(본문 또는 지시문 파일)를 붙여 대기열로.
+  route('POST', '/api/tasks/:id/ready', ({ params, body }) => (tk.readyTask(db, params[0]!, body as tk.ReadyInput, ACTOR), tk.getTask(db, params[0]!)));
   route('POST', '/api/tasks/:id/cancel', ({ params, body }) => (tk.cancelTask(db, params[0]!, body.reason ?? '', ACTOR), tk.getTask(db, params[0]!)));
   route('POST', '/api/tasks/:id/retry', ({ params, body }) => (tk.retryTask(db, params[0]!, body.note, ACTOR), tk.getTask(db, params[0]!)));
   route('POST', '/api/tasks/:id/after', ({ params, body }) => (setTaskAfter(db, params[0]!, body.after ?? null, ACTOR), tk.taskDetail(db, params[0]!)));
