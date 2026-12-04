@@ -13,9 +13,11 @@ import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
 import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
+import {Tooltip} from '@astryxdesign/core/Tooltip';
 import {api, useData, type Row} from '../api';
 import {Page, Pick, StatusBadge, Time} from '../ui';
 import {CopyMenu, CopyableProse} from '../copy';
+import {resolverView} from '../actors';
 
 const KIND: Record<string, string> = {
   merge_approval: '반영 승인', attempts_exhausted: '시도 상한', protected_paths: '보호 경로', baseline_broken: '기준 실패', review_limit: '리뷰 상한',
@@ -386,15 +388,21 @@ export function AuthorBadge({author}: {author?: string | null}) {
 /** 처리된 요청: 고른 것 · 누가 · 메모, 그래서 일어난 일(결과 줄), 관련된 곳으로 가는 링크. 예전 요청은 결과 줄이 없을 수 있다. */
 export function Resolved({item}: {item: Row}) {
   const refs: Row = item.outcome_refs ?? {};
+  // 처리자(사용자 / 에이전트 / 에이전트가 옮긴 사용자 말). actor 원문은 마우스를 올리면 보인다.
+  const by = resolverView(item);
   return (
     <VStack gap={2}>
       <HStack gap={2} vAlign="start" wrap="wrap">
-        {item.resolved_note && <AuthorBadge author={item.note_author} />}
+        {by?.resolver === 'agent' && <Badge variant="warning" label="에이전트" />}
+        {by?.resolver === 'relay' && <Badge variant="warning" label="에이전트가 옮김" />}
+        {item.resolved_note && !(by?.resolver === 'agent' && item.note_author === 'agent') && <AuthorBadge author={item.note_author} />}
         <StackItem size="fill">
-          <Text type="supporting" color="secondary" wordBreak="break-word">
-            처리됨: {item.options.find((o: Row) => o.id === item.resolution)?.label ?? item.resolution} · {item.resolved_by}
-            {item.resolved_note ? ` · “${item.resolved_note}”` : ''}
-          </Text>
+          <Tooltip content={item.resolved_by}>
+            <Text type="supporting" color="secondary" wordBreak="break-word">
+              처리됨: {item.options.find((o: Row) => o.id === item.resolution)?.label ?? item.resolution} · 처리: {by?.label ?? item.resolved_by}
+              {item.resolved_note ? ` · “${item.resolved_note}”` : ''}
+            </Text>
+          </Tooltip>
         </StackItem>
       </HStack>
       {item.outcome && (

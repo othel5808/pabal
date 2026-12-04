@@ -20,9 +20,11 @@ import {Table, pixel, proportional, type TableColumn} from '@astryxdesign/core/T
 import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
+import {Tooltip} from '@astryxdesign/core/Tooltip';
 import {api, go, useData, type Row} from '../api';
 import {Block, COST_NOTE, FormDialog, Mono, Page, STAGE, STATUS, StatusBadge, Time, fmtClock, fmtTokens, short, Pick, narrowColumns, useNarrow} from '../ui';
 import {CopyMenu, CopyableProse} from '../copy';
+import {decisionView, eventActorText} from '../actors';
 import {AuthorBadge, InboxActions, Prose, Resolved} from './Inbox';
 
 const stripFake = (s: string) => (s ?? '').replace(/<fake>[\s\S]*?<\/fake>/g, '(fake 실행기 대본)').trim();
@@ -440,15 +442,18 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
           title={`다음 작업 실행에 실릴 사용자 결정 · ${(task.next_run.agent_notes ?? []).length > 0 || (task.next_run.comments as Row[]).some((c: Row) => c.note_author === 'agent') ? '에이전트 의견 · ' : ''}추가 지시`}
           hint="확인함에서 적은 결정 · 의견과 아직 전달되지 않은 추가 지시입니다. 다음 작업 실행의 지시문에 그대로 실립니다. 에이전트(사용자를 대신해 CLI로 Iris를 부리는 AI)가 적은 것은 사용자 결정이 아니라 에이전트 의견으로 실립니다.">
           <VStack gap={2}>
-            {(task.next_run.decisions as string[]).map((d, i) => (
-              <HStack gap={2} key={`d${i}`} vAlign="start" wrap="wrap">
-                <AuthorBadge author="user" />
-                <Badge variant="info" label="사용자 결정" />
-                <StackItem size="fill">
-                  <Prose text={d} />
-                </StackItem>
-              </HStack>
-            ))}
+            {(task.next_run.decisions as string[]).map((raw, i) => {
+              const d = decisionView(raw);
+              return (
+                <HStack gap={2} key={`d${i}`} vAlign="start" wrap="wrap">
+                  {d.relayed ? <Badge variant="warning" label="사용자 결정 · 에이전트가 옮김" /> : <AuthorBadge author="user" />}
+                  {!d.relayed && <Badge variant="info" label="사용자 결정" />}
+                  <StackItem size="fill">
+                    <Prose text={d.text} />
+                  </StackItem>
+                </HStack>
+              );
+            })}
             {((task.next_run.agent_notes ?? []) as string[]).map((d, i) => (
               <HStack gap={2} key={`o${i}`} vAlign="start" wrap="wrap">
                 <AuthorBadge author="agent" />
@@ -537,7 +542,11 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
 function HistoryTab({task}: {task: Row}) {
   const columns: TableColumn<Row>[] = [
     {key: 'ts', header: '시각', width: pixel(120), renderCell: e => <Text type="supporting">{fmtClock(e.ts)}</Text>},
-    {key: 'actor', header: '누가', width: pixel(130), renderCell: e => <Mono>{e.actor}</Mono>},
+    {key: 'actor', header: '누가', width: pixel(130), renderCell: e => (
+      <Tooltip content={e.actor}>
+        <Text type="supporting">{eventActorText(e)}</Text>
+      </Tooltip>
+    )},
     {key: 'message', header: '무엇을 · 왜'},
   ];
   return <Table data={task.events} columns={columns} idKey="id" density="compact" verticalAlign="top" />;
