@@ -94,12 +94,23 @@ test('상태: 모델 * 또는 대화의 모델에서 가장 무거운 것, 사�
   }
 });
 
-test('codex는 unknown, native + 공급자 머리글은 provider, 머리글 없는 native는 unknown, 계정 없는 프로필은 null', () => {
+test('codex는 관측 전 not_observed · 관측 뒤 observed, shell은 unknown, native + 공급자 머리글은 provider, 머리글 없는 native는 unknown, 계정 없는 프로필은 null', () => {
   const w = setup();
   try {
     const { account: cx } = addAccount(w.db, { name: 'codex-made', runner: 'codex' }, 't');
     const cxp = addProfile(w.db, { name: 'cx', runner: 'codex', account: cx.id }, 't');
-    assert.deepEqual(sessionAccount(w.db, createSession(w.db, { profile: cxp.id }, 't').id, NOW)!.limits, { kind: 'unknown' });
+    const cs = createSession(w.db, { profile: cxp.id }, 't');
+    assert.deepEqual(sessionAccount(w.db, cs.id, NOW)!.limits, { kind: 'not_observed' });
+    recordRateLimits(w.db, cx.id, [{ window: 'five_hour', utilization: 0.11, resets_at: NOW + H, status: null, observed_at: NOW - 1000 }]);
+    assert.deepEqual(sessionAccount(w.db, cs.id, NOW)!.limits, { kind: 'observed', five_hour: { utilization: 0.11, resets_at: NOW + H, status: null, observed_at: NOW - 1000 }, seven_day: null });
+
+    const { account: sh } = addAccount(w.db, { name: 'shell-made', runner: 'shell', command: 'true' } as any, 't');
+    // shell 프로필로는 대화를 만들 수 없어, 대화의 마지막 호출 계정으로 shell 계정을 가리킨다
+    const ss = createSession(w.db, { profile: w.prof.id }, 't');
+    recordModelCall(w.db, { account_id: sh.id, session_id: ss.id, model: 'shell', purpose: 'chat', ok: true });
+    const shr = sessionAccount(w.db, ss.id, NOW)!;
+    assert.equal(shr.runner, 'shell');
+    assert.deepEqual(shr.limits, { kind: 'unknown' });
 
     const { account: nv } = addAccount(w.db, { name: 'native-made', runner: 'native', provider: 'fake' }, 't');
     const nvp = addProfile(w.db, { name: 'nv', runner: 'native', account: nv.id, model: 'fake-1' }, 't');
@@ -111,6 +122,43 @@ test('codex는 unknown, native + 공급자 머리글은 provider, 머리글 없�
 
     const bare = addProfile(w.db, { name: 'bare', runner: 'claude' }, 't');
     assert.equal(sessionAccount(w.db, createSession(w.db, { profile: bare.id }, 't').id, NOW), null);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('agy: 관측 전 not_observed, 묶음 관측 뒤 observed + 대화 모델에 맞는 active_group(모델 없으면 생략)', () => {
+  const w = setup();
+  try {
+    const { account: ag } = addAccount(w.db, { name: 'agy-made', runner: 'agy' }, 't');
+    const bare = addProfile(w.db, { name: 'ag', runner: 'agy', account: ag.id }, 't');
+    const gem = addProfile(w.db, { name: 'ag-gem', runner: 'agy', account: ag.id, model: 'gemini-x' }, 't');
+    const none = createSession(w.db, { profile: bare.id }, 't');
+    assert.deepEqual(sessionAccount(w.db, none.id, NOW)!.limits, { kind: 'not_observed' });
+
+    const wk = { utilization: 0.51, resets_at: NOW + 3 * D, status: null, observed_at: NOW - 1000 };
+    const unused = { utilization: 0, resets_at: null, status: null, observed_at: NOW - 1000 };
+    recordRateLimits(w.db, ag.id, [
+      { window: 'gemini:seven_day', utilization: 0.51, resets_at: NOW + 3 * D, status: null, observed_at: NOW - 1000 },
+      { window: 'claude_gpt:five_hour', utilization: 0, resets_at: 0, status: null, observed_at: NOW - 1000 },
+    ]);
+    const groups = [
+      { id: 'gemini', label: 'Gemini', five_hour: null, seven_day: wk },
+      { id: 'claude_gpt', label: 'Claude · GPT', five_hour: unused, seven_day: null },
+    ];
+    assert.deepEqual(sessionAccount(w.db, none.id, NOW)!.limits, { kind: 'observed', five_hour: null, seven_day: null, groups }, '모델이 없으면 active_group 없음');
+    // 프로필의 모델(gemini-x)
+    assert.deepEqual(sessionAccount(w.db, createSession(w.db, { profile: gem.id }, 't').id, NOW)!.limits, { kind: 'observed', five_hour: null, seven_day: null, groups, active_group: 'gemini' });
+    // 대화의 모델이 프로필보다 앞선다
+    for (const model of ['claude-x', 'gpt-x']) {
+      const s = createSession(w.db, { profile: gem.id }, 't');
+      w.db.run('UPDATE sessions SET model = ? WHERE id = ?', model, s.id);
+      assert.equal(sessionAccount(w.db, s.id, NOW)!.limits.active_group, 'claude_gpt', model);
+    }
+    // 묶음이 관측되지 않은 모델은 active_group 없음
+    const other = createSession(w.db, { profile: bare.id }, 't');
+    w.db.run("UPDATE sessions SET model = 'mystery-x' WHERE id = ?", other.id);
+    assert.ok(!('active_group' in sessionAccount(w.db, other.id, NOW)!.limits));
   } finally {
     w.cleanup();
   }

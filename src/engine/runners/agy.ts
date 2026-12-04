@@ -1,7 +1,50 @@
 // Antigravity CLI(agy)를 헤드리스로 부린다. 로그인은 CLI가 맡는다(Google 구독).
 // 작업 큐의 실행은 전용 작업 폴더에서 사람 없이 돌므로 작업은 auto, 리뷰는 plan(읽기와 계획만)으로 돌린다.
+import { tmpdir } from 'node:os';
 import { exec } from '../exec.ts';
+import { agyUsageLimits, type RateLimitSeen } from '../tokens.ts';
 import { classifyFailure, looksLikeAccountNotice, sayBrief, toolBrief, type Runner, type RunRequest, type RunResult } from './types.ts';
+
+/**
+ * 실행 뒤 `agy -p "/usage"`로 계정의 모델 묶음별 남은 양을 읽는다(모델을 부르지 않는다 — num_turns 0 · 토큰 0, 2026-12-04 실측).
+ * 기본 시험 실행(IRIS_TEST=1)에서는 끈다(대역 agy를 부르는 기존 시험을 건드리지 않게). minIntervalMs 안의 재호출은 부르지 않는다.
+ */
+export const agyUsageProbe = { enabled: process.env.IRIS_TEST !== '1', minIntervalMs: 60_000, timeoutMs: 10_000 };
+
+let lastProbeAt = 0;
+let inflight: Promise<RateLimitSeen[]> | null = null;
+
+export function resetAgyUsageCache(): void {
+  lastProbeAt = 0;
+  inflight = null;
+}
+
+/**
+ * agy 계정의 한도 관측. 꺼져 있거나 쿨다운 안이면 [], 동시에 부르면 진행 중인 조회 하나를 함께 쓴다.
+ * 실패(0이 아닌 종료 · 시간 초과 · 중단 · 실행 실패)는 조용히 [] — 실행을 실패시키지 않고 계정 상태를 바꾸지 않는다.
+ * 작업 폴더를 건드리지 않게 임시 폴더에서 부른다(작업 샌드박스는 쓰지 않는다).
+ */
+export function probeAgyUsage(env: NodeJS.ProcessEnv, opts?: { nowMs?: number; force?: boolean; cwd?: string }): Promise<RateLimitSeen[]> {
+  if (!agyUsageProbe.enabled) return Promise.resolve([]);
+  if (inflight) return inflight;
+  if (!opts?.force && lastProbeAt && Date.now() - lastProbeAt < agyUsageProbe.minIntervalMs) return Promise.resolve([]);
+  lastProbeAt = Date.now();
+  const p = (async (): Promise<RateLimitSeen[]> => {
+    try {
+      const r = await exec({ cmd: 'agy', args: ['-p', '/usage'], cwd: opts?.cwd ?? tmpdir(), env, stdin: '', timeoutMs: agyUsageProbe.timeoutMs });
+      if (r.code !== 0 || r.timedOut || r.aborted || r.spawnError) return [];
+      const at = opts?.nowMs ?? Date.now();
+      return agyUsageLimits(r.output).map((o) => ({ ...o, observed_at: at }));
+    } catch {
+      return [];
+    }
+  })();
+  inflight = p;
+  void p.finally(() => {
+    if (inflight === p) inflight = null;
+  });
+  return p;
+}
 
 export const agyRunner: Runner = {
   async run(req: RunRequest): Promise<RunResult> {
@@ -52,12 +95,15 @@ export const agyRunner: Runner = {
       },
     });
     const finalText = said.at(-1) ?? response;
+    // 계정을 아는 실행만 한도를 읽는다(저장은 엔진이 recordRateLimits로 한다). 실행의 성패와는 따로다.
+    const rateLimits = !r.aborted && !r.timedOut && !r.spawnError && req.account ? await probeAgyUsage(req.env) : [];
+    const rl = rateLimits.length ? { rateLimits } : {};
     if (r.aborted) return { ok: false, exitCode: r.code, finalText, failureClass: 'cancelled', failureDetail: '취소됨' };
     if (r.timedOut) return { ok: false, exitCode: r.code, finalText, failureClass: 'timeout', failureDetail: `제한 시간(${Math.round(req.timeoutMs / 60000)}분) 초과` };
     if (r.spawnError) return { ok: false, exitCode: null, finalText, failureClass: 'error', failureDetail: `agy 실행 실패: ${r.spawnError}` };
-    if (r.code === 0 && resultSeen && errors.length === 0) return { ok: true, exitCode: 0, finalText };
+    if (r.code === 0 && resultSeen && errors.length === 0) return { ok: true, exitCode: 0, finalText, ...rl };
     const blob = `${errors.join('\n')}\n${r.output.slice(-4000)}`;
     const { cls, releaseAt } = classifyFailure(blob);
-    return { ok: false, exitCode: r.code, finalText, failureClass: cls, failureDetail: (errors.join('\n') || r.output.slice(-600)).trim().slice(0, 800), releaseAt };
+    return { ok: false, exitCode: r.code, finalText, failureClass: cls, failureDetail: (errors.join('\n') || r.output.slice(-600)).trim().slice(0, 800), releaseAt, ...rl };
   },
 };

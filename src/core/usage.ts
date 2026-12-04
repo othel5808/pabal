@@ -145,7 +145,7 @@ export function checkBudget(db: Db, account: Row): string | null {
 }
 
 /** 계정별 사용량: 오늘·7일·30일의 호출과 토큰, 추정 비용, 예산 대비, 공급자가 알려 준 남은 한도, 지금 막혀 있는 이유. */
-export function accountUsage(db: Db): Row[] {
+export function accountUsage(db: Db, nowMs = now()): Row[] {
   const t0 = startOfDay();
   const states = db.all('SELECT * FROM account_states');
   const limits = db.all('SELECT * FROM account_limits');
@@ -165,6 +165,7 @@ export function accountUsage(db: Db): Row[] {
       cli_runs: { today: cli(t0), week: cli(t0 - 6 * 86_400_000), month: cli(t0 - 29 * 86_400_000) },
       budget_used: a.daily_tokens != null ? Math.min(100, Math.round((today.tokens / a.daily_tokens) * 100)) : a.daily_budget_usd != null && today.cost != null ? Math.min(100, Math.round((today.cost / a.daily_budget_usd) * 100)) : null,
       limits: lim ? { ...parseJson<Row>(lim.data, {}), model: lim.model, measured_at: lim.measured_at } : null,
+      cli_limits: CLI_LIMIT_RUNNERS.has(a.runner) ? accountCliLimits(db, a.id, nowMs) : null,
       states: states.filter((s) => s.account_id === a.id),
       by_purpose: db.all('SELECT purpose, count(*) AS calls, sum(input + output + cache_read + cache_write) AS tokens FROM model_calls WHERE account_id = ? AND created_at >= ? AND ok = 1 GROUP BY purpose ORDER BY tokens DESC', a.id, t0 - 29 * 86_400_000),
     };
@@ -214,12 +215,39 @@ export function recordRateLimits(db: Db, accountId: string | null | undefined, l
   }
 }
 
-/** 계정의 창별 관측. 초기화 시각이 지난 관측은 null(지금의 사용률이 아니다). */
-export function accountCliLimits(db: Db, accountId: string, nowMs = now()): { five_hour: Row | null; seven_day: Row | null } {
-  const out: { five_hour: Row | null; seven_day: Row | null } = { five_hour: null, seven_day: null };
-  for (const r of db.all('SELECT window, utilization, resets_at, status, observed_at FROM account_cli_limits WHERE account_id = ? AND resets_at > ?', accountId, nowMs)) {
-    if (r.window === 'five_hour' || r.window === 'seven_day') out[r.window as 'five_hour'] = { utilization: r.utilization, resets_at: r.resets_at, status: r.status, observed_at: r.observed_at };
+/** 실행 중에 한도 사용률을 알려 주는 CLI 실행기. */
+export const CLI_LIMIT_RUNNERS = new Set(['claude', 'codex', 'agy']);
+
+/** agy의 모델 묶음(보이는 순서 고정). */
+const AGY_GROUPS = [
+  { id: 'gemini', label: 'Gemini' },
+  { id: 'claude_gpt', label: 'Claude · GPT' },
+] as const;
+
+export interface CliLimitGroup { id: string; label: string; five_hour: Row | null; seven_day: Row | null }
+export interface CliLimits { five_hour: Row | null; seven_day: Row | null; groups?: CliLimitGroup[] }
+
+/**
+ * 계정의 창별 관측. 초기화 시각이 지난 관측은 null(지금의 사용률이 아니다).
+ * resets_at 0(agy가 1970-01-01로 알려 준 아직 쓰지 않은 창)은 지나지 않은 것으로 보고 resets_at: null로 돌려준다.
+ * agy의 `묶음:창` 관측은 groups에 고정 순서(Gemini → Claude · GPT)로 모은다 — 관측이 하나도 없으면 groups 키를 싣지 않는다.
+ */
+export function accountCliLimits(db: Db, accountId: string, nowMs = now()): CliLimits {
+  const out: CliLimits = { five_hour: null, seven_day: null };
+  const grouped = new Map<string, { five_hour: Row | null; seven_day: Row | null }>();
+  for (const r of db.all('SELECT window, utilization, resets_at, status, observed_at FROM account_cli_limits WHERE account_id = ? AND (resets_at > ? OR resets_at = 0)', accountId, nowMs)) {
+    const v = { utilization: r.utilization, resets_at: r.resets_at > 0 ? r.resets_at : null, status: r.status, observed_at: r.observed_at };
+    const [g, w] = String(r.window).includes(':') ? String(r.window).split(':', 2) : [null, String(r.window)];
+    if (w !== 'five_hour' && w !== 'seven_day') continue;
+    if (g === null) out[w] = v;
+    else if (AGY_GROUPS.some((x) => x.id === g)) {
+      const slot = grouped.get(g) ?? { five_hour: null, seven_day: null };
+      slot[w] = v;
+      grouped.set(g, slot);
+    }
   }
+  const groups = AGY_GROUPS.filter((x) => grouped.has(x.id)).map((x) => ({ id: x.id, label: x.label, ...grouped.get(x.id)! }));
+  if (groups.length) out.groups = groups;
   return out;
 }
 
@@ -229,22 +257,27 @@ const STATE_WEIGHT: Record<string, number> = { auth_blocked: 3, limited: 2, prob
  * 대화 상세에 싣는 "이 대화의 계정"과 그 계정의 상태 · 한도. 이미 있는 기록만 읽는다(새로 재지 않는다 · 한도 판단에 쓰지 않는다).
  * 계정: 이 대화의 model_calls 가운데 계정이 적힌 마지막 호출의 계정(source 'last_call'), 없으면 프로필의 기본 계정(source 'profile'). 둘 다 없거나 지워졌으면 null.
  * 상태: model IN ('*', 대화의 모델) 가운데 가장 무거운 것의 이름과 해제 시각만 — 사유 · 증거 글은 싣지 않는다.
- * 한도 kind: observed(Claude CLI 창 관측, 초기화 전) · not_observed(claude인데 초기화 전 관측 없음) · provider(native 공급자 머리글) · unknown(남은 양을 알려 주지 않는 계정).
+ * 한도 kind: observed(CLI 창 관측, 초기화 전) · not_observed(claude · codex · agy인데 초기화 전 관측 없음) · provider(native 공급자 머리글) · unknown(남은 양을 알려 주지 않는 계정).
+ * agy의 묶음 관측(groups)이 있으면, 대화의 모델(없으면 프로필의 모델)이 속한 묶음을 active_group('gemini' | 'claude_gpt')으로 싣는다 — 그 묶음이 관측됐을 때만.
  * 계정의 identity · config_dir · key_env · base_url 등은 싣지 않는다 — 이름으로만.
  */
 export function sessionAccount(db: Db, sessionId: string, nowMs = now()): Row | null {
   const s = db.get('SELECT profile_id, model FROM sessions WHERE id = ?', sessionId);
   if (!s) return null;
   const call = db.get('SELECT account_id, created_at FROM model_calls WHERE session_id = ? AND account_id IS NOT NULL ORDER BY id DESC LIMIT 1', sessionId);
-  const accountId: string | null = call?.account_id ?? db.get('SELECT account_id FROM profiles WHERE id = ?', s.profile_id)?.account_id ?? null;
+  const prof = db.get('SELECT account_id, model FROM profiles WHERE id = ?', s.profile_id);
+  const accountId: string | null = call?.account_id ?? prof?.account_id ?? null;
+  const effectiveModel: string | null = s.model ?? prof?.model ?? null;
   if (!accountId) return null;
   const a = db.get('SELECT id, name, runner FROM accounts WHERE id = ?', accountId);
   if (!a) return null;
   const st = db.all("SELECT status, release_at FROM account_states WHERE account_id = ? AND model IN ('*', ?)", a.id, s.model ?? '*').sort((x, y) => (STATE_WEIGHT[y.status] ?? 0) - (STATE_WEIGHT[x.status] ?? 0))[0];
   let limits: Row = { kind: 'unknown' };
-  if (a.runner === 'claude') {
+  if (CLI_LIMIT_RUNNERS.has(a.runner)) {
     const cli = accountCliLimits(db, a.id, nowMs);
-    limits = cli.five_hour || cli.seven_day ? { kind: 'observed', ...cli } : { kind: 'not_observed' };
+    const want = cli.groups?.length && effectiveModel ? (/claude|gpt/i.test(effectiveModel) ? 'claude_gpt' : /gemini/i.test(effectiveModel) ? 'gemini' : null) : null;
+    const activeGroup = want && cli.groups!.some((g) => g.id === want) ? want : null;
+    limits = cli.five_hour || cli.seven_day || cli.groups?.length ? { kind: 'observed', ...cli, ...(activeGroup ? { active_group: activeGroup } : {}) } : { kind: 'not_observed' };
   } else if (a.runner === 'native') {
     const lim = db.get('SELECT data, measured_at FROM account_limits WHERE account_id = ? ORDER BY measured_at DESC LIMIT 1', a.id);
     if (lim) {

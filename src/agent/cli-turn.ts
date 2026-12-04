@@ -30,6 +30,7 @@ import { addJournal, recentJournal, recordApplied, selectLessons } from '../core
 import { checkBudget, recordHarness, recordModelCall, recordRateLimits, remainingBudgetUsd } from '../core/usage.ts';
 import { codexRateLimits, rateLimitCollector, type RateLimitSeen } from '../engine/tokens.ts';
 import { readCodexRolloutLimits } from '../engine/runners/codex.ts';
+import { probeAgyUsage } from '../engine/runners/agy.ts';
 import { homedir } from 'node:os';
 import { breakerTripped } from './permissions.ts';
 import { fmtTime } from '../core/util.ts';
@@ -378,6 +379,8 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
     out.cliSession = r.sessionId;
     out.usage = r.usage;
     if (r.model) out.model = r.model;
+    // 계정의 모델 묶음별 남은 양(`agy -p "/usage"`, 모델을 부르지 않는다). 저장은 runCliTurn이 recordRateLimits로 한다.
+    if (!r.aborted && !r.timedOut && !r.spawnError && account) out.rateLimits = await probeAgyUsage(env);
     if (r.aborted) return { ...out, cancelled: true };
     if (r.spawnError) return { ...out, failure: { cls: 'error', detail: `agy 명령을 실행하지 못했습니다: ${r.spawnError}. CLI가 설치돼 있고 PATH에 있는지 확인하세요.`, releaseAt: null } };
     if (r.timedOut) return { ...out, failure: { cls: 'error', detail: `제한 시간(${TIMEOUT_MS / 60_000}분) 초과`, releaseAt: null } };

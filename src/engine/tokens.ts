@@ -50,10 +50,14 @@ export function usageFromLog(text: string): RunUsage | null {
   return claude ?? codex;
 }
 
-// ───────────────────────── 계정 한도 사용률(Claude · Codex) ─────────────────────────
+// ───────────────────────── 계정 한도 사용률(Claude · Codex · agy) ─────────────────────────
 
-export type LimitWindow = 'five_hour' | 'seven_day';
-const LIMIT_WINDOWS: readonly LimitWindow[] = ['five_hour', 'seven_day'];
+export type BaseLimitWindow = 'five_hour' | 'seven_day';
+/** agy는 모델 묶음마다 창이 따로 있다. */
+export type AgyLimitGroup = 'gemini' | 'claude_gpt';
+/** Claude · Codex는 묶음 없는 두 창, agy는 `묶음:창`. */
+export type LimitWindow = BaseLimitWindow | `${AgyLimitGroup}:${BaseLimitWindow}`;
+const LIMIT_WINDOWS: readonly BaseLimitWindow[] = ['five_hour', 'seven_day'];
 
 /** 창 하나의 관측: 사용률(0~1) · 초기화 시각(ms) · 상태(allowed | allowed_warning | rejected 등, 모르면 null). */
 export interface RateLimitObs {
@@ -81,7 +85,7 @@ export function claudeRateLimits(ev: unknown): RateLimitObs[] {
     if (e?.type !== 'rate_limit_event') return [];
     const info = e.rate_limit_info;
     if (!info || typeof info !== 'object') return [];
-    const one = (window: LimitWindow, w: any): RateLimitObs | null => {
+    const one = (window: BaseLimitWindow, w: any): RateLimitObs | null => {
       if (!w || typeof w !== 'object' || !num(w.utilization) || !num(w.resetsAt)) return null;
       return { window, utilization: w.utilization, resets_at: Math.round(w.resetsAt * 1000), status: typeof w.status === 'string' ? w.status.slice(0, 40) : null };
     };
@@ -97,7 +101,7 @@ export function claudeRateLimits(ev: unknown): RateLimitObs[] {
   }
 }
 
-const CODEX_WINDOWS: Record<number, LimitWindow> = { 300: 'five_hour', 10080: 'seven_day' };
+const CODEX_WINDOWS: Record<number, BaseLimitWindow> = { 300: 'five_hour', 10080: 'seven_day' };
 
 /**
  * Codex의 `rate_limits` 객체(rollout 줄의 `payload.rate_limits`, 또는 줄 맨 위의 `rate_limits`) → 창별 관측.
@@ -118,6 +122,42 @@ export function codexRateLimits(ev: unknown): RateLimitObs[] {
       const window = num(w.window_minutes) ? CODEX_WINDOWS[w.window_minutes] : undefined;
       if (!window || !num(w.used_percent) || w.used_percent < 0 || w.used_percent > 100 || !num(w.resets_at) || w.resets_at <= 0) continue;
       out.push({ window, utilization: Math.round(w.used_percent * 100) / 10000, resets_at: Math.round(w.resets_at * 1000), status: null });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * `agy -p "/usage"`의 글 출력 → 묶음별 창 관측. 줄마다 탭 4칸 `[묶음, 창, 퍼센트, 초기화 시각]`을 읽는다.
+ * 묶음: gemini → 'gemini', claude|gpt → 'claude_gpt'. 창: five hour → five_hour, weekly · seven day → seven_day. 모르는 묶음 · 창은 버린다.
+ * 퍼센트(0~100)는 창 이름에 Remaining이면 쓴 비율(1 - 남은/100)로 뒤집고, Used면 그대로 0~1로. 둘 다 없으면 버린다.
+ * 초기화 시각이 1970-01-01(0 이하)이면 아직 쓰지 않은 창 — resets_at 0으로 둔다. 읽을 수 없으면 버린다.
+ * 원래 줄의 다른 글은 옮기지 않는다. 예외를 던지지 않는다.
+ */
+export function agyUsageLimits(text: string): RateLimitObs[] {
+  try {
+    if (typeof text !== 'string') return [];
+    const out: RateLimitObs[] = [];
+    for (const line of text.split(/\r?\n/)) {
+      const cols = line.split('\t').map((c) => c.trim());
+      if (cols.length < 4) continue;
+      const [g, w, p, t] = cols as [string, string, string, string];
+      const group: AgyLimitGroup | null = /gemini/i.test(g) ? 'gemini' : /claude|gpt/i.test(g) ? 'claude_gpt' : null;
+      const win: BaseLimitWindow | null = /five\s*hour|5\s*h/i.test(w) ? 'five_hour' : /weekly|seven\s*day|7\s*d/i.test(w) ? 'seven_day' : null;
+      if (!group || !win) continue;
+      const m = /^(\d+(?:\.\d+)?)\s*%$/.exec(p);
+      if (!m) continue;
+      const val = Number(m[1]);
+      if (!Number.isFinite(val) || val < 0 || val > 100) continue;
+      let utilization: number;
+      if (/remaining/i.test(w)) utilization = Math.round((100 - val) * 100) / 10000;
+      else if (/used/i.test(w)) utilization = Math.round(val * 100) / 10000;
+      else continue;
+      const at = Date.parse(t);
+      if (Number.isNaN(at)) continue;
+      out.push({ window: `${group}:${win}`, utilization, resets_at: at <= 0 ? 0 : at, status: null });
     }
     return out;
   } catch {
