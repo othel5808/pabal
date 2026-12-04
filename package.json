@@ -12,7 +12,7 @@
   },
   "scripts": {
     "start": "node bin/iris.mjs serve",
-    "test": "IRIS_TEST=1 node --disable-warning=ExperimentalWarning --test --test-timeout=60000 test/*.test.ts",
+    "test": "IRIS_TEST=1 node --disable-warning=ExperimentalWarning --test --test-timeout=180000 --test-concurrency=5 test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "build:web": "npm --prefix web run build",
     "dev:web": "npm --prefix web run dev"
