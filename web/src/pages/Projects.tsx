@@ -170,6 +170,12 @@ export function ProjectsPage() {
           <Text type="supporting" color="secondary" maxLines={1}>
             {p.path}
           </Text>
+          {/* 좁은 폭에서는 '기준 · 반영' 칸이 숨으므로, 일반 폴더라는 종류를 이름 칸에 남긴다(편집 대화상자에는 종류 표시가 없다). */}
+          {isNarrow && p.kind !== 'git' && (
+            <Text type="supporting" color="secondary">
+              일반 폴더 (보고 작업)
+            </Text>
+          )}
         </VStack>
       ),
     },
