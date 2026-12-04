@@ -153,7 +153,7 @@ export function createTask(db: Db, input: TaskInput, actor: string): { task: Row
     const id = newId('t');
     if (autoSplit) thenBriefs = { ...checkThenBriefs(db, splitGlob(id), { model: input.model ?? null }), auto: true };
     const ts = now();
-    const reason = !input.planned ? `생성됨 (${actor})` : question ? planDecisionReason(question) : `예정 (${actor})`;
+    const reason = !input.planned ? `생성됨 (${actor})` : question ? planDecisionReason(question) : `${actorLabel(actor)}가 올림`;
     db.run(
       `INSERT INTO tasks (id, project_id, profile_id, title, body, kind, status, stage, status_reason, priority, idem_key, model, schedule_id, flags, created_by, created_at, updated_at,
          brief_path, brief_project_id, then_briefs, chain_state, chain_parent, chain_seq)
@@ -174,6 +174,11 @@ export function createTask(db: Db, input: TaskInput, actor: string): { task: Row
 // ───────────────────────── 예정(planned) ─────────────────────────
 
 const planDecisionReason = (q: string) => `결정 필요: ${oneLineTitle(q).slice(0, 120)}`;
+/** 상태 사유에 싣는 처리자 이름표(에이전트 · 사용자(웹) · 사용자(CLI) …). 모르는 actor는 원문. */
+const actorLabel = (actor: string) => inboxResolver(actor, null)?.label ?? actor;
+/** 작업 상태의 한국어 글. CLI도 이 표를 쓴다. */
+export const TASK_STATUS_KO: Record<string, string> = { planned: '예정', queued: '대기열', running: '실행 중', waiting: '대기(계정)', needs_user: '확인 필요', done: '완료', cancelled: '취소' };
+const statusKo = (status: string) => TASK_STATUS_KO[status] ?? status;
 
 /** 글을 한 줄로 줄이고 n자에서 자른다. */
 function clipOneLine(s: string, n: number): string {
@@ -192,7 +197,7 @@ function plannedDuplicate(db: Db, ex: Row, note: string | null | undefined, ques
   const decisionOk = !question || (ex.status === 'planned' && pending?.body === question);
   if (!noteOk || !decisionOk) {
     const what = [!noteOk ? '메모' : null, !decisionOk ? '결정 필요' : null].filter(Boolean).join(' · ');
-    throw new IrisError('duplicate_planned', `같은 예정 작업이 이미 있습니다(${ex.id}, 지금: ${ex.status}) — 새 ${what}을(를) 버리지 않으려고 만들지 않았습니다. ${ex.status === 'planned' ? `task edit ${ex.id}로 붙이세요.` : '새 제목으로 올리세요.'}`, 409);
+    throw new IrisError('duplicate_planned', `같은 예정 작업이 이미 있습니다(${ex.id}, 지금: ${statusKo(ex.status)}) — 새 ${what}을(를) 버리지 않으려고 만들지 않았습니다. ${ex.status === 'planned' ? `task edit ${ex.id}로 붙이세요.` : '새 제목으로 올리세요.'}`, 409);
   }
   return { task: ex, duplicate: true, ...(question ? { inbox_id: pending!.id } : {}) };
 }
@@ -212,7 +217,7 @@ export function addPlanDecision(db: Db, task: Row, q: string, actor: string): st
 export function editPlannedTask(db: Db, taskId: string, patch: { title?: string; note?: string | null; needs_decision?: string }, actor: string): { task: Row; inbox_id: string | null } {
   return db.tx(() => {
     const t = getTask(db, taskId);
-    if (t.status !== 'planned') throw new IrisError('bad_state', `예정 상태의 작업만 고칠 수 있습니다(지금: ${t.status}).`, 409);
+    if (t.status !== 'planned') throw new IrisError('bad_state', `예정 상태의 작업만 고칠 수 있습니다(지금: ${statusKo(t.status)}).`, 409);
     if (patch.title === undefined && patch.note === undefined && patch.needs_decision === undefined) throw new IrisError('bad_args', '바꿀 것이 없습니다(제목 · 메모 · 결정 필요 중 하나를 주세요).');
     const set: Row = {};
     const changed: string[] = [];
@@ -267,7 +272,7 @@ export interface ReadyInput {
 export function readyTask(db: Db, taskId: string, input: ReadyInput, actor: string): Row {
   return db.tx(() => {
     const t = getTask(db, taskId);
-    if (t.status !== 'planned') throw new IrisError('bad_state', `예정 상태의 작업만 대기열로 넘길 수 있습니다(지금: ${t.status}).`, 409);
+    if (t.status !== 'planned') throw new IrisError('bad_state', `예정 상태의 작업만 대기열로 넘길 수 있습니다(지금: ${statusKo(t.status)}).`, 409);
     const pend = db.get("SELECT id FROM inbox WHERE task_id = ? AND status = 'pending'", taskId);
     if (pend) throw new IrisError('decision_pending', `답을 기다리는 결정이 있습니다(${pend.id}). 확인함에서 먼저 정한 뒤 넘기세요.`, 409);
     const project = db.get('SELECT * FROM projects WHERE id = ?', t.project_id)!;
@@ -310,7 +315,7 @@ export function readyTask(db: Db, taskId: string, input: ReadyInput, actor: stri
     if (input.fixes_baseline) flags.baseline_expected = true;
     if (input.no_common) flags.no_common = true;
     const extra = [briefPath ? `지시문 ${briefPath}` : null, thenBriefs ? (thenBriefs.auto ? `크면 ${thenBriefs.glob}로 나눠 이어 올림` : `반영되면 ${thenBriefs.glob} 이어 올림`) : null].filter(Boolean).join(' · ');
-    transition(db, taskId, { status: 'queued', stage: 'work', reason: `예정에서 대기열로 (${actor})${extra ? ` — ${extra}` : ''}`, actor, from: ['planned'], set, flags });
+    transition(db, taskId, { status: 'queued', stage: 'work', reason: `예정에서 대기열로 — ${actorLabel(actor)}가 넘김${extra ? ` · ${extra}` : ''}`, actor, from: ['planned'], set, flags });
     return getTask(db, taskId);
   });
 }
@@ -769,7 +774,7 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     const t = getTask(db, item.task_id);
     const refs = { task_id: t.id };
     if (item.kind === 'plan_decision') {
-      if (t.status !== 'planned') return done({ text: `작업이 예정 상태가 아니어서(지금: ${t.status}) 작업 상태는 바꾸지 않음`, refs });
+      if (t.status !== 'planned') return done({ text: `작업이 예정 상태가 아니어서(지금: ${statusKo(t.status)}) 작업 상태는 바꾸지 않음`, refs });
       if (choice === 'answer') {
         setTaskFields(db, t.id, { status_reason: `결정 완료 (${by.label}): ${clipOneLine(note?.trim() || relayed || '', 80)}` });
         return done({ text: '결정을 기록함 — 작업은 예정 상태로 남음(지시서가 준비되면 대기열로 올림)', refs });

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { world, type World } from './helpers.ts';
 import { AGENT_ENV_MARKERS } from '../src/core/decisions.ts';
-import { createTask, getTask, taskDetail, listInbox, resolveInbox, cancelTask, retryTask, editPlannedTask, readyTask, summary } from '../src/core/tasks.ts';
+import { createTask, getTask, taskDetail, listInbox, resolveInbox, cancelTask, retryTask, editPlannedTask, readyTask, summary, askUser } from '../src/core/tasks.ts';
 import { setTaskAfter, orderState } from '../src/core/order.ts';
 import { updateProject } from '../src/core/config.ts';
 import type { Row } from '../src/core/db.ts';
@@ -40,7 +40,7 @@ test('예정 작업은 엔진이 돌리지 않고(나누기도 걸지 않음), r
     const b = r2.task;
     assert.equal(a.plan_note, '메모');
     assert.equal(a.body, '');
-    assert.equal(a.status_reason, '예정 (user:test)');
+    assert.equal(a.status_reason, '사용자가 올림');
     assert.equal(b.status_reason, '결정 필요: A안 vs B안?');
     await w.engine.drain();
     for (const id of [a.id, b.id]) {
@@ -197,7 +197,7 @@ test('plan_decision: 답하기는 메모나 옮긴 말이 필요하고 작업은
     const d = createTask(w.db, { project: 'demo', title: 'D', planned: true, needs_decision: '?' }, 'user:test');
     w.db.run("UPDATE tasks SET status = 'queued' WHERE id = ?", d.task.id);
     const rd = resolveInbox(w.db, d.inbox_id!, 'cancel', undefined, 'user:test');
-    assert.equal(rd.outcome, '작업이 예정 상태가 아니어서(지금: queued) 작업 상태는 바꾸지 않음');
+    assert.equal(rd.outcome, '작업이 예정 상태가 아니어서(지금: 대기열) 작업 상태는 바꾸지 않음');
     assert.equal(getTask(w.db, d.task.id).status, 'queued');
   } finally {
     w.cleanup();
@@ -432,7 +432,7 @@ test('CLI 예정 명령의 처리자 규칙과 인자 검사: --on-behalf 거절
     assert.equal(r.status, 'queued');
     assert.equal(r.body, '지시서 본문');
     assert.equal(r.priority, 3);
-    assert.match(r.status_reason, /^예정에서 대기열로 \(ext-agent:cli\)/);
+    assert.match(r.status_reason, /^예정에서 대기열로 — 에이전트가 넘김/);
     assert.notEqual(cli(w, ['task', 'ready', t.id, '--body', '다시']).status, 0);
     assert.notEqual(cli(w, ['task', 'edit', t.id, '--title', '다시']).status, 0);
   } finally {
@@ -488,6 +488,97 @@ test('CLI task edit: 제목 · 메모 고치기, --note none으로 지우기, --
     assert.equal(pendingOf(w.db, t.id).length, 1);
     // 바꿀 것이 없으면 거절.
     assert.notEqual(cli(w, ['task', 'edit', t.id]).status, 0);
+  } finally {
+    w.cleanup();
+  }
+});
+
+// ───────────────────────── 글 다듬기(f2) ─────────────────────────
+
+test('예정 사유는 처리자 이름표로: 만들 때 "…가 올림", 대기열로 넘길 때 "예정에서 대기열로 — …가 넘김"', () => {
+  const w = world();
+  try {
+    assert.equal(createTask(w.db, { project: 'demo', title: '예정 웹', planned: true }, 'user:web').task.status_reason, '사용자(웹)가 올림');
+    assert.equal(createTask(w.db, { project: 'demo', title: '예정 에이전트', planned: true }, 'ext-agent:cli').task.status_reason, '에이전트가 올림');
+    const c = createTask(w.db, { project: 'demo', title: '예정 CLI', planned: true }, 'user:cli').task;
+    assert.equal(c.status_reason, '사용자(CLI)가 올림');
+    assert.equal(readyTask(w.db, c.id, { body: '본문' }, 'user:web').status_reason, '예정에서 대기열로 — 사용자(웹)가 넘김');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('예정이 아닌 작업의 오류 글은 상태를 한국어로 보인다', () => {
+  const w = world();
+  try {
+    const n = createTask(w.db, { project: 'demo', title: '일반', body: 'b' }, 'user:test').task;
+    const msg = (fn: () => unknown): string => {
+      try {
+        fn();
+      } catch (e: any) {
+        return e.message;
+      }
+      assert.fail('오류가 나야 한다');
+    };
+    assert.equal(msg(() => editPlannedTask(w.db, n.id, { title: 'y' }, 'user:test')), '예정 상태의 작업만 고칠 수 있습니다(지금: 대기열).');
+    assert.equal(msg(() => readyTask(w.db, n.id, { body: 'b' }, 'user:test')), '예정 상태의 작업만 대기열로 넘길 수 있습니다(지금: 대기열).');
+    const r = cli(w, ['task', 'edit', n.id, '--title', 'x']);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout + r.stderr, /\(지금: 대기열\)/);
+    assert.doesNotMatch(r.stdout + r.stderr, /queued/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('CLI inbox show: 예정 확인 요청에는 실행용 글이 없고, 일반 확인 요청은 그대로', () => {
+  const w = world();
+  try {
+    ok(cli(w, ['task', 'add', '--project', 'demo', '결정 글', '--planned', '--needs-decision', '어느 쪽?']));
+    const t = taskByTitle(w, '결정 글');
+    const ib = pendingOf(w.db, t.id)[0].id;
+    const out = ok(cli(w, ['inbox', 'show', ib]));
+    const lines = out.split('\n');
+    assert.ok(lines.includes('  상태: 예정 — 결정 필요: 어느 쪽?'), out);
+    assert.doesNotMatch(out, /지금까지:/);
+    assert.doesNotMatch(out, /멈춘 단계:/);
+    assert.doesNotMatch(out, /\[--profile/);
+    assert.ok(lines.includes(`작업 지금: 결정 글 (${t.id}) — 결정 필요: 어느 쪽?`), out);
+    assert.doesNotMatch(out, /결정 필요 · 결정 필요/);
+
+    const n = createTask(w.db, { project: 'demo', title: '일반', body: 'b' }, 'user:test').task;
+    askUser(w.db, getTask(w.db, n.id), { kind: 'review_limit', title: '상한', body: '', reason: '상한', options: [{ id: 'another_round', label: '한 번 더 고치기', effect: '설명.' }] });
+    const nb = pendingOf(w.db, n.id)[0].id;
+    const out2 = ok(cli(w, ['inbox', 'show', nb]));
+    assert.match(out2, /\[--profile <프로필>\] \[--model <모델>\]/);
+    assert.match(out2, /지금까지:/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('CLI task show: 예정 작업에는 시도 · 리뷰 회차가 없고, 대기열 작업에는 그대로', () => {
+  const w = world();
+  try {
+    ok(cli(w, ['task', 'add', '--project', 'demo', '예정 보기', '--planned']));
+    const p = taskByTitle(w, '예정 보기');
+    const d = taskDetail(w.db, p.id);
+    const out = ok(cli(w, ['task', 'show', p.id]));
+    assert.doesNotMatch(out, /시도:/);
+    assert.doesNotMatch(out, /리뷰 회차:/);
+    assert.ok(out.split('\n').includes(`프로젝트: demo   작업자: ${d.profile.name}   종류: ${d.kind}`), out);
+    const n = createTask(w.db, { project: 'demo', title: '대기 보기', body: 'b' }, 'user:test').task;
+    assert.match(ok(cli(w, ['task', 'show', n.id])), /시도: 0   리뷰 회차: 0/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('CLI help: task after 줄이 있다', () => {
+  const w = world();
+  try {
+    const out = ok(cli(w, ['help']));
+    assert.ok(out.split('\n').includes('  iris task after <id> <앞 작업>[,<앞 작업>…] | after <id> --clear     아직 시작하지 않은 작업의 앞 작업 바꾸기(<id>+는 그 작업이 이어 올린 것까지)'), out);
   } finally {
     w.cleanup();
   }

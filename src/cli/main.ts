@@ -127,7 +127,7 @@ const c = (code: string, s: string) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
 const dim = (s: string) => c('2', s);
 const bold = (s: string) => c('1', s);
 const STATUS_COLOR: Record<string, string> = { planned: '0', queued: '36', running: '34', waiting: '33', needs_user: '35', done: '32', cancelled: '2' };
-const STATUS_KO: Record<string, string> = { planned: '예정', queued: '대기열', running: '실행 중', waiting: '대기(계정)', needs_user: '확인 필요', done: '완료', cancelled: '취소' };
+const STATUS_KO = tk.TASK_STATUS_KO;
 const STAGE_KO: Record<string, string> = { work: '작업', verify: '검증', review: '리뷰', merge: '반영' };
 
 function width(s: string): number {
@@ -329,6 +329,7 @@ ${bold('작업')}
   iris task list [--project <p>] [--status <s>] [--all]
   iris task show <id> | diff <id> | logs <id> [--run <run id>] [-f] [--raw] [--prompt]
   iris task say <id> "<추가 지시>" [--as user|agent] | cancel <id> [--reason <사유>] [--as user|agent] | retry <id> [--note <지시>] [--as user|agent]
+  iris task after <id> <앞 작업>[,<앞 작업>…] | after <id> --clear     아직 시작하지 않은 작업의 앞 작업 바꾸기(<id>+는 그 작업이 이어 올린 것까지)
   iris task advice [--project <p>] [--all] | advice done|drop|open <권고 id> [--note <메모>]     반영된 작업의 리뷰 권고(다음 작업 지시에 참고로 실림)
 
 ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
@@ -530,7 +531,7 @@ function showTask(d: Row): void {
   if (d.status === 'planned') console.log(`만든 이: ${plannedBy(d)}   ${dim(`대기열로 넘기기: iris task ready ${d.id} --body <글>|@파일 (또는 --brief <파일>)`)}`);
   const liveRun = d.runs.filter((r: Row) => r.status === 'running').at(-1);
   if (liveRun) console.log(`${c('34', '지금:')} ${liveRun.activity ?? '(아직 출력 없음)'}  ${dim(`도구 호출 ${liveRun.steps ?? 0}번 · 마지막 활동 ${ago(liveRun.activity_at ?? liveRun.started_at)} · 따라 보기: iris task logs ${d.id} -f`)}`);
-  console.log(`프로젝트: ${d.project.name}   작업자: ${d.profile?.name}   종류: ${d.kind}   시도: ${d.attempt}   리뷰 회차: ${d.review_round}`);
+  console.log(`프로젝트: ${d.project.name}   작업자: ${d.profile?.name}   종류: ${d.kind}${d.status === 'planned' ? '' : `   시도: ${d.attempt}   리뷰 회차: ${d.review_round}`}`);
   if (d.branch) console.log(`브랜치: ${d.branch}  기준: ${d.project.base_branch}  head: ${d.head_sha?.slice(0, 8) ?? '-'}  반영: ${d.merged_sha ? c('32', d.merged_sha.slice(0, 8)) : '-'}`);
   if (d.wait_until) console.log(`자동 재개: ${fmtTime(d.wait_until)}`);
   printOrder(d);
@@ -842,7 +843,7 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
         console.log(`  ${bold(o.id)}  ${o.label} — ${o.effect}${i.status === 'pending' && o.note ? dim(`\n        메모: ${o.note}`) : ''}`);
         if (o.next) console.log(`        ${o.next.runs_model ? '→ ' : dim('→ ')}${o.next.runs_model ? o.next.text : dim(o.next.text)}${i.status === 'pending' && o.next.worker_changeable ? dim('  (작업자를 바꾸려면 --profile <프로필> [--model <모델>])') : ''}`);
       }
-      if (i.status === 'pending') console.log(dim(`\n처리: iris inbox resolve ${i.id} <선택> [--note 메모] [--profile <프로필>] [--model <모델>] [--as agent | --on-behalf "<사용자 말>"]${i.advice?.status === 'ok' && i.advice.recommend ? `\n의견대로: iris inbox resolve ${i.id} --as-advised [--note <고친 메모>] [--as agent | --on-behalf "<사용자 말>"]` : ''}`));
+      if (i.status === 'pending') console.log(dim(`\n처리: iris inbox resolve ${i.id} <선택> [--note 메모]${i.kind === 'plan_decision' ? '' : ' [--profile <프로필>] [--model <모델>]'} [--as agent | --on-behalf "<사용자 말>"]${i.advice?.status === 'ok' && i.advice.recommend ? `\n의견대로: iris inbox resolve ${i.id} --as-advised [--note <고친 메모>] [--as agent | --on-behalf "<사용자 말>"]` : ''}`));
       else {
         if (i.resolved_note) console.log(`\n메모${who(i.note_author) ? ` ${who(i.note_author)}` : ''}: ${i.resolved_note}`);
         if (i.outcome) console.log(`${i.resolved_note ? '' : '\n'}결과: ${i.outcome}`);
@@ -925,9 +926,12 @@ function printOrigin(o: Row | undefined): void {
     else {
       console.log(`작업: ${t.title} (${t.id})`);
       if (t.summary) console.log(`  하는 일: ${t.summary}`);
-      console.log(`  멈춘 단계: ${t.stage_label} — ${t.status_reason ?? t.status}`);
-      const rounds = (t.rounds as Row[]).map((r) => `${r.round}회차 막는 결함 ${r.blocking}개`).join(', ');
-      console.log(`  지금까지: 재시도 ${t.attempt}${t.max_attempts ? `/${t.max_attempts}` : ''}회 · 리뷰 ${t.review_round}${t.max_review_rounds ? `/${t.max_review_rounds}` : ''}회차${rounds ? ` (${rounds})` : ''}`);
+      if (t.status === 'planned') console.log(`  상태: 예정${t.status_reason ? ` — ${t.status_reason}` : ''}`);
+      else {
+        console.log(`  멈춘 단계: ${t.stage_label} — ${t.status_reason ?? t.status}`);
+        const rounds = (t.rounds as Row[]).map((r) => `${r.round}회차 막는 결함 ${r.blocking}개`).join(', ');
+        console.log(`  지금까지: 재시도 ${t.attempt}${t.max_attempts ? `/${t.max_attempts}` : ''}회 · 리뷰 ${t.review_round}${t.max_review_rounds ? `/${t.max_review_rounds}` : ''}회차${rounds ? ` (${rounds})` : ''}`);
+      }
       if (t.worker) console.log(`  작업자 ${actorText(t.worker)}`);
       if (t.reviewer) console.log(`  검토자 ${actorText(t.reviewer)}${t.review_skipped ? ' (이 작업은 리뷰를 건너뜀)' : ''}`);
     }
@@ -950,7 +954,11 @@ function actorText(x: Row): string {
 
 /** 확인 요청에 묶인(또는 고른 결과로 만들어진) 작업의 지금 상태 한 줄. */
 function taskNowLine(t: Row): string {
-  if (t.status === 'planned') return `${t.title} (${t.id}) — ${plannedText(t)}${t.status_reason ? ` · ${clip(t.status_reason, 80)}` : ''}`;
+  if (t.status === 'planned') {
+    const label = plannedText(t);
+    const reason = t.status_reason ? clip(t.status_reason, 80) : '';
+    return `${t.title} (${t.id}) — ${reason.startsWith(label) ? reason : `${label}${reason ? ` · ${reason}` : ''}`}`;
+  }
   return `${t.title} (${t.id}) — ${STATUS_KO[t.status] ?? t.status}${t.status === 'done' || t.status === 'cancelled' ? '' : ` · ${STAGE_KO[t.stage] ?? t.stage} 단계`}${t.status_reason ? ` · ${clip(t.status_reason, 80)}` : ''}`;
 }
 
