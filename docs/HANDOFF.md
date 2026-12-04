@@ -1,6 +1,6 @@
 # Iris 인수인계 문서
 
-> 기준 커밋 `5d856d0` (커밋 시각 2026-12-04 12:02 +0900, 브랜치 `iris/t_v7tfx0a1` ← 기준 `planner-next`) · 쓴 날 2026-12-04 · 14절은 2026-12-03에 더함 · 머리 줄 · 1절 · 4절 · 8절만 이 기준으로 갱신함 — 5절 · 11절은 뒤 작업(②, `docs/tasks/h5-handoff-body-flows.md`)이 갱신한다(그때까지 두 절은 `878d923` 기준)
+> 기준 커밋 `7f2bce2` (커밋 시각 2026-12-04 12:20 +0900, 브랜치 `iris/t_nhbn93vg` ← 기준 `planner-next`) · 쓴 날 2026-12-04 · 14절은 2026-12-03에 더함 · 머리 줄 · 1절 · 4절 · 8절은 `5d856d0` 기준으로, 5절 · 11절은 이 기준으로 갱신함
 > 코드에서 확인한 것만 적음 · 운영 사실은 운영자가 알려 준 것(그 부분은 "운영자가 알려 줌"으로 표시).
 
 이 문서는 Iris를 처음 넘겨받는 사람(또는 에이전트)이 "무엇이 어디에 있고, 어떻게 돌리고, 어디를 고치면 되는지"를 찾아가게 만든 지도다. 문장마다 근거 파일(필요하면 함수)을 괄호로 단다. 경로는 저장소 뿌리 기준이다. 코드로 확인하지 못한 것은 "확인 못 함"이라고 적었다.
@@ -461,14 +461,22 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 **상태**(`src/core/tasks.ts` `STATUSES`): `queued`(대기열) · `running`(엔진이 잡음) · `waiting`(계정 한도 · 인증으로 자동 재개 대기 — 시도 횟수를 쓰지 않음) · `needs_user`(확인함 답 대기, 만료 없음) · `done`(반영됨) · `cancelled`.
 **단계**(`STAGES`): `work` → `verify` → `review`(검토자가 있을 때) → `merge`. 단계가 체크포인트라 엔진이 꺼졌다 켜져도 같은 단계부터 다시 한다(`Engine.recover`).
 
-1. **추가** — `iris task add` / `POST /api/tasks` / 확인함의 작업 제안 승인 → `createTask`(`src/core/tasks.ts`). 프로젝트 · 담당 프로필(없으면 프로젝트 기본) 확인, 검토자와 같은 프로필이면 거부, 같은 제목 · 본문의 열린 작업이나 같은 `--key`가 있으면 새로 만들지 않음. `queued/work`로 들어간다. 예약 실행도 이 함수로 넣는다(`fireDueSchedules`).
-2. **잡기** — `Engine.tick`(1초마다, `iris serve`가 띄움)이 설정 `max_parallel`(기본 3)만큼 `queued`를 우선순위 · 생성 순으로 잡아 `running`으로 바꾼다(`claim`, CAS). 엔진은 데이터 홈마다 하나(`meta.engine_lock` + 하트비트).
+1. **추가** — `iris task add` / `POST /api/tasks` / 확인함의 작업 제안 승인 → `createTask`(`src/core/tasks.ts`). 프로젝트 · 담당 프로필(없으면 프로젝트 기본) 확인, 검토자와 같은 프로필이면 거부, 같은 제목 · 본문의 열린 작업이나 같은 `--key`가 있으면 새로 만들지 않음. `queued/work`로 들어간다. 예약 실행도 이 함수로 넣는다(`fireDueSchedules`). 앞 작업(`--after`)과 지시서 파일(`--brief`)을 걸 수 있고, 프로젝트 `split`이 `auto`면 나누기 표시를 붙인다(아래 "큰 작업 나누기" · "작업 순서").
+2. **잡기** — `Engine.tick`(1초마다, `iris serve`가 띄움)이 설정 `max_parallel`(기본 3)만큼 `queued`를 우선순위 · 생성 순으로 잡아 `running`으로 바꾼다(`claim`, CAS). 엔진은 데이터 홈마다 하나(`meta.engine_lock` + 하트비트). 잡기 전에 앞 작업이 안 끝난 작업(`readyToStart` → `orderState`)과 같은 저장소 검증 자리를 기다리는 작업(`verifyWait`)은 건너뛴다. 틱 순서: 작업 폴더 치우기 → 계정 풀기 → 기다리던 작업 풀기 → 예약 실행 → 나눈 지시서 이어 올리기(`spawnChains`) → 멈춤 감독(`superviseTick` · `staleTick`) → 잡기 → 대화 턴(`engine.ts` `tick`).
 3. **작업 폴더** — git 프로젝트면 `worktrees/<작업 ID>`에 브랜치 `iris/<작업 ID>`를 기준 브랜치에서 만든다(`workspace`, `g.ensureWorktree`). git이 아닌 프로젝트는 그 폴더에서 바로 돈다.
-4. **작업자 실행**(`stageWork`) — 지시문 = 작업 본문 + 피드백 + 코멘트 + 교훈(바깥 CLI 작업자만) + 앞 작업 리뷰 권고(최대 5개)(`buildWorkPrompt`). 계정을 고르고(`pickAccount`, 막혔으면 대체 계정 또는 `waiting`) `runs`에 적고 실행기를 부른다(`runAgent`). 환경은 `workerEnv`(6절). 끝나면 시스템이 모든 변경을 커밋(`g.commitAll`)하고 `queued/verify`. 실패면 `failAttempt`: 상한(`max_attempts`, 기본 3) 안이면 피드백을 붙여 다시 `work`, 넘으면 확인함 `attempts_exhausted`. 한도 · 인증 실패는 계정 상태로 올리고 다시 고른다(`accountFailure`).
-5. **시스템 검증**(`stageVerify`) — 기준 브랜치가 앞서 갔으면 `git rebase`(충돌이면 실패 처리). 바뀐 파일이 없으면 `change` 작업은 실패. 보호 경로(`projects.protected`)를 바꿨으면 확인함 `protected_paths`. 그다음 프로젝트 검증 명령을 **차례로 시스템이 돌려** 증거로 남긴다. 실패하면 같은 명령을 기준 브랜치에서도 돌려 보고(`baseline`, 결과 재사용), 기준에서도 실패하면 확인함 `baseline_broken`(무시 · 이 작업이 고칠 대상 · 검증만 다시 · 취소), 아니면 `failAttempt`. 다 통과하면 검토자가 있으면 `review`, 없으면 `merge`.
-6. **독립 리뷰**(`stageReview`) — 검토자 프로필이 작업자와 같으면 오류. 지시문에 diff(최대 12만 자) · 검증 증거 · 열린 막는 결함(`buildReviewPrompt`). 리뷰어는 읽기 전용(claude `--permission-mode plan`, codex `-s read-only`, agy `--mode plan`, native `plan`). 리뷰어가 파일을 건드리면 되돌린다. 출력에서 판정 JSON을 못 읽으면 다시, 2번 연속이면 확인함 `review_unparsable`. 막는 결함이 남으면 피드백을 붙여 `work`로, 회차가 `max_review_rounds`(기본 3)에 닿으면 확인함 `review_limit`(이대로 반영 · 한 번 더 고치기 · 취소). 막는 결함은 학습으로도 간다(5.4). 막는 결함의 범위는 14절의 검토자 기준을 따른다.
+4. **작업자 실행**(`stageWork`) — 지시문(`src/engine/prompt.ts` `buildWorkPrompt`)의 차례: 프로필 지침 → 제목 · 본문 → 나누기 절(`splitSection`, 첫 작업 실행에만) 또는 지시서만 고치라는 절(`splitReworkSection`, 다시 돌 때 바뀐 것이 지시서뿐이면) → 공통 지시문(`common_brief`) → 작업 규칙 → 작업 기준 문서(`rules_file`)의 작업자 몫 → 교훈(바깥 CLI 작업자만) → 앞 작업 리뷰 권고(최대 5개, `ADVISORY_LIMIT`) → 피드백 → 사용자 추가 지시 → 에이전트 의견(5.3). 계정을 고르고(`pickAccount`, 막혔으면 대체 계정 또는 `waiting`) `runs`에 적고 실행기를 부른다(`runAgent`). 환경은 `workerEnv`(6절). 실행마다 환경 변수 `IRIS_RUN_MARK`(값은 실행 ID)를 주고, 실행이 끝나면 그 표식을 지닌 남은 프로세스를 끈다(아래 "남은 프로세스"). 실행 중 1초마다 걸음(도구 호출) 수 · 활동을 `runs`에 적고, 끝나면 토큰(`tokens_in` · `tokens_cache_write` · `tokens_cache_read` · `tokens_out`, 실행기가 알려 줄 때만)을 적는다. 걸음이 150(`src/core/usage.ts` `LONG_RUN_STEPS`)을 넘으면 이벤트 `run.long`을 남긴다 — 알림일 뿐 실행을 멈추지 않는다(`Engine.noteLongRun`, 커밋 `2e7497b`). 끝나면 시스템이 모든 변경을 커밋(`g.commitAll`)하고 `queued/verify`. 실패면 `failAttempt`: 상한(`max_attempts`, 기본 3) 안이면 피드백을 붙여 다시 `work`, 넘으면 확인함 `attempts_exhausted`. 한도 · 인증 실패는 계정 상태로 올리고 다시 고른다(`accountFailure`).
+5. **시스템 검증**(`stageVerify`) — 기준 브랜치가 앞서 갔으면 `git rebase`(충돌이면 실패 처리). 바뀐 파일이 없으면 `change` 작업은 실패. 보호 경로(`projects.protected`)를 바꿨으면 확인함 `protected_paths`. 그다음 프로젝트 검증 명령을 **차례로 시스템이 돌려** 증거로 남긴다. 실패하면 같은 명령을 기준 브랜치에서도 돌려 보고(`baseline`, 결과 재사용), 기준에서도 실패하면 확인함 `baseline_broken`(무시 · 이 작업이 고칠 대상 · 검증만 다시 · 취소), 아니면 `failAttempt`. 다 통과하면 검토자가 있으면 `review`, 없으면 `merge`. 같은 저장소(`projects.path`)의 검증 단계는 설정 `verify_parallel`(기본 1, 1~16)개까지만 같이 돌고, 기다리는 작업은 `queued`인 채 `max_parallel` 자리를 쓰지 않는다(이벤트 `verify.waiting`). 실패한 명령이 흔들린 것으로 보이면(같은 커밋에서 전에 통과함 · 시간 초과 · 기준에서도 실패하지만 그 기준 커밋이 통과한 기록이 있음) 작업 · 커밋마다 한 번 그 명령만 다시 돌린다(이벤트 `verify.retry`, 다시 통과하면 `verify.flaky`; 같은 테스트가 7일 안에 3번 넘게 흔들리면 확인함 `flaky_test`)(`engine.ts` `stageVerify`, `src/core/flaky.ts`, 커밋 `8a2f177`). 검증 명령마다 · 기준 검증마다 새 `IRIS_RUN_MARK`를 주고 끝나면 남은 프로세스를 끈다.
+6. **독립 리뷰**(`stageReview`) — 검토자 프로필이 작업자와 같으면 오류. 먼저 기준 브랜치 끝이 작업 브랜치의 조상인지 본다 — 아니면(검증 뒤 기준이 앞으로 감) 검토자를 부르지 않고 이벤트 `review.rebased`를 남기고 `queued/verify`로 돌려보내 기준 위로 다시 올린 뒤 검증부터 한다(리뷰 회차 · 시도 수는 그대로, 커밋 `5372cc5`). 지시문에 diff(최대 12만 자) · 검증 증거 · 열린 막는 결함, 그리고 갈라진 점(`git diff <fork>...HEAD`로 보라는 줄) · 작업 기준 문서의 검토자 몫 · 사용자가 정한 것(`decisionsSection`) · 에이전트 의견(`agentNoteSection`) · 나누기 절(`splitReviewSection`, 아래)을 싣는다(`buildReviewPrompt`). 공통 지시문(`common_brief`)은 검토 지시문에 싣지 않는다. 리뷰어는 읽기 전용(claude `--permission-mode plan`, codex `-s read-only`, agy `--mode plan`, native `plan`). 리뷰어가 파일을 건드리면 되돌린다. 출력에서 판정 JSON을 못 읽으면 다시, 2번 연속이면 확인함 `review_unparsable`. 막는 결함이 남으면 피드백을 붙여 `work`로, 회차가 `max_review_rounds`(기본 3)에 닿으면 확인함 `review_limit`(이대로 반영 · 한 번 더 고치기 · 취소). 검토자가 결함 설명 앞에 `[정해야 함]`(`DECISION_MARK`)을 붙인 막는 결함이 새로 나오면 회차와 상관없이 작업자에게 돌려보내지 않고 곧바로 같은 `review_limit` 확인함("검토자가 정할 일을 표시함", `flags.review_decision`)으로 올리고 학습으로 보내지 않는다(커밋 `3822f56`). 그 밖의 막는 결함은 학습으로도 간다(5.4). 막는 결함의 범위는 14절의 검토자 기준을 따른다.
 7. **반영**(`stageMerge`) — 반영 방식(`merge_policy`): `none`이면 브랜치만 남기고 `done`, `approval`이면 그 커밋에 대한 확인함 `merge_approval`, `auto`면 바로. 기준이 그 사이 앞서 갔으면 `verify`로 돌려보낸다 — 승인한 커밋이면 커밋별 `git patch-id` 지문을 들고 가서, 다시 올린 뒤에도 같으면 검증만 다시 하고 리뷰 · 승인은 이어받는다(`approved_patches`, `approval_carried_sha`). 반영은 원본 저장소에서 **빨리감기만**(`g.fastForward`). 실패면 확인함 `merge_blocked`. 성공하면 `done`, `merged_sha`. **Iris는 push하지 않는다.**
-8. **끝난 뒤** — 일지 한 줄(`addJournal`), 바깥 CLI 작업자면 `judgeTaskEnd`, native 작업자면 실패가 있었을 때만 회고(`afterTask` → `reflectSession`). 웹훅 알림(`notify`). `done` · `cancelled` 작업의 작업 폴더는 다음 틱에 지운다(`cleanupWorkspaces`).
+8. **끝난 뒤** — 일지 한 줄(`addJournal`), 바깥 CLI 작업자면 `judgeTaskEnd`, native 작업자면 실패가 있었을 때만 회고(`afterTask` → `reflectSession`). 웹훅 알림(`notify`). `done` · `cancelled` 작업의 작업 폴더는 다음 틱에 지운다(`cleanupWorkspaces`). 나눈 작업이면 다음 틱에 지시서를 작업으로 이어 올린다(아래).
+
+**큰 작업 나누기**(커밋 `d624001` · `12e2470`, 지시서 `docs/tasks/x18-auto-split.md` · `x23-split-review-aware.md`): 프로젝트 설정 `split`(`off` | `auto`, 기본 `off`, git 프로젝트만 — `src/core/config.ts` `splitFor`). `auto`면 `createTask`가 `change` 작업에(`--brief` · `--then-briefs` · `--no-split`이 없고 이어 올린 작업이 아닐 때) "반영 뒤 `docs/tasks/split/<작업 ID>-*.md`를 이어 올림"을 적어 둔다(`splitGlob`, 최대 8개). 첫 작업 실행의 지시문에 크기 가늠 절이 실린다 — 작으면(한 가지 · 파일 10개쯤 이하 · 60걸음쯤 이하) 바로 하고, 크면 코드를 고치지 말고 지시서 2~6개만 써서 커밋하고 보고를 "나눔: N단계"로 시작하라(`splitSection`). 나눴는지는 보고가 아니라 바뀐 파일로 가른다(`src/core/order.ts` `splitOutcome`: 모두 이 작업의 지시서면 `split`, 섞였으면 `mixed`, 지시서가 없으면 `direct`). `split`이면 검토 지시문에 "기능 파일이 없는 것은 결함이 아니다, 지시서가 요청을 덮는지 보라"는 절이 실리고(`splitReviewSection`), 막는 결함을 학습으로 보내지 않는다(이벤트 `lesson.skipped`, `reason: split_briefs`). 반영 뒤 `Engine.spawnChains` → `spawnChain`이 지시서를 파일 이름 순으로 작업으로 올리고 앞 작업에 차례로 걸어 하나씩 돈다(같은 프로필, 모델은 원래 작업의 것; 이벤트 `task.chain_spawned` · `task.split`). 이어 올린 작업은 다시 나누지 않는다. `mixed`거나 지시서가 없으면 이어 올리지 않는다(`chain_state=direct`).
+
+**작업 순서**(커밋 `f988733`, 지시서 `x11-task-order.md`): `iris task add --after "t_a,t_b+"`(끝의 `+`는 그 작업이 이어 올린 작업까지), 시작 전이면 `iris task after <작업> <ID들> | --clear`. 표 `task_deps`. 새 상태는 없고 `queued`인 채 기다리다가 앞 작업이 모두 `done`이 되면 다음 틱에 저절로 잡힌다(`orderState`). 한 번 돈 작업은 다시 막지 않는다. 앞 작업이 취소되면 시작하지도 취소하지도 않고 확인함 `after_cancelled`(그래도 시작 · 취소)로 묻는다. `--brief <파일>`은 시작할 때 기준 브랜치에서 읽어 본문에 싣고(10만 자 상한), 못 읽으면 확인함 `brief_missing`.
+
+**남은 프로세스**(커밋 `0643ccc` · `fef0a23` · `4a98d2d`, `src/engine/leftover.ts`): 작업자 · 검토자 · 감독 실행과 검증 명령마다 환경 변수 `IRIS_RUN_MARK`에 고유 값을 주고, 끝나면 `ps`로 그 표식을 지닌 프로세스를 찾아 SIGTERM → 2초 뒤 SIGKILL(`sweepMarks`, `Engine.sweepLeftovers`). 엔진이 다시 켜질 때도 끊긴 실행의 표식으로 쓸어 낸다(`recover` → `sweepMarksSync`). 끈 것이 있으면 이벤트 `run.leftover`. 못 찾는 경우(환경을 비우고 띄운 프로세스 등)는 파일 머리 주석에 한계로 적혀 있다.
+
+**계정 한도가 풀릴 때**(커밋 `9631165`): 한도 해제 시각이 지난 계정의 시험 실행이 첫 응답을 받으면 바로 계정을 풀어(`src/core/routing.ts` `probeAnswered`) 다음 틱에 기다리던 작업이 이어진다. 시험 실행이 응답 없이 작업 쪽 이유로 실패하면 시험을 다른 작업에 넘긴다(이벤트 `account.probe_handed`).
 
 **프로젝트 설정이 읽히는 때**: 엔진은 단계마다 `getProject()`로 프로젝트 행을 새로 읽는다(`Engine.process` 루프 시작). 그래서 기준 브랜치 · 검증 명령 · 반영 방식 · 검토자 · 상한을 바꾸면 **다음 단계부터** 적용된다. 작업자 프로필은 작업을 만들 때 정해져 `tasks.profile_id`에 남는다. 검토자는 리뷰 단계 시작 때 `projects.reviewer_profile_id`로 읽는다. 검증 명령 목록은 `stageVerify` 시작 때 그때의 것을 쓴다.
 
@@ -513,12 +521,38 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 - 다른 에이전트 · 우편함에서 온 턴(출처 있음)이면 `auto`를 `edit`으로 낮춘다(`src/core/handoff.ts` `effectiveMode`). codex는 이것을 쓰지 않고 `session.permission_mode`를 그대로 읽는다(`cli-turn.ts` `codexArgs`).
 - "묻기"는 확인함 `tool_approval`로 간다(native `loop.ts` `requestApproval`, CLI `cli-approve.ts` `decideCliTool`). 선택지 허용 · 이 세션에서 계속 허용 · 거부. 거부 메모는 에이전트에게 그대로 간다. 터미널 `iris chat`에서는 그 자리에서 묻는다(`chat.ts`).
 - 지켜보지 않는 세션(`unattended`, 큐 작업 · 검토)에서는 "묻기"가 "거부"가 된다.
-- 승인 방식은 `iris chat` 안의 `/mode <plan|ask|edit|auto>`와 웹의 `PATCH /api/sessions/:id`로 바꾼다. 대화 안에서 프로젝트 · 프로필까지 바꾸는 것은 **진행 중**(`docs/tasks/plan-chat.md`).
+- 승인 방식은 웹 설정 줄 · 웹 입력의 `/mode` · `iris chat`의 `/mode` · `iris chat --resume <id> --mode` · `PATCH /api/sessions/:id`로 바꾼다. 모두 `changePermissionMode`(`src/core/session-settings.ts`)로 가고, 대화가 쉬고 있으면 바로, 턴이 돌고 있으면 `state.next_mode`에 적어 두었다가 턴 경계에서 적용한다(`applyNextMode` — 턴을 잡기 전 · 턴이 끝날 때 `src/agent/runner.ts`). 이미 확인함에 올라간 승인 요청은 새 방식으로 저절로 통과시키지 않는다. 바뀔 때마다 모델에 가지 않는 기록 한 줄(`kind: 'setting'`)과 이벤트 `session.settings`를 남긴다(커밋 `d51c448`, 지시서 `docs/tasks/chat-01-mode-boundary.md`).
+
+**대화 안에서 설정 바꾸기**(지시서 `docs/tasks/chat-01` ~ `chat-04`, 커밋 `d51c448` · `929687d` · `3e5a8eb` · `efe6d98`)
+
+- **첫 메시지 전 프로젝트 · 프로필**: `changeSessionSettings`(`session-settings.ts`)가 모두 검사한 뒤 한꺼번에 바꾼다. 프로젝트를 바꾸면 작업 폴더를 옮기고, 프로필을 바꾸면 모델 · 시스템 글 · CLI 세션을 비운다. 사용자가 승인 방식을 직접 고른 적이 없으면(`state.mode_touched`) 새 프로필의 방식과 견줘 넓히지 않는 쪽으로 맞춘다(`lowerMode`). 턴이 하나라도 있으면(`started` · `profile_started`) · 돌고 있으면(`busy`) 등은 409로 막고 "이어 가기"를 가리킨다(`blockedReason`). 대화용이 아닌 실행기 프로필이면 409 `no_profile`.
+- **이어 가기**: 첫 메시지 뒤에는 `POST /api/sessions/:id/continue`(`continueSession`)가 다른 프로젝트 · 프로필로 새 대화 `이어서: <제목>`을 만들고 앞 대화의 사람 · 에이전트 글만 발췌해(메시지당 4,000자, 모두 24,000자 — `src/core/session-carry.ts`) `<이어 온 대화>` … `</이어 온 대화>`로 감싸 첫 요청에 한 번 싣는다. 승인 방식은 넓히지 않는다. 이벤트 `session.continued`.
+- **`/명령`**: 웹과 `iris chat`이 같은 해석기를 쓴다(`src/core/chat-commands.ts` `parseCommand`, `COMMAND_HELP`): `/project` · `/profile` · `/mode` · `/continue project|profile` · `/help`, `/model`은 "모델은 프로필로 바꿉니다" 안내만. `//abc`는 글자 `/abc`를 보내고, 모르는 명령은 보내지 않는다. `iris chat`에는 `/file`(`/image`) · `/compact` · `/exit`(`/quit`)가 더 있다(`src/cli/chat.ts` `LOCAL_COMMANDS`). 웹 설정 줄은 `web/src/pages/Chat.tsx` `SessionSettingsRow`.
+- **창 없이 시작하기**: 웹 "새 대화"는 `#/chat/new` 초안을 열고(`web/src/chatDraft.ts`, 기본값 `GET /api/sessions/defaults`), 첫 메시지를 보낼 때 `POST /api/sessions`로 대화를 만든다. `iris chat`도 `--resume` 없이는 초안을 들고 있다가 첫 메시지에 만든다(`startDraft`) — 메시지 없이 끝내면 대화가 남지 않는다. `POST /api/sessions`에 프로필을 주지 않으면 `defaultChatProfile`(프로젝트 기본이 대화용이면 그것, 아니면 가장 오래된 대화용 프로필, native 먼저).
+- `POST /api/sessions` · `PATCH /api/sessions/:id` · `POST /api/sessions/:id/continue`는 Host와 맞는 Origin 머리가 있어야 한다(`src/server/server.ts` `originRequired`, 없으면 403 `origin_required`). 에이전트 도구에는 설정을 바꾸는 길이 없다.
+
+**큰 일 나누기 알림**(커밋 `8d3f8b7` · `1081bb4`, 지시서 `docs/tasks/x19-chat-auto-split.md`, `src/agent/split-nudge.ts`)
+
+- 시스템 글에 "하네스 기능" 한 줄로 처음 크기를 가늠하고(독립된 부분 셋 이상 · 파일 10개 넘음 · 40걸음 안에 안 끝남) 크면 `todo`로 나누고 독립된 것은 `delegate`(CLI 실행기는 그 CLI의 하위 에이전트 기능)로 맡기라고 적는다(`splitGuide`). 저장된 시스템 글에 이 안내가 없는 기존 대화는 새 요청마다 안내를 붙인다(`splitGuideHint`). 위임 하위 세션(`sub`) · 검토 세션에는 싣지 않는다.
+- 한 요청의 걸음(도구 호출) 수가 설정 `split_nudge_steps`(기본 40, 0이면 끔)에 닿으면 한 번, 두 배에서 한 번 더 `[하네스] 이 요청에 N걸음을 썼다 …` 알림을 넣는다(`dueSplitNudge`). 이벤트 `turn.split_nudge`. native는 모델을 부르기 전마다 확인하고(`loop.ts`), CLI는 **claude만** 같은 입력 통로로 넣는다(codex · agy는 시작 안내만, `cli-turn.ts`). 하네스가 요청을 끊거나 대신 나누지는 않는다. 보낸 수와 그 뒤 `delegate` 수는 `iris usage`에 나온다.
+- 큐 작업의 나누기(프로젝트 설정 `split`, 5.1)와 다른 기능이다.
 
 <a id="flow-inbox"></a>
 ### 5.3 확인함
 
 확인함 요청은 모두 `addInbox()`로 만든다(`src/core/tasks.ts`). 선택지마다 "고르면 무엇이 일어나는지"(`effect`) 글이 붙고, 같은 `dedupe_key`의 대기 항목이 있으면 새로 만들지 않는다. 만료되지 않는다. 답은 `resolveInbox()` 한 곳(웹 `POST /api/inbox/:id/resolve`, `iris inbox resolve <id> <선택지> [--note]`, Discord 버튼)이 받는다. 처리 순서: `account_auth`는 그 자리에서 → `applyInboxEffect`(`src/core/effects.ts`, 작업에 묶이지 않은 것) → 작업에 묶인 것은 작업 상태 전이. 모든 답은 `inbox.resolution` · `resolved_note` · `resolved_by`와 이벤트 `inbox.resolved`로 남는다.
+
+**고른 뒤 결과 보이기**(커밋 `d522fab` · `7a99680`, 지시서 `docs/tasks/x6-inbox-visible.md`): `resolveInbox`가 같은 트랜잭션에서 "무슨 일이 일어났나" 한 줄과 가리키는 곳을 `inbox.outcome` · `outcome_refs`(작업 · 프로젝트 · 교훈 ID)에 적는다(마이그레이션 18). 처리한 요청은 24시간 · 20개까지 "방금 처리한 것"으로 남고(`listInbox` `status=recent`, `RECENT_MS` · `RECENT_LIMIT`), "치우기"(`dismissInbox`, `iris inbox dismiss`, `POST /api/inbox/:id/dismiss`, 이벤트 `inbox.dismissed`)로 목록에서 뺀다. 선택지마다 메모가 무엇으로 쓰이는지(`note` · `note_required`)도 붙는다.
+
+**요청의 출처와 "누가 이어서 하나"**(커밋 `7a99680`, 지시서 `x7-inbox-context.md`, `src/core/inbox-view.ts`): 목록 · 상세를 읽을 때 `viewInbox`가 `origin`(작업 · 교훈 · 대화 · 계정 · 연결 계정 가운데 어디서 왔나, 작업이면 단계 · 시도 · 리뷰 회차 · 작업자 · 검토자)과 선택지마다 `next`(고르면 어느 단계를 누가 — 프로필 · 모델 · 계정 — 돌리나, 새 작업을 만드나)를 만들어 붙인다. 답할 때 `--profile` · `--model`(API `profile` · `model`)로 다음 작업자를 바꿀 수 있다(이벤트 `task.reassigned`).
+
+**멈춤 감독**(커밋 `7bc7cca`, 지시서 `x12-supervisor.md`, `src/core/supervise.ts`): 프로젝트 설정 `supervisor_profile`(기본 없음 = 감독 안 함, 작업자와 다른 프로필), `supervisor_auto`(`off` 기본 | `fix`), `supervisor_max`(기본 2). 감독 프로필이 있으면 작업에 묶인 요청 여섯 종류(`SUPERVISED_KINDS`: `review_limit` · `attempts_exhausted` · `review_unparsable` · `merge_blocked` · `baseline_broken` · `config_error`)마다 읽기 전용 감독 실행을 한 번 돌려 의견(고칠 일 `fix` · 정할 일 `decide` · 모름, 권하는 선택지, 까닭)을 `inbox.advice`에 적는다(이벤트 `inbox.advice`). 사용자는 `iris inbox resolve <id> --as-advised`로 의견대로 고를 수 있다. **스스로 돌려보내기**는 `supervisor_auto=fix`일 때만 — 의견이 `fix`이고, 권한 선택지가 다시 돌리기 종류(`AUTO_CHOICES`)이고, 보낸 수가 `supervisor_max` 아래이고, 같은 결함이 돌려보낸 뒤 또 남지 않았을 때(이벤트 `supervise.applied`, 감독 메모는 사용자 결정이 아니라 "감독 메모"로 실린다). 따로, 전역 설정 `stale_inbox_min`(기본 30분, 0이면 끔)보다 오래 대기한 작업 요청은 이벤트 `inbox.stale`(요청마다 한 시간에 한 번)로 OS 알림 · Discord · 프로젝트 웹훅에 알린다(`checkStaleInbox`, `engine.ts` `staleTick`).
+
+**메모 · 추가 지시의 글쓴이**(커밋 `2d97ed7` · `b02a212`, 지시서 `x21-note-author.md` · `x26-rename-operator-in-code.md`, `src/core/decisions.ts`): CLI의 `iris task say` · `task retry --note` · `inbox resolve --note`는 `--as user|agent`, 없으면 환경 변수 `IRIS_ACTOR`, 둘 다 없으면 `user`로 글쓴이를 정한다(`src/cli/main.ts` `noteActor`). `user`면 `user:cli`, `agent`면 `ext-agent:cli`(`AGENT_NOTE_ACTOR` — Iris 안의 에이전트 `agent:<프로필>`과 구별), 빈 문자열 · 그 밖의 값은 거절한다. 웹은 늘 `user:web`, Discord는 `user:discord:<id>`. `noteAuthor`가 `ext-agent:`(와 이름을 바꾸기 전의 옛 글쓴이 값, 옛 꼬리표로 시작하는 `user:` 글)를 에이전트로 가른다. 실리는 곳:
+- 작업 지시문(`buildWorkPrompt`): 에이전트가 확인함 답 · 다시 시도에 적은 메모는 피드백 절("이전 시도에서 돌아온 것") 안에 `에이전트 의견(사용자 결정 아님): `을 앞에 붙여(`AGENT_NOTE_HEAD`), 에이전트 코멘트(`task say --as agent`)는 "사용자 추가 지시" 뒤의 따로 된 절 `## 에이전트 의견 (사용자 결정이 아님)`(`AGENT_NOTE_WORK_HEAD`)에. 에이전트로 갈리지 않은 코멘트는 "사용자 추가 지시"에 실린다.
+- 검토 지시문(`buildReviewPrompt`): 사용자 글은 작업 요청 바로 뒤 "## 사용자가 정한 것"(`decisionsSection`), 에이전트 글은 그 바로 뒤 `## 에이전트 의견 (사용자 결정이 아님)`(`agentNoteSection`). 둘 다 4,000자(`DECISIONS_LIMIT`), 넘으면 오래된 것부터 뺀다.
+- 확인함에서 새 작업을 만드는 답(작업 제안 승인 · `flaky_test`의 고칠 작업 · `lesson_guard`의 가드 작업)의 메모도 글쓴이에 따라 "사용자 추가 지시" 또는 에이전트 의견 절로 간다(`noteSectionForNewTask`).
+- 한계: 호출한 쪽이 준 꼬리표를 믿을 뿐 신원 확인이 아니다 — `--as agent`를 빠뜨린 에이전트 글은 사용자 글로 실린다(`decisions.ts` 머리 주석, `main.ts` `noteActor` 주석).
 
 **작업에 묶인 요청**(엔진이 `askUser`로 작업을 `needs_user`로 바꾸며 만든다 — `src/engine/engine.ts`, 처리 `src/core/tasks.ts` `resolveInbox`)
 
@@ -527,9 +561,11 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 | `config_error` | 단계 실행 중 예외, 기본 로그인 인증 실패 | 다시 시도 · 작업 취소 | 같은 단계로 `queued` / `cancelled` | `tasks` 상태 · 사유, `events` |
 | `attempts_exhausted` | 시도 상한 도달 | 다시 시도 · 취소 | 시도 0으로, 메모를 지시로 붙여 `work` | `tasks.attempt` · `feedback` |
 | `protected_paths` | 보호 경로를 바꿈 | 변경 승인 · 다시 작업 · 취소 | `verify`(그 커밋을 `flags.protected_ok_sha`로) / 메모를 붙여 `work` | `tasks.flags` |
-| `baseline_broken` | 검증이 기준 브랜치에서도 실패 | 무시하고 진행 · 이 작업이 고칠 대상 · 검증만 다시 · 취소 | `verify`(`baseline_override`) / `work`(`baseline_expected`) / 작업자 없이 `verify` | `tasks.flags`, `evidence` |
+| `baseline_broken` | 검증이 기준 브랜치에서도 실패 | 무시하고 진행 · 이 작업이 고칠 대상 · 검증만 다시 · 취소 | `verify`(`baseline_override`) / `work`(`baseline_expected`) / 작업자 없이 `verify`(멈춤 감독이 스스로 고를 수 있는 선택지) | `tasks.flags`, `evidence` |
 | `review_unparsable` | 리뷰 판정 JSON을 2번 못 읽음 | 리뷰 다시 · 리뷰 없이 진행 · 취소 | `review` / `merge`(`review_overridden`) | `tasks.flags` |
-| `review_limit` | 리뷰 상한에도 막는 결함 | 이대로 반영 · 한 번 더 고치기 · 취소 | `merge`(`review_overridden`) / 리뷰 회차 0으로 `work` | `tasks.review_round` · `flags` |
+| `review_limit` | 리뷰 상한에도 막는 결함, 또는 회차와 상관없이 `[정해야 함]` 결함(`flags.review_decision`) | 이대로 반영 · 한 번 더 고치기 · 취소 | `merge`(`review_overridden`) / 리뷰 회차 0으로 `work`(메모는 글쓴이에 따라 사용자 결정 또는 에이전트 의견으로 지시문에) | `tasks.review_round` · `flags` |
+| `after_cancelled` | 앞 작업(`--after`)이 취소됨(`engine.ts` `readyToStart`) | 그래도 시작 · 이 작업도 취소 | 취소된 앞 작업을 기다리지 않고 대기열로(`waiveCancelledDeps`) / `cancelled` | `task_deps.waived_at` |
+| `brief_missing` | `--brief` 지시서를 기준 브랜치에서 못 읽음 | 다시 읽기 · 작업 취소 | 다시 읽어 시작 / `cancelled` | `tasks` |
 | `merge_approval` | 반영 방식 `approval` | 반영 승인 · 다시 작업 · 취소 | `merge`(`flags.merge_approved_sha`=그 커밋) | `tasks.flags`, 반영되면 `merged_sha` · `evidence(merge)` |
 | `merge_blocked` | 빨리감기 실패 | 다시 시도 · 취소 | `merge` | `evidence(merge)` |
 
@@ -541,11 +577,15 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 |---|---|---|---|---|
 | `tool_approval` | 에이전트 도구 승인(`src/agent/loop.ts` `requestApproval`, `src/agent/cli-approve.ts` `decideCliTool`) | 허용 · 계속 허용 · 거부 | 기다리던 루프 · 도구 서버가 답을 읽고 이어 간다(효과 함수 없음) | `inbox`, 메시지 · `tool_calls` |
 | `user_question` | 에이전트의 질문(`loop.ts` `askUser`) | 에이전트가 준 선택지 + 직접 답하기(메모 필수) | 답이 에이전트에게 간다 | `inbox.resolved_note`, 메시지 |
-| `task_proposal` | 에이전트의 작업 제안(`src/agent/harness-ops.ts` `proposeTask`) | 승인 · 거절 | `createTask`(메모는 "사용자 추가 지시"로 붙음) | `tasks`, 이벤트 `task.proposed_approved` |
+| `task_proposal` | 에이전트의 작업 제안(`src/agent/harness-ops.ts` `proposeTask`) | 승인 · 거절 | `createTask`(메모는 글쓴이에 따라 "사용자 추가 지시" 또는 에이전트 의견 절로 붙음 — `noteSectionForNewTask`) | `tasks`, 이벤트 `task.proposed_approved` |
 | `schedule_proposal` | 예약 실행 제안(`proposeSchedule`) | 승인 · 거절 | `addSchedule`(메모에 cron을 적으면 그것으로) | `schedules` |
 | `skill_proposal` | 에이전트의 스킬 저장 제안(`loop.ts`) | 승인 · 거절 | `skills/.pending/<이름>`을 `skills/<이름>`으로 옮김 / 버림 | 스킬 폴더, 이벤트 `skill.saved` |
 | `lesson_revert` | 해롭다는 판정이 쌓임(`src/core/learning.ts` `judgeUse`) | 교훈 끄기 · 그대로 둠 | `retired` | `lessons.status`, `lesson_changes` |
-| `lesson_guard` | 실린 교훈인데 같은 실패가 되풀이(`learning.ts` `recur`) | 가드로 올리기(메모에 검증 명령 필수) · 그대로 둠 · 교훈 끄기 | 프로젝트 검증 명령에 추가 / 끔 | `projects.verify`, 이벤트 `project.guard_added` |
+| `lesson_guard` | 실린 교훈인데 같은 실패가 되풀이되고 서로 다른 작업 · 대화 수가 `guard_min_tasks` 이상(`learning.ts` `recur`, 5.4) | 가드로 올리기(메모에 검증 명령 필수) · 가드 만들기를 작업으로 올리기 · 그대로 둠 · 교훈 끄기 | 프로젝트 검증 명령에 추가 / 그 실패를 잡는 시험을 만드는 작업을 큐에(`guardTask`) / 끔 | `projects.verify`, `tasks`, 이벤트 `project.guard_added` |
+| `flaky_test` | 같은 시험이 7일 안에 3번 넘게 흔들림(`src/core/flaky.ts` `recordFlaky`, 시험마다 한 번) | 고치는 작업 올리기 · 알겠음 | 흔들리는 시험을 고치는 작업을 큐에 / 닫음 | `tasks`, 이벤트 `verify.flaky` |
+| `chain_empty` | 나누기가 아닌 지시서 묶음(`--then-briefs`)인데 반영 뒤 맞는 파일이 없음(`src/core/order.ts` `spawnChain`) | 다시 찾기 · 넘어가기 | 기준 브랜치에서 다시 찾아 올림 / 묶음을 끝냄(`resolveChainEmpty`) | `tasks.chain_state` |
+| `worker_env_login` | 서버를 켤 때 로그인 점검에서 작업자 환경만 로그인을 막음(`src/engine/logincheck.ts`) | 확인함 | 닫음(계정 상태는 그대로, `iris doctor --live`로 다시 확인) | `inbox` |
+| `morning_brief` · `calendar_conflict` | 아침 요약 · 일정 겹침 알림(5.5) | 확인 | 닫음. 일정 겹침은 겹침이 모두 풀리면 저절로 닫힘 | `briefs`, `calendar_conflicts` |
 | `calendar_write` | 에이전트의 일정 쓰기 중 승인이 필요한 것(`src/connect/agent-calendar.ts` `calendarWrite`) | 실행 · 거절 | `applyCalendarWriteEffect` → 승인된 쓰기를 비동기로 실행 | `calendar_agent_writes.status` · `result` · `error`, 이벤트 `calendar.agent_write*` |
 | `email_send` | 에이전트의 메일 보내기 요청(`src/connect/mail-drafts.ts` `createSendRequest`) | 보내기 · 거절 | `applyMailSendEffect` → 판 · 내용 지문이 같으면 보내기, 다르면 `stale`, 거절이면 초안으로 | `mail_send_requests`, `mail_drafts.status`, 이벤트 `mail.sent` 등 |
 | `email_unknown` | 보냈는지 모름(`mail-drafts.ts` `notifyUnknown`) | 확인 | 아무것도 안 함(다시 보내지 않는다) | `mail_drafts.status=unknown` |
@@ -575,6 +615,8 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 
 native 작업자는 리뷰 단계에서 새 교훈을 만들지 않고(`noteRecurrence`만), 작업이 끝난 뒤 회고에서 만든다(`engine.ts` 주석). CLI 대화(claude · codex · agy)는 회고를 돌리지 않는다.
 
+리뷰 막는 결함 가운데 학습으로 보내지 않는 것: `[정해야 함]` 결함(커밋 `3822f56`), 지시서만 쓴 나누기 커밋의 결함(이벤트 `lesson.skipped`, `reason: split_briefs`, 커밋 `12e2470`) — 둘 다 `engine.ts` `stageReview`. `learnFromReview`가 비슷한 교훈을 찾는 범위는 이 작업에 실릴 수 있는 교훈(전역 · 이 프로필 · 이 프로젝트 · 이 프로젝트×프로필)으로 좁혀졌다(커밋 `52de8a0`).
+
 **2. 프롬프트에 실림**
 
 - native 대화 · 작업: `selectLessons`(규칙 → 함정 → 사실, 도움−해로움 큰 순, 6000자 예산)로 골라 시스템 프롬프트 "지침" 절에(`src/agent/system.ts` `buildSystem`). 예산을 넘친 것 중 요청과 관련 있는 것(≥ 0.34)은 턴마다 최대 4개를 요청 글에 붙인다(`turnHints`). 리뷰 세션에는 싣지 않는다.
@@ -590,7 +632,7 @@ native 작업자는 리뷰 단계에서 새 교훈을 만들지 않고(`noteRecu
 
 **5. 되돌리기 · 가드 후보**
 - `hurt`가 2번 이상이고 `helped`보다 많으면 확인함 `lesson_revert`(끄기 · 그대로). 자동으로 끄지 않는다.
-- 실린 채로 같은 실패가 2번 이상 되풀이되면 확인함 `lesson_guard`(가드로 올리기 · 그대로 · 끄기). "가드로 올리기"는 메모의 명령을 프로젝트 검증 명령(`projects.verify`)에 더해 다음부터 시스템이 직접 돌리게 한다(`src/core/effects.ts`).
+- 실린 채로 같은 실패가 되풀이 수(`RECUR_LIMIT`, 2) 이상 되풀이되고, 그 실패가 나온 서로 다른 작업 · 대화 수(`guardSpread`: 쓰임의 `no_effect` 작업 + `lesson_origins`의 작업 + 작업 없는 대화)가 설정 `guard_min_tasks`(기본 2, 1~100) 이상일 때만 확인함 `lesson_guard`(가드로 올리기 · 가드 만들기를 작업으로 올리기 · 그대로 · 끄기)에 올린다. 못 미치면 확인함에 올리지 않고 이벤트 `lesson.guard_waiting`(`recurred` · `spread` · `need`)만 남긴다(`learning.ts` `recur`, 커밋 `ce1cfc5`, 지시서 `docs/tasks/x22-guard-proposal-noise.md`). "가드로 올리기"는 메모의 명령을 프로젝트 검증 명령(`projects.verify`)에 더해 다음부터 시스템이 직접 돌리게 하고, "가드 만들기를 작업으로 올리기"는 그 실패를 잡는 시험을 만드는 작업을 큐에 올린다(`src/core/effects.ts` `guardTask`, 커밋 `d522fab`).
 - 다시 켜기: `iris lesson restore`(또는 웹). 본문을 이전 판으로 되돌리는 함수는 없다 — `lesson_changes`의 before/after와 `lesson_uses.revision`만 남는다.
 
 **6. 취소된 작업의 교훈** — 작업이 `cancelled`가 되면 그 작업에서만 나온 교훈을 끈다(`transition` → `retireCancelledTaskLessons`). 대상: 작업에서 나온 교훈(`origin_task_id` 있음)이고, 나온 작업들(`origin_task_id` + `lesson_origins`)이 모두 취소됐고, 사람이 고치거나 직접 켠 적이 없는 것. 작업을 다시 돌리거나(`retryTask`) 다른 작업에서 같은 지적이 나오면 끄기 직전 상태(`active` 또는 `proposed`)로 되돌린다. 손으로: `iris lesson cleanup [--apply]`.
@@ -611,7 +653,7 @@ native 작업자는 리뷰 단계에서 새 교훈을 만들지 않고(`noteRecu
 - 운영: macOS 키체인 일반 암호 항목. 서비스 이름 `iris.connect`, 계정 이름 = 항목 이름. 값은 `security -i`의 표준 입력으로 넣어 명령줄 인자에 나오지 않게 한다(`KeychainSecretStore`).
 - 항목 이름: `<연결 ID>`(앱 비밀번호, OAuth 계정이면 갱신 토큰), `oauth_client_google`(OAuth client secret). 이메일 주소를 이름에 넣지 않는다(`^[a-z0-9_]{1,64}$`만).
 - 시험: `IRIS_TEST=1`이면 메모리 보관소, `IRIS_SECRETS_FILE`도 있으면 평문 파일 보관소(`defaultSecretStore`).
-- OAuth: 접근 토큰은 프로세스 메모리에만(다른 Iris 프로세스에는 로컬 유닉스 소켓으로 건넨다), client ID와 갱신 세대 · 자리는 DB `meta`(`oauth_clients`, `oauth_gen:*`, `oauth_refresh:*`)(`src/connect/oauth.ts`).
+- OAuth: 접근 토큰은 프로세스 메모리에만(DB · 보관소 · 파일에 쓰지 않는다. 갱신 자리를 쥔 프로세스가 갱신하는 동안만 로컬 유닉스 소켓을 열어, 같은 갱신을 기다리는 다른 Iris 프로세스에 결과를 건넨다 — 세대가 바뀌었으면 받은 토큰을 버린다), client ID와 갱신 세대 · 자리는 DB `meta`(`oauth_clients`, `oauth_gen:*`, `oauth_refresh:*`)(`src/connect/oauth.ts`).
 - 비밀값 넣기: CLI `iris connect secret <이름>`(화면에 보이지 않게 입력, 인자로 받지 않음 — `src/cli/connect.ts`), 웹 `PUT /api/connections/:id/secret`(읽는 API는 없다).
 
 **3. OAuth 로그인**(5b단계, Google만 — `src/connect/oauth.ts`)
@@ -621,7 +663,18 @@ native 작업자는 리뷰 단계에서 새 교훈을 만들지 않고(`noteRecu
 4. `save`: 갱신 토큰을 보관소에, 접근 토큰을 메모리에, 상태 `ok`.
 5. 갱신: 만료 60초 전 · 401 때 한 번, 프로세스 사이에는 DB 자리로 합친다. 로그아웃(`logoutConnection`)은 보관소를 지우고 공급자에 폐기 요청.
 - 부르는 곳: `iris connect oauth-client google` · `login` · `logout`, API `/api/oauth-clients`, `/api/connections/:id/oauth/login|logout`, `/api/oauth-logins/:id[/paste|/confirm]`.
-- 코드 주석상 미확인: 범위 값 · `access_type`/`prompt` 관행 · Gmail CalDAV 경로. **실제 Google 계정으로 확인한 기록 없음.** "로그인 단추로 계정 추가"는 **진행 중**(`docs/tasks/plan-login.md`).
+- 코드 주석상 미확인: 범위 값 · `access_type`/`prompt` 관행 · Gmail CalDAV 경로. **실제 Google 계정으로 확인한 기록 없음.** 로그인으로 계정 추가는 아래 "로그인으로 계정 추가".
+
+**로그인으로 계정 추가**(지시서 `docs/tasks/login-01-signin-core.md` ~ `login-03-web-add.md`, 커밋 `b53abc0` · `d639dd8` · `811571a`)
+- Google: 계정 없이 로그인을 시작해(`src/connect/oauth.ts` `startSignin`, 고른 기능의 범위만, 기본 10분) 확인된 주소로 맞춘다(`saveSignin`) — 같은 주소의 OAuth 계정이 있으면 그것을 갱신, 없으면 `gmail` 미리 설정으로 새로 만들고(`prepareSigninConnection`), 같은 주소의 앱 비밀번호 계정이 있으면 409. 로그인 직후 첫 동기화를 그 프로세스에서 돌린다(`src/connect/signin-sync.ts`). API `POST /api/oauth-signins`, 이어서 `/api/oauth-logins/:id[/paste|/confirm]`.
+- 네이버 한 번에 추가: 아이디 · 앱 비밀번호를 받아 DB · 보관소에 쓰기 전에 켠 기능마다 접속 시험을 하고, 모두 통과해야 계정을 만든다(`src/connect/quick-add.ts` `addAccountWithSecret`, `QUICK_PRESETS` = `naver` · `custom`, 같은 미리 설정 · 같은 아이디면 409). API `POST /api/connections/quick`.
+- 서비스 목록: `GET /api/connection-services`(`src/connect/services.ts` — `google`(client ID · secret이 있어야 준비됨), `naver`, `microsoft`(준비 안 됨), `custom`).
+- CLI: `iris connect new google [--calendar on|off] [--mail on|off]`, `iris connect new naver --user <아이디>`(앱 비밀번호는 화면에 보이지 않게 입력, 인자로 받지 않음)(`src/cli/connect.ts` `newCmd`). 웹: 연결 계정 화면의 계정 추가 대화상자 — 서비스 고르기 → Google 로그인 또는 네이버 단계 안내 → 결과(`web/src/pages/AddAccount.tsx`, `web/src/addAccount.ts`).
+
+**활용: 아침 요약 · 일정 겹침 알림 · 메일에서 할 일 제안**(지시서 `docs/tasks/11-uses.md`, 커밋 `8bf2460` · `5d27edf`) — `iris serve`가 `startPlanner`(`src/connect/planner.ts`, 30초마다)를 건다. 설정 화면은 `web/src/pages/Others.tsx`의 "오늘 요약 · 일정 겹침 · 메일에서 할 일".
+- 아침 요약(`src/connect/brief.ts`): 설정 `morning_brief`(기본 꺼짐) · `morning_brief_time`(08:00) · `morning_brief_until`(12:00). 오늘 일정 · 오늘과 지난 기한의 할 일 · 지난 요약 뒤 안 읽은 메일(보낸이 · 제목만)을 하루 한 번 확인함 `morning_brief`로(표 `briefs`, 이벤트 `brief.sent`, `until`이 지나면 그날은 건너뜀 `brief.skipped`). `morning_brief_agent`를 켜면 `assistant_profile`(native 프로필)이 도구 없이 글을 다듬는다. 보내지 않고 보기: `iris today`, `GET /api/today`.
+- 일정 겹침(`src/connect/conflicts.ts`): 설정 `calendar_conflicts`(기본 켬). 캘린더 동기화마다 앞으로 7일의 겹치는 쌍을 찾아(종일 · 취소 · 거절한 일정 제외) 새 쌍을 확인함 `calendar_conflict` 하나로 묶어 알린다(표 `calendar_conflicts`, 이벤트 `calendar.conflict`). 열린 쌍은 다시 알리지 않고, 풀리면 `resolved_at`을 적으며 요청의 쌍이 모두 풀리면 요청을 저절로 닫는다(`calendar.conflict_resolved`). 풀렸던 쌍이 다시 겹치면 새로 알린다.
+- 메일에서 할 일 제안(`src/connect/todo-suggest.ts`): 설정 `mail_todo_suggest`(기본 켬, 규칙으로), `mail_todo_agent`(기본 꺼짐, 비서 프로필이 20통씩 판단, 안 되면 규칙). 메일 동기화마다 새로 온 메일(내가 보낸 것 제외)을 본다. 확인함에 올리지 않고 표 `mail_todo_suggestions`에 두어 메일 화면 · `iris mail list`에 보인다. 받기 `iris mail accept <메일ID>` · 버리기 `iris mail dismiss <메일ID>`(API `POST /api/mail/:id/suggestion/accept|dismiss`), 버린 제안은 다시 오지 않는다.
 
 **4. 어댑터**
 
@@ -908,28 +961,34 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 <a id="known-issues"></a>
 ## 11. 알려진 문제와 남은 일
 
-`docs/planner-review.md` "드러난 문제"와 `docs/planner-plan.md` 단계 표에서, 이 커밋의 코드로 보아 지금도 유효한 것만 남겼다.
+`docs/planner-review.md` "드러난 문제"와 `docs/planner-plan.md` 단계 표, 그리고 `878d923` 뒤의 지시서 · 커밋 · README "알려진 한계"에서, 기준 커밋 `7f2bce2`의 코드로 보아 지금도 유효한 것만 남겼다. 인수인계 페이지(`docs/handoff/index.html`)의 '문제와 개선' 탭에 자세히 적힌 것은 한 줄로 줄이고 그 탭의 번호(고N · 남N)로 가리킨다.
 
 ### 아직 유효
 
 | 문제 | 근거 | 상태 |
 |---|---|---|
-| **실제 계정으로 확인되지 않은 범위**: CalDAV(Naver · Google), IMAP · SMTP(실제 서버로 보내기), Google OAuth 로그인 전부. 미리 설정의 서버 주소 · Gmail CalDAV 경로 · OAuth 범위 값은 코드 주석에 "미확인"으로 적혀 있다 | `docs/planner-review.md` 5 · 8 · 9단계 줄, `src/connect/accounts.ts` `PRESETS` 주석, `src/connect/oauth.ts` 주석 | 남음 |
+| **실제 계정으로 확인되지 않은 범위**: CalDAV(Naver · Google), IMAP · SMTP(실제 서버로 보내기), Google OAuth 로그인 전부. 미리 설정의 서버 주소 · Gmail CalDAV 경로 · OAuth 범위 값은 코드 주석에 "미확인"으로 적혀 있다. 로그인으로 계정 추가(Google 로그인 · 네이버 한 번에 추가)도 실제 계정으로 확인한 기록이 없다 — 서비스 목록의 네이버 안내는 `verified: false` | `docs/planner-review.md` 5 · 8 · 9단계 줄, `src/connect/accounts.ts` `PRESETS` 주석, `src/connect/oauth.ts` 주석, `src/connect/services.ts` | 남음 |
 | 작업별 검증 명령이 없다(프로젝트 단위만) | 드러난 문제 4, `projects.verify`만 있음(`tasks`에 칸 없음) | 남음 |
 | 검토자 비교(agy · Codex)는 결론이 없다 | 드러난 문제 8 | 운영 과제 |
-| 할 일의 여러 줄 메모가 한 줄로 보인다 | 드러난 문제 10. `web/src/pages/Todos.tsx`의 메모 출력에 줄바꿈 보존 처리가 따로 보이지 않는다 | 고쳐졌다는 근거 못 찾음(화면으로는 확인 못 함) |
-| 엔진 · 작업자 환경 변경은 가짜 작업자 테스트로 못 잡는다 | 드러난 문제 11의 교훈. `docs/tasks/x5-live-check.md`가 그 개선 지시문 | 지시문이 있음. 반영 여부는 코드에서 따로 확인하지 않음 |
-| 요구가 서로 부딪혀 리뷰 회차를 늘려도 안 풀리는 멈춤(5b) | 드러난 문제 14 · 15 | 기준 V-03 · V-04 · O-01로 정리(14절) |
+| 엔진 · 작업자 환경 변경은 가짜 작업자 테스트로 못 잡는다 | 드러난 문제 11의 교훈. 진단 `iris doctor --live`와 서버 시작 때 로그인 점검(확인함 `worker_env_login`)이 생겼다(커밋 `6efb8ce` · `5670657`, `src/engine/logincheck.ts`, '문제와 개선' 탭 고17) | 점검 수단은 있음. 테스트로 못 잡는 것은 그대로(기준 W-04) |
 | Codex 대화: 요청별 승인 통로가 없어 `ask`는 읽기 전용, `edit` = `auto`, 출처 있는 턴에서도 승인 방식이 낮아지지 않는다 | `src/agent/cli-turn.ts` `codexArgs` | 남음 |
 | CLI 대화(claude · codex · agy)는 회고를 하지 않고 턴마다의 교훈 안내도 없다 | `cli-turn.ts` `runCliTurn` · `preamble` | 남음(설계상일 수 있음) |
+| 큰 일 나누기 알림의 걸음 수 알림은 CLI 가운데 claude에만 간다(codex · agy는 시작 안내만) | `cli-turn.ts`(입력 통로가 `runner === 'claude'`일 때만), `README.md` | 남음 |
 | 바깥 CLI 큐 작업자의 교훈은 예산 없이 전부 실린다(native는 6000자) | `src/core/tasks.ts` `lessonsFor`, `engine.ts` `stageWork` | 남음 |
 | 리뷰 지적 → 교훈(`learnFromReview`)은 설정 `learning`(off 포함)을 보지 않는다 | `engine.ts` `stageReview` | 남음 |
 | `mail_login` 확인함이 우편함 처리기를 지난다(해는 없음, 이름 겹침) | `src/core/effects.ts` 첫 줄 분기 | 남음 |
 | CLI 도구 서버의 `calendar` 결과를 봉투로 감싼 뒤 16,000자에서 자른다 — 메일에서 고친 "닫는 태그가 잘림"과 같은 모양. 실제로 16,000자를 넘는지는 확인 못 함 | `src/agent/cli-approve.ts` `runIrisTool`의 `calendarRead(...).slice(0, 16_000)` | 확인 필요 |
-| 앞 작업 리뷰 권고(이번 지시문에 실린 것): 연결 계정 화면의 "메일은 뒤 단계" 문구, 보낸 기록 보기에서 승인 대기 배너 없음, `iris chat`의 일정 쓰기 승인에 "[a] 계속 허용"이 보임, 예약 실행 화면의 "일정" 문구, CalDAV ctag 캐시 | `web/src/pages/Connections.tsx`, `Mail.tsx`, `src/cli/chat.ts`, `web/src/pages/Others.tsx`, `src/connect/caldav.ts` | 문구 셋은 코드에서 그대로 확인함. 나머지는 확인 못 함 |
-| 계획 단계 10(Microsoft) · 11(활용: 아침 요약 · 메일에서 할 일 제안 · 일정 충돌 알림) | `docs/planner-plan.md` 3절, `docs/tasks/11-uses.md` | 코드 없음 |
-| 진행 중: 로그인으로 연결 계정 추가, 대화 안에서 설정 바꾸기 | `docs/tasks/plan-login.md`, `docs/tasks/plan-chat.md` | 진행 중 |
+| 앞 작업 리뷰 권고 가운데 남은 둘: 보낸 기록 보기에서 승인 대기 배너 없음, 예약 실행 화면의 "일정" 문구 | `web/src/pages/Mail.tsx`, `web/src/pages/Others.tsx`(예약 실행 설명에 "캘린더 일정은 “일정” 화면"이 있음) | 확인 못 함(권고가 무엇을 바라는지 코드로 가를 수 없음) |
+| 계획 단계 10(Microsoft) | `docs/planner-plan.md` 3절, `src/connect/services.ts`(`microsoft`는 준비 안 됨) | 코드 없음 |
 | Discord 실제 연결 안 함, Codex · agy 실제 승인 왕복 일부 미확인 | `README.md` "검증한 것과 못 한 것", 운영자가 알려 줌 | 남음 |
+| 남은 프로세스 쓸어 내기가 못 찾는 것(환경을 비우고 띄운 프로세스, macOS 시스템 실행 파일), 엔진이 검증 명령 도중 죽으면 그 표식은 `runs`에 없어 다시 뜰 때 쓸어 내지 못함 | `src/engine/leftover.ts` 머리 주석, `README.md` "알려진 한계", '문제와 개선' 탭 남2 | 알려진 한계 |
+| 사용률 퍼센트의 한계(Codex · agy는 어림값, 관측이 없으면 사람이 정한 창 크기로 셈, Iris 밖 사용은 안 셈) | `src/core/usage.ts`, '문제와 개선' 탭 남3 | 남음 |
+| 실제로 돌려 보지 못한 것: 알림을 받은 모델이 실제로 `delegate`로 나누는 것, 실제 사용률(x20)을 실제 CLI로, x23 반영 뒤 실제 작업자로 나누기 다시 확인 | '문제와 개선' 탭 남4(에이전트가 알려 줌) | 남음 |
+| 웹 새 대화의 첫 메시지가 실패한 뒤 설정을 바꿔 다시 보내면 빈 대화 하나가 목록에 남을 수 있다 | `web/src/chatDraft.ts` 주석, `README.md` "알려진 한계", '문제와 개선' 탭 남5 | 알려진 한계 |
+| 대화 설정 API의 Origin 검사는 꾸민 요청(지어 붙인 Origin, DB 직접 열기, `iris chat --resume … --mode`)을 막지 못한다. 첫 메시지 뒤 같은 대화에서 프로젝트 · 프로필을 바꾸는 길은 없다(이어 가기로 새 대화). 이어 가기 발췌는 글에 직접 적힌 비밀값을 그대로 들고 간다 | `README.md` "알려진 한계", `src/core/session-settings.ts` `blockedReason`, `src/core/session-carry.ts` | 알려진 한계 |
+| 메모 · 추가 지시의 글쓴이는 꼬리표일 뿐 신원 확인이 아니다(`--as agent`를 빠뜨리면 사용자 글로 실림) | `src/core/decisions.ts` 머리 주석, `src/cli/main.ts` `noteActor`, `README.md` "알려진 한계", '문제와 개선' 탭 남13 · 남14 | 알려진 한계 |
+| 멈춤 감독의 스스로 돌려보내기는 기본 꺼짐(`supervisor_auto=off`)이고, 큐가 멈췄는지 지켜보는 일은 Iris 밖에서 해 왔다 | `src/core/db.ts`(`projects.supervisor_auto` 기본 `off`), '문제와 개선' 탭 남6(에이전트가 알려 줌) | 켤지는 사용자가 정할 일 |
+| 운영 쪽 설정 문제(공통 지시문 `common_brief`를 쓰지 않고 손으로 붙임, 검토자 프로필 지침의 좁힌 기준, 검증 명령 없는 프로젝트, 반영됐지만 운영 서버에 아직 없는 것) | '문제와 개선' 탭 남8 · 남10 · 남11 · 남15(에이전트가 알려 줌) | 코드로 확인 못 함 |
 
 드러난 문제 2(시간에 기대는 테스트)는 `t_c9evqva0`으로 고쳤다고 적혀 있지만, 어느 테스트를 어떻게 고쳤는지 코드로 따로 대조하지 않았다(확인 못 함).
 
@@ -945,6 +1004,11 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 | 11. `security` 대리 스크립트가 Claude Code 로그인 읽기를 막음 | `guard.ts`의 "Claude Code" 예외 |
 | 12. 자동 시작 서버의 node가 다른 것 | `main.ts` `serveCmd`가 자기 node 폴더를 PATH 맨 앞에 |
 | 지침 목록의 학습 결함 세 가지(취소 정리가 작업 밖 교훈을 끔, 꺼진 교훈과 같은 글이 영구 누락, 복원이 무조건 active) | `tasks.ts` `cancelledTaskLessons`(`origin_task_id IS NOT NULL`), `learning.ts` `learnFromReview`(꺼진 교훈까지 찾음), `tasks.ts` `restoreIfCancelRetired`(`before`로 복원) |
+| 10. 할 일의 여러 줄 메모가 한 줄로 보임 | 커밋 `52de8a0`: `web/src/pages/Todos.tsx`가 메모를 `Prose`(줄바꿈대로 나눠 그림, `web/src/pages/Inbox.tsx`)로 보인다 |
+| 14 · 15. 요구가 서로 부딪혀 리뷰 회차를 늘려도 안 풀리는 멈춤 | `[정해야 함]` 결함은 회차와 상관없이 곧바로 확인함(`engine.ts` `DECISION_MARK`, 커밋 `3822f56`), 사용자가 정한 것을 검토 지시문에(`src/core/decisions.ts` `decisionsSection`, 커밋 `8a2f177`), 멈춤 감독(`src/core/supervise.ts`, 커밋 `7bc7cca`). 자세히는 '문제와 개선' 탭 고6 · 고7 · 고12 · 고15 |
+| 앞 작업 리뷰 권고 셋: 연결 계정 화면의 "메일은 뒤 단계" 문구, `iris chat`의 일정 쓰기 승인에 "[a] 계속 허용"이 보임, CalDAV ctag 캐시 | 커밋 `52de8a0` · `7c9719d`(t_emqsj53k): `web/src/pages/Connections.tsx`에서 문구 없음, `src/cli/chat.ts` `ONE_SHOT_APPROVALS`(일정 쓰기 · 메일 보내기에는 "계속 허용"을 보이지 않음), `src/connect/caldav.ts` `ctagOf`(견주기 직전에 그 캘린더에 직접 물음) |
+| 계획 단계 11(활용: 아침 요약 · 메일에서 할 일 제안 · 일정 충돌 알림) | 커밋 `8bf2460` · `5d27edf`, `src/connect/brief.ts` · `conflicts.ts` · `todo-suggest.ts` · `planner.ts`(5.5) |
+| 진행 중이던 것: 로그인으로 연결 계정 추가, 대화 안에서 설정 바꾸기 | 로그인: 커밋 `b53abc0` · `d639dd8` · `811571a`(`src/connect/oauth.ts` `startSignin`, `quick-add.ts`, `web/src/pages/AddAccount.tsx`). 대화 설정: 커밋 `d51c448` · `929687d` · `3e5a8eb` · `efe6d98`(`src/core/session-settings.ts`, `src/core/chat-commands.ts`, `web/src/chatDraft.ts`)(5.2 · 5.5) |
 
 ---
 
