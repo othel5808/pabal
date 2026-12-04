@@ -1,6 +1,6 @@
 # Iris 인수인계 문서
 
-> 기준 커밋 `11dd424` (커밋 시각 2026-12-04 17:36 +0900, 브랜치 `iris/<작업 ID>` ← 기준 `planner-next`) · 쓴 날 2026-12-04 · 14절은 2026-12-03에 더함 · 이번 판(2026-12-04 전체 점검 반영)에서 머리 줄 · 1 · 2 · 4 · 5.1 · 8절을 이 기준으로 고침. 9 ~ 11 · 13 · 14절은 바로 뒤 작업이 고친다. 이번 판에서 고치지 않은 절(3 · 5.2 ~ 5.5 · 6 · 7 · 12절)은 이전 판 그대로다(이전 판 머리 줄: 기준 `afcc3f3`, 머리 줄 · 1 · 4 · 8절은 `5d856d0`)
+> 기준 커밋 `11dd424` (커밋 시각 2026-12-04 17:36 +0900, 브랜치 `iris/<작업 ID>` ← 기준 `planner-next`) · 쓴 날 2026-12-04 · 14절은 2026-12-03에 더함 · 이번 판(2026-12-04 전체 점검 반영)에서 머리 줄 · 1 · 2 · 4 · 5.1 · 8절을 이 기준으로 고침. 9 ~ 11 · 13 · 14절은 `57f6dfa` 기준으로 고침. 이번 판에서 고치지 않은 절(3 · 5.2 ~ 5.5 · 6 · 7 · 12절)은 이전 판 그대로다(이전 판 머리 줄: 기준 `afcc3f3`, 머리 줄 · 1 · 4 · 8절은 `5d856d0`)
 > 코드에서 확인한 것만 적음 · 운영 사실은 에이전트가 알려 준 것(그 부분은 "에이전트가 알려 줌"으로 표시).
 > 에이전트: 사용자를 대신해 CLI로 Iris를 부리는 AI 세션. 예전 글의 '운영자'다. 큐의 작업자 · 검토자, Iris 안의 대화 에이전트와는 다르다.
 
@@ -900,15 +900,17 @@ native 작업자는 리뷰 단계에서 새 교훈을 만들지 않고(`noteRecu
 
 ### 에이전트가 알려 준 사실 (코드로 확인할 수 없다)
 
-- 저장소 `/Users/othels/github/iris`. 원격 저장소 없음.
+- 저장소 `~/github/iris`. 원격 저장소 없음.
 - 서버는 macOS launchd로 자동 시작한다: 이름 `dev.iris.serve`, 설정 파일 `~/Library/LaunchAgents/dev.iris.serve.plist`, 포트 4747, 모든 주소에서 받음(같은 공유기 · Tailscale로 접속).
 - 다시 시작: `launchctl kickstart -k gui/$(id -u)/dev.iris.serve`. 로그: `~/.iris/logs/serve.log`.
 - Iris 전용 Node가 `~/.iris/node`(v22). `iris` 명령(`~/.local/bin/iris`)은 그 Node로 `bin/iris.mjs`를 부르는 감싸개. 이 컴퓨터의 기본 `node`는 Hermes의 것이라 쓰지 않는다.
 - 접근 토큰은 `~/.iris/access-token` 파일에서 읽는다(값은 여기 적지 않는다).
-- 큐 프로젝트 둘이 같은 저장소를 가리킨다: `planner`(검토자 agy) · `planner-cx`(검토자 Codex). 둘 다 기준 브랜치 `planner-next`, 자동 반영, 작업자 Claude Code(Opus 5.5), 검증 명령은 의존 폴더 연결 뒤 `npm run typecheck` · `npm test` · `npm run build:web`.
+- 큐 프로젝트 둘이 같은 저장소를 가리킨다: `planner` · `planner-cx`, 둘 다 검토자 Codex(프로필 `codex`). 둘 다 기준 브랜치 `planner-next`, 자동 반영, 작업자 Claude Code(Opus 5.5), 검증 명령은 의존 폴더 연결 뒤 `npm run typecheck` · `npm test` · `npm run build:web`. 나누기 `split` = `auto`, `rules_file` = `docs/working-rules.md`, `common_brief` = `docs/tasks/_common.md`, 감독 프로필 없음 · `supervisor_auto` = `off`, 상한 `max_attempts` 3 · `max_review_rounds` 3 · `stage_timeout_min` 90, `protected` = `[]`(에이전트가 알려 줌, 2026-12-04).
 - 의존 패키지 폴더(`node_modules`, `web/node_modules`)는 원본 저장소 것을 작업 폴더에서 연결해 같이 쓴다.
 - 외부 로그인: Claude Code · Codex · Antigravity(agy) CLI는 각자의 구독 로그인을 쓴다. Iris는 그 토큰을 저장하지 않는다. Discord는 아직 실제로 연결하지 않았다. 캘린더 · 메일은 가짜 서버로만 시험했고 실제 계정은 아직 붙이지 않았다.
 - 참고만 하는 저장소(읽기 전용, 고치지 않는다): `~/github/jang-teamjang`(이전 시스템의 요구사항 원문).
+- 운영 서버는 저장소 본 체크아웃(브랜치 `handoff-agy-mailbox`)의 코드로 돈다. 이 판을 쓸 때 운영 엔진은 `c5be4e2`이다. 그 뒤 `planner-next`에 반영된 커밋은 운영 서버에 없다 — `git log --oneline c5be4e2..planner-next`로 본다.
+- 전역 설정은 동시 실행 3개, 같은 저장소의 검증 동시 1개다. 작업자 프로필에는 대체 계정이 없다(계정 한도에 닿으면 기다린다).
 
 ### 코드에서 확인되는 부분
 
@@ -917,12 +919,13 @@ native 작업자는 리뷰 단계에서 새 교훈을 만들지 않고(`noteRecu
 - **토큰 파일 읽기**: 루프백이 아닌 주소로 열 때 `--token` · `IRIS_TOKEN`이 없으면 `<데이터 홈>/access-token`의 첫 줄(`src/server/server.ts` `fileToken`, `serveCmd`). 이 파일을 만드는 코드는 없다 — install은 없을 때 "권한 600으로 한 줄 적어 두라"고 경고만 한다(`::1`은 이 경고 검사에서 루프백으로 치지 않는다).
 - **서버가 자기 node 폴더를 PATH 앞에 둔다**: `serveCmd` 첫 부분(`dirname(process.execPath)`를 PATH 맨 앞으로). 검증 명령의 `npm` · `node`가 서버와 같은 node를 쓰게 하려는 것(`docs/planner-review.md` 드러난 문제 12).
 - 서버 주소의 기본값은 `127.0.0.1`이다. 에이전트가 말한 "모든 주소에서 받음"은 설치 때 `--host`를 준 결과일 것으로 보이나, 운영 설정 파일을 읽지 않았으므로 **확인 못 함**.
+- **운영 엔진이 어느 커밋인지**: `iris status` 첫 줄의 버전이 `<package.json 버전>+<서버를 띄운 저장소의 짧은 커밋>`이고, 그 저장소에 커밋하지 않은 변경이 있으면 끝에 `-dirty`가 붙는다(`src/core/settings.ts` 236 ~ 241행).
 
 ### 순서: 다시 시작 · 로그 · 상태 점검
 
 1. 코드를 반영한 뒤에는 서버를 다시 켜야 새 코드가 돈다(엔진도 서버 프로세스 안에 있다 — `serveCmd`가 `new Engine(db).start()`). `docs/planner-plan.md` 6절도 같은 말.
 2. 다시 시작: `launchctl kickstart -k gui/$(id -u)/dev.iris.serve`(에이전트가 알려 줌). 끌 때 서버는 SIGTERM을 받아 동기화 · 엔진을 멈추고 끈다(`serveCmd` `shutdown`). 실행 중이던 단계는 다음 시작 때 같은 단계부터 이어진다(`Engine.recover`).
-3. 로그 보기: `tail -f ~/.iris/logs/serve.log`(경로는 `servicePlist`의 `StandardOutPath`와 같다). 작업별 로그: `iris task logs <작업 ID> [-f] [--raw]`. 이벤트: `iris events -f`.
+3. 로그 보기: `tail -f ~/.iris/logs/serve.log`(경로는 `servicePlist`의 `StandardOutPath`와 같다). 작업별 로그: `iris task logs <작업 ID> [-f] [--raw] [--prompt]`(`--prompt`는 가린 지시문, `src/cli/main.ts` 298행). 이벤트: `iris events -f`.
 4. 상태: `iris status` — 버전 · 데이터 홈 · 엔진 실행 여부(pid · 버전 · 동시 수) · 작업 상태별 수 · 확인함 대기 · 막힌 계정(`statusCmd`). `iris service status` — launchd 등록 · pid.
 5. 점검: `iris doctor` — Node 22.18 이상, git, 프로필이 쓰는 CLI(claude · codex · agy)가 있는지, 엔진, 프로젝트마다 폴더 · 검증 명령 · 기본 작업자, 웹 빌드(`web/dist/index.html`)(`doctorCmd`).
 6. 엔진 · 작업자 환경을 바꾸는 변경은 반영 전에 실제 CLI 작업 한 건을 새 코드로 돌려 본다 — 가짜 작업자 테스트로는 못 잡은 회귀가 있었다(`docs/planner-review.md` 드러난 문제 11의 교훈).
@@ -938,13 +941,14 @@ native 작업자는 리뷰 단계에서 새 교훈을 만들지 않고(`noteRecu
 - `planner-next`: 모음 브랜치. 큐 작업이 자동으로 반영되는 곳. 사용자가 한꺼번에 보고 `handoff-agy-mailbox`로 합친다.
 - `main`으로의 병합은 아직 하지 않았다.
 - 큐 작업은 `iris/<작업 ID>` 브랜치에서 하고 빨리감기로 기준 브랜치에 들어간다(코드: `engine.ts` `workspace` · `stageMerge`).
+- 운영 서버는 `handoff-agy-mailbox` 체크아웃의 코드로 돈다(9절). `planner-next`에 반영된 것은 합치고 서버를 다시 켜야 운영에 들어간다(9절 '순서' 1).
 
 ### 문서
 
 | 문서 | 쓰임 |
 |---|---|
-| `docs/tasks/*.md` | 큐 작업 하나의 지시문. 파일 이름은 단계 번호(`00-…` ~ `11-…`), 개선은 `x1-…` ~ `x5-…`, 계획 작업은 `plan-…` |
-| `docs/tasks/_common.md` | 모든 단계에 붙는 공통 규칙(의존 폴더 연결, 패키지 추가 방법, 확인 명령, 테스트 먼저, 비밀값, 마이그레이션은 끝에, 운영 홈 금지, 웹 규칙, README 고치기, 마지막 보고 형식) |
+| `docs/tasks/*.md` | 큐 작업 하나의 지시문. 파일 이름은 단계 번호(`00-…` ~ `11-…`, `01a` · `01b` · `05b` 포함), 개선 `x1-…` ~ `x26-…`(`x8b` ~ `x8e` 포함), 대화 설정 `chat-01` ~ `04`, 로그인 `login-01` ~ `03`, 계획 `plan-…`, 인수인계 문서 `handoff-doc` · `h1` ~ `h5` · `d1` ~ `d4`, `r11-r18-chat`. 나누기로 생긴 지시서는 폴더 `split/`(`<작업 id>-NN-<이름>.md`) |
+| `docs/tasks/_common.md` | 모든 단계에 붙는 공통 규칙("에이전트" 낱말 풀이, 작업자 기준(W-01 ~ W-06) 지키기, 앞 단계 코드를 먼저 읽기, 의존 폴더 연결, 패키지 추가 방법, 고친 곳의 시험 파일만 돌리고 전체 `npm test`는 끝내기 전에 한 번 · 테스트 먼저, 밖으로 접속하지 않는 테스트, 비밀값, 마이그레이션은 끝에, 운영 홈 금지, 웹 규칙, README 고치기, 마지막 보고 형식) |
 | `docs/planner-plan.md` | 할 일 · 일정 · 메일 통합 계획. 3절의 단계 표가 진행 상태 |
 | `docs/planner-review.md` | 단계별 검토 표와 "드러난 문제" |
 | `docs/working-rules.md` | 작업 기준(작업자 · 검토자 · 지시서를 쓰는 쪽 · 에이전트 쪽)과 그 까닭, 사건 기록. 14절 |
@@ -963,14 +967,14 @@ iris status ; iris task list --project planner ; iris task logs <작업 ID> -f
 iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 ```
 
-(플래그 근거: `src/cli/main.ts` `taskCmd`. 프로젝트 이름 `planner` · `planner-cx`는 에이전트가 알려 준 것.) 지시문에 공통 규칙을 붙이는 방식은 이 작업의 지시문 모양에서 본 것이고, 붙이는 도구는 이 저장소에 없다(확인 못 함).
+(플래그 근거: `src/cli/main.ts` `taskCmd`. 프로젝트 이름 `planner` · `planner-cx`는 에이전트가 알려 준 것.) 공통 규칙은 프로젝트 설정 `common_brief`에 적은 파일을 엔진이 기준 브랜치에서 읽어 작업자 지시문에 붙인다(`src/engine/engine.ts` 510행 근처, 못 읽으면 이벤트 `common.missing`). 작업마다 끄려면 `--no-common`. 운영 `planner` · `planner-cx`는 `docs/tasks/_common.md`로 설정돼 있다(에이전트가 알려 줌).
 
 ---
 
 <a id="known-issues"></a>
 ## 11. 알려진 문제와 남은 일
 
-`docs/planner-review.md` "드러난 문제"와 `docs/planner-plan.md` 단계 표, 그리고 `878d923` 뒤의 지시서 · 커밋 · README "알려진 한계"에서, 기준 커밋 `afcc3f3`의 코드로 보아 지금도 유효한 것만 남겼다. 인수인계 페이지(`docs/handoff/index.html`)의 '문제와 개선' 탭에 자세히 적힌 것은 한 줄로 줄이고 그 탭의 번호(고N · 남N)로 가리킨다.
+`docs/planner-review.md` "드러난 문제"와 `docs/planner-plan.md` 단계 표, 그리고 `878d923` 뒤의 지시서 · 커밋 · README "알려진 한계"에서, 기준 커밋 `57f6dfa`의 코드로 보아 지금도 유효한 것만 남겼다. 인수인계 페이지(`docs/handoff/index.html`)의 '문제와 개선' 탭에 자세히 적힌 것은 한 줄로 줄이고 그 탭의 번호(고N · 남N)로 가리킨다.
 
 ### 아직 유효
 
@@ -996,9 +1000,13 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 | 웹 새 대화의 첫 메시지가 실패한 뒤 설정을 바꿔 다시 보내면 빈 대화 하나가 목록에 남을 수 있다 | `web/src/chatDraft.ts` 주석, `README.md` "알려진 한계", '문제와 개선' 탭 남5 | 알려진 한계 |
 | 대화 설정 API의 Origin 검사는 꾸민 요청(지어 붙인 Origin, DB 직접 열기, `iris chat --resume … --mode`)을 막지 못한다. 첫 메시지 뒤 같은 대화에서 프로젝트 · 프로필을 바꾸는 길은 없다(이어 가기로 새 대화). 이어 가기 발췌는 글에 직접 적힌 비밀값을 그대로 들고 간다 | `README.md` "알려진 한계", `src/core/session-settings.ts` `blockedReason`, `src/core/session-carry.ts` | 알려진 한계 |
 | 메모 · 추가 지시의 글쓴이는 꼬리표일 뿐 신원 확인이 아니다(`--as agent`를 빠뜨리면 사용자 글로 실림) | `src/core/decisions.ts` 머리 주석, `src/cli/main.ts` `noteActor`, `README.md` "알려진 한계", '문제와 개선' 탭 남13 · 남14 | 알려진 한계 |
-| 멈춤 감독의 스스로 돌려보내기는 기본 꺼짐(`supervisor_auto=off`)이고, 큐가 멈췄는지 지켜보는 일은 Iris 밖에서 해 왔다 | `src/core/db.ts`(`projects.supervisor_auto` 기본 `off`), '문제와 개선' 탭 남6(에이전트가 알려 줌) | 켤지는 사용자가 정할 일 |
-| 운영 쪽 설정 문제(공통 지시문 `common_brief`를 쓰지 않고 손으로 붙임, 검토자 프로필 지침의 좁힌 기준, 검증 명령 없는 프로젝트, 반영됐지만 운영 서버에 아직 없는 것) | '문제와 개선' 탭 남8 · 남10 · 남11 · 남15(에이전트가 알려 줌) | 코드로 확인 못 함 |
+| 멈춤 감독의 스스로 돌려보내기는 기본 꺼짐(`supervisor_auto=off`)이고, 큐가 멈췄는지 지켜보는 일은 Iris 밖에서 해 왔다. 운영 프로젝트에는 감독 프로필 자체가 정해져 있지 않아 의견도 붙지 않는다(에이전트가 알려 줌). 감독은 감독 프로필이 있는 프로젝트의 요청만 본다 | `src/core/db.ts`(`projects.supervisor_auto` 기본 `off`), `src/core/supervise.ts` 70행(`p.supervisor_profile_id IS NOT NULL`), '문제와 개선' 탭 남6(에이전트가 알려 줌) | 켤지는 사용자가 정할 일 |
+| 운영 쪽 설정 문제(검토자 프로필 지침의 좁힌 기준, 검증 명령 없는 프로젝트, 반영됐지만 운영 서버에 아직 없는 것(9절 — `c5be4e2` 뒤의 커밋)) | '문제와 개선' 탭 남10 · 남11 · 남15(에이전트가 알려 줌) | 코드로 확인 못 함 |
 | shell 실행기의 원문 지시문 파일(`<실행 로그>.input.txt`, `IRIS_PROMPT_FILE`)은 명령이 도는 동안 있고, 명령이 끝나기 전에 엔진 프로세스가 죽으면 엔진이 다시 뜰 때까지 남는다(가리지 않은 지시문 — 작업 본문 · 리뷰 diff의 비밀값 포함) | `src/engine/runners/shell.ts`(쓰고 `finally`에서 `removePromptInput`), `src/engine/promptlog.ts` `promptInputPath`, `src/engine/engine.ts` `recover`(끊긴 실행의 파일을 지움), 작업 `t_nr7gmtp5` 리뷰 1 · 3회차 지적, 확인함 `ibx_s32z9s1c`, `README.md` "알려진 한계", '문제와 개선' 탭 남16 | 알려진 한계(사용자가 받아들임) |
+| 작업자가 스스로 돌리는 시험은 같은 저장소 검증 차례(`verify_parallel`) 밖이라, 다른 작업의 검증과 겹쳐 돌 수 있다. 공통 지시문은 '고친 곳의 시험만, 전체는 끝에 한 번'이라고 이를 뿐이다 | `src/engine/engine.ts` `verifyWait`(927행 — 검증 단계 작업만 센다), `docs/tasks/_common.md` 시험 줄, 커밋 `c414948`, '문제와 개선' 탭 "2026-12-04 전체 점검" | 남음 |
+| 시간 초과뿐인 검증 실패도 작업자에게 되돌아가고 시도 횟수를 쓴다. 시도 상한(`max_attempts`) 하나를 작업자 실행 실패 · 기준 충돌 · 변경 없음 · 검증 실패가 함께 쓴다. 흔들림 의심 재실행은 작업 · 커밋마다 한 번, 리뷰 판정을 못 얻으면 두 번째에 멈추는 것은 코드에 박혀 있다 | `engine.ts` `failAttempt`(403행, 부르는 곳 699 · 738 · 760 · 877행), 827행(`verify_retry_sha`), 1015행(`fails >= 2`) | 남음 |
+| 작업 단계에 걸음 상한이 없다. 150걸음을 넘으면 이벤트 `run.long`만 남긴다 | `src/engine/runners/claude.ts` 8 ~ 20행(인자에 걸음 상한 없음), `src/core/usage.ts` 177행 `LONG_RUN_STEPS` | 남음 |
+| 확인함 요청은 종류와 상관없이 누구나 풀 수 있다 — 처리자를 적기만 하고 거르지 않는다. 보호 경로 · 반영 승인도 에이전트가 사용자 이름(`user:cli`)으로 풀 수 있어, 기록으로 사람과 에이전트를 가를 수 없다 | `src/core/tasks.ts` `resolveInbox`(555 ~ 566행), `src/cli/main.ts` `noteActor` | 남음 |
 
 드러난 문제 2(시간에 기대는 테스트)는 `t_c9evqva0`으로 고쳤다고 적혀 있지만, 어느 테스트를 어떻게 고쳤는지 코드로 따로 대조하지 않았다(확인 못 함).
 
@@ -1078,8 +1086,6 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 
 | 문서(또는 화면 · 주석) | 문서가 하는 말 | 코드 |
 |---|---|---|
-| `README.md` "개발" | `npm test` "134개" | 지금 319개(`npm test` 결과) |
-| `README.md` "개발"의 폴더 표 | `src/agent` · `core` · `engine` · `skills` · `gateway` · `server` · `cli` · `web` | `src/connect/`(연결 계정 · 캘린더 · 메일, 19개 파일)가 빠져 있다 |
 | CLI 도움말(`src/cli/main.ts`) | `project set`에 `--description` · `--auto-review` | 이 둘은 프로필 입력(`profileInput`)에서만 읽는다. `project set`에 주면 무시된다. 프로필 도움말에는 빠져 있다 |
 | CLI 도움말 | `iris mailbox`에 `set`이 없다 | `src/cli/more.ts` `mailboxCmd`에 `set [--auto] [--roster] [--send]`가 있다 |
 | CLI 도움말 | `iris serve`에 `--port`만 | `--host` · `--token` · `--no-engine`, 환경 변수 `IRIS_PORT` · `IRIS_TOKEN`도 받는다(`serveCmd`) |
@@ -1153,6 +1159,8 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 
 ### 기준 — 에이전트 쪽
 
+원문의 묶음 제목은 `### 운영하는 쪽`이다. 코드가 이 글자로 묶음을 찾아 감독 지시문에 싣는다(`src/engine/rules.ts` 27행 `GROUP_HEADINGS`) — 원문 제목을 바꾸면 그 묶음이 빠진다.
+
 | 번호 | 문구 | 왜 |
 |---|---|---|
 | O-01 | **검토 상한에서 멈추면 먼저 "고칠 일"인지 "정할 일"인지 가른다.** 정할 일이면 결정을 메모에 적어 돌려보낸다. 회차만 늘리지 않는다. | 사건 2. |
@@ -1191,21 +1199,21 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 
 그 문서 4절 그대로.
 
-- 검토 전에 기준 브랜치가 앞으로 갔으면 검증부터 다시 하고, 검토 지시문에 견줄 커밋을 적기(사건 12) — 작업으로 올림.
-- 추가 지시 · 확인함 메모를 누가 적었는지(사용자 / 에이전트) 가려서 싣기(사건 11) — 아직 작업으로 올리지 않음. 그때까지는 O-12대로 "[에이전트]"를 붙인다.
 - 멈춤 감독이 "고칠 일"을 스스로 돌려보내게 켤지 — 사용자가 정한다(지금 꺼짐).
 - 5b의 프로세스 사이 소켓 건네기를 걷어 낼지(사건 3) — 사용자가 한꺼번에 볼 때 정한다.
 
-#### 반영된 것 (2026-12-03 20:23부터 운영 서버에 적용 — 에이전트가 알려 줌)
+#### 반영된 것 (처음 여덟 줄은 2026-12-03 20:23부터 운영 서버에 적용 — 에이전트가 알려 줌. 그 뒤 줄은 반영 커밋을 적음)
 
 - 검토자가 "[정해야 함]"을 내면 작업자에게 되돌리지 않고 바로 확인함으로 간다(사건 2 · 5).
 - 프로젝트의 기준 문서(이 문서)를 기준 브랜치에서 읽어 검토자 묶음은 검토 지시문에, 작업자 묶음은 작업 지시문에 싣는다. 실은 기준 수가 작업의 증거에 남는다.
 - 계정 한도가 풀리면 시험 실행의 첫 응답에서 나머지 작업을 푼다(사건 6).
 - 작업에 순서를 걸 수 있다 — 앞 작업이 반영되면 다음 작업이 저절로 시작한다.
-- 멈춤 감독이 결정 대기에 "고칠 일 / 정할 일" 의견을 붙인다. 스스로 돌려보내기는 꺼져 있다.
+- 멈춤 감독이 결정 대기에 "고칠 일 / 정할 일" 의견을 붙인다. 감독 프로필을 정한 프로젝트에서만 돈다 — 2026-12-04 `planner` · `planner-cx`에는 정해져 있지 않다(에이전트가 알려 줌). 스스로 돌려보내기는 꺼져 있다.
 - 같은 저장소의 검증은 한 번에 하나만 돌고, 통과한 기록이 있는 커밋이 떨어지면 한 번 스스로 다시 돌린다(사건 9).
 - 사용자의 추가 지시와 확인함 메모가 검토 지시문에도 "사용자가 정한 것"으로 실린다(사건 8).
 - 검토 상한의 "한 번 더 고치기" 메모가 작업 지시문에 "사용자 결정"으로 실린다(사건 10).
+- 검토 직전에 기준 브랜치가 앞으로 갔으면 검토자를 부르지 않고 기준 위로 다시 올려 검증부터 다시 한다. 검토 지시문에는 갈라진 커밋과 견주는 법이 실린다(사건 12, 커밋 `5372cc5`).
+- 추가 지시 · 확인함 메모의 글쓴이(사용자 / 에이전트)를 가려 싣는다. `--as agent`(또는 `IRIS_ACTOR=agent`)로 남긴 글과 "[에이전트]"로 시작하는 글은 "에이전트 의견"으로 실린다. 이름표일 뿐 신원 확인은 아니므로 O-12의 "[에이전트]"도 계속 붙인다(사건 11, 커밋 `29a796c` · `a21cc4e`).
 
 새로 반영된 것은 위 목록에서 이 아래 목록으로 옮긴다.
 
@@ -1214,7 +1222,7 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 | 기준 | 어떻게 지시문에 실리나 | 근거 |
 |---|---|---|
 | 검토자 V-01 ~ V-08 | 2026-12-03 20:23부터 프로젝트 `planner` · `planner-cx`에 `rules_file`이 `docs/working-rules.md`로 설정돼 있어, 엔진이 리뷰 지시문에 "## 이 프로젝트의 검토 기준" 절로 직접 싣는다 — 에이전트가 알려 줌. 그에 따라 검토자 프로필 `codex`의 지침에 임시로 넣어 두었던 같은 내용은 20:30에 지웠다 — 에이전트가 알려 줌. 프로필 `anti-review`의 지침에는 남아 있다. 그 프로필이 검토하는 프로젝트들에는 `rules_file`이 없다 — 에이전트가 알려 줌. 리뷰 지시문은 검토자 프로필의 지침을 맨 앞에 넣는다 | `src/engine/engine.ts` `rulesFor`(검토) → `src/engine/prompt.ts` `buildReviewPrompt`의 `rules`. 지침은 `reviewer.instructions`가 있으면 `parts`의 첫 항목, 프로필의 지침 칸은 표 `profiles`(4절) |
-| 작업자 W-01 ~ W-06 | 같은 설정으로 작업 지시문에도 "## 이 프로젝트의 작업 기준" 절로 직접 실린다 — 에이전트가 알려 줌. 그와 따로 `docs/tasks/_common.md` 규칙 목록의 첫 줄이 "`docs/working-rules.md`의 "작업자" 기준(W-01 ~ W-06)을 지킨다"고 이른다. `_common.md`는 작업 지시문 본문에 붙는다. 엔진에는 프로젝트 설정 `common_brief`에 적은 파일을 기준 브랜치에서 읽어 본문 바로 뒤에 붙이는 길이 있다 — 운영 중인 프로젝트에 설정됐는지는 확인 못 함 | `rulesFor`(작업) → `buildWorkPrompt`의 `rules`. 공통 지시문은 `src/engine/engine.ts` `commonFor` → `buildWorkPrompt`의 `common`. `docs/tasks/_common.md` |
+| 작업자 W-01 ~ W-06 | 같은 설정으로 작업 지시문에도 "## 이 프로젝트의 작업 기준" 절로 직접 실린다 — 에이전트가 알려 줌. 그와 따로 `docs/tasks/_common.md` 규칙 목록의 첫 줄이 "`docs/working-rules.md`의 "작업자" 기준(W-01 ~ W-06)을 지킨다"고 이른다. `_common.md`는 작업 지시문 본문에 붙는다. 엔진에는 프로젝트 설정 `common_brief`에 적은 파일을 기준 브랜치에서 읽어 본문 바로 뒤에 붙이는 길이 있다 — 운영 `planner` · `planner-cx`에는 `docs/tasks/_common.md`로 설정돼 있다 — 에이전트가 알려 줌(2026-12-04) | `rulesFor`(작업) → `buildWorkPrompt`의 `rules`. 공통 지시문은 `src/engine/engine.ts` `commonFor` → `buildWorkPrompt`의 `common`. `docs/tasks/_common.md` |
 | 지시서를 쓰는 쪽 B-01 ~ B-06 · 에이전트 쪽 O-01 ~ O-12 | 사람이 지킨다. 작업 · 리뷰 지시문에는 실리지 않는다. "운영하는 쪽" 묶음은 멈춤 감독의 지시문에 "검토자" 묶음(참고)과 함께 실린다 | `src/engine/rules.ts` `parseRules`가 네 묶음을 모두 읽지만, `src/engine/engine.ts` `rulesFor`는 "검토자" · "작업자" 묶음만 싣는다. 감독 지시문은 `supervisePrompt`가 `rulesSection`의 `ops` · `review_ref`로 만들어 `buildSupervisePrompt`의 `rules`로 넘긴다 |
 | Iris가 이 문서를 직접 읽어 작업 · 검토 지시문에 싣기 | **코드에 들어와 있다.** 프로젝트 설정 `rules_file`(표 `projects`의 칸, `iris project` 의 `--rules-file <경로>`, git 프로젝트만)에 저장소 뿌리 기준 경로를 적으면, 엔진이 실행마다 기준 브랜치 끝 커밋의 그 파일을 읽어(작업 폴더의 파일은 보지 않는다) "### 검토자" 묶음은 리뷰 지시문에, "### 작업자" 묶음은 작업 지시문에 싣고, 실은 기준 수를 증거로 남긴다. 설정하지 않은 프로젝트에는 실리지 않는다 — 2026-12-03 20:23부터 프로젝트 `planner` · `planner-cx`에 `docs/working-rules.md`로 설정돼 있고, 프로필 `anti-review`가 검토하는 프로젝트들에는 설정이 없다(에이전트가 알려 줌) | `src/engine/engine.ts` `rulesFor`가 `src/engine/rules.ts` `loadRules` · `parseRules` · `rulesSection`으로 절을 만들어 `src/engine/prompt.ts` `buildWorkPrompt` · `buildReviewPrompt`의 `rules`로 넘긴다. 설정 칸은 `src/core/config.ts` · `src/core/db.ts` |
 | 사용자 결정 → 검토 지시문 | 작성자가 `user:`로 시작하는(웹 · CLI · Discord) 추가 지시와, 확인함에서 처리하며 적은 메모를 시간순으로 모아 리뷰 지시문의 작업 요청 바로 뒤에 "## 사용자가 정한 것" 절로 싣는다. 단 글이 "[운영자]" · "[에이전트]"로 시작하면(앞 공백은 무시) 작성자가 `user:`여도 에이전트 의견으로 가른다 — 작성자가 `ext-agent:`(CLI `--as agent`, 예전 `operator:`)인 글과 함께 바로 뒤 "## 에이전트 의견 (사용자 결정이 아님)" 절로 싣는다. 그래서 O-12대로 "[에이전트]"를 붙인 에이전트 글은 "사용자가 정한 것"에 실리지 않는다. 작업자 · 감독 · 엔진이 쓴 글은 어느 절에도 싣지 않는다. 각 절 본문은 4000자 상한이고 넘으면 오래된 것부터 뺀다. 사용자 결정의 실은 수를 증거(`decisions`)로 남긴다 | `src/core/decisions.ts` `noteAuthor`(가르기 — `AGENT_NOTE_MARKS` · `ext-agent:` · `operator:`) · `userDecisions` · `decisionsSection` · `agentNoteDecisions` · `agentNoteSection` → `src/engine/engine.ts`(검토 실행) → `src/engine/prompt.ts` `buildReviewPrompt`의 `decisions` · `agentNotes` |
