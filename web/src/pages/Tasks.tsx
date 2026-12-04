@@ -666,7 +666,10 @@ export function TasksPage({taskId, summary}: {taskId: string | null; summary: Ro
   const columns = useMemo<TableColumn<Row>[]>(
     () => [
       {
-        key: 'title', header: '작업', width: proportional(1, {minWidth: 280}),
+        // 작업 : 순서 = 2 : 1, 바닥 280 : 140. Astryx는 비례 칸마다 '바닥 × 전체 비율 ÷ 제 비율'을 표의 최소 폭으로 잡으므로
+        // (columnUtils.ts의 maxProportionalSpace) 1 : 1에 바닥 280이면 순서 칸도 280이 되어 1280 본문(1020)을 넘었다(1150).
+        // 2 : 1 · 280 : 140이면 비례 칸 최소 합이 420, 고정 칸 590과 더해 1010이다.
+        key: 'title', header: '작업', width: proportional(2, {minWidth: 280}),
         renderCell: t => (
           <VStack gap={0.5}>
             <Link href={`#/tasks/${t.id}`}>{t.title}</Link>
@@ -677,7 +680,7 @@ export function TasksPage({taskId, summary}: {taskId: string | null; summary: Ro
         ),
       },
       {key: 'status', header: '상태', width: pixel(150), renderCell: t => <StatusBadge task={t} />},
-      {key: 'order_text', header: '순서', width: proportional(1, {minWidth: 160}), renderCell: t => <OrderCell task={t} />},
+      {key: 'order_text', header: '순서', width: proportional(1, {minWidth: 140}), renderCell: t => <OrderCell task={t} />},
       {key: 'project_name', header: '프로젝트', width: pixel(140)},
       {key: 'profile_name', header: '작업자', width: pixel(120)},
       {key: 'attempt', header: '재시도', width: pixel(70), align: 'end', renderCell: t => String(t.attempt)},
