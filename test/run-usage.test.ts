@@ -6,12 +6,12 @@ import { spawnSync } from 'node:child_process';
 import { world, fake } from './helpers.ts';
 import { claudeResultUsage, codexTurnUsage, usageFromLog } from '../src/engine/tokens.ts';
 import { createTask, taskDetail } from '../src/core/tasks.ts';
-import { updateAccount } from '../src/core/config.ts';
+import { addAccount, updateAccount } from '../src/core/config.ts';
 import { listEvents } from '../src/core/events.ts';
 import { fmtTokens } from '../src/core/util.ts';
 import { createApp } from '../src/server/server.ts';
 import { readableLine } from '../src/engine/logview.ts';
-import { runUsageByAccount } from '../src/core/usage.ts';
+import { accountUsage, runUsageByAccount } from '../src/core/usage.ts';
 
 const BIN = join(import.meta.dirname, '..', 'bin', 'iris.mjs');
 const iris = (home: string, ...args: string[]) => spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', BIN, ...args, '--home', home], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', IRIS_TEST: '1' } });
@@ -191,6 +191,36 @@ test('걸음 수만 기록되고 토큰 · 비용이 없는 실행도 가장 많
     assert.equal(acc.top[0].cost_usd, null);
     const r = iris(w.db.home, 'usage', '--accounts');
     assert.match(r.stdout, /걸음만 · 40걸음 · 캐시 읽기 -/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('구독 계정의 작업 실행 수는 오늘 · 7일 · 30일마다 따로 센다(7일 칸에도 작업 실행이 보인다)', () => {
+  const w = world({ verify: ['true'] });
+  try {
+    const { account } = addAccount(w.db, { name: 'sub-claude', runner: 'claude' }, 'test');
+    const { task } = createTask(w.db, { project: 'demo', title: '사용량' }, 'test');
+    const day = 86_400_000;
+    const t0 = new Date(); t0.setHours(0, 0, 0, 0);
+    const put = (id: string, at: number, cost: number) =>
+      w.db.run("INSERT INTO runs (id, task_id, stage, attempt, status, started_at, log_path, account_used, cost_usd) VALUES (?, ?, 'work', 1, 'done', ?, ?, ?, ?)", id, task.id, at, join(w.db.home, `${id}.log`), account.id, cost);
+    put('run_today', t0.getTime() + 60_000, 1.25);
+    put('run_3d', t0.getTime() - 3 * day, 0.5);
+    put('run_10d', t0.getTime() - 10 * day, 2);
+    const u = accountUsage(w.db).find((a) => a.id === account.id)!;
+    assert.equal(u.cli_runs.today.n, 1);
+    assert.equal(u.cli_runs.today.cost, 1.25);
+    assert.equal(u.cli_runs.week?.n, 2, '7일 안의 작업 실행');
+    assert.equal(u.cli_runs.week.cost, 1.75);
+    assert.equal(u.cli_runs.month.n, 3);
+    assert.equal(u.cli_runs.month.cost, 3.75);
+    const r = iris(w.db.home, 'account', 'usage');
+    assert.equal(r.status, 0, r.stderr);
+    const line = r.stdout.split('\n').find((l) => l.includes('sub-claude'))!;
+    assert.ok(line, r.stdout);
+    // 오늘 · 7일 · 30일 칸이 차례로 있다.
+    assert.match(line, /작업 1건 \(\$1\.25\).*작업 2건 \(\$1\.75\).*작업 3건 \(\$3\.75\)/, `7일 칸: ${line}`);
   } finally {
     w.cleanup();
   }

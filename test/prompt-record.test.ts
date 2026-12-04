@@ -162,6 +162,18 @@ test('iris task logs --prompt: 지시문 파일을 찍고, 없는 실행에는 �
       r = await cli(w.db.home, ['task', 'logs', task.id, '--prompt']);
       assert.equal(r.code, 0, r.out);
       assert.deepEqual(r.out.trimEnd().split('\n'), [`# ${run.id} · 작업 · ${run.status} · ${run.log_path}`, '이 실행은 지시문을 남기지 않았습니다']);
+
+      // 지시문 파일이 줄바꿈 없이 끝나도 출력은 줄바꿈 하나로 끝난다(다음 셸 프롬프트가 새 줄에서 시작한다).
+      const head = `# ${run.id} · 작업 · ${run.status} · ${run.log_path}`;
+      writeFileSync(promptFile(run), '첫 줄\n끝 줄');
+      r = await cli(w.db.home, ['task', 'logs', task.id, '--run', run.id, '--prompt']);
+      assert.equal(r.code, 0, r.out);
+      assert.equal(r.out, `${head}\n첫 줄\n끝 줄\n`);
+      assert.equal(readFileSync(promptFile(run), 'utf8'), '첫 줄\n끝 줄', '파일 내용은 그대로다');
+      // 이미 줄바꿈으로 끝나면 더하지 않는다.
+      writeFileSync(promptFile(run), '첫 줄\n끝 줄\n');
+      r = await cli(w.db.home, ['task', 'logs', task.id, '--run', run.id, '--prompt']);
+      assert.equal(r.out, `${head}\n첫 줄\n끝 줄\n`);
     } finally {
       w.cleanup();
     }

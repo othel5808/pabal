@@ -150,7 +150,7 @@ export function AccountsPage() {
   const usageColumns: TableColumn<Row>[] = [
     {key: 'name', header: '계정', renderCell: u => <Text weight="semibold">{u.name}</Text>},
     {key: 'today', header: '오늘', renderCell: todayCell},
-    {key: 'week', header: '7일', renderCell: u => period(u, u.week)},
+    {key: 'week', header: '7일', renderCell: u => period(u, u.week, u.cli_runs.week)},
     {key: 'month', header: '30일', renderCell: monthCell},
     {key: 'budget_used', header: '하루 예산', width: pixel(170), renderCell: budgetCell},
     {key: 'limits', header: '공급자가 알려 준 남은 한도', renderCell: limitsCell},
@@ -263,7 +263,7 @@ export function AccountsPage() {
               <VStack gap={2}>
                 <Text weight="semibold">{u.name}</Text>
                 {usageLine('오늘', todayCell(u))}
-                {usageLine('7일', <Text>{period(u, u.week)}</Text>)}
+                {usageLine('7일', <Text>{period(u, u.week, u.cli_runs.week)}</Text>)}
                 {usageLine('30일', monthCell(u))}
                 {usageLine('하루 예산', budgetCell(u))}
                 {usageLine('공급자가 알려 준 남은 한도', limitsCell(u))}

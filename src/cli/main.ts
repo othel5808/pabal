@@ -349,7 +349,7 @@ function accountUsageCmd(db: Db, a: Args): void {
     table(['계정', '오늘', '7일', '30일', '하루 예산', '공급자가 알려 준 한도', '상태'], rows.map((r) => [
       r.name,
       r.runner === 'native' ? `${r.today.calls}회 · ${kTok(r.today.tokens)}${cost(r.today.cost)}` : viaCli(r.today, r.cli_runs.today),
-      r.runner === 'native' ? `${kTok(r.week.tokens)}${cost(r.week.cost)}` : viaCli(r.week),
+      r.runner === 'native' ? `${kTok(r.week.tokens)}${cost(r.week.cost)}` : viaCli(r.week, r.cli_runs.week),
       r.runner === 'native' ? `${kTok(r.month.tokens)}${cost(r.month.cost)}` : viaCli(r.month, r.cli_runs.month),
       r.daily_tokens != null ? `${kTok(r.daily_tokens)} 토큰 · ${r.budget_used}% 씀` : r.daily_budget_usd != null ? `$${r.daily_budget_usd} · ${r.budget_used}% 씀` : dim('없음'),
       r.limits
@@ -670,7 +670,12 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
     // --prompt: 그 실행에 넘긴 지시문(엔진이 비밀값을 가려 남긴 `${log_path}.prompt.txt`).
     if (a.flags.prompt) {
       const p = `${run.log_path}.prompt.txt`;
-      if (existsSync(p)) process.stdout.write(readFileSync(p));
+      if (existsSync(p)) {
+        const body = readFileSync(p);
+        process.stdout.write(body);
+        // 파일이 줄바꿈 없이 끝나면 하나 더해, 다음 셸 프롬프트가 마지막 줄에 붙지 않게 한다(파일은 그대로).
+        if (body.length && body[body.length - 1] !== 0x0a) process.stdout.write('\n');
+      }
       else console.log('이 실행은 지시문을 남기지 않았습니다');
       return;
     }

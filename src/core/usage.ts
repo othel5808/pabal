@@ -162,7 +162,7 @@ export function accountUsage(db: Db): Row[] {
     return {
       id: a.id, name: a.name, runner: a.runner, provider: a.provider, price_in: a.price_in, price_out: a.price_out, daily_tokens: a.daily_tokens, daily_budget_usd: a.daily_budget_usd,
       today, week: period(t0 - 6 * 86_400_000), month: period(t0 - 29 * 86_400_000), failed_today: failed,
-      cli_runs: { today: cli(t0), month: cli(t0 - 29 * 86_400_000) },
+      cli_runs: { today: cli(t0), week: cli(t0 - 6 * 86_400_000), month: cli(t0 - 29 * 86_400_000) },
       budget_used: a.daily_tokens != null ? Math.min(100, Math.round((today.tokens / a.daily_tokens) * 100)) : a.daily_budget_usd != null && today.cost != null ? Math.min(100, Math.round((today.cost / a.daily_budget_usd) * 100)) : null,
       limits: lim ? { ...parseJson<Row>(lim.data, {}), model: lim.model, measured_at: lim.measured_at } : null,
       states: states.filter((s) => s.account_id === a.id),
