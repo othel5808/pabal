@@ -134,7 +134,7 @@ export function setTaskAfter(db: Db, taskId: string, spec: unknown, actor: strin
   return db.tx(() => {
     const t = getTask(db, taskId);
     const started = db.get('SELECT 1 FROM runs WHERE task_id = ? LIMIT 1', taskId);
-    if (!['queued', 'needs_user'].includes(t.status) || started) throw new IrisError('bad_state', `이미 시작했거나 끝난 작업은 앞 작업을 바꿀 수 없습니다(지금: ${t.status}).`, 409);
+    if (!['planned', 'queued', 'needs_user'].includes(t.status) || started) throw new IrisError('bad_state', `이미 시작했거나 끝난 작업은 앞 작업을 바꿀 수 없습니다(지금: ${t.status}).`, 409);
     if (refs.some((r) => r.id === taskId)) throw new IrisError('bad_after', '작업이 자기 자신을 기다릴 수 없습니다.');
     db.run('DELETE FROM task_deps WHERE task_id = ?', taskId);
     insertDeps(db, taskId, refs);
@@ -182,6 +182,11 @@ function depView(db: Db, d: Row): DepView {
   if (!a) return { ...base, state: 'cancelled', note: `앞 작업 ${r}이(가) 지워짐` };
   if (a.status === 'cancelled') return { ...base, state: 'cancelled', note: `앞 작업 ${r}이(가) 취소됨` };
   if (a.status === 'needs_user') return { ...base, state: 'needs_user', note: `앞 작업 ${r}이(가) 결정 대기 중` };
+  if (a.status === 'planned') {
+    return db.get("SELECT 1 FROM inbox WHERE task_id = ? AND status = 'pending' LIMIT 1", a.id)
+      ? { ...base, state: 'needs_user', note: `앞 작업 ${r}이(가) 결정 필요(예정)` }
+      : { ...base, state: 'waiting', note: `앞 작업 ${r}이(가) 예정 상태(지시서 대기)` };
+  }
   if (a.status !== 'done') return { ...base, state: 'waiting', note: `앞 작업 ${r}의 반영을 기다림` };
   if (!chain || !a.then_briefs) return { ...base, state: 'done', note: `앞 작업 ${r} 반영됨` };
   // + 묶음: 이어 올리기를 마치고(또는 넘어가기로 하고) 이어 올린 작업이 모두 반영돼야 한다.

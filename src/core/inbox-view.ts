@@ -95,9 +95,9 @@ function taskBlock(db: Db, taskId: string): Row {
     "SELECT round, count(*) AS blocking, sum(CASE WHEN status = 'open' THEN 1 ELSE 0 END) AS open FROM findings WHERE task_id = ? AND severity = 'blocking' GROUP BY round ORDER BY round",
     taskId,
   ).map((r) => ({ round: r.round, blocking: r.blocking, open: r.open ?? 0 }));
-  const s = taskSummary(t.body, t.title);
+  const s = taskSummary(t.body || String(flags.plan_note ?? ''), t.title);
   return {
-    id: t.id, deleted: false, title: t.title, status: t.status, stage: t.stage, stage_label: STAGE_KO[t.stage] ?? t.stage, status_reason: t.status_reason,
+    id: t.id, deleted: false, title: t.title, status: t.status, stage: t.stage, stage_label: t.status === 'planned' ? '예정' : (STAGE_KO[t.stage] ?? t.stage), status_reason: t.status_reason,
     summary: s.summary, more: s.more, body: s.body,
     attempt: t.attempt, max_attempts: project?.max_attempts ?? null, review_round: t.review_round, max_review_rounds: project?.max_review_rounds ?? null, rounds,
     worker: actorOf(db, t.profile_id, t.model ?? null),
@@ -294,6 +294,7 @@ export function optionNext(db: Db, item: Row, choice: string, origin: Row): Row 
       return agent ? { runs_model: true, text: `${agent}이(가) 이어서 합니다`, steps: [{ stage: 'chat', role: 'agent', actor: s.actor }], worker_changeable: false } : NONE('기다리던 대화가 없습니다');
     case 'tool_approval:deny':
       return agent ? { runs_model: true, text: `실행하지 않고 ${agent}에게 거부를 알립니다(에이전트가 이어서 답합니다)`, steps: [{ stage: 'chat', role: 'agent', actor: s.actor }], worker_changeable: false } : NONE('실행하지 않습니다');
+    case 'plan_decision:answer': return NONE('결정을 기록합니다 — 작업은 예정 상태로 남고, 지시서가 준비되면 대기열로 넘어갑니다');
     case 'chain_empty:rescan': return NONE('기준 브랜치에서 지시문 파일을 다시 찾아 작업으로 올립니다(올라간 작업은 차례로 돕니다)');
     case 'chain_empty:skip': return NONE('이어 올리지 않고 묶음을 끝난 것으로 둡니다 — 이 묶음 뒤를 기다리던 작업이 시작됩니다');
     case 'calendar_write:approve': return NONE('Iris가 일정 서버에 직접 씁니다(결과는 대화의 에이전트에게 알림)');
@@ -316,7 +317,7 @@ export function optionNext(db: Db, item: Row, choice: string, origin: Row): Row 
  */
 export function viewInbox(db: Db, i: Row): Row {
   const tid = i.task_id ?? i.outcome_refs?.task_id ?? null;
-  const task_now = tid ? db.get('SELECT id, title, status, stage, status_reason, merged_sha, profile_id, model FROM tasks WHERE id = ?', tid) ?? null : null;
+  const task_now = tid ? db.get("SELECT id, title, status, stage, status_reason, merged_sha, profile_id, model, (SELECT count(*) FROM inbox i2 WHERE i2.task_id = tasks.id AND i2.status = 'pending') AS pending_inbox FROM tasks WHERE id = ?", tid) ?? null : null;
   const origin = inboxOrigin(db, i);
   const options = (i.options as Row[]).map((o) => ({ ...o, next: optionNext(db, i, o.id, origin) }));
   return { ...i, options, origin, task_now, ...(task_now ? { task_now: { ...task_now, done: task_now.status === 'done' || task_now.status === 'cancelled', worker: actorOf(db, task_now.profile_id, task_now.model ?? null) } } : {}) };
