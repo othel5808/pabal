@@ -89,22 +89,46 @@ export function checkThenBriefs(db: Db, glob: unknown, o: { project?: string | n
 
 // ───────────────────────── 앞 작업 ─────────────────────────
 
-/** 이 작업이 기다리는 작업 id들(+는 이어 올린 작업까지 펼친다). 돌고 도는 순서를 찾는 데 쓴다. */
+/** 나누기(project.split=auto)가 자동으로 건 이어 올리기인가. then_briefs는 DB 원문(JSON 글)이거나 이미 읽은 값. */
+export function isAutoSplit(thenBriefs: unknown): boolean {
+  const spec = typeof thenBriefs === 'string' ? parseJson<ThenBriefs | null>(thenBriefs, null) : (thenBriefs as ThenBriefs | null | undefined);
+  return Boolean(spec?.auto);
+}
+
+/**
+ * 앞 작업 줄이 그 작업이 이어 올린 묶음(조각)까지 기다리는가.
+ * `<id>+`면 그렇다(기존 규칙). `+`가 없어도 나누기가 자동으로 건 작업이면 그렇다 — 나누기 커밋에는 구현이 없고,
+ * 뒤 작업을 세운 쪽은 그 작업이 나뉠지 미리 알 수 없다. 다만 기다리는 쪽이 그 작업의 조각 자신이면(첫째 조각은 부모를 앞 작업으로 가진다)
+ * 자기 자신을 기다리게 되므로 따르지 않는다.
+ */
+export function followsChain(depChain: boolean, selfChainParent: string | null | undefined, targetId: string, targetThenBriefs: unknown): boolean {
+  if (!targetThenBriefs) return false;
+  if (depChain) return true;
+  return isAutoSplit(targetThenBriefs) && selfChainParent !== targetId;
+}
+
+const chainChildren = (db: Db, parentId: string): string[] => db.all('SELECT id FROM tasks WHERE chain_parent = ?', parentId).map((c) => c.id);
+const chainParentOf = (db: Db, taskId: string): string | null => db.get('SELECT chain_parent FROM tasks WHERE id = ?', taskId)?.chain_parent ?? null;
+const thenBriefsOf = (db: Db, taskId: string): unknown => db.get('SELECT then_briefs FROM tasks WHERE id = ?', taskId)?.then_briefs ?? null;
+
+/** 이 작업이 기다리는 작업 id들(+ 또는 나누기 묶음은 이어 올린 작업까지 펼친다). 돌고 도는 순서를 찾는 데 쓴다. */
 function waitsOn(db: Db, taskId: string): string[] {
   const out: string[] = [];
+  const self = chainParentOf(db, taskId);
   for (const d of db.all('SELECT after_id, chain FROM task_deps WHERE task_id = ? AND waived_at IS NULL', taskId)) {
     out.push(d.after_id);
-    if (d.chain) for (const c of db.all('SELECT id FROM tasks WHERE chain_parent = ?', d.after_id)) out.push(c.id);
+    if (followsChain(Boolean(d.chain), self, d.after_id, thenBriefsOf(db, d.after_id))) out.push(...chainChildren(db, d.after_id));
   }
   return out;
 }
 
-/** taskId가 refs를 기다리게 하면 돌고 도는 순서가 생기는가: refs(와 + 묶음)에서 출발해 taskId에 닿으면 그렇다. */
+/** taskId가 refs를 기다리게 하면 돌고 도는 순서가 생기는가: refs(와 그 묶음)에서 출발해 taskId에 닿으면 그렇다. */
 function makesCycle(db: Db, taskId: string, refs: AfterRef[]): boolean {
   const start: string[] = [];
+  const self = chainParentOf(db, taskId);
   for (const r of refs) {
     start.push(r.id);
-    if (r.chain) for (const c of db.all('SELECT id FROM tasks WHERE chain_parent = ?', r.id)) start.push(c.id);
+    if (followsChain(r.chain, self, r.id, thenBriefsOf(db, r.id))) start.push(...chainChildren(db, r.id));
   }
   const seen = new Set<string>();
   const stack = [...start];
@@ -173,7 +197,7 @@ export function chainProgress(db: Db, parentId: string): { done: number; total: 
   return { total: r.total ?? 0, done: r.done ?? 0, cancelled: r.cancelled ?? 0, needs_user: r.needs_user ?? 0 };
 }
 
-function depView(db: Db, d: Row): DepView {
+function depView(db: Db, d: Row, selfChainParent: string | null): DepView {
   const a = db.get('SELECT id, title, status, chain_state, then_briefs FROM tasks WHERE id = ?', d.after_id);
   const chain = Boolean(d.chain);
   const base = { id: d.after_id, title: a?.title ?? null, status: a?.status ?? null, chain };
@@ -188,12 +212,23 @@ function depView(db: Db, d: Row): DepView {
       : { ...base, state: 'waiting', note: `앞 작업 ${r}이(가) 예정 상태(지시서 대기)` };
   }
   if (a.status !== 'done') return { ...base, state: 'waiting', note: `앞 작업 ${r}의 반영을 기다림` };
-  if (!chain || !a.then_briefs) return { ...base, state: 'done', note: `앞 작업 ${r} 반영됨` };
-  // + 묶음: 이어 올리기를 마치고(또는 넘어가기로 하고) 이어 올린 작업이 모두 반영돼야 한다.
-  if (a.chain_state === 'pending') return { ...base, state: 'waiting', chain_done: null, chain_total: null, note: `앞 작업 ${r}: 지시문을 이어 올리는 중` };
+  const spec = a.then_briefs ? parseJson<ThenBriefs | null>(a.then_briefs, null) : null;
+  const autoSplit = Boolean(spec?.auto);
+  // + 묶음 또는 나누기(auto)로 나뉜 작업: 이어 올리기를 마치고(또는 넘어가기로 하고) 이어 올린 작업이 모두 반영돼야 한다.
+  // "바로 함" · 섞임(direct)과 나누기를 넘어간 것(skipped)은 묶음이 없으므로 그 작업만 본다(묶음 0/0을 보이지 않는다).
+  if (!followsChain(chain, selfChainParent, a.id, spec) || a.chain_state === 'direct' || (autoSplit && a.chain_state === 'skipped')) {
+    return { ...base, state: 'done', note: `앞 작업 ${r} 반영됨` };
+  }
+  if (a.chain_state === 'pending') return { ...base, state: 'waiting', chain_done: null, chain_total: null, note: autoSplit ? `앞 작업 ${r}: 나뉜 조각을 확인하는 중` : `앞 작업 ${r}: 지시문을 이어 올리는 중` };
   if (a.chain_state === 'empty') return { ...base, state: 'needs_user', chain_done: null, chain_total: null, note: `앞 작업 ${r}: 이어 올릴 지시문이 없어 결정 대기 중` };
   const p = chainProgress(db, a.id);
   const prog = { chain_done: p.done, chain_total: p.total };
+  if (autoSplit) {
+    if (p.cancelled) return { ...base, ...prog, state: 'cancelled', note: `앞 작업 ${r}의 조각 중 ${p.cancelled}개가 취소됨` };
+    if (p.done === p.total) return { ...base, ...prog, state: 'done', note: `앞 작업 ${r}의 조각 ${p.total}개 반영됨` };
+    if (p.needs_user) return { ...base, ...prog, state: 'needs_user', note: `앞 작업 ${r}의 조각(${p.done}/${p.total})이 결정 대기 중` };
+    return { ...base, ...prog, state: 'waiting', note: `앞 작업 ${r}의 조각(${p.done}/${p.total}) 반영을 기다림` };
+  }
   if (p.cancelled) return { ...base, ...prog, state: 'cancelled', note: `앞 작업 ${r}의 묶음 중 ${p.cancelled}개가 취소됨` };
   if (p.done === p.total) return { ...base, ...prog, state: 'done', note: `앞 작업 ${r}과 묶음 ${p.total}개 반영됨` };
   if (p.needs_user) return { ...base, ...prog, state: 'needs_user', note: `앞 작업 ${r}의 묶음(${p.done}/${p.total})이 결정 대기 중` };
@@ -201,7 +236,8 @@ function depView(db: Db, d: Row): DepView {
 }
 
 export function depsOf(db: Db, taskId: string): DepView[] {
-  return db.all('SELECT * FROM task_deps WHERE task_id = ? ORDER BY created_at, after_id', taskId).map((d) => depView(db, d));
+  const self = chainParentOf(db, taskId);
+  return db.all('SELECT * FROM task_deps WHERE task_id = ? ORDER BY created_at, after_id', taskId).map((d) => depView(db, d, self));
 }
 
 export interface OrderState {

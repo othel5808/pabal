@@ -150,7 +150,7 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
             value={after}
             onChange={setAfter}
             placeholder="t_abc123, t_def456+"
-            description="쉼표로 여럿. 모두 반영되면 시작합니다. ID 뒤에 +를 붙이면 그 작업이 이어 올린 작업까지 모두 기다립니다. 다른 프로젝트의 작업이어도 됩니다."
+            description="쉼표로 여럿. 모두 반영되면 시작합니다. ID 뒤에 +를 붙이면 그 작업이 이어 올린 작업까지 모두 기다립니다. 자동으로 나뉜 작업은 + 없이도 모든 조각을 기다립니다. 다른 프로젝트의 작업이어도 됩니다."
           />
           {selected?.kind === 'git' && (
             <>
@@ -340,7 +340,7 @@ function OrderBlock({task}: {task: Row}) {
   const ci = task.chain_info as Row | null;
   if (!after.length && !before.length && !ci && !task.brief_path) return null;
   return (
-    <Block title="순서와 묶음" hint="앞 작업이 모두 반영되면 시작합니다. +는 그 작업이 이어 올린 작업까지 기다린다는 뜻입니다.">
+    <Block title="순서와 묶음" hint="앞 작업이 모두 반영되면 시작합니다. +는 그 작업이 이어 올린 작업까지 기다린다는 뜻입니다. 자동으로 나뉜 작업은 + 없이도 모든 조각을 기다립니다.">
       <VStack gap={2}>
         {task.order_text && <Banner status="info" title={task.order_text} />}
         {after.map(d => (

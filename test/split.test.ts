@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createApp } from '../src/server/server.ts';
 import { world, tmp, gitIn, type World } from './helpers.ts';
-import { createTask, getTask, taskDetail, listInbox, listTasks, resolveInbox, listLessons } from '../src/core/tasks.ts';
+import { createTask, getTask, taskDetail, listInbox, listTasks, resolveInbox, listLessons, cancelTask, readyTask } from '../src/core/tasks.ts';
 import { updateProject, addProject, addProfile, getProject } from '../src/core/config.ts';
 import { listEvents } from '../src/core/events.ts';
 import type { Row } from '../src/core/db.ts';
@@ -483,5 +483,230 @@ test('나누기가 꺼진 작업과 사람이 건 --then-briefs 작업의 작업
     } finally {
       w.cleanup();
     }
+  }
+});
+
+// ───────────── 나뉜 작업을 --after <id>(+ 없이)로 가리킨 뒤 작업은 조각이 모두 반영될 때까지 기다린다 (t_e0016552) ─────────────
+
+const approveMerge = (w: World, taskId: string) => {
+  const item = listInbox(w.db).find((i) => i.task_id === taskId && i.kind === 'merge_approval');
+  assert.ok(item, `${taskId}의 반영 승인 요청`);
+  resolveInbox(w.db, item!.id, 'approve', undefined, 'user:test');
+};
+const twoBriefs = (id: string): Record<string, string> => ({
+  [`docs/tasks/split/${id}-01-core.md`]: `# 조각 core\n${fk({ work: [{ write: { 'core.txt': '1' } }] })}\n`,
+  [`docs/tasks/split/${id}-02-cli.md`]: `# 조각 cli\n${fk({ work: [{ write: { 'cli.txt': '1' } }] })}\n`,
+});
+const irisCli = (w: World, ...args: string[]) => spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(import.meta.dirname, '..', 'bin', 'iris.mjs'), ...args, '--home', w.db.home], { encoding: 'utf8' });
+
+/** 지시서 둘을 기준 브랜치에 넣고 P를 "반영됨 · 나눔 확인 전"으로 만든 뒤 조각을 올린다(엔진 없이). */
+async function spawnedByHand(w: World, p: Row): Promise<Row[]> {
+  const { spawnChain } = await import('../src/core/order.ts');
+  mkdirSync(join(w.repo, 'docs/tasks/split'), { recursive: true });
+  for (const [f, text] of Object.entries(twoBriefs(p.id))) writeFileSync(join(w.repo, f), text);
+  gitIn(w.repo, 'add', '-A');
+  gitIn(w.repo, 'commit', '-q', '-m', 'split briefs');
+  w.db.run("UPDATE tasks SET status = 'done', finished_at = ? WHERE id = ?", Date.now(), p.id);
+  return spawnChain(w.db, p.id, 'test');
+}
+
+test('split auto 사건 재현: --after <id>(+ 없이)로 세운 뒤 작업은 나누기 커밋 반영만으로 풀리지 않고 조각 1/2 · 2/2가 모두 반영된 뒤 시작한다. 목록 · 상세 · CLI · API 순서 글', async () => {
+  const w = world({ verify: ['true'], merge_policy: 'approval' });
+  const app = createApp(w.db, { port: 0, webDir: join(w.db.home, 'no-web') });
+  const { port } = await app.listen();
+  try {
+    const { orderState, setTaskAfter } = await import('../src/core/order.ts');
+    updateProject(w.db, 'demo', { split: 'auto' }, 'test');
+    const p = createTask(w.db, { project: 'demo', title: '큰 요청' }, 'test').task;
+    setScript(w, p.id, { work: [{ write: twoBriefs(p.id) }] });
+    const b = createTask(w.db, { project: 'demo', title: '뒤 작업(웹)', body: fk({ work: [{ write: { 'web.txt': '1' } }] }), after: p.id, no_split: true }, 'test').task;
+    await w.engine.drain();
+    approveMerge(w, p.id);
+    await w.engine.drain();
+
+    const pd = getTask(w.db, p.id);
+    assert.equal(pd.status, 'done');
+    assert.equal(pd.chain_state, 'spawned');
+    const [c1, c2] = taskDetail(w.db, p.id).chain;
+    assert.ok(c1 && c2, '조각 둘');
+    assert.equal(getTask(w.db, c1.id).status, 'needs_user', '첫째 조각은 자기 부모를 기다리며 막히지 않고 승인 대기까지 간다');
+    assert.equal(workRuns(w, c1.id).length, 1);
+    assert.equal(getTask(w.db, b.id).status, 'queued');
+    assert.equal(workRuns(w, b.id).length, 0, '나누기 커밋 반영만으로 뒤 작업이 시작되면 안 된다');
+    const want0 = `앞 작업 ${p.id}의 조각(0/2)이 결정 대기 중`;
+    const st = orderState(w.db, b.id);
+    assert.equal(st.blocked, true);
+    assert.equal(st.text, want0);
+
+    // CLI: 목록 칸은 40칸에서 잘리므로 보이는 앞부분과 --json 원문, 상세는 글 그대로.
+    let r = irisCli(w, 'task', 'list');
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.includes(`앞 작업 ${p.id}의 조각(0/2)이`), r.stdout);
+    r = irisCli(w, 'task', 'list', '--json');
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout).find((x: Row) => x.id === b.id).order_text, want0);
+    r = irisCli(w, 'task', 'show', b.id);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.includes(`순서: ${want0}`), r.stdout);
+    assert.ok(r.stdout.includes('묶음 0/2'), r.stdout);
+
+    // API
+    const list = (await (await fetch(`http://127.0.0.1:${port}/api/tasks`)).json()) as Row[];
+    assert.equal(list.find((x) => x.id === b.id)!.order_text, want0);
+    const detail = (await (await fetch(`http://127.0.0.1:${port}/api/tasks/${b.id}`)).json()) as Row;
+    assert.equal(detail.order_text, want0);
+
+    // 1/2 반영 · 둘째 조각은 아직 대기열(잠깐 다른 앞 작업에 걸어 둔다).
+    const hold = createTask(w.db, { project: 'demo', title: '잠깐 붙잡기', planned: true }, 'test').task;
+    setTaskAfter(w.db, c2.id, `${c1.id},${hold.id}`, 'test');
+    approveMerge(w, c1.id);
+    await w.engine.drain();
+    assert.equal(getTask(w.db, c1.id).status, 'done');
+    assert.equal(getTask(w.db, c2.id).status, 'queued');
+    assert.equal(orderState(w.db, b.id).text, `앞 작업 ${p.id}의 조각(1/2) 반영을 기다림`);
+    assert.equal(workRuns(w, b.id).length, 0);
+    setTaskAfter(w.db, c2.id, c1.id, 'test');
+    cancelTask(w.db, hold.id, '시험 끝', 'test');
+    await w.engine.drain();
+    assert.equal(getTask(w.db, c2.id).status, 'needs_user');
+    assert.equal(orderState(w.db, b.id).text, `앞 작업 ${p.id}의 조각(1/2)이 결정 대기 중`);
+    assert.equal(workRuns(w, b.id).length, 0);
+
+    approveMerge(w, c2.id);
+    await w.engine.drain();
+    assert.equal(getTask(w.db, c2.id).status, 'done');
+    assert.equal(workRuns(w, b.id).length, 1);
+    assert.ok(workRuns(w, b.id)[0].started_at >= getTask(w.db, c2.id).finished_at);
+    const after = taskDetail(w.db, b.id).after;
+    assert.equal(after[0].note, `앞 작업 ${p.id}의 조각 2개 반영됨`);
+    assert.equal(after[0].chain, false, '사용자가 쓰지 않은 +는 생기지 않는다');
+  } finally {
+    await app.close();
+    w.cleanup();
+  }
+});
+
+test('split auto: 나누기 커밋이 반영되고 조각을 올리기 전(chain_state=pending)에는 뒤 작업이 "나뉜 조각을 확인하는 중"으로 기다린다', async () => {
+  const w = world({ verify: ['true'] });
+  try {
+    const { orderState } = await import('../src/core/order.ts');
+    updateProject(w.db, 'demo', { split: 'auto' }, 'test');
+    const p = createTask(w.db, { project: 'demo', title: '큰 요청' }, 'test').task;
+    const b = createTask(w.db, { project: 'demo', title: '뒤', after: p.id, no_split: true }, 'test').task;
+    w.db.run("UPDATE tasks SET status = 'done' WHERE id = ?", p.id);
+    assert.equal(getTask(w.db, p.id).chain_state, 'pending');
+    const st = orderState(w.db, b.id);
+    assert.equal(st.blocked, true);
+    assert.equal(st.text, `앞 작업 ${p.id}: 나뉜 조각을 확인하는 중`);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('split auto: 나뉜 작업의 조각이 취소되면 --after <id>로 기다리던 작업은 확인함에 묻는다 — 그래도 시작 / 이 작업도 취소', async () => {
+  const w = world({ verify: ['true'], merge_policy: 'approval' });
+  try {
+    updateProject(w.db, 'demo', { split: 'auto' }, 'test');
+    const p = createTask(w.db, { project: 'demo', title: '큰 요청' }, 'test').task;
+    setScript(w, p.id, { work: [{ write: twoBriefs(p.id) }] });
+    const b = createTask(w.db, { project: 'demo', title: 'B', body: fk({ work: [{ write: { 'b.txt': '1' } }] }), after: p.id, no_split: true }, 'test').task;
+    const c3 = createTask(w.db, { project: 'demo', title: 'C3', body: fk({ work: [{ write: { 'c3.txt': '1' } }] }), after: p.id, no_split: true }, 'test').task;
+    await w.engine.drain();
+    approveMerge(w, p.id);
+    await w.engine.drain();
+    const [c1] = taskDetail(w.db, p.id).chain;
+    assert.equal(workRuns(w, b.id).length, 0);
+    cancelTask(w.db, c1.id, '필요 없어짐', 'user:test');
+    await w.engine.drain();
+    for (const id of [b.id, c3.id]) {
+      assert.equal(getTask(w.db, id).status, 'needs_user');
+      assert.equal(workRuns(w, id).length, 0);
+    }
+    const items = listInbox(w.db).filter((i) => i.kind === 'after_cancelled');
+    const ib = items.find((i) => i.task_id === b.id)!;
+    const ic = items.find((i) => i.task_id === c3.id)!;
+    assert.ok(ib && ic);
+    assert.ok(ib.body.includes(`앞 작업 ${p.id}의 조각 중 1개가 취소됨`), ib.body);
+    resolveInbox(w.db, ib.id, 'start', undefined, 'user:test');
+    resolveInbox(w.db, ic.id, 'cancel', undefined, 'user:test');
+    await w.engine.drain();
+    assert.equal(workRuns(w, b.id).length, 1, '그래도 시작');
+    assert.equal(getTask(w.db, c3.id).status, 'cancelled');
+    assert.equal(workRuns(w, c3.id).length, 0);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('split auto: 바로 구현한(direct) 작업 뒤는 바로 시작하고 묶음 0/0이 붙지 않는다', async () => {
+  const w = world({ verify: ['true'] });
+  try {
+    updateProject(w.db, 'demo', { split: 'auto' }, 'test');
+    const p = createTask(w.db, { project: 'demo', title: '작은 요청' }, 'test').task;
+    setScript(w, p.id, { work: [{ write: { 'a.txt': '1' } }] });
+    const b = createTask(w.db, { project: 'demo', title: '뒤', body: fk({ work: [{ write: { 'b.txt': '1' } }] }), after: p.id, no_split: true }, 'test').task;
+    await w.engine.drain();
+    assert.equal(getTask(w.db, p.id).chain_state, 'direct');
+    assert.equal(getTask(w.db, b.id).status, 'done');
+    const [d] = taskDetail(w.db, b.id).after;
+    assert.equal(d.note, `앞 작업 ${p.id} 반영됨`);
+    assert.equal(d.chain_total ?? null, null);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('split auto: 예정(planned) 작업을 --after로 세운 뒤 ready로 넘겨 나뉘어도 조각이 모두 반영될 때까지 기다린다', async () => {
+  const w = world({ verify: ['true'] });
+  try {
+    updateProject(w.db, 'demo', { split: 'auto' }, 'test');
+    const p = createTask(w.db, { project: 'demo', title: '예정 큰 요청', planned: true }, 'test').task;
+    const b = createTask(w.db, { project: 'demo', title: '뒤', body: fk({ work: [{ write: { 'b.txt': '1' } }] }), after: p.id, no_split: true }, 'test').task;
+    readyTask(w.db, p.id, { body: `큰 요청 ${fk({ work: [{ write: twoBriefs(p.id) }] })}` }, 'test');
+    assert.equal(getTask(w.db, p.id).then_briefs?.auto, true);
+    await w.engine.drain();
+    const chain = taskDetail(w.db, p.id).chain;
+    assert.equal(chain.length, 2);
+    assert.ok(chain.every((c: Row) => c.status === 'done'));
+    assert.equal(getTask(w.db, b.id).status, 'done');
+    assert.ok(workRuns(w, b.id)[0].started_at >= getTask(w.db, chain[1].id).finished_at, '둘째 조각 반영 뒤에 시작');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('split auto: 나뉜 작업 뒤 작업을 조각이 기다리게 하면 돌고 도는 순서로 거절, 첫째 조각에 <부모>+도 거절', async () => {
+  const w = world({ verify: ['true'] });
+  try {
+    const { setTaskAfter } = await import('../src/core/order.ts');
+    updateProject(w.db, 'demo', { split: 'auto' }, 'test');
+    const p = createTask(w.db, { project: 'demo', title: '큰 요청' }, 'test').task;
+    const b = createTask(w.db, { project: 'demo', title: '뒤', after: p.id, no_split: true }, 'test').task;
+    const [c1, c2] = await spawnedByHand(w, p);
+    assert.ok(c1 && c2, '첫째 조각도 정상으로 만들어진다');
+    assert.throws(() => setTaskAfter(w.db, c2.id, b.id, 'test'), /돌고 도는/);
+    assert.throws(() => setTaskAfter(w.db, c1.id, `${p.id}+`, 'test'), /돌고 도는/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('split auto여도 사람이 건 --then-briefs는 기존 규칙: --after <id>는 반영 직후, --after <id>+는 묶음이 모두 반영된 뒤', async () => {
+  const w = world({ verify: ['true'] });
+  try {
+    updateProject(w.db, 'demo', { split: 'auto' }, 'test');
+    const brief = `# 계획 a\n${fk({ work: [{ write: { 'out/a.txt': 'a' } }] })}\n`;
+    const m = createTask(w.db, { project: 'demo', title: '계획', then_briefs: 'docs/plan/*.md', body: fk({ work: [{ write: { 'docs/plan/01-a.md': brief } }] }) }, 'test').task;
+    const x = createTask(w.db, { project: 'demo', title: 'X', body: fk({ work: [{ write: { 'x.txt': '1' } }] }), after: m.id, no_split: true }, 'test').task;
+    const y = createTask(w.db, { project: 'demo', title: 'Y', body: fk({ work: [{ write: { 'y.txt': '1' } }] }), after: `${m.id}+`, no_split: true }, 'test').task;
+    await w.engine.drain();
+    const [c] = taskDetail(w.db, m.id).chain;
+    assert.ok(c);
+    assert.ok(workRuns(w, x.id)[0].started_at <= workRuns(w, c.id)[0].started_at, 'X는 묶음을 기다리지 않는다');
+    assert.equal(taskDetail(w.db, x.id).after[0].note, `앞 작업 ${m.id} 반영됨`);
+    assert.ok(workRuns(w, y.id)[0].started_at >= getTask(w.db, c.id).finished_at, 'Y는 묶음 뒤');
+    assert.equal(taskDetail(w.db, y.id).after[0].note, `앞 작업 ${m.id}+과 묶음 1개 반영됨`);
+  } finally {
+    w.cleanup();
   }
 });
