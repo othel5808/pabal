@@ -242,3 +242,50 @@ test('blob을 읽지 못한 파일의 승인은 그 커밋에만 맞고, 뒤에 
   assert.deepEqual(protectedPending(['p'], { p: null }, { p: null }, 'h3').pending, {});
   assert.deepEqual(protectedPending(['p', 'q'], { p: 'b1', q: 'b2' }, { p: 'b1' }, 'h3'), { pending: { q: 'b2' }, same: ['p'] });
 });
+
+test('보호 파일 이름이 __proto__여도 처음 변경과 승인 뒤 변경을 묻는다', async () => {
+  const w = world({ protected: ['__proto__'], verify: ['true'] });
+  try {
+    withReviewer(w);
+    // 계산된 키로 써야 객체의 원형이 아니라 이름이 __proto__인 파일이 된다.
+    const { task } = createTask(w.db, {
+      project: 'demo', title: 't',
+      body: fake({ work: [{ write: { ['__proto__']: 'one\n', 'a.txt': '1' } }, { write: { 'a.txt': '2' } }, { write: { ['__proto__']: 'two\n' } }], review: [{ verdict: 'block', blocking: ['더'] }, { verdict: 'block', blocking: ['더'] }, { verdict: 'pass' }] }),
+    }, 'test');
+    await w.engine.drain();
+    const first = openAsk(w, task.id);
+    assert.ok(first, '처음 변경을 묻는다');
+    assert.match(first!.body, /^- __proto__$/m);
+    const head1 = getTask(w.db, task.id).head_sha;
+    const pend = getTask(w.db, task.id).flags.protected_pending;
+    assert.ok(Object.hasOwn(pend, '__proto__'), '물을 때 __proto__ 파일의 내용을 제 키로 적어 둔다');
+    assert.equal(pend['__proto__'], gitIn(w.repo, 'rev-parse', `${head1}:__proto__`));
+    resolveInbox(w.db, first!.id, 'approve', undefined, 'user:test');
+    await w.engine.drain();
+    const ok = getTask(w.db, task.id).flags.protected_ok;
+    assert.ok(Object.hasOwn(ok, '__proto__'), '승인한 내용을 제 키로 기억한다');
+    // 2회차는 a.txt만 고쳤다 → 묻지 않고 지나간다. 3회차는 __proto__를 다시 바꿨다 → 다시 묻는다.
+    assert.equal(okEvents(w, task.id).length, 1, '다른 파일만 고친 재작업은 묻지 않았다');
+    const again = openAsk(w, task.id);
+    assert.ok(again, '승인 뒤 다시 바꾸면 묻는다');
+    assert.match(again!.body, /^- __proto__$/m);
+    assert.equal(protectedAsks(w, task.id).length, 2);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('protectedPending은 __proto__ 경로를 원형과 상관없이 다룬다', () => {
+  const blobs = JSON.parse('{"__proto__":"b1"}');
+  const r1 = protectedPending(['__proto__'], blobs, {}, 'h1');
+  assert.deepEqual(r1.same, []);
+  assert.ok(Object.hasOwn(r1.pending, '__proto__'));
+  assert.equal(r1.pending['__proto__'], 'b1');
+  // 승인 기록은 JSON으로 저장 · 읽힌다.
+  const ok = JSON.parse(JSON.stringify({ ...r1.pending }));
+  assert.deepEqual(protectedPending(['__proto__'], blobs, ok, 'h2').same, ['__proto__']);
+  const r2 = protectedPending(['__proto__'], JSON.parse('{"__proto__":"b2"}'), ok, 'h2');
+  assert.equal(r2.pending['__proto__'], 'b2');
+  // 읽지 못함(키 없음)도 원형의 __proto__로 착각하지 않는다.
+  assert.ok(Object.hasOwn(protectedPending(['__proto__'], {}, {}, 'h3').pending, '__proto__'));
+});

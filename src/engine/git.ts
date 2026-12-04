@@ -95,12 +95,13 @@ export function patchIds(cwd: string, base: string, head: string): string[] | nu
  * 읽지 못한 파일은 키를 두지 않는다("모름") — 부르는 쪽은 모르면 승인된 것으로 보지 않는다.
  */
 export function blobIds(cwd: string, rev: string, paths: string[]): Record<string, string | null> {
-  const out: Record<string, string | null> = {};
-  if (!paths.length) return out;
+  // 경로를 키로 쓰므로 Object.fromEntries로 만든다 — 대입(out[p] = …)은 파일 이름이 __proto__면 원형을 바꾼다.
+  const out: [string, string | null][] = [];
+  if (!paths.length) return {};
   const r = spawnSync('git', ['--literal-pathspecs', 'ls-tree', '-z', '--full-tree', rev, '--', ...paths], {
     cwd, encoding: 'utf8', env: { ...process.env, ...SYS_ENV }, maxBuffer: 64 * 1024 * 1024,
   });
-  if (r.status !== 0) return out;
+  if (r.status !== 0) return {};
   const found = new Map<string, string | undefined>();
   for (const entry of (r.stdout ?? '').split('\0')) {
     const tab = entry.indexOf('\t');
@@ -110,10 +111,10 @@ export function blobIds(cwd: string, rev: string, paths: string[]): Record<strin
     found.set(entry.slice(tab + 1), type === 'blob' && oid ? oid : undefined);
   }
   for (const p of paths) {
-    if (!found.has(p)) out[p] = null;
-    else if (found.get(p)) out[p] = found.get(p)!;
+    if (!found.has(p)) out.push([p, null]);
+    else if (found.get(p)) out.push([p, found.get(p)!]);
   }
-  return out;
+  return Object.fromEntries(out);
 }
 
 /**
@@ -123,14 +124,15 @@ export function blobIds(cwd: string, rev: string, paths: string[]): Record<strin
  * `pending`의 값은 승인하면 `ok`에 옮겨 적을 값이다.
  */
 export function protectedPending(hits: string[], blobs: Record<string, string | null>, ok: Record<string, string | null>, head: string): { pending: Record<string, string | null>; same: string[] } {
-  const pending: Record<string, string | null> = {};
+  // 경로는 제 키(own property)로만 읽고 쓴다 — `in` · 일반 객체는 __proto__ 같은 이름을 원형과 헷갈린다.
+  const pending: [string, string | null][] = [];
   const same: string[] = [];
   for (const f of hits) {
-    const cur = f in blobs ? blobs[f]! : `?${head}`;
-    if (f in ok && ok[f] === cur) same.push(f);
-    else pending[f] = cur;
+    const cur = Object.hasOwn(blobs, f) ? blobs[f]! : `?${head}`;
+    if (Object.hasOwn(ok, f) && ok[f] === cur) same.push(f);
+    else pending.push([f, cur]);
   }
-  return { pending, same };
+  return { pending: Object.fromEntries(pending), same };
 }
 
 /** 기준 브랜치가 체크아웃된 worktree 경로(없으면 null). */
