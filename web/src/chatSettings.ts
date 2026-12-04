@@ -332,12 +332,19 @@ export function handoverView(meta: {from_session?: unknown; from_title?: unknown
   };
 }
 
-/** 창 하나의 CLI 관측(c4 accountCliLimits — 초기화 전인 것만). */
+/** 창 하나의 CLI 관측(c4 accountCliLimits — 초기화 전인 것만). resets_at null은 아직 쓰지 않아 초기화 시각이 정해지지 않은 창(agy). */
 export interface WindowObs {
   utilization: number;
-  resets_at: number;
-  status: string;
+  resets_at: number | null;
+  status: string | null;
   observed_at: number;
+}
+/** agy의 모델 묶음 하나의 관측(Gemini · Claude · GPT). */
+export interface WindowGroup {
+  id: string;
+  label: string;
+  five_hour: WindowObs | null;
+  seven_day: WindowObs | null;
 }
 /** GET /api/sessions/:id 의 account(c4 src/core/usage.ts sessionAccount). 이름 말고 계정의 다른 값은 오지 않고, 와도 쓰지 않는다. */
 export interface SessionAccount {
@@ -348,7 +355,7 @@ export interface SessionAccount {
   last_call_at: number | null;
   state: {status: string; release_at: number | null} | null;
   limits:
-    | {kind: 'observed'; five_hour: WindowObs | null; seven_day: WindowObs | null}
+    | {kind: 'observed'; five_hour: WindowObs | null; seven_day: WindowObs | null; groups?: WindowGroup[]; active_group?: string | null}
     | {kind: 'not_observed'}
     | {kind: 'provider'; requests_remaining: number | null; requests_limit: number | null; tokens_remaining: number | null; tokens_limit: number | null; measured_at: number}
     | {kind: 'unknown'};
@@ -385,6 +392,7 @@ export const UNKNOWN_LIMIT_NOTE = '이 실행기는 남은 양을 알려 주지 
 
 /**
  * 대화 머리줄의 계정 한 줄. 줄에는 "계정 이름 · 5시간 창 n% · 초기화 시각"(5시간 창이 없으면 7일 창), 7일 창 · 관측 시각은 자세히(툴팁)에.
+ * agy는 "계정 이름 · 묶음 라벨 5시간 창 n%"로 한 묶음만, 모든 묶음은 자세히에. 초기화 시각이 미정(null)이면 줄에서는 빼고 자세히에 "초기화 미정".
  * 시각 글은 fmt로 만든다(화면은 ui.tsx fmtHM을 넘긴다). account가 null이면 계정 지정 없이 CLI 기본 로그인으로 부른다는 뜻.
  */
 export function accountLineView(account: SessionAccount | null, fmt: (ms: number) => string): AccountLineView {
@@ -399,21 +407,31 @@ export function accountLineView(account: SessionAccount | null, fmt: (ms: number
   let toneFrom = '';
   const detail: string[] = [];
   if (lim.kind === 'observed') {
-    const shown = lim.five_hour ?? lim.seven_day;
-    const label = lim.five_hour ? '5시간 창' : '7일 창';
-    text = shown ? `${name} · ${label} ${pct(shown)}% · ${fmt(shown.resets_at)} 초기화` : `${name} · 한도 관측 전(응답이 오면 보임)`;
-    // 강조는 줄에 쓴 창의 상태로. 줄에 없는 7일 창은 한도(rejected)일 때만 — 그 계정은 막혀 있다(경고는 자세히에만).
+    // agy는 모델 묶음마다 창이 따로다 — 줄에는 대화의 모델이 속한 묶음(active_group), 모르면 사용률이 가장 높은 묶음 하나. 자세히에는 모든 묶음.
+    const groups = lim.groups?.length ? lim.groups : null;
+    const top = (g: WindowGroup) => Math.max(g.five_hour?.utilization ?? -1, g.seven_day?.utilization ?? -1);
+    const pick = groups ? (groups.find(g => g.id === lim.active_group) ?? groups.reduce((a, b) => (top(b) > top(a) ? b : a))) : null;
+    const src = pick ?? lim;
+    const prefix = pick ? `${pick.label} ` : '';
+    const shown = src.five_hour ?? src.seven_day;
+    const label = `${prefix}${src.five_hour ? '5시간 창' : '7일 창'}`;
+    text = shown ? `${name} · ${label} ${pct(shown)}%${shown.resets_at != null ? ` · ${fmt(shown.resets_at)} 초기화` : ''}` : `${name} · 한도 관측 전(응답이 오면 보임)`;
+    // 강조는 줄에 쓴 창의 상태로. 줄에 없는 (같은 묶음의) 7일 창은 한도(rejected)일 때만 — 그 계정은 막혀 있다(경고는 자세히에만).
     tone = windowTone(shown);
-    if (shown !== lim.seven_day && windowTone(lim.seven_day) === 'error' && tone !== 'error') {
+    if (shown !== src.seven_day && windowTone(src.seven_day) === 'error' && tone !== 'error') {
       tone = 'error';
       toneFrom = '7일 창 ';
     }
-    for (const [l, w] of [['5시간 창', lim.five_hour], ['7일 창', lim.seven_day]] as const) {
-      if (!w) continue;
-      const t = windowTone(w);
-      detail.push(`${l} ${pct(w)}% · ${fmt(w.resets_at)} 초기화${t === 'normal' ? '' : ` · ${ACCOUNT_TONE_BADGE[t].label}`}`);
+    const sets = groups ? groups.map(g => [`${g.label} `, g] as const) : [['', lim] as const];
+    let seen = 0;
+    for (const [p, set] of sets) {
+      for (const [l, w] of [['5시간 창', set.five_hour], ['7일 창', set.seven_day]] as const) {
+        if (!w) continue;
+        const t = windowTone(w);
+        seen = Math.max(seen, w.observed_at);
+        detail.push(`${p}${l} ${pct(w)}% · ${w.resets_at != null ? `${fmt(w.resets_at)} 초기화` : '초기화 미정'}${t === 'normal' ? '' : ` · ${ACCOUNT_TONE_BADGE[t].label}`}`);
+      }
     }
-    const seen = Math.max(lim.five_hour?.observed_at ?? 0, lim.seven_day?.observed_at ?? 0);
     if (seen) detail.push(`CLI 관측 · ${fmt(seen)}에 봄(마지막 응답 때의 값)`);
   } else if (lim.kind === 'not_observed') {
     text = `${name} · 한도 관측 전(응답이 오면 보임)`;

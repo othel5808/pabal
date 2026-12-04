@@ -109,17 +109,6 @@ function AccountDialog({account, isOpen, onClose, onSaved}: {account: Row | null
   );
 }
 
-/**
- * 사용량 표의 "공급자가 알려 준 남은 한도" 칸에 값이 없을 때의 글(실행기별).
- * 그 값은 native 공급자의 응답 머리글로만 쌓인다 — Claude 계정의 창 사용률은 바로 아래 표에 있다.
- * 여기에 없는 실행기(codex · agy 등 CLI)는 NO_LIMITS_CLI.
- */
-const NO_LIMITS: Record<string, string> = {
-  native: '알려 주지 않음',
-  claude: '응답 머리글로는 알려 주지 않음 — 5시간 · 7일 창은 아래 "계정별 작업 실행 사용량"의 창 사용률',
-};
-const NO_LIMITS_CLI = 'CLI가 남은 양을 알려 주지 않음 — 쓴 양만 앎';
-
 // 이 화면의 표에는 자세히 화면이 없으므로, 좁은 폭에서는 계정 칸 하나에 다른 칸의 내용을 머리글과 함께 줄로 붙인다(사용량 · 작업 실행 사용량 표).
 const usageLine = (label: string, value: ReactNode) => (
   <VStack gap={0.5}>
@@ -135,8 +124,27 @@ function ObservedWindow({label, obs}: {label: string; obs: Row}) {
   return (
     <HStack gap={2} vAlign="center" wrap="wrap">
       <Badge variant={obs.status === 'rejected' ? 'error' : obs.status === 'allowed_warning' ? 'warning' : 'neutral'} label={`${label} ${pct}%${tag}`} />
-      <Text type="supporting" color="secondary">{`CLI 관측 · ${fmtHM(obs.observed_at)}에 봄 · ${fmtHM(obs.resets_at)}에 초기화`}</Text>
+      <Text type="supporting" color="secondary">{`CLI 관측 · ${fmtHM(obs.observed_at)}에 봄${obs.resets_at != null ? ` · ${fmtHM(obs.resets_at)}에 초기화` : ' · 초기화 미정'}`}</Text>
     </HStack>
+  );
+}
+
+/** CLI 관측 창이 하나라도 있는가(claude · codex의 five_hour · seven_day, agy의 묶음 groups). */
+const hasCliLimits = (l: Row | null | undefined): boolean => !!(l && (l.five_hour || l.seven_day || l.groups?.length));
+
+/** CLI 관측 창 모두 — 5시간 · 7일 창과 agy 묶음별 창. */
+function CliLimitsView({limits}: {limits: Row}) {
+  return (
+    <VStack gap={1}>
+      {limits.five_hour && <ObservedWindow label="5시간 창" obs={limits.five_hour} />}
+      {limits.seven_day && <ObservedWindow label="7일 창" obs={limits.seven_day} />}
+      {(limits.groups ?? []).map((g: Row) => (
+        <VStack gap={1} key={g.id}>
+          {g.five_hour && <ObservedWindow label={`${g.label} 5시간 창`} obs={g.five_hour} />}
+          {g.seven_day && <ObservedWindow label={`${g.label} 7일 창`} obs={g.seven_day} />}
+        </VStack>
+      ))}
+    </VStack>
   );
 }
 
@@ -156,11 +164,10 @@ function AccountRunUsage({isNarrow}: {isNarrow: boolean}) {
       <Text type="supporting" color="secondary">{`(${COST_NOTE}${a.cost_usd != null && a.cost_unknown_runs ? `, ${a.cost_unknown_runs}건은 알려 주지 않음` : ''})`}</Text>
     </VStack>
   );
-  const windowCell = (a: Row) => (
+  // CLI 관측(5시간 창 또는 agy 묶음)이 있으면 그것을, 없으면 5시간 창 어림값 / 안내(관측된 7일 창은 그 아래에).
+  const windowCell = (a: Row) => (a.limits?.five_hour || a.limits?.groups?.length ? <CliLimitsView limits={a.limits} /> : (
     <VStack gap={1}>
-      {a.limits?.five_hour ? (
-        <ObservedWindow label="5시간 창" obs={a.limits.five_hour} />
-      ) : a.window_pct != null ? (
+      {a.window_pct != null ? (
         <HStack gap={2} vAlign="center" wrap="wrap">
           <Badge variant={a.window_pct >= 100 ? 'error' : a.window_pct >= 80 ? 'warning' : 'neutral'} label={`5시간 창 약 ${a.window_pct}%`} />
           <Text type="supporting" color="secondary">{`어림값 — 최근 5시간 $${a.window_cost_usd.toFixed(2)} / 창 $${a.usage_window_usd}`}</Text>
@@ -172,7 +179,7 @@ function AccountRunUsage({isNarrow}: {isNarrow: boolean}) {
       )}
       {a.limits?.seven_day && <ObservedWindow label="7일 창" obs={a.limits.seven_day} />}
     </VStack>
-  );
+  ));
   const tokensCell = (a: Row) => (a.tokens ? (
     <VStack gap={0.5}>
       <Text type="supporting">{`새 입력 ${fmtTokens(a.tokens.input)} · 캐시 쓰기 ${fmtTokens(a.tokens.cache_write)}`}</Text>
@@ -198,7 +205,7 @@ function AccountRunUsage({isNarrow}: {isNarrow: boolean}) {
   return (
     <Block
       title="계정별 작업 실행 사용량"
-      hint="작업 실행이 남긴 환산 비용과 토큰(실행기가 알려 준 것만)을 계정별로 더합니다. 걸음은 도구 호출 수입니다. 창 사용률: Claude 계정은 CLI가 실행 중에 알려 준 값(CLI 관측 — 마지막 실행 때의 값)을 보입니다. 관측이 없거나 초기화가 지났으면 계정 편집에서 적은 5시간 창 크기로 셈한 어림값입니다(Codex · agy는 CLI가 알려 주지 않음)."
+      hint="작업 실행이 남긴 환산 비용과 토큰(실행기가 알려 준 것만)을 계정별로 더합니다. 걸음은 도구 호출 수입니다. 창 사용률: Claude · Codex · agy 계정은 CLI가 알려 준 값(CLI 관측 — 마지막 실행 때의 값, agy는 모델 묶음별)을 보입니다. 관측이 없거나 초기화가 지났으면 계정 편집에서 적은 5시간 창 크기로 셈한 어림값입니다."
       actions={<Pick label="기간" isLabelHidden size="sm" options={[{value: '5h', label: '최근 5시간'}, {value: '24h', label: '최근 24시간'}, {value: '7d', label: '최근 7일'}]} value={since} onChange={setSince} />}>
       {data.error && <Banner status="error" title={data.error} />}
       <Table
@@ -260,14 +267,20 @@ export function AccountsPage() {
         <Text>{[u.limits.requests_remaining != null ? `요청 ${u.limits.requests_remaining}/${u.limits.requests_limit ?? '?'}` : '', u.limits.tokens_remaining != null ? `토큰 ${tok(u.limits.tokens_remaining)}/${u.limits.tokens_limit != null ? tok(u.limits.tokens_limit) : '?'}` : ''].filter(Boolean).join(' · ')}</Text>
         <Text type="supporting" color="secondary">{`${u.limits.tokens_reset ? `리셋까지 ${u.limits.tokens_reset} · ` : ''}${fmtClock(u.limits.measured_at)} 기준`}</Text>
       </VStack>
-    ) : <Text color="secondary">{NO_LIMITS[u.runner] ?? NO_LIMITS_CLI}</Text>;
+    ) : hasCliLimits(u.cli_limits) ? (
+      <CliLimitsView limits={u.cli_limits} />
+    ) : u.cli_limits != null ? (
+      <Text color="secondary">한도 관측 전(응답이 오면 보임)</Text>
+    ) : u.runner === 'native' ? (
+      <Text color="secondary">알려 주지 않음</Text>
+    ) : <Text color="secondary">CLI가 남은 양을 알려 주지 않음 — 쓴 양만 앎</Text>;
   const usageColumns: TableColumn<Row>[] = [
     {key: 'name', header: '계정', renderCell: u => <Text weight="semibold">{u.name}</Text>},
     {key: 'today', header: '오늘', renderCell: todayCell},
     {key: 'week', header: '7일', renderCell: u => period(u, u.week, u.cli_runs.week)},
     {key: 'month', header: '30일', renderCell: monthCell},
     {key: 'budget_used', header: '하루 예산', width: pixel(170), renderCell: budgetCell},
-    {key: 'limits', header: '공급자가 알려 준 남은 한도', renderCell: limitsCell},
+    {key: 'limits', header: '알려 준 한도', renderCell: limitsCell},
   ];
 
   const columns: TableColumn<Row>[] = [
@@ -373,7 +386,7 @@ export function AccountsPage() {
                 {usageLine('7일', <Text>{period(u, u.week, u.cli_runs.week)}</Text>)}
                 {usageLine('30일', monthCell(u))}
                 {usageLine('하루 예산', budgetCell(u))}
-                {usageLine('공급자가 알려 준 남은 한도', limitsCell(u))}
+                {usageLine('알려 준 한도', limitsCell(u))}
               </VStack>
             )},
           })}

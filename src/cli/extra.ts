@@ -150,25 +150,29 @@ function accountRunsCmd(db: Db, x: Cli): void {
       else if (a.window_pct != null) console.log(`  5시간 창 약 ${a.window_pct}% (어림값 — 최근 5시간 $${a.window_cost_usd.toFixed(2)} / 창 $${a.usage_window_usd})`);
       else if (a.window_cost_unknown_runs) console.log(`  창의 퍼센트를 셈할 수 없음 — 환산 비용을 알려 주지 않은 실행 ${a.window_cost_unknown_runs}건(최근 5시간, 어림값)`);
       if (seven) console.log(`  ${observedLine('7일 창', seven)}`);
+      for (const g of a.limits?.groups ?? []) {
+        if (g.five_hour) console.log(`  ${observedLine(`${g.label} 5시간 창`, g.five_hour)}`);
+        if (g.seven_day) console.log(`  ${observedLine(`${g.label} 7일 창`, g.seven_day)}`);
+      }
       if (a.tokens) console.log(`  토큰: 새 입력 ${fmtTokens(a.tokens.input)} · 캐시 쓰기 ${fmtTokens(a.tokens.cache_write)} · 캐시 읽기 ${fmtTokens(a.tokens.cache_read)} · 출력 ${fmtTokens(a.tokens.output)}`);
       else if (a.runs) console.log(x.dim('  토큰: 이 기간의 실행이 알려 주지 않음'));
       if (a.top.length) {
         console.log('  가장 많이 쓴 실행:');
         for (const t of a.top) console.log(`    ${t.title} · ${t.steps ? `${t.steps}걸음` : '걸음 -'} · 캐시 읽기 ${t.cache_read != null ? fmtTokens(t.cache_read) : '-'}${x.dim(` (${t.task_id} ${t.run_id})`)}`);
       }
-      if (!five && a.usage_window_usd == null) console.log(x.dim(`  창 크기를 설정하면 퍼센트를 보입니다: iris account set ${a.name} --usage-window-usd <달러>`));
+      if (!five && !a.limits?.groups?.length && a.usage_window_usd == null) console.log(x.dim(`  창 크기를 설정하면 퍼센트를 보입니다: iris account set ${a.name} --usage-window-usd <달러>`));
       console.log();
     }
     console.log(x.dim('걸음: 도구 호출 수. 토큰은 실행기가 알려 준 실행만 더한다(Claude Code · Codex).'));
-    console.log(x.dim('창의 퍼센트: Claude 계정은 CLI가 실행 중에 알려 준 값(CLI 관측 — 마지막 실행 때의 값)을 보인다. 그 밖(관측이 없거나 초기화가 지난 때, Codex · agy)은 사용자가 정한 창 크기로 셈한 어림값이다.'));
+    console.log(x.dim('창의 퍼센트: Claude · Codex · agy 계정은 CLI가 알려 준 값(CLI 관측 — 마지막 실행 때의 값)을 보인다. 그 밖(관측이 없거나 초기화가 지난 때)은 사용자가 정한 창 크기로 셈한 어림값이다.'));
   });
 }
 
-/** 관측 한 창: "5시간 창 6% · 경고 (CLI 관측 · 14:32에 봄 · 19:00에 초기화)". 오늘이 아닌 시각에는 날짜를 붙인다. */
+/** 관측 한 창: "5시간 창 6% · 경고 (CLI 관측 · 14:32에 봄 · 19:00에 초기화)". 오늘이 아닌 시각에는 날짜를 붙인다. 아직 쓰지 않은 창(resets_at null)은 "초기화 미정". */
 function observedLine(label: string, l: Row, nowMs = Date.now()): string {
   const tag = l.status === 'allowed_warning' ? ' · 경고' : l.status === 'rejected' ? ' · 한도' : '';
   const when = (t: number) => (fmtTime(t).slice(0, 10) === fmtTime(nowMs).slice(0, 10) ? fmtTime(t).slice(11, 16) : fmtTime(t).slice(5, 16));
-  return `${label} ${Math.round(l.utilization * 100)}%${tag} (CLI 관측 · ${when(l.observed_at)}에 봄 · ${when(l.resets_at)}에 초기화)`;
+  return `${label} ${Math.round(l.utilization * 100)}%${tag} (CLI 관측 · ${when(l.observed_at)}에 봄 · ${l.resets_at != null ? `${when(l.resets_at)}에 초기화` : '초기화 미정'})`;
 }
 
 const KIND_KO: Record<string, string> = { rule: '규칙', pitfall: '함정', fact: '사실' };

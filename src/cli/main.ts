@@ -213,7 +213,7 @@ ${bold('구성')}
                                            반영 뒤 그것들이 차례로 작업으로 올라간다. 작업마다 끄려면 task add --no-split
   iris project list | set <프로젝트> [...] | rm <프로젝트>
                    상호 검토: [--description "<다른 에이전트에게 보일 한 줄 소개>"] [--reviewer <검토 프로필>] [--auto-review on|off]
-  iris account usage                계정별 사용량(오늘·7일·30일), 하루 예산, 공급자가 알려 준 남은 한도
+  iris account usage                계정별 사용량(오늘·7일·30일), 하루 예산, 알려 준 한도
                    단가·예산(account add/set): [--price-in <$/100만 토큰>] [--price-out <$>] [--daily-tokens <토큰>] [--daily-budget <$>]  (지우려면 none)
                    [--usage-window-usd <$>]   이 계정의 5시간 창을 환산 비용으로 얼마로 볼지. 있으면 iris usage --accounts 에 "창의 약 N%"를 보인다(지우려면 none)
   iris settings [--max-parallel N] [--limit-wait-min N] [--learning auto|propose|off] [--search auto|off] [--searxng-url <주소>|none] [--os-notify off|inbox|all] [--media-url <주소>|none] [--calendar-sync-min N]
@@ -352,21 +352,30 @@ function budgetInput(a: Args): cfg.AccountInput {
 
 const kTok = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 
+/** "알려 준 한도" 칸: native는 공급자 머리글(남은 요청 · 토큰), claude · codex · agy는 CLI 관측 창 사용률(agy는 묶음별), 관측 전이면 "관측 전". */
+function limitsText(r: Row): string {
+  if (r.limits) return [r.limits.requests_remaining != null ? `요청 ${r.limits.requests_remaining}/${r.limits.requests_limit ?? '?'}` : '', r.limits.tokens_remaining != null ? `토큰 ${kTok(r.limits.tokens_remaining)}/${r.limits.tokens_limit != null ? kTok(r.limits.tokens_limit) : '?'}` : '', r.limits.tokens_reset ? `리셋 ${r.limits.tokens_reset}` : ''].filter(Boolean).join(' · ');
+  const cl = r.cli_limits;
+  if (!cl) return dim('알려 주지 않음');
+  const win = (label: string, w: Row | null | undefined) => (w ? `${label} ${Math.round(w.utilization * 100)}%${w.status === 'allowed_warning' ? ' · 경고' : w.status === 'rejected' ? ' · 한도' : ''}` : '');
+  const pair = (f: Row | null | undefined, s: Row | null | undefined) => [win('5시간', f), win('7일', s)].filter(Boolean).join(' · ');
+  const parts = [pair(cl.five_hour, cl.seven_day), ...(cl.groups ?? []).map((g: Row) => { const p = pair(g.five_hour, g.seven_day); return p ? `${g.label} ${p}` : ''; })].filter(Boolean);
+  return parts.length ? parts.join(' / ') : dim('관측 전');
+}
+
 function accountUsageCmd(db: Db, a: Args): void {
   const rows = accountUsage(db);
   out(a, rows, () => {
     const cost = (v: number | null) => (v == null ? '' : ` ($${v.toFixed(2)})`);
     // 구독 계정(claude·codex CLI)은 대화(호출 기록)와 작업 실행(실행 기록)이 따로 쌓인다 — 둘 다 보여 준다.
     const viaCli = (p: Row, runs?: Row) => [`대화 ${p.calls}회 · ${kTok(p.tokens)}`, runs?.n ? `작업 ${runs.n}건${cost(runs.cost)}` : ''].filter(Boolean).join(' + ');
-    table(['계정', '오늘', '7일', '30일', '하루 예산', '공급자가 알려 준 한도', '상태'], rows.map((r) => [
+    table(['계정', '오늘', '7일', '30일', '하루 예산', '알려 준 한도', '상태'], rows.map((r) => [
       r.name,
       r.runner === 'native' ? `${r.today.calls}회 · ${kTok(r.today.tokens)}${cost(r.today.cost)}` : viaCli(r.today, r.cli_runs.today),
       r.runner === 'native' ? `${kTok(r.week.tokens)}${cost(r.week.cost)}` : viaCli(r.week, r.cli_runs.week),
       r.runner === 'native' ? `${kTok(r.month.tokens)}${cost(r.month.cost)}` : viaCli(r.month, r.cli_runs.month),
       r.daily_tokens != null ? `${kTok(r.daily_tokens)} 토큰 · ${r.budget_used}% 씀` : r.daily_budget_usd != null ? `$${r.daily_budget_usd} · ${r.budget_used}% 씀` : dim('없음'),
-      r.limits
-        ? [r.limits.requests_remaining != null ? `요청 ${r.limits.requests_remaining}/${r.limits.requests_limit ?? '?'}` : '', r.limits.tokens_remaining != null ? `토큰 ${kTok(r.limits.tokens_remaining)}/${r.limits.tokens_limit != null ? kTok(r.limits.tokens_limit) : '?'}` : '', r.limits.tokens_reset ? `리셋 ${r.limits.tokens_reset}` : ''].filter(Boolean).join(' · ')
-        : dim('알려 주지 않음'),
+      limitsText(r),
       r.states.length ? r.states.map((s: Row) => c(s.status === 'auth_blocked' ? '31' : '33', `${s.status}${s.release_at ? ` ~${fmtTime(s.release_at).slice(5, 16)}` : ''}`)).join(' ') : c('32', '정상'),
     ]));
     console.log(dim('\n토큰은 입력·출력·캐시를 합친 값입니다. 비용은 계정에 적은 단가로 셈한 추정입니다(--price-in / --price-out, 100만 토큰당 달러).\n하루 예산: iris account set <계정> --daily-tokens 2000000  또는  --daily-budget 5   (지우려면 none)'));

@@ -9,7 +9,7 @@ import { world, fake } from './helpers.ts';
 import { claudeRateLimits } from '../src/engine/tokens.ts';
 import { claudeRunner } from '../src/engine/runners/claude.ts';
 import { createTask } from '../src/core/tasks.ts';
-import { updateAccount } from '../src/core/config.ts';
+import { addAccount, updateAccount } from '../src/core/config.ts';
 import { recordRateLimits, runUsageByAccount } from '../src/core/usage.ts';
 import { createApp } from '../src/server/server.ts';
 
@@ -174,7 +174,7 @@ test('큐 실행: 실행기가 실어 보낸 관측을 엔진이 account_used로
     updateAccount(w.db, 'acc-main', { usage_window_usd: null }, 'test');
     r = iris(w.db.home, 'usage', '--accounts');
     assert.match(r.stdout, /창 크기를 설정하면 퍼센트를 보입니다/);
-    assert.match(r.stdout, /Claude 계정은 CLI가 실행 중에 알려 준 값/);
+    assert.match(r.stdout, /Claude · Codex · agy 계정은 CLI가 알려 준 값/);
   } finally {
     await app.close();
     w.cleanup();
@@ -189,6 +189,69 @@ test('rejected 관측은 "한도"를 붙인다', () => {
     const r = iris(w.db.home, 'usage', '--accounts');
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /5시간 창 100% · 한도 \(CLI 관측/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('agy 묶음: iris usage --accounts가 묶음별 창을 보이고, 쓰지 않은 창(resets_at 0)은 "초기화 미정" — 1970 · 창 크기 안내 없음', () => {
+  const w = world();
+  try {
+    const t = Date.now();
+    const { account } = addAccount(w.db, { name: 'agy-a', runner: 'agy' }, 'test');
+    recordRateLimits(w.db, account.id, [
+      { window: 'gemini:five_hour', utilization: 0, resets_at: 0, status: null, observed_at: t },
+      { window: 'gemini:seven_day', utilization: 0.51, resets_at: t + 3 * 86_400_000, status: null, observed_at: t },
+      { window: 'claude_gpt:seven_day', utilization: 0, resets_at: 0, status: null, observed_at: t },
+    ]);
+    const r = iris(w.db.home, 'usage', '--accounts');
+    assert.equal(r.status, 0, r.stderr);
+    const block = r.stdout.split('agy-a')[1]!.split('\n\n')[0]!;
+    assert.match(block, /Gemini 5시간 창 0% \(CLI 관측 · [\d- ]*\d\d:\d\d에 봄 · 초기화 미정\)/);
+    assert.match(block, /Gemini 7일 창 51% \(CLI 관측 · .*에 초기화\)/);
+    assert.match(block, /Claude · GPT 7일 창 0% \(CLI 관측 · .* · 초기화 미정\)/);
+    assert.doesNotMatch(r.stdout, /1970|01-01/);
+    assert.doesNotMatch(block, /창 크기를 설정하면/);
+    assert.match(r.stdout, /Claude · Codex · agy 계정은 CLI가 알려 준 값/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('iris account usage: "알려 준 한도" 칸에 CLI 관측 사용률 · 관측 전 · 알려 주지 않음', () => {
+  const w = world();
+  try {
+    const t = Date.now();
+    const add = (name: string, runner: string, extra: Record<string, unknown> = {}) => addAccount(w.db, { name, runner, ...extra } as any, 'test').account.id;
+    const cl = add('claude-a', 'claude');
+    const cx = add('codex-a', 'codex');
+    const ag = add('agy-a', 'agy');
+    add('codex-b', 'codex');
+    add('shell-a', 'shell', { command: 'true' });
+    recordRateLimits(w.db, cl, [
+      { window: 'five_hour', utilization: 0.11, resets_at: t + 3_600_000, status: 'allowed', observed_at: t },
+      { window: 'seven_day', utilization: 0.17, resets_at: t + 86_400_000, status: 'allowed_warning', observed_at: t },
+    ]);
+    recordRateLimits(w.db, cx, [
+      { window: 'five_hour', utilization: 0.4, resets_at: t + 3_600_000, status: null, observed_at: t },
+      { window: 'seven_day', utilization: 1, resets_at: t + 86_400_000, status: 'rejected', observed_at: t },
+    ]);
+    recordRateLimits(w.db, ag, [
+      { window: 'gemini:five_hour', utilization: 0, resets_at: 0, status: null, observed_at: t },
+      { window: 'gemini:seven_day', utilization: 0.51, resets_at: t + 86_400_000, status: null, observed_at: t },
+      { window: 'claude_gpt:seven_day', utilization: 0, resets_at: 0, status: null, observed_at: t },
+    ]);
+    const r = iris(w.db.home, 'account', 'usage');
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /알려 준 한도/);
+    assert.doesNotMatch(r.stdout, /공급자가 알려 준 한도/);
+    const line = (name: string) => r.stdout.split('\n').find((l) => l.includes(name)) ?? '';
+    assert.match(line('claude-a'), /5시간 11% · 7일 17% · 경고/);
+    assert.match(line('codex-a'), /5시간 40% · 7일 100% · 한도/);
+    assert.match(line('agy-a'), /Gemini 5시간 0% · 7일 51% \/ Claude · GPT 7일 0%/);
+    assert.match(line('codex-b'), /관측 전/);
+    assert.match(line('shell-a'), /알려 주지 않음/);
+    assert.doesNotMatch(r.stdout, /1970/);
   } finally {
     w.cleanup();
   }

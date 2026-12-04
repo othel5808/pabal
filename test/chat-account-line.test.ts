@@ -96,3 +96,40 @@ test('계정 이름 말고 다른 계정 값은 글에 나오지 않는다', () 
   const all = JSON.stringify(v);
   for (const s of ['someone@example.test', '/tmp/example/claude-a', 'MADE_UP_KEY', 'acc_a']) assert.ok(!all.includes(s), s);
 });
+
+test('Codex 관측(status null): 5시간 창 % · 초기화 시각, 강조 없음, 자세히에 7일 창', () => {
+  const v = accountLineView({ id: 'acc_c', name: 'codex', runner: 'codex', source: 'last_call', last_call_at: NOW, state: null, limits: { kind: 'observed', five_hour: { ...five(0.11), status: null }, seven_day: { ...seven(0.2), status: null } } }, fmt);
+  assert.equal(v.text, `codex · 5시간 창 11% · T${NOW + 2 * H} 초기화`);
+  assert.equal(v.tone, 'normal');
+  assert.equal(v.toneBadge, null);
+  assert.match(v.detail, new RegExp(`7일 창 20% · T${NOW + 3 * D} 초기화`));
+});
+
+test('agy 묶음: active_group의 묶음을 줄에, 없으면 사용률이 높은 묶음. 자세히에 모든 묶음과 "초기화 미정"', () => {
+  const unused = (observed_at: number) => ({ utilization: 0, resets_at: null, status: null, observed_at });
+  const groups = [
+    { id: 'gemini', label: 'Gemini', five_hour: unused(NOW - 1000), seven_day: { utilization: 0.51, resets_at: NOW + 3 * D, status: null, observed_at: NOW - 1000 } },
+    { id: 'claude_gpt', label: 'Claude · GPT', five_hour: null, seven_day: unused(NOW - 500) },
+  ];
+  const agy = (active_group?: string) => ({ id: 'acc_g', name: 'agy-a', runner: 'agy', source: 'last_call', last_call_at: NOW, state: null, limits: { kind: 'observed' as const, five_hour: null, seven_day: null, groups, ...(active_group ? { active_group } : {}) } });
+  const cg = accountLineView(agy('claude_gpt'), fmt);
+  assert.equal(cg.text, 'agy-a · Claude · GPT 7일 창 0%');
+  assert.equal(cg.tone, 'normal');
+  assert.match(cg.detail, /Gemini 5시간 창 0% · 초기화 미정/);
+  assert.match(cg.detail, new RegExp(`Gemini 7일 창 51% · T${NOW + 3 * D} 초기화`));
+  assert.match(cg.detail, /Claude · GPT 7일 창 0% · 초기화 미정/);
+  assert.match(cg.detail, new RegExp(`CLI 관측 · T${NOW - 500}에 봄\\(마지막 응답 때의 값\\)`));
+  const all = JSON.stringify(cg);
+  assert.ok(!all.includes('1970') && !all.includes('Tnull') && !all.includes('T0'), all);
+  assert.equal(accountLineView(agy('gemini'), fmt).text, 'agy-a · Gemini 5시간 창 0%');
+  assert.equal(accountLineView(agy(), fmt).text, 'agy-a · Gemini 5시간 창 0%', '모델을 모르면 사용률이 높은 묶음');
+});
+
+test('agy 묶음: 줄에 없는 같은 묶음의 7일 창이 한도면 오류 배지', () => {
+  const v = accountLineView({ id: 'acc_g', name: 'agy-a', runner: 'agy', source: 'last_call', last_call_at: NOW, state: null, limits: { kind: 'observed', five_hour: null, seven_day: null, active_group: 'gemini', groups: [
+    { id: 'gemini', label: 'Gemini', five_hour: five(0.2), seven_day: seven(1, 'rejected') },
+  ] } }, fmt);
+  assert.equal(v.text, `agy-a · Gemini 5시간 창 20% · T${NOW + 2 * H} 초기화`);
+  assert.equal(v.tone, 'error');
+  assert.deepEqual(v.toneBadge, { label: '7일 창 한도', variant: 'error' });
+});
