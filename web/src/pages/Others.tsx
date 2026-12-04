@@ -23,6 +23,9 @@ import {Block, COST_NOTE, FormDialog, Mono, Page, SCOPE, Time, fmtClock, fmtToke
 const LESSON_KIND: Record<string, string> = {rule: '규칙', pitfall: '함정', fact: '사실'};
 const VERDICT_KO: Record<string, string> = {helped: '도움 됨', hurt: '해로움', no_effect: '효과 없음', confounded: '판단 불가'};
 
+/** 되풀이는 됐으나 아직 가드 후보가 아닌 교훈의 표시(API 행의 guard_waiting · guard_spread · guard_need). */
+const guardWaitingLabel = (l: Row): string => `가드 후보 아님 — ${l.guard_spread}/${l.guard_need}개 작업`;
+
 function LessonDetail({lesson, onClose}: {lesson: Row; onClose: () => void}) {
   const h = useData<Row>(`/api/lessons/${lesson.id}`);
   return (
@@ -34,6 +37,7 @@ function LessonDetail({lesson, onClose}: {lesson: Row; onClose: () => void}) {
         <MetadataListItem label="기대 효과">{lesson.expected || '-'}</MetadataListItem>
         <MetadataListItem label="출처">{lesson.source}</MetadataListItem>
         <MetadataListItem label="적용·판정">{`적용 ${lesson.applied}번 — 도움 ${lesson.helped} · 해로움 ${lesson.hurt} · 효과 없음 ${lesson.no_effect} · 되풀이 ${lesson.recurred}`}</MetadataListItem>
+        {lesson.guard_waiting && <MetadataListItem label="가드 후보">{`${guardWaitingLabel(lesson)} — 되풀이는 됐으나 걸친 작업 · 대화가 설정(guard_min_tasks)보다 적어 확인함에 올리지 않았습니다`}</MetadataListItem>}
       </MetadataList>
       <Block title="판정 기록" hint="교훈이 들어간 실행이 끝난 뒤, 검증·검토 결과와 회고로 남긴 판정입니다.">
         <VStack gap={1}>
@@ -92,6 +96,7 @@ export function LessonsPage() {
         {l.helped > 0 && <Badge variant="success" label={`도움 ${l.helped}`} />}
         {l.hurt > 0 && <Badge variant="error" label={`해로움 ${l.hurt}`} />}
         {l.no_effect > 0 && <Badge variant="warning" label={`효과 없음 ${l.no_effect}`} />}
+        {l.guard_waiting && <Badge variant="neutral" label={guardWaitingLabel(l)} />}
         {!l.helped && !l.hurt && !l.no_effect && <Text type="supporting" color="secondary">아직 없음</Text>}
       </HStack>
     )},

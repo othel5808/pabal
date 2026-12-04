@@ -174,6 +174,9 @@ function observedLine(label: string, l: Row, nowMs = Date.now()): string {
 const KIND_KO: Record<string, string> = { rule: '규칙', pitfall: '함정', fact: '사실' };
 const STATUS_KO: Record<string, string> = { active: '적용 중', proposed: '승인 대기', retired: '꺼짐' };
 
+/** 되풀이는 됐으나 아직 가드 후보가 아닌 교훈의 표시. */
+const guardWaitingLabel = (l: Row): string => `가드 후보 아님 — ${l.guard_spread}/${l.guard_need}개 작업`;
+
 export function lessonCmd(db: Db, x: Cli): void {
   const [sub, ref] = x.a._.slice(1);
   if (!sub || sub === 'list') {
@@ -181,9 +184,10 @@ export function lessonCmd(db: Db, x: Cli): void {
     return x.out(rows, () => {
       x.table(['ID', '상태', '종류', '범위', '적용', '도움(약)/해로움/무효', '내용', '근거'], rows.map((l) => [
         l.id, l.status === 'active' ? STATUS_KO.active! : x.c('33', STATUS_KO[l.status] ?? l.status), KIND_KO[l.kind] ?? l.kind, [l.project_name, l.profile_name].filter(Boolean).join('×') || '공통', String(l.applied),
-        `${l.helped}${l.maybe_helped ? `(+${l.maybe_helped})` : ''}/${l.hurt ? x.c('31', String(l.hurt)) : 0}/${l.no_effect}`, x.clip(l.text, 50), l.evidence ? x.clip(l.evidence, 28) : x.c('33', '근거 없음'),
+        `${l.helped}${l.maybe_helped ? `(+${l.maybe_helped})` : ''}/${l.hurt ? x.c('31', String(l.hurt)) : 0}/${l.no_effect}`, `${l.guard_waiting ? x.c('33', `[${guardWaitingLabel(l)}] `) : ''}${x.clip(l.text, 50)}`, l.evidence ? x.clip(l.evidence, 28) : x.c('33', '근거 없음'),
       ]));
       console.log(x.dim('\n적용: 대화 세션과 큐 작업의 실행에 실린 횟수. 도움(약): 실린 작업이 리뷰 1회차에 같은 지적 없이 통과한 횟수(약한 신호, 도움 됨으로 세지 않음).'));
+      if (rows.some((l) => l.guard_waiting)) console.log(x.dim('가드 후보 아님: 되풀이는 됐으나 걸친 작업 · 대화가 설정(guard_min_tasks)보다 적어 확인함에 올리지 않음.'));
       console.log(x.dim('자세히: iris lesson show <id>   승인: iris lesson approve <id>   끄기: iris lesson retire <id>   취소된 작업의 교훈 정리: iris lesson cleanup   꺼진 것까지: --all'));
     });
   }
@@ -213,6 +217,7 @@ export function lessonCmd(db: Db, x: Cli): void {
       console.log(`적용 조건: ${l.cue || '-'}\n근거: ${l.evidence || x.c('33', '근거 없음')}\n기대 효과: ${l.expected || '-'}\n출처: ${l.source}`);
       const taskUses = h.uses.filter((u: Row) => u.task_id && !u.session_id).length;
       console.log(`적용 ${l.applied}번${taskUses ? ` (최근 50건 중 큐 작업 실행 ${taskUses}건)` : ''} — 도움 ${l.helped} · 도움 됐을 수 있음 ${l.maybe_helped ?? 0} · 해로움 ${l.hurt} · 효과 없음 ${l.no_effect} · 되풀이 ${l.recurred}`);
+      if (l.guard_waiting) console.log(x.c('33', `${guardWaitingLabel(l)} (되풀이 ${l.recurred}번이지만 걸친 작업 · 대화가 설정 guard_min_tasks보다 적어 확인함에 올리지 않음)`));
       if (h.origins.length) console.log(`나온 작업: ${h.origins.map((o: Row) => `${o.task_id}${o.finding_id ? `(${o.finding_id})` : ''}${o.task_status === 'cancelled' ? ' 취소됨' : ''}`).join(', ')}`);
       for (const u of h.uses) {
         const where = u.session_id ? `대화 ${u.session_title ?? u.session_id}` : `작업 ${u.task_id}${u.task_title ? ` ${x.clip(u.task_title, 30)}` : ''} · 실행 ${u.run_id ?? '-'}`;

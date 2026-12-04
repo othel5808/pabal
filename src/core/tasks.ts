@@ -10,6 +10,7 @@ import { checkRepoPath } from '../engine/rules.ts';
 import { reviewDecisionsInfo, noteAuthor, operatorChunk, DECISION_HEAD, OPERATOR_HEAD } from './decisions.ts';
 import { flakyStats } from './flaky.ts';
 import { longRunNote } from './usage.ts';
+import { getSettings } from './settings.ts';
 
 export const STATUSES = ['queued', 'running', 'waiting', 'needs_user', 'done', 'cancelled'] as const;
 export type TaskStatus = (typeof STATUSES)[number];
@@ -732,11 +733,36 @@ export function addLesson(db: Db, l: LessonInput, actor: string): Row | null {
   return db.get('SELECT * FROM lessons WHERE id = ?', id)!;
 }
 
+/** 교훈이 실렸는데도 같은 실패가 이 수만큼 되풀이되면 가드 후보가 된다(걸친 작업 · 대화 수도 guard_min_tasks에 닿아야 올린다 — learning.ts의 recur). */
+export const RECUR_LIMIT = 2;
+
+/**
+ * 교훈의 실패가 걸친 곳의 수. 작업: "효과 없음" 쓰임의 작업과 교훈이 나온 작업(lesson_origins)을 합친 서로 다른 작업 수.
+ * 대화: 작업에 묶이지 않은 "효과 없음" 쓰임의 서로 다른 대화 하나하나.
+ */
+export function guardSpread(db: Db, lessonId: string): number {
+  return db.get<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM (
+       SELECT 't:' || task_id FROM lesson_uses WHERE lesson_id = ? AND verdict = 'no_effect' AND task_id IS NOT NULL
+       UNION SELECT 't:' || task_id FROM lesson_origins WHERE lesson_id = ? AND task_id IS NOT NULL
+       UNION SELECT 's:' || session_id FROM lesson_uses WHERE lesson_id = ? AND verdict = 'no_effect' AND task_id IS NULL AND session_id IS NOT NULL)`,
+    lessonId, lessonId, lessonId,
+  )!.n;
+}
+
+/**
+ * 교훈 목록. 행마다 걸친 작업 · 대화 수(guard_spread), 가드 후보로 올리는 데 필요한 수(guard_need, 설정 guard_min_tasks),
+ * "되풀이는 됐으나 아직 가드 후보가 아님"(guard_waiting — 되풀이 RECUR_LIMIT 이상 · 센 수가 모자람 · 꺼지지 않음)을 싣는다.
+ */
 export function listLessons(db: Db): Row[] {
+  const need = getSettings(db).guard_min_tasks;
   return db.all(
     `SELECT l.*, pr.name AS profile_name, p.name AS project_name FROM lessons l
      LEFT JOIN profiles pr ON pr.id = l.profile_id LEFT JOIN projects p ON p.id = l.project_id ORDER BY l.created_at DESC`,
-  );
+  ).map((l) => {
+    const spread = guardSpread(db, l.id);
+    return { ...l, guard_spread: spread, guard_need: need, guard_waiting: l.status !== 'retired' && l.recurred >= RECUR_LIMIT && spread < need };
+  });
 }
 
 export function setLessonStatus(db: Db, id: string, status: 'active' | 'proposed' | 'retired', actor: string, reason = ''): void {

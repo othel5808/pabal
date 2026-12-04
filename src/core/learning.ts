@@ -8,7 +8,10 @@
 import type { Db, Row } from './db.ts';
 import { now, parseJson } from './util.ts';
 import { emit } from './events.ts';
-import { addInbox, addLesson, reviveCancelledLesson, GUARD_NOTE, GUARD_TASK_NOTE, type LessonInput } from './tasks.ts';
+import { addInbox, addLesson, reviveCancelledLesson, guardSpread, RECUR_LIMIT, GUARD_NOTE, GUARD_TASK_NOTE, type LessonInput } from './tasks.ts';
+import { getSettings } from './settings.ts';
+
+export { guardSpread };
 
 /** maybe_helped는 하네스가 큐 작업에서만 남기는 약한 신호다(교훈이 실렸고 리뷰 1회차에 같은 지적 없이 통과). helped로 세지 않는다. */
 export type Verdict = 'helped' | 'hurt' | 'no_effect' | 'confounded' | 'maybe_helped';
@@ -19,7 +22,6 @@ export const VERDICT_LABEL: Record<Verdict, string> = { helped: '도움 됨', hu
 /** 시스템 프롬프트에 넣는 교훈의 글자 수 상한. 넘치는 것은 요청과 관련 있을 때만 그때그때 붙인다. */
 export const LESSON_BUDGET = 6000;
 const HURT_LIMIT = 2;
-const RECUR_LIMIT = 2;
 
 // ───────────────────────── 비슷한 글 찾기 ─────────────────────────
 
@@ -178,29 +180,40 @@ function recur(db: Db, applied: Row[], probe: string, failure: string, actor: st
     judgeUse(db, l.use_id, 'no_effect', `교훈이 적용됐는데 같은 실패가 다시 나옴: ${failure.slice(0, 200)}`, actor);
     const recurred = l.recurred + 1;
     db.run('UPDATE lessons SET recurred = ? WHERE id = ?', recurred, l.id);
-    if (recurred >= RECUR_LIMIT) {
-      const project = l.project_id ? db.get('SELECT verify FROM projects WHERE id = ?', l.project_id) : null;
-      const verify = parseJson<string[]>(project?.verify ?? null, []);
-      const verifyLine = !l.project_id
-        ? '이 교훈은 특정 프로젝트에 속하지 않아 검증 명령으로 올리거나 작업으로 올릴 수 없습니다(교훈 끄기 · 그대로 둠만 됩니다).'
-        : `지금 이 프로젝트의 검증 명령: ${verify.length ? verify.map((c) => `\`${c}\``).join(', ') : '(없음)'}`;
-      addInbox(db, {
-        kind: 'lesson_guard', project_id: l.project_id, title: `문구로 안 막히는 실패 — 가드 후보: ${l.text.slice(0, 50)}`, dedupe_key: `lesson_guard:${l.id}`,
-        payload: { lesson_id: l.id, failure: failure.slice(0, 600) },
-        body: [
-          `가드로 올리자는 제안입니다 — 글(교훈)로 일러도 같은 실수가 되풀이되니, 시스템이 명령으로 직접 검사하게 바꾸자는 뜻입니다. 그 명령은 사용자가 정해야 하며 Iris가 만들어 주지 않습니다.`,
-          `이 교훈은 프롬프트에 들어가 있었는데도 같은 실패가 ${recurred}번 되풀이됐습니다.\n\n교훈: ${l.text}\n마지막 실패: ${failure.slice(0, 600)}`,
-          verifyLine,
-          '고를 수 있는 길:\n- 그 실패를 잡아내는 명령이 이미 있으면(예: `npm run lint`) "가드로 올리기"를 고르고 메모에 그 명령을 적습니다. 검증 명령에 더해져 작업마다 프로젝트 폴더에서 돌고, 실패하면 작업이 통과하지 못합니다.\n- 그런 명령이 아직 없으면 "가드 만들기를 작업으로 올리기"를 고릅니다. 그 실패를 잡는 테스트를 만들어 기존 검증 명령으로 돌게 하는 작업이 큐에 올라갑니다.',
-        ].join('\n\n'),
-        options: [
-          { id: 'guard', label: '가드로 올리기', effect: '메모에 적은 명령을 프로젝트 검증 명령에 추가합니다. 그 뒤로는 시스템이 직접 돌려 확인합니다. Iris가 명령을 만들어 주지는 않으므로, 그 실패를 잡는 명령이 이미 있어야 합니다.', note: GUARD_NOTE, note_required: true },
-          { id: 'guard_task', label: '가드 만들기를 작업으로 올리기', effect: '이 실패를 잡아내는 테스트(검사)를 만들어 기존 검증 명령으로 돌게 하라는 작업을 이 프로젝트 큐에 올립니다. 검증 명령 목록은 그대로입니다.', note: GUARD_TASK_NOTE },
-          { id: 'keep', label: '그대로 둠', effect: '교훈만 유지합니다.' },
-          { id: 'retire', label: '교훈 끄기', effect: '효과가 없는 이 교훈을 프롬프트에서 뺍니다.' },
-        ],
-      }, actor);
+    if (recurred < RECUR_LIMIT) continue;
+    // 이번 실패의 판정(judgeUse)이 위에서 먼저 돌았으므로 이번 작업 · 대화는 이미 세어져 있다.
+    const spread = guardSpread(db, l.id);
+    const need = getSettings(db).guard_min_tasks;
+    if (spread < need) {
+      const use = db.get('SELECT task_id, session_id FROM lesson_uses WHERE id = ?', l.use_id);
+      emit(db, {
+        type: 'lesson.guard_waiting', actor, task_id: use?.task_id ?? null, project_id: l.project_id,
+        message: `가드 후보 아님 — ${spread}/${need}개 작업 · 대화에서 되풀이(되풀이 ${recurred}번): ${l.text.slice(0, 60)}`,
+        data: { lesson_id: l.id, recurred, spread, need, session_id: use?.session_id ?? null },
+      });
+      continue;
     }
+    const project = l.project_id ? db.get('SELECT verify FROM projects WHERE id = ?', l.project_id) : null;
+    const verify = parseJson<string[]>(project?.verify ?? null, []);
+    const verifyLine = !l.project_id
+      ? '이 교훈은 특정 프로젝트에 속하지 않아 검증 명령으로 올리거나 작업으로 올릴 수 없습니다(교훈 끄기 · 그대로 둠만 됩니다).'
+      : `지금 이 프로젝트의 검증 명령: ${verify.length ? verify.map((c) => `\`${c}\``).join(', ') : '(없음)'}`;
+    addInbox(db, {
+      kind: 'lesson_guard', project_id: l.project_id, title: `문구로 안 막히는 실패 — 가드 후보: ${l.text.slice(0, 50)}`, dedupe_key: `lesson_guard:${l.id}`,
+      payload: { lesson_id: l.id, failure: failure.slice(0, 600) },
+      body: [
+        `가드로 올리자는 제안입니다 — 글(교훈)로 일러도 같은 실수가 되풀이되니, 시스템이 명령으로 직접 검사하게 바꾸자는 뜻입니다. 그 명령은 사용자가 정해야 하며 Iris가 만들어 주지 않습니다.`,
+        `이 교훈은 프롬프트에 들어가 있었는데도 같은 실패가 ${recurred}번 되풀이됐습니다.\n${spread}개 작업 · 대화에서 되풀이됨.\n\n교훈: ${l.text}\n마지막 실패: ${failure.slice(0, 600)}`,
+        verifyLine,
+        '고를 수 있는 길:\n- 그 실패를 잡아내는 명령이 이미 있으면(예: `npm run lint`) "가드로 올리기"를 고르고 메모에 그 명령을 적습니다. 검증 명령에 더해져 작업마다 프로젝트 폴더에서 돌고, 실패하면 작업이 통과하지 못합니다.\n- 그런 명령이 아직 없으면 "가드 만들기를 작업으로 올리기"를 고릅니다. 그 실패를 잡는 테스트를 만들어 기존 검증 명령으로 돌게 하는 작업이 큐에 올라갑니다.',
+      ].join('\n\n'),
+      options: [
+        { id: 'guard', label: '가드로 올리기', effect: '메모에 적은 명령을 프로젝트 검증 명령에 추가합니다. 그 뒤로는 시스템이 직접 돌려 확인합니다. Iris가 명령을 만들어 주지는 않으므로, 그 실패를 잡는 명령이 이미 있어야 합니다.', note: GUARD_NOTE, note_required: true },
+        { id: 'guard_task', label: '가드 만들기를 작업으로 올리기', effect: '이 실패를 잡아내는 테스트(검사)를 만들어 기존 검증 명령으로 돌게 하라는 작업을 이 프로젝트 큐에 올립니다. 검증 명령 목록은 그대로입니다.', note: GUARD_TASK_NOTE },
+        { id: 'keep', label: '그대로 둠', effect: '교훈만 유지합니다.' },
+        { id: 'retire', label: '교훈 끄기', effect: '효과가 없는 이 교훈을 프롬프트에서 뺍니다.' },
+      ],
+    }, actor);
   }
   return hits;
 }
