@@ -13,7 +13,15 @@ export interface Draft {
   mode: string | null;
   /** 고른 모델. null = 프로필 기본(본문에서 뺀다). 프로필을 바꾸면 null로 돌아간다. */
   model: string | null;
+  /**
+   * model을 고를 때의 profile(없으면 null). 화면의 프로필 선택기는 profile만 바꾸므로, 지금 profile과 다르면
+   * 고른 모델을 없는 것으로 본다(draftModel) — 앞 프로필에서 고른 모델이 다른 실행기로 넘어가지 않게.
+   */
+  modelFor?: string | null;
 }
+
+/** 초안이 실제로 쓸 고른 모델. 고른 뒤 프로필이 바뀌었으면 null(프로필 기본). */
+export const draftModel = (d: Draft): string | null => (d.model !== null && (d.modelFor ?? null) === d.profile ? d.model : null);
 
 /** GET /api/sessions/defaults?project= 의 응답(초안의 지금 프로젝트로 읽은 것). */
 export interface DraftDefaults {
@@ -75,13 +83,13 @@ export function draftView(d: Draft, ctx: DraftContext): DraftView {
     profileLabel: profile ? profileLabel(profile) : d.profile ? d.profile : ready ? '프로필 없음' : LOADING_TEXT,
     // 승인 방식을 고르지 않았으면 고른 프로필(없으면 기본 프로필)의 것 — 서버도 본문에 없으면 그 프로필 것을 쓴다.
     mode: d.mode ?? (chosen ? String(chosen.permission_mode ?? 'ask') : ready ? (ctx.defaults.permission_mode ?? 'ask') : ''),
-    model: d.model ?? (profile ? profile.model || '기본 모델' : d.profile || !ready ? LOADING_TEXT : '기본 모델'),
+    model: draftModel(d) ?? (profile ? profile.model || '기본 모델' : d.profile || !ready ? LOADING_TEXT : '기본 모델'),
   };
 }
 
 /** 첫 메시지 때 보낼 POST /api/sessions 본문. 고르지 않은 칸은 넣지 않는다. */
 export function createBody(d: Draft): {project?: string; profile?: string; permission_mode?: string; model?: string} {
-  return {...(d.project ? {project: d.project} : {}), ...(d.profile ? {profile: d.profile} : {}), ...(d.mode ? {permission_mode: d.mode} : {}), ...(d.model ? {model: d.model} : {})};
+  return {...(d.project ? {project: d.project} : {}), ...(d.profile ? {profile: d.profile} : {}), ...(d.mode ? {permission_mode: d.mode} : {}), ...(draftModel(d) ? {model: draftModel(d)!} : {})};
 }
 
 export type CreateBody = ReturnType<typeof createBody>;
@@ -187,9 +195,9 @@ export function draftInput(text: string, d: Draft, ctx: DraftContext, hasFiles =
       return {kind: 'info', message: `명령: ${COMMAND_HELP.filter(([k]) => !k.startsWith('/continue')).map(([k, v]) => `${k} — ${v}`).join(' · ')} · 글이 /로 시작하면 //로 쓰세요`};
     case 'model': {
       const profile = (d.profile ? ctx.profiles.find(p => p.id === d.profile) : v.ready ? ctx.defaults.profile : null) ?? null;
-      if (cmd.value === null) return {kind: 'info', message: modelInfoText(v.model, d.model ? 'session' : 'profile', profile?.runner, ctx.profiles)};
+      if (cmd.value === null) return {kind: 'info', message: modelInfoText(v.model, draftModel(d) ? 'session' : 'profile', profile?.runner, ctx.profiles)};
       if (cmd.value === PROFILE_MODEL) return {kind: 'draft', draft: {...d, model: null}, message: modelResultText(null, profile ? profile.model : null)};
-      return {kind: 'draft', draft: {...d, model: cmd.value}, message: modelResultText(cmd.value, cmd.value)};
+      return {kind: 'draft', draft: {...d, model: cmd.value, modelFor: d.profile}, message: modelResultText(cmd.value, cmd.value)};
     }
     case 'unknown':
     case 'error':

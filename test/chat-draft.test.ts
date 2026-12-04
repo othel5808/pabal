@@ -187,6 +187,23 @@ test('초안 /model: 들고 있는 값만 바꾸고, /profile이면 버리고, �
   assert.match((draftInput('/help', newDraft(), ctx) as { message: string }).message, /\/model <이름 \| ->/);
 });
 
+test('초안 /model 뒤 설정 줄 선택기로 프로필만 바꿔도(화면은 {...draft, profile}) 고른 모델이 새 프로필로 넘어가지 않는다', () => {
+  // 화면(pages/Chat.tsx)의 프로필 선택기는 model을 건드리지 않고 profile만 바꾼다 — 그대로 흉내 낸다.
+  const chosen = (draftInput('/model gpt-y', newDraft(), ctx) as { draft: ReturnType<typeof newDraft> }).draft;
+  const picked = { ...chosen, profile: 'pf_c' };
+  assert.deepEqual(createBody(picked), { profile: 'pf_c' }, '앞 프로필에서 고른 모델은 본문에 실리지 않는다');
+  assert.equal(draftView(picked, ctx).model, '기본 모델');
+  assert.match((draftInput('/model', picked, ctx) as { message: string }).message, /^모델: 기본 모델 \(프로필 기본\)/);
+  // 프로필을 고른 뒤 고른 모델은 그대로 실린다. 같은 프로필로 다시 골라도 그대로다.
+  const again = (draftInput('/model gpt-z', picked, ctx) as { draft: ReturnType<typeof newDraft> }).draft;
+  assert.deepEqual(createBody(again), { profile: 'pf_c', model: 'gpt-z' });
+  assert.deepEqual(createBody({ ...again, profile: 'pf_c' }), { profile: 'pf_c', model: 'gpt-z' });
+  assert.deepEqual(createBody({ ...again, profile: 'pf_n' }), { profile: 'pf_n' });
+  // 다시 쓰기 판단도 실제로 보낼 본문으로 견준다.
+  const created = { id: 's_1', body: createBody(chosen) };
+  assert.deepEqual(retryTarget(created, picked), { kind: 'create' });
+});
+
 test('초안 화면은 대화를 지우는 요청을 보내지 않는다', () => {
   const src = readFileSync(new URL('../web/src/pages/Chat.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /api\(\s*'DELETE'\s*,\s*`\/api\/sessions/);
