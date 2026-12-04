@@ -39,6 +39,18 @@ const runnerText = (runner: string): string => (runner === 'native' ? 'native' :
 export const projectLabel = (p: ProjectRef | null | undefined): string => p?.name ?? '기본 작업 공간';
 export const profileLabel = (p: ProfileRef | null | undefined, model?: string | null): string => (p ? `${p.name} · ${runnerText(p.runner)} · ${model ?? p.model ?? '기본 모델'}` : '프로필 없음');
 
+/** 대화 머리줄 둘째 줄(GET /api/sessions/:id 응답에서). 모델이 비면(프로필 · 실행기 기본) "기본 모델" — 설정 줄(profileLabel)과 같은 말. */
+export interface SessionHead {
+  profile?: {name: string} | null;
+  model?: string | null;
+  project?: {name: string} | null;
+  cwd: string;
+  input_tokens: number;
+  output_tokens: number;
+}
+export const sessionHeadText = (d: SessionHead): string =>
+  `${d.profile?.name} · ${d.model || '기본 모델'} · ${d.project?.name ?? '기본 작업 공간'} · ${d.cwd} · 토큰 ${d.input_tokens.toLocaleString()}/${d.output_tokens.toLocaleString()}`;
+
 /** pick: 지금 고를 수 있음 · continue: 첫 메시지 뒤라 "이어 가기" · "새 대화"만 · blocked: 서버가 막음(이유를 보임). */
 export type FieldState = 'pick' | 'continue' | 'blocked';
 export interface FieldView {

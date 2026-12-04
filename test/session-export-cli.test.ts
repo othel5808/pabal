@@ -76,3 +76,18 @@ test('iris session rm: 실행 중이면 거절, 끝났으면 지우고 함께 �
     w.cleanup();
   }
 });
+
+test('iris session show: 모델이 빈 프로필의 대화는 둘째 줄에 "null" 대신 "기본 모델"', () => {
+  const w = world({ verify: [] });
+  try {
+    const p = addProfile(w.db, { name: 'nomodel', runner: 'claude' }, 't');
+    const s = createSession(w.db, { profile: p.id, title: '모델 없음' }, 'user:test');
+    const r = iris(w.db.home, 'session', 'show', s.id);
+    assert.equal(r.status, 0, r.stderr);
+    const line = r.stdout.split('\n')[1] ?? '';
+    assert.match(line, /^nomodel · 기본 모델 · 승인 /);
+    assert.doesNotMatch(line, /null/);
+  } finally {
+    w.cleanup();
+  }
+});

@@ -1,7 +1,7 @@
 // 웹 대화 화면의 설정 줄과 입력칸 /명령(docs/chat-settings-plan.md 5.5). 화면 없이 순수 모듈만 시험한다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ADD_PROJECT, NO_PROJECT, PROCESS_NOTE, handoverView, inputAction, profileOptions, projectOptions, resultText, settingsView, stripCarry, type SettingsState } from '../web/src/chatSettings.ts';
+import { ADD_PROJECT, NO_PROJECT, PROCESS_NOTE, handoverView, inputAction, profileOptions, projectOptions, resultText, sessionHeadText, settingsView, stripCarry, type SettingsState } from '../web/src/chatSettings.ts';
 
 const projects = [
   { id: 'prj_a', name: '가게', path: '/tmp/example/shop' },
@@ -175,4 +175,15 @@ test('"이어 온 내용" 줄: 어느 대화에서 왔는지와 발췌; 첫 요�
   assert.equal(stripCarry(real, null, true), real);
   assert.equal(stripCarry(real, own, false), real);
   assert.equal(stripCarry(real, { from_session: 's_other' }, true), real);
+});
+
+test('대화 머리줄: 모델이 비면 "null" 대신 "기본 모델", 있으면 그 이름이 같은 자리에', () => {
+  const d = { profile: { name: '알-코덱스' }, model: null, project: null, cwd: '/tmp/example/home/workspace', input_tokens: 1200, output_tokens: 34 };
+  const t = sessionHeadText(d);
+  assert.doesNotMatch(t, /null/);
+  assert.ok(t.includes(' · 기본 모델 · '), t);
+  assert.equal(t, `알-코덱스 · 기본 모델 · 기본 작업 공간 · /tmp/example/home/workspace · 토큰 ${(1200).toLocaleString()}/34`);
+  assert.ok(sessionHeadText({ ...d, model: '' }).includes(' · 기본 모델 · '));
+  const m = sessionHeadText({ ...d, model: 'model-x', project: { name: '가게' } });
+  assert.equal(m, `알-코덱스 · model-x · 가게 · /tmp/example/home/workspace · 토큰 ${(1200).toLocaleString()}/34`);
 });

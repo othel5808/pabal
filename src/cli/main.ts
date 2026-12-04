@@ -894,7 +894,7 @@ function sessionCmd(db: Db, a: Args): void {
     const d = sessionDetail(db, ref);
     return out(a, d, () => {
       console.log(`${bold(d.title)}  ${dim(d.id)}  ${SS[d.status] ?? d.status}${d.status_reason ? dim(` (${d.status_reason})`) : ''}`);
-      console.log(dim(`${d.profile?.name} · ${d.model} · 승인 ${d.permission_mode}${d.state?.next_mode ? ` (다음 턴부터 ${d.state.next_mode.mode})` : ''} · ${d.cwd} · 토큰 ${d.input_tokens}/${d.output_tokens}`));
+      console.log(dim(`${d.profile?.name} · ${d.model || '기본 모델'} · 승인 ${d.permission_mode}${d.state?.next_mode ? ` (다음 턴부터 ${d.state.next_mode.mode})` : ''} · ${d.cwd} · 토큰 ${d.input_tokens}/${d.output_tokens}`));
       for (const m of d.messages) {
         // 설정 기록은 사람의 말이 아니다 — 흐린 한 줄로.
         if (m.kind === 'setting') {

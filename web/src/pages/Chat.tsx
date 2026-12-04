@@ -36,7 +36,7 @@ import {settingLine} from '../settingLine';
 import {PROCESS_NOTE} from '../chatSettings';
 import {NO_PROFILE_TEXT, createBody, createFailure, draftInput, draftView, newDraft, retryTarget, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
 import {RELAY_HEADS, splitUserText} from '../../../src/core/transcript-export.ts';
-import {ADD_PROJECT, NO_PROJECT, handoverView, inputAction, profileOptions, projectOptions, resultText, settingsView, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SettingsState} from '../chatSettings';
+import {ADD_PROJECT, NO_PROJECT, handoverView, inputAction, profileOptions, projectOptions, resultText, sessionHeadText, settingsView, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SessionHead, type SettingsState} from '../chatSettings';
 
 export const MODES: Record<string, {label: string; description: string}> = {
   plan: {label: '계획', description: '읽기만 한다. 바꾸려는 내용을 계획으로 설명한다.'},
@@ -774,7 +774,7 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
                   {d.title}
                 </Heading>
                 <Text type="supporting" color="secondary" maxLines={1}>
-                  {`${d.profile?.name} · ${d.model} · ${d.project?.name ?? '기본 작업 공간'} · ${d.cwd} · 토큰 ${d.input_tokens.toLocaleString()}/${d.output_tokens.toLocaleString()}`}
+                  {sessionHeadText(d as SessionHead)}
                 </Text>
               </VStack>
             </StackItem>
