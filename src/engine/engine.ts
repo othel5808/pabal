@@ -41,7 +41,7 @@ import { RUN_MARK, sweepMarks, sweepMarksSync, leftoverMessage } from './leftove
 import { addJournal, hasSignal, judgeTaskEnd, learnFromReview, noteRecurrence, recordTaskUses, type Signals } from '../core/learning.ts';
 import { getSession } from '../core/sessions.ts';
 import { parseTestFailures, isTimeoutFailure, failureHeadline, recordFlaky, FLAKY_NAMES_MAX, type TestFailure } from '../core/flaky.ts';
-import { userDecisions, decisionsSection, operatorDecisions, operatorSection } from '../core/decisions.ts';
+import { userDecisions, decisionsSection, agentNoteDecisions, agentNoteSection } from '../core/decisions.ts';
 
 export interface EngineOptions {
   tickMs?: number;
@@ -942,10 +942,10 @@ export class Engine {
     const rules = this.rulesFor(t, project, 'review');
     // 사용자가 이 작업에 대해 정한 것(사용자가 쓴 추가 지시 · 확인함 메모만). 검토자가 결정과 어긋나는 지적을 되풀이하지 않게 싣는다.
     const userSec = decisionsSection(userDecisions(this.db, t.id));
-    // 운영자(AI)가 적은 코멘트 · 확인함 메모는 사용자 결정이 아니다 — 따로 "운영자 의견" 절로 싣는다.
-    const opSec = operatorSection(operatorDecisions(this.db, t.id));
+    // 에이전트(사용자를 대신해 CLI로 Iris를 부리는 AI)가 적은 코멘트 · 확인함 메모는 사용자 결정이 아니다 — 따로 "에이전트 의견" 절로 싣는다.
+    const agentNoteSec = agentNoteSection(agentNoteDecisions(this.db, t.id));
     const prompt = buildReviewPrompt({
-      task: t, project, reviewer, round, open, evidence, rules: rules.text, decisions: userSec.text, operator: opSec.text,
+      task: t, project, reviewer, round, open, evidence, rules: rules.text, decisions: userSec.text, agentNotes: agentNoteSec.text,
       diff: isGit ? g.diffText(cwd, baseTip!, 'HEAD', 120_000) : '(git 프로젝트가 아니라 diff가 없습니다. 작업 폴더를 직접 읽어라.)',
       stat: isGit ? g.diffStat(cwd, baseTip!) : '',
       fork: fork?.slice(0, 8) ?? null,

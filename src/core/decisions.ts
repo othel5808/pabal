@@ -1,6 +1,7 @@
 // 사용자가 이 작업에 대해 정한 것: 검토 지시문의 "## 사용자가 정한 것" 절.
 // 사용자(웹 · CLI · 허용된 Discord 사용자)가 쓴 것만 싣는다 — 에이전트 · 작업자 · 감독이 남긴 글은 싣지 않는다.
-// 운영자(CLI로 사람 대신 Iris를 부리는 AI, actor operator:cli)가 쓴 것은 "## 운영자 의견 (사용자 결정이 아님)" 절로 따로 싣는다.
+// 에이전트(사용자를 대신해 CLI로 Iris를 부리는 AI, actor ext-agent:cli)가 쓴 것은 "## 에이전트 의견 (사용자 결정이 아님)" 절로 따로 싣는다.
+// Iris 안의 에이전트(actor agent:<프로필>)와는 다르다 — 그 글은 에이전트 메모로 보지 않는다(other).
 // 글쓴이는 이미 저장되는 actor 문자열(comments.author · inbox.resolved_by)로 가린다(noteAuthor). 신원 확인이 아니라 붙인 이름표다.
 import type { Db, Row } from './db.ts';
 import { fmtTime, parseJson } from './util.ts';
@@ -18,57 +19,65 @@ export function byUser(actor: string | null | undefined): boolean {
   return typeof actor === 'string' && actor.startsWith('user:');
 }
 
-/** CLI가 --as operator(또는 IRIS_ACTOR=operator)로 부를 때의 actor. */
-export const OPERATOR_ACTOR = 'operator:cli';
-/** 이 기능 전에 운영자가 손으로 붙이던 표시. 예전 데이터는 글이 이것으로 시작하면 운영자 것으로 본다(다시 쓰지 않는다). */
-export const OPERATOR_MARK = '[운영자]';
+/** CLI가 --as agent(또는 IRIS_ACTOR=agent)로 부를 때의 actor. agent: 로 시작하게 하지 않는다(agent:<프로필>은 Iris 안의 에이전트). */
+export const AGENT_NOTE_ACTOR = 'ext-agent:cli';
+/** 에이전트 메모 글쓴이의 앞머리. 저장돼 있을지 모를 이름을 바꾸기 전의 값(operator:)도 에이전트로 본다(데이터를 고쳐 쓰지 않는다). */
+const AGENT_NOTE_PREFIXES = ['ext-agent:', 'operator:'];
+/** 이 기능 전에 손으로 붙이던 표시. 글이 이것으로 시작하면 에이전트 것으로 본다(저장된 글은 고치지 않는다). */
+export const AGENT_NOTE_MARKS = ['[운영자]', '[에이전트]'];
 
-export type NoteAuthor = 'user' | 'operator' | 'other';
+const startsWithMark = (text: string | null | undefined) => {
+  const t = String(text ?? '').trimStart();
+  return AGENT_NOTE_MARKS.some((m) => t.startsWith(m));
+};
+
+export type NoteAuthor = 'user' | 'agent' | 'other';
 
 /**
- * 메모 · 추가 지시의 글쓴이. operator: → 운영자. user: → 사용자, 단 글이 "[운영자]"로 시작하면(예전 데이터) 운영자.
- * 그 밖(감독 supervisor: · 에이전트 · 작업자 · 엔진)은 other — 그 처리는 바꾸지 않는다.
+ * 메모 · 추가 지시의 글쓴이. ext-agent: (예전 operator:) → 에이전트. user: → 사용자, 단 글이 "[운영자]" · "[에이전트]"로 시작하면 에이전트.
+ * 그 밖(감독 supervisor: · Iris 안의 에이전트 agent: · 작업자 · 엔진)은 other — 그 처리는 바꾸지 않는다.
  */
 export function noteAuthor(actor: string | null | undefined, text: string | null | undefined): NoteAuthor {
-  if (typeof actor === 'string' && actor.startsWith('operator:')) return 'operator';
-  if (byUser(actor)) return String(text ?? '').trimStart().startsWith(OPERATOR_MARK) ? 'operator' : 'user';
+  if (typeof actor === 'string' && AGENT_NOTE_PREFIXES.some((p) => actor.startsWith(p))) return 'agent';
+  if (byUser(actor)) return startsWithMark(text) ? 'agent' : 'user';
   return 'other';
 }
 
-/** 작업 지시문 · 새 작업 본문의 운영자 의견 절 머리(고정 글). */
-export const OPERATOR_WORK_HEAD = [
-  '## 운영자 의견 (사용자 결정이 아님)',
-  '아래는 Iris를 대신 부리는 운영자(AI)가 적은 의견이다. 사용자가 정한 것이 아니다. 참고해 따져 보고, 지시서 · 사용자 결정과 어긋나면 지시서 · 사용자 결정을 따르고 마지막 메시지에 그렇게 했다고 적는다.',
+/** 작업 지시문 · 새 작업 본문의 에이전트 의견 절 머리(고정 글). */
+export const AGENT_NOTE_WORK_HEAD = [
+  '## 에이전트 의견 (사용자 결정이 아님)',
+  '아래는 에이전트(사용자를 대신해 CLI로 Iris를 부리는 AI — 이 작업의 작업자 · 검토자, Iris 안의 대화 에이전트가 아니다)가 적은 의견이다. 사용자가 정한 것이 아니다. 참고해 따져 보고, 지시서 · 사용자 결정과 어긋나면 지시서 · 사용자 결정을 따르고 마지막 메시지에 그렇게 했다고 적는다.',
 ].join('\n');
 
 /**
  * 확인함에서 새 작업을 올릴 때(작업 제안 승인 · 흔들린 시험 고치기 · 가드 만들기) 메모를 새 작업 본문에 넣는 절.
- * 운영자 메모면 운영자 의견 절, 그 밖(사용자 등)은 지금처럼 "## 사용자 추가 지시". 메모가 비면 ''.
+ * 에이전트 메모면 에이전트 의견 절, 그 밖(사용자 등)은 지금처럼 "## 사용자 추가 지시". 메모가 비면 ''.
  */
 export function noteSectionForNewTask(note: string | null | undefined, actor: string): string {
   const t = String(note ?? '').trim();
   if (!t) return '';
-  return noteAuthor(actor, t) === 'operator' ? `${OPERATOR_WORK_HEAD}\n${t}` : `## 사용자 추가 지시\n${t}`;
+  return noteAuthor(actor, t) === 'agent' ? `${AGENT_NOTE_WORK_HEAD}\n${t}` : `## 사용자 추가 지시\n${t}`;
 }
 
 /** 작업 피드백에서 사용자 결정 한 덩어리의 머리. */
 export const DECISION_HEAD = '사용자 결정: ';
-/** 작업 피드백에서 운영자가 확인함 · 다시 실행에서 적은 메모 한 덩어리의 머리. 머리만 읽어도 사용자 결정이 아님을 알게 한다. */
-export const OPERATOR_HEAD = '운영자 의견(사용자 결정 아님): ';
+/** 작업 피드백에서 에이전트가 확인함 · 다시 실행에서 적은 메모 한 덩어리의 머리. 머리만 읽어도 사용자 결정이 아님을 알게 한다. */
+export const AGENT_NOTE_HEAD = '에이전트 의견(사용자 결정 아님): ';
 
-/** 피드백 한 덩어리가 운영자 메모인가: 운영자 머리, 또는 예전의 "사용자 결정: [운영자]…". 운영자 것이면 머리를 뗀 본문, 아니면 null. */
-export function operatorChunk(chunk: string): string | null {
-  if (chunk.startsWith(OPERATOR_HEAD)) return chunk.slice(OPERATOR_HEAD.length);
-  if (chunk.startsWith(DECISION_HEAD) && chunk.slice(DECISION_HEAD.length).trimStart().startsWith(OPERATOR_MARK)) return chunk.slice(DECISION_HEAD.length);
+/** 피드백 한 덩어리가 에이전트 메모인가: 에이전트 머리, 또는 예전의 "사용자 결정: [운영자]…" · "사용자 결정: [에이전트]…". 에이전트 것이면 머리를 뗀 본문, 아니면 null. */
+export function agentNoteChunk(chunk: string): string | null {
+  if (chunk.startsWith(AGENT_NOTE_HEAD)) return chunk.slice(AGENT_NOTE_HEAD.length);
+  if (chunk.startsWith(DECISION_HEAD) && startsWithMark(chunk.slice(DECISION_HEAD.length))) return chunk.slice(DECISION_HEAD.length);
   return null;
 }
 
-/** 지시문에 실을 피드백: 예전 "사용자 결정: [운영자]…" 덩어리를 운영자 머리로 바꾼다(저장된 글은 그대로 둔다). */
+/** 지시문에 실을 피드백: 예전 "사용자 결정: [운영자]…" · "사용자 결정: [에이전트]…" 덩어리를 에이전트 머리로 바꾼다(저장된 글은 그대로 둔다). */
 export function feedbackForPrompt(feedback: string): string {
-  return feedback.split('\n\n').map((p) => (p.startsWith(DECISION_HEAD) && operatorChunk(p) !== null ? `${OPERATOR_HEAD}${operatorChunk(p)}` : p)).join('\n\n');
+  return feedback.split('\n\n').map((p) => (p.startsWith(DECISION_HEAD) && agentNoteChunk(p) !== null ? `${AGENT_NOTE_HEAD}${agentNoteChunk(p)}` : p)).join('\n\n');
 }
 
-const WHERE: Record<string, string> = { 'user:web': '웹', 'user:cli': 'CLI', 'operator:cli': 'CLI' };
+// operator:cli는 이름을 바꾸기 전에 저장됐을지 모를 값(읽기만).
+const WHERE: Record<string, string> = { 'user:web': '웹', 'user:cli': 'CLI', [AGENT_NOTE_ACTOR]: 'CLI', 'operator:cli': 'CLI' };
 function whereOf(actor: string): string {
   if (WHERE[actor]) return WHERE[actor]!;
   if (actor.startsWith('user:discord:')) return 'Discord';
@@ -77,17 +86,17 @@ function whereOf(actor: string): string {
 
 const oneLine = (s: string) => s.replace(/\s*\n\s*/g, ' / ').replace(/\s+/g, ' ').trim();
 
-/** 이 작업에 대해 사용자가 정한 것들(시간순): 추가 지시(코멘트)와 확인함에서 답하며 적은 메모. 운영자 것은 빠진다. */
+/** 이 작업에 대해 사용자가 정한 것들(시간순): 추가 지시(코멘트)와 확인함에서 답하며 적은 메모. 에이전트 것은 빠진다. */
 export function userDecisions(db: Db, taskId: string): { at: number; text: string }[] {
   return notesBy(db, taskId, 'user');
 }
 
-/** 이 작업에 대해 운영자가 적은 것들(시간순): 운영자 코멘트와 운영자가 확인함에서 적은 메모(예전 "[운영자]" 글 포함). */
-export function operatorDecisions(db: Db, taskId: string): { at: number; text: string }[] {
-  return notesBy(db, taskId, 'operator');
+/** 이 작업에 대해 에이전트가 적은 것들(시간순): 에이전트 코멘트와 에이전트가 확인함에서 적은 메모(예전 "[운영자]" · "[에이전트]" 글 포함). */
+export function agentNoteDecisions(db: Db, taskId: string): { at: number; text: string }[] {
+  return notesBy(db, taskId, 'agent');
 }
 
-function notesBy(db: Db, taskId: string, who: 'user' | 'operator'): { at: number; text: string }[] {
+function notesBy(db: Db, taskId: string, who: 'user' | 'agent'): { at: number; text: string }[] {
   const out: { at: number; text: string }[] = [];
   for (const c of db.all('SELECT author, body, created_at FROM comments WHERE task_id = ? ORDER BY created_at', taskId)) {
     if (noteAuthor(c.author, c.body) !== who || !String(c.body ?? '').trim()) continue;
@@ -123,14 +132,14 @@ export function decisionsSection(entries: { text: string }[], limit = DECISIONS_
   return { text: `${head}\n${lines.join('\n')}${note}`, kept: lines.length, dropped };
 }
 
-export const OPERATOR_SECTION_HEAD = [
-  '## 운영자 의견 (사용자 결정이 아님)',
-  '아래는 운영자(AI)의 의견이다. 사용자 결정이 아니므로, 이 의견과 어긋난다는 이유로 지적을 거두지 않는다. 막는 결함의 기준은 그대로다.',
+export const AGENT_NOTE_SECTION_HEAD = [
+  '## 에이전트 의견 (사용자 결정이 아님)',
+  '아래는 에이전트(사용자를 대신해 CLI로 Iris를 부리는 AI — 이 작업의 작업자 · 검토자, Iris 안의 대화 에이전트가 아니다)의 의견이다. 사용자 결정이 아니므로, 이 의견과 어긋난다는 이유로 지적을 거두지 않는다. 막는 결함의 기준은 그대로다.',
 ].join('\n');
 
-/** 검토 지시문의 운영자 의견 절. 길이 상한 · 오래된 것부터 빼는 규칙은 decisionsSection과 같다. 없으면 text는 null. */
-export function operatorSection(entries: { text: string }[], limit = DECISIONS_LIMIT): { text: string | null; kept: number; dropped: number } {
-  return decisionsSection(entries, limit, OPERATOR_SECTION_HEAD, '의견');
+/** 검토 지시문의 에이전트 의견 절. 길이 상한 · 오래된 것부터 빼는 규칙은 decisionsSection과 같다. 없으면 text는 null. */
+export function agentNoteSection(entries: { text: string }[], limit = DECISIONS_LIMIT): { text: string | null; kept: number; dropped: number } {
+  return decisionsSection(entries, limit, AGENT_NOTE_SECTION_HEAD, '의견');
 }
 
 /** 작업 상세: 다음 검토에 실릴 결정 수(뺀 것 포함). */

@@ -435,10 +435,10 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
         </Block>
       )}
 
-      {open && (task.next_run?.decisions?.length > 0 || task.next_run?.operator_notes?.length > 0 || task.next_run?.comments?.length > 0 || task.next_run?.supervisor_notes?.length > 0) && (
+      {open && (task.next_run?.decisions?.length > 0 || task.next_run?.agent_notes?.length > 0 || task.next_run?.comments?.length > 0 || task.next_run?.supervisor_notes?.length > 0) && (
         <Block
-          title={`다음 작업 실행에 실릴 사용자 결정 · ${(task.next_run.operator_notes ?? []).length > 0 || (task.next_run.comments as Row[]).some((c: Row) => c.note_author === 'operator') ? '운영자 의견 · ' : ''}추가 지시`}
-          hint="확인함에서 적은 결정 · 의견과 아직 전달되지 않은 추가 지시입니다. 다음 작업 실행의 지시문에 그대로 실립니다. 운영자(사람 대신 Iris를 부리는 AI)가 적은 것은 사용자 결정이 아니라 운영자 의견으로 실립니다.">
+          title={`다음 작업 실행에 실릴 사용자 결정 · ${(task.next_run.agent_notes ?? []).length > 0 || (task.next_run.comments as Row[]).some((c: Row) => c.note_author === 'agent') ? '에이전트 의견 · ' : ''}추가 지시`}
+          hint="확인함에서 적은 결정 · 의견과 아직 전달되지 않은 추가 지시입니다. 다음 작업 실행의 지시문에 그대로 실립니다. 에이전트(사용자를 대신해 CLI로 Iris를 부리는 AI)가 적은 것은 사용자 결정이 아니라 에이전트 의견으로 실립니다.">
           <VStack gap={2}>
             {(task.next_run.decisions as string[]).map((d, i) => (
               <HStack gap={2} key={`d${i}`} vAlign="start" wrap="wrap">
@@ -449,10 +449,10 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
                 </StackItem>
               </HStack>
             ))}
-            {((task.next_run.operator_notes ?? []) as string[]).map((d, i) => (
+            {((task.next_run.agent_notes ?? []) as string[]).map((d, i) => (
               <HStack gap={2} key={`o${i}`} vAlign="start" wrap="wrap">
-                <AuthorBadge author="operator" />
-                <Badge variant="neutral" label="운영자 의견 · 사용자 결정 아님" />
+                <AuthorBadge author="agent" />
+                <Badge variant="neutral" label="에이전트 의견 · 사용자 결정 아님" />
                 <StackItem size="fill">
                   <Prose text={d} />
                 </StackItem>

@@ -1,5 +1,5 @@
 import type { Row } from '../core/db.ts';
-import { feedbackForPrompt, noteAuthor, OPERATOR_WORK_HEAD } from '../core/decisions.ts';
+import { feedbackForPrompt, noteAuthor, AGENT_NOTE_WORK_HEAD } from '../core/decisions.ts';
 
 const SCOPE_LABEL: Record<string, string> = { global: '공통', profile: '프로필', project: '프로젝트', project_profile: '프로젝트×프로필' };
 
@@ -56,25 +56,25 @@ export function buildWorkPrompt(o: { task: Row; project: Row; profile: Row; less
     const clip = (s: string) => { const t = s.replace(/\s+/g, ' ').trim(); return t.length > ADVISORY_CLIP ? `${t.slice(0, ADVISORY_CLIP - 1)}…` : t; };
     parts.push(`## 앞 작업 리뷰의 권고 (참고)\n같은 프로젝트의 앞 작업이 반영될 때 리뷰가 남긴 권고다. 이 작업의 범위에 들어가는 것만 참고하고, 범위 밖이면 손대지 않는다.\n${o.advisories.map((f) => `- ${clip(f.text)} (작업 ${f.task_id})`).join('\n')}`);
   }
-  // 피드백 안의 예전 "사용자 결정: [운영자]…" 덩어리는 운영자 머리로 바꿔 싣는다(저장된 글은 그대로).
+  // 피드백 안의 예전 "사용자 결정: [운영자]…" · "사용자 결정: [에이전트]…" 덩어리는 에이전트 머리로 바꿔 싣는다(저장된 글은 그대로).
   if (task.feedback) parts.push(`## 이전 시도에서 돌아온 것 (${task.attempt + 1}번째 시도)\n이 폴더에는 이전 시도의 변경이 그대로 있다. 아래 문제를 고쳐라.\n\n${feedbackForPrompt(task.feedback)}`);
-  // 운영자(operator:cli, 예전 "[운영자]" 글)의 코멘트는 사용자 추가 지시가 아니라 운영자 의견 절로. 그 밖(사용자 · 지금까지처럼 다른 글쓴이)은 사용자 추가 지시에 그대로.
-  const opComments = o.comments.filter((c) => noteAuthor(c.author, c.body) === 'operator');
-  const userComments = o.comments.filter((c) => noteAuthor(c.author, c.body) !== 'operator');
+  // 에이전트(ext-agent:cli, 예전 "[운영자]" · "[에이전트]" 글)의 코멘트는 사용자 추가 지시가 아니라 에이전트 의견 절로. 그 밖(사용자 · 지금까지처럼 다른 글쓴이)은 사용자 추가 지시에 그대로.
+  const agentNoteComments = o.comments.filter((c) => noteAuthor(c.author, c.body) === 'agent');
+  const userComments = o.comments.filter((c) => noteAuthor(c.author, c.body) !== 'agent');
   if (userComments.length) parts.push(`## 사용자 추가 지시\n${userComments.map((c) => `- ${c.body}`).join('\n')}`);
-  if (opComments.length) parts.push(`${OPERATOR_WORK_HEAD}\n${opComments.map((c) => `- ${c.body}`).join('\n')}`);
+  if (agentNoteComments.length) parts.push(`${AGENT_NOTE_WORK_HEAD}\n${agentNoteComments.map((c) => `- ${c.body}`).join('\n')}`);
   return parts.join('\n\n');
 }
 
-/** 작업 지시문의 운영자 의견 절 머리(고정 글). src/core/decisions.ts에 둔다(확인함에서 새 작업 본문을 만들 때도 같은 머리를 쓴다). */
-export { OPERATOR_WORK_HEAD };
+/** 작업 지시문의 에이전트 의견 절 머리(고정 글). src/core/decisions.ts에 둔다(확인함에서 새 작업 본문을 만들 때도 같은 머리를 쓴다). */
+export { AGENT_NOTE_WORK_HEAD };
 
 /**
  * rules: 프로젝트 기준 문서에서 만든 "## 이 프로젝트의 검토 기준" 절. "판정 기준" 앞에 싣는다. 출력 형식 절은 언제나 맨 뒤다.
  * decisions: 사용자가 이 작업에 대해 정한 것(src/core/decisions.ts의 decisionsSection). 작업 요청 바로 뒤에 싣는다. 없으면 절이 없다.
- * operator: 운영자 의견(src/core/decisions.ts의 operatorSection). "사용자가 정한 것" 바로 뒤에 싣는다. 없으면 절이 없다.
+ * agentNotes: 에이전트 의견(src/core/decisions.ts의 agentNoteSection). "사용자가 정한 것" 바로 뒤에 싣는다. 없으면 절이 없다.
  */
-export function buildReviewPrompt(o: { task: Row; project: Row; reviewer: Row; diff: string; stat: string; open: Row[]; round: number; evidence: Row[]; rules?: string | null; decisions?: string | null; operator?: string | null; fork?: string | null }): string {
+export function buildReviewPrompt(o: { task: Row; project: Row; reviewer: Row; diff: string; stat: string; open: Row[]; round: number; evidence: Row[]; rules?: string | null; decisions?: string | null; agentNotes?: string | null; fork?: string | null }): string {
   const { task } = o;
   const parts: string[] = [];
   if (o.reviewer.instructions) parts.push(o.reviewer.instructions.trim());
@@ -83,7 +83,7 @@ export function buildReviewPrompt(o: { task: Row; project: Row; reviewer: Row; d
   );
   parts.push(`## 작업 요청\n**${task.title}**\n\n${(task.body ?? '').replace(/<fake>[\s\S]*?<\/fake>/g, '').trim()}`);
   if (o.decisions) parts.push(o.decisions);
-  if (o.operator) parts.push(o.operator);
+  if (o.agentNotes) parts.push(o.agentNotes);
   if (o.evidence.length) parts.push(`## 시스템이 수집한 검증 결과\n${o.evidence.map((e) => `- \`${e.command}\` → ${e.passed ? '통과' : '실패'} (종료 코드 ${e.exit_code})`).join('\n')}`);
   parts.push(`## 변경 요약\n\`\`\`\n${o.stat}\n\`\`\``);
   // 갈라진 커밋(git 프로젝트일 때만): 검토자가 작업 폴더를 직접 견줄 때 점 둘로 견줘 기준에만 있는 변경을 "지웠다"고 읽지 않게 한다.

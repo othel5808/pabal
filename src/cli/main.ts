@@ -10,7 +10,7 @@ import * as cfg from '../core/config.ts';
 import * as tk from '../core/tasks.ts';
 import { setTaskAfter } from '../core/order.ts';
 import { resolveAsAdvised, CLASS_KO } from '../core/supervise.ts';
-import { OPERATOR_ACTOR } from '../core/decisions.ts';
+import { AGENT_NOTE_ACTOR } from '../core/decisions.ts';
 import * as sch from '../core/schedules.ts';
 import { listEvents } from '../core/events.ts';
 import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
@@ -49,19 +49,20 @@ const ACTOR = 'user:cli';
 
 /**
  * 작업 · 검토 지시문에 실리는 글을 남기는 명령(task say · task retry --note · inbox resolve --note)의 글쓴이.
- * --as <user|operator>, 없으면 IRIS_ACTOR, 그것도 없으면 user. operator면 operator:cli(운영자 — 사용자 결정으로 싣지 않는다).
+ * --as <user|agent>, 없으면 IRIS_ACTOR, 그것도 없으면 user. agent면 ext-agent:cli(에이전트 — 사용자 결정으로 싣지 않는다).
  * 신원 확인이 아니라 호출한 쪽이 준 이름표를 믿는다.
  */
 function noteActor(a: Args): string {
   const flag = a.flags.as;
-  if (flag !== undefined && typeof flag !== 'string') throw new IrisError('bad_args', '--as 에는 user 또는 operator를 주세요.');
+  if (flag !== undefined && typeof flag !== 'string') throw new IrisError('bad_args', '--as 에는 user 또는 agent를 주세요.');
   // 환경 변수가 없을 때만 user. 빈 문자열도 그 밖의 값으로 보고 거절한다.
   const v = flag ?? process.env.IRIS_ACTOR ?? 'user';
   if (v === 'user') return ACTOR;
-  if (v === 'operator') return OPERATOR_ACTOR;
-  throw new IrisError('bad_args', flag !== undefined ? `--as 는 user 또는 operator여야 합니다(받은 값: ${v}).` : `IRIS_ACTOR 는 user 또는 operator여야 합니다(받은 값: ${v}).`);
+  if (v === 'agent') return AGENT_NOTE_ACTOR;
+  const hint = v === 'operator' ? ' operator는 agent로 이름이 바뀌었습니다 — agent를 쓰세요.' : '';
+  throw new IrisError('bad_args', `${flag !== undefined ? '--as' : 'IRIS_ACTOR'} 는 user 또는 agent여야 합니다(받은 값: ${v}).${hint}`);
 }
-const WHO: Record<string, string> = { user: '[사용자]', operator: '[운영자]' };
+const WHO: Record<string, string> = { user: '[사용자]', agent: '[에이전트]' };
 const who = (k: string | null | undefined) => (k && WHO[k] ? WHO[k]! : '');
 
 interface Args {
@@ -295,16 +296,16 @@ ${bold('작업')}
   iris task add --project <프로젝트> "<제목>" [--body <글>|@파일] [--profile <프로필>] [--kind change|report] [--key <멱등키>] [--model <m>] [--priority N] [--fixes-baseline] [--no-split]
   iris task list [--project <p>] [--status <s>] [--all]
   iris task show <id> | diff <id> | logs <id> [--run <run id>] [-f]
-  iris task say <id> "<추가 지시>" [--as user|operator] | cancel <id> [--reason <사유>] | retry <id> [--note <지시>] [--as user|operator]
+  iris task say <id> "<추가 지시>" [--as user|agent] | cancel <id> [--reason <사유>] | retry <id> [--note <지시>] [--as user|agent]
   iris task advice [--project <p>] [--all] | advice done|drop|open <권고 id> [--note <메모>]     반영된 작업의 리뷰 권고(다음 작업 지시에 참고로 실림)
 
 ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
   iris inbox [--all]
   iris inbox show <id>
-  iris inbox resolve <id> <선택> [--note <메모>] [--as user|operator] [--profile <프로필>] [--model <모델>|default]   작업이 다시 도는 선택지에서 작업자를 바꿔 맡기기
-  iris inbox resolve <id> --as-advised [--note <고친 메모>] [--as user|operator]   감독 의견대로: 권하는 선택지를 메모 초안(또는 고친 메모)과 함께 적용
+  iris inbox resolve <id> <선택> [--note <메모>] [--as user|agent] [--profile <프로필>] [--model <모델>|default]   작업이 다시 도는 선택지에서 작업자를 바꿔 맡기기
+  iris inbox resolve <id> --as-advised [--note <고친 메모>] [--as user|agent]   감독 의견대로: 권하는 선택지를 메모 초안(또는 고친 메모)과 함께 적용
   iris inbox dismiss <id>       "방금 처리한 것"에서 치우기(처리됨 목록에는 남음)
-  --as operator (또는 환경 변수 IRIS_ACTOR=operator): 사람 대신 Iris를 부리는 AI(운영자)가 남기는 글. 작업자 · 검토자에게 "사용자 결정"이 아니라 "운영자 의견"으로 실림.
+  --as agent (또는 환경 변수 IRIS_ACTOR=agent): 에이전트(사용자를 대신해 CLI로 Iris를 부리는 AI — 이 작업의 작업자 · 검토자, Iris 안의 대화 에이전트가 아니다)가 남기는 글. 작업자 · 검토자에게 "사용자 결정"이 아니라 "에이전트 의견"으로 실림.
     task say · task retry --note · inbox resolve --note에만 쓰임. 신원 확인이 아니라 붙이는 이름표다(주지 않으면 사용자로 기록).
 
 ${bold('그 밖')}
@@ -509,13 +510,13 @@ function showTask(d: Row): void {
     console.log(`\n${dim('── 최근 7일 흔들린 시험 (이 프로젝트 · 다시 돌려 통과한 검증)')}`);
     for (const f of flaky.slice(0, 10)) console.log(`  ${f.count}번  ${f.name}${f.this_task ? dim(' · 이 작업에서도') : ''}`);
   }
-  const next = d.next_run as { decisions: string[]; operator_notes?: string[]; supervisor_notes?: string[]; comments: Row[] };
-  const ops = next.operator_notes ?? [];
-  if (d.status !== 'done' && d.status !== 'cancelled' && (next.decisions.length || ops.length || next.comments.length || next.supervisor_notes?.length)) {
-    const anyOp = ops.length > 0 || next.comments.some((cm) => cm.note_author === 'operator');
-    console.log(`\n${dim(`── 다음 작업 실행에 실릴 사용자 결정 · ${anyOp ? '운영자 의견 · ' : ''}추가 지시`)}`);
+  const next = d.next_run as { decisions: string[]; agent_notes?: string[]; supervisor_notes?: string[]; comments: Row[] };
+  const agentNotes = next.agent_notes ?? [];
+  if (d.status !== 'done' && d.status !== 'cancelled' && (next.decisions.length || agentNotes.length || next.comments.length || next.supervisor_notes?.length)) {
+    const anyAgentNote = agentNotes.length > 0 || next.comments.some((cm) => cm.note_author === 'agent');
+    console.log(`\n${dim(`── 다음 작업 실행에 실릴 사용자 결정 · ${anyAgentNote ? '에이전트 의견 · ' : ''}추가 지시`)}`);
     for (const x of next.decisions) console.log(`  [사용자] 사용자 결정: ${x.replace(/\n/g, '\n    ')}`);
-    for (const x of ops) console.log(`  [운영자] ${tk.OPERATOR_HEAD}${x.replace(/\n/g, '\n    ')}`);
+    for (const x of agentNotes) console.log(`  ${WHO.agent} ${tk.AGENT_NOTE_HEAD}${x.replace(/\n/g, '\n    ')}`);
     for (const x of next.supervisor_notes ?? []) console.log(`  ${x.replace(/\n/g, '\n    ')}`);
     for (const cm of next.comments) console.log(`  ${who(cm.note_author) ? `${who(cm.note_author)} ` : ''}추가 지시: ${cm.body.replace(/\n/g, '\n    ')}  ${dim(`(${fmtTime(cm.created_at).slice(5)} · ${cm.author})`)}`);
   }

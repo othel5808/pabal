@@ -376,9 +376,9 @@ function TaskNow({task}: {task: Row}) {
   );
 }
 
-/** 메모 · 추가 지시의 글쓴이(서버가 붙인 note_author: user | operator). 그 밖(감독 · 에이전트 등)이면 아무것도 보이지 않는다. */
+/** 메모 · 추가 지시의 글쓴이(서버가 붙인 note_author: user | agent — agent는 사용자를 대신해 CLI로 Iris를 부리는 AI). 그 밖(감독 · Iris 안의 에이전트 등)이면 아무것도 보이지 않는다. */
 export function AuthorBadge({author}: {author?: string | null}) {
-  if (author === 'operator') return <Badge variant="warning" label="운영자" />;
+  if (author === 'agent') return <Badge variant="warning" label="에이전트" />;
   if (author === 'user') return <Badge variant="info" label="사용자" />;
   return null;
 }
