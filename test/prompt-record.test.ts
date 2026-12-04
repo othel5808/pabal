@@ -201,6 +201,21 @@ test('redactSecrets: 개인 키 블록은 머리부터 끝 줄까지 통째로 �
   assert.equal(c.text, '«가림»\n\n이어지는 글');
 });
 
+test('redactSecrets: JSON 문자열 안(줄바꿈이 \\n 글자) · 들여쓴(YAML) · 암호화 머리글이 있는 개인 키도 본문까지 가린다', () => {
+  const json = `{"private_key": "-----BEGIN PRIVATE KEY-----\\n${PEM_BODY.join('\\n')}\\n-----END PRIVATE KEY-----\\n", "x": 1}`;
+  assert.deepEqual(redactSecrets(json), { text: '{"private_key": "«가림»\\n", "x": 1}', count: 1 });
+  const yaml = `key: |\n  -----BEGIN OPENSSH PRIVATE KEY-----\n  ${PEM_BODY.join('\n  ')}\n  -----END OPENSSH PRIVATE KEY-----\nnext: 1`;
+  assert.deepEqual(redactSecrets(yaml), { text: 'key: |\n  «가림»\nnext: 1', count: 1 });
+  const enc = `+-----BEGIN RSA PRIVATE KEY-----\n+Proc-Type: 4,ENCRYPTED\n+DEK-Info: AES-128-CBC,ABCDEF\n+\n${PEM_BODY.map((l) => `+${l}`).join('\n')}\n+-----END RSA PRIVATE KEY-----\n ctx`;
+  assert.deepEqual(redactSecrets(enc), { text: '+«가림»\n ctx', count: 1 });
+  // 끝 줄이 잘린 JSON · 들여쓴 글도 본문이 남지 않는다.
+  for (const cut of [`"-----BEGIN PRIVATE KEY-----\\n${PEM_BODY.join('\\n')}`, `  -----BEGIN PRIVATE KEY-----\n  ${PEM_BODY.join('\n  ')}\n그 뒤`]) {
+    const r = redactSecrets(cut);
+    for (const l of PEM_BODY) assert.equal(r.text.includes(l), false, `${JSON.stringify(cut.slice(0, 20))}에 본문이 남지 않는다`);
+  }
+  assert.ok(redactSecrets(`  -----BEGIN PRIVATE KEY-----\n  ${PEM_BODY.join('\n  ')}\n그 뒤`).text.endsWith('\n그 뒤'));
+});
+
 test('shell 실행기: 명령은 원문을 받고, 기록 파일은 실행 중에도 끝난 뒤에도 가려져 있으며, 원문 입력 파일은 남지 않는다', async () => {
   const out = tmp('shellout');
   const w = world({ verify: ['true'] });

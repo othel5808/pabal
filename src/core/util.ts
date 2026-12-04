@@ -110,10 +110,14 @@ const SECRET_ASSIGN = /(password|passwd|secret|token|api[_-]?key)(\s*[:=]\s*)(\S
 export const SECRET_RE = new RegExp(`(${SECRET_PREFIXED.source}|${SECRET_LONG.source}|${SECRET_ASSIGN.source.replace(/\((?!\?)/g, '(?:')})`, 'i');
 
 /**
- * 개인 키 블록: 머리 줄, 그 뒤에 이어지는 키 본문 줄(base64 · `Proc-Type:` 같은 머리글 · 본문 앞 빈 줄), 끝 줄까지 통째로.
- * 줄은 통째로 맞아야 한다(줄 중간에서 멈추지 않게). diff의 `+`/`-`/` ` 접두어를 허용한다. 끝 줄이 없으면(잘린 diff) 본문 줄까지만. 머리만 가리면 본문이 남는다.
+ * 개인 키 블록. 머리만 가리면 본문이 남으므로 본문까지 통째로 가린다.
+ * - 끝 줄이 있으면 머리부터 같은 종류의 끝 줄까지(사이의 꼴은 묻지 않는다 — diff 접두어 · 들여쓰기 · JSON 문자열의 `\n` 글자 모두).
+ * - 끝 줄이 없으면(잘린 diff · 글) 머리 뒤에 이어지는 키 본문 줄(base64 · `Proc-Type:` 같은 머리글 · 본문 앞 빈 줄)까지만.
+ *   줄 나눔은 실제 줄바꿈과 `\n` 글자 둘 다, 줄 앞의 diff 접두어(`+`/`-`/` `)와 들여쓰기를 허용한다. 줄은 통째로 맞아야 한다.
  */
-const PEM_BLOCK = /-----BEGIN [A-Z ]*PRIVATE KEY-----(?:\r?\n[+\- ]?(?:[A-Za-z0-9+/=]+|[A-Za-z-]+: [^\r\n]*|(?=\r?\n[+\- ]?[A-Za-z0-9+/=]))(?![^\r\n]))*(?:\r?\n[+\- ]?-----END [A-Z ]*PRIVATE KEY-----)?/g;
+const PEM_FULL = /-----BEGIN ([A-Z ]*)PRIVATE KEY-----[\s\S]{0,20000}?-----END \1PRIVATE KEY-----/g;
+const PEM_SEP = String.raw`(?:\r?\n|\\r\\n|\\n)[+\- ]?[ \t]*`;
+const PEM_CUT = new RegExp(String.raw`-----BEGIN [A-Z ]*PRIVATE KEY-----(?:${PEM_SEP}(?:[A-Za-z0-9+/=]+|[A-Za-z-]+: [^\r\n\\"]*|(?=${PEM_SEP}[A-Za-z0-9+/=]))(?![^\r\n\\"]))*`, 'g');
 
 /**
  * 기록으로 남길 글에서 비밀값으로 보이는 부분을 «가림»으로 바꾼다. 개인 키 블록 · 접두어가 붙은 키는 통째로, 이름=값은 값만 가린다.
@@ -123,7 +127,8 @@ const PEM_BLOCK = /-----BEGIN [A-Z ]*PRIVATE KEY-----(?:\r?\n[+\- ]?(?:[A-Za-z0-
 export function redactSecrets(text: string): { text: string; count: number } {
   let count = 0;
   const out = text
-    .replace(PEM_BLOCK, () => (count++, '«가림»'))
+    .replace(PEM_FULL, () => (count++, '«가림»'))
+    .replace(PEM_CUT, () => (count++, '«가림»'))
     .replace(new RegExp(SECRET_PREFIXED.source, 'gi'), () => (count++, '«가림»'))
     .replace(new RegExp(SECRET_ASSIGN.source, 'gi'), (_m, name: string, sep: string, value: string) => (value.startsWith('«가림»') ? `${name}${sep}${value}` : (count++, `${name}${sep}«가림»`)));
   return { text: out, count };
