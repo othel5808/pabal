@@ -40,6 +40,7 @@ import { startMailbox } from '../gateway/mailbox.ts';
 import { startOsNotifier } from '../core/osnotify.ts';
 import { closeMcp } from '../agent/mcp.ts';
 import { accountUsage, COST_NOTE } from '../core/usage.ts';
+import { refreshAgyLimits } from '../engine/runners/agy.ts';
 import { serveApprove } from '../agent/cli-approve.ts';
 import { createDiscordBridge } from '../gateway/discord.ts';
 import { checkLogins, liveExitCode, projectPlace, startupLoginCheck, PROMPT_TEXT, type LoginCheck } from '../engine/logincheck.ts';
@@ -82,7 +83,7 @@ interface Args {
 }
 
 const MULTI = new Set(['verify', 'protect', 'hide', 'fallback', 'arg', 'user', 'env', 'image', 'file', 'perm']);
-const BOOL = new Set(['json', 'help', 'force', 'no-common', 'no-split', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent', 'show', 'live', 'prompt', 'as-advised', 'accounts', 'planned']);
+const BOOL = new Set(['json', 'help', 'force', 'no-common', 'no-split', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent', 'show', 'live', 'prompt', 'as-advised', 'accounts', 'planned', 'refresh']);
 
 function parseArgs(argv: string[]): Args {
   const out: Args = { _: [], flags: {} };
@@ -229,7 +230,7 @@ ${bold('구성')}
                                            반영 뒤 그것들이 차례로 작업으로 올라간다. 작업마다 끄려면 task add --no-split
   iris project list | set <프로젝트> [...] | rm <프로젝트>
                    상호 검토: [--description "<다른 에이전트에게 보일 한 줄 소개>"] [--reviewer <검토 프로필>] [--auto-review on|off]
-  iris account usage                계정별 사용량(오늘·7일·30일), 하루 예산, 알려 준 한도
+  iris account usage [--refresh [<계정>]]   계정별 사용량(오늘·7일·30일), 하루 예산, 알려 준 한도. --refresh: agy 계정의 한도를 실행 없이 지금 읽어 온다(모델 호출 없음)
                    단가·예산(account add/set): [--price-in <$/100만 토큰>] [--price-out <$>] [--daily-tokens <토큰>] [--daily-budget <$>]  (지우려면 none)
                    [--usage-window-usd <$>]   이 계정의 5시간 창을 환산 비용으로 얼마로 볼지. 있으면 iris usage --accounts 에 "창의 약 N%"를 보인다(지우려면 none)
   iris settings [--max-parallel N] [--limit-wait-min N] [--learning auto|propose|off] [--search auto|off] [--searxng-url <주소>|none] [--os-notify off|inbox|all] [--media-url <주소>|none] [--calendar-sync-min N]
@@ -386,8 +387,23 @@ function limitsText(r: Row): string {
   return parts.length ? parts.join(' / ') : dim('관측 전');
 }
 
-function accountUsageCmd(db: Db, a: Args): void {
+async function accountUsageCmd(db: Db, a: Args, ref?: string): Promise<void> {
+  if (!a.flags.refresh) {
+    if (ref) throw new IrisError('bad_args', '특정 계정을 지정하는 것은 --refresh와 함께 씁니다: iris account usage --refresh [<계정>]');
+    return accountUsageTable(a, accountUsage(db));
+  }
+  const r = await refreshAgyLimits(db, { ref: ref ?? null, actor: ACTOR });
   const rows = accountUsage(db);
+  if (r.status === 'error') process.exitCode = 1;
+  if (a.flags.json) return out(a, { refresh: r, accounts: rows }, () => {});
+  if (r.status === 'ok') console.log(c('32', r.message));
+  else if (r.status === 'cooldown') console.log(c('33', r.message));
+  else if (r.status === 'no_accounts') console.log(dim(r.message));
+  else console.error(c('31', `오류: ${r.message}`));
+  accountUsageTable(a, rows);
+}
+
+function accountUsageTable(a: Args, rows: Row[]): void {
   out(a, rows, () => {
     const cost = (v: number | null) => (v == null ? '' : ` ($${v.toFixed(2)})`);
     // 구독 계정(claude·codex CLI)은 대화(호출 기록)와 작업 실행(실행 기록)이 따로 쌓인다 — 둘 다 보여 준다.
@@ -405,9 +421,9 @@ function accountUsageCmd(db: Db, a: Args): void {
   });
 }
 
-function accountCmd(db: Db, a: Args): void {
+async function accountCmd(db: Db, a: Args): Promise<void> {
   const [sub, ref, extra] = a._.slice(1);
-  if (sub === 'usage') return accountUsageCmd(db, a);
+  if (sub === 'usage') return accountUsageCmd(db, a, ref);
   if (!sub || sub === 'list') {
     const rows = cfg.listAccounts(db);
     return out(a, rows, () =>
@@ -1342,7 +1358,7 @@ export async function main(argv: string[]): Promise<void> {
       else if (cmd === 'serve') await serveCmd(db, a);
       else if (cmd === 'status') statusCmd(db, a);
       else if (cmd === 'doctor') await doctorCmd(db, a);
-      else if (cmd === 'account' || cmd === 'accounts') accountCmd(db, a);
+      else if (cmd === 'account' || cmd === 'accounts') await accountCmd(db, a);
       else if (cmd === 'profile' || cmd === 'profiles') profileCmd(db, a);
       else if (cmd === 'project' || cmd === 'projects') projectCmd(db, a);
       else if (cmd === 'task' || cmd === 'tasks') await taskCmd(db, a);

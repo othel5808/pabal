@@ -38,6 +38,7 @@ import { NO_PROFILE_MESSAGE, changeSessionSettings, checkModelName, continueSess
 import { sessionBus } from '../agent/runner.ts';
 import { listSkills, readSkill } from '../agent/skills.ts';
 import { FEATURE_OF } from '../agent/toolset.ts';
+import { refreshAgyLimits } from '../engine/runners/agy.ts';
 import { accountUsage, parseSince, runUsageByAccount, sessionAccount, skillUsage, usageReport } from '../core/usage.ts';
 import { lessonHistory } from '../core/learning.ts';
 import { auditSkills, inspectSkill, installSkill, readLock, removeSkill, searchHub, updateSkills } from '../skills/hub.ts';
@@ -178,6 +179,8 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     const a = cfg.resolveRef(db, 'accounts', params[0]!, '계정');
     return { cleared: cfg.clearAccountState(db, a.id, body.model ?? null, body.reason || '사용자가 직접 해제함', ACTOR) };
   });
+  // agy 계정의 한도를 실행 없이 지금 읽는다(모델 호출 없음). ok · cooldown · error는 200의 본문으로 가른다.
+  route('POST', '/api/accounts/:id/refresh-limits', ({ params }) => refreshAgyLimits(db, { ref: params[0]!, actor: ACTOR }));
 
   // ── 프로필 ──
   route('GET', '/api/profiles', () => cfg.listProfiles(db));

@@ -3,6 +3,12 @@
 import { tmpdir } from 'node:os';
 import { exec } from '../exec.ts';
 import { agyUsageLimits, type RateLimitSeen } from '../tokens.ts';
+import type { Db, Row } from '../../core/db.ts';
+import { IrisError } from '../../core/util.ts';
+import { resolveRef } from '../../core/config.ts';
+import { emit } from '../../core/events.ts';
+import { accountCliLimits, recordRateLimits, type CliLimits } from '../../core/usage.ts';
+import { workerEnv } from '../guard.ts';
 import { classifyFailure, looksLikeAccountNotice, sayBrief, toolBrief, type Runner, type RunRequest, type RunResult } from './types.ts';
 
 /**
@@ -12,45 +18,73 @@ import { classifyFailure, looksLikeAccountNotice, sayBrief, toolBrief, type Runn
 export const agyUsageProbe = { enabled: process.env.IRIS_TEST !== '1', minIntervalMs: 60_000, timeoutMs: 10_000 };
 
 let lastProbeAt = 0;
-let inflight: Promise<RateLimitSeen[]> | null = null;
+let inflight: Promise<AgyProbeResult> | null = null;
 
 export function resetAgyUsageCache(): void {
   lastProbeAt = 0;
   inflight = null;
 }
 
+export type AgyProbeErrorReason = 'spawn' | 'timeout' | 'aborted' | 'exit' | 'empty';
+export type AgyProbeResult =
+  | { status: 'ok'; limits: RateLimitSeen[] }
+  | { status: 'cooldown'; retryAfterSec: number; limits: [] }
+  | { status: 'error'; reason: AgyProbeErrorReason; message: string; limits: [] };
+type ProbeOpts = { nowMs?: number; force?: boolean; cwd?: string; signal?: AbortSignal };
+
+const ABORTED: AgyProbeResult = { status: 'error', reason: 'aborted', message: '한도 조회가 중단됐습니다.', limits: [] };
+
 /**
- * agy 계정의 한도 관측. 꺼져 있거나 쿨다운 안이면 [], 동시에 부르면 진행 중인 조회 하나를 함께 쓴다.
+ * agy 계정의 한도 관측(실행 뒤 자동 조회). 꺼져 있거나 쿨다운 안이면 [], 동시에 부르면 진행 중인 조회 하나를 함께 쓴다.
  * 실패(0이 아닌 종료 · 시간 초과 · 중단 · 실행 실패)는 조용히 [] — 실행을 실패시키지 않고 계정 상태를 바꾸지 않는다.
  * 작업 폴더를 건드리지 않게 임시 폴더에서 부른다(작업 샌드박스는 쓰지 않는다).
  * signal은 부른 쪽 하나의 기다림만 끊는다(취소되면 곧바로 []) — 함께 쓰는 조회 자체는 다른 실행을 위해 제한 시간까지 둔다.
  */
-export function probeAgyUsage(env: NodeJS.ProcessEnv, opts?: { nowMs?: number; force?: boolean; cwd?: string; signal?: AbortSignal }): Promise<RateLimitSeen[]> {
+export function probeAgyUsage(env: NodeJS.ProcessEnv, opts?: ProbeOpts): Promise<RateLimitSeen[]> {
   if (!agyUsageProbe.enabled || opts?.signal?.aborted) return Promise.resolve([]);
-  return untilAborted(sharedProbe(env, opts), opts?.signal);
+  return untilAborted(runSharedProbe(env, opts).then((r) => r.limits), [], opts?.signal);
 }
 
-function untilAborted(p: Promise<RateLimitSeen[]>, signal?: AbortSignal): Promise<RateLimitSeen[]> {
+/**
+ * 사용자가 시킨 한도 조회(실행 없이). 자동 조회 끄기(agyUsageProbe.enabled, IRIS_TEST=1)에 막히지 않는다 —
+ * 쿨다운 · 진행 중 조회 공유는 자동 조회와 함께 쓴다. signal은 부른 쪽의 기다림만 끊는다(공유 조회는 그대로 둔다).
+ */
+export function probeAgyUsageManual(env: NodeJS.ProcessEnv, opts?: ProbeOpts): Promise<AgyProbeResult> {
+  if (opts?.signal?.aborted) return Promise.resolve(ABORTED);
+  return untilAborted(runSharedProbe(env, opts), ABORTED, opts?.signal);
+}
+
+function untilAborted<T>(p: Promise<T>, onAborted: T, signal?: AbortSignal): Promise<T> {
   if (!signal) return p;
   return new Promise((resolve) => {
-    const onAbort = () => resolve([]);
+    const onAbort = () => resolve(onAborted);
     signal.addEventListener('abort', onAbort, { once: true });
-    void p.then(resolve, () => resolve([])).finally(() => signal.removeEventListener('abort', onAbort));
+    void p.then(resolve, () => resolve(onAborted)).finally(() => signal.removeEventListener('abort', onAbort));
   });
 }
 
-function sharedProbe(env: NodeJS.ProcessEnv, opts?: { nowMs?: number; force?: boolean; cwd?: string }): Promise<RateLimitSeen[]> {
+/** 자동 조회와 수동 새로고침이 함께 쓰는 `agy -p "/usage"` 한 번. 오류 글에는 CLI 출력 원문을 싣지 않는다(고정 문구와 종료 코드만). */
+function runSharedProbe(env: NodeJS.ProcessEnv, opts?: ProbeOpts): Promise<AgyProbeResult> {
   if (inflight) return inflight;
-  if (!opts?.force && lastProbeAt && Date.now() - lastProbeAt < agyUsageProbe.minIntervalMs) return Promise.resolve([]);
+  if (!opts?.force && lastProbeAt && Date.now() - lastProbeAt < agyUsageProbe.minIntervalMs) {
+    const retryAfterSec = Math.max(1, Math.ceil((agyUsageProbe.minIntervalMs - (Date.now() - lastProbeAt)) / 1000));
+    return Promise.resolve({ status: 'cooldown', retryAfterSec, limits: [] });
+  }
   lastProbeAt = Date.now();
-  const p = (async (): Promise<RateLimitSeen[]> => {
+  const fail = (reason: AgyProbeErrorReason, message: string): AgyProbeResult => ({ status: 'error', reason, message, limits: [] });
+  const p = (async (): Promise<AgyProbeResult> => {
     try {
       const r = await exec({ cmd: 'agy', args: ['-p', '/usage'], cwd: opts?.cwd ?? tmpdir(), env, stdin: '', timeoutMs: agyUsageProbe.timeoutMs });
-      if (r.code !== 0 || r.timedOut || r.aborted || r.spawnError) return [];
+      if (r.spawnError) return fail('spawn', 'agy 명령을 실행하지 못했습니다. agy CLI가 설치돼 있고 PATH에 있는지 확인하세요.');
+      if (r.timedOut) return fail('timeout', `agy 한도 조회가 제한 시간(${Math.round(agyUsageProbe.timeoutMs / 1000)}초)을 넘겼습니다.`);
+      if (r.aborted) return fail('aborted', '한도 조회가 중단됐습니다.');
+      if (r.code !== 0) return fail('exit', `agy 한도 조회가 실패했습니다(종료 코드 ${r.code ?? '?'}). 터미널에서 agy 로그인 상태를 확인하세요.`);
+      const limits = agyUsageLimits(r.output);
+      if (!limits.length) return fail('empty', 'agy 출력에서 한도 정보를 읽지 못했습니다. 터미널에서 agy 로그인 상태를 확인하세요.');
       const at = opts?.nowMs ?? Date.now();
-      return agyUsageLimits(r.output).map((o) => ({ ...o, observed_at: at }));
+      return { status: 'ok', limits: limits.map((o) => ({ ...o, observed_at: at })) };
     } catch {
-      return [];
+      return fail('spawn', 'agy 한도 조회 중 오류가 발생했습니다.');
     }
   })();
   inflight = p;
@@ -58,6 +92,39 @@ function sharedProbe(env: NodeJS.ProcessEnv, opts?: { nowMs?: number; force?: bo
     if (inflight === p) inflight = null;
   });
   return p;
+}
+
+export interface AgyRefreshResult {
+  status: 'ok' | 'cooldown' | 'error' | 'no_accounts';
+  message: string;
+  retry_after_sec?: number;
+  reason?: AgyProbeErrorReason;
+  accounts: { id: string; name: string; cli_limits: CliLimits }[];
+}
+
+/**
+ * 사용자가 시킨 agy 한도 새로고침: 모델을 부르지 않는 `agy -p "/usage"`를 한 번 읽어 대상 agy 계정마다 account_cli_limits에 남긴다.
+ * agy는 CLI의 기본 로그인 하나를 쓰므로 계정이 여럿이어도 한 번만 부른다. 실패 · 쿨다운에는 DB · 이벤트를 건드리지 않는다.
+ * account_states(한도 판단)는 바꾸지 않는다.
+ */
+export async function refreshAgyLimits(db: Db, opts: { ref?: string | null; actor: string; env?: NodeJS.ProcessEnv; nowMs?: number; force?: boolean; signal?: AbortSignal }): Promise<AgyRefreshResult> {
+  let targets: Row[];
+  if (opts.ref) {
+    const a = resolveRef(db, 'accounts', opts.ref, '계정');
+    if (a.runner !== 'agy') throw new IrisError('unsupported_runner', '한도 새로고침은 agy 계정만 지원합니다. Claude · Codex 계정은 실행 뒤에만 읽힙니다.', 400);
+    targets = [a];
+  } else {
+    targets = db.all("SELECT * FROM accounts WHERE runner = 'agy' ORDER BY created_at");
+    if (!targets.length) return { status: 'no_accounts', message: '등록된 agy 계정이 없습니다.', accounts: [] };
+  }
+  const res = await probeAgyUsageManual(opts.env ?? workerEnv(db.home, null), { nowMs: opts.nowMs, force: opts.force, signal: opts.signal });
+  const names = targets.map((a) => a.name).join(', ');
+  const accounts = () => targets.map((a) => ({ id: a.id as string, name: a.name as string, cli_limits: accountCliLimits(db, a.id) }));
+  if (res.status === 'cooldown') return { status: 'cooldown', retry_after_sec: res.retryAfterSec, message: `방금 한도를 읽었습니다. ${res.retryAfterSec}초 뒤에 다시 시도하세요.`, accounts: accounts() };
+  if (res.status === 'error') return { status: 'error', reason: res.reason, message: res.message, accounts: accounts() };
+  for (const a of targets) recordRateLimits(db, a.id, res.limits);
+  emit(db, { type: 'account.limits_refreshed', actor: opts.actor, message: `agy 한도 새로고침: ${names}`, data: { account_ids: targets.map((a) => a.id), windows: res.limits.length } });
+  return { status: 'ok', message: `agy 한도를 새로고침했습니다(${names}).`, accounts: accounts() };
 }
 
 export const agyRunner: Runner = {

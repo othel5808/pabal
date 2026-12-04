@@ -7,11 +7,14 @@ import { join } from 'node:path';
 import { tmp, world } from './helpers.ts';
 import type { Row } from '../src/core/db.ts';
 import { agyUsageLimits } from '../src/engine/tokens.ts';
-import { agyRunner, agyUsageProbe, probeAgyUsage, resetAgyUsageCache } from '../src/engine/runners/agy.ts';
+import { agyRunner, agyUsageProbe, probeAgyUsage, probeAgyUsageManual, refreshAgyLimits, resetAgyUsageCache } from '../src/engine/runners/agy.ts';
 import { addAccount, addProfile } from '../src/core/config.ts';
 import { createSession, enqueueTurn } from '../src/core/sessions.ts';
 import { accountCliLimits, accountUsage, recordRateLimits } from '../src/core/usage.ts';
 import { SessionRunner } from '../src/agent/runner.ts';
+import { createApp } from '../src/server/server.ts';
+import { spawnSync } from 'node:child_process';
+import { IrisError } from '../src/core/util.ts';
 
 const NOW = Date.parse('2026-12-04T12:00:00Z');
 const T_WEEK = '2026-12-08T13:36:56Z';
@@ -345,4 +348,268 @@ test('agy CLI 대화: 답한 뒤 /usage를 읽는 사이에 멈추면 요청이 
   assert.equal(usageCalls(calls), 1);
   assert.equal(status, 'cancelled');
   assert.deepEqual(rows, []);
+});
+
+// ───────────── 사용자가 시키는 한도 새로고침(실행 없이) ─────────────
+
+const SECRET = 'SECRET_TOKEN_12345 secret@example.test';
+const stubEnv = (bin: string) => ({ ...process.env, PATH: `${bin}:${process.env.PATH}` });
+const limitRows = (w: { db: { all: (sql: string, ...a: unknown[]) => Row[] } }, id: string) => w.db.all('SELECT window, utilization, resets_at, observed_at FROM account_cli_limits WHERE account_id = ? ORDER BY window', id);
+const refreshEvents = (w: { db: { all: (sql: string, ...a: unknown[]) => Row[] } }) => w.db.all("SELECT actor, message, data FROM events WHERE type = 'account.limits_refreshed'");
+
+/** 새로고침 시험은 쿨다운 · 진행 중 조회를 깨끗이 시작하고 끝낸다. 자동 조회(enabled)는 켜지 않는다 — 수동 새로고침은 IRIS_TEST=1에서도 돈다. */
+async function fresh<T>(fn: () => Promise<T>): Promise<T> {
+  const saved = { ...agyUsageProbe };
+  agyUsageProbe.enabled = false;
+  resetAgyUsageCache();
+  try {
+    return await fn();
+  } finally {
+    Object.assign(agyUsageProbe, saved);
+    resetAgyUsageCache();
+  }
+}
+
+test('refreshAgyLimits: 관측 전 agy 계정을 실행 없이 읽어 4행을 남기고 이벤트 1건, 쿨다운 안의 재호출은 agy를 부르지 않는다', async () => {
+  const w = world({ verify: [] });
+  try {
+    await fresh(async () => {
+      const { account } = addAccount(w.db, { name: 'google', runner: 'agy' }, 't');
+      const s = stubBin();
+      const env = stubEnv(s.bin);
+      const r = await refreshAgyLimits(w.db, { ref: 'google', actor: 'user:test', env });
+      assert.equal(r.status, 'ok');
+      assert.equal(r.message, 'agy 한도를 새로고침했습니다(google).');
+      assert.deepEqual(r.accounts.map((a) => [a.id, a.name]), [[account.id, 'google']]);
+      assert.deepEqual(r.accounts[0]!.cli_limits.groups!.map((g) => g.id), ['gemini', 'claude_gpt']);
+      const rows = limitRows(w, account.id);
+      assert.deepEqual(rows.map((x) => x.window), ['claude_gpt:five_hour', 'claude_gpt:seven_day', 'gemini:five_hour', 'gemini:seven_day']);
+      const ev = refreshEvents(w);
+      assert.equal(ev.length, 1);
+      assert.equal(ev[0]!.actor, 'user:test');
+      assert.deepEqual(JSON.parse(ev[0]!.data), { account_ids: [account.id], windows: 4 });
+      assert.deepEqual(w.db.all('SELECT * FROM account_states'), []);
+      assert.equal(usageCalls(s.calls()), 1);
+
+      const again = await refreshAgyLimits(w.db, { ref: 'google', actor: 'user:test', env });
+      assert.equal(again.status, 'cooldown');
+      assert.ok(again.retry_after_sec! >= 1);
+      assert.match(again.message, /^방금 한도를 읽었습니다\. \d+초 뒤에 다시 시도하세요\.$/);
+      assert.deepEqual(again.accounts[0]!.cli_limits.groups!.map((g) => g.id), ['gemini', 'claude_gpt'], '쿨다운에도 저장된 관측을 돌려준다');
+      assert.deepEqual(limitRows(w, account.id), rows);
+      assert.equal(refreshEvents(w).length, 1, '쿨다운에는 이벤트를 남기지 않는다');
+      assert.equal(usageCalls(s.calls()), 1);
+    });
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('refreshAgyLimits: 진행 중에 겹친 두 요청은 agy를 한 번만 부르고 둘 다 ok, 계정이 둘이어도 한 번만 불러 둘 다 저장', async () => {
+  const w = world({ verify: [] });
+  try {
+    await fresh(async () => {
+      const a1 = addAccount(w.db, { name: 'google', runner: 'agy' }, 't').account;
+      const a2 = addAccount(w.db, { name: 'google-2', runner: 'agy' }, 't').account;
+      const s = stubBin(USAGE_TEXT, 0, true);
+      const env = stubEnv(s.bin);
+      const p1 = refreshAgyLimits(w.db, { actor: 'user:test', env });
+      const p2 = refreshAgyLimits(w.db, { actor: 'user:test', env });
+      await until(() => usageCalls(s.calls()) === 1, '/usage 호출');
+      s.release();
+      const [r1, r2] = await Promise.all([p1, p2]);
+      assert.equal(r1.status, 'ok');
+      assert.equal(r2.status, 'ok');
+      assert.equal(r1.message, 'agy 한도를 새로고침했습니다(google, google-2).');
+      assert.equal(usageCalls(s.calls()), 1);
+      assert.equal(limitRows(w, a1.id).length, 4);
+      assert.equal(limitRows(w, a2.id).length, 4);
+    });
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('refreshAgyLimits: 실패 4종은 고정 문구만 돌려주고 기존 관측 · account_states · 이벤트를 그대로 두며 CLI 원문을 싣지 않는다', async () => {
+  const w = world({ verify: [] });
+  try {
+    const { account } = addAccount(w.db, { name: 'google', runner: 'agy' }, 't');
+    recordRateLimits(w.db, account.id, agyUsageLimits(USAGE_TEXT).map((o) => ({ ...o, observed_at: NOW })));
+    w.db.run("INSERT INTO account_states (account_id, model, status, reason, set_by, measured_at) VALUES (?, '*', 'rate_limited', '지어낸 사유', 'test', ?)", account.id, NOW);
+    const before = { rows: limitRows(w, account.id), states: w.db.all('SELECT * FROM account_states') };
+    const check = (r: Awaited<ReturnType<typeof refreshAgyLimits>>, reason: string, message: string | RegExp) => {
+      assert.equal(r.status, 'error');
+      assert.equal(r.reason, reason);
+      if (typeof message === 'string') assert.equal(r.message, message);
+      else assert.match(r.message, message);
+      assert.deepEqual(limitRows(w, account.id), before.rows);
+      assert.deepEqual(w.db.all('SELECT * FROM account_states'), before.states);
+      assert.deepEqual(refreshEvents(w), []);
+      const dump = JSON.stringify(r) + JSON.stringify(w.db.all('SELECT * FROM events'));
+      assert.ok(!dump.includes('SECRET_TOKEN_12345') && !dump.includes('secret@example.test'), '원문이 새지 않는다');
+      assert.deepEqual(r.accounts[0]!.cli_limits.groups!.map((g) => g.id), ['gemini', 'claude_gpt'], '저장된 관측을 그대로 돌려준다');
+    };
+    await fresh(async () => {
+      const s = stubBin(`${USAGE_TEXT}\n${SECRET}\n`, 1);
+      check(await refreshAgyLimits(w.db, { ref: account.id, actor: 'user:test', env: stubEnv(s.bin) }), 'exit', 'agy 한도 조회가 실패했습니다(종료 코드 1). 터미널에서 agy 로그인 상태를 확인하세요.');
+    });
+    await fresh(async () => {
+      const s = stubBin('hello secret@example.test\n');
+      check(await refreshAgyLimits(w.db, { ref: 'google', actor: 'user:test', env: stubEnv(s.bin) }), 'empty', 'agy 출력에서 한도 정보를 읽지 못했습니다. 터미널에서 agy 로그인 상태를 확인하세요.');
+    });
+    await fresh(async () => {
+      agyUsageProbe.timeoutMs = 300;
+      const s = stubBin(SECRET, 0, true);
+      check(await refreshAgyLimits(w.db, { ref: 'google', actor: 'user:test', env: stubEnv(s.bin) }), 'timeout', /제한 시간/);
+      s.release();
+    });
+    await fresh(async () => {
+      check(await refreshAgyLimits(w.db, { ref: 'google', actor: 'user:test', env: { ...process.env, PATH: tmp('empty-path') } }), 'spawn', 'agy 명령을 실행하지 못했습니다. agy CLI가 설치돼 있고 PATH에 있는지 확인하세요.');
+    });
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('refreshAgyLimits: 없는 계정은 404, claude · codex 계정은 400 unsupported_runner, agy 계정이 없으면 no_accounts — 모두 agy를 부르지 않는다', async () => {
+  const w = world({ verify: [] });
+  try {
+    await fresh(async () => {
+      addAccount(w.db, { name: 'claude-a', runner: 'claude' }, 't');
+      addAccount(w.db, { name: 'codex-a', runner: 'codex' }, 't');
+      const s = stubBin();
+      const env = stubEnv(s.bin);
+      await assert.rejects(refreshAgyLimits(w.db, { ref: 'nope', actor: 'user:test', env }), (e: unknown) => e instanceof IrisError && e.code === 'not_found' && e.status === 404);
+      for (const ref of ['claude-a', 'codex-a']) {
+        await assert.rejects(refreshAgyLimits(w.db, { ref, actor: 'user:test', env }), (e: unknown) => e instanceof IrisError && e.code === 'unsupported_runner' && e.status === 400 && e.message === '한도 새로고침은 agy 계정만 지원합니다. Claude · Codex 계정은 실행 뒤에만 읽힙니다.');
+      }
+      const none = await refreshAgyLimits(w.db, { actor: 'user:test', env });
+      assert.deepEqual(none, { status: 'no_accounts', message: '등록된 agy 계정이 없습니다.', accounts: [] });
+      assert.equal(usageCalls(s.calls()), 0);
+    });
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('probeAgyUsageManual: 자동 조회가 꺼져도(IRIS_TEST) 돌고, 이미 취소된 signal이면 부르지 않고 aborted', async () => {
+  await fresh(async () => {
+    const s = stubBin();
+    const env = stubEnv(s.bin);
+    const ab = await probeAgyUsageManual(env, { signal: AbortSignal.abort() });
+    assert.equal(ab.status, 'error');
+    assert.equal(ab.status === 'error' && ab.reason, 'aborted');
+    assert.equal(usageCalls(s.calls()), 0);
+    const r = await probeAgyUsageManual(env, { nowMs: NOW });
+    assert.equal(r.status, 'ok');
+    assert.equal(r.limits.length, 4);
+    assert.deepEqual(await probeAgyUsage(env, { force: true }), [], '자동 조회는 여전히 꺼져 있다');
+    assert.equal(usageCalls(s.calls()), 1);
+  });
+});
+
+test('POST /api/accounts/:id/refresh-limits: ok · cooldown · 404 · 400 · 403 cross_site · 415, GET으로는 부르지 않는다', async () => {
+  const w = world({ verify: [] });
+  const app = createApp(w.db, { port: 0, webDir: join(w.db.home, 'no-web') });
+  const s = stubBin();
+  const path = process.env.PATH;
+  process.env.PATH = `${s.bin}:${path}`;
+  try {
+    await fresh(async () => {
+      const { account } = addAccount(w.db, { name: 'google', runner: 'agy' }, 't');
+      addAccount(w.db, { name: 'claude-a', runner: 'claude' }, 't');
+      const { port } = await app.listen();
+      const base = `http://127.0.0.1:${port}`;
+      const post = (ref: string, headers: Record<string, string> = { 'content-type': 'application/json' }) => fetch(`${base}/api/accounts/${ref}/refresh-limits`, { method: 'POST', headers, body: '{}' });
+
+      let res = await fetch(`${base}/api/accounts/usage`);
+      assert.equal(res.status, 200);
+      res = await fetch(`${base}/api/accounts/${account.id}/refresh-limits`);
+      assert.equal(res.status, 404);
+      res = await post(account.id, { 'content-type': 'application/json', origin: 'http://evil.example' });
+      assert.equal(res.status, 403);
+      assert.equal(((await res.json()) as any).error.code, 'cross_site');
+      res = await post(account.id, {});
+      assert.equal(res.status, 415);
+      assert.equal(((await res.json()) as any).error.code, 'bad_content_type');
+      assert.equal(usageCalls(s.calls()), 0, 'GET · 막힌 요청은 agy를 부르지 않는다');
+
+      res = await post('nope');
+      assert.equal(res.status, 404);
+      assert.equal(((await res.json()) as any).error.code, 'not_found');
+      res = await post('claude-a');
+      assert.equal(res.status, 400);
+      assert.equal(((await res.json()) as any).error.code, 'unsupported_runner');
+      assert.equal(usageCalls(s.calls()), 0);
+
+      res = await post(account.id);
+      assert.equal(res.status, 200);
+      const ok = (await res.json()) as any;
+      assert.equal(ok.status, 'ok');
+      assert.deepEqual(ok.accounts[0].cli_limits.groups.map((g: Row) => g.id), ['gemini', 'claude_gpt']);
+      const usage = (await (await fetch(`${base}/api/accounts/usage`)).json()) as any[];
+      assert.deepEqual(usage.find((a) => a.id === account.id).cli_limits.groups.map((g: Row) => g.id), ['gemini', 'claude_gpt']);
+      const ev = w.db.all("SELECT actor FROM events WHERE type = 'account.limits_refreshed'");
+      assert.deepEqual(ev.map((e) => e.actor), ['user:web']);
+
+      res = await post('google');
+      assert.equal(res.status, 200);
+      const cd = (await res.json()) as any;
+      assert.equal(cd.status, 'cooldown');
+      assert.ok(cd.retry_after_sec >= 1);
+      assert.equal(usageCalls(s.calls()), 1);
+    });
+  } finally {
+    process.env.PATH = path;
+    await app.close();
+    w.cleanup();
+  }
+});
+
+const BIN = join(import.meta.dirname, '..', 'bin', 'iris.mjs');
+const irisCli = (home: string, bin: string, ...args: string[]) => spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', BIN, ...args, '--home', home], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', IRIS_TEST: '1', PATH: `${bin}:${process.env.PATH}` } });
+
+test('iris account usage --refresh: 관측 전 agy 계정을 읽어 표에 보이고, --json · 다른 실행기 · 실패 · --refresh 없는 계정 지정을 다룬다', () => {
+  const w = world({ verify: [] });
+  try {
+    addAccount(w.db, { name: 'google', runner: 'agy' }, 't');
+    addAccount(w.db, { name: 'claude-a', runner: 'claude' }, 't');
+    const s = stubBin();
+
+    let r = irisCli(w.db.home, s.bin, 'account', 'usage');
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /google.*관측 전/);
+    assert.equal(usageCalls(s.calls()), 0, '--refresh 없이는 부르지 않는다');
+
+    r = irisCli(w.db.home, s.bin, 'account', 'usage', '--refresh');
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.includes('agy 한도를 새로고침했습니다(google).'), r.stdout);
+    assert.ok(r.stdout.includes('Gemini 5시간 0% · 7일 51% / Claude · GPT 5시간 0% · 7일 0%'), r.stdout);
+    assert.doesNotMatch(r.stdout, /google.*관측 전/, 'agy 계정은 더 이상 관측 전이 아니다(claude 계정은 그대로 관측 전)');
+    assert.equal(usageCalls(s.calls()), 1);
+
+    r = irisCli(w.db.home, s.bin, 'account', 'usage', '--refresh', 'google', '--json');
+    assert.equal(r.status, 0, r.stderr);
+    const j = JSON.parse(r.stdout);
+    assert.equal(j.refresh.status, 'ok');
+    assert.ok(Array.isArray(j.accounts));
+    assert.ok(j.accounts.some((a: Row) => a.name === 'google' && a.cli_limits.groups.length === 2));
+
+    r = irisCli(w.db.home, s.bin, 'account', 'usage', '--refresh', 'claude-a');
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes('한도 새로고침은 agy 계정만 지원합니다. Claude · Codex 계정은 실행 뒤에만 읽힙니다.'), r.stderr);
+
+    r = irisCli(w.db.home, s.bin, 'account', 'usage', 'google');
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes('특정 계정을 지정하는 것은 --refresh와 함께 씁니다'), r.stderr);
+
+    const bad = stubBin(`${USAGE_TEXT}\n${SECRET}\n`, 1);
+    r = irisCli(w.db.home, bad.bin, 'account', 'usage', '--refresh');
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes('agy 한도 조회가 실패했습니다(종료 코드 1). 터미널에서 agy 로그인 상태를 확인하세요.'), r.stderr);
+    assert.ok(!(r.stdout + r.stderr).includes('SECRET_TOKEN_12345') && !(r.stdout + r.stderr).includes('secret@example.test'));
+    assert.equal(usageCalls(bad.calls()), 1);
+  } finally {
+    w.cleanup();
+  }
 });
