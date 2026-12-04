@@ -2,11 +2,11 @@
 // 작업자가 지시서를 쓰면 반영 뒤 차례로 이어 올리고, 쓰지 않으면("바로 함") 확인함에 묻지 않고 끝낸다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createApp } from '../src/server/server.ts';
-import { world, tmp, type World } from './helpers.ts';
+import { world, tmp, gitIn, type World } from './helpers.ts';
 import { createTask, getTask, taskDetail, listInbox, listTasks, resolveInbox, listLessons } from '../src/core/tasks.ts';
 import { updateProject, addProject, addProfile, getProject } from '../src/core/config.ts';
 import { listEvents } from '../src/core/events.ts';
@@ -55,7 +55,13 @@ test('split auto: 작업자가 지시서 둘을 쓰고 끝남 → 반영 뒤 둘
     updateProject(w.db, 'demo', { split: 'auto' }, 'test');
     const t = createTask(w.db, { project: 'demo', title: '큰 요청' }, 'test').task;
     const brief = (name: string) => `# 단계 ${name}\n${fk({ work: [{ write: { [`out/${name}.txt`]: name } }] })}\n`;
-    setScript(w, t.id, { work: [{ write: { [`docs/tasks/split/${t.id}-02-b.md`]: brief('b'), [`docs/tasks/split/${t.id}-01-a.md`]: brief('a'), 'docs/tasks/split/t_other-01-x.md': brief('x') } }] });
+    // 다른 작업의 지시서가 기준 브랜치에 이미 있다 — 글롭에 안 맞으므로 이어 올리지 않는다.
+    // (이 작업이 그것을 함께 고치면 mixed가 되어 아예 이어 올리지 않으므로, 미리 기준 브랜치에 넣어 둔다.)
+    mkdirSync(join(w.repo, 'docs/tasks/split'), { recursive: true });
+    writeFileSync(join(w.repo, 'docs/tasks/split/t_other-01-x.md'), brief('x'));
+    gitIn(w.repo, 'add', '-A');
+    gitIn(w.repo, 'commit', '-q', '-m', 'other brief');
+    setScript(w, t.id, { work: [{ write: { [`docs/tasks/split/${t.id}-02-b.md`]: brief('b'), [`docs/tasks/split/${t.id}-01-a.md`]: brief('a') } }] });
     await w.engine.drain();
     const p = promptOf(w, t.id);
     assert.match(p, SECTION);
@@ -258,7 +264,7 @@ test('splitOutcome: 바뀐 파일로 나눴는지 가린다', async () => {
   assert.equal(splitOutcome(id, [`docs/tasks/split/${id}-01-a.md`, `docs/tasks/split/${id}-02-b.md`]), 'split');
   assert.equal(splitOutcome(id, [`docs/tasks/split/${id}-01-a.md`, 'src/a.ts']), 'mixed');
   assert.equal(splitOutcome(id, [`docs/tasks/split/${id}-01-a.md`, `docs/tasks/split/${id}-notes.txt`]), 'mixed', '.md가 아닌 파일');
-  assert.equal(splitOutcome(id, [`docs/tasks/split/${id}-01-a.md`, 'docs/tasks/split/t_other-01-x.md']), 'split', '다른 작업의 지시서는 구현으로 세지 않는다(기존 x18 시험)');
+  assert.equal(splitOutcome(id, [`docs/tasks/split/${id}-01-a.md`, 'docs/tasks/split/t_other-01-x.md']), 'mixed', '다른 작업 id의 지시서도 이 작업의 글롭에 안 맞으므로 섞인 것');
 });
 
 test('split auto 사건 그대로: 지시서만 쓴 1회차는 지시서로 검토하고 학습하지 않는다. 재작업에 지시서만 고치라고 하지만 작업자가 구현을 섞어 반영하면 이어 올리지 않는다', async () => {
@@ -346,6 +352,28 @@ test('split auto: 지시서 넷이 리뷰 1회차에 바로 통과 → 넷이 �
     assert.equal(d.chain.length, 4);
     assert.ok(d.chain.every((x: Row) => x.status === 'done'));
     assert.equal(getTask(w.db, t.id).chain_state, 'spawned');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('split auto: 자기 지시서와 다른 작업 id의 지시서를 함께 고침 → mixed: 구현으로 검토 · 학습함 · 반영 뒤 이어 올리지 않음', async () => {
+  const { w } = splitWorld();
+  try {
+    const t = createTask(w.db, { project: 'demo', title: '네 가지' }, 'test').task;
+    const files = { ...fourBriefs(t.id), 'docs/tasks/split/t_other-01-x.md': `# 남의 단계\n` };
+    setScript(w, t.id, { work: [{ write: files }, { write: files }], review: [{ verdict: 'block', blocking: ['다른 작업의 지시서를 고쳤다'] }, { verdict: 'pass' }] });
+    await w.engine.drain();
+    assert.doesNotMatch(reviewPromptOf(w, t.id, 1), REVIEW_SECTION);
+    assert.doesNotMatch(promptOf(w, t.id, 2), REWORK_SECTION);
+    assert.equal(listLessons(w.db).length, 1, '지시서 검토 회차가 아니므로 학습한다');
+    assert.ok(!listEvents(w.db, { task_id: t.id }).some((e) => e.type === 'lesson.skipped'));
+    const d = taskDetail(w.db, t.id);
+    assert.equal(d.status, 'done');
+    assert.equal(d.chain_state, 'direct');
+    assert.equal(d.chain.length, 0);
+    const cs = listEvents(w.db, { task_id: t.id }).filter((e) => e.type === 'task.chain_state');
+    assert.equal(evData(cs[0]!).reason, 'mixed');
   } finally {
     w.cleanup();
   }

@@ -22,13 +22,12 @@ export type SplitOutcome = 'split' | 'mixed' | 'direct';
  * 나누기가 건 작업의 바뀐 파일로 나눴는지 가린다(작업자 보고는 자기보고라 쓰지 않는다).
  * 지시서 = `docs/tasks/split/<작업 id>-`로 시작하고 `.md`로 끝나는 파일(splitGlob과 같은 규칙).
  * split: 바뀐 파일이 하나 이상이고 모두 지시서. mixed: 지시서와 다른 파일이 함께. direct: 지시서가 없음(빈 목록 포함).
- * 다른 작업의 지시서(`docs/tasks/split/` 아래의 `.md`)는 구현으로 세지 않는다 — 이어 올리지는 않지만(글롭에 안 맞음) 섞였다고 막지도 않는다.
+ * 이 작업의 글롭에 맞지 않는 파일은 무엇이든(다른 작업 id의 지시서 포함) "다른 파일"로 센다.
  */
 export function splitOutcome(taskId: string, files: string[]): SplitOutcome {
   const briefs = splitBriefs(taskId, files).length;
   if (!briefs) return 'direct';
-  const others = files.filter((f) => !(f.startsWith(`${SPLIT_DIR}/`) && f.endsWith('.md'))).length;
-  return others ? 'mixed' : 'split';
+  return briefs < files.length ? 'mixed' : 'split';
 }
 
 /** 바뀐 파일 가운데 이 작업의 지시서만. */
