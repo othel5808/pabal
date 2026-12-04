@@ -990,6 +990,7 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 | 메모 · 추가 지시의 글쓴이는 꼬리표일 뿐 신원 확인이 아니다(`--as agent`를 빠뜨리면 사용자 글로 실림) | `src/core/decisions.ts` 머리 주석, `src/cli/main.ts` `noteActor`, `README.md` "알려진 한계", '문제와 개선' 탭 남13 · 남14 | 알려진 한계 |
 | 멈춤 감독의 스스로 돌려보내기는 기본 꺼짐(`supervisor_auto=off`)이고, 큐가 멈췄는지 지켜보는 일은 Iris 밖에서 해 왔다 | `src/core/db.ts`(`projects.supervisor_auto` 기본 `off`), '문제와 개선' 탭 남6(에이전트가 알려 줌) | 켤지는 사용자가 정할 일 |
 | 운영 쪽 설정 문제(공통 지시문 `common_brief`를 쓰지 않고 손으로 붙임, 검토자 프로필 지침의 좁힌 기준, 검증 명령 없는 프로젝트, 반영됐지만 운영 서버에 아직 없는 것) | '문제와 개선' 탭 남8 · 남10 · 남11 · 남15(에이전트가 알려 줌) | 코드로 확인 못 함 |
+| shell 실행기의 원문 지시문 파일(`<실행 로그>.input.txt`, `IRIS_PROMPT_FILE`)은 명령이 도는 동안 있고, 명령이 끝나기 전에 엔진 프로세스가 죽으면 엔진이 다시 뜰 때까지 남는다(가리지 않은 지시문 — 작업 본문 · 리뷰 diff의 비밀값 포함) | `src/engine/runners/shell.ts`(쓰고 `finally`에서 `removePromptInput`), `src/engine/promptlog.ts` `promptInputPath`, `src/engine/engine.ts` `recover`(끊긴 실행의 파일을 지움), 작업 `t_nr7gmtp5` 리뷰 1 · 3회차 지적, 확인함 `ibx_s32z9s1c`, `README.md` "알려진 한계", '문제와 개선' 탭 남16 | 알려진 한계(사용자가 받아들임) |
 
 드러난 문제 2(시간에 기대는 테스트)는 `t_c9evqva0`으로 고쳤다고 적혀 있지만, 어느 테스트를 어떻게 고쳤는지 코드로 따로 대조하지 않았다(확인 못 함).
 
