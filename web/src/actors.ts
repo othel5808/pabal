@@ -18,10 +18,9 @@ export function actorView(actor: unknown, relayedWords?: unknown): ResolverView 
   if (typeof actor !== 'string' || !actor) return null;
   if (typeof relayedWords === 'string' && relayedWords !== '') return {resolver: 'relay', label: `에이전트(사용자 말 옮김: ${JSON.stringify(relayedWords)})`};
   if (AGENT_PREFIXES.some(p => actor.startsWith(p))) return {resolver: 'agent', label: '에이전트'};
-  if (actor.startsWith('user:')) {
-    const where = actor === 'user:web' ? '웹' : actor === 'user:cli' ? 'CLI' : actor.startsWith('user:discord:') ? 'Discord' : null;
-    return {resolver: 'user', label: where ? `사용자(${where})` : '사용자'};
-  }
+  // 사용자로 보이는 것은 정해진 조작 경로(웹 · CLI · Discord)뿐. 그 밖의 user: (iris demo의 user:demo 등)는 원문 그대로.
+  const where = actor === 'user:web' ? '웹' : actor === 'user:cli' ? 'CLI' : actor.startsWith('user:discord:') ? 'Discord' : null;
+  if (where) return {resolver: 'user', label: `사용자(${where})`};
   return {resolver: 'other', label: actor};
 }
 
@@ -32,6 +31,8 @@ export function resolverView(item: {resolved_by?: unknown; relayed_words?: unkno
   const fallback = actorView(item.resolved_by, item.relayed_words);
   const label = typeof item.resolver_label === 'string' && item.resolver_label ? item.resolver_label : null;
   if (!label) return fallback;
+  // 서버(inboxResolver)는 모든 user:를 사용자로 주므로, 정해진 꼴 밖의 actor면 화면 규칙(원문 그대로)을 따른다.
+  if (fallback?.resolver === 'other' && item.resolver === 'user') return fallback;
   const resolver = RESOLVERS.includes(item.resolver as Resolver) ? (item.resolver as Resolver) : (fallback?.resolver ?? 'other');
   return {resolver, label};
 }

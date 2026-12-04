@@ -13,12 +13,17 @@ test('resolverView: 서버 필드가 없으면 actor에서 처리자를 만든�
   assert.deepEqual(resolverView({ resolved_by: 'engine' }), { resolver: 'other', label: 'engine' });
   assert.deepEqual(resolverView({ resolved_by: 'ext-agent:cli', relayed_words: '그대로 해' }), { resolver: 'relay', label: '에이전트(사용자 말 옮김: "그대로 해")' });
   assert.equal(resolverView({ resolved_by: null }), null);
+  // 정해진 웹 · CLI · Discord 꼴이 아닌 user: actor(iris demo의 user:demo 등)는 사용자로 짐작하지 않고 원문 그대로.
+  assert.deepEqual(resolverView({ resolved_by: 'user:demo' }), { resolver: 'other', label: 'user:demo' });
+  assert.deepEqual(resolverView({ resolved_by: 'user:' }), { resolver: 'other', label: 'user:' });
 });
 
 test('resolverView: 서버가 준 resolver · resolver_label을 먼저 쓴다', () => {
   assert.deepEqual(resolverView({ resolved_by: 'ext-agent:cli', resolver: 'relay', resolver_label: '에이전트(사용자 말 옮김: "가")' }), { resolver: 'relay', label: '에이전트(사용자 말 옮김: "가")' });
   // 라벨만 있으면 종류는 actor에서 짐작한다.
   assert.deepEqual(resolverView({ resolved_by: 'user:cli', resolver_label: '사용자(CLI)' }), { resolver: 'user', label: '사용자(CLI)' });
+  // 서버(inboxResolver)는 user:demo를 "사용자"로 주지만, 화면은 정해진 꼴 밖이면 원문 그대로 보인다.
+  assert.deepEqual(resolverView({ resolved_by: 'user:demo', resolver: 'user', resolver_label: '사용자' }), { resolver: 'other', label: 'user:demo' });
 });
 
 test('eventActorText: 기록 탭의 누가 글', () => {
@@ -29,6 +34,8 @@ test('eventActorText: 기록 탭의 누가 글', () => {
   assert.equal(eventActorText({ actor: 'operator:cli' }), '에이전트');
   assert.equal(eventActorText({ actor: 'supervisor:sup' }), 'supervisor:sup');
   assert.equal(eventActorText({ actor: 'engine' }), 'engine');
+  assert.equal(eventActorText({ actor: 'user:demo' }), 'user:demo');
+  assert.equal(eventActorText({ type: 'inbox.resolved', actor: 'user:demo', data: { by: 'user' } }), 'user:demo');
   assert.equal(eventActorText({ type: 'inbox.resolved', actor: 'ext-agent:cli', data: { by: 'relay', relayed_words: '말' } }), '에이전트(사용자 말 옮김)');
   assert.equal(eventActorText({ type: 'inbox.resolved', actor: 'ext-agent:cli', data: { by: 'agent' } }), '에이전트');
   // 다른 이벤트의 data.by는 보지 않는다.
