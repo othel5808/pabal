@@ -736,8 +736,8 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
       if (rows.some((r) => r.status === 'pending')) console.log(dim('자세히: iris inbox show <id>   처리: iris inbox resolve <id> <선택> [--note 메모] [--profile <프로필>] [--model <모델>] [--as agent | --on-behalf "<사용자 말>"]'));
       if (recent.length) {
         console.log(`\n${bold('방금 처리한 것')} ${dim('(최근 24시간 — 치우기: iris inbox dismiss <id>)')}`);
-        table(['ID', '작업 · 나온 곳', '요청', '고른 것', '결과', '작업 지금'], recent.map((i) => [
-          i.id, where(i), clip(i.title, 30), i.resolution ?? '-', clip(i.outcome ?? '-', 50), i.task_now ? `${i.task_now.done ? '끝남 · ' : ''}${taskNowLine(i.task_now)}` : '-',
+        table(['ID', '작업 · 나온 곳', '요청', '고른 것', '처리', '결과', '작업 지금'], recent.map((i) => [
+          i.id, where(i), clip(i.title, 30), i.resolution ?? '-', i.resolver_label ? clip(i.resolver_label, 30) : '-', clip(i.outcome ?? '-', 50), i.task_now ? `${i.task_now.done ? '끝남 · ' : ''}${taskNowLine(i.task_now)}` : '-',
         ]));
       }
     });

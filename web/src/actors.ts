@@ -24,6 +24,11 @@ export function actorView(actor: unknown, relayedWords?: unknown): ResolverView 
   return {resolver: 'other', label: actor};
 }
 
+/** actor 하나를 사람이 읽는 글로(작업 개요의 "만든 이" 등). actorView 규칙 그대로, 없으면 '-'. */
+export function actorText(actor: unknown): string {
+  return actorView(actor)?.label ?? (actor ? String(actor) : '-');
+}
+
 const RESOLVERS: Resolver[] = ['user', 'agent', 'relay', 'other'];
 
 /** 확인 요청 행의 처리자: 서버의 resolver · resolver_label이 있으면 그것, 없으면 resolved_by · relayed_words에서. 대기 중이면 null. */

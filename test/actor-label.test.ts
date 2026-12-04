@@ -1,7 +1,7 @@
 // 웹 확인함 · 작업 화면의 처리자 표시(web/src/actors.ts). 화면 없이 순수 모듈만 시험한다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { resolverView, eventActorText, decisionView } from '../web/src/actors.ts';
+import { resolverView, eventActorText, decisionView, actorText } from '../web/src/actors.ts';
 
 test('resolverView: 서버 필드가 없으면 actor에서 처리자를 만든다', () => {
   assert.deepEqual(resolverView({ resolved_by: 'user:web' }), { resolver: 'user', label: '사용자(웹)' });
@@ -45,4 +45,15 @@ test('eventActorText: 기록 탭의 누가 글', () => {
 test('decisionView: 다음 실행 묶음의 옮긴 말을 가른다', () => {
   assert.deepEqual(decisionView('그대로 진행'), { relayed: false, text: '그대로 진행' });
   assert.deepEqual(decisionView('사용자 결정(에이전트가 옮김): "그대로"'), { relayed: true, text: '"그대로"' });
+});
+
+test('actorText: 작업 개요 "만든 이" 글', () => {
+  assert.equal(actorText('user:cli'), '사용자(CLI)');
+  assert.equal(actorText('user:web'), '사용자(웹)');
+  assert.equal(actorText('ext-agent:cli'), '에이전트');
+  assert.equal(actorText('schedule:주간'), 'schedule:주간');
+  assert.equal(actorText('demo'), 'demo');
+  assert.equal(actorText(null), '-');
+  assert.equal(actorText(undefined), '-');
+  assert.equal(actorText(''), '-');
 });

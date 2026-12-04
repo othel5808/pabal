@@ -24,7 +24,7 @@ import {Tooltip} from '@astryxdesign/core/Tooltip';
 import {api, go, useData, type Row} from '../api';
 import {Block, COST_NOTE, FormDialog, Mono, Page, STAGE, STATUS, StatusBadge, Time, fmtClock, fmtTokens, short, Pick, narrowColumns, useNarrow} from '../ui';
 import {CopyMenu, CopyableProse} from '../copy';
-import {decisionView, eventActorText} from '../actors';
+import {actorText, decisionView, eventActorText} from '../actors';
 import {AuthorBadge, InboxActions, Prose, Resolved} from './Inbox';
 
 const stripFake = (s: string) => (s ?? '').replace(/<fake>[\s\S]*?<\/fake>/g, '(fake 실행기 대본)').trim();
@@ -386,7 +386,7 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
         <MetadataListItem label="프로젝트">{task.project.name}</MetadataListItem>
         <MetadataListItem label="작업자">{`${task.profile?.name ?? '-'} (${task.profile?.runner ?? '-'})`}</MetadataListItem>
         <MetadataListItem label="시도 · 리뷰 회차">{`${task.attempt} · ${task.review_round}`}</MetadataListItem>
-        <MetadataListItem label="만든 이">{task.created_by}</MetadataListItem>
+        <MetadataListItem label="만든 이">{actorText(task.created_by)}</MetadataListItem>
         {task.branch && (
           <MetadataListItem label="브랜치">
             <Mono>{task.branch}</Mono>

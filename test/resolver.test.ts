@@ -279,3 +279,28 @@ test('CLI inbox dismiss: 에이전트 CLI 안에서는 ext-agent:cli, --as user 
     w.cleanup();
   }
 });
+
+test('inbox list: "방금 처리한 것" 표에 처리 칸(사용자 · 에이전트 · 옮긴 말), 부르는 셸과 상관없다', () => {
+  const w = world();
+  try {
+    const a = item(w), b = item(w), c = item(w);
+    resolveInbox(w.db, a, 'ok', undefined, 'user:web');
+    resolveInbox(w.db, b, 'ok', undefined, 'ext-agent:cli');
+    resolveInbox(w.db, c, 'ok', undefined, 'ext-agent:cli', { relayed_words: '그렇게 해' });
+    for (const env of [{}, AGENT_SHELL]) {
+      const r = cli(w, ['inbox'], env);
+      assert.equal(r.status, 0, r.stderr);
+      const after = r.stdout.slice(r.stdout.indexOf('방금 처리한 것'));
+      assert.ok(r.stdout.includes('방금 처리한 것'), r.stdout);
+      const header = after.split('\n').find((l) => l.includes('고른 것'))!;
+      assert.match(header, /고른 것\s+처리\s+결과/);
+      const line = (id: string) => after.split('\n').find((l) => l.includes(id)) ?? '';
+      assert.match(line(a), /사용자\(웹\)/);
+      assert.match(line(b), /에이전트/);
+      assert.doesNotMatch(line(b), /옮김/);
+      assert.match(line(c), /에이전트\(사용자 말 옮김/);
+    }
+  } finally {
+    w.cleanup();
+  }
+});
