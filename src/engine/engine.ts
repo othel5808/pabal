@@ -42,7 +42,7 @@ import { addJournal, hasSignal, judgeTaskEnd, learnFromReview, noteRecurrence, r
 import { getSession } from '../core/sessions.ts';
 import { parseTestFailures, isTimeoutFailure, failureHeadline, recordFlaky, FLAKY_NAMES_MAX, type TestFailure } from '../core/flaky.ts';
 import { userDecisions, decisionsSection, agentNoteDecisions, agentNoteSection } from '../core/decisions.ts';
-import { writePromptRecord } from './promptlog.ts';
+import { promptInputPath, removePromptInput, writePromptRecord } from './promptlog.ts';
 
 export interface EngineOptions {
   tickMs?: number;
@@ -170,7 +170,11 @@ export class Engine {
         if (procs?.length) emit(this.db, { type: 'run.leftover', actor: 'engine', task_id: r.task_id ?? null, project_id: r.project_id ?? null, message: leftoverMessage(procs, '엔진 재시작: 끊긴 실행이 남긴'), data: { run_id: r.id, mark: r.id, procs } });
       }
     }
-    for (const run of dead) finishRun(this.db, run.id, { status: 'interrupted', summary: '엔진이 꺼지면서 끊김. 결과를 알 수 없음' });
+    for (const run of dead) {
+      // 강제로 꺼진 실행이 남긴 원문 지시문(shell 실행기의 입력 파일)을 지운다. 가린 기록(.prompt.txt)은 둔다.
+      if (run.log_path) removePromptInput(run.log_path);
+      finishRun(this.db, run.id, { status: 'interrupted', summary: '엔진이 꺼지면서 끊김. 결과를 알 수 없음' });
+    }
     for (const t of this.db.all("SELECT id, stage FROM tasks WHERE status = 'running'")) {
       transition(this.db, t.id, { status: 'queued', reason: `엔진 재시작: ${t.stage} 단계가 끊겨 같은 단계부터 다시 실행`, actor: 'engine' });
     }
@@ -555,7 +559,7 @@ export class Engine {
           sandbox = writeProfile(join(logDir, `${mode}-${seq}.sb`), { hide, irisHome: this.home, cwd, taskId: t.id, runner: profile.runner, configDir: got.account?.config_dir ?? null,
             confineWrites: profile.runner === 'codex' ? (mode === 'review' ? 'readonly' : 'workspace') : undefined,
             // 작업자가 git을 쓸 수 있게 저장소의 .git도 연다(작업 폴더의 git 정보가 거기에 있다).
-            writable: [`${logPath}.last.txt`, `${logPath}.prompt.txt`, ...(mode === 'work' && project.kind === 'git' ? [join(project.path, '.git')] : [])],
+            writable: [`${logPath}.last.txt`, promptInputPath(logPath), ...(mode === 'work' && project.kind === 'git' ? [join(project.path, '.git')] : [])],
           });
         } catch (e) {
           sandboxError = `샌드박스 규칙을 만들지 못했습니다: ${(e as Error).message}`;
@@ -1241,7 +1245,7 @@ export class Engine {
       if (need.error) sandboxError = need.error;
       else {
         try {
-          sandbox = writeProfile(join(logDir, `supervise-${seq}.sb`), { hide, irisHome: this.home, cwd, taskId: t.id, runner: profile.runner, configDir: account?.config_dir ?? null, confineWrites: profile.runner === 'codex' ? 'readonly' : undefined, writable: [`${logPath}.last.txt`, `${logPath}.prompt.txt`] });
+          sandbox = writeProfile(join(logDir, `supervise-${seq}.sb`), { hide, irisHome: this.home, cwd, taskId: t.id, runner: profile.runner, configDir: account?.config_dir ?? null, confineWrites: profile.runner === 'codex' ? 'readonly' : undefined, writable: [`${logPath}.last.txt`, promptInputPath(logPath)] });
         } catch (e) {
           sandboxError = `샌드박스 규칙을 만들지 못했습니다: ${(e as Error).message}`;
         }

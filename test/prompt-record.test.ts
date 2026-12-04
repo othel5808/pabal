@@ -2,8 +2,8 @@
 // 진짜 CLI 대신 대역 스크립트를 PATH 앞에 둔다(test/runners.test.ts와 같은 방식). 대역은 받은 표준 입력을 STUB_OUT에 남긴다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, unlinkSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { world, tmp } from './helpers.ts';
 import { addAccount, addProfile, updateProject } from '../src/core/config.ts';
@@ -180,4 +180,71 @@ test('redactSecrets: 접두어가 있는 키 · 개인 키 머리 · 이름=값�
   assert.equal(looksSecret(FAKE_KEY), true);
   assert.equal(looksSecret('평범한 검색어'), false);
   assert.ok(SECRET_RE instanceof RegExp);
+});
+
+// 지어낸 개인 키 블록(실제 키가 아니다). 본문 줄은 64자를 넘지 않게 — 긴 글자열 무늬에 기대지 않는다.
+const PEM_BODY = ['MIIEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE', 'QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9wcXJzdHV2', 'd3h5ejAxMjM0NTY3ODk='];
+
+test('redactSecrets: 개인 키 블록은 머리부터 끝 줄까지 통째로 가린다(diff 꼴 · 끝 줄이 잘린 경우도)', () => {
+  const plain = `앞\n-----BEGIN RSA PRIVATE KEY-----\n${PEM_BODY.join('\n')}\n-----END RSA PRIVATE KEY-----\n뒤`;
+  assert.deepEqual(redactSecrets(plain), { text: '앞\n«가림»\n뒤', count: 1 });
+  // 리뷰 지시문의 diff: 줄마다 + 가 붙는다.
+  const diff = `+++ b/key.pem\n@@ -0,0 +1,5 @@\n+-----BEGIN PRIVATE KEY-----\n${PEM_BODY.map((l) => `+${l}`).join('\n')}\n+-----END PRIVATE KEY-----\n 다음 줄`;
+  const r = redactSecrets(diff);
+  assert.equal(r.count, 1);
+  for (const l of PEM_BODY) assert.equal(r.text.includes(l), false, `본문 줄이 남지 않는다: ${l}`);
+  assert.match(r.text, /^\+\+\+ b\/key\.pem\n@@ -0,0 \+1,5 @@\n\+«가림»\n 다음 줄$/);
+  // 끝 줄이 없으면(잘린 diff) 머리 뒤에 이어지는 키 본문 줄까지 가리고, 그 뒤 글은 둔다.
+  const cut = `-----BEGIN EC PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n${PEM_BODY.join('\n')}\n\n이어지는 글`;
+  const c = redactSecrets(cut);
+  for (const l of PEM_BODY) assert.equal(c.text.includes(l), false);
+  assert.equal(c.text, '«가림»\n\n이어지는 글');
+});
+
+test('shell 실행기: 명령은 원문을 받고, 기록 파일은 실행 중에도 끝난 뒤에도 가려져 있으며, 원문 입력 파일은 남지 않는다', async () => {
+  const out = tmp('shellout');
+  const w = world({ verify: ['true'] });
+  try {
+    // 명령이 도는 동안 IRIS_PROMPT_FILE과 기록 파일(같은 폴더의 .prompt.txt)을 복사해 둔다.
+    const cmd = `cat "$IRIS_PROMPT_FILE" > "${out}/input"; echo "$IRIS_PROMPT_FILE" > "${out}/input-path"; cat > "${out}/stdin"; ls "$(dirname "$IRIS_PROMPT_FILE")" > "${out}/ls"; for f in "$(dirname "$IRIS_PROMPT_FILE")"/*.prompt.txt; do cat "$f" > "${out}/record-during"; done; echo 1 > a.txt`;
+    const { account } = addAccount(w.db, { name: 'sh', runner: 'shell', command: cmd }, 't');
+    const p = addProfile(w.db, { name: 'sh', runner: 'shell', account: account.id }, 't');
+    const { task } = createTask(w.db, { project: 'demo', title: '셸', body: `키는 ${FAKE_KEY}`, profile: p.id }, 't');
+    await w.engine.drain();
+    const d = taskDetail(w.db, task.id);
+    assert.equal(d.status, 'done');
+    const run = d.runs.find((r: any) => r.stage === 'work');
+    assert.ok(readFileSync(join(out, 'input'), 'utf8').includes(FAKE_KEY), 'IRIS_PROMPT_FILE에는 원문');
+    assert.ok(readFileSync(join(out, 'stdin'), 'utf8').includes(FAKE_KEY), '표준 입력에는 원문');
+    assert.notEqual(readFileSync(join(out, 'input-path'), 'utf8').trim(), promptFile(run), 'IRIS_PROMPT_FILE은 기록 파일이 아니다');
+    const during = readFileSync(join(out, 'record-during'), 'utf8');
+    assert.equal(during.includes(FAKE_KEY), false, '실행 중의 기록 파일에도 원문이 없다');
+    assert.match(during, /^비밀값으로 보이는 1곳을 가림\n/);
+    const after = readFileSync(promptFile(run), 'utf8');
+    assert.equal(after, during);
+    assert.equal(statSync(promptFile(run)).mode & 0o777, 0o600);
+    assert.equal(existsSync(readFileSync(join(out, 'input-path'), 'utf8').trim()), false, '원문 입력 파일은 실행이 끝나면 지운다');
+  } finally {
+    w.cleanup();
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test('엔진이 실행 도중 강제로 꺼져 원문 입력 파일이 남으면, 다시 뜰 때 지운다', async () => {
+  const w = world({ verify: ['true'] });
+  try {
+    const { task } = createTask(w.db, { project: 'demo', title: 't', body: '<fake>{"work":[{}]}</fake>' }, 'test');
+    const log = join(w.db.home, 'logs', task.id, 'work-1.log');
+    mkdirSync(dirname(log), { recursive: true });
+    writeFileSync(`${log}.input.txt`, `원문 ${FAKE_KEY}`);
+    writeFileSync(`${log}.prompt.txt`, '가린 기록');
+    w.db.run("UPDATE tasks SET status = 'running' WHERE id = ?", task.id);
+    w.db.run("INSERT INTO runs (id, task_id, stage, attempt, status, started_at, pid, log_path) VALUES ('run_killed', ?, 'work', 1, 'running', ?, 999999, ?)", task.id, Date.now(), log);
+    w.engine.start();
+    assert.equal(existsSync(`${log}.input.txt`), false);
+    assert.equal(readFileSync(`${log}.prompt.txt`, 'utf8'), '가린 기록');
+  } finally {
+    await w.engine.stop();
+    w.cleanup();
+  }
 });
