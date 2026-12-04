@@ -1,6 +1,6 @@
 # Iris 인수인계 문서
 
-> 기준 커밋 `878d923` (커밋 시각 2026-12-03 12:16 +0900, 브랜치 `iris/t_h7azw921` ← 기준 `planner-next`) · 쓴 날 2026-12-03 · 14절은 2026-12-03에 더함
+> 기준 커밋 `5d856d0` (커밋 시각 2026-12-04 12:02 +0900, 브랜치 `iris/t_v7tfx0a1` ← 기준 `planner-next`) · 쓴 날 2026-12-04 · 14절은 2026-12-03에 더함 · 머리 줄 · 1절 · 4절 · 8절만 이 기준으로 갱신함 — 5절 · 11절은 뒤 작업(②, `docs/tasks/h5-handoff-body-flows.md`)이 갱신한다(그때까지 두 절은 `878d923` 기준)
 > 코드에서 확인한 것만 적음 · 운영 사실은 운영자가 알려 준 것(그 부분은 "운영자가 알려 줌"으로 표시).
 
 이 문서는 Iris를 처음 넘겨받는 사람(또는 에이전트)이 "무엇이 어디에 있고, 어떻게 돌리고, 어디를 고치면 되는지"를 찾아가게 만든 지도다. 문장마다 근거 파일(필요하면 함수)을 괄호로 단다. 경로는 저장소 뿌리 기준이다. 코드로 확인하지 못한 것은 "확인 못 함"이라고 적었다.
@@ -40,8 +40,8 @@
 **Iris는** 에이전트에게 일을 맡기고, 그 결과를 **시스템이 직접** 검증하고, 다른 에이전트가 독립 검토하고, 통과하면 기준 브랜치에 반영까지 굴리는 하네스다. 그 위에 대화(터미널 · 웹 · Discord), 학습(교훈), 확인함, 할 일 · 캘린더 · 메일 연결이 붙어 있다(`README.md` 첫 절, `src/engine/engine.ts` 머리 주석).
 
 - 저장소: `/Users/othels/github/iris` (원격 없음 — 운영자가 알려 줌). 이 문서는 작업 폴더(worktree)에서 썼다.
-- 기준 커밋: `878d923`, 2026-12-03 12:16:46 +0900 (`git rev-parse --short HEAD`, `git log -1`).
-- 테스트: `npm test` 319개 중 318 통과 · 1 건너뜀(실제 키체인 시험, `IRIS_TEST_KEYCHAIN=1`일 때만) · 0 실패. `npm run typecheck` 통과. (이 문서를 쓰며 돌린 결과)
+- 기준 커밋: `5d856d0`, 2026-12-04 12:02:41 +0900 (`git rev-parse --short HEAD`, `git log -1`). 이전 판의 기준은 `878d923`(2026-12-03)이고, 그 사이 커밋은 90개(`git log --oneline 878d923..5d856d0`).
+- 테스트: `npm test` 697개 중 696 통과 · 1 건너뜀(실제 키체인 시험, `IRIS_TEST_KEYCHAIN=1`일 때만) · 0 실패. `npm run typecheck` 통과. (2026-12-04 이 판을 쓰며 한 번 돌린 결과)
 
 ### 지금 되는 것
 
@@ -57,18 +57,32 @@
 | Google OAuth 로그인(5b단계) | `src/connect/oauth.ts` |
 | 웹 화면(React + Vite + Astryx), 실시간 갱신(SSE) | `web/src/`, `src/server/server.ts` |
 | 스킬 마켓 · 외부 도구 서버(MCP) · Discord · 우편함 · OS 알림 · launchd 자동 시작 | `src/skills/`, `src/agent/mcp.ts`, `src/gateway/`, `src/cli/more.ts` |
+| 작업 순서와 묶음: 앞 작업이 반영되면 시작(`--after`), 본문을 기준 브랜치의 파일에서 읽기(`--brief`), 반영 뒤 지시문 파일들을 작업으로 이어 올리기(`--then-briefs`) | `src/core/order.ts`, 커밋 `f988733` |
+| 나누기: 프로젝트 `split auto`면 큰 change 작업의 작업자가 지시서만 쓰고, 반영 뒤 그 지시서들이 차례로 작업으로 올라감 · 대화는 도구 호출 수 문턱에서 나누기 알림 | `src/core/order.ts` `splitOutcome` · `spawnChain`, `src/agent/split-nudge.ts`, 커밋 `11cd3d4` · `1081bb4` · `64f5892` |
+| 작업 기준 문서(`rules_file`) · 공통 지시문(`common_brief`)을 기준 브랜치에서 읽어 작업 · 검토 지시문에 싣기 | `src/engine/engine.ts`(이벤트 `rules.missing` · `common.missing` 근처), 커밋 `3822f56` · `f988733` |
+| 멈춤 감독: 작업에 묶인 확인 요청에 감독 프로필이 의견을 붙이고, `fix`면 작업 하나에 정한 횟수까지 스스로 돌려보냄 · 오래 선 결정 알림 | `src/core/supervise.ts`, 커밋 `f02d845` |
+| 확인함: 고른 뒤 일어난 일(결과) 표시 · "방금 처리한 것" · 가드 만들기 작업 · 다시 도는 선택지에서 작업자 바꿔 맡기기 | `src/core/tasks.ts` `resolveInbox` · `dismissInbox`, `src/core/effects.ts`, 커밋 `10e094c` · `bcfd0fe` |
+| 검증 차례(같은 저장소의 검증은 `verify_parallel`개씩) · 부하로 흔들린 검증을 그 명령만 한 번 다시 돌려 가려냄 | `src/engine/engine.ts`, `src/core/flaky.ts`, 커밋 `8a2f177` |
+| 실행마다 토큰 · 걸음 기록, 계정별 실행 사용량(`iris usage --accounts`), Claude CLI가 알려 준 5시간 · 7일 사용률 | `src/core/usage.ts` `runUsageByAccount` · `recordRateLimits`, 커밋 `45ffdfb` · `54b4658` |
+| 작업자 · 검증이 띄운 프로세스를 실행 표식으로 찾아 실행 뒤 · 엔진 재시작 때 정리 | `src/engine/leftover.ts` `sweepMarks`, 커밋 `4a98d2d` |
+| 실제 CLI 로그인 점검: 계정마다 큐 작업자 환경 그대로(`iris doctor --live`, 서버 시작 때) | `src/engine/logincheck.ts`, 커밋 `6efb8ce` |
+| 메모 · 추가 지시의 글쓴이 구분(`--as user\|agent`, `IRIS_ACTOR`) — 에이전트 글은 "사용자 결정"이 아닌 "에이전트 의견"으로 실림 | `src/cli/main.ts` `noteActor`, `src/core/decisions.ts`, 커밋 `29a796c` · `a21cc4e` |
+| 로그인으로 연결 계정 추가: Google 로그인 한 번 · 네이버 아이디 + 앱 비밀번호 한 번(CLI `iris connect new`, 웹 계정 추가 화면) | `src/cli/connect.ts` `newCmd`, `src/connect/services.ts`, `web/src/pages/AddAccount.tsx`, 커밋 `b53abc0` · `d639dd8` · `811571a` |
+| 대화 설정을 대화 안에서: 승인 방식은 턴 경계에서, 프로젝트 · 프로필은 첫 메시지 전에 바꾸고 그 뒤는 새 대화로 이어 감(`/project` · `/profile` · `/mode` · `/continue`, 웹 설정 줄) | `src/core/session-settings.ts`, `src/core/turn-boundary.ts`, `src/core/chat-commands.ts`, 커밋 `d51c448` · `929687d` · `3e5a8eb` · `efe6d98` |
+| 활용(11단계): 아침 요약 · `iris today` · 일정 충돌 알림 · 메일에서 할 일 제안 | `src/connect/brief.ts` · `conflicts.ts` · `todo-suggest.ts`, 커밋 `5d27edf` |
+| 대화 복사 · 내보내기(`iris session export`, .md · .html) | `src/core/transcript-export.ts` `exportTranscript`, 커밋 `4e8570e` |
 
 ### 안 되는 것 · 확인 안 된 것
 
 | 항목 | 근거 |
 |---|---|
 | 실제 Google · Naver 계정으로 캘린더 · 메일을 붙여 본 적 없음(가짜 서버로만 시험) | `docs/planner-review.md` 5 · 8 · 9단계 줄, 운영자가 알려 줌 |
-| Microsoft(10단계) · 활용(11단계: 아침 요약 등) 없음 | `docs/planner-plan.md` 3절 표 |
+| Microsoft(10단계) 없음 — 계정 추가의 서비스 목록에 "준비 중"으로만 있다. 활용(11단계)은 반영됨(위 표) | `docs/planner-plan.md` 3절 표, `src/connect/services.ts`(`microsoft` `ready: false`), 커밋 `5d27edf` |
 | Discord 실제 연결 안 함 | `README.md` "검증한 것과 못 한 것", 운영자가 알려 줌 |
 | Codex 대화의 요청별 도구 승인 없음 | `README.md` "알려진 한계" |
 | 작업별 검증 명령 없음(프로젝트 단위만) | `docs/planner-review.md` 드러난 문제 4, `src/core/db.ts` `projects.verify` |
 | OS 격리 아님(앱 수준 경계) | `src/engine/guard.ts` 머리 주석 |
-| **진행 중**(이 문서 기준 커밋 뒤에 바뀔 수 있음): 로그인으로 연결 계정 추가(`docs/tasks/plan-login.md`), 대화 안에서 설정 바꾸기(`docs/tasks/plan-chat.md`) | 두 계획 지시문 |
+| **반영됨**(`878d923` 뒤): 로그인으로 연결 계정 추가(`docs/tasks/plan-login.md`), 대화 안에서 설정 바꾸기(`docs/tasks/plan-chat.md`). 실제 Google · Naver 계정으로 써 본 기록은 확인 못 함(위 첫 줄) | 두 계획 지시문, 커밋 `b53abc0` · `d639dd8` · `811571a`(로그인), `d51c448` · `929687d` · `3e5a8eb` · `efe6d98`(대화 설정) |
 
 ---
 
@@ -339,6 +353,9 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 | `evidence/<세션>/…` | 대화 중 시스템 검증 출력 | `src/agent/loop.ts` |
 | `worktrees/<작업 ID>` | 작업 폴더(git worktree, 브랜치 `iris/<작업 ID>`) | `engine.ts` `workspace` |
 | `worktrees/_baseline_<프로젝트>` | 기준 브랜치 검증용 폴더 | `engine.ts` `baseline` |
+| `worktrees/login-check-<임의 글자>` | 로그인 점검(`iris doctor --live` · 서버 시작)용 임시 worktree. 점검이 끝나면 지운다 | `src/engine/logincheck.ts` `prepareWorkdir` |
+| `supervise/<작업 ID>` | 감독 실행의 작업 폴더(작업 폴더가 없거나 고쳐진 채일 때). 작업 폴더가 깨끗하면 그 폴더에서 돈다 | `engine.ts` `runSupervisor` |
+| `logs/<작업 ID>/supervise-N.log` · `supervise-N.sb` | 감독 실행 로그 · 샌드박스 규칙 | `engine.ts` `runSupervisor` |
 | `shims/` (`git`, `gh`, `security`) | 대리 스크립트 | `src/engine/guard.ts` `ensureShims` |
 | `skills/<이름>/SKILL.md`, `skills/.pending/`, `skills/.hub/` | 스킬, 저장 제안 대기, 마켓 격리 · 기록 | `src/agent/skills.ts`, `src/skills/hub.ts` |
 | `workspace/` | 프로젝트 없이 연 대화의 기본 작업 폴더 | `src/core/sessions.ts` `createSession` |
@@ -351,23 +368,25 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 
 ### DB 테이블 전부
 
-마이그레이션 17개(`src/core/db.ts` `MIGRATIONS`, 적용 판수는 `schema_version`).
+마이그레이션 27개(`src/core/db.ts` `MIGRATIONS`, 적용 판수는 `schema_version` — 임시 데이터 홈에서 DB를 새로 열어 1 ~ 27이 적용되는 것을 확인함). 18 ~ 24번은 번호 주석이 있고, 25 ~ 27번(실행 토큰 · `projects.split` · `account_cli_limits`)은 번호 주석 없이 더해졌다(번호는 배열 차례로 센 것).
 
 | 테이블 | 담는 것 | 주로 읽고 쓰는 모듈 |
 |---|---|---|
 | `schema_version` | 적용한 마이그레이션 번호 | `db.ts` `migrate` |
 | `meta` | 키-값: `settings`(전역 설정 JSON), `engine_lock` 등 | `core/settings.ts` |
-| `accounts` | AI 계정(실행기 · 설정 폴더 · 공급자 · 키 **환경 변수 이름** · 단가 · 하루 예산) | `core/config.ts` |
+| `accounts` | AI 계정(실행기 · 설정 폴더 · 공급자 · 키 **환경 변수 이름** · 단가 · 하루 예산 · 5시간 창을 환산 비용으로 얼마로 볼지 `usage_window_usd`) | `core/config.ts` |
 | `account_states` | 계정×모델 상태(limited · auth_blocked · probe, 사유 · 해제 시각) | `core/routing.ts`, `config.ts` |
-| `account_limits` | 공급자가 알려 준 한도(마지막 값) | `agent/runner.ts`·`core/usage.ts` |
+| `account_limits` | API 공급자가 알려 준 남은 한도(모델별 마지막 값). 아래 `account_cli_limits`와 다른 표 | `agent/runner.ts`·`core/usage.ts` |
+| `account_cli_limits` | Claude CLI가 실행 중에 알려 준(`rate_limit_event`) 계정의 한도 사용률. (계정, 창 `five_hour` · `seven_day`)마다 마지막 관측 하나, 이력 없음. 보여 주기용이며 한도 판단(`account_states`)에는 쓰지 않는다 | `core/usage.ts` `recordRateLimits`(큐 실행 `engine.ts` · CLI 대화 `agent/cli-turn.ts`가 부름) · `accountCliLimits` |
 | `profiles` | 프로필(실행기 · 계정 · 대체 계정 · 모델 · 지침 · 승인 방식 · 최대 호출 · 검토자) | `core/config.ts` |
-| `projects` | 프로젝트(경로 · 종류 git/dir · 기준 브랜치 · 검증 명령 · 반영 방식 · 작업자 · 검토자 · 시도/리뷰 상한 · 보호 경로 · 웹훅 · 단계 제한 시간 · 숨길 경로) | `core/config.ts`, `engine.ts` |
-| `tasks` | 큐 작업(상태 · 단계 · 사유 · 시도 · 리뷰 회차 · 브랜치 · 작업 폴더 · SHA · 피드백 · 결과 · flags) | `core/tasks.ts`, `engine.ts` |
-| `runs` | 작업자 · 리뷰어 실행 한 번(계정 · 모델 · pid · 결과 · 진행 표시) | `tasks.ts`, `engine.ts` |
-| `evidence` | 시스템 증거(verify · baseline · review · merge · rebase · note) | `tasks.ts` `addEvidence` |
+| `projects` | 프로젝트(경로 · 종류 git/dir · 기준 브랜치 · 검증 명령 · 반영 방식 · 작업자 · 검토자 · 시도/리뷰 상한 · 보호 경로 · 웹훅 · 단계 제한 시간 · 숨길 경로 · 작업 기준 문서 `rules_file` · 공통 지시문 `common_brief` · 감독 `supervisor_profile_id` · `supervisor_auto` · `supervisor_max` · 나누기 `split`) | `core/config.ts`, `engine.ts` |
+| `tasks` | 큐 작업(상태 · 단계 · 사유 · 시도 · 리뷰 회차 · 브랜치 · 작업 폴더 · SHA · 피드백 · 결과 · flags · 본문 파일 `brief_path` · `brief_project_id` · 이어 올리기 `then_briefs` · `chain_state` · `chain_parent` · `chain_seq` · 검증 단계에 들어온 시각 `verify_since`) | `core/tasks.ts`, `engine.ts`, `core/order.ts` |
+| `task_deps` | 작업 순서: 작업(`task_id`)은 앞 작업(`after_id`)이 반영될 때까지 잡히지 않는다. `chain=1`이면 앞 작업이 이어 올린 작업까지. `waived_at` · `waived_by`: 앞 작업이 취소돼 "그래도 시작"을 고른 것 | `core/order.ts` `insertDeps` · `setTaskAfter` · `waiveCancelledDeps` |
+| `runs` | 작업자 · 리뷰어 · 감독(단계 `supervise`) 실행 한 번(계정 · 모델 · pid · 결과 · 진행 표시 · 걸음 `steps`(도구 호출 수) · 토큰 넷 `tokens_in` · `tokens_cache_write` · `tokens_cache_read` · `tokens_out` — 실행기가 알려 줄 때만, 모르면 NULL) | `tasks.ts` `startRun` · `finishRun`, `engine.ts` |
+| `evidence` | 시스템 증거(verify · baseline · review · merge · rebase · note, 그리고 그 실행에 실린 글의 기록 rules · common · decisions) | `tasks.ts` `addEvidence` |
 | `findings` | 리뷰 지적(blocking · advisory, 처리 표시) | `engine.ts` `stageReview`, `tasks.ts` |
 | `comments` | 작업에 더한 지시(`iris task say`) — 다음 작업자 실행에 실린다 | `tasks.ts`, `engine.ts` `stageWork` |
-| `inbox` | 확인함 | `tasks.ts`, `effects.ts` |
+| `inbox` | 확인함(고른 뒤 일어난 일 `outcome` · `outcome_refs`, "방금 처리한 것"에서 치운 시각 `dismissed_at`, 감독 의견 `advice`, 오래 선 결정을 알린 시각 `stale_notified_at`) | `tasks.ts` `resolveInbox` · `dismissInbox`, `effects.ts`, `core/supervise.ts` |
 | `lessons` | 교훈(범위 · 종류 · 적용 조건 · 근거 · 기대 효과 · 판 · 판정 수) | `tasks.ts`, `learning.ts` |
 | `lesson_uses` | 교훈이 어느 실행(세션 또는 작업 · 실행)에 실렸고 판정이 무엇인지 | `learning.ts` |
 | `lesson_changes` | 교훈 변경 기록(add · status · edit · recur) | `tasks.ts`, `learning.ts` |
@@ -389,12 +408,15 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 | `connections` | 연결 계정(서버 주소 · 로그인 방식 · 권한 · 상태 · 캘린더/메일 동기화 상태). **비밀값 열 없음** | `connect/accounts.ts`, `calendar.ts`, `mail.ts` |
 | `calendars` · `calendar_events` | 캘린더 · 일정 사본(원문 iCalendar 보관) | `connect/calendar.ts` |
 | `calendar_agent_writes` | 에이전트의 일정 쓰기 기록 · 승인 대기 | `connect/agent-calendar.ts` |
-| `mail_folders` · `mail_threads` · `mail_messages` | 메일함 · 대화 묶음 · 메일 사본 | `connect/mail.ts` |
+| `calendar_conflicts` | 알린 일정 충돌(두 회차의 짝, 키 하나). 풀리면 `resolved_at`. 같은 짝은 다시 알리지 않는다 | `connect/conflicts.ts` `checkConflicts` |
+| `mail_folders` · `mail_threads` · `mail_messages` | 메일함 · 대화 묶음 · 메일 사본(`mail_messages.bulk`: 소식지 · 광고 머리말이 있는 메일, `todo_check`: 할 일 제안 판단 상태) | `connect/mail.ts`, `connect/todo-suggest.ts` |
 | `mail_drafts` · `mail_send_requests` | 초안 · 에이전트 보내기 요청 | `connect/mail-drafts.ts` |
+| `mail_todo_suggestions` | 메일에서 나온 할 일 제안(계정 + Message-ID인 `mail_key`로 하나, 출처 rules · agent, 상태 open · accepted · dismissed). 닫은 제안은 같은 메일을 다시 받아도 다시 뜨지 않는다 | `connect/todo-suggest.ts` |
+| `briefs` | 아침 요약, 지역 날짜마다 한 줄(상태 sending · sent · skipped, 글 · 다듬은 글 · 확인함 ID) | `connect/brief.ts` |
 
 ### 마이그레이션을 더하는 법
 
-1. `src/core/db.ts`의 `MIGRATIONS` 배열 **맨 끝**에 SQL 글 하나를 더한다(앞의 것은 고치지 않는다 — `docs/tasks/_common.md`). 번호 주석을 단다(지금 마지막이 17).
+1. `src/core/db.ts`의 `MIGRATIONS` 배열 **맨 끝**에 SQL 글 하나를 더한다(앞의 것은 고치지 않는다 — `docs/tasks/_common.md`). 번호 주석을 단다(지금 마지막이 27 — 25 ~ 27번은 번호 주석이 빠져 있다).
 2. 열 추가는 `ALTER TABLE … ADD COLUMN`. `NOT NULL`이면 `DEFAULT`를 준다. `session_id`처럼 제약을 바꿔야 하면 새 테이블로 옮긴다(12번 `lesson_uses_v11`이 예).
 3. 다음에 `Db`를 열 때 `migrate()`가 `schema_version` 이후의 것을 트랜잭션으로 하나씩 적용한다.
 4. 테이블 정의는 `STRICT`를 쓴다(기존 관례).
@@ -402,9 +424,31 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 ### 이벤트 기록
 
 - 모든 상태 변경은 `emit(db, {type, actor, message, task_id?, project_id?, data?})`로 `events`에 추가만 된다(`src/core/events.ts`).
-- `actor`는 호출 경로가 정한다: `user:cli`, `user:web`, `engine`, `worker:<프로필>`, `reviewer:<프로필>`, `agent:<프로필>` 등.
+- `actor`는 호출 경로가 정한다: `user:cli`, `user:web`, `engine`, `worker:<프로필>`, `reviewer:<프로필>`, `agent:<프로필>` 등. `878d923` 뒤에 `supervisor:<프로필>`(감독 — `src/core/supervise.ts`)과 `ext-agent:cli`(CLI에서 `--as agent`로 남긴 글 — `src/core/decisions.ts` `AGENT_NOTE_ACTOR`)가 더해졌다.
 - 작업 상태 전이는 `transition()` 한 곳에서만, **사유 없이는 저장하지 않는다**(`src/core/tasks.ts`).
 - 웹은 SSE로 새 이벤트를 받아 다시 읽는다(7절), OS 알림도 이벤트를 본다(`src/core/osnotify.ts` `startOsNotifier`). CLI: `iris events [-f]`.
+
+`878d923` 뒤에 생긴 이벤트 종류 가운데 운영에 쓰이는 것(`git diff 878d923..HEAD -- src`에서 `type:`을 찾아 확인함. **전부가 아님** — 실패 기록용 `calendar.conflict_failed` · `mail.todo_suggest_failed` · `planner.failed` 등과 대화 목록용 `session.renamed` · `session.deleted` 등은 뺐다):
+
+| 이벤트 | 언제 생기나 | 내는 곳 |
+|---|---|---|
+| `run.leftover` | 작업자 · 검증 실행이 끝난 직후, 또는 엔진 재시작 때 그 실행의 표식이 든 프로세스가 남아 있어 껐음(끈 것이 있을 때만) | `src/engine/engine.ts` `sweepLeftovers`, `src/engine/leftover.ts` |
+| `run.long` | 실행이 끝났는데 걸음(도구 호출)이 150을 넘음(캐시 읽기 토큰을 함께 적음) | `engine.ts`, `src/core/usage.ts` `longRunNote` |
+| `turn.split_nudge` | 대화 한 요청의 도구 호출이 설정 `split_nudge_steps`(2배에서 한 번 더)에 닿아 나누기 알림을 보냄 | `src/agent/split-nudge.ts` `noteSplitNudge` |
+| `lesson.guard_waiting` | 실린 교훈인데도 실패가 되풀이됐으나 걸친 작업 · 대화가 설정 `guard_min_tasks`보다 적어 가드 후보로 올리지 않음 | `src/core/learning.ts` |
+| `lesson.guard_task` | 확인함에서 가드 만들기를 골라 작업을 큐에 넣음 | `src/core/effects.ts` |
+| `inbox.stale` | 작업에 묶인 결정이 설정 `stale_inbox_min`분 넘게 서 있음(처음 한 번, 그 뒤 한 시간에 한 번까지). OS 알림 · Discord가 이것을 본다 | `src/core/supervise.ts` `checkStaleInbox`, `src/core/osnotify.ts`, `src/gateway/discord.ts` |
+| `inbox.advice` · `supervise.applied` · `supervise.reverted` | 감독 의견을 붙임 / 감독이 스스로 돌려보냄 / 감독이 작업 폴더를 바꿔 감독 전 상태로 되돌림 | `supervise.ts` `saveAdvice` · `applySupervisorAdvice`, `engine.ts` |
+| `inbox.dismissed` | "방금 처리한 것"에서 치움 | `src/core/tasks.ts` `dismissInbox` |
+| `verify.waiting` · `verify.retry` · `verify.flaky` | 같은 저장소의 다른 검증을 기다림 / 흔들림 의심으로 그 명령만 한 번 다시 돌림 / 흔들린 시험으로 기록 | `engine.ts`, `src/core/flaky.ts` `recordFlaky` |
+| `review.rebased` | 검토 전에 기준 브랜치가 앞으로 가 리뷰어를 띄우지 않고 검증으로 되돌림 | `engine.ts` |
+| `task.after` · `task.brief` · `task.chain_spawned` · `task.chain_empty` · `task.chain_state` · `task.split` | 앞 작업 바꿈 / 본문을 파일에서 읽음 / 지시문을 작업으로 이어 올림 / 이어 올릴 지시문이 없음 / 이어 올리기 상태 바뀜 / 나누기(auto)로 이어 올림 | `src/core/order.ts` |
+| `task.reassigned` | 확인함에서 작업자(프로필 · 모델)를 바꿔 맡김 | `tasks.ts` |
+| `rules.missing` · `rules.truncated` · `common.missing` · `common.truncated` | 작업 기준 문서 · 공통 지시문을 읽지 못해 싣지 않음 / 잘라서 실음 | `engine.ts` |
+| `account.probe_handed` | 한도가 풀렸는지 보는 시험 실행이 응답 없이 실패해 시험을 다음 작업에 넘김 | `engine.ts` |
+| `session.settings` · `session.settings_failed` · `session.continued` | 대화 설정을 턴 경계에서 적용 / 적용 실패 / 새 대화로 이어 감 | `src/core/turn-boundary.ts`, `src/core/session-settings.ts` |
+| `brief.sent` · `brief.skipped` · `calendar.conflict` · `calendar.conflict_resolved` · `mail.todo_suggested` | 아침 요약 보냄 / 너무 늦어 건너뜀 / 일정 충돌 새로 생김 / 풀림 / 메일에서 할 일 제안 | `src/connect/brief.ts`, `src/connect/conflicts.ts`, `src/connect/todo-suggest.ts` |
+| `connect.oauth_signin_started` | 로그인으로 계정 추가를 시작함 | `src/connect/oauth.ts` |
 
 ---
 
@@ -742,28 +786,46 @@ native 작업자는 리뷰 단계에서 새 교훈을 만들지 않고(`noteRecu
 |---|---|---|---|
 | 시작 | `iris init` · `iris demo` · `iris version` | 데이터 홈 만들고 안내 / 임시 저장소 · 가짜 작업자로 전체 흐름 시연 / 버전 | `main.ts` `initCmd` · `demoCmd` |
 | 작업 큐 | `iris task list · add · show · diff · logs [-f] [--raw] · say · cancel · retry · advice [done\|drop\|open]` | 큐 작업, 리뷰 권고 처리 표시 | `main.ts` `taskCmd` |
+| | `iris task add … [--after <앞 작업>[,…]] [--brief <파일>] [--then-briefs <glob>] [--then-project <p>] [--then-model <m>] [--then-max N] [--no-common] [--no-split]` | 앞 작업(`<id>+`면 그것이 이어 올린 작업까지)이 모두 반영된 뒤 시작 / 본문을 기준 브랜치의 파일에서 읽음(제목을 비우면 그 파일의 첫 `# ` 줄) / 반영 뒤 맞는 지시문을 이름순으로 이어 올림 / 공통 지시문을 붙이지 않음 / 나누기 끔. 도움말에는 `--no-split`만 있다 | `main.ts` `taskCmd` → `tasks.ts` `createTask`, `core/order.ts` |
+| | `iris task after <작업> <앞 작업>[,…] \| --clear` | 아직 시작하지 않은 작업의 앞 작업을 바꾸거나 지움(도움말에 없음) | `main.ts` `taskCmd` → `order.ts` `setTaskAfter` |
+| | `iris task say <id> "<글>" [--as user\|agent]` · `iris task retry <id> [--note <지시>] [--as user\|agent]` | 글쓴이 표시. `--as`가 없으면 환경 변수 `IRIS_ACTOR`(`user` · `agent`), 그것도 없으면 `user`. 그 밖의 값(빈 글 포함)은 오류. `agent`면 `ext-agent:cli`로 기록돼 작업자 · 검토자에게 "에이전트 의견"으로 실림. `--as`를 받는 것은 `task say` · `task retry` · `inbox resolve`뿐 | `main.ts` `noteActor`, `core/decisions.ts` `AGENT_NOTE_ACTOR` |
 | | `iris schedule list · add · on · off · rm` | 예약 실행(cron) | `main.ts` `scheduleCmd` |
 | | `iris events [--task] [-f]` | 이벤트 | `main.ts` `eventsCmd` |
 | 확인함 | `iris inbox [list] [--all] · show · resolve <id> <선택지> [--note]` | 확인함. 일정 쓰기 · 메일 보내기를 승인하면 그 프로세스가 바로 실행 | `main.ts` `inboxCmd` |
+| | `iris inbox resolve <id> <선택지> [--note] [--as user\|agent] [--profile <프로필>] [--model <모델>\|default]` | 작업이 다시 도는 선택지에서 작업자(프로필 · 모델)를 바꿔 맡김 | `main.ts` `inboxCmd` → `tasks.ts` `resolveInbox` |
+| | `iris inbox resolve <id> --as-advised [--note <고친 메모>] [--as user\|agent]` · `iris inbox dismiss <id>` | 감독 의견대로 권하는 선택지를 적용 / "방금 처리한 것"에서 치움(처리됨 목록에는 남음) | `main.ts` `inboxCmd` → `core/supervise.ts` `resolveAsAdvised`, `tasks.ts` `dismissInbox` |
 | 대화 | `iris chat [--project] [--profile] [--mode] [--resume <id>] [--image/--file] ["메시지"]` | 터미널 대화. 안에서 `/mode` · `/file` · `/compact` · `/exit` | `chat.ts` `chatCmd` |
 | | `iris session list · show · stop · rm` | 세션 | `main.ts` `sessionCmd` |
+| | `iris chat` 안의 `/project [<번호 · 이름 \| ->]` · `/profile [<번호 · 이름>]` · `/mode <plan\|ask\|edit\|auto>` · `/continue project\|profile <값>` · `/help` | 프로젝트 · 프로필은 첫 메시지 전에만 바꾼다(그 뒤는 `/continue`로 발췌를 들고 새 대화로 이어 감). 승인 방식은 도는 중이면 다음 턴부터. `--resume`이 없으면 첫 메시지 때 대화를 만든다 | `chat.ts` `chatCommand`, `core/chat-commands.ts` `COMMAND_HELP`, `core/session-settings.ts` |
+| | `iris session export <id> [--format md\|html] [--from N] [--to N] [--out <파일>]` | 대화를 .md · .html로(번호는 `session show`의 #) | `main.ts` `sessionCmd` → `core/transcript-export.ts` `exportTranscript` |
 | 구성 | `iris account list · add · rename · set · rm · clear · usage` | AI 계정, 막힘 풀기, 사용량 | `main.ts` `accountCmd` · `accountUsageCmd` |
+| | `iris account usage` | 계정별 오늘 · 7일 · 30일 사용량, 하루 예산, API 공급자가 알려 준 남은 한도(`account_limits`). CLI 계정은 대화(호출 기록)와 작업 실행(실행 기록)을 따로 보인다 | `main.ts` `accountUsageCmd` → `core/usage.ts` `accountUsage` |
+| | `iris account add · set … [--usage-window-usd <$>\|none]` | 이 계정의 5시간 창을 환산 비용으로 얼마로 볼지. 있으면 `iris usage --accounts`에 "창의 약 N%" | `main.ts` `budgetInput` → `config.ts` |
 | | `iris profile list · add · set · rm` | 프로필 | `main.ts` `profileCmd` |
 | | `iris project list · add · set · rm` | 프로젝트 | `main.ts` `projectCmd` |
+| | `iris project add · set … [--rules-file <경로>\|none] [--common-brief <경로>\|none] [--split off\|auto] [--supervisor <프로필>\|none] [--supervisor-auto off\|fix] [--supervisor-max N]` | 작업 기준 문서(git만) / 작업자 지시문 뒤에 붙일 공통 지시문(도움말에 없음) / 나누기(git만, 기본 off) / 멈춤 감독(작업자와 다른 프로필, fix면 작업 하나에 N번(기본 2)까지 스스로 돌려보냄) | `main.ts` `projectInput` → `config.ts` |
 | | `iris settings [--max-parallel …]` | 전역 설정 | `main.ts` `main()` 안 |
+| | `iris settings [--verify-parallel N] [--stale-inbox-min N] [--split-nudge-steps N] [--guard-min-tasks N]` | 같은 저장소에서 동시에 도는 검증 수(기본 1) / 오래 선 결정 알림 분(기본 30, 0이면 끔) / 대화 나누기 알림 걸음(기본 40, 0이면 끔) / 가드 후보에 필요한 작업 · 대화 수(기본 2, 1 ~ 100) | `main.ts` `main()` 안 → `core/settings.ts` `updateSettings` · `DEFAULTS` |
+| | `iris settings [--morning-brief on\|off] [--morning-brief-time HH:MM] [--morning-brief-until HH:MM] [--morning-brief-agent on\|off] [--calendar-conflicts on\|off] [--mail-todo-suggest on\|off] [--mail-todo-agent on\|off] [--assistant-profile <프로필>\|none]` | 활용(11단계): 아침 요약(기본 꺼짐, 08:00, 늦으면 12:00까지) · 일정 충돌 알림(기본 켜짐) · 메일 할 일 제안(규칙 기본 켜짐, 도우미 판단 기본 꺼짐) · 다듬기 · 판단을 돌릴 프로필 | 같음 |
 | 학습 · 기능 | `iris lesson list · add · show · approve · retire · restore · rm · cleanup [--apply]` | 교훈 | `extra.ts` `lessonCmd` |
+| | `iris lesson list · show`의 "가드 후보 아님 — N/M개 작업" | 되풀이됐지만 걸친 작업 · 대화가 설정 `guard_min_tasks`보다 적어 확인함에 올리지 않은 교훈을 표시 | `extra.ts` `lessonCmd`(`guardWaitingLabel`) |
 | | `iris usage` | 하네스 기능 사용 집계 | `extra.ts` `usageCmd` |
+| | `iris usage --accounts [--since 5h\|24h\|7d\|<시각>]` | 계정별 작업 실행 사용량(실행 기록 `runs` 기준, 기본 최근 5시간): 실행 수 · 환산 비용 · 토큰 넷 · 가장 많이 쓴 실행 3건, `usage_window_usd`가 있으면 "창의 약 N%", Claude CLI가 알려 준 5시간 · 7일 사용률(`account_cli_limits`) | `extra.ts` `accountRunsCmd` → `core/usage.ts` `runUsageByAccount` · `accountCliLimits` |
 | | `iris skill list · show · audit · search · inspect · install · update · rm` | 스킬 · 마켓 | `extra.ts` `skillCmd` |
 | | `iris mcp list · add · test · on · off · rm` | 외부 도구 서버 | `more.ts` `mcpCmd` |
 | 연결 · 캘린더 · 메일 | `iris connect list · add · show · set · rm · test · secret [--clear]` | 연결 계정. 비밀값은 인자로 받지 않음 | `connect.ts` `connectCmd` |
 | | `iris connect oauth-client google [--client-id] \| --show \| --clear` · `login <이름> [--timeout]` · `logout <이름>` | OAuth | `connect.ts` `oauthClientCmd` · `loginCmd` |
+| | `iris connect new google [--calendar on\|off] [--mail on\|off] [--timeout <분>]` · `iris connect new naver --user <아이디> [--calendar] [--mail]` | 로그인 한 번으로 계정 추가(로그인한 계정의 확인된 주소로, 첫 동기화 결과까지) / 앱 비밀번호를 화면에 보이지 않게 받아 접속 시험을 통과해야 계정을 만듦 | `connect.ts` `newCmd` → `newGoogleCmd` · `newNaverCmd` |
 | | `iris calendar list · show · hide · sync · events · default · agent-writes` (+ 숨은 `fake-seed`) | 캘린더 | `calendar.ts` `calendarCmd` |
 | | `iris mail list · show · sync · older · folders · todo · draft · drafts · send [--yes] · discard · copy` (+ 숨은 `fake-seed`) | 메일 | `mail.ts` `mailCmd` |
+| | `iris mail accept <id> · dismiss <id>` | "할 일로" 제안을 받아들임(연결된 할 일) / 닫음(다시 뜨지 않음) | `mail.ts` `mailCmd` |
 | 할 일 | `iris todo list · add · show · edit · done · reopen · drop` | 할 일 | `todo.ts` `todoCmd` |
+| 오늘 | `iris today` | 오늘 요약(오늘 일정 · 오늘과 지난 기한의 할 일 · 지난 요약 뒤 안 읽은 메일)을 바로 보임. 알림은 보내지 않음 | `main.ts` `main()` 안 → `connect/brief.ts` `todayView` |
 | 우편함 · Discord | `iris mailbox [status] · setup · set · off · pull · trust · show · send · ack · forward` | 비서 우편함 | `more.ts` `mailboxCmd` |
 | | `iris discord status · setup · on · off · bind · unbind · dm` | Discord | `extra.ts` `discordCmd` |
 | 서버 · 점검 | `iris serve [--port] [--host] [--token] [--no-engine]` | 서버 + 엔진 + 루프들 | `main.ts` `serveCmd` |
 | | `iris status` · `iris doctor` | 상태 · 점검(9절) | `main.ts` `statusCmd` · `doctorCmd` |
+| | `iris doctor --live [--prompt]` | 계정마다 큐 작업자가 받는 환경 그대로 CLI 로그인 확인(모델 호출 없음). `--prompt`: 확인 명령이 없는 CLI(agy)에 짧은 요청 1건(사용량 듦) | `main.ts` `doctorLive` → `engine/logincheck.ts` `checkLogins` |
 | | `iris service [status] · install [--port] [--host] · uninstall · print` | launchd 자동 시작 | `more.ts` `serviceCmd` · `servicePlist` |
 | 내부 | `iris mcp-approve --session <id> [--tools-only]` | CLI 대화가 띄우는 Iris 도구 서버(사람이 직접 쓰지 않음) | `main.ts` → `cli-approve.ts` `serveApprove` |
 
