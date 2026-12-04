@@ -126,7 +126,8 @@ export function createTask(db: Db, input: TaskInput, actor: string): { task: Row
   // 나누기(project.split=auto): 사람이 이어 올리기를 걸지 않은 새 change 작업에 그 작업 id의 지시서 글롭을 자동으로 건다(id는 아래에서 정해진다).
   const autoSplit = !input.planned && !thenBriefs && project.split === 'auto' && project.kind === 'git' && kind === 'change' && !briefPath && !input.chain_parent && !input.no_split;
   const after = parseAfter(input.after);
-  const body = input.body ?? '';
+  // 예정 작업의 본문은 늘 빈 글이다(공백뿐인 본문도 넣지 않는다 — 확인함 머리가 메모를 보이게).
+  const body = input.planned ? '' : (input.body ?? '');
   const flags: Row = {};
   if (input.fixes_baseline) flags.baseline_expected = true;
   if (input.no_common) flags.no_common = true;
@@ -140,13 +141,14 @@ export function createTask(db: Db, input: TaskInput, actor: string): { task: Row
   return db.tx(() => {
     if (input.key) {
       const ex = db.get('SELECT * FROM tasks WHERE idem_key = ?', input.key);
-      if (ex) return { task: inflateTask(ex), duplicate: true };
+      if (ex) return input.planned ? plannedDuplicate(db, inflateTask(ex), input.note, question) : { task: inflateTask(ex), duplicate: true };
     } else if (!input.force) {
+      // 예정 작업과 일반 작업은 서로의 중복으로 보지 않는다(본문이 빈 일반 작업이 예정 작업으로 돌아오지 않게).
       const ex = db.get(
-        "SELECT * FROM tasks WHERE project_id = ? AND title = ? AND body = ? AND brief_path IS ? AND status NOT IN ('done','cancelled')",
+        `SELECT * FROM tasks WHERE project_id = ? AND title = ? AND body = ? AND brief_path IS ? AND status NOT IN ('done','cancelled') AND status ${input.planned ? "= 'planned'" : "!= 'planned'"}`,
         project.id, title, body, briefPath,
       );
-      if (ex) return { task: inflateTask(ex), duplicate: true };
+      if (ex) return input.planned ? plannedDuplicate(db, inflateTask(ex), input.note, question) : { task: inflateTask(ex), duplicate: true };
     }
     const id = newId('t');
     if (autoSplit) thenBriefs = { ...checkThenBriefs(db, splitGlob(id), { model: input.model ?? null }), auto: true };
@@ -177,6 +179,22 @@ const planDecisionReason = (q: string) => `결정 필요: ${oneLineTitle(q).slic
 function clipOneLine(s: string, n: number): string {
   const one = oneLineTitle(s);
   return one.length > n ? `${one.slice(0, n - 1)}…` : one;
+}
+
+/**
+ * 예정 작업을 다시 올렸는데 이미 같은 작업이 있을 때. 요청한 메모 · 결정 필요가 그 작업에 이미 그대로 있으면 멱등으로 돌려주고,
+ * 아니면 조용히 버리지 않고 거절한다(붙이는 길은 editPlannedTask 하나로 둔다).
+ */
+function plannedDuplicate(db: Db, ex: Row, note: string | null | undefined, question: string | null): { task: Row; duplicate: boolean; inbox_id?: string | null } {
+  const want = note?.trim() || null;
+  const noteOk = !want || (ex.status === 'planned' && ex.plan_note === want);
+  const pending = question ? db.get<{ id: string; body: string }>("SELECT id, body FROM inbox WHERE task_id = ? AND kind = 'plan_decision' AND status = 'pending'", ex.id) : null;
+  const decisionOk = !question || (ex.status === 'planned' && pending?.body === question);
+  if (!noteOk || !decisionOk) {
+    const what = [!noteOk ? '메모' : null, !decisionOk ? '결정 필요' : null].filter(Boolean).join(' · ');
+    throw new IrisError('duplicate_planned', `같은 예정 작업이 이미 있습니다(${ex.id}, 지금: ${ex.status}) — 새 ${what}을(를) 버리지 않으려고 만들지 않았습니다. ${ex.status === 'planned' ? `task edit ${ex.id}로 붙이세요.` : '새 제목으로 올리세요.'}`, 409);
+  }
+  return { task: ex, duplicate: true, ...(question ? { inbox_id: pending!.id } : {}) };
 }
 
 /** 예정 작업에 묶인 "결정 필요" 확인 요청(plan_decision)을 만든다. 같은 작업의 대기 요청이 있으면 null. */

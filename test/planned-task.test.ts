@@ -101,6 +101,12 @@ test('예정 · 일반 작업의 유효성과 상태 보호', () => {
     assert.deepEqual(code(() => readyTask(w.db, q.id, { body: 'b' }, 'user:test')), { code: 'decision_pending', status: 409 });
     assert.equal(getTask(w.db, q.id).status, 'planned');
 
+    // 공백뿐인 본문은 예정 작업에서 빈 글로 저장되고, 확인함 머리에는 메모가 보인다.
+    const ws = createTask(w.db, { project: 'demo', title: '공백 본문', planned: true, body: '   \n ', note: '메모 글', needs_decision: '물음?' }, 'user:test');
+    assert.equal(ws.task.body, '');
+    const wsItem = taskDetail(w.db, ws.task.id).inbox.find((i: Row) => i.id === ws.inbox_id);
+    assert.equal(wsItem.origin.task.summary, '메모 글');
+
     const n = createTask(w.db, { project: 'demo', title: '일반', body: 'b' }, 'user:test').task;
     assert.deepEqual(code(() => readyTask(w.db, n.id, { body: 'b' }, 'user:test')), { code: 'bad_state', status: 409 });
     assert.deepEqual(code(() => editPlannedTask(w.db, n.id, { title: 'y' }, 'user:test')), { code: 'bad_state', status: 409 });
@@ -245,6 +251,45 @@ test('summary: 예정 수와 결정 필요 수', () => {
     s = summary(w.db);
     assert.equal(s.tasks.planned, 2);
     assert.equal(s.planned_needs_decision, 0);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('같은 제목의 예정 작업을 다시 만들 때 새 메모 · 결정 필요를 버리지 않는다', () => {
+  const w = world();
+  try {
+    const a = createTask(w.db, { project: 'demo', title: '중복', planned: true, note: '메모' }, 'user:test');
+    // 같은 요청을 다시 보내면 멱등(같은 작업).
+    const again = createTask(w.db, { project: 'demo', title: '중복', planned: true, note: '메모' }, 'user:test');
+    assert.equal(again.duplicate, true);
+    assert.equal(again.task.id, a.task.id);
+    // 메모 없이 다시 보내도 같은 작업(아무것도 버려지지 않음).
+    assert.equal(createTask(w.db, { project: 'demo', title: '중복', planned: true }, 'user:test').task.id, a.task.id);
+    // 다른 메모나 새 결정 필요는 조용히 버리지 않고 거절한다(task edit로 붙이라고 안내).
+    assert.deepEqual(code(() => createTask(w.db, { project: 'demo', title: '중복', planned: true, note: '다른 메모' }, 'user:test')), { code: 'duplicate_planned', status: 409 });
+    assert.deepEqual(code(() => createTask(w.db, { project: 'demo', title: '중복', planned: true, needs_decision: 'A안?' }, 'user:test')), { code: 'duplicate_planned', status: 409 });
+    assert.equal(getTask(w.db, a.task.id).plan_note, '메모');
+    assert.equal(pendingOf(w.db, a.task.id).length, 0);
+    assert.equal(w.db.get("SELECT count(*) AS n FROM tasks WHERE title = '중복'")!.n, 1);
+
+    // 결정을 붙인 뒤 같은 결정으로 다시 보내면 같은 작업과 그 확인 요청을 돌려주고, ready는 막힌다.
+    const ed = editPlannedTask(w.db, a.task.id, { needs_decision: 'A안?' }, 'user:test');
+    const dup = createTask(w.db, { project: 'demo', title: '중복', planned: true, needs_decision: 'A안?' }, 'user:test');
+    assert.equal(dup.duplicate, true);
+    assert.equal(dup.inbox_id, ed.inbox_id);
+    assert.deepEqual(code(() => createTask(w.db, { project: 'demo', title: '중복', planned: true, needs_decision: 'B안?' }, 'user:test')), { code: 'duplicate_planned', status: 409 });
+    assert.deepEqual(code(() => readyTask(w.db, a.task.id, { body: 'b' }, 'user:test')), { code: 'decision_pending', status: 409 });
+
+    // 예정 작업과 본문 없는 일반 작업은 서로의 중복으로 잡히지 않는다.
+    const plain = createTask(w.db, { project: 'demo', title: '중복', body: '' }, 'user:test');
+    assert.equal(plain.duplicate, false);
+    assert.equal(plain.task.status, 'queued');
+    const p2 = createTask(w.db, { project: 'demo', title: '빈 본문', body: '' }, 'user:test');
+    const p3 = createTask(w.db, { project: 'demo', title: '빈 본문', planned: true }, 'user:test');
+    assert.equal(p3.duplicate, false);
+    assert.notEqual(p3.task.id, p2.task.id);
+    assert.equal(p3.task.status, 'planned');
   } finally {
     w.cleanup();
   }
