@@ -239,7 +239,8 @@ export function AccountsPage() {
   const isNarrow = useNarrow();
   // agy 한도 새로고침: 사용자가 단추를 누를 때만 부른다(자동 · 주기 조회 없음).
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
-  const [refreshNote, setRefreshNote] = useState<RefreshBanner | null>(null);
+  // 결과는 누른 계정의 단추 바로 아래에 보인다.
+  const [refreshNote, setRefreshNote] = useState<{id: string; banner: RefreshBanner} | null>(null);
   const [refreshSeq, setRefreshSeq] = useState(0);
   const refreshLimits = async (u: Row) => {
     if (refreshingId) return;
@@ -247,13 +248,13 @@ export function AccountsPage() {
     setRefreshNote(null);
     try {
       const res = await api<Row>('POST', `/api/accounts/${encodeURIComponent(u.id)}/refresh-limits`, {});
-      setRefreshNote(refreshBannerView(res));
+      setRefreshNote({id: u.id, banner: refreshBannerView(res)});
       if (res?.status === 'ok') {
         usage.reload();
         setRefreshSeq(n => n + 1);
       }
     } catch (e) {
-      setRefreshNote(refreshBannerView(e instanceof Error ? e : new Error(String(e))));
+      setRefreshNote({id: u.id, banner: refreshBannerView(e instanceof Error ? e : new Error(String(e)))});
     } finally {
       setRefreshingId(null);
     }
@@ -303,7 +304,11 @@ export function AccountsPage() {
               tooltip="agy -p /usage로 지금 한도를 읽어 옵니다(모델 호출 없음 · 60초 간격)"
               onClick={() => refreshLimits(u)}
             />
+            {refreshingId === u.id && <Text type="supporting" color="secondary">{refreshButtonLabel(true)}</Text>}
           </HStack>
+        )}
+        {refreshNote && refreshNote.id === u.id && (
+          <Banner status={refreshNote.banner.status} title={refreshNote.banner.title} description={refreshNote.banner.description} isDismissable onDismiss={() => setRefreshNote(null)} collapsible={false} />
         )}
       </VStack>
     ) : u.runner === 'native' ? (
@@ -413,7 +418,6 @@ export function AccountsPage() {
         emptyState={<EmptyState title="계정이 없습니다" description="작업자가 쓸 로그인을 추가하세요. fake 실행기는 계정 없이도 됩니다." actions={<Button label="계정 추가" variant="primary" onClick={() => setEdit('new')} />} />}
       />
       <Block title="사용량" hint="모든 모델 호출(대화·요약·회고·검색·위임·검토)을 계정별로 셉니다. 토큰은 입력·출력·캐시를 합친 값이고, 비용은 계정에 적은 단가로 셈한 추정입니다. agy 계정은 “한도 새로고침”으로 실행 없이 지금 값을 읽을 수 있습니다(모델 호출 없음 · 60초 간격).">
-        {refreshNote && <Banner status={refreshNote.status} title={refreshNote.title} description={refreshNote.description} isDismissable onDismiss={() => setRefreshNote(null)} collapsible={false} />}
         <Table data={usage.data ?? []} columns={narrowColumns(usageColumns, isNarrow, {
             name: {header: '계정 · 사용량', renderCell: u => (
               <VStack gap={2}>

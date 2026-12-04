@@ -420,6 +420,97 @@ test('refreshAgyLimits: 관측 전 agy 계정을 실행 없이 읽어 4행을 �
   }
 });
 
+test('refreshAgyLimits: 읽기에 실패한 뒤의 쿨다운 글은 "방금 한도 읽기에 실패했습니다"이고 agy를 다시 부르지 않는다', async () => {
+  const w = world({ verify: [] });
+  try {
+    await fresh(async () => {
+      addAccount(w.db, { name: 'google', runner: 'agy' }, 't');
+      const s = stubBin(USAGE_TEXT, 1);
+      const env = stubEnv(s.bin);
+      const r = await refreshAgyLimits(w.db, { ref: 'google', actor: 'user:test', env });
+      assert.equal(r.status, 'error');
+      const again = await refreshAgyLimits(w.db, { ref: 'google', actor: 'user:test', env });
+      assert.equal(again.status, 'cooldown');
+      assert.match(again.message, /^방금 한도 읽기에 실패했습니다\. \d+초 뒤에 다시 시도하세요\.$/);
+      assert.ok(again.retry_after_sec! >= 1);
+      assert.equal(usageCalls(s.calls()), 1);
+    });
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('refreshAgyLimits: 메모리 쿨다운이 비어도(새 CLI 프로세스와 같은 조건) DB의 60초 안 agy 관측이면 부르지 않고 쿨다운', async () => {
+  const w = world({ verify: [] });
+  try {
+    const google = addAccount(w.db, { name: 'google', runner: 'agy' }, 't').account;
+    const google2 = addAccount(w.db, { name: 'google-2', runner: 'agy' }, 't').account;
+    const claude = addAccount(w.db, { name: 'claude-a', runner: 'claude' }, 't').account;
+    const seen = (id: string, observed_at: number) => recordRateLimits(w.db, id, agyUsageLimits(USAGE_TEXT).map((o) => ({ ...o, observed_at })));
+    const clear = () => w.db.run('DELETE FROM account_cli_limits');
+
+    // 10초 전 관측 → 쿨다운, 부르지 않음, 이벤트 없음
+    await fresh(async () => {
+      clear();
+      seen(google.id, Date.now() - 10_000);
+      const s = stubBin();
+      const r = await refreshAgyLimits(w.db, { ref: 'google', actor: 'user:test', env: stubEnv(s.bin) });
+      assert.equal(r.status, 'cooldown');
+      assert.match(r.message, /^방금 한도를 읽었습니다\. \d+초 뒤에 다시 시도하세요\.$/);
+      assert.ok(r.retry_after_sec! >= 1 && r.retry_after_sec! <= 50, String(r.retry_after_sec));
+      assert.equal(usageCalls(s.calls()), 0);
+      assert.deepEqual(refreshEvents(w), []);
+    });
+    // 61초 전 관측 → 부른다
+    await fresh(async () => {
+      clear();
+      seen(google.id, Date.now() - 61_000);
+      const s = stubBin();
+      const r = await refreshAgyLimits(w.db, { ref: 'google', actor: 'user:test', env: stubEnv(s.bin) });
+      assert.equal(r.status, 'ok');
+      assert.equal(usageCalls(s.calls()), 1);
+    });
+    // force면 10초 전 관측이어도 부른다
+    await fresh(async () => {
+      clear();
+      seen(google.id, Date.now() - 10_000);
+      const s = stubBin();
+      const r = await refreshAgyLimits(w.db, { ref: 'google', actor: 'user:test', env: stubEnv(s.bin), force: true });
+      assert.equal(r.status, 'ok');
+      assert.equal(usageCalls(s.calls()), 1);
+    });
+    // 미래 관측(시계 어긋남)은 최근으로 치지 않는다
+    await fresh(async () => {
+      clear();
+      seen(google.id, Date.now() + 3_600_000);
+      const s = stubBin();
+      const r = await refreshAgyLimits(w.db, { ref: 'google', actor: 'user:test', env: stubEnv(s.bin) });
+      assert.equal(r.status, 'ok');
+      assert.equal(usageCalls(s.calls()), 1);
+    });
+    // claude 계정의 최근 관측은 agy 새로고침을 막지 않는다
+    await fresh(async () => {
+      clear();
+      seen(claude.id, Date.now() - 10_000);
+      const s = stubBin();
+      const r = await refreshAgyLimits(w.db, { ref: 'google', actor: 'user:test', env: stubEnv(s.bin) });
+      assert.equal(r.status, 'ok');
+      assert.equal(usageCalls(s.calls()), 1);
+    });
+    // 다른 agy 계정의 10초 전 관측도 쿨다운(agy 전체 판정)
+    await fresh(async () => {
+      clear();
+      seen(google2.id, Date.now() - 10_000);
+      const s = stubBin();
+      const r = await refreshAgyLimits(w.db, { ref: 'google', actor: 'user:test', env: stubEnv(s.bin) });
+      assert.equal(r.status, 'cooldown');
+      assert.equal(usageCalls(s.calls()), 0);
+    });
+  } finally {
+    w.cleanup();
+  }
+});
+
 test('refreshAgyLimits: 진행 중에 겹친 두 요청은 agy를 한 번만 부르고 둘 다 ok, 계정이 둘이어도 한 번만 불러 둘 다 저장', async () => {
   const w = world({ verify: [] });
   try {
@@ -596,6 +687,13 @@ test('iris account usage --refresh: 관측 전 agy 계정을 읽어 표에 보�
     assert.match(r.stdout, /google.*관측 전/);
     assert.equal(usageCalls(s.calls()), 0, '--refresh 없이는 부르지 않는다');
 
+    const bad = stubBin(`${USAGE_TEXT}\n${SECRET}\n`, 1);
+    r = irisCli(w.db.home, bad.bin, 'account', 'usage', '--refresh');
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes('agy 한도 조회가 실패했습니다(종료 코드 1). 터미널에서 agy 로그인 상태를 확인하세요.'), r.stderr);
+    assert.ok(!(r.stdout + r.stderr).includes('SECRET_TOKEN_12345') && !(r.stdout + r.stderr).includes('secret@example.test'));
+    assert.equal(usageCalls(bad.calls()), 1);
+
     r = irisCli(w.db.home, s.bin, 'account', 'usage', '--refresh');
     assert.equal(r.status, 0, r.stderr);
     assert.ok(r.stdout.includes('agy 한도를 새로고침했습니다(google).'), r.stdout);
@@ -606,7 +704,8 @@ test('iris account usage --refresh: 관측 전 agy 계정을 읽어 표에 보�
     r = irisCli(w.db.home, s.bin, 'account', 'usage', '--refresh', 'google', '--json');
     assert.equal(r.status, 0, r.stderr);
     const j = JSON.parse(r.stdout);
-    assert.equal(j.refresh.status, 'ok');
+    assert.equal(j.refresh.status, 'cooldown');
+    assert.equal(usageCalls(s.calls()), 1, '60초 안의 두 번째 CLI 호출은 agy를 부르지 않는다');
     assert.ok(Array.isArray(j.accounts));
     assert.ok(j.accounts.some((a: Row) => a.name === 'google' && a.cli_limits.groups.length === 2));
 
@@ -618,12 +717,23 @@ test('iris account usage --refresh: 관측 전 agy 계정을 읽어 표에 보�
     assert.equal(r.status, 1);
     assert.ok(r.stderr.includes('특정 계정을 지정하는 것은 --refresh와 함께 씁니다'), r.stderr);
 
-    const bad = stubBin(`${USAGE_TEXT}\n${SECRET}\n`, 1);
-    r = irisCli(w.db.home, bad.bin, 'account', 'usage', '--refresh');
-    assert.equal(r.status, 1);
-    assert.ok(r.stderr.includes('agy 한도 조회가 실패했습니다(종료 코드 1). 터미널에서 agy 로그인 상태를 확인하세요.'), r.stderr);
-    assert.ok(!(r.stdout + r.stderr).includes('SECRET_TOKEN_12345') && !(r.stdout + r.stderr).includes('secret@example.test'));
-    assert.equal(usageCalls(bad.calls()), 1);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('iris account usage --refresh를 잇달아 두 번 부르면 둘째는 DB 관측으로 쿨다운 — agy는 한 번만 불린다', () => {
+  const w = world({ verify: [] });
+  try {
+    addAccount(w.db, { name: 'google', runner: 'agy' }, 't');
+    const s = stubBin();
+    let r = irisCli(w.db.home, s.bin, 'account', 'usage', '--refresh');
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.includes('agy 한도를 새로고침했습니다(google).'), r.stdout);
+    r = irisCli(w.db.home, s.bin, 'account', 'usage', '--refresh');
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /방금 한도를 읽었습니다\. \d+초 뒤에 다시 시도하세요\./);
+    assert.equal(usageCalls(s.calls()), 1);
   } finally {
     w.cleanup();
   }

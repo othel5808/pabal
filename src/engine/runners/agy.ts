@@ -19,16 +19,19 @@ export const agyUsageProbe = { enabled: process.env.IRIS_TEST !== '1', minInterv
 
 let lastProbeAt = 0;
 let inflight: Promise<AgyProbeResult> | null = null;
+/** 마지막 공유 조회가 실패했는지 — 쿨다운 글을 성공 뒤와 가른다. */
+let lastProbeFailed = false;
 
 export function resetAgyUsageCache(): void {
   lastProbeAt = 0;
   inflight = null;
+  lastProbeFailed = false;
 }
 
 export type AgyProbeErrorReason = 'spawn' | 'timeout' | 'aborted' | 'exit' | 'empty';
 export type AgyProbeResult =
   | { status: 'ok'; limits: RateLimitSeen[] }
-  | { status: 'cooldown'; retryAfterSec: number; limits: [] }
+  | { status: 'cooldown'; retryAfterSec: number; afterFailure: boolean; limits: [] }
   | { status: 'error'; reason: AgyProbeErrorReason; message: string; limits: [] };
 type ProbeOpts = { nowMs?: number; force?: boolean; cwd?: string; signal?: AbortSignal };
 
@@ -68,7 +71,7 @@ function runSharedProbe(env: NodeJS.ProcessEnv, opts?: ProbeOpts): Promise<AgyPr
   if (inflight) return inflight;
   if (!opts?.force && lastProbeAt && Date.now() - lastProbeAt < agyUsageProbe.minIntervalMs) {
     const retryAfterSec = Math.max(1, Math.ceil((agyUsageProbe.minIntervalMs - (Date.now() - lastProbeAt)) / 1000));
-    return Promise.resolve({ status: 'cooldown', retryAfterSec, limits: [] });
+    return Promise.resolve({ status: 'cooldown', retryAfterSec, afterFailure: lastProbeFailed, limits: [] });
   }
   lastProbeAt = Date.now();
   const fail = (reason: AgyProbeErrorReason, message: string): AgyProbeResult => ({ status: 'error', reason, message, limits: [] });
@@ -88,6 +91,9 @@ function runSharedProbe(env: NodeJS.ProcessEnv, opts?: ProbeOpts): Promise<AgyPr
     }
   })();
   inflight = p;
+  void p.then((r) => {
+    lastProbeFailed = r.status !== 'ok';
+  });
   void p.finally(() => {
     if (inflight === p) inflight = null;
   });
@@ -117,10 +123,22 @@ export async function refreshAgyLimits(db: Db, opts: { ref?: string | null; acto
     targets = db.all("SELECT * FROM accounts WHERE runner = 'agy' ORDER BY created_at");
     if (!targets.length) return { status: 'no_accounts', message: '등록된 agy 계정이 없습니다.', accounts: [] };
   }
-  const res = await probeAgyUsageManual(opts.env ?? workerEnv(db.home, null), { nowMs: opts.nowMs, force: opts.force, signal: opts.signal });
   const names = targets.map((a) => a.name).join(', ');
   const accounts = () => targets.map((a) => ({ id: a.id as string, name: a.name as string, cli_limits: accountCliLimits(db, a.id) }));
-  if (res.status === 'cooldown') return { status: 'cooldown', retry_after_sec: res.retryAfterSec, message: `방금 한도를 읽었습니다. ${res.retryAfterSec}초 뒤에 다시 시도하세요.`, accounts: accounts() };
+  if (!opts.force) {
+    // 프로세스 사이(CLI)의 쿨다운: agy는 CLI 로그인 하나를 읽으므로 agy 계정 전체의 가장 새로운 관측으로 판정한다. 미래 관측(시계 어긋남)은 치지 않는다.
+    const now = opts.nowMs ?? Date.now();
+    const t = db.get("SELECT MAX(l.observed_at) AS t FROM account_cli_limits l JOIN accounts a ON a.id = l.account_id WHERE a.runner = 'agy'")?.t as number | null | undefined;
+    if (t != null && t > now - agyUsageProbe.minIntervalMs && t <= now) {
+      const n = Math.max(1, Math.ceil((agyUsageProbe.minIntervalMs - (now - t)) / 1000));
+      return { status: 'cooldown', retry_after_sec: n, message: `방금 한도를 읽었습니다. ${n}초 뒤에 다시 시도하세요.`, accounts: accounts() };
+    }
+  }
+  const res = await probeAgyUsageManual(opts.env ?? workerEnv(db.home, null), { nowMs: opts.nowMs, force: opts.force, signal: opts.signal });
+  if (res.status === 'cooldown') {
+    const message = res.afterFailure ? `방금 한도 읽기에 실패했습니다. ${res.retryAfterSec}초 뒤에 다시 시도하세요.` : `방금 한도를 읽었습니다. ${res.retryAfterSec}초 뒤에 다시 시도하세요.`;
+    return { status: 'cooldown', retry_after_sec: res.retryAfterSec, message, accounts: accounts() };
+  }
   if (res.status === 'error') return { status: 'error', reason: res.reason, message: res.message, accounts: accounts() };
   for (const a of targets) recordRateLimits(db, a.id, res.limits);
   emit(db, { type: 'account.limits_refreshed', actor: opts.actor, message: `agy 한도 새로고침: ${names}`, data: { account_ids: targets.map((a) => a.id), windows: res.limits.length } });
