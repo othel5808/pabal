@@ -18,11 +18,13 @@ export interface SettingsState {
   cwd: string;
   profile: ProfileRef | null;
   model: string | null;
+  /** 모델의 출처: profile = 프로필 기본, session = 이 대화에서 고름. 옛 응답에는 없을 수 있다. */
+  model_source?: 'profile' | 'session' | string;
   permission_mode: string;
   next_mode: {mode?: string; [k: string]: unknown} | null;
   started: boolean;
   busy: boolean;
-  blocked: {project: Blocked; profile: Blocked; permission_mode: Blocked};
+  blocked: {project: Blocked; profile: Blocked; permission_mode: Blocked; model?: Blocked};
   carry?: unknown;
   [k: string]: unknown;
 }
@@ -111,7 +113,8 @@ export function profileOptions(profiles: ProfileRef[]): Option[] {
 
 // ───────────────────────── 입력칸 /명령 ─────────────────────────
 
-export type PatchBody = {project?: string | null; profile?: string; permission_mode?: string};
+/** model: 글 = 그 모델, null = 프로필 기본. */
+export type PatchBody = {project?: string | null; profile?: string; permission_mode?: string; model?: string | null};
 export type ContinueBody = {project?: string | null; profile?: string};
 export type InputAction =
   | {kind: 'none'}
@@ -135,6 +138,22 @@ function pick(list: Ref[], value: string): string {
   }
   return value;
 }
+/** "/model -"의 "-": 프로필 기본(API로는 null). */
+export const PROFILE_MODEL = '-';
+const modelValue = (v: string): string | null => (v === PROFILE_MODEL ? null : v);
+export const modelSourceText = (source: string | null | undefined): string => (source === 'session' ? '이 대화에서 고름' : '프로필 기본');
+
+/** 같은 실행기를 쓰는 대화용 프로필들에 적힌 모델(빈 값 빼고 중복 없이). Iris에 실행기별 모델 목록이 없어 사용자가 적어 둔 것을 후보로 보인다. */
+export function runnerModels(profiles: ProfileRef[], runner: string | null | undefined): string[] {
+  return [...new Set(chatProfiles(profiles).filter(p => p.runner === runner && p.model).map(p => String(p.model)))];
+}
+
+/** /model(값 없음)의 안내 한 줄. 대화 · 초안이 같이 쓴다. */
+export function modelInfoText(model: string | null | undefined, source: string | null | undefined, runner: string | null | undefined, profiles: ProfileRef[], blocked?: Blocked): string {
+  const list = runnerModels(profiles, runner);
+  return `모델: ${model || '기본 모델'} (${modelSourceText(source)})${blocked ? ` — ${blocked.message}` : ''} · 같은 실행기(${runner ?? '?'}) 프로필의 모델: ${list.join(' · ') || '없음'} · 바꾸려면 /model <이름 | -> ("-"는 프로필 기본)`;
+}
+
 const projectValue = (projects: ProjectRef[], v: string): string | null => (v === NO_PROJECT ? null : pick(projects, v));
 
 /**
@@ -176,8 +195,12 @@ export function inputAction(text: string, ctx: InputContext): InputAction {
     }
     case 'help':
       return {kind: 'info', message: `명령: ${COMMAND_HELP.map(([k, v]) => `${k} — ${v}`).join(' · ')} · 글이 /로 시작하면 //로 쓰세요`};
-    case 'model':
-      return {kind: 'info', message: cmd.message};
+    case 'model': {
+      const b = s.blocked?.model ?? null;
+      if (cmd.value === null) return {kind: 'info', message: modelInfoText(s.model, s.model_source, s.profile?.runner, ctx.profiles, b)};
+      if (b) return {kind: 'error', message: b.message};
+      return {kind: 'patch', body: {model: modelValue(cmd.value)}};
+    }
     case 'unknown':
     case 'error':
       return {kind: 'error', message: cmd.message};
@@ -193,6 +216,9 @@ const ro = (word: string): string => {
   return c >= 0 && c <= 11171 && c % 28 !== 0 && c % 28 !== 8 ? '으로' : '로';
 };
 
+/** 모델을 바꾼 결과: "모델 → 이름", 프로필 기본으로 돌렸으면 "모델 → 프로필 기본 (그 이름 또는 기본 모델)". */
+export const modelResultText = (chosen: string | null, now: string | null | undefined): string => (chosen === null ? `모델 → 프로필 기본 (${now || '기본 모델'})` : `모델 → ${now || chosen}`);
+
 /** PATCH /api/sessions/:id 의 결과를 한 줄로(설정 줄의 고르기와 /명령이 같이 쓴다). */
 export function resultText(body: PatchBody, res: {mode_change?: string | null; settings: SettingsState}): string {
   const s = res.settings;
@@ -207,6 +233,7 @@ export function resultText(body: PatchBody, res: {mode_change?: string | null; s
     else if (res.mode_change === 'unchanged') parts.push(`승인 방식: 이미 ${cur}`);
     else parts.push(`승인 방식 → ${to}`);
   }
+  if (body.model !== undefined) parts.push(modelResultText(body.model, s.model));
   return parts.join(' · ');
 }
 

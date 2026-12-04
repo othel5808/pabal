@@ -25,7 +25,7 @@ const ctx = { defaults, projects, profiles };
 
 test('초안: 아무것도 고르지 않으면 서버 기본값을 보이고, 첫 메시지의 본문에는 아무 설정도 넣지 않는다(서버가 정한다)', () => {
   const d = newDraft();
-  assert.deepEqual(d, { project: null, profile: null, mode: null });
+  assert.deepEqual(d, { project: null, profile: null, mode: null, model: null });
   const v = draftView(d, ctx);
   assert.equal(v.noProfile, false);
   assert.equal(v.projectLabel, '기본 작업 공간');
@@ -34,6 +34,7 @@ test('초안: 아무것도 고르지 않으면 서버 기본값을 보이고, �
   assert.equal(v.profileValue, 'pf_n');
   assert.equal(v.profileLabel, '기본 · native · model-x');
   assert.equal(v.mode, 'ask');
+  assert.equal(v.model, 'model-x');
   assert.deepEqual(createBody(d), {});
 });
 
@@ -48,13 +49,13 @@ test('초안: 프로젝트 화면(목록의 프로젝트)에서 왔으면 그 �
 });
 
 test('초안: 고른 프로젝트 · 프로필 · 승인 방식은 화면 상태로 들고 있다가 본문에 그대로 넣는다', () => {
-  const d = { project: 'prj_b', profile: 'pf_c', mode: 'plan' };
+  const d = { project: 'prj_b', profile: 'pf_c', mode: 'plan', model: null };
   assert.deepEqual(createBody(d), { project: 'prj_b', profile: 'pf_c', permission_mode: 'plan' });
   const v = draftView(d, ctx);
   assert.equal(v.profileLabel, '클로드 · claude CLI · 기본 모델');
   assert.equal(v.mode, 'plan');
   // 승인 방식을 고르지 않았으면 고른 프로필의 것을 보이고, 본문에는 넣지 않는다(서버도 그 프로필 것을 쓴다).
-  const u = { project: null, profile: 'pf_c', mode: null };
+  const u = { project: null, profile: 'pf_c', mode: null, model: null };
   assert.equal(draftView(u, ctx).mode, 'edit');
   assert.deepEqual(createBody(u), { profile: 'pf_c' });
 });
@@ -101,7 +102,7 @@ test('초안: 대화에 쓸 프로필이 없으면(기본값에 프로필 없음
   assert.deepEqual(createFailure({ code: 'no_profile', message: '…' }), { kind: 'no_profile' });
   assert.deepEqual(createFailure({ code: 'cross_site', message: '다른 곳에서 온 요청' }), { kind: 'error', message: '다른 곳에서 온 요청' });
   // 고른 프로필이 있으면 기본값에 프로필이 없어도(그럴 일은 드물다) 안내하지 않는다.
-  assert.equal(draftView({ project: null, profile: 'pf_n', mode: null }, { ...ctx, defaults: { ...defaults, profile: null } }).noProfile, false);
+  assert.equal(draftView({ project: null, profile: 'pf_n', mode: null, model: null }, { ...ctx, defaults: { ...defaults, profile: null } }).noProfile, false);
 });
 
 test('초안: 프로젝트를 바꾼 뒤 그 프로젝트의 기본값을 읽기 전에는 앞 프로젝트의 프로필 · 승인 방식을 보이지 않고 보내지 않는다', () => {
@@ -135,7 +136,7 @@ test('초안: 프로젝트를 바꾼 뒤 그 프로젝트의 기본값을 읽기
   assert.deepEqual(draftInput('', d, shop, true), { kind: 'send', text: '' });
   assert.deepEqual(draftInput('', d, shop), { kind: 'none' });
   // 프로필 · 승인 방식을 직접 골랐으면 기본값과 상관없으니 그 값을 보인다(보내기는 기본값을 읽을 때까지 기다린다 — 폴더 등이 그 프로젝트 것이어야 한다).
-  const chosen = draftView({ project: 'prj_a', profile: 'pf_n', mode: 'auto' }, ctx);
+  const chosen = draftView({ project: 'prj_a', profile: 'pf_n', mode: 'auto', model: null }, ctx);
   assert.equal(chosen.profileValue, 'pf_n');
   assert.equal(chosen.mode, 'auto');
   // 프로젝트 없음으로 돌아왔는데 기본값이 아직 가게 것이면, 폴더도 아직 모른다.
@@ -145,13 +146,45 @@ test('초안: 프로젝트를 바꾼 뒤 그 프로젝트의 기본값을 읽기
 });
 
 test('초안: 대화를 만든 뒤 파일 · 메시지 보내기가 실패하면, 설정이 그대로면 그 대화를 다시 쓰고 바뀌었으면 앞 대화를 지우지 않고 새로 만든다', () => {
-  const d = { project: 'prj_a', profile: null, mode: null };
+  const d = { project: 'prj_a', profile: null, mode: null, model: null };
   assert.deepEqual(retryTarget(null, d), { kind: 'create' });
   const created = { id: 's_1', body: createBody(d) };
   assert.deepEqual(retryTarget(created, d), { kind: 'reuse', id: 's_1' });
   assert.deepEqual(retryTarget(created, { ...d }), { kind: 'reuse', id: 's_1' });
   // 설정이 달라지면 언제나 새로 만든다 — 지우는 갈래(replace)는 없다.
   for (const changed of [{ ...d, project: 'prj_b' }, { ...d, project: null }, { ...d, profile: 'pf_c' }, { ...d, mode: 'plan' }]) assert.deepEqual(retryTarget(created, changed), { kind: 'create' }, JSON.stringify(changed));
+});
+
+test('초안 /model: 들고 있는 값만 바꾸고, /profile이면 버리고, 본문 · 다시 쓰기 판단 · 설정 줄 글에 들어간다', () => {
+  let d = newDraft();
+  let a = draftInput('/model gpt-y', d, ctx);
+  assert.equal(a.kind, 'draft');
+  d = (a as { draft: typeof d }).draft;
+  assert.equal(d.model, 'gpt-y');
+  assert.equal((a as { message: string }).message, '모델 → gpt-y');
+  assert.equal(draftView(d, ctx).model, 'gpt-y');
+  assert.deepEqual(createBody(d), { model: 'gpt-y' });
+  const info = draftInput('/model', d, ctx);
+  assert.equal(info.kind, 'info');
+  assert.match((info as { message: string }).message, /^모델: gpt-y \(이 대화에서 고름\) · 같은 실행기\(native\) 프로필의 모델: model-x · 바꾸려면 \/model <이름 \| ->/);
+  a = draftInput('/model -', d, ctx);
+  assert.equal((a as { draft: typeof d }).draft.model, null);
+  assert.equal((a as { message: string }).message, '모델 → 프로필 기본 (model-x)');
+  assert.match((draftInput('/model', newDraft(), ctx) as { message: string }).message, /^모델: model-x \(프로필 기본\)/);
+  // 프로필을 바꾸면 고른 모델을 버린다(다른 실행기로 넘어가지 않게).
+  a = draftInput('/profile 클로드', d, ctx);
+  d = (a as { draft: typeof d }).draft;
+  assert.equal(d.profile, 'pf_c');
+  assert.equal(d.model, null);
+  assert.equal(draftView(d, ctx).model, '기본 모델');
+  assert.deepEqual(createBody(d), { profile: 'pf_c' });
+  // 고른 모델이 다르면 앞서 만든 대화를 다시 쓰지 않는다.
+  const base = { project: null, profile: null, mode: null, model: 'gpt-y' };
+  const created = { id: 's_1', body: createBody(base) };
+  assert.deepEqual(retryTarget(created, base), { kind: 'reuse', id: 's_1' });
+  assert.deepEqual(retryTarget(created, { ...base, model: 'gpt-z' }), { kind: 'create' });
+  assert.deepEqual(retryTarget(created, { ...base, model: null }), { kind: 'create' });
+  assert.match((draftInput('/help', newDraft(), ctx) as { message: string }).message, /\/model <이름 \| ->/);
 });
 
 test('초안 화면은 대화를 지우는 요청을 보내지 않는다', () => {
@@ -273,9 +306,16 @@ test('받는 쪽: 초안이 profile 없이 보낸 본문으로 대화가 만들�
     assert.equal(r.json.profile_id, agent.id);
     assert.equal(r.json.project_id, w.project.id);
     assert.equal(r.json.permission_mode, 'ask');
-    r = await a.call('POST', '/api/sessions', createBody({ project: null, profile: null, mode: 'plan' }));
+    r = await a.call('POST', '/api/sessions', createBody({ project: null, profile: null, mode: 'plan', model: null }));
     assert.equal(r.json.permission_mode, 'plan');
     assert.equal(r.json.project_id, null);
+    assert.equal(r.json.model, 'fake-1', '고르지 않으면 프로필의 모델');
+    // 초안에서 고른 모델은 첫 메시지 때 본문에 실려 만든 대화의 모델이 된다.
+    r = await a.call('POST', '/api/sessions', createBody({ ...newDraft(), model: 'gpt-y' }));
+    assert.equal(r.status, 200);
+    assert.equal(r.json.model, 'gpt-y');
+    r = await a.call('POST', '/api/sessions', createBody({ ...newDraft(), model: '-x' }));
+    assert.equal(r.status, 400);
   } finally {
     await a.close();
     w.cleanup();

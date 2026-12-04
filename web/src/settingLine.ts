@@ -1,14 +1,14 @@
 // 대화 기록 속 "설정 바뀜" 한 줄과 승인 방식 옆 "다음 턴부터 △△" 글. 화면 없이 시험할 수 있게 순수 함수로 둔다(test/chat-mode-boundary.test.ts).
 
 export const MODE_SHORT: Record<string, string> = {plan: '계획', ask: '묻기', edit: '수정 자동', auto: '자동'};
-const FIELD: Record<string, string> = {permission_mode: '승인 방식', project: '프로젝트', profile: '프로필'};
+const FIELD: Record<string, string> = {permission_mode: '승인 방식', project: '프로젝트', profile: '프로필', model: '모델'};
 
 type Change = {field: string; from?: unknown; to?: unknown; from_label?: string; to_label?: string};
 export type SettingMeta = {changes?: Change[]; actor?: string; applied?: string};
 
 const actorText = (actor?: string): string => (actor === 'user:web' ? '웹에서' : actor === 'user:cli' ? '터미널에서' : actor || '알 수 없음');
 const valueText = (field: string, v: unknown): string => (field === 'permission_mode' ? (MODE_SHORT[String(v)] ?? String(v)) : String(v ?? '없음'));
-// 프로젝트 · 프로필은 기록에 이름(label)이 함께 남는다. 없으면 값 그대로.
+// 프로젝트 · 프로필 · 모델은 기록에 이름(label)이 함께 남는다. 없으면 값 그대로.
 const fromText = (c: Change): string => (c.field !== 'permission_mode' && c.from_label ? c.from_label : valueText(c.field, c.from));
 const toText = (c: Change): string => (c.field !== 'permission_mode' && c.to_label ? c.to_label : valueText(c.field, c.to));
 const hhmm = (at: number): string => {

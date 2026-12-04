@@ -7,7 +7,7 @@ import { IrisError } from '../core/util.ts';
 import { CHAT_RUNNERS, CHAT_RUNNERS_SQL, PERMISSION_MODES, resolveRef } from '../core/config.ts';
 import { cancelTurns, createSession, deleteSession, enqueueTurn, getSession, allMessages } from '../core/sessions.ts';
 import { applyNextMode } from '../core/turn-boundary.ts';
-import { changePermissionMode, changeSessionSettings, continueSession, defaultChatProfile, settingsState } from '../core/session-settings.ts';
+import { changePermissionMode, changeSessionSettings, checkModelName, continueSession, defaultChatProfile, settingsState } from '../core/session-settings.ts';
 import { COMMAND_HELP, parseCommand, type ChatCommand } from '../core/chat-commands.ts';
 import { MAX_FILE_BYTES, MAX_IMAGE_BYTES, fmtBytes, kindLabel, kindOf, saveAnyFile, sniffFile, type AttachKind, type Attachment } from '../core/attachments.ts';
 import { closeMcp } from '../agent/mcp.ts';
@@ -72,7 +72,7 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
     cliRunner = profile.runner === 'native' ? null : profile.runner;
   };
   refresh();
-  const view = () => (session ? { model: session.model, cwd: session.cwd, mode: session.permission_mode as string, id: session.id as string | null } : (() => { const v = draftSettings(db, draft!); return { model: v.profile.model, cwd: v.cwd, mode: v.mode, id: null }; })());
+  const view = () => (session ? { model: session.model, cwd: session.cwd, mode: session.permission_mode as string, id: session.id as string | null } : (() => { const v = draftSettings(db, draft!); return { model: v.model, cwd: v.cwd, mode: v.mode, id: null }; })());
 
   const interactive = Boolean(o.io) || (Boolean(process.stdin.isTTY) && !o.message);
   const rl = interactive ? createInterface({ input: o.io?.input ?? process.stdin, output: out }) : null;
@@ -193,7 +193,7 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
 
   const head = view();
   say(`${c('1', 'iris chat')}  ${profile.name} · ${head.model ?? `${cliRunner ?? 'native'} 기본 모델`}  ${dim(head.id ? `세션 ${head.id}` : '새 대화 — 첫 메시지를 보내면 만듭니다')}`);
-  say(dim(`작업 폴더 ${head.cwd}\n승인 방식: ${MODE_LABEL[head.mode]}   /project · /profile · /mode · /continue · /file <파일> · /compact · /help · /exit`));
+  say(dim(`작업 폴더 ${head.cwd}\n승인 방식: ${MODE_LABEL[head.mode]}   /project · /profile · /model · /mode · /continue · /file <파일> · /compact · /help · /exit`));
   const runnerNote = () => {
     if (cliRunner === 'agy') say(dim('이 대화는 Antigravity CLI(agy)가 루프와 도구를 돌립니다(Google 구독 로그인 사용). 승인이 필요한 동작은 건별로 Iris에 물어 오므로 승인 방식(계획 · 묻기 · 수정 자동 · 자동)이 그대로 적용되고, 하네스 도구(할 일 목록 · 일 넘기기 등)도 붙습니다.'));
     else if (cliRunner) say(dim(cliRunner === 'claude' ? '이 대화는 claude CLI가 루프와 도구를 돌립니다(구독 로그인 사용). 승인이 필요한 도구 호출은 Iris 확인함으로 옵니다 — 답하려면 다른 터미널에서 `iris inbox`, 또는 웹·Discord.' : '이 대화는 codex CLI가 루프와 도구를 돌립니다(구독 로그인 사용). Codex에는 승인을 넘겨받는 통로가 없어 승인 방식이 샌드박스로 번역됩니다: plan·ask → 읽기만, edit·auto → 작업 폴더 안 쓰기·실행.'));
@@ -261,6 +261,7 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
         draft = r.draft;
         refresh();
         if (before !== profile.runner) runnerNote();
+        if (cmd.type === 'model' && cmd.value !== null && !r.error) say(dim(`${profile.name} · ${view().model ?? `${cliRunner ?? 'native'} 기본 모델`} · 작업 폴더 ${view().cwd}  새 대화 — 첫 메시지를 보내면 만듭니다`));
         continue;
       }
       const r = chatCommand(db, session.id, cmd);
@@ -273,7 +274,8 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
       }
       refresh();
       const v = view();
-      if (r.session || before !== profile.runner) say(dim(`${profile.name} · ${v.model ?? profile.model ?? `${cliRunner} 기본 모델`} · 작업 폴더 ${v.cwd}  세션 ${v.id}`));
+      const modelMoved = cmd.type === 'model' && cmd.value !== null && !r.error;
+      if (r.session || before !== profile.runner || modelMoved) say(dim(`${profile.name} · ${v.model ?? profile.model ?? `${cliRunner ?? 'native'} 기본 모델`} · 작업 폴더 ${v.cwd}  세션 ${v.id}`));
       continue;
     }
     line = cmd.text;
@@ -307,6 +309,19 @@ const LOCAL_COMMANDS = ['file', 'image', 'compact', 'exit', 'quit'] as const;
 const listProjects = (db: Db): Row[] => db.all('SELECT id, name, path FROM projects ORDER BY created_at, name');
 const listChatProfiles = (db: Db): Row[] => db.all(`SELECT id, name, runner, model, permission_mode FROM profiles WHERE runner IN (${CHAT_RUNNERS_SQL}) ORDER BY (runner != 'native'), created_at, name`);
 
+const modelLabel = (m: unknown): string => (m ? String(m) : '기본 모델');
+const modelResult = (toProfile: boolean, now: unknown): string => (toProfile ? `모델 → 프로필 기본 (${modelLabel(now)})` : `모델 → ${modelLabel(now)}`);
+
+/** /model(값 없음): 지금 모델 · 출처 · 같은 실행기를 쓰는 대화용 프로필들에 적힌 모델(빈 값 빼고 중복 없이) · 바꾸는 법. */
+function modelInfo(db: Db, model: unknown, source: unknown, runner: unknown, blocked?: string): string {
+  const list = [...new Set(listChatProfiles(db).filter((p) => p.runner === runner && p.model).map((p) => String(p.model)))];
+  return [
+    `지금: ${modelLabel(model)} (${source === 'session' ? '이 대화에서 고름' : '프로필 기본'})${blocked ? ` — ${blocked}` : ''}`,
+    `같은 실행기(${runner ?? '?'}) 프로필의 모델: ${list.join(' · ') || '없음'} — 목록에 없는 이름도 쓸 수 있습니다`,
+    '바꾸려면: /model <이름 | ->  ("-"는 프로필 기본)',
+  ].join('\n');
+}
+
 /** 번호로 고른 것이면 목록의 그 항목 id, 아니면 받은 그대로(이름 · id · "-"). */
 function pick(list: Row[], value: string): string {
   if (/^\d+$/.test(value)) {
@@ -326,8 +341,13 @@ export function chatCommand(db: Db, sessionId: string, cmd: ChatCommand): { text
     switch (cmd.type) {
       case 'help':
         return { text: ['명령:', ...COMMAND_HELP.map(([k, v]) => `  ${k.padEnd(36)} ${v}`), `  ${'/file <파일>'.padEnd(36)} 다음 메시지에 파일 붙이기`, `  ${'/compact'.padEnd(36)} 대화를 요약으로 줄이기`, `  ${'/exit'.padEnd(36)} 끝내기`, '  글이 /로 시작하면 //로 쓰세요(//abc → /abc).'].join('\n') };
-      case 'model':
-        return { text: cmd.message };
+      case 'model': {
+        const st = settingsState(db, sessionId);
+        if (cmd.value === null) return { text: modelInfo(db, st.model, st.model_source, st.profile?.runner, st.blocked.model?.message) };
+        const r = changeSessionSettings(db, sessionId, { model: cmd.value === '-' ? null : cmd.value }, actor);
+        if (!r.changes.length) return { text: `모델: 그대로입니다 (${modelLabel(settingsState(db, sessionId).model)})` };
+        return { text: modelResult(cmd.value === '-', settingsState(db, sessionId).model) };
+      }
       case 'unknown':
       case 'error':
         return { text: cmd.message, error: true };
@@ -386,8 +406,8 @@ export function chatCommand(db: Db, sessionId: string, cmd: ChatCommand): { text
 // iris chat은 --resume이 없으면 대화를 바로 만들지 않는다. 고른 값(--project · --profile · --mode, 그 뒤의 /project · /profile · /mode)을
 // 들고 있다가 첫 메시지 때 만든다. 고르지 않은 칸은 웹 · 서버와 같은 기본값(defaultChatProfile · 그 프로필의 승인 방식 · 기본 작업 공간).
 
-/** 첫 메시지 전 들고 있는 값. null은 "고르지 않음". */
-export interface ChatDraft { project: string | null; profile: string | null; mode: string | null }
+/** 첫 메시지 전 들고 있는 값. null은 "고르지 않음". model은 null이면 프로필 기본(프로필을 바꾸면 null로 돌아간다). */
+export interface ChatDraft { project: string | null; profile: string | null; mode: string | null; model: string | null }
 
 const NO_PROFILE_CLI = '대화에 쓸 프로필이 없습니다. 먼저 만드세요.\n  로컬 모델:  iris account add --name local --runner native --provider openai --base-url http://127.0.0.1:11434/v1  →  iris profile add --name agent --runner native --account local --model <모델 이름>\n  구독(공식 CLI):  iris profile add --name claude --runner claude   또는   iris profile add --name codex --runner codex';
 
@@ -404,17 +424,18 @@ export function startDraft(db: Db, o: { project?: string; profile?: string; mode
     project: o.project ? resolveRef(db, 'projects', o.project, '프로젝트').id : null,
     profile: o.profile ? chatProfileOf(db, o.profile).id : null,
     mode: o.mode ? checkMode(o.mode) : null,
+    model: null,
   };
   draftSettings(db, d);
   return d;
 }
 
 /** 초안의 지금 값: 고른 것, 없으면 기본값. */
-export function draftSettings(db: Db, d: ChatDraft): { project: Row | null; cwd: string; profile: Row; mode: string } {
+export function draftSettings(db: Db, d: ChatDraft): { project: Row | null; cwd: string; profile: Row; mode: string; model: string | null } {
   const project = d.project ? resolveRef(db, 'projects', d.project, '프로젝트') : null;
   const profile = d.profile ? chatProfileOf(db, d.profile) : defaultChatProfile(db, d.project);
   if (!profile) throw new IrisError('no_profile', NO_PROFILE_CLI);
-  return { project, cwd: project?.path ?? `${db.home}/workspace`, profile, mode: d.mode ?? String(profile.permission_mode) };
+  return { project, cwd: project?.path ?? `${db.home}/workspace`, profile, mode: d.mode ?? String(profile.permission_mode), model: d.model ?? profile.model ?? null };
 }
 
 /**
@@ -439,12 +460,19 @@ export function draftCommand(db: Db, d: ChatDraft, cmd: ChatCommand): { text: st
         const list = listChatProfiles(db);
         if (cmd.value === null) return { text: [`지금: ${v.profile.name} (${v.profile.runner} · ${v.profile.model ?? '기본 모델'})`, ...list.map((p, i) => `  ${i + 1}. ${p.name} — ${p.runner} · ${p.model ?? '기본 모델'} · ${MODE_LABEL[p.permission_mode] ?? p.permission_mode}`), '바꾸려면: /profile <번호 · 이름>'].join('\n'), draft: d };
         const p = chatProfileOf(db, pick(list, cmd.value));
-        return { text: `프로필 → ${p.name} · 승인 방식 ${MODE_LABEL[d.mode ?? p.permission_mode]}`, draft: { ...d, profile: p.id } };
+        // 고른 모델은 버린다 — 다른 실행기의 모델이 남아 엉뚱한 실행기로 넘어가지 않게.
+        return { text: `프로필 → ${p.name} · 승인 방식 ${MODE_LABEL[d.mode ?? p.permission_mode]}`, draft: { ...d, profile: p.id, model: null } };
+      }
+      case 'model': {
+        if (cmd.value === null) return { text: modelInfo(db, v.model, d.model ? 'session' : 'profile', v.profile.runner), draft: d };
+        if (cmd.value === '-') return { text: modelResult(true, v.profile.model), draft: { ...d, model: null } };
+        const name = checkModelName(cmd.value);
+        return { text: modelResult(false, name), draft: { ...d, model: name } };
       }
       case 'continue':
         return { text: '아직 대화를 만들지 않았습니다. 첫 메시지 전에는 /project · /profile로 바로 바꿉니다.', draft: d, error: true };
       default: {
-        // /help · /model · 모르는 명령은 대화와 상관없다.
+        // /help · 모르는 명령은 대화와 상관없다.
         const r = chatCommand(db, '', cmd);
         return { text: r.text, draft: d, error: r.error };
       }
@@ -454,10 +482,10 @@ export function draftCommand(db: Db, d: ChatDraft, cmd: ChatCommand): { text: st
   }
 }
 
-/** 첫 메시지 때 초안으로 대화를 만든다. 고르지 않은 승인 방식은 넘기지 않는다(그 프로필 것). */
+/** 첫 메시지 때 초안으로 대화를 만든다. 고르지 않은 승인 방식 · 모델은 넘기지 않는다(그 프로필 것). */
 export function createFromDraft(db: Db, d: ChatDraft): Row {
   const v = draftSettings(db, d);
-  return createSession(db, { profile: v.profile.id, project: v.project?.id ?? null, permission_mode: d.mode ?? undefined }, 'user:cli');
+  return createSession(db, { profile: v.profile.id, project: v.project?.id ?? null, permission_mode: d.mode ?? undefined, model: d.model ? checkModelName(d.model) : undefined }, 'user:cli');
 }
 
 /** 대화가 아직 없을 때 /file · --file: 붙일 수 있는 파일인지만 본다(저장은 대화를 만들 때 saveAnyFile로). */

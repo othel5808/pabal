@@ -12,7 +12,8 @@ export type ChatCommand =
   | { type: 'mode'; value: CommandMode | null }
   | { type: 'continue'; field: 'project' | 'profile'; value: string }
   | { type: 'help' }
-  | { type: 'model'; message: string }
+  /** value가 null이면 지금 모델과 고를 수 있는 것을 보여 준다. "-"는 프로필 기본. 첫 메시지 뒤에도 바꾼다. */
+  | { type: 'model'; value: string | null }
   /** 부르는 쪽이 따로 다루는 낱말(CLI의 /file · /image · /compact · /exit). */
   | { type: 'local'; name: string; arg: string }
   | { type: 'unknown'; name: string; message: string }
@@ -23,6 +24,8 @@ export const COMMAND_HELP: [string, string][] = [
   ['/project <번호 · 이름 | ->', '프로젝트 바꾸기(첫 메시지 전). "-"는 기본 작업 공간'],
   ['/profile', '지금 프로필과 고를 수 있는 프로필'],
   ['/profile <번호 · 이름>', '프로필 바꾸기(첫 메시지 전)'],
+  ['/model', '지금 모델과 고를 수 있는 모델'],
+  ['/model <이름 | ->', '모델 바꾸기(첫 메시지 뒤에도). "-"는 프로필 기본'],
   ['/mode <plan|ask|edit|auto>', '승인 방식 바꾸기(도는 중이면 다음 턴부터)'],
   ['/continue project <번호 · 이름 | ->', '다른 프로젝트의 새 대화로 이어 가기(발췌를 들고 감)'],
   ['/continue profile <번호 · 이름>', '다른 프로필의 새 대화로 이어 가기'],
@@ -30,7 +33,6 @@ export const COMMAND_HELP: [string, string][] = [
 ];
 
 const KNOWN = new Set(['project', 'profile', 'mode', 'continue', 'help', 'model']);
-const MODEL_TEXT = '모델은 프로필로 바꿉니다: /profile';
 
 /** 앞뒤 따옴표 하나씩을 뗀다("내 프로젝트"). */
 const unquote = (s: string): string => s.trim().replace(/^(["'])(.*)\1$/, '$2').trim();
@@ -51,6 +53,7 @@ export function parseCommand(line: string, local: readonly string[] = []): ChatC
   switch (name) {
     case 'project':
     case 'profile':
+    case 'model':
       return { type: name, value: rest ? unquote(rest) : null };
     case 'mode': {
       if (!rest) return { type: 'mode', value: null };
@@ -62,9 +65,7 @@ export function parseCommand(line: string, local: readonly string[] = []): ChatC
       if (!c) return { type: 'error', message: '쓰는 법: /continue project <번호 · 이름 | -> 또는 /continue profile <번호 · 이름>' };
       return { type: 'continue', field: c[1] as 'project' | 'profile', value: unquote(c[2]!) };
     }
-    case 'help':
-      return { type: 'help' };
     default:
-      return { type: 'model', message: MODEL_TEXT };
+      return { type: 'help' };
   }
 }

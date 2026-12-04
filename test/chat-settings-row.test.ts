@@ -123,7 +123,9 @@ test('입력 글 → 할 일의 표', () => {
     ['/continue project 1', { kind: 'continue', body: { project: 'prj_a' } }],
     ['/continue project -', { kind: 'continue', body: { project: null } }],
     ['/continue profile 클로드', { kind: 'continue', body: { profile: '클로드' } }],
-    ['/model', { kind: 'info', message: '모델은 프로필로 바꿉니다: /profile' }],
+    ['/model gpt-y', { kind: 'patch', body: { model: 'gpt-y' } }],
+    ['/model "gpt-y"', { kind: 'patch', body: { model: 'gpt-y' } }],
+    ['/model -', { kind: 'patch', body: { model: null } }],
     ['/file a.png', { kind: 'error', message: '모르는 명령입니다: /file — 명령 목록은 /help, 글로 보내려면 //file' }],
     ['/zzz', { kind: 'error', message: '모르는 명령입니다: /zzz — 명령 목록은 /help, 글로 보내려면 //zzz' }],
   ];
@@ -186,4 +188,30 @@ test('대화 머리줄: 모델이 비면 "null" 대신 "기본 모델", 있으�
   assert.ok(sessionHeadText({ ...d, model: '' }).includes(' · 기본 모델 · '));
   const m = sessionHeadText({ ...d, model: 'model-x', project: { name: '가게' } });
   assert.equal(m, `알-코덱스 · model-x · 가게 · /tmp/example/home/workspace · 토큰 ${(1200).toLocaleString()}/34`);
+});
+
+test('입력칸 /model: 지금 모델 · 출처 · 같은 실행기 프로필의 모델 · 바꾸는 법, 막혔으면 이유', () => {
+  const more = [...profiles, { id: 'pf_n2', name: '둘째', runner: 'native', model: 'model-y', permission_mode: 'ask' }, { id: 'pf_n3', name: '셋째', runner: 'native', model: 'model-x' }, { id: 'pf_c2', name: '클로드2', runner: 'claude', model: 'claude-x' }];
+  const ctx = { settings: { ...base, model_source: 'profile' }, projects, profiles: more };
+  const info = inputAction('/model', ctx);
+  assert.equal(info.kind, 'info');
+  assert.equal((info as { message: string }).message, '모델: model-x (프로필 기본) · 같은 실행기(native) 프로필의 모델: model-x · model-y · 바꾸려면 /model <이름 | -> ("-"는 프로필 기본)');
+  const mine = inputAction('/model', { ...ctx, settings: { ...base, model: 'gpt-y', model_source: 'session' } });
+  assert.match((mine as { message: string }).message, /^모델: gpt-y \(이 대화에서 고름\)/);
+  const none = inputAction('/model', { ...ctx, settings: { ...base, profile: profiles[1]!, model: null, model_source: 'profile' }, profiles });
+  assert.match((none as { message: string }).message, /^모델: 기본 모델 \(프로필 기본\) · 같은 실행기\(claude\) 프로필의 모델: 없음/);
+  const busy = { code: 'busy', message: '요청이 끝난 뒤에 바꿀 수 있습니다. 지금 끝내려면 멈춤을 누르세요' };
+  const blockedSettings = { ...base, busy: true, blocked: { project: busy, profile: busy, permission_mode: null, model: busy } };
+  assert.deepEqual(inputAction('/model gpt-y', { ...ctx, settings: blockedSettings }), { kind: 'error', message: busy.message });
+  assert.match((inputAction('/model', { ...ctx, settings: blockedSettings }) as { message: string }).message, /요청이 끝난 뒤에/);
+  // 옛 응답(model_source · blocked.model 없음)도 받는다.
+  assert.deepEqual(inputAction('/model gpt-y', { settings: base, projects, profiles }), { kind: 'patch', body: { model: 'gpt-y' } });
+  assert.match((inputAction('/help', ctx) as { message: string }).message, /\/model <이름 \| ->/);
+});
+
+test('결과 한 줄: 모델 → 이름, 프로필 기본이면 그 이름(없으면 기본 모델)', () => {
+  const s = (over: Partial<SettingsState>) => ({ ...base, ...over });
+  assert.equal(resultText({ model: 'gpt-y' }, { mode_change: null, settings: s({ model: 'gpt-y', model_source: 'session' }) }), '모델 → gpt-y');
+  assert.equal(resultText({ model: null }, { mode_change: null, settings: s({ model: 'model-x', model_source: 'profile' }) }), '모델 → 프로필 기본 (model-x)');
+  assert.equal(resultText({ model: null }, { mode_change: null, settings: s({ model: null, model_source: 'profile' }) }), '모델 → 프로필 기본 (기본 모델)');
 });

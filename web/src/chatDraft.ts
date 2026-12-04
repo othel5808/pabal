@@ -4,13 +4,15 @@
 // 화면(pages/Chat.tsx)은 그리기만 한다. 화면 없이 시험한다(test/chat-draft.test.ts).
 import {COMMAND_HELP, parseCommand} from '../../src/core/chat-commands.ts';
 import {MODE_SHORT} from './settingLine.ts';
-import {NO_PROJECT, chatProfiles, modeLabel, profileLabel, projectLabel, type ProfileRef, type ProjectRef} from './chatSettings.ts';
+import {NO_PROJECT, PROFILE_MODEL, chatProfiles, modeLabel, modelInfoText, modelResultText, profileLabel, projectLabel, type ProfileRef, type ProjectRef} from './chatSettings.ts';
 
 /** 초안이 들고 있는 값. null은 "고르지 않음" — 서버 기본값을 쓴다. */
 export interface Draft {
   project: string | null;
   profile: string | null;
   mode: string | null;
+  /** 고른 모델. null = 프로필 기본(본문에서 뺀다). 프로필을 바꾸면 null로 돌아간다. */
+  model: string | null;
 }
 
 /** GET /api/sessions/defaults?project= 의 응답(초안의 지금 프로젝트로 읽은 것). */
@@ -30,7 +32,7 @@ export interface DraftContext {
 export const NO_PROFILE_TEXT = '대화에 쓸 수 있는 프로필이 없습니다. 계정과 프로필을 먼저 만드세요';
 
 /** 새 초안. 목록의 프로젝트를 눌러 왔으면 그 프로젝트를 들고 시작한다. */
-export const newDraft = (project: string | null = null): Draft => ({project, profile: null, mode: null});
+export const newDraft = (project: string | null = null): Draft => ({project, profile: null, mode: null, model: null});
 
 export interface DraftView {
   /**
@@ -47,6 +49,8 @@ export interface DraftView {
   profileLabel: string;
   /** 승인 방식. 아직 모르면(기본값을 읽는 중) ''. */
   mode: string;
+  /** 지금 모델 글: 고른 것, 없으면 고른 프로필(없으면 기본 프로필)의 모델, 그것도 없으면 "기본 모델". 아직 모르면 읽는 중. */
+  model: string;
 }
 
 export const LOADING_TEXT = '기본값을 읽는 중…';
@@ -71,12 +75,13 @@ export function draftView(d: Draft, ctx: DraftContext): DraftView {
     profileLabel: profile ? profileLabel(profile) : d.profile ? d.profile : ready ? '프로필 없음' : LOADING_TEXT,
     // 승인 방식을 고르지 않았으면 고른 프로필(없으면 기본 프로필)의 것 — 서버도 본문에 없으면 그 프로필 것을 쓴다.
     mode: d.mode ?? (chosen ? String(chosen.permission_mode ?? 'ask') : ready ? (ctx.defaults.permission_mode ?? 'ask') : ''),
+    model: d.model ?? (profile ? profile.model || '기본 모델' : d.profile || !ready ? LOADING_TEXT : '기본 모델'),
   };
 }
 
 /** 첫 메시지 때 보낼 POST /api/sessions 본문. 고르지 않은 칸은 넣지 않는다. */
-export function createBody(d: Draft): {project?: string; profile?: string; permission_mode?: string} {
-  return {...(d.project ? {project: d.project} : {}), ...(d.profile ? {profile: d.profile} : {}), ...(d.mode ? {permission_mode: d.mode} : {})};
+export function createBody(d: Draft): {project?: string; profile?: string; permission_mode?: string; model?: string} {
+  return {...(d.project ? {project: d.project} : {}), ...(d.profile ? {profile: d.profile} : {}), ...(d.mode ? {permission_mode: d.mode} : {}), ...(d.model ? {model: d.model} : {})};
 }
 
 export type CreateBody = ReturnType<typeof createBody>;
@@ -96,7 +101,7 @@ export function retryTarget(created: CreatedSession | null, d: Draft): {kind: 'c
   if (!created) return {kind: 'create'};
   const a = createBody(d);
   const b = created.body;
-  const same = a.project === b.project && a.profile === b.profile && a.permission_mode === b.permission_mode;
+  const same = a.project === b.project && a.profile === b.profile && a.permission_mode === b.permission_mode && a.model === b.model;
   return same ? {kind: 'reuse', id: created.id} : {kind: 'create'};
 }
 
@@ -173,14 +178,19 @@ export function draftInput(text: string, d: Draft, ctx: DraftContext, hasFiles =
       const p = find(profiles, cmd.value);
       if (!p) return {kind: 'error', message: `대화에 쓸 수 있는 프로필 중에 없습니다: ${cmd.value} — 목록은 /profile`};
       const mode = d.mode ?? String(p.permission_mode ?? '');
-      return {kind: 'draft', draft: {...d, profile: p.id}, message: `프로필 → ${p.name}${mode ? ` · 승인 방식 ${modeLabel(mode)}` : ''}`};
+      // 고른 모델은 버린다 — 다른 실행기의 모델이 남아 엉뚱한 실행기로 넘어가지 않게.
+      return {kind: 'draft', draft: {...d, profile: p.id, model: null}, message: `프로필 → ${p.name}${mode ? ` · 승인 방식 ${modeLabel(mode)}` : ''}`};
     }
     case 'continue':
       return {kind: 'error', message: '아직 대화를 만들지 않았습니다. 첫 메시지 전에는 /project · /profile로 바로 바꿉니다.'};
     case 'help':
       return {kind: 'info', message: `명령: ${COMMAND_HELP.filter(([k]) => !k.startsWith('/continue')).map(([k, v]) => `${k} — ${v}`).join(' · ')} · 글이 /로 시작하면 //로 쓰세요`};
-    case 'model':
-      return {kind: 'info', message: cmd.message};
+    case 'model': {
+      const profile = (d.profile ? ctx.profiles.find(p => p.id === d.profile) : v.ready ? ctx.defaults.profile : null) ?? null;
+      if (cmd.value === null) return {kind: 'info', message: modelInfoText(v.model, d.model ? 'session' : 'profile', profile?.runner, ctx.profiles)};
+      if (cmd.value === PROFILE_MODEL) return {kind: 'draft', draft: {...d, model: null}, message: modelResultText(null, profile ? profile.model : null)};
+      return {kind: 'draft', draft: {...d, model: cmd.value}, message: modelResultText(cmd.value, cmd.value)};
+    }
     case 'unknown':
     case 'error':
       return {kind: 'error', message: cmd.message};

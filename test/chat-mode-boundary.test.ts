@@ -338,4 +338,7 @@ test('웹 기록 한 줄: 미룸 · 적용 · 취소 · 바로를 구분해 쓴�
   assert.equal(settingLine({ ...base, applied: 'applied' }, at), '설정 바뀜 · 12:03 · 웹에서 · 승인 방식 자동 → 묻기 (턴이 끝나 적용)');
   assert.equal(settingLine({ ...base, applied: 'withdrawn' }, at), '설정 바꾸기 취소 · 12:03 · 웹에서 · 승인 방식 묻기로 바꾸려던 것을 거둠 (자동 그대로)');
   assert.equal(settingLine({ changes: [{ field: 'permission_mode', from: 'plan', to: 'edit' }], actor: 'agent:x', applied: 'now' }, at), '설정 바뀜 · 12:03 · agent:x · 승인 방식 계획 → 수정 자동');
+  // 모델: 기록에 남은 이름표(없으면 "기본 모델")를 그대로.
+  assert.equal(settingLine({ changes: [{ field: 'model', from: 'claude-opus-5-5', to: 'claude-sonnet-5', from_label: 'claude-opus-5-5', to_label: 'claude-sonnet-5' }], actor: 'user:web', applied: 'now' }, at), '설정 바뀜 · 12:03 · 웹에서 · 모델 claude-opus-5-5 → claude-sonnet-5');
+  assert.equal(settingLine({ changes: [{ field: 'model', from: 'claude-sonnet-5', to: null, from_label: 'claude-sonnet-5', to_label: '기본 모델' }], actor: 'user:cli', applied: 'now' }, at), '설정 바뀜 · 12:03 · 터미널에서 · 모델 claude-sonnet-5 → 기본 모델');
 });

@@ -9,11 +9,11 @@ import { addAccount, addProfile, addProject } from '../src/core/config.ts';
 import { addMessage, allMessages, createSession, enqueueTurn, getSession, patchSession } from '../src/core/sessions.ts';
 import { changeSessionSettings, checkModelName, continueSession, defaultChatProfile, sessionStarted, settingsState } from '../src/core/session-settings.ts';
 import { buildCarry, carryPrefix } from '../src/core/session-carry.ts';
-import { parseCommand } from '../src/core/chat-commands.ts';
+import { COMMAND_HELP, parseCommand } from '../src/core/chat-commands.ts';
 import { SessionRunner } from '../src/agent/runner.ts';
 import { setFakeScript } from '../src/agent/providers/index.ts';
 import { createApp } from '../src/server/server.ts';
-import { chatCommand } from '../src/cli/chat.ts';
+import { chatCommand, createFromDraft, draftCommand, startDraft } from '../src/cli/chat.ts';
 import { now } from '../src/core/util.ts';
 
 interface H extends World {
@@ -456,8 +456,11 @@ test('parseCommand: 명령 · 글 · 모르는 낱말 · 대문자 · 경로', (
   assert.equal(parseCommand('/continue').type, 'error');
   assert.equal(parseCommand('/continue model x').type, 'error');
   assert.deepEqual(parseCommand('/help'), { type: 'help' });
-  assert.equal(parseCommand('/model gpt').type, 'model');
-  assert.match((parseCommand('/model') as Row).message, /\/profile/);
+  assert.deepEqual(parseCommand('/model'), { type: 'model', value: null });
+  assert.deepEqual(parseCommand('/model gpt-y'), { type: 'model', value: 'gpt-y' });
+  assert.deepEqual(parseCommand('/model "gpt y"'), { type: 'model', value: 'gpt y' });
+  assert.deepEqual(parseCommand('/model -'), { type: 'model', value: '-' });
+  assert.deepEqual(COMMAND_HELP.filter(([k]) => k.startsWith('/model')).map(([k]) => k), ['/model', '/model <이름 | ->']);
   assert.deepEqual(parseCommand('그냥 말'), { type: 'text', text: '그냥 말' });
   assert.deepEqual(parseCommand('/file a.png', ['file']), { type: 'local', name: 'file', arg: 'a.png' });
   assert.equal(parseCommand('/file a.png').type, 'unknown', '부르는 쪽이 알려 준 낱말만');
@@ -486,7 +489,7 @@ test('CLI 명령: /project · /profile · /mode · /continue · /help · /model 
     chatCommand(h.db, s.id, parseCommand('/mode plan'));
     assert.equal(getSession(h.db, s.id).permission_mode, 'plan');
     assert.match(chatCommand(h.db, s.id, parseCommand('/help')).text, /\/continue project/);
-    assert.match(chatCommand(h.db, s.id, parseCommand('/model x')).text, /\/profile/);
+    assert.match(chatCommand(h.db, s.id, parseCommand('/help')).text, /\/model <이름 \| ->/);
     assert.match(chatCommand(h.db, s.id, parseCommand('/project nope')).text, /찾을 수 없습니다/);
 
     // 시작한 뒤에는 막히고 이어 가기를 안내한다
@@ -497,6 +500,92 @@ test('CLI 명령: /project · /profile · /mode · /continue · /help · /model 
     assert.ok(r.session && r.session.id !== s.id);
     assert.equal(r.session.project_id, h.project.id);
     assert.equal(r.session.permission_mode, 'plan');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('CLI /model: 바꾸기 · "-"는 프로필 기본 · 목록은 같은 실행기 프로필의 모델 · 도는 중이면 오류', () => {
+  const h = setup();
+  try {
+    // 다른 실행기 프로필의 모델은 후보에 없다. 같은 모델은 한 번만.
+    addProfile(h.db, { name: 'cx', runner: 'codex', model: 'gpt-other' }, 't');
+    addProfile(h.db, { name: 'twin', runner: 'native', account: h.acc.id, model: 'fake-2' }, 't');
+    const s = h.chat();
+    let r = chatCommand(h.db, s.id, parseCommand('/model'));
+    assert.ok(!r.error);
+    assert.match(r.text, /지금: fake-1 \(프로필 기본\)/);
+    assert.match(r.text, /fake-1/);
+    assert.equal(r.text.match(/fake-2/g)?.length, 1, '중복 없이');
+    assert.ok(!r.text.includes('gpt-other'), '다른 실행기 프로필의 모델은 없다');
+    assert.match(r.text, /바꾸려면: \/model <이름 \| ->/);
+
+    r = chatCommand(h.db, s.id, parseCommand('/model gpt-y'));
+    assert.ok(!r.error, r.text);
+    assert.equal(getSession(h.db, s.id).model, 'gpt-y');
+    assert.match(r.text, /모델 → gpt-y/);
+    let rec = records(h, s.id);
+    assert.equal(rec.length, 1);
+    assert.equal(rec[0]!.meta.actor, 'user:cli');
+    assert.equal(rec[0]!.meta.changes[0].field, 'model');
+    assert.match(chatCommand(h.db, s.id, parseCommand('/model')).text, /지금: gpt-y \(이 대화에서 고름\)/);
+
+    r = chatCommand(h.db, s.id, parseCommand('/model -'));
+    assert.ok(!r.error, r.text);
+    assert.equal(getSession(h.db, s.id).model, 'fake-1');
+    assert.match(r.text, /모델 → 프로필 기본 \(fake-1\)/);
+    assert.equal(records(h, s.id).length, 2);
+
+    r = chatCommand(h.db, s.id, parseCommand('/model -x'));
+    assert.ok(r.error);
+    assert.equal(getSession(h.db, s.id).model, 'fake-1');
+
+    // 첫 메시지 뒤에도 바꾼다. 도는 중이면 오류 글.
+    const t = enqueueTurn(h.db, s.id, '안녕', 'user:test');
+    h.db.run("UPDATE turns SET status = 'running' WHERE id = ?", t.id);
+    r = chatCommand(h.db, s.id, parseCommand('/model gpt-z'));
+    assert.ok(r.error);
+    assert.match(r.text, /요청이 끝난 뒤에/);
+    assert.equal(getSession(h.db, s.id).model, 'fake-1');
+    assert.match(chatCommand(h.db, s.id, parseCommand('/model')).text, /요청이 끝난 뒤에/);
+    h.db.run("UPDATE turns SET status = 'done' WHERE id = ?", t.id);
+    r = chatCommand(h.db, s.id, parseCommand('/model gpt-z'));
+    assert.ok(!r.error, r.text);
+    assert.equal(getSession(h.db, s.id).model, 'gpt-z');
+    rec = records(h, s.id);
+    assert.equal(rec.length, 3);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('CLI 초안 /model: 들고 있는 값만 바꾸고, /profile이면 버리고, 틀린 이름은 오류, 만들 때 넘긴다', () => {
+  const h = setup();
+  try {
+    let d = startDraft(h.db, { profile: 'agent' });
+    assert.equal(d.model, null);
+    let r = draftCommand(h.db, d, parseCommand('/model'));
+    assert.ok(!r.error);
+    assert.match(r.text, /지금: fake-1 \(프로필 기본\)/);
+    assert.match(r.text, /fake-2/);
+    r = draftCommand(h.db, d, parseCommand('/model gpt-y'));
+    assert.ok(!r.error, r.text);
+    assert.equal(r.draft.model, 'gpt-y');
+    assert.match(r.text, /모델 → gpt-y/);
+    d = r.draft;
+    assert.match(draftCommand(h.db, d, parseCommand('/model')).text, /지금: gpt-y \(이 대화에서 고름\)/);
+    r = draftCommand(h.db, d, parseCommand('/model -x'));
+    assert.ok(r.error);
+    assert.deepEqual(r.draft, d, '초안 그대로');
+    r = draftCommand(h.db, d, parseCommand('/profile careful'));
+    assert.equal(r.draft.model, null, '프로필을 바꾸면 고른 모델을 버린다');
+    r = draftCommand(h.db, r.draft, parseCommand('/model gpt-w'));
+    r = draftCommand(h.db, r.draft, parseCommand('/model -'));
+    assert.equal(r.draft.model, null);
+    assert.match(r.text, /모델 → 프로필 기본 \(fake-2\)/);
+    const s = createFromDraft(h.db, d);
+    assert.equal(getSession(h.db, s.id).model, 'gpt-y');
+    assert.equal(createFromDraft(h.db, { ...d, model: null }).model, 'fake-1');
   } finally {
     h.cleanup();
   }
