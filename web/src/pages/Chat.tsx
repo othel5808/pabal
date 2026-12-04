@@ -692,7 +692,7 @@ function folderValue(folder: string) {
   );
 }
 
-/** 프로젝트 · 프로필 한 칸. 고를 수 있으면 고르기, 첫 메시지 뒤면 "이어 가기" · "새 대화", 서버가 막았으면 까닭과 함께 잠근 고르기. */
+/** 프로젝트 · 프로필 한 칸. 고를 수 있으면 고르기, 첫 메시지 뒤면 "이어 가기" · "새 대화", 서버가 막았으면 잠근 고르기(까닭은 설정 줄 아래 한 번 — SessionSettingsRow). */
 function SettingChoice({name, view, options, value, onPick, onContinue, onNew}: {name: string; view: FieldView; options: PickOption[]; value: string; onPick: (v: string) => void; onContinue: (v: string) => void; onNew?: () => void}) {
   if (view.state === 'continue')
     return (
@@ -710,13 +710,6 @@ function SettingChoice({name, view, options, value, onPick, onContinue, onNew}: 
   return (
     <SettingField label={name}>
       <Pick label={name} isLabelHidden variant="ghost" size="sm" options={options} value={value} onChange={v => v && v !== value && onPick(v)} isDisabled={view.state === 'blocked'} disabledMessage={view.reason ?? undefined} />
-      {view.state === 'blocked' && view.reason && (
-        <SettingFit>
-          <Text type="supporting" color="secondary">
-            {view.reason}
-          </Text>
-        </SettingFit>
-      )}
     </SettingField>
   );
 }
@@ -751,13 +744,6 @@ function ModelField({options, value, text, reason, placeholder, onSet}: {options
           }}
         />
         <InfoTip label="모델 설명" content={MODEL_NOTE} />
-        {reason && (
-          <SettingFit>
-            <Text type="supporting" color="secondary">
-              {reason}
-            </Text>
-          </SettingFit>
-        )}
       </SettingField>
       {isCustom && (
         <FormDialog title="모델 직접 적기" isOpen onClose={() => setCustom(false)} onSubmit={async () => onSet(name.trim() || null)}>
@@ -797,41 +783,48 @@ export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, 
   };
   const mode = MODES[v.mode.value];
   return (
-    <SettingRow>
-      <SettingChoice
-        name="프로젝트"
-        view={v.project}
-        options={projectOptions(projects as ProjectRef[])}
-        value={s.project?.id ?? NO_PROJECT}
-        onPick={p => (p === ADD_PROJECT ? go('projects') : void patch({project: p === NO_PROJECT ? null : p}))}
-        onContinue={p => (p === ADD_PROJECT ? go('projects') : void cont({project: p === NO_PROJECT ? null : p}))}
-        onNew={onNew}
-      />
-      <SettingField label="폴더">
-        {folderValue(v.folder)}
-      </SettingField>
-      <SettingChoice name="프로필" view={v.profile} options={profileOptions(profiles as ProfileRef[])} value={s.profile?.id ?? ''} onPick={p => void patch({profile: p})} onContinue={p => void cont({profile: p})} onNew={onNew} />
-      <ModelField
-        options={modelOptions(v.model.runner, profiles as ProfileRef[], v.model.current, v.model.profileModel)}
-        value={v.model.value}
-        text={v.model.label}
-        reason={v.model.state === 'blocked' ? v.model.reason : null}
-        placeholder={v.model.profileModel || '예: claude-opus-5-5'}
-        onSet={model => patch({model})}
-      />
-      <SettingField label="승인 방식">
-        <Pick label="승인 방식" isLabelHidden variant="ghost" size="sm" options={Object.entries(MODES).map(([value, m]) => ({value, label: m.label, description: m.description}))} value={v.mode.value} onChange={m => m && void patch({permission_mode: m})} />
-        <InfoTip label="승인 방식 설명" content={`${mode?.description ?? ''} 도는 중에 바꾸면 다음 턴부터 적용됩니다. ${v.mode.note}`} />
-        {v.mode.next && (
-          <SettingFit>
-            <Text type="supporting" color="secondary" textWrap="nowrap" maxLines={isNarrow ? 1 : undefined}>
-              {v.mode.next}
-            </Text>
-          </SettingFit>
-        )}
-        {v.mode.canUndo && <Button label="되돌리기" tooltip={`${v.mode.label} 그대로 둡니다`} variant="ghost" size="sm" onClick={() => void patch({permission_mode: v.mode.value})} />}
-      </SettingField>
-    </SettingRow>
+    <VStack gap={1}>
+      <SettingRow>
+        <SettingChoice
+          name="프로젝트"
+          view={v.project}
+          options={projectOptions(projects as ProjectRef[])}
+          value={s.project?.id ?? NO_PROJECT}
+          onPick={p => (p === ADD_PROJECT ? go('projects') : void patch({project: p === NO_PROJECT ? null : p}))}
+          onContinue={p => (p === ADD_PROJECT ? go('projects') : void cont({project: p === NO_PROJECT ? null : p}))}
+          onNew={onNew}
+        />
+        <SettingField label="폴더">
+          {folderValue(v.folder)}
+        </SettingField>
+        <SettingChoice name="프로필" view={v.profile} options={profileOptions(profiles as ProfileRef[])} value={s.profile?.id ?? ''} onPick={p => void patch({profile: p})} onContinue={p => void cont({profile: p})} onNew={onNew} />
+        <ModelField
+          options={modelOptions(v.model.runner, profiles as ProfileRef[], v.model.current, v.model.profileModel)}
+          value={v.model.value}
+          text={v.model.label}
+          reason={v.model.state === 'blocked' ? v.model.reason : null}
+          placeholder={v.model.profileModel || '예: claude-opus-5-5'}
+          onSet={model => patch({model})}
+        />
+        <SettingField label="승인 방식">
+          <Pick label="승인 방식" isLabelHidden variant="ghost" size="sm" options={Object.entries(MODES).map(([value, m]) => ({value, label: m.label, description: m.description}))} value={v.mode.value} onChange={m => m && void patch({permission_mode: m})} />
+          <InfoTip label="승인 방식 설명" content={`${mode?.description ?? ''} 도는 중에 바꾸면 다음 턴부터 적용됩니다. ${v.mode.note}`} />
+          {v.mode.next && (
+            <SettingFit>
+              <Text type="supporting" color="secondary" textWrap="nowrap" maxLines={isNarrow ? 1 : undefined}>
+                {v.mode.next}
+              </Text>
+            </SettingFit>
+          )}
+          {v.mode.canUndo && <Button label="되돌리기" tooltip={`${v.mode.label} 그대로 둡니다`} variant="ghost" size="sm" onClick={() => void patch({permission_mode: v.mode.value})} />}
+        </SettingField>
+      </SettingRow>
+      {v.notes.map(note => (
+        <Text key={note} type="supporting" color="secondary" display="block" wordBreak="break-word">
+          {note}
+        </Text>
+      ))}
+    </VStack>
   );
 }
 

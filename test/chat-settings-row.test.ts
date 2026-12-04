@@ -274,3 +274,30 @@ test('설정 줄의 모델 칸: 출처가 프로필이면 "(프로필 기본)", 
   const started = { code: 'started', message: '첫 메시지를 보낸 뒤에는 프로젝트를 바꿀 수 없습니다.' };
   assert.equal(settingsView({ ...base, started: true, blocked: { project: started, profile: started, permission_mode: null, model: null } }).model.state, 'pick');
 });
+
+test('설정 줄: 막힌 까닭은 notes에 한 번만 모인다(같은 글은 한 번, 다른 글은 차례대로, 이어 가기 까닭은 빼고)', () => {
+  const busy = { code: 'busy', message: '요청이 끝난 뒤에 바꿀 수 있습니다. 지금 끝내려면 멈춤을 누르세요' };
+  const proc = { code: 'procs_running', message: '이 대화가 띄운 백그라운드 프로세스가 돌고 있습니다.' };
+  const all = settingsView({ ...base, busy: true, blocked: { project: busy, profile: busy, model: busy, permission_mode: null } });
+  assert.deepEqual(all.notes, ['요청이 끝난 뒤에 바꿀 수 있습니다. 지금 끝내려면 멈춤을 누르세요']);
+  for (const f of [all.project, all.profile, all.model]) {
+    assert.equal(f.state, 'blocked');
+    assert.equal(f.reason, busy.message);
+  }
+  const mixed = settingsView({ ...base, busy: true, blocked: { project: busy, profile: proc, model: null, permission_mode: null } });
+  assert.deepEqual(mixed.notes, ['요청이 끝난 뒤에 바꿀 수 있습니다. 지금 끝내려면 멈춤을 누르세요', '이 대화가 띄운 백그라운드 프로세스가 돌고 있습니다.']);
+  const started = settingsView({
+    ...base,
+    started: true,
+    blocked: {
+      project: { code: 'started', message: '첫 메시지를 보낸 뒤에는 프로젝트를 바꿀 수 없습니다. 이어 가기(/continue project …)로 새 대화를 여세요' },
+      profile: { code: 'profile_started', message: '첫 메시지를 보낸 뒤에는 프로필을 바꿀 수 없습니다. 이어 가기(/continue profile …)로 새 대화를 여세요' },
+      model: null,
+      permission_mode: null,
+    },
+  });
+  assert.deepEqual(started.notes, []);
+  assert.deepEqual(settingsView(base).notes, []);
+  const old = settingsView({ ...base, busy: true, blocked: { project: busy, profile: busy, permission_mode: null } });
+  assert.deepEqual(old.notes, ['요청이 끝난 뒤에 바꿀 수 있습니다. 지금 끝내려면 멈춤을 누르세요']);
+});

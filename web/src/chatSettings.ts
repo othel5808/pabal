@@ -77,6 +77,8 @@ export interface SettingsView {
   project: FieldView;
   profile: FieldView;
   model: ModelFieldView;
+  /** 막힌(blocked) 칸의 까닭을 프로젝트 · 프로필 · 모델 차례로 모은 것 — 같은 글은 한 번만. 설정 줄 아래에 한 줄씩 보인다(이어 가기 까닭은 넣지 않는다). */
+  notes: string[];
   folder: string;
   mode: {value: string; label: string; next: string | null; canUndo: boolean; note: string};
 }
@@ -113,11 +115,17 @@ function modelField(s: SettingsState): ModelFieldView {
 
 /** 설정 줄에 보일 것. */
 export function settingsView(s: SettingsState): SettingsView {
+  const project = field(projectLabel(s.project), s.blocked?.project ?? null);
+  // 프로필 칸은 프로필 자신의 모델 — 이 대화의 모델은 모델 칸에 보인다.
+  const profile = field(profileLabel(s.profile), s.blocked?.profile ?? null);
+  const model = modelField(s);
+  const notes: string[] = [];
+  for (const f of [project, profile, model]) if (f.state === 'blocked' && f.reason && !notes.includes(f.reason)) notes.push(f.reason);
   return {
-    project: field(projectLabel(s.project), s.blocked?.project ?? null),
-    // 프로필 칸은 프로필 자신의 모델 — 이 대화의 모델은 모델 칸에 보인다.
-    profile: field(profileLabel(s.profile), s.blocked?.profile ?? null),
-    model: modelField(s),
+    project,
+    profile,
+    model,
+    notes,
     folder: s.cwd,
     mode: {value: s.permission_mode, label: modeLabel(s.permission_mode), next: nextModeText(s.next_mode), canUndo: Boolean(s.next_mode?.mode), note: PROCESS_NOTE},
   };
