@@ -1,5 +1,5 @@
 // 계정: 사용자가 직접 추가한 것만 쓰인다. 이름은 언제든 바꿀 수 있고, 삭제는 실제 삭제다.
-import {useState} from 'react';
+import {useState, type ReactNode} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
@@ -121,36 +121,47 @@ export function AccountsPage() {
       ? `${p.calls}회 · ${tok(p.tokens)}${p.cost != null ? ` · $${p.cost.toFixed(2)}` : ''}`
       // 구독 계정(claude·codex CLI)은 대화와 작업 실행이 따로 쌓인다 — 둘 다 보여 준다.
       : [`대화 ${p.calls}회 · ${tok(p.tokens)}`, runs?.n ? `작업 ${runs.n}건${runs.cost != null ? ` · $${runs.cost.toFixed(2)}` : ''}` : ''].filter(Boolean).join(' + ');
+  const todayCell = (u: Row) => (
+    <VStack gap={0.5}>
+      <Text>{period(u, u.today, u.cli_runs.today)}</Text>
+      {u.failed_today > 0 && <Text type="supporting" color="secondary">{`실패한 호출 ${u.failed_today}건`}</Text>}
+    </VStack>
+  );
+  const monthCell = (u: Row) => (
+    <VStack gap={0.5}>
+      <Text>{period(u, u.month, u.cli_runs.month)}</Text>
+      {u.by_purpose.length > 1 && <Text type="supporting" color="secondary">{u.by_purpose.map((p: Row) => `${PURPOSE[p.purpose] ?? p.purpose} ${tok(p.tokens)}`).join(' · ')}</Text>}
+    </VStack>
+  );
+  const budgetCell = (u: Row) =>
+    u.budget_used == null ? <Text color="secondary">없음</Text> : (
+      <HStack gap={2} vAlign="center">
+        <Badge variant={u.budget_used >= 100 ? 'error' : u.budget_used >= 80 ? 'warning' : 'neutral'} label={`${u.budget_used}% 씀`} />
+        <Text type="supporting" color="secondary">{u.daily_tokens != null ? `${tok(u.daily_tokens)} 토큰` : `$${u.daily_budget_usd}`}</Text>
+      </HStack>
+    );
+  const limitsCell = (u: Row) =>
+    u.limits ? (
+      <VStack gap={0.5}>
+        <Text>{[u.limits.requests_remaining != null ? `요청 ${u.limits.requests_remaining}/${u.limits.requests_limit ?? '?'}` : '', u.limits.tokens_remaining != null ? `토큰 ${tok(u.limits.tokens_remaining)}/${u.limits.tokens_limit != null ? tok(u.limits.tokens_limit) : '?'}` : ''].filter(Boolean).join(' · ')}</Text>
+        <Text type="supporting" color="secondary">{`${u.limits.tokens_reset ? `리셋까지 ${u.limits.tokens_reset} · ` : ''}${fmtClock(u.limits.measured_at)} 기준`}</Text>
+      </VStack>
+    ) : <Text color="secondary">알려 주지 않음</Text>;
   const usageColumns: TableColumn<Row>[] = [
     {key: 'name', header: '계정', renderCell: u => <Text weight="semibold">{u.name}</Text>},
-    {key: 'today', header: '오늘', renderCell: u => (
-      <VStack gap={0.5}>
-        <Text>{period(u, u.today, u.cli_runs.today)}</Text>
-        {u.failed_today > 0 && <Text type="supporting" color="secondary">{`실패한 호출 ${u.failed_today}건`}</Text>}
-      </VStack>
-    )},
+    {key: 'today', header: '오늘', renderCell: todayCell},
     {key: 'week', header: '7일', renderCell: u => period(u, u.week)},
-    {key: 'month', header: '30일', renderCell: u => (
-      <VStack gap={0.5}>
-        <Text>{period(u, u.month, u.cli_runs.month)}</Text>
-        {u.by_purpose.length > 1 && <Text type="supporting" color="secondary">{u.by_purpose.map((p: Row) => `${PURPOSE[p.purpose] ?? p.purpose} ${tok(p.tokens)}`).join(' · ')}</Text>}
-      </VStack>
-    )},
-    {key: 'budget_used', header: '하루 예산', width: pixel(170), renderCell: u =>
-      u.budget_used == null ? <Text color="secondary">없음</Text> : (
-        <HStack gap={2} vAlign="center">
-          <Badge variant={u.budget_used >= 100 ? 'error' : u.budget_used >= 80 ? 'warning' : 'neutral'} label={`${u.budget_used}% 씀`} />
-          <Text type="supporting" color="secondary">{u.daily_tokens != null ? `${tok(u.daily_tokens)} 토큰` : `$${u.daily_budget_usd}`}</Text>
-        </HStack>
-      )},
-    {key: 'limits', header: '공급자가 알려 준 남은 한도', renderCell: u =>
-      u.limits ? (
-        <VStack gap={0.5}>
-          <Text>{[u.limits.requests_remaining != null ? `요청 ${u.limits.requests_remaining}/${u.limits.requests_limit ?? '?'}` : '', u.limits.tokens_remaining != null ? `토큰 ${tok(u.limits.tokens_remaining)}/${u.limits.tokens_limit != null ? tok(u.limits.tokens_limit) : '?'}` : ''].filter(Boolean).join(' · ')}</Text>
-          <Text type="supporting" color="secondary">{`${u.limits.tokens_reset ? `리셋까지 ${u.limits.tokens_reset} · ` : ''}${fmtClock(u.limits.measured_at)} 기준`}</Text>
-        </VStack>
-      ) : <Text color="secondary">알려 주지 않음</Text>},
+    {key: 'month', header: '30일', renderCell: monthCell},
+    {key: 'budget_used', header: '하루 예산', width: pixel(170), renderCell: budgetCell},
+    {key: 'limits', header: '공급자가 알려 준 남은 한도', renderCell: limitsCell},
   ];
+  // 사용량 표에는 자세히 화면이 없으므로, 좁은 폭에서는 계정 칸 하나에 다른 칸의 내용을 머리글과 함께 줄로 붙인다.
+  const usageLine = (label: string, value: ReactNode) => (
+    <VStack gap={0.5}>
+      <Text type="supporting" color="secondary">{label}</Text>
+      {value}
+    </VStack>
+  );
 
   const columns: TableColumn<Row>[] = [
     {
@@ -247,7 +258,19 @@ export function AccountsPage() {
         emptyState={<EmptyState title="계정이 없습니다" description="작업자가 쓸 로그인을 추가하세요. fake 실행기는 계정 없이도 됩니다." actions={<Button label="계정 추가" variant="primary" onClick={() => setEdit('new')} />} />}
       />
       <Block title="사용량" hint="모든 모델 호출(대화·요약·회고·검색·위임·검토)을 계정별로 셉니다. 토큰은 입력·출력·캐시를 합친 값이고, 비용은 계정에 적은 단가로 셈한 추정입니다.">
-        <Table data={usage.data ?? []} columns={usageColumns} idKey="id" verticalAlign="top" emptyState={<EmptyState title="아직 사용 기록이 없습니다" isCompact />} />
+        <Table data={usage.data ?? []} columns={narrowColumns(usageColumns, isNarrow, {
+            name: {header: '계정 · 사용량', renderCell: u => (
+              <VStack gap={2}>
+                <Text weight="semibold">{u.name}</Text>
+                {usageLine('오늘', todayCell(u))}
+                {usageLine('7일', <Text>{period(u, u.week)}</Text>)}
+                {usageLine('30일', monthCell(u))}
+                {usageLine('하루 예산', budgetCell(u))}
+                {usageLine('공급자가 알려 준 남은 한도', limitsCell(u))}
+              </VStack>
+            )},
+          })}
+          idKey="id" verticalAlign="top" emptyState={<EmptyState title="아직 사용 기록이 없습니다" isCompact />} />
       </Block>
       {edit && (
         <AccountDialog
