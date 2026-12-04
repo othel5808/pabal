@@ -31,8 +31,6 @@ export function resolverView(item: {resolved_by?: unknown; relayed_words?: unkno
   const fallback = actorView(item.resolved_by, item.relayed_words);
   const label = typeof item.resolver_label === 'string' && item.resolver_label ? item.resolver_label : null;
   if (!label) return fallback;
-  // 서버(inboxResolver)는 모든 user:를 사용자로 주므로, 정해진 꼴 밖의 actor면 화면 규칙(원문 그대로)을 따른다.
-  if (fallback?.resolver === 'other' && item.resolver === 'user') return fallback;
   const resolver = RESOLVERS.includes(item.resolver as Resolver) ? (item.resolver as Resolver) : (fallback?.resolver ?? 'other');
   return {resolver, label};
 }
