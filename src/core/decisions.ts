@@ -35,6 +35,22 @@ export function noteAuthor(actor: string | null | undefined, text: string | null
   return 'other';
 }
 
+/** 작업 지시문 · 새 작업 본문의 운영자 의견 절 머리(고정 글). */
+export const OPERATOR_WORK_HEAD = [
+  '## 운영자 의견 (사용자 결정이 아님)',
+  '아래는 Iris를 대신 부리는 운영자(AI)가 적은 의견이다. 사용자가 정한 것이 아니다. 참고해 따져 보고, 지시서 · 사용자 결정과 어긋나면 지시서 · 사용자 결정을 따르고 마지막 메시지에 그렇게 했다고 적는다.',
+].join('\n');
+
+/**
+ * 확인함에서 새 작업을 올릴 때(작업 제안 승인 · 흔들린 시험 고치기 · 가드 만들기) 메모를 새 작업 본문에 넣는 절.
+ * 운영자 메모면 운영자 의견 절, 그 밖(사용자 등)은 지금처럼 "## 사용자 추가 지시". 메모가 비면 ''.
+ */
+export function noteSectionForNewTask(note: string | null | undefined, actor: string): string {
+  const t = String(note ?? '').trim();
+  if (!t) return '';
+  return noteAuthor(actor, t) === 'operator' ? `${OPERATOR_WORK_HEAD}\n${t}` : `## 사용자 추가 지시\n${t}`;
+}
+
 /** 작업 피드백에서 사용자 결정 한 덩어리의 머리. */
 export const DECISION_HEAD = '사용자 결정: ';
 /** 작업 피드백에서 운영자가 확인함 · 다시 실행에서 적은 메모 한 덩어리의 머리. 머리만 읽어도 사용자 결정이 아님을 알게 한다. */

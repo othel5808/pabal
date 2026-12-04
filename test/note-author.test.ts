@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { world, fake, type World } from './helpers.ts';
 import type { Row } from '../src/core/db.ts';
 import { addProfile, getProject, updateProject } from '../src/core/config.ts';
-import { addComment, askUser, createTask, getTask, listInbox, resolveInbox, retryTask, taskDetail } from '../src/core/tasks.ts';
+import { addComment, addInbox, askUser, createTask, getTask, listInbox, resolveInbox, retryTask, taskDetail } from '../src/core/tasks.ts';
 import { noteAuthor, operatorDecisions, operatorSection, userDecisions, decisionsSection, OPERATOR_HEAD } from '../src/core/decisions.ts';
 import { buildReviewPrompt, buildWorkPrompt } from '../src/engine/prompt.ts';
 
@@ -257,6 +257,54 @@ test('작업 상세(API · iris task show)에 줄마다 글쓴이(사용자 / �
     const s = cli(w, ['inbox', 'show', item.id]);
     assert.equal(s.status, 0, s.stderr);
     assert.match(s.stdout, /메모 \[운영자\]: 운영자 메모입니다/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('CLI: IRIS_ACTOR가 빈 문자열이면 user로 넘기지 않고 오류(환경 변수가 없을 때만 user)', () => {
+  const w = world();
+  try {
+    const { task } = createTask(w.db, { project: 'demo', title: 'empty env', body: '본문' }, 'test');
+    const r = cli(w, ['task', 'say', task.id, '빈 환경'], { IRIS_ACTOR: '' });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr + r.stdout, /IRIS_ACTOR/);
+    assert.equal(w.db.get('SELECT author FROM comments WHERE task_id = ? AND body = ?', task.id, '빈 환경'), undefined);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('확인함에서 새 작업을 올리는 선택지(작업 제안 · 흔들린 시험 · 가드 작업): 운영자 메모는 "운영자 의견" 절로, 사용자 메모는 지금처럼 "사용자 추가 지시"로', () => {
+  const w = world();
+  try {
+    const lesson = w.db.get('SELECT id FROM lessons LIMIT 1');
+    const cases: { kind: string; choice: string; payload: Row; project: boolean }[] = [
+      { kind: 'task_proposal', choice: 'approve', payload: { project_id: w.project.id, title: '제안된 일', body: '제안 본문' }, project: true },
+      { kind: 'flaky_test', choice: 'fix_task', payload: { test: 't1', command: 'npm test', count: 3, tasks: [] }, project: true },
+      { kind: 'lesson_guard', choice: 'guard_task', payload: { lesson_id: lesson?.id ?? 'l_none', failure: '실패' }, project: true },
+    ];
+    for (const [n, c] of cases.entries()) {
+      for (const who of ['operator', 'user'] as const) {
+        const id = addInbox(w.db, { kind: c.kind, project_id: w.project.id, title: `${c.kind} ${who} ${n}`, payload: { ...c.payload, title: `${c.kind} ${who}`, test: `${c.kind}-${who}` }, options: [{ id: c.choice, label: 'x', effect: 'x' }] }, 't')!;
+        const actor = who === 'operator' ? 'operator:cli' : 'user:cli';
+        const r = resolveInbox(w.db, id, c.choice, `${who} 메모 ${c.kind}`, actor);
+        const t = getTask(w.db, r.outcome_refs.task_id);
+        assert.ok(t, `${c.kind}: 작업이 생긴다`);
+        if (who === 'operator') {
+          assert.ok(!t.body.includes('## 사용자 추가 지시'), `${c.kind}: 운영자 메모가 사용자 추가 지시로 가면 안 된다`);
+          assert.match(t.body, new RegExp(`${OP_SECTION.replace(/[()]/g, '\\$&')}[\\s\\S]*operator 메모 ${c.kind}`));
+        } else {
+          assert.match(t.body, new RegExp(`## 사용자 추가 지시\\nuser 메모 ${c.kind}`));
+          assert.ok(!t.body.includes(OP_SECTION));
+        }
+      }
+    }
+    // 예전 방식: user:cli로 "[운영자]"를 붙여 적은 메모도 운영자 의견으로.
+    const id = addInbox(w.db, { kind: 'task_proposal', project_id: w.project.id, title: '예전', payload: { project_id: w.project.id, title: '예전 제안', body: '본문' }, options: [{ id: 'approve', label: 'x', effect: 'x' }] }, 't')!;
+    const t = getTask(w.db, resolveInbox(w.db, id, 'approve', '[운영자] 예전 메모', 'user:cli').outcome_refs.task_id);
+    assert.ok(!t.body.includes('## 사용자 추가 지시'));
+    assert.ok(t.body.includes(OP_SECTION));
   } finally {
     w.cleanup();
   }

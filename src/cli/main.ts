@@ -55,7 +55,8 @@ const ACTOR = 'user:cli';
 function noteActor(a: Args): string {
   const flag = a.flags.as;
   if (flag !== undefined && typeof flag !== 'string') throw new IrisError('bad_args', '--as 에는 user 또는 operator를 주세요.');
-  const v = flag ?? (process.env.IRIS_ACTOR || 'user');
+  // 환경 변수가 없을 때만 user. 빈 문자열도 그 밖의 값으로 보고 거절한다.
+  const v = flag ?? process.env.IRIS_ACTOR ?? 'user';
   if (v === 'user') return ACTOR;
   if (v === 'operator') return OPERATOR_ACTOR;
   throw new IrisError('bad_args', flag !== undefined ? `--as 는 user 또는 operator여야 합니다(받은 값: ${v}).` : `IRIS_ACTOR 는 user 또는 operator여야 합니다(받은 값: ${v}).`);

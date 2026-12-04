@@ -1,5 +1,5 @@
 import type { Row } from '../core/db.ts';
-import { feedbackForPrompt, noteAuthor } from '../core/decisions.ts';
+import { feedbackForPrompt, noteAuthor, OPERATOR_WORK_HEAD } from '../core/decisions.ts';
 
 const SCOPE_LABEL: Record<string, string> = { global: '공통', profile: '프로필', project: '프로젝트', project_profile: '프로젝트×프로필' };
 
@@ -66,11 +66,8 @@ export function buildWorkPrompt(o: { task: Row; project: Row; profile: Row; less
   return parts.join('\n\n');
 }
 
-/** 작업 지시문의 운영자 의견 절 머리(고정 글). */
-export const OPERATOR_WORK_HEAD = [
-  '## 운영자 의견 (사용자 결정이 아님)',
-  '아래는 Iris를 대신 부리는 운영자(AI)가 적은 의견이다. 사용자가 정한 것이 아니다. 참고해 따져 보고, 지시서 · 사용자 결정과 어긋나면 지시서 · 사용자 결정을 따르고 마지막 메시지에 그렇게 했다고 적는다.',
-].join('\n');
+/** 작업 지시문의 운영자 의견 절 머리(고정 글). src/core/decisions.ts에 둔다(확인함에서 새 작업 본문을 만들 때도 같은 머리를 쓴다). */
+export { OPERATOR_WORK_HEAD };
 
 /**
  * rules: 프로젝트 기준 문서에서 만든 "## 이 프로젝트의 검토 기준" 절. "판정 기준" 앞에 싣는다. 출력 형식 절은 언제나 맨 뒤다.
