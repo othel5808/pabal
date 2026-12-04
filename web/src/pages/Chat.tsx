@@ -36,6 +36,7 @@ import {settingLine} from '../settingLine';
 import {PROCESS_NOTE} from '../chatSettings';
 import {NO_PROFILE_TEXT, changeDraft, checkModel, chooseDraftModel, createBody, createFailure, draftInput, draftView, newDraft, retryTarget, settleDraft, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
 import {RELAY_HEADS, splitUserText} from '../../../src/core/transcript-export.ts';
+import {bashNeedsBody, buildTranscriptItems, thinkingPreview, toolCallHead, type ActivityStatus, type TranscriptItem} from '../transcriptGroups';
 import {ADD_PROJECT, MODEL_NOTE, NO_PROJECT, accountLineView, handoverView, inputAction, modelOptions, modelPick, profileOptions, projectOptions, resultText, sessionHeadText, settingsView, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SessionAccount, type SessionHead, type SettingsState} from '../chatSettings';
 
 export const MODES: Record<string, {label: string; description: string}> = {
@@ -55,7 +56,7 @@ export const STATUS: Record<string, {label: string; dot: 'success' | 'warning' |
 /** 도구 호출 한 줄과, 펼치면 보이는 입력·결과. */
 function ToolCall({use, result}: {use: Row; result: Row | undefined}) {
   const input = use.input ?? {};
-  const head = use.name === 'bash' ? `$ ${input.command ?? ''}` : `${use.name} ${input.path ?? input.pattern ?? input.url ?? input.title ?? input.name ?? ''}`;
+  const bash = use.name === 'bash' || use.name === 'Bash';
   return (
     <Collapsible
       defaultIsOpen={false}
@@ -64,13 +65,98 @@ function ToolCall({use, result}: {use: Row; result: Row | undefined}) {
         <HStack gap={2} vAlign="center">
           <StatusDot variant={!result ? 'accent' : result.is_error ? 'error' : 'success'} label={!result ? '실행 중' : result.is_error ? '실패' : '완료'} isPulsing={!result} />
           <Text type="code" maxLines={1}>
-            {head.replace(/\s+/g, ' ').slice(0, 160)}
+            {toolCallHead(use)}
           </Text>
         </HStack>
       }>
       <VStack gap={2}>
-        {use.name !== 'bash' && <CodeBlock code={JSON.stringify(input, null, 2)} language="json" hasCopyButton={false} hasLanguageLabel={false} maxHeight={220} />}
+        {!bash && <CodeBlock code={JSON.stringify(input, null, 2)} language="json" hasCopyButton={false} hasLanguageLabel={false} maxHeight={220} />}
+        {bashNeedsBody(use) && <CodeBlock code={String(input.command ?? '')} language="bash" isWrapped hasCopyButton={false} hasLanguageLabel={false} maxHeight={220} />}
         {result && <CodeBlock code={String(result.content)} isWrapped hasLanguageLabel={false} maxHeight={320} />}
+      </VStack>
+    </Collapsible>
+  );
+}
+
+/** 추론 전문(자르지 않는다). 줄바꿈은 Prose처럼 줄마다 그린다. */
+function ThinkingBody({text}: {text: string}) {
+  return (
+    <VStack gap={2}>
+      {text.trim().split(/\n{2,}/).map((para, i) => (
+        <VStack gap={0.5} key={i}>
+          {para.split('\n').map((line, j) => (
+            <Text key={j} type="supporting" color="secondary" display="block" wordBreak="break-word">
+              {line}
+            </Text>
+          ))}
+        </VStack>
+      ))}
+    </VStack>
+  );
+}
+
+/** 단독 추론: 한 줄로 접고, 펼치면 전문. */
+function ThinkingGroup({blocks}: {blocks: string[]}) {
+  const label = blocks.length > 1 ? `추론 ${blocks.length}건` : '추론';
+  return (
+    <Collapsible
+      defaultIsOpen={false}
+      chevronPosition="start"
+      trigger={
+        <Text type="supporting" color="secondary" maxLines={1}>
+          {label}
+        </Text>
+      }>
+      <VStack gap={2}>
+        {blocks.map((t, i) => (
+          <ThinkingBody key={i} text={t} />
+        ))}
+      </VStack>
+    </Collapsible>
+  );
+}
+
+const ACTIVITY_DOT: Record<ActivityStatus, {variant: 'success' | 'warning' | 'error' | 'accent' | 'neutral'; label: string}> = {
+  waiting_approval: {variant: 'warning', label: '승인 대기'},
+  running: {variant: 'accent', label: '실행 중'},
+  error: {variant: 'error', label: '실패 있음'},
+  pending: {variant: 'neutral', label: '결과 없음'},
+  done: {variant: 'success', label: '완료'},
+};
+
+/** 잇단 도구 호출 · 추론 묶음: 요약 한 줄로 접고, 펼치면 호출별 줄과 추론 줄. */
+function ActivityGroup({item}: {item: Extract<TranscriptItem, {kind: 'activity'}>}) {
+  const dot = ACTIVITY_DOT[item.status];
+  return (
+    <Collapsible
+      defaultIsOpen={false}
+      chevronPosition="start"
+      trigger={
+        <HStack gap={2} vAlign="center">
+          <StatusDot variant={dot.variant} label={dot.label} isPulsing={item.status === 'running'} />
+          <Text type="supporting" color={item.status === 'error' ? 'primary' : 'secondary'} maxLines={1}>
+            {item.summary}
+          </Text>
+        </HStack>
+      }>
+      <VStack gap={1}>
+        {item.entries.map(e =>
+          e.kind === 'tool_use' ? (
+            <ToolCall key={e.key} use={e.use} result={e.result} />
+          ) : (
+            <Collapsible
+              key={e.key}
+              defaultIsOpen={false}
+              chevronPosition="start"
+              trigger={
+                <Text type="supporting" color="secondary" maxLines={1}>
+                  {`추론 — ${thinkingPreview(e.text)}`}
+                </Text>
+              }>
+              <ThinkingBody text={e.text} />
+            </Collapsible>
+          ),
+        )}
       </VStack>
     </Collapsible>
   );
@@ -199,7 +285,10 @@ const HANDOFF: Record<string, string> = {open: '진행 중', done: '완료', fai
 
 export const TODO: Record<string, string> = {pending: '남음', doing: '하는 중', done: '끝', blocked: '막힘'};
 
-export function Transcript({detail, live}: {detail: Row; live: string}) {
+/** 도는 중인 도구(대화 스트림의 tool_start). DB에 아직 저장되지 않은 호출(agy 등)을 한 줄로 보인다. */
+export type LiveTool = {id: string; summary: string};
+
+export function Transcript({detail, live, liveTool}: {detail: Row; live: string; liveTool?: LiveTool | null}) {
   const results = useMemo(() => {
     const map = new Map<string, Row>();
     for (const m of detail.messages as Row[]) for (const b of m.content as Row[]) if (b.type === 'tool_result') map.set(b.tool_use_id, b);
@@ -208,140 +297,153 @@ export function Transcript({detail, live}: {detail: Row; live: string}) {
   const messages = detail.messages as Row[];
   // 하네스는 이어 온 대화의 발췌를 첫 사용자 요청에만 붙인다 — 그 말풍선에서만 뗀다.
   const firstUserId = messages.find(m => m.role === 'user' && (m.kind ?? 'normal') === 'normal' && (m.content as Row[]).some(b => b.type === 'text'))?.id;
-  return (
-    <VStack gap={4}>
-      {messages.map(m => {
-        const blocks = m.content as Row[];
-        // 설정 기록(누가 · 언제 · 무엇을 바꿨는지)은 사람의 말이 아니다 — 말풍선 없이 한 줄로.
-        if (m.kind === 'setting')
-          return (
-            <Text key={m.id} type="supporting" color="secondary">
-              {settingLine(m.meta ?? {}, m.created_at)}
+  const items = useMemo(() => buildTranscriptItems(messages, results, {carry: detail.state?.carry, sessionStatus: detail.status}), [messages, results, detail.state?.carry, detail.status]);
+  const showLiveTool = !!liveTool && !messages.some(m => (m.content as Row[]).some(b => b.type === 'tool_use' && b.id === liveTool.id));
+  /** 사람 쪽 메시지 · 설정 기록 · 이어 온 대화 줄. */
+  const renderMessage = (m: Row) => {
+    const blocks = m.content as Row[];
+    // 설정 기록(누가 · 언제 · 무엇을 바꿨는지)은 사람의 말이 아니다 — 말풍선 없이 한 줄로.
+    if (m.kind === 'setting')
+      return (
+        <Text key={m.id} type="supporting" color="secondary">
+          {settingLine(m.meta ?? {}, m.created_at)}
+        </Text>
+      );
+    // 이어 온 대화: 어느 대화에서 왔는지와, 접어 둔 발췌. 발췌는 참고 자료다(사람의 새 요청이 아니다).
+    if (m.kind === 'handover') {
+      const h = handoverView(m.meta ?? {}, detail.state?.carry);
+      return (
+        <VStack key={m.id} gap={1}>
+          <HStack gap={2} vAlign="center" wrap="wrap">
+            <Text type="supporting" color="secondary">
+              {h.title}
             </Text>
-          );
-        // 이어 온 대화: 어느 대화에서 왔는지와, 접어 둔 발췌. 발췌는 참고 자료다(사람의 새 요청이 아니다).
-        if (m.kind === 'handover') {
-          const h = handoverView(m.meta ?? {}, detail.state?.carry);
-          return (
-            <VStack key={m.id} gap={1}>
-              <HStack gap={2} vAlign="center" wrap="wrap">
+            {h.from && <Link href={`#/chat/${h.from}`} type="supporting">옛 대화 열기</Link>}
+          </HStack>
+          {h.excerpt !== null && (
+            <Collapsible
+              defaultIsOpen={false}
+              chevronPosition="start"
+              trigger={
                 <Text type="supporting" color="secondary">
-                  {h.title}
+                  {`발췌 보기 — ${h.delivered}`}
                 </Text>
-                {h.from && <Link href={`#/chat/${h.from}`} type="supporting">옛 대화 열기</Link>}
-              </HStack>
-              {h.excerpt !== null && (
-                <Collapsible
-                  defaultIsOpen={false}
-                  chevronPosition="start"
-                  trigger={
-                    <Text type="supporting" color="secondary">
-                      {`발췌 보기 — ${h.delivered}`}
-                    </Text>
-                  }>
-                  <CodeBlock code={h.excerpt || '(발췌할 글이 없습니다)'} isWrapped hasCopyButton={false} hasLanguageLabel={false} maxHeight={320} />
-                </Collapsible>
-              )}
-            </VStack>
-          );
-        }
-        if (m.role === 'user') {
-          // 하네스가 이 요청에 붙인 안내(맞는 스킬·관련 교훈)는 사용자의 말과 따로 보여 준다.
-          const {text, hint} = userText(blocks, {first: m.id === firstUserId, carry: detail.state?.carry});
-          const hasImages = blocks.some(b => b.type === 'image');
-          const files = m.meta?.files as Row[] | undefined;
-          if (!text && !hasImages && !files?.length) return null;
-          // 글 없이 이미지만 있는 것은 에이전트가 도구로 연 이미지다(화면 갈무리, view_image).
-          if (!text)
-            return (
-              <VStack key={m.id} gap={1}>
-                <Text type="supporting" color="secondary">
-                  에이전트가 연 이미지
-                </Text>
-                <Images sid={detail.id} blocks={blocks} />
-              </VStack>
-            );
-          if (m.kind === 'summary')
-            return (
-              <Banner key={m.id} status="info" title={`대화가 길어져 앞부분 ${m.meta.replaced ?? ''}개 메시지를 요약으로 바꿨습니다 (원문은 그대로 남아 있습니다)`}>
-                <Prose text={text} />
-              </Banner>
-            );
-          // 다른 대화의 에이전트나 우편함에서 온 요청은 사용자의 말과 다르게 보여 준다.
-          const origin = RELAY_HEADS.find(([re]) => re.test(text));
-          if (origin)
-            return (
-              <VStack key={m.id} gap={1}>
-                <Badge variant="purple" label={origin[1]} />
-                <Card maxWidth="80%" padding={3}>
-                  <Prose text={text.split('\n---\n(하네스 안내)')[0]!.trim()} />
-                </Card>
-              </VStack>
-            );
-          // 나누기 알림: 하네스가 에이전트에게 보낸 글이다. 전문 대신 한 줄로.
-          if (m.meta?.split_nudge)
-            return (
-              <Text key={m.id} type="supporting" color="secondary">
-                {`하네스 알림 — 일이 커져 나눠 맡기도록 알림(${m.meta.split_nudge}걸음)`}
-              </Text>
-            );
-          if (text.startsWith('[하네스]'))
-            return (
-              <Text key={m.id} type="supporting" color="secondary">
-                {text}
-              </Text>
-            );
-          if (hint)
-            return (
-              <VStack key={m.id} gap={1} hAlign="end">
-                <Images sid={detail.id} blocks={blocks} />
-                <Files sid={detail.id} files={files} />
-                <Card variant="muted" maxWidth="80%" padding={3}>
-                  <Prose text={text} />
-                </Card>
-                <CopyMenu source={text} label="요청 복사" />
-                <Text type="supporting" color="secondary">
-                  {`하네스가 붙인 안내 — ${hint.replace(/\s+/g, ' ').slice(0, 220)}`}
-                </Text>
-              </VStack>
-            );
-          return (
-            <VStack key={m.id} gap={1} hAlign="end">
-              <Images sid={detail.id} blocks={blocks} />
-              <Files sid={detail.id} files={files} />
-              <Card variant="muted" maxWidth="80%" padding={3}>
-                <Prose text={text} />
-              </Card>
-              <CopyMenu source={text} label="요청 복사" />
-              {m.meta?.steer && (
-                <Text type="supporting" color="secondary">
-                  진행 중에 보탠 말 — 하던 일에 바로 반영됨
-                </Text>
-              )}
-            </VStack>
-          );
-        }
-        // 답의 원문(글 블록). 복사는 화면에 그려진 모양이 아니라 이 원문에서 만든다.
-        const answer = blocks.filter(b => b.type === 'text' && b.text).map(b => String(b.text)).join('\n\n');
+              }>
+              <CodeBlock code={h.excerpt || '(발췌할 글이 없습니다)'} isWrapped hasCopyButton={false} hasLanguageLabel={false} maxHeight={320} />
+            </Collapsible>
+          )}
+        </VStack>
+      );
+    }
+    if (m.role === 'user') {
+      // 하네스가 이 요청에 붙인 안내(맞는 스킬·관련 교훈)는 사용자의 말과 따로 보여 준다.
+      const {text, hint} = userText(blocks, {first: m.id === firstUserId, carry: detail.state?.carry});
+      const hasImages = blocks.some(b => b.type === 'image');
+      const files = m.meta?.files as Row[] | undefined;
+      if (!text && !hasImages && !files?.length) return null;
+      // 글 없이 이미지만 있는 것은 에이전트가 도구로 연 이미지다(화면 갈무리, view_image).
+      if (!text)
         return (
-          <VStack key={m.id} gap={2}>
-            {blocks.map((b, i) =>
-              b.type === 'text' && b.text ? (
-                <CopyableMarkdown key={i} text={String(b.text)} />
-              ) : b.type === 'tool_use' ? (
-                <ToolCall key={i} use={b} result={results.get(b.id)} />
-              ) : b.type === 'thinking' && b.thinking ? (
-                <Text key={i} type="supporting" color="secondary">
-                  {String(b.thinking).slice(0, 400)}
-                </Text>
-              ) : null,
-            )}
-            <MediaList sid={detail.id} media={m.media} />
-            {m.meta?.stop === 'refusal' && <Badge variant="warning" label="모델이 요청을 거절함" />}
-            {answer.trim() && <CopyMenu source={answer} label="답 복사" />}
+          <VStack key={m.id} gap={1}>
+            <Text type="supporting" color="secondary">
+              에이전트가 연 이미지
+            </Text>
+            <Images sid={detail.id} blocks={blocks} />
           </VStack>
         );
-      })}
+      if (m.kind === 'summary')
+        return (
+          <Banner key={m.id} status="info" title={`대화가 길어져 앞부분 ${m.meta.replaced ?? ''}개 메시지를 요약으로 바꿨습니다 (원문은 그대로 남아 있습니다)`}>
+            <Prose text={text} />
+          </Banner>
+        );
+      // 다른 대화의 에이전트나 우편함에서 온 요청은 사용자의 말과 다르게 보여 준다.
+      const origin = RELAY_HEADS.find(([re]) => re.test(text));
+      if (origin)
+        return (
+          <VStack key={m.id} gap={1}>
+            <Badge variant="purple" label={origin[1]} />
+            <Card maxWidth="80%" padding={3}>
+              <Prose text={text.split('\n---\n(하네스 안내)')[0]!.trim()} />
+            </Card>
+          </VStack>
+        );
+      // 나누기 알림: 하네스가 에이전트에게 보낸 글이다. 전문 대신 한 줄로.
+      if (m.meta?.split_nudge)
+        return (
+          <Text key={m.id} type="supporting" color="secondary">
+            {`하네스 알림 — 일이 커져 나눠 맡기도록 알림(${m.meta.split_nudge}걸음)`}
+          </Text>
+        );
+      if (text.startsWith('[하네스]'))
+        return (
+          <Text key={m.id} type="supporting" color="secondary">
+            {text}
+          </Text>
+        );
+      if (hint)
+        return (
+          <VStack key={m.id} gap={1} hAlign="end">
+            <Images sid={detail.id} blocks={blocks} />
+            <Files sid={detail.id} files={files} />
+            <Card variant="muted" maxWidth="80%" padding={3}>
+              <Prose text={text} />
+            </Card>
+            <CopyMenu source={text} label="요청 복사" />
+            <Text type="supporting" color="secondary">
+              {`하네스가 붙인 안내 — ${hint.replace(/\s+/g, ' ').slice(0, 220)}`}
+            </Text>
+          </VStack>
+        );
+      return (
+        <VStack key={m.id} gap={1} hAlign="end">
+          <Images sid={detail.id} blocks={blocks} />
+          <Files sid={detail.id} files={files} />
+          <Card variant="muted" maxWidth="80%" padding={3}>
+            <Prose text={text} />
+          </Card>
+          <CopyMenu source={text} label="요청 복사" />
+          {m.meta?.steer && (
+            <Text type="supporting" color="secondary">
+              진행 중에 보탠 말 — 하던 일에 바로 반영됨
+            </Text>
+          )}
+        </VStack>
+      );
+    }
+    return null;
+  };
+  return (
+    <VStack gap={4}>
+      {items.map(item =>
+        item.kind === 'message' ? (
+          <React.Fragment key={item.key}>{renderMessage(item.message)}</React.Fragment>
+        ) : item.kind === 'text' ? (
+          <VStack key={item.key} gap={2}>
+            <CopyableMarkdown text={item.text} />
+            {item.copySource && <CopyMenu source={item.copySource} label="답 복사" />}
+          </VStack>
+        ) : item.kind === 'assistant_tail' ? (
+          <VStack key={item.key} gap={2}>
+            <MediaList sid={detail.id} media={item.message.media} />
+            {item.message.meta?.stop === 'refusal' && <Badge variant="warning" label="모델이 요청을 거절함" />}
+          </VStack>
+        ) : item.kind === 'tool' ? (
+          <ToolCall key={item.key} use={item.use} result={item.result} />
+        ) : item.kind === 'thinking' ? (
+          <ThinkingGroup key={item.key} blocks={item.blocks} />
+        ) : (
+          <ActivityGroup key={item.key} item={item} />
+        ),
+      )}
+      {showLiveTool && liveTool && (
+        <HStack gap={2} vAlign="center">
+          <StatusDot variant="accent" label="실행 중" isPulsing />
+          <Text type="code" maxLines={1}>
+            {liveTool.summary}
+          </Text>
+        </HStack>
+      )}
       {live && (
         <Markdown contentWidth="100%" headingLevelStart={3} isStreaming>
           {live}
@@ -395,12 +497,12 @@ export function useWindowDrop(accept: (e: DragEvent) => string | null, onDrop: (
 }
 
 /** 대화 본문: 기록 · 하위 에이전트 · 진행 단계 · 검증 · 걸려 있는 확인 요청 · 상태. 한 대화 보기와 보드의 창이 같이 쓴다. */
-export function SessionBody({d, live, onChanged}: {d: Row; live: string; onChanged: () => void}) {
+export function SessionBody({d, live, liveTool, onChanged}: {d: Row; live: string; liveTool?: LiveTool | null; onChanged: () => void}) {
   const todo = (d.state?.todo ?? []) as Row[];
   return (
     <VStack gap={4}>
       {d.messages.length === 0 && !live && <EmptyState title="무엇을 할까요?" description={`${d.cwd} 에서 파일을 읽고 고치고 명령을 실행합니다.`} isCompact />}
-      <Transcript detail={d} live={live} />
+      <Transcript detail={d} live={live} liveTool={liveTool} />
       {d.children.length > 0 && (
         <Text type="supporting" color="secondary">
           하위·검토 에이전트: {d.children.map((c: Row) => `${c.title} (${STATUS[c.status]?.label ?? c.status})`).join(' · ')}
@@ -666,6 +768,8 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
   const profiles = useData<Row[]>('/api/profiles');
   const [draft, setDraft] = useState('');
   const [live, setLive] = useState('');
+  // 도는 중인 도구 한 줄(스트림의 tool_start). 끝나거나 답이 저장되면 비운다.
+  const [liveTool, setLiveTool] = useState<LiveTool | null>(null);
   const [error, setError] = useState<string | null>(null);
   // 설정 줄 · /명령의 결과 한 줄(오류는 error로).
   const [notice, setNotice] = useState<string | null>(null);
@@ -687,8 +791,12 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
     const es = new EventSource(`/api/sessions/${id}/stream`);
     es.onmessage = e => {
       const ev = JSON.parse(e.data);
-      if (ev.type === 'text') setLive(t => t + ev.delta);
-      else {
+      if (ev.type === 'text') {
+        setLiveTool(null);
+        setLive(t => t + ev.delta);
+      } else {
+        if (ev.type === 'tool_start' && ev.id) setLiveTool({id: String(ev.id), summary: String(ev.summary ?? ev.name ?? '')});
+        if (ev.type === 'tool_end' || ev.type === 'assistant') setLiveTool(null);
         if (ev.type === 'assistant') setLive('');
         detail.reload();
       }
@@ -697,7 +805,10 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
   useEffect(() => {
-    if (d && d.status !== 'running') setLive('');
+    if (d && d.status !== 'running') {
+      setLive('');
+      setLiveTool(null);
+    }
   }, [d?.status, d]);
   const count = d?.messages.length ?? 0;
   useEffect(() => {
@@ -851,7 +962,7 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
       content={
         <LayoutContent padding={4} ref={content}>
           <VStack gap={4}>
-            <SessionBody d={d} live={live} onChanged={detail.reload} />
+            <SessionBody d={d} live={live} liveTool={liveTool} onChanged={detail.reload} />
             <HStack ref={bottom} />
           </VStack>
         </LayoutContent>

@@ -1,0 +1,185 @@
+// 대화 기록의 잇단 도구 호출 · 추론을 메시지를 넘어 한 묶음으로 접기 위한 순수 규칙. 화면(web/src/pages/Chat.tsx의 Transcript)이 쓴다.
+// React · DOM에 기대지 않는다(test/transcript-groups.test.ts가 node로 바로 시험한다).
+import { splitUserText } from '../../src/core/transcript-export.ts';
+
+// 저장된 메시지 · 블록은 모양이 느슨하다(실행기마다 다르다).
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Row = Record<string, any>;
+
+export type ToolCategory = '읽기' | '수정' | '명령' | '웹' | '기타';
+export const CATEGORY_ORDER: ToolCategory[] = ['읽기', '수정', '명령', '웹', '기타'];
+
+const READ = new Set(['read_file', 'Read', 'Grep', 'Glob', 'list_files', 'search', 'view_image', 'recall', 'load_skill', 'LS', 'NotebookRead', 'find_by_name', 'grep_search', 'list_dir']);
+const EDIT = new Set(['write_file', 'edit_file', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'write_to_file', 'replace_file_content', 'multi_replace_file_content']);
+const RUN = new Set(['bash', 'Bash', 'process', 'run_command']);
+const WEB = new Set(['web_fetch', 'web_search', 'WebFetch', 'WebSearch', 'read_url_content', 'search_web']);
+
+/** 도구 이름을 다섯 갈래로 나눈다(네 실행기의 이름 차이를 흡수한다). */
+export function toolCategory(name: unknown): ToolCategory {
+  const n = String(name ?? '');
+  if (READ.has(n) || n.startsWith('view_file')) return '읽기';
+  if (EDIT.has(n)) return '수정';
+  if (RUN.has(n)) return '명령';
+  if (WEB.has(n)) return '웹';
+  return '기타';
+}
+
+const isBash = (name: unknown): boolean => name === 'bash' || name === 'Bash';
+const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
+
+/** Codex edit_file의 changes([{kind, path}])를 한 줄로. */
+function changesText(changes: unknown): string {
+  if (!Array.isArray(changes)) return '';
+  return changes.map((c: Row) => `${c?.kind ?? '변경'} ${c?.path ?? ''}`.trim()).join(', ');
+}
+
+/** 도구 호출 한 줄 제목(공백 정리 · 160자). */
+export function toolCallHead(use: Row): string {
+  const input: Row = use.input && typeof use.input === 'object' ? use.input : {};
+  const raw = isBash(use.name)
+    ? `$ ${input.command ?? ''}`
+    : `${use.name ?? ''} ${input.file_path ?? input.path ?? input.AbsolutePath ?? input.TargetFile ?? input.Path ?? input.pattern ?? input.query ?? input.url ?? input.title ?? input.name ?? changesText(input.changes)}`;
+  return oneLine(raw).slice(0, 160);
+}
+
+/** bash 명령이 한 줄 제목에 다 담기지 않는가(여러 줄이거나 160자를 넘는다). 그러면 펼쳤을 때 원문을 따로 보인다. */
+export function bashNeedsBody(use: Row): boolean {
+  if (!isBash(use.name)) return false;
+  const cmd = String(use.input?.command ?? '');
+  return cmd.includes('\n') || `$ ${cmd}`.length > 160;
+}
+
+/** 추론 글을 한 줄로 정리해 앞 max자(잘리면 …). */
+export function thinkingPreview(text: string, max = 120): string {
+  const t = oneLine(text);
+  return t.length > max ? `${t.slice(0, max)}…` : t;
+}
+
+export type ActivityEntry = { kind: 'tool_use'; key: string; use: Row; result: Row | undefined } | { kind: 'thinking'; key: string; text: string };
+export type ActivityStatus = 'waiting_approval' | 'running' | 'error' | 'pending' | 'done';
+
+export type TranscriptItem =
+  | { kind: 'message'; key: string; message: Row }
+  | { kind: 'text'; key: string; text: string; copySource?: string }
+  | { kind: 'assistant_tail'; key: string; message: Row }
+  | { kind: 'tool'; key: string; use: Row; result: Row | undefined }
+  | { kind: 'thinking'; key: string; blocks: string[] }
+  | {
+      kind: 'activity';
+      key: string;
+      entries: ActivityEntry[];
+      toolCount: number;
+      thinkingCount: number;
+      errorCount: number;
+      pendingTool: string | null;
+      status: ActivityStatus;
+      summary: string;
+    };
+
+export interface TranscriptOpts {
+  carry?: { from_session?: unknown } | null;
+  sessionStatus?: string;
+}
+
+const blocksOf = (m: Row): Row[] => (Array.isArray(m.content) ? (m.content as Row[]) : []);
+
+/** 활동 버퍼를 화면 항목 하나로 닫는다. key는 버퍼 첫 항목에서 와서, 뒤에 호출이 붙어도 바뀌지 않는다. */
+function closeBuffer(buf: ActivityEntry[], sessionStatus: string | undefined): TranscriptItem | null {
+  if (buf.length === 0) return null;
+  const key = `g:${buf[0]!.key}`;
+  const tools = buf.filter((e): e is Extract<ActivityEntry, { kind: 'tool_use' }> => e.kind === 'tool_use');
+  const thinks = buf.filter((e): e is Extract<ActivityEntry, { kind: 'thinking' }> => e.kind === 'thinking');
+  if (tools.length === 1 && thinks.length === 0) return { kind: 'tool', key, use: tools[0]!.use, result: tools[0]!.result };
+  if (tools.length === 0) return { kind: 'thinking', key, blocks: thinks.map((t) => t.text) };
+  const toolCount = tools.length;
+  const thinkingCount = thinks.length;
+  const errorCount = tools.filter((t) => t.result?.is_error).length;
+  const pending = [...tools].reverse().find((t) => !t.result);
+  const pendingTool = pending ? toolCallHead(pending.use) : null;
+  const status: ActivityStatus =
+    pendingTool !== null && sessionStatus === 'waiting_approval'
+      ? 'waiting_approval'
+      : pendingTool !== null && sessionStatus === 'running'
+        ? 'running'
+        : errorCount > 0
+          ? 'error'
+          : pendingTool !== null
+            ? 'pending'
+            : 'done';
+  const nth = toolCount > 1 ? ` (${toolCount}번째)` : '';
+  let summary: string;
+  if (status === 'waiting_approval') summary = `승인 대기${nth} — ${pendingTool}`;
+  else if (status === 'running') summary = `실행 중${nth} — ${pendingTool}`;
+  else {
+    const counts = new Map<ToolCategory, number>();
+    for (const t of tools) {
+      const c = toolCategory(t.use.name);
+      counts.set(c, (counts.get(c) ?? 0) + 1);
+    }
+    const cats = CATEGORY_ORDER.filter((c) => counts.get(c))
+      .map((c) => `${c} ${counts.get(c)}`)
+      .join(' · ');
+    summary = `도구 ${toolCount}번${errorCount > 0 ? ` (실패 ${errorCount})` : ''}${thinkingCount > 0 ? ` · 추론 ${thinkingCount}` : ''} — ${cats}`;
+  }
+  return { kind: 'activity', key, entries: [...buf], toolCount, thinkingCount, errorCount, pendingTool, status, summary };
+}
+
+/**
+ * 메시지를 화면 항목으로 바꾼다. 답의 글 사이에 낀 잇단 도구 호출 · 추론은 메시지를 넘어(화면에 안 보이는 tool_result 전용 사용자 메시지를 건너) 한 묶음이 된다.
+ * 사용자 메시지의 보임 판정은 Chat.tsx의 말풍선과 같은 규칙(splitUserText)이다.
+ */
+export function buildTranscriptItems(messages: Row[], results: Map<string, Row>, opts: TranscriptOpts = {}): TranscriptItem[] {
+  const carry = opts.carry ?? null;
+  const firstUserId = messages.find((m) => m.role === 'user' && (m.kind ?? 'normal') === 'normal' && blocksOf(m).some((b) => b.type === 'text'))?.id;
+  const out: TranscriptItem[] = [];
+  let buf: ActivityEntry[] = [];
+  const flush = () => {
+    const item = closeBuffer(buf, opts.sessionStatus);
+    if (item) out.push(item);
+    buf = [];
+  };
+  for (const m of messages) {
+    const blocks = blocksOf(m);
+    if (m.kind === 'setting' || m.kind === 'handover') {
+      flush();
+      out.push({ kind: 'message', key: String(m.id), message: m });
+      continue;
+    }
+    if (m.role === 'user') {
+      const raw = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
+      const { text } = splitUserText(raw, carry, m.id === firstUserId);
+      const hasImages = blocks.some((b) => b.type === 'image');
+      const files = m.meta?.files as Row[] | undefined;
+      // tool_result만 든 메시지는 화면에 그리지 않는다 — 묶음을 끊지 않는다.
+      if (!text && !hasImages && !files?.length) continue;
+      flush();
+      out.push({ kind: 'message', key: String(m.id), message: m });
+      continue;
+    }
+    if (m.role !== 'assistant') continue;
+    // 답 복사 원문: 이 메시지의 글 블록 전부. 마지막 글 블록 아래에 둔다.
+    const answer = blocks
+      .filter((b) => b.type === 'text' && b.text)
+      .map((b) => String(b.text))
+      .join('\n\n');
+    let lastText = -1;
+    blocks.forEach((b, i) => {
+      if (b.type === 'text' && b.text) lastText = i;
+    });
+    blocks.forEach((b, i) => {
+      const key = `${m.id}:${i}`;
+      if (b.type === 'tool_use') buf.push({ kind: 'tool_use', key, use: b, result: results.get(b.id) });
+      else if (b.type === 'thinking' && typeof b.thinking === 'string' && b.thinking.trim()) buf.push({ kind: 'thinking', key, text: b.thinking });
+      else if (b.type === 'text' && b.text) {
+        flush();
+        out.push(i === lastText && answer.trim() ? { kind: 'text', key, text: String(b.text), copySource: answer } : { kind: 'text', key, text: String(b.text) });
+      }
+    });
+    if (m.media?.length || m.meta?.stop === 'refusal') {
+      flush();
+      out.push({ kind: 'assistant_tail', key: `${m.id}:tail`, message: m });
+    }
+  }
+  flush();
+  return out;
+}
