@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { world, type World } from './helpers.ts';
 import type { Row } from '../src/core/db.ts';
-import { addInbox, listInbox, resolveInbox } from '../src/core/tasks.ts';
+import { addInbox, listInbox, resolveInbox, createTask } from '../src/core/tasks.ts';
 import { inboxResolver, inAgentShell, AGENT_ENV_MARKERS } from '../src/core/decisions.ts';
 
 const BIN = join(import.meta.dirname, '..', 'bin', 'iris.mjs');
@@ -172,6 +172,109 @@ test('resolveInbox: 처리자가 사용자 · 에이전트면 이벤트 data.by�
     // 옮긴 말은 에이전트 처리자에게만.
     const c = item(w);
     assert.throws(() => resolveInbox(w.db, c, 'ok', undefined, 'user:web', { relayed_words: '말' }));
+  } finally {
+    w.cleanup();
+  }
+});
+
+// task cancel · inbox dismiss도 inbox resolve와 같은 처리자 규칙(docs/tasks/a5-actor-cancel-dismiss.md).
+function cancellable(w: World): { task: string; inbox: string } {
+  const task = createTask(w.db, { project: 'demo', title: '취소할 작업' }, 'test').task.id;
+  const inbox = addInbox(w.db, { kind: 'test_note', title: '묶인 확인', body: '', task_id: task, options: [{ id: 'ok', label: '좋다', effect: '설명.' }] }, 'test')!;
+  return { task, inbox };
+}
+const cancelEvent = (w: World, task: string): Row =>
+  w.db.get("SELECT * FROM events WHERE type = 'task.status' AND task_id = ? AND json_extract(data, '$.to.status') = 'cancelled'", task)!;
+const taskRow = (w: World, id: string): Row => w.db.get('SELECT * FROM tasks WHERE id = ?', id)!;
+
+test('CLI task cancel: 에이전트 CLI 안에서는 ext-agent:cli — 이벤트 · 묶인 확인 요청 처리자 · 기본 사유가 에이전트', () => {
+  const w = world();
+  try {
+    const { task, inbox } = cancellable(w);
+    const r = cli(w, ['task', 'cancel', task], AGENT_SHELL);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(cancelEvent(w, task).actor, 'ext-agent:cli');
+    assert.equal(row(w, inbox).resolved_by, 'ext-agent:cli');
+    const shown = cli(w, ['inbox', 'show', inbox, '--json']);
+    assert.equal(shown.status, 0, shown.stderr);
+    assert.equal(JSON.parse(shown.stdout).resolver, 'agent');
+    assert.equal(taskRow(w, task).status_reason, '에이전트가 취소함');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('CLI task cancel: --as user · IRIS_ACTOR=user · 시험 모드는 user:cli, --reason은 처리자와 상관없이 그대로', () => {
+  const w = world();
+  try {
+    let t = cancellable(w);
+    let r = cli(w, ['task', 'cancel', t.task, '--as', 'user'], AGENT_SHELL);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(cancelEvent(w, t.task).actor, 'user:cli');
+    assert.equal(row(w, t.inbox).resolved_by, 'user:cli');
+    assert.equal(taskRow(w, t.task).status_reason, '사용자가 취소함');
+
+    t = cancellable(w);
+    r = cli(w, ['task', 'cancel', t.task], { ...AGENT_SHELL, IRIS_ACTOR: 'user' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(cancelEvent(w, t.task).actor, 'user:cli');
+
+    t = cancellable(w);
+    r = cli(w, ['task', 'cancel', t.task], { CLAUDECODE: '1' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(cancelEvent(w, t.task).actor, 'user:cli');
+
+    t = cancellable(w);
+    r = cli(w, ['task', 'cancel', t.task, '--reason', '그만'], AGENT_SHELL);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(cancelEvent(w, t.task).actor, 'ext-agent:cli');
+    assert.equal(taskRow(w, t.task).status_reason, '그만');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('CLI task cancel --on-behalf: 오류, 작업은 그대로', () => {
+  const w = world();
+  try {
+    const t = cancellable(w);
+    const before = taskRow(w, t.task).status;
+    const r = cli(w, ['task', 'cancel', t.task, '--on-behalf', '말'], AGENT_SHELL);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout + r.stderr, /--on-behalf/);
+    assert.equal(taskRow(w, t.task).status, before);
+    assert.equal(row(w, t.inbox).status, 'pending');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('CLI inbox dismiss: 에이전트 CLI 안에서는 ext-agent:cli, --as user · 시험 모드는 user:cli, --on-behalf는 오류', () => {
+  const w = world();
+  try {
+    const dismissed = (id: string): Row => w.db.get("SELECT * FROM events WHERE type = 'inbox.dismissed' AND json_extract(data, '$.inbox_id') = ?", id)!;
+    const done = () => { const id = item(w); resolveInbox(w.db, id, 'ok', undefined, 'user:web'); return id; };
+
+    let id = done();
+    let r = cli(w, ['inbox', 'dismiss', id], AGENT_SHELL);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(dismissed(id).actor, 'ext-agent:cli');
+
+    id = done();
+    r = cli(w, ['inbox', 'dismiss', id, '--as', 'user'], AGENT_SHELL);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(dismissed(id).actor, 'user:cli');
+
+    id = done();
+    r = cli(w, ['inbox', 'dismiss', id], { CLAUDECODE: '1' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(dismissed(id).actor, 'user:cli');
+
+    id = done();
+    r = cli(w, ['inbox', 'dismiss', id, '--on-behalf', '말'], AGENT_SHELL);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout + r.stderr, /--on-behalf/);
+    assert.equal(row(w, id).dismissed_at, null);
   } finally {
     w.cleanup();
   }

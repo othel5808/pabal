@@ -48,7 +48,7 @@ import { flakyStats, FLAKY_ALERT_OVER } from '../core/flaky.ts';
 const ACTOR = 'user:cli';
 
 /**
- * 작업 · 검토 지시문에 실리는 글을 남기는 명령(task say · task retry · inbox resolve)의 글쓴이 · 처리자.
+ * 작업 · 검토 지시문에 실리는 글을 남기는 명령(task say · task retry · inbox resolve)과 task cancel · inbox dismiss의 글쓴이 · 처리자.
  * --as <user|agent> > --on-behalf(inbox resolve에서만 — 에이전트) > IRIS_ACTOR > 에이전트 CLI 안(inAgentShell — 환경 변수가 있다 / 없다만) > user.
  * agent면 ext-agent:cli(에이전트 — 사용자 결정으로 싣지 않는다). 신원 확인이 아니라 호출한 쪽이 준 이름표 · 환경을 믿는다.
  */
@@ -306,7 +306,7 @@ ${bold('작업')}
   iris task add --project <프로젝트> "<제목>" [--body <글>|@파일] [--profile <프로필>] [--kind change|report] [--key <멱등키>] [--model <m>] [--priority N] [--fixes-baseline] [--no-split]
   iris task list [--project <p>] [--status <s>] [--all]
   iris task show <id> | diff <id> | logs <id> [--run <run id>] [-f] [--raw] [--prompt]
-  iris task say <id> "<추가 지시>" [--as user|agent] | cancel <id> [--reason <사유>] | retry <id> [--note <지시>] [--as user|agent]
+  iris task say <id> "<추가 지시>" [--as user|agent] | cancel <id> [--reason <사유>] [--as user|agent] | retry <id> [--note <지시>] [--as user|agent]
   iris task advice [--project <p>] [--all] | advice done|drop|open <권고 id> [--note <메모>]     반영된 작업의 리뷰 권고(다음 작업 지시에 참고로 실림)
 
 ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
@@ -314,9 +314,9 @@ ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
   iris inbox show <id>
   iris inbox resolve <id> <선택> [--note <메모>] [--as user|agent | --on-behalf "<사용자 말>"] [--profile <프로필>] [--model <모델>|default]   작업이 다시 도는 선택지에서 작업자를 바꿔 맡기기
   iris inbox resolve <id> --as-advised [--note <고친 메모>] [--as user|agent | --on-behalf "<사용자 말>"]   감독 의견대로: 권하는 선택지를 메모 초안(또는 고친 메모)과 함께 적용
-  iris inbox dismiss <id>       "방금 처리한 것"에서 치우기(처리됨 목록에는 남음)
+  iris inbox dismiss <id> [--as user|agent]       "방금 처리한 것"에서 치우기(처리됨 목록에는 남음)
   --as agent (또는 환경 변수 IRIS_ACTOR=agent): 에이전트(사용자를 대신해 CLI로 Iris를 부리는 AI — 이 작업의 작업자 · 검토자, Iris 안의 대화 에이전트가 아니다)가 남기는 글 · 처리. 작업자 · 검토자에게 "사용자 결정"이 아니라 "에이전트 의견"으로 실림.
-    task say · task retry · inbox resolve에 쓰임. 에이전트 CLI(Claude Code · Codex · agy) 안에서 부르면 주지 않아도 에이전트로 남는다.
+    task say · task retry · task cancel · inbox resolve · inbox dismiss에 쓰임. 에이전트 CLI(Claude Code · Codex · agy) 안에서 부르면 주지 않아도 에이전트로 남는다.
     사람이 그 안에서 직접 칠 때는 --as user. 그 밖(에이전트 CLI 밖)에서 주지 않으면 사용자로 남는다. 신원 확인이 아니라 붙이는 이름표다.
   --on-behalf "<사용자 말 원문>": 사용자가 말로 정한 것을 에이전트가 대신 처리할 때(inbox resolve에서만). 처리자는 에이전트, 원문이 함께 남는다(2000자까지).
 
@@ -705,7 +705,7 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
     return out(a, cm, () => console.log('지시를 남겼습니다. 다음 작업 실행 때 작업자에게 전달됩니다.'));
   }
   if (sub === 'cancel') {
-    tk.cancelTask(db, ref, str(a, 'reason') ?? '', ACTOR);
+    tk.cancelTask(db, ref, str(a, 'reason') ?? '', noteActor(a));
     return out(a, tk.getTask(db, ref), () => console.log('작업을 취소했습니다. 실행 중이던 프로세스와 작업 폴더는 엔진이 정리합니다.'));
   }
   if (sub === 'after') {
@@ -798,7 +798,7 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
     });
   }
   if (sub === 'dismiss') {
-    const i = tk.dismissInbox(db, ref, ACTOR);
+    const i = tk.dismissInbox(db, ref, noteActor(a));
     return out(a, i, () => console.log(`치웠습니다: ${i.title} — 처리됨 목록(iris inbox --all)에는 남습니다.`));
   }
   throw new IrisError('bad_args', `모르는 명령: inbox ${sub}`);

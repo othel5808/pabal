@@ -302,7 +302,7 @@ export function cancelTask(db: Db, taskId: string, reason: string, actor: string
   const t = getTask(db, taskId);
   if (t.status === 'done' || t.status === 'cancelled') throw new IrisError('task_closed', `이미 끝난 작업입니다(${t.status}).`, 409);
   db.tx(() => {
-    transition(db, taskId, { status: 'cancelled', reason: reason || '사용자가 취소함', actor });
+    transition(db, taskId, { status: 'cancelled', reason: reason || (inboxResolver(actor, null)?.resolver === 'agent' ? '에이전트가 취소함' : '사용자가 취소함'), actor });
     db.run("UPDATE inbox SET status='resolved', resolution='task_cancelled', resolved_by=?, resolved_at=? WHERE task_id=? AND status='pending'", actor, now(), taskId);
   });
 }
