@@ -412,3 +412,76 @@ test('사람이 건 --then-briefs 작업이 지시서와 구현을 함께 반영
     w.cleanup();
   }
 });
+
+// ───────────── 나눌 때 요청의 "지시서 보관" 절과 부딪히지 않게 (t_ke1dsnve) ─────────────
+
+const NO_ARCHIVE_WORK = '저장하지 않는다';
+const NO_OTHER_FILES = '다른 파일을 하나도 바꾸지 않는다';
+const NO_ARCHIVE_REVIEW = '저장하지 않은 것은 결함이 아니다';
+
+test('split auto: 나누기 지시문 세 곳이 지시서 밖의 파일(요청의 보관 절 포함)을 바꾸지 말라고 말하고, 검토자에게 보관하지 않은 것은 결함이 아니라고 말한다', async () => {
+  const { w } = splitWorld();
+  try {
+    const t = createTask(w.db, { project: 'demo', title: '서로 독립된 네 가지 작은 기능 추가' }, 'test').task;
+    setScript(w, t.id, {
+      work: [{ write: fourBriefs(t.id), say: '나눔: 4단계' }, { write: fourBriefs(t.id, ' (테스트 더함)'), say: '나눔: 4단계' }],
+      review: [{ verdict: 'block', blocking: ['02 지시서에 테스트가 없다'] }, { verdict: 'pass' }],
+    });
+    await w.engine.drain();
+    const p1 = promptOf(w, t.id, 1);
+    assert.ok(p1.includes(NO_ARCHIVE_WORK), '첫 작업 지시문: 보관 절이 있어도 저장하지 않는다');
+    assert.ok(p1.includes(NO_OTHER_FILES), '첫 작업 지시문: 지시서 말고 다른 파일을 바꾸지 않는다');
+    assert.ok(p1.search(SECTION) < p1.indexOf(NO_OTHER_FILES), '크기 가늠 절 안에');
+    const p2 = promptOf(w, t.id, 2);
+    assert.ok(p2.includes(NO_ARCHIVE_WORK), '재작업 지시문: 저장하지 않는다');
+    assert.ok(p2.search(REWORK_SECTION) < p2.indexOf(NO_ARCHIVE_WORK), '재작업 절 안에');
+    for (const n of [1, 2]) {
+      const r = reviewPromptOf(w, t.id, n);
+      assert.ok(r.includes(NO_ARCHIVE_REVIEW), `리뷰 ${n}회차: 보관하지 않은 것은 결함이 아니다`);
+      assert.ok(r.search(REVIEW_SECTION) < r.indexOf(NO_ARCHIVE_REVIEW), `리뷰 ${n}회차: 지시서 검토 절 안에`);
+    }
+    assert.equal(taskDetail(w.db, t.id).chain.length, 4);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('split auto: 작업자가 지시서 넷과 함께 docs/tasks/<이름>.md 보관 파일을 내면 지금처럼 mixed — 구현으로 검토, 이어 올리지 않음', async () => {
+  const { w } = splitWorld();
+  try {
+    const t = createTask(w.db, { project: 'demo', title: '네 가지' }, 'test').task;
+    const files = { ...fourBriefs(t.id), 'docs/tasks/x99-archive.md': `# 원래 요청\n` };
+    setScript(w, t.id, { work: [{ write: files }], review: [{ verdict: 'pass' }] });
+    await w.engine.drain();
+    assert.doesNotMatch(reviewPromptOf(w, t.id, 1), REVIEW_SECTION);
+    const d = taskDetail(w.db, t.id);
+    assert.equal(d.status, 'done');
+    assert.equal(d.chain_state, 'direct');
+    assert.equal(d.chain.length, 0, '이어 올린 작업 없음');
+    const cs = listEvents(w.db, { task_id: t.id }).filter((e) => e.type === 'task.chain_state');
+    assert.equal(cs.length, 1);
+    assert.equal(evData(cs[0]!).reason, 'mixed');
+    assert.ok(!listTasks(w.db, {}).some((x) => x.id !== t.id), '보관 파일도 지시서도 작업으로 올라가지 않는다');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('나누기가 꺼진 작업과 사람이 건 --then-briefs 작업의 작업 지시문에는 보관 관련 새 문장이 없다', async () => {
+  for (const mode of ['off', 'manual'] as const) {
+    const { w } = splitWorld();
+    try {
+      if (mode === 'off') updateProject(w.db, 'demo', { split: 'off' }, 'test');
+      const t = mode === 'off'
+        ? createTask(w.db, { project: 'demo', title: '작은 요청', body: fk({ work: [{ write: { 'a.txt': '1' } }], review: [{ verdict: 'pass' }] }) }, 'test').task
+        : createTask(w.db, { project: 'demo', title: '계획', then_briefs: 'docs/plan/*.md', body: fk({ work: [{ write: { 'docs/plan/01-a.md': `# 계획 a\n` } }], review: [{ verdict: 'pass' }] }) }, 'test').task;
+      await w.engine.drain();
+      const p = promptOf(w, t.id, 1);
+      assert.ok(!p.includes(NO_ARCHIVE_WORK), mode);
+      assert.ok(!p.includes(NO_OTHER_FILES), mode);
+      assert.ok(!reviewPromptOf(w, t.id, 1).includes(NO_ARCHIVE_REVIEW), mode);
+    } finally {
+      w.cleanup();
+    }
+  }
+});
