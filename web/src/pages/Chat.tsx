@@ -34,7 +34,7 @@ import {DeleteDialog, RenameDialog, SessionRowMenu} from '../sessionMenu';
 import {afterDelete, filterSessions, noMatchText, shownTitle} from '../sessionList';
 import {settingLine} from '../settingLine';
 import {PROCESS_NOTE} from '../chatSettings';
-import {NO_PROFILE_TEXT, changeDraft, createBody, createFailure, draftInput, draftView, newDraft, retryTarget, settleDraft, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
+import {NO_PROFILE_TEXT, changeDraft, checkModel, createBody, createFailure, draftInput, draftView, newDraft, retryTarget, settleDraft, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
 import {RELAY_HEADS, splitUserText} from '../../../src/core/transcript-export.ts';
 import {ADD_PROJECT, NO_PROJECT, handoverView, inputAction, profileOptions, projectOptions, resultText, sessionHeadText, settingsView, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SessionHead, type SettingsState} from '../chatSettings';
 
@@ -913,6 +913,23 @@ export function DraftConversation({project, pane}: {project: string | null; pane
       alive.current = false;
     };
   }, []);
+  // 고른 모델을 든 채 거친 프로젝트(modelCheck)의 기본 프로필을 읽어 모델을 둘지 정한다(checkModel). 화면의 기본값 읽기는 지금 프로젝트만 따라가므로
+  // 중간 프로젝트를 거쳐 돌아오면 그 응답이 오지 않는다 — 여기서 따로 읽는다. 못 읽으면 확인 중인 채로 두고(보내지 않는다) 다시 고르라고 알린다.
+  const checkKey = JSON.stringify(draft.model === null ? [] : (draft.modelCheck ?? []));
+  useEffect(() => {
+    const pending = JSON.parse(checkKey) as (string | null)[];
+    if (pending.length === 0) return;
+    let live = true;
+    for (const p of pending) {
+      api<DraftDefaults>('GET', `/api/sessions/defaults${p ? `?project=${encodeURIComponent(p)}` : ''}`).then(
+        got => live && setDraftState(cur => checkModel(cur, p, got.profile?.id ?? null)),
+        (e: Error) => live && setError(`고른 모델을 확인하지 못했습니다: ${e.message} — /model로 다시 고르거나 /model -로 되돌리세요`),
+      );
+    }
+    return () => {
+      live = false;
+    };
+  }, [checkKey]);
 
   const root = useRef<HTMLDivElement>(null);
   const addFiles = (picked: File[]) => {

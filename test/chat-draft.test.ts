@@ -9,7 +9,7 @@ import type { Row } from '../src/core/db.ts';
 import type { Db } from '../src/core/db.ts';
 import { addAccount, addProfile } from '../src/core/config.ts';
 import { createApp } from '../src/server/server.ts';
-import { NO_PROFILE_TEXT, changeDraft, closeFinishedDraftPane, createBody, draftPaneOpener, createFailure, draftInput, draftView, newDraft, retryTarget, settleDraft, type DraftDefaults } from '../web/src/chatDraft.ts';
+import { MODEL_CHECK_TEXT, NO_PROFILE_TEXT, changeDraft, checkModel, closeFinishedDraftPane, createBody, draftPaneOpener, createFailure, draftInput, draftView, newDraft, retryTarget, settleDraft, type DraftDefaults } from '../web/src/chatDraft.ts';
 
 const projects = [
   { id: 'prj_a', name: '가게', path: '/tmp/example/shop' },
@@ -209,46 +209,77 @@ test('초안 /model 뒤 실제로 쓰일 프로필이 바뀌면(선택기 · 프
   assert.deepEqual(retryTarget(created, picked), { kind: 'create' });
 });
 
-test('초안 /model 뒤 프로필을 고르지 않고 프로젝트를 바꾸면(새 기본 프로필을 아직 모름) 고른 모델을 바로 버린다 — 응답 순서와 관계없이', () => {
+test('초안 /model 뒤 프로필을 고르지 않고 프로젝트를 바꾸면 그 프로젝트의 실제 기본 프로필로 정한다 — 같으면 두고, 다르면 응답 순서와 관계없이 버린다', () => {
   const chosen = (draftInput('/model gpt-y', newDraft(), ctx) as { draft: ReturnType<typeof newDraft> }).draft;
-  // 프로젝트를 바꾼 직후 — 새 기본값은 아직 없다(앞 프로젝트의 것을 들고 있다). 새 기본 프로필을 모르므로 바로 버린다.
-  const moved = changeDraft(chosen, { project: 'prj_a' }, ctx);
-  assert.equal(draftView(moved, ctx).ready, false);
-  assert.equal(moved.model, null);
-  assert.deepEqual(createBody(moved), { project: 'prj_a' });
-  // 중간 프로젝트의 기본값이 오기 전에 원래 프로젝트로 돌아와도(그 응답은 오지 않는다) 되살아나지 않는다.
-  const returned = changeDraft(moved, { project: null }, ctx);
-  assert.equal(returned.model, null);
-  assert.deepEqual(createBody(settleDraft(returned, ctx)), {});
-  assert.equal(draftView(returned, ctx).ready, true);
-  // 새 기본값(기본 프로필 pf_c)이 온 뒤에도 그대로 버린 채다.
   const shop = { ...ctx, defaults: { ...defaults, project: projects[0]!, cwd: '/tmp/example/shop', profile: { id: 'pf_c', name: '클로드', runner: 'claude', model: null }, permission_mode: 'edit' } };
-  const settled = settleDraft(moved, shop);
-  assert.equal(settled.model, null);
-  assert.deepEqual(createBody(settled), { project: 'prj_a' });
+  const same = { ...ctx, defaults: { ...defaults, project: projects[1]!, cwd: '/tmp/example/blog' } };
+  // 기본 프로필이 같은 프로젝트(prj_b — pf_n): 바꾼 직후에는 아직 모르므로 들고만 있다가, 기본값이 오면 그대로 둔다.
+  const toSame = changeDraft(chosen, { project: 'prj_b' }, ctx);
+  assert.equal(toSame.model, 'gpt-y');
+  assert.equal(draftView(toSame, ctx).ready, false);
+  const sameSettled = settleDraft(toSame, same);
+  assert.equal(sameSettled.model, 'gpt-y');
+  assert.deepEqual(sameSettled.modelCheck, []);
+  assert.deepEqual(createBody(sameSettled), { project: 'prj_b', model: 'gpt-y' });
+  assert.equal(draftInput('보내기', sameSettled, same).kind, 'send');
+  assert.equal(settleDraft(sameSettled, same), sameSettled, '바뀔 것이 없으면 같은 객체');
+  assert.equal(changeDraft(sameSettled, { mode: 'plan' }, same).model, 'gpt-y');
+  // 기본 프로필이 다른 프로젝트(prj_a — pf_c): 기본값이 오면 버린다.
+  const toShop = changeDraft(chosen, { project: 'prj_a' }, ctx);
+  assert.equal(toShop.model, 'gpt-y');
+  const shopSettled = settleDraft(toShop, shop);
+  assert.equal(shopSettled.model, null);
+  assert.deepEqual(createBody(shopSettled), { project: 'prj_a' });
   // 원래 프로젝트로 돌아와도 되살아나지 않는다.
-  const home = settleDraft(changeDraft(settled, { project: null }, shop), ctx);
+  const home = settleDraft(changeDraft(shopSettled, { project: null }, shop), ctx);
   assert.equal(home.model, null);
   assert.deepEqual(createBody(home), {});
-  // 기본 프로필이 같은 프로젝트(pf_n)라도 바꿀 때는 아직 모르므로 버린다. 기본값이 온 뒤 다시 고르면 그대로 둔다.
-  // 바뀔 것이 없으면 settleDraft는 같은 객체를 돌려준다(화면이 다시 그리지 않게).
-  const same = { ...ctx, defaults: { ...defaults, project: projects[1]!, cwd: '/tmp/example/blog' } };
-  assert.equal(settleDraft(changeDraft(chosen, { project: 'prj_b' }, ctx), same).model, null);
-  const kept = (draftInput('/model gpt-y', changeDraft(chosen, { project: 'prj_b' }, ctx), same) as { draft: ReturnType<typeof newDraft> }).draft;
-  assert.equal(kept.model, 'gpt-y');
-  assert.equal(settleDraft(kept, same), kept);
-  assert.equal(changeDraft(kept, { mode: 'plan' }, same).model, 'gpt-y');
-  // 프로필을 고른 초안은 프로젝트가 바뀌어도 쓰일 프로필이 같다 — 그대로.
+  // 중간 프로젝트(prj_a)의 기본값이 화면에 오기 전에 원래 프로젝트로 돌아오면: 그 프로젝트를 확인할 때까지 들고 있고, 보내지 않는다.
+  const returned = settleDraft(changeDraft(toShop, { project: null }, ctx), ctx);
+  assert.equal(returned.model, 'gpt-y');
+  assert.deepEqual(returned.modelCheck, ['prj_a']);
+  assert.equal(draftView(returned, ctx).ready, true);
+  assert.deepEqual(draftInput('보내기', returned, ctx), { kind: 'error', message: MODEL_CHECK_TEXT });
+  assert.deepEqual(draftInput('', returned, ctx, true), { kind: 'error', message: MODEL_CHECK_TEXT });
+  // 늦게 온 prj_a의 기본값(pf_c) → 버린다. 되살아나지 않는다.
+  const late = checkModel(returned, 'prj_a', 'pf_c');
+  assert.equal(late.model, null);
+  assert.deepEqual(createBody(settleDraft(late, ctx)), {});
+  assert.equal(draftInput('보내기', late, ctx).kind, 'send');
+  // 같은 길로 prj_b를 거쳐 돌아왔다면 확인 뒤 그대로 둔다.
+  const viaSame = settleDraft(changeDraft(toSame, { project: null }, ctx), ctx);
+  const ok = checkModel(viaSame, 'prj_b', 'pf_n');
+  assert.equal(ok.model, 'gpt-y');
+  assert.deepEqual(ok.modelCheck, []);
+  assert.deepEqual(createBody(ok), { model: 'gpt-y' });
+  // 두 프로젝트를 거쳤으면 응답 순서와 관계없이 하나라도 다르면 버린다.
+  const both = changeDraft(changeDraft(toSame, { project: 'prj_a' }, ctx), { project: null }, ctx);
+  assert.deepEqual(both.modelCheck, ['prj_b', 'prj_a']);
+  const sameFirst = checkModel(both, 'prj_b', 'pf_n');
+  assert.equal(sameFirst.model, 'gpt-y');
+  assert.equal(checkModel(sameFirst, 'prj_a', 'pf_c').model, null);
+  const shopFirst = checkModel(both, 'prj_a', 'pf_c');
+  assert.equal(shopFirst.model, null);
+  assert.equal(checkModel(shopFirst, 'prj_b', 'pf_n').model, null);
+  // 확인할 것이 아닌 프로젝트의 응답은 아무것도 바꾸지 않는다.
+  assert.equal(checkModel(both, 'prj_x', 'pf_c'), both);
+  // 프로필을 고른 초안은 프로젝트가 바뀌어도 쓰일 프로필이 같다 — 확인 없이 그대로.
   const fixed = (draftInput('/model gpt-z', { ...newDraft(), profile: 'pf_n' }, ctx) as { draft: ReturnType<typeof newDraft> }).draft;
-  assert.equal(settleDraft(changeDraft(fixed, { project: 'prj_a' }, ctx), shop).model, 'gpt-z');
+  const fixedMoved = changeDraft(fixed, { project: 'prj_a' }, ctx);
+  assert.deepEqual(fixedMoved.modelCheck ?? [], []);
+  assert.equal(settleDraft(fixedMoved, shop).model, 'gpt-z');
+  // /model로 다시 고르거나 /model -로 되돌리면 확인할 것도 비운다.
+  assert.deepEqual((draftInput('/model -', returned, ctx) as { draft: ReturnType<typeof newDraft> }).draft.modelCheck ?? [], []);
+  assert.deepEqual((draftInput('/model gpt-w', returned, ctx) as { draft: ReturnType<typeof newDraft> }).draft.modelCheck, []);
   // 기본값을 읽는 중(프로필을 고르지 않음)에는 /model로 고르지 않는다 — 어느 프로필의 모델인지 모른다.
-  assert.equal(draftInput('/model gpt-y', moved, ctx).kind, 'error');
-  // 화면의 프로젝트 · 프로필 선택기는 changeDraft를 거치고, 기본값이 오면 settleDraft를 거친다.
+  assert.equal(draftInput('/model gpt-y', toShop, ctx).kind, 'error');
+  // 화면의 프로젝트 · 프로필 선택기는 changeDraft를 거치고, 기본값이 오면 settleDraft를, 확인할 프로젝트는 그 기본값을 읽어 checkModel을 거친다.
   const src = readFileSync(new URL('../web/src/pages/Chat.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /setDraft\(\{\s*\.\.\.draft\s*,\s*(project|profile)\s*:/);
   assert.match(src, /changeDraft\(draft, \{project:/);
   assert.match(src, /changeDraft\(draft, \{profile:/);
   assert.match(src, /settleDraft\(draft, ctx\)/);
+  assert.match(src, /checkModel\(/);
 });
 
 test('초안 화면은 대화를 지우는 요청을 보내지 않는다', () => {
@@ -380,6 +411,18 @@ test('받는 쪽: 초안이 profile 없이 보낸 본문으로 대화가 만들�
     assert.equal(r.json.model, 'gpt-y');
     r = await a.call('POST', '/api/sessions', createBody({ ...newDraft(), model: '-x' }));
     assert.equal(r.status, 400);
+    // 고른 모델을 든 채 기본 프로필이 같은 프로젝트로 옮기면, 그 프로젝트의 기본값(화면이 읽는 것)으로 확인한 뒤 모델이 그대로 실린다.
+    const home = (await a.call('GET', '/api/sessions/defaults')).json as DraftDefaults;
+    const hctx = { defaults: home, projects: [], profiles: [] };
+    const chosen = (draftInput('/model gpt-y', newDraft(), hctx) as { draft: ReturnType<typeof newDraft> }).draft;
+    const moved = changeDraft(chosen, { project: 'demo' }, hctx);
+    assert.deepEqual(moved.modelCheck, ['demo']);
+    const checked = checkModel(moved, 'demo', ((d.json as DraftDefaults).profile?.id ?? null));
+    assert.deepEqual(checked.modelCheck, []);
+    r = await a.call('POST', '/api/sessions', createBody(checked));
+    assert.equal(r.status, 200);
+    assert.equal(r.json.project_id, w.project.id);
+    assert.equal(r.json.model, 'gpt-y');
   } finally {
     await a.close();
     w.cleanup();

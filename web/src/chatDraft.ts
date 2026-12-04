@@ -11,10 +11,15 @@ export interface Draft {
   project: string | null;
   profile: string | null;
   mode: string | null;
-  /** 고른 모델. null = 프로필 기본(본문에서 뺀다). 실제로 쓰일 프로필이 바뀌면 null로 돌아간다(changeDraft · settleDraft). */
+  /** 고른 모델. null = 프로필 기본(본문에서 뺀다). 실제로 쓰일 프로필이 바뀌면 null로 돌아간다(changeDraft · settleDraft · checkModel). */
   model: string | null;
   /** model을 고를 때 실제로 쓰일 프로필(고른 것, 없으면 그 프로젝트의 기본 프로필)의 id. model이 null이면 의미 없다. */
   modelFor?: string | null;
+  /**
+   * 모델을 고른 뒤 프로필을 고르지 않은 채 거친 프로젝트 가운데 기본 프로필을 아직 확인하지 못한 것(null = 프로젝트 없음).
+   * 그 프로젝트의 기본 프로필이 modelFor와 같으면 빼고, 다르면 모델을 버린다(checkModel). 비기 전에는 첫 메시지를 보내지 않는다.
+   */
+  modelCheck?: (string | null)[];
 }
 
 /** GET /api/sessions/defaults?project= 의 응답(초안의 지금 프로젝트로 읽은 것). */
@@ -37,27 +42,54 @@ function usedProfile(d: Draft, ctx: DraftContext): string | null | undefined {
   return (ctx.defaults.project?.id ?? null) === d.project ? (ctx.defaults.profile?.id ?? null) : undefined;
 }
 
+const dropModel = (d: Draft): Draft => ({...d, model: null, modelFor: null, modelCheck: []});
+
 /**
- * 고른 모델을 정리한 초안. 실제로 쓰일 프로필이 모델을 고를 때와 다르면 고른 모델을 버린다(다른 실행기의 모델이 넘어가지 않게 —
- * 버린 모델은 원래 프로필로 돌아와도 되살아나지 않는다). 쓰일 프로필을 아직 모르면(기본값을 읽는 중) 그대로 두고, 바뀔 것이 없으면 같은 객체를 돌려준다.
- * 화면은 기본값이 올 때마다 이것을 거친다(프로젝트를 바꿔 기본 프로필이 달라지는 경우).
+ * 확인할 프로젝트(modelCheck)의 기본 프로필을 알게 됐을 때. 고를 때의 프로필(modelFor)과 같으면 확인 목록에서 빼고, 다르면 고른 모델을 버린다
+ * (그 프로젝트를 거치는 동안 실제로 쓰일 프로필이 바뀌었으므로 — 원래 프로젝트로 돌아와도 되살리지 않는다). 응답이 어떤 순서로 와도 같다.
+ * 확인할 것이 아니면 같은 객체를 돌려준다.
  */
-export function settleDraft(d: Draft, ctx: DraftContext): Draft {
-  if (d.model === null) return d;
-  const used = usedProfile(d, ctx);
-  return used === undefined || used === (d.modelFor ?? null) ? d : {...d, model: null, modelFor: null};
+export function checkModel(d: Draft, project: string | null, defaultProfile: string | null): Draft {
+  const list = d.modelCheck ?? [];
+  if (d.model === null || !list.includes(project)) return d;
+  if (defaultProfile !== (d.modelFor ?? null)) return dropModel(d);
+  return {...d, modelCheck: list.filter(p => p !== project)};
 }
 
 /**
- * 설정 줄의 선택기로 프로젝트 · 프로필 · 승인 방식을 바꾼 초안. 실제로 쓰일 프로필이 바뀌면 고른 모델을 버린다(settleDraft).
- * 바꾼 뒤 쓰일 프로필을 아직 모르면(프로필을 고르지 않고 프로젝트를 바꿔 새 기본값을 읽어야 하면) 그때 바로 버린다 —
- * 그 프로젝트의 기본값 응답은 프로젝트를 다시 바꾸면 오지 않으므로, 기다렸다 정하면 중간 프로젝트를 거쳐 원래 프로젝트로 돌아온 경우
- * 다른 실행기의 모델이 남는다. 다시 고르려면 기본값이 온 뒤 /model을 친다.
+ * 고른 모델을 정리한 초안. 들고 있는 기본값이 확인할 프로젝트의 것이면 checkModel을 거치고, 실제로 쓰일 프로필이 모델을 고를 때와 다르면
+ * 고른 모델을 버린다(다른 실행기의 모델이 넘어가지 않게 — 버린 모델은 원래 프로필로 돌아와도 되살아나지 않는다).
+ * 쓰일 프로필을 아직 모르면(기본값을 읽는 중) 그대로 두고, 바뀔 것이 없으면 같은 객체를 돌려준다. 화면은 기본값이 올 때마다 이것을 거친다.
+ */
+export function settleDraft(d: Draft, ctx: DraftContext): Draft {
+  if (d.model === null) return d;
+  const checked = checkModel(d, ctx.defaults.project?.id ?? null, ctx.defaults.profile?.id ?? null);
+  if (checked.model === null) return checked;
+  const used = usedProfile(checked, ctx);
+  return used === undefined || used === (checked.modelFor ?? null) ? checked : dropModel(checked);
+}
+
+/**
+ * 설정 줄의 선택기 · 명령으로 프로젝트 · 프로필 · 승인 방식을 바꾼 초안. 실제로 쓰일 프로필이 바뀌면 고른 모델을 버린다(settleDraft).
+ * 프로필을 고르지 않고 프로젝트를 바꿔 새 기본 프로필을 아직 모르면 모델을 들고 그 프로젝트를 확인 목록(modelCheck)에 넣는다 —
+ * 화면이 그 프로젝트의 기본값을 읽어 checkModel로 정한다(중간 프로젝트를 거쳐 원래 프로젝트로 돌아와 화면의 기본값 응답이 오지 않아도).
  */
 export function changeDraft(d: Draft, change: Partial<Pick<Draft, 'project' | 'profile' | 'mode'>>, ctx: DraftContext): Draft {
-  const next = {...d, ...change};
-  if (next.model !== null && next.project !== d.project && usedProfile(next, ctx) === undefined) return {...next, model: null, modelFor: null};
+  let next: Draft = {...d, ...change};
+  if (next.model !== null && next.project !== d.project && usedProfile(next, ctx) === undefined) {
+    const list = (next.modelCheck ?? []).filter(p => p !== next.project);
+    next = {...next, modelCheck: [...list, next.project]};
+  }
   return settleDraft(next, ctx);
+}
+
+/** 고른 모델을 확인하는 중에 보내려 했을 때의 안내. */
+export const MODEL_CHECK_TEXT = '고른 모델이 이 프로젝트의 기본 프로필에 맞는지 확인하는 중입니다. 잠시 뒤 다시 보내세요.';
+
+/** 첫 메시지를 보낼 수 없는 까닭(없으면 null). */
+function sendBlocked(d: Draft, ready: boolean): string | null {
+  if (!ready) return LOADING_SEND_TEXT;
+  return d.model !== null && (d.modelCheck ?? []).length > 0 ? MODEL_CHECK_TEXT : null;
 }
 
 export const NO_PROFILE_TEXT = '대화에 쓸 수 있는 프로필이 없습니다. 계정과 프로필을 먼저 만드세요';
@@ -179,14 +211,16 @@ export function draftInput(text: string, d: Draft, ctx: DraftContext, hasFiles =
   if (!text.trim()) {
     // 글 없이 파일만 보내는 것도 첫 메시지다 — 기본값을 읽을 때까지 기다린다.
     if (!hasFiles) return {kind: 'none'};
-    return v.ready ? {kind: 'send', text: ''} : {kind: 'error', message: LOADING_SEND_TEXT};
+    const blocked = sendBlocked(d, v.ready);
+    return blocked ? {kind: 'error', message: blocked} : {kind: 'send', text: ''};
   }
   const cmd = parseCommand(text);
   const profiles = chatProfiles(ctx.profiles);
   switch (cmd.type) {
-    case 'text':
-      if (!v.ready) return {kind: 'error', message: LOADING_SEND_TEXT};
-      return {kind: 'send', text: cmd.text};
+    case 'text': {
+      const blocked = sendBlocked(d, v.ready);
+      return blocked ? {kind: 'error', message: blocked} : {kind: 'send', text: cmd.text};
+    }
     case 'mode':
       if (!cmd.value) return {kind: 'info', message: `승인 방식: ${modeLabel(v.mode)}`};
       if (!MODE_SHORT[cmd.value]) return {kind: 'error', message: `승인 방식은 ${Object.keys(MODE_SHORT).join(' | ')} 중 하나여야 합니다.`};
@@ -219,11 +253,11 @@ export function draftInput(text: string, d: Draft, ctx: DraftContext, hasFiles =
     case 'model': {
       const profile = (d.profile ? ctx.profiles.find(p => p.id === d.profile) : v.ready ? ctx.defaults.profile : null) ?? null;
       if (cmd.value === null) return {kind: 'info', message: modelInfoText(v.model, d.model ? 'session' : 'profile', profile?.runner, ctx.profiles)};
-      if (cmd.value === PROFILE_MODEL) return {kind: 'draft', draft: {...d, model: null, modelFor: null}, message: modelResultText(null, profile ? profile.model : null)};
+      if (cmd.value === PROFILE_MODEL) return {kind: 'draft', draft: {...d, model: null, modelFor: null, modelCheck: []}, message: modelResultText(null, profile ? profile.model : null)};
       // 어느 프로필의 모델인지 알아야 고른다 — 프로필을 고르지 않았고 이 프로젝트의 기본값을 읽는 중이면 기다린다.
       const used = usedProfile(d, ctx);
       if (used === undefined) return {kind: 'error', message: LOADING_SEND_TEXT};
-      return {kind: 'draft', draft: {...d, model: cmd.value, modelFor: used}, message: modelResultText(cmd.value, cmd.value)};
+      return {kind: 'draft', draft: {...d, model: cmd.value, modelFor: used, modelCheck: []}, message: modelResultText(cmd.value, cmd.value)};
     }
     case 'unknown':
     case 'error':
