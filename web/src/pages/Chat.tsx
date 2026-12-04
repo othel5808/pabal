@@ -27,16 +27,16 @@ import {Thumbnail} from '@astryxdesign/core/Thumbnail';
 import {Token} from '@astryxdesign/core/Token';
 import {ArrowDownTrayIcon, DocumentIcon, FilmIcon, MusicalNoteIcon, PaperClipIcon, Squares2X2Icon, XMarkIcon} from '@heroicons/react/24/outline';
 import {BOARD_MAX, addToBoard, api, boardPath, fmtBytes, forgetSession, go, hasFiles, hasItem, lastBoard, lastChat, parseBoard, readItem, rememberChat, replaceRoute, startItemDrag, uploadFile, useData, type Row, type Uploaded} from '../api';
-import {Pick, Time, useNarrow, type PickOption} from '../ui';
+import {FormDialog, Pick, Time, useNarrow, type PickOption} from '../ui';
 import {InboxActions, Prose} from './Inbox';
 import {CopyMenu, CopyableMarkdown, CopyableProse, ExportDialog} from '../copy';
 import {DeleteDialog, RenameDialog, SessionRowMenu} from '../sessionMenu';
 import {afterDelete, filterSessions, noMatchText, shownTitle} from '../sessionList';
 import {settingLine} from '../settingLine';
 import {PROCESS_NOTE} from '../chatSettings';
-import {NO_PROFILE_TEXT, changeDraft, checkModel, createBody, createFailure, draftInput, draftView, newDraft, retryTarget, settleDraft, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
+import {NO_PROFILE_TEXT, changeDraft, checkModel, chooseDraftModel, createBody, createFailure, draftInput, draftView, newDraft, retryTarget, settleDraft, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
 import {RELAY_HEADS, splitUserText} from '../../../src/core/transcript-export.ts';
-import {ADD_PROJECT, NO_PROJECT, handoverView, inputAction, profileOptions, projectOptions, resultText, sessionHeadText, settingsView, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SessionHead, type SettingsState} from '../chatSettings';
+import {ADD_PROJECT, MODEL_NOTE, NO_PROJECT, handoverView, inputAction, modelOptions, modelPick, profileOptions, projectOptions, resultText, sessionHeadText, settingsView, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SessionHead, type SettingsState} from '../chatSettings';
 
 export const MODES: Record<string, {label: string; description: string}> = {
   plan: {label: '계획', description: '읽기만 한다. 바꾸려는 내용을 계획으로 설명한다.'},
@@ -541,7 +541,54 @@ function SettingChoice({name, view, options, value, onPick, onContinue, onNew}: 
 }
 
 /**
- * 입력칸 위 설정 줄: 프로젝트 · 폴더 · 프로필 · 승인 방식. 값은 서버 응답(settings)에서만 읽는다(주소에서 읽지 않는다).
+ * 모델 칸: 고르기(프로필 기본 · 같은 실행기 프로필의 모델 · 직접 적기…)와 설명. 첫 메시지 뒤에도 고른다(이어 가기가 없다).
+ * "직접 적기…"는 대화상자에서 이름을 받는다 — 비우면 프로필 기본. 이름 검사는 서버가 한다(화면은 하지 않는다). onSet(null)은 프로필 기본.
+ */
+function ModelField({options, value, text, reason, placeholder, onSet}: {options: PickOption[]; value: string; text: string; reason?: string | null; placeholder: string; onSet: (model: string | null) => unknown}) {
+  const [isCustom, setCustom] = useState(false);
+  const [name, setName] = useState('');
+  return (
+    <>
+      <SettingField label="모델">
+        <Pick
+          label="모델"
+          isLabelHidden
+          variant="ghost"
+          size="sm"
+          options={options}
+          value={value}
+          valueText={text}
+          isDisabled={Boolean(reason)}
+          disabledMessage={reason ?? undefined}
+          onChange={v => {
+            if (!v || v === value) return;
+            const a = modelPick(v);
+            if (a.kind === 'custom') {
+              setName('');
+              setCustom(true);
+            } else void onSet(a.model);
+          }}
+        />
+        <InfoTip label="모델 설명" content={MODEL_NOTE} />
+        {reason && (
+          <SettingFit>
+            <Text type="supporting" color="secondary">
+              {reason}
+            </Text>
+          </SettingFit>
+        )}
+      </SettingField>
+      {isCustom && (
+        <FormDialog title="모델 직접 적기" isOpen onClose={() => setCustom(false)} onSubmit={async () => onSet(name.trim() || null)}>
+          <TextInput label="모델 이름" isOptional description="실행기에 그대로 넘깁니다. 비우면 프로필 기본" value={name} onChange={setName} placeholder={placeholder} />
+        </FormDialog>
+      )}
+    </>
+  );
+}
+
+/**
+ * 입력칸 위 설정 줄: 프로젝트 · 폴더 · 프로필 · 모델 · 승인 방식. 값은 서버 응답(settings)에서만 읽는다(주소에서 읽지 않는다).
  * 바꾸면 PATCH /api/sessions/:id, 첫 메시지 뒤의 프로젝트 · 프로필은 POST /api/sessions/:id/continue 로 새 대화를 열어 그리로 간다.
  * onResult에는 결과 한 줄(오류면 isError)을 넘긴다.
  */
@@ -583,6 +630,14 @@ export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, 
         {folderValue(v.folder)}
       </SettingField>
       <SettingChoice name="프로필" view={v.profile} options={profileOptions(profiles as ProfileRef[])} value={s.profile?.id ?? ''} onPick={p => void patch({profile: p})} onContinue={p => void cont({profile: p})} onNew={onNew} />
+      <ModelField
+        options={modelOptions(v.model.runner, profiles as ProfileRef[], v.model.current, v.model.profileModel)}
+        value={v.model.value}
+        text={v.model.label}
+        reason={v.model.state === 'blocked' ? v.model.reason : null}
+        placeholder={v.model.profileModel || '예: claude-opus-5-5'}
+        onSet={model => patch({model})}
+      />
       <SettingField label="승인 방식">
         <Pick label="승인 방식" isLabelHidden variant="ghost" size="sm" options={Object.entries(MODES).map(([value, m]) => ({value, label: m.label, description: m.description}))} value={v.mode.value} onChange={m => m && void patch({permission_mode: m})} />
         <InfoTip label="승인 방식 설명" content={`${mode?.description ?? ''} 도는 중에 바꾸면 다음 턴부터 적용됩니다. ${v.mode.note}`} />
@@ -1060,6 +1115,8 @@ export function DraftConversation({project, pane}: {project: string | null; pane
     }
   };
   const modeInfo = MODES[v.mode];
+  // 직접 적기 대화상자의 placeholder: 초안이 쓸 프로필의 모델.
+  const draftProfileModel = ((draft.profile ? ctx.profiles.find(p => p.id === draft.profile) : v.ready ? ctx.defaults.profile : null)?.model ?? null) as string | null;
   // 기본값을 읽기 전에 보내려 했던 안내는 기본값이 오면 거둔다.
   const shownError = error === LOADING_SEND_TEXT && v.ready ? null : error;
   return frame(
@@ -1108,6 +1165,17 @@ export function DraftConversation({project, pane}: {project: string | null; pane
               <SettingField label="프로필">
                 <Pick label="프로필" isLabelHidden variant="ghost" size="sm" options={profileOptions(ctx.profiles)} value={v.profileValue || null} placeholder={v.profileLabel} onChange={p => p && setDraft(changeDraft(draft, {profile: p}, ctx), '')} />
               </SettingField>
+              <ModelField
+                options={v.modelOptions}
+                value={v.modelValue}
+                text={v.modelLabel}
+                placeholder={draftProfileModel || '예: claude-opus-5-5'}
+                onSet={model => {
+                  const act = chooseDraftModel(draft, ctx, model);
+                  if (act.kind === 'draft') setDraft(act.draft, act.message);
+                  else if (act.kind === 'error') setError(act.message);
+                }}
+              />
               <SettingField label="승인 방식">
                 <Pick label="승인 방식" isLabelHidden variant="ghost" size="sm" options={Object.entries(MODES).map(([value, m]) => ({value, label: m.label, description: m.description}))} value={v.mode || null} placeholder={LOADING_TEXT} onChange={m => m && setDraft({...draft, mode: m}, '')} />
                 <InfoTip label="승인 방식 설명" content={`${modeInfo?.description ?? ''} 고르지 않으면 프로필의 기본 승인 방식을 씁니다. ${PROCESS_NOTE}`} />

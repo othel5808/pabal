@@ -1,7 +1,7 @@
 // 웹 대화 화면의 설정 줄과 입력칸 /명령(docs/chat-settings-plan.md 5.5). 화면 없이 순수 모듈만 시험한다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ADD_PROJECT, NO_PROJECT, PROCESS_NOTE, handoverView, inputAction, profileOptions, projectOptions, resultText, sessionHeadText, settingsView, stripCarry, type SettingsState } from '../web/src/chatSettings.ts';
+import { ADD_PROJECT, CUSTOM_MODEL, NO_PROJECT, PROCESS_NOTE, PROFILE_MODEL_OPTION, handoverView, modelOptions, modelPick, inputAction, profileOptions, projectOptions, resultText, sessionHeadText, settingsView, stripCarry, type SettingsState } from '../web/src/chatSettings.ts';
 
 const projects = [
   { id: 'prj_a', name: '가게', path: '/tmp/example/shop' },
@@ -214,4 +214,63 @@ test('결과 한 줄: 모델 → 이름, 프로필 기본이면 그 이름(없�
   assert.equal(resultText({ model: 'gpt-y' }, { mode_change: null, settings: s({ model: 'gpt-y', model_source: 'session' }) }), '모델 → gpt-y');
   assert.equal(resultText({ model: null }, { mode_change: null, settings: s({ model: 'model-x', model_source: 'profile' }) }), '모델 → 프로필 기본 (model-x)');
   assert.equal(resultText({ model: null }, { mode_change: null, settings: s({ model: null, model_source: 'profile' }) }), '모델 → 프로필 기본 (기본 모델)');
+});
+
+// ───────── 설정 줄의 "모델" 칸(c3) ─────────
+const modelProfiles = [
+  { id: 'pf_o', name: '오퍼스', runner: 'claude', model: 'claude-opus-5-5' },
+  { id: 'pf_s', name: '소넷', runner: 'claude', model: 'claude-sonnet-5' },
+  { id: 'pf_x', name: '코덱스', runner: 'codex', model: 'gpt-x' },
+  { id: 'pf_e', name: '빈', runner: 'claude', model: null },
+  { id: 'pf_o2', name: '오퍼스2', runner: 'claude', model: 'claude-opus-5-5' },
+  { id: 'pf_sh', name: '셸', runner: 'shell', model: 'claude-shell' },
+];
+
+test('모델 고르기 목록: 프로필 기본 · 같은 실행기 프로필의 모델(빈 값 · 중복 없이) · 직접 적기…', () => {
+  const opts = modelOptions('claude', modelProfiles, null, 'claude-opus-5-5');
+  assert.deepEqual(opts.map((o) => o.value), [PROFILE_MODEL_OPTION, 'claude-opus-5-5', 'claude-sonnet-5', CUSTOM_MODEL]);
+  assert.equal(opts[0]!.label, '프로필 기본 · claude-opus-5-5');
+  assert.equal(opts.at(-1)!.label, '직접 적기…');
+  // 표시값은 모델 이름 규칙(영문 · 숫자로 시작)과 겹치지 않는다.
+  assert.match(PROFILE_MODEL_OPTION, /^_/);
+  assert.match(CUSTOM_MODEL, /^_/);
+  // 지금 모델이 목록 밖이면 그것도 넣는다(직접 적기 앞).
+  assert.deepEqual(modelOptions('claude', modelProfiles, 'claude-x', 'claude-opus-5-5').map((o) => o.value), [PROFILE_MODEL_OPTION, 'claude-opus-5-5', 'claude-sonnet-5', 'claude-x', CUSTOM_MODEL]);
+  assert.equal(modelOptions('claude', modelProfiles, 'claude-sonnet-5', null).length, 4, '목록 안의 지금 모델은 다시 넣지 않는다');
+  // 프로필 모델이 없으면 "기본 모델".
+  assert.equal(modelOptions('claude', modelProfiles, null, null)[0]!.label, '프로필 기본 · 기본 모델');
+  assert.deepEqual(modelOptions('codex', modelProfiles, null, undefined).map((o) => o.value), [PROFILE_MODEL_OPTION, 'gpt-x', CUSTOM_MODEL]);
+  // 실행기를 아직 모르면 프로필 기본 · 직접 적기만.
+  assert.deepEqual(modelOptions(undefined, modelProfiles, null, null).map((o) => o.value), [PROFILE_MODEL_OPTION, CUSTOM_MODEL]);
+});
+
+test('모델 고르기 값 → 할 일: 프로필 기본은 null, 직접 적기는 대화상자, 그 밖은 그 모델', () => {
+  assert.deepEqual(modelPick(PROFILE_MODEL_OPTION), { kind: 'set', model: null });
+  assert.deepEqual(modelPick(CUSTOM_MODEL), { kind: 'custom' });
+  assert.deepEqual(modelPick('claude-sonnet-5'), { kind: 'set', model: 'claude-sonnet-5' });
+});
+
+test('설정 줄의 모델 칸: 출처가 프로필이면 "(프로필 기본)", 이 대화에서 고른 것이면 그 이름, 막혔으면 까닭', () => {
+  const opus = modelProfiles[0]!;
+  const fromProfile = settingsView({ ...base, profile: opus, model: 'claude-opus-5-5', model_source: 'profile' });
+  assert.deepEqual(fromProfile.model, { label: 'claude-opus-5-5 (프로필 기본)', value: PROFILE_MODEL_OPTION, runner: 'claude', profileModel: 'claude-opus-5-5', current: null, state: 'pick', reason: null });
+  const mine = settingsView({ ...base, profile: opus, model: 'claude-sonnet-5', model_source: 'session' });
+  assert.equal(mine.model.label, 'claude-sonnet-5');
+  assert.equal(mine.model.value, 'claude-sonnet-5');
+  assert.equal(mine.model.current, 'claude-sonnet-5');
+  // 프로필 칸은 프로필 자신의 모델(대화의 모델이 달라도).
+  assert.equal(mine.profile.label, '오퍼스 · claude CLI · claude-opus-5-5');
+  // 모델 없는 프로필 · 프로필 기본.
+  assert.equal(settingsView({ ...base, profile: profiles[1]!, model: null, model_source: 'profile' }).model.label, '기본 모델 (프로필 기본)');
+  // 옛 응답(model_source 없음): 프로필의 모델과 같으면 프로필 기본.
+  assert.equal(settingsView(base).model.label, 'model-x (프로필 기본)');
+  assert.equal(settingsView({ ...base, model: 'model-z' }).model.label, 'model-z');
+  // 막힘: 첫 메시지 뒤라도 이어 가기가 아니라 까닭과 함께 막는다.
+  const busy = { code: 'busy', message: '요청이 끝난 뒤에 바꿀 수 있습니다. 지금 끝내려면 멈춤을 누르세요' };
+  const b = settingsView({ ...base, started: true, busy: true, blocked: { project: busy, profile: busy, permission_mode: null, model: busy } });
+  assert.equal(b.model.state, 'blocked');
+  assert.equal(b.model.reason, busy.message);
+  // 첫 메시지 뒤(started)라도 모델은 고를 수 있다.
+  const started = { code: 'started', message: '첫 메시지를 보낸 뒤에는 프로젝트를 바꿀 수 없습니다.' };
+  assert.equal(settingsView({ ...base, started: true, blocked: { project: started, profile: started, permission_mode: null, model: null } }).model.state, 'pick');
 });

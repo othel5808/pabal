@@ -60,9 +60,23 @@ export interface FieldView {
   state: FieldState;
   reason: string | null;
 }
+/** 설정 줄의 "모델" 칸. 첫 메시지 뒤에도 고른다 — 이어 가기가 없고, 서버가 막았을 때(요청 중 등)만 까닭과 함께 막는다. */
+export interface ModelFieldView {
+  /** 보일 글: 프로필 기본이면 "<모델 또는 기본 모델> (프로필 기본)", 이 대화에서 고른 것이면 그 이름. */
+  label: string;
+  /** 고르기의 지금 값: 프로필 기본이면 PROFILE_MODEL_OPTION, 아니면 모델 이름. */
+  value: string;
+  /** 목록(modelOptions)에 쓸 실행기 · 프로필의 모델 · 이 대화에서 고른 모델(프로필 기본이면 null). */
+  runner: string | null;
+  profileModel: string | null;
+  current: string | null;
+  state: 'pick' | 'blocked';
+  reason: string | null;
+}
 export interface SettingsView {
   project: FieldView;
   profile: FieldView;
+  model: ModelFieldView;
   folder: string;
   mode: {value: string; label: string; next: string | null; canUndo: boolean; note: string};
 }
@@ -77,11 +91,33 @@ function field(label: string, b: Blocked): FieldView {
   return {label, state: 'pick', reason: null};
 }
 
+/** 모델의 출처. 옛 응답(model_source 없음)이면 프로필의 모델과 견준다(서버 settingsState와 같은 규칙). */
+const modelFromProfile = (s: SettingsState): boolean => (s.model_source ? s.model_source !== 'session' : (s.model ?? null) === (s.profile?.model ?? null));
+
+/** 모델 칸 글: 프로필 기본이면 "<모델 또는 기본 모델> (프로필 기본)", 고른 것이면 그 이름. 초안(chatDraft.ts)도 같이 쓴다. */
+export const modelFieldLabel = (model: string | null | undefined, fromProfile: boolean): string => (fromProfile ? `${model || '기본 모델'} (프로필 기본)` : String(model));
+
+function modelField(s: SettingsState): ModelFieldView {
+  const fromProfile = modelFromProfile(s) || !s.model;
+  const b = s.blocked?.model ?? null;
+  return {
+    label: modelFieldLabel(s.model, fromProfile),
+    value: fromProfile ? PROFILE_MODEL_OPTION : String(s.model),
+    runner: s.profile?.runner ?? null,
+    profileModel: s.profile?.model ?? null,
+    current: fromProfile ? null : String(s.model),
+    state: b ? 'blocked' : 'pick',
+    reason: b?.message ?? null,
+  };
+}
+
 /** 설정 줄에 보일 것. */
 export function settingsView(s: SettingsState): SettingsView {
   return {
     project: field(projectLabel(s.project), s.blocked?.project ?? null),
-    profile: field(profileLabel(s.profile, s.model), s.blocked?.profile ?? null),
+    // 프로필 칸은 프로필 자신의 모델 — 이 대화의 모델은 모델 칸에 보인다.
+    profile: field(profileLabel(s.profile), s.blocked?.profile ?? null),
+    model: modelField(s),
     folder: s.cwd,
     mode: {value: s.permission_mode, label: modeLabel(s.permission_mode), next: nextModeText(s.next_mode), canUndo: Boolean(s.next_mode?.mode), note: PROCESS_NOTE},
   };
@@ -147,6 +183,33 @@ export const modelSourceText = (source: string | null | undefined): string => (s
 export function runnerModels(profiles: ProfileRef[], runner: string | null | undefined): string[] {
   return [...new Set(chatProfiles(profiles).filter(p => p.runner === runner && p.model).map(p => String(p.model)))];
 }
+
+/** 모델 고르기의 "프로필 기본" · "직접 적기…" 표시값. 모델 이름은 영문 · 숫자로 시작하므로(서버 checkModelName) 겹치지 않는다. */
+export const PROFILE_MODEL_OPTION = '__profile__';
+export const CUSTOM_MODEL = '__custom__';
+
+/**
+ * 모델 고르기 목록: 맨 앞 "프로필 기본 · <프로필의 모델 또는 기본 모델>", 같은 실행기를 쓰는 대화용 프로필들에 적힌 모델(runnerModels),
+ * 지금 고른 모델(current)이 목록에 없으면 그것, 맨 끝 "직접 적기…". 실행기를 모르면 프로필 기본 · 직접 적기만.
+ */
+export function modelOptions(runner: string | null | undefined, profiles: ProfileRef[], current: string | null | undefined, profileModel: string | null | undefined): Option[] {
+  const models = runner ? runnerModels(profiles, runner) : [];
+  if (current && !models.includes(current)) models.push(current);
+  return [
+    {value: PROFILE_MODEL_OPTION, label: `프로필 기본 · ${profileModel || '기본 모델'}`, description: '프로필에 적힌 모델(비어 있으면 실행기의 기본 모델)'},
+    ...models.map(m => ({value: m, label: m})),
+    {value: CUSTOM_MODEL, label: '직접 적기…', description: '목록에 없는 모델 이름을 적습니다'},
+  ];
+}
+
+/** 모델 고르기에서 고른 값 → 할 일: 프로필 기본은 model null, 직접 적기는 대화상자, 그 밖은 그 모델. */
+export function modelPick(value: string): {kind: 'set'; model: string | null} | {kind: 'custom'} {
+  if (value === CUSTOM_MODEL) return {kind: 'custom'};
+  return {kind: 'set', model: value === PROFILE_MODEL_OPTION ? null : value};
+}
+
+/** 모델 칸의 설명(InfoTip). */
+export const MODEL_NOTE = '첫 메시지 뒤에도 바꿀 수 있습니다. 바꾸면 다음 요청부터 그 모델로 보냅니다. 요청이 도는 중에는 바꿀 수 없습니다.';
 
 /** /model(값 없음)의 안내 한 줄. 대화 · 초안이 같이 쓴다. */
 export function modelInfoText(model: string | null | undefined, source: string | null | undefined, runner: string | null | undefined, profiles: ProfileRef[], blocked?: Blocked): string {

@@ -224,8 +224,11 @@ export interface PickOption {
   description?: string;
 }
 
-/** 목록에서 하나 고르기. hasClear면 비울 수 있다(값 null). isDisabled면 고를 수 없고 disabledMessage로 까닭을 알린다. */
-export function Pick({label, options, value, onChange, hasClear, description, placeholder, variant, isLabelHidden, isDisabled, disabledMessage, size}: {
+/**
+ * 목록에서 하나 고르기. hasClear면 비울 수 있다(값 null). isDisabled면 고를 수 없고 disabledMessage로 까닭을 알린다.
+ * valueText를 주면 닫힌 고르기에 고른 항목의 이름 대신 그 글을 보인다(목록의 글은 그대로).
+ */
+export function Pick({label, options, value, onChange, hasClear, description, placeholder, variant, isLabelHidden, isDisabled, disabledMessage, size, valueText}: {
   label: string;
   options: PickOption[];
   value: string | null;
@@ -238,8 +241,9 @@ export function Pick({label, options, value, onChange, hasClear, description, pl
   isDisabled?: boolean;
   disabledMessage?: string;
   size?: 'sm' | 'md' | 'lg';
+  valueText?: string;
 }) {
-  const common = {label, options, description, placeholder, variant, isLabelHidden, isDisabled, disabledMessage, size};
+  const common = {label, options, description, placeholder, variant, isLabelHidden, isDisabled, disabledMessage, size, ...(valueText !== undefined ? {renderValue: () => valueText} : {})};
   if (hasClear) return <Selector {...common} value={value} onChange={onChange} hasClear />;
   return <Selector {...common} value={value ?? undefined} onChange={v => onChange(v)} />;
 }

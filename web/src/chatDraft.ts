@@ -4,7 +4,7 @@
 // 화면(pages/Chat.tsx)은 그리기만 한다. 화면 없이 시험한다(test/chat-draft.test.ts).
 import {COMMAND_HELP, parseCommand} from '../../src/core/chat-commands.ts';
 import {MODE_SHORT} from './settingLine.ts';
-import {NO_PROJECT, PROFILE_MODEL, chatProfiles, modeLabel, modelInfoText, modelResultText, profileLabel, projectLabel, type ProfileRef, type ProjectRef} from './chatSettings.ts';
+import {NO_PROJECT, PROFILE_MODEL, PROFILE_MODEL_OPTION, chatProfiles, modeLabel, modelFieldLabel, modelInfoText, modelOptions, modelResultText, profileLabel, projectLabel, type Option, type ProfileRef, type ProjectRef} from './chatSettings.ts';
 
 /** 초안이 들고 있는 값. null은 "고르지 않음" — 서버 기본값을 쓴다. */
 export interface Draft {
@@ -114,6 +114,10 @@ export interface DraftView {
   mode: string;
   /** 지금 모델 글: 고른 것, 없으면 고른 프로필(없으면 기본 프로필)의 모델, 그것도 없으면 "기본 모델". 아직 모르면 읽는 중. */
   model: string;
+  /** 설정 줄 모델 칸: 고르기의 지금 값(PROFILE_MODEL_OPTION 또는 고른 모델) · 보일 글 · 목록(초안이 쓸 프로필의 실행기). */
+  modelValue: string;
+  modelLabel: string;
+  modelOptions: Option[];
 }
 
 export const LOADING_TEXT = '기본값을 읽는 중…';
@@ -139,6 +143,9 @@ export function draftView(d: Draft, ctx: DraftContext): DraftView {
     // 승인 방식을 고르지 않았으면 고른 프로필(없으면 기본 프로필)의 것 — 서버도 본문에 없으면 그 프로필 것을 쓴다.
     mode: d.mode ?? (chosen ? String(chosen.permission_mode ?? 'ask') : ready ? (ctx.defaults.permission_mode ?? 'ask') : ''),
     model: d.model ?? (profile ? profile.model || '기본 모델' : d.profile || !ready ? LOADING_TEXT : '기본 모델'),
+    modelValue: d.model ?? PROFILE_MODEL_OPTION,
+    modelLabel: d.model ? modelFieldLabel(d.model, false) : profile || (ready && !d.profile) ? modelFieldLabel(profile?.model, true) : LOADING_TEXT,
+    modelOptions: modelOptions(profile?.runner, ctx.profiles, d.model, profile?.model),
   };
 }
 
@@ -203,6 +210,21 @@ function find<T extends {id: string; name: string}>(list: T[], value: string): T
 }
 
 /**
+ * 초안의 모델 고르기(설정 줄의 모델 칸 · /model). model null = 프로필 기본. 들고 있는 값만 바꾼다(이름 검사는 첫 메시지 때 서버가 한다).
+ * 어느 프로필의 모델인지 알아야 고른다 — 프로필을 고르지 않았고 이 프로젝트의 기본값을 읽는 중이면 기다리라고 한다.
+ */
+export function chooseDraftModel(d: Draft, ctx: DraftContext, model: string | null): DraftAction {
+  if (model === null) {
+    const v = draftView(d, ctx);
+    const profile = (d.profile ? ctx.profiles.find(p => p.id === d.profile) : v.ready ? ctx.defaults.profile : null) ?? null;
+    return {kind: 'draft', draft: dropModel(d), message: modelResultText(null, profile ? profile.model : null)};
+  }
+  const used = usedProfile(d, ctx);
+  if (used === undefined) return {kind: 'error', message: LOADING_SEND_TEXT};
+  return {kind: 'draft', draft: {...d, model, modelFor: used, modelCheck: []}, message: modelResultText(model, model)};
+}
+
+/**
  * 초안의 입력칸에 친 글(hasFiles: 붙인 파일이 있다) → 할 일. /project · /profile · /mode는 들고 있는 값을 바꾸고(서버에 아무것도 보내지 않는다), 메시지로 보내지 않는다.
  * 아직 대화가 없으므로 /continue는 받지 않는다. 그 밖은 대화 화면의 입력칸(chatSettings.ts inputAction)과 같다.
  */
@@ -253,11 +275,7 @@ export function draftInput(text: string, d: Draft, ctx: DraftContext, hasFiles =
     case 'model': {
       const profile = (d.profile ? ctx.profiles.find(p => p.id === d.profile) : v.ready ? ctx.defaults.profile : null) ?? null;
       if (cmd.value === null) return {kind: 'info', message: modelInfoText(v.model, d.model ? 'session' : 'profile', profile?.runner, ctx.profiles)};
-      if (cmd.value === PROFILE_MODEL) return {kind: 'draft', draft: {...d, model: null, modelFor: null, modelCheck: []}, message: modelResultText(null, profile ? profile.model : null)};
-      // 어느 프로필의 모델인지 알아야 고른다 — 프로필을 고르지 않았고 이 프로젝트의 기본값을 읽는 중이면 기다린다.
-      const used = usedProfile(d, ctx);
-      if (used === undefined) return {kind: 'error', message: LOADING_SEND_TEXT};
-      return {kind: 'draft', draft: {...d, model: cmd.value, modelFor: used, modelCheck: []}, message: modelResultText(cmd.value, cmd.value)};
+      return chooseDraftModel(d, ctx, cmd.value === PROFILE_MODEL ? null : cmd.value);
     }
     case 'unknown':
     case 'error':
