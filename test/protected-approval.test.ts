@@ -8,6 +8,7 @@ import { world, fake, gitIn } from './helpers.ts';
 import { createTask, getTask, taskDetail, listInbox, resolveInbox } from '../src/core/tasks.ts';
 import { addProfile, updateProject } from '../src/core/config.ts';
 import { listEvents } from '../src/core/events.ts';
+import { protectedPending } from '../src/engine/git.ts';
 
 type W = ReturnType<typeof world>;
 const protectedAsks = (w: W, id: string) => w.db.all("SELECT * FROM inbox WHERE task_id = ? AND kind = 'protected_paths' ORDER BY created_at, rowid", id);
@@ -202,4 +203,42 @@ test('이 고침 전의 승인(protected_ok_sha만 있음)으로 같은 커밋�
   } finally {
     w.cleanup();
   }
+});
+
+test('보호 파일 A를 묻는 동안 같은 커밋의 B가 새로 보호 파일이 되면, A를 승인해도 B를 묻는다', async () => {
+  const w = world({ protected: ['test/**'], verify: ['true'] }, { 'README.md': 'hi\n', 'common.md': 'old\n' });
+  try {
+    const { task } = createTask(w.db, { project: 'demo', title: 't', body: fake({ work: [{ write: { 'test/x.js': 'skip()', 'common.md': 'new\n' } }] }) }, 'test');
+    await w.engine.drain();
+    const first = openAsk(w, task.id)!;
+    const head = getTask(w.db, task.id).head_sha;
+    updateProject(w.db, 'demo', { common_brief: 'common.md' }, 'test');
+    resolveInbox(w.db, first.id, 'approve', undefined, 'user:test');
+    await w.engine.drain();
+    assert.equal(getTask(w.db, task.id).head_sha, head, '커밋은 그대로다(protected_ok_sha === head)');
+    const again = openAsk(w, task.id);
+    assert.ok(again, '새로 보호 파일이 된 B를 묻는다');
+    assert.match(again!.body, /^- common\.md \(공통 지시문\)$/m);
+    assert.doesNotMatch(again!.body, /^- test\/x\.js$/m);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('blob을 읽지 못한 파일의 승인은 그 커밋에만 맞고, 뒤에 그 파일을 지우면 다시 묻는다', () => {
+  // 처음: 읽지 못함(키 없음) → 묻는다. 적어 두는 값은 지움(null)과 다르다.
+  const first = protectedPending(['p'], {}, {}, 'h1');
+  assert.deepEqual(first.same, []);
+  assert.deepEqual(Object.keys(first.pending), ['p']);
+  assert.notEqual(first.pending.p, null, '읽지 못함을 지움(null)으로 적지 않는다');
+  const ok = { ...first.pending };
+  // 승인 뒤 같은 커밋에서 여전히 읽지 못하면 묻지 않는다.
+  assert.deepEqual(protectedPending(['p'], {}, ok, 'h1').pending, {});
+  // 뒤에 그 파일을 지우면(null) 다시 묻는다.
+  assert.deepEqual(protectedPending(['p'], { p: null }, ok, 'h2').pending, { p: null });
+  // 다른 커밋에서 여전히 읽지 못해도 묻는다.
+  assert.deepEqual(Object.keys(protectedPending(['p'], {}, ok, 'h2').pending), ['p']);
+  // 지움을 승인한 뒤 다시 지운 상태면 묻지 않는다.
+  assert.deepEqual(protectedPending(['p'], { p: null }, { p: null }, 'h3').pending, {});
+  assert.deepEqual(protectedPending(['p', 'q'], { p: 'b1', q: 'b2' }, { p: 'b1' }, 'h3'), { pending: { q: 'b2' }, same: ['p'] });
 });

@@ -769,13 +769,14 @@ export class Engine {
       // 승인은 보호 파일마다 그때의 내용(blob id, 지운 파일은 null)으로 기억한다(flags.protected_ok).
       // 커밋 id만 바뀐 경우(다시 올리기 · 다른 파일만 고친 재작업)에는 다시 묻지 않고, 내용이 달라졌거나 새로 보호 파일이 된 것만 묻는다.
       const blobs = hits.length ? g.blobIds(cwd, head, hits) : {};
-      const okBlobs: Record<string, string | null> = t.flags.protected_ok ?? {};
-      const pending = hits.filter((f) => !(f in blobs) || !(f in okBlobs) || okBlobs[f] !== blobs[f]);
+      const { pending: pendingBlobs, same } = g.protectedPending(hits, blobs, t.flags.protected_ok ?? {}, head);
+      const pending = Object.keys(pendingBlobs);
       // 승인한 변경을 내용 그대로 다시 올린 것이면 보호 경로 변경도 이미 사용자가 본 그대로다.
-      // protected_ok_sha는 이 방식 전의 승인(커밋 id만 기억함)이 같은 커밋으로 돌아온 경우를 위해 남긴다.
-      if (pending.length && t.flags.protected_ok_sha !== head && !carried) {
-        const same = hits.filter((f) => !pending.includes(f));
-        t.flags = { ...t.flags, protected_pending: Object.fromEntries(pending.map((f) => [f, blobs[f] ?? null])) };
+      // protected_ok_sha는 이 방식 전의 승인(커밋 id만 기억함, protected_ok 없음)이 같은 커밋으로 돌아온 경우에만 본다.
+      // 파일별 기록이 있으면 그것으로만 판정한다 — 같은 커밋이라도 승인 뒤 새로 보호 파일이 된 것은 묻는다.
+      const legacyOk = !t.flags.protected_ok && t.flags.protected_ok_sha === head;
+      if (pending.length && !legacyOk && !carried) {
+        t.flags = { ...t.flags, protected_pending: pendingBlobs };
         setTaskFields(this.db, t.id, { flags: JSON.stringify(t.flags) });
         this.ask(t, project, {
           kind: 'protected_paths', title: `보호 경로 ${pending.length}개를 바꿈`, reason: `보호 경로 변경 승인 대기: ${pending.slice(0, 3).join(', ')}${pending.length > 3 ? ' 외' : ''}`,
@@ -784,7 +785,7 @@ export class Engine {
         });
         return;
       }
-      if (hits.length && !pending.length && !carried && t.flags.protected_ok_sha !== head) {
+      if (hits.length && !pending.length && !carried && !legacyOk && t.flags.protected_ok_sha !== head) {
         emit(this.db, {
           type: 'verify.protected_ok', actor: 'engine', task_id: t.id, project_id: project.id,
           message: `보호 경로 ${hits.length}개 — 승인한 내용과 같음(커밋 id만 바뀜) → 다시 묻지 않음`,

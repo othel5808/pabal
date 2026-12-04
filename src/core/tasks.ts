@@ -622,9 +622,10 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     } else if (item.kind === 'protected_paths' && choice === 'approve') {
       // 엔진이 물을 때 적어 둔 파일별 내용(protected_pending)을 승인한 내용(protected_ok)으로 옮긴다.
       // 확인 대기 동안에는 작업자가 돌지 않으므로 물을 때의 내용이 곧 승인하는 내용이다.
+      // 이 방식 전에 선 확인 요청(protected_pending 없음)이면 protected_ok를 만들지 않는다 — 그래야 엔진이 이전 방식(protected_ok_sha)으로 판정한다.
       const pending: Record<string, string | null> = t.flags.protected_pending ?? {};
-      go('verify', { flags: { protected_ok_sha: t.head_sha, protected_ok: { ...(t.flags.protected_ok ?? {}), ...pending }, protected_pending: null } });
       const n = Object.keys(pending).length;
+      go('verify', { flags: { protected_ok_sha: t.head_sha, ...(n ? { protected_ok: { ...(t.flags.protected_ok ?? {}), ...pending } } : {}), protected_pending: null } });
       text = `보호 경로 변경을 받아들임(${n ? `파일 ${n}개 · ` : ''}커밋 ${String(t.head_sha ?? '').slice(0, 8) || '-'}) — 검증 단계로 보냄`;
     } else if (item.kind === 'baseline_broken' && choice === 'override') {
       // 엔진이 물을 때 적어 둔 기준 실패 피드백은 지운다 — 넘어가기로 했으니 반영 승인 화면 등에 남지 않게(다시 실패하면 다시 적힌다).

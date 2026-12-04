@@ -116,6 +116,23 @@ export function blobIds(cwd: string, rev: string, paths: string[]): Record<strin
   return out;
 }
 
+/**
+ * 보호 파일 중 승인한 내용과 다른 것(묻을 것)과 같은 것을 가른다.
+ * 승인 기록(`ok`)의 값: blob id, 지운 파일은 null, blob을 읽지 못한 파일은 `?<커밋>`(그 커밋에서만 승인된 것으로 본다).
+ * 읽지 못함을 null로 적지 않는다 — 그러면 뒤에 그 파일을 지운 것을 이미 승인한 것으로 보게 된다.
+ * `pending`의 값은 승인하면 `ok`에 옮겨 적을 값이다.
+ */
+export function protectedPending(hits: string[], blobs: Record<string, string | null>, ok: Record<string, string | null>, head: string): { pending: Record<string, string | null>; same: string[] } {
+  const pending: Record<string, string | null> = {};
+  const same: string[] = [];
+  for (const f of hits) {
+    const cur = f in blobs ? blobs[f]! : `?${head}`;
+    if (f in ok && ok[f] === cur) same.push(f);
+    else pending[f] = cur;
+  }
+  return { pending, same };
+}
+
 /** 기준 브랜치가 체크아웃된 worktree 경로(없으면 null). */
 export function checkedOutAt(repo: string, branch: string): string | null {
   const r = git(repo, ['worktree', 'list', '--porcelain']);
