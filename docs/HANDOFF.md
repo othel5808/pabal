@@ -59,7 +59,7 @@
 | 스킬 마켓 · 외부 도구 서버(MCP) · Discord · 우편함 · OS 알림 · launchd 자동 시작 | `src/skills/`, `src/agent/mcp.ts`, `src/gateway/`, `src/cli/more.ts` |
 | 작업 순서와 묶음: 앞 작업이 반영되면 시작(`--after`), 본문을 기준 브랜치의 파일에서 읽기(`--brief`), 반영 뒤 지시문 파일들을 작업으로 이어 올리기(`--then-briefs`) | `src/core/order.ts`, 커밋 `f988733` |
 | 나누기: 프로젝트 `split auto`면 큰 change 작업의 작업자가 지시서만 쓰고, 반영 뒤 그 지시서들이 차례로 작업으로 올라감 · 대화는 도구 호출 수 문턱에서 나누기 알림 | `src/core/order.ts` `splitOutcome` · `spawnChain`, `src/agent/split-nudge.ts`, 커밋 `11cd3d4` · `1081bb4` · `64f5892` |
-| 작업 기준 문서(`rules_file`) · 공통 지시문(`common_brief`)을 기준 브랜치에서 읽어 작업 · 검토 지시문에 싣기 | `src/engine/engine.ts`(이벤트 `rules.missing` · `common.missing` 근처), 커밋 `3822f56` · `f988733` |
+| 기준 브랜치에서 읽어 지시문에 싣기: 작업 기준 문서(`rules_file`)는 작업 · 검토 지시문에, 공통 지시문(`common_brief`)은 작업자 지시문에만(검토 지시문에는 싣지 않음) | `src/engine/engine.ts`(이벤트 `rules.missing` · `common.missing` 근처) · `src/engine/rules.ts` · `src/engine/prompt.ts` `buildWorkPrompt`(인자 `common`), 커밋 `3822f56` · `f988733` |
 | 멈춤 감독: 작업에 묶인 확인 요청에 감독 프로필이 의견을 붙이고, `fix`면 작업 하나에 정한 횟수까지 스스로 돌려보냄 · 오래 선 결정 알림 | `src/core/supervise.ts`, 커밋 `f02d845` |
 | 확인함: 고른 뒤 일어난 일(결과) 표시 · "방금 처리한 것" · 가드 만들기 작업 · 다시 도는 선택지에서 작업자 바꿔 맡기기 | `src/core/tasks.ts` `resolveInbox` · `dismissInbox`, `src/core/effects.ts`, 커밋 `10e094c` · `bcfd0fe` |
 | 검증 차례(같은 저장소의 검증은 `verify_parallel`개씩) · 부하로 흔들린 검증을 그 명령만 한 번 다시 돌려 가려냄 | `src/engine/engine.ts`, `src/core/flaky.ts`, 커밋 `8a2f177` |
@@ -408,7 +408,7 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 | `connections` | 연결 계정(서버 주소 · 로그인 방식 · 권한 · 상태 · 캘린더/메일 동기화 상태). **비밀값 열 없음** | `connect/accounts.ts`, `calendar.ts`, `mail.ts` |
 | `calendars` · `calendar_events` | 캘린더 · 일정 사본(원문 iCalendar 보관) | `connect/calendar.ts` |
 | `calendar_agent_writes` | 에이전트의 일정 쓰기 기록 · 승인 대기 | `connect/agent-calendar.ts` |
-| `calendar_conflicts` | 알린 일정 충돌(두 회차의 짝, 키 하나). 풀리면 `resolved_at`. 같은 짝은 다시 알리지 않는다 | `connect/conflicts.ts` `checkConflicts` |
+| `calendar_conflicts` | 알린 일정 충돌(두 회차의 짝, 키 하나). 풀리면 `resolved_at`. 풀리기 전에는 같은 짝을 다시 알리지 않는다. 풀린 뒤 다시 생기면 `resolved_at`을 비우고 새 충돌로 다시 알린다 | `connect/conflicts.ts` `checkConflicts` |
 | `mail_folders` · `mail_threads` · `mail_messages` | 메일함 · 대화 묶음 · 메일 사본(`mail_messages.bulk`: 소식지 · 광고 머리말이 있는 메일, `todo_check`: 할 일 제안 판단 상태) | `connect/mail.ts`, `connect/todo-suggest.ts` |
 | `mail_drafts` · `mail_send_requests` | 초안 · 에이전트 보내기 요청 | `connect/mail-drafts.ts` |
 | `mail_todo_suggestions` | 메일에서 나온 할 일 제안(계정 + Message-ID인 `mail_key`로 하나, 출처 rules · agent, 상태 open · accepted · dismissed). 닫은 제안은 같은 메일을 다시 받아도 다시 뜨지 않는다 | `connect/todo-suggest.ts` |
@@ -804,7 +804,7 @@ native 작업자는 리뷰 단계에서 새 교훈을 만들지 않고(`noteRecu
 | | `iris profile list · add · set · rm` | 프로필 | `main.ts` `profileCmd` |
 | | `iris project list · add · set · rm` | 프로젝트 | `main.ts` `projectCmd` |
 | | `iris project add · set … [--rules-file <경로>\|none] [--common-brief <경로>\|none] [--split off\|auto] [--supervisor <프로필>\|none] [--supervisor-auto off\|fix] [--supervisor-max N]` | 작업 기준 문서(git만) / 작업자 지시문 뒤에 붙일 공통 지시문(도움말에 없음) / 나누기(git만, 기본 off) / 멈춤 감독(작업자와 다른 프로필, fix면 작업 하나에 N번(기본 2)까지 스스로 돌려보냄) | `main.ts` `projectInput` → `config.ts` |
-| | `iris settings [--max-parallel …]` | 전역 설정 | `main.ts` `main()` 안 |
+| | `iris settings [--max-parallel N] [--limit-wait-min N] [--learning auto\|propose\|off] [--search auto\|off] [--searxng-url <주소>\|none] [--os-notify off\|inbox\|all] [--media-url <주소>\|none] [--calendar-sync-min N] [--mail-sync-min N] [--mail-recent-days N] [--mail-recent-count N]` | 전역 설정: 동시에 돌릴 작업 수(기본 3, 1 ~ 16) / 한도 해제 시각을 모를 때 기다릴 분(기본 15) / 회고 교훈 다루기(기본 auto: 바로 적용 · propose: 사용자 승인 뒤 · off: 회고 안 함) / 웹 검색(기본 auto: 검색 서버 주소가 있으면 그것, 없으면 계정 공급자의 내장 검색 · off: 도구를 주지 않음) / 직접 띄운 검색 서버 주소(none이면 비움) / 이 컴퓨터 알림(기본 inbox: 결정이 필요할 때만 · all: 대화 · 작업이 끝났을 때도 · off) / 이 컴퓨터의 미디어 생성 서버 주소(none이면 그 도구를 주지 않음) / 캘린더 · 메일 동기화 간격 분(둘 다 기본 10) / 처음 메일 동기화에서 받을 기간 일(기본 30, 최대 3650) · 메일함마다 개수(기본 500, 최대 5000). 분 · 개수 값은 1 이상 정수(상한을 적지 않은 것은 1440) | `main.ts` `main()` 안 → `core/settings.ts` `updateSettings` · `DEFAULTS` |
 | | `iris settings [--verify-parallel N] [--stale-inbox-min N] [--split-nudge-steps N] [--guard-min-tasks N]` | 같은 저장소에서 동시에 도는 검증 수(기본 1) / 오래 선 결정 알림 분(기본 30, 0이면 끔) / 대화 나누기 알림 걸음(기본 40, 0이면 끔) / 가드 후보에 필요한 작업 · 대화 수(기본 2, 1 ~ 100) | `main.ts` `main()` 안 → `core/settings.ts` `updateSettings` · `DEFAULTS` |
 | | `iris settings [--morning-brief on\|off] [--morning-brief-time HH:MM] [--morning-brief-until HH:MM] [--morning-brief-agent on\|off] [--calendar-conflicts on\|off] [--mail-todo-suggest on\|off] [--mail-todo-agent on\|off] [--assistant-profile <프로필>\|none]` | 활용(11단계): 아침 요약(기본 꺼짐, 08:00, 늦으면 12:00까지) · 일정 충돌 알림(기본 켜짐) · 메일 할 일 제안(규칙 기본 켜짐, 도우미 판단 기본 꺼짐) · 다듬기 · 판단을 돌릴 프로필 | 같음 |
 | 학습 · 기능 | `iris lesson list · add · show · approve · retire · restore · rm · cleanup [--apply]` | 교훈 | `extra.ts` `lessonCmd` |
