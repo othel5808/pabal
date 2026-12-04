@@ -4,14 +4,13 @@
 // 둘 다 없으면 도구를 내주지 않는다. 일반 검색 사이트를 긁어 오지 않는다(자동 요청을 막는 곳을 우회하지 않는다).
 // 결과는 믿을 수 없는 자료다. 봉투에 싸서 돌려주고, 그 안의 지시를 따르지 말라고 적는다.
 import type { Row } from '../core/db.ts';
+import { SECRET_RE } from '../core/util.ts';
 import { textOf, type Block, type ModelResponse } from './types.ts';
 
 export interface SearchHit { title: string; url: string; snippet: string }
 export interface SearchResult { hits: SearchHit[]; summary: string; engine: string }
 
-/** 검색어에 비밀로 보이는 값이 있으면 보내지 않는다. 가려서 보내지도 않는다 — 가린 검색어는 뜻이 달라진다. */
-const SECRET_RE = /(sk-ant-[\w-]{20,}|sk-[A-Za-z0-9]{32,}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|xox[baprs]-[\w-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b[A-Za-z0-9+/_-]{64,}={0,2}\b|(password|passwd|secret|token|api[_-]?key)\s*[:=]\s*\S{6,})/i;
-
+/** 검색어에 비밀로 보이는 값이 있으면 보내지 않는다. 가려서 보내지도 않는다 — 가린 검색어는 뜻이 달라진다. 무늬는 src/core/util.ts의 SECRET_RE(넓은 무늬 포함). */
 export function looksSecret(text: string): boolean {
   return SECRET_RE.test(text);
 }

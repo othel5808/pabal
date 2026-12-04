@@ -67,8 +67,7 @@ export const fakeRunner: Runner = {
     const steps = req.purpose === 'supervise' ? script.supervise : req.mode === 'review' ? script.review : script.work;
     const step = steps[Math.min(req.seq - 1, steps.length - 1)]!;
     log(`[fake] mode=${req.mode} seq=${req.seq} account=${req.account?.name ?? '-'} step=${JSON.stringify(step)}`);
-    // 받은 지시문을 남긴다(시험에서 무엇이 실렸는지 본다). shell 실행기와 같은 자리다.
-    writeFileSync(`${req.logPath}.prompt.txt`, req.prompt);
+    // 받은 지시문은 엔진이 runner.run 직전에 `${logPath}.prompt.txt`로 남긴다(src/engine/promptlog.ts) — 시험은 그것을 읽는다.
     req.onSpawn?.(process.pid);
     if (req.purpose === 'supervise') for (const [p, c] of Object.entries(step.write ?? {})) writeFileSync(join(req.cwd, p), c);
     if (step.progress) {

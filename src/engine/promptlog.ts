@@ -1,0 +1,17 @@
+// 실행 하나의 지시문을 `${logPath}.prompt.txt`로 남긴다(실행기 종류와 무관 — 엔진이 runner.run 직전에 부른다).
+// 기록용이라 비밀값으로 보이는 부분을 가린다. 실행기에 넘기는 지시문은 가리지 않는다.
+// 소유자만 읽고 쓰게(0o600) 둔다 — 실행 로그와 달리 작업 본문 · diff 원문이 통째로 들어 있어서다.
+import { chmodSync, writeFileSync } from 'node:fs';
+import { redactSecrets } from '../core/util.ts';
+
+export const promptRecordPath = (logPath: string): string => `${logPath}.prompt.txt`;
+
+/** 가린 지시문을 쓴다. 가린 곳이 있으면 첫 줄에 그 수를 적는다. 쓰지 못해도 실행은 막지 않는다. */
+export function writePromptRecord(logPath: string, prompt: string): void {
+  const { text, count } = redactSecrets(prompt);
+  const path = promptRecordPath(logPath);
+  try {
+    writeFileSync(path, count ? `비밀값으로 보이는 ${count}곳을 가림\n${text}` : text, { mode: 0o600 });
+    chmodSync(path, 0o600);
+  } catch {}
+}

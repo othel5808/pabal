@@ -42,6 +42,7 @@ import { addJournal, hasSignal, judgeTaskEnd, learnFromReview, noteRecurrence, r
 import { getSession } from '../core/sessions.ts';
 import { parseTestFailures, isTimeoutFailure, failureHeadline, recordFlaky, FLAKY_NAMES_MAX, type TestFailure } from '../core/flaky.ts';
 import { userDecisions, decisionsSection, agentNoteDecisions, agentNoteSection } from '../core/decisions.ts';
+import { writePromptRecord } from './promptlog.ts';
 
 export interface EngineOptions {
   tickMs?: number;
@@ -579,6 +580,7 @@ export class Engine {
       if (sandboxError) throw new Error(sandboxError);
       // 실행기를 실제로 부를 때만 "실행이 시작됨"으로 친다(교훈의 쓰임 · 실은 기준 문서의 기록). 샌드박스를 못 만들어 부르지도 못한 시도는 세지 않는다.
       onStart?.(runId);
+      writePromptRecord(logPath, prompt);
       res = await runner.run({
         mode, cwd, prompt, model, account: got.account, profile, task: t, logPath, signal, seq, sandbox,
         onProgress: prog.onProgress,
@@ -1250,6 +1252,7 @@ export class Engine {
     let res: RunResult;
     try {
       if (sandboxError) throw new Error(sandboxError);
+      writePromptRecord(logPath, prompt);
       res = await runner.run({
         mode: 'review', purpose: 'supervise', cwd, prompt, model, account, profile, task: t, logPath, signal, seq, sandbox,
         onProgress: prog.onProgress,

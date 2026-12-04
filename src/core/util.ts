@@ -98,6 +98,30 @@ export function fmtTime(ms: number | null | undefined): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
+// 비밀값으로 보이는 글의 무늬. 웹 검색(`src/agent/websearch.ts`의 looksSecret)과 실행 지시문 기록(redactSecrets)이 함께 쓴다.
+/** 공급자 접두어가 붙은 키 · 개인 키 머리. 거의 틀리지 않는다. */
+const SECRET_PREFIXED = /sk-ant-[\w-]{20,}|sk-[A-Za-z0-9]{32,}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|xox[baprs]-[\w-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+/** 64자 넘는 긴 글자열. 넓다 — diff의 해시 · 잠금 파일의 integrity도 걸린다. */
+const SECRET_LONG = /\b[A-Za-z0-9+/_-]{64,}={0,2}\b/;
+/** `password: …` · `token=…`처럼 이름 뒤에 붙은 값. 셋째 묶음이 값이다. */
+const SECRET_ASSIGN = /(password|passwd|secret|token|api[_-]?key)(\s*[:=]\s*)(\S{6,})/;
+
+/** 비밀값으로 보이는 글 전체 무늬(넓은 무늬 포함). 보내기 전에 막을 때 쓴다 — 웹 검색어. */
+export const SECRET_RE = new RegExp(`(${SECRET_PREFIXED.source}|${SECRET_LONG.source}|${SECRET_ASSIGN.source.replace(/\((?!\?)/g, '(?:')})`, 'i');
+
+/**
+ * 기록으로 남길 글에서 비밀값으로 보이는 부분을 «가림»으로 바꾼다. 접두어가 붙은 키 · 개인 키 머리는 통째로, 이름=값은 값만 가린다.
+ * 64자 넘는 긴 글자열 무늬는 쓰지 않는다 — 리뷰 지시문의 diff에 든 해시 · 잠금 파일 integrity를 모두 가려 기록을 읽을 수 없게 하고,
+ * 실제 키는 대개 위 접두어 무늬나 이름=값 무늬에 걸린다.
+ */
+export function redactSecrets(text: string): { text: string; count: number } {
+  let count = 0;
+  const out = text
+    .replace(new RegExp(SECRET_PREFIXED.source, 'gi'), () => (count++, '«가림»'))
+    .replace(new RegExp(SECRET_ASSIGN.source, 'gi'), (_m, name: string, sep: string, value: string) => (value.startsWith('«가림»') ? `${name}${sep}${value}` : (count++, `${name}${sep}«가림»`)));
+  return { text: out, count };
+}
+
 export function maskSecret(url: string | null): string | null {
   if (!url) return null;
   try {

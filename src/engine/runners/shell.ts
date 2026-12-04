@@ -1,16 +1,23 @@
 // 임의 명령을 작업자로 쓴다(직접 만든 에이전트, 로컬 모델 등). 프롬프트는 표준 입력과 IRIS_PROMPT_FILE로 넘긴다.
 import { writeFileSync } from 'node:fs';
 import { sh } from '../exec.ts';
+import { promptRecordPath, writePromptRecord } from '../promptlog.ts';
 import { classifyFailure, type Runner, type RunRequest, type RunResult } from './types.ts';
 
 export const shellRunner: Runner = {
   async run(req: RunRequest): Promise<RunResult> {
     const command = req.account?.command;
     if (!command) return { ok: false, exitCode: null, finalText: '', failureClass: 'error', failureDetail: 'shell 실행기 계정에 명령이 없습니다.' };
-    const promptFile = `${req.logPath}.prompt.txt`;
-    writeFileSync(promptFile, req.prompt);
+    // IRIS_PROMPT_FILE은 명령의 입력이라 가리지 않은 지시문을 둔다. 명령이 끝나면 엔진이 남긴 기록(가린 글)으로 되돌린다.
+    const promptFile = promptRecordPath(req.logPath);
+    writeFileSync(promptFile, req.prompt, { mode: 0o600 });
     const env = { ...req.env, IRIS_PROMPT_FILE: promptFile, IRIS_MODE: req.mode, IRIS_MODEL: req.model ?? '', IRIS_TASK_ID: req.task.id };
-    const r = await sh(command, { cwd: req.cwd, env, stdin: req.prompt, outPath: req.logPath, timeoutMs: req.timeoutMs, signal: req.signal, onSpawn: req.onSpawn, sandbox: req.sandbox });
+    let r;
+    try {
+      r = await sh(command, { cwd: req.cwd, env, stdin: req.prompt, outPath: req.logPath, timeoutMs: req.timeoutMs, signal: req.signal, onSpawn: req.onSpawn, sandbox: req.sandbox });
+    } finally {
+      writePromptRecord(req.logPath, req.prompt);
+    }
     const finalText = r.output.trim().slice(-8000);
     if (r.aborted) return { ok: false, exitCode: r.code, finalText, failureClass: 'cancelled', failureDetail: '취소됨' };
     if (r.timedOut) return { ok: false, exitCode: r.code, finalText, failureClass: 'timeout', failureDetail: `제한 시간(${Math.round(req.timeoutMs / 60000)}분) 초과` };

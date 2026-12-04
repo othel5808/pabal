@@ -295,7 +295,7 @@ ${bold('메일')} (연결 계정들의 메일을 한 목록으로 — IMAP으로
 ${bold('작업')}
   iris task add --project <프로젝트> "<제목>" [--body <글>|@파일] [--profile <프로필>] [--kind change|report] [--key <멱등키>] [--model <m>] [--priority N] [--fixes-baseline] [--no-split]
   iris task list [--project <p>] [--status <s>] [--all]
-  iris task show <id> | diff <id> | logs <id> [--run <run id>] [-f]
+  iris task show <id> | diff <id> | logs <id> [--run <run id>] [-f] [--raw] [--prompt]
   iris task say <id> "<추가 지시>" [--as user|agent] | cancel <id> [--reason <사유>] | retry <id> [--note <지시>] [--as user|agent]
   iris task advice [--project <p>] [--all] | advice done|drop|open <권고 id> [--note <메모>]     반영된 작업의 리뷰 권고(다음 작업 지시에 참고로 실림)
 
@@ -666,7 +666,14 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
     const runId = str(a, 'run');
     const run = runId ? db.get('SELECT * FROM runs WHERE id = ? AND task_id = ?', runId, ref) : db.get('SELECT * FROM runs WHERE task_id = ? ORDER BY started_at DESC LIMIT 1', ref);
     if (!run) throw new IrisError('not_found', '실행 기록이 없습니다.', 404);
-    if (!a.flags.follow) console.log(dim(`# ${run.id} · ${STAGE_KO[run.stage]} · ${run.status} · ${run.log_path}`));
+    if (!a.flags.follow || a.flags.prompt) console.log(dim(`# ${run.id} · ${STAGE_KO[run.stage]} · ${run.status} · ${run.log_path}`));
+    // --prompt: 그 실행에 넘긴 지시문(엔진이 비밀값을 가려 남긴 `${log_path}.prompt.txt`).
+    if (a.flags.prompt) {
+      const p = `${run.log_path}.prompt.txt`;
+      if (existsSync(p)) process.stdout.write(readFileSync(p));
+      else console.log('이 실행은 지시문을 남기지 않았습니다');
+      return;
+    }
     // 기본은 사람이 읽을 글. CLI가 낸 원본 줄은 --raw.
     if (a.flags.follow) return follow(run.log_path, !a.flags.raw);
     if (existsSync(run.log_path)) {
