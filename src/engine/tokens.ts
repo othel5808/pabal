@@ -49,3 +49,61 @@ export function usageFromLog(text: string): RunUsage | null {
   }
   return claude ?? codex;
 }
+
+// ───────────────────────── 계정 한도 사용률(Claude) ─────────────────────────
+
+export type LimitWindow = 'five_hour' | 'seven_day';
+const LIMIT_WINDOWS: readonly LimitWindow[] = ['five_hour', 'seven_day'];
+
+/** 창 하나의 관측: 사용률(0~1) · 초기화 시각(ms) · 상태(allowed | allowed_warning | rejected 등, 모르면 null). */
+export interface RateLimitObs {
+  window: LimitWindow;
+  utilization: number;
+  resets_at: number;
+  status: string | null;
+}
+
+/** 실행이 실어 보내는 관측: 창마다 마지막 하나와 그것을 본 시각. */
+export interface RateLimitSeen extends RateLimitObs {
+  observed_at: number;
+}
+
+const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+/**
+ * Claude Code의 `"type":"rate_limit_event"` 줄 하나 → 창별 관측. 정해진 자리만 읽고 나머지 칸(session_id · uuid 등)은 옮기지 않는다.
+ * unifiedWindows가 있으면 그 안의 five_hour · seven_day만, 없으면 맨 위 rateLimitType의 한 창만. resetsAt은 초 단위 epoch다.
+ * 꼴이 다르면 버린다 — 예외를 던지지 않는다(문자열이 오면 JSON으로 풀어 본다).
+ */
+export function claudeRateLimits(ev: unknown): RateLimitObs[] {
+  try {
+    const e: any = typeof ev === 'string' ? JSON.parse(ev) : ev;
+    if (e?.type !== 'rate_limit_event') return [];
+    const info = e.rate_limit_info;
+    if (!info || typeof info !== 'object') return [];
+    const one = (window: LimitWindow, w: any): RateLimitObs | null => {
+      if (!w || typeof w !== 'object' || !num(w.utilization) || !num(w.resetsAt)) return null;
+      return { window, utilization: w.utilization, resets_at: Math.round(w.resetsAt * 1000), status: typeof w.status === 'string' ? w.status.slice(0, 40) : null };
+    };
+    const uw = info.unifiedWindows;
+    if (uw && typeof uw === 'object') return LIMIT_WINDOWS.map((k) => one(k, uw[k])).filter((o): o is RateLimitObs => o !== null);
+    if (LIMIT_WINDOWS.includes(info.rateLimitType)) {
+      const o = one(info.rateLimitType, info);
+      return o ? [o] : [];
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+/** 한 실행에서 본 관측을 창마다 마지막 하나로 모은다. */
+export function rateLimitCollector(): { see: (ev: unknown, at?: number) => void; list: () => RateLimitSeen[] } {
+  const last = new Map<LimitWindow, RateLimitSeen>();
+  return {
+    see(ev, at = Date.now()) {
+      for (const o of claudeRateLimits(ev)) last.set(o.window, { ...o, observed_at: at });
+    },
+    list: () => [...last.values()],
+  };
+}

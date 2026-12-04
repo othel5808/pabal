@@ -103,12 +103,12 @@ test('iris usage --accounts: 창 크기가 있으면 퍼센트, 없으면 안내
     assert.match(r.stdout, /49\.3M/);
     assert.match(r.stdout, /큰 실행 · 5걸음 · 캐시 읽기 49\.3M/);
     assert.match(r.stdout, /창 크기를 설정하면 퍼센트를 보입니다/);
-    assert.doesNotMatch(r.stdout, /창의 약/);
+    assert.doesNotMatch(r.stdout, /5시간 창 약/);
 
     updateAccount(w.db, 'acc-main', { usage_window_usd: 20 }, 'test');
     r = iris(w.db.home, 'usage', '--accounts', '--since', '24h');
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, /창의 약 20%/);
+    assert.match(r.stdout, /5시간 창 약 20% \(어림값 — 최근 5시간 \$4\.00 \/ 창 \$20\)/);
     assert.match(r.stdout, /API 환산 추정 — 구독은 과금되지 않음/);
     assert.doesNotMatch(r.stdout, /창 크기를 설정하면/);
 

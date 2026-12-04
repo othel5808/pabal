@@ -1056,6 +1056,20 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE projects ADD COLUMN split TEXT NOT NULL DEFAULT 'off';
   `,
+  // Claude CLI가 실행 중에 알려 준 계정의 한도 사용률(rate_limit_event). (계정, 창)마다 마지막 관측 하나 — 이력은 남기지 않는다.
+  //  window: five_hour | seven_day, utilization: 0~1, resets_at · observed_at: ms. 보여 주기용이며 한도 판단(account_states)에는 쓰지 않는다.
+  //  (account_limits는 API 공급자가 알려 준 남은 한도를 모델별로 담는 다른 표다.)
+  `
+  CREATE TABLE account_cli_limits (
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    window TEXT NOT NULL,
+    utilization REAL NOT NULL,
+    resets_at INTEGER NOT NULL,
+    status TEXT,
+    observed_at INTEGER NOT NULL,
+    PRIMARY KEY (account_id, window)
+  ) STRICT;
+  `,
 ];
 
 function migrate(db: Db): void {

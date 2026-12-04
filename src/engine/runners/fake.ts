@@ -6,13 +6,15 @@
 // work 단계 필드: write{경로:내용}, delete[경로], exit("ok"|"rate_limit"|"auth"|"error"), say, sleep(ms), reset(한도 해제까지 ms),
 //   progress(모델이 응답했다는 진행 알림 한 줄. 앞에 "시작함"을 먼저 알리고 pre ms 뒤에 보낸다. 그 뒤 sleep ms를 더 기다린다),
 //   hold(절대 경로. 그 파일이 생길 때까지 기다린다 — 시험이 실행이 끝나는 때를 정한다),
-//   steps(도구 호출 진행 알림을 그만큼 보냄), usage{input, cacheWrite, cacheRead, output} · cost(달러) — 결과에 실어 보낼 사용량
+//   steps(도구 호출 진행 알림을 그만큼 보냄), usage{input, cacheWrite, cacheRead, output} · cost(달러) — 결과에 실어 보낼 사용량,
+//   rateLimits[{window, utilization, resets_at, status, observed_at}] — 결과에 실어 보낼 계정 한도 관측(Claude CLI의 rate_limit_event를 읽은 꼴)
 // supervise(멈춤 감독, n번째 감독 실행 — 마지막 것이 반복): advice{class, recommend, note, why, user_summary, always_block}(JSON 블록으로 냄) | raw(그대로 냄),
 //   write{경로:내용}(시작하자마자 작업 폴더에 씀 — 엔진이 되돌리는지 보는 시험용), exit("rate_limit"|"auth"|"error"),
 //   sleep · hold(위와 같음), linger(취소된 뒤에도 그만큼 더 살아 있다가 끝남 — 늦게 끝나는 프로세스를 흉내 냄)
 import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { Runner, RunRequest, RunResult, RunUsage } from './types.ts';
+import type { RateLimitSeen } from '../tokens.ts';
 
 interface FakeStep {
   write?: Record<string, string>;
@@ -34,6 +36,7 @@ interface FakeStep {
   steps?: number;
   usage?: RunUsage;
   cost?: number;
+  rateLimits?: RateLimitSeen[];
 }
 
 export function parseFakeScript(body: string): { work: FakeStep[]; review: FakeStep[]; supervise: FakeStep[] } {
@@ -106,7 +109,7 @@ export const fakeRunner: Runner = {
     }
     for (const p of step.delete ?? []) rmSync(resolve(req.cwd, p), { force: true });
     const exit = step.exit ?? 'ok';
-    const used = { ...(step.usage ? { usage: step.usage } : {}), ...(step.cost !== undefined ? { costUsd: step.cost } : {}) };
+    const used = { ...(step.usage ? { usage: step.usage } : {}), ...(step.cost !== undefined ? { costUsd: step.cost } : {}), ...(step.rateLimits ? { rateLimits: step.rateLimits } : {}) };
     if (exit === 'ok') return { ok: true, exitCode: 0, finalText: step.say ?? '작업을 마쳤습니다(fake).', ...used };
     if (exit === 'rate_limit') return { ok: false, exitCode: 1, finalText: '', failureClass: 'rate_limit', failureDetail: '429 usage limit reached (fake)', releaseAt: step.reset !== undefined ? Date.now() + step.reset : null };
     if (exit === 'auth') return { ok: false, exitCode: 1, finalText: '', failureClass: 'auth', failureDetail: '401 OAuth token has expired (fake)' };

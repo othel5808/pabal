@@ -690,3 +690,30 @@ test('시험 상태 계정에 큐 작업과 대화 턴이 함께 기다리면, �
     h.restore();
   }
 });
+
+test('Claude CLI 대화: CLI가 알려 준 한도 사용률은 계정이 있는 대화에서만 그 계정에 남긴다. 계정 없이 돈 대화는 남기지 않는다', async () => {
+  const h = setup();
+  try {
+    const { account: a } = addAccount(h.db, { name: 'max-rl', runner: 'claude', config_dir: join(h.bin, 'cfg-rl') }, 't');
+    const prof = addProfile(h.db, { name: 'max-rl', runner: 'claude', account: a.id }, 't');
+    const bare = addProfile(h.db, { name: 'bare-rl', runner: 'claude' }, 't');
+    const resets = Math.floor(Date.now() / 1000) + 3600;
+    const rl = (u: number) => ({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows: { five_hour: { utilization: u, resetsAt: resets, status: 'allowed' } } }, session_id: 'x', uuid: 'y' });
+    h.plan('claude', 1, { events: [rl(0.1), rl(0.3), result('안녕하세요.', 'cs-rl')] });
+    h.plan('claude', 2, { events: [rl(0.9), result('안녕하세요.', 'cs-rl2')] });
+    const s = createSession(h.db, { profile: prof.id, project: 'demo' }, 'user:test');
+    const t1 = enqueueTurn(h.db, s.id, '안녕', 'user:test');
+    await h.until(() => h.db.get('SELECT status FROM turns WHERE id = ?', t1.id)!.status === 'done');
+    const rows = h.db.all('SELECT * FROM account_cli_limits');
+    assert.equal(rows.length, 1);
+    assert.deepEqual([rows[0]!.account_id, rows[0]!.window, rows[0]!.utilization, rows[0]!.resets_at], [a.id, 'five_hour', 0.3, resets * 1000]);
+
+    const s2 = createSession(h.db, { profile: bare.id, project: 'demo' }, 'user:test');
+    const t2 = enqueueTurn(h.db, s2.id, '안녕', 'user:test');
+    await h.until(() => h.db.get('SELECT status FROM turns WHERE id = ?', t2.id)!.status === 'done');
+    assert.equal(h.db.get('SELECT utilization FROM account_cli_limits WHERE account_id = ?', a.id)!.utilization, 0.3, '계정 없이 돈 대화는 남기지 않는다');
+    assert.equal(h.db.get<{ n: number }>('SELECT count(*) AS n FROM account_cli_limits')!.n, 1);
+  } finally {
+    h.restore();
+  }
+});

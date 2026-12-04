@@ -1,6 +1,6 @@
 // Claude Code CLI를 헤드리스로 부린다. 로그인·토큰 갱신은 CLI가 단독으로 맡고 Iris는 토큰을 읽지도 저장하지도 않는다(H-08).
 import { exec } from '../exec.ts';
-import { claudeResultUsage } from '../tokens.ts';
+import { claudeResultUsage, rateLimitCollector } from '../tokens.ts';
 import { classifyFailure, looksLikeAccountNotice, sayBrief, toolBrief, type Runner, type RunRequest, type RunResult } from './types.ts';
 
 export const claudeRunner: Runner = {
@@ -30,6 +30,8 @@ export const claudeRunner: Runner = {
     let model: string | null = null;
     const texts: string[] = [];
     const errors: string[] = [];
+    // 계정 한도 사용률(rate_limit_event): 창마다 마지막 관측. 어느 끝으로 끝나든 결과에 싣는다.
+    const limits = rateLimitCollector();
     const r = await exec({
       cmd: 'claude', args, sandbox: req.sandbox, cwd: req.cwd, env, stdin: req.prompt, outPath: req.logPath, timeoutMs: req.timeoutMs, signal: req.signal, onSpawn: req.onSpawn,
       onLine: (line) => {
@@ -38,7 +40,8 @@ export const claudeRunner: Runner = {
           const ev = JSON.parse(line);
           // CLI가 붙이는 오류 종류(authentication_failed, rate_limit 등)를 분류에 쓴다.
           if (typeof ev.error === 'string') errors.push(ev.error);
-          if (ev.type === 'system' && ev.subtype === 'init' && typeof ev.model === 'string') {
+          if (ev.type === 'rate_limit_event') limits.see(ev);
+          else if (ev.type === 'system' && ev.subtype === 'init' && typeof ev.model === 'string') {
             model = ev.model;
             req.onProgress?.({ model: ev.model, activity: '시작함' });
           } else if (ev.type === 'assistant') {
@@ -61,12 +64,12 @@ export const claudeRunner: Runner = {
       },
     });
     if (!finalText) finalText = texts.at(-1) ?? '';
-    if (r.aborted) return { ok: false, exitCode: r.code, finalText, failureClass: 'cancelled', failureDetail: '취소됨', costUsd: cost, usage, model };
-    if (r.timedOut) return { ok: false, exitCode: r.code, finalText, failureClass: 'timeout', failureDetail: `제한 시간(${Math.round(req.timeoutMs / 60000)}분) 초과`, costUsd: cost, usage, model };
-    if (r.spawnError) return { ok: false, exitCode: null, finalText, failureClass: 'error', failureDetail: `claude 실행 실패: ${r.spawnError}` };
-    if (r.code === 0 && resultSeen && !isError) return { ok: true, exitCode: 0, finalText, costUsd: cost, usage, model };
+    if (r.aborted) return { ok: false, exitCode: r.code, finalText, failureClass: 'cancelled', failureDetail: '취소됨', costUsd: cost, usage, model, rateLimits: limits.list() };
+    if (r.timedOut) return { ok: false, exitCode: r.code, finalText, failureClass: 'timeout', failureDetail: `제한 시간(${Math.round(req.timeoutMs / 60000)}분) 초과`, costUsd: cost, usage, model, rateLimits: limits.list() };
+    if (r.spawnError) return { ok: false, exitCode: null, finalText, failureClass: 'error', failureDetail: `claude 실행 실패: ${r.spawnError}`, rateLimits: limits.list() };
+    if (r.code === 0 && resultSeen && !isError) return { ok: true, exitCode: 0, finalText, costUsd: cost, usage, model, rateLimits: limits.list() };
     const blob = `${errors.join('\n')}\n${finalText}\n${r.output.slice(-4000)}`;
     const { cls, releaseAt } = classifyFailure(blob);
-    return { ok: false, exitCode: r.code, finalText, failureClass: cls, failureDetail: (finalText || r.output.slice(-600)).trim().slice(0, 800), releaseAt, costUsd: cost, usage, model };
+    return { ok: false, exitCode: r.code, finalText, failureClass: cls, failureDetail: (finalText || r.output.slice(-600)).trim().slice(0, 800), releaseAt, costUsd: cost, usage, model, rateLimits: limits.list() };
   },
 };

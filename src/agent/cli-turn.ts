@@ -27,7 +27,8 @@ import { holdProbe } from './inflight.ts';
 import { markCarryDelivered, pendingCarry } from '../core/session-settings.ts';
 import { activeMessages, addMessage, getSession, patchSession, setSessionStatus, takeSteer } from '../core/sessions.ts';
 import { addJournal, recentJournal, recordApplied, selectLessons } from '../core/learning.ts';
-import { checkBudget, recordHarness, recordModelCall, remainingBudgetUsd } from '../core/usage.ts';
+import { checkBudget, recordHarness, recordModelCall, recordRateLimits, remainingBudgetUsd } from '../core/usage.ts';
+import { rateLimitCollector, type RateLimitSeen } from '../engine/tokens.ts';
 import { breakerTripped } from './permissions.ts';
 import { fmtTime } from '../core/util.ts';
 import { exec } from '../engine/exec.ts';
@@ -159,6 +160,8 @@ interface CliRun {
   failure: { cls: string; detail: string; releaseAt: number | null } | null;
   /** CLI가 상한에 닿아 스스로 멈췄으면 무엇에 닿았는지. 실패가 아니다 — 이어서 하라고 하면 계속된다. */
   limit?: 'turns' | 'budget';
+  /** Claude CLI가 실행 중에 알려 준 계정 한도 사용률(창마다 마지막 관측). */
+  rateLimits?: RateLimitSeen[];
 }
 
 /** CLI를 한 번 돌리고, 나오는 이벤트를 Iris의 메시지(블록)로 저장한다. */
@@ -172,6 +175,7 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
   const lastMsg = join(db.home, 'logs', `session-${session.id}.last.txt`);
   const out: CliRun = { ok: false, text: '', cliSession: resume, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, model: session.model ?? null, costUsd: null, cancelled: false, failure: null };
   const errors: string[] = [];
+  const rateLimits = rateLimitCollector();
   let resultSeen = false;
   let isError = false;
   let limit: CliRun['limit'];
@@ -218,7 +222,8 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
   const onClaude = (ev: Row) => {
     if (typeof ev.error === 'string') errors.push(ev.error);
     if (ev.session_id) out.cliSession = ev.session_id;
-    if (ev.type === 'assistant') {
+    if (ev.type === 'rate_limit_event') rateLimits.see(ev);
+    else if (ev.type === 'assistant') {
       const blocks = ((ev.message?.content ?? []) as Row[]).filter((b) => b.type === 'text' || b.type === 'tool_use');
       if (ev.message?.model !== '<synthetic>' && typeof ev.error !== 'string') for (const b of blocks) replied(b.type === 'text' ? String(b.text ?? '') : undefined);
       for (const b of blocks) {
@@ -396,6 +401,7 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
   });
   if (poll) clearInterval(poll);
   stdin = null;
+  out.rateLimits = rateLimits.list();
   if (runner === 'codex' && existsSync(lastMsg)) {
     const t = readFileSync(lastMsg, 'utf8').trim();
     if (t && !out.text) say(t);
@@ -491,6 +497,8 @@ export async function runCliTurn(db: Db, sessionId: string, input: string | null
       const st = getSession(db, sessionId);
       patchSession(db, sessionId, { state: { ...st.state, cli_session: { runner, id: r.cliSession } }, input_tokens: st.input_tokens + r.usage.input + r.usage.cacheRead + r.usage.cacheWrite, output_tokens: st.output_tokens + r.usage.output });
     }
+    // CLI가 알려 준 한도 사용률: 계정이 있을 때만 남긴다(계정 없이 돈 대화는 어느 계정인지 모른다). 보여 주기용 — 한도 판단에는 쓰지 않는다.
+    recordRateLimits(db, account?.id, r.rateLimits);
     if (r.cancelled) {
       setSessionStatus(db, sessionId, 'idle', '멈춤');
       return { stop: 'cancelled', text: '' };

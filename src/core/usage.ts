@@ -3,6 +3,7 @@
 import type { Db, Row } from './db.ts';
 import { IrisError, fmtTime, fmtTokens, now, parseJson } from './util.ts';
 import { setAccountState } from './config.ts';
+import type { RateLimitSeen } from '../engine/tokens.ts';
 
 export type CallOutcome = 'ok' | 'error' | 'denied';
 
@@ -195,6 +196,33 @@ export function parseSince(v: string | undefined | null, nowMs = now()): number 
   return t;
 }
 
+/**
+ * CLI가 실행 중에 알려 준 계정 한도 사용률을 (계정, 창)마다 마지막 관측 하나로 남긴다. 더 오래된 관측으로는 덮어쓰지 않는다.
+ * 계정이 없으면(어느 계정인지 모르면) 남기지 않는다. 창별 네 값만 저장한다. 실패해도 던지지 않는다 — 보여 주기용이다.
+ */
+export function recordRateLimits(db: Db, accountId: string | null | undefined, limits: RateLimitSeen[] | null | undefined): void {
+  if (!accountId || !limits?.length) return;
+  for (const l of limits) {
+    try {
+      db.run(
+        `INSERT INTO account_cli_limits (account_id, window, utilization, resets_at, status, observed_at) VALUES (?,?,?,?,?,?)
+         ON CONFLICT(account_id, window) DO UPDATE SET utilization = excluded.utilization, resets_at = excluded.resets_at, status = excluded.status, observed_at = excluded.observed_at
+         WHERE excluded.observed_at >= account_cli_limits.observed_at`,
+        accountId, l.window, l.utilization, l.resets_at, l.status ?? null, l.observed_at,
+      );
+    } catch {}
+  }
+}
+
+/** 계정의 창별 관측. 초기화 시각이 지난 관측은 null(지금의 사용률이 아니다). */
+export function accountCliLimits(db: Db, accountId: string, nowMs = now()): { five_hour: Row | null; seven_day: Row | null } {
+  const out: { five_hour: Row | null; seven_day: Row | null } = { five_hour: null, seven_day: null };
+  for (const r of db.all('SELECT window, utilization, resets_at, status, observed_at FROM account_cli_limits WHERE account_id = ? AND resets_at > ?', accountId, nowMs)) {
+    if (r.window === 'five_hour' || r.window === 'seven_day') out[r.window as 'five_hour'] = { utilization: r.utilization, resets_at: r.resets_at, status: r.status, observed_at: r.observed_at };
+  }
+  return out;
+}
+
 type Tokens = { input: number; cache_write: number; cache_read: number; output: number };
 
 /**
@@ -203,6 +231,7 @@ type Tokens = { input: number; cache_write: number; cache_read: number; output: 
  * 퍼센트는 usage_window_usd가 있을 때만, 최근 5시간의 환산 비용으로 셈한다. 그 창 안에 환산 비용을 알려 주지 않은 끝난 실행이 있으면
  * (Codex 같은) 퍼센트를 셈하지 않고 window_pct=null, window_cost_unknown_runs에 그 수를 둔다 — 모르는 비용을 0으로 보아 "약 0%"로 보이지 않는다.
  * 가장 많이 쓴 실행: 토큰 합 → 환산 비용 → 걸음 순. 걸음만 기록된 실행도 든다(모르는 값은 null).
+ * limits: Claude CLI가 실행 중에 알려 준 창별 사용률(five_hour · seven_day). 초기화가 지난 관측은 null — 그때 5시간 창은 위의 어림값을 쓴다.
  */
 export function runUsageByAccount(db: Db, since: number, nowMs = now()): { since: number; window_ms: number; cost_note: string; accounts: Row[] } {
   const accounts = db.all('SELECT id, name, runner, usage_window_usd FROM accounts ORDER BY created_at').map((a) => {
@@ -236,6 +265,7 @@ export function runUsageByAccount(db: Db, since: number, nowMs = now()): { since
     return {
       id: a.id, name: a.name, runner: a.runner, runs: t.runs, cost_usd: t.cost ?? null, cost_unknown_runs: t.cost_unknown ?? 0, tokens, top,
       usage_window_usd: a.usage_window_usd ?? null, window_cost_usd: windowCost, window_pct: pct, window_cost_unknown_runs: unknown,
+      limits: accountCliLimits(db, a.id, nowMs),
     };
   });
   return { since, window_ms: WINDOW_MS, cost_note: COST_NOTE, accounts };

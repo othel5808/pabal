@@ -16,7 +16,7 @@ import {
 } from '../core/tasks.ts';
 import { needsSupervision, saveAdvice, applySupervisorAdvice, parseAdvice, checkStaleInbox } from '../core/supervise.ts';
 import { fireDueSchedules } from '../core/schedules.ts';
-import { longRunNote } from '../core/usage.ts';
+import { longRunNote, recordRateLimits } from '../core/usage.ts';
 import { getSettings, readEngineLock, writeEngineLock, appVersion, LOCK_STALE_MS } from '../core/settings.ts';
 import { newId } from '../core/util.ts';
 import { sh, pidAlive, type ExecResult as ShResult } from './exec.ts';
@@ -597,6 +597,7 @@ export class Engine {
       status: res.ok ? 'ok' : interrupted ? 'interrupted' : res.failureClass === 'cancelled' ? 'cancelled' : 'failed',
       exit_code: res.exitCode, failure_class: res.failureClass ?? null, summary: (res.ok ? res.finalText : res.failureDetail ?? '').slice(0, 2000), cost_usd: res.costUsd ?? null, usage: res.usage ?? null,
     });
+    recordRateLimits(this.db, got.account?.id, res.rateLimits);
     this.noteLongRun(t, runId);
     if (res.ok) clearProbes(this.db, got.account, `작업 ${t.id}`);
     else if (probing && !replied && got.account && res.failureClass !== 'cancelled' && res.failureClass !== 'rate_limit' && res.failureClass !== 'auth' && isProbing(this.db, got.account.id)) {
@@ -1244,6 +1245,7 @@ export class Engine {
       model: res.model ?? prog.model(), status: res.ok ? 'ok' : interrupted ? 'interrupted' : res.failureClass === 'cancelled' ? 'cancelled' : 'failed',
       exit_code: res.exitCode, failure_class: res.failureClass ?? null, summary: (res.ok ? res.finalText : res.failureDetail ?? '').slice(0, 2000), cost_usd: res.costUsd ?? null, usage: res.usage ?? null,
     });
+    recordRateLimits(this.db, account?.id, res.rateLimits);
     this.noteLongRun(t, runId);
     // 감독은 읽기 전용이다. 작업 폴더를 건드렸으면 되돌린다. 감독이 도는 동안 같은 작업의 작업자는 시작하지 않으므로(claim) 여기서 지우는 것은 감독이 바꾼 것뿐이다.
     // 그래도 작업자가 이 작업을 잡고 있으면 되돌리지 않는다(작업자의 변경을 지우지 않는 쪽을 고른다).

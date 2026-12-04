@@ -1,4 +1,5 @@
 import type { Row } from '../../core/db.ts';
+import type { RateLimitSeen } from '../tokens.ts';
 
 export type FailureClass = 'rate_limit' | 'auth' | 'timeout' | 'cancelled' | 'error';
 
@@ -69,6 +70,8 @@ export interface RunResult {
   usage?: RunUsage | null;
   /** 실제로 응답한 모델(알 수 있으면). */
   model?: string | null;
+  /** 실행 중에 CLI가 알려 준 계정 한도 사용률(창마다 마지막 관측). 보여 주기용 — 한도 판단에는 쓰지 않는다. Claude만 알려 준다. */
+  rateLimits?: RateLimitSeen[];
 }
 
 /** 실행 한 번의 토큰: 새 입력 · 캐시 쓰기 · 캐시 읽기 · 출력. */
