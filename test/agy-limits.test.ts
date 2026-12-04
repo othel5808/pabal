@@ -17,8 +17,11 @@ import { spawnSync } from 'node:child_process';
 import { IrisError } from '../src/core/util.ts';
 
 const NOW = Date.parse('2026-12-04T12:00:00Z');
-const T_WEEK = '2026-12-08T13:36:56Z';
-const T_FIVE = '2026-12-04T17:47:44Z';
+// 초기화 시각은 파일을 읽는 때의 실제 시각 기준 미래로 만든다 — 몇몇 시험(373 · 433 · 511 · 572행 등)은
+// 관측을 실제 시계로 거르므로, 박힌 시각은 시계가 지나면 시험을 떨어뜨린다. 초 단위 ISO(`…:SSZ`)로 둔다.
+const isoSec = (ms: number): string => new Date(Math.floor(ms / 1000) * 1000).toISOString().replace('.000Z', 'Z');
+const T_WEEK = isoSec(Date.now() + 4 * 24 * 3600_000);
+const T_FIVE = isoSec(Date.now() + 3 * 3600_000);
 const EPOCH = '1970-01-01T00:00:00Z';
 const USAGE_TEXT = [
   `Gemini Models\tWeekly Limit Remaining\t49%\t${T_WEEK}`,
@@ -26,6 +29,18 @@ const USAGE_TEXT = [
   `Claude and GPT models\tWeekly Limit Remaining\t100%\t${EPOCH}`,
   `Claude and GPT models\tFive Hour Limit Remaining\t100%\t${EPOCH}`,
 ].join('\n');
+
+test('가짜 초기화 시각 T_FIVE · T_WEEK는 늘 실제 시각과 고정 NOW보다 미래인 초 단위 ISO다 — 실제 시계에 기대는 시험(373 · 433 · 511 · 572행 등)을 위한 것', () => {
+  const five = Date.parse(T_FIVE);
+  const week = Date.parse(T_WEEK);
+  const now = Date.now();
+  assert.ok(five > now, `T_FIVE ${T_FIVE}가 지금보다 미래여야 한다`);
+  assert.ok(week > now, `T_WEEK ${T_WEEK}가 지금보다 미래여야 한다`);
+  assert.ok(five > NOW && week > NOW);
+  assert.ok(five < week);
+  assert.match(T_FIVE, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+  assert.match(T_WEEK, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+});
 
 // ───────────── 순수 해석 ─────────────
 
