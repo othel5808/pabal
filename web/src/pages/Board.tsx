@@ -21,7 +21,7 @@ import {ArrowTopRightOnSquareIcon, ArrowsPointingInIcon, ArrowsPointingOutIcon, 
 import {BOARD_MAX, api, boardPath, forgetSession, go, hasFiles, hasItem, lastBoard, notifySession, parseBoard, readItem, rememberBoard, replaceRoute, useData, useSession, type Row} from '../api';
 import {afterDelete} from '../sessionList';
 import {closeFinishedDraftPane, draftPaneOpener} from '../chatDraft';
-import {DraftConversation, STATUS, SessionBody, SessionList, clearBoardDraft, isBusy, peekBoardDraft, switchView, useNarrow, useWindowDrop} from './Chat';
+import {DraftConversation, STATUS, SessionBody, SessionList, clearBoardDraft, isBusy, peekBoardDraft, switchView, TranscriptViewMenu, useNarrow, useWindowDrop} from './Chat';
 
 interface PaneProps {
   id: string;
@@ -383,6 +383,7 @@ export function BoardPage({spec}: {spec: string | null}) {
                     {/* 좁은 화면에서는 목록(보기 전환이 든 곳)이 접혀 있으니 돌아가는 길을 머리에도 둔다. */}
                     {narrow && <Button label="한 대화 보기" variant="secondary" onClick={toSingle} />}
                     {ids.length > 0 && <Button label="비우기" variant="ghost" onClick={() => setBoard([])} />}
+                    <TranscriptViewMenu />
                   </HStack>
                   {notice && <Banner key={notice} status="warning" title={notice} isDismissable dismissLabel="닫기" onDismiss={() => setNotice(null)} />}
                   {(sessions.error || projects.error) && <Banner status="error" title={sessions.error ?? projects.error ?? ''} />}

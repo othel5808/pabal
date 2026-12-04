@@ -1,5 +1,5 @@
 // 대화: 하네스 본체와 직접 일하는 창구. 요청은 서버의 큐에서 처리되므로 창을 닫아도 계속되고, 다른 기기에서 이어 볼 수 있다.
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {AspectRatio} from '@astryxdesign/core/AspectRatio';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
@@ -9,6 +9,7 @@ import {ChatComposer, ChatComposerDrawer} from '@astryxdesign/core/Chat';
 import {CodeBlock} from '@astryxdesign/core/CodeBlock';
 import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {Divider} from '@astryxdesign/core/Divider';
+import {DropdownMenu, DropdownMenuRadioGroup, DropdownMenuRadioItem} from '@astryxdesign/core/DropdownMenu';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {Heading} from '@astryxdesign/core/Heading';
 import {Icon} from '@astryxdesign/core/Icon';
@@ -25,7 +26,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {Thumbnail} from '@astryxdesign/core/Thumbnail';
 import {Token} from '@astryxdesign/core/Token';
-import {ArrowDownTrayIcon, DocumentIcon, FilmIcon, MusicalNoteIcon, PaperClipIcon, Squares2X2Icon, XMarkIcon} from '@heroicons/react/24/outline';
+import {AdjustmentsHorizontalIcon, ArrowDownTrayIcon, DocumentIcon, FilmIcon, MusicalNoteIcon, PaperClipIcon, Squares2X2Icon, XMarkIcon} from '@heroicons/react/24/outline';
 import {BOARD_MAX, addToBoard, api, boardPath, fmtBytes, forgetSession, go, hasFiles, hasItem, lastBoard, lastChat, parseBoard, readItem, rememberChat, replaceRoute, startItemDrag, uploadFile, useData, type Row, type Uploaded} from '../api';
 import {FormDialog, Pick, Time, fmtHM, useNarrow, type PickOption} from '../ui';
 import {InboxActions, Prose} from './Inbox';
@@ -37,6 +38,7 @@ import {PROCESS_NOTE} from '../chatSettings';
 import {NO_PROFILE_TEXT, changeDraft, checkModel, chooseDraftModel, createBody, createFailure, draftInput, draftView, newDraft, retryTarget, settleDraft, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
 import {RELAY_HEADS, splitUserText} from '../../../src/core/transcript-export.ts';
 import {bashNeedsBody, buildTranscriptItems, thinkingPreview, toolCallHead, type ActivityStatus, type TranscriptItem} from '../transcriptGroups';
+import {TRANSCRIPT_VIEWS, TRANSCRIPT_VIEW_KEY, activityThinkingSummary, parseTranscriptView, readTranscriptView, transcriptViewRules, writeTranscriptView, type TranscriptView, type TranscriptViewRules} from '../transcriptView';
 import {ADD_PROJECT, MODEL_NOTE, NO_PROJECT, accountLineView, handoverView, inputAction, modelOptions, modelPick, profileOptions, projectOptions, resultText, sessionHeadText, settingsView, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SessionAccount, type SessionHead, type SettingsState} from '../chatSettings';
 
 export const MODES: Record<string, {label: string; description: string}> = {
@@ -53,13 +55,65 @@ export const STATUS: Record<string, {label: string; dot: 'success' | 'warning' |
   error: {label: '오류', dot: 'error'},
 };
 
+// ── 대화 보기 방식 (기본 / 추론 보기 / 자세히) — 브라우저에 기억하고, 한 대화 보기와 보드의 모든 창이 같이 바뀐다 ──
+
+const viewStorage = () => (typeof localStorage !== 'undefined' ? localStorage : null);
+let transcriptView: TranscriptView = readTranscriptView(viewStorage());
+const viewListeners = new Set<() => void>();
+const emitView = () => viewListeners.forEach(f => f());
+
+function setTranscriptView(view: TranscriptView) {
+  if (view === transcriptView) return;
+  transcriptView = view;
+  writeTranscriptView(view, viewStorage());
+  emitView();
+}
+
+function subscribeView(f: () => void) {
+  viewListeners.add(f);
+  // 다른 탭에서 바꾼 것도 따른다.
+  const onStorage = (e: StorageEvent) => {
+    if (e.key !== TRANSCRIPT_VIEW_KEY) return;
+    const next = parseTranscriptView(e.newValue);
+    if (next === transcriptView) return;
+    transcriptView = next;
+    emitView();
+  };
+  window.addEventListener('storage', onStorage);
+  return () => {
+    viewListeners.delete(f);
+    window.removeEventListener('storage', onStorage);
+  };
+}
+
+export function useTranscriptView(): TranscriptView {
+  return useSyncExternalStore(subscribeView, () => transcriptView, () => transcriptView);
+}
+
+/** 제목 줄의 "대화 보기" 메뉴. */
+export function TranscriptViewMenu({size}: {size?: 'sm' | 'md' | 'lg'}) {
+  const view = useTranscriptView();
+  const current = TRANSCRIPT_VIEWS.find(v => v.value === view) ?? TRANSCRIPT_VIEWS[0]!;
+  return (
+    <DropdownMenu
+      renderTrigger={props => <IconButton {...props} label="대화 보기" tooltip={`대화 보기: ${current.label}`} variant="ghost" size={size} icon={<Icon icon={AdjustmentsHorizontalIcon} size="sm" />} />}
+      alignment="end">
+      <DropdownMenuRadioGroup label="대화 보기" value={view} onChange={v => setTranscriptView(parseTranscriptView(v))}>
+        {TRANSCRIPT_VIEWS.map(v => (
+          <DropdownMenuRadioItem key={v.value} value={v.value} label={v.label} description={v.description} />
+        ))}
+      </DropdownMenuRadioGroup>
+    </DropdownMenu>
+  );
+}
+
 /** 도구 호출 한 줄과, 펼치면 보이는 입력·결과. */
-function ToolCall({use, result}: {use: Row; result: Row | undefined}) {
+function ToolCall({use, result, open = false}: {use: Row; result: Row | undefined; open?: boolean}) {
   const input = use.input ?? {};
   const bash = use.name === 'bash' || use.name === 'Bash';
   return (
     <Collapsible
-      defaultIsOpen={false}
+      defaultIsOpen={open}
       chevronPosition="start"
       trigger={
         <HStack gap={2} vAlign="center">
@@ -96,11 +150,11 @@ function ThinkingBody({text}: {text: string}) {
 }
 
 /** 단독 추론: 한 줄로 접고, 펼치면 전문. */
-function ThinkingGroup({blocks}: {blocks: string[]}) {
+function ThinkingGroup({blocks, open = false}: {blocks: string[]; open?: boolean}) {
   const label = blocks.length > 1 ? `추론 ${blocks.length}건` : '추론';
   return (
     <Collapsible
-      defaultIsOpen={false}
+      defaultIsOpen={open}
       chevronPosition="start"
       trigger={
         <Text type="supporting" color="secondary" maxLines={1}>
@@ -124,12 +178,16 @@ const ACTIVITY_DOT: Record<ActivityStatus, {variant: 'success' | 'warning' | 'er
   done: {variant: 'success', label: '완료'},
 };
 
-/** 잇단 도구 호출 · 추론 묶음: 요약 한 줄로 접고, 펼치면 호출별 줄과 추론 줄. */
-function ActivityGroup({item}: {item: Extract<TranscriptItem, {kind: 'activity'}>}) {
+/** 잇단 도구 호출 · 추론 묶음: 요약 한 줄로 접고, 펼치면 호출별 줄과 추론 줄.
+ * 추론 보기에서는 접힌 묶음 아래 안쪽 마지막 추론의 요약을 보인다(펼치면 안쪽 추론이 열려 있으므로 감춘다). */
+function ActivityGroup({item, rules}: {item: Extract<TranscriptItem, {kind: 'activity'}>; rules: TranscriptViewRules}) {
   const dot = ACTIVITY_DOT[item.status];
-  return (
+  const [isOpen, setIsOpen] = useState(rules.activityOpen);
+  const summary = rules.showThinkingSummary ? activityThinkingSummary(item.entries) : null;
+  const group = (
     <Collapsible
-      defaultIsOpen={false}
+      defaultIsOpen={rules.activityOpen}
+      onOpenChange={setIsOpen}
       chevronPosition="start"
       trigger={
         <HStack gap={2} vAlign="center">
@@ -142,11 +200,11 @@ function ActivityGroup({item}: {item: Extract<TranscriptItem, {kind: 'activity'}
       <VStack gap={1}>
         {item.entries.map(e =>
           e.kind === 'tool_use' ? (
-            <ToolCall key={e.key} use={e.use} result={e.result} />
+            <ToolCall key={e.key} use={e.use} result={e.result} open={rules.toolOpen} />
           ) : (
             <Collapsible
               key={e.key}
-              defaultIsOpen={false}
+              defaultIsOpen={rules.thinkingOpen}
               chevronPosition="start"
               trigger={
                 <Text type="supporting" color="secondary" maxLines={1}>
@@ -159,6 +217,18 @@ function ActivityGroup({item}: {item: Extract<TranscriptItem, {kind: 'activity'}
         )}
       </VStack>
     </Collapsible>
+  );
+  if (!summary) return group;
+  // 감싸는 짜임은 열고 닫아도 그대로 둔다(바뀌면 Collapsible이 새로 그려져 다시 닫힌다).
+  return (
+    <VStack gap={1}>
+      {group}
+      {!isOpen && (
+        <Text type="supporting" color="secondary" maxLines={3}>
+          {summary}
+        </Text>
+      )}
+    </VStack>
   );
 }
 
@@ -289,6 +359,9 @@ export const TODO: Record<string, string> = {pending: '남음', doing: '하는 �
 export type LiveTool = {id: string; summary: string};
 
 export function Transcript({detail, live, liveTool}: {detail: Row; live: string; liveTool?: LiveTool | null}) {
+  // 보기 방식을 바꾸면 key가 바뀌어 접기들이 새 기본 상태로 다시 그려진다(그 뒤엔 하나씩 열고 닫을 수 있다).
+  const view = useTranscriptView();
+  const rules = transcriptViewRules(view);
   const results = useMemo(() => {
     const map = new Map<string, Row>();
     for (const m of detail.messages as Row[]) for (const b of m.content as Row[]) if (b.type === 'tool_result') map.set(b.tool_use_id, b);
@@ -429,11 +502,11 @@ export function Transcript({detail, live, liveTool}: {detail: Row; live: string;
             {item.message.meta?.stop === 'refusal' && <Badge variant="warning" label="모델이 요청을 거절함" />}
           </VStack>
         ) : item.kind === 'tool' ? (
-          <ToolCall key={item.key} use={item.use} result={item.result} />
+          <ToolCall key={`${view}:${item.key}`} use={item.use} result={item.result} open={rules.toolOpen} />
         ) : item.kind === 'thinking' ? (
-          <ThinkingGroup key={item.key} blocks={item.blocks} />
+          <ThinkingGroup key={`${view}:${item.key}`} blocks={item.blocks} open={rules.thinkingOpen} />
         ) : (
-          <ActivityGroup key={item.key} item={item} />
+          <ActivityGroup key={`${view}:${item.key}`} item={item} rules={rules} />
         ),
       )}
       {showLiveTool && liveTool && (
@@ -953,6 +1026,7 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
               </HStack>
               <IconButton label="대화 내보내기" tooltip="대화 전체나 고른 범위를 .md · .html 파일로" variant="ghost" icon={<Icon icon={ArrowDownTrayIcon} size="sm" />} onClick={() => setExporting(true)} />
               <IconButton label="보드에 올리기" tooltip="다른 대화와 나란히 보기 (목록의 대화를 이 화면 가운데로 끌어다 놓아도 됩니다)" variant="ghost" icon={<Icon icon={Squares2X2Icon} size="sm" />} onClick={() => go(`board/${addToBoard(id)}`)} />
+              <TranscriptViewMenu />
               {exporting && <ExportDialog detail={d} isOpen onClose={() => setExporting(false)} />}
             </HStack>
             {'account' in d && <AccountLine account={d.account as SessionAccount | null} />}
