@@ -688,7 +688,7 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
   if (!sub || sub === 'list') {
     const rows = tk.listTasks(db, { project: str(a, 'project'), status: str(a, 'status'), open: !a.flags.all && !str(a, 'status'), limit: num(a, 'limit') });
     return out(a, rows, () => {
-      table(['ID', '상태', '프로젝트', '작업자', '제목', '순서', '사유', '갱신'], rows.map((t) => [t.id, statusText(t), t.project_name, t.profile_name, clip(t.title, 34), clip(orderCell(t), 48), clip(t.status === 'planned' ? plannedReason(t) : t.status === 'running' && t.run_activity ? `지금: ${t.run_activity} (${t.run_steps ?? 0}번째 도구 · ${ago(t.run_activity_at ?? t.updated_at)})` : t.status_reason, 60), fmtTime(t.updated_at).slice(5, 16)]));
+      table(['ID', '상태', '프로젝트', '작업자', '제목', '순서', '사유', '갱신'], rows.map((t) => [t.id, statusText(t), t.project_name, t.profile_name, clip(t.title, 34), clip(orderCell(t), 40), clip(t.status === 'planned' ? plannedReason(t) : t.status === 'running' && t.run_activity ? `지금: ${t.run_activity} (${t.run_steps ?? 0}번째 도구 · ${ago(t.run_activity_at ?? t.updated_at)})` : t.status_reason, 60), fmtTime(t.updated_at).slice(5, 16)]));
       if (!a.flags.all && !str(a, 'status')) console.log(dim('끝난 작업까지 보려면 --all'));
     });
   }
