@@ -144,3 +144,23 @@ test('계정별 작업 실행 사용량 창 칸: 7일 창 관측만 있어도 �
   assert.equal(runWindowKind({ limits: null, window_pct: null }), 'hint');
   assert.equal(hasCliLimits({ five_hour: null, seven_day: null, groups: [] }), false);
 });
+
+test('AI 계정 화면 agy 한도 새로고침: 단추 노출 · 단추 글 · 관측 전 글', async () => {
+  const { canRefreshLimits, refreshButtonLabel, notObservedLimitsText } = await import('../web/src/chatSettings.ts');
+  assert.equal(canRefreshLimits('agy'), true);
+  for (const r of ['claude', 'codex', 'native', 'shell', 'fake', null]) assert.equal(canRefreshLimits(r), false);
+  assert.equal(refreshButtonLabel(false), '한도 새로고침');
+  assert.equal(refreshButtonLabel(true), '읽는 중…');
+  assert.equal(notObservedLimitsText('agy'), '한도 관측 전');
+  assert.equal(notObservedLimitsText('claude'), '한도 관측 전(실행 뒤에만 읽힘)');
+  assert.equal(notObservedLimitsText('codex'), '한도 관측 전(실행 뒤에만 읽힘)');
+});
+
+test('AI 계정 화면 agy 한도 새로고침: 결과 배너(성공 · 쿨다운 · 실패 · 예외)', async () => {
+  const { refreshBannerView } = await import('../web/src/chatSettings.ts');
+  assert.deepEqual(refreshBannerView({ status: 'ok', message: 'agy 한도를 새로고침했습니다(google).' }), { status: 'success', title: 'agy 한도를 새로고침했습니다(google).' });
+  assert.deepEqual(refreshBannerView({ status: 'cooldown', retry_after_sec: 42, message: '방금 한도를 읽었습니다. 42초 뒤에 다시 시도하세요.' }), { status: 'warning', title: '방금 한도를 읽었습니다. 42초 뒤에 다시 시도하세요.' });
+  assert.deepEqual(refreshBannerView({ status: 'cooldown', retry_after_sec: 15 }), { status: 'warning', title: '방금 한도를 읽었습니다. 15초 뒤에 다시 시도하세요.' });
+  assert.deepEqual(refreshBannerView({ status: 'error', message: 'agy 한도 조회가 실패했습니다(종료 코드 1). 터미널에서 agy 로그인 상태를 확인하세요.' }), { status: 'error', title: '한도를 읽지 못했습니다', description: 'agy 한도 조회가 실패했습니다(종료 코드 1). 터미널에서 agy 로그인 상태를 확인하세요.' });
+  assert.deepEqual(refreshBannerView(new Error('네트워크 오류')), { status: 'error', title: '한도를 읽지 못했습니다', description: '네트워크 오류' });
+});

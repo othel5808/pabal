@@ -470,3 +470,24 @@ export function runWindowKind(a: {limits?: Parameters<typeof hasCliLimits>[0]; w
   if (a.window_cost_unknown_runs) return 'cost_unknown';
   return 'hint';
 }
+
+/** AI 계정 화면의 "한도 새로고침" 단추는 agy 계정에만 둔다(Claude · Codex는 실행 뒤에만 읽힘). */
+export const canRefreshLimits = (runner: string | null | undefined): boolean => runner === 'agy';
+
+/** "한도 새로고침" 단추 글: 읽는 중이면 바뀐다. */
+export const refreshButtonLabel = (busy: boolean): string => (busy ? '읽는 중…' : '한도 새로고침');
+
+/** 한도를 아직 관측하지 못한 CLI 계정의 글: agy는 단추로 읽을 수 있고, 그 밖은 실행 뒤에만 읽힌다. */
+export const notObservedLimitsText = (runner: string | null | undefined): string => (runner === 'agy' ? '한도 관측 전' : '한도 관측 전(실행 뒤에만 읽힘)');
+
+export interface RefreshBanner { status: 'success' | 'warning' | 'error'; title: string; description?: string }
+
+/** POST /api/accounts/:id/refresh-limits 결과(또는 요청 예외)를 화면 배너로. */
+export function refreshBannerView(res: {status?: string; message?: string; retry_after_sec?: number} | Error | null | undefined): RefreshBanner {
+  if (res instanceof Error) return {status: 'error', title: '한도를 읽지 못했습니다', description: res.message || '요청에 실패했습니다.'};
+  if (res?.status === 'ok') return {status: 'success', title: res.message || 'agy 한도를 새로고침했습니다.'};
+  if (res?.status === 'cooldown') {
+    return {status: 'warning', title: res.message || (res.retry_after_sec ? `방금 한도를 읽었습니다. ${res.retry_after_sec}초 뒤에 다시 시도하세요.` : '방금 한도를 읽었습니다. 잠시 뒤에 다시 시도하세요.')};
+  }
+  return {status: 'error', title: '한도를 읽지 못했습니다', description: res?.message || 'agy 한도 조회에 실패했습니다.'};
+}

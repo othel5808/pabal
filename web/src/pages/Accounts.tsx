@@ -1,5 +1,5 @@
 // 계정: 사용자가 직접 추가한 것만 쓰인다. 이름은 언제든 바꿀 수 있고, 삭제는 실제 삭제다.
-import {useState, type ReactNode} from 'react';
+import {useEffect, useState, type ReactNode} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
@@ -11,7 +11,7 @@ import {Table, pixel, type TableColumn} from '@astryxdesign/core/Table';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, useData, type Row} from '../api';
-import {hasCliLimits, runWindowKind} from '../chatSettings';
+import {canRefreshLimits, hasCliLimits, notObservedLimitsText, refreshBannerView, refreshButtonLabel, runWindowKind, type RefreshBanner} from '../chatSettings';
 import {ACCOUNT_STATE, Block, COST_NOTE, FormDialog, Mono, Page, RUNNERS, fmtClock, fmtHM, fmtTokens, Pick, narrowColumns, useNarrow} from '../ui';
 
 const PURPOSE: Record<string, string> = {main: '대화', compact: '요약', reflect: '회고', search: '검색'};
@@ -148,9 +148,14 @@ function CliLimitsView({limits}: {limits: Row}) {
 }
 
 /** 계정별 작업 실행 사용량(실행 기록 기준): 실행 수 · 환산 비용 · 토큰 넷 · 가장 많이 쓴 실행 3건, 창 크기를 적었으면 퍼센트. (시스템 화면에서 옮겨 옴) */
-function AccountRunUsage({isNarrow}: {isNarrow: boolean}) {
+function AccountRunUsage({isNarrow, refreshSeq = 0}: {isNarrow: boolean; refreshSeq?: number}) {
   const [since, setSince] = useState<string | null>('5h');
   const data = useData<Row>(`/api/accounts/run-usage?since=${since ?? '5h'}`);
+  // 위 표에서 한도를 새로고침하면(성공) SSE가 잠시 끊겨 있어도 바로 다시 읽는다.
+  useEffect(() => {
+    if (refreshSeq > 0) data.reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshSeq]);
   const nameCell = (a: Row) => (
     <VStack gap={0.5}>
       <Text weight="semibold">{a.name}</Text>
@@ -232,6 +237,27 @@ export function AccountsPage() {
   const [notice, setNotice] = useState<{account: Row; warnings: string[]} | null>(null);
   const usage = useData<Row[]>('/api/accounts/usage');
   const isNarrow = useNarrow();
+  // agy 한도 새로고침: 사용자가 단추를 누를 때만 부른다(자동 · 주기 조회 없음).
+  const [refreshingId, setRefreshingId] = useState<string | null>(null);
+  const [refreshNote, setRefreshNote] = useState<RefreshBanner | null>(null);
+  const [refreshSeq, setRefreshSeq] = useState(0);
+  const refreshLimits = async (u: Row) => {
+    if (refreshingId) return;
+    setRefreshingId(u.id);
+    setRefreshNote(null);
+    try {
+      const res = await api<Row>('POST', `/api/accounts/${encodeURIComponent(u.id)}/refresh-limits`, {});
+      setRefreshNote(refreshBannerView(res));
+      if (res?.status === 'ok') {
+        usage.reload();
+        setRefreshSeq(n => n + 1);
+      }
+    } catch (e) {
+      setRefreshNote(refreshBannerView(e instanceof Error ? e : new Error(String(e))));
+    } finally {
+      setRefreshingId(null);
+    }
+  };
   const tok = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
   const period = (u: Row, p: Row, runs?: Row) =>
     u.runner === 'native'
@@ -263,10 +289,23 @@ export function AccountsPage() {
         <Text>{[u.limits.requests_remaining != null ? `요청 ${u.limits.requests_remaining}/${u.limits.requests_limit ?? '?'}` : '', u.limits.tokens_remaining != null ? `토큰 ${tok(u.limits.tokens_remaining)}/${u.limits.tokens_limit != null ? tok(u.limits.tokens_limit) : '?'}` : ''].filter(Boolean).join(' · ')}</Text>
         <Text type="supporting" color="secondary">{`${u.limits.tokens_reset ? `리셋까지 ${u.limits.tokens_reset} · ` : ''}${fmtClock(u.limits.measured_at)} 기준`}</Text>
       </VStack>
-    ) : hasCliLimits(u.cli_limits) ? (
-      <CliLimitsView limits={u.cli_limits} />
     ) : u.cli_limits != null ? (
-      <Text color="secondary">한도 관측 전(응답이 오면 보임)</Text>
+      <VStack gap={1}>
+        {hasCliLimits(u.cli_limits) ? <CliLimitsView limits={u.cli_limits} /> : <Text color="secondary">{notObservedLimitsText(u.runner)}</Text>}
+        {canRefreshLimits(u.runner) && (
+          <HStack gap={2} vAlign="center" wrap="wrap">
+            <Button
+              size="sm"
+              variant="secondary"
+              label={refreshButtonLabel(refreshingId === u.id)}
+              isLoading={refreshingId === u.id}
+              isDisabled={refreshingId !== null && refreshingId !== u.id}
+              tooltip="agy -p /usage로 지금 한도를 읽어 옵니다(모델 호출 없음 · 60초 간격)"
+              onClick={() => refreshLimits(u)}
+            />
+          </HStack>
+        )}
+      </VStack>
     ) : u.runner === 'native' ? (
       <Text color="secondary">알려 주지 않음</Text>
     ) : <Text color="secondary">CLI가 남은 양을 알려 주지 않음 — 쓴 양만 앎</Text>;
@@ -373,7 +412,8 @@ export function AccountsPage() {
         verticalAlign="top"
         emptyState={<EmptyState title="계정이 없습니다" description="작업자가 쓸 로그인을 추가하세요. fake 실행기는 계정 없이도 됩니다." actions={<Button label="계정 추가" variant="primary" onClick={() => setEdit('new')} />} />}
       />
-      <Block title="사용량" hint="모든 모델 호출(대화·요약·회고·검색·위임·검토)을 계정별로 셉니다. 토큰은 입력·출력·캐시를 합친 값이고, 비용은 계정에 적은 단가로 셈한 추정입니다.">
+      <Block title="사용량" hint="모든 모델 호출(대화·요약·회고·검색·위임·검토)을 계정별로 셉니다. 토큰은 입력·출력·캐시를 합친 값이고, 비용은 계정에 적은 단가로 셈한 추정입니다. agy 계정은 “한도 새로고침”으로 실행 없이 지금 값을 읽을 수 있습니다(모델 호출 없음 · 60초 간격).">
+        {refreshNote && <Banner status={refreshNote.status} title={refreshNote.title} description={refreshNote.description} isDismissable onDismiss={() => setRefreshNote(null)} collapsible={false} />}
         <Table data={usage.data ?? []} columns={narrowColumns(usageColumns, isNarrow, {
             name: {header: '계정 · 사용량', renderCell: u => (
               <VStack gap={2}>
@@ -388,7 +428,7 @@ export function AccountsPage() {
           })}
           idKey="id" verticalAlign="top" emptyState={<EmptyState title="아직 사용 기록이 없습니다" isCompact />} />
       </Block>
-      <AccountRunUsage isNarrow={isNarrow} />
+      <AccountRunUsage isNarrow={isNarrow} refreshSeq={refreshSeq} />
       {edit && (
         <AccountDialog
           key={edit === 'new' ? 'new' : edit.id}
