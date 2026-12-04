@@ -170,6 +170,8 @@ function table(headers: string[], rows: string[][]): void {
 
 /** 예정 작업의 상태 글: 대기 중 확인 요청이 있으면 "결정 필요", 없으면 "예정"(단계는 붙이지 않는다). */
 const plannedText = (t: Row) => (Number(t.pending_inbox) > 0 ? '결정 필요' : STATUS_KO.planned!);
+/** 예정 작업의 사유가 상태 글("결정 필요" 등)로 시작하는가 — 그러면 상태 글을 한 번만 찍는다. */
+const plannedReasonHasLabel = (t: Row): boolean => t.status === 'planned' && typeof t.status_reason === 'string' && t.status_reason.startsWith(plannedText(t));
 const statusText = (t: Row) => {
   if (t.status === 'planned') return c(Number(t.pending_inbox) > 0 ? '35' : STATUS_COLOR.planned!, plannedText(t));
   return c(STATUS_COLOR[t.status] ?? '0', t.status === 'done' || t.status === 'cancelled' ? STATUS_KO[t.status]! : `${STATUS_KO[t.status]}·${STAGE_KO[t.stage]}`);
@@ -543,7 +545,8 @@ function projectCmd(db: Db, a: Args): void {
 
 function showTask(d: Row): void {
   console.log(`${bold(d.title)}  ${dim(d.id)}`);
-  console.log(`상태: ${statusText(d)}  ${dim(`(${d.status_reason})`)}`);
+  if (plannedReasonHasLabel(d)) console.log(`상태: ${statusText(d)}${d.status_reason.slice(plannedText(d).length)}`);
+  else console.log(`상태: ${statusText(d)}  ${dim(`(${d.status_reason})`)}`);
   if (d.status === 'planned') console.log(`만든 이: ${plannedBy(d)}   ${dim(`대기열로 넘기기: iris task ready ${d.id} --body <글>|@파일 (또는 --brief <파일>)`)}`);
   const liveRun = d.runs.filter((r: Row) => r.status === 'running').at(-1);
   if (liveRun) console.log(`${c('34', '지금:')} ${liveRun.activity ?? '(아직 출력 없음)'}  ${dim(`도구 호출 ${liveRun.steps ?? 0}번 · 마지막 활동 ${ago(liveRun.activity_at ?? liveRun.started_at)} · 따라 보기: iris task logs ${d.id} -f`)}`);
@@ -973,7 +976,7 @@ function taskNowLine(t: Row): string {
   if (t.status === 'planned') {
     const label = plannedText(t);
     const reason = t.status_reason ? clip(t.status_reason, 80) : '';
-    return `${t.title} (${t.id}) — ${reason.startsWith(label) ? reason : `${label}${reason ? ` · ${reason}` : ''}`}`;
+    return `${t.title} (${t.id}) — ${plannedReasonHasLabel(t) ? reason : `${label}${reason ? ` · ${reason}` : ''}`}`;
   }
   return `${t.title} (${t.id}) — ${STATUS_KO[t.status] ?? t.status}${t.status === 'done' || t.status === 'cancelled' ? '' : ` · ${STAGE_KO[t.stage] ?? t.stage} 단계`}${t.status_reason ? ` · ${clip(t.status_reason, 80)}` : ''}`;
 }

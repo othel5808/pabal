@@ -149,3 +149,20 @@ test('commentBlockView: 예정 · 끝난 작업 · 그 밖의 추가 지시 칸'
     assert.deepEqual(commentBlockView({ status }), { show: true, canAdd: false, hint: '끝난 작업에는 지시를 더할 수 없습니다. 새 작업을 만드세요.' }, status);
   }
 });
+
+test('API: 예정 작업에는 추가 지시를 받지 않고(409), 대기열 작업은 받는다', async () => {
+  const s = await withApp();
+  try {
+    const p = await s.call('POST', '/api/tasks', { project: 'demo', title: '예정 지시', planned: true });
+    const pid = p.json.task.id;
+    const r = await s.call('POST', `/api/tasks/${pid}/comments`, { body: 'x' });
+    assert.equal(r.status, 409);
+    assert.equal(s.w.db.all('SELECT * FROM comments WHERE task_id = ?', pid).length, 0);
+    const q = await s.call('POST', '/api/tasks', { project: 'demo', title: '대기 지시', body: 'b' });
+    const r2 = await s.call('POST', `/api/tasks/${q.json.task.id}/comments`, { body: 'x' });
+    assert.equal(r2.status, 200);
+    assert.equal(s.w.db.all('SELECT * FROM comments WHERE task_id = ?', q.json.task.id).length, 1);
+  } finally {
+    await s.close();
+  }
+});

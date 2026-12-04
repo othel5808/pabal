@@ -466,6 +466,7 @@ export function addComment(db: Db, taskId: string, body: string, actor: string):
   const t = getTask(db, taskId);
   if (!body?.trim()) throw new IrisError('bad_comment', '코멘트가 비어 있습니다.');
   if (t.status === 'done' || t.status === 'cancelled') throw new IrisError('task_closed', '끝난 작업에는 지시를 더할 수 없습니다. 새 작업을 만드세요.', 409);
+  if (t.status === 'planned') throw new IrisError('bad_state', `예정 작업에는 추가 지시를 남기지 않습니다. 메모를 고치려면 iris task edit ${t.id} --note <글>, 지시서를 붙여 대기열로 넘기려면 iris task ready ${t.id} --body <글>|@파일 (또는 --brief <파일>).`, 409);
   const id = newId('c');
   db.run('INSERT INTO comments (id, task_id, author, body, created_at) VALUES (?,?,?,?,?)', id, taskId, actor, body.trim(), now());
   emit(db, { type: 'task.comment', actor, task_id: taskId, project_id: t.project_id, message: `코멘트: ${body.trim().slice(0, 80)}`, data: {} });

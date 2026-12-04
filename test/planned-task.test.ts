@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { world, type World } from './helpers.ts';
 import { AGENT_ENV_MARKERS } from '../src/core/decisions.ts';
-import { createTask, getTask, taskDetail, listInbox, resolveInbox, cancelTask, retryTask, editPlannedTask, readyTask, summary, askUser } from '../src/core/tasks.ts';
+import { createTask, getTask, taskDetail, listInbox, resolveInbox, cancelTask, retryTask, editPlannedTask, readyTask, summary, askUser, addComment } from '../src/core/tasks.ts';
 import { setTaskAfter, orderState } from '../src/core/order.ts';
 import { updateProject } from '../src/core/config.ts';
 import type { Row } from '../src/core/db.ts';
@@ -579,6 +579,67 @@ test('CLI help: task after 줄이 있다', () => {
   try {
     const out = ok(cli(w, ['help']));
     assert.ok(out.split('\n').includes('  iris task after <id> <앞 작업>[,<앞 작업>…] | after <id> --clear     아직 시작하지 않은 작업의 앞 작업 바꾸기(<id>+는 그 작업이 이어 올린 것까지)'), out);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('CLI task show: 결정을 기다리는 예정 작업의 상태 줄은 "결정 필요"를 한 번만', () => {
+  const w = world();
+  try {
+    ok(cli(w, ['task', 'add', '--project', 'demo', '겹침 보기', '--planned', '--needs-decision', '어느 쪽?']));
+    const d = taskByTitle(w, '겹침 보기');
+    const shown = ok(cli(w, ['task', 'show', d.id]));
+    assert.ok(shown.split('\n').includes('상태: 결정 필요: 어느 쪽?'), shown);
+    assert.ok(!shown.includes('(결정 필요:'), shown);
+    ok(cli(w, ['task', 'add', '--project', 'demo', '물음 없음', '--planned']));
+    const p = taskByTitle(w, '물음 없음');
+    const shown2 = ok(cli(w, ['task', 'show', p.id]));
+    assert.ok(shown2.split('\n').includes('상태: 예정  (사용자(CLI)가 올림)'), shown2);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('CLI task say: 예정 작업은 거절하고(지시 0개), 대기열 작업은 지금처럼 받는다', () => {
+  const w = world();
+  try {
+    const p = createTask(w.db, { project: 'demo', title: '예정 지시', planned: true }, 'user:test').task;
+    const r = cli(w, ['task', 'say', p.id, '하나']);
+    assert.notEqual(r.status, 0);
+    assert.ok(r.stderr.includes(`예정 작업에는 추가 지시를 남기지 않습니다. 메모를 고치려면 iris task edit ${p.id} --note <글>, 지시서를 붙여 대기열로 넘기려면 iris task ready ${p.id} --body <글>|@파일 (또는 --brief <파일>).`), r.stderr);
+    assert.ok(!r.stdout.includes('지시를 남겼습니다'), r.stdout);
+    assert.equal(w.db.all('SELECT * FROM comments WHERE task_id = ?', p.id).length, 0);
+    const q = createTask(w.db, { project: 'demo', title: '대기 지시', body: 'b' }, 'user:test').task;
+    const out = ok(cli(w, ['task', 'say', q.id, '하나']));
+    assert.ok(out.includes('지시를 남겼습니다. 다음 작업 실행 때 작업자에게 전달됩니다.'), out);
+    assert.equal(w.db.all('SELECT * FROM comments WHERE task_id = ?', q.id).length, 1);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('addComment: 예정 작업은 bad_state · 409', () => {
+  const w = world();
+  try {
+    const p = createTask(w.db, { project: 'demo', title: '예정 코어', planned: true }, 'user:test').task;
+    assert.deepEqual(code(() => addComment(w.db, p.id, 'x', 'user:test')), { code: 'bad_state', status: 409 });
+    assert.equal(w.db.all('SELECT * FROM comments WHERE task_id = ?', p.id).length, 0);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('예정 작업에 이미 남아 있던 지시는 ready 뒤 첫 작업 실행에 전달된다', async () => {
+  const w = world({ verify: ['true'] });
+  try {
+    const p = createTask(w.db, { project: 'demo', title: '남은 지시', planned: true }, 'user:test').task;
+    w.db.run('INSERT INTO comments (id, task_id, author, body, created_at) VALUES (?,?,?,?,?)', 'c_old', p.id, 'user:cli', '예전 지시', Date.now());
+    readyTask(w.db, p.id, { body: fk({ work: [{ write: { 'a.txt': '1' } }] }) }, 'user:test');
+    assert.deepEqual(taskDetail(w.db, p.id).next_run.comments.map((c: Row) => c.body), ['예전 지시']);
+    await w.engine.drain();
+    assert.equal(getTask(w.db, p.id).status, 'done');
+    assert.ok(w.db.get('SELECT consumed_at FROM comments WHERE id = ?', 'c_old')!.consumed_at);
   } finally {
     w.cleanup();
   }
