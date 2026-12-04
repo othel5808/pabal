@@ -223,6 +223,44 @@ export function accountCliLimits(db: Db, accountId: string, nowMs = now()): { fi
   return out;
 }
 
+const STATE_WEIGHT: Record<string, number> = { auth_blocked: 3, limited: 2, probe: 1 };
+
+/**
+ * 대화 상세에 싣는 "이 대화의 계정"과 그 계정의 상태 · 한도. 이미 있는 기록만 읽는다(새로 재지 않는다 · 한도 판단에 쓰지 않는다).
+ * 계정: 이 대화의 model_calls 가운데 계정이 적힌 마지막 호출의 계정(source 'last_call'), 없으면 프로필의 기본 계정(source 'profile'). 둘 다 없거나 지워졌으면 null.
+ * 상태: model IN ('*', 대화의 모델) 가운데 가장 무거운 것의 이름과 해제 시각만 — 사유 · 증거 글은 싣지 않는다.
+ * 한도 kind: observed(Claude CLI 창 관측, 초기화 전) · not_observed(claude인데 초기화 전 관측 없음) · provider(native 공급자 머리글) · unknown(남은 양을 알려 주지 않는 계정).
+ * 계정의 identity · config_dir · key_env · base_url 등은 싣지 않는다 — 이름으로만.
+ */
+export function sessionAccount(db: Db, sessionId: string, nowMs = now()): Row | null {
+  const s = db.get('SELECT profile_id, model FROM sessions WHERE id = ?', sessionId);
+  if (!s) return null;
+  const call = db.get('SELECT account_id, created_at FROM model_calls WHERE session_id = ? AND account_id IS NOT NULL ORDER BY id DESC LIMIT 1', sessionId);
+  const accountId: string | null = call?.account_id ?? db.get('SELECT account_id FROM profiles WHERE id = ?', s.profile_id)?.account_id ?? null;
+  if (!accountId) return null;
+  const a = db.get('SELECT id, name, runner FROM accounts WHERE id = ?', accountId);
+  if (!a) return null;
+  const st = db.all("SELECT status, release_at FROM account_states WHERE account_id = ? AND model IN ('*', ?)", a.id, s.model ?? '*').sort((x, y) => (STATE_WEIGHT[y.status] ?? 0) - (STATE_WEIGHT[x.status] ?? 0))[0];
+  let limits: Row = { kind: 'unknown' };
+  if (a.runner === 'claude') {
+    const cli = accountCliLimits(db, a.id, nowMs);
+    limits = cli.five_hour || cli.seven_day ? { kind: 'observed', ...cli } : { kind: 'not_observed' };
+  } else if (a.runner === 'native') {
+    const lim = db.get('SELECT data, measured_at FROM account_limits WHERE account_id = ? ORDER BY measured_at DESC LIMIT 1', a.id);
+    if (lim) {
+      const d = parseJson<Row>(lim.data, {});
+      const n = (v: unknown) => (typeof v === 'number' ? v : null);
+      limits = { kind: 'provider', requests_remaining: n(d.requests_remaining), requests_limit: n(d.requests_limit), tokens_remaining: n(d.tokens_remaining), tokens_limit: n(d.tokens_limit), measured_at: lim.measured_at };
+    }
+  }
+  return {
+    id: a.id, name: a.name, runner: a.runner,
+    source: call ? 'last_call' : 'profile', last_call_at: call?.created_at ?? null,
+    state: st ? { status: st.status, release_at: st.release_at ?? null } : null,
+    limits,
+  };
+}
+
 type Tokens = { input: number; cache_write: number; cache_read: number; output: number };
 
 /**

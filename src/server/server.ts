@@ -38,7 +38,7 @@ import { NO_PROFILE_MESSAGE, changeSessionSettings, checkModelName, continueSess
 import { sessionBus } from '../agent/runner.ts';
 import { listSkills, readSkill } from '../agent/skills.ts';
 import { FEATURE_OF } from '../agent/toolset.ts';
-import { accountUsage, parseSince, runUsageByAccount, skillUsage, usageReport } from '../core/usage.ts';
+import { accountUsage, parseSince, runUsageByAccount, sessionAccount, skillUsage, usageReport } from '../core/usage.ts';
 import { lessonHistory } from '../core/learning.ts';
 import { auditSkills, inspectSkill, installSkill, readLock, removeSkill, searchHub, updateSkills } from '../skills/hub.ts';
 import { getDiscordConfig, setDiscordConfig } from '../gateway/discord.ts';
@@ -255,7 +255,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     // 화면이 다시 읽을 때도 턴 경계다: 도는 동안 걸어 둔 승인 방식이 남아 있으면 옮긴다.
     applyNextMode(db, params[0]!);
     const d = ss.sessionDetail(db, params[0]!);
-    return { ...d, next_mode: d.state?.next_mode ?? null, handoffs: sessionHandoffs(db, params[0]!), settings: settingsState(db, params[0]!) };
+    return { ...d, next_mode: d.state?.next_mode ?? null, handoffs: sessionHandoffs(db, params[0]!), settings: settingsState(db, params[0]!), account: sessionAccount(db, params[0]!) };
   });
   route('POST', '/api/sessions/:id/messages', ({ params, body }) => {
     const s = ss.getSession(db, params[0]!);
