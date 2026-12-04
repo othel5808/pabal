@@ -722,6 +722,8 @@ export class Engine {
       setTaskFields(this.db, t.id, { flags: JSON.stringify(t.flags) });
     }
     let carried = false;
+    // 나누기가 건 작업의 변경이 이 작업의 지시서(.md)뿐이면 검증 명령은 결과를 바꿀 수 없다 — 건너뛴다(보호 경로 확인 뒤에 정한다).
+    let briefsOnly: string[] | null = null;
     if (isGit) {
       g.commitAll(cwd, `iris: ${t.title} (${t.id})`);
       baseTip = g.revParse(project.path, `refs/heads/${project.base_branch}`)!;
@@ -773,6 +775,13 @@ export class Engine {
         });
         return;
       }
+      if (t.then_briefs?.auto && splitOutcome(t.id, files) === 'split') briefsOnly = files;
+    }
+
+    const verify = project.verify as string[];
+    if (briefsOnly) {
+      addEvidence(this.db, { task_id: t.id, project_id: project.id, kind: 'note', command: '(검증 건너뜀 — 나누기 지시서만 바뀜)', cwd, revision: head, passed: true, note: `바뀐 파일이 모두 이 작업의 지시서(docs/tasks/split/${t.id}-*.md)라 검증 명령 ${verify.length}개를 돌리지 않음: ${briefsOnly.join(', ')}` });
+      emit(this.db, { type: 'verify.skipped', actor: 'engine', task_id: t.id, project_id: project.id, message: `검증 건너뜀: 나누기 지시서 ${briefsOnly.length}개만 바뀜`, data: { reason: 'split_briefs', files: briefsOnly, commands: verify, revision: head } });
     }
 
     const env = workerEnv(this.home, isGit ? project.path : null);
@@ -780,7 +789,7 @@ export class Engine {
     let n = this.db.get<{ n: number }>('SELECT count(*) AS n FROM evidence WHERE task_id = ?', t.id)!.n;
     // 흔들린 검증을 다시 돌리는 것은 작업당 · 커밋당 한 번이다(통과할 때까지 되풀이하지 않는다).
     const retryKey = head ?? '-';
-    for (const cmd of project.verify as string[]) {
+    for (const cmd of briefsOnly ? [] : verify) {
       const run = async (note?: (r: ShResult, passed: boolean) => string | null) => {
         const outPath = join(dir, `${++n}.log`);
         // 검증 명령은 runs에 적히지 않는다. 명령을 돌릴 때마다 새 표식을 쓴다.
@@ -851,7 +860,7 @@ export class Engine {
       this.failAttempt(t, project, `검증 실패: ${cmd}`, `시스템이 돌린 검증 명령이 실패했습니다.\n명령: ${cmd}\n종료 코드: ${r.code}${r.timedOut ? ' (제한 시간 초과)' : ''}\n출력(끝부분):\n${tail(r.output, 4000)}`);
       return;
     }
-    if (!(project.verify as string[]).length) {
+    if (!briefsOnly && !verify.length) {
       addEvidence(this.db, { task_id: t.id, project_id: project.id, kind: 'note', command: '(검증 명령 없음)', cwd, revision: head, passed: true, note: '프로젝트에 검증 명령이 없어 실행 증거 없이 넘어갑니다. 프로젝트 설정에서 검증 명령을 지정하세요.' });
     }
     if (carried) {
@@ -861,7 +870,7 @@ export class Engine {
       return;
     }
     const review = project.reviewer_profile_id && !t.flags.review_overridden;
-    this.to(t, 'queued', review ? 'review' : 'merge', `검증 통과 (${(project.verify as string[]).length}개 명령) → ${review ? '독립 리뷰' : '반영'}`);
+    this.to(t, 'queued', review ? 'review' : 'merge', `${briefsOnly ? '검증 건너뜀(나누기 지시서만 바뀜)' : `검증 통과 (${verify.length}개 명령)`} → ${review ? '독립 리뷰' : '반영'}`);
   }
 
   /** 프로젝트·커밋·명령별 기준 결과. 한 번 돌린 결과를 다시 쓴다. */

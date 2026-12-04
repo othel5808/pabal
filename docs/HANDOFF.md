@@ -440,7 +440,7 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 | `inbox.stale` | 작업에 묶인 결정이 설정 `stale_inbox_min`분 넘게 서 있음(처음 한 번, 그 뒤 한 시간에 한 번까지). OS 알림 · Discord가 이것을 본다 | `src/core/supervise.ts` `checkStaleInbox`, `src/core/osnotify.ts`, `src/gateway/discord.ts` |
 | `inbox.advice` · `supervise.applied` · `supervise.reverted` | 감독 의견을 붙임 / 감독이 스스로 돌려보냄 / 감독이 작업 폴더를 바꿔 감독 전 상태로 되돌림 | `supervise.ts` `saveAdvice` · `applySupervisorAdvice`, `engine.ts` |
 | `inbox.dismissed` | "방금 처리한 것"에서 치움 | `src/core/tasks.ts` `dismissInbox` |
-| `verify.waiting` · `verify.retry` · `verify.flaky` | 같은 저장소의 다른 검증을 기다림 / 흔들림 의심으로 그 명령만 한 번 다시 돌림 / 흔들린 시험으로 기록 | `engine.ts`, `src/core/flaky.ts` `recordFlaky` |
+| `verify.waiting` · `verify.retry` · `verify.flaky` · `verify.skipped` | 같은 저장소의 다른 검증을 기다림 / 흔들림 의심으로 그 명령만 한 번 다시 돌림 / 흔들린 시험으로 기록 / 나누기 지시서만 바뀐 커밋이라 검증 명령을 건너뜀(`reason: split_briefs`, 증거 `note`도 남김) | `engine.ts` `stageVerify`, `src/core/flaky.ts` `recordFlaky` |
 | `review.rebased` | 검토 전에 기준 브랜치가 앞으로 가 리뷰어를 띄우지 않고 검증으로 되돌림 | `engine.ts` |
 | `task.after` · `task.brief` · `task.chain_spawned` · `task.chain_empty` · `task.chain_state` · `task.split` | 앞 작업 바꿈 / 본문을 파일에서 읽음 / 지시문을 작업으로 이어 올림 / 이어 올릴 지시문이 없음 / 이어 올리기 상태 바뀜 / 나누기(auto)로 이어 올림 | `src/core/order.ts` |
 | `task.reassigned` | 확인함에서 작업자(프로필 · 모델)를 바꿔 맡김 | `tasks.ts` |
