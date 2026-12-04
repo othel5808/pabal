@@ -90,6 +90,32 @@ export function patchIds(cwd: string, base: string, head: string): string[] | nu
   return pid.stdout.split('\n').filter(Boolean).map((l) => l.split(' ')[0]!);
 }
 
+/**
+ * 커밋 `rev`에서 파일마다의 git blob id. 그 커밋에 없는 파일(지운 파일)은 null.
+ * 읽지 못한 파일은 키를 두지 않는다("모름") — 부르는 쪽은 모르면 승인된 것으로 보지 않는다.
+ */
+export function blobIds(cwd: string, rev: string, paths: string[]): Record<string, string | null> {
+  const out: Record<string, string | null> = {};
+  if (!paths.length) return out;
+  const r = spawnSync('git', ['--literal-pathspecs', 'ls-tree', '-z', '--full-tree', rev, '--', ...paths], {
+    cwd, encoding: 'utf8', env: { ...process.env, ...SYS_ENV }, maxBuffer: 64 * 1024 * 1024,
+  });
+  if (r.status !== 0) return out;
+  const found = new Map<string, string | undefined>();
+  for (const entry of (r.stdout ?? '').split('\0')) {
+    const tab = entry.indexOf('\t');
+    if (tab < 0) continue;
+    const [, type, oid] = entry.slice(0, tab).split(' ');
+    // 파일이 아닌 것(하위 모듈 · 폴더)은 "모름"으로 둔다.
+    found.set(entry.slice(tab + 1), type === 'blob' && oid ? oid : undefined);
+  }
+  for (const p of paths) {
+    if (!found.has(p)) out[p] = null;
+    else if (found.get(p)) out[p] = found.get(p)!;
+  }
+  return out;
+}
+
 /** 기준 브랜치가 체크아웃된 worktree 경로(없으면 null). */
 export function checkedOutAt(repo: string, branch: string): string | null {
   const r = git(repo, ['worktree', 'list', '--porcelain']);

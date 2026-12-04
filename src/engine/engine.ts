@@ -766,14 +766,30 @@ export class Engine {
       const rulesFile: string | null = project.rules_file ?? null;
       const commonFile: string | null = project.common_brief ?? null;
       const hits = files.filter((f) => matchAny(project.protected, f) || f === rulesFile || f === commonFile);
+      // 승인은 보호 파일마다 그때의 내용(blob id, 지운 파일은 null)으로 기억한다(flags.protected_ok).
+      // 커밋 id만 바뀐 경우(다시 올리기 · 다른 파일만 고친 재작업)에는 다시 묻지 않고, 내용이 달라졌거나 새로 보호 파일이 된 것만 묻는다.
+      const blobs = hits.length ? g.blobIds(cwd, head, hits) : {};
+      const okBlobs: Record<string, string | null> = t.flags.protected_ok ?? {};
+      const pending = hits.filter((f) => !(f in blobs) || !(f in okBlobs) || okBlobs[f] !== blobs[f]);
       // 승인한 변경을 내용 그대로 다시 올린 것이면 보호 경로 변경도 이미 사용자가 본 그대로다.
-      if (hits.length && t.flags.protected_ok_sha !== head && !carried) {
+      // protected_ok_sha는 이 방식 전의 승인(커밋 id만 기억함)이 같은 커밋으로 돌아온 경우를 위해 남긴다.
+      if (pending.length && t.flags.protected_ok_sha !== head && !carried) {
+        const same = hits.filter((f) => !pending.includes(f));
+        t.flags = { ...t.flags, protected_pending: Object.fromEntries(pending.map((f) => [f, blobs[f] ?? null])) };
+        setTaskFields(this.db, t.id, { flags: JSON.stringify(t.flags) });
         this.ask(t, project, {
-          kind: 'protected_paths', title: `보호 경로 ${hits.length}개를 바꿈`, reason: `보호 경로 변경 승인 대기: ${hits.slice(0, 3).join(', ')}${hits.length > 3 ? ' 외' : ''}`,
-          body: `작업자가 보호 경로의 파일을 바꿨습니다. 검증을 통과시키려고 테스트를 고친 것은 아닌지 확인하세요.${rulesFile && hits.includes(rulesFile) ? `\n${rulesFile}는 이 프로젝트의 기준 문서입니다(작업 · 검토 지시문에 실림). 반영되면 다음 작업부터 기준이 바뀝니다.` : ''}${commonFile && hits.includes(commonFile) ? `\n${commonFile}는 이 프로젝트의 공통 지시문입니다(모든 작업자 지시문에 붙음). 반영되면 다음 작업부터 지시가 바뀝니다.` : ''}\n\n${hits.map((h) => `- ${h}${h === rulesFile ? ' (기준 문서)' : h === commonFile ? ' (공통 지시문)' : ''}`).join('\n')}\n\n변경 요약:\n${g.diffStat(cwd, baseTip, head)}`,
-          options: [{ id: 'approve', label: '변경 승인', effect: '이 커밋의 보호 경로 변경을 받아들이고 검증을 이어갑니다.' }, OPT_REWORK, OPT_CANCEL],
+          kind: 'protected_paths', title: `보호 경로 ${pending.length}개를 바꿈`, reason: `보호 경로 변경 승인 대기: ${pending.slice(0, 3).join(', ')}${pending.length > 3 ? ' 외' : ''}`,
+          body: `작업자가 보호 경로의 파일을 바꿨습니다. 검증을 통과시키려고 테스트를 고친 것은 아닌지 확인하세요.${rulesFile && pending.includes(rulesFile) ? `\n${rulesFile}는 이 프로젝트의 기준 문서입니다(작업 · 검토 지시문에 실림). 반영되면 다음 작업부터 기준이 바뀝니다.` : ''}${commonFile && pending.includes(commonFile) ? `\n${commonFile}는 이 프로젝트의 공통 지시문입니다(모든 작업자 지시문에 붙음). 반영되면 다음 작업부터 지시가 바뀝니다.` : ''}\n\n${pending.map((h) => `- ${h}${h === rulesFile ? ' (기준 문서)' : h === commonFile ? ' (공통 지시문)' : ''}`).join('\n')}${same.length ? `\n\n이미 승인한 내용과 같은 보호 파일: ${same.join(', ')}` : ''}\n\n변경 요약:\n${g.diffStat(cwd, baseTip, head)}`,
+          options: [{ id: 'approve', label: '변경 승인', effect: '이 파일들의 지금 내용을 받아들이고 검증을 이어갑니다. 승인 뒤 이 파일들이 다시 바뀌면 다시 묻습니다.' }, OPT_REWORK, OPT_CANCEL],
         });
         return;
+      }
+      if (hits.length && !pending.length && !carried && t.flags.protected_ok_sha !== head) {
+        emit(this.db, {
+          type: 'verify.protected_ok', actor: 'engine', task_id: t.id, project_id: project.id,
+          message: `보호 경로 ${hits.length}개 — 승인한 내용과 같음(커밋 id만 바뀜) → 다시 묻지 않음`,
+          data: { files: hits, head },
+        });
       }
       if (t.then_briefs?.auto && splitOutcome(t.id, files) === 'split') briefsOnly = files;
     }
