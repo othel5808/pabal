@@ -466,8 +466,9 @@ export function draftCommand(db: Db, d: ChatDraft, cmd: ChatCommand): { text: st
         const list = listChatProfiles(db);
         if (cmd.value === null) return { text: [`지금: ${v.profile.name} (${v.profile.runner} · ${v.profile.model ?? '기본 모델'})`, ...list.map((p, i) => `  ${i + 1}. ${p.name} — ${p.runner} · ${p.model ?? '기본 모델'} · ${MODE_LABEL[p.permission_mode] ?? p.permission_mode}`), '바꾸려면: /profile <번호 · 이름>'].join('\n'), draft: d };
         const p = chatProfileOf(db, pick(list, cmd.value));
-        // 고른 모델은 버린다 — 다른 실행기의 모델이 남아 엉뚱한 실행기로 넘어가지 않게.
-        return { text: `프로필 → ${p.name} · 승인 방식 ${MODE_LABEL[d.mode ?? p.permission_mode]}`, draft: { ...d, profile: p.id, model: null } };
+        // 실제로 쓰일 프로필이 달라질 때만 고른 모델을 버린다 — 다른 실행기의 모델이 남아 엉뚱한 실행기로 넘어가지 않게.
+        // 지금 쓰이는 프로필을 다시 고르면 모델을 그대로 둔다.
+        return { text: `프로필 → ${p.name} · 승인 방식 ${MODE_LABEL[d.mode ?? p.permission_mode]}`, draft: { ...d, profile: p.id, model: p.id === v.profile.id ? d.model : null } };
       }
       case 'model': {
         if (cmd.value === null) return { text: modelInfo(db, v.model, d.model ? 'session' : 'profile', v.profile.runner), draft: d };

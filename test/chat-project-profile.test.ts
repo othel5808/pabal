@@ -591,6 +591,27 @@ test('CLI 초안 /model: 들고 있는 값만 바꾸고, /profile이면 버리�
   }
 });
 
+test('CLI 초안 /model 뒤 지금 실제로 쓰이는 프로필을 /profile로 다시 고르면 모델을 그대로 둔다', () => {
+  const h = setup();
+  try {
+    // 고른 프로필을 다시 고름.
+    let r = draftCommand(h.db, startDraft(h.db, { profile: 'agent' }), parseCommand('/model gpt-y'));
+    r = draftCommand(h.db, r.draft, parseCommand('/profile agent'));
+    assert.ok(!r.error, r.text);
+    assert.equal(r.draft.model, 'gpt-y', '같은 프로필이면 고른 모델을 그대로 둔다');
+    // 고르지 않아 기본 프로필(agent)이 쓰이던 초안에서 그 프로필을 고름.
+    r = draftCommand(h.db, startDraft(h.db, {}), parseCommand('/model gpt-y'));
+    r = draftCommand(h.db, r.draft, parseCommand('/profile agent'));
+    assert.ok(!r.error, r.text);
+    assert.equal(r.draft.model, 'gpt-y', '실제로 쓰이던 기본 프로필을 고르면 그대로');
+    // 다른 프로필이면 버린다.
+    r = draftCommand(h.db, r.draft, parseCommand('/profile careful'));
+    assert.equal(r.draft.model, null);
+  } finally {
+    h.cleanup();
+  }
+});
+
 test('CLI 초안 /model 뒤 /project로 기본 프로필이 다른 프로젝트로 가면 고른 모델을 버리고, 되돌아와도 되살리지 않는다', () => {
   const h = setup();
   try {
