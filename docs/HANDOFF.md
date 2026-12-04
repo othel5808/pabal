@@ -919,7 +919,7 @@ native 작업자는 리뷰 단계에서 새 교훈을 만들지 않고(`noteRecu
 - **토큰 파일 읽기**: 루프백이 아닌 주소로 열 때 `--token` · `IRIS_TOKEN`이 없으면 `<데이터 홈>/access-token`의 첫 줄(`src/server/server.ts` `fileToken`, `serveCmd`). 이 파일을 만드는 코드는 없다 — install은 없을 때 "권한 600으로 한 줄 적어 두라"고 경고만 한다(`::1`은 이 경고 검사에서 루프백으로 치지 않는다).
 - **서버가 자기 node 폴더를 PATH 앞에 둔다**: `serveCmd` 첫 부분(`dirname(process.execPath)`를 PATH 맨 앞으로). 검증 명령의 `npm` · `node`가 서버와 같은 node를 쓰게 하려는 것(`docs/planner-review.md` 드러난 문제 12).
 - 서버 주소의 기본값은 `127.0.0.1`이다. 에이전트가 말한 "모든 주소에서 받음"은 설치 때 `--host`를 준 결과일 것으로 보이나, 운영 설정 파일을 읽지 않았으므로 **확인 못 함**.
-- **운영 엔진이 어느 커밋인지**: `iris status` 첫 줄의 버전이 `<package.json 버전>+<서버를 띄운 저장소의 짧은 커밋>`이고, 그 저장소에 커밋하지 않은 변경이 있으면 끝에 `-dirty`가 붙는다(`src/core/settings.ts` 236 ~ 241행).
+- **운영 엔진이 어느 커밋인지**: `iris status` 둘째 줄 `엔진: 실행 중 (pid …, 버전 …)`의 버전이 엔진이 시작할 때 엔진 잠금에 적은 버전이다(`src/engine/engine.ts` 151행, `src/cli/main.ts` 973행). 첫 줄의 버전은 `iris status`를 실행한 CLI 자신의 버전이라, CLI를 서버와 다른 체크아웃에서 돌리면 엔진 버전과 다르다(`src/cli/main.ts` 969 · 972행). 두 버전 모두 `<package.json 버전>+<그 프로세스가 도는 저장소의 짧은 커밋>`이고, 그 저장소에 커밋하지 않은 변경이 있으면 끝에 `-dirty`가 붙는다. Git 정보를 읽지 못하면 `<package.json 버전>`만 나와 커밋을 알 수 없다(`src/core/settings.ts` 236 ~ 241행).
 
 ### 순서: 다시 시작 · 로그 · 상태 점검
 
@@ -1004,7 +1004,7 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 | 운영 쪽 설정 문제(검토자 프로필 지침의 좁힌 기준, 검증 명령 없는 프로젝트, 반영됐지만 운영 서버에 아직 없는 것(9절 — `c5be4e2` 뒤의 커밋)) | '문제와 개선' 탭 남10 · 남11 · 남15(에이전트가 알려 줌) | 코드로 확인 못 함 |
 | shell 실행기의 원문 지시문 파일(`<실행 로그>.input.txt`, `IRIS_PROMPT_FILE`)은 명령이 도는 동안 있고, 명령이 끝나기 전에 엔진 프로세스가 죽으면 엔진이 다시 뜰 때까지 남는다(가리지 않은 지시문 — 작업 본문 · 리뷰 diff의 비밀값 포함) | `src/engine/runners/shell.ts`(쓰고 `finally`에서 `removePromptInput`), `src/engine/promptlog.ts` `promptInputPath`, `src/engine/engine.ts` `recover`(끊긴 실행의 파일을 지움), 작업 `t_nr7gmtp5` 리뷰 1 · 3회차 지적, 확인함 `ibx_s32z9s1c`, `README.md` "알려진 한계", '문제와 개선' 탭 남16 | 알려진 한계(사용자가 받아들임) |
 | 작업자가 스스로 돌리는 시험은 같은 저장소 검증 차례(`verify_parallel`) 밖이라, 다른 작업의 검증과 겹쳐 돌 수 있다. 공통 지시문은 '고친 곳의 시험만, 전체는 끝에 한 번'이라고 이를 뿐이다 | `src/engine/engine.ts` `verifyWait`(927행 — 검증 단계 작업만 센다), `docs/tasks/_common.md` 시험 줄, 커밋 `c414948`, '문제와 개선' 탭 "2026-12-04 전체 점검" | 남음 |
-| 시간 초과뿐인 검증 실패도 작업자에게 되돌아가고 시도 횟수를 쓴다. 시도 상한(`max_attempts`) 하나를 작업자 실행 실패 · 기준 충돌 · 변경 없음 · 검증 실패가 함께 쓴다. 흔들림 의심 재실행은 작업 · 커밋마다 한 번, 리뷰 판정을 못 얻으면 두 번째에 멈추는 것은 코드에 박혀 있다 | `engine.ts` `failAttempt`(403행, 부르는 곳 699 · 738 · 760 · 877행), 827행(`verify_retry_sha`), 1015행(`fails >= 2`) | 남음 |
+| 시간 초과뿐인 검증 실패는 그 명령만 한 번 다시 돌리고(흔들림 의심), 다시 실패하면 Git 프로젝트에서는 기준 브랜치에서도 실패하는지 본다. 기준에서도 실패하면 확인 요청(`baseline_broken`)으로 멈추고(작업이 그 실패를 고칠 대상으로 정해진 경우는 빼고), 기준이 통과하거나 Git 프로젝트가 아니면 작업자에게 되돌아가 시도 횟수를 쓴다. 시도 상한(`max_attempts`) 하나를 작업자 실행 실패 · 기준 충돌 · 변경 없음 · 검증 실패가 함께 쓴다. 흔들림 의심 재실행은 작업 · 커밋마다 한 번, 리뷰 판정을 못 얻으면 두 번째에 멈추는 것은 코드에 박혀 있다 | `engine.ts` `failAttempt`(403행, 부르는 곳 699 · 738 · 760 · 877행), 827행(`verify_retry_sha`), 852 ~ 875행(기준 실패 → `baseline_broken`), 912행 `flakyReason`, 1015행(`fails >= 2`) | 남음 |
 | 작업 단계에 걸음 상한이 없다. 150걸음을 넘으면 이벤트 `run.long`만 남긴다 | `src/engine/runners/claude.ts` 8 ~ 20행(인자에 걸음 상한 없음), `src/core/usage.ts` 177행 `LONG_RUN_STEPS` | 남음 |
 | 확인함 요청은 종류와 상관없이 누구나 풀 수 있다 — 처리자를 적기만 하고 거르지 않는다. 보호 경로 · 반영 승인도 에이전트가 사용자 이름(`user:cli`)으로 풀 수 있어, 기록으로 사람과 에이전트를 가를 수 없다 | `src/core/tasks.ts` `resolveInbox`(555 ~ 566행), `src/cli/main.ts` `noteActor` | 남음 |
 
