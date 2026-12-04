@@ -107,6 +107,21 @@ test('readCodexRolloutLimits: 스레드를 모르면 sinceMs 뒤에 바뀐 가�
   assert.deepEqual(got.map((o) => o.utilization), [0.01, 0.02], '가장 새 rollout 파일(다른 날짜 폴더여도) — rollout-*.jsonl이 아닌 파일은 보지 않는다');
 });
 
+test('readCodexRolloutLimits: 스레드가 없거나 안 맞으면 날짜 폴더 전체에서 sinceMs 뒤 mtime이 가장 새 파일을 고른다(최근 폴더 수에 묶이지 않는다)', () => {
+  const home = tmp('codex-home');
+  const since = Date.now();
+  const s = Math.floor(since / 1000);
+  // 더 새 날짜 폴더 10개에는 실행 전에 바뀐 파일만 있다
+  for (let d = 10; d <= 19; d++) writeRollout(home, `rollout-2026-11-${d}-x.jsonl`, [rolloutLine(80, 80)], s - 3600, ['2026', '11', String(d)]);
+  // 이번 실행이 이어 쓴 오래된 날짜 폴더의 파일(이어 가기 등)
+  writeRollout(home, 'rollout-2026-10-01-resumed.jsonl', [rolloutLine(21, 31)], s + 5, ['2026', '10', '01']);
+  assert.deepEqual(readCodexRolloutLimits(home, { sinceMs: since }).map((o) => o.utilization), [0.21, 0.31]);
+  assert.deepEqual(readCodexRolloutLimits(home, { threadId: 'th-none', sinceMs: since }).map((o) => o.utilization), [0.21, 0.31]);
+  // 더 오래된 폴더에 더 새 mtime 파일이 있으면 그것을 고른다
+  writeRollout(home, 'rollout-2025-01-01-later.jsonl', [rolloutLine(3, 4)], s + 9, ['2025', '01', '01']);
+  assert.deepEqual(readCodexRolloutLimits(home, { sinceMs: since }).map((o) => o.utilization), [0.03, 0.04]);
+});
+
 test('readCodexRolloutLimits: sessions 폴더가 없거나 비어 있으면 []이고, auth.json은 상관없다', () => {
   const home = tmp('codex-home');
   assert.deepEqual(readCodexRolloutLimits(home, { sinceMs: 0 }), []);

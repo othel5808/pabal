@@ -6,9 +6,6 @@ import { exec } from '../exec.ts';
 import { addUsage, codexRateLimits, codexTurnUsage, rateLimitCollector, type RateLimitSeen } from '../tokens.ts';
 import { classifyFailure, looksLikeAccountNotice, sayBrief, toolBrief, withoutRateLimitEvents, type Runner, type RunRequest, type RunResult } from './types.ts';
 
-/** 스레드를 모를 때 mtime으로 찾는 날짜 폴더 수(최신부터). 오래된 기록 전체를 훑지 않는다. */
-const RECENT_DAY_DIRS = 7;
-
 const isRollout = (name: string): boolean => name.startsWith('rollout-') && name.endsWith('.jsonl');
 const dirsDesc = (p: string): string[] => {
   try {
@@ -28,7 +25,8 @@ const filesIn = (p: string): string[] => {
 /**
  * Codex가 `<CODEX_HOME>/sessions/<년>/<월>/<일>/rollout-*.jsonl`에 남긴 한도 사용률(5시간 · 7일 창)을 읽는다.
  * sessions 아래의 rollout 파일만 연다(auth.json 등 다른 파일은 열지 않는다). 사용률 · 초기화 시각 숫자만 꺼내고 대화 글 · credits 등은 옮기지 않는다.
- * threadId가 든 파일 이름을 먼저 찾고(최신 날짜부터), 없으면 sinceMs(-2초) 뒤에 바뀐 가장 새 파일 하나만 본다.
+ * threadId가 든 파일 이름을 먼저 찾고(최신 날짜부터), 없으면 날짜 폴더 전체에서 sinceMs(-2초) 뒤에 바뀐 파일 가운데 mtime이 가장 새 파일 하나만 본다
+ * (이어 간 대화는 오래된 날짜 폴더의 파일에 이어 쓰므로 최근 폴더로 좁히지 않는다).
  * 창마다 마지막 관측을 돌려준다. 폴더 없음 · 권한 오류 · 파싱 오류는 모두 [].
  */
 export function readCodexRolloutLimits(codexHome: string, opts: { threadId?: string | null; sinceMs: number; nowMs?: number }): RateLimitSeen[] {
@@ -49,7 +47,7 @@ export function readCodexRolloutLimits(codexHome: string, opts: { threadId?: str
     }
     if (!file) {
       let best = -Infinity;
-      for (const dir of days.slice(0, RECENT_DAY_DIRS)) {
+      for (const dir of days) {
         for (const n of filesIn(dir)) {
           try {
             const m = statSync(join(dir, n)).mtimeMs;
