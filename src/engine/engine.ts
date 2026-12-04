@@ -11,7 +11,7 @@ import { getProject, inflateProfile, setAccountState } from '../core/config.ts';
 import { busyFor } from '../agent/inflight.ts';
 import { pickAccount, recordMove, markLimited, markAuthBlocked, clearProbes, probeAnswered, isProbing, waitText, type Route } from '../core/routing.ts';
 import {
-  getTask, transition, setTaskFields, startRun, finishRun, noteRunProgress, addEvidence, openBlockingFindings, askUser, addInbox, lessonsFor, recentAdvisories, inflateInbox,
+  getTask, transition, REVIEW_DECISION_TITLE, setTaskFields, startRun, finishRun, noteRunProgress, addEvidence, openBlockingFindings, askUser, addInbox, lessonsFor, recentAdvisories, inflateInbox,
   type Stage, type TaskStatus, type InboxOption,
 } from '../core/tasks.ts';
 import { needsSupervision, saveAdvice, applySupervisorAdvice, parseAdvice, checkStaleInbox } from '../core/supervise.ts';
@@ -1070,11 +1070,11 @@ export class Engine {
       const others = remaining.filter((f) => !decisions.some((d) => d.id === f.id));
       setTaskFields(this.db, t.id, { review_round: round, feedback, flags: JSON.stringify({ ...t.flags, review_parse_failures: 0, review_decision: true }) });
       this.ask(t, project, {
-        kind: 'review_limit', title: '검토자가 정할 일을 표시함', reason: `리뷰 ${round}회차: 검토자가 정할 일 ${decisions.length}건을 표시함 → 작업자에게 되돌리지 않고 결정을 기다림`,
-        body: `검토자가 요청의 다른 요구와 부딪힌다고 표시한 지적입니다. 작업자가 고칠 일이 아니라 정할 일이라 바로 묻습니다. "한 번 더 고치기"를 고르면 적은 메모가 결정으로 작업자에게 갑니다.\n\n정할 일:\n${decisions.map((f) => `- ${f.text}`).join('\n')}${others.length ? `\n\n함께 남은 막는 결함:\n${others.map((f) => `- ${f.text}`).join('\n')}` : ''}`,
+        kind: 'review_limit', title: REVIEW_DECISION_TITLE, reason: `리뷰 ${round}회차: 검토자가 정할 일 ${decisions.length}건을 표시함 → 작업자에게 되돌리지 않고 결정을 기다림`,
+        body: `검토자가 요청의 다른 요구와 부딪힌다고 표시한 지적입니다. 작업자가 고칠 일이 아니라 정할 일이라 바로 묻습니다. "한 번 더 고치기"는 정한 것을 메모에 적어야 고를 수 있고, 적은 메모가 결정으로 작업자에게 갑니다.\n\n정할 일:\n${decisions.map((f) => `- ${f.text}`).join('\n')}${others.length ? `\n\n함께 남은 막는 결함:\n${others.map((f) => `- ${f.text}`).join('\n')}` : ''}`,
         options: [
           { id: 'approve', label: '이대로 반영', effect: '남은 결함을 받아들이고 반영 단계로 갑니다(리뷰를 넘겼다고 기록됩니다).' },
-          { id: 'another_round', label: '한 번 더 고치기', effect: `작업자에게 다시 맡기고 리뷰 회차를 0으로 되돌립니다(최대 ${project.max_review_rounds}회).`, note: '정한 것을 적으세요. "사용자 결정"으로 작업자에게 가는 지시에 붙습니다.' },
+          { id: 'another_round', label: '한 번 더 고치기', effect: `작업자에게 다시 맡기고 리뷰 회차를 0으로 되돌립니다(최대 ${project.max_review_rounds}회).`, note: '정한 것(필수). "사용자 결정"으로 작업자에게 가는 지시에 붙습니다.' },
           OPT_CANCEL,
         ],
       });

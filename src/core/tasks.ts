@@ -619,8 +619,17 @@ export function optionNote(kind: string, id: string, taskBound: boolean): { note
 export const GUARD_NOTE = '검증 명령(필수). 프로젝트 폴더에서 실행되고, 실패하면 작업이 통과하지 못합니다.';
 export const GUARD_TASK_NOTE = '만들어질 작업에 추가 지시로 붙습니다(선택).';
 
+/** 검토자가 "[정해야 함]"으로 세운 확인 요청의 제목. 엔진이 이 글로 만들고, 요청 행만으로 "정할 일"을 가른다. */
+export const REVIEW_DECISION_TITLE = '검토자가 정할 일을 표시함';
+/** 리뷰 상한의 일반 요청과 같은 종류(review_limit)라 제목으로 가른다 — 웹 · Discord · 목록과 처리 코드가 같은 판정을 쓴다. */
+export function isReviewDecisionAsk(item: Row): boolean {
+  return item.kind === 'review_limit' && item.title === REVIEW_DECISION_TITLE;
+}
+
 export function inflateInbox(i: Row): Row {
-  const options = parseJson<InboxOption[]>(i.options, []).map((o) => ({ ...optionNote(i.kind, o.id, Boolean(i.task_id)), ...o }));
+  const decision = isReviewDecisionAsk(i);
+  // "정할 일"의 "한 번 더 고치기"는 메모 필수 — 저장된 값 뒤에 얹어 예전 요청에도 붙는다.
+  const options = parseJson<InboxOption[]>(i.options, []).map((o) => ({ ...optionNote(i.kind, o.id, Boolean(i.task_id)), ...o, ...(decision && o.id === 'another_round' ? { note_required: true } : {}) }));
   // 처리자(resolver · resolver_label): actor와 옮긴 사용자 말(relayed_words)로만 정한다. 대기 중이면 null.
   const r = i.status === 'pending' ? null : inboxResolver(i.resolved_by, i.relayed_words);
   return { ...i, options, note_author: i.resolved_note ? noteAuthor(i.resolved_by, i.resolved_note) : null, resolver: r?.resolver ?? null, resolver_label: r?.label ?? null, payload: parseJson<Row | null>(i.payload, null), outcome: i.outcome ?? null, outcome_refs: parseJson<Row | null>(i.outcome_refs ?? null, null), advice: parseJson<Row | null>(i.advice ?? null, null) };
@@ -746,6 +755,7 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     if (!opt) throw new IrisError('bad_choice', `선택지는 ${options.map((o) => o.id).join(' | ')} 중 하나여야 합니다.`);
     const relayed = typeof ro.relayed_words === 'string' ? checkRelayedWords(ro.relayed_words) : null;
     if (item.kind === 'plan_decision' && choice === 'answer' && !note?.trim() && relayed === null) throw new IrisError('bad_choice', '결정 내용을 메모(--note)에 적어 주세요.');
+    if (isReviewDecisionAsk(item) && choice === 'another_round' && !note?.trim() && relayed === null) throw new IrisError('bad_choice', '정한 것을 메모(--note)에 적어 주세요 — 검토자가 정할 일로 표시한 요청은 정한 것 없이 다시 고치게 할 수 없습니다.');
     if (relayed !== null && actor !== AGENT_NOTE_ACTOR) throw new IrisError('bad_args', '사용자 말 옮김은 에이전트 처리(ext-agent:cli)에만 남깁니다.');
     const change = workerChange(db, item, choice, ro);
     db.run("UPDATE inbox SET status='resolved', resolution=?, resolved_note=?, resolved_by=?, resolved_at=?, relayed_words=? WHERE id=?", choice, note ?? null, actor, now(), relayed, inboxId);
@@ -881,6 +891,7 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     }
     if (relayed !== null) text += forwarded ? ' · 옮긴 사용자 말을 결정으로 전달' : ' · 옮긴 사용자 말은 기록에만';
     if (decision) text += forwarded ? (bySupervisor ? ' · 감독 메모를 작업자에게 전달' : byAgentNote ? ' · 에이전트 의견을 작업자에게 전달' : ' · 메모를 결정으로 전달') : ' · 메모는 기록에만';
+    if (isReviewDecisionAsk(item) && choice === 'another_round' && byAgentNote && relayed === null) text += ' · 검토자는 사용자가 정한 것만 결정으로 받습니다 — 이 에이전트 의견만으로는 정할 일이 닫히지 않을 수 있습니다';
     if (change) text += reassignWorker(db, t, change.profile, change.model, actor, inboxId);
     return done({ text, refs });
   });
