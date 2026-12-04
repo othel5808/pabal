@@ -1,5 +1,5 @@
 // 대화: 하네스 본체와 직접 일하는 창구. 요청은 서버의 큐에서 처리되므로 창을 닫아도 계속되고, 다른 기기에서 이어 볼 수 있다.
-import React, {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {AspectRatio} from '@astryxdesign/core/AspectRatio';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
@@ -27,7 +27,7 @@ import {Thumbnail} from '@astryxdesign/core/Thumbnail';
 import {Token} from '@astryxdesign/core/Token';
 import {ArrowDownTrayIcon, DocumentIcon, FilmIcon, MusicalNoteIcon, PaperClipIcon, Squares2X2Icon, XMarkIcon} from '@heroicons/react/24/outline';
 import {BOARD_MAX, addToBoard, api, boardPath, fmtBytes, forgetSession, go, hasFiles, hasItem, lastBoard, lastChat, parseBoard, readItem, rememberChat, replaceRoute, startItemDrag, uploadFile, useData, type Row, type Uploaded} from '../api';
-import {Pick, Time, type PickOption} from '../ui';
+import {Pick, Time, useNarrow, type PickOption} from '../ui';
 import {InboxActions, Prose} from './Inbox';
 import {CopyMenu, CopyableMarkdown, CopyableProse, ExportDialog} from '../copy';
 import {DeleteDialog, RenameDialog, SessionRowMenu} from '../sessionMenu';
@@ -457,15 +457,57 @@ export function SessionBody({d, live, onChanged}: {d: Row; live: string; onChang
   );
 }
 
-/** 설정 줄의 한 칸: 작은 이름표와 그 값(또는 고르기). */
+/**
+ * 설정 줄의 한 칸: 작은 이름표와 그 값(또는 고르기).
+ * 좁은 폭에서는 칸마다 한 줄을 차지하고 줄바꿈하지 않는다 — 이름표와 그 칸의 단추가 떨어지지 않고, 긴 값은 SettingFit 안에서 줄어든다.
+ */
 function SettingField({label, children}: {label: string; children: React.ReactNode}) {
+  const isNarrow = useNarrow();
+  const name = (
+    <Text type="supporting" color="secondary" textWrap="nowrap">
+      {label}
+    </Text>
+  );
+  if (!isNarrow)
+    return (
+      <HStack gap={1} vAlign="center" wrap="wrap">
+        {name}
+        {children}
+      </HStack>
+    );
+  // 좁은 폭: SettingFit만 줄어들고, 이름표 · 고르기 · 단추는 제 크기를 지킨다(StackItem 기본 static).
   return (
-    <HStack gap={1} vAlign="center" wrap="wrap">
-      <Text type="supporting" color="secondary" textWrap="nowrap">
-        {label}
-      </Text>
+    <HStack gap={1} vAlign="center">
+      <StackItem>{name}</StackItem>
+      {React.Children.map(children, child => (React.isValidElement(child) && child.type === SettingFit ? child : child ? <StackItem>{child}</StackItem> : null))}
+    </HStack>
+  );
+}
+
+/** 설정 칸 안에서 줄어들어도 되는 값(폴더 경로 · 이어 가기 상태 · 까닭). 좁은 폭에서만 남은 폭을 차지하고 그 안에서 줄어든다. */
+function SettingFit({children}: {children: React.ReactNode}) {
+  return useNarrow() ? <StackItem size="fill">{children}</StackItem> : <>{children}</>;
+}
+
+/** 설정 칸들을 늘어놓는 줄. 넓은 폭은 한 줄에 이어 붙여 줄바꿈하고, 좁은 폭은 칸마다 한 줄로 쌓는다. */
+function SettingRow({children}: {children: React.ReactNode}) {
+  return useNarrow() ? (
+    <VStack gap={1}>{children}</VStack>
+  ) : (
+    <HStack gap={3} vAlign="center" wrap="wrap">
       {children}
     </HStack>
+  );
+}
+
+/** 폴더 값: 한 줄로 줄이고, 잘리면 툴팁으로 전체 경로를 보인다(Text의 hasTruncateTooltip 기본값). SettingField가 알아보도록 SettingFit 요소를 바로 돌려준다. */
+function folderValue(folder: string) {
+  return (
+    <SettingFit>
+      <Text type="supporting" maxLines={1}>
+        {folder}
+      </Text>
+    </SettingFit>
   );
 }
 
@@ -474,9 +516,11 @@ function SettingChoice({name, view, options, value, onPick, onContinue, onNew}: 
   if (view.state === 'continue')
     return (
       <SettingField label={name}>
-        <Text type="supporting" maxLines={1}>
-          {view.label}
-        </Text>
+        <SettingFit>
+          <Text type="supporting" maxLines={1}>
+            {view.label}
+          </Text>
+        </SettingFit>
         <Pick label={`다른 ${name}로 이어 가기`} isLabelHidden variant="ghost" size="sm" placeholder="이어 가기…" options={options.filter(o => o.value !== value)} value={null} onChange={v => v && onContinue(v)} />
         {onNew && <Button label="새 대화" variant="ghost" size="sm" onClick={onNew} />}
         {view.reason && <InfoTip label={`${name} — 바꿀 수 없는 까닭`} content={view.reason} />}
@@ -486,9 +530,11 @@ function SettingChoice({name, view, options, value, onPick, onContinue, onNew}: 
     <SettingField label={name}>
       <Pick label={name} isLabelHidden variant="ghost" size="sm" options={options} value={value} onChange={v => v && v !== value && onPick(v)} isDisabled={view.state === 'blocked'} disabledMessage={view.reason ?? undefined} />
       {view.state === 'blocked' && view.reason && (
-        <Text type="supporting" color="secondary">
-          {view.reason}
-        </Text>
+        <SettingFit>
+          <Text type="supporting" color="secondary">
+            {view.reason}
+          </Text>
+        </SettingFit>
       )}
     </SettingField>
   );
@@ -500,6 +546,7 @@ function SettingChoice({name, view, options, value, onPick, onContinue, onNew}: 
  * onResult에는 결과 한 줄(오류면 isError)을 넘긴다.
  */
 export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, onNew}: {d: Row; projects: Row[]; profiles: Row[]; onChanged: () => void; onResult: (text: string, isError?: boolean) => void; onNew?: () => void}) {
+  const isNarrow = useNarrow();
   const s = d.settings as SettingsState | undefined;
   if (!s) return null;
   const v = settingsView(s);
@@ -522,7 +569,7 @@ export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, 
   };
   const mode = MODES[v.mode.value];
   return (
-    <HStack gap={3} vAlign="center" wrap="wrap">
+    <SettingRow>
       <SettingChoice
         name="프로젝트"
         view={v.project}
@@ -533,22 +580,22 @@ export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, 
         onNew={onNew}
       />
       <SettingField label="폴더">
-        <Text type="supporting" maxLines={1}>
-          {v.folder}
-        </Text>
+        {folderValue(v.folder)}
       </SettingField>
       <SettingChoice name="프로필" view={v.profile} options={profileOptions(profiles as ProfileRef[])} value={s.profile?.id ?? ''} onPick={p => void patch({profile: p})} onContinue={p => void cont({profile: p})} onNew={onNew} />
       <SettingField label="승인 방식">
         <Pick label="승인 방식" isLabelHidden variant="ghost" size="sm" options={Object.entries(MODES).map(([value, m]) => ({value, label: m.label, description: m.description}))} value={v.mode.value} onChange={m => m && void patch({permission_mode: m})} />
         <InfoTip label="승인 방식 설명" content={`${mode?.description ?? ''} 도는 중에 바꾸면 다음 턴부터 적용됩니다. ${v.mode.note}`} />
         {v.mode.next && (
-          <Text type="supporting" color="secondary" textWrap="nowrap">
-            {v.mode.next}
-          </Text>
+          <SettingFit>
+            <Text type="supporting" color="secondary" textWrap="nowrap" maxLines={isNarrow ? 1 : undefined}>
+              {v.mode.next}
+            </Text>
+          </SettingFit>
         )}
         {v.mode.canUndo && <Button label="되돌리기" tooltip={`${v.mode.label} 그대로 둡니다`} variant="ghost" size="sm" onClick={() => void patch({permission_mode: v.mode.value})} />}
       </SettingField>
-    </HStack>
+    </SettingRow>
   );
 }
 
@@ -1031,14 +1078,12 @@ export function DraftConversation({project, pane}: {project: string | null; pane
         <LayoutFooter>
           <VStack gap={2}>
             {over === 'files' && <Banner status="info" title="여기에 놓으면 첫 메시지에 붙입니다" description="이미지 · 오디오 · 영상 · 문서를 받습니다." />}
-            <HStack gap={3} vAlign="center" wrap="wrap">
+            <SettingRow>
               <SettingField label="프로젝트">
                 <Pick label="프로젝트" isLabelHidden variant="ghost" size="sm" options={projectOptions(ctx.projects)} value={v.projectValue} onChange={p => (p === ADD_PROJECT ? go('projects') : p && setDraft({...draft, project: p === NO_PROJECT ? null : p}, ''))} />
               </SettingField>
               <SettingField label="폴더">
-                <Text type="supporting" maxLines={1}>
-                  {v.folder}
-                </Text>
+                {folderValue(v.folder)}
               </SettingField>
               <SettingField label="프로필">
                 <Pick label="프로필" isLabelHidden variant="ghost" size="sm" options={profileOptions(ctx.profiles)} value={v.profileValue || null} placeholder={v.profileLabel} onChange={p => p && setDraft({...draft, profile: p}, '')} />
@@ -1047,7 +1092,7 @@ export function DraftConversation({project, pane}: {project: string | null; pane
                 <Pick label="승인 방식" isLabelHidden variant="ghost" size="sm" options={Object.entries(MODES).map(([value, m]) => ({value, label: m.label, description: m.description}))} value={v.mode || null} placeholder={LOADING_TEXT} onChange={m => m && setDraft({...draft, mode: m}, '')} />
                 <InfoTip label="승인 방식 설명" content={`${modeInfo?.description ?? ''} 고르지 않으면 프로필의 기본 승인 방식을 씁니다. ${PROCESS_NOTE}`} />
               </SettingField>
-            </HStack>
+            </SettingRow>
             {(sending || notice) && (
               <Text type="supporting" color="secondary">
                 {sending ? '대화를 만들고 보내는 중…' : notice}
@@ -1230,18 +1275,8 @@ export function SessionList({view, sessions, projects, isLoaded, selected, onSwi
   );
 }
 
-/** 좁은 화면인지(보드는 창을 한 줄로 세우고 목록을 접어 넣고, 한 대화 보기는 목록과 대화를 나눠 보인다). */
-const NARROW = '(max-width: 47.5rem)';
-export function useNarrow(): boolean {
-  return useSyncExternalStore(
-    f => {
-      const mq = window.matchMedia(NARROW);
-      mq.addEventListener('change', f);
-      return () => mq.removeEventListener('change', f);
-    },
-    () => window.matchMedia(NARROW).matches,
-  );
-}
+/** 좁은 화면인지(보드는 창을 한 줄로 세우고 목록을 접어 넣고, 한 대화 보기는 목록과 대화를 나눠 보인다). 경계는 ui.tsx의 useNarrow 하나다. */
+export {useNarrow};
 
 /** 초안의 주소. 초안에서 고른 값은 주소에 넣지 않는다(화면 상태로만 든다). */
 export const DRAFT_ID = 'new';

@@ -11,7 +11,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, useData, type Row} from '../api';
-import {FormDialog, MERGE_POLICY, Mono, Page, lines, Pick} from '../ui';
+import {FormDialog, MERGE_POLICY, Mono, Page, lines, Pick, narrowColumns, useNarrow} from '../ui';
 
 function ProjectDialog({project, profiles, onClose, onSaved}: {project: Row | null; profiles: Row[]; onClose: () => void; onSaved: () => void}) {
   const [name, setName] = useState(project?.name ?? '');
@@ -159,6 +159,7 @@ export function ProjectsPage() {
   const [edit, setEdit] = useState<Row | 'new' | null>(null);
   const [remove, setRemove] = useState<Row | null>(null);
   const profName = (id: string | null) => (id ? (profiles.data?.find(p => p.id === id)?.name ?? '?') : null);
+  const isNarrow = useNarrow();
 
   const columns: TableColumn<Row>[] = [
     {
@@ -245,7 +246,7 @@ export function ProjectsPage() {
       actions={<Button label="프로젝트 추가" variant="primary" onClick={() => setEdit('new')} />}>
       <Table
         data={projects.data ?? []}
-        columns={columns}
+        columns={narrowColumns(columns, isNarrow, {name: {width: proportional(1)}, id: {}})}
         idKey="id"
         verticalAlign="top"
         emptyState={<EmptyState title="프로젝트가 없습니다" description="작업할 저장소나 폴더를 추가하세요." actions={<Button label="프로젝트 추가" variant="primary" onClick={() => setEdit('new')} />} />}

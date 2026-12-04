@@ -10,7 +10,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, useData, type Row} from '../api';
-import {FormDialog, Page, RUNNERS, lines, Pick} from '../ui';
+import {FormDialog, Page, RUNNERS, lines, Pick, narrowColumns, useNarrow} from '../ui';
 
 function ProfileDialog({profile, accounts, profiles, onClose, onSaved}: {profile: Row | null; accounts: Row[]; profiles: Row[]; onClose: () => void; onSaved: () => void}) {
   const [name, setName] = useState(profile?.name ?? '');
@@ -108,6 +108,7 @@ export function ProfilesPage() {
   const [edit, setEdit] = useState<Row | 'new' | null>(null);
   const [remove, setRemove] = useState<Row | null>(null);
   const accName = (id: string) => accounts.data?.find(a => a.id === id)?.name ?? '?';
+  const isNarrow = useNarrow();
 
   const columns: TableColumn<Row>[] = [
     {
@@ -145,7 +146,18 @@ export function ProfilesPage() {
       actions={<Button label="프로필 추가" variant="primary" onClick={() => setEdit('new')} />}>
       <Table
         data={profiles.data ?? []}
-        columns={columns}
+        columns={narrowColumns(columns, isNarrow, {
+          // 실행기는 편집 대화상자에 보이지 않으므로(추가할 때만 고른다) 좁은 폭에서는 이름 칸에 붙인다.
+          name: {renderCell: p => (
+            <VStack gap={0.5}>
+              <Text weight="semibold">{p.name}</Text>
+              <Text type="supporting" color="secondary" maxLines={1}>
+                {`${p.runner} · ${p.description || p.instructions || '지침 없음'}`}
+              </Text>
+            </VStack>
+          )},
+          id: {},
+        })}
         idKey="id"
         verticalAlign="top"
         emptyState={<EmptyState title="프로필이 없습니다" description="작업을 맡을 프로필을 추가하세요." actions={<Button label="프로필 추가" variant="primary" onClick={() => setEdit('new')} />} />}

@@ -10,7 +10,7 @@ import {Table, pixel, type TableColumn} from '@astryxdesign/core/Table';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, useData, type Row} from '../api';
-import {ACCOUNT_STATE, Block, FormDialog, Mono, Page, RUNNERS, fmtClock, Pick} from '../ui';
+import {ACCOUNT_STATE, Block, FormDialog, Mono, Page, RUNNERS, fmtClock, Pick, narrowColumns, useNarrow} from '../ui';
 
 const PURPOSE: Record<string, string> = {main: '대화', compact: '요약', reflect: '회고', search: '검색'};
 
@@ -114,6 +114,7 @@ export function AccountsPage() {
   const [remove, setRemove] = useState<Row | null>(null);
   const [notice, setNotice] = useState<{account: Row; warnings: string[]} | null>(null);
   const usage = useData<Row[]>('/api/accounts/usage');
+  const isNarrow = useNarrow();
   const tok = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
   const period = (u: Row, p: Row, runs?: Row) =>
     u.runner === 'native'
@@ -227,7 +228,20 @@ export function AccountsPage() {
       )}
       <Table
         data={accounts.data ?? []}
-        columns={columns}
+        columns={narrowColumns(columns, isNarrow, {
+          // 실행기 · 공급자는 편집 대화상자에 보이지 않으므로(추가할 때만 고른다) 좁은 폭에서는 이름 칸에 붙인다.
+          name: {renderCell: a => (
+            <VStack gap={0.5}>
+              <Text weight="semibold">{a.name}</Text>
+              <Text type="supporting" color="secondary">
+                {`${a.runner}${a.runner === 'native' ? ` · ${a.provider}` : ''} · ${a.id}`}
+                {a.identity ? ` · 실제 ID ${a.identity}` : ''}
+              </Text>
+            </VStack>
+          )},
+          states: {header: '상태'},
+          id: {},
+        })}
         idKey="id"
         verticalAlign="top"
         emptyState={<EmptyState title="계정이 없습니다" description="작업자가 쓸 로그인을 추가하세요. fake 실행기는 계정 없이도 됩니다." actions={<Button label="계정 추가" variant="primary" onClick={() => setEdit('new')} />} />}

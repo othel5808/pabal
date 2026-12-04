@@ -1,5 +1,6 @@
 // 여러 화면이 함께 쓰는 부품과 표기.
 import {useState, type ReactNode} from 'react';
+import {useAppShellMobile} from '@astryxdesign/core/AppShell';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
@@ -8,6 +9,7 @@ import {Heading} from '@astryxdesign/core/Heading';
 import {Layout, LayoutContent, LayoutFooter, LayoutHeader} from '@astryxdesign/core/Layout';
 import {Selector} from '@astryxdesign/core/Selector';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
+import type {TableColumn} from '@astryxdesign/core/Table';
 import {Text} from '@astryxdesign/core/Text';
 import {Timestamp} from '@astryxdesign/core/Timestamp';
 import type {Row} from './api';
@@ -63,31 +65,61 @@ export const COST_NOTE = 'API 환산 추정 — 구독은 과금되지 않음';
 
 export const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 8) : '-');
 
-/** 한 화면의 틀: 제목·설명·주요 동작이 있는 머리와 스크롤되는 본문. */
+/**
+ * 좁은 폭(휴대폰)인가. 경계는 AppShell이 사이드 메뉴를 햄버거 메뉴로 바꾸는 폭(테마의 md, 기본 768px 미만) 하나다.
+ * 화면마다 따로 재지 않고 모두 이것을 쓴다 — 메뉴가 바뀌는 폭과 화면이 바뀌는 폭이 어긋나지 않는다.
+ */
+export function useNarrow(): boolean {
+  return useAppShellMobile().isMobile;
+}
+
+/**
+ * 좁은 폭에서 표에 남길 칸만 고른다. 넓은 폭이면 columns를 그대로 돌려준다(칸 · 순서 · 너비가 같다).
+ * keep의 키가 남길 칸이고, 그 값으로 칸의 속성(너비 · 머리 · 그리기)을 덮어쓴다. 순서는 columns를 따른다.
+ */
+export function narrowColumns<T extends Record<string, unknown>>(columns: TableColumn<T>[], isNarrow: boolean, keep: Record<string, Partial<TableColumn<T>>>): TableColumn<T>[] {
+  if (!isNarrow) return columns;
+  return columns.filter(c => c.key in keep).map(c => ({...c, ...keep[c.key]}));
+}
+
+/** 한 화면의 틀: 제목·설명·주요 동작이 있는 머리와 스크롤되는 본문. 좁은 폭에서는 동작이 제목·설명 아래로 내려가 줄바꿈된다. */
 export function Page({title, description, actions, children, width, error}: {title: string; description?: string; actions?: ReactNode; children: ReactNode; width?: number; error?: string | null}) {
+  const isNarrow = useNarrow();
+  const heading = (
+    <VStack gap={0.5}>
+      <Heading level={1}>{title}</Heading>
+      {description && (
+        <Text type="supporting" color="secondary">
+          {description}
+        </Text>
+      )}
+    </VStack>
+  );
   return (
     <Layout
       height="fill"
       contentWidth={width}
       header={
         <LayoutHeader hasDivider padding={4}>
-          <HStack gap={4} vAlign="center">
-            <StackItem size="fill">
-              <VStack gap={0.5}>
-                <Heading level={1}>{title}</Heading>
-                {description && (
-                  <Text type="supporting" color="secondary">
-                    {description}
-                  </Text>
-                )}
-              </VStack>
-            </StackItem>
-            {actions && (
-              <HStack gap={2} vAlign="center">
-                {actions}
-              </HStack>
-            )}
-          </HStack>
+          {isNarrow ? (
+            <VStack gap={3}>
+              {heading}
+              {actions && (
+                <HStack gap={2} vAlign="center" wrap="wrap">
+                  {actions}
+                </HStack>
+              )}
+            </VStack>
+          ) : (
+            <HStack gap={4} vAlign="center">
+              <StackItem size="fill">{heading}</StackItem>
+              {actions && (
+                <HStack gap={2} vAlign="center">
+                  {actions}
+                </HStack>
+              )}
+            </HStack>
+          )}
         </LayoutHeader>
       }
       content={

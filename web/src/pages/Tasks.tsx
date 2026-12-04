@@ -21,7 +21,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, go, useData, type Row} from '../api';
-import {Block, COST_NOTE, FormDialog, Mono, Page, STAGE, STATUS, StatusBadge, Time, fmtClock, fmtTokens, short, Pick} from '../ui';
+import {Block, COST_NOTE, FormDialog, Mono, Page, STAGE, STATUS, StatusBadge, Time, fmtClock, fmtTokens, short, Pick, narrowColumns, useNarrow} from '../ui';
 import {CopyMenu, CopyableProse} from '../copy';
 import {AuthorBadge, InboxActions, Prose, Resolved} from './Inbox';
 
@@ -646,7 +646,16 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
 
 // ───────────────────────── 작업 목록 ─────────────────────────
 
+/** 작업 목록의 보기. 넓은 폭은 SegmentedControl, 좁은 폭은 같은 칸의 고르기(Pick)로 보인다. */
+const TASK_VIEWS = [
+  {value: 'open', label: '진행 중'},
+  {value: 'needs_user', label: '확인 필요'},
+  {value: 'done', label: '완료'},
+  {value: 'all', label: '전체'},
+];
+
 export function TasksPage({taskId, summary}: {taskId: string | null; summary: Row | undefined}) {
+  const isNarrow = useNarrow();
   const [view, setView] = useState('open');
   const [project, setProject] = useState<string | null>(null);
   const [isNew, setNew] = useState(false);
@@ -692,19 +701,39 @@ export function TasksPage({taskId, summary}: {taskId: string | null; summary: Ro
         actions={
           <>
             <Pick label="프로젝트" isLabelHidden variant="secondary" options={(projects.data ?? []).map(p => ({value: p.id, label: p.name}))} value={project} onChange={setProject} hasClear placeholder="모든 프로젝트" />
-            <SegmentedControl label="보기" value={view} onChange={setView}>
-              <SegmentedControlItem value="open" label="진행 중" />
-              <SegmentedControlItem value="needs_user" label="확인 필요" />
-              <SegmentedControlItem value="done" label="완료" />
-              <SegmentedControlItem value="all" label="전체" />
-            </SegmentedControl>
+            {isNarrow ? (
+              <Pick label="보기" isLabelHidden variant="secondary" options={TASK_VIEWS} value={view} onChange={v => v && setView(v)} />
+            ) : (
+              <SegmentedControl label="보기" value={view} onChange={setView}>
+                {TASK_VIEWS.map(o => (
+                  <SegmentedControlItem key={o.value} value={o.value} label={o.label} />
+                ))}
+              </SegmentedControl>
+            )}
             <Button label="새 작업" variant="primary" onClick={() => setNew(true)} />
           </>
         }>
         {waitTitle && <Banner status="warning" title={waitTitle} description={wait?.probing ? '해제 시각이 지나 작업 하나로 시험하고 있습니다. 모델의 첫 응답이 오면 기다리던 작업이 바로 이어집니다.' : '해제 시각이 지나면 작업 하나로 먼저 시험하고, 모델이 응답하면 나머지가 이어집니다.'} />}
         <Table
           data={tasks.data ?? []}
-          columns={columns}
+          columns={narrowColumns(columns, isNarrow, {
+            // 좁은 폭: 제목 칸 하나에 상태와 갱신 시각을 붙인다. 순서 · 프로젝트 · 작업자 · 재시도는 작업 상세에서 본다.
+            title: {
+              width: proportional(1),
+              renderCell: t => (
+                <VStack gap={0.5}>
+                  <Link href={`#/tasks/${t.id}`}>{t.title}</Link>
+                  <HStack gap={2} vAlign="center" wrap="wrap">
+                    <StatusBadge task={t} />
+                    <Time ms={t.updated_at} />
+                  </HStack>
+                  <Text type="supporting" color="secondary" maxLines={1}>
+                    {t.status === 'running' && t.run_activity ? liveLine(t.run_activity, t.run_activity_at, t.run_steps) : t.status_reason}
+                  </Text>
+                </VStack>
+              ),
+            },
+          })}
           idKey="id"
           hasHover
           verticalAlign="top"

@@ -16,7 +16,7 @@ import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {TimeInput, type ISOTimeString} from '@astryxdesign/core/TimeInput';
 import {api, useData, type Row} from '../api';
-import {Block, COST_NOTE, FormDialog, Mono, Page, SCOPE, Time, fmtClock, fmtTokens, Pick} from '../ui';
+import {Block, COST_NOTE, FormDialog, Mono, Page, SCOPE, Time, fmtClock, fmtTokens, Pick, narrowColumns, useNarrow} from '../ui';
 
 // ───────────────────────── 학습 ─────────────────────────
 
@@ -74,22 +74,25 @@ export function LessonsPage() {
   const needProfile = scope === 'profile' || scope === 'project_profile';
   const needProject = scope === 'project' || scope === 'project_profile';
   const set = async (l: Row, status: string) => { await api('PATCH', `/api/lessons/${l.id}`, {status}); lessons.reload(); };
+  const isNarrow = useNarrow();
+  const badges = (l: Row) => (
+    <HStack gap={1} vAlign="center" wrap="wrap">
+      <Badge variant={l.kind === 'pitfall' ? 'warning' : l.kind === 'fact' ? 'neutral' : 'info'} label={LESSON_KIND[l.kind] ?? l.kind} />
+      <Badge variant="neutral" label={SCOPE[l.scope] ?? l.scope} />
+      {l.status === 'proposed' && <Badge variant="purple" label="승인 대기" />}
+      {l.status === 'retired' && <Badge variant="neutral" label="꺼짐" />}
+    </HStack>
+  );
+  const content = (l: Row) => (
+    <VStack gap={0.5}>
+      <Text>{l.text}</Text>
+      <Text type="supporting" color="secondary" maxLines={2}>{`${[l.project_name, l.profile_name].filter(Boolean).join(' × ') || '모든 작업'} · 근거: ${l.evidence || '없음'}`}</Text>
+    </VStack>
+  );
 
   const columns: TableColumn<Row>[] = [
-    {key: 'scope', header: '종류·범위', width: pixel(170), renderCell: l => (
-      <HStack gap={1} vAlign="center" wrap="wrap">
-        <Badge variant={l.kind === 'pitfall' ? 'warning' : l.kind === 'fact' ? 'neutral' : 'info'} label={LESSON_KIND[l.kind] ?? l.kind} />
-        <Badge variant="neutral" label={SCOPE[l.scope] ?? l.scope} />
-        {l.status === 'proposed' && <Badge variant="purple" label="승인 대기" />}
-        {l.status === 'retired' && <Badge variant="neutral" label="꺼짐" />}
-      </HStack>
-    )},
-    {key: 'text', header: '내용', renderCell: l => (
-      <VStack gap={0.5}>
-        <Text>{l.text}</Text>
-        <Text type="supporting" color="secondary" maxLines={2}>{`${[l.project_name, l.profile_name].filter(Boolean).join(' × ') || '모든 작업'} · 근거: ${l.evidence || '없음'}`}</Text>
-      </VStack>
-    )},
+    {key: 'scope', header: '종류·범위', width: pixel(170), renderCell: badges},
+    {key: 'text', header: '내용', renderCell: content},
     {key: 'applied', header: '적용', width: pixel(70), align: 'end'},
     {key: 'helped', header: '판정', width: pixel(190), renderCell: l => (
       <HStack gap={1} wrap="wrap">
@@ -102,7 +105,7 @@ export function LessonsPage() {
     )},
     {key: 'created_at', header: '추가', width: pixel(100), renderCell: l => <Time ms={l.created_at} />},
     {key: 'id', header: '', width: pixel(190), align: 'end', renderCell: l => (
-      <HStack gap={1} hAlign="end">
+      <HStack gap={1} hAlign="end" wrap={isNarrow ? 'wrap' : undefined}>
         <Button size="sm" variant="ghost" label="자세히" onClick={() => setDetail(l)} />
         {l.status === 'proposed' && <Button size="sm" variant="secondary" label="승인" clickAction={() => set(l, 'active')} />}
         {l.status === 'active' && <Button size="sm" variant="ghost" label="끄기" tooltip="프롬프트에서 뺍니다. 기록은 남습니다" clickAction={() => set(l, 'retired')} />}
@@ -111,6 +114,11 @@ export function LessonsPage() {
       </HStack>
     )},
   ];
+  // 좁은 폭: 종류·범위 배지를 내용 칸 위에 붙이고, 적용 · 판정 · 추가 칸은 ‘자세히’에서 본다. 동작 단추는 좁은 칸에서 줄바꿈한다.
+  const shown = narrowColumns(columns, isNarrow, {
+    text: {renderCell: l => <VStack gap={1}>{badges(l)}{content(l)}</VStack>},
+    id: {width: pixel(120)},
+  });
   const rows = (lessons.data ?? []).filter(l => showRetired || l.status !== 'retired');
   return (
     <Page
@@ -118,7 +126,7 @@ export function LessonsPage() {
       description="실행 프롬프트에 붙는 교훈입니다. 교훈마다 근거와 기대 효과를 두고, 적용된 실행이 끝나면 판정을 쌓습니다. 해로우면 되돌리기를, 되풀이되면 검증 명령으로 올리기를 확인함에 제안합니다."
       error={lessons.error}
       actions={<><CheckboxInput label="꺼진 것도 보기" value={showRetired} onChange={setShowRetired} /><Button label="교훈 추가" variant="primary" onClick={() => setNew(true)} /></>}>
-      <Table data={rows} columns={columns} idKey="id" verticalAlign="top" emptyState={<EmptyState title="교훈이 없습니다" description="검증 실패·검토 지적·사용자의 교정이 있었던 실행이 끝나면 회고에서 생깁니다. 직접 추가할 수도 있습니다." />} />
+      <Table data={rows} columns={shown} idKey="id" verticalAlign="top" emptyState={<EmptyState title="교훈이 없습니다" description="검증 실패·검토 지적·사용자의 교정이 있었던 실행이 끝나면 회고에서 생깁니다. 직접 추가할 수도 있습니다." />} />
       {detail && <LessonDetail key={detail.id} lesson={detail} onClose={() => setDetail(null)} />}
       <FormDialog
         title="교훈 추가"
