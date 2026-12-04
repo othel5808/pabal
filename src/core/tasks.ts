@@ -63,6 +63,19 @@ export interface TaskInput {
   title_from_brief?: boolean;
 }
 
+/** 줄바꿈으로 볼 글자: \n · \r · 유니코드 줄 구분자(U+2028) · 문단 구분자(U+2029). 탭은 넣지 않는다. */
+const LINE_BREAK = /[\n\r\u2028\u2029]/;
+
+/** 작업 제목은 한 줄이다. 줄바꿈이 들어 있으면 거부한다(둘째 줄부터를 소리 없이 버리지 않으려고). */
+export function assertOneLineTitle(title: string, code = 'bad_task'): void {
+  if (LINE_BREAK.test(title)) throw new IrisError(code, '작업 제목에 줄바꿈이 있습니다. 제목은 한 줄로 쓰고, 나머지 글은 본문(--body)에 넣으세요.');
+}
+
+/** 사람이 앞에 없는 입구(대화 에이전트의 제안)에서 쓴다: 공백(줄바꿈 포함)을 한 칸으로 줄여 한 줄로 만든다. */
+export function oneLineTitle(title: string): string {
+  return title.replace(/\s+/g, ' ').trim();
+}
+
 /**
  * 작업 생성은 멱등이다(H-21). 모든 작업은 프로젝트에 속하고(H-23), 담당 프로필이 실제로 있어야 한다(P-10).
  */
@@ -88,6 +101,7 @@ export function createTask(db: Db, input: TaskInput, actor: string): { task: Row
     titleAuto = true;
   }
   if (!title) throw new IrisError('bad_task', '작업 제목이 비어 있습니다.');
+  assertOneLineTitle(title);
   let thenBriefs: (ThenBriefs & { auto?: boolean }) | null = null;
   if (input.then_briefs) {
     if (input.chain_parent) throw new IrisError('bad_task', '이어 올려진 작업은 또 지시문을 이어 올리지 못합니다(한 단계까지만).');

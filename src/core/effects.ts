@@ -6,7 +6,7 @@ import type { Db, Row } from './db.ts';
 import { IrisError, now, parseJson } from './util.ts';
 import { emit } from './events.ts';
 import { noteSectionForNewTask } from './decisions.ts';
-import { createTask, setLessonStatus, type InboxOutcome } from './tasks.ts';
+import { createTask, setLessonStatus, oneLineTitle, type InboxOutcome } from './tasks.ts';
 import { approvePendingSkill, dropPendingSkill } from '../agent/skills.ts';
 import { addSchedule } from './schedules.ts';
 import { applyMailEffect } from '../gateway/mailbox.ts';
@@ -22,7 +22,8 @@ export function applyInboxEffect(db: Db, item: Row, choice: string, note: string
       if (choice !== 'approve') return { text: '작업을 만들지 않음' };
       const body = [p.body, noteSectionForNewTask(note, actor)].filter(Boolean).join('\n\n');
       // 제안한 대화가 어디였는지 남겨, 작업자가 필요하면 recall로 찾을 수 있게 한다.
-      const { task, duplicate } = createTask(db, { project: p.project_id, title: p.title, body: `${body}\n\n(대화 ${item.session_id ?? '-'}에서 제안됨)`, profile: worker?.profile ?? (p.profile || null), model: worker?.model ?? null }, actor);
+      // 제목은 대화 에이전트가 썼고 사람이 앞에 없으므로 거부하지 않고 한 줄로 줄인다(아래 흔들리는 시험 · 가드 작업과 같다).
+      const { task, duplicate } = createTask(db, { project: p.project_id, title: oneLineTitle(String(p.title ?? '')), body: `${body}\n\n(대화 ${item.session_id ?? '-'}에서 제안됨)`, profile: worker?.profile ?? (p.profile || null), model: worker?.model ?? null }, actor);
       emit(db, { type: 'task.proposed_approved', actor, task_id: task.id, project_id: task.project_id, message: `제안된 작업을 큐에 넣음: ${task.title}`, data: { session_id: item.session_id ?? null } });
       return { text: duplicate ? `같은 작업이 이미 있어 새로 만들지 않음: ${task.id}` : `작업 큐에 넣음: ${task.id}${workerNote(db, task, worker)}`, refs: { task_id: task.id } };
     }
@@ -30,7 +31,7 @@ export function applyInboxEffect(db: Db, item: Row, choice: string, note: string
       if (choice !== 'approve') return { text: '일정을 만들지 않음' };
       // 메모에 cron 식을 적으면 제안된 주기 대신 그것을 쓴다.
       const cron = note?.trim() || p.cron;
-      const s = addSchedule(db, { name: p.name, project: p.project_id, profile: p.profile || null, title: p.title, body: `${p.body}\n\n(대화 ${item.session_id ?? '-'}에서 제안된 일정)`, cron }, actor);
+      const s = addSchedule(db, { name: p.name, project: p.project_id, profile: p.profile || null, title: oneLineTitle(String(p.title ?? '')), body: `${p.body}\n\n(대화 ${item.session_id ?? '-'}에서 제안된 일정)`, cron }, actor);
       emit(db, { type: 'schedule.proposed_approved', actor, project_id: s.project_id, message: `제안된 일정을 만듦: ${s.name} (${s.cron})`, data: { schedule_id: s.id, session_id: item.session_id ?? null } });
       return { text: `예약 실행을 만듦: ${s.name} (${s.cron})`, refs: { project_id: s.project_id } };
     }

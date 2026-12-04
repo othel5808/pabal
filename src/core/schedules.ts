@@ -3,7 +3,7 @@ import type { Db, Row } from './db.ts';
 import { IrisError, newId, now } from './util.ts';
 import { emit } from './events.ts';
 import { resolveRef } from './config.ts';
-import { createTask } from './tasks.ts';
+import { createTask, assertOneLineTitle } from './tasks.ts';
 
 interface CronSpec {
   every?: number;
@@ -71,6 +71,8 @@ export function listSchedules(db: Db): Row[] {
 export function addSchedule(db: Db, s: { name: string; project: string; profile?: string | null; title: string; body?: string; cron: string }, actor: string): Row {
   if (!s.name?.trim()) throw new IrisError('bad_schedule', '일정 이름이 비어 있습니다.');
   if (!s.title?.trim()) throw new IrisError('bad_schedule', '만들 작업의 제목이 비어 있습니다.');
+  // 발화할 때마다 createTask에서 거부되어 schedule.failed가 나지 않게, 저장하기 전에 같은 검사로 막는다.
+  assertOneLineTitle(s.title.trim(), 'bad_schedule');
   if (db.get('SELECT 1 FROM schedules WHERE name = ?', s.name.trim())) throw new IrisError('duplicate', `같은 이름의 일정이 이미 있습니다: ${s.name}`, 409);
   const project = resolveRef(db, 'projects', s.project, '프로젝트');
   const profileId = s.profile ? resolveRef(db, 'profiles', s.profile, '프로필').id : null;
