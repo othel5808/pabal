@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createApp } from '../src/server/server.ts';
 import { world, tmp, type World } from './helpers.ts';
-import { createTask, getTask, taskDetail, listInbox, listTasks, resolveInbox } from '../src/core/tasks.ts';
+import { createTask, getTask, taskDetail, listInbox, listTasks, resolveInbox, listLessons } from '../src/core/tasks.ts';
 import { updateProject, addProject, addProfile, getProject } from '../src/core/config.ts';
 import { listEvents } from '../src/core/events.ts';
 import type { Row } from '../src/core/db.ts';
@@ -221,6 +221,166 @@ test('split 설정: CLI · API로 켜고 끄기, 잘못된 값 · git이 아닌 
     assert.equal(updateProject(w.db, 'plain', { split: 'off' }, 'test').split, 'off');
   } finally {
     await app.close();
+    w.cleanup();
+  }
+});
+
+// ───────────── 나누기 지시서와 검토 · 재작업 · 반영 뒤 · 학습 (x23) ─────────────
+
+const reviewRuns = (w: World, taskId: string) => w.db.all("SELECT * FROM runs WHERE task_id = ? AND stage = 'review' ORDER BY rowid", taskId);
+function reviewPromptOf(w: World, taskId: string, n = 1): string {
+  return readFileSync(`${reviewRuns(w, taskId)[n - 1]!.log_path}.prompt.txt`, 'utf8');
+}
+const REVIEW_SECTION = /## 이 변경은 작업을 나눈 지시서다 — 지시서를 검토한다/;
+const REWORK_SECTION = /## 이 작업은 지시서로 나눴다 — 이번에도 지시서만 고친다/;
+const evData = (e: Row) => (typeof e.data === 'string' ? JSON.parse(e.data) : e.data);
+
+function splitWorld(): { w: World; reviewer: Row } {
+  const w = world({ verify: ['true'] });
+  const reviewer = addProfile(w.db, { name: 'reviewer', runner: 'fake' }, 'test');
+  updateProject(w.db, 'demo', { split: 'auto', reviewer_profile: reviewer.id }, 'test');
+  return { w, reviewer };
+}
+const NAMES = ['greet', 'count', 'echo', 'stamp'];
+const briefPaths = (id: string) => NAMES.map((n, i) => `docs/tasks/split/${id}-0${i + 1}-${n}.md`);
+function fourBriefs(id: string, extra = ''): Record<string, string> {
+  const out: Record<string, string> = {};
+  briefPaths(id).forEach((p, i) => { out[p] = `# 단계 ${NAMES[i]}${extra}\n${fk({ work: [{ write: { [`${NAMES[i]}/hello.txt`]: NAMES[i]! } }] })}\n`; });
+  return out;
+}
+
+test('splitOutcome: 바뀐 파일로 나눴는지 가린다', async () => {
+  const { splitOutcome } = await import('../src/core/order.ts');
+  const id = 't_abc';
+  assert.equal(splitOutcome(id, []), 'direct');
+  assert.equal(splitOutcome(id, ['docs/tasks/split/t_other-01-x.md']), 'direct');
+  assert.equal(splitOutcome(id, ['src/a.ts']), 'direct');
+  assert.equal(splitOutcome(id, [`docs/tasks/split/${id}-01-a.md`, `docs/tasks/split/${id}-02-b.md`]), 'split');
+  assert.equal(splitOutcome(id, [`docs/tasks/split/${id}-01-a.md`, 'src/a.ts']), 'mixed');
+  assert.equal(splitOutcome(id, [`docs/tasks/split/${id}-01-a.md`, `docs/tasks/split/${id}-notes.txt`]), 'mixed', '.md가 아닌 파일');
+  assert.equal(splitOutcome(id, [`docs/tasks/split/${id}-01-a.md`, 'docs/tasks/split/t_other-01-x.md']), 'split', '다른 작업의 지시서는 구현으로 세지 않는다(기존 x18 시험)');
+});
+
+test('split auto 사건 그대로: 지시서만 쓴 1회차는 지시서로 검토하고 학습하지 않는다. 재작업에 지시서만 고치라고 하지만 작업자가 구현을 섞어 반영하면 이어 올리지 않는다', async () => {
+  const { w } = splitWorld();
+  try {
+    const t = createTask(w.db, { project: 'demo', title: '서로 독립된 네 가지 작은 기능 추가' }, 'test').task;
+    const blocking = NAMES.map((n) => `V-08: ${n}/hello.txt를 열려고 하면 파일이 없다. 요청한 기능이 구현되지 않았다. 별도로 검토 가능하게 제출해야 한다.`);
+    const impl: Record<string, string> = {};
+    for (const n of NAMES) impl[`${n}/hello.txt`] = n;
+    setScript(w, t.id, {
+      work: [{ write: fourBriefs(t.id), say: '나눔: 4단계 — greet → count → echo → stamp' }, { write: impl, say: '바로 함' }],
+      review: [{ verdict: 'block', blocking }, { verdict: 'pass' }],
+    });
+    const next = createTask(w.db, { project: 'demo', title: '뒤', body: fk({ work: [{ write: { 'after.txt': '1' } }] }), after: `${t.id}+`, no_split: true }, 'test').task;
+    await w.engine.drain();
+
+    const r1 = reviewPromptOf(w, t.id, 1);
+    assert.match(r1, REVIEW_SECTION);
+    for (const p of briefPaths(t.id)) assert.ok(r1.includes(p), `리뷰 1회차에 ${p}`);
+    assert.ok(r1.search(REVIEW_SECTION) < r1.indexOf('## 판정 기준'), '판정 기준은 뒤에');
+    assert.doesNotMatch(reviewPromptOf(w, t.id, 2), REVIEW_SECTION, '구현이 섞인 2회차는 구현으로 검토');
+
+    assert.equal(listLessons(w.db).length, 0, '지시서 검토 회차의 지적은 학습하지 않는다');
+    const skipped = listEvents(w.db, { task_id: t.id }).filter((e) => e.type === 'lesson.skipped');
+    assert.equal(skipped.length, 1);
+    assert.equal(evData(skipped[0]!).reason, 'split_briefs');
+    assert.equal(evData(skipped[0]!).findings.length, 4);
+    const found = w.db.all("SELECT * FROM findings WHERE task_id = ? AND severity = 'blocking'", t.id);
+    assert.equal(found.length, 4, '막는 결함은 그대로 남는다');
+
+    const p2 = promptOf(w, t.id, 2);
+    assert.match(p2, REWORK_SECTION);
+    assert.doesNotMatch(p2, SECTION);
+    for (const p of briefPaths(t.id)) assert.ok(p2.includes(p));
+
+    const done = getTask(w.db, t.id);
+    assert.equal(done.status, 'done');
+    assert.equal(done.chain_state, 'direct');
+    assert.equal(taskDetail(w.db, t.id).chain.length, 0, '이어 올린 작업 없음');
+    const evs = listEvents(w.db, { task_id: t.id });
+    const cs = evs.filter((e) => e.type === 'task.chain_state');
+    assert.equal(cs.length, 1);
+    assert.equal(evData(cs[0]!).reason, 'mixed');
+    assert.equal(evData(cs[0]!).chain_state, 'direct');
+    assert.deepEqual(evData(cs[0]!).files, briefPaths(t.id));
+    assert.ok(!evs.some((e) => e.type === 'task.chain_spawned' || e.type === 'task.split'));
+    assert.equal(listInbox(w.db).length, 0);
+    assert.equal(getTask(w.db, next.id).status, 'done', '+로 기다리던 작업은 바로 시작');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('split auto 바라는 흐름: 지시서 → 막힘 → 지시서만 고침 → 통과 → 넷이 차례로 올라감. 두 리뷰 모두 지시서 검토, 교훈 없음', async () => {
+  const { w } = splitWorld();
+  try {
+    const t = createTask(w.db, { project: 'demo', title: '서로 독립된 네 가지 작은 기능 추가' }, 'test').task;
+    setScript(w, t.id, {
+      work: [{ write: fourBriefs(t.id), say: '나눔: 4단계' }, { write: fourBriefs(t.id, ' (테스트 더함)'), say: '나눔: 4단계' }],
+      review: [{ verdict: 'block', blocking: ['02 지시서에 테스트가 없다'] }, { verdict: 'pass' }],
+    });
+    await w.engine.drain();
+    assert.match(reviewPromptOf(w, t.id, 1), REVIEW_SECTION);
+    assert.match(reviewPromptOf(w, t.id, 2), REVIEW_SECTION);
+    assert.match(promptOf(w, t.id, 2), REWORK_SECTION);
+    assert.equal(listLessons(w.db).length, 0);
+    const d = taskDetail(w.db, t.id);
+    assert.equal(d.status, 'done');
+    assert.deepEqual(d.chain.map((x: Row) => x.title), NAMES.map((n) => `단계 ${n} (테스트 더함)`));
+    assert.ok(d.chain.every((x: Row) => x.status === 'done'));
+    assert.ok(listEvents(w.db, { task_id: t.id }).some((e) => e.type === 'task.split'));
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('split auto: 지시서 넷이 리뷰 1회차에 바로 통과 → 넷이 올라간다', async () => {
+  const { w } = splitWorld();
+  try {
+    const t = createTask(w.db, { project: 'demo', title: '네 가지' }, 'test').task;
+    setScript(w, t.id, { work: [{ write: fourBriefs(t.id) }], review: [{ verdict: 'pass' }] });
+    await w.engine.drain();
+    assert.match(reviewPromptOf(w, t.id, 1), REVIEW_SECTION);
+    const d = taskDetail(w.db, t.id);
+    assert.equal(d.chain.length, 4);
+    assert.ok(d.chain.every((x: Row) => x.status === 'done'));
+    assert.equal(getTask(w.db, t.id).chain_state, 'spawned');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('split auto로 바로 구현한 작업(direct)과 나누기가 꺼진 작업: 리뷰에 지시서 검토 절이 없고 막는 지적은 학습으로 간다', async () => {
+  for (const mode of ['auto', 'off'] as const) {
+    const { w } = splitWorld();
+    try {
+      if (mode === 'off') updateProject(w.db, 'demo', { split: 'off' }, 'test');
+      const t = createTask(w.db, { project: 'demo', title: '작은 요청' }, 'test').task;
+      setScript(w, t.id, { work: [{ write: { 'a.txt': '1' } }, { write: { 'a.txt': '2' } }], review: [{ verdict: 'block', blocking: ['빈 입력을 처리하지 않음'] }, { verdict: 'pass' }] });
+      await w.engine.drain();
+      assert.equal(getTask(w.db, t.id).status, 'done', mode);
+      assert.doesNotMatch(reviewPromptOf(w, t.id, 1), REVIEW_SECTION, mode);
+      assert.doesNotMatch(promptOf(w, t.id, 2), REWORK_SECTION, mode);
+      assert.equal(listLessons(w.db).length, 1, mode);
+      assert.ok(!listEvents(w.db, { task_id: t.id }).some((e) => e.type === 'lesson.skipped'), mode);
+    } finally {
+      w.cleanup();
+    }
+  }
+});
+
+test('사람이 건 --then-briefs 작업이 지시서와 구현을 함께 반영 → 지금처럼 이어 올린다(mixed 규칙은 auto에만)', async () => {
+  const { w } = splitWorld();
+  try {
+    const brief = `# 계획 a\n${fk({ work: [{ write: { 'out/a.txt': 'a' } }] })}\n`;
+    const t = createTask(w.db, { project: 'demo', title: '계획', then_briefs: 'docs/plan/*.md', body: fk({ work: [{ write: { 'docs/plan/01-a.md': brief, 'impl.txt': '1' } }] }) }, 'test').task;
+    await w.engine.drain();
+    assert.doesNotMatch(reviewPromptOf(w, t.id, 1), REVIEW_SECTION);
+    const d = taskDetail(w.db, t.id);
+    assert.equal(d.chain_state, 'spawned');
+    assert.deepEqual(d.chain.map((x: Row) => x.title), ['계획 a']);
+  } finally {
     w.cleanup();
   }
 });

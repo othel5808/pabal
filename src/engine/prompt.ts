@@ -22,17 +22,46 @@ export function splitSection(taskId: string): string {
 }
 
 /**
+ * 나누기 작업의 재작업 실행에서, 작업 브랜치의 지금 변경이 지시서뿐일 때(splitOutcome = split) 싣는 절. 첫 실행의 splitSection과 함께 싣지 않는다.
+ */
+export function splitReworkSection(taskId: string, files: string[]): string {
+  return [
+    '## 이 작업은 지시서로 나눴다 — 이번에도 지시서만 고친다',
+    `앞 실행에서 이 작업을 지시서로 나눴다(${files.map((f) => `\`${f}\``).join(', ')}). 코드는 고치지 않는다 — 지시서만 고친다.`,
+    `아래 "이전 시도에서 돌아온 것"의 지적은 지시서에 반영한다(빠진 범위는 지시서에 더하거나 새 지시서 \`docs/tasks/split/${taskId}-NN-<짧은 이름>.md\`로 더한다). 구현은 반영 뒤 이어 올려지는 작업이 한다.`,
+    '보고 맨 앞에 "나눔: N단계 — <제목들>"을 적는다.',
+  ].join('\n');
+}
+
+/** 검토 지시문: 변경이 나누기 지시서뿐일 때(splitOutcome = split) 싣는 절. */
+export function splitReviewSection(files: string[]): string {
+  return [
+    '## 이 변경은 작업을 나눈 지시서다 — 지시서를 검토한다',
+    '이 작업은 나누기로 진행됐다. 작업자는 코드를 고치지 않고 아래 지시서만 썼다. 반영되면 이 지시서들이 이름순으로 하나씩 작업으로 올라가 구현된다.',
+    '그러므로 요청한 기능이 아직 없다는 것은 결함이 아니다. 지시서가 뒤 작업을 맞게 이끄는지를 본다.',
+    '- 지시서들을 합치면 원래 요청 전체를 덮는가(빠진 요구가 없는가). 요청에 없는 일을 시키지 않는가.',
+    '- 지시서 하나가 한 가지 일만 맡는가. 같은 파일을 고치는 단계, 앞 단계의 결과가 필요한 단계가 앞뒤로 놓였는가.',
+    '- 지시서마다 원래 요청 전문, 이 단계의 범위, 하지 않을 것, 테스트가 있는가. 요청에 사용자가 정한 것이 있으면 옮겨 적었는가.',
+    '- 지시서가 아닌 파일이 바뀌지 않았는가.',
+    '막는 결함은 "이 지시서대로 하면 요청과 다르게 된다 · 요청의 일부가 빠진다 · 범위 밖을 고치게 된다"에 해당할 때만 낸다.',
+    `지시서: ${files.map((f) => `\`${f}\``).join(', ')}`,
+  ].join('\n');
+}
+
+/**
+ * split: 나누기 첫 실행의 크기 가늠 절(splitSection). splitRework: 재작업인데 지금 변경이 지시서뿐이면 그 지시서 목록 — "지시서만 고친다" 절을 같은 자리에 싣는다(둘 중 split이 먼저).
  * rules: 프로젝트 기준 문서에서 만든 "## 이 프로젝트의 작업 기준" 절(src/engine/rules.ts의 rulesSection). 없으면 싣지 않는다.
  * common: 프로젝트 공통 지시문(기준 브랜치의 common_brief 글, 길이 상한 처리를 마친 것). 본문 바로 뒤 · "## 작업 규칙" 앞에 붙는다 —
  *   본문과 같은 자리(요청)에 들어가고, 작업 규칙 · 지침 · 피드백 절은 그 뒤에 그대로 온다.
  */
-export function buildWorkPrompt(o: { task: Row; project: Row; profile: Row; lessons: Row[]; advisories?: Row[]; comments: Row[]; isGit: boolean; rules?: string | null; common?: string | null; split?: boolean }): string {
+export function buildWorkPrompt(o: { task: Row; project: Row; profile: Row; lessons: Row[]; advisories?: Row[]; comments: Row[]; isGit: boolean; rules?: string | null; common?: string | null; split?: boolean; splitRework?: string[] | null }): string {
   const { task, project, profile } = o;
   const parts: string[] = [];
   if (profile.instructions) parts.push(profile.instructions.trim());
   parts.push(`# 작업 ${task.id}: ${task.title}`);
   if (task.body) parts.push(task.body.replace(/<fake>[\s\S]*?<\/fake>/g, '').trim());
   if (o.split) parts.push(splitSection(task.id));
+  else if (o.splitRework?.length) parts.push(splitReworkSection(task.id, o.splitRework));
   if (o.common) parts.push(o.common.replace(/<fake>[\s\S]*?<\/fake>/g, '').trim());
 
   const rules: string[] = [];
@@ -73,8 +102,9 @@ export { AGENT_NOTE_WORK_HEAD };
  * rules: 프로젝트 기준 문서에서 만든 "## 이 프로젝트의 검토 기준" 절. "판정 기준" 앞에 싣는다. 출력 형식 절은 언제나 맨 뒤다.
  * decisions: 사용자가 이 작업에 대해 정한 것(src/core/decisions.ts의 decisionsSection). 작업 요청 바로 뒤에 싣는다. 없으면 절이 없다.
  * agentNotes: 에이전트 의견(src/core/decisions.ts의 agentNoteSection). "사용자가 정한 것" 바로 뒤에 싣는다. 없으면 절이 없다.
+ * split: 나누기 작업의 변경이 지시서뿐일 때(splitOutcome = split) — "지시서 검토" 절을 사용자 결정 · 에이전트 의견 바로 뒤에 싣는다.
  */
-export function buildReviewPrompt(o: { task: Row; project: Row; reviewer: Row; diff: string; stat: string; open: Row[]; round: number; evidence: Row[]; rules?: string | null; decisions?: string | null; agentNotes?: string | null; fork?: string | null }): string {
+export function buildReviewPrompt(o: { task: Row; project: Row; reviewer: Row; diff: string; stat: string; open: Row[]; round: number; evidence: Row[]; rules?: string | null; decisions?: string | null; agentNotes?: string | null; fork?: string | null; split?: { taskId: string; files: string[] } | null }): string {
   const { task } = o;
   const parts: string[] = [];
   if (o.reviewer.instructions) parts.push(o.reviewer.instructions.trim());
@@ -84,6 +114,7 @@ export function buildReviewPrompt(o: { task: Row; project: Row; reviewer: Row; d
   parts.push(`## 작업 요청\n**${task.title}**\n\n${(task.body ?? '').replace(/<fake>[\s\S]*?<\/fake>/g, '').trim()}`);
   if (o.decisions) parts.push(o.decisions);
   if (o.agentNotes) parts.push(o.agentNotes);
+  if (o.split?.files.length) parts.push(splitReviewSection(o.split.files));
   if (o.evidence.length) parts.push(`## 시스템이 수집한 검증 결과\n${o.evidence.map((e) => `- \`${e.command}\` → ${e.passed ? '통과' : '실패'} (종료 코드 ${e.exit_code})`).join('\n')}`);
   parts.push(`## 변경 요약\n\`\`\`\n${o.stat}\n\`\`\``);
   // 갈라진 커밋(git 프로젝트일 때만): 검토자가 작업 폴더를 직접 견줄 때 점 둘로 견줘 기준에만 있는 변경을 "지웠다"고 읽지 않게 한다.

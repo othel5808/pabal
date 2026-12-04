@@ -25,7 +25,7 @@ import { ensureShims, workerEnv } from './guard.ts';
 import { notify } from './notify.ts';
 import { buildWorkPrompt, buildReviewPrompt, buildSupervisePrompt, parseVerdict } from './prompt.ts';
 import { loadRules, rulesSection, rulesSummary, droppedNote, readFromBase, commonSection, commonCutNote } from './rules.ts';
-import { orderState, loadBrief, spawnChain } from '../core/order.ts';
+import { orderState, loadBrief, spawnChain, splitOutcome, splitBriefs } from '../core/order.ts';
 import { sandboxRequirement, writeProfile } from './sandbox.ts';
 import type { Runner, RunRequest, RunResult } from './runners/types.ts';
 import { claudeRunner } from './runners/claude.ts';
@@ -672,7 +672,14 @@ export class Engine {
     // 나누기(split=auto가 건 then_briefs): 작업 단계 실행이 아직 하나도 없을 때(실제 첫 실행)만 크기 가늠 절을 싣는다.
     // 재작업 · 실패하거나 끊긴 첫 실행 뒤의 재시도에는 없다(이번 실행의 runs 행은 아래 runAgent에서 생긴다).
     const split = Boolean(t.then_briefs?.auto) && project.kind === 'git' && !this.db.get("SELECT 1 FROM runs WHERE task_id = ? AND stage = 'work' LIMIT 1", t.id);
-    const prompt = buildWorkPrompt({ task: t, project, profile, lessons, advisories, comments, isGit: project.kind === 'git', rules: rules.text, common: common.text, split });
+    // 재작업인데 작업 브랜치의 지금 변경이 이 작업의 지시서뿐이면(나눈 뒤 막힘) 이번에도 지시서만 고치라고 싣는다. 나눴는지는 보고가 아니라 바뀐 파일로 가린다.
+    let splitRework: string[] | null = null;
+    if (!split && t.then_briefs?.auto && project.kind === 'git') {
+      const tip = g.revParse(project.path, `refs/heads/${project.base_branch}`);
+      const files = tip ? g.changedFiles(cwd, tip, 'HEAD') : [];
+      if (splitOutcome(t.id, files) === 'split') splitRework = splitBriefs(t.id, files);
+    }
+    const prompt = buildWorkPrompt({ task: t, project, profile, lessons, advisories, comments, isGit: project.kind === 'git', rules: rules.text, common: common.text, split, splitRework });
     const out = await this.runAgent(t, project, profile, 'work', cwd, prompt, signal, (runId) => {
       rules.onStart(runId);
       common.onStart(runId);
@@ -944,8 +951,11 @@ export class Engine {
     const userSec = decisionsSection(userDecisions(this.db, t.id));
     // 에이전트(사용자를 대신해 CLI로 Iris를 부리는 AI)가 적은 코멘트 · 확인함 메모는 사용자 결정이 아니다 — 따로 "에이전트 의견" 절로 싣는다.
     const agentNoteSec = agentNoteSection(agentNoteDecisions(this.db, t.id));
+    // 나누기가 건 작업의 변경이 지시서뿐이면(split) 지시서로 검토하게 한다. 구현이 섞였거나(mixed) 바로 했으면(direct) 지금처럼 구현으로 검토한다.
+    const changed = isGit && t.then_briefs?.auto ? g.changedFiles(cwd, baseTip!, 'HEAD') : [];
+    const splitReview = isGit && t.then_briefs?.auto && splitOutcome(t.id, changed) === 'split' ? { taskId: t.id, files: splitBriefs(t.id, changed) } : null;
     const prompt = buildReviewPrompt({
-      task: t, project, reviewer, round, open, evidence, rules: rules.text, decisions: userSec.text, agentNotes: agentNoteSec.text,
+      task: t, project, reviewer, round, open, evidence, rules: rules.text, decisions: userSec.text, agentNotes: agentNoteSec.text, split: splitReview,
       diff: isGit ? g.diffText(cwd, baseTip!, 'HEAD', 120_000) : '(git 프로젝트가 아니라 diff가 없습니다. 작업 폴더를 직접 읽어라.)',
       stat: isGit ? g.diffStat(cwd, baseTip!) : '',
       fork: fork?.slice(0, 8) ?? null,
@@ -1008,8 +1018,18 @@ export class Engine {
     // 검토자가 "[정해야 함]"으로 표시한 것은 작업자가 고칠 일이 아니라 사람이 정할 일이다. 학습으로 보내지 않고, 회차와 상관없이 확인함으로 보낸다.
     const decisions = added.filter((f) => f.text.trim().startsWith(DECISION_MARK));
     const ws = this.workerSession(t);
+    // 지시서만 바뀐 검토 회차의 지적(빠진 범위 · 순서 등)은 "작업자가 다음에 피할 실수"가 아니다 — 교훈으로 줄이면 나누기를 막는 교훈이 된다.
+    // 학습(교훈 만들기 · 되풀이 세기)으로 보내지 않고 이벤트만 남긴다. 막는 결함 · 재작업 · 리뷰 상한 · [정해야 함] 처리는 그대로다.
+    const learnable = added.filter((f) => !decisions.includes(f));
+    if (splitReview && learnable.length) {
+      emit(this.db, {
+        type: 'lesson.skipped', actor: 'engine', task_id: t.id, project_id: project.id,
+        message: `리뷰 ${round}회차는 나누기 지시서를 검토한 것이라 막는 지적 ${learnable.length}건을 학습하지 않음`,
+        data: { reason: 'split_briefs', round, findings: learnable.map((f) => f.id) },
+      });
+    }
     for (const f of added) {
-      if (decisions.includes(f)) continue;
+      if (decisions.includes(f) || splitReview) continue;
       if (ws) noteRecurrence(this.db, ws.id, f.text, `reviewer:${reviewer.name}`);
       else learnFromReview(this.db, { task: t, projectId: project.id, round, reviewer: reviewer.name, findingId: f.id, text: f.text }, `reviewer:${reviewer.name}`);
     }

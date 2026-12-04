@@ -12,8 +12,30 @@ import type { Db, Row } from './db.ts';
 import { IrisError, now, parseJson } from './util.ts';
 import { emit } from './events.ts';
 import { getProject, resolveRef } from './config.ts';
-import { addInbox, createTask, getTask, type InboxOutcome } from './tasks.ts';
+import { addInbox, createTask, getTask, SPLIT_DIR, type InboxOutcome } from './tasks.ts';
 import { checkRepoPath, listFromBase, readFromBase } from '../engine/rules.ts';
+import * as g from '../engine/git.ts';
+
+export type SplitOutcome = 'split' | 'mixed' | 'direct';
+
+/**
+ * 나누기가 건 작업의 바뀐 파일로 나눴는지 가린다(작업자 보고는 자기보고라 쓰지 않는다).
+ * 지시서 = `docs/tasks/split/<작업 id>-`로 시작하고 `.md`로 끝나는 파일(splitGlob과 같은 규칙).
+ * split: 바뀐 파일이 하나 이상이고 모두 지시서. mixed: 지시서와 다른 파일이 함께. direct: 지시서가 없음(빈 목록 포함).
+ * 다른 작업의 지시서(`docs/tasks/split/` 아래의 `.md`)는 구현으로 세지 않는다 — 이어 올리지는 않지만(글롭에 안 맞음) 섞였다고 막지도 않는다.
+ */
+export function splitOutcome(taskId: string, files: string[]): SplitOutcome {
+  const briefs = splitBriefs(taskId, files).length;
+  if (!briefs) return 'direct';
+  const others = files.filter((f) => !(f.startsWith(`${SPLIT_DIR}/`) && f.endsWith('.md'))).length;
+  return others ? 'mixed' : 'split';
+}
+
+/** 바뀐 파일 가운데 이 작업의 지시서만. */
+export function splitBriefs(taskId: string, files: string[]): string[] {
+  const prefix = `${SPLIT_DIR}/${taskId}-`;
+  return files.filter((f) => f.startsWith(prefix) && f.endsWith('.md'));
+}
 
 /** 이어 올리는 지시문 수: 기본 · 상한. */
 export const THEN_MAX_DEFAULT = 8;
@@ -295,6 +317,20 @@ export function spawnChain(db: Db, parentId: string, actor = 'engine'): Row[] {
         ],
       }, actor);
       return [];
+    }
+    if (spec.auto && found.ok && parent.base_sha && (parent.merged_sha || parent.head_sha) && src.kind === 'git') {
+      // 작업자가 지시서와 함께 구현도 반영했다(mixed) = 그 커밋은 구현으로 검토받고 통과했다. 이어 올리면 같은 일을 또 시킨다 — 묻지 않고 묶음 없이 끝낸다.
+      // 반영한 파일을 셀 수 없으면(base_sha · 반영 커밋을 모름) 추측해서 막지 않고 지금처럼 이어 올린다.
+      const merged = g.changedFiles(src.path, parent.base_sha, parent.merged_sha ?? parent.head_sha);
+      if (splitOutcome(parent.id, merged) === 'mixed') {
+        db.run("UPDATE tasks SET chain_state = 'direct', updated_at = ? WHERE id = ?", now(), parent.id);
+        emit(db, {
+          type: 'task.chain_state', actor, task_id: parent.id, project_id: parent.project_id,
+          message: `작업자가 지시서와 함께 구현도 반영함 — 지시서 ${files.length}개를 이어 올리지 않음`,
+          data: { chain_state: 'direct', reason: 'mixed', glob: spec.glob, files },
+        });
+        return [];
+      }
     }
     const take = files.slice(0, spec.max);
     const projectRef = spec.project_id ?? parent.project_id;
