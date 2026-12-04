@@ -101,7 +101,8 @@ export function createTask(db: Db, input: TaskInput, actor: string): { task: Row
     titleAuto = true;
   }
   if (!title) throw new IrisError('bad_task', '작업 제목이 비어 있습니다.');
-  assertOneLineTitle(title);
+  // trim 전의 원래 제목을 본다 — 앞뒤에만 붙은 줄바꿈도 거부한다. 지시서에서 읽은 제목(firstHeading)은 이미 한 줄이다.
+  assertOneLineTitle(typeof input.title === 'string' && input.title.trim() ? input.title : title);
   let thenBriefs: (ThenBriefs & { auto?: boolean }) | null = null;
   if (input.then_briefs) {
     if (input.chain_parent) throw new IrisError('bad_task', '이어 올려진 작업은 또 지시문을 이어 올리지 못합니다(한 단계까지만).');

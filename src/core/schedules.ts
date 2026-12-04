@@ -72,7 +72,7 @@ export function addSchedule(db: Db, s: { name: string; project: string; profile?
   if (!s.name?.trim()) throw new IrisError('bad_schedule', '일정 이름이 비어 있습니다.');
   if (!s.title?.trim()) throw new IrisError('bad_schedule', '만들 작업의 제목이 비어 있습니다.');
   // 발화할 때마다 createTask에서 거부되어 schedule.failed가 나지 않게, 저장하기 전에 같은 검사로 막는다.
-  assertOneLineTitle(s.title.trim(), 'bad_schedule');
+  assertOneLineTitle(s.title, 'bad_schedule'); // trim 전의 원래 제목 — 앞뒤의 줄바꿈도 거부한다.
   if (db.get('SELECT 1 FROM schedules WHERE name = ?', s.name.trim())) throw new IrisError('duplicate', `같은 이름의 일정이 이미 있습니다: ${s.name}`, 409);
   const project = resolveRef(db, 'projects', s.project, '프로젝트');
   const profileId = s.profile ? resolveRef(db, 'profiles', s.profile, '프로필').id : null;
