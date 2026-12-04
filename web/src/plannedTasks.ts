@@ -68,3 +68,27 @@ export function queueSummaryText(summary: Task): string {
 export function isAgentCreated(task: Task): boolean {
   return actorView(task.created_by)?.resolver === 'agent';
 }
+
+/** 새 작업 대화상자의 머리 설명. 예정으로 올리면 엔진이 실행하지 않는다. */
+export function newTaskSubtitle(planned: boolean): string {
+  return planned
+    ? '예정으로 올리면 엔진은 실행하지 않습니다. 지시서를 붙여 대기열로 넘기면 작업 → 검증 → 리뷰 → 반영 순서로 진행합니다.'
+    : '큐에 넣으면 엔진이 작업 → 검증 → 리뷰 → 반영 순서로 진행합니다.';
+}
+
+/** 시도 · 리뷰 회차 같은 큐 실행용 수를 보일까. 예정 작업은 아직 실행되지 않으므로 감춘다(서랍 개요 · 확인함 출처). */
+export function showsRunCounts(task: Task): boolean {
+  return task.status !== 'planned';
+}
+
+/** 서랍의 "추가 지시" 칸: 보일지, 새로 남길 수 있는지, 설명 글. 예정에서는 이미 남긴 지시가 있을 때만 목록을 보인다. */
+export function commentBlockView(task: Task): {show: boolean; canAdd: boolean; hint: string} {
+  const hasComments = Array.isArray(task.comments) && task.comments.length > 0;
+  if (task.status === 'planned') {
+    return hasComments
+      ? {show: true, canAdd: false, hint: '예정 작업에는 추가 지시를 남기지 않습니다. 이미 남긴 지시는 지시서를 붙여 대기열로 넘긴 뒤 첫 작업 실행 때 전달됩니다.'}
+      : {show: false, canAdd: false, hint: ''};
+  }
+  if (task.status === 'done' || task.status === 'cancelled') return {show: true, canAdd: false, hint: '끝난 작업에는 지시를 더할 수 없습니다. 새 작업을 만드세요.'};
+  return {show: true, canAdd: true, hint: '남기면 다음 작업 실행 때 작업자에게 전달됩니다.'};
+}

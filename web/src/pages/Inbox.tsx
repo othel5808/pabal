@@ -18,6 +18,7 @@ import {api, useData, type Row} from '../api';
 import {Page, Pick, StatusBadge, Time} from '../ui';
 import {CopyMenu, CopyableProse} from '../copy';
 import {resolverView} from '../actors';
+import {showsRunCounts} from '../plannedTasks.ts';
 
 const KIND: Record<string, string> = {
   merge_approval: '반영 승인', attempts_exhausted: '시도 상한', protected_paths: '보호 경로', baseline_broken: '기준 실패', review_limit: '리뷰 상한',
@@ -302,23 +303,25 @@ export function InboxOrigin({origin, isPending = true}: {origin: Row | undefined
           <Text type="supporting" color="secondary" display="block" wordBreak="break-word">
             {`작업자 ${actorText(t.worker)}${t.reviewer ? ` · 검토자 ${actorText(t.reviewer)}` : ' · 검토자 없음'}`}
           </Text>
-          <Collapsible
-            defaultIsOpen={false}
-            chevronPosition="start"
-            trigger={
-              <Text type="supporting" color="secondary">
-                {`지금까지: 재시도 ${t.attempt}${t.max_attempts ? `/${t.max_attempts}` : ''}회 · 리뷰 ${t.review_round}${t.max_review_rounds ? `/${t.max_review_rounds}` : ''}회차`}
-              </Text>
-            }>
-            <VStack gap={2}>
-              {(t.rounds as Row[]).length > 0 && (
-                <Text type="supporting" color="secondary" display="block">
-                  {(t.rounds as Row[]).map(r => `${r.round}회차: 막는 결함 ${r.blocking}개${r.open ? `(남음 ${r.open})` : ''}`).join(' · ')}
+          {showsRunCounts(t) && (
+            <Collapsible
+              defaultIsOpen={false}
+              chevronPosition="start"
+              trigger={
+                <Text type="supporting" color="secondary">
+                  {`지금까지: 재시도 ${t.attempt}${t.max_attempts ? `/${t.max_attempts}` : ''}회 · 리뷰 ${t.review_round}${t.max_review_rounds ? `/${t.max_review_rounds}` : ''}회차`}
                 </Text>
-              )}
-              {t.body && <Prose text={t.body} />}
-            </VStack>
-          </Collapsible>
+              }>
+              <VStack gap={2}>
+                {(t.rounds as Row[]).length > 0 && (
+                  <Text type="supporting" color="secondary" display="block">
+                    {(t.rounds as Row[]).map(r => `${r.round}회차: 막는 결함 ${r.blocking}개${r.open ? `(남음 ${r.open})` : ''}`).join(' · ')}
+                  </Text>
+                )}
+                {t.body && <Prose text={t.body} />}
+              </VStack>
+            </Collapsible>
+          )}
         </>
       )}
       {t?.deleted && (

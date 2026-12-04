@@ -26,7 +26,7 @@ import {Block, COST_NOTE, FormDialog, Mono, Page, STAGE, STATUS, StatusBadge, Ti
 import {CopyMenu, CopyableProse} from '../copy';
 import {actorText, decisionView, eventActorText} from '../actors';
 import {AuthorBadge, InboxActions, Prose, Resolved} from './Inbox';
-import {hasPendingDecision, isAgentCreated, plannedSummaryLine, queueSummaryText, splitQueueTasks} from '../plannedTasks.ts';
+import {commentBlockView, hasPendingDecision, isAgentCreated, newTaskSubtitle, plannedSummaryLine, queueSummaryText, showsRunCounts, splitQueueTasks} from '../plannedTasks.ts';
 
 const stripFake = (s: string) => (s ?? '').replace(/<fake>[\s\S]*?<\/fake>/g, '(fake 실행기 대본)').trim();
 
@@ -68,7 +68,7 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
   return (
     <FormDialog
       title="새 작업"
-      subtitle="큐에 넣으면 엔진이 작업 → 검증 → 리뷰 → 반영 순서로 진행합니다."
+      subtitle={newTaskSubtitle(planned)}
       isOpen={isOpen}
       width={600}
       submitLabel={planned ? '예정으로 올리기' : '큐에 넣기'}
@@ -392,6 +392,7 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
   const [comment, setComment] = useState('');
   const [error, setError] = useState<string | null>(null);
   const open = task.status !== 'done' && task.status !== 'cancelled';
+  const commentView = commentBlockView(task);
   const blocking = task.findings.filter((f: Row) => f.severity === 'blocking');
   const advisory = task.findings.filter((f: Row) => f.severity === 'advisory');
   const send = async () => {
@@ -409,7 +410,7 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
       <MetadataList columns={2}>
         <MetadataListItem label="프로젝트">{task.project.name}</MetadataListItem>
         <MetadataListItem label="작업자">{`${task.profile?.name ?? '-'} (${task.profile?.runner ?? '-'})`}</MetadataListItem>
-        <MetadataListItem label="시도 · 리뷰 회차">{`${task.attempt} · ${task.review_round}`}</MetadataListItem>
+        {showsRunCounts(task) && <MetadataListItem label="시도 · 리뷰 회차">{`${task.attempt} · ${task.review_round}`}</MetadataListItem>}
         <MetadataListItem label="만든 이">{actorText(task.created_by)}</MetadataListItem>
         {task.branch && (
           <MetadataListItem label="브랜치">
@@ -541,30 +542,32 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
         </Block>
       )}
 
-      <Block title="추가 지시" hint={open ? '남기면 다음 작업 실행 때 작업자에게 전달됩니다.' : '끝난 작업에는 지시를 더할 수 없습니다. 새 작업을 만드세요.'}>
-        <VStack gap={2}>
-          {task.comments.map((c: Row) => (
-            <HStack gap={2} key={c.id} vAlign="start" wrap="wrap">
-              <AuthorBadge author={c.note_author} />
-              <StackItem size="fill">
-                <Text display="block" wordBreak="break-word">
-                  <Text type="supporting" color="secondary">{`${fmtClock(c.created_at)} · ${c.author}${c.consumed_at ? ' · 전달됨' : ' · 전달 대기'} — `}</Text>
-                  {c.body}
-                </Text>
-              </StackItem>
-            </HStack>
-          ))}
-          {error && <Banner status="error" title={error} />}
-          {open && (
-            <HStack gap={2} vAlign="end">
-              <StackItem size="fill">
-                <TextInput label="추가 지시" isLabelHidden value={comment} onChange={setComment} onEnter={send} placeholder="예: 변수 이름은 기존 규칙을 따라줘" />
-              </StackItem>
-              <Button label="남기기" isDisabled={!comment.trim()} clickAction={send} />
-            </HStack>
-          )}
-        </VStack>
-      </Block>
+      {commentView.show && (
+        <Block title="추가 지시" hint={commentView.hint}>
+          <VStack gap={2}>
+            {task.comments.map((c: Row) => (
+              <HStack gap={2} key={c.id} vAlign="start" wrap="wrap">
+                <AuthorBadge author={c.note_author} />
+                <StackItem size="fill">
+                  <Text display="block" wordBreak="break-word">
+                    <Text type="supporting" color="secondary">{`${fmtClock(c.created_at)} · ${c.author}${c.consumed_at ? ' · 전달됨' : ' · 전달 대기'} — `}</Text>
+                    {c.body}
+                  </Text>
+                </StackItem>
+              </HStack>
+            ))}
+            {error && <Banner status="error" title={error} />}
+            {commentView.canAdd && (
+              <HStack gap={2} vAlign="end">
+                <StackItem size="fill">
+                  <TextInput label="추가 지시" isLabelHidden value={comment} onChange={setComment} onEnter={send} placeholder="예: 변수 이름은 기존 규칙을 따라줘" />
+                </StackItem>
+                <Button label="남기기" isDisabled={!comment.trim()} clickAction={send} />
+              </HStack>
+            )}
+          </VStack>
+        </Block>
+      )}
     </VStack>
   );
 }

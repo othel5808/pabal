@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { world, fake } from './helpers.ts';
 import { createApp } from '../src/server/server.ts';
-import { taskStatusView, splitQueueTasks, plannedSummaryLine, queueSummaryText, isAgentCreated } from '../web/src/plannedTasks.ts';
+import { taskStatusView, splitQueueTasks, plannedSummaryLine, queueSummaryText, isAgentCreated, newTaskSubtitle, showsRunCounts, commentBlockView } from '../web/src/plannedTasks.ts';
 
 test('taskStatusView: 예정은 단계 없이 예정 / 결정 필요, 나머지는 상태 · 단계', () => {
   assert.deepEqual(taskStatusView({ status: 'planned', stage: 'work', pending_inbox: 0 }), { label: '예정', variant: 'neutral' });
@@ -121,5 +121,31 @@ test('API: 예정 편집으로 결정 물음을 붙이면 확인함 id를 돌려
     assert.equal((await s.call('PATCH', `/api/tasks/${q.json.task.id}`, { title: 'x' })).status, 409);
   } finally {
     await s.close();
+  }
+});
+
+test('newTaskSubtitle: 예정이면 엔진이 실행하지 않는다는 설명', () => {
+  assert.equal(newTaskSubtitle(false), '큐에 넣으면 엔진이 작업 → 검증 → 리뷰 → 반영 순서로 진행합니다.');
+  assert.equal(newTaskSubtitle(true), '예정으로 올리면 엔진은 실행하지 않습니다. 지시서를 붙여 대기열로 넘기면 작업 → 검증 → 리뷰 → 반영 순서로 진행합니다.');
+});
+
+test('showsRunCounts: 예정만 시도 · 재시도 수를 감춘다', () => {
+  assert.equal(showsRunCounts({ status: 'planned' }), false);
+  for (const status of ['queued', 'running', 'needs_user', 'done', 'cancelled']) assert.equal(showsRunCounts({ status }), true, status);
+});
+
+test('commentBlockView: 예정 · 끝난 작업 · 그 밖의 추가 지시 칸', () => {
+  assert.deepEqual(commentBlockView({ status: 'planned', comments: [] }), { show: false, canAdd: false, hint: '' });
+  assert.deepEqual(commentBlockView({ status: 'planned' }), { show: false, canAdd: false, hint: '' });
+  assert.deepEqual(commentBlockView({ status: 'planned', comments: [{ id: 'c1' }] }), {
+    show: true,
+    canAdd: false,
+    hint: '예정 작업에는 추가 지시를 남기지 않습니다. 이미 남긴 지시는 지시서를 붙여 대기열로 넘긴 뒤 첫 작업 실행 때 전달됩니다.',
+  });
+  assert.deepEqual(commentBlockView({ status: 'queued', comments: [] }), { show: true, canAdd: true, hint: '남기면 다음 작업 실행 때 작업자에게 전달됩니다.' });
+  assert.deepEqual(commentBlockView({ status: 'queued' }), { show: true, canAdd: true, hint: '남기면 다음 작업 실행 때 작업자에게 전달됩니다.' });
+  for (const status of ['done', 'cancelled']) {
+    assert.deepEqual(commentBlockView({ status, comments: [] }), { show: true, canAdd: false, hint: '끝난 작업에는 지시를 더할 수 없습니다. 새 작업을 만드세요.' }, status);
+    assert.deepEqual(commentBlockView({ status }), { show: true, canAdd: false, hint: '끝난 작업에는 지시를 더할 수 없습니다. 새 작업을 만드세요.' }, status);
   }
 });
