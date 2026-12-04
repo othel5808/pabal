@@ -143,10 +143,12 @@ function accountRunsCmd(db: Db, x: Cli): void {
       const partial = a.cost_usd != null && a.cost_unknown_runs ? `, ${a.cost_unknown_runs}건은 알려 주지 않음` : '';
       const cost = !a.runs ? '' : a.cost_usd != null ? `환산 비용 $${a.cost_usd.toFixed(2)} (${COST_NOTE}${partial})` : '환산 비용 알려 주지 않음';
       console.log(`${x.bold(a.name)} ${x.dim(a.runner)} — 실행 ${a.runs}건${cost ? ` · ${cost}` : ''}`);
-      // 창의 퍼센트: CLI가 알려 준 관측(초기화 전)이 먼저. 5시간 창은 관측이 없으면 창 크기로 셈한 어림값, 7일 창은 어림값이 없다.
+      // 창의 퍼센트: CLI가 알려 준 관측(초기화 전)이 하나라도 있으면 관측만 보인다. 관측이 없을 때만 창 크기로 셈한 5시간 어림값 / 안내.
       const five = a.limits?.five_hour;
       const seven = a.limits?.seven_day;
+      const observed = !!(five || seven || a.limits?.groups?.length);
       if (five) console.log(`  ${observedLine('5시간 창', five)}`);
+      else if (observed) { /* 관측만 보인다 */ }
       else if (a.window_pct != null) console.log(`  5시간 창 약 ${a.window_pct}% (어림값 — 최근 5시간 $${a.window_cost_usd.toFixed(2)} / 창 $${a.usage_window_usd})`);
       else if (a.window_cost_unknown_runs) console.log(`  창의 퍼센트를 셈할 수 없음 — 환산 비용을 알려 주지 않은 실행 ${a.window_cost_unknown_runs}건(최근 5시간, 어림값)`);
       if (seven) console.log(`  ${observedLine('7일 창', seven)}`);
@@ -160,7 +162,7 @@ function accountRunsCmd(db: Db, x: Cli): void {
         console.log('  가장 많이 쓴 실행:');
         for (const t of a.top) console.log(`    ${t.title} · ${t.steps ? `${t.steps}걸음` : '걸음 -'} · 캐시 읽기 ${t.cache_read != null ? fmtTokens(t.cache_read) : '-'}${x.dim(` (${t.task_id} ${t.run_id})`)}`);
       }
-      if (!five && !a.limits?.groups?.length && a.usage_window_usd == null) console.log(x.dim(`  창 크기를 설정하면 퍼센트를 보입니다: iris account set ${a.name} --usage-window-usd <달러>`));
+      if (!observed && a.usage_window_usd == null) console.log(x.dim(`  창 크기를 설정하면 퍼센트를 보입니다: iris account set ${a.name} --usage-window-usd <달러>`));
       console.log();
     }
     console.log(x.dim('걸음: 도구 호출 수. 토큰은 실행기가 알려 준 실행만 더한다(Claude Code · Codex).'));

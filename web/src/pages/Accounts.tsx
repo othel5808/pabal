@@ -11,6 +11,7 @@ import {Table, pixel, type TableColumn} from '@astryxdesign/core/Table';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, useData, type Row} from '../api';
+import {hasCliLimits, runWindowKind} from '../chatSettings';
 import {ACCOUNT_STATE, Block, COST_NOTE, FormDialog, Mono, Page, RUNNERS, fmtClock, fmtHM, fmtTokens, Pick, narrowColumns, useNarrow} from '../ui';
 
 const PURPOSE: Record<string, string> = {main: '대화', compact: '요약', reflect: '회고', search: '검색'};
@@ -129,8 +130,6 @@ function ObservedWindow({label, obs}: {label: string; obs: Row}) {
   );
 }
 
-/** CLI 관측 창이 하나라도 있는가(claude · codex의 five_hour · seven_day, agy의 묶음 groups). */
-const hasCliLimits = (l: Row | null | undefined): boolean => !!(l && (l.five_hour || l.seven_day || l.groups?.length));
 
 /** CLI 관측 창 모두 — 5시간 · 7일 창과 agy 묶음별 창. */
 function CliLimitsView({limits}: {limits: Row}) {
@@ -164,22 +163,19 @@ function AccountRunUsage({isNarrow}: {isNarrow: boolean}) {
       <Text type="supporting" color="secondary">{`(${COST_NOTE}${a.cost_usd != null && a.cost_unknown_runs ? `, ${a.cost_unknown_runs}건은 알려 주지 않음` : ''})`}</Text>
     </VStack>
   );
-  // CLI 관측(5시간 창 또는 agy 묶음)이 있으면 그것을, 없으면 5시간 창 어림값 / 안내(관측된 7일 창은 그 아래에).
-  const windowCell = (a: Row) => (a.limits?.five_hour || a.limits?.groups?.length ? <CliLimitsView limits={a.limits} /> : (
-    <VStack gap={1}>
-      {a.window_pct != null ? (
-        <HStack gap={2} vAlign="center" wrap="wrap">
-          <Badge variant={a.window_pct >= 100 ? 'error' : a.window_pct >= 80 ? 'warning' : 'neutral'} label={`5시간 창 약 ${a.window_pct}%`} />
-          <Text type="supporting" color="secondary">{`어림값 — 최근 5시간 $${a.window_cost_usd.toFixed(2)} / 창 $${a.usage_window_usd}`}</Text>
-        </HStack>
-      ) : a.window_cost_unknown_runs ? (
-        <Text type="supporting" color="secondary">{`창의 퍼센트를 셈할 수 없음 — 환산 비용을 알려 주지 않은 실행 ${a.window_cost_unknown_runs}건(최근 5시간, 어림값)`}</Text>
-      ) : (
-        <Text type="supporting" color="secondary">창 크기를 설정하면 퍼센트를 보입니다</Text>
-      )}
-      {a.limits?.seven_day && <ObservedWindow label="7일 창" obs={a.limits.seven_day} />}
-    </VStack>
-  ));
+  // CLI 관측(5시간 · 7일 창 또는 agy 묶음)이 하나라도 있으면 관측만, 없으면 5시간 창 어림값 / 안내.
+  const windowCell = (a: Row) => {
+    const kind = runWindowKind(a);
+    if (kind === 'observed') return <CliLimitsView limits={a.limits} />;
+    if (kind === 'estimate') return (
+      <HStack gap={2} vAlign="center" wrap="wrap">
+        <Badge variant={a.window_pct >= 100 ? 'error' : a.window_pct >= 80 ? 'warning' : 'neutral'} label={`5시간 창 약 ${a.window_pct}%`} />
+        <Text type="supporting" color="secondary">{`어림값 — 최근 5시간 $${a.window_cost_usd.toFixed(2)} / 창 $${a.usage_window_usd}`}</Text>
+      </HStack>
+    );
+    if (kind === 'cost_unknown') return <Text type="supporting" color="secondary">{`창의 퍼센트를 셈할 수 없음 — 환산 비용을 알려 주지 않은 실행 ${a.window_cost_unknown_runs}건(최근 5시간, 어림값)`}</Text>;
+    return <Text type="supporting" color="secondary">창 크기를 설정하면 퍼센트를 보입니다</Text>;
+  };
   const tokensCell = (a: Row) => (a.tokens ? (
     <VStack gap={0.5}>
       <Text type="supporting">{`새 입력 ${fmtTokens(a.tokens.input)} · 캐시 쓰기 ${fmtTokens(a.tokens.cache_write)}`}</Text>

@@ -218,6 +218,27 @@ test('agy 묶음: iris usage --accounts가 묶음별 창을 보이고, 쓰지 �
   }
 });
 
+test('7일 창 관측만 남은 계정: iris usage --accounts가 관측만 보이고 5시간 어림값 · 창 크기 안내를 섞지 않는다', () => {
+  const w = world();
+  try {
+    const t = Date.now();
+    const { account } = addAccount(w.db, { name: 'codex-7d', runner: 'codex', usage_window_usd: 10 } as any, 'test');
+    recordRateLimits(w.db, account.id, [{ window: 'seven_day', utilization: 0.17, resets_at: t + 3 * 86_400_000, status: 'allowed', observed_at: t }]);
+    const { account: plain } = addAccount(w.db, { name: 'codex-7d-plain', runner: 'codex' }, 'test');
+    recordRateLimits(w.db, plain.id, [{ window: 'seven_day', utilization: 0.2, resets_at: t + 3 * 86_400_000, status: 'allowed', observed_at: t }]);
+    const r = iris(w.db.home, 'usage', '--accounts');
+    assert.equal(r.status, 0, r.stderr);
+    const block = r.stdout.split('codex-7d ')[1]!.split('\n\n')[0]!;
+    assert.match(block, /7일 창 17% \(CLI 관측 · /);
+    assert.doesNotMatch(block, /5시간 창 약|창 크기를 설정하면|셈할 수 없음/);
+    const plainBlock = r.stdout.split('codex-7d-plain')[1]!.split('\n\n')[0]!;
+    assert.match(plainBlock, /7일 창 20% \(CLI 관측 · /);
+    assert.doesNotMatch(plainBlock, /5시간 창 약|창 크기를 설정하면/);
+  } finally {
+    w.cleanup();
+  }
+});
+
 test('iris account usage: "알려 준 한도" 칸에 CLI 관측 사용률 · 관측 전 · 알려 주지 않음', () => {
   const w = world();
   try {

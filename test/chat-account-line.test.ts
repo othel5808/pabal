@@ -133,3 +133,14 @@ test('agy 묶음: 줄에 없는 같은 묶음의 7일 창이 한도면 오류 �
   assert.equal(v.tone, 'error');
   assert.deepEqual(v.toneBadge, { label: '7일 창 한도', variant: 'error' });
 });
+
+test('계정별 작업 실행 사용량 창 칸: 7일 창 관측만 있어도 관측만 보이고 어림값 · 안내로 내려가지 않는다', async () => {
+  const { runWindowKind, hasCliLimits } = await import('../web/src/chatSettings.ts');
+  assert.equal(runWindowKind({ limits: { five_hour: null, seven_day: seven(0.17) }, window_pct: 12 }), 'observed');
+  assert.equal(runWindowKind({ limits: { five_hour: null, seven_day: seven(0.17) }, window_pct: null }), 'observed');
+  assert.equal(runWindowKind({ limits: { groups: [{ id: 'gemini', label: 'Gemini', five_hour: null, seven_day: seven(0.5) }] } }), 'observed');
+  assert.equal(runWindowKind({ limits: { five_hour: null, seven_day: null }, window_pct: 12 }), 'estimate');
+  assert.equal(runWindowKind({ limits: null, window_pct: null, window_cost_unknown_runs: 2 }), 'cost_unknown');
+  assert.equal(runWindowKind({ limits: null, window_pct: null }), 'hint');
+  assert.equal(hasCliLimits({ five_hour: null, seven_day: null, groups: [] }), false);
+});

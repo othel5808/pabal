@@ -450,3 +450,15 @@ export function accountLineView(account: SessionAccount | null, fmt: (ms: number
   const toneBadge = tone === 'normal' ? null : {label: toneFrom + ACCOUNT_TONE_BADGE[tone].label, variant: ACCOUNT_TONE_BADGE[tone].variant};
   return {text, badge, tone, toneBadge, detail: detail.join('\n'), full: fullLine(text, badge, toneBadge)};
 }
+
+/** CLI 관측 창이 하나라도 있는가(claude · codex의 five_hour · seven_day, agy의 묶음 groups). AI 계정 화면의 두 표가 함께 쓴다. */
+export const hasCliLimits = (l: {five_hour?: unknown; seven_day?: unknown; groups?: unknown[] | null} | null | undefined): boolean =>
+  !!(l && (l.five_hour || l.seven_day || l.groups?.length));
+
+/** "계정별 작업 실행 사용량" 표의 창 사용률 칸에 무엇을 보일지: 관측이 하나라도 있으면 관측만(5시간 어림값 · 창 크기 안내를 섞지 않는다). */
+export function runWindowKind(a: {limits?: Parameters<typeof hasCliLimits>[0]; window_pct?: number | null; window_cost_unknown_runs?: number | null}): 'observed' | 'estimate' | 'cost_unknown' | 'hint' {
+  if (hasCliLimits(a.limits)) return 'observed';
+  if (a.window_pct != null) return 'estimate';
+  if (a.window_cost_unknown_runs) return 'cost_unknown';
+  return 'hint';
+}
