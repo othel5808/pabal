@@ -10,7 +10,7 @@ import * as cfg from '../core/config.ts';
 import * as tk from '../core/tasks.ts';
 import { setTaskAfter } from '../core/order.ts';
 import { resolveAsAdvised, CLASS_KO } from '../core/supervise.ts';
-import { AGENT_NOTE_ACTOR, inAgentShell, checkRelayedWords } from '../core/decisions.ts';
+import { AGENT_NOTE_ACTOR, inAgentShell, checkRelayedWords, inboxResolver } from '../core/decisions.ts';
 import * as sch from '../core/schedules.ts';
 import { listEvents } from '../core/events.ts';
 import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
@@ -48,7 +48,8 @@ import { flakyStats, FLAKY_ALERT_OVER } from '../core/flaky.ts';
 const ACTOR = 'user:cli';
 
 /**
- * 작업 · 검토 지시문에 실리는 글을 남기는 명령(task say · task retry · inbox resolve)과 task cancel · inbox dismiss의 글쓴이 · 처리자.
+ * 작업 · 검토 지시문에 실리는 글을 남기는 명령(task say · task retry · inbox resolve)과 task cancel · inbox dismiss,
+ * 예정 작업 명령(task add --planned · task edit · task ready)의 글쓴이 · 처리자. 일반 task add는 이것을 쓰지 않는다(늘 user:cli).
  * --as <user|agent> > --on-behalf(inbox resolve에서만 — 에이전트) > IRIS_ACTOR > 에이전트 CLI 안(inAgentShell — 환경 변수가 있다 / 없다만) > user.
  * agent면 ext-agent:cli(에이전트 — 사용자 결정으로 싣지 않는다). 신원 확인이 아니라 호출한 쪽이 준 이름표 · 환경을 믿는다.
  */
@@ -81,7 +82,7 @@ interface Args {
 }
 
 const MULTI = new Set(['verify', 'protect', 'hide', 'fallback', 'arg', 'user', 'env', 'image', 'file', 'perm']);
-const BOOL = new Set(['json', 'help', 'force', 'no-common', 'no-split', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent', 'show', 'live', 'prompt', 'as-advised', 'accounts']);
+const BOOL = new Set(['json', 'help', 'force', 'no-common', 'no-split', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent', 'show', 'live', 'prompt', 'as-advised', 'accounts', 'planned']);
 
 function parseArgs(argv: string[]): Args {
   const out: Args = { _: [], flags: {} };
@@ -125,8 +126,8 @@ const tty = process.stdout.isTTY && !process.env.NO_COLOR;
 const c = (code: string, s: string) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
 const dim = (s: string) => c('2', s);
 const bold = (s: string) => c('1', s);
-const STATUS_COLOR: Record<string, string> = { queued: '36', running: '34', waiting: '33', needs_user: '35', done: '32', cancelled: '2' };
-const STATUS_KO: Record<string, string> = { queued: '대기열', running: '실행 중', waiting: '대기(계정)', needs_user: '확인 필요', done: '완료', cancelled: '취소' };
+const STATUS_COLOR: Record<string, string> = { planned: '0', queued: '36', running: '34', waiting: '33', needs_user: '35', done: '32', cancelled: '2' };
+const STATUS_KO: Record<string, string> = { planned: '예정', queued: '대기열', running: '실행 중', waiting: '대기(계정)', needs_user: '확인 필요', done: '완료', cancelled: '취소' };
 const STAGE_KO: Record<string, string> = { work: '작업', verify: '검증', review: '리뷰', merge: '반영' };
 
 function width(s: string): number {
@@ -166,7 +167,22 @@ function table(headers: string[], rows: string[][]): void {
   for (const r of rows) console.log(line(r));
 }
 
-const statusText = (t: Row) => c(STATUS_COLOR[t.status] ?? '0', t.status === 'done' || t.status === 'cancelled' ? STATUS_KO[t.status]! : `${STATUS_KO[t.status]}·${STAGE_KO[t.stage]}`);
+/** 예정 작업의 상태 글: 대기 중 확인 요청이 있으면 "결정 필요", 없으면 "예정"(단계는 붙이지 않는다). */
+const plannedText = (t: Row) => (Number(t.pending_inbox) > 0 ? '결정 필요' : STATUS_KO.planned!);
+const statusText = (t: Row) => {
+  if (t.status === 'planned') return c(Number(t.pending_inbox) > 0 ? '35' : STATUS_COLOR.planned!, plannedText(t));
+  return c(STATUS_COLOR[t.status] ?? '0', t.status === 'done' || t.status === 'cancelled' ? STATUS_KO[t.status]! : `${STATUS_KO[t.status]}·${STAGE_KO[t.stage]}`);
+};
+/** 예정 작업을 누가 올렸는가: 에이전트면 [에이전트], 그 밖은 처리자 이름표(없으면 원문). */
+const plannedBy = (t: Row): string => {
+  const r = inboxResolver(t.created_by, null);
+  return r?.resolver === 'agent' ? WHO.agent! : r?.label ?? String(t.created_by ?? '-');
+};
+/** 목록의 사유 칸(예정): [에이전트] 머리 + 메모, 없으면 결정 필요 사유, 둘 다 없으면 "지시서 대기". */
+const plannedReason = (t: Row): string => {
+  const head = inboxResolver(t.created_by, null)?.resolver === 'agent' ? `${WHO.agent} ` : '';
+  return `${head}${t.plan_note ? t.plan_note : Number(t.pending_inbox) > 0 ? t.status_reason : '지시서 대기'}`;
+};
 
 function out(a: Args, value: unknown, human: () => void): void {
   if (a.flags.json) console.log(JSON.stringify(value, null, 2));
@@ -304,6 +320,12 @@ ${bold('메일')} (연결 계정들의 메일을 한 목록으로 — IMAP으로
 
 ${bold('작업')}
   iris task add --project <프로젝트> "<제목>" [--body <글>|@파일] [--profile <프로필>] [--kind change|report] [--key <멱등키>] [--model <m>] [--priority N] [--fixes-baseline] [--no-split]
+  iris task add --project <프로젝트> "<제목>" --planned [--note <글>|@파일] [--needs-decision "<물음>"] [--as user|agent]
+                                    예정: 제목 · 메모만 올려 둔다(엔진은 돌리지 않음). 물음을 주면 확인함에 "결정 필요"(plan_decision)로 올린다
+  iris task edit <id> [--title <글>] [--note <글>|@파일|none] [--needs-decision "<물음>"] [--as user|agent]     예정 작업 고치기(답을 기다리는 결정은 확인함에서만 푼다)
+  iris task ready <id> (--body <글>|@파일 | --brief <파일>) [--title <글>] [--profile <p>] [--model <m>] [--priority N] [--after <id>]
+                  [--then-briefs <glob>] [--then-project <p>] [--then-model <m>] [--then-max N] [--fixes-baseline] [--no-common] [--no-split] [--as user|agent]
+                                    지시서를 붙여 대기열로 넘긴다. 답을 기다리는 결정이 있으면 거절
   iris task list [--project <p>] [--status <s>] [--all]
   iris task show <id> | diff <id> | logs <id> [--run <run id>] [-f] [--raw] [--prompt]
   iris task say <id> "<추가 지시>" [--as user|agent] | cancel <id> [--reason <사유>] [--as user|agent] | retry <id> [--note <지시>] [--as user|agent]
@@ -316,7 +338,7 @@ ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
   iris inbox resolve <id> --as-advised [--note <고친 메모>] [--as user|agent | --on-behalf "<사용자 말>"]   감독 의견대로: 권하는 선택지를 메모 초안(또는 고친 메모)과 함께 적용
   iris inbox dismiss <id> [--as user|agent]       "방금 처리한 것"에서 치우기(처리됨 목록에는 남음)
   --as agent (또는 환경 변수 IRIS_ACTOR=agent): 에이전트(사용자를 대신해 CLI로 Iris를 부리는 AI — 이 작업의 작업자 · 검토자, Iris 안의 대화 에이전트가 아니다)가 남기는 글 · 처리. 작업자 · 검토자에게 "사용자 결정"이 아니라 "에이전트 의견"으로 실림.
-    task say · task retry · task cancel · inbox resolve · inbox dismiss에 쓰임. 에이전트 CLI(Claude Code · Codex · agy) 안에서 부르면 주지 않아도 에이전트로 남는다.
+    task say · task retry · task cancel · task add --planned · task edit · task ready · inbox resolve · inbox dismiss에 쓰임. 에이전트 CLI(Claude Code · Codex · agy) 안에서 부르면 주지 않아도 에이전트로 남는다.
     사람이 그 안에서 직접 칠 때는 --as user. 그 밖(에이전트 CLI 밖)에서 주지 않으면 사용자로 남는다. 신원 확인이 아니라 붙이는 이름표다.
   --on-behalf "<사용자 말 원문>": 사용자가 말로 정한 것을 에이전트가 대신 처리할 때(inbox resolve에서만). 처리자는 에이전트, 원문이 함께 남는다(2000자까지).
 
@@ -505,12 +527,19 @@ function projectCmd(db: Db, a: Args): void {
 function showTask(d: Row): void {
   console.log(`${bold(d.title)}  ${dim(d.id)}`);
   console.log(`상태: ${statusText(d)}  ${dim(`(${d.status_reason})`)}`);
+  if (d.status === 'planned') console.log(`만든 이: ${plannedBy(d)}   ${dim(`대기열로 넘기기: iris task ready ${d.id} --body <글>|@파일 (또는 --brief <파일>)`)}`);
   const liveRun = d.runs.filter((r: Row) => r.status === 'running').at(-1);
   if (liveRun) console.log(`${c('34', '지금:')} ${liveRun.activity ?? '(아직 출력 없음)'}  ${dim(`도구 호출 ${liveRun.steps ?? 0}번 · 마지막 활동 ${ago(liveRun.activity_at ?? liveRun.started_at)} · 따라 보기: iris task logs ${d.id} -f`)}`);
   console.log(`프로젝트: ${d.project.name}   작업자: ${d.profile?.name}   종류: ${d.kind}   시도: ${d.attempt}   리뷰 회차: ${d.review_round}`);
   if (d.branch) console.log(`브랜치: ${d.branch}  기준: ${d.project.base_branch}  head: ${d.head_sha?.slice(0, 8) ?? '-'}  반영: ${d.merged_sha ? c('32', d.merged_sha.slice(0, 8)) : '-'}`);
   if (d.wait_until) console.log(`자동 재개: ${fmtTime(d.wait_until)}`);
   printOrder(d);
+  if (d.plan_note) console.log(`\n${dim('── 메모')}\n${d.plan_note}`);
+  const answered = d.status === 'planned' ? d.inbox.filter((i: Row) => i.kind === 'plan_decision' && i.status === 'resolved' && i.resolution === 'answer') : [];
+  if (answered.length) {
+    console.log(`\n${dim('── 답한 결정')}`);
+    for (const i of answered) console.log(`  물음: ${String(i.body).replace(/\n/g, '\n    ')}\n  답: ${String(i.resolved_note?.trim() || i.relayed_words || '').replace(/\n/g, '\n    ')}  ${dim(`(${i.resolver_label ?? i.resolved_by})`)}`);
+  }
   if (d.body) console.log(`\n${dim('── 요청')}\n${d.body.replace(/<fake>[\s\S]*?<\/fake>/g, '(fake 대본)').trim()}`);
   if (d.evidence.length) {
     console.log(`\n${dim('── 시스템이 수집한 증거')}`);
@@ -619,12 +648,30 @@ async function follow(path: string, readable = false): Promise<void> {
   w?.close();
 }
 
+const decisionLine = (inboxId: string) => `결정 필요: 확인함 ${inboxId}에 올렸습니다 → iris inbox show ${inboxId}`;
+
+/** iris task add --planned: 제목 · 메모만 예정으로 올린다(엔진은 돌리지 않는다). 처리자는 noteActor(--on-behalf는 막힘). */
+function plannedAdd(db: Db, a: Args, title: string | undefined): void {
+  const actor = noteActor(a);
+  const note = str(a, 'note');
+  const r = tk.createTask(db, {
+    project: str(a, 'project') ?? '', title, body: readText(str(a, 'body')), brief: str(a, 'brief'), profile: str(a, 'profile'), kind: str(a, 'kind'), key: str(a, 'key'), model: str(a, 'model'), priority: num(a, 'priority'),
+    force: Boolean(a.flags.force), after: str(a, 'after'), then_briefs: str(a, 'then-briefs'),
+    planned: true, note: note === undefined ? undefined : readText(note), needs_decision: str(a, 'needs-decision'),
+  }, actor);
+  return out(a, r, () => {
+    if (r.duplicate) console.log(c('33', `같은 예정 작업이 이미 있습니다: ${r.task.id} (${STATUS_KO[r.task.status] ?? r.task.status}). 새로 만들지 않았습니다.`));
+    else console.log(`예정 작업으로 올렸습니다: ${bold(r.task.id)} — 엔진은 돌리지 않습니다. 지시서가 준비되면 iris task ready ${r.task.id}`);
+    if (r.inbox_id) console.log(decisionLine(r.inbox_id));
+  });
+}
+
 async function taskCmd(db: Db, a: Args): Promise<void> {
   const [sub, ref, extra] = a._.slice(1);
   if (!sub || sub === 'list') {
     const rows = tk.listTasks(db, { project: str(a, 'project'), status: str(a, 'status'), open: !a.flags.all && !str(a, 'status'), limit: num(a, 'limit') });
     return out(a, rows, () => {
-      table(['ID', '상태', '프로젝트', '작업자', '제목', '순서', '사유', '갱신'], rows.map((t) => [t.id, statusText(t), t.project_name, t.profile_name, clip(t.title, 34), clip(orderCell(t), 40), clip(t.status === 'running' && t.run_activity ? `지금: ${t.run_activity} (${t.run_steps ?? 0}번째 도구 · ${ago(t.run_activity_at ?? t.updated_at)})` : t.status_reason, 60), fmtTime(t.updated_at).slice(5, 16)]));
+      table(['ID', '상태', '프로젝트', '작업자', '제목', '순서', '사유', '갱신'], rows.map((t) => [t.id, statusText(t), t.project_name, t.profile_name, clip(t.title, 34), clip(orderCell(t), 40), clip(t.status === 'planned' ? plannedReason(t) : t.status === 'running' && t.run_activity ? `지금: ${t.run_activity} (${t.run_steps ?? 0}번째 도구 · ${ago(t.run_activity_at ?? t.updated_at)})` : t.status_reason, 60), fmtTime(t.updated_at).slice(5, 16)]));
       if (!a.flags.all && !str(a, 'status')) console.log(dim('끝난 작업까지 보려면 --all'));
     });
   }
@@ -632,6 +679,8 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
     // 제목은 위치 인자 또는 --title. --brief를 주면 비워도 된다(그 파일의 첫 "# " 줄).
     const title = ref ?? str(a, 'title');
     if (!title && !str(a, 'brief')) throw new IrisError('bad_args', '작업 제목을 주세요: iris task add --project <p> "<제목>" (또는 --brief <저장소 안 파일>)');
+    if (a.flags.planned) return plannedAdd(db, a, title);
+    if (a.flags.note !== undefined || a.flags['needs-decision'] !== undefined) throw new IrisError('bad_args', '--note · --needs-decision 은 예정 작업(--planned)과 함께 씁니다.');
     const r = tk.createTask(db, {
       project: str(a, 'project') ?? '', title, body: readText(str(a, 'body')), profile: str(a, 'profile'), kind: str(a, 'kind'), key: str(a, 'key'), model: str(a, 'model'), priority: num(a, 'priority'),
       force: Boolean(a.flags.force), fixes_baseline: Boolean(a.flags['fixes-baseline']),
@@ -707,6 +756,34 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
       else console.log(readableLog(readFileSync(run.log_path, 'utf8')));
     }
     return;
+  }
+  if (sub === 'edit') {
+    // 예정 작업 고치기. --note none 또는 ""면 메모를 지운다. 답을 기다리는 결정을 지우거나 푸는 옵션은 없다(확인함에서만).
+    const actor = noteActor(a);
+    const note = str(a, 'note');
+    const patch = {
+      title: str(a, 'title'), note: note === undefined ? undefined : note === '' || note === 'none' ? null : readText(note), needs_decision: str(a, 'needs-decision'),
+    };
+    const r = tk.editPlannedTask(db, ref, patch, actor);
+    const what = [patch.title !== undefined ? '제목' : null, patch.note !== undefined ? (patch.note?.trim() ? '메모' : '메모 지움') : null, patch.needs_decision !== undefined ? '결정 필요' : null].filter(Boolean).join(' · ');
+    return out(a, r, () => {
+      console.log(`예정 작업을 고쳤습니다: ${r.task.id} — ${what}`);
+      if (r.inbox_id) console.log(decisionLine(r.inbox_id));
+    });
+  }
+  if (sub === 'ready') {
+    // 예정 작업에 지시서를 붙여 대기열로 넘긴다.
+    const actor = noteActor(a);
+    const t = tk.readyTask(db, ref, {
+      body: readText(str(a, 'body')), brief: str(a, 'brief'), title: str(a, 'title'), profile: str(a, 'profile'), model: str(a, 'model'), priority: num(a, 'priority'),
+      after: str(a, 'after'), then_briefs: str(a, 'then-briefs'), then_project: str(a, 'then-project'), then_model: str(a, 'then-model'), then_max: num(a, 'then-max'),
+      fixes_baseline: Boolean(a.flags['fixes-baseline']), no_common: Boolean(a.flags['no-common']), no_split: Boolean(a.flags['no-split']),
+    }, actor);
+    return out(a, t, () => {
+      console.log(`대기열로 넘겼습니다: ${bold(t.id)} — ${t.title}`);
+      if (t.then_briefs?.auto) console.log(`나누기: 작업자가 먼저 크기를 가늠합니다. 크면 ${t.then_briefs.glob}로 지시서만 쓰고, 반영되면 그것들이 차례로 올라갑니다(끄려면 --no-split).`);
+      if (!engineStatus(db).running) warn(['엔진이 꺼져 있습니다. `iris serve` 를 실행해야 작업이 진행됩니다.']);
+    });
   }
   if (sub === 'say') {
     if (!extra) throw new IrisError('bad_args', '지시 내용을 주세요: iris task say <id> "<내용>"');
@@ -873,6 +950,7 @@ function actorText(x: Row): string {
 
 /** 확인 요청에 묶인(또는 고른 결과로 만들어진) 작업의 지금 상태 한 줄. */
 function taskNowLine(t: Row): string {
+  if (t.status === 'planned') return `${t.title} (${t.id}) — ${plannedText(t)}${t.status_reason ? ` · ${clip(t.status_reason, 80)}` : ''}`;
   return `${t.title} (${t.id}) — ${STATUS_KO[t.status] ?? t.status}${t.status === 'done' || t.status === 'cancelled' ? '' : ` · ${STAGE_KO[t.stage] ?? t.stage} 단계`}${t.status_reason ? ` · ${clip(t.status_reason, 80)}` : ''}`;
 }
 
@@ -992,7 +1070,7 @@ function statusCmd(db: Db, a: Args): void {
     const s = state.summary;
     console.log(`${bold('iris')} ${state.version}   홈: ${state.home}`);
     console.log(`엔진: ${state.engine.running ? c('32', `실행 중 (pid ${state.engine.pid}, 버전 ${state.engine.version}, 동시 ${state.settings.max_parallel}개)`) : c('33', '꺼짐 — `iris serve` 로 시작')}`);
-    console.log(`작업: ${c('34', `실행 ${s.tasks.running}`)} · 대기열 ${s.tasks.queued} · ${c('33', `계정 대기 ${s.tasks.waiting}`)} · ${c('35', `확인 필요 ${s.tasks.needs_user}`)} · ${c('32', `완료 ${s.tasks.done}`)} · 취소 ${s.tasks.cancelled}`);
+    console.log(`작업: ${c('34', `실행 ${s.tasks.running}`)} · 대기열 ${s.tasks.queued} · 예정 ${s.tasks.planned}${s.planned_needs_decision ? c('35', `(결정 필요 ${s.planned_needs_decision})`) : ''} · ${c('33', `계정 대기 ${s.tasks.waiting}`)} · ${c('35', `확인 필요 ${s.tasks.needs_user}`)} · ${c('32', `완료 ${s.tasks.done}`)} · 취소 ${s.tasks.cancelled}`);
     console.log(`확인함: ${s.inbox_pending ? c('35', `${s.inbox_pending}건 대기 — iris inbox`) : '비어 있음'}   막힌 계정: ${s.accounts_blocked ? c('31', String(s.accounts_blocked)) : '0'}`);
     const waiting = tk.decisionsWaitingText(s.decisions_waiting);
     if (waiting) console.log(c('35', waiting));

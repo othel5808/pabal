@@ -2,7 +2,10 @@
 // 지시서가 준비되면 readyTask로 대기열(queued)에 넘긴다. 엔진은 예정 작업을 절대 돌리지 않는다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { world } from './helpers.ts';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { world, type World } from './helpers.ts';
+import { AGENT_ENV_MARKERS } from '../src/core/decisions.ts';
 import { createTask, getTask, taskDetail, listInbox, resolveInbox, cancelTask, retryTask, editPlannedTask, readyTask, summary } from '../src/core/tasks.ts';
 import { setTaskAfter, orderState } from '../src/core/order.ts';
 import { updateProject } from '../src/core/config.ts';
@@ -290,6 +293,201 @@ test('같은 제목의 예정 작업을 다시 만들 때 새 메모 · 결정 �
     assert.equal(p3.duplicate, false);
     assert.notEqual(p3.task.id, p2.task.id);
     assert.equal(p3.task.status, 'planned');
+  } finally {
+    w.cleanup();
+  }
+});
+
+// ───────────────────────── CLI ─────────────────────────
+
+const BIN = join(import.meta.dirname, '..', 'bin', 'iris.mjs');
+const AGENT_SHELL = { IRIS_TEST_AGENT_ENV: '1', CLAUDECODE: '1' };
+
+/** test/resolver.test.ts의 cli()와 같다: 작업자 셸의 표시를 물려받지 않게 지운 뒤 env를 얹는다. */
+function cli(w: World, args: string[], env: Record<string, string | undefined> = {}) {
+  const e: Record<string, string | undefined> = { ...process.env, NO_COLOR: '1', IRIS_TEST: '1', IRIS_ACTOR: undefined, IRIS_TEST_AGENT_ENV: undefined };
+  for (const k of AGENT_ENV_MARKERS) e[k] = undefined;
+  Object.assign(e, env);
+  for (const k of Object.keys(e)) if (e[k] === undefined) delete e[k];
+  return spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', BIN, ...args, '--home', w.db.home], { encoding: 'utf8', env: e as NodeJS.ProcessEnv });
+}
+function ok(r: ReturnType<typeof cli>): string {
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout;
+}
+const taskByTitle = (w: World, title: string): Row => getTask(w.db, w.db.get('SELECT id FROM tasks WHERE title = ?', title)!.id);
+const listLine = (w: World, id: string): string => ok(cli(w, ['task', 'list'])).split('\n').find((l) => l.startsWith(id)) ?? '';
+const workLine = (w: World): string => ok(cli(w, ['status'])).split('\n').find((l) => l.startsWith('작업:')) ?? '';
+const inboxRow = (w: World, id: string): Row => listInbox(w.db, { status: 'all' }).find((i) => i.id === id)!;
+
+test('CLI task add --planned: 에이전트 셸이면 처리자는 에이전트, 결정 필요는 확인함에, 목록에 "결정 필요"와 [에이전트]', () => {
+  const w = world();
+  try {
+    const out = ok(cli(w, ['task', 'add', '--project', 'demo', '결정 예정', '--planned', '--needs-decision', 'A안 vs B안?'], AGENT_SHELL));
+    const t = taskByTitle(w, '결정 예정');
+    assert.equal(t.status, 'planned');
+    assert.equal(t.created_by, 'ext-agent:cli');
+    const items = pendingOf(w.db, t.id);
+    assert.equal(items.length, 1);
+    assert.equal(items[0].kind, 'plan_decision');
+    assert.match(out, new RegExp(`예정 작업으로 올렸습니다: ${t.id}`));
+    assert.match(out, new RegExp(`결정 필요: 확인함 ${items[0].id}`));
+    assert.doesNotMatch(out, /엔진이 꺼져 있습니다/);
+    const line = listLine(w, t.id);
+    assert.match(line, /결정 필요/);
+    assert.match(line, /\[에이전트\] 결정 필요: A안 vs B안\?/);
+    assert.doesNotMatch(line, /·작업/);
+
+    // 메모: 에이전트가 올린 것은 [에이전트] <메모>, 사용자가 올린 것은 메모 한 줄 그대로. 결정이 없으면 상태 글은 "예정".
+    ok(cli(w, ['task', 'add', '--project', 'demo', '에이전트 메모', '--planned', '--note', '다음에 할 일'], AGENT_SHELL));
+    ok(cli(w, ['task', 'add', '--project', 'demo', '사용자 메모', '--planned', '--note', '내가 적은 메모']));
+    ok(cli(w, ['task', 'add', '--project', 'demo', '메모 없음', '--planned', '--as', 'user'], AGENT_SHELL));
+    const am = taskByTitle(w, '에이전트 메모');
+    const um = taskByTitle(w, '사용자 메모');
+    const nm = taskByTitle(w, '메모 없음');
+    assert.equal(um.created_by, 'user:cli');
+    assert.equal(nm.created_by, 'user:cli');
+    assert.match(listLine(w, am.id), /예정 .*\[에이전트\] 다음에 할 일/);
+    assert.match(listLine(w, um.id), /예정 .*  내가 적은 메모/);
+    assert.doesNotMatch(listLine(w, um.id), /\[에이전트\]/);
+    assert.match(listLine(w, nm.id), /  지시서 대기/);
+    assert.doesNotMatch(listLine(w, am.id), /결정 필요/);
+
+    // 일반 task add는 그대로 user:cli(에이전트 셸이어도).
+    ok(cli(w, ['task', 'add', '--project', 'demo', '일반', '--body', 'b'], AGENT_SHELL));
+    assert.equal(taskByTitle(w, '일반').created_by, 'user:cli');
+    assert.equal(taskByTitle(w, '일반').status, 'queued');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('CLI plan_decision: --as user 답은 사용자, --on-behalf는 옮긴 말, 에이전트 셸의 메모만은 에이전트. 취소는 작업 취소', () => {
+  const w = world();
+  try {
+    ok(cli(w, ['task', 'add', '--project', 'demo', '결정 A', '--planned', '--needs-decision', 'A안 vs B안?'], AGENT_SHELL));
+    const a = taskByTitle(w, '결정 A');
+    const ia = pendingOf(w.db, a.id)[0].id;
+    const res = ok(cli(w, ['inbox', 'resolve', ia, 'answer', '--note', 'A안', '--as', 'user'], AGENT_SHELL));
+    assert.match(res, /작업 지금: 결정 A \(.+\) — 예정 · 결정 완료 \(사용자\(CLI\)\): A안/);
+    assert.equal(inboxRow(w, ia).resolver, 'user');
+    assert.equal(getTask(w.db, a.id).status, 'planned');
+    const line = listLine(w, a.id);
+    assert.match(line, /^\S+\s+예정\s/);
+    assert.doesNotMatch(line, /결정 필요/);
+    const shown = ok(cli(w, ['task', 'show', a.id]));
+    assert.match(shown, /상태: 예정  \(결정 완료 \(사용자\(CLI\)\): A안\)/);
+    assert.match(shown, /만든 이: \[에이전트\]/);
+    assert.match(shown, /── 답한 결정\n  물음: A안 vs B안\?\n  답: A안  \(사용자\(CLI\)\)/);
+
+    // 메모 없는 답하기는 거절(사용자 말 옮김이 없으면).
+    ok(cli(w, ['task', 'add', '--project', 'demo', '결정 B', '--planned', '--needs-decision', 'B?'], AGENT_SHELL));
+    const b = taskByTitle(w, '결정 B');
+    const ib = pendingOf(w.db, b.id)[0].id;
+    assert.notEqual(cli(w, ['inbox', 'resolve', ib, 'answer', '--as', 'user']).status, 0);
+    ok(cli(w, ['inbox', 'resolve', ib, 'answer', '--on-behalf', 'A안으로 해'], AGENT_SHELL));
+    assert.equal(inboxRow(w, ib).resolver, 'relay');
+    assert.equal(inboxRow(w, ib).relayed_words, 'A안으로 해');
+    assert.equal(getTask(w.db, b.id).status, 'planned');
+    assert.match(ok(cli(w, ['task', 'show', b.id])), /  답: A안으로 해  \(에이전트\(사용자 말 옮김: "A안으로 해"\)\)/);
+
+    ok(cli(w, ['task', 'add', '--project', 'demo', '결정 C', '--planned', '--needs-decision', 'C?'], AGENT_SHELL));
+    const cT = taskByTitle(w, '결정 C');
+    const ic = pendingOf(w.db, cT.id)[0].id;
+    ok(cli(w, ['inbox', 'resolve', ic, 'answer', '--note', '내 생각'], AGENT_SHELL));
+    assert.equal(inboxRow(w, ic).resolver, 'agent');
+
+    ok(cli(w, ['task', 'add', '--project', 'demo', '결정 D', '--planned', '--needs-decision', 'D?']));
+    const d = taskByTitle(w, '결정 D');
+    const id = pendingOf(w.db, d.id)[0].id;
+    ok(cli(w, ['inbox', 'resolve', id, 'cancel', '--as', 'user']));
+    assert.equal(getTask(w.db, d.id).status, 'cancelled');
+    assert.equal(inboxRow(w, id).resolver, 'user');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('CLI 예정 명령의 처리자 규칙과 인자 검사: --on-behalf 거절, --planned 없는 --note · --needs-decision 거절', () => {
+  const w = world();
+  try {
+    const before = w.db.get<{ n: number }>('SELECT count(*) AS n FROM tasks')!.n;
+    assert.notEqual(cli(w, ['task', 'add', '--project', 'demo', '옮김', '--planned', '--on-behalf', '사용자 말'], AGENT_SHELL).status, 0);
+    assert.notEqual(cli(w, ['task', 'add', '--project', 'demo', '메모만', '--note', '메모']).status, 0);
+    assert.notEqual(cli(w, ['task', 'add', '--project', 'demo', '결정만', '--needs-decision', '물음?']).status, 0);
+    assert.equal(w.db.get<{ n: number }>('SELECT count(*) AS n FROM tasks')!.n, before);
+
+    ok(cli(w, ['task', 'add', '--project', 'demo', '예정', '--planned']));
+    const t = taskByTitle(w, '예정');
+    assert.notEqual(cli(w, ['task', 'edit', t.id, '--title', '새', '--on-behalf', '사용자 말'], AGENT_SHELL).status, 0);
+    assert.notEqual(cli(w, ['task', 'ready', t.id, '--body', '본문', '--on-behalf', '사용자 말'], AGENT_SHELL).status, 0);
+    assert.equal(getTask(w.db, t.id).title, '예정');
+    assert.equal(getTask(w.db, t.id).status, 'planned');
+
+    // ready: 본문이 없으면 거절, 있으면 대기열로(처리자는 --as / 에이전트 셸).
+    assert.notEqual(cli(w, ['task', 'ready', t.id]).status, 0);
+    const out = ok(cli(w, ['task', 'ready', t.id, '--body', '지시서 본문', '--priority', '3'], AGENT_SHELL));
+    assert.match(out, new RegExp(`대기열로 넘겼습니다: ${t.id}`));
+    const r = getTask(w.db, t.id);
+    assert.equal(r.status, 'queued');
+    assert.equal(r.body, '지시서 본문');
+    assert.equal(r.priority, 3);
+    assert.match(r.status_reason, /^예정에서 대기열로 \(ext-agent:cli\)/);
+    assert.notEqual(cli(w, ['task', 'ready', t.id, '--body', '다시']).status, 0);
+    assert.notEqual(cli(w, ['task', 'edit', t.id, '--title', '다시']).status, 0);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('CLI iris status: 예정 수와 결정 필요 수를 대기열 뒤에 보인다', () => {
+  const w = world();
+  try {
+    assert.match(workLine(w), /대기열 0 · 예정 0 · /);
+    ok(cli(w, ['task', 'add', '--project', 'demo', 'A', '--planned']));
+    ok(cli(w, ['task', 'add', '--project', 'demo', 'B', '--planned', '--needs-decision', '어느 쪽?']));
+    assert.match(workLine(w), /대기열 0 · 예정 2\(결정 필요 1\) · /);
+    const b = taskByTitle(w, 'B');
+    ok(cli(w, ['inbox', 'resolve', pendingOf(w.db, b.id)[0].id, 'answer', '--note', '이쪽', '--as', 'user']));
+    const line = workLine(w);
+    assert.match(line, /대기열 0 · 예정 2 · /);
+    assert.doesNotMatch(line, /결정 필요/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('CLI task edit: 제목 · 메모 고치기, --note none으로 지우기, --needs-decision 붙이기(중복 거절)', () => {
+  const w = world();
+  try {
+    ok(cli(w, ['task', 'add', '--project', 'demo', '옛 제목', '--planned', '--note', '옛 메모']));
+    const t = taskByTitle(w, '옛 제목');
+    assert.equal(ok(cli(w, ['task', 'edit', t.id, '--title', '새 제목', '--note', '새 메모'])).trim(), `예정 작업을 고쳤습니다: ${t.id} — 제목 · 메모`);
+    let g = getTask(w.db, t.id);
+    assert.equal(g.title, '새 제목');
+    assert.equal(g.plan_note, '새 메모');
+    const shown = ok(cli(w, ['task', 'show', t.id]));
+    assert.match(shown, /만든 이: 사용자\(CLI\)/);
+    assert.match(shown, /── 메모\n새 메모/);
+    assert.match(listLine(w, t.id), /  새 메모/);
+
+    assert.equal(ok(cli(w, ['task', 'edit', t.id, '--note', 'none'])).trim(), `예정 작업을 고쳤습니다: ${t.id} — 메모 지움`);
+    g = getTask(w.db, t.id);
+    assert.equal(g.plan_note, null);
+    assert.doesNotMatch(ok(cli(w, ['task', 'show', t.id])), /── 메모/);
+
+    const out = ok(cli(w, ['task', 'edit', t.id, '--needs-decision', '어느 안?']));
+    const ib = pendingOf(w.db, t.id);
+    assert.equal(ib.length, 1);
+    assert.equal(ib[0].kind, 'plan_decision');
+    assert.equal(out.trim(), `예정 작업을 고쳤습니다: ${t.id} — 결정 필요\n결정 필요: 확인함 ${ib[0].id}에 올렸습니다 → iris inbox show ${ib[0].id}`);
+    assert.match(listLine(w, t.id), /결정 필요\s.*결정 필요: 어느 안\?/);
+    const dup = cli(w, ['task', 'edit', t.id, '--needs-decision', '또?']);
+    assert.notEqual(dup.status, 0);
+    assert.match(dup.stderr, /이미 답을 기다리는 결정이 있습니다/);
+    assert.equal(pendingOf(w.db, t.id).length, 1);
+    // 바꿀 것이 없으면 거절.
+    assert.notEqual(cli(w, ['task', 'edit', t.id]).status, 0);
   } finally {
     w.cleanup();
   }
