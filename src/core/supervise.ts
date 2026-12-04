@@ -150,14 +150,14 @@ export function applySupervisorAdvice(db: Db, inboxId: string): Row | null {
  * 사용자가 "의견대로"를 고른다: 감독이 권한 선택지를 메모 초안(note를 주면 고친 메모)과 함께 사용자 결정으로 적용한다.
  * 의견이 없거나 권하는 선택지가 그 요청의 선택지가 아니면 거절한다(사용자가 직접 고른다).
  */
-export function resolveAsAdvised(db: Db, inboxId: string, actor: string, note?: string | null): Row {
+export function resolveAsAdvised(db: Db, inboxId: string, actor: string, note?: string | null, relayedWords?: string | null): Row {
   const raw = db.get('SELECT * FROM inbox WHERE id = ?', inboxId);
   if (!raw) throw new IrisError('not_found', `확인 요청을 찾을 수 없습니다: ${inboxId}`, 404);
   const advice = parseJson<Row | null>(raw.advice ?? null, null);
   if (!advice || advice.status !== 'ok') throw new IrisError('no_advice', '이 요청에는 감독 의견이 없습니다. 선택지를 직접 고르세요.');
   if (!advice.recommend) throw new IrisError('no_advice', '감독 의견에 이 요청의 선택지로 권한 것이 없습니다. 선택지를 직접 고르세요.');
   const memo = note === undefined || note === null ? advice.note || undefined : note.trim() || undefined;
-  return resolveInbox(db, inboxId, advice.recommend, memo, actor);
+  return resolveInbox(db, inboxId, advice.recommend, memo, actor, relayedWords == null ? {} : { relayed_words: relayedWords });
 }
 
 // ───────────────────────── 오래 선 결정 ─────────────────────────

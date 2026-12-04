@@ -10,7 +10,7 @@ import * as cfg from '../core/config.ts';
 import * as tk from '../core/tasks.ts';
 import { setTaskAfter } from '../core/order.ts';
 import { resolveAsAdvised, CLASS_KO } from '../core/supervise.ts';
-import { AGENT_NOTE_ACTOR } from '../core/decisions.ts';
+import { AGENT_NOTE_ACTOR, inAgentShell, checkRelayedWords } from '../core/decisions.ts';
 import * as sch from '../core/schedules.ts';
 import { listEvents } from '../core/events.ts';
 import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
@@ -48,19 +48,29 @@ import { flakyStats, FLAKY_ALERT_OVER } from '../core/flaky.ts';
 const ACTOR = 'user:cli';
 
 /**
- * 작업 · 검토 지시문에 실리는 글을 남기는 명령(task say · task retry --note · inbox resolve --note)의 글쓴이.
- * --as <user|agent>, 없으면 IRIS_ACTOR, 그것도 없으면 user. agent면 ext-agent:cli(에이전트 — 사용자 결정으로 싣지 않는다).
- * 신원 확인이 아니라 호출한 쪽이 준 이름표를 믿는다.
+ * 작업 · 검토 지시문에 실리는 글을 남기는 명령(task say · task retry · inbox resolve)의 글쓴이 · 처리자.
+ * --as <user|agent> > --on-behalf(inbox resolve에서만 — 에이전트) > IRIS_ACTOR > 에이전트 CLI 안(inAgentShell — 환경 변수가 있다 / 없다만) > user.
+ * agent면 ext-agent:cli(에이전트 — 사용자 결정으로 싣지 않는다). 신원 확인이 아니라 호출한 쪽이 준 이름표 · 환경을 믿는다.
  */
-function noteActor(a: Args): string {
+function noteActor(a: Args, opts: { relay?: boolean } = {}): string {
   const flag = a.flags.as;
   if (flag !== undefined && typeof flag !== 'string') throw new IrisError('bad_args', '--as 에는 user 또는 agent를 주세요.');
-  // 환경 변수가 없을 때만 user. 빈 문자열도 그 밖의 값으로 보고 거절한다.
-  const v = flag ?? process.env.IRIS_ACTOR ?? 'user';
+  const relay = a.flags['on-behalf'] !== undefined;
+  if (relay && !opts.relay) throw new IrisError('bad_args', '--on-behalf 는 확인 요청 처리(iris inbox resolve)에만 씁니다.');
+  if (relay && flag === 'user') throw new IrisError('bad_args', '--on-behalf 는 에이전트가 사용자 말을 옮길 때 씁니다 — --as user와 함께 줄 수 없습니다.');
+  // 환경 변수가 없을 때만 다음 순서로. 빈 문자열도 그 밖의 값으로 보고 거절한다.
+  const v = flag ?? (relay ? 'agent' : undefined) ?? process.env.IRIS_ACTOR ?? (inAgentShell() ? 'agent' : 'user');
   if (v === 'user') return ACTOR;
   if (v === 'agent') return AGENT_NOTE_ACTOR;
   const hint = v === 'operator' ? ' operator는 agent로 이름이 바뀌었습니다 — agent를 쓰세요.' : '';
   throw new IrisError('bad_args', `${flag !== undefined ? '--as' : 'IRIS_ACTOR'} 는 user 또는 agent여야 합니다(받은 값: ${v}).${hint}`);
+}
+/** inbox resolve --on-behalf "<사용자 말 원문>". 없으면 undefined. 빈 글 · 공백뿐 · 너무 긴 글은 오류. */
+function relayedWords(a: Args): string | undefined {
+  const v = a.flags['on-behalf'];
+  if (v === undefined) return undefined;
+  if (typeof v !== 'string') throw new IrisError('bad_args', '--on-behalf 에는 사용자 말 원문을 주세요.');
+  return checkRelayedWords(v);
 }
 const WHO: Record<string, string> = { user: '[사용자]', agent: '[에이전트]' };
 const who = (k: string | null | undefined) => (k && WHO[k] ? WHO[k]! : '');
@@ -302,11 +312,13 @@ ${bold('작업')}
 ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
   iris inbox [--all]
   iris inbox show <id>
-  iris inbox resolve <id> <선택> [--note <메모>] [--as user|agent] [--profile <프로필>] [--model <모델>|default]   작업이 다시 도는 선택지에서 작업자를 바꿔 맡기기
-  iris inbox resolve <id> --as-advised [--note <고친 메모>] [--as user|agent]   감독 의견대로: 권하는 선택지를 메모 초안(또는 고친 메모)과 함께 적용
+  iris inbox resolve <id> <선택> [--note <메모>] [--as user|agent | --on-behalf "<사용자 말>"] [--profile <프로필>] [--model <모델>|default]   작업이 다시 도는 선택지에서 작업자를 바꿔 맡기기
+  iris inbox resolve <id> --as-advised [--note <고친 메모>] [--as user|agent | --on-behalf "<사용자 말>"]   감독 의견대로: 권하는 선택지를 메모 초안(또는 고친 메모)과 함께 적용
   iris inbox dismiss <id>       "방금 처리한 것"에서 치우기(처리됨 목록에는 남음)
-  --as agent (또는 환경 변수 IRIS_ACTOR=agent): 에이전트(사용자를 대신해 CLI로 Iris를 부리는 AI — 이 작업의 작업자 · 검토자, Iris 안의 대화 에이전트가 아니다)가 남기는 글. 작업자 · 검토자에게 "사용자 결정"이 아니라 "에이전트 의견"으로 실림.
-    task say · task retry --note · inbox resolve --note에만 쓰임. 신원 확인이 아니라 붙이는 이름표다(주지 않으면 사용자로 기록).
+  --as agent (또는 환경 변수 IRIS_ACTOR=agent): 에이전트(사용자를 대신해 CLI로 Iris를 부리는 AI — 이 작업의 작업자 · 검토자, Iris 안의 대화 에이전트가 아니다)가 남기는 글 · 처리. 작업자 · 검토자에게 "사용자 결정"이 아니라 "에이전트 의견"으로 실림.
+    task say · task retry · inbox resolve에 쓰임. 에이전트 CLI(Claude Code · Codex · agy) 안에서 부르면 주지 않아도 에이전트로 남는다.
+    사람이 그 안에서 직접 칠 때는 --as user. 그 밖(에이전트 CLI 밖)에서 주지 않으면 사용자로 남는다. 신원 확인이 아니라 붙이는 이름표다.
+  --on-behalf "<사용자 말 원문>": 사용자가 말로 정한 것을 에이전트가 대신 처리할 때(inbox resolve에서만). 처리자는 에이전트, 원문이 함께 남는다(2000자까지).
 
 ${bold('그 밖')}
   iris lesson list [--all] | show <id> | approve <id> | retire <id> | restore <id> | rm <id>
@@ -718,10 +730,10 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
     const recent = a.flags.all || a.flags.json ? [] : tk.listInbox(db, { status: 'recent' });
     return out(a, rows, () => {
       const where = (i: Row) => clip(i.origin?.task ? (i.origin.task.deleted ? `${i.task_id}(지워짐)` : i.origin.task.title) : i.origin?.line ?? '-', 32);
-      table(['ID', '상태', '프로젝트', '작업 · 나온 곳', '요청', '선택지', '생성'], rows.map((i) => [
-        i.id, i.status === 'pending' ? c('35', '대기') : dim(`처리(${i.resolution})`), i.origin?.project?.name ?? i.project_name ?? '-', where(i), clip(i.title, 36), i.options.map((o: Row) => o.id).join('|'), fmtTime(i.created_at).slice(5, 16),
+      table(['ID', '상태', '프로젝트', '작업 · 나온 곳', '요청', '선택지', '처리', '생성'], rows.map((i) => [
+        i.id, i.status === 'pending' ? c('35', '대기') : dim(`처리(${i.resolution})`), i.origin?.project?.name ?? i.project_name ?? '-', where(i), clip(i.title, 36), i.options.map((o: Row) => o.id).join('|'), i.resolver_label ? clip(i.resolver_label, 30) : '-', fmtTime(i.created_at).slice(5, 16),
       ]));
-      if (rows.some((r) => r.status === 'pending')) console.log(dim('자세히: iris inbox show <id>   처리: iris inbox resolve <id> <선택> [--note 메모] [--profile <프로필>] [--model <모델>]'));
+      if (rows.some((r) => r.status === 'pending')) console.log(dim('자세히: iris inbox show <id>   처리: iris inbox resolve <id> <선택> [--note 메모] [--profile <프로필>] [--model <모델>] [--as agent | --on-behalf "<사용자 말>"]'));
       if (recent.length) {
         console.log(`\n${bold('방금 처리한 것')} ${dim('(최근 24시간 — 치우기: iris inbox dismiss <id>)')}`);
         table(['ID', '작업 · 나온 곳', '요청', '고른 것', '결과', '작업 지금'], recent.map((i) => [
@@ -735,7 +747,7 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
     const i = tk.listInbox(db, { status: 'all', limit: 5000 }).find((x) => x.id === ref);
     if (!i) throw new IrisError('not_found', `확인 요청을 찾을 수 없습니다: ${ref}`, 404);
     return out(a, i, () => {
-      console.log(`${bold(i.title)}  ${dim(i.id)}  ${i.status === 'pending' ? c('35', '대기 중') : dim(`처리됨: ${i.resolution} (${i.resolved_by}, ${fmtTime(i.resolved_at)})`)}`);
+      console.log(`${bold(i.title)}  ${dim(i.id)}  ${i.status === 'pending' ? c('35', '대기 중') : dim(`처리됨: ${i.resolution} · 처리: ${i.resolver_label ?? i.resolved_by} (${fmtTime(i.resolved_at)})`)}`);
       printOrigin(i.origin);
       console.log(`\n${i.body}\n`);
       printAdvice(i);
@@ -744,7 +756,7 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
         console.log(`  ${bold(o.id)}  ${o.label} — ${o.effect}${i.status === 'pending' && o.note ? dim(`\n        메모: ${o.note}`) : ''}`);
         if (o.next) console.log(`        ${o.next.runs_model ? '→ ' : dim('→ ')}${o.next.runs_model ? o.next.text : dim(o.next.text)}${i.status === 'pending' && o.next.worker_changeable ? dim('  (작업자를 바꾸려면 --profile <프로필> [--model <모델>])') : ''}`);
       }
-      if (i.status === 'pending') console.log(dim(`\n처리: iris inbox resolve ${i.id} <선택> [--note 메모] [--profile <프로필>] [--model <모델>]${i.advice?.status === 'ok' && i.advice.recommend ? `\n의견대로: iris inbox resolve ${i.id} --as-advised [--note <고친 메모>]` : ''}`));
+      if (i.status === 'pending') console.log(dim(`\n처리: iris inbox resolve ${i.id} <선택> [--note 메모] [--profile <프로필>] [--model <모델>] [--as agent | --on-behalf "<사용자 말>"]${i.advice?.status === 'ok' && i.advice.recommend ? `\n의견대로: iris inbox resolve ${i.id} --as-advised [--note <고친 메모>] [--as agent | --on-behalf "<사용자 말>"]` : ''}`));
       else {
         if (i.resolved_note) console.log(`\n메모${who(i.note_author) ? ` ${who(i.note_author)}` : ''}: ${i.resolved_note}`);
         if (i.outcome) console.log(`${i.resolved_note ? '' : '\n'}결과: ${i.outcome}`);
@@ -754,7 +766,7 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
   }
   if (sub === 'resolve' && a.flags['as-advised']) {
     if (choice) throw new IrisError('bad_args', '--as-advised에는 선택을 함께 주지 않습니다(감독이 권한 선택지를 씁니다).');
-    const i = resolveAsAdvised(db, ref, noteActor(a), str(a, 'note'));
+    const i = resolveAsAdvised(db, ref, noteActor(a, { relay: true }), str(a, 'note'), relayedWords(a));
     return out(a, i, () => {
       console.log(`의견대로 처리했습니다: ${i.title} → ${i.resolution}`);
       if (i.outcome) console.log(`결과: ${i.outcome}`);
@@ -765,7 +777,7 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
     if (!choice) throw new IrisError('bad_args', '선택을 주세요: iris inbox resolve <id> <선택>  (감독 의견대로면 --as-advised)');
     // --profile · --model: 작업자를 바꿔 다시 맡기기(작업이 다시 도는 선택지에서만). --model default면 프로필 기본 모델.
     const model = str(a, 'model');
-    const i = tk.resolveInbox(db, ref, choice, str(a, 'note'), noteActor(a), { profile: str(a, 'profile'), model: model === undefined ? undefined : model === 'default' ? null : model });
+    const i = tk.resolveInbox(db, ref, choice, str(a, 'note'), noteActor(a, { relay: true }), { profile: str(a, 'profile'), model: model === undefined ? undefined : model === 'default' ? null : model, relayed_words: relayedWords(a) });
     // 에이전트의 일정 쓰기를 승인했으면 이 프로세스에서 바로 실행한다(서버가 꺼져 있어도 된다. 같은 요청은 한 번만 실행된다).
     if (i.kind === 'calendar_write' && choice === 'approve') {
       await runApprovedCalendarWrites(db);

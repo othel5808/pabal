@@ -1070,6 +1070,11 @@ const MIGRATIONS: string[] = [
     PRIMARY KEY (account_id, window)
   ) STRICT;
   `,
+  // 확인 요청을 에이전트(ext-agent:cli)가 사용자 말을 옮겨 처리했을 때 그 원문(CLI --on-behalf). 그 밖에는 NULL.
+  //  처리자(사용자 · 에이전트 · 사용자 말 옮김)는 resolved_by와 이 열로 가린다(decisions.ts inboxResolver).
+  `
+  ALTER TABLE inbox ADD COLUMN relayed_words TEXT;
+  `,
 ];
 
 function migrate(db: Db): void {

@@ -7,7 +7,7 @@ import { applyInboxEffect } from './effects.ts';
 import { viewInbox, workerChangeable, makesTask, rerunStage } from './inbox-view.ts';
 import { parseAfter, insertDeps, checkThenBriefs, briefTitle, withOrder, orderDetail, waiveCancelledDeps, resolveChainEmpty, type ThenBriefs } from './order.ts';
 import { checkRepoPath } from '../engine/rules.ts';
-import { reviewDecisionsInfo, noteAuthor, agentNoteChunk, DECISION_HEAD, AGENT_NOTE_HEAD } from './decisions.ts';
+import { reviewDecisionsInfo, noteAuthor, agentNoteChunk, inboxResolver, checkRelayedWords, DECISION_HEAD, AGENT_NOTE_HEAD, AGENT_NOTE_ACTOR } from './decisions.ts';
 import { flakyStats } from './flaky.ts';
 import { longRunNote } from './usage.ts';
 import { getSettings } from './settings.ts';
@@ -442,7 +442,9 @@ export const GUARD_TASK_NOTE = '만들어질 작업에 추가 지시로 붙습�
 
 export function inflateInbox(i: Row): Row {
   const options = parseJson<InboxOption[]>(i.options, []).map((o) => ({ ...optionNote(i.kind, o.id, Boolean(i.task_id)), ...o }));
-  return { ...i, options, note_author: i.resolved_note ? noteAuthor(i.resolved_by, i.resolved_note) : null, payload: parseJson<Row | null>(i.payload, null), outcome: i.outcome ?? null, outcome_refs: parseJson<Row | null>(i.outcome_refs ?? null, null), advice: parseJson<Row | null>(i.advice ?? null, null) };
+  // 처리자(resolver · resolver_label): actor와 옮긴 사용자 말(relayed_words)로만 정한다. 대기 중이면 null.
+  const r = i.status === 'pending' ? null : inboxResolver(i.resolved_by, i.relayed_words);
+  return { ...i, options, note_author: i.resolved_note ? noteAuthor(i.resolved_by, i.resolved_note) : null, resolver: r?.resolver ?? null, resolver_label: r?.label ?? null, payload: parseJson<Row | null>(i.payload, null), outcome: i.outcome ?? null, outcome_refs: parseJson<Row | null>(i.outcome_refs ?? null, null), advice: parseJson<Row | null>(i.advice ?? null, null) };
 }
 
 /** "방금 처리한 것": 이만큼 안에 처리했고 치우지 않은 것, 최대 RECENT_LIMIT개. */
@@ -492,6 +494,8 @@ export interface ResolveOptions {
   profile?: string | null;
   /** 모델. 빈 값이면 프로필(실행기) 기본. 프로필만 바꾸고 모델을 주지 않으면 그 프로필의 모델로 돈다. */
   model?: string | null;
+  /** 에이전트(ext-agent:cli)가 사용자 말을 옮겨 처리할 때 그 원문(CLI --on-behalf). inbox.relayed_words에 남는다. 서버 API는 받지 않는다. */
+  relayed_words?: string | null;
 }
 
 /** 작업자 바꾸기 요청을 검사한다. 바꿀 것이 없으면 null. 거절은 예외(같은 트랜잭션이라 요청은 대기로 남는다). */
@@ -561,9 +565,12 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     const opt = options.find((o) => o.id === choice);
     if (item.kind === 'user_question' && choice === 'answer' && !note?.trim()) throw new IrisError('bad_choice', '답을 메모(--note)에 적어 주세요.');
     if (!opt) throw new IrisError('bad_choice', `선택지는 ${options.map((o) => o.id).join(' | ')} 중 하나여야 합니다.`);
+    const relayed = typeof ro.relayed_words === 'string' ? checkRelayedWords(ro.relayed_words) : null;
+    if (relayed !== null && actor !== AGENT_NOTE_ACTOR) throw new IrisError('bad_args', '사용자 말 옮김은 에이전트 처리(ext-agent:cli)에만 남깁니다.');
     const change = workerChange(db, item, choice, ro);
-    db.run("UPDATE inbox SET status='resolved', resolution=?, resolved_note=?, resolved_by=?, resolved_at=? WHERE id=?", choice, note ?? null, actor, now(), inboxId);
-    emit(db, { type: 'inbox.resolved', actor, task_id: item.task_id, project_id: item.project_id, message: `확인 처리: ${item.title} → ${opt.label}${note ? ` (${note})` : ''}`, data: { inbox_id: inboxId, kind: item.kind, choice } });
+    db.run("UPDATE inbox SET status='resolved', resolution=?, resolved_note=?, resolved_by=?, resolved_at=?, relayed_words=? WHERE id=?", choice, note ?? null, actor, now(), relayed, inboxId);
+    const by = inboxResolver(actor, relayed)!;
+    emit(db, { type: 'inbox.resolved', actor, task_id: item.task_id, project_id: item.project_id, message: `확인 처리: ${item.title} → ${opt.label}${note ? ` (${note})` : ''} · 처리: ${by.label}`, data: { inbox_id: inboxId, kind: item.kind, choice, by: by.resolver, ...(relayed !== null ? { relayed_words: relayed } : {}) } });
 
     const done = (o: InboxOutcome | null): Row => {
       if (o) db.run('UPDATE inbox SET outcome = ?, outcome_refs = ? WHERE id = ?', o.text.slice(0, 500), o.refs ? JSON.stringify(o.refs) : null, inboxId);

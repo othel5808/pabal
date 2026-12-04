@@ -4,7 +4,7 @@
 // Iris 안의 에이전트(actor agent:<프로필>)와는 다르다 — 그 글은 에이전트 메모로 보지 않는다(other).
 // 글쓴이는 이미 저장되는 actor 문자열(comments.author · inbox.resolved_by)로 가린다(noteAuthor). 신원 확인이 아니라 붙인 이름표다.
 import type { Db, Row } from './db.ts';
-import { fmtTime, parseJson } from './util.ts';
+import { IrisError, fmtTime, parseJson } from './util.ts';
 
 /** 절 본문(머리글 · 고정 글 제외)의 길이 상한(글자). */
 export const DECISIONS_LIMIT = 4000;
@@ -41,6 +41,50 @@ export function noteAuthor(actor: string | null | undefined, text: string | null
   if (typeof actor === 'string' && AGENT_NOTE_PREFIXES.some((p) => actor.startsWith(p))) return 'agent';
   if (byUser(actor)) return startsWithMark(text) ? 'agent' : 'user';
   return 'other';
+}
+
+/**
+ * 에이전트 CLI(Claude Code · Codex · agy)가 자기 안에서 띄운 셸에 심는 환경 변수 이름. 하나라도 값이 비지 않게 있으면
+ * CLI는 --as 없이도 처리자를 에이전트로 남긴다. 값은 읽어 비교하지 않고, 어느 이름으로 정해졌는지도 남기지 않는다.
+ * (Claude Code: CLAUDECODE · AI_AGENT는 실제 셸에서 봄. Codex · agy 이름은 실행 파일 글에서만 확인.)
+ */
+export const AGENT_ENV_MARKERS = ['CLAUDECODE', 'AI_AGENT', 'CODEX_THREAD_ID', 'CODEX_SANDBOX', 'ANTIGRAVITY_CONVERSATION_ID'] as const;
+
+/**
+ * 에이전트 CLI 안에서 불렸는가(있다 / 없다만 본다). 시험 모드(IRIS_TEST=1)에서는 보지 않는다 — 시험 결과가 작업자가 도는 셸에 따라
+ * 달라지지 않게. 단 IRIS_TEST_AGENT_ENV=1이면 본다(이 길을 확인하는 시험).
+ */
+export function inAgentShell(env: Record<string, string | undefined> = process.env): boolean {
+  if (env.IRIS_TEST === '1' && env.IRIS_TEST_AGENT_ENV !== '1') return false;
+  return AGENT_ENV_MARKERS.some((k) => typeof env[k] === 'string' && env[k] !== '');
+}
+
+/** 확인 요청을 에이전트가 사용자 말을 옮겨 처리할 때 남기는 원문의 길이 상한(글자). */
+export const RELAYED_WORDS_LIMIT = 2000;
+
+/** 옮긴 사용자 말을 검사한다. 빈 글 · 공백뿐 · 상한 넘음은 오류. */
+export function checkRelayedWords(words: string): string {
+  if (!words.trim()) throw new IrisError('bad_args', '--on-behalf 에는 사용자 말 원문을 주세요(빈 글은 받지 않습니다).');
+  if (words.length > RELAYED_WORDS_LIMIT) throw new IrisError('bad_args', `--on-behalf 글이 너무 깁니다(${words.length}자, 상한 ${RELAYED_WORDS_LIMIT}자).`);
+  return words;
+}
+
+export type Resolver = 'user' | 'agent' | 'relay' | 'other';
+
+/**
+ * 확인 요청의 처리자. actor와 옮긴 말(relayed_words)로만 정한다 — 메모의 "[에이전트]" 꼬리표는 보지 않는다(그것은 메모 글쓴이 noteAuthor의 일).
+ * 옮긴 말이 있으면 relay, ext-agent: (예전 operator:) → agent, user: → user, 그 밖(감독 · 엔진 · Iris 안의 agent:) → other(actor 그대로).
+ * actor가 없으면(대기 중) null.
+ */
+export function inboxResolver(actor: string | null | undefined, relayedWords: string | null | undefined): { resolver: Resolver; label: string } | null {
+  if (typeof actor !== 'string' || !actor) return null;
+  if (typeof relayedWords === 'string' && relayedWords !== '') return { resolver: 'relay', label: `에이전트(사용자 말 옮김: "${relayedWords}")` };
+  if (AGENT_NOTE_PREFIXES.some((p) => actor.startsWith(p))) return { resolver: 'agent', label: '에이전트' };
+  if (byUser(actor)) {
+    const where = actor === 'user:web' ? '웹' : actor === 'user:cli' ? 'CLI' : actor.startsWith('user:discord:') ? 'Discord' : null;
+    return { resolver: 'user', label: where ? `사용자(${where})` : '사용자' };
+  }
+  return { resolver: 'other', label: actor };
 }
 
 /** 작업 지시문 · 새 작업 본문의 에이전트 의견 절 머리(고정 글). */
