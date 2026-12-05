@@ -1,6 +1,6 @@
 # Iris 인수인계 문서
 
-> 기준 커밋 `913153e` (커밋 시각 2026-12-05 22:35:57 +0900, 브랜치 `iris/<작업 ID>` ← 기준 `planner-next`) · 쓴 날 2026-12-05 · 14절은 2026-12-03에 더함 · 이번 판(`11dd424..913153e`의 커밋 125개 반영)에서 머리 줄 · 처음 보는 낱말 · 1 · 4 · 5.1절(1단계), 5.2 · 5.3 · 6절(2단계)을 이 기준으로 고침. **3 · 7 ~ 14절은 3단계가 이 기준으로 고친다 — 그때까지 그 절들은 아래 이전 판 기준 그대로다.** 이전 판 머리 줄: 기준 `11dd424`(2026-12-04 17:36)에서 머리 줄 · 1 · 2 · 4 · 5.1 · 8절, `57f6dfa` 기준으로 9 ~ 11 · 13 · 14절을 고침. 그 판에서 고치지 않은 절(3 · 5.2 ~ 5.5 · 6 · 7 · 12절)은 더 이전 판(기준 `afcc3f3`) 그대로다. 15절(Hermes 비교)과 11절 "정식 버전 전에 되돌릴 것"은 `11dd424` 뒤의 작업(t_mtvjbdhp · t_dkjz413r)이 이미 더했다
+> 기준 커밋 `913153e` (커밋 시각 2026-12-05 22:35:57 +0900, 브랜치 `iris/<작업 ID>` ← 기준 `planner-next`) · 쓴 날 2026-12-05 · 14절은 2026-12-03에 더함 · 이번 판(`11dd424..913153e`의 커밋 125개 반영)에서 머리 줄 · 처음 보는 낱말 · 1 · 4 · 5.1절(1단계), 5.2 · 5.3 · 6절(2단계), 2 · 3 · 7 ~ 14절과 15절의 낡은 사실 한 단락(3단계)을 이 기준으로 고침. 5.4 · 5.5절은 이번 판에서 고치지 않았다. 이전 판 머리 줄: 기준 `11dd424`(2026-12-04 17:36)에서 머리 줄 · 1 · 2 · 4 · 5.1 · 8절, `57f6dfa` 기준으로 9 ~ 11 · 13 · 14절을 고침. 그 판에서 고치지 않은 절(3 · 5.2 ~ 5.5 · 6 · 7 · 12절)은 더 이전 판(기준 `afcc3f3`) 그대로다. 15절(Hermes 비교)과 11절 "정식 버전 전에 되돌릴 것"은 `11dd424` 뒤의 작업(t_mtvjbdhp · t_dkjz413r)이 이미 더했다
 > 코드에서 확인한 것만 적음 · 운영 사실은 에이전트가 알려 준 것(그 부분은 "에이전트가 알려 줌"으로 표시).
 > 에이전트: 사용자를 대신해 CLI로 Iris를 부리는 AI 세션. 예전 글의 '운영자'다. 큐의 작업자 · 검토자, Iris 안의 대화 에이전트와는 다르다.
 
@@ -146,7 +146,9 @@
 | `build:web` | `npm --prefix web run build` (= `tsc --noEmit -p . && vite build`) |
 | `dev:web` | `npm --prefix web run dev` |
 
-작업자는 고친 곳의 시험 파일만 직접 돌리고(예: `node --test test/<이름>.test.ts`) 전체 `npm test`는 끝내기 전에 한 번 돌린다 — 공통 지시문(`docs/tasks/_common.md`)의 시험 줄이 그렇게 이른다(커밋 `c414948`). 글로 이르는 것이고 엔진이 막지는 않는다.
+작업자는 고친 곳의 시험 파일만 직접 돌리고(예: `node --test test/<이름>.test.ts`) 전체 `npm test`는 끝내기 전에 한 번 돌린다 — 공통 지시문(`docs/tasks/_common.md`)의 시험 줄이 그렇게 이른다(커밋 `c414948`). 엔진이 막지는 않는다. 다만 작업자가 한 실행에서 전체 시험(프로젝트 검증 명령 가운데 시험 명령)을 두 번 이상 돌리면 실행 로그로 세어 이벤트 `run.full_test_repeat`로 남기고 `iris task show` · `iris usage`에 보인다(`src/engine/fulltest.ts` `countFullTests`, `src/engine/engine.ts` `noteFullTestRepeat`, 작업 t_deg382nx).
+
+`package.json` · `web/package.json`(의존 패키지 · 스크립트)은 `11dd424..913153e`에서 바뀌지 않았다(`git diff 11dd424 913153e -- package.json web/package.json`이 비어 있음).
 
 실행: `node bin/iris.mjs <명령>` 또는 `iris <명령>`. 모든 명령에 `--json`, `--home <폴더>`(`src/cli/main.ts` 도움말).
 
@@ -157,7 +159,7 @@ Iris가 읽는 것(`process.env`를 찾아 모음):
 | 이름 | 뜻 | 읽는 파일 |
 |---|---|---|
 | `IRIS_HOME` | 데이터 홈(기본 `~/.iris`). CLI 대화의 도구 서버 자식 프로세스에도 넘긴다 | `src/core/util.ts` `resolveHome`, `src/agent/cli-turn.ts` |
-| `IRIS_TEST` | `1`이면 시험 모드: 운영 홈 열기 금지, 비밀값은 메모리(또는 파일) 보관소, CalDAV · IMAP · OAuth는 루프백 주소에만 접속 | `src/core/util.ts`, `src/connect/secrets.ts` · `oauth.ts` · `caldav.ts` · `imap.ts`, `src/agent/cli-turn.ts` |
+| `IRIS_TEST` | `1`이면 시험 모드: 운영 홈 열기 금지, 비밀값은 메모리(또는 파일) 보관소, CalDAV · IMAP · OAuth는 루프백 주소에만 접속, 실행 뒤 agy 한도 자동 읽기 끔(`src/engine/runners/agy.ts` `agyUsageProbe`), 에이전트 CLI 표시 변수를 보지 않음 | `src/core/util.ts`, `src/connect/secrets.ts` · `oauth.ts` · `caldav.ts` · `imap.ts`, `src/agent/cli-turn.ts` |
 | `IRIS_SECRETS_FILE` | 시험용 파일 보관소 경로(`IRIS_TEST=1`일 때만) | `src/connect/secrets.ts` `defaultSecretStore` |
 | `IRIS_TEST_OAUTH_BASE` | 시험용 OAuth 서버 주소(루프백만) | `src/connect/oauth.ts` |
 | `IRIS_PORT` | `iris serve` 포트(`--port`가 없을 때, 기본 4747) | `src/cli/main.ts` `serveCmd` |
@@ -166,6 +168,8 @@ Iris가 읽는 것(`process.env`를 찾아 모음):
 | `IRIS_STEER_POLL_MS` | Claude Code 대화에서 도중에 보탠 말을 확인하는 간격(기본 700ms) | `src/agent/cli-turn.ts` |
 | `GITHUB_TOKEN` · `GH_TOKEN` | 스킬 마켓의 GitHub API 호출 | `src/skills/hub.ts` |
 | `NO_COLOR` | 터미널 색 끄기 | `src/cli/main.ts`, `src/cli/chat.ts` |
+| `IRIS_ACTOR` | `user` · `agent`. CLI의 처리자 · 글쓴이 이름표를 정한다(`--as`가 없을 때. `--on-behalf` 다음 차례) | `src/cli/main.ts` `noteActor` |
+| `CLAUDECODE` · `AI_AGENT` · `CODEX_THREAD_ID` · `CODEX_SANDBOX` · `ANTIGRAVITY_CONVERSATION_ID` | 값은 보지 않고 있음 / 없음만 본다. 하나라도 있으면 "에이전트 CLI 안에서 불렸다"로 보고 `--as`가 없어도 처리자를 에이전트로 적는다(시험 모드에서는 보지 않음) | `src/core/decisions.ts` `AGENT_ENV_MARKERS` · `inAgentShell` |
 | `PATH` · `HOME` · `TMPDIR` | node 폴더를 맨 앞으로 · 대리 스크립트 찾기 / 붙일 파일 경로의 `~` / `iris demo` 임시 폴더 | `src/cli/main.ts`, `src/engine/guard.ts`, `src/cli/chat.ts` |
 | (이름이 설정에 있는 것) AI 계정의 `key_env` | native 공급자의 API 키. 이름만 DB에 있고 값은 Iris를 띄운 셸에서 읽는다 | `src/agent/providers/anthropic.ts` · `openai.ts` |
 | (이름이 설정에 있는 것) MCP 서버의 `env` · `auth_env`, Discord의 `token_env` | 외부 도구 서버 · Discord 봇에 넘길 값 | `src/agent/mcp.ts`, `src/gateway/discord.ts` |
@@ -177,6 +181,7 @@ Iris가 읽는 것(`process.env`를 찾아 모음):
 | `IRIS_TEST=1` | `npm test` 스크립트가 붙인다. 위 시험 모드 | `package.json` |
 | `IRIS_TEST_KEYCHAIN=1` | 실제 macOS 키체인 시험을 켠다(서비스 `iris.connect.test`, 끝나면 지움). 없으면 그 시험 1개를 건너뛴다 | `test/connect.test.ts` |
 | `IRIS_STEER_POLL_MS` | CLI 대화 시험에서 짧게 | `test/cli-chat.test.ts` |
+| `IRIS_TEST_AGENT_ENV=1` | 시험 모드에서도 위 에이전트 CLI 표시 변수를 보게 한다(그 길을 확인하는 시험만) | `src/core/decisions.ts` `inAgentShell`, `test/resolver.test.ts` 등 |
 | `IRIS_HOME_PROBE` · `IRIS_HOME` | 작업자 환경에 `IRIS_*`가 새지 않는지 확인 | `test/core.test.ts` |
 | `TZ` | 시간대 시험 | `test/calendar.test.ts` |
 | `PATH`(앞에 대역 스크립트) | 진짜 CLI 대신 대역 `claude` · `codex` · `agy` | `test/cli-chat.test.ts`, `test/runners.test.ts`, `test/handoff-agy-mail.test.ts` |
@@ -233,6 +238,8 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 | `procs.ts` | 백그라운드 프로세스(개발 서버 등) |
 | `mcp.ts` | 사용자가 추가한 외부 도구 서버(MCP) 연결 |
 | `media.ts` | 이 컴퓨터의 미디어 생성 서버(mlx-serve) 호출 |
+| `split-nudge.ts` | 큰 일 나누기 알림: 한 요청의 도구 호출 수가 문턱(설정 `split_nudge_steps`)에 닿으면 todo · delegate로 나누라고 한 번(두 배에서 한 번 더) 알림 |
+| `inflight.ts` | 대화 쪽 계정 사용 현황(계정별 나가 있는 모델 호출 수, "시험" 상태 계정의 시험을 맡은 세션) |
 | `websearch.ts` | 웹 검색(SearXNG 또는 Anthropic 내장 검색) |
 | `types.ts` | 공급자 중립 메시지 형식, `ProviderError` |
 | `providers/anthropic.ts` · `openai.ts` · `index.ts` | Anthropic Messages API, OpenAI 호환 Chat Completions, 공급자 고르기 · 시험용 대본 공급자 |
@@ -272,6 +279,10 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 | `agent-mail.ts` | 에이전트의 메일 읽기 · 초안 · 보내기 요청 도구 |
 | `mail-drafts.ts` | 초안 · 보내기 · 보내기 승인 |
 | `smtp.ts` | SMTP 보내기(nodemailer) |
+| `services.ts` | 계정 추가 첫 화면의 서비스 목록(Google · 네이버 · Microsoft(준비 중) · 직접 입력) |
+| `quick-add.ts` | 아이디 + 앱 비밀번호로 한 번에 추가: 접속 시험을 통과해야 계정을 만든다 |
+| `signin-sync.ts` | 로그인 직후 첫 동기화 |
+| `brief.ts` · `conflicts.ts` · `todo-suggest.ts` · `planner.ts` · `assistant.ts` | 활용(11단계): 아침 요약 · `iris today`, 일정 충돌, 메일에서 할 일 제안, 이것들의 주기 실행, 도우미 프로필로 모델을 한 번 부르기 |
 
 ### `src/core` — 저장소와 규칙(DB만 다룬다)
 
@@ -293,6 +304,16 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 | `usage.ts` | 도구 · 모델 호출 집계, 하루 예산 |
 | `attachments.ts` | 붙인 파일(`uploads/<세션>/`) |
 | `osnotify.ts` | macOS 알림 |
+| `order.ts` | 작업 순서와 묶음: `--after` 기다리기(`followsChain` — `--then-briefs`를 건 작업은 이어 올린 것까지), `--brief`, `--then-briefs` 이어 올리기, 나누기 결과(`splitOutcome` · `spawnChain`) |
+| `decisions.ts` | 사용자가 정한 것 · 에이전트 의견을 지시문 절로(`decisionsSection` · `agentNoteSection`), 글쓴이 가르기 `noteAuthor`, 처리자 셋 `inboxResolver`, 에이전트 CLI 안인지 `inAgentShell` |
+| `supervise.ts` | 멈춤 감독(의견 붙이기 · `fix`면 스스로 돌려보내기), 오래 선 결정 알림 `checkStaleInbox`, yolo 때 감독 안내 `yoloSuperviseBrief` |
+| `inbox-owner.ts` | 확인함 요청 종류 → 몫(사용자 · 에이전트 · 알림)과 까닭의 표 `INBOX_OWNERS`, yolo에도 풀리지 않는 종류 `YOLO_EXEMPT` · `YOLO_EXEMPT_GROUPS` |
+| `inbox-view.ts` | 확인함 요청을 보일 때 붙이는 "어디서 온 것" 머리와 선택지마다 "고르면 누가 이어서 하나" |
+| `yolo.ts` | 큐 yolo 상태(켜기 · 끄기 · 시간 지나면 꺼짐 `checkYoloExpiry`), 머리 한 줄 `yoloHeadLine`, 사건 알림 `takeYoloEvents`, 풀리는 요청 판정 `yoloUnlocks` |
+| `report-format.ts` | 공용 보고 형식 문구 `REPORT_FORMAT` |
+| `session-settings.ts` · `turn-boundary.ts` · `session-carry.ts` · `chat-commands.ts` | 대화 설정 바꾸기(프로젝트 · 프로필 · 모델 · 승인 방식 · 대화 yolo `setSessionYolo`), 턴 경계에서 걸어 둔 값 옮기기, 새 대화로 이어 가기의 발췌, 입력 줄 `/명령` 해석(웹 · `iris chat` 같이) |
+| `copy-format.ts` · `transcript-export.ts` | 복사 · 내보내기 형식(원문 Markdown 구조에서), 대화 .md · .html 내보내기 |
+| `flaky.ts` | 흔들린 검증의 떨어진 시험 읽기 · 기록 |
 
 ### `src/engine` — 큐 운영 층
 
@@ -306,7 +327,11 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 | `sandbox.ts` | 숨길 경로가 있을 때 macOS `sandbox-exec` 규칙 |
 | `notify.ts` | 프로젝트별 웹훅 알림 |
 | `logview.ts` | CLI JSON 로그를 읽을 수 있는 글로 |
-| `runners/` | `claude.ts` · `codex.ts` · `agy.ts` · `shell.ts` · `native.ts` · `fake.ts` · `types.ts`(실패 분류 `classifyFailure`) |
+| `rules.ts` | 작업 기준 문서(`rules_file`)를 기준 브랜치에서 읽어 묶음별 절로(`loadRules` · `parseRules` · `rulesSection`) |
+| `ask-body.ts` | 엔진이 올리는 확인함 요청 본문 틀 `askBody`(용건 먼저) |
+| `fulltest.ts` | 작업자 실행 로그에서 전체 시험 실행 수 세기 `countFullTests` |
+| `leftover.ts` · `promptlog.ts` · `logincheck.ts` · `tokens.ts` | 실행 표식으로 남은 프로세스 쓸어 내기, 가린 지시문 기록, 작업자 환경 그대로 CLI 로그인 점검, CLI 결과 줄의 토큰 읽기 |
+| `runners/` | `claude.ts` · `codex.ts` · `agy.ts` · `shell.ts` · `native.ts` · `fake.ts` · `types.ts`(실패 분류 `classifyFailure`). `codex.ts`는 한도 사용률을 출력 흐름 · rollout 파일에서 읽고(`readCodexRolloutLimits`), `agy.ts`는 `agy -p "/usage"`로 읽는다(실행 뒤 자동, 사용자 새로고침 `refreshAgyLimits`) |
 
 ### `src/gateway` · `src/server` · `src/skills`
 
@@ -327,12 +352,21 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 | `api.ts` | `api()` 호출, 실시간 갱신(`EventSource('/api/stream')` → 250ms 모아 다시 읽기, 30초마다도), `useData` · `useSession`, 해시 경로 `readRoute` · `go` |
 | `ui.tsx` | 함께 쓰는 부품(`Page`, `FormDialog`, `Block`, `Pick`)과 상태 표기 |
 | `addr.ts` | 메일 주소 칸 ↔ 주소 목록(테스트에서 바로 부른다) |
+| `yolo.ts` | 큐 yolo의 위쪽 표시 · 남은 시간 글 · 확인함 yolo 배지 · 켜기 확인 글 |
+| `chatYolo.ts` | 대화 yolo의 대화 화면 위쪽 표시 · 켜기 확인 대화상자 · 결과 줄 글 |
+| `plannedTasks.ts` | 작업 상태 표기와 큐 화면의 "예정" · "결정 필요" 묶음 |
+| `actors.ts` | 확인함 · 작업 화면의 처리자 표시(사용자 / 에이전트 / 에이전트(사용자 말 옮김)) |
+| `chatSettings.ts` · `chatDraft.ts` · `settingLine.ts` | 대화 설정 줄 · 입력칸 `/명령` · 계정 한 줄 · agy 한도 새로고침 결과 글, 창 없이 새 대화 시작(초안), 기록 속 "설정 바뀜" 한 줄 |
+| `transcriptGroups.ts` · `transcriptView.ts` | 대화 기록의 잇단 도구 호출 · 추론을 한 묶음으로 접기, 보기 방식 셋(기본 / 추론 보기 / 자세히)과 브라우저 저장 |
+| `copy.tsx` · `sessionList.ts` · `sessionMenu.tsx` · `addAccount.ts` · `connPerms.ts` | 복사 · 내보내기 부품, 대화 목록 정리 · 줄 메뉴(이름 바꾸기 · 삭제), 계정 추가 창의 흐름, 연결 계정 쓰기 권한 규칙 |
+
+이 표의 `.ts` 모듈은 화면 없이 Node 시험이 직접 부른다(각 파일 머리 주석).
 | `index.html` | HTML 껍데기 |
 | `pages/*.tsx` | 화면 하나씩(7절 표) |
 
 ### `test/` — 무엇을 지키는가
 
-모두 `node --test`(`npm test`)로 돈다. 임시 데이터 홈만 쓰고(`IRIS_TEST=1`이면 운영 홈을 열 수 없다 — `resolveHome`), 실제 서버 대신 이 컴퓨터 안의 가짜 서버를 쓴다(각 파일 머리 주석).
+`913153e`에 시험 파일(`test/*.test.ts`)이 91개 있다. 아래 표의 묶음 · 괄호 안 테스트 수는 이전 판(기준 `afcc3f3` 무렵) 그대로이고 다시 세지 않았다 — 마지막 줄 위의 "`11dd424` 뒤 더한 것"만 이번 판에 더했다. 그 사이(`afcc3f3..11dd424`)에 더한 시험 파일은 이 표에 없을 수 있다(확인 못 함). 모두 `node --test`(`npm test`)로 돈다. 임시 데이터 홈만 쓰고(`IRIS_TEST=1`이면 운영 홈을 열 수 없다 — `resolveHome`), 실제 서버 대신 이 컴퓨터 안의 가짜 서버를 쓴다(각 파일 머리 주석).
 
 | 묶음 | 파일(테스트 수) | 지키는 것 |
 |---|---|---|
@@ -343,6 +377,7 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 | 할 일 | `todos.test.ts`(10) | 코어 · CLI · API · 대화 도구 `user_todo` |
 | 연결 · 캘린더 | `connect.test.ts`(11), `calendar.test.ts`(17), `caldav.test.ts`(11), `calendar-write.test.ts`(9), `agent-calendar.test.ts`(18), `ical.test.ts`(7), `oauth.test.ts`(26), `cli-hidden-input.test.ts`(2) | 연결 계정 · 보관소 · 키체인 읽기 차단, 동기화 틀, CalDAV(가짜 서버), 화면 쓰기 API, 에이전트 쓰기 승인 규칙 표, iCalendar 왕복, OAuth(가짜 OAuth 서버), 붙여넣기 숨김 입력 |
 | 메일 | `mail.test.ts`(19), `imap-wire.test.ts`(2), `mail-send.test.ts`(15), `mime.test.ts`(6), `mail-addr-input.test.ts`(2) | 메일 사본 · 에이전트 읽기 도구, imapflow 실제 호출(가짜 IMAP 서버), 초안 · 승인 · 보내기(가짜 SMTP), MIME, 주소 칸 |
+| `11dd424` 뒤 더한 것 | `planned-task` · `planned-web`(예정 · 결정 필요), `yolo` · `yolo-cli` · `yolo-web` · `yolo-supervise`(큐 yolo), `chat-yolo` · `chat-yolo-cli` · `chat-yolo-web` · `cli-chat-yolo`(대화 yolo), `inbox-owner` · `inbox-owner-close` · `inbox-owner-notify` · `inbox-owner-view`(몫 가르기), `resolver` · `actor-label` · `task-actor-wording`(처리자), `review-decision-note`(정할 일의 메모 필수), `agy-limits` · `codex-limits` · `session-account` · `chat-account-line`(한도 · 계정 한 줄), `ask-body`(요청 글 틀), `full-test-repeat`, `transcript-groups` · `transcript-view`(대화 보기). 모두 `.test.ts`. `ask-assert.ts`는 도우미 | 같은 이름의 기능(커밋 범위 `11dd424..913153e`) |
 | 도우미(테스트 아님) | `helpers.ts`, `fake-caldav.ts`, `fake-imap-server.ts`, `fake-smtp-server.ts`, `fake-oauth.ts`, `oauth-worker.ts` | 임시 홈 · 작업자 환경 걷어 내기, 가짜 서버들, "다른 Iris 프로세스" 흉내 |
 
 ### `docs/`
@@ -356,6 +391,8 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 | `docs/research/connect-calendar-mail.md` | 연결 방식 조사(0단계) |
 | `docs/tasks/` | 큐 작업 지시문과 공통 규칙 `_common.md` |
 | `docs/working-rules.md` | 작업 기준과 그 까닭, 사건 기록(14절) |
+| `docs/chat-settings-plan.md` · `docs/login-accounts-plan.md` | 대화 안에서 설정 바꾸기 계획, 로그인으로 연결 계정 추가 계획 |
+| `docs/hermes-compare.md` | Hermes v0.23.6과 Iris의 명령 · 기능 비교 정본(15절) |
 | `docs/HANDOFF.md` · `docs/handoff/index.html` | 이 문서 |
 
 ---
@@ -891,7 +928,7 @@ native 작업자는 리뷰 단계에서 새 교훈을 만들지 않고(`noteRecu
 |---|---|---|
 | PATH 맨 앞에 지금 node의 폴더 | `serveCmd` 첫 줄 | 검증 명령의 `npm` · `node`가 서버와 같은 node를 쓰게 |
 | HTTP 서버(JSON API · SSE · `web/dist` 정적 파일) | `createApp`(`src/server/server.ts`), `app.listen()` | 4747 |
-| 엔진(큐 작업 + 대화 턴 + 예약 실행) | `new Engine(db).start()` | 1초 틱. `--no-engine`이면 끔 |
+| 엔진(큐 작업 + 대화 턴 + 예약 실행) | `new Engine(db).start()` | 1초 틱. `--no-engine`이면 끔. 틱마다 감독 · 오래 선 결정에 이어 큐 yolo의 시간 다 됨을 보고 yolo 사건(켜짐 · 꺼짐 · 시간 다 됨)을 프로젝트 웹훅으로 알린다(`src/engine/engine.ts` `yoloTick`, 위치는 DB `meta.yolo_webhook_cursor`). OS 알림 · Discord는 각자 같은 사건을 따라간다 |
 | Discord | `createDiscordBridge` | 설정이 있을 때만 |
 | OS 알림 | `startOsNotifier` | 1.5초, 설정 `os_notify` |
 | 비서 우편함 | `startMailbox` | 1분 |
@@ -904,50 +941,72 @@ native 작업자는 리뷰 단계에서 새 교훈을 만들지 않고(`noteRecu
 | 묶음 | 경로 | 하는 일 | 처리 함수 |
 |---|---|---|---|
 | 인증 · 상태 | `POST /api/login` | 토큰 확인 → 쿠키 | `createApp` 안(라우트 표 밖) |
-| | `GET /api/state` | 버전 · 홈 · 엔진 · 설정 · 요약 · 마지막 이벤트 · 인증 여부 | `appVersion` · `engineStatus` · `getSettings` · `summary` |
-| | `PATCH /api/settings` | 설정 바꾸기 | `updateSettings` |
+| | `GET /api/state` | 버전 · 홈 · 엔진 · 설정 · 요약(확인함 수는 사용자 몫 `inbox_pending`, 따로 `inbox_agent` · `inbox_notice`) · 마지막 이벤트 · 인증 여부 · 큐 yolo 상태(`yolo`, 꺼질 시각이 지났으면 꺼짐) | `appVersion` · `engineStatus` · `getSettings` · `summary` · `yoloState` |
+| | `PATCH /api/settings` | 설정 바꾸기(`inbox_owner` 등 사용자만 바꾸는 설정은 처리자를 본다) | `updateSettings` |
+| 큐 yolo | `GET /api/yolo`, `POST /api/yolo {on, min}` | 상태와 켤 때 보일 풀리는 것 · 그대로인 것 · 감독이 처리하지 못하는 프로젝트 / 켜기(`min`분 또는 끌 때까지) · 끄기. 처리자는 웹의 사용자 | `src/core/yolo.ts` `yoloState` · `setYolo` · `yoloUnlockedKinds`, `supervise.ts` `yoloSupervisorGaps`, `inbox-owner.ts` `YOLO_EXEMPT_GROUPS` |
 | 실시간(SSE) | `GET /api/stream` | `events`를 0.7초마다 읽어 흘림(`Last-Event-ID` · `?after=`), 실행 진행 `run.progress` | `stream` |
 | | `GET /api/sessions/:id/stream` | 대화 하나의 실시간 조각 | `sessionStream` |
 | | `GET /api/board/stream?ids=` | 여러 대화를 한 연결로 | `boardStream` |
 | | `GET /api/events` | 이벤트 목록 | `listEvents` |
-| AI 계정 | `GET/POST /api/accounts`, `PATCH/DELETE /api/accounts/:id`, `POST /api/accounts/:id/clear`, `GET /api/accounts/usage` | 목록 · 추가 · 고치기 · 삭제 · 막힘 풀기 · 사용량 | `config.ts` `listAccounts` 등, `usage.ts` `accountUsage` |
+| AI 계정 | `GET/POST /api/accounts`, `PATCH/DELETE /api/accounts/:id`, `POST /api/accounts/:id/clear`, `GET /api/accounts/usage`, `GET /api/accounts/run-usage?since=` | 목록 · 추가 · 고치기 · 삭제 · 막힘 풀기 · 사용량(CLI 관측 한도 `cli_limits` 포함) · 계정별 작업 실행 사용량(기본 5시간) | `config.ts` `listAccounts` 등, `usage.ts` `accountUsage` · `runUsageByAccount` |
+| | `POST /api/accounts/:id/refresh-limits` | agy 계정의 한도를 실행 없이 지금 읽음(`agy -p "/usage"`, 모델 호출 없음). 결과는 200 본문의 `status`(`ok` · `cooldown` · `error`)로 가른다. 60초 쿨다운은 agy 계정 전체의 가장 새 관측으로 판정해 CLI와 서버 사이에도 걸린다. agy가 아닌 계정은 400 `unsupported_runner` | `src/engine/runners/agy.ts` `refreshAgyLimits` |
 | 프로필 · 프로젝트 | `GET/POST /api/profiles`, `PATCH/DELETE /api/profiles/:id`, 같은 모양의 `/api/projects` | 구성 | `config.ts` |
-| 작업 | `GET/POST /api/tasks`, `GET /api/tasks/:id`, `POST /api/tasks/:id/cancel` · `retry` · `comments`, `GET /api/tasks/:id/diff` | 큐 작업 | `tasks.ts` `listTasks` · `createTask` · `taskDetail` · `cancelTask` · `retryTask` · `addComment`, `git.ts` |
+| 작업 | `GET/POST /api/tasks`, `GET /api/tasks/:id`, `POST /api/tasks/:id/cancel` · `retry` · `comments`, `GET /api/tasks/:id/diff` | 큐 작업(`POST /api/tasks`의 `planned`로 예정 작업도 만든다) | `tasks.ts` `listTasks` · `createTask` · `taskDetail` · `cancelTask` · `retryTask` · `addComment`, `git.ts` |
+| | `PATCH /api/tasks/:id {title, note, needs_decision}`, `POST /api/tasks/:id/ready`, `POST /api/tasks/:id/done {note}` | 예정 작업 고치기(답을 기다리는 결정이 없을 때만 새 물음) / 지시서(본문 또는 `brief`)를 붙여 대기열로 / 엔진 밖에서 끝낸 일로 완료(결정 대기면 거절) | `tasks.ts` `editPlannedTask` · `readyTask` · `finishPlannedTask` |
+| | `POST /api/tasks/:id/after {after}` | 아직 시작하지 않은 작업의 앞 작업 바꾸기 · 지우기 | `order.ts` `setTaskAfter` |
 | | `GET /api/runs/:id/log`(`?raw`), `GET /api/evidence/:id/output` | 실행 로그 · 증거 출력 | `readableLog` |
-| 확인함 | `GET /api/inbox`, `POST /api/inbox/:id/resolve` | 목록 · 답 | `listInbox` · `resolveInbox` |
+| 확인함 | `GET /api/inbox`(`?status=` · `?yolo=1`), `POST /api/inbox/:id/resolve`(`choice` · `note` · `profile` · `model`, 또는 `as_advised`), `POST /api/inbox/:id/dismiss` | 목록(항목마다 몫 · 처리자 · yolo 표시, `yolo=1`이면 yolo로 처리된 것만) · 답 · 감독 의견대로 · "방금 처리한 것"에서 치우기. 웹의 처리자는 사용자(`user:web`) | `listInbox` · `resolveInbox` · `dismissInbox`, `supervise.ts` `resolveAsAdvised` |
 | 학습 | `GET/POST /api/lessons`, `GET/PATCH/DELETE /api/lessons/:id` | 교훈 · 이력 · 상태/본문 | `tasks.ts`, `learning.ts` `lessonHistory` |
 | 예약 실행 · 기록 | `GET/POST /api/schedules`, `PATCH/DELETE /api/schedules/:id`, `GET /api/journal`, `GET /api/usage` | | `schedules.ts`, `usage.ts` `usageReport` |
 | 할 일 | `GET/POST /api/todos`, `GET/PATCH /api/todos/:id`, `POST /api/todos/:id/status` | | `todos.ts` |
 | 대화 | `GET/POST /api/sessions`, `GET/PATCH/DELETE /api/sessions/:id`, `POST /api/sessions/:id/messages` · `stop` · `uploads`, `GET /api/sessions/:id/attachments/:file` · `files/*`, `GET /api/board` | 세션 · 턴 넣기 · 멈춤 · 파일 | `sessions.ts` `createSession` · `enqueueTurn` · `cancelTurns` · `patchSession` · `boardPanes`, `attachments.ts` |
+| | `POST /api/sessions {profile, project, permission_mode, model, yolo}`, `PATCH /api/sessions/:id {project, profile, permission_mode, title, model, yolo}` | 만들 때 · 첫 메시지 뒤에도 모델 고르기(`null` · 빈 글이면 프로필 기본, 도는 중이면 409 `busy`), 대화 yolo 켜고 끄기(처리자가 `user:cli` · `user:web`가 아니면 403). 응답에 `yolo_change` · `yolo_note` · `settings` | `session-settings.ts` `changeSessionSettings` · `setSessionYolo` · `assertSessionYoloActor` |
+| | `GET /api/sessions/:id` | 상세에 `settings`(바꿀 수 있는지 · 까닭)와 `account`(이 대화의 계정 · 한도 — 이미 있는 기록만 읽음) | `ss.sessionDetail`, `session-settings.ts` `settingsState`, `usage.ts` `sessionAccount` |
+| | `GET /api/sessions/defaults?project=`, `GET /api/sessions/yolo-notes?mode=&profile=`, `POST /api/sessions/:id/continue` | 새 대화의 기본값(초안) / 대화 yolo를 켤 때 보일 안내(계획 방식이면 그 알림, CLI 실행기면 다른 점) / 다른 프로젝트 · 프로필의 새 대화로 이어 가기 | `defaultChatProfile`, `cli-turn.ts` `yoloRunnerNote`, `continueSession` |
 | 스킬 | `GET /api/skills`, `GET /api/skills/audit` · `search`, `POST /api/skills/inspect` · `install` · `update`, `GET/DELETE /api/skills/:name` | | `agent/skills.ts`, `skills/hub.ts` |
 | 외부 도구 · 미디어 | `GET/POST /api/mcp`, `PATCH/DELETE /api/mcp/:id`, `POST /api/mcp/:id/test`, `GET /api/media`, `POST /api/media/unlock` | | `agent/mcp.ts`, `agent/media.ts` |
 | Discord · 우편함 | `GET/PATCH /api/discord`, `GET /api/mailbox`, `GET /api/mailbox/letter`, `POST /api/mailbox/setup` · `off` · `pull` · `trust` · `send` · `ack` · `forward` · `outbox/:id/retry` | | `gateway/discord.ts`, `gateway/mailbox.ts` |
-| 연결 계정 · OAuth | `GET/POST /api/connections`, `GET/PATCH/DELETE /api/connections/:id`, `PUT/DELETE /api/connections/:id/secret`, `POST /api/connections/:id/test` · `test-mail`, `GET /api/connection-presets`, `GET /api/oauth-clients`, `PUT/DELETE /api/oauth-clients/:provider`, `POST /api/connections/:id/oauth/login` · `logout`, `GET/DELETE /api/oauth-logins/:id`, `POST /api/oauth-logins/:id/paste` · `confirm` | | `connect/accounts.ts`, `calendar.ts` `testCalendarConnection`, `mail.ts` `testMailConnection`, `oauth.ts` |
+| 연결 계정 · OAuth | `GET/POST /api/connections`, `GET/PATCH/DELETE /api/connections/:id`, `PUT/DELETE /api/connections/:id/secret`, `POST /api/connections/:id/test` · `test-mail`, `GET /api/connection-presets`, `GET /api/connection-services`, `POST /api/connections/quick`(아이디 + 앱 비밀번호로 한 번에), `POST /api/oauth-signins`(로그인 한 번으로 추가), `GET /api/oauth-clients`, `PUT/DELETE /api/oauth-clients/:provider`, `POST /api/connections/:id/oauth/login` · `logout`, `GET/DELETE /api/oauth-logins/:id`, `POST /api/oauth-logins/:id/paste` · `confirm` | | `connect/accounts.ts`, `calendar.ts` `testCalendarConnection`, `mail.ts` `testMailConnection`, `oauth.ts` `startSignin`, `services.ts` `connectionServices`, `quick-add.ts` `addAccountWithSecret` |
 | 캘린더 | `GET /api/calendars`, `PATCH /api/calendars/:id`, `POST /api/calendars/sync`, `GET/POST /api/calendar-events`, `PATCH/DELETE /api/calendar-events/:id` | 목록 · 켜고 끔 · 동기화 · 회차 조회 · 내 일정 쓰기 | `calendar.ts` `listOccurrences` 등, `calendar-write.ts` |
-| 메일 | `GET /api/mail`, `GET /api/mail/threads`, `GET /api/mail-folders`, `POST /api/mail/sync` · `older`, `GET /api/mail/:id`, `POST /api/mail/:id/todo`, `GET /api/mail/:id/attachments/:part`, `GET/POST /api/mail/drafts`, `GET/PATCH /api/mail/drafts/:id`, `POST /api/mail/drafts/:id/discard` · `copy` · `send`(`revision`이 다르면 409) | | `mail.ts`, `mail-drafts.ts` |
+| 메일 | `GET /api/mail`, `GET /api/mail/threads`, `GET /api/mail-folders`, `POST /api/mail/sync` · `older`, `GET /api/mail/:id`, `POST /api/mail/:id/todo`, `POST /api/mail/:id/suggestion/accept` · `dismiss`("할 일로" 제안), `GET /api/mail/:id/attachments/:part`, `GET/POST /api/mail/drafts`, `GET/PATCH /api/mail/drafts/:id`, `POST /api/mail/drafts/:id/discard` · `copy` · `send`(`revision`이 다르면 409) | | `mail.ts`, `mail-drafts.ts`, `todo-suggest.ts` `acceptSuggestion` · `dismissSuggestion` |
+| 오늘 | `GET /api/today` | 오늘 요약(알림 없이) | `connect/brief.ts` `todayView` |
 
-서버에는 있지만 웹이 부르지 않는 경로: `GET /api/board`, `DELETE /api/sessions/:id`, `PATCH /api/sessions/:id`의 제목, `GET /api/skills/audit`, `POST /api/skills/update`, `GET /api/todos/:id`, `GET /api/connections/:id`, `DELETE /api/connections/:id/secret`(웹 검색 결과).
+서버에는 있지만 웹이 부르지 않는 경로: `GET /api/board`, `DELETE /api/sessions/:id`, `PATCH /api/sessions/:id`의 제목, `GET /api/skills/audit`, `POST /api/skills/update`, `GET /api/todos/:id`, `GET /api/connections/:id`, `DELETE /api/connections/:id/secret`(웹 검색 결과), `POST /api/tasks/:id/after`(앞 작업 바꾸기는 CLI `iris task after`로만 — `web/src`에서 이 경로를 찾지 못함).
 
 ### 화면 (`web/src/App.tsx` 메뉴, 해시 경로)
 
-메뉴: **운영**(대화 · 할 일 · 일정 · 메일 · 작업 · 확인함) · **구성**(프로젝트 · 프로필 · 연결 계정 · AI 계정 · 스킬 · 외부 도구 · 학습 · 예약 실행 · Discord · 비서 우편함) · **기록**(기능 사용 · 활동 기록 · 시스템). 첫 화면은 대화, `#/board`는 메뉴에 없다. 모든 화면이 `GET /api/state`와 `/api/stream`을 쓴다.
+메뉴: **운영**(대화 · 할 일 · 일정 · 메일 · 작업 · 확인함) · **구성**(프로젝트 · 프로필 · 연결 계정 · AI 계정 · 스킬 · 외부 도구 · 학습 · 예약 실행 · Discord · 비서 우편함) · **기록**(기능 사용 · 활동 기록 · 시스템). 첫 화면은 대화, `#/board`는 메뉴에 없다. 모든 화면이 `GET /api/state`와 `/api/stream`을 쓴다. 메뉴의 확인함 숫자는 사용자 몫만 센다(`summary.inbox_pending`).
+
+**모든 화면 위쪽의 YOLO 표시**: 큐 yolo가 켜져 있으면(`/api/state`의 `yolo`, 꺼질 시각이 지났으면 다음 읽기에서 사라짐) 모든 화면 위쪽에 빨간 배너 "YOLO — 에이전트가 승인 없이 처리 중"과 남은 시간 · "끄기" 단추가 보인다. 끄기는 묻지 않고 `POST /api/yolo {on:false}`. 켜기는 시스템 화면에서만(`web/src/App.tsx` `YoloBanner`, `web/src/yolo.ts`).
 
 | 화면 | 파일 | 쓰는 API |
 |---|---|---|
-| `#/chat`, `#/chat/<세션>` | `pages/Chat.tsx` | `/api/sessions`(목록 · 만들기 · 상세 · stream · messages · uploads · stop · PATCH), `/api/projects`, `/api/profiles`, 확인함 답 |
+| `#/chat`, `#/chat/<세션>` | `pages/Chat.tsx` | `/api/sessions`(목록 · 만들기 · 상세 · stream · messages · uploads · stop · PATCH · continue · defaults · yolo-notes), `/api/projects`, `/api/profiles`, 확인함 답 |
 | `#/board/<id>,<id>` | `pages/Board.tsx` | `/api/sessions/:id`, `/api/board/stream`, messages · stop |
 | `#/todos` | `pages/Todos.tsx` | `/api/todos`(목록 · 추가 · PATCH · status) |
 | `#/calendar[/<보기>/<날짜>]` | `pages/Calendar.tsx` | `/api/calendar-events`, `/api/calendars`(목록 · PATCH · sync), `/api/connections`, `/api/todos` |
 | `#/mail` | `pages/Mail.tsx` | `/api/mail`(목록 · 묶음 · 열기 · todo · 첨부 · sync · older), `/api/mail-folders`, `/api/mail/drafts`(전부), `/api/connections`, `/api/inbox` |
-| `#/tasks`, `#/tasks/<id>` | `pages/Tasks.tsx` | `/api/tasks`(전부), `/api/runs/:id/log`, `/api/evidence/:id/output`, `/api/projects`, `/api/profiles` |
-| `#/inbox` | `pages/Inbox.tsx` | `/api/inbox`, `/api/inbox/:id/resolve` |
+| `#/tasks`, `#/tasks/<id>` | `pages/Tasks.tsx` | `/api/tasks`(목록 · 만들기 · 상세 · PATCH · ready · done · cancel · retry · comments · diff), `/api/runs/:id/log`, `/api/evidence/:id/output`, `/api/projects`, `/api/profiles` |
+| `#/inbox` | `pages/Inbox.tsx` | `/api/inbox`(`?yolo=1` 포함), `/api/inbox/:id/resolve` · `dismiss`, `/api/profiles` |
 | `#/projects` | `pages/Projects.tsx` | `/api/projects`, `/api/profiles` |
 | `#/profiles` | `pages/Profiles.tsx` | `/api/profiles`, `/api/accounts` |
 | `#/connections` | `pages/Connections.tsx` | `/api/connections`(전부 · secret · test · test-mail · oauth), `/api/connection-presets`, `/api/oauth-clients`, `/api/oauth-logins` |
-| `#/accounts` | `pages/Accounts.tsx` | `/api/accounts`, `/api/accounts/usage`, clear |
+| `#/accounts` | `pages/Accounts.tsx` | `/api/accounts`, `/api/accounts/usage`, `/api/accounts/run-usage`, clear, refresh-limits |
 | `#/skills` · `#/mcp` · `#/usage` · `#/discord` | `pages/Harness.tsx`(`SkillsPage` · `McpPage` · `UsagePage` · `DiscordPage`) | `/api/skills/*` · `/api/mcp/*` · `/api/usage` · `/api/journal` · `/api/discord` |
-| `#/lessons` · `#/schedules` · `#/events` · `#/system` | `pages/Others.tsx`(`LessonsPage` · `SchedulesPage` · `EventsPage` · `SystemPage`) | `/api/lessons/*` · `/api/schedules/*` · `/api/events` · `/api/media` · `/api/settings` |
+| `#/lessons` · `#/schedules` · `#/events` · `#/system` | `pages/Others.tsx`(`LessonsPage` · `SchedulesPage` · `EventsPage` · `SystemPage`) | `/api/lessons/*` · `/api/schedules/*` · `/api/events` · `/api/media` · `/api/settings` · `/api/yolo` |
 | `#/mailbox` | `pages/Mailbox.tsx` | `/api/mailbox/*`, `/api/sessions`, `/api/settings` |
+
+`11dd424` 뒤 바뀐 화면(커밋 범위 `11dd424..913153e`):
+
+| 화면 | 바뀐 것 | 근거 |
+|---|---|---|
+| 작업(큐) | 목록이 "대기열 · 진행 중"과 **"예정"** 묶음으로 나뉜다(예정 안에서는 결정 필요가 앞). 상태 배지는 예정이면 "예정", 답을 기다리는 결정이 있으면 **"결정 필요"**. 새 작업 대화상자의 "예정으로 먼저 올리기" 스위치(제목 · 메모 · "결정 필요 물음"만), 작업 서랍의 "제목 · 메모 고치기" · "완료로 닫기" · "지시서 붙여 대기열로". 개요 · 목록의 "만든 이"는 사람이 읽는 이름. 검토자에게 실린 결정에 "사용자 결정 · 에이전트가 옮김" 배지 | `web/src/pages/Tasks.tsx`, `web/src/plannedTasks.ts`, 작업 t_tgx6n96x · t_a0jzdzfq · t_ztxbdega · t_tzb000zj |
+| 확인함 | 대기 요청을 "내가 정할 것"(위) · "에이전트가 처리할 수 있는 것"(아래) · 알림으로 갈라 보임, 줄마다 몫 배지. "방금 처리한 것"에 처리자(사용자 / 에이전트 / 에이전트(사용자 말 옮김), 원문은 마우스를 올리면) 칸. yolo로 처리된 것은 "yolo" 배지, 거름 "yolo로 처리됨" | `web/src/pages/Inbox.tsx`, `web/src/actors.ts`, `web/src/yolo.ts`, 작업 t_re9yy5pe · t_dq0azvhe · t_ve6wj0rg |
+| AI 계정 | "사용량" 표의 "알려 준 한도" 칸이 Claude · Codex · agy의 CLI 관측 창 사용률(agy는 모델 묶음별)을 보임. agy 계정 줄에 **"한도 새로고침"** 단추(누를 때만 부름, 60초 간격, 결과 배너는 그 표 바로 아래). 시스템 화면에 있던 "계정별 작업 실행 사용량" 표가 이 화면으로 옮겨 옴 | `web/src/pages/Accounts.tsx`(`refreshLimits` · `AccountRunUsage`), 작업 t_dws0202n · t_d1c8fj41 · t_taf45yan · t_hkwpmm7w |
+| 시스템 | "YOLO 모드" 묶음: 스위치 · 분 입력, 켤 때 확인 대화상자(풀리는 것 · 그대로인 것 · 감독이 처리하지 못하는 프로젝트), 끄기는 바로 | `web/src/pages/Others.tsx`(`SystemPage`의 yolo 부분), 작업 t_ve6wj0rg |
+| 대화 | 설정 줄에 **모델** 칸(첫 메시지 뒤에도, "직접 적기…")과 **YOLO** 스위치(켜기는 확인 대화상자, 켜져 있으면 대화 화면 위쪽에 대화 YOLO 배너). 도는 동안 바꿀 수 없는 까닭은 칸마다가 아니라 줄 아래 한 번. 머리줄 아래 "계정 이름 · 5시간 창 n% · 초기화 시각" 한 줄(누르면 AI 계정 화면), 모델이 비었으면 "기본 모델". 대화 기록의 잇단 도구 호출 · 추론을 한 줄로 묶어 접기, **보기 방식** 셋(기본 / 추론 보기 / 자세히 — 브라우저에 기억, 보드도 같이). 대화 목록에 yolo인 대화는 "YOLO" 배지 | `web/src/pages/Chat.tsx`, `web/src/chatSettings.ts`, `web/src/chatYolo.ts`, `web/src/transcriptGroups.ts`, `web/src/transcriptView.ts`, 작업 t_x68xatb1 · t_as33v9zv · t_wdetmn36 · t_4ef0h89r · t_sv9v0cs9 · t_sep4ftjr · t_054ydxx3 |
+
+웹 화면은 이 판을 쓰며 띄워 보지 않았다 — 위 표는 코드에서 읽은 것이다(확인 못 함: 실제 그려진 모양).
 
 모르는 해시는 빈 본문이 된다(대체 화면 없음). 401이 오면 `Login` 화면으로 바뀐다(`api.ts` `authStore`).
 
@@ -961,32 +1020,40 @@ native 작업자는 리뷰 단계에서 새 교훈을 만들지 않고(`noteRecu
 | 묶음 | 명령 | 하는 일 | 구현 |
 |---|---|---|---|
 | 시작 | `iris init` · `iris demo` · `iris version` | 데이터 홈 만들고 안내 / 임시 저장소 · 가짜 작업자로 전체 흐름 시연 / 버전 | `main.ts` `initCmd` · `demoCmd` |
-| 작업 큐 | `iris task list · add · show · diff · logs <id> [--run <run id>] [-f] [--raw] [--prompt] · say · cancel · retry · advice [done\|drop\|open]` | 큐 작업, 리뷰 권고 처리 표시. `--prompt`: 그 실행에 넘긴 가린 지시문(`.prompt.txt`) | `main.ts` `taskCmd` |
-| | `iris task add … [--after <앞 작업>[,…]] [--brief <파일>] [--then-briefs <glob>] [--then-project <p>] [--then-model <m>] [--then-max N] [--no-common] [--no-split]` | 앞 작업(`<id>+`면 그것이 이어 올린 작업까지)이 모두 반영된 뒤 시작 / 본문을 기준 브랜치의 파일에서 읽음(제목을 비우면 그 파일의 첫 `# ` 줄) / 반영 뒤 맞는 지시문을 이름순으로 이어 올림 / 공통 지시문을 붙이지 않음 / 나누기 끔. 도움말에는 `--no-split`만 있다 | `main.ts` `taskCmd` → `tasks.ts` `createTask`, `core/order.ts` |
-| | `iris task after <작업> <앞 작업>[,…] \| --clear` | 아직 시작하지 않은 작업의 앞 작업을 바꾸거나 지움(도움말에 없음) | `main.ts` `taskCmd` → `order.ts` `setTaskAfter` |
-| | `iris task say <id> "<글>" [--as user\|agent]` · `iris task retry <id> [--note <지시>] [--as user\|agent]` | 글쓴이 표시. `--as`가 없으면 환경 변수 `IRIS_ACTOR`(`user` · `agent`), 그것도 없으면 `user`. 그 밖의 값(빈 글 포함)은 오류. `agent`면 `ext-agent:cli`로 기록돼 작업자 · 검토자에게 "에이전트 의견"으로 실림. `--as`를 받는 것은 `task say` · `task retry` · `inbox resolve`뿐 | `main.ts` `noteActor`, `core/decisions.ts` `AGENT_NOTE_ACTOR` |
+| 작업 큐 | `iris task list · add · show · diff · logs <id> [--run <run id>] [-f] [--raw] [--prompt] · say · cancel · retry · after · edit · ready · done · advice [done\|drop\|open]` | 큐 작업, 리뷰 권고 처리 표시. `--prompt`: 그 실행에 넘긴 가린 지시문(`.prompt.txt`). `show`는 예정 작업이면 "만든 이"와 대기열로 넘기는 명령을 보임 | `main.ts` `taskCmd` |
+| | `iris task add … [--after <앞 작업>[,…]] [--brief <파일>] [--then-briefs <glob>] [--then-project <p>] [--then-model <m>] [--then-max N] [--no-common] [--no-split]` | 앞 작업이 모두 반영된 뒤 시작 — 앞 작업이 `--then-briefs`를 건 작업(나누기 auto 포함)이면 `+` 없이도 그것이 이어 올린 작업까지 기다린다(`<id>+`는 예전 표기, `order.ts` `followsChain`, 작업 t_5q4dty04 · t_e0016552) / 본문을 기준 브랜치의 파일에서 읽음(제목을 비우면 그 파일의 첫 `# ` 줄) / 반영 뒤 맞는 지시문을 이름순으로 이어 올림 / 공통 지시문을 붙이지 않음 / 나누기 끔. 도움말에는 `--no-split`만 있다 | `main.ts` `taskCmd` → `tasks.ts` `createTask`, `core/order.ts` |
+| | `iris task after <작업> <앞 작업>[,…] \| --clear [--as user\|agent]` | 아직 시작하지 않은 작업의 앞 작업을 바꾸거나 지움(`--then-briefs`를 건 작업은 `+` 없이도 이어 올린 것까지). 처리자를 남긴다 | `main.ts` `taskCmd` → `order.ts` `setTaskAfter` |
+| | `iris task add --project <p> "<제목>" --planned [--note <글>\|@파일] [--needs-decision "<물음>"] [--as user\|agent]` | 예정 작업: 제목 · 메모만 올려 둔다(엔진은 돌리지 않음). 물음을 주면 확인함에 "결정 필요"(`plan_decision`, 선택지 "결정 답하기"(메모 필수) · "예정 취소")로 올린다. `--note` · `--needs-decision`을 `--planned` 없이 쓰면 오류 | `main.ts` `plannedAdd` → `tasks.ts` `createTask` · `addPlanDecision` |
+| | `iris task edit <id> [--title <글>] [--note <글>\|@파일\|none] [--needs-decision "<물음>"] [--as user\|agent]` | 예정 작업 고치기(`--note none` · 빈 글이면 메모 지움). 답을 기다리는 결정을 지우거나 푸는 옵션은 없다(확인함에서만) | `main.ts` `taskCmd` → `tasks.ts` `editPlannedTask` |
+| | `iris task ready <id> (--body <글>\|@파일 \| --brief <파일>) [--title] [--profile] [--model] [--priority N] [--after <id>] [--then-briefs <glob>] [--then-project] [--then-model] [--then-max N] [--fixes-baseline] [--no-common] [--no-split] [--as user\|agent]` | 예정 작업에 지시서를 붙여 대기열로. 답을 기다리는 결정이 있으면 거절 | `main.ts` `taskCmd` → `tasks.ts` `readyTask` |
+| | `iris task done <id> [--note <결과>\|@파일] [--as user\|agent]` | 예정 작업을 완료로 닫기(엔진 밖에서 끝낸 일 — 검증 · 반영 없음, 결과 메모가 예정 메모를 바꿈). 답을 기다리는 결정이 있으면 거절 | `main.ts` `taskCmd` → `tasks.ts` `finishPlannedTask`, 커밋 `6c0037a` |
+| | `iris task say <id> "<글>" [--as user\|agent]` · `iris task retry <id> [--note <지시>] [--as user\|agent]` · `iris task cancel <id> [--reason <사유>] [--as user\|agent]` | 처리자 · 글쓴이 표시. 차례: `--as` → (`inbox resolve`만) `--on-behalf` → 환경 변수 `IRIS_ACTOR`(`user` · `agent`) → 에이전트 CLI 안이면(2절 표시 변수) 에이전트 → `user`. 그 밖의 값(빈 글 포함)은 오류. 에이전트면 `ext-agent:cli`로 기록돼 작업자 · 검토자에게 "에이전트 의견"으로 실림. `--as`를 받는 것: `task say` · `retry` · `cancel` · `add`(예정 · 보통) · `after` · `edit` · `ready` · `done`, `inbox resolve` · `dismiss`, `yolo on` · `off`, `settings --inbox-owner`. 사용자 몫 요청이 걸린 작업의 `task retry` · `task cancel`은 에이전트면 거절(`user_owned`) | `main.ts` `noteActor`, `core/decisions.ts` `AGENT_NOTE_ACTOR` · `inAgentShell`, 작업 t_p4sv31g7 · t_kqn7ber5 · t_keees0p2 · t_cxavqgc9 |
 | | `iris schedule list · add · on · off · rm` | 예약 실행(cron) | `main.ts` `scheduleCmd` |
 | | `iris events [--task] [-f]` | 이벤트 | `main.ts` `eventsCmd` |
-| 확인함 | `iris inbox [list] [--all] · show · resolve <id> <선택지> [--note]` | 확인함. 일정 쓰기 · 메일 보내기를 승인하면 그 프로세스가 바로 실행 | `main.ts` `inboxCmd` |
-| | `iris inbox resolve <id> <선택지> [--note] [--as user\|agent] [--profile <프로필>] [--model <모델>\|default]` | 작업이 다시 도는 선택지에서 작업자(프로필 · 모델)를 바꿔 맡김 | `main.ts` `inboxCmd` → `tasks.ts` `resolveInbox` |
-| | `iris inbox resolve <id> --as-advised [--note <고친 메모>] [--as user\|agent]` · `iris inbox dismiss <id>` | 감독 의견대로 권하는 선택지를 적용 / "방금 처리한 것"에서 치움(처리됨 목록에는 남음) | `main.ts` `inboxCmd` → `core/supervise.ts` `resolveAsAdvised`, `tasks.ts` `dismissInbox` |
-| 대화 | `iris chat [--project] [--profile] [--mode] [--resume <id>] [--image/--file] ["메시지"]` | 터미널 대화. 안에서 `/mode` · `/file` · `/compact` · `/exit` | `chat.ts` `chatCmd` |
-| | `iris session list · show · stop · rm` | 세션 | `main.ts` `sessionCmd` |
-| | `iris chat` 안의 `/project [<번호 · 이름 \| ->]` · `/profile [<번호 · 이름>]` · `/mode <plan\|ask\|edit\|auto>` · `/continue project\|profile <값>` · `/help` | 프로젝트 · 프로필은 첫 메시지 전에만 바꾼다(그 뒤는 `/continue`로 발췌를 들고 새 대화로 이어 감). 승인 방식은 도는 중이면 다음 턴부터. `--resume`이 없으면 첫 메시지 때 대화를 만든다 | `chat.ts` `chatCommand`, `core/chat-commands.ts` `COMMAND_HELP`, `core/session-settings.ts` |
+| 확인함 | `iris inbox [list] [--all] [--yolo] · show · resolve <id> <선택지> [--note]` | 확인함. 대기 요청을 "내가 정할 것" · "에이전트가 처리할 수 있는 것" · 알림으로 갈라 찍고, "방금 처리한 것"에 처리자. `--yolo`: yolo로 처리된 것만(처리자에 "(yolo)"). 큐 yolo가 켜져 있으면 모든 하위 명령 맨 위에 한 줄. 일정 쓰기 · 메일 보내기를 승인하면 그 프로세스가 바로 실행 | `main.ts` `inboxCmd` · `yoloHead` |
+| | `iris inbox resolve <id> <선택지> [--note] [--as user\|agent \| --on-behalf "<사용자 말>"] [--profile <프로필>] [--model <모델>\|default]` | 작업이 다시 도는 선택지에서 작업자(프로필 · 모델)를 바꿔 맡김. `--on-behalf`: 사용자가 말로 정한 것을 에이전트가 대신 처리(처리자 에이전트, 원문 2000자까지 `inbox.relayed_words`에 남고 지시문에 "사용자 결정(에이전트가 옮김)"으로 실림, `--as user`와 함께 못 씀, `inbox resolve`에서만). 사용자 몫 요청을 에이전트 이름표로 그냥 처리하면 거절(`user_owned`) — 큐 yolo가 켜져 있으면 작업에 묶인 사용자 몫은 예외(밖으로 나가는 것 · 직접 로그인 · 대화에서 나온 요청 빼고). 검토자가 세운 "정할 일"(`review_decision`)의 "한 번 더 고치기"는 메모 필수 | `main.ts` `inboxCmd` · `relayedWords` → `tasks.ts` `resolveInbox`, `core/yolo.ts` `yoloUnlocks` |
+| | `iris inbox resolve <id> --as-advised [--note <고친 메모>] [--as user\|agent \| --on-behalf "<사용자 말>"]` · `iris inbox dismiss <id> [--as user\|agent]` | 감독 의견대로 권하는 선택지를 적용 / "방금 처리한 것"에서 치움(처리됨 목록에는 남음) | `main.ts` `inboxCmd` → `core/supervise.ts` `resolveAsAdvised`, `tasks.ts` `dismissInbox` |
+| | `iris yolo on [--min N] \| off \| status` | 큐 yolo: 켜 두는 동안 작업에 묶인 사용자 몫 요청(예정 작업의 결정 · 검토자가 세운 정할 일 · 보호 경로 승인 · 설정으로 사용자 몫에 둔 큐 종류)을 에이전트 · 감독이 사용자 말 없이 처리(기록에 "(yolo)", 사용자 결정으로 싣지 않음). 밖으로 나가는 것 · 직접 로그인 · 대화에서 나온 요청은 그대로. `--min N`(양의 정수 분)이면 N분 뒤 스스로 꺼짐, 없으면 끌 때까지, 켜진 채 다시 켜면 시간을 새로 정함. 켤 때 풀리는 것 · 그대로인 것 · 감독이 처리하지 못하는 프로젝트를 보임. 켜고 끄기는 사용자만(`--as agent` · 에이전트 CLI 안에서는 거절), `status`는 누구나. 켜져 있으면 `status` · `doctor` · `inbox` 맨 위에 한 줄 | `main.ts` `yoloCmd` · `yoloHead` → `core/yolo.ts` `setYolo` · `assertUserSetsYolo` · `yoloHeadLine`, 작업 t_h55yz5zt · t_c0kvdvvr |
+| 대화 | `iris chat [--project] [--profile] [--mode] [--yolo] [--resume <id>] [--image/--file] ["메시지"]` | 터미널 대화. 안에서 `/mode` · `/model` · `/yolo` · `/file` · `/compact` · `/exit`. 파이프로 넣은 입력의 `/명령`도 실행기로 넘기지 않고 해석(작업 t_gpwwd6p1) | `chat.ts` `chatCmd` |
+| | `iris chat --yolo` · 대화 중 `/yolo [on\|off]` | 대화 yolo(큐의 `iris yolo`와 따로): 이 대화의 도구 승인 물음을 건너뜀. 머리 · 상태 줄에 표시. 사용자만 — `--as agent` · 에이전트 CLI 안에서는 거절. 도는 중이면 다음 턴부터 | `chat.ts` `chatCmd`(`yoloActor`), `core/session-settings.ts` `setSessionYolo`, 작업 t_pfvmscpx |
+| | `iris chat` 안의 `/model [<이름> \| -]` | 대화의 모델 바꾸기(첫 메시지 뒤에도, `-`는 프로필 기본, 인자 없으면 지금 모델 · 출처 · 같은 실행기 프로필들의 모델) | `chat.ts`, `core/chat-commands.ts`, 작업 t_h9zkh7cw |
+| | `iris session list [--all] · show · stop · rm` | 세션. `list`의 상태 칸에 yolo인 대화는 `YOLO`. `show`는 모델이 비었으면 "기본 모델", 대화 yolo면 머리 한 줄 · 다음 턴부터 걸어 둔 yolo | `main.ts` `sessionCmd`, 작업 t_pfvmscpx · t_sv9v0cs9 |
+| | `iris chat` 안의 `/project [<번호 · 이름 \| ->]` · `/profile [<번호 · 이름>]` · `/mode <plan\|ask\|edit\|auto>` · `/model` · `/yolo` · `/continue project\|profile <값>` · `/help` | 프로젝트 · 프로필은 첫 메시지 전에만 바꾼다(그 뒤는 `/continue`로 발췌를 들고 새 대화로 이어 감). 승인 방식은 도는 중이면 다음 턴부터. `--resume`이 없으면 첫 메시지 때 대화를 만든다 | `chat.ts` `chatCommand`, `core/chat-commands.ts` `COMMAND_HELP`, `core/session-settings.ts` |
 | | `iris session export <id> [--format md\|html] [--from N] [--to N] [--out <파일>]` | 대화를 .md · .html로(번호는 `session show`의 #) | `main.ts` `sessionCmd` → `core/transcript-export.ts` `exportTranscript` |
 | 구성 | `iris account list · add · rename · set · rm · clear · usage` | AI 계정, 막힘 풀기, 사용량 | `main.ts` `accountCmd` · `accountUsageCmd` |
-| | `iris account usage` | 계정별 오늘 · 7일 · 30일 사용량, 하루 예산, API 공급자가 알려 준 남은 한도(`account_limits`). CLI 계정은 대화(호출 기록)와 작업 실행(실행 기록)을 따로 보인다 | `main.ts` `accountUsageCmd` → `core/usage.ts` `accountUsage` |
+| | `iris account usage [--refresh [<계정>]]` | 계정별 오늘 · 7일 · 30일 사용량, 하루 예산, "알려 준 한도"(native는 공급자 머리글 `account_limits`, Claude · Codex · agy는 CLI 관측 창 사용률 `account_cli_limits` — agy는 모델 묶음별, 관측 전이면 "관측 전"). CLI 계정은 대화(호출 기록)와 작업 실행(실행 기록)을 따로 보인다. `--refresh`: agy 계정의 한도를 실행 없이 지금 읽음(`agy -p "/usage"`, 모델 호출 없음). 60초 쿨다운이 CLI에도 걸린다(쿨다운 · 실패면 남은 초를 알림, 실패면 끝 코드 1). 계정을 주는 것은 `--refresh`와 함께만, agy가 아닌 계정은 거절 | `main.ts` `accountUsageCmd` · `limitsText` → `core/usage.ts` `accountUsage`, `engine/runners/agy.ts` `refreshAgyLimits`, 작업 t_dws0202n · t_qv3vq8gd · t_hkwpmm7w |
 | | `iris account add · set … [--usage-window-usd <$>\|none]` | 이 계정의 5시간 창을 환산 비용으로 얼마로 볼지. 있으면 `iris usage --accounts`에 "창의 약 N%" | `main.ts` `budgetInput` → `config.ts` |
 | | `iris profile list · add · set · rm` | 프로필 | `main.ts` `profileCmd` |
 | | `iris project list · add · set · rm` | 프로젝트 | `main.ts` `projectCmd` |
 | | `iris project add · set … [--rules-file <경로>\|none] [--common-brief <경로>\|none] [--split off\|auto] [--supervisor <프로필>\|none] [--supervisor-auto off\|fix] [--supervisor-max N]` | 작업 기준 문서(git만) / 작업자 지시문 뒤에 붙일 공통 지시문(도움말에 없음) / 나누기(git만, 기본 off) / 멈춤 감독(작업자와 다른 프로필, fix면 작업 하나에 N번(기본 2)까지 스스로 돌려보냄) | `main.ts` `projectInput` → `config.ts` |
 | | `iris settings [--max-parallel N] [--limit-wait-min N] [--learning auto\|propose\|off] [--search auto\|off] [--searxng-url <주소>\|none] [--os-notify off\|inbox\|all] [--media-url <주소>\|none] [--calendar-sync-min N] [--mail-sync-min N] [--mail-recent-days N] [--mail-recent-count N]` | 전역 설정: 동시에 돌릴 작업 수(기본 3, 1 ~ 16) / 한도 해제 시각을 모를 때 기다릴 분(기본 15) / 회고 교훈 다루기(기본 auto: 바로 적용 · propose: 사용자 승인 뒤 · off: 회고 안 함) / 웹 검색(기본 auto: 검색 서버 주소가 있으면 그것, 없으면 계정 공급자의 내장 검색 · off: 도구를 주지 않음) / 직접 띄운 검색 서버 주소(none이면 비움) / 이 컴퓨터 알림(기본 inbox: 결정이 필요할 때만 · all: 대화 · 작업이 끝났을 때도 · off) / 이 컴퓨터의 미디어 생성 서버 주소(none이면 그 도구를 주지 않음) / 캘린더 · 메일 동기화 간격 분(둘 다 기본 10) / 처음 메일 동기화에서 받을 기간 일(기본 30, 최대 3650) · 메일함마다 개수(기본 500, 최대 5000). 분 · 개수 값은 1 이상 정수(상한을 적지 않은 것은 1440) | `main.ts` `main()` 안 → `core/settings.ts` `updateSettings` · `DEFAULTS` |
-| | `iris settings [--verify-parallel N] [--stale-inbox-min N] [--split-nudge-steps N] [--guard-min-tasks N]` | 같은 저장소에서 동시에 도는 검증 수(기본 1) / 오래 선 결정 알림 분(기본 30, 0이면 끔) / 대화 나누기 알림 걸음(기본 40, 0이면 끔) / 가드 후보에 필요한 작업 · 대화 수(기본 2, 1 ~ 100) | `main.ts` `main()` 안 → `core/settings.ts` `updateSettings` · `DEFAULTS` |
+| | `iris settings [--verify-parallel N] [--stale-inbox-min N] [--split-nudge-steps N] [--guard-min-tasks N]` | 같은 저장소에서 동시에 도는 검증 수(기본 1) / 작업에 묶인 결정과 에이전트 몫 요청의 오래 선 결정 알림 분(기본 30, 0이면 끔) / 대화 나누기 알림 걸음(기본 40, 0이면 끔) / 가드 후보에 필요한 작업 · 대화 수(기본 2, 1 ~ 100) | `main.ts` `main()` 안 → `core/settings.ts` `updateSettings` · `DEFAULTS` |
+| | `iris settings --inbox-owner <종류>=user\|agent\|default[,...]` | 확인함 요청의 몫(설정 `inbox_owner`)을 종류별로 덮어씀 — `user`: 내가 정할 것, `agent`: 에이전트가 처리할 수 있는 것, `default`: 덮어쓰기를 지우고 표대로. 지금 덮어쓰기에 얹는다. 검토자가 세운 "정할 일"은 `review_decision`. 사용자만 바꾼다(에이전트 CLI 안에서는 `--as user`를 줘야 함 — 에이전트 이름표면 거절) | `main.ts` `inboxOwnerPatch` → `core/settings.ts` `updateSettings` · `checkInboxOwner`, `core/inbox-owner.ts` `OVERRIDABLE_KINDS`, 작업 t_sfe1gv3m |
 | | `iris settings [--morning-brief on\|off] [--morning-brief-time HH:MM] [--morning-brief-until HH:MM] [--morning-brief-agent on\|off] [--calendar-conflicts on\|off] [--mail-todo-suggest on\|off] [--mail-todo-agent on\|off] [--assistant-profile <프로필>\|none]` | 활용(11단계): 아침 요약(기본 꺼짐, 08:00, 늦으면 12:00까지) · 일정 충돌 알림(기본 켜짐) · 메일 할 일 제안(규칙 기본 켜짐, 도우미 판단 기본 꺼짐) · 다듬기 · 판단을 돌릴 프로필 | 같음 |
 | 학습 · 기능 | `iris lesson list · add · show · approve · retire · restore · rm · cleanup [--apply]` | 교훈 | `extra.ts` `lessonCmd` |
 | | `iris lesson list · show`의 "가드 후보 아님 — N/M개 작업" | 되풀이됐지만 걸친 작업 · 대화가 설정 `guard_min_tasks`보다 적어 확인함에 올리지 않은 교훈을 표시 | `extra.ts` `lessonCmd`(`guardWaitingLabel`) |
-| | `iris usage` | 하네스 기능 사용 집계 | `extra.ts` `usageCmd` |
-| | `iris usage --accounts [--since 5h\|24h\|7d\|<시각>]` | 계정별 작업 실행 사용량(실행 기록 `runs` 기준, 기본 최근 5시간): 실행 수 · 환산 비용 · 토큰 넷 · 가장 많이 쓴 실행 3건, `usage_window_usd`가 있으면 "창의 약 N%", Claude CLI가 알려 준 5시간 · 7일 사용률(`account_cli_limits`) | `extra.ts` `accountRunsCmd` → `core/usage.ts` `runUsageByAccount` · `accountCliLimits` |
+| | `iris usage` | 하네스 기능 사용 집계. 끝에 "전체 시험 되풀이: 작업자 실행 N건 중 M건이 …"(이벤트 `run.full_test_repeat`) | `extra.ts` `usageCmd`, 작업 t_deg382nx |
+| | `iris usage --accounts [--since 5h\|24h\|7d\|<시각>]` | 계정별 작업 실행 사용량(실행 기록 `runs` 기준, 기본 최근 5시간): 실행 수 · 환산 비용 · 토큰 넷 · 가장 많이 쓴 실행 3건, `usage_window_usd`가 있으면 "창의 약 N%", CLI가 알려 준 5시간 · 7일 사용률(`account_cli_limits` — Claude, 그리고 이번 판부터 Codex · agy도 같은 표에 쌓인다) | `extra.ts` `accountRunsCmd` → `core/usage.ts` `runUsageByAccount` · `accountCliLimits` |
 | | `iris skill list · show · audit · search · inspect · install · update · rm` | 스킬 · 마켓 | `extra.ts` `skillCmd` |
 | | `iris mcp list · add · test · on · off · rm` | 외부 도구 서버 | `more.ts` `mcpCmd` |
 | 연결 · 캘린더 · 메일 | `iris connect list · add · show · set · rm · test · secret [--clear]` | 연결 계정. 비밀값은 인자로 받지 않음 | `connect.ts` `connectCmd` |
@@ -1000,7 +1067,7 @@ native 작업자는 리뷰 단계에서 새 교훈을 만들지 않고(`noteRecu
 | 우편함 · Discord | `iris mailbox [status] · setup · set · off · pull · trust · show · send · ack · forward` | 비서 우편함 | `more.ts` `mailboxCmd` |
 | | `iris discord status · setup · on · off · bind · unbind · dm` | Discord | `extra.ts` `discordCmd` |
 | 서버 · 점검 | `iris serve [--port] [--host] [--token] [--no-engine]` | 서버 + 엔진 + 루프들 | `main.ts` `serveCmd` |
-| | `iris status` · `iris doctor` | 상태 · 점검(9절) | `main.ts` `statusCmd` · `doctorCmd` |
+| | `iris status` · `iris doctor` | 상태 · 점검(9절). 큐 yolo가 켜져 있으면 맨 위에 한 줄. `status`의 확인함 수는 사용자 몫만 세고 에이전트 몫 · 알림은 따로 붙인다 | `main.ts` `statusCmd` · `doctorCmd` · `yoloHead` |
 | | `iris doctor --live [--prompt]` | 계정마다 큐 작업자가 받는 환경 그대로 CLI 로그인 확인(모델 호출 없음). `--prompt`: 확인 명령이 없는 CLI(agy)에 짧은 요청 1건(사용량 듦) | `main.ts` `doctorLive` → `engine/logincheck.ts` `checkLogins` |
 | | `iris service [status] · install [--port] [--host] · uninstall · print` | launchd 자동 시작 | `more.ts` `serviceCmd` · `servicePlist` |
 | 내부 | `iris mcp-approve --session <id> [--tools-only]` | CLI 대화가 띄우는 Iris 도구 서버(사람이 직접 쓰지 않음) | `main.ts` → `cli-approve.ts` `serveApprove` |
@@ -1034,13 +1101,17 @@ native 작업자는 리뷰 단계에서 새 교훈을 만들지 않고(`noteRecu
 - **서버가 자기 node 폴더를 PATH 앞에 둔다**: `serveCmd` 첫 부분(`dirname(process.execPath)`를 PATH 맨 앞으로). 검증 명령의 `npm` · `node`가 서버와 같은 node를 쓰게 하려는 것(`docs/planner-review.md` 드러난 문제 12).
 - 서버 주소의 기본값은 `127.0.0.1`이다. 에이전트가 말한 "모든 주소에서 받음"은 설치 때 `--host`를 준 결과일 것으로 보이나, 운영 설정 파일을 읽지 않았으므로 **확인 못 함**.
 - **운영 엔진이 어느 커밋인지**: `iris status` 둘째 줄 `엔진: 실행 중 (pid …, 버전 …)`의 버전이 엔진이 시작할 때 엔진 잠금에 적은 버전이다(`src/engine/engine.ts` 151행, `src/cli/main.ts` 973행). 첫 줄의 버전은 `iris status`를 실행한 CLI 자신의 버전이라, CLI를 서버와 다른 체크아웃에서 돌리면 엔진 버전과 다르다(`src/cli/main.ts` 969 · 972행). 두 버전 모두 `<package.json 버전>+<그 프로세스가 도는 저장소의 짧은 커밋>`이고, 그 저장소에 커밋하지 않은 변경이 있으면 끝에 `-dirty`가 붙는다. Git 정보를 읽지 못하면 `<package.json 버전>`만 나와 커밋을 알 수 없다(`src/core/settings.ts` 236 ~ 241행).
+- **agy 한도 보기 · 새로고침**(작업 t_qv3vq8gd · t_taf45yan · t_hkwpmm7w): agy 계정의 한도는 agy 실행이 끝날 때 저절로 읽히고, 그 사이에는 `iris account usage --refresh [<계정>]` 또는 웹 "AI 계정" 화면의 "한도 새로고침" 단추로 실행 없이 읽는다(`agy -p "/usage"`, 모델 호출 없음 · 사용량 들지 않음). agy는 CLI 로그인 하나를 읽으므로 계정이 여럿이어도 한 번 부른다. 60초 안에 다시 부르면 쿨다운 글과 남은 초가 나오고, CLI와 서버 사이에도 걸린다(agy 계정 전체의 가장 새 관측으로 판정). 실패 · 쿨다운은 DB · 이벤트를 건드리지 않고, 성공하면 이벤트 `account.limits_refreshed`. 계정의 한도 대기 판단(`account_states`)은 바꾸지 않는다. Claude · Codex는 실행 뒤에만 읽힌다(`src/engine/runners/agy.ts` `refreshAgyLimits`).
+- **큐 yolo는 사용자만 켜고 끈다**: `iris yolo on` · `off`를 에이전트 이름표(`--as agent`, `IRIS_ACTOR=agent`, 에이전트 CLI 안에서 `--as` 없이)로 부르면 거절된다(`src/core/yolo.ts` `assertUserSetsYolo`). 공통 지시문도 "에이전트는 `iris yolo on` · `off`를 부르지 않는다"고 이른다(`docs/tasks/_common.md`). 켜진 동안 에이전트가 닫은 사용자 몫 요청은 `inbox.resolved_yolo=1`로 남고 "사용자 결정"으로 실리지 않는다. 확인: `iris yolo status`, `iris inbox --yolo`.
+- **사용자 몫 요청은 에이전트가 사용자 말 없이 닫지 못한다**: 에이전트가 사용자에게 물어 답을 받은 것은 `iris inbox resolve <id> <선택> --on-behalf "<사용자 말 원문>"`으로 처리한다(오류 `user_owned`가 나면 이 길). 어느 종류가 사용자 몫인지는 `src/core/inbox-owner.ts` 표, 바꾸는 것은 사용자만(`iris settings --inbox-owner`).
+- **보고 · 요청 글의 형식**: 큐 작업자 · 감독 의견 지시문과 대화 에이전트의 시스템 프롬프트에 공용 보고 형식(용건 먼저, 아래 짧은 보고서)이 실리고, 엔진이 올리는 확인함 요청 본문도 그 꼴이다(`src/core/report-format.ts` `REPORT_FORMAT`, `src/engine/ask-body.ts` `askBody`). 처음부터 켜진 기본 동작이고 설정 항목이 없다(`README.md` "보고 · 요청 글은 용건부터").
 
 ### 순서: 다시 시작 · 로그 · 상태 점검
 
 1. 코드를 반영한 뒤에는 서버를 다시 켜야 새 코드가 돈다(엔진도 서버 프로세스 안에 있다 — `serveCmd`가 `new Engine(db).start()`). `docs/planner-plan.md` 6절도 같은 말.
 2. 다시 시작: `launchctl kickstart -k gui/$(id -u)/dev.iris.serve`(에이전트가 알려 줌). 끌 때 서버는 SIGTERM을 받아 동기화 · 엔진을 멈추고 끈다(`serveCmd` `shutdown`). 실행 중이던 단계는 다음 시작 때 같은 단계부터 이어진다(`Engine.recover`).
 3. 로그 보기: `tail -f ~/.iris/logs/serve.log`(경로는 `servicePlist`의 `StandardOutPath`와 같다). 작업별 로그: `iris task logs <작업 ID> [-f] [--raw] [--prompt]`(`--prompt`는 가린 지시문, `src/cli/main.ts` 298행). 이벤트: `iris events -f`.
-4. 상태: `iris status` — 버전 · 데이터 홈 · 엔진 실행 여부(pid · 버전 · 동시 수) · 작업 상태별 수 · 확인함 대기 · 막힌 계정(`statusCmd`). `iris service status` — launchd 등록 · pid.
+4. 상태: `iris status` — 버전 · 데이터 홈 · 엔진 실행 여부(pid · 버전 · 동시 수) · 작업 상태별 수 · 확인함 대기(사용자 몫만, 에이전트 몫 · 알림은 괄호로 따로) · 막힌 계정(`statusCmd`). 큐 yolo가 켜져 있으면 맨 위에 "YOLO 켜짐 — <언제까지> · 끄기: iris yolo off"(`yoloHead`). `iris service status` — launchd 등록 · pid.
 5. 점검: `iris doctor` — Node 22.18 이상, git, 프로필이 쓰는 CLI(claude · codex · agy)가 있는지, 엔진, 프로젝트마다 폴더 · 검증 명령 · 기본 작업자, 웹 빌드(`web/dist/index.html`)(`doctorCmd`).
 6. 엔진 · 작업자 환경을 바꾸는 변경은 반영 전에 실제 CLI 작업 한 건을 새 코드로 돌려 본다 — 가짜 작업자 테스트로는 못 잡은 회귀가 있었다(`docs/planner-review.md` 드러난 문제 11의 교훈).
 
@@ -1061,8 +1132,8 @@ native 작업자는 리뷰 단계에서 새 교훈을 만들지 않고(`noteRecu
 
 | 문서 | 쓰임 |
 |---|---|
-| `docs/tasks/*.md` | 큐 작업 하나의 지시문. 파일 이름은 단계 번호(`00-…` ~ `11-…`, `01a` · `01b` · `05b` 포함), 개선 `x1-…` ~ `x26-…`(`x8b` ~ `x8e` 포함), 대화 설정 `chat-01` ~ `04`, 로그인 `login-01` ~ `03`, 계획 `plan-…`, 인수인계 문서 `handoff-doc` · `h1` ~ `h5` · `d1` ~ `d4`, `r11-r18-chat`. 나누기로 생긴 지시서는 폴더 `split/`(`<작업 id>-NN-<이름>.md`) |
-| `docs/tasks/_common.md` | 모든 단계에 붙는 공통 규칙("에이전트" 낱말 풀이, 작업자 기준(W-01 ~ W-06) 지키기, 앞 단계 코드를 먼저 읽기, 의존 폴더 연결, 패키지 추가 방법, 고친 곳의 시험 파일만 돌리고 전체 `npm test`는 끝내기 전에 한 번 · 테스트 먼저, 밖으로 접속하지 않는 테스트, 비밀값, 마이그레이션은 끝에, 운영 홈 금지, 웹 규칙, README 고치기, 마지막 보고 형식) |
+| `docs/tasks/*.md` | 큐 작업 하나의 지시문. 파일 이름은 단계 번호(`00-…` ~ `11-…`, `01a` · `01b` · `05b` 포함), 개선 `x1-…` ~ `x26-…`(`x8b` ~ `x8e` 포함), 대화 설정 `chat-01` ~ `04`, 로그인 `login-01` ~ `03`, 계획 `plan-…`, 인수인계 문서 `handoff-doc` · `h1` ~ `h5` · `d1` ~ `d6`, `r11-r18-chat`. `11dd424` 뒤 더한 것: 처리자 `a1` ~ `a5` · `s1`, 한도 · 계정 `u1` ~ `u4b` · `c4` ~ `c6`, 대화 모델 · 머리줄 `c1` ~ `c3`(`c1`은 `c1-header-null-model` · `c1-test-fixed-clock` 둘), 예정 작업 `q2` · `f2` · `f2b` · `g2`, 순서 `b1` · `h1-after-follows-manual-chain`, 결함 · 다듬기 `d1-decision-memo-required` · `f3` · `g1` · `g3` · `s2`, 대화 보기 `v1` · `v2`, yolo `y-yolo` · `y3`, 보고 형식 `r-report-format`, 시험 한 번 `t-npm-test-once`, 검토 기준 `v09-split-v08`, Hermes 비교 `c-hermes-compare`와 입력 자료 `hermes-inventory-v0.23.6`. 이름의 앞 글자가 겹치므로(`c1` · `d1` · `h1`) 파일 이름 전체로 가리킨다. 나누기로 생긴 지시서는 폴더 `split/`(`<작업 id>-NN-<이름>.md`) |
+| `docs/tasks/_common.md` | 모든 단계에 붙는 공통 규칙("에이전트" 낱말 풀이, 작업자 기준(W-01 ~ W-06) 지키기, 사용자 몫 요청은 `--on-behalf` 없이 닫지 못하되 yolo 동안은 예외 · yolo는 사용자만 켜고 끔(`11dd424` 뒤 더함, `git diff 11dd424 913153e -- docs/tasks/_common.md`), 앞 단계 코드를 먼저 읽기, 의존 폴더 연결, 패키지 추가 방법, 고친 곳의 시험 파일만 돌리고 전체 `npm test`는 끝내기 전에 한 번 · 테스트 먼저, 밖으로 접속하지 않는 테스트, 비밀값, 마이그레이션은 끝에, 운영 홈 금지, 웹 규칙, README 고치기, 마지막 보고 형식) |
 | `docs/planner-plan.md` | 할 일 · 일정 · 메일 통합 계획. 3절의 단계 표가 진행 상태 |
 | `docs/planner-review.md` | 단계별 검토 표와 "드러난 문제" |
 | `docs/working-rules.md` | 작업 기준(작업자 · 검토자 · 지시서를 쓰는 쪽 · 에이전트 쪽)과 그 까닭, 사건 기록. 14절 |
@@ -1088,7 +1159,7 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 <a id="known-issues"></a>
 ## 11. 알려진 문제와 남은 일
 
-`docs/planner-review.md` "드러난 문제"와 `docs/planner-plan.md` 단계 표, 그리고 `878d923` 뒤의 지시서 · 커밋 · README "알려진 한계"에서, 기준 커밋 `57f6dfa`의 코드로 보아 지금도 유효한 것만 남겼다. 인수인계 페이지(`docs/handoff/index.html`)의 '문제와 개선' 탭에 자세히 적힌 것은 한 줄로 줄이고 그 탭의 번호(고N · 남N)로 가리킨다.
+`docs/planner-review.md` "드러난 문제"와 `docs/planner-plan.md` 단계 표, 그리고 `878d923` 뒤의 지시서 · 커밋 · README "알려진 한계"에서, 기준 커밋 `913153e`의 코드로 보아 지금도 유효한 것만 남겼다(이전 판은 `57f6dfa` 기준. 이번 판에서 `11dd424..913153e`의 결함 고침 커밋으로 "아직 유효" · "고쳐져서 뺀 것"을 갱신). 인수인계 페이지(`docs/handoff/index.html`)의 '문제와 개선' 탭에 자세히 적힌 것은 한 줄로 줄이고 그 탭의 번호(고N · 남N)로 가리킨다.
 
 ### 아직 유효
 
@@ -1101,7 +1172,6 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 | Codex 대화: 요청별 승인 통로가 없어 `ask`는 읽기 전용, `edit` = `auto`, 출처 있는 턴에서도 승인 방식이 낮아지지 않는다 | `src/agent/cli-turn.ts` `codexArgs` | 남음 |
 | CLI 대화(claude · codex · agy)는 회고를 하지 않고 턴마다의 교훈 안내도 없다 | `cli-turn.ts` `runCliTurn` · `preamble` | 남음(설계상일 수 있음) |
 | 큰 일 나누기 알림의 걸음 수 알림은 CLI 가운데 claude에만 간다(codex · agy는 시작 안내만) | `cli-turn.ts`(입력 통로가 `runner === 'claude'`일 때만), `README.md` | 남음 |
-| 바깥 CLI 큐 작업자의 교훈은 예산 없이 전부 실린다(native는 6000자) | `src/core/tasks.ts` `lessonsFor`, `engine.ts` `stageWork` | 남음 |
 | 리뷰 지적 → 교훈(`learnFromReview`)은 설정 `learning`(off 포함)을 보지 않는다 | `engine.ts` `stageReview` | 남음 |
 | `mail_login` 확인함이 우편함 처리기를 지난다(해는 없음, 이름 겹침) | `src/core/effects.ts` 첫 줄 분기 | 남음 |
 | CLI 도구 서버의 `calendar` 결과를 봉투로 감싼 뒤 16,000자에서 자른다 — 메일에서 고친 "닫는 태그가 잘림"과 같은 모양. 실제로 16,000자를 넘는지는 확인 못 함 | `src/agent/cli-approve.ts` `runIrisTool`의 `calendarRead(...).slice(0, 16_000)` | 확인 필요 |
@@ -1120,7 +1190,11 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 | 작업자가 스스로 돌리는 시험은 같은 저장소 검증 차례(`verify_parallel`) 밖이라, 다른 작업의 검증과 겹쳐 돌 수 있다. 공통 지시문은 '고친 곳의 시험만, 전체는 끝에 한 번'이라고 이를 뿐이다 | `src/engine/engine.ts` `verifyWait`(927행 — 검증 단계 작업만 센다), `docs/tasks/_common.md` 시험 줄, 커밋 `c414948`, '문제와 개선' 탭 "2026-12-04 전체 점검" | 남음 |
 | 시간 초과뿐인 검증 실패는 그 명령만 한 번 다시 돌리고(흔들림 의심), 다시 실패하면 Git 프로젝트에서는 기준 브랜치에서도 실패하는지 본다. 기준에서도 실패하면 확인 요청(`baseline_broken`)으로 멈추고(작업이 그 실패를 고칠 대상으로 정해진 경우는 빼고), 기준이 통과하거나 Git 프로젝트가 아니면 작업자에게 되돌아가 시도 횟수를 쓴다. 시도 상한(`max_attempts`) 하나를 작업자 실행 실패 · 기준 충돌 · 변경 없음 · 검증 실패가 함께 쓴다. 흔들림 의심 재실행은 작업 · 커밋마다 한 번, 리뷰 판정을 못 얻으면 두 번째에 멈추는 것은 코드에 박혀 있다 | `engine.ts` `failAttempt`(403행, 부르는 곳 699 · 738 · 760 · 877행), 827행(`verify_retry_sha`), 852 ~ 875행(기준 실패 → `baseline_broken`), 912행 `flakyReason`, 1015행(`fails >= 2`) | 남음 |
 | 작업 단계에 걸음 상한이 없다. 150걸음을 넘으면 이벤트 `run.long`만 남긴다 | `src/engine/runners/claude.ts` 8 ~ 20행(인자에 걸음 상한 없음), `src/core/usage.ts` 177행 `LONG_RUN_STEPS` | 남음 |
-| 확인함 요청은 종류와 상관없이 누구나 풀 수 있다 — 처리자를 적기만 하고 거르지 않는다. 보호 경로 · 반영 승인도 에이전트가 사용자 이름(`user:cli`)으로 풀 수 있어, 기록으로 사람과 에이전트를 가를 수 없다 | `src/core/tasks.ts` `resolveInbox`(555 ~ 566행), `src/cli/main.ts` `noteActor` | 남음 |
+| 처리자는 이름표일 뿐 신원 확인이 아니다. 이번 판에서 사용자 몫 요청(보호 경로 승인 · 예정 작업의 결정 등)은 에이전트 이름표로 닫지 못하게 됐고(`user_owned`), 에이전트 CLI 안에서는 `--as` 없이도 에이전트로 남는다. 그래도 에이전트가 `--as user`를 주거나, 표시 변수가 없는 셸에서 `--as`를 빼면 사용자로 남는다. 에이전트 몫 요청(반영 승인 · 검토 상한 등 — 기본 표)은 누구나 닫는다 | `src/core/inbox-owner.ts` `INBOX_OWNERS`, `src/core/decisions.ts` `inAgentShell`, `src/cli/main.ts` `noteActor`, `README.md` "알려진 한계" 첫 줄, 작업 t_cxavqgc9 · t_p4sv31g7 | 알려진 한계 |
+| 앞 작업 리뷰 권고(이번 범위) 셋 — 코드에서 그대로임을 확인함: ① yolo 사건 알림의 위치(`meta.yolo_webhook_cursor` 등)를 보내기 전에 옮기므로, 보내기 직전에 꺼지거나 보내기가 실패하면 그 알림은 다시 나가지 않는다 ② `yoloUnlocks`가 분류 표(`INBOX_OWNERS`)에 없는 종류를 풀지 않는다(지시서 조건 밖. 실제 요청 경로에서 그런 종류가 생기는지는 확인 못 함) ③ 작업 · 대화의 `pending_inbox` 수가 에이전트 몫 · 알림까지 센다(삭제 확인 · 상태 판단에도 쓰임) | ① `src/core/yolo.ts` `takeYoloEvents`(트랜잭션 안에서 위치를 옮긴 뒤 돌려줌) → `src/engine/engine.ts` `yoloTick`(`void notify(…)`), 작업 t_c0kvdvvr ② `src/core/yolo.ts` `yoloUnlocks`(`!Object.hasOwn(INBOX_OWNERS, key)`), 작업 t_h55yz5zt ③ `src/core/tasks.ts` `listTasks` · `taskDetail`, `src/core/sessions.ts`(`pending_inbox`), 작업 t_re9yy5pe | 후속 검토 |
+| 웹 화면을 실제로 띄워 확인하지 못한 범위: 큐 yolo 화면(t_ve6wj0rg), 몫 가르기 화면(t_re9yy5pe) 등 — 앞 작업 보고가 "웹 화면은 직접 확인하지 못했다"고 적음 | 앞 작업 리뷰 권고(t_re9yy5pe) | 확인 못 함 |
+| Discord 단추의 메모 칸 목록(`needsNote`)이 코어의 메모 필수 목록(`optionNote`)보다 좁다 — `plan_decision`의 "결정 답하기"와 검토자 정할 일의 "한 번 더 고치기"는 Discord에서 메모 창 없이 바로 처리로 가므로 `resolveInbox`의 메모 검사에 걸려 거절된다(코드로 읽음, 실제 Discord로는 확인 못 함). `mail_letter`의 답장도 목록에 없다(그 뒤 동작은 확인 못 함) | `src/gateway/discord.ts` 254행 `needsNote`, `src/core/tasks.ts` `optionNote` · `inflateInbox`(697행) · `resolveInbox`(833 · 834행) | 확인 필요 |
+| 대화 yolo의 판정 순서: 외부 동작과 보호 경로가 겹치는 명령은 코드가 외부 동작을 먼저 판정한다. 외부 동작의 "계속 허용"이 기억돼 있으면 보호 경로 쪽 승인 확인 없이 지나간다 | `src/agent/permissions.ts` `decide`, 지침 목록의 V-07 · V-09 지적 | 남음(문서는 이 순서대로 읽을 것) |
 
 ### 정식 버전 전에 되돌릴 것
 
@@ -1147,6 +1221,16 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 | 앞 작업 리뷰 권고 셋: 연결 계정 화면의 "메일은 뒤 단계" 문구, `iris chat`의 일정 쓰기 승인에 "[a] 계속 허용"이 보임, CalDAV ctag 캐시 | 커밋 `52de8a0` · `7c9719d`(t_emqsj53k): `web/src/pages/Connections.tsx`에서 문구 없음, `src/cli/chat.ts` `ONE_SHOT_APPROVALS`(일정 쓰기 · 메일 보내기에는 "계속 허용"을 보이지 않음), `src/connect/caldav.ts` `ctagOf`(견주기 직전에 그 캘린더에 직접 물음) |
 | 계획 단계 11(활용: 아침 요약 · 메일에서 할 일 제안 · 일정 충돌 알림) | 커밋 `8bf2460` · `5d27edf`, `src/connect/brief.ts` · `conflicts.ts` · `todo-suggest.ts` · `planner.ts`(5.5) |
 | 진행 중이던 것: 로그인으로 연결 계정 추가, 대화 안에서 설정 바꾸기 | 로그인: 커밋 `b53abc0` · `d639dd8` · `811571a`(`src/connect/oauth.ts` `startSignin`, `quick-add.ts`, `web/src/pages/AddAccount.tsx`). 대화 설정: 커밋 `d51c448` · `929687d` · `3e5a8eb` · `efe6d98`(`src/core/session-settings.ts`, `src/core/chat-commands.ts`, `web/src/chatDraft.ts`)(5.2 · 5.5) |
+| 바깥 CLI 큐 작업자의 교훈이 예산 없이 전부 실림 | 커밋 `0b9c2bd`: `src/core/learning.ts` `selectTaskLessons` · `TASK_LESSON_BUDGET = 3000`(규칙 먼저, 그다음 제목과 겹치는 것 · 최근 것), `src/engine/engine.ts` `stageWork`가 native가 아니면 이것으로 고름. native는 따로 `LESSON_BUDGET = 6000` |
+| 확인함 요청을 누가 처리했는지 가를 수 없음(에이전트도 `user:cli`로 남음) | 처리자 셋(작업 t_p4sv31g7 · t_kqn7ber5 · t_keees0p2 · t_dq0azvhe · t_ztxbdega), 사용자 몫은 에이전트가 닫지 못함(t_cxavqgc9). 남은 한계는 위 "아직 유효"의 이름표 줄 |
+| 검토자가 세운 "정할 일"을 정한 것 없이 "한 번 더 고치기" · 메모 없는 `task retry`로 넘길 수 있음 | 작업 t_jg89j5r0(커밋 `4fd8610`), 커밋 `6c0037a`: `src/core/tasks.ts` `resolveInbox`(`isReviewDecisionAsk`) · `retryTask` |
+| 나뉜 작업을 `--after`로 가리킨 뒤 작업이 조각 반영 전에 시작됨 | 작업 t_e0016552(커밋 `4b43414` 등): `src/core/order.ts` `followsChain`. 손으로 건 `--then-briefs`도 `+` 없이 기다림(t_5q4dty04, 커밋 `8015951`) |
+| agy 한도 새로고침: 실패 뒤 쿨다운 글이 "방금 한도를 읽었습니다", 웹 결과 배너가 단추에서 멂, CLI에서는 60초 쿨다운이 안 걸림 | 작업 t_hkwpmm7w(커밋 `6283c0b` · `8b74d1a`): `src/engine/runners/agy.ts` `cooldownMessage`(실패 뒤 글), `refreshAgyLimits`(DB의 가장 새 관측으로 프로세스 사이 쿨다운), `web/src/pages/Accounts.tsx`(배너를 표 바로 아래) |
+| agy 한도 시험의 가짜 초기화 시각이 박혀 있어 실제 시계가 지나면 `npm test`가 떨어짐(기준 가지 실패) | 작업 t_ge7xxyry(커밋 `8648ae4`): 시험만 고침(`test/agy-limits.test.ts`) |
+| 대화 CLI의 작은 결함 셋: 403 안내 글에 `/model` 빠짐, `iris chat` 파이프 입력의 `/명령`이 실행기로 넘어감, `--resume` 첫 줄 "마지막 답"이 JSON 그대로 | 작업 t_gpwwd6p1(커밋 `32a361a`): `src/cli/chat.ts`, `src/server/server.ts` |
+| 모델이 빈 대화의 머리줄에 "null"이 찍힘 | 작업 t_sv9v0cs9(커밋 `4872cd6`): `src/cli/main.ts` `sessionCmd`(`d.model \|\| '기본 모델'`), `web/src/chatSettings.ts` · `web/src/pages/Chat.tsx` |
+| 예정 작업 · 보통 작업의 글: 상태 사유에 처리자 원문(`user:cli`)이 보임, `task show`의 "결정 필요" 두 번 · "시도: 0", 예정 작업에 `task say`를 CLI는 받고 웹은 안 받음, 도움말에 `task after` 빠짐, 에이전트가 한 `task add` · `task after`가 사용자로 기록됨 | 작업 t_nn7pepkr(커밋 `ec522f7`) · t_0s5j5b9q(`996faf6`) · t_keees0p2(`6f25567`) · t_a0jzdzfq(`00b89cf`): `src/core/tasks.ts`, `src/cli/main.ts`, `web/src/pages/Tasks.tsx` |
+| 대화가 도는 동안 설정 줄의 "바꿀 수 없는 까닭"이 칸마다 붙어 390폭에서 글이 세로로 깨짐 | 작업 t_wdetmn36(커밋 `ab5a737`): `web/src/chatSettings.ts`, `web/src/pages/Chat.tsx`(줄 아래 한 번) |
 
 ---
 
@@ -1159,8 +1243,9 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 
 1. `src/cli/main.ts` — `main()`의 분기(어느 파일의 무슨 함수로 갈지)와 도움말 문자열.
 2. 명령 파일(`src/cli/<묶음>.ts`): 기존 `xxxCmd(db, a)` 모양을 따른다. 출력은 `out(a, 데이터, 사람용 출력)`(`--json` 처리), 오류는 `IrisError`.
-3. 실제 동작은 `src/core/`(또는 `src/connect/`)의 함수로 — CLI · API · 대화 도구가 같은 함수를 쓰게. 상태를 바꾸면 `emit()`으로 이벤트를 남긴다. 행위자 문자열은 `user:cli`.
-4. 테스트: 비슷한 명령의 테스트(예: `test/todos.test.ts`의 CLI 부분).
+3. 실제 동작은 `src/core/`(또는 `src/connect/`)의 함수로 — CLI · API · 대화 도구가 같은 함수를 쓰게. 상태를 바꾸면 `emit()`으로 이벤트를 남긴다. 행위자 문자열은 `user:cli`(`main.ts`의 `ACTOR`). 에이전트가 부를 수 있는 처리 · 글이면 `noteActor(a)`로 처리자를 정한다(`--as` · `IRIS_ACTOR` · 에이전트 CLI 안 — 8절). 사용자만 할 수 있는 것이면 코어 함수에서 처리자를 검사한다(본보기: `src/core/yolo.ts` `assertUserSetsYolo`, `src/core/settings.ts` `checkInboxOwner`). 큐 yolo 머리 한 줄이 필요하면 `yoloHead(db)`.
+4. 도움말 문자열의 줄과 README 명령 표를 함께 고친다. 도움말에 `--as`를 받는 명령 목록(확인함 묶음 아래)도 있다.
+5. 테스트: 비슷한 명령의 테스트(예: `test/todos.test.ts`의 CLI 부분, 처리자는 `test/resolver.test.ts`).
 
 ### 새 API와 화면
 
@@ -1183,9 +1268,10 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 
 ### 새 확인함 종류
 
-1. 만들기: `addInbox(db, {kind, title, body, options: [{id, label, effect}], dedupe_key, payload, …}, actor)`(`src/core/tasks.ts`). 작업을 멈추게 하는 것이면 `askUser()`(작업이 `needs_user`가 된다).
+1. 만들기: `addInbox(db, {kind, title, body, options: [{id, label, effect}], dedupe_key, payload, …}, actor)`(`src/core/tasks.ts`). 작업을 멈추게 하는 것이면 `askUser()`(작업이 `needs_user`가 된다). 본문은 공용 보고 형식으로 쓴다 — 엔진이 올리는 것은 `src/engine/ask-body.ts` `askBody`(첫 줄 "무엇을 정해 주세요 — 고를 수 있는 것"), 시험은 `test/ask-body.test.ts`.
+1-1. **몫 정하기**: `src/core/inbox-owner.ts` `INBOX_OWNERS`에 종류 → 몫(`U` 사용자 · `A` 에이전트 · `N` 알림)과 까닭 한 줄을 더한다. 표에 없으면 사용자 몫으로 친다(`UNCLASSIFIED`). 몫이 처리 규칙(에이전트가 닫을 수 있는지) · 확인함 갈라 보이기 · 알림(사용자 몫 · 알림만 바로)을 모두 정한다. 밖으로 나가는 것 · 사용자가 직접 해야 끝나는 것이면 `YOLO_EXEMPT_GROUPS`에도 넣는다(`YOLO_EXEMPT`는 거기서 만든다)(넣지 않은 사용자 몫은 큐 yolo 동안 에이전트가 닫을 수 있다). 사용자가 덮어써도 되는 종류인지는 `OVERRIDABLE_KINDS`.
 2. 답의 효과: 작업에 묶인 것은 `resolveInbox()`의 분기에, 묶이지 않은 것은 `src/core/effects.ts` `applyInboxEffect()`의 `case`에. **이름을 `mail_`로 시작하면 우편함 처리기로 먼저 간다**(5.3절 주의). 효과 함수에서 예외를 던지면 답 자체가 취소된다(같은 트랜잭션).
-3. 메모가 꼭 필요한 선택지면 `resolveInbox`의 검사와 Discord의 `needsNote`(`src/gateway/discord.ts` — 지금은 `user_question/answer`와 `lesson_guard/guard`만)에도 더한다.
+3. 메모가 꼭 필요한 선택지면 `resolveInbox`의 종류별 검사(`src/core/tasks.ts` 826 ~ 834행 — `user_question` · `plan_decision` · 검토자 정할 일)에 더하고, 화면 · CLI에 "필수"로 보이게 `optionNote`에 `note_required: true`를 단다(`optionNote`는 보이는 값이고 거절은 하지 않는다). Discord의 `needsNote`(`src/gateway/discord.ts`)는 따로 적힌 목록이라 거기에도 더한다 — 지금은 `user_question/answer`와 `lesson_guard/guard`만 있고, `optionNote`의 `plan_decision/answer` · `mail_letter/reply`와 검토자 정할 일의 `another_round`는 빠져 있다(11절).
 4. 웹은 선택지를 그대로 단추로 그리므로(`web/src/pages/Inbox.tsx` `InboxActions`) 보통 고칠 것이 없다.
 5. 테스트: 비슷한 종류의 테스트(예: `test/learning-queue.test.ts`, `test/mail-send.test.ts`).
 
@@ -1220,6 +1306,8 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 | 웹 `web/src/pages/Others.tsx` 예약 실행 화면 | 제목은 "예약 실행", 단추 · 빈 상태는 "일정 추가" · "일정이 없습니다" | 같은 것(`schedules`)이다. "일정"은 캘린더 화면과 겹친다 |
 | 코드 주석 `src/connect/accounts.ts` 머리 | "메일은 뒤 단계" | 메일이 있다 |
 | 코드 주석 `src/cli/calendar.ts` · `src/connect/calendar.ts` 머리 | 동기화 대상 = "CalDAV(앱 비밀번호) 계정과 fake" | OAuth CalDAV 계정도 동기화한다(`calendar.ts` `defaultAdapters` → `oauthTokens`) |
+| 코드 주석 `src/agent/permissions.ts` `decide`의 yolo 갈래 | "보호 경로를 먼저 본다" | 바로 아래 코드는 외부 동작(`external`)을 먼저 판정하고 그다음 보호 경로를 본다(11절) |
+| CLI 도움말 · README | `iris settings`의 `--inbox-owner`는 "사용자만 바꾼다" | 다른 `settings` 옵션은 처리자를 보지 않고 `user:cli`로 바꾼다 — 처리자 검사는 `--inbox-owner`를 줄 때만(`src/cli/main.ts` 1506행 근처, `io === undefined ? ACTOR : noteActor(a)`) |
 | 지시서(이 작업) | 확인함의 묶이지 않은 요청 = `src/core/effects.ts` | 맞다. 다만 `tool_approval` · `user_question` · `calendar_login` · `mail_login`은 `effects.ts`에 효과가 없고(앞 둘은 기다리던 루프가 답을 읽는다), `account_auth`는 `effects.ts`보다 앞에서 `resolveInbox`가 직접 처리한다 |
 
 ---
@@ -1227,7 +1315,7 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 <a id="working-rules"></a>
 ## 14. 작업 기준과 그 까닭
 
-> 이 절은 2026-12-03에 더했다. 기준의 번호 · 문구 · 까닭과 사건 기록은 에이전트가 쓴 `docs/working-rules.md`에서 줄이지 않고 그대로 옮겼다. 바뀌면 그 문서가 맞다.
+> 이 절은 2026-12-03에 더했다. 기준의 번호 · 문구 · 까닭과 사건 기록은 에이전트가 쓴 `docs/working-rules.md`에서 줄이지 않고 그대로 옮겼다. 바뀌면 그 문서가 맞다. 이번 판은 `913153e`의 그 문서와 맞췄다(`11dd424` 뒤 그 문서를 고친 커밋: `a2f41c6` O-12 · 4절 한 줄, `622a409` V-08 좁히기 · V-09 · 사건 13).
 
 ### 이 문서는
 
@@ -1295,7 +1383,7 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 | O-09 | **에이전트 쪽이 손으로 한 조치는 사건으로 적고, 되풀이될 일이면 Iris가 스스로 하도록 작업으로 올린다.** | 밖에서 지켜보며 판단하는 쪽이 늘 있어야 돌아가는 구조는 안 된다(2026-12-03 사용자 지적, 사건 6 · 8 · 9). |
 | O-10 | **결정 · 지시를 보낸 뒤에는 그것이 작업 지시문에 실제로 실렸는지 확인한다.** "처리했습니다"는 전달의 증거가 아니다. 작업자가 결정과 다르게 했으면 작업자를 탓하기 전에 전달 경로부터 본다. | 하루 동안 적은 메모 일곱 건이 한 번도 작업자에게 가지 않았는데, 전달된 줄 알고 원인을 작업자 · 검토자에게서만 찾았다(사건 10). |
 | O-11 | **작업이 검증 · 검토 단계에 있을 때 기준 브랜치에 손으로 커밋을 더하지 않는다.** 꼭 더해야 하면 도는 작업이 없을 때 하거나, 작업으로 올려 큐를 거치게 한다. | 검토 도중 기준에 더한 문서 커밋 때문에 검토자가 "작업이 파일 14개를 지웠다"고 잘못 막았고, 작업자는 그 파일을 자기 브랜치에 복사해 넣었다(사건 12). |
-| O-12 | **에이전트의 판단을 사용자 결정으로 적지 않는다.** 사용자에게 물어 답을 받은 것만 사용자 결정이다. 에이전트가 추가 지시나 확인함 메모를 적을 때는 맨 앞에 "[에이전트]"를 붙인다 — 그 글은 검토자에게 "사용자가 정한 것"으로 실린다. | 에이전트가 자기 판단을 "사용자 쪽 결정"이라고 적어 보냈고, 그것이 계획 문서에 사용자 결정으로 옮겨져 검토자가 막았다(사건 11). |
+| O-12 | **에이전트의 판단을 사용자 결정으로 적지 않는다.** 사용자에게 물어 답을 받은 것만 사용자 결정이다. 에이전트는 확인 요청 처리 · 추가 지시를 에이전트로 남긴다 — `--as user`를 쓰지 않고, 에이전트 CLI 밖에서 부를 때는 `--as agent`를 붙인다. 사용자가 말로 정한 것을 대신 넣을 때는 `--on-behalf "<사용자 말 원문>"`을 붙인다. 메모 맨 앞의 "[에이전트]"도 계속 붙인다. | 에이전트가 자기 판단을 "사용자 쪽 결정"이라고 적어 보냈고, 그것이 계획 문서에 사용자 결정으로 옮겨져 검토자가 막았다(사건 11). 에이전트가 처리한 확인 요청이 사용자 처리로 남아 사람이 한 것과 가를 수 없었다(2026-12-04). |
 
 ### 사건 기록
 
@@ -1336,6 +1424,7 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 - 검토 상한의 "한 번 더 고치기" 메모가 작업 지시문에 "사용자 결정"으로 실린다(사건 10).
 - 검토 직전에 기준 브랜치가 앞으로 갔으면 검토자를 부르지 않고 기준 위로 다시 올려 검증부터 다시 한다. 검토 지시문에는 갈라진 커밋과 견주는 법이 실린다(사건 12, 커밋 `5372cc5`).
 - 추가 지시 · 확인함 메모의 글쓴이(사용자 / 에이전트)를 가려 싣는다. `--as agent`(또는 `IRIS_ACTOR=agent`)로 남긴 글과 "[에이전트]"로 시작하는 글은 "에이전트 의견"으로 실린다. 이름표일 뿐 신원 확인은 아니므로 O-12의 "[에이전트]"도 계속 붙인다(사건 11, 커밋 `29a796c` · `a21cc4e`).
+- 확인 요청의 처리자를 사용자 / 에이전트 / 에이전트(사용자 말 옮김)로 가려 남기고 CLI · 웹에 보인다. 에이전트 CLI(Claude Code · Codex · agy) 안에서 부르면 `--as`를 주지 않아도 에이전트로 남는다. 옮긴 사용자 말은 원문과 함께 "사용자 결정(에이전트가 옮김)"으로 실린다(커밋 `20e9f8d` · `5e1272e` · `e25b3e8`).
 
 새로 반영된 것은 위 목록에서 이 아래 목록으로 옮긴다.
 
@@ -1347,12 +1436,14 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 | 작업자 W-01 ~ W-06 | 같은 설정으로 작업 지시문에도 "## 이 프로젝트의 작업 기준" 절로 직접 실린다 — 에이전트가 알려 줌. 그와 따로 `docs/tasks/_common.md` 규칙 목록의 첫 줄이 "`docs/working-rules.md`의 "작업자" 기준(W-01 ~ W-06)을 지킨다"고 이른다. `_common.md`는 작업 지시문 본문에 붙는다. 엔진에는 프로젝트 설정 `common_brief`에 적은 파일을 기준 브랜치에서 읽어 본문 바로 뒤에 붙이는 길이 있다 — 운영 `planner` · `planner-cx`에는 `docs/tasks/_common.md`로 설정돼 있다 — 에이전트가 알려 줌(2026-12-04) | `rulesFor`(작업) → `buildWorkPrompt`의 `rules`. 공통 지시문은 `src/engine/engine.ts` `commonFor` → `buildWorkPrompt`의 `common`. `docs/tasks/_common.md` |
 | 지시서를 쓰는 쪽 B-01 ~ B-06 · 에이전트 쪽 O-01 ~ O-12 | 사람이 지킨다. 작업 · 리뷰 지시문에는 실리지 않는다. "운영하는 쪽" 묶음은 멈춤 감독의 지시문에 "검토자" 묶음(참고)과 함께 실린다 | `src/engine/rules.ts` `parseRules`가 네 묶음을 모두 읽지만, `src/engine/engine.ts` `rulesFor`는 "검토자" · "작업자" 묶음만 싣는다. 감독 지시문은 `supervisePrompt`가 `rulesSection`의 `ops` · `review_ref`로 만들어 `buildSupervisePrompt`의 `rules`로 넘긴다 |
 | Iris가 이 문서를 직접 읽어 작업 · 검토 지시문에 싣기 | **코드에 들어와 있다.** 프로젝트 설정 `rules_file`(표 `projects`의 칸, `iris project` 의 `--rules-file <경로>`, git 프로젝트만)에 저장소 뿌리 기준 경로를 적으면, 엔진이 실행마다 기준 브랜치 끝 커밋의 그 파일을 읽어(작업 폴더의 파일은 보지 않는다) "### 검토자" 묶음은 리뷰 지시문에, "### 작업자" 묶음은 작업 지시문에 싣고, 실은 기준 수를 증거로 남긴다. 설정하지 않은 프로젝트에는 실리지 않는다 — 2026-12-03 20:23부터 프로젝트 `planner` · `planner-cx`에 `docs/working-rules.md`로 설정돼 있고, 프로필 `anti-review`가 검토하는 프로젝트들에는 설정이 없다(에이전트가 알려 줌) | `src/engine/engine.ts` `rulesFor`가 `src/engine/rules.ts` `loadRules` · `parseRules` · `rulesSection`으로 절을 만들어 `src/engine/prompt.ts` `buildWorkPrompt` · `buildReviewPrompt`의 `rules`로 넘긴다. 설정 칸은 `src/core/config.ts` · `src/core/db.ts` |
-| 사용자 결정 → 검토 지시문 | 작성자가 `user:`로 시작하는(웹 · CLI · Discord) 추가 지시와, 확인함에서 처리하며 적은 메모를 시간순으로 모아 리뷰 지시문의 작업 요청 바로 뒤에 "## 사용자가 정한 것" 절로 싣는다. 단 글이 "[운영자]" · "[에이전트]"로 시작하면(앞 공백은 무시) 작성자가 `user:`여도 에이전트 의견으로 가른다 — 작성자가 `ext-agent:`(CLI `--as agent`, 예전 `operator:`)인 글과 함께 바로 뒤 "## 에이전트 의견 (사용자 결정이 아님)" 절로 싣는다. 그래서 O-12대로 "[에이전트]"를 붙인 에이전트 글은 "사용자가 정한 것"에 실리지 않는다. 작업자 · 감독 · 엔진이 쓴 글은 어느 절에도 싣지 않는다. 각 절 본문은 4000자 상한이고 넘으면 오래된 것부터 뺀다. 사용자 결정의 실은 수를 증거(`decisions`)로 남긴다 | `src/core/decisions.ts` `noteAuthor`(가르기 — `AGENT_NOTE_MARKS` · `ext-agent:` · `operator:`) · `userDecisions` · `decisionsSection` · `agentNoteDecisions` · `agentNoteSection` → `src/engine/engine.ts`(검토 실행) → `src/engine/prompt.ts` `buildReviewPrompt`의 `decisions` · `agentNotes` |
-| "한 번 더 고치기" 메모 → 작업 지시문 | 확인함 "검토 상한"(`review_limit`)에서 "한 번 더 고치기"(`another_round`)를 고르면 메모가 "사용자 결정: "을 머리로 작업의 `feedback` 맨 앞에 붙고(감독이 적용하면 "감독 메모(프로필): ", 에이전트 글 — 작성자 `ext-agent:`이거나 메모가 "[운영자]" · "[에이전트]"로 시작 — 이면 "에이전트 의견(사용자 결정 아님): "), 다음 작업 지시문의 "## 이전 시도에서 돌아온 것" 절에 실린다. 예전에 "사용자 결정: [운영자]…"로 저장된 덩어리는 지시문에 실을 때 에이전트 머리로 바꾼다. 작업 단계로 돌려보내는 다른 선택지도 같은 길이다 | `src/core/tasks.ts` `resolveInbox`(`go` · `withDecision` · `DECISION_HEAD` · `AGENT_NOTE_HEAD`) → `src/engine/prompt.ts` `buildWorkPrompt`(`task.feedback`, `src/core/decisions.ts` `feedbackForPrompt`) |
+| 사용자 결정 → 검토 지시문 | 작성자가 `user:`로 시작하는(웹 · CLI · Discord) 추가 지시와, 확인함에서 처리하며 적은 메모, 그리고 에이전트가 `--on-behalf`로 옮긴 사용자 말(원문을 따옴표째, "에이전트가 옮긴 사용자 말" 표시와 함께)을 시간순으로 모아 리뷰 지시문의 작업 요청 바로 뒤에 "## 사용자가 정한 것" 절로 싣는다. 단 글이 "[운영자]" · "[에이전트]"로 시작하면(앞 공백은 무시) 작성자가 `user:`여도 에이전트 의견으로 가른다 — 작성자가 `ext-agent:`(CLI `--as agent`, 예전 `operator:`)인 글과 함께 바로 뒤 "## 에이전트 의견 (사용자 결정이 아님)" 절로 싣는다. 그래서 O-12대로 "[에이전트]"를 붙인 에이전트 글은 "사용자가 정한 것"에 실리지 않는다. 큐 yolo로 풀려서 닫은 요청의 메모는 처리자가 누구든 에이전트 의견 쪽으로 간다(`resolved_yolo`). 작업자 · 감독 · 엔진이 쓴 글은 어느 절에도 싣지 않는다(yolo로 닫은 것은 위처럼 에이전트 의견). 각 절 본문은 4000자 상한이고 넘으면 오래된 것부터 뺀다. 사용자 결정의 실은 수를 증거(`decisions`)로 남긴다 | `src/core/decisions.ts` `noteAuthor`(가르기 — `AGENT_NOTE_MARKS` · `ext-agent:` · `operator:`) · `notesBy`(`relayed_words` · `resolved_yolo`) · `userDecisions` · `decisionsSection` · `agentNoteDecisions` · `agentNoteSection` → `src/engine/engine.ts`(검토 실행) → `src/engine/prompt.ts` `buildReviewPrompt`의 `decisions` · `agentNotes` |
+| "한 번 더 고치기" 메모 → 작업 지시문 | 확인함 "검토 상한"(`review_limit`)에서 "한 번 더 고치기"(`another_round`)를 고르면 메모가 "사용자 결정: "을 머리로 작업의 `feedback` 맨 앞에 붙고(감독이 적용하면 "감독 메모(프로필): ", 에이전트 글 — 작성자 `ext-agent:`이거나 메모가 "[운영자]" · "[에이전트]"로 시작 — 이면 "에이전트 의견(사용자 결정 아님): "), 다음 작업 지시문의 "## 이전 시도에서 돌아온 것" 절에 실린다. 예전에 "사용자 결정: [운영자]…"로 저장된 덩어리는 지시문에 실을 때 에이전트 머리로 바꾼다. 에이전트가 `--on-behalf`로 옮긴 말은 "사용자 결정(에이전트가 옮김): " 머리에 원문을 따옴표째 싣는다. 작업 단계로 돌려보내는 다른 선택지도 같은 길이다. 검토자가 세운 "정할 일"의 "한 번 더 고치기"는 메모(또는 `--on-behalf`)가 없으면 거절된다 | `src/core/tasks.ts` `resolveInbox`(`go` · `withDecision` · `DECISION_HEAD` · `AGENT_NOTE_HEAD` · `RELAYED_DECISION_HEAD`, 834행 `isReviewDecisionAsk` 검사) → `src/engine/prompt.ts` `buildWorkPrompt`(`task.feedback`, `src/core/decisions.ts` `feedbackForPrompt`) |
 
 ## 15. Hermes와 비교
 
 정본은 `docs/hermes-compare.md`다(인수인계 페이지 `docs/handoff/index.html`의 "Hermes와 비교" 탭에도 같은 내용). Hermes Agent v0.23.6의 명령 · 기능 목록(`docs/tasks/hermes-inventory-v0.23.6.md`)의 줄마다 Iris 대응과 표시(`있음` · `일부` · `없음` · `해당 없음` · 확인하지 못함)를 적었다. 긴 표 · "Hermes 쪽 미확인 항목" · "Iris에만 있는 것"은 정본에만 있다. 아래는 정본의 요약 표다.
+
+**이 기준(`913153e`)에서 낡은 것**: 정본은 커밋 `0ae48c4`(2026-12-05 19:56)에서 마무리됐고, 그 뒤 반영된 큐 yolo(`iris yolo`, 작업 t_c0kvdvvr · t_ve6wj0rg)와 대화 yolo(`iris chat --yolo` · 대화 중 `/yolo` · 웹 설정 줄 YOLO, 작업 t_pfvmscpx · t_as33v9zv)가 정본에 없다. 그래서 정본의 `hermes`(전역 옵션 `--yolo`) · 슬래시 `/yolo` · 3.2의 "YOLO 모드" · 3.14의 데스크톱 "YOLO 토글" 줄은 Iris 대응을 `/mode auto`로 적고 있다 — 지금은 대화 yolo가 더 가까운 대응이다(외부 동작 · 보호 경로는 yolo에서도 묻는다, 5.2절). 정본 · 아래 집계는 고치지 않았다(이 작업의 범위 밖).
 
 | 영역 | Hermes 항목 | 있음 | 일부 | 없음 | 해당 없음 | 확인하지 못함 | 그 가운데 Hermes 쪽 미확인 |
 |---|---|---|---|---|---|---|---|
