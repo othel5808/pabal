@@ -7,7 +7,7 @@ import { IrisError } from '../core/util.ts';
 import { CHAT_RUNNERS, CHAT_RUNNERS_SQL, PERMISSION_MODES, resolveRef } from '../core/config.ts';
 import { cancelTurns, createSession, deleteSession, enqueueTurn, getSession, allMessages } from '../core/sessions.ts';
 import { applyNextMode } from '../core/turn-boundary.ts';
-import { changePermissionMode, changeSessionSettings, checkModelName, continueSession, defaultChatProfile, settingsState } from '../core/session-settings.ts';
+import { YOLO_FROM_PLAN_NOTE, assertSessionYoloActor, changePermissionMode, changeSessionSettings, checkModelName, continueSession, defaultChatProfile, setSessionYolo, settingsState } from '../core/session-settings.ts';
 import { COMMAND_HELP, parseCommand, type ChatCommand } from '../core/chat-commands.ts';
 import { MAX_FILE_BYTES, MAX_IMAGE_BYTES, fmtBytes, kindLabel, kindOf, saveAnyFile, sniffFile, type AttachKind, type Attachment } from '../core/attachments.ts';
 import { closeMcp } from '../agent/mcp.ts';
@@ -17,6 +17,7 @@ import { MODE_LABEL } from '../agent/permissions.ts';
 import { compact, type ApprovalChoice } from '../agent/loop.ts';
 import { textOf, type Block } from '../agent/types.ts';
 import { routedCall } from '../agent/runner.ts';
+import { yoloRunnerNote } from '../agent/cli-turn.ts';
 
 const tty = process.stdout.isTTY && !process.env.NO_COLOR;
 const c = (code: string, s: string) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
@@ -64,6 +65,10 @@ export interface ChatOptions {
   resume?: string;
   mode?: string;
   message?: string;
+  /** 이 대화의 yolo를 켠다(새 대화는 만들 때, --resume이면 붙는 대화). 큐의 iris yolo와 따로다. */
+  yolo?: boolean;
+  /** --yolo · /yolo를 부른 이름표(main.ts noteActor — 에이전트 이름표면 거절된다). 주지 않으면 user:cli. 부를 때만 읽는다. */
+  yoloActor?: () => string;
   /** 첫 메시지에 붙일 이미지 파일들. */
   images?: string[];
   /** 터미널 대신 쓸 입출력(시험용). 주면 대화형으로 돈다. */
@@ -77,11 +82,16 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   // --resume이 없으면 대화를 바로 만들지 않고 초안(draft)으로 들고 있다가 첫 메시지 때 만든다 — 메시지 없이 끝내면 빈 대화가 남지 않는다.
   let session: Row | null = null;
   let draft: ChatDraft | null = null;
+  const yoloActor = (): string => o.yoloActor?.() ?? 'user:cli';
   if (o.resume) {
     session = getSession(db, o.resume);
+    // --yolo의 이름표를 먼저 본다 — 거절될 것이면 --mode도 바꾸지 않는다.
+    const actor = o.yolo ? yoloActor() : null;
+    if (actor) assertSessionYoloActor(actor);
     if (o.mode) say(dim(modeChangeText(changePermissionMode(db, session.id, checkMode(o.mode), 'user:cli').applied, o.mode, session.permission_mode)));
+    if (actor) say(chatCommand(db, session.id, { type: 'yolo', value: true }, actor).text);
     session = getSession(db, session.id);
-  } else draft = startDraft(db, o);
+  } else draft = startDraft(db, { project: o.project, profile: o.profile, mode: o.mode, yolo: o.yolo, yoloActor: o.yolo ? yoloActor() : undefined });
   // 지금 보이는 값: 대화가 있으면 대화의 것, 아직 없으면 초안의 것.
   let profile: Row = {};
   let cliRunner: string | null = null;
@@ -93,7 +103,7 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
     cliRunner = profile.runner === 'native' ? null : profile.runner;
   };
   refresh();
-  const view = () => (session ? { model: session.model, cwd: session.cwd, mode: session.permission_mode as string, id: session.id as string | null } : (() => { const v = draftSettings(db, draft!); return { model: v.model, cwd: v.cwd, mode: v.mode, id: null }; })());
+  const view = () => (session ? { model: session.model, cwd: session.cwd, mode: session.permission_mode as string, id: session.id as string | null, yolo: Boolean(session.yolo) } : (() => { const v = draftSettings(db, draft!); return { model: v.model, cwd: v.cwd, mode: v.mode, id: null, yolo: draft!.yolo }; })());
 
   const interactive = Boolean(o.io) || (Boolean(process.stdin.isTTY) && !o.message);
   const rl = interactive ? createInterface({ input: o.io?.input ?? process.stdin, output: out }) : null;
@@ -211,13 +221,15 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
     if (word !== null) throw new IrisError('bad_args', `표준 입력(파이프)으로 받은 글은 메시지 하나로 그대로 보냅니다. 첫 줄 "/${word.slice(0, 40)}"이 명령이라 보내지 않았습니다 — /명령은 터미널에서 iris chat을 열고 치거나 --project · --profile · --mode 옵션을 쓰세요.`);
     await send(text);
     closeMcp(db.home);
+    if (session!.yolo) console.error(c('41;97', CHAT_YOLO_HEAD));
     console.error(dim(`세션 ${session!.id} — 이어 가려면: iris chat --resume ${session!.id}`));
     return;
   }
 
   const head = view();
   say(`${c('1', 'iris chat')}  ${profile.name} · ${head.model ?? `${cliRunner ?? 'native'} 기본 모델`}  ${dim(head.id ? `세션 ${head.id}` : '새 대화 — 첫 메시지를 보내면 만듭니다')}`);
-  say(dim(`작업 폴더 ${head.cwd}\n승인 방식: ${MODE_LABEL[head.mode]}   /project · /profile · /model · /mode · /continue · /file <파일> · /compact · /help · /exit`));
+  say(dim(`작업 폴더 ${head.cwd}\n승인 방식: ${MODE_LABEL[head.mode]}   /project · /profile · /model · /mode · /yolo · /continue · /file <파일> · /compact · /help · /exit`));
+  if (head.yolo) say(c('41;97', CHAT_YOLO_HEAD));
   const runnerNote = () => {
     if (cliRunner === 'agy') say(dim('이 대화는 Antigravity CLI(agy)가 루프와 도구를 돌립니다(Google 구독 로그인 사용). 승인이 필요한 동작은 건별로 Iris에 물어 오므로 승인 방식(계획 · 묻기 · 수정 자동 · 자동)이 그대로 적용되고, 하네스 도구(할 일 목록 · 일 넘기기 등)도 붙습니다.'));
     else if (cliRunner) say(dim(cliRunner === 'claude' ? '이 대화는 claude CLI가 루프와 도구를 돌립니다(구독 로그인 사용). 승인이 필요한 도구 호출은 Iris 확인함으로 옵니다 — 답하려면 다른 터미널에서 `iris inbox`, 또는 웹·Discord.' : '이 대화는 codex CLI가 루프와 도구를 돌립니다(구독 로그인 사용). Codex에는 승인을 넘겨받는 통로가 없어 승인 방식이 샌드박스로 번역됩니다: plan·ask → 읽기만, edit·auto → 작업 폴더 안 쓰기·실행.'));
@@ -230,7 +242,9 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   for (;;) {
     let line: string;
     try {
-      const got = await Promise.race([rl.question(c('36', '\n› ')), closed]);
+      // 상태 줄: yolo인 동안 프롬프트 앞에 YOLO(다른 곳에서 켜고 껐거나 다음 턴부터 걸어 둔 것이 옮겨졌을 수 있어 매번 다시 읽는다).
+      refresh();
+      const got = await Promise.race([rl.question(view().yolo ? `\n${c('41;97', 'YOLO')} ${c('36', '› ')}` : c('36', '\n› ')), closed]);
       if (got === null) break;
       line = got.trim();
     } catch {
@@ -280,7 +294,7 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
       const before = profile.runner;
       if (!session) {
         // 첫 메시지 전: 들고 있는 값만 바꾼다(대화는 아직 없다).
-        const r = draftCommand(db, draft!, cmd);
+        const r = draftCommand(db, draft!, cmd, cmd.type === 'yolo' ? yoloActor() : undefined);
         say(r.error ? c('31', r.text) : r.text);
         draft = r.draft;
         refresh();
@@ -288,7 +302,7 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
         if (cmd.type === 'model' && cmd.value !== null && !r.error) say(dim(`${profile.name} · ${view().model ?? `${cliRunner ?? 'native'} 기본 모델`} · 작업 폴더 ${view().cwd}  새 대화 — 첫 메시지를 보내면 만듭니다`));
         continue;
       }
-      const r = chatCommand(db, session.id, cmd);
+      const r = chatCommand(db, session.id, cmd, cmd.type === 'yolo' ? yoloActor() : undefined);
       say(r.error ? c('31', r.text) : r.text);
       if (r.session && r.session.id !== session.id) {
         // 이어 가기: 붙여 둔 파일은 옛 대화의 첨부라 새 대화로 가져가지 않는다.
@@ -321,6 +335,26 @@ function modeChangeText(applied: string, mode: string, before: string): string {
   if (applied === 'unchanged') return `승인 방식: 이미 ${MODE_LABEL[mode]}`;
   return `승인 방식 → ${MODE_LABEL[mode]}`;
 }
+
+/** 대화 yolo 머리 표시(머리 · /yolo 켬). 큐 yolo의 머리 표시(core/yolo.ts yoloHeadLine — "YOLO 켜짐 — … · 끄기: iris yolo off")와 같은 말 · 같은 모양(빨간 바탕)에, 이 대화의 것임을 붙인다. */
+export const CHAT_YOLO_HEAD = '대화 YOLO 켜짐 — 이 대화만(큐의 iris yolo와 따로) · 끄기: /yolo off';
+
+const onOff = (on: unknown): string => (on ? '켜짐' : '꺼짐');
+
+/** /yolo 결과 글. on: 바라던 값, mode: 지금 승인 방식, notes: 켤 때 덧붙일 줄(계획 방식 알림 · 실행기의 다른 점). */
+function yoloChangeText(applied: string, on: boolean, mode: string, notes: string[]): string {
+  const head =
+    applied === 'requested' ? `대화 YOLO: 지금 요청이 끝난 뒤 ${on ? '켜집니다' : '꺼집니다'}`
+    : applied === 'withdrawn' ? `대화 YOLO: 걸어 둔 변경을 거두고 ${onOff(!on)} 그대로 둡니다`
+    : applied === 'unchanged' ? `대화 YOLO: 이미 ${onOff(on)}`
+    : on ? CHAT_YOLO_HEAD
+    : `대화 YOLO 꺼짐 — 승인 방식 ${MODE_LABEL[mode] ?? mode} 그대로 묻습니다`;
+  const tail = on && (applied === 'now' || applied === 'requested') ? notes.filter(Boolean) : [];
+  return [head, ...tail].join('\n');
+}
+
+/** 대화 yolo를 켜고 끌 때 보여 줄 실행기의 다른 점(cli-turn.ts yoloRunnerNote). 초안이면 들고 있는 프로필 · 승인 방식으로 본다. */
+const runnerYoloNote = (db: Db, s: Row): string => yoloRunnerNote(db, { unattended: 0, ...s, yolo: 1 });
 
 function checkMode(m: string): string {
   if (!PERMISSION_MODES.includes(m as any)) throw new IrisError('bad_value', `승인 방식은 ${PERMISSION_MODES.join(' | ')} 중 하나여야 합니다.`);
@@ -359,7 +393,7 @@ function pick(list: Row[], value: string): string {
  * 설정 /명령 하나를 처리하고 보여 줄 글을 돌려준다(터미널 없이 시험할 수 있게 떼어 둠). 기록의 actor는 user:cli.
  * 이어 가기면 새 대화를 session으로 돌려준다.
  */
-export function chatCommand(db: Db, sessionId: string, cmd: ChatCommand): { text: string; session?: Row; error?: boolean } {
+export function chatCommand(db: Db, sessionId: string, cmd: ChatCommand, yoloActor = 'user:cli'): { text: string; session?: Row; error?: boolean } {
   const actor = 'user:cli';
   try {
     switch (cmd.type) {
@@ -379,6 +413,14 @@ export function chatCommand(db: Db, sessionId: string, cmd: ChatCommand): { text
         const cur = getSession(db, sessionId);
         if (!cmd.value) return { text: `지금: ${MODE_LABEL[cur.permission_mode]}${cur.state?.next_mode ? ` — 다음 턴부터 ${MODE_LABEL[cur.state.next_mode.mode]}` : ''}` };
         return { text: modeChangeText(changePermissionMode(db, sessionId, cmd.value, actor).applied, cmd.value, cur.permission_mode) };
+      }
+      case 'yolo': {
+        // 이름 없이 치면 바라던 값(다음 턴부터 걸어 둔 것이 있으면 그것)을 뒤집는다.
+        const cur = getSession(db, sessionId);
+        const want = cur.state?.next_yolo ? Boolean(cur.state.next_yolo.on) : Boolean(cur.yolo);
+        const on = cmd.value ?? !want;
+        const r = setSessionYolo(db, sessionId, on, yoloActor);
+        return { text: yoloChangeText(r.applied, on, String(r.session.permission_mode), [r.note ?? '', runnerYoloNote(db, r.session)]) };
       }
       case 'project': {
         const list = listProjects(db);
@@ -431,7 +473,7 @@ export function chatCommand(db: Db, sessionId: string, cmd: ChatCommand): { text
 // 들고 있다가 첫 메시지 때 만든다. 고르지 않은 칸은 웹 · 서버와 같은 기본값(defaultChatProfile · 그 프로필의 승인 방식 · 기본 작업 공간).
 
 /** 첫 메시지 전 들고 있는 값. null은 "고르지 않음". model은 null이면 프로필 기본(프로필을 바꾸면 null로 돌아간다). */
-export interface ChatDraft { project: string | null; profile: string | null; mode: string | null; model: string | null }
+export interface ChatDraft { project: string | null; profile: string | null; mode: string | null; model: string | null; /** 대화 yolo(--yolo · /yolo). 만들 때 setSessionYolo로 켠다. */ yolo: boolean }
 
 const NO_PROFILE_CLI = '대화에 쓸 프로필이 없습니다. 먼저 만드세요.\n  로컬 모델:  iris account add --name local --runner native --provider openai --base-url http://127.0.0.1:11434/v1  →  iris profile add --name agent --runner native --account local --model <모델 이름>\n  구독(공식 CLI):  iris profile add --name claude --runner claude   또는   iris profile add --name codex --runner codex';
 
@@ -443,12 +485,14 @@ function chatProfileOf(db: Db, ref: string): Row {
 }
 
 /** --project · --profile · --mode로 초안을 연다. 값이 틀렸거나 대화에 쓸 프로필이 없으면 대화를 만들기 전에 멈춘다. */
-export function startDraft(db: Db, o: { project?: string; profile?: string; mode?: string }): ChatDraft {
+export function startDraft(db: Db, o: { project?: string; profile?: string; mode?: string; yolo?: boolean; yoloActor?: string }): ChatDraft {
+  if (o.yolo) assertSessionYoloActor(o.yoloActor ?? 'user:cli');
   const d: ChatDraft = {
     project: o.project ? resolveRef(db, 'projects', o.project, '프로젝트').id : null,
     profile: o.profile ? chatProfileOf(db, o.profile).id : null,
     mode: o.mode ? checkMode(o.mode) : null,
     model: null,
+    yolo: Boolean(o.yolo),
   };
   draftSettings(db, d);
   return d;
@@ -472,10 +516,17 @@ function keepModel(db: Db, before: ChatDraft, after: ChatDraft): ChatDraft {
  * 첫 메시지 전의 설정 /명령: 들고 있는 값만 바꾸고 대화는 만들지 않는다(기록도 없다 — 대화가 아직 없다).
  * 받지 못한 값이면 초안을 그대로 돌려주고 error. 아직 대화가 없으니 /continue는 받지 않는다.
  */
-export function draftCommand(db: Db, d: ChatDraft, cmd: ChatCommand): { text: string; draft: ChatDraft; error?: boolean } {
+export function draftCommand(db: Db, d: ChatDraft, cmd: ChatCommand, yoloActor = 'user:cli'): { text: string; draft: ChatDraft; error?: boolean } {
   try {
     const v = draftSettings(db, d);
     switch (cmd.type) {
+      case 'yolo': {
+        const on = cmd.value ?? !d.yolo;
+        assertSessionYoloActor(yoloActor);
+        const applied = on === d.yolo ? 'unchanged' : 'now';
+        const notes = [v.mode === 'plan' ? YOLO_FROM_PLAN_NOTE : '', runnerYoloNote(db, { id: '', profile_id: v.profile.id, permission_mode: v.mode })];
+        return { text: yoloChangeText(applied, on, v.mode, notes), draft: { ...d, yolo: on } };
+      }
       case 'mode':
         if (!cmd.value) return { text: `지금: ${MODE_LABEL[v.mode] ?? v.mode}`, draft: d };
         return { text: `승인 방식 → ${MODE_LABEL[checkMode(cmd.value)]}`, draft: { ...d, mode: cmd.value } };
@@ -513,10 +564,13 @@ export function draftCommand(db: Db, d: ChatDraft, cmd: ChatCommand): { text: st
   }
 }
 
-/** 첫 메시지 때 초안으로 대화를 만든다. 고르지 않은 승인 방식 · 모델은 넘기지 않는다(그 프로필 것). */
+/** 첫 메시지 때 초안으로 대화를 만든다. 고르지 않은 승인 방식 · 모델은 넘기지 않는다(그 프로필 것). yolo면 만든 뒤 켠다. */
 export function createFromDraft(db: Db, d: ChatDraft): Row {
   const v = draftSettings(db, d);
-  return createSession(db, { profile: v.profile.id, project: v.project?.id ?? null, permission_mode: d.mode ?? undefined, model: d.model ? checkModelName(d.model) : undefined }, 'user:cli');
+  const s = createSession(db, { profile: v.profile.id, project: v.project?.id ?? null, permission_mode: d.mode ?? undefined, model: d.model ? checkModelName(d.model) : undefined }, 'user:cli');
+  if (!d.yolo) return s;
+  // 켜기 함수로 켠다 — 켠 기록 · 사건이 남는다. 이름표는 --yolo · /yolo를 받을 때 이미 보았다.
+  return setSessionYolo(db, s.id, true, 'user:cli').session;
 }
 
 /** 대화가 아직 없을 때 /file · --file: 붙일 수 있는 파일인지만 본다(저장은 대화를 만들 때 saveAnyFile로). */

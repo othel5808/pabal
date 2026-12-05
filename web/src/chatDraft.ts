@@ -277,6 +277,9 @@ export function draftInput(text: string, d: Draft, ctx: DraftContext, hasFiles =
       if (cmd.value === null) return {kind: 'info', message: modelInfoText(v.model, d.model ? 'session' : 'profile', profile?.runner, ctx.profiles)};
       return chooseDraftModel(d, ctx, cmd.value === PROFILE_MODEL ? null : cmd.value);
     }
+    case 'yolo':
+      // 웹 입력칸의 /yolo는 아직 없다(대화 yolo 4단계가 만든다). 해석기에 종류가 더해져 갈래만 둔다.
+      return {kind: 'error', message: '웹 입력칸의 /yolo는 아직 없습니다 — 터미널의 iris chat에서 /yolo로 켜고 끄세요.'};
     case 'unknown':
     case 'error':
       return {kind: 'error', message: cmd.message};

@@ -14,6 +14,8 @@ export type ChatCommand =
   | { type: 'help' }
   /** value가 null이면 지금 모델과 고를 수 있는 것을 보여 준다. "-"는 프로필 기본. 첫 메시지 뒤에도 바꾼다. */
   | { type: 'model'; value: string | null }
+  /** 대화의 yolo. value가 null이면 지금 값을 뒤집는다(켜고 끄기 바꾸기), true · false는 /yolo on · off. */
+  | { type: 'yolo'; value: boolean | null }
   /** 부르는 쪽이 따로 다루는 낱말(CLI의 /file · /image · /compact · /exit). */
   | { type: 'local'; name: string; arg: string }
   | { type: 'unknown'; name: string; message: string }
@@ -27,12 +29,13 @@ export const COMMAND_HELP: [string, string][] = [
   ['/model', '지금 모델과 고를 수 있는 모델'],
   ['/model <이름 | ->', '모델 바꾸기(첫 메시지 뒤에도). "-"는 프로필 기본'],
   ['/mode <plan|ask|edit|auto>', '승인 방식 바꾸기(도는 중이면 다음 턴부터)'],
+  ['/yolo [on|off]', '이 대화의 yolo 켜고 끄기(도구 승인 물음을 건너뜀 — 외부 동작 · 보호 경로는 그대로 묻는다). 큐의 iris yolo와 따로'],
   ['/continue project <번호 · 이름 | ->', '다른 프로젝트의 새 대화로 이어 가기(발췌를 들고 감)'],
   ['/continue profile <번호 · 이름>', '다른 프로필의 새 대화로 이어 가기'],
   ['/help', '명령 목록'],
 ];
 
-const KNOWN = new Set(['project', 'profile', 'mode', 'continue', 'help', 'model']);
+const KNOWN = new Set(['project', 'profile', 'mode', 'continue', 'help', 'model', 'yolo']);
 
 /** 앞뒤 따옴표 하나씩을 뗀다("내 프로젝트"). */
 const unquote = (s: string): string => s.trim().replace(/^(["'])(.*)\1$/, '$2').trim();
@@ -59,6 +62,11 @@ export function parseCommand(line: string, local: readonly string[] = []): ChatC
       if (!rest) return { type: 'mode', value: null };
       if (!(COMMAND_MODES as readonly string[]).includes(rest)) return { type: 'error', message: `승인 방식은 ${COMMAND_MODES.join(' | ')} 중 하나여야 합니다.` };
       return { type: 'mode', value: rest as CommandMode };
+    }
+    case 'yolo': {
+      if (!rest) return { type: 'yolo', value: null };
+      if (rest !== 'on' && rest !== 'off') return { type: 'error', message: '쓰는 법: /yolo (켜고 끄기 바꾸기) · /yolo on · /yolo off' };
+      return { type: 'yolo', value: rest === 'on' };
     }
     case 'continue': {
       const c = /^(project|profile)\s+([\s\S]+)$/.exec(rest);

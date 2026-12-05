@@ -53,6 +53,11 @@ export function changePermissionMode(db: Db, id: string, mode: string, actor: st
  */
 export const SESSION_YOLO_ACTORS: readonly string[] = ['user:cli', 'user:web'];
 
+/** 대화 yolo를 켜고 끌 수 있는 이름표가 아니면 거절한다(iris chat이 대화를 만들기 전 --yolo · 초안의 /yolo에도 쓴다). */
+export function assertSessionYoloActor(actor: string): void {
+  if (!SESSION_YOLO_ACTORS.includes(actor)) throw new IrisError('forbidden', '대화의 yolo는 사용자가 터미널(iris chat --yolo · /yolo)이나 웹 화면에서 직접 켜고 끕니다. 에이전트 · 메신저 · 우편함으로는 바꿀 수 없습니다.', 403);
+}
+
 export interface YoloChange {
   /** now: 바로 바뀜 · requested: 다음 턴부터 · withdrawn: 걸어 둔 것을 거둠 · unchanged: 이미 그 값 */
   applied: SettingApplied | 'unchanged';
@@ -69,7 +74,7 @@ export const YOLO_FROM_PLAN_NOTE = '이 대화는 계획(읽기만) 방식입니
  * 실제로 바뀌면 저장된 시스템 글을 비워 다음 요청이 "지금 승인 방식" 줄을 새로 만든다. 바뀔 때마다 기록 한 줄 · 사건(session.settings).
  */
 export function setSessionYolo(db: Db, id: string, on: boolean, actor: string): YoloChange {
-  if (!SESSION_YOLO_ACTORS.includes(actor)) throw new IrisError('forbidden', '대화의 yolo는 사용자가 터미널(iris chat --yolo · /yolo)이나 웹 화면에서 직접 켜고 끕니다. 에이전트 · 메신저 · 우편함으로는 바꿀 수 없습니다.', 403);
+  assertSessionYoloActor(actor);
   return db.tx(() => {
     const s = getSession(db, id);
     if (s.kind !== 'chat') throw blockedError({ code: 'not_chat', message: '사용자 대화에서만 yolo를 켜고 끌 수 있습니다.' });
@@ -207,7 +212,7 @@ export function changeSessionSettings(db: Db, id: string, patch: SettingsPatch, 
   if (patch.permission_mode !== undefined && !(PERMISSION_MODES as readonly string[]).includes(patch.permission_mode)) throw new IrisError('bad_value', `승인 방식은 ${PERMISSION_MODES.join(' | ')} 중 하나여야 합니다.`);
   const model = modelPatch(patch.model);
   if (patch.yolo !== undefined && typeof patch.yolo !== 'boolean') throw new IrisError('bad_value', 'yolo는 true | false여야 합니다.');
-  if (patch.yolo !== undefined && !SESSION_YOLO_ACTORS.includes(actor)) throw new IrisError('forbidden', '대화의 yolo는 사용자가 터미널(iris chat --yolo · /yolo)이나 웹 화면에서 직접 켜고 끕니다. 에이전트 · 메신저 · 우편함으로는 바꿀 수 없습니다.', 403);
+  if (patch.yolo !== undefined) assertSessionYoloActor(actor);
   return db.tx(() => {
     const s = getSession(db, id);
     const changes: SettingChange[] = [];

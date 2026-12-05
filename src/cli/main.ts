@@ -20,7 +20,7 @@ import { Engine } from '../engine/engine.ts';
 import { createApp, isLoopback, fileToken } from '../server/server.ts';
 import { diffText, diffStat, revParse } from '../engine/git.ts';
 import { loadRules, rulesSummary, readFromBase, COMMON_LIMIT } from '../engine/rules.ts';
-import { chatCmd } from './chat.ts';
+import { CHAT_YOLO_HEAD, chatCmd } from './chat.ts';
 import { listSessions, sessionDetail, cancelTurns, deleteSession } from '../core/sessions.ts';
 import { exportTranscript, transcriptEntries } from '../core/transcript-export.ts';
 import { applyNextMode } from '../core/turn-boundary.ts';
@@ -225,8 +225,10 @@ ${bold('시작하기')}
   iris doctor --live [--prompt]     계정마다 큐 작업자가 받는 환경 그대로 CLI 로그인 확인(모델 호출 없음). --prompt: 확인 명령이 없는 CLI(agy)에 짧은 요청 1건(사용량 듦)
 
 ${bold('대화')} (하네스 본체로 직접 일하기)
-  iris chat [--project <p>] [--profile <p>] [--mode plan|ask|edit|auto] ["한 번만 보낼 메시지"]
-  iris chat --resume <세션 id>
+  iris chat [--project <p>] [--profile <p>] [--mode plan|ask|edit|auto] [--yolo] ["한 번만 보낼 메시지"]
+  iris chat --resume <세션 id> [--yolo]
+    --yolo · 대화 중 /yolo [on|off]: 이 대화에서 도구 승인 물음을 건너뜀(외부 동작 · 보호 경로는 그대로 묻고, 데이터 홈 · 키체인은 막힘). 사용자만(--as agent · 에이전트 CLI 안에서는 거절)
+    iris yolo는 큐의 확인함, 대화의 yolo는 iris chat --yolo · /yolo — 따로 켠다
   iris chat --image <이미지 파일>... "이 화면에서 뭐가 잘못됐어?"     이미지를 붙여 보내기(대화 중에는 /image <파일>)
   iris chat --file <파일>... "이 녹음 내용 정리해 줘"               오디오 · 영상 · 문서 붙이기(대화 중에는 /file <파일>). 모델에는 파일 위치가 전달된다
   iris session list [--all] | show <id> | stop <id> | rm <id>
@@ -371,6 +373,7 @@ ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
   iris yolo on [--min N] | off | status   yolo 모드: 켜 두는 동안 작업에 묶인 사용자 몫 요청(예정 작업의 결정 · 검토자가 세운 정할 일 · 보호 경로 승인 · 설정으로 사용자 몫에 둔 큐 종류)을
     에이전트 · 감독이 사용자 말 없이 처리한다(기록에는 "(yolo)" — 사용자 결정으로 싣지 않는다). 밖으로 나가는 것 · 직접 로그인 · 대화에서 나온 요청은 그대로 묻는다.
     --min N: N분 뒤 스스로 꺼짐(주지 않으면 끌 때까지, 다시 켜면 시간을 새로 정함). 켜고 끄는 것은 사용자만(--as agent · 에이전트 CLI 안에서는 거절). 켜져 있으면 status · doctor · inbox 맨 위에 한 줄.
+    iris yolo는 큐의 확인함, 대화의 yolo는 iris chat --yolo · /yolo — 따로 켠다
 
 ${bold('그 밖')}
   iris lesson list [--all] | show <id> | approve <id> | retire <id> | restore <id> | rm <id>
@@ -1061,7 +1064,7 @@ function sessionCmd(db: Db, a: Args): void {
   if (!sub || sub === 'list') {
     const rows = listSessions(db, { kind: a.flags.all ? undefined : 'chat', limit: num(a, 'limit') });
     return out(a, rows, () => {
-      table(['ID', '종류', '상태', '프로필', '프로젝트', '제목', '토큰(입력/출력)', '갱신'], rows.map((s) => [s.id, SK[s.kind] ?? s.kind, s.status === 'idle' ? SS.idle! : c(s.status === 'error' ? '31' : '33', SS[s.status] ?? s.status), s.profile_name, s.project_name ?? '-', clip(s.title, 40), `${s.input_tokens}/${s.output_tokens}`, fmtTime(s.updated_at).slice(5, 16)]));
+      table(['ID', '종류', '상태', '프로필', '프로젝트', '제목', '토큰(입력/출력)', '갱신'], rows.map((s) => [s.id, SK[s.kind] ?? s.kind, `${s.status === 'idle' ? SS.idle! : c(s.status === 'error' ? '31' : '33', SS[s.status] ?? s.status)}${s.yolo ? ` ${c('41;97', 'YOLO')}` : ''}`, s.profile_name, s.project_name ?? '-', clip(s.title, 40), `${s.input_tokens}/${s.output_tokens}`, fmtTime(s.updated_at).slice(5, 16)]));
       if (!a.flags.all) console.log(dim('작업·리뷰·하위 세션까지 보려면 --all   이어 가기: iris chat --resume <id>'));
     });
   }
@@ -1071,6 +1074,9 @@ function sessionCmd(db: Db, a: Args): void {
     return out(a, d, () => {
       console.log(`${bold(d.title)}  ${dim(d.id)}  ${SS[d.status] ?? d.status}${d.status_reason ? dim(` (${d.status_reason})`) : ''}`);
       console.log(dim(`${d.profile?.name} · ${d.model || '기본 모델'} · 승인 ${d.permission_mode}${d.state?.next_mode ? ` (다음 턴부터 ${d.state.next_mode.mode})` : ''} · ${d.cwd} · 토큰 ${d.input_tokens}/${d.output_tokens}`));
+      // 대화 yolo: 큐 yolo의 머리 표시와 같은 모양으로 한 줄(다음 턴부터 걸어 둔 것도).
+      if (d.yolo) console.log(c('41;97', CHAT_YOLO_HEAD));
+      if (d.state?.next_yolo) console.log(dim(`다음 턴부터 대화 YOLO ${d.state.next_yolo.on ? '켜짐' : '꺼짐'}`));
       for (const m of d.messages) {
         // 설정 기록은 사람의 말이 아니다 — 흐린 한 줄로.
         if (m.kind === 'setting') {
@@ -1461,7 +1467,7 @@ export async function main(argv: string[]): Promise<void> {
       else if (cmd === 'todo' || cmd === 'todos') todoCmd(db, cli(a));
       else if (cmd === 'connect') await connectCmd(db, cli(a));
       else if (cmd === 'calendar' || cmd === 'calendars') await calendarCmd(db, cli(a));
-      else if (cmd === 'chat') await chatCmd(db, { profile: str(a, 'profile'), project: str(a, 'project'), resume: str(a, 'resume'), mode: str(a, 'mode'), message: a._.slice(1).join(' ') || undefined, images: [...(list(a, 'image') ?? []), ...(list(a, 'file') ?? [])] });
+      else if (cmd === 'chat') await chatCmd(db, { profile: str(a, 'profile'), project: str(a, 'project'), resume: str(a, 'resume'), mode: str(a, 'mode'), yolo: Boolean(a.flags.yolo), yoloActor: () => noteActor(a), message: a._.slice(1).join(' ') || undefined, images: [...(list(a, 'image') ?? []), ...(list(a, 'file') ?? [])] });
       else if (cmd === 'mcp') await mcpCmd(db, cli(a));
       else if (cmd === 'service') serviceCmd(db, cli(a));
       else if (cmd === 'session' || cmd === 'sessions') sessionCmd(db, a);
