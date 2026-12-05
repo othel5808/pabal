@@ -429,7 +429,18 @@ async function chooseCalendar(ctx: WriteCtx, ref: string, title: string): Promis
   if (!writable.length) throw new IrisError('no_calendar', '쓸 수 있는 캘린더가 없습니다(읽기 전용이거나 계정이 꺼졌거나 로그인이 필요합니다). 사용자에게 알리세요.');
   if (ctx.unattended) throw new IrisError('no_calendar', `어느 캘린더에 넣을지 정하지 않았고 기본 캘린더 설정도 없습니다. 지켜보는 사용자가 없는 실행이라 물을 수 없어 만들지 않았습니다. calendar를 정해 다시 하거나 보고에 적으세요(사용자가 기본 캘린더를 정하려면: iris calendar default <캘린더>). 쓸 수 있는 캘린더: ${names.join(', ')}`);
   if (!ctx.askUser) throw new IrisError('no_calendar', `어느 캘린더에 넣을지 정하지 않았고 기본 캘린더 설정도 없습니다. 사용자에게 어느 캘린더인지 물어 calendar에 적어 다시 호출하세요. 쓸 수 있는 캘린더: ${names.join(', ')}`);
-  const answer = (await ctx.askUser(`일정 "${title || '(제목 없음)'}"을 넣을 캘린더를 골라 주세요 — 아래 선택지나 직접 답하기\n\n앞서 한 일: 에이전트가 일정을 만들려는데 캘린더를 정하지 않았고, 기본 캘린더 설정도 없습니다.\n고르면: 그 캘린더에 일정을 만듭니다(쓰기 승인이 필요한 계정이면 승인을 따로 묻습니다). 기본 캘린더를 정해 두면 다음부터 묻지 않습니다: iris calendar default <캘린더>`, names.slice(0, 4))).trim();
+  // 본문의 "고르면" 줄은 확인함에 실제로 생기는 선택지(앞의 캘린더 넷 + 직접 답하기 — src/agent/loop.ts의 askUser)와 같게 만든다.
+  const shown = names.slice(0, 4);
+  const choices: InboxOption[] = [
+    ...shown.map((label, i) => ({ id: `opt${i + 1}`, label, effect: '이 캘린더에 일정을 만듭니다(쓰기 승인이 필요한 계정이면 승인을 따로 묻습니다).' })),
+    { id: 'answer', label: '직접 답하기', effect: '메모에 적은 캘린더("계정 / 캘린더" 또는 ID)에 만듭니다. 그런 캘린더가 없거나 이름이 겹치면 만들지 않고 에이전트에게 알립니다.' },
+  ];
+  const question = askBody({
+    ask: `일정 "${title || '(제목 없음)'}"을 넣을 캘린더를 골라 주세요`,
+    before: '에이전트가 일정을 만들려는데 캘린더를 정하지 않았고, 기본 캘린더 설정도 없습니다.',
+    detail: [names.length > shown.length ? `선택지에 없는 캘린더(직접 답하기로 적습니다): ${names.slice(4).join(', ')}` : '', '기본 캘린더를 정해 두면 다음부터 묻지 않습니다: iris calendar default <캘린더>'].filter(Boolean).join('\n'),
+  }, choices);
+  const answer = (await ctx.askUser(question, shown)).trim();
   const picked = answer.split(' — ')[0]!.trim();
   const hit = writable.find((c) => `${c.connection_name} / ${c.name}` === picked) ?? writable.find((c) => `${c.connection_name} / ${c.name}` === answer);
   if (hit) return hit;

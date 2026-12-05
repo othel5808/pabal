@@ -411,6 +411,10 @@ test('캘린더를 고르지 않으면 기본 캘린더 설정을 쓰고, 그것
     assert.match(out, /만들었습니다/);
     assert.match(questions[0]!.split('\n')[0]!, /^일정 "물어서 넣음"을 넣을 캘린더를 골라 주세요/, '첫 줄이 용건(무엇을 골라 달라는지)');
     assert.ok(asked[0]!.includes('회사 / 업무') && asked[0]!.includes('개인 / 내 캘린더'));
+    // 본문 안에 실제 확인함 선택지(캘린더들 + 직접 답하기)마다 고르면 어떻게 되는지가 있다
+    const body = questions[0]!;
+    for (const label of [...asked[0]!, '직접 답하기']) assert.match(body, new RegExp(`^- ${label.replace(/[/]/g, '\\/')}: \\S`, 'm'), `고르면 줄: ${label}`);
+    assert.match(body, /^- 직접 답하기: .*메모/m, '직접 답하기의 효과(메모에 적은 캘린더)');
     assert.equal(asked[0]!.includes('개인 / 공유받음'), false, '읽기 전용은 고를 거리에 없다');
     assert.ok(serverTitles(sb, '/b/work/').includes('물어서 넣음'));
     // 물을 통로가 없는 지켜보는 실행(바깥 CLI)도 정해 달라고 돌려준다
