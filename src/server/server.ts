@@ -159,23 +159,9 @@ export function isLoopback(host: string): boolean {
 export interface RouteInfo {
   method: string;
   path: string;
-  /** table: route(…) 표에 등록된 것, direct: 요청 처리기가 표보다 앞에서 직접 가르는 것(로그인 · SSE · 올리기 · 작업 폴더 파일). */
+  /** table: route(…) 표에 등록된 것, direct: direct(…)로 등록돼 표보다 앞에서 처리되는 것(로그인 · SSE · 올리기 · 작업 폴더 파일). */
   kind: 'table' | 'direct';
 }
-
-/**
- * 요청 처리기가 route(…) 표를 보기 전에 직접 가르는 경로(아래 createServer 안). 동작은 그쪽 코드가 정본이고, 이 목록은 명세 시험이 읽는 사본이다.
- * `:path`는 빗금을 품을 수 있는 나머지 경로다.
- */
-export const DIRECT_ROUTES: readonly RouteInfo[] = [
-  { method: 'POST', path: '/api/login', kind: 'direct' },
-  { method: 'GET', path: '/api/stream', kind: 'direct' },
-  { method: 'GET', path: '/api/sessions/:id/stream', kind: 'direct' },
-  { method: 'GET', path: '/api/board/stream', kind: 'direct' },
-  { method: 'POST', path: '/api/sessions/:id/uploads', kind: 'direct' },
-  { method: 'GET', path: '/api/sessions/:id/files/:path', kind: 'direct' },
-  { method: 'HEAD', path: '/api/sessions/:id/files/:path', kind: 'direct' },
-];
 
 export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; listen: () => Promise<{ host: string; port: number }>; close: () => Promise<void>; routes: () => RouteInfo[] } {
   const host = opts.host ?? '127.0.0.1';
@@ -191,6 +177,37 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     routePaths.push({ method, path, kind: 'table' });
     routes.push([method, new RegExp(`^${path.replace(/:[a-z]+/g, '([^/]+)')}$`), h]);
   };
+
+  /**
+   * 표(routes)보다 앞에서, 응답을 직접 쓰는 경로(로그인 · SSE · 올리기 · 작업 폴더 파일). 요청 처리기는 이 목록을 그대로 돌며 가른다 —
+   * 명세 시험이 읽는 routes()도 이 목록에서 나오므로 따로 적은 사본이 없다. `:path`(맨 끝)는 빗금을 품을 수 있는 나머지 경로다.
+   * auth: false는 토큰 검사보다 앞(로그인). anyMethod는 방법을 보지 않고 받는다(지금 /api/stream이 그렇다 — 명세에는 GET으로 적는다).
+   */
+  type DirectHandler = (c: { req: IncomingMessage; res: ServerResponse; url: URL; params: string[] }) => unknown;
+  const directRoutes: { method: string; path: string; re: RegExp; auth: boolean; anyMethod: boolean; h: DirectHandler }[] = [];
+  const direct = (method: string, path: string, h: DirectHandler, o: { auth?: boolean; anyMethod?: boolean } = {}) =>
+    directRoutes.push({ method, path, re: new RegExp(`^${path.replace(/:path$/, '(.+)').replace(/:[a-z]+/g, '([^/]+)')}$`), auth: o.auth ?? true, anyMethod: o.anyMethod ?? false, h });
+  const findDirect = (auth: boolean, method: string | undefined, path: string) => {
+    for (const d of directRoutes) {
+      if (d.auth !== auth || (!d.anyMethod && d.method !== method)) continue;
+      const m = d.re.exec(path);
+      if (m) return { d, params: m.slice(1) };
+    }
+    return null;
+  };
+  direct('POST', '/api/login', async ({ req, res }) => {
+    const body = await readBody(req);
+    if (!token || body.token !== token) return send(res, 401, { error: { code: 'unauthorized', message: '토큰이 맞지 않습니다.' } });
+    res.setHeader('set-cookie', `iris_token=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`);
+    return send(res, 200, { ok: true });
+  }, { auth: false });
+  direct('GET', '/api/stream', ({ req, res, url }) => stream(req, res, url), { anyMethod: true });
+  direct('GET', '/api/sessions/:id/stream', ({ req, res, params }) => sessionStream(req, res, decodeURIComponent(params[0]!)));
+  direct('GET', '/api/board/stream', ({ req, res, url }) => boardStream(req, res, url));
+  direct('POST', '/api/sessions/:id/uploads', async ({ req, res, url, params }) => send(res, 200, await upload(req, decodeURIComponent(params[0]!), url)));
+  const fileRoute: DirectHandler = ({ req, res, params }) => workspaceFile(req, res, decodeURIComponent(params[0]!), params[1]!);
+  direct('GET', '/api/sessions/:id/files/:path', fileRoute);
+  direct('HEAD', '/api/sessions/:id/files/:path', fileRoute);
 
   /** 메뉴에 보일 열린 할 일 수와 그중 기한이 지난 수. */
   const todoCounts = () => td.todoCounts(db);
@@ -655,22 +672,12 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
       if (!hostAllowed(req)) return send(res, 403, { error: { code: 'bad_host', message: '허용되지 않은 Host 입니다.' } });
       if (path.startsWith('/api/')) {
         if (!sameSite(req)) return send(res, 403, { error: { code: 'cross_site', message: '다른 사이트에서 온 요청은 받지 않습니다.' } });
-        if (path === '/api/login' && req.method === 'POST') {
-          const body = await readBody(req);
-          if (!token || body.token !== token) return send(res, 401, { error: { code: 'unauthorized', message: '토큰이 맞지 않습니다.' } });
-          res.setHeader('set-cookie', `iris_token=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`);
-          return send(res, 200, { ok: true });
-        }
+        const open = findDirect(false, req.method, path);
+        if (open) return void (await open.d.h({ req, res, url, params: open.params }));
         if (!authorized(req)) return send(res, 401, { error: { code: 'unauthorized', message: '접근 토큰이 필요합니다.' } });
         if (originRequired(req, path) && !req.headers.origin) return send(res, 403, { error: { code: 'origin_required', message: '대화를 만들거나 설정을 바꾸는 요청은 웹 화면에서만 받습니다(Origin 없음). 터미널에서는 iris chat의 /mode · /model · /project · /profile · /continue를 쓰세요.' } });
-        if (path === '/api/stream') return stream(req, res, url);
-        const live = /^\/api\/sessions\/([^/]+)\/stream$/.exec(path);
-        if (live && req.method === 'GET') return sessionStream(req, res, decodeURIComponent(live[1]!));
-        if (path === '/api/board/stream' && req.method === 'GET') return boardStream(req, res, url);
-        const up = /^\/api\/sessions\/([^/]+)\/uploads$/.exec(path);
-        if (up && req.method === 'POST') return send(res, 200, await upload(req, decodeURIComponent(up[1]!), url));
-        const wf = /^\/api\/sessions\/([^/]+)\/files\/(.+)$/.exec(path);
-        if (wf && (req.method === 'GET' || req.method === 'HEAD')) return workspaceFile(req, res, decodeURIComponent(wf[1]!), wf[2]!);
+        const hit = findDirect(true, req.method, path);
+        if (hit) return void (await hit.d.h({ req, res, url, params: hit.params }));
         if (req.method !== 'GET' && req.method !== 'DELETE' && !(req.headers['content-type'] ?? '').includes('application/json'))
           return send(res, 415, { error: { code: 'bad_content_type', message: 'application/json 으로 보내세요.' } });
         for (const [method, re, h] of routes) {
@@ -830,7 +837,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
 
   return {
     server,
-    routes: () => [...DIRECT_ROUTES.map((r) => ({ ...r })), ...routePaths.map((r) => ({ ...r }))],
+    routes: () => [...directRoutes.map(({ method, path }) => ({ method, path, kind: 'direct' as const })), ...routePaths.map((r) => ({ ...r }))],
     listen: () => new Promise((res, rej) => {
       server.once('error', rej);
       server.listen(opts.port ?? 4747, host, () => {

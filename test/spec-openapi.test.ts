@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { world } from './helpers.ts';
-import { createApp, DIRECT_ROUTES } from '../src/server/server.ts';
+import { createApp } from '../src/server/server.ts';
 import { createSession } from '../src/core/sessions.ts';
 import { addAccount, addProfile } from '../src/core/config.ts';
 
@@ -132,7 +132,7 @@ test('명세: 접속 주소 · 메일 주소 · 토큰처럼 보이는 값을 �
   assert.deepEqual([...text.matchAll(/\b[0-9a-f]{32,}\b|\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{40,}\b|\b(?:sk-|ghp_|xox[bp]-|ya29\.)[A-Za-z0-9_-]+/g)].map((m) => m[0]), [], '토큰처럼 보이는 값');
 });
 
-test('명세: 표 밖에서 직접 가르는 경로(DIRECT_ROUTES)는 실제로 처리된다 — "없는 경로" 404가 아니다', async () => {
+test('명세: 표 밖에서 직접 가르는 경로(routes()의 kind: direct)는 실제로 처리된다 — "없는 경로" 404가 아니다', async () => {
   const w = world();
   const app = createApp(w.db, { port: 0, webDir: join(w.db.home, 'no-web') });
   try {
@@ -143,7 +143,9 @@ test('명세: 표 밖에서 직접 가르는 경로(DIRECT_ROUTES)는 실제로 
     const s = createSession(w.db, { profile: prof.id, project: w.project.id }, 'user:test');
     writeFileSync(join(s.cwd, 'spec-probe.txt'), 'x\n');
     const sample = (p: string) => p.replace(':id', s.id).replace(':path', 'spec-probe.txt');
-    for (const r of DIRECT_ROUTES) {
+    const directs = app.routes().filter((r) => r.kind === 'direct');
+    assert.ok(directs.length > 0, '직접 가르는 경로가 routes()에 없습니다');
+    for (const r of directs) {
       const ac = new AbortController();
       const res = await fetch(base + sample(r.path), {
         method: r.method, signal: ac.signal,
@@ -165,6 +167,70 @@ test('명세: 표 밖에서 직접 가르는 경로(DIRECT_ROUTES)는 실제로 
     await app.close();
     w.cleanup();
   }
+});
+
+test('명세: 요청 처리기는 /api 경로를 손으로 가르지 않는다 — 모든 /api 경로는 route(…) · direct(…) 등록부를 거친다', () => {
+  // 직접 가르는 경로가 따로 적힌 사본이면 새 분기를 더해도 어긋남 시험이 모른다. 처리기 몸통에 경로 글자 비교가 다시 생기면 떨어진다.
+  const src = readFileSync(join(import.meta.dirname, '..', 'src', 'server', 'server.ts'), 'utf8');
+  const start = src.indexOf('const server = createServer(');
+  assert.ok(start > 0, 'createServer 호출을 찾지 못했습니다');
+  const end = src.indexOf('\n  });', start);
+  const body = src.slice(start, end);
+  const hand = body.split('\n').filter((l) => /path\s*===\s*['"`]\/api\/|\/\^\\\/api\\\/[^/]*\/\.exec\(path\)/.test(l));
+  assert.deepEqual(hand, [], '처리기 안에서 /api 경로를 손으로 가르는 줄');
+});
+
+/** 시험용 작은 JSON Schema 검사기: type · const · enum · properties · required · items · allOf · oneOf · anyOf · not · $ref. 맞으면 true. */
+function matches(spec: any, schema: any, v: any): boolean {
+  if (schema === true || schema === undefined) return true;
+  if (schema === false) return false;
+  if (schema.$ref) return matches(spec, schema.$ref.slice(2).split('/').reduce((o: any, p: string) => o?.[p], spec), v);
+  const typeOf = (x: any) => (x === null ? 'null' : Array.isArray(x) ? 'array' : Number.isInteger(x) ? 'integer' : typeof x);
+  if (schema.type) {
+    const types: string[] = Array.isArray(schema.type) ? schema.type : [schema.type];
+    const t = typeOf(v);
+    if (!types.includes(t) && !(t === 'integer' && types.includes('number'))) return false;
+  }
+  if ('const' in schema && JSON.stringify(schema.const) !== JSON.stringify(v)) return false;
+  if (schema.enum && !schema.enum.some((e: any) => JSON.stringify(e) === JSON.stringify(v))) return false;
+  if (v && typeof v === 'object' && !Array.isArray(v)) {
+    for (const k of schema.required ?? []) if (!(k in v)) return false;
+    for (const [k, s] of Object.entries<any>(schema.properties ?? {})) if (k in v && !matches(spec, s, v[k])) return false;
+  }
+  if (Array.isArray(v) && schema.items) for (const x of v) if (!matches(spec, schema.items, x)) return false;
+  for (const s of schema.allOf ?? []) if (!matches(spec, s, v)) return false;
+  if (schema.anyOf && !schema.anyOf.some((s: any) => matches(spec, s, v))) return false;
+  if (schema.oneOf && schema.oneOf.filter((s: any) => matches(spec, s, v)).length !== 1) return false;
+  if (schema.not && matches(spec, schema.not, v)) return false;
+  return true;
+}
+
+test('명세: JSON 응답 · 요청의 보기(example)는 제 스키마에 맞는다(oneOf는 꼭 하나만)', () => {
+  const spec = loadSpec();
+  const problems: string[] = [];
+  for (const { key, op } of specOps(spec)) {
+    const media = [
+      ...Object.entries<any>(op.responses ?? {}).map(([code, r]) => [`응답 ${code}`, r?.content?.['application/json']] as const),
+      ['요청', op.requestBody?.content?.['application/json']] as const,
+    ];
+    for (const [where, m] of media) if (m?.schema && m.example !== undefined && !matches(spec, m.schema, m.example)) problems.push(`${key} ${where}`);
+  }
+  assert.deepEqual(problems, []);
+});
+
+test('명세: 겹치기 쉬운 oneOf — 실제 응답 꼴 하나가 대안 하나에만 맞는다', () => {
+  const spec = loadSpec();
+  const json = (p: string) => spec.paths[p].get.responses['200'].content['application/json'].schema;
+  const log = json('/api/runs/{id}/log');
+  const tail = { text: 'x', size: 1, truncated: false };
+  assert.ok(matches(spec, log, tail), '원본(raw) 로그 응답');
+  assert.ok(matches(spec, log, { ...tail, activity: null, activity_at: null, steps: 0, status: 'done' }), '읽을 글 로그 응답');
+  const pane = spec.components.schemas.BoardPane;
+  assert.ok(matches(spec, pane, { id: 's_1', missing: true }), '지워진 대화 창');
+  assert.ok(matches(spec, pane, { id: 's_1', title: null, kind: 'chat', status: 'idle' }), '대화 창');
+  const ev = spec.paths['/api/stream'].get.responses['200'].content['text/event-stream'].schema['x-iris-data'];
+  assert.ok(matches(spec, ev, { type: 'run.progress' }), '진행 신호');
+  assert.ok(matches(spec, ev, { id: 1, ts: 1, type: 'task.status', actor: 'engine', message: 'm', data: {} }), '사건');
 });
 
 /** 스키마의 칸 이름(속성 · 필수)을 $ref · allOf를 풀어 모은다. oneOf는 보지 않는다(null을 돌려준다). */

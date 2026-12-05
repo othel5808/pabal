@@ -225,7 +225,12 @@
                         },
                         "required": [
                           "type"
-                        ]
+                        ],
+                        "not": {
+                          "required": [
+                            "id"
+                          ]
+                        }
                       }
                     ]
                   }
@@ -3169,12 +3174,31 @@
                               "type": "string",
                               "description": "실행 상태"
                             }
+                          },
+                          "required": [
+                            "activity",
+                            "activity_at",
+                            "steps",
+                            "status"
+                          ]
+                        }
+                      ],
+                      "description": "기본(읽을 글): 실행 상태 칸이 함께 온다"
+                    },
+                    {
+                      "description": "`raw`를 준 때(원본 끝부분): 실행 상태 칸이 없다",
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/TailText"
+                        },
+                        {
+                          "not": {
+                            "required": [
+                              "status"
+                            ]
                           }
                         }
                       ]
-                    },
-                    {
-                      "$ref": "#/components/schemas/TailText"
                     }
                   ]
                 },
@@ -8365,7 +8389,8 @@
               "user",
               "agent",
               "relay",
-              "other"
+              "other",
+              null
             ],
             "description": "처리한 쪽(대기 중이면 null)"
           },
@@ -9447,7 +9472,12 @@
             },
             "required": [
               "id"
-            ]
+            ],
+            "not": {
+              "required": [
+                "missing"
+              ]
+            }
           }
         ]
       }
