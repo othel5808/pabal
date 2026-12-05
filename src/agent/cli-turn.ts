@@ -136,8 +136,10 @@ export function yoloRunnerNote(db: Db, session: Row): string {
   const runner = String(profile?.runner ?? '');
   if (runner === 'claude') return 'Claude 실행기에서는 git push · PR 만들기 같은 명령이 yolo여도 묻지 않고 막힌다(실행기에 넘기는 금지 목록).';
   if (runner !== 'codex') return '';
-  if (cliPermission(db, session).codexSandbox === 'read-only') return 'Codex 실행기는 승인을 Iris에 물어 오는 통로가 없어 yolo여도 지금 승인 방식의 읽기 전용 샌드박스 그대로다 — 파일 쓰기 · 명령 실행이 되지 않는다. 쓰게 하려면 승인 방식을 수정 자동 · 자동으로 바꾼다.';
-  return 'Codex 실행기는 승인을 Iris에 물어 오는 통로가 없어 yolo가 바꾸는 것이 없다 — 작업 폴더 밖 쓰기와 네트워크는 Codex 샌드박스가 막고, 작업 폴더 안 보호 경로(.env 등)는 묻지 않고 샌드박스 규칙대로 된다.';
+  // Codex는 Iris 승인 다리(cli-approve.ts)를 거치지 않는다 — 샌드박스가 허용하는 것은 decide 없이 실행된다.
+  const judge = '또 Iris의 판정을 거치지 않아 데이터 홈 읽기 · 키체인 접근에 Iris의 거부 판정이 걸리지 않고 Codex 샌드박스 규칙에만 맡겨진다(yolo와 상관없이 같다).';
+  if (cliPermission(db, session).codexSandbox === 'read-only') return `Codex 실행기는 승인을 Iris에 물어 오는 통로가 없어 yolo여도 지금 승인 방식의 읽기 전용 샌드박스 그대로다 — 명령은 돌지만 파일 쓰기와 네트워크는 막힌다. 쓰게 하려면 승인 방식을 수정 자동 · 자동으로 바꾼다.\n${judge}`;
+  return `Codex 실행기는 승인을 Iris에 물어 오는 통로가 없어 yolo가 바꾸는 것이 없다 — 작업 폴더 밖 쓰기와 네트워크는 Codex 샌드박스가 막고, 작업 폴더 안 보호 경로(.env 등)는 묻지 않고 샌드박스 규칙대로 된다.\n${judge}`;
 }
 
 /** @internal 시험에서 인자를 직접 보려고 내보낸다. */

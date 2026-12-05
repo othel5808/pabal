@@ -144,12 +144,22 @@ test('다른 점 알림(yoloRunnerNote): native는 빈 값, Codex는 샌드박�
       assert.match(n, /Codex/);
       assert.match(n, /읽기 전용/);
       assert.match(n, /수정 자동|자동/);
+      // 읽기 전용 샌드박스에서도 명령은 돈다(쓰기 · 네트워크만 막힌다) — "명령 실행이 되지 않는다"고 알리면 틀린 안내다.
+      assert.doesNotMatch(n, /명령 실행이 되지 않/);
+      assert.match(n, /쓰기/);
     }
     for (const mode of ['edit', 'auto']) {
       const n = yoloRunnerNote(h.db, h.chat('codex', mode, true));
       assert.match(n, /작업 폴더 밖 쓰기/);
       assert.match(n, /보호 경로/);
       assert.doesNotMatch(n, /읽기 전용/);
+    }
+    // Codex는 Iris 승인 다리를 거치지 않는다 — 데이터 홈 · 키체인에 Iris의 거부 판정이 걸리지 않는다는 것도 알린다(승인 방식 무관).
+    for (const mode of MODES) {
+      const n = yoloRunnerNote(h.db, h.chat('codex', mode, true));
+      assert.match(n, /데이터 홈/, `codex ${mode}`);
+      assert.match(n, /키체인/, `codex ${mode}`);
+      assert.match(n, /Iris의 거부 판정/, `codex ${mode}`);
     }
     for (const mode of MODES) {
       const n = yoloRunnerNote(h.db, h.chat('claude', mode, true));
