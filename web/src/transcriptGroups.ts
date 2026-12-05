@@ -132,10 +132,11 @@ function closeBuffer(buf: ActivityEntry[], sessionStatus: string | undefined, at
 
 /**
  * 화면에 보이는 사용자 쪽 메시지(role user)를 누가 보낸 것으로 볼까. text는 하네스가 붙인 것을 뗀 글이다.
- * Chat.tsx의 말풍선이 갈리는 차례와 같다: 글 없는 이미지(에이전트가 도구로 연 것) → 요약 → 넘어온 요청 → 하네스 알림 → 사람의 말.
+ * Chat.tsx의 말풍선은 이 판정을 그대로 쓴다: 에이전트가 도구로 연 이미지 → 요약 → 넘어온 요청 → 하네스 알림 → 사람의 말.
+ * 에이전트가 도구로 연 이미지(화면 갈무리 · view_image)는 도구 결과와 같은 메시지에 실린다. 도구 결과 없이 글이 빈 것은 사용자가 파일만 보낸 요청이다.
  */
 function userSender(m: Row, text: string): ItemSender {
-  if (!text) return 'agent';
+  if (!text) return blocksOf(m).some((b) => b.type === 'tool_result') ? 'agent' : 'user';
   if (m.kind === 'summary') return 'note';
   if (RELAY_HEADS.some(([re]) => re.test(text))) return 'relay';
   if (m.meta?.split_nudge || text.startsWith('[하네스]')) return 'note';

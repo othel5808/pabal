@@ -291,3 +291,27 @@ test('shortFileName: 긴 파일 이름은 가운데를 줄이고 확장자를 �
   assert.ok(s.startsWith('아주-긴-이름-') && s.endsWith('끝.pdf') && s.includes('…'), s);
   assert.equal(shortFileName('a'.repeat(100), 40).length, 40);
 });
+
+test('주고받음: 글 없이 이미지 · 문서만 보낸 사용자 요청도 새 사용자 덩어리다 · 에이전트가 도구로 연 이미지(도구 결과와 함께 온다)는 답에 낀다', () => {
+  const img = { type: 'image', path: '/u/a.png', media_type: 'image/png', name: 'a.png' };
+  const doc = { file: 'r.pdf', name: 'r.pdf', kind: 'document', media_type: 'application/pdf', bytes: 10 };
+  // 사용자가 글 없이 이미지만 보냄(글 블록은 비어 있다).
+  assert.deepEqual(shape([msg('user', [text('첫 요청')]), msg('assistant', [text('답')]), msg('user', [text(''), img]), msg('assistant', [text('봤다')])]), [
+    ['user:message', 'agent:text'],
+    ['user:message', 'agent:text'],
+  ]);
+  // 사용자가 글 없이 문서만 보냄(글에는 하네스가 붙인 첨부 설명만 있다).
+  const note = '\n\n<첨부 파일>\n사용자가 이 요청에 붙인 파일이다.\n- r.pdf (문서, 10 B; 도구로 연다): /u/r.pdf\n</첨부 파일>';
+  const filesOnly = [msg('user', [text('첫 요청')]), msg('assistant', [text('답')]), msg('user', [text(note)], { meta: { files: [doc] } }), msg('assistant', [text('읽었다')])];
+  assert.deepEqual(shape(filesOnly), [
+    ['user:message', 'agent:text'],
+    ['user:message', 'agent:text'],
+  ]);
+  const item = build(filesOnly)[2]!;
+  assert.ok(item.kind === 'message' && item.sender === 'user');
+  // 에이전트가 도구로 연 이미지: 도구 결과와 같은 메시지에 실린다 — 새 덩어리를 열지 않는다.
+  const opened = [msg('user', [text('화면 봐 줘')]), msg('assistant', [use('v', 'view_image', { path: 'a.png' })]), msg('user', [res('v'), img]), msg('assistant', [text('봤다')])];
+  assert.deepEqual(shape(opened), [['user:message', 'agent:tool+message+text']]);
+  const o = build(opened)[2]!;
+  assert.ok(o.kind === 'message' && o.sender === 'agent');
+});

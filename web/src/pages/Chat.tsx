@@ -40,7 +40,7 @@ import {PROCESS_NOTE} from '../chatSettings';
 import {NO_PROFILE_TEXT, changeDraft, checkModel, chooseDraftModel, createBody, createFailure, draftInput, draftYolo, draftView, newDraft, retryTarget, settleDraft, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
 import {CHAT_YOLO_DESCRIPTION, CHAT_YOLO_TITLE, chatYoloConfirmView, yoloNotesPath} from '../chatYolo';
 import {RELAY_HEADS, splitUserText} from '../../../src/core/transcript-export.ts';
-import {bashNeedsBody, buildTranscriptItems, groupExchanges, shortFileName, thinkingPreview, toolCallHead, type ActivityStatus, type TranscriptItem, type TranscriptTurn} from '../transcriptGroups';
+import {bashNeedsBody, buildTranscriptItems, groupExchanges, shortFileName, thinkingPreview, toolCallHead, type ActivityStatus, type ItemSender, type TranscriptItem, type TranscriptTurn} from '../transcriptGroups';
 import {TRANSCRIPT_VIEWS, TRANSCRIPT_VIEW_KEY, activityThinkingSummary, parseTranscriptView, readTranscriptView, transcriptViewRules, writeTranscriptView, type TranscriptView, type TranscriptViewRules} from '../transcriptView';
 import {ModelPicker} from '../components/ModelPicker';
 import {ADD_PROJECT, MODEL_NOTE, NO_PROJECT, accountLineView, handoverView, inputAction, profileModelBase, profileOptions, projectOptions, resultText, sessionHeadText, settingsView, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SessionAccount, type SessionHead, type SettingsState} from '../chatSettings';
@@ -415,7 +415,7 @@ export function Transcript({detail, live, liveTool}: {detail: Row; live: string;
   const exchanges = useMemo(() => groupExchanges(items), [items]);
   const showLiveTool = !!liveTool && !messages.some(m => (m.content as Row[]).some(b => b.type === 'tool_use' && b.id === liveTool.id));
   /** 사람 쪽 메시지 · 설정 기록 · 이어 온 대화 줄. */
-  const renderMessage = (m: Row) => {
+  const renderMessage = (m: Row, sender: ItemSender) => {
     const blocks = m.content as Row[];
     // 설정 기록(누가 · 언제 · 무엇을 바꿨는지)은 사람의 말이 아니다 — 말풍선 없이 한 줄로.
     if (m.kind === 'setting')
@@ -456,8 +456,8 @@ export function Transcript({detail, live, liveTool}: {detail: Row; live: string;
       const hasImages = blocks.some(b => b.type === 'image');
       const files = m.meta?.files as Row[] | undefined;
       if (!text && !hasImages && !files?.length) return null;
-      // 글 없이 이미지만 있는 것은 에이전트가 도구로 연 이미지다(화면 갈무리, view_image).
-      if (!text)
+      // 도구 결과와 함께 온 글 없는 이미지는 에이전트가 도구로 연 것이다(화면 갈무리, view_image). 사용자가 파일만 보낸 요청은 아래 사용자 말풍선으로 간다.
+      if (sender === 'agent')
         return (
           <VStack key={m.id} gap={1}>
             <Text type="supporting" color="secondary">
@@ -501,10 +501,12 @@ export function Transcript({detail, live, liveTool}: {detail: Row; live: string;
           <VStack key={m.id} gap={1} hAlign="end">
             <Images sid={detail.id} blocks={blocks} />
             <Files sid={detail.id} files={files} />
-            <Card variant="muted" maxWidth="80%" padding={3}>
-              <Prose text={text} />
-            </Card>
-            <CopyMenu source={text} label="요청 복사" />
+            {text && (
+              <Card variant="muted" maxWidth="80%" padding={3}>
+                <Prose text={text} />
+              </Card>
+            )}
+            {text && <CopyMenu source={text} label="요청 복사" />}
             <Text type="supporting" color="secondary">
               {`하네스가 붙인 안내 — ${hint.replace(/\s+/g, ' ').slice(0, 220)}`}
             </Text>
@@ -514,10 +516,12 @@ export function Transcript({detail, live, liveTool}: {detail: Row; live: string;
         <VStack key={m.id} gap={1} hAlign="end">
           <Images sid={detail.id} blocks={blocks} />
           <Files sid={detail.id} files={files} />
-          <Card variant="muted" maxWidth="80%" padding={3}>
-            <Prose text={text} />
-          </Card>
-          <CopyMenu source={text} label="요청 복사" />
+          {text && (
+            <Card variant="muted" maxWidth="80%" padding={3}>
+              <Prose text={text} />
+            </Card>
+          )}
+          {text && <CopyMenu source={text} label="요청 복사" />}
           {m.meta?.steer && (
             <Text type="supporting" color="secondary">
               진행 중에 보탠 말 — 하던 일에 바로 반영됨
@@ -530,7 +534,7 @@ export function Transcript({detail, live, liveTool}: {detail: Row; live: string;
   };
   const renderItem = (item: TranscriptItem) =>
     item.kind === 'message' ? (
-      <React.Fragment key={item.key}>{renderMessage(item.message)}</React.Fragment>
+      <React.Fragment key={item.key}>{renderMessage(item.message, item.sender)}</React.Fragment>
     ) : item.kind === 'text' ? (
       <VStack key={item.key} gap={2}>
         <CopyableMarkdown text={item.text} />
