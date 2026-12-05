@@ -155,7 +155,29 @@ export function isLoopback(host: string): boolean {
   return host === '127.0.0.1' || host === 'localhost' || host === '::1';
 }
 
-export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; listen: () => Promise<{ host: string; port: number }>; close: () => Promise<void> } {
+/** 등록된 경로 하나(방법 + `:id` 꼴 경로 글자). 명세(docs/spec/openapi.json)와 맞춰 보는 시험이 읽는다. */
+export interface RouteInfo {
+  method: string;
+  path: string;
+  /** table: route(…) 표에 등록된 것, direct: 요청 처리기가 표보다 앞에서 직접 가르는 것(로그인 · SSE · 올리기 · 작업 폴더 파일). */
+  kind: 'table' | 'direct';
+}
+
+/**
+ * 요청 처리기가 route(…) 표를 보기 전에 직접 가르는 경로(아래 createServer 안). 동작은 그쪽 코드가 정본이고, 이 목록은 명세 시험이 읽는 사본이다.
+ * `:path`는 빗금을 품을 수 있는 나머지 경로다.
+ */
+export const DIRECT_ROUTES: readonly RouteInfo[] = [
+  { method: 'POST', path: '/api/login', kind: 'direct' },
+  { method: 'GET', path: '/api/stream', kind: 'direct' },
+  { method: 'GET', path: '/api/sessions/:id/stream', kind: 'direct' },
+  { method: 'GET', path: '/api/board/stream', kind: 'direct' },
+  { method: 'POST', path: '/api/sessions/:id/uploads', kind: 'direct' },
+  { method: 'GET', path: '/api/sessions/:id/files/:path', kind: 'direct' },
+  { method: 'HEAD', path: '/api/sessions/:id/files/:path', kind: 'direct' },
+];
+
+export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; listen: () => Promise<{ host: string; port: number }>; close: () => Promise<void>; routes: () => RouteInfo[] } {
   const host = opts.host ?? '127.0.0.1';
   const token = opts.token ?? null;
   if (!isLoopback(host) && !token) throw new IrisError('token_required', '루프백이 아닌 주소에 열려면 접근 토큰이 필요합니다(--token 또는 IRIS_TOKEN).');
@@ -163,7 +185,12 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   const sse = new Set<ServerResponse>();
 
   const routes: [string, RegExp, Handler][] = [];
-  const route = (method: string, path: string, h: Handler) => routes.push([method, new RegExp(`^${path.replace(/:[a-z]+/g, '([^/]+)')}$`), h]);
+  // 원래 경로 글자는 명세 시험이 읽을 수 있게 따로 담는다(일치 · 처리에는 쓰지 않는다).
+  const routePaths: RouteInfo[] = [];
+  const route = (method: string, path: string, h: Handler) => {
+    routePaths.push({ method, path, kind: 'table' });
+    routes.push([method, new RegExp(`^${path.replace(/:[a-z]+/g, '([^/]+)')}$`), h]);
+  };
 
   /** 메뉴에 보일 열린 할 일 수와 그중 기한이 지난 수. */
   const todoCounts = () => td.todoCounts(db);
@@ -803,6 +830,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
 
   return {
     server,
+    routes: () => [...DIRECT_ROUTES.map((r) => ({ ...r })), ...routePaths.map((r) => ({ ...r }))],
     listen: () => new Promise((res, rej) => {
       server.once('error', rej);
       server.listen(opts.port ?? 4747, host, () => {

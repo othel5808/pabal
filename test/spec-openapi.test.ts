@@ -1,0 +1,221 @@
+// API 명세(docs/spec/openapi.json)가 서버가 실제로 등록한 경로와 어긋나지 않는지 본다.
+// 경로 목록은 글을 긁지 않고 createApp(…).routes()에서 얻는다. 필드 수준은 손으로 맞춘다(이 시험은 꼴 · 빠짐만 본다).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { world } from './helpers.ts';
+import { createApp, DIRECT_ROUTES } from '../src/server/server.ts';
+import { createSession } from '../src/core/sessions.ts';
+import { addAccount, addProfile } from '../src/core/config.ts';
+
+const SPEC = join(import.meta.dirname, '..', 'docs', 'spec', 'openapi.json');
+const METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'] as const;
+
+/** `:id` → `{id}`. 서버의 경로 글자를 OpenAPI 꼴로. */
+const toOpenApi = (p: string) => p.replace(/:([a-z]+)/g, '{$1}');
+
+function loadSpec(): any {
+  assert.ok(existsSync(SPEC), `명세 파일이 없습니다: docs/spec/openapi.json`);
+  return JSON.parse(readFileSync(SPEC, 'utf8'));
+}
+
+function specOps(spec: any): { key: string; path: string; method: string; op: any }[] {
+  const out: { key: string; path: string; method: string; op: any }[] = [];
+  for (const [path, item] of Object.entries<any>(spec.paths ?? {}))
+    for (const m of METHODS) if (item[m]) out.push({ key: `${m.toUpperCase()} ${path}`, path, method: m, op: item[m] });
+  return out;
+}
+
+function serverRoutes() {
+  const w = world();
+  try {
+    const app = createApp(w.db, { port: 0, webDir: join(w.db.home, 'no-web') });
+    return app.routes();
+  } finally {
+    w.cleanup();
+  }
+}
+
+test('명세: 서버가 등록한 (방법, 경로)와 openapi.json의 (방법, 경로)가 양쪽으로 같다', () => {
+  const spec = loadSpec();
+  const routes = serverRoutes();
+  const server = new Set(routes.map((r) => `${r.method} ${toOpenApi(r.path)}`));
+  assert.equal(server.size, routes.length, '서버에 같은 (방법, 경로)가 두 번 등록돼 있습니다');
+  const inSpec = new Set(specOps(spec).map((o) => o.key));
+  const missing = [...server].filter((k) => !inSpec.has(k)).sort();
+  const extra = [...inSpec].filter((k) => !server.has(k)).sort();
+  assert.deepEqual({ missing, extra }, { missing: [], extra: [] }, `명세에 빠진 경로(missing) · 서버에 없는 경로(extra)\n빠짐: ${missing.join(', ')}\n남음: ${extra.join(', ')}`);
+});
+
+test('명세: 모든 동작에 operationId · tags · summary가 있고, operationId가 겹치지 않으며, tag는 위에 선언된 것이다', () => {
+  const spec = loadSpec();
+  assert.match(String(spec.openapi), /^3\.1\./);
+  const declared = new Set((spec.tags ?? []).map((t: any) => t.name));
+  const seen = new Map<string, string>();
+  const problems: string[] = [];
+  for (const { key, path, op } of specOps(spec)) {
+    if (typeof op.operationId !== 'string' || !op.operationId) problems.push(`${key}: operationId 없음`);
+    else if (seen.has(op.operationId)) problems.push(`${key}: operationId ${op.operationId}가 ${seen.get(op.operationId)}와 겹침`);
+    else seen.set(op.operationId, key);
+    if (!Array.isArray(op.tags) || !op.tags.length) problems.push(`${key}: tags 없음`);
+    else for (const t of op.tags) if (!declared.has(t)) problems.push(`${key}: 선언되지 않은 tag ${t}`);
+    if (typeof op.summary !== 'string' || !op.summary.trim()) problems.push(`${key}: summary 없음`);
+    // 경로 변수마다 parameters에 in: path, required: true가 있어야 한다(경로 항목이나 동작 어느 쪽이든).
+    const params = [...(spec.paths[path].parameters ?? []), ...(op.parameters ?? [])].map((p: any) => (p.$ref ? spec.components.parameters[p.$ref.split('/').pop()] : p));
+    for (const [, name] of path.matchAll(/\{([a-z]+)\}/g)) {
+      const p = params.find((x: any) => x?.in === 'path' && x.name === name);
+      if (!p || p.required !== true) problems.push(`${key}: 경로 변수 ${name}의 parameters(in: path, required: true)가 없음`);
+    }
+    if (!op.responses || !Object.keys(op.responses).length) problems.push(`${key}: responses 없음`);
+  }
+  assert.deepEqual(problems, []);
+});
+
+test('명세: 모든 $ref가 파일 안의 것을 가리킨다', () => {
+  const spec = loadSpec();
+  const broken: string[] = [];
+  const walk = (v: unknown, at: string) => {
+    if (Array.isArray(v)) return v.forEach((x, i) => walk(x, `${at}/${i}`));
+    if (!v || typeof v !== 'object') return;
+    for (const [k, x] of Object.entries(v)) {
+      if (k === '$ref') {
+        const ref = String(x);
+        const target = ref.startsWith('#/') ? ref.slice(2).split('/').reduce<any>((o, p) => o?.[p], spec) : undefined;
+        if (target === undefined) broken.push(`${at}: ${ref}`);
+      } else walk(x, `${at}/${k}`);
+    }
+  };
+  walk(spec, '#');
+  assert.deepEqual(broken, []);
+});
+
+test('명세: 필드를 채운 동작(x-iris-detail 없음)은 성공 응답 · 보기 · 오류를 적었다', () => {
+  const spec = loadSpec();
+  const problems: string[] = [];
+  for (const { key, op } of specOps(spec)) {
+    if (op['x-iris-detail'] !== undefined) {
+      if (op['x-iris-detail'] !== 'todo') problems.push(`${key}: x-iris-detail은 "todo"만 쓴다`);
+      continue;
+    }
+    const ok = Object.keys(op.responses ?? {}).find((c) => /^2\d\d$/.test(c));
+    if (!ok) {
+      problems.push(`${key}: 2xx 응답 없음`);
+      continue;
+    }
+    const res = op.responses[ok].$ref ? spec.components.responses[op.responses[ok].$ref.split('/').pop()] : op.responses[ok];
+    const contents = Object.values<any>(res.content ?? {});
+    const hasExample = contents.some((c) => c.example !== undefined || c.examples !== undefined) || res['x-iris-example'] !== undefined;
+    if (!hasExample) problems.push(`${key}: 성공 응답에 보기(example) 없음`);
+    if (!Object.keys(op.responses).some((c) => /^[45]\d\d$/.test(c) || c === 'default')) problems.push(`${key}: 오류 응답 없음`);
+  }
+  assert.deepEqual(problems, []);
+});
+
+test('명세: 이 단계가 맡은 묶음(상태 · 설정 · 사용량 · 오늘 · 보드 · 일지 · 근거 · 이벤트 · 실행 기록 · 작업 · 확인함 · yolo · 프로젝트)은 필드까지 채웠다', () => {
+  const spec = loadSpec();
+  const filled = (k: string) =>
+    /^(GET|PATCH|POST|DELETE) \/api\/(state|settings|usage|today|board|journal|events|stream|yolo|inbox|tasks|runs|evidence|projects)(\/|$)/.test(k) ||
+    k === 'GET /api/sessions/{id}/stream' || k === 'POST /api/login';
+  const todo = specOps(spec).filter((o) => filled(o.key) && o.op['x-iris-detail'] !== undefined).map((o) => o.key);
+  assert.deepEqual(todo, []);
+});
+
+test('명세: 접속 주소 · 메일 주소 · 토큰처럼 보이는 값을 적지 않는다', () => {
+  const text = readFileSync(SPEC, 'utf8');
+  const urls = [...text.matchAll(/\b(?:https?|wss?):\/\/[^\s"'<>)]+/g)].map((m) => m[0]).filter((u) => !/^http:\/\/localhost:4747(\/|$)/.test(u));
+  assert.deepEqual(urls, [], '보기의 주소는 http://localhost:4747만 쓴다');
+  assert.deepEqual([...text.matchAll(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g)].map((m) => m[0]), [], '메일 주소');
+  assert.deepEqual([...text.matchAll(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g)].map((m) => m[0]), [], 'IP 주소');
+  assert.deepEqual([...text.matchAll(/Bearer\s+(?!<토큰>)[^\s"\\]+/g)].map((m) => m[0]), [], 'Bearer 뒤는 <토큰>만');
+  // 긴 무작위 글자(16진 32자 이상, 영숫자 섞인 40자 이상)와 흔한 비밀값 머리.
+  assert.deepEqual([...text.matchAll(/\b[0-9a-f]{32,}\b|\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{40,}\b|\b(?:sk-|ghp_|xox[bp]-|ya29\.)[A-Za-z0-9_-]+/g)].map((m) => m[0]), [], '토큰처럼 보이는 값');
+});
+
+test('명세: 표 밖에서 직접 가르는 경로(DIRECT_ROUTES)는 실제로 처리된다 — "없는 경로" 404가 아니다', async () => {
+  const w = world();
+  const app = createApp(w.db, { port: 0, webDir: join(w.db.home, 'no-web') });
+  try {
+    const { port } = await app.listen();
+    const base = `http://127.0.0.1:${port}`;
+    const { account } = addAccount(w.db, { name: 'spec-model', runner: 'native', provider: 'fake' }, 'user:test');
+    const prof = addProfile(w.db, { name: 'spec-chat', runner: 'native', account: account.id, model: 'fake-1' }, 'user:test');
+    const s = createSession(w.db, { profile: prof.id, project: w.project.id }, 'user:test');
+    writeFileSync(join(s.cwd, 'spec-probe.txt'), 'x\n');
+    const sample = (p: string) => p.replace(':id', s.id).replace(':path', 'spec-probe.txt');
+    for (const r of DIRECT_ROUTES) {
+      const ac = new AbortController();
+      const res = await fetch(base + sample(r.path), {
+        method: r.method, signal: ac.signal,
+        headers: r.method === 'POST' ? { 'content-type': r.path.endsWith('/uploads') ? 'application/octet-stream' : 'application/json' } : {},
+        body: r.method === 'POST' ? (r.path.endsWith('/uploads') ? 'hello' : '{}') : undefined,
+      });
+      // SSE는 머리만 받고 끊는다. 나머지는 본문을 읽어 "없는 경로" 응답이 아님을 본다.
+      const type = res.headers.get('content-type') ?? '';
+      if (type.startsWith('text/event-stream')) {
+        assert.equal(res.status, 200, `${r.method} ${r.path}`);
+        ac.abort();
+        continue;
+      }
+      const text = r.method === 'HEAD' ? '' : await res.text();
+      assert.ok(!text.includes('없는 경로입니다'), `${r.method} ${r.path}가 표 밖에서 처리되지 않습니다: ${res.status} ${text}`);
+      if (r.method === 'HEAD') assert.equal(res.status, 200, `${r.method} ${r.path}`);
+    }
+  } finally {
+    await app.close();
+    w.cleanup();
+  }
+});
+
+/** 스키마의 칸 이름(속성 · 필수)을 $ref · allOf를 풀어 모은다. oneOf는 보지 않는다(null을 돌려준다). */
+function fieldsOf(spec: any, schema: any): { props: Set<string>; required: Set<string> } | null {
+  if (!schema) return null;
+  if (schema.$ref) return fieldsOf(spec, schema.$ref.slice(2).split('/').reduce((o: any, p: string) => o?.[p], spec));
+  if (schema.oneOf) return null;
+  const props = new Set<string>(Object.keys(schema.properties ?? {}));
+  const required = new Set<string>(schema.required ?? []);
+  for (const part of schema.allOf ?? []) {
+    const f = fieldsOf(spec, part);
+    if (!f) return null;
+    f.props.forEach((p) => props.add(p));
+    f.required.forEach((p) => required.add(p));
+  }
+  return { props, required };
+}
+
+test('명세: 이 단계가 채운 GET 응답의 맨 위 칸이 실제 응답의 칸과 맞는다(빠진 칸 · 적지 않은 칸)', async () => {
+  const spec = loadSpec();
+  const w = world({ verify: ['true'] });
+  const app = createApp(w.db, { port: 0, webDir: join(w.db.home, 'no-web') });
+  try {
+    const { port } = await app.listen();
+    const base = `http://127.0.0.1:${port}`;
+    const post = (p: string, b: unknown) => fetch(base + p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }).then((r) => r.json() as Promise<any>);
+    const made = await post('/api/tasks', { project: w.project.id, title: '명세 확인', planned: true, needs_decision: '먼저 할까?' });
+    const tid = made.task.id;
+    const checks: [string, string][] = [
+      ['/api/state', '/api/state'], ['/api/yolo', '/api/yolo'], ['/api/projects', '/api/projects'], ['/api/tasks', '/api/tasks'], ['/api/tasks/{id}', `/api/tasks/${tid}`],
+      ['/api/inbox', '/api/inbox'], ['/api/events', '/api/events?limit=5'], ['/api/usage', '/api/usage'], ['/api/today', '/api/today'], ['/api/journal', '/api/journal'],
+    ];
+    const problems: string[] = [];
+    for (const [specPath, url] of checks) {
+      const res = await fetch(base + url);
+      assert.equal(res.status, 200, url);
+      let actual: any = await res.json();
+      let schema = spec.paths[specPath].get.responses['200'].content['application/json'].schema;
+      if (schema.type === 'array') {
+        if (!Array.isArray(actual) || !actual.length) continue; // 빈 목록이면 칸을 볼 것이 없다
+        actual = actual[0];
+        schema = schema.items;
+      }
+      const f = fieldsOf(spec, schema);
+      if (!f) continue;
+      for (const k of Object.keys(actual)) if (!f.props.has(k)) problems.push(`GET ${specPath}: 명세에 없는 칸 ${k}`);
+      for (const k of f.required) if (!(k in actual)) problems.push(`GET ${specPath}: 실제 응답에 없는 필수 칸 ${k}`);
+    }
+    assert.deepEqual(problems, []);
+  } finally {
+    await app.close();
+    w.cleanup();
+  }
+});
