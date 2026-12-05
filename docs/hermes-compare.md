@@ -710,10 +710,10 @@ Iris의 브라우저는 따로 만든 도구가 아니라 외부 도구 서버(M
 ### 3.12 모델 · 공급자 · 계정
 
 Iris가 모델에 닿는 길은 둘이다(`iris account add`, 웹 "AI 계정" 화면).
-- **native 실행기**: Iris가 공급자 API를 직접 부른다(`src/agent/providers/`). `--provider anthropic`은 Anthropic Messages API(`--base-url`로 주소를 바꿀 수 있다), `--provider openai`는 OpenAI 호환 `/chat/completions`(`--base-url`을 꼭 적는다, `src/core/config.ts`). 키는 `--key-env`로 환경 변수 이름만 적고, 키를 Bearer 머리글로 보낸다(openai). `--key-env`가 없으면 키를 보내지 않는다.
+- **native 실행기**: Iris가 공급자 API를 직접 부른다(`src/agent/providers/`). `--provider anthropic`은 Anthropic Messages API(`--base-url`로 주소를 바꿀 수 있다), `--provider openai`는 OpenAI 호환 `/chat/completions`(`--base-url`을 꼭 적는다, `src/core/config.ts`). 키는 `--key-env`로 환경 변수 이름만 적는다(적은 변수가 비어 있으면 부르기 전에 실패한다). 공급자마다 `--key-env`가 없을 때가 다르다. openai는 키를 Bearer 머리글로 보내고, `--key-env`가 없으면 키를 보내지 않는다(`src/agent/providers/openai.ts`의 `openaiProvider`). anthropic은 `--key-env`가 없으면 Anthropic SDK의 기본 자격 순서(`ANTHROPIC_API_KEY` 환경 변수 → `ant auth login` 프로필 …)를 따른다(`src/agent/providers/anthropic.ts`).
 - **CLI 실행기**: `--runner claude|codex|agy`가 공식 CLI(Claude Code · Codex · Antigravity)를 부리고 로그인은 그 CLI가 한다(`src/engine/runners/`). `--config-dir`로 계정마다 로그인 폴더를 나눈다(claude · codex).
 
-공급자 목록의 표시는 이렇게 정했다. 목록이 OpenAI 호환 · `/v1` 주소 · Anthropic Messages 엔드포인트라고 적은 공급자는 native 실행기에 주소로 붙는다고 보고 `일부`로 적었다(공급자 고유 기능 · OAuth는 없고, 실제 접속은 시험하지 않았다). 목록에 그런 말이 없는 API key 공급자는 Iris가 붙을 수 있는지 가리지 못해 "확인하지 못함"으로 적었다. OAuth · IAM처럼 키 하나로 부를 수 없는 공급자는 `없음`이다.
+공급자 목록의 표시는 이렇게 정했다. 목록이 OpenAI 호환(또는 Custom endpoint로 연결) · `/v1/chat/completions` · Anthropic Messages 엔드포인트라고 적었거나 Iris 코드가 이름을 들어 대응한다고 적은 공급자(`src/agent/providers/openai.ts` 머리 주석의 LM Studio)는 native 실행기에 주소로 붙는다고 보고 `일부`로 적었다(공급자 고유 기능 · OAuth는 없고, 실제 접속은 시험하지 않았다). 주소가 `/v1`로 끝난다는 것만으로는 OpenAI 호환이라고 보지 않았다. 그런 근거가 없는 API key 공급자는 Iris가 붙을 수 있는지 가리지 못해 "확인하지 못함"으로 적었다. OAuth · IAM처럼 키 하나로 부를 수 없는 공급자는 `없음`이다.
 
 #### 공급자 목록
 
@@ -733,26 +733,26 @@ Iris가 모델에 닿는 길은 둘이다(`iris account add`, 웹 "AI 계정" �
 | MiniMax (`minimax`, `minimax-cn`) | API key, 글로벌 · 중국 엔드포인트 | — | 확인하지 못함 | |
 | MiniMax OAuth (`minimax-oauth`) | 브라우저 OAuth(PKCE), `anthropic_messages` 전송 | — | 없음 | Hermes 쪽 미확인(가이드 도입부만 읽음). OAuth 로그인이 없다 |
 | GitHub Copilot (`copilot`, `copilot-acp`) | 기기 코드 또는 GitHub 토큰, labs plugin | — | 없음 | 기기 코드 로그인 · Copilot 토큰을 쓰는 길이 없다 |
-| Ollama Cloud (`ollama-cloud`) | API key, 모델 목록을 받아 캐시 | `iris account add ... --runner native --provider openai --base-url <주소> --key-env <이름>` | 일부 | Hermes 쪽 미확인(OAuth 여부). `/v1` 주소로 붙인다. 모델 목록을 받아 오지 않는다 |
-| LM Studio (`lmstudio`) | 키 없음(선택), 로컬 `/v1`, 미리 올리기 생략 설정 | 같은 명령(openai, `--key-env` 없이) | 일부 | `/v1` 주소로 붙는다. 미리 올리기 설정은 없다 |
+| Ollama Cloud (`ollama-cloud`) | API key, 모델 목록을 받아 캐시 | `iris account add ... --runner native --provider openai --base-url <주소> --key-env <이름>` | 확인하지 못함 | Hermes 쪽 미확인(OAuth 여부). 목록은 모델 목록 주소(`/v1/models`)만 적고 대화 전송 형식은 적지 않았다. Iris는 모델 목록을 받아 오지 않는다 |
+| LM Studio (`lmstudio`) | 키 없음(선택), 로컬 `/v1`, 미리 올리기 생략 설정 | 같은 명령(openai, `--key-env` 없이) | 일부 | Iris의 openai 공급자가 LM Studio를 대응 대상으로 든다(`src/agent/providers/openai.ts` 머리 주석). 미리 올리기 설정은 없다 |
 | 로컬 서버: Ollama · vLLM · SGLang · llama.cpp | 키 생략, Custom endpoint로 연결 | 같은 명령(openai, `--key-env` 없이) | 있음 | 키 없이 OpenAI 호환 주소로 붙는다(`src/core/config.ts`의 안내가 Ollama를 예로 든다) |
 | Custom Endpoint (`custom`) · Named Custom Providers | OpenAI 호환이면 연결, `transport` 셋, `key_cmd`, `/model custom:<name>:<model>` | `--provider anthropic\|openai [--base-url <주소>] [--key-env <환경 변수 이름>]`, 계정 이름 | 일부 | 전송은 `/chat/completions`(openai)와 Anthropic Messages(anthropic) 둘이고 `codex_responses` · `key_cmd`가 없다. 이름 붙인 공급자 대신 계정마다 이름을 둔다 |
 | 프록시 · 그 밖의 호환 서비스(LiteLLM Proxy, ClawRouter, Together AI, Groq 등) | 모두 Custom endpoint로 연결 | 같은 명령(openai) | 일부 | Bearer 머리글로 키를 보내는 OpenAI 호환 주소면 붙는다. 서비스마다 되는지는 시험하지 않았고, 서비스 고유 기능(결제 등)은 없다 |
 | NVIDIA Build / NIM (`nvidia`) | API key, 로컬 NIM, 과금 출처 헤더 | — | 확인하지 못함 | |
-| Hugging Face Inference Providers (`huggingface`) | 토큰, Hugging Face 라우터의 `/v1` 주소, 모델 이름 접미 | 같은 명령(openai) | 일부 | `/v1` 주소로 붙는다. 모델 이름 접미는 Iris가 풀지 않고 그대로 넘긴다 |
+| Hugging Face Inference Providers (`huggingface`) | 토큰, Hugging Face 라우터의 `/v1` 주소, 모델 이름 접미 | — | 확인하지 못함 | 목록은 `/v1` 주소만 적고 전송 형식을 적지 않았다. 모델 이름 접미를 푸는 일은 Iris에 없다 |
 | DeepInfra (`deepinfra`) | API key, 실시간 목록, 최상위 `reasoning_effort` | — | 확인하지 못함 | openai 공급자는 `reasoning_effort` 필드를 보내지 않는다 |
-| Alibaba: Qwen Cloud / DashScope · Coding Plan · Token Plan | API key 여럿(국제 · 중국), Coding Plan `/v1` 엔드포인트 | 같은 명령(openai) | 일부 | 목록에 `/v1` 주소가 있는 Coding Plan만 붙는다고 보았다. 나머지는 확인하지 못했다 |
+| Alibaba: Qwen Cloud / DashScope · Coding Plan · Token Plan | API key 여럿(국제 · 중국), Coding Plan `/v1` 엔드포인트 | — | 확인하지 못함 | 목록은 Coding Plan의 `/v1` 주소만 적고 전송 형식을 적지 않았다 |
 | Qwen OAuth (`qwen-oauth`) | 옛 Qwen CLI 토큰 파일, 중단됨 | — | 없음 | 토큰 파일을 읽는 길이 없다(Hermes에서도 중단됨) |
 | Kimi / Moonshot · z.ai / GLM | API key, 엔드포인트 자동 탐색 | — | 확인하지 못함 | |
 | Tencent TokenHub · TokenPlan | API key, TokenPlan은 Anthropic Messages 엔드포인트 | `iris account add ... --runner native --provider anthropic --base-url <주소> --key-env <이름>` | 일부 | TokenPlan(Anthropic Messages)만 붙는다고 보았다. TokenHub는 확인하지 못했다 |
 | Ramp Router (`router`) | API key, Responses 네이티브 게이트웨이 | — | 확인하지 못함 | 목록은 Responses 네이티브라고 적는다 |
 | Actual Computer (`actual`) | 호스티드 릴레이 키 · 로컬 데몬, `/v1/chat/completions`만 | 같은 명령(openai) | 일부 | `/chat/completions`로 붙는다. 호스티드 · 로컬을 고르는 칸은 따로 없다(주소로 정한다) |
-| OpenCode Zen · OpenCode Go | API key, 대화별 세션 헤더, `/zen/v1` · `/zen/go/v1` 릴레이 | 같은 명령(openai) | 일부 | `/zen/v1` 주소로 붙는다고 보았다. 대화별 세션 머리글 · 릴레이 고르기가 없다 |
+| OpenCode Zen · OpenCode Go | API key, 대화별 세션 헤더, `/zen/v1` · `/zen/go/v1` 릴레이 | — | 확인하지 못함 | 목록은 `/zen/v1` · `/zen/go/v1` 주소만 적고 전송 형식을 적지 않았다. 대화별 세션 머리글 · 릴레이 고르기는 Iris에 없다 |
 | CommandCode (`commandcode`, `commandcode-anthropic`) | API key, 요금제 조건 | — | 확인하지 못함 | |
 | Meta Model API (`meta-ai`) | API key, `-contributor` 등급 확인 | — | 확인하지 못함 | 등급 확인은 없다 |
 | 그 밖의 API key 공급자(Fireworks, NovitaAI, AI Gateway, Arcee, GMI, Nebius, Kilo Code, Xiaomi MiMo, DeepSeek, StepFun) | API key, OpenAI 호환, 기본 URL 바꿈 | 같은 명령(openai) | 일부 | 목록이 OpenAI 호환이라고 적는다. 기본 주소가 없어 주소를 적어야 한다 |
 
-목록 32줄 · 표 32줄 · 있음 1 / 일부 14 / 없음 6 / 해당 없음 1 / 확인하지 못함 10 · 그 가운데 Hermes 쪽 미확인 8
+목록 32줄 · 표 32줄 · 있음 1 / 일부 10 / 없음 6 / 해당 없음 1 / 확인하지 못함 14 · 그 가운데 Hermes 쪽 미확인 8
 
 #### 모델 · 계정 기능
 
@@ -796,6 +796,6 @@ Iris가 모델에 닿는 길은 둘이다(`iris account add`, 웹 "AI 계정" �
 
 목록 35줄 · 표 35줄 · 있음 0 / 일부 13 / 없음 19 / 해당 없음 3 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 4
 
-3.12 전체: 목록 67줄 · 표 67줄 · 있음 1 / 일부 27 / 없음 25 / 해당 없음 4 / 확인하지 못함 10 · 그 가운데 Hermes 쪽 미확인 12
+3.12 전체: 목록 67줄 · 표 67줄 · 있음 1 / 일부 23 / 없음 25 / 해당 없음 4 / 확인하지 못함 14 · 그 가운데 Hermes 쪽 미확인 12
 
 ## Iris에만 있는 것
