@@ -601,6 +601,7 @@ function showTask(d: Row): void {
     ]));
     console.log(dim(`걸음: 도구 호출 수. 환산 비용: ${COST_NOTE}. 토큰은 실행기가 알려 준 실행만 보인다.`));
     for (const r of d.runs) if (r.long_note) console.log(c('33', `  ${r.id}: ${r.long_note}`));
+    for (const r of d.runs) if (r.full_test_note) console.log(c('33', `  ${r.id}: ${r.full_test_note}`));
   }
   const pending = d.inbox.filter((i: Row) => i.status === 'pending');
   if (pending.length) {

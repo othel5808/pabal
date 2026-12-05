@@ -278,6 +278,11 @@ function RunsTab({task}: {task: Row}) {
         .map((r: Row) => (
           <Banner key={r.id} status="warning" title={`${STAGE[r.stage] ?? r.stage} ${r.attempt}: ${r.long_note}`} />
         ))}
+      {task.runs
+        .filter((r: Row) => r.full_test_note)
+        .map((r: Row) => (
+          <Banner key={`${r.id}-full-test`} status="warning" title={`${STAGE[r.stage] ?? r.stage} ${r.attempt}: ${r.full_test_note}`} />
+        ))}
       <Text type="supporting" color="secondary">
         {`걸음은 도구 호출 수입니다. 환산 비용: ${COST_NOTE}. 토큰은 실행기가 알려 준 실행만 보입니다.`}
       </Text>

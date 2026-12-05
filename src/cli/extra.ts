@@ -121,9 +121,14 @@ export function usageCmd(db: Db, x: Cli): void {
   const r = usageReport(db, FEATURE_OF, { days: Number(flag(x, 'days') ?? 30), project_id: project?.id ?? null });
   x.out(r, () => {
     console.log(`${x.bold('기능 사용')} — 최근 ${r.days}일 · 대화·작업 세션 ${r.sessions}개 · 세션당 도구 호출 ${r.calls_per_session}회\n`);
-    if (!r.sessions) return console.log('아직 기록된 세션이 없습니다.');
+    const fullTest = `전체 시험 되풀이: 작업자 실행 ${r.full_test_repeat.runs}건 중 ${r.full_test_repeat.repeated}건이 한 실행에서 전체 시험을 두 번 이상 돌림`;
+    if (!r.sessions) {
+      console.log('아직 기록된 세션이 없습니다.');
+      return console.log(`\n${fullTest}`);
+    }
     x.table(['기능', '호출', '쓴 세션', '비율'], r.features.map((f: Row) => [f.feature, String(f.calls), String(f.sessions), f.feature.startsWith('하네스 자동') ? `${f.share}%` : f.share === 0 ? x.c('33', '0%') : `${f.share}%`]));
     console.log(`\n나누기 알림: 보냄 ${r.split_nudge.sent}회 · 알림 뒤 그 요청에서 delegate ${r.split_nudge.delegated}회`);
+    console.log(fullTest);
     console.log(x.dim('\n"하네스 자동"은 모델이 부르지 않아도 하네스가 직접 한 일입니다(스킬 안내, 남은 할 일 돌려보냄, 시스템 검증, 회고, 나누기 알림).'));
     if (x.a.flags.all) {
       console.log();

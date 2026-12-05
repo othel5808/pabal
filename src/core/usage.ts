@@ -70,8 +70,16 @@ export function usageReport(db: Db, features: Record<string, string>, opts: Usag
     ...params,
   )!;
   featureRows.sort((a, b) => b.calls - a.calls || a.feature.localeCompare(b.feature));
+  // 전체 시험 되풀이: 끝난 작업자 실행 가운데 전체 시험을 두 번 이상 돌린 실행(engine noteFullTestRepeat의 이벤트) 수.
+  const runWhere = `r.stage = 'work' AND r.status != 'running' AND r.started_at >= ?${opts.project_id ? ' AND t.project_id = ?' : ''}`;
+  const workRuns = db.get<{ n: number }>(`SELECT count(*) AS n FROM runs r JOIN tasks t ON t.id = r.task_id WHERE ${runWhere}`, ...params)!.n;
+  const repeated = db.get<{ n: number }>(
+    `SELECT count(DISTINCT json_extract(e.data, '$.run_id')) AS n FROM events e JOIN runs r ON r.id = json_extract(e.data, '$.run_id') JOIN tasks t ON t.id = r.task_id
+     WHERE e.type = 'run.full_test_repeat' AND ${runWhere}`,
+    ...params,
+  )!.n;
   const perSession = sessions ? Math.round((tools.filter((t) => !t.tool.startsWith('harness:')).reduce((a, t) => a + t.calls, 0) / sessions) * 10) / 10 : 0;
-  return { days: opts.days ?? 30, sessions, calls_per_session: perSession, features: featureRows, tools, split_nudge: { sent: nudge.sent, delegated: nudge.delegated ?? 0 } };
+  return { days: opts.days ?? 30, sessions, calls_per_session: perSession, features: featureRows, tools, split_nudge: { sent: nudge.sent, delegated: nudge.delegated ?? 0 }, full_test_repeat: { runs: workRuns, repeated } };
 }
 
 // ───────────────────────── 사용량 미터 ─────────────────────────

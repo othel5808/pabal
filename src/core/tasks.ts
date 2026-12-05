@@ -448,12 +448,19 @@ export function taskDetail(db: Db, id: string): Row {
   const project = db.get('SELECT id, name, kind, base_branch, merge_policy, verify, protected FROM projects WHERE id = ?', t.project_id)!;
   const accounts = new Map(db.all('SELECT id, name FROM accounts').map((a) => [a.id, a.name]));
   const inbox = db.all('SELECT * FROM inbox WHERE task_id = ? ORDER BY created_at', id).map((i) => viewInbox(db, inflateInbox(i)));
+  // 작업자가 한 실행에서 전체 시험을 두 번 이상 돌렸다는 알림(engine noteFullTestRepeat) — 실행마다 한 줄.
+  const fullTest = new Map<string, string>();
+  for (const e of db.all("SELECT message, data FROM events WHERE task_id = ? AND type = 'run.full_test_repeat' ORDER BY id", id)) {
+    const runId = parseJson<Row>(e.data, {}).run_id;
+    if (runId) fullTest.set(String(runId), e.message);
+  }
   return {
     ...t,
     project: { ...project, verify: parseJson(project.verify, []), protected: parseJson(project.protected, []) },
     profile: db.get('SELECT id, name, runner, model FROM profiles WHERE id = ?', t.profile_id),
     runs: db.all('SELECT * FROM runs WHERE task_id = ? ORDER BY started_at', id).map((r) => ({
       ...r,
+      full_test_note: fullTest.get(r.id) ?? null,
       account_requested_name: accounts.get(r.account_requested) ?? null,
       account_used_name: accounts.get(r.account_used) ?? null,
       long_note: longRunNote(r),

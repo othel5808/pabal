@@ -1,7 +1,7 @@
 // 엔진: 큐에서 작업을 꺼내 작업 → 검증 → 리뷰 → 반영 단계를 돌린다.
 // 진행은 대화 턴이 아니라 저장된 단계(체크포인트)에 묶인다(X7). 완료는 시스템이 모은 증거로만 판정한다(X6).
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, openSync, readSync, closeSync, fstatSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, readSync, readFileSync, closeSync, fstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { Db, Row } from '../core/db.ts';
@@ -22,6 +22,7 @@ import { newId } from '../core/util.ts';
 import { sh, pidAlive, type ExecResult as ShResult } from './exec.ts';
 import * as g from './git.ts';
 import { ensureShims, workerEnv } from './guard.ts';
+import { countFullTests, repeatTestNote } from './fulltest.ts';
 import { notify } from './notify.ts';
 import { askBody, askNotice } from './ask-body.ts';
 import { buildWorkPrompt, buildReviewPrompt, buildSupervisePrompt, parseVerdict } from './prompt.ts';
@@ -644,6 +645,7 @@ export class Engine {
     });
     recordRateLimits(this.db, got.account?.id, res.rateLimits);
     this.noteLongRun(t, runId);
+    if (mode === 'work') this.noteFullTestRepeat(t, project, runId, logPath);
     if (res.ok) clearProbes(this.db, got.account, `작업 ${t.id}`);
     else if (probing && !replied && got.account && res.failureClass !== 'cancelled' && res.failureClass !== 'rate_limit' && res.failureClass !== 'auth' && isProbing(this.db, got.account.id)) {
       // 응답 없이 작업 탓으로 실패했다: 한도가 풀렸는지 아직 모른다. 이 작업이 곧바로 다시 시험하지 않고 다음 작업에 시험을 넘긴다.
@@ -701,6 +703,20 @@ export class Engine {
       const run = this.db.get('SELECT id, stage, steps, tokens_cache_read FROM runs WHERE id = ?', runId);
       const note = run ? longRunNote(run) : null;
       if (note) emit(this.db, { type: 'run.long', actor: 'engine', task_id: t.id, project_id: t.project_id, message: note, data: { run_id: runId, stage: run!.stage, steps: run!.steps, cache_read: run!.tokens_cache_read ?? null } });
+    } catch {}
+  }
+
+  /**
+   * 작업자가 이 실행에서 전체 검증 시험(프로젝트 검증 명령의 시험 부분)을 두 번 이상 돌렸으면 알린다(막지 않는다). 실행이 끝날 때 로그를 세어 한 번 부른다.
+   * 시스템 검증은 작업자 로그에 없어 세지 않는다. 작업 상세 · iris usage가 이 이벤트를 읽는다.
+   */
+  private noteFullTestRepeat(t: Row, project: Row, runId: string, logPath: string): void {
+    try {
+      const verify = (project.verify as string[] | undefined) ?? [];
+      if (!verify.length || !existsSync(logPath)) return;
+      const { count, command } = countFullTests(readFileSync(logPath, 'utf8'), verify);
+      const note = repeatTestNote(count, command);
+      if (note) emit(this.db, { type: 'run.full_test_repeat', actor: 'engine', task_id: t.id, project_id: t.project_id, message: note, data: { run_id: runId, count, command } });
     } catch {}
   }
 
