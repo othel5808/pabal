@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import ts from 'typescript';
 import { world, type World } from './helpers.ts';
 import { INBOX_OWNERS, REVIEW_DECISION_KIND, inboxOwner, inboxOwnerIn, ownerKey } from '../src/core/inbox-owner.ts';
 import { REVIEW_DECISION_TITLE } from '../src/core/tasks.ts';
@@ -84,68 +85,76 @@ function tsFiles(dir: string): string[] {
   });
 }
 /**
- * 확인 요청을 만드는 호출 하나: addInbox( (확인함 행을 넣는 유일한 함수) · tasks.ts의 askUser( (그 파일이 가져다 쓸 때) · 엔진의 this.ask(.
- * 호출의 괄호를 끝까지 짝 맞춰 읽고(글자 · 주석 · 템플릿 안의 괄호는 건너뜀), 넘긴 객체의 맨 바깥 kind 값을 읽는다.
- * kind가 글자 그대로(작은 · 큰따옴표, ${} 없는 템플릿)가 아니면 expr에 그 식을 남긴다 — 시험은 정해 둔 감싸개 둘 밖의 것을 떨어뜨린다.
+ * 확인 요청을 만드는 호출을 TypeScript 파서로 모은다(글자 모양 — 따옴표 · 빈칸 · 주석 · 줄바꿈 · 별칭 — 에 기대지 않는다).
+ * 대상: addInbox(확인함 행을 넣는 유일한 함수)와 그것을 kind 그대로 넘기는 감싸개(tasks.ts의 askUser, engine.ts의 this.ask).
+ * - 넘긴 객체의 맨 바깥 kind가 글자 그대로(작은 · 큰따옴표, ${} 없는 템플릿)면 kind에, 아니면 그 식을 expr에 남긴다.
+ * - 대상 함수를 부르지 않고 값으로 쓰는 곳(별칭에 담기, 다른 함수에 넘기기)도 expr로 남긴다 — 그 길로 만든 종류는 볼 수 없으므로.
+ * 시험은 정해 둔 감싸개 둘 밖의 expr를 모두 떨어뜨린다(모르는 것은 통과가 아니라 실패 쪽으로).
  */
 interface InboxCall { file: string; line: number; kind?: string; expr?: string }
+const TASKS_MODULE = /(^|\/)(core\/)?tasks(\.[cm]?[jt]s)?$/;
 function scanInboxCalls(text: string, file: string): InboxCall[] {
-  const calls: InboxCall[] = [];
-  const importsAskUser = /import\s*\{[^}]*\baskUser\b[^}]*\}\s*from\s*['"][./]*(?:core\/)?tasks\.ts['"]/.test(text);
-  const re = importsAskUser ? /\b(?:addInbox|askUser)\(|\bthis\.ask\(/g : /\baddInbox\(|\bthis\.ask\(/g;
-  for (const m of text.matchAll(re)) {
-    const before = text.slice(Math.max(0, m.index! - 20), m.index!);
-    if (/(?:function|private)\s+$/.test(before) || /\.$/.test(before) && !m[0].startsWith('this.')) continue; // 정의 · 다른 것의 메서드
-    const line = text.slice(0, m.index!).split('\n').length;
-    const start = m.index! + m[0].length; // 여는 괄호 바로 뒤
-    const stack: string[] = ['('];
-    let i = start;
-    let found: { kind?: string; expr?: string } | undefined;
-    let sawObject = false;
-    let prev = '(';
-    const readString = (q: string): string => { let s = ''; i++; while (i < text.length && text[i] !== q) { if (text[i] === '\\') { s += text[i + 1]; i += 2; continue; } s += text[i++]; } i++; return s; };
-    while (i < text.length && stack.length) {
-      const c = text[i]!;
-      const top = stack[stack.length - 1];
-      if (top === '`') {
-        if (c === '\\') { i += 2; continue; }
-        if (c === '`') { stack.pop(); i++; continue; }
-        if (c === '$' && text[i + 1] === '{') { stack.push('${'); i += 2; continue; }
-        i++; continue;
-      }
-      if (!/\s/.test(c) && !(c === '/' && (text[i + 1] === '/' || text[i + 1] === '*'))) {
-        // 넘긴 객체의 맨 바깥 속성 kind(앞의 뜻 있는 글자가 { 또는 , 일 때만 — 주석 · 빈칸은 건너뛰고 본다)
-        if (!found && stack.length === 2 && stack[1] === '{' && (prev === '{' || prev === ',') && /^kind\b/.test(text.slice(i, i + 5))) {
-          i += 4;
-          while (/\s/.test(text[i]!)) i++;
-          prev = 'k';
-          if (text[i] !== ':') { found = { expr: 'kind(줄임꼴)' }; continue; }
-          i++;
-          while (/\s/.test(text[i]!)) i++;
-          const q = text[i]!;
-          if (q === "'" || q === '"') { found = { kind: readString(q) }; continue; }
-          if (q === '`') {
-            const end = text.indexOf('`', i + 1);
-            const s = text.slice(i + 1, end);
-            found = s.includes('${') ? { expr: `\`${s}\`` } : { kind: s };
-            i = end + 1; continue;
-          }
-          found = { expr: /^[^,}\n]+/.exec(text.slice(i))![0].trim() };
-          continue;
-        }
-        prev = c;
-      }
-      if (c === "'" || c === '"') { readString(c); continue; }
-      if (c === '/' && text[i + 1] === '/') { i = text.indexOf('\n', i); if (i < 0) i = text.length; continue; }
-      if (c === '/' && text[i + 1] === '*') { i = text.indexOf('*/', i) + 2; continue; }
-      if (c === '`') { stack.push('`'); i++; continue; }
-      if (c === '(' || c === '[' || c === '{') { if (c === '{' && stack.length === 1) sawObject = true; stack.push(c); i++; continue; }
-      if (c === ')' || c === ']' || c === '}') { stack.pop(); i++; continue; }
-      i++;
-    }
-    const args = text.slice(start, i - 1).replace(/\s+/g, ' ').trim();
-    calls.push({ file, line, ...(found ?? { expr: sawObject ? '(kind 없음)' : args }) });
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const inTasks = /(^|\/)tasks\.ts$/.test(file);
+  const inEngine = /(^|\/)engine\.ts$/.test(file);
+  // 이 파일에서 대상 함수를 가리키는 이름(별칭 포함)과 tasks 모듈 전체를 담은 이름.
+  const fnNames = new Set<string>(['addInbox']);
+  const nsNames = new Set<string>();
+  if (inTasks) fnNames.add('askUser');
+  for (const st of sf.statements) {
+    if (!ts.isImportDeclaration(st) || !ts.isStringLiteral(st.moduleSpecifier) || !TASKS_MODULE.test(st.moduleSpecifier.text)) continue;
+    const nb = st.importClause?.namedBindings;
+    if (!nb) continue;
+    if (ts.isNamespaceImport(nb)) nsNames.add(nb.name.text);
+    else for (const el of nb.elements) if ((el.propertyName ?? el.name).text === 'addInbox' || (el.propertyName ?? el.name).text === 'askUser') fnNames.add(el.name.text);
   }
+  const isTarget = (e: ts.Expression): boolean => {
+    if (ts.isIdentifier(e)) return fnNames.has(e.text);
+    if (ts.isPropertyAccessExpression(e)) {
+      const n = e.name.text;
+      if (n === 'addInbox') return true;
+      if (n === 'askUser') return ts.isIdentifier(e.expression) && nsNames.has(e.expression.text);
+      if (n === 'ask') return inEngine && e.expression.kind === ts.SyntaxKind.ThisKeyword;
+    }
+    return false;
+  };
+  const calls: InboxCall[] = [];
+  const lineOf = (n: ts.Node) => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  const readKind = (args: readonly ts.Expression[]): { kind?: string; expr?: string } => {
+    const obj = args.map((x) => ts.isParenthesizedExpression(x) ? x.expression : x).find((x) => ts.isObjectLiteralExpression(x)) as ts.ObjectLiteralExpression | undefined;
+    if (!obj) return { expr: args.map((x) => x.getText(sf)).join(', ') };
+    let found: { kind?: string; expr?: string } | undefined;
+    for (const pr of obj.properties) {
+      const nm = pr.name && (ts.isIdentifier(pr.name) || ts.isStringLiteral(pr.name)) ? pr.name.text : undefined;
+      if (ts.isSpreadAssignment(pr)) found = { expr: `...${pr.expression.getText(sf)}` }; // 펼친 값이 kind를 덮을 수 있다
+      else if (nm !== 'kind') continue;
+      else if (ts.isShorthandPropertyAssignment(pr)) found = { expr: 'kind(줄임꼴)' };
+      else if (ts.isPropertyAssignment(pr)) {
+        const v = pr.initializer;
+        found = ts.isStringLiteral(v) || ts.isNoSubstitutionTemplateLiteral(v) ? { kind: v.text } : { expr: v.getText(sf) };
+      } else found = { expr: pr.getText(sf) };
+    }
+    return found ?? { expr: '(kind 없음)' };
+  };
+  const visit = (n: ts.Node): void => {
+    if (ts.isCallExpression(n) && isTarget(n.expression)) {
+      calls.push({ file, line: lineOf(n), ...readKind(n.arguments) });
+      n.arguments.forEach(visit);
+      return;
+    }
+    // 부르지 않고 이름으로 쓰는 곳: 선언 · 가져오기 · 내보내기 · 형식 자리는 빼고 남긴다.
+    if (ts.isIdentifier(n) && fnNames.has(n.text)) {
+      const p = n.parent;
+      const benign = (ts.isFunctionDeclaration(p) && p.name === n) || ts.isImportSpecifier(p) || ts.isExportSpecifier(p)
+        || (ts.isPropertyAccessExpression(p) && p.name === n) || (ts.isCallExpression(p) && p.expression === n)
+        || ts.isTypeQueryNode(p) || (ts.isPropertyAssignment(p) && p.name === n) || (ts.isPropertySignature(p) && p.name === n)
+        || (ts.isMethodDeclaration(p) && p.name === n) || (ts.isVariableDeclaration(p) && p.name === n)
+        || (ts.isParameter(p) && p.name === n);
+      if (!benign) calls.push({ file, line: lineOf(n), expr: `${n.text}(값으로 씀)` });
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
   return calls;
 }
 /** kind를 넘겨받아 그대로 넘기는 감싸개(종류는 그 호출자에서 글자 그대로 잡힌다). 파일 이름: kind 식. */
@@ -157,25 +166,31 @@ function missingKinds(calls: InboxCall[], table: Record<string, unknown>): strin
   return calls.filter((c) => c.kind !== undefined && !table[c.kind]).map((c) => `${c.kind} (${c.file}:${c.line})`);
 }
 
-test('소스 모으기: 큰따옴표 · 템플릿 · 긴 본문 뒤의 kind도 잡고, 안쪽 객체의 kind는 무시하고, 글자 그대로가 아닌 kind는 남긴다', () => {
+test('소스 모으기: 따옴표 · 빈칸 · 주석 · 별칭과 상관없이 kind를 잡고, 안쪽 객체의 kind는 무시하고, 글자 그대로가 아닌 kind는 남긴다', () => {
   const src = [
     `addInbox(db, { title: "x", kind: "dq_kind", options: [] }, 'engine');`,
     'addInbox(db, { kind: `tpl_kind`, title: `a ${f(1)} )`, options: [] }, a);',
     `addInbox(db, {\n  title: '${'긴 '.repeat(400)}',\n  payload: { kind: 'inner_kind' },\n  body: f(')'), // ) 주석\n  kind: 'late_kind',\n  options: [],\n}, actor);`,
+    `addInbox (db, { kind: 'space_kind', title: 't', options: [] }, a);`,
+    `addInbox\n  /* 주석 */ (db, { "kind" : "quoted_key_kind", title: 't', options: [] }, a);`,
+    `tasks.addInbox(db, { kind: 'member_kind', title: 't', options: [] }, a);`,
     `addInbox(db, { kind: someVar, title: 't', options: [] }, a);`,
     `addInbox(db, { kind, title: 't', options: [] }, a);`,
     'addInbox(db, { kind: `k_${x}`, title: "t", options: [] }, a);',
     `addInbox(db, row, a);`,
+    `addInbox(db, { ...base, title: 't', options: [] }, a);`,
+    `const mk = addInbox;`,
     `export function addInbox(db: Db, i: { kind: string }): void {}`,
     `this.ask(t, p, { kind: 'engine_kind', title: 't', body: '', options: [], reason: '' });`,
     `askUser(this.db, t, { kind: 'not_imported', title: 't' });`,
   ].join('\n');
   const calls = scanInboxCalls(src, 'x.ts');
-  assert.deepEqual(calls.filter((c) => c.kind).map((c) => c.kind), ['dq_kind', 'tpl_kind', 'late_kind', 'engine_kind']);
-  assert.deepEqual(calls.filter((c) => c.expr).map((c) => c.expr), ['someVar', 'kind(줄임꼴)', '`k_${x}`', 'db, row, a']);
-  // tasks.ts의 askUser를 가져다 쓰는 파일이면 askUser 호출도 센다.
-  const withImport = `import { askUser } from '../core/tasks.ts';\naskUser(db, t, { title: 't', kind: "imported_kind" });`;
-  assert.deepEqual(scanInboxCalls(withImport, 'y.ts').map((c) => c.kind), ['imported_kind']);
+  assert.deepEqual(calls.filter((c) => c.kind).map((c) => c.kind), ['dq_kind', 'tpl_kind', 'late_kind', 'space_kind', 'quoted_key_kind', 'member_kind']);
+  assert.deepEqual(calls.filter((c) => c.expr).map((c) => c.expr), ['someVar', 'kind(줄임꼴)', '`k_${x}`', 'db, row, a', '...base', 'addInbox(값으로 씀)']);
+  // engine.ts의 this.ask, tasks.ts의 askUser를 가져다 쓰는 파일(별칭 · 큰따옴표 · 모듈 통째 포함)의 askUser도 센다.
+  assert.deepEqual(scanInboxCalls(`this.ask (t, p, { kind: "engine_kind", title: 't' });`, 'src/engine/engine.ts').map((c) => c.kind), ['engine_kind']);
+  const withImport = `import { askUser as au } from "../core/tasks.ts";\nimport * as T from '../core/tasks.ts';\nau (db, t, { title: 't', kind: "imported_kind" });\nT.askUser(db, t, { kind: 'ns_kind' });\nctx.hooks.askUser('q', []);`;
+  assert.deepEqual(scanInboxCalls(withImport, 'y.ts').map((c) => c.kind), ['imported_kind', 'ns_kind']);
 });
 
 test('소스: 확인함을 만드는 모든 호출의 종류가 몫 표에 있다(새 종류를 표 없이 더하면 떨어진다)', () => {
