@@ -136,7 +136,7 @@ export function applySupervisorAdvice(db: Db, inboxId: string): Row | null {
     const mode = project.supervisor_auto === 'fix' ? 'fix' : 'off';
     if (!d.apply) {
       db.run('UPDATE inbox SET advice = ? WHERE id = ?', JSON.stringify({ ...advice, auto: { mode, applied: false, reason: d.reason } }), inboxId);
-      return withTaskNow(db, inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!));
+      return withTaskNow(db, inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!, getSettings(db).inbox_owner));
     }
     db.run('UPDATE inbox SET advice = ? WHERE id = ?', JSON.stringify({ ...advice, auto: { mode, applied: true, reason: d.reason } }), inboxId);
     const r = resolveInbox(db, inboxId, advice.recommend, advice.note || undefined, `supervisor:${advice.profile}`);
@@ -146,7 +146,7 @@ export function applySupervisorAdvice(db: Db, inboxId: string): Row | null {
     const outcome = `감독 ${advice.profile}이(가) 스스로 적용(${n}/${project.supervisor_max}번째): ${r.outcome ?? ''}`.slice(0, 500);
     db.run('UPDATE inbox SET outcome = ? WHERE id = ?', outcome, inboxId);
     emit(db, { type: 'supervise.applied', actor: `supervisor:${advice.profile}`, task_id: task.id, project_id: task.project_id, message: `감독이 스스로 돌려보냄(${n}/${project.supervisor_max}): ${item.title} → ${advice.recommend_label ?? advice.recommend}`, data: { inbox_id: inboxId, choice: advice.recommend, sends: n } });
-    return withTaskNow(db, inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!));
+    return withTaskNow(db, inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!, getSettings(db).inbox_owner));
   });
 }
 

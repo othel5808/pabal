@@ -349,7 +349,7 @@ export class DiscordBridge {
         if (cmd === '!status') {
           const s = summary(db);
           const cur = this.currentSession(d.channel_id);
-          return void (mark('command'), await this.say(d.channel_id, `**${project.name}** · 작업: 실행 ${s.tasks.running} · 대기열 ${s.tasks.queued} · 확인 필요 ${s.tasks.needs_user} · 계정 대기 ${s.tasks.waiting}\n확인함 ${s.inbox_pending}건${cur ? `\n이 채널의 대화: ${cur.title} — ${cur.status === 'idle' ? '쉬는 중' : cur.status_reason || cur.status}` : ''}`));
+          return void (mark('command'), await this.say(d.channel_id, `**${project.name}** · 작업: 실행 ${s.tasks.running} · 대기열 ${s.tasks.queued} · 확인 필요 ${s.tasks.needs_user} · 계정 대기 ${s.tasks.waiting}\n확인함 ${s.inbox_pending}건${s.inbox_agent ? ` (에이전트가 처리할 수 있는 것 ${s.inbox_agent}건 따로)` : ''}${cur ? `\n이 채널의 대화: ${cur.title} — ${cur.status === 'idle' ? '쉬는 중' : cur.status_reason || cur.status}` : ''}`));
         }
         if (cmd === '!stop') {
           const cur = this.currentSession(d.channel_id);

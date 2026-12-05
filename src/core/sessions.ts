@@ -3,6 +3,7 @@ import type { Db, Row } from './db.ts';
 import { IrisError, newId, now, parseJson } from './util.ts';
 import { emit } from './events.ts';
 import { inflateInbox } from './tasks.ts';
+import { getSettings } from './settings.ts';
 import { CHAT_RUNNERS, resolveRef } from './config.ts';
 import { rmSync } from 'node:fs';
 import { MAX_FILES_PER_TURN, MAX_IMAGES_PER_TURN, findMediaRefs, kindOf, mediaKindOf, uploadsDir, type Attachment, type MediaRef } from './attachments.ts';
@@ -271,7 +272,7 @@ export function sessionDetail(db: Db, id: string): Row {
     messages: withMedia(s.cwd, allMessages(db, id)),
     turns: db.all('SELECT * FROM turns WHERE session_id = ? ORDER BY created_at', id),
     children: db.all('SELECT id, title, status, status_reason FROM sessions WHERE parent_id = ? ORDER BY created_at', id),
-    inbox: db.all("SELECT * FROM inbox WHERE session_id = ? AND status = 'pending' ORDER BY created_at", id).map((i) => ({ ...inflateInbox(i), payload: parseJson(i.payload, {}) })),
+    inbox: db.all("SELECT * FROM inbox WHERE session_id = ? AND status = 'pending' ORDER BY created_at", id).map((i) => ({ ...inflateInbox(i, getSettings(db).inbox_owner), payload: parseJson(i.payload, {}) })),
   };
 }
 
@@ -303,7 +304,7 @@ export function boardPanes(db: Db, ids: string[]): Row[] {
       last_answer_cut: answer ? text(answer).trim().length > 1500 : false,
       last_answer_at: answer?.created_at ?? null,
       queued: db.get<{ n: number }>("SELECT count(*) AS n FROM turns WHERE session_id = ? AND status IN ('queued','running')", id)!.n,
-      inbox: db.all("SELECT * FROM inbox WHERE session_id = ? AND status = 'pending' ORDER BY created_at", id).map((i) => ({ ...inflateInbox(i), payload: parseJson(i.payload, {}) })),
+      inbox: db.all("SELECT * FROM inbox WHERE session_id = ? AND status = 'pending' ORDER BY created_at", id).map((i) => ({ ...inflateInbox(i, getSettings(db).inbox_owner), payload: parseJson(i.payload, {}) })),
     };
   });
 }

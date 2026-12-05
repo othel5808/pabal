@@ -452,6 +452,30 @@ function OriginTitle({item}: {item: Row}) {
   ) : null;
 }
 
+/** 누구 몫인지(서버가 붙인 owner: user | agent | notice)와 그 까닭 한 줄(owner_reason). */
+const OWNER: Record<string, {label: string; variant: 'info' | 'neutral'}> = {
+  user: {label: '내가 정할 것', variant: 'info'},
+  agent: {label: '에이전트가 처리할 수 있음', variant: 'neutral'},
+  notice: {label: '알림', variant: 'neutral'},
+};
+
+function OwnerLine({item}: {item: Row}) {
+  const o = OWNER[item.owner as string];
+  if (!o) return null;
+  return (
+    <HStack gap={2} vAlign="center" wrap="wrap">
+      <Badge label={o.label} variant={o.variant} />
+      {item.owner_reason && (
+        <StackItem size="fill">
+          <Text type="supporting" color="secondary" wordBreak="break-word" maxLines={2}>
+            {item.owner_reason}
+          </Text>
+        </StackItem>
+      )}
+    </HStack>
+  );
+}
+
 function InboxCard({item, fresh, onDone, onDismiss}: {item: Row; fresh?: boolean; onDone?: (resolved: Row) => void; onDismiss?: () => void}) {
   const pending = item.status === 'pending';
   return (
@@ -468,6 +492,7 @@ function InboxCard({item, fresh, onDone, onDismiss}: {item: Row; fresh?: boolean
             <Time ms={item.created_at} />
           </HStack>
           <Heading level={3}>{item.title}</Heading>
+          <OwnerLine item={item} />
         </VStack>
         <InboxOrigin origin={item.origin} isPending={pending} />
         <AdviceBlock key={`${item.id}:${item.advice?.at ?? ''}`} item={item} onDone={onDone} />
@@ -502,12 +527,21 @@ export function InboxPage() {
   const items = [...loaded.map(i => fresh[i.id] && i.status === 'pending' ? fresh[i.id]! : i), ...Object.values(fresh).filter(f => !loaded.some(i => i.id === f.id))]
     .filter(i => !(filter === 'pending' && fresh[i.id]?.dismissed_at))
     .sort((a, b) => b.created_at - a.created_at);
+  // 대기 중 보기: "내가 정할 것"(사용자 몫 · 알림)을 위에, "에이전트가 처리할 수 있는 것"을 아래에 따로. 방금 처리한 것은 제 묶음 자리에 남는다.
+  const grouped = filter === 'pending';
+  const mine = grouped ? items.filter(i => i.owner !== 'agent') : items;
+  const theirs = grouped ? items.filter(i => i.owner === 'agent') : [];
   const shownIds = new Set(items.map(i => i.id));
   const rest = recentRows.filter(r => !shownIds.has(r.id));
   const onDone = (r: Row) => {
     setFresh(f => ({...f, [r.id]: r}));
     inbox.reload();
     recent.reload();
+  };
+  const card = (item: Row) => {
+    // 방금 처리한 것은 다시 읽은 값(지금 작업 상태가 새로 반영된)이 있으면 그것을 쓴다.
+    const shown = item.status !== 'pending' ? live(item.id) ?? item : item;
+    return <InboxCard key={item.id} item={shown} fresh={Boolean(fresh[item.id])} onDone={onDone} onDismiss={filter === 'pending' ? () => dismiss(item.id) : undefined} />;
   };
   const dismiss = async (id: string) => {
     setError(null);
@@ -541,12 +575,31 @@ export function InboxPage() {
       }>
       {inbox.data && items.length === 0 ? (
         <EmptyState title={filter === 'pending' ? '결정할 일이 없습니다' : '확인 요청이 없습니다'} description="작업이 승인이나 판단을 필요로 하면 여기에 올라옵니다." />
+      ) : grouped ? (
+        <>
+          <VStack gap={3}>
+            <VStack gap={0.5}>
+              <Heading level={2}>{`내가 정할 것 (${mine.length})`}</Heading>
+              <Text type="supporting" color="secondary">
+                {mine.length ? '사용자가 정해야 하는 요청입니다. 에이전트는 사용자 말을 옮길 때만 처리할 수 있습니다.' : '지금 사용자가 정할 요청은 없습니다.'}
+              </Text>
+            </VStack>
+            {mine.map(card)}
+          </VStack>
+          {theirs.length > 0 && (
+            <VStack gap={3}>
+              <VStack gap={0.5}>
+                <Heading level={2}>{`에이전트가 처리할 수 있는 것 (${theirs.length})`}</Heading>
+                <Text type="supporting" color="secondary">
+                  에이전트 · 감독이 처리해도 되는 요청입니다. 사용자도 언제든 처리할 수 있습니다.
+                </Text>
+              </VStack>
+              {theirs.map(card)}
+            </VStack>
+          )}
+        </>
       ) : (
-        items.map(item => {
-          // 방금 처리한 것은 다시 읽은 값(지금 작업 상태가 새로 반영된)이 있으면 그것을 쓴다.
-          const shown = item.status !== 'pending' ? live(item.id) ?? item : item;
-          return <InboxCard key={item.id} item={shown} fresh={Boolean(fresh[item.id])} onDone={onDone} onDismiss={filter === 'pending' ? () => dismiss(item.id) : undefined} />;
-        })
+        items.map(card)
       )}
       {filter === 'pending' && rest.length > 0 && (
         <VStack gap={3}>

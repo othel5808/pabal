@@ -102,6 +102,14 @@ test('Discord: 허용한 사용자의 글만 지시가 되고, 답은 그 채널
     assert.deepEqual(listTasks(h.db).map((x) => [x.title, x.body, x.created_by]), [['로그인 문구 정리', '오류 문구를 한국어로', `user:discord:${ME}`]]);
     await h.msg('!status');
     assert.match(h.t.sent.at(-1)!.payload.content, /확인함 0건/);
+    // 확인함 숫자는 사용자 몫만 센다 — 에이전트가 처리할 수 있는 것은 따로 적는다.
+    const ownAsks = ['plan_decision', 'merge_blocked', 'baseline_broken'].map((kind) => addInbox(h.db, { kind, title: `시험 ${kind}`, options: [{ id: 'ok', label: '확인', effect: '시험.' }] }, 'test')!);
+    await h.msg('!status');
+    const statusText = h.t.sent.map((m) => String(m.payload.content ?? '')).filter((x) => x.includes('확인함')).at(-1)!;
+    assert.match(statusText, /확인함 1건/);
+    assert.match(statusText, /에이전트가 처리할 수 있는 것 2건/);
+    for (const id of ownAsks) resolveInbox(h.db, id, 'ok', undefined, 'user:test');
+    await h.bridge.pump();
     await h.msg('!new');
     await h.msg('새 대화의 첫 글');
     await h.settle();

@@ -11,7 +11,7 @@ import { reviewDecisionsInfo, noteAuthor, agentNoteChunk, inboxResolver, checkRe
 import { flakyStats } from './flaky.ts';
 import { longRunNote } from './usage.ts';
 import { getSettings } from './settings.ts';
-import { assertMayResolve, assertMayCloseTaskAsks } from './inbox-owner.ts';
+import { assertMayResolve, assertMayCloseTaskAsks, inboxOwner, type OwnerOverride } from './inbox-owner.ts';
 
 export const STATUSES = ['planned', 'queued', 'running', 'waiting', 'needs_user', 'done', 'cancelled'] as const;
 export type TaskStatus = (typeof STATUSES)[number];
@@ -448,7 +448,8 @@ export function taskDetail(db: Db, id: string): Row {
   const t = getTask(db, id);
   const project = db.get('SELECT id, name, kind, base_branch, merge_policy, verify, protected FROM projects WHERE id = ?', t.project_id)!;
   const accounts = new Map(db.all('SELECT id, name FROM accounts').map((a) => [a.id, a.name]));
-  const inbox = db.all('SELECT * FROM inbox WHERE task_id = ? ORDER BY created_at', id).map((i) => viewInbox(db, inflateInbox(i)));
+  const own = getSettings(db).inbox_owner;
+  const inbox = db.all('SELECT * FROM inbox WHERE task_id = ? ORDER BY created_at', id).map((i) => viewInbox(db, inflateInbox(i, own)));
   // 작업자가 한 실행에서 전체 시험을 두 번 이상 돌렸다는 알림(engine noteFullTestRepeat) — 실행마다 한 줄.
   const fullTest = new Map<string, string>();
   for (const e of db.all("SELECT message, data FROM events WHERE task_id = ? AND type = 'run.full_test_repeat' ORDER BY id", id)) {
@@ -676,13 +677,18 @@ export function isReviewDecisionAsk(item: Row): boolean {
   return item.kind === 'review_limit' && item.title === REVIEW_DECISION_TITLE;
 }
 
-export function inflateInbox(i: Row): Row {
+/**
+ * 요청 행을 펼친다. owner · owner_reason: 누구 몫인지(user | agent | notice)와 까닭 한 줄(src/core/inbox-owner.ts).
+ * overrides는 설정 inbox_owner — db가 있는 곳은 getSettings(db).inbox_owner를 넘긴다(없으면 기본 표대로).
+ */
+export function inflateInbox(i: Row, overrides?: Record<string, OwnerOverride>): Row {
+  const own = inboxOwner(i as Pick<Row, 'kind' | 'title'>, overrides);
   const decision = isReviewDecisionAsk(i);
   // "정할 일"의 "한 번 더 고치기"는 메모 필수 — 저장된 값 뒤에 얹어 예전 요청에도 붙는다.
   const options = parseJson<InboxOption[]>(i.options, []).map((o) => ({ ...optionNote(i.kind, o.id, Boolean(i.task_id)), ...o, ...(decision && o.id === 'another_round' ? { note_required: true } : {}) }));
   // 처리자(resolver · resolver_label): actor와 옮긴 사용자 말(relayed_words)로만 정한다. 대기 중이면 null.
   const r = i.status === 'pending' ? null : inboxResolver(i.resolved_by, i.relayed_words);
-  return { ...i, options, note_author: i.resolved_note ? noteAuthor(i.resolved_by, i.resolved_note) : null, resolver: r?.resolver ?? null, resolver_label: r?.label ?? null, payload: parseJson<Row | null>(i.payload, null), outcome: i.outcome ?? null, outcome_refs: parseJson<Row | null>(i.outcome_refs ?? null, null), advice: parseJson<Row | null>(i.advice ?? null, null) };
+  return { ...i, options, owner: own.owner, owner_reason: own.reason, note_author: i.resolved_note ? noteAuthor(i.resolved_by, i.resolved_note) : null, resolver: r?.resolver ?? null, resolver_label: r?.label ?? null, payload: parseJson<Row | null>(i.payload, null), outcome: i.outcome ?? null, outcome_refs: parseJson<Row | null>(i.outcome_refs ?? null, null), advice: parseJson<Row | null>(i.advice ?? null, null) };
 }
 
 /** "방금 처리한 것": 이만큼 안에 처리했고 치우지 않은 것, 최대 RECENT_LIMIT개. */
@@ -703,7 +709,8 @@ export function listInbox(db: Db, opts: { status?: string; limit?: number } = {}
      ${where} ORDER BY ${recent ? 'i.resolved_at' : 'i.created_at'} DESC LIMIT ?`,
     ...(recent ? [now() - RECENT_MS] : status === 'all' ? [] : [status]), recent ? Math.min(opts.limit ?? RECENT_LIMIT, RECENT_LIMIT) : opts.limit ?? 200,
   );
-  return rows.map((r) => withTaskNow(db, inflateInbox(r)));
+  const own = getSettings(db).inbox_owner;
+  return rows.map((r) => withTaskNow(db, inflateInbox(r, own)));
 }
 
 /**
@@ -723,7 +730,7 @@ export function dismissInbox(db: Db, inboxId: string, actor: string): Row {
     db.run('UPDATE inbox SET dismissed_at = ? WHERE id = ?', now(), inboxId);
     emit(db, { type: 'inbox.dismissed', actor, task_id: item.task_id, project_id: item.project_id, message: `확인함에서 치움: ${item.title}`, data: { inbox_id: inboxId } });
   }
-  return withTaskNow(db, inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!));
+  return withTaskNow(db, inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!, getSettings(db).inbox_owner));
 }
 
 /** 처리할 때 함께 줄 수 있는 것: 작업자를 바꿔 다시 맡기기(사용자 조작으로만 — 화면 · CLI · API). */
@@ -816,7 +823,7 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
 
     const done = (o: InboxOutcome | null): Row => {
       if (o) db.run('UPDATE inbox SET outcome = ?, outcome_refs = ? WHERE id = ?', o.text.slice(0, 500), o.refs ? JSON.stringify(o.refs) : null, inboxId);
-      return withTaskNow(db, inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!));
+      return withTaskNow(db, inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!, getSettings(db).inbox_owner));
     };
 
     if (item.kind === 'account_auth' && item.account_id) {
@@ -1224,14 +1231,30 @@ export function decisionsWaitingText(d: { count: number; oldest_min: number | nu
   return d.count ? `결정 대기 ${d.count}건(가장 오래된 것 ${d.oldest_min ?? 0}분)` : null;
 }
 
+/**
+ * 대기 요청을 몫으로 센다. user: 사용자가 볼 것(사용자 몫 + 알림) — 확인함 숫자(배지 · iris status · !status)가 이것만 센다.
+ * agent: 에이전트가 처리할 수 있는 것 — 따로 적는다. 지금 설정(inbox_owner)을 따른다.
+ */
+export function inboxOwnerCounts(db: Db): { user: number; agent: number } {
+  const own = getSettings(db).inbox_owner;
+  let user = 0, agent = 0;
+  for (const r of db.all("SELECT kind, title FROM inbox WHERE status = 'pending'")) {
+    if (inboxOwner(r as Pick<Row, 'kind' | 'title'>, own).owner === 'agent') agent++; else user++;
+  }
+  return { user, agent };
+}
+
 export function summary(db: Db): Row {
+  const inbox = inboxOwnerCounts(db);
   const counts: Row = {};
   for (const s of STATUSES) counts[s] = 0;
   for (const r of db.all('SELECT status, count(*) AS n FROM tasks GROUP BY status')) counts[r.status] = r.n;
   return {
     tasks: counts,
     planned_needs_decision: db.get<{ n: number }>("SELECT count(DISTINCT t.id) AS n FROM tasks t JOIN inbox i ON i.task_id = t.id WHERE t.status = 'planned' AND i.status = 'pending'")!.n,
-    inbox_pending: db.get<{ n: number }>("SELECT count(*) AS n FROM inbox WHERE status = 'pending'")!.n,
+    /** 확인함 숫자: 사용자 몫(알림 포함)만. 에이전트 몫은 inbox_agent. */
+    inbox_pending: inbox.user,
+    inbox_agent: inbox.agent,
     decisions_waiting: decisionsWaiting(db),
     accounts_blocked: db.get<{ n: number }>("SELECT count(DISTINCT account_id) AS n FROM account_states WHERE status != 'probe'")!.n,
     account_wait: accountWait(db),
