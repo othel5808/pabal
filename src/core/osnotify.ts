@@ -5,6 +5,7 @@ import type { Db, Row } from './db.ts';
 import { lastEventId, listEvents } from './events.ts';
 import { getSettings } from './settings.ts';
 import { notifiesNow } from './inbox-owner.ts';
+import { yoloNotice } from './yolo.ts';
 
 export type OsNotifyMode = 'off' | 'inbox' | 'all';
 export const OS_NOTIFY_MODES = ['off', 'inbox', 'all'] as const;
@@ -43,6 +44,9 @@ export function noticeFor(db: Db, ev: Row, mode: OsNotifyMode): Notice | null {
   }
   // 오래 선 결정(src/core/supervise.ts checkStaleInbox): 처음 한 번, 그 뒤 한 시간에 한 번까지만 생긴다.
   if (ev.type === 'inbox.stale') return { title: 'Iris — 결정 대기 중', body: String(ev.message) };
+  // yolo 켜짐 · 꺼짐 · 시간이 다 돼 꺼짐(src/core/yolo.ts): 승인 없이 처리되는 동안을 알아야 하므로 inbox 모드에서도 알린다.
+  const yolo = yoloNotice(ev);
+  if (yolo) return yolo;
   if (mode !== 'all') return null;
   if (ev.type === 'turn.done' || ev.type === 'turn.failed') {
     const s = ev.data?.session_id ? db.get('SELECT title, kind, parent_id FROM sessions WHERE id = ?', ev.data.session_id) : null;

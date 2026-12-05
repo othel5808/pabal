@@ -9,12 +9,13 @@ import { readableLine, readableLog } from '../engine/logview.ts';
 import * as cfg from '../core/config.ts';
 import * as tk from '../core/tasks.ts';
 import { setTaskAfter } from '../core/order.ts';
-import { resolveAsAdvised, CLASS_KO } from '../core/supervise.ts';
+import { resolveAsAdvised, CLASS_KO, yoloSupervisorGaps } from '../core/supervise.ts';
+import { setYolo, yoloState, yoloHeadLine, yoloUntilText, yoloUnlockedKinds } from '../core/yolo.ts';
 import { AGENT_NOTE_ACTOR, inAgentShell, checkRelayedWords, inboxResolver } from '../core/decisions.ts';
 import * as sch from '../core/schedules.ts';
 import { listEvents } from '../core/events.ts';
 import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
-import { OVERRIDABLE_KINDS } from '../core/inbox-owner.ts';
+import { OVERRIDABLE_KINDS, YOLO_EXEMPT_GROUPS } from '../core/inbox-owner.ts';
 import { Engine } from '../engine/engine.ts';
 import { createApp, isLoopback, fileToken } from '../server/server.ts';
 import { diffText, diffStat, revParse } from '../engine/git.ts';
@@ -100,7 +101,7 @@ interface Args {
 }
 
 const MULTI = new Set(['verify', 'protect', 'hide', 'fallback', 'arg', 'user', 'env', 'image', 'file', 'perm']);
-const BOOL = new Set(['json', 'help', 'force', 'no-common', 'no-split', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent', 'show', 'live', 'prompt', 'as-advised', 'accounts', 'planned', 'refresh']);
+const BOOL = new Set(['json', 'help', 'force', 'no-common', 'no-split', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent', 'show', 'live', 'prompt', 'as-advised', 'accounts', 'planned', 'refresh', 'yolo']);
 
 function parseArgs(argv: string[]): Args {
   const out: Args = { _: [], flags: {} };
@@ -356,7 +357,7 @@ ${bold('작업')}
   iris task advice [--project <p>] [--all] | advice done|drop|open <권고 id> [--note <메모>]     반영된 작업의 리뷰 권고(다음 작업 지시에 참고로 실림)
 
 ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
-  iris inbox [--all]
+  iris inbox [--all] [--yolo]       --yolo: yolo 모드로 처리된 것만(목록 줄의 처리자에 "(yolo)")
   iris inbox show <id>
   iris inbox resolve <id> <선택> [--note <메모>] [--as user|agent | --on-behalf "<사용자 말>"] [--profile <프로필>] [--model <모델>|default]   작업이 다시 도는 선택지에서 작업자를 바꿔 맡기기
   iris inbox resolve <id> --as-advised [--note <고친 메모>] [--as user|agent | --on-behalf "<사용자 말>"]   감독 의견대로: 권하는 선택지를 메모 초안(또는 고친 메모)과 함께 적용
@@ -367,6 +368,9 @@ ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
   --on-behalf "<사용자 말 원문>": 사용자가 말로 정한 것을 에이전트가 대신 처리할 때(inbox resolve에서만). 처리자는 에이전트, 원문이 함께 남는다(2000자까지).
   사용자 몫(내가 정할 것 — 기본 표는 src/core/inbox-owner.ts, 바꾸려면 iris settings --inbox-owner)인 요청은 사용자(--as user · 웹 · Discord)나 --on-behalf로만 처리된다.
     에이전트 이름표로 그냥 처리하면 거절(오류 user_owned)되고, 그런 요청이 걸린 작업의 task retry · task cancel, 그 요청을 함께 닫는 mailbox trust · ack · forward도 거절된다 — 사용자에게 묻고 inbox resolve --on-behalf로 먼저 처리한다.
+  iris yolo on [--min N] | off | status   yolo 모드: 켜 두는 동안 작업에 묶인 사용자 몫 요청(예정 작업의 결정 · 검토자가 세운 정할 일 · 보호 경로 승인 · 설정으로 사용자 몫에 둔 큐 종류)을
+    에이전트 · 감독이 사용자 말 없이 처리한다(기록에는 "(yolo)" — 사용자 결정으로 싣지 않는다). 밖으로 나가는 것 · 직접 로그인 · 대화에서 나온 요청은 그대로 묻는다.
+    --min N: N분 뒤 스스로 꺼짐(주지 않으면 끌 때까지, 다시 켜면 시간을 새로 정함). 켜고 끄는 것은 사용자만(--as agent · 에이전트 CLI 안에서는 거절). 켜져 있으면 status · doctor · inbox 맨 위에 한 줄.
 
 ${bold('그 밖')}
   iris lesson list [--all] | show <id> | approve <id> | retire <id> | restore <id> | rm <id>
@@ -862,10 +866,13 @@ const OWNER_LABEL: Record<string, string> = { user: '사용자', agent: '에이�
 async function inboxCmd(db: Db, a: Args): Promise<void> {
   const [sub, ref, choice] = a._.slice(1);
   if (!sub || sub === 'list') {
-    const rows = tk.listInbox(db, { status: a.flags.all ? 'all' : 'pending' });
+    // --yolo: yolo 모드로 처리된 것만(처리됨 목록 — 대기 중인 것은 없다).
+    const onlyYolo = Boolean(a.flags.yolo);
+    const rows = tk.listInbox(db, onlyYolo ? { status: 'all', yolo: true } : { status: a.flags.all ? 'all' : 'pending' });
     // 대기 목록 아래에 "방금 처리한 것"(최근 24시간 · 치우지 않은 것)을 함께 보인다.
-    const recent = a.flags.all || a.flags.json ? [] : tk.listInbox(db, { status: 'recent' });
+    const recent = a.flags.all || a.flags.json || onlyYolo ? [] : tk.listInbox(db, { status: 'recent' });
     return out(a, rows, () => {
+      yoloHead(db);
       const where = (i: Row) => clip(i.origin?.task ? (i.origin.task.deleted ? `${i.task_id}(지워짐)` : i.origin.task.title) : i.origin?.line ?? '-', 32);
       const list = (xs: Row[]) => table(['ID', '상태', '프로젝트', '작업 · 나온 곳', '요청', '선택지', '몫 · 까닭', '처리', '생성'], xs.map((i) => [
         i.id, i.status === 'pending' ? c('35', '대기') : dim(`처리(${i.resolution})`), i.origin?.project?.name ?? i.project_name ?? '-', where(i), clip(i.title, 36), i.options.map((o: Row) => o.id).join('|'), clip(`${OWNER_LABEL[i.owner] ?? i.owner}: ${i.owner_reason ?? ''}`, 48), i.resolver_label ? clip(i.resolver_label, 30) : '-', fmtTime(i.created_at).slice(5, 16),
@@ -880,7 +887,7 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
       if (pending.length) { console.log(bold(`내가 정할 것 (${mine.length})`)); if (mine.length) list(mine); else console.log(dim('  없음')); }
       if (theirs.length) { console.log(`\n${bold(`에이전트가 처리할 수 있는 것 (${theirs.length})`)} ${dim('— 에이전트 · 감독이 처리해도 되는 것, 사용자도 언제든 처리할 수 있다')}`); list(theirs); }
       if (notices.length) { console.log(`\n${bold(`알림 (${notices.length})`)} ${dim('— 알리기만 하는 것, 정할 것이 아니다')}`); list(notices); }
-      if (done.length) { console.log(`\n${bold(`처리됨 (${done.length})`)}`); list(done); }
+      if (done.length) { console.log(`\n${bold(`${onlyYolo ? 'yolo로 처리됨' : '처리됨'} (${done.length})`)}`); list(done); }
       if (rows.some((r) => r.status === 'pending')) console.log(dim('자세히: iris inbox show <id>   처리: iris inbox resolve <id> <선택> [--note 메모] [--profile <프로필>] [--model <모델>] [--as agent | --on-behalf "<사용자 말>"]'));
       if (recent.length) {
         console.log(`\n${bold('방금 처리한 것')} ${dim('(최근 24시간 — 치우기: iris inbox dismiss <id>)')}`);
@@ -1133,10 +1140,50 @@ async function eventsCmd(db: Db, a: Args): Promise<void> {
   clearInterval(t);
 }
 
+/** status · doctor · inbox 맨 위 한 줄: yolo가 켜져 있으면 "YOLO 켜짐 — <언제까지> · 끄기: iris yolo off". 꺼져 있으면 아무것도 찍지 않는다. */
+function yoloHead(db: Db): void {
+  const line = yoloHeadLine(db);
+  if (line) console.log(c('41;97', line));
+}
+
+/** iris yolo on [--min N] | off | status. 켜기 · 끄기의 처리자는 noteActor — 에이전트 이름표면 setYolo가 거절한다. status는 누구나. */
+function yoloCmd(db: Db, a: Args): void {
+  const sub = a._[1] ?? 'status';
+  if (sub === 'status') {
+    const y = yoloState(db);
+    return out(a, y, () => console.log(yoloHeadLine(db) ?? 'YOLO 꺼짐 — 확인함의 사용자 몫 요청은 사용자만 처리합니다. 켜기: iris yolo on [--min N]'));
+  }
+  if (sub === 'off') {
+    const actor = noteActor(a);
+    const was = yoloState(db).on;
+    const y = setYolo(db, { on: false, actor });
+    return out(a, y, () => console.log(was ? 'YOLO 꺼짐 — 대기 중인 사용자 몫 요청은 다시 사용자만 처리합니다.' : 'YOLO는 이미 꺼져 있습니다.'));
+  }
+  if (sub !== 'on') throw new IrisError('bad_args', `iris yolo on [--min N] | off | status — 모르는 하위 명령: ${sub}`);
+  const raw = a.flags.min;
+  let min: number | null = null;
+  if (raw !== undefined) {
+    if (typeof raw !== 'string' || !/^[1-9]\d*$/.test(raw)) throw new IrisError('bad_value', `--min 은 양의 정수(분)여야 합니다: ${typeof raw === 'string' ? JSON.stringify(raw) : '값 없음'}`);
+    min = Number(raw);
+  }
+  const actor = noteActor(a);
+  const renewed = yoloState(db).on;
+  const y = setYolo(db, { on: true, min, actor });
+  const unlocked = yoloUnlockedKinds(db);
+  const gaps = yoloSupervisorGaps(db);
+  out(a, { ...y, renewed, unlocked, exempt: YOLO_EXEMPT_GROUPS, supervisor_gaps: gaps }, () => {
+    console.log(c('41;97', `YOLO ${renewed ? '시간을 새로 정함' : '켜짐'} — ${yoloUntilText(y.until)}${min ? `(${min}분)` : ''} · 끄기: iris yolo off`));
+    console.log(`풀림 — 작업에 묶인 사용자 몫 요청을 에이전트 · 감독이 승인 없이 처리(기록에 "(yolo)"): ${unlocked.map((u) => `${u.reason}(${u.kind})`).join(' · ') || '없음'}`);
+    console.log(`그대로 — 계속 사용자에게 묻는다: ${YOLO_EXEMPT_GROUPS.map((g) => `${g.label}(${g.kinds.join(', ')})`).join(' · ')}`);
+    if (gaps.length) console.log(c('33', `감독이 처리하지 못하는 프로젝트 — 밖의 에이전트가 처리해야 함: ${gaps.map((g) => `${g.project}(${g.label})`).join(' · ')}`));
+  });
+}
+
 function statusCmd(db: Db, a: Args): void {
   const state = { version: appVersion(), home: db.home, engine: engineStatus(db), settings: getSettings(db), summary: tk.summary(db) };
   out(a, state, () => {
     const s = state.summary;
+    yoloHead(db);
     console.log(`${bold('iris')} ${state.version}   홈: ${state.home}`);
     console.log(`엔진: ${state.engine.running ? c('32', `실행 중 (pid ${state.engine.pid}, 버전 ${state.engine.version}, 동시 ${state.settings.max_parallel}개)`) : c('33', '꺼짐 — `iris serve` 로 시작')}`);
     console.log(`작업: ${c('34', `실행 ${s.tasks.running}`)} · 대기열 ${s.tasks.queued} · 예정 ${s.tasks.planned}${s.planned_needs_decision ? c('35', `(결정 필요 ${s.planned_needs_decision})`) : ''} · ${c('33', `계정 대기 ${s.tasks.waiting}`)} · ${c('35', `확인 필요 ${s.tasks.needs_user}`)} · ${c('32', `완료 ${s.tasks.done}`)} · 취소 ${s.tasks.cancelled}`);
@@ -1182,6 +1229,7 @@ async function doctorLive(db: Db, a: Args): Promise<void> {
 }
 
 async function doctorCmd(db: Db, a: Args): Promise<void> {
+  if (!a.flags.json) yoloHead(db);
   if (a.flags.live) return doctorLive(db, a);
   const checks: { name: string; ok: boolean; detail: string }[] = [];
   const ver = (cmd: string, args: string[]) => {
@@ -1408,6 +1456,7 @@ export async function main(argv: string[]): Promise<void> {
       else if (cmd === 'project' || cmd === 'projects') projectCmd(db, a);
       else if (cmd === 'task' || cmd === 'tasks') await taskCmd(db, a);
       else if (cmd === 'inbox') await inboxCmd(db, a);
+      else if (cmd === 'yolo') yoloCmd(db, a);
       else if (cmd === 'todo' || cmd === 'todos') todoCmd(db, cli(a));
       else if (cmd === 'connect') await connectCmd(db, cli(a));
       else if (cmd === 'calendar' || cmd === 'calendars') await calendarCmd(db, cli(a));

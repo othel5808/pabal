@@ -63,14 +63,13 @@ export const INBOX_OWNERS: Record<string, { owner: InboxOwner; reason: string }>
  * yolo가 켜져 있어도 풀리지 않는 종류(src/core/yolo.ts yoloUnlocks). 원래 요청(작업 t_xqxhdfyd) 범위 2번 그대로 — 바꾸는 것은 사용자 결정이다.
  * 밖으로 나가는 것 · 사용자가 직접 해야 끝나는 것 · 대화에서 나온 요청.
  */
-export const YOLO_EXEMPT: readonly string[] = [
-  // 밖으로 나가는 것
-  'email_send', 'email_unknown', 'mail_send', 'mail_letter', 'mail_tampered', 'calendar_write',
-  // 사용자가 직접 해야 끝나는 것
-  'account_auth', 'worker_env_login', 'mail_login', 'calendar_login',
-  // 대화에서 나온 요청
-  'user_question', 'tool_approval', 'skill_proposal', 'task_proposal', 'schedule_proposal',
+export const YOLO_EXEMPT_GROUPS: readonly { label: string; kinds: readonly string[] }[] = [
+  { label: '밖으로 나가는 것', kinds: ['email_send', 'email_unknown', 'mail_send', 'mail_letter', 'mail_tampered', 'calendar_write'] },
+  { label: '사용자가 직접 해야 끝나는 것', kinds: ['account_auth', 'worker_env_login', 'mail_login', 'calendar_login'] },
+  { label: '대화에서 나온 요청', kinds: ['user_question', 'tool_approval', 'skill_proposal', 'task_proposal', 'schedule_proposal'] },
 ];
+/** YOLO_EXEMPT_GROUPS를 편 목록(CLI · 웹이 묶음 이름과 함께 보일 때는 YOLO_EXEMPT_GROUPS를 쓴다). */
+export const YOLO_EXEMPT: readonly string[] = YOLO_EXEMPT_GROUPS.flatMap((g) => g.kinds);
 
 const UNCLASSIFIED = '분류되지 않은 종류라 사용자에게 남김';
 

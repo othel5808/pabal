@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { Db, Row } from '../core/db.ts';
 import { IrisError, matchAny, now, tail, fmtTime } from '../core/util.ts';
-import { emit } from '../core/events.ts';
+import { emit, lastEventId } from '../core/events.ts';
+import { checkYoloExpiry, yoloNotice } from '../core/yolo.ts';
 import { getProject, inflateProfile, setAccountState } from '../core/config.ts';
 import { busyFor } from '../agent/inflight.ts';
 import { pickAccount, recordMove, markLimited, markAuthBlocked, clearProbes, probeAnswered, isProbing, waitText, type Route } from '../core/routing.ts';
@@ -80,6 +81,8 @@ export class Engine {
   private supervisedTasks = new Map<string, number>();
   /** 대화 세션의 턴을 돌리는 실행기. 큐 작업과 같은 엔진 틱에서 움직인다. */
   sessions: SessionRunner;
+  /** yolo 사건(yolo.on · yolo.off · yolo.expired)을 프로젝트 웹훅으로 알린 마지막 사건 id. 엔진을 만든 뒤 생긴 것만 알린다. */
+  private yoloCursor: number;
 
   constructor(db: Db, opts: EngineOptions = {}) {
     this.db = db;
@@ -87,6 +90,7 @@ export class Engine {
     this.tickMs = opts.tickMs ?? 1000;
     this.runners = { native: nativeRunner(db), claude: claudeRunner, codex: codexRunner, agy: agyRunner, shell: shellRunner, fake: fakeRunner, ...(opts.runners ?? {}) };
     this.sessions = new SessionRunner(db, { owner: this.owner });
+    this.yoloCursor = lastEventId(db);
   }
 
   // ───────────────────────── 수명 ─────────────────────────
@@ -215,6 +219,7 @@ export class Engine {
       this.spawnChains();
       this.superviseTick();
       this.staleTick();
+      this.yoloTick();
 
       let slots = getSettings(this.db).max_parallel - this.active.size;
       if (slots > 0 && !this.stopping) {
@@ -1289,6 +1294,25 @@ export class Engine {
       const project = getProject(this.db, pid);
       if (!project) continue;
       void notify(this.db, project, null, `**[결정 대기]** ${project.name} — ${ev.data.stale_min}분 넘게 서 있는 결정 ${items.length}건(${ownerCountLine(items as { owner: InboxOwner }[])})\n${items.map((i) => staleLine(i, false)).join('\n')}`);
+    }
+  }
+
+  /**
+   * yolo: 시간이 다 된 것을 끄고(checkYoloExpiry — 처음 본 때 한 번 yolo.expired), 엔진을 만든 뒤 생긴 yolo 사건을 프로젝트 웹훅으로 한 번씩 알린다.
+   * 켜고 끄는 사건은 CLI · 웹(다른 프로세스일 수 있다)에서 생기므로 사건 기록을 따라가 보낸다. 같은 웹훅 주소를 쓰는 프로젝트가 여럿이면 한 번만.
+   * macOS 알림 · Discord는 각자 사건을 따라가 알린다(src/core/osnotify.ts · src/gateway/discord.ts).
+   */
+  private yoloTick(at: number = Date.now()): void {
+    checkYoloExpiry(this.db, at);
+    const evs = this.db.all("SELECT id, type, message FROM events WHERE id > ? AND type IN ('yolo.on', 'yolo.off', 'yolo.expired') ORDER BY id", this.yoloCursor);
+    if (!evs.length) return;
+    this.yoloCursor = Number(evs.at(-1)!.id);
+    const hooks = new Map<string, Row>();
+    for (const p of this.db.all('SELECT * FROM projects WHERE notify_webhook IS NOT NULL ORDER BY name')) if (p.notify_webhook && !hooks.has(p.notify_webhook)) hooks.set(p.notify_webhook, p);
+    for (const ev of evs) {
+      const n = yoloNotice(ev);
+      if (!n) continue;
+      for (const project of hooks.values()) void notify(this.db, project, null, `**[${n.title.replace(/^Iris — /, '')}]** ${n.body}`);
     }
   }
 

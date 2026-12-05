@@ -14,6 +14,7 @@ import { chunk } from '../engine/notify.ts';
 import { NOTICE_KINDS } from '../core/osnotify.ts';
 import { notifiesNow, ownerCountLine, type InboxOwner } from '../core/inbox-owner.ts';
 import { staleLine } from '../core/supervise.ts';
+import { yoloNotice } from '../core/yolo.ts';
 import { MAX_FILES_PER_TURN, MAX_IMAGE_BYTES, MAX_IMAGES_PER_TURN, kindOf, saveFile, type Attachment } from '../core/attachments.ts';
 
 /** Discord에서 받는 첨부 하나의 상한(Discord의 일반 상한과 같게). */
@@ -556,6 +557,12 @@ export class DiscordBridge {
           if (ch) groups.set(ch, [...(groups.get(ch) ?? []), it]);
         }
         for (const [ch, items] of groups) await this.say(ch, `⏳ **[결정 대기]** ${e.data?.stale_min ?? ''}분 넘게 서 있는 결정 ${items.length}건(${ownerCountLine(items as { owner: InboxOwner }[])})\n${items.map((i) => staleLine(i)).join('\n')}`).catch(() => {});
+        continue;
+      }
+      // yolo 켜짐 · 꺼짐 · 시간이 다 돼 꺼짐(src/core/yolo.ts): 프로젝트에 묶이지 않은 일이라 알림 채널로 한 번(없으면 보내지 않는다).
+      const yolo = yoloNotice(e);
+      if (yolo) {
+        if (cfg.notify_channel_id) await this.say(cfg.notify_channel_id, `⚠️ **[${yolo.title.replace(/^Iris — /, '')}]** ${yolo.body}`).catch(() => {});
         continue;
       }
       if (e.type !== 'task.status' || e.data?.to?.status !== 'done' || !e.task_id) continue;

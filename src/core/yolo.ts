@@ -3,9 +3,11 @@
 // 풀리지 않는 종류는 분류 표 옆 YOLO_EXEMPT(src/core/inbox-owner.ts) 한곳에 둔다.
 // 상태는 설정 yolo에 둔다: 꺼짐 null(기본), 켜짐 { since, until }(until이 null이면 끌 때까지). DB에 남으므로 서버를 다시 띄워도 그대로이고, until이 지났으면 꺼진 것으로 읽는다.
 // 켜고 끄는 것은 사용자 이름표(user:*)만 한다 — 에이전트가 스스로 자기 권한을 넓히지 못하게(이름표만 본다, 신원 확인이 아니다).
+// 켜짐 · 꺼짐 · 시간이 다 돼 꺼짐은 사건(yolo.on · yolo.off · yolo.expired)으로 남고, 지금 있는 알림 길(macOS · Discord 알림 채널 · 프로젝트 웹훅)이 그 사건을 한 번씩 알린다(yolo 3/4).
 import type { Db, Row } from './db.ts';
-import { IrisError } from './util.ts';
+import { IrisError, fmtTime } from './util.ts';
 import { byUser } from './decisions.ts';
+import { emit } from './events.ts';
 import { getSettings, updateSettings } from './settings.ts';
 import { INBOX_OWNERS, YOLO_EXEMPT, inboxOwnerIn, ownerKey } from './inbox-owner.ts';
 
@@ -30,20 +32,69 @@ export function isYoloOn(db: Db, now?: number): boolean {
   return yoloState(db, now).on;
 }
 
-/** 켜고 끈다. 사용자 이름표만(아니면 forbidden 403). min: 양의 정수 분 — 주면 그만큼 뒤 스스로 꺼진다(주지 않으면 끌 때까지). */
+/**
+ * 켜고 끈다. 사용자 이름표만(아니면 forbidden 403). min: 양의 정수 분 — 주면 그만큼 뒤 스스로 꺼진다(주지 않으면 끌 때까지).
+ * 이미 켜져 있을 때 다시 켜면 시간을 새로 정한다(사건 data.renewed). 사건은 여기 한곳에서 남긴다(CLI · 웹이 모두 지난다):
+ * 켜기 yolo.on, 켜져 있던 것을 끄기 yolo.off. 꺼져 있을 때 끄면 아무것도 남기지 않는다. 시간이 다 된 것을 처음 보면 먼저 yolo.expired(checkYoloExpiry).
+ */
 export function setYolo(db: Db, o: { on: boolean; min?: number | null; actor: string; now?: number }): YoloState {
   assertUserSetsYolo(o.actor);
   const t = o.now ?? Date.now();
-  if (!o.on) {
-    updateSettings(db, { yolo: null }, o.actor);
-    return yoloState(db, t);
-  }
-  if (o.min !== undefined && o.min !== null && !(typeof o.min === 'number' && Number.isInteger(o.min) && o.min > 0)) {
+  if (o.on && o.min !== undefined && o.min !== null && !(typeof o.min === 'number' && Number.isInteger(o.min) && o.min > 0)) {
     throw new IrisError('bad_value', `yolo를 켤 시간(분)은 양의 정수여야 합니다: ${String(o.min)}`);
   }
-  const until = o.min ? new Date(t + o.min * 60_000).toISOString() : null;
-  updateSettings(db, { yolo: { since: new Date(t).toISOString(), until } }, o.actor);
-  return yoloState(db, t);
+  return db.tx(() => {
+    checkYoloExpiry(db, t);
+    const was = yoloState(db, t);
+    if (!o.on) {
+      if (!was.on) return was;
+      updateSettings(db, { yolo: null }, o.actor);
+      emit(db, { type: 'yolo.off', actor: o.actor, message: 'YOLO 꺼짐 — 대기 중인 사용자 몫 요청은 다시 사용자만 처리합니다', data: { since: was.since, until: was.until } });
+      return yoloState(db, t);
+    }
+    const until = o.min ? new Date(t + o.min * 60_000).toISOString() : null;
+    const since = new Date(t).toISOString();
+    updateSettings(db, { yolo: { since, until } }, o.actor);
+    emit(db, { type: 'yolo.on', actor: o.actor, message: `YOLO ${was.on ? '시간을 새로 정함' : '켜짐'} — ${yoloUntilText(until)} 에이전트 · 감독이 작업에 묶인 사용자 몫 요청을 승인 없이 처리합니다`, data: { since, until, min: o.min ?? null, renewed: was.on } });
+    return yoloState(db, t);
+  });
+}
+
+/** "<시각>까지" 또는 "끌 때까지". */
+export function yoloUntilText(until: string | null): string {
+  return until ? `${fmtTime(Date.parse(until)).slice(0, 16)}까지` : '끌 때까지';
+}
+
+/** CLI 머리 한 줄(status · doctor · inbox · yolo status). 꺼져 있으면 null — 출력에 아무것도 더하지 않는다. */
+export function yoloHeadLine(db: Db, now: number = Date.now()): string | null {
+  const y = yoloState(db, now);
+  return y.on ? `YOLO 켜짐 — ${yoloUntilText(y.until)} · 끄기: iris yolo off` : null;
+}
+
+/**
+ * 시간이 다 돼 꺼짐: 저장된 until이 지났으면 설정을 꺼짐(null)으로 되돌리고 yolo.expired를 한 번 남긴다. 아니면 null.
+ * 엔진 틱이 부르고(서버가 꺼져 있던 동안 지났으면 다음 틱에 한 번), setYolo도 먼저 부른다(다시 켜거나 끌 때 만료 기록이 덮이지 않게).
+ * 한 트랜잭션 안에서 읽고 지우므로 두 프로세스(서버 · CLI)가 함께 불러도 사건은 한 번이다. 저장된 값만 바꾸는 시스템 처리라 사용자 이름표 검사를 거치지 않는다.
+ */
+export function checkYoloExpiry(db: Db, now: number = Date.now()): Row | null {
+  // 엔진 틱마다 불리므로 지난 것이 없으면 쓰기 잠금을 잡지 않고 돌아간다. 지났으면 트랜잭션 안에서 다시 읽어 확인한다.
+  const cur = getSettings(db).yolo;
+  if (!cur?.until || now < Date.parse(cur.until)) return null;
+  return db.tx(() => {
+    const y = getSettings(db).yolo;
+    if (!y?.until || now < Date.parse(y.until)) return null;
+    db.run("UPDATE meta SET value = ? WHERE key = 'settings'", JSON.stringify({ ...getSettings(db), yolo: null }));
+    const ev = { type: 'yolo.expired', actor: 'engine', message: `YOLO 꺼짐 — 정한 시간이 다 돼 스스로 꺼졌습니다(${yoloUntilText(y.until)}). 대기 중인 사용자 몫 요청은 다시 사용자만 처리합니다`, data: { since: y.since, until: y.until } };
+    const id = emit(db, ev);
+    return { id, ...ev };
+  });
+}
+
+/** yolo 사건(yolo.on · yolo.off · yolo.expired)의 알림 글 — macOS 알림 · Discord 알림 채널 · 프로젝트 웹훅이 같이 쓴다. 다른 사건이면 null. */
+export function yoloNotice(ev: Row): { title: string; body: string } | null {
+  if (ev.type === 'yolo.on') return { title: 'Iris — YOLO 켜짐', body: String(ev.message) };
+  if (ev.type === 'yolo.off' || ev.type === 'yolo.expired') return { title: 'Iris — YOLO 꺼짐', body: String(ev.message) };
+  return null;
 }
 
 /** yolo를 켜고 끄는 처리자 검사 — setYolo와 updateSettings({ yolo })가 같이 쓴다. */
@@ -62,4 +113,20 @@ export function yoloUnlocks(db: Db, item: Row, now?: number): boolean {
   if (!Object.hasOwn(INBOX_OWNERS, key) || YOLO_EXEMPT.includes(key)) return false;
   if (inboxOwnerIn(db, item as Pick<Row, 'kind' | 'title'>).owner !== 'user') return false;
   return isYoloOn(db, now);
+}
+
+/**
+ * 지금 설정으로 yolo가 풀어 주는 종류(분류 표 순서): 지금 몫이 사용자 몫이고(설정 덮어쓰기 포함) YOLO_EXEMPT에 없는 표 이름과 그 까닭.
+ * 작업에 묶인 요청만 풀린다(yoloUnlocks) — 켤 때 보여 줄 글(3단계 CLI · 4단계 웹)에 쓴다.
+ */
+export function yoloUnlockedKinds(db: Db): { kind: string; reason: string }[] {
+  const ov = getSettings(db).inbox_owner;
+  const out: { kind: string; reason: string }[] = [];
+  for (const [k, base] of Object.entries(INBOX_OWNERS)) {
+    if (base.owner === 'notice' || YOLO_EXEMPT.includes(k)) continue;
+    const o = ov[k] ?? base.owner;
+    if (o !== 'user') continue;
+    out.push({ kind: k, reason: base.owner === 'user' ? base.reason : `설정으로 사용자 몫에 둠 — ${base.reason}` });
+  }
+  return out;
 }
