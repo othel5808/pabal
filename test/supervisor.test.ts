@@ -119,6 +119,10 @@ test('감독 의견이 요청 카드에 붙는다: 요약 · 가름 · 권하는
     assert.equal(once(wp), 1, '작업 지시문에 공용 보고 형식이 한 번');
     assert.doesNotMatch(wp, /마지막 메시지에 무엇을 왜 바꿨는지 짧게 적는다/, '옛 보고 줄과 겹치지 않는다');
     assert.match(wp, /마지막 메시지는 [^\n]*보고 형식/, '작업 규칙이 보고 형식을 가리킨다');
+    // 작업 규칙이 공용 문구와 부딪히지 않는다: 승인 · 결정 · 확인이 필요하면 그 요청과 선택지가 용건이다.
+    const reportRule = wp.split('\n').find((l) => l.startsWith('- 마지막 메시지는')) ?? '';
+    assert.match(reportRule, /승인 · 결정 · 확인[^\n]*요청과 선택지/, '정할 것이 있으면 요청과 선택지가 용건');
+    assert.match(reportRule, /요청과 선택지가 용건이고, 아니면 무엇을 왜 바꿨는지가 용건/, '바꾼 것은 정할 것이 없을 때만 용건');
 
     // CLI에 보인다.
     const show = cli(w.db.home, 'inbox', 'show', i.id);

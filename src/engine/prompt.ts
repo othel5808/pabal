@@ -82,7 +82,7 @@ export function buildWorkPrompt(o: { task: Row; project: Row; profile: Row; less
   if (o.isGit && project.common_brief) rules.push(`이 프로젝트의 공통 지시문(${project.common_brief})을 바꾸면 사용자 승인이 필요하다.`);
   rules.push('요청 범위 밖은 건드리지 않는다.');
   // 보고 형식은 공용 문구(REPORT_FORMAT) 하나만 싣고, 작업 규칙에는 그것을 가리키는 줄만 둔다. 나누기 절의 "바로 함 · 나눔" 줄이 보고 맨 앞을 정한다.
-  rules.push('마지막 메시지는 아래 보고 형식으로 쓴다 — 무엇을 왜 바꿨는지가 용건이다. 요청이 보고에 적으라고 한 것은 그 아래에 둔다. 위에서 보고 맨 앞 줄을 정했으면(나누기) 그 줄 다음이 용건이다.');
+  rules.push('마지막 메시지는 아래 보고 형식으로 쓴다 — 사용자의 승인 · 결정 · 확인이 필요하면 그 요청과 선택지가 용건이고, 아니면 무엇을 왜 바꿨는지가 용건이다. 요청이 보고에 적으라고 한 것은 그 아래에 둔다. 위에서 보고 맨 앞 줄을 정했으면(나누기) 그 줄 다음이 용건이다.');
   parts.push(`## 작업 규칙\n${rules.map((r) => `- ${r}`).join('\n')}`);
   parts.push(REPORT_FORMAT);
   if (o.rules) parts.push(o.rules);
