@@ -4,7 +4,9 @@
 // 이 시험은 CLI를 실행하지 않는다 — 데이터 홈(~/.iris)도 바깥 접속도 쓰지 않는다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { cliCommandTable, type CodeCommand } from './cli-command-table.ts';
 import { CLI_FLAG_KINDS, HELP } from '../src/cli/main.ts';
@@ -35,6 +37,48 @@ const findSub = (c: SpecCommand, n: string) => (c.subcommands ?? []).find((s) =>
 
 test('코드 표: 옵션 이름을 상수로 셈하지 못한 읽기가 없다(있으면 test/cli-command-table.ts를 늘린다)', () => {
   assert.deepEqual(cliCommandTable().unresolved, []);
+});
+
+test('코드 표 읽개: 옵션 자루를 지역 변수 · 매개변수 · 구조 분해로 받아 읽어도 옵션을 얻고, 셈할 수 없는 쓰임은 unresolved로 알린다', () => {
+  // 작은 본보기 명령줄(임시 폴더)을 읽게 한다 — 읽개가 놓치면 실제 src/cli에서도 명세 빠짐을 못 잡는다.
+  const dir = mkdtempSync(join(tmpdir(), 'iris-cli-table-'));
+  try {
+    writeFileSync(join(dir, 'main.ts'), `
+interface Args { _: string[]; flags: Record<string, string | boolean | string[]> }
+type Bag = Record<string, string | boolean | string[]>;
+function str(a: Args, k: string): string | undefined { const v = a.flags[k]; return typeof v === 'string' ? v : undefined; }
+function pick(bag: Bag): unknown { return bag.kappa; }
+function shaped({ lambda }: Bag): unknown { return lambda; }
+function fooCmd(a: Args): void {
+  const [sub] = a._.slice(1);
+  const f = a.flags;
+  const { flags } = a;
+  if (sub === 'x') {
+    const g = f;
+    const { gamma, 'delta-e': d } = a.flags;
+    console.log(f.alpha, f['beta'], g.epsilon, gamma, d);
+  }
+  if (sub === 'y') console.log(flags.zeta, str(a, 'eta'), pick(flags), shaped(f));
+  if (sub === 'z') console.log(Object.keys(f), { ...flags });
+  const { ...rest } = a.flags;
+  console.log(rest);
+}
+export function main(argv: string[]): void {
+  const a: Args = { _: argv, flags: {} };
+  const cmd = a._[0];
+  if (cmd === 'foo') fooCmd(a);
+}
+`);
+    const t = cliCommandTable(dir);
+    const foo = t.commands.find((c) => c.name === 'foo')!;
+    const sub = (n: string) => foo.subs.find((s) => s.name === n)?.options;
+    assert.deepEqual(sub('x'), ['alpha', 'beta', 'delta-e', 'epsilon', 'gamma']);
+    assert.deepEqual(sub('y'), ['eta', 'kappa', 'lambda', 'zeta']);
+    // Object.keys(자루) · 펼치기(17줄), ...rest(18줄)와 그 rest를 밖 함수에 넘기기(19줄)는 어떤 이름을 읽는지 셈할 수 없다 — 알린다.
+    assert.deepEqual(t.unresolved, ['main.ts:17', 'main.ts:18', 'main.ts:19']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('명세: 코드가 받는 명령(별칭 포함)과 cli.json의 명령이 양쪽으로 같다', () => {
@@ -161,6 +205,104 @@ test('명세: 명령 · 하위 명령마다 요약 · 사용법 · 보기 · 이
   }
   assert.ok(Array.isArray(spec.exit_codes) && spec.exit_codes.some((e: any) => e.code === 0) && spec.exit_codes.some((e: any) => e.code === 1), '공통 끝남 코드(0 · 1)가 없음');
   assert.deepEqual(problems, []);
+});
+
+const HANDLING = ['accepted', 'rejected', 'conditional'];
+/** 명세의 모든 --on-behalf 자리: [명령, 하위 명령 | null, 옵션]. */
+function onBehalfAt(spec: any): { cmd: string; sub: string | null; o: any }[] {
+  const out: { cmd: string; sub: string | null; o: any }[] = [];
+  for (const c of spec.commands as SpecCommand[]) {
+    for (const o of c.options ?? []) if (o.name === 'on-behalf') out.push({ cmd: c.name, sub: null, o });
+    for (const s of c.subcommands ?? []) for (const o of s.options ?? []) if (o.name === 'on-behalf') out.push({ cmd: c.name, sub: s.name, o });
+  }
+  return out;
+}
+
+test('명세: --on-behalf의 handling(받음 · 거절 · 조건부)이 있고, accepted는 코드가 { relay: true }로 이름표를 읽는 곳과 양쪽으로 같다', () => {
+  const spec = loadSpec();
+  const problems: string[] = [];
+  const at = onBehalfAt(spec);
+  assert.ok(at.length > 0, '명세에 --on-behalf가 없음');
+  for (const { cmd, sub, o } of at) {
+    const where = `${cmd}${sub ? ` ${sub}` : ''}`;
+    if (!HANDLING.includes(o.handling)) problems.push(`${where} --on-behalf: handling은 ${HANDLING.join(' · ')}`);
+    if (typeof o.handling_rule !== 'string' || !o.handling_rule.trim()) problems.push(`${where} --on-behalf: handling_rule 없음`);
+    if ('rejected' in o) problems.push(`${where} --on-behalf: rejected 대신 handling으로 적는다`);
+  }
+  const accepted = new Set(at.filter((x) => x.o.handling === 'accepted').map((x) => `${x.cmd}${x.sub ? ` ${x.sub}` : ''}`));
+  const relay = new Set<string>();
+  for (const c of cliCommandTable().commands) {
+    if (c.relay) relay.add(c.name);
+    for (const s of c.subs) if (s.relay) relay.add(`${c.name} ${s.name}`);
+  }
+  assert.ok(relay.size > 0, '코드에서 { relay: true } 부르기를 찾지 못함 — test/cli-command-table.ts를 확인');
+  problems.push(...diff(relay, accepted).map((x) => `${x}: 코드는 --on-behalf를 받는데 명세가 accepted가 아님`));
+  problems.push(...diff(accepted, relay).map((x) => `${x}: 명세는 accepted인데 코드는 { relay: true }로 읽지 않음`));
+  assert.deepEqual(problems, []);
+});
+
+// ── 실제 iris 명령으로 --on-behalf의 받음 · 거절 · 조건부 · 무시를 확인한다(임시 데이터 홈, 바깥 접속 없음).
+const BIN = join(import.meta.dirname, '..', 'bin', 'iris.mjs');
+function iris(home: string, args: string[]) {
+  const env: Record<string, string | undefined> = { ...process.env, NO_COLOR: '1', IRIS_TEST: '1' };
+  delete env.IRIS_ACTOR;
+  const r = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', BIN, ...args, '--home', home], { encoding: 'utf8', env, input: '' });
+  return { code: r.status, out: `${r.stdout}${r.stderr}` };
+}
+const RELAY_ERR = '--on-behalf 는 확인 요청 처리(iris inbox resolve)에만 씁니다';
+/** handling: rejected인 자리마다 돌려 볼 명령(이름표를 읽기 전에 다른 검사에 걸리지 않게 인자를 채웠다). 명세에 rejected가 늘면 여기도 는다. */
+const REJECTED_RUNS: Record<string, string[]> = {
+  'task add': ['task', 'add', '--project', 'demo', '제목', '--body', 'b'],
+  'task edit': ['task', 'edit', 't_x', '--title', 'z'],
+  'task ready': ['task', 'ready', 't_x', '--body', 'b'],
+  'task say': ['task', 'say', 't_x', '말'],
+  'task done': ['task', 'done', 't_x'],
+  'task cancel': ['task', 'cancel', 't_x'],
+  'task after': ['task', 'after', 't_x', 't_y'],
+  'task retry': ['task', 'retry', 't_x'],
+  'inbox dismiss': ['inbox', 'dismiss', 'i_x'],
+  'yolo on': ['yolo', 'on'],
+  'yolo off': ['yolo', 'off'],
+  'mailbox trust': ['mailbox', 'trust', 'm_x'],
+  'mailbox ack': ['mailbox', 'ack', 'm_x'],
+  'mailbox forward': ['mailbox', 'forward', 'm_x'],
+};
+
+test('실제 명령: handling rejected는 bad_args로 거절, conditional은 조건일 때만 거절, 명세에 없는 명령은 무시한다', () => {
+  const spec = loadSpec();
+  const home = mkdtempSync(join(tmpdir(), 'iris-spec-cli-'));
+  try {
+    const problems: string[] = [];
+    const at = onBehalfAt(spec);
+    const rejected = at.filter((x) => x.o.handling === 'rejected').map((x) => `${x.cmd}${x.sub ? ` ${x.sub}` : ''}`).sort();
+    assert.deepEqual(rejected, Object.keys(REJECTED_RUNS).sort(), '명세의 rejected 자리와 이 시험이 돌리는 명령이 다름 — REJECTED_RUNS를 맞춘다');
+    for (const [where, args] of Object.entries(REJECTED_RUNS)) {
+      const r = iris(home, [...args, '--on-behalf', '사용자 말']);
+      if (r.code === 0 || !r.out.includes(RELAY_ERR)) problems.push(`${where}: 거절되지 않음 (끝남 ${r.code}) ${r.out.slice(0, 200)}`);
+    }
+    // conditional: settings는 --inbox-owner와 함께일 때만, chat은 --yolo와 함께일 때만 거절.
+    const conditional = at.filter((x) => x.o.handling === 'conditional').map((x) => x.cmd).sort();
+    assert.deepEqual(conditional, ['chat', 'settings'], '명세의 conditional 자리가 바뀜 — 이 시험을 맞춘다');
+    const s1 = iris(home, ['settings', '--on-behalf', '사용자 말']);
+    if (s1.code !== 0 || s1.out.includes(RELAY_ERR)) problems.push(`settings(--inbox-owner 없음): 무시되지 않음 (끝남 ${s1.code}) ${s1.out.slice(0, 200)}`);
+    const s2 = iris(home, ['settings', '--inbox-owner', 'plan_decision=user', '--on-behalf', '사용자 말']);
+    if (s2.code === 0 || !s2.out.includes(RELAY_ERR)) problems.push(`settings --inbox-owner: 거절되지 않음 (끝남 ${s2.code}) ${s2.out.slice(0, 200)}`);
+    const c2 = iris(home, ['chat', '--yolo', '--on-behalf', '사용자 말']);
+    if (c2.code === 0 || !c2.out.includes(RELAY_ERR)) problems.push(`chat --yolo: 거절되지 않음 (끝남 ${c2.code}) ${c2.out.slice(0, 200)}`);
+    // 명세에 --on-behalf가 없는 명령: 읽지 않으므로 오류 없이 무시.
+    const t = iris(home, ['task', 'list', '--on-behalf', '사용자 말']);
+    if (t.code !== 0 || t.out.includes(RELAY_ERR)) problems.push(`task list: 무시되지 않음 (끝남 ${t.code}) ${t.out.slice(0, 200)}`);
+    assert.deepEqual(problems, []);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('명세: IP 주소를 적지 않는다(루프백도 글로 적는다)', () => {
+  const text = readFileSync(SPEC, 'utf8');
+  const v4 = [...text.matchAll(/(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])/g)].map((m) => m[0]);
+  const v6 = [...text.matchAll(/(?<![\w:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![\w:])/g)].map((m) => m[0]).filter((x) => /[0-9A-Fa-f]/.test(x));
+  assert.deepEqual({ v4, v6 }, { v4: [], v6: [] });
 });
 
 test('명세: 접속 주소 · 메일 주소 · 토큰 값을 적지 않는다(보기의 주소는 http://localhost:4747)', () => {

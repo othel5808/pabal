@@ -13,7 +13,8 @@
     "text_file": "값이 @로 시작하면 그 파일의 내용을 읽는 옵션이 있다(description에 \"@파일\"로 적었다).",
     "clear": "\"none\"이나 빈 글(\"\")을 주면 값을 비우는 옵션이 있다(description에 적었다).",
     "hidden": "hidden: true는 도움말(iris help)에 --이름 글자로 나오지 않는 옵션 · 명령이다.",
-    "rejected": "rejected가 있는 옵션은 코드가 읽기는 하지만 주면 오류로 거절하는 것이다(까닭을 적었다).",
+    "rejected": "rejected가 있는 옵션은 코드가 읽기는 하지만 주면 늘 오류로 거절하는 것이다(까닭을 적었다). --on-behalf는 rejected 대신 handling으로 적는다.",
+    "handling": "handling은 --on-behalf에만 붙는다. accepted: 받는다. rejected: 코드가 읽지만 주면 오류(bad_args)로 거절한다. conditional: 다른 옵션과 함께일 때만 읽어 그때 거절하고, 아니면 무시된다. 어느 쪽인지는 handling_rule에 적었다. 명세에 없는 명령에 주면 읽지 않아 무시된다(actor_rules).",
     "json": "json: true면 --json을 주었을 때 결과를 JSON으로 낸다(사람이 읽는 출력 대신).",
     "actor": "actor — 이 명령이 기록에 남기는 처리자 이름표. note: --as user|agent · IRIS_ACTOR · 에이전트 CLI 안(환경 변수)을 본다(아래 actor_rules). user: 늘 사용자(user:cli). none: 기록을 남기지 않는 읽기 명령이거나 처리자가 없다."
   },
@@ -21,7 +22,7 @@
     "순서: --as <user|agent> > --on-behalf(iris inbox resolve에서만 — 에이전트) > 환경 변수 IRIS_ACTOR > 에이전트 CLI(Claude Code · Codex · agy) 안이면 agent > user.",
     "user면 user:cli, agent면 ext-agent:cli로 남는다. agent로 남긴 글 · 처리는 작업자 · 검토자에게 \"사용자 결정\"이 아니라 \"에이전트 의견\"으로 실린다.",
     "--as · IRIS_ACTOR에 user · agent가 아닌 값(빈 글 포함)을 주면 오류(bad_args). operator는 agent로 이름이 바뀌었다는 안내가 붙는다.",
-    "--on-behalf \"<사용자 말 원문>\"은 iris inbox resolve에서만 받는다(2000자까지, 원문이 함께 남는다). 다른 명령에 주면 오류(bad_args). --as user와 함께 줄 수 없다.",
+    "--on-behalf \"<사용자 말 원문>\"은 iris inbox resolve에서만 받는다(옵션의 handling: accepted — 2000자까지, 원문이 함께 남는다, --as user와 함께면 오류). 처리자 이름표를 읽는 명령 · 하위 명령(task add · edit · ready · say · done · cancel · after · retry, inbox dismiss, yolo on · off, mailbox trust · ack · forward)에 주면 오류 bad_args(handling: rejected). chat은 --yolo · /yolo 때, settings는 --inbox-owner 때만 이름표를 읽어 그때만 오류다(handling: conditional). 그 밖의 명령은 이 옵션을 읽지 않는다 — 명령줄은 모르는 옵션도 받으므로 오류 없이 무시된다(명세에 적지 않는다).",
     "사용자 몫(내가 정할 것)인 확인 요청은 사용자(--as user)나 --on-behalf로만 처리된다. 에이전트 이름표로 처리하면 오류 user_owned.",
     "yolo 켜고 끄기(iris yolo on · off)와 대화의 --yolo는 사용자만 — 에이전트 이름표로 부르면 거절된다.",
     "신원 확인이 아니라 호출한 쪽이 준 이름표 · 환경을 믿는다."
@@ -128,7 +129,7 @@
           "name": "host",
           "type": "string",
           "value": "<주소>",
-          "default": "127.0.0.1",
+          "default": "루프백(localhost — 이 컴퓨터에서만 열림)",
           "description": "열 주소. 루프백이 아니면 접근 토큰이 필요하다(--token · IRIS_TOKEN · 데이터 홈의 access-token 파일)."
         },
         {
@@ -1189,8 +1190,9 @@
               "name": "on-behalf",
               "type": "string",
               "value": "<사용자 말>",
-              "description": "사용자 말 옮김 — 이 명령에서는 받지 않는다.",
-              "rejected": "--on-behalf 는 iris inbox resolve에서만 받는다 — 여기서 주면 오류(bad_args)."
+              "description": "받지 않는다 — 주면 오류(bad_args).",
+              "handling": "rejected",
+              "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
             },
             {
               "name": "planned",
@@ -1418,8 +1420,9 @@
               "name": "on-behalf",
               "type": "string",
               "value": "<사용자 말>",
-              "description": "사용자 말 옮김 — 이 명령에서는 받지 않는다.",
-              "rejected": "--on-behalf 는 iris inbox resolve에서만 받는다 — 여기서 주면 오류(bad_args)."
+              "description": "받지 않는다 — 주면 오류(bad_args).",
+              "handling": "rejected",
+              "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
             },
             {
               "name": "title",
@@ -1493,8 +1496,9 @@
               "name": "on-behalf",
               "type": "string",
               "value": "<사용자 말>",
-              "description": "사용자 말 옮김 — 이 명령에서는 받지 않는다.",
-              "rejected": "--on-behalf 는 iris inbox resolve에서만 받는다 — 여기서 주면 오류(bad_args)."
+              "description": "받지 않는다 — 주면 오류(bad_args).",
+              "handling": "rejected",
+              "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
             },
             {
               "name": "priority",
@@ -1579,8 +1583,9 @@
               "name": "on-behalf",
               "type": "string",
               "value": "<사용자 말>",
-              "description": "사용자 말 옮김 — 이 명령에서는 받지 않는다.",
-              "rejected": "--on-behalf 는 iris inbox resolve에서만 받는다 — 여기서 주면 오류(bad_args)."
+              "description": "받지 않는다 — 주면 오류(bad_args).",
+              "handling": "rejected",
+              "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
             }
           ],
           "json": true,
@@ -1615,8 +1620,9 @@
               "name": "on-behalf",
               "type": "string",
               "value": "<사용자 말>",
-              "description": "사용자 말 옮김 — 이 명령에서는 받지 않는다.",
-              "rejected": "--on-behalf 는 iris inbox resolve에서만 받는다 — 여기서 주면 오류(bad_args)."
+              "description": "받지 않는다 — 주면 오류(bad_args).",
+              "handling": "rejected",
+              "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
             }
           ],
           "json": true,
@@ -1645,8 +1651,9 @@
               "name": "on-behalf",
               "type": "string",
               "value": "<사용자 말>",
-              "description": "사용자 말 옮김 — 이 명령에서는 받지 않는다.",
-              "rejected": "--on-behalf 는 iris inbox resolve에서만 받는다 — 여기서 주면 오류(bad_args)."
+              "description": "받지 않는다 — 주면 오류(bad_args).",
+              "handling": "rejected",
+              "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
             },
             {
               "name": "reason",
@@ -1691,8 +1698,9 @@
               "name": "on-behalf",
               "type": "string",
               "value": "<사용자 말>",
-              "description": "사용자 말 옮김 — 이 명령에서는 받지 않는다.",
-              "rejected": "--on-behalf 는 iris inbox resolve에서만 받는다 — 여기서 주면 오류(bad_args)."
+              "description": "받지 않는다 — 주면 오류(bad_args).",
+              "handling": "rejected",
+              "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
             }
           ],
           "exclusive": [
@@ -1735,8 +1743,9 @@
               "name": "on-behalf",
               "type": "string",
               "value": "<사용자 말>",
-              "description": "사용자 말 옮김 — 이 명령에서는 받지 않는다.",
-              "rejected": "--on-behalf 는 iris inbox resolve에서만 받는다 — 여기서 주면 오류(bad_args)."
+              "description": "받지 않는다 — 주면 오류(bad_args).",
+              "handling": "rejected",
+              "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
             }
           ],
           "json": true,
@@ -1829,8 +1838,9 @@
               "name": "on-behalf",
               "type": "string",
               "value": "<사용자 말>",
-              "description": "사용자가 말로 정한 것을 에이전트가 대신 처리할 때 그 말의 원문(2000자까지). 처리자는 에이전트, 원문이 함께 남는다. 사용자 몫 요청도 이것으로 처리할 수 있다. --as user와 함께 줄 수 없다.",
-              "rejected": "--on-behalf 는 iris inbox resolve에서만 받는다 — 여기서 주면 오류(bad_args)."
+              "description": "사용자가 말로 정한 것을 에이전트가 대신 처리할 때 그 말의 원문. 처리자는 에이전트, 원문이 함께 남는다. 사용자 몫 요청도 이것으로 처리할 수 있다.",
+              "handling": "accepted",
+              "handling_rule": "받는다. 처리자는 에이전트(ext-agent:cli), 원문이 함께 남는다(2000자까지, 빈 글 · 공백뿐은 오류 bad_args). --as user와 함께면 오류(bad_args)."
             },
             {
               "name": "profile",
@@ -1881,8 +1891,9 @@
               "name": "on-behalf",
               "type": "string",
               "value": "<사용자 말>",
-              "description": "사용자 말 옮김 — 이 명령에서는 받지 않는다.",
-              "rejected": "--on-behalf 는 iris inbox resolve에서만 받는다 — 여기서 주면 오류(bad_args)."
+              "description": "받지 않는다 — 주면 오류(bad_args).",
+              "handling": "rejected",
+              "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
             }
           ],
           "json": true,
@@ -1919,8 +1930,9 @@
               "name": "on-behalf",
               "type": "string",
               "value": "<사용자 말>",
-              "description": "사용자 말 옮김 — 이 명령에서는 받지 않는다.",
-              "rejected": "--on-behalf 는 iris inbox resolve에서만 받는다 — 여기서 주면 오류(bad_args)."
+              "description": "받지 않는다 — 주면 오류(bad_args).",
+              "handling": "rejected",
+              "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
             }
           ],
           "json": true,
@@ -1948,8 +1960,9 @@
               "name": "on-behalf",
               "type": "string",
               "value": "<사용자 말>",
-              "description": "사용자 말 옮김 — 이 명령에서는 받지 않는다.",
-              "rejected": "--on-behalf 는 iris inbox resolve에서만 받는다 — 여기서 주면 오류(bad_args)."
+              "description": "받지 않는다 — 주면 오류(bad_args).",
+              "handling": "rejected",
+              "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
             }
           ],
           "json": true,
@@ -2838,8 +2851,9 @@
           "name": "on-behalf",
           "type": "string",
           "value": "<사용자 말>",
-          "description": "받지 않는다(--yolo와 함께면 오류).",
-          "rejected": "--on-behalf 는 iris inbox resolve에서만 받는다 — 여기서 주면 오류(bad_args)."
+          "description": "받지 않는다 — --yolo · /yolo와 함께면 오류, 아니면 무시된다.",
+          "handling": "conditional",
+          "handling_rule": "--yolo와 함께 주거나 대화 안에서 /yolo를 부를 때(처리자 이름표를 읽을 때) 오류(bad_args). 그 밖에는 읽지 않아 아무 일도 없다."
         },
         {
           "name": "profile",
@@ -3005,7 +3019,7 @@
               "name": "host",
               "type": "string",
               "value": "<주소>",
-              "default": "127.0.0.1",
+              "default": "루프백(localhost — 이 컴퓨터에서만 열림)",
               "description": "설정 파일에 넣을 주소."
             },
             {
@@ -3037,7 +3051,7 @@
               "name": "host",
               "type": "string",
               "value": "<주소>",
-              "default": "127.0.0.1",
+              "default": "루프백(localhost — 이 컴퓨터에서만 열림)",
               "description": "iris serve의 주소. 루프백이 아니면 데이터 홈의 access-token 파일이 필요하다(없으면 경고)."
             },
             {
@@ -3842,8 +3856,9 @@
               "name": "on-behalf",
               "type": "string",
               "value": "<사용자 말>",
-              "description": "사용자 말 옮김 — 이 명령에서는 받지 않는다.",
-              "rejected": "--on-behalf 는 iris inbox resolve에서만 받는다 — 여기서 주면 오류(bad_args)."
+              "description": "받지 않는다 — 주면 오류(bad_args).",
+              "handling": "rejected",
+              "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
             }
           ],
           "json": true,
@@ -3915,8 +3930,9 @@
               "name": "on-behalf",
               "type": "string",
               "value": "<사용자 말>",
-              "description": "사용자 말 옮김 — 이 명령에서는 받지 않는다.",
-              "rejected": "--on-behalf 는 iris inbox resolve에서만 받는다 — 여기서 주면 오류(bad_args)."
+              "description": "받지 않는다 — 주면 오류(bad_args).",
+              "handling": "rejected",
+              "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
             }
           ],
           "json": true,
@@ -3950,8 +3966,9 @@
               "name": "on-behalf",
               "type": "string",
               "value": "<사용자 말>",
-              "description": "사용자 말 옮김 — 이 명령에서는 받지 않는다.",
-              "rejected": "--on-behalf 는 iris inbox resolve에서만 받는다 — 여기서 주면 오류(bad_args)."
+              "description": "받지 않는다 — 주면 오류(bad_args).",
+              "handling": "rejected",
+              "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
             }
           ],
           "json": true,
@@ -4635,8 +4652,9 @@
           "name": "on-behalf",
           "type": "string",
           "value": "<사용자 말>",
-          "description": "받지 않는다(--inbox-owner와 함께면 오류).",
-          "rejected": "--on-behalf 는 iris inbox resolve에서만 받는다 — 여기서 주면 오류(bad_args)."
+          "description": "받지 않는다 — --inbox-owner와 함께면 오류, 아니면 무시된다.",
+          "handling": "conditional",
+          "handling_rule": "--inbox-owner와 함께 주면(처리자 이름표를 읽을 때) 오류(bad_args). --inbox-owner가 없으면 읽지 않아 아무 일도 없다."
         },
         {
           "name": "os-notify",
