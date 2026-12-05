@@ -5,7 +5,7 @@ import type { Db, Row } from './db.ts';
 import { lastEventId, listEvents } from './events.ts';
 import { getSettings } from './settings.ts';
 import { notifiesNow } from './inbox-owner.ts';
-import { yoloNotice } from './yolo.ts';
+import { isYoloEvent, takeYoloEvents, yoloNotice } from './yolo.ts';
 
 export type OsNotifyMode = 'off' | 'inbox' | 'all';
 export const OS_NOTIFY_MODES = ['off', 'inbox', 'all'] as const;
@@ -62,20 +62,33 @@ export function noticeFor(db: Db, ev: Row, mode: OsNotifyMode): Notice | null {
 }
 
 /**
- * 기록을 따라가며 알림을 띄운다. 시작한 뒤에 생긴 일만 알린다(꺼져 있던 동안의 일을 몰아서 띄우지 않는다).
+ * 기록을 한 번 훑어 알림을 띄우고 새 위치를 돌려준다. last 뒤의 사건만 본다(꺼져 있던 동안의 일을 몰아서 띄우지 않는다).
+ * yolo 켜짐 · 꺼짐 · 만료만은 예외다: CLI가 서버가 꺼진 동안 켜고 끌 수 있으므로 DB에 둔 따로 위치(takeYoloEvents)로 한 번씩 띄운다.
+ */
+export function osNotifyOnce(db: Db, send: (n: Notice) => unknown, last: number): number {
+  const mode = getSettings(db).os_notify;
+  for (const ev of listEvents(db, { after: last, limit: 200 })) {
+    last = ev.id;
+    if (isYoloEvent(ev)) continue;
+    const n = noticeFor(db, ev, mode);
+    if (n) send(n);
+  }
+  for (const ev of takeYoloEvents(db, 'yolo_os_cursor')) {
+    const n = noticeFor(db, ev, mode);
+    if (n) send(n);
+  }
+  return last;
+}
+
+/**
+ * 기록을 따라가며 알림을 띄운다. 시작한 뒤에 생긴 일만 알린다(yolo 사건은 osNotifyOnce 참고).
  * 돌려주는 함수를 부르면 멈춘다.
  */
 export function startOsNotifier(db: Db, send: (n: Notice) => unknown = sendOsNotice, intervalMs = 1500): () => void {
   let last = lastEventId(db);
   const timer = setInterval(() => {
     try {
-      const mode = getSettings(db).os_notify;
-      const evs = listEvents(db, { after: last, limit: 200 });
-      for (const ev of evs) {
-        last = ev.id;
-        const n = noticeFor(db, ev, mode);
-        if (n) send(n);
-      }
+      last = osNotifyOnce(db, send, last);
     } catch {}
   }, intervalMs);
   timer.unref();

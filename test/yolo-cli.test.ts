@@ -8,10 +8,13 @@ import { spawnSync } from 'node:child_process';
 import { world, type World } from './helpers.ts';
 import type { Row } from '../src/core/db.ts';
 import { addInbox, createTask } from '../src/core/tasks.ts';
-import { getSettings } from '../src/core/settings.ts';
+import { getSettings, updateSettings } from '../src/core/settings.ts';
 import { checkYoloExpiry, setYolo, yoloState } from '../src/core/yolo.ts';
 import { YOLO_EXEMPT } from '../src/core/inbox-owner.ts';
-import { noticeFor } from '../src/core/osnotify.ts';
+import { noticeFor, osNotifyOnce, type Notice } from '../src/core/osnotify.ts';
+import { lastEventId } from '../src/core/events.ts';
+import { Engine } from '../src/engine/engine.ts';
+import { createApp } from '../src/server/server.ts';
 import { updateProject } from '../src/core/config.ts';
 import { DiscordBridge, setDiscordConfig, type DiscordTransport } from '../src/gateway/discord.ts';
 
@@ -259,4 +262,89 @@ test('알림: 켜짐 · 꺼짐 · 만료가 macOS(noticeFor) · Discord 알림 �
     await bridge.stop();
     w.cleanup();
   }
+});
+
+test('알림: 서버가 꺼진 동안 켜고 끈 것도 다시 띄운 뒤 macOS · 웹훅으로 한 번씩 나간다(다시 띄워도 두 번 나가지 않는다)', async () => {
+  const sent: string[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (_url: unknown, init?: { body?: string }) => {
+    sent.push(JSON.parse(String(init?.body ?? '{}')).content);
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+  const w = world();
+  try {
+    updateProject(w.db, 'demo', { notify_webhook: 'https://hook.example.invalid/x' }, 'test');
+    // 서버(엔진 · macOS 알림)가 꺼진 동안 CLI가 켜고 끈다.
+    const t0 = Date.now();
+    setYolo(w.db, { on: true, actor: 'user:cli', now: t0 });
+    setYolo(w.db, { on: false, actor: 'user:cli', now: t0 + m });
+    // 서버를 다시 띄운다: 새 엔진 · 새 macOS 알림이 시작한 때의 마지막 사건부터 따라간다.
+    const os: Notice[] = [];
+    let last = lastEventId(w.db);
+    last = osNotifyOnce(w.db, (n) => os.push(n), last);
+    last = osNotifyOnce(w.db, (n) => os.push(n), last);
+    assert.deepEqual(os.map((n) => n.title), ['Iris — YOLO 켜짐', 'Iris — YOLO 꺼짐']);
+    const e1 = new Engine(w.db, { tickMs: 10 });
+    await e1.tick();
+    await e1.tick();
+    assert.equal(sent.filter((s) => /YOLO/.test(s)).length, 2, sent.join('\n---\n'));
+    // 한 번 더 다시 띄워도 이미 알린 것은 다시 나가지 않는다. 그 뒤의 사건은 나간다.
+    const e2 = new Engine(w.db, { tickMs: 10 });
+    await e2.tick();
+    osNotifyOnce(w.db, (n) => os.push(n), lastEventId(w.db));
+    assert.equal(sent.filter((s) => /YOLO/.test(s)).length, 2);
+    assert.equal(os.length, 2);
+    setYolo(w.db, { on: true, actor: 'user:cli', now: t0 + 2 * m });
+    await e2.tick();
+    osNotifyOnce(w.db, (n) => os.push(n), lastEventId(w.db));
+    assert.equal(sent.filter((s) => /YOLO/.test(s)).length, 3);
+    assert.equal(os.length, 3);
+    // os_notify off면 띄우지 않고 지나간다(나중에 켜도 몰아서 띄우지 않는다).
+    updateSettings(w.db, { os_notify: 'off' }, 'user:cli');
+    setYolo(w.db, { on: false, actor: 'user:cli', now: t0 + 3 * m });
+    osNotifyOnce(w.db, (n) => os.push(n), lastEventId(w.db));
+    updateSettings(w.db, { os_notify: 'inbox' }, 'user:cli');
+    osNotifyOnce(w.db, (n) => os.push(n), lastEventId(w.db));
+    assert.equal(os.length, 3);
+  } finally {
+    globalThis.fetch = real;
+    w.cleanup();
+  }
+});
+
+test('설정으로 yolo를 직접 바꾸지 못한다: updateSettings · PATCH /api/settings는 사용자여도 거절(사건 · 알림이 빠지지 않게 iris yolo로만)', async () => {
+  const w = world();
+  try {
+    assert.throws(() => updateSettings(w.db, { yolo: { since: new Date().toISOString(), until: null } }, 'user:cli'), (e: any) => e?.code === 'bad_value' && /iris yolo/.test(e.message));
+    assert.throws(() => updateSettings(w.db, { yolo: null }, 'user:web'), (e: any) => e?.code === 'bad_value');
+    const app = createApp(w.db, { port: 0, webDir: join(w.db.home, 'no-web') });
+    const { port } = await app.listen();
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}/api/settings`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ yolo: { since: new Date().toISOString(), until: null } }) });
+      assert.equal(r.status, 400, `거절: ${r.status}`);
+      assert.equal(((await r.json()) as any).error?.code ?? 'bad_value', 'bad_value');
+    } finally { await app.close(); }
+    assert.equal(yoloState(w.db).on, false);
+    assert.equal(yoloEvents(w).length, 0);
+    // setYolo는 그대로 켜고 끈다.
+    setYolo(w.db, { on: true, actor: 'user:web' });
+    assert.equal(yoloState(w.db).on, true);
+    setYolo(w.db, { on: false, actor: 'user:web' });
+    assert.equal(yoloState(w.db).on, false);
+  } finally { w.cleanup(); }
+});
+
+test('머리 표시: inbox 하위 명령(show · resolve 등)에도 맨 위 한 줄', () => {
+  const w = world();
+  try {
+    const id = addInbox(w.db, { kind: 'planned_decision', title: '정할 것', body: '본문', options: [{ id: 'ok', label: '확인', effect: '설명.' }] }, 'test')!;
+    const before = cli(w.db.home, ['inbox', 'show', id]).out;
+    assert.doesNotMatch(before, /YOLO/);
+    cli(w.db.home, ['yolo', 'on']);
+    const o = cli(w.db.home, ['inbox', 'show', id]).out;
+    assert.match(o.split('\n')[0]!, /^YOLO 켜짐 — 끌 때까지 · 끄기: iris yolo off$/, o);
+    assert.equal(o.split('\n').slice(1).join('\n'), before);
+    const js = cli(w.db.home, ['inbox', 'show', id, '--json']).stdout;
+    assert.doesNotThrow(() => JSON.parse(js));
+  } finally { w.cleanup(); }
 });

@@ -84,11 +84,15 @@ export function updateSettings(db: Db, patch: Partial<Settings>, actor: string):
   if (patch.inbox_owner !== undefined && !byUser(actor)) {
     throw new IrisError('forbidden', `확인함 몫 설정(inbox_owner)은 사용자만 바꿉니다(처리자: ${actor}). 사용자에게 바꿔 달라고 하세요 — 웹 설정 또는 iris settings --inbox-owner ... --as user.`, 403);
   }
-  if (patch.yolo !== undefined) assertUserSetsYolo(actor);
+  if (patch.yolo !== undefined) {
+    // 켜고 끄기는 setYolo(src/core/yolo.ts) 한곳으로만 — 여기로 바꾸면 yolo 사건과 알림이 빠진다(PATCH /api/settings도 여기를 지난다).
+    assertUserSetsYolo(actor);
+    checkYolo(patch.yolo);
+    throw new IrisError('bad_value', 'yolo는 설정으로 직접 바꾸지 않습니다 — 켜고 끄기는 iris yolo on [--min N] | off 로 하세요.');
+  }
   const before = getSettings(db);
   const next = { ...before };
   if (patch.inbox_owner !== undefined) next.inbox_owner = checkInboxOwner(patch.inbox_owner);
-  if (patch.yolo !== undefined) next.yolo = checkYolo(patch.yolo);
   const MAX: Record<string, number> = { max_parallel: 16, verify_parallel: 16, mail_recent_days: 3650, mail_recent_count: 5000 };
   for (const k of ['max_parallel', 'verify_parallel', 'limit_wait_min', 'calendar_sync_min', 'mail_sync_min', 'mail_recent_days', 'mail_recent_count'] as const) {
     if (patch[k] === undefined) continue;
@@ -208,6 +212,11 @@ function checkInboxOwner(v: unknown): Record<string, OwnerOverride> {
     out[k] = o;
   }
   return out;
+}
+
+/** yolo 값을 그대로 쓴다 — setYolo · checkYoloExpiry(src/core/yolo.ts)만 부른다(처리자 검사 · 사건은 그쪽이 맡는다). */
+export function writeYoloSetting(db: Db, v: Settings['yolo']): void {
+  db.run("INSERT INTO meta (key, value) VALUES ('settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", JSON.stringify({ ...getSettings(db), yolo: checkYolo(v) }));
 }
 
 /** yolo 값 검사: null(꺼짐) 또는 { since: ISO, until: ISO | null }. */

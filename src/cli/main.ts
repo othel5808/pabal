@@ -865,6 +865,8 @@ const OWNER_LABEL: Record<string, string> = { user: '사용자', agent: '에이�
 
 async function inboxCmd(db: Db, a: Args): Promise<void> {
   const [sub, ref, choice] = a._.slice(1);
+  // 맨 위 한 줄: yolo가 켜져 있으면 목록 · show · resolve 등 모든 하위 명령에(--json은 JSON 그대로).
+  if (!a.flags.json) yoloHead(db);
   if (!sub || sub === 'list') {
     // --yolo: yolo 모드로 처리된 것만(처리됨 목록 — 대기 중인 것은 없다).
     const onlyYolo = Boolean(a.flags.yolo);
@@ -872,7 +874,6 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
     // 대기 목록 아래에 "방금 처리한 것"(최근 24시간 · 치우지 않은 것)을 함께 보인다.
     const recent = a.flags.all || a.flags.json || onlyYolo ? [] : tk.listInbox(db, { status: 'recent' });
     return out(a, rows, () => {
-      yoloHead(db);
       const where = (i: Row) => clip(i.origin?.task ? (i.origin.task.deleted ? `${i.task_id}(지워짐)` : i.origin.task.title) : i.origin?.line ?? '-', 32);
       const list = (xs: Row[]) => table(['ID', '상태', '프로젝트', '작업 · 나온 곳', '요청', '선택지', '몫 · 까닭', '처리', '생성'], xs.map((i) => [
         i.id, i.status === 'pending' ? c('35', '대기') : dim(`처리(${i.resolution})`), i.origin?.project?.name ?? i.project_name ?? '-', where(i), clip(i.title, 36), i.options.map((o: Row) => o.id).join('|'), clip(`${OWNER_LABEL[i.owner] ?? i.owner}: ${i.owner_reason ?? ''}`, 48), i.resolver_label ? clip(i.resolver_label, 30) : '-', fmtTime(i.created_at).slice(5, 16),

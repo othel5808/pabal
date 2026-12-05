@@ -5,10 +5,10 @@
 // 켜고 끄는 것은 사용자 이름표(user:*)만 한다 — 에이전트가 스스로 자기 권한을 넓히지 못하게(이름표만 본다, 신원 확인이 아니다).
 // 켜짐 · 꺼짐 · 시간이 다 돼 꺼짐은 사건(yolo.on · yolo.off · yolo.expired)으로 남고, 지금 있는 알림 길(macOS · Discord 알림 채널 · 프로젝트 웹훅)이 그 사건을 한 번씩 알린다(yolo 3/4).
 import type { Db, Row } from './db.ts';
-import { IrisError, fmtTime } from './util.ts';
+import { IrisError, fmtTime, parseJson } from './util.ts';
 import { byUser } from './decisions.ts';
 import { emit } from './events.ts';
-import { getSettings, updateSettings } from './settings.ts';
+import { getSettings, writeYoloSetting } from './settings.ts';
 import { INBOX_OWNERS, YOLO_EXEMPT, inboxOwnerIn, ownerKey } from './inbox-owner.ts';
 
 export interface YoloState {
@@ -48,13 +48,13 @@ export function setYolo(db: Db, o: { on: boolean; min?: number | null; actor: st
     const was = yoloState(db, t);
     if (!o.on) {
       if (!was.on) return was;
-      updateSettings(db, { yolo: null }, o.actor);
+      writeYoloSetting(db, null);
       emit(db, { type: 'yolo.off', actor: o.actor, message: 'YOLO 꺼짐 — 대기 중인 사용자 몫 요청은 다시 사용자만 처리합니다', data: { since: was.since, until: was.until } });
       return yoloState(db, t);
     }
     const until = o.min ? new Date(t + o.min * 60_000).toISOString() : null;
     const since = new Date(t).toISOString();
-    updateSettings(db, { yolo: { since, until } }, o.actor);
+    writeYoloSetting(db, { since, until });
     emit(db, { type: 'yolo.on', actor: o.actor, message: `YOLO ${was.on ? '시간을 새로 정함' : '켜짐'} — ${yoloUntilText(until)} 에이전트 · 감독이 작업에 묶인 사용자 몫 요청을 승인 없이 처리합니다`, data: { since, until, min: o.min ?? null, renewed: was.on } });
     return yoloState(db, t);
   });
@@ -83,10 +83,29 @@ export function checkYoloExpiry(db: Db, now: number = Date.now()): Row | null {
   return db.tx(() => {
     const y = getSettings(db).yolo;
     if (!y?.until || now < Date.parse(y.until)) return null;
-    db.run("UPDATE meta SET value = ? WHERE key = 'settings'", JSON.stringify({ ...getSettings(db), yolo: null }));
+    writeYoloSetting(db, null);
     const ev = { type: 'yolo.expired', actor: 'engine', message: `YOLO 꺼짐 — 정한 시간이 다 돼 스스로 꺼졌습니다(${yoloUntilText(y.until)}). 대기 중인 사용자 몫 요청은 다시 사용자만 처리합니다`, data: { since: y.since, until: y.until } };
     const id = emit(db, ev);
     return { id, ...ev };
+  });
+}
+
+export const YOLO_EVENT_TYPES = ['yolo.on', 'yolo.off', 'yolo.expired'] as const;
+export const isYoloEvent = (ev: Row): boolean => (YOLO_EVENT_TYPES as readonly string[]).includes(String(ev.type));
+
+/**
+ * 아직 알리지 않은 yolo 사건을 꺼내고 그 알림 길의 위치(meta key)를 옮긴다 — 알림 길마다 사건 하나를 한 번만 꺼낸다.
+ * 위치를 DB에 두므로 서버가 꺼진 동안 CLI가 켜고 끈 것도 다시 띄운 뒤 한 번 나가고, 다시 띄워도 두 번 나가지 않는다.
+ * 엔진 틱마다 불리므로 새 사건이 없으면 쓰기 잠금을 잡지 않는다.
+ */
+export function takeYoloEvents(db: Db, key: 'yolo_os_cursor' | 'yolo_webhook_cursor'): Row[] {
+  const types = `type IN (${YOLO_EVENT_TYPES.map(() => '?').join(', ')})`;
+  const cursor = () => Number(db.get<{ value: string }>('SELECT value FROM meta WHERE key = ?', key)?.value ?? 0);
+  if (!db.get(`SELECT 1 FROM events WHERE id > ? AND ${types}`, cursor(), ...YOLO_EVENT_TYPES)) return [];
+  return db.tx(() => {
+    const evs = db.all(`SELECT * FROM events WHERE id > ? AND ${types} ORDER BY id LIMIT 200`, cursor(), ...YOLO_EVENT_TYPES).map((e): Row => ({ ...e, data: parseJson<Row>(e.data, {}) }));
+    if (evs.length) db.run('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, String(evs.at(-1)!.id));
+    return evs;
   });
 }
 
@@ -97,7 +116,7 @@ export function yoloNotice(ev: Row): { title: string; body: string } | null {
   return null;
 }
 
-/** yolo를 켜고 끄는 처리자 검사 — setYolo와 updateSettings({ yolo })가 같이 쓴다. */
+/** yolo를 켜고 끄는 처리자 검사 — setYolo와 updateSettings({ yolo })(사용자여도 거절하지만 에이전트에게는 이 거절을 먼저 보인다)가 같이 쓴다. */
 export function assertUserSetsYolo(actor: string): void {
   if (byUser(actor)) return;
   throw new IrisError('forbidden', `yolo 모드는 사용자만 켜고 끕니다(처리자: ${actor}). 에이전트는 스스로 승인을 풀 수 없습니다 — 사용자에게 켜 달라고 하세요.`, 403);
