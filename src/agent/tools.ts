@@ -1,6 +1,6 @@
 // 도구: (스키마, 처리기) 쌍으로 등록한다. 각 도구 호출은 실행 전에 "무슨 종류의 동작인가"로 분류된다.
 // 승인 판정은 명령 문자열이 아니라 이 동작 종류로 한다(H-20).
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import type { Row } from '../core/db.ts';
@@ -78,11 +78,24 @@ export function capResult(text: string, max = MAX_RESULT): string {
 }
 
 /** 모델이 준 경로는 믿을 수 없는 값이다. 작업 폴더 기준으로 풀고, 밖으로 나가는지 판정한다(심볼릭 링크 포함). */
-/** 심볼릭 링크를 푼 실제 경로. 아직 없는 끝부분은 있는 조상까지 풀고 그대로 붙인다. */
-function realPath(x: string): string {
+/**
+ * 심볼릭 링크를 푼 실제 경로. 아직 없는 끝부분은 있는 조상까지 풀고 그대로 붙인다.
+ * 끊어진 링크(링크는 있는데 가리키는 곳이 없음)는 링크가 가리키는 대상으로 이어서 푼다 — 그 링크에 쓰면 대상이 생기기 때문이다.
+ */
+function realPath(x: string, depth = 0): string {
   let cur = x;
   const rest: string[] = [];
   while (!existsSync(cur) && dirname(cur) !== cur) {
+    let link: string | null = null;
+    try {
+      if (lstatSync(cur).isSymbolicLink()) link = readlinkSync(cur);
+    } catch {
+      /* 없는 마디 */
+    }
+    if (link !== null) {
+      if (depth >= 40) return x; // 고리 링크
+      return realPath(join(resolve(dirname(cur), link), ...rest), depth + 1);
+    }
     rest.unshift(cur.slice(dirname(cur).length + 1));
     cur = dirname(cur);
   }

@@ -481,6 +481,17 @@ test('데이터 홈 판정은 심볼릭 링크를 푼 실제 경로를 본다: �
     assert.equal(t(join(home, 'iris.db')), true, '바로 준 경로는 지금처럼');
     assert.equal(t('plain.txt'), false, '작업 폴더 안의 보통 파일');
     // 작업 폴더가 데이터 홈 안이면(작업 worktree) 그 안은 예외 그대로
+    // 끊어진 링크: 데이터 홈의 아직 없는 파일 · 아직 없는 폴더 아래를 가리켜도 막는다
+    symlinkSync(join(home, 'new.db'), join(cwd, 'dangling'));
+    symlinkSync(join(home, 'nodir', 'x.txt'), join(cwd, 'dangling-deep'));
+    symlinkSync('dangling', join(cwd, 'chain'));
+    assert.equal(t('dangling'), true, '끊어진 링크');
+    assert.equal(t('dangling-deep'), true, '없는 폴더 아래를 가리키는 끊어진 링크');
+    assert.equal(t('chain'), true, '끊어진 링크를 가리키는 링크');
+    assert.equal(resolvePath({ cwd }, 'dangling').outside, true, '끊어진 링크의 대상으로 밖 판정');
+    symlinkSync('loop-b', join(cwd, 'loop-a'));
+    symlinkSync('loop-a', join(cwd, 'loop-b'));
+    assert.equal(t('loop-a'), false, '고리 링크도 멈춘다');
     const inner = join(home, 'worktrees', 't1');
     mkdirSync(inner, { recursive: true });
     assert.equal(insideHome({ home, cwd: inner }, join(inner, 'a.txt')), false);
@@ -546,3 +557,53 @@ test('CLI 실행기 대화: yolo여도 작업 폴더 안의 링크로 데이터 
     w.cleanup();
   }
 });
+
+for (const mode of ['auto', 'yolo'] as const) {
+  test(`하네스 본체 대화(${mode}): 작업 폴더 안의 끊어진 링크로 데이터 홈에 새 파일을 쓰면 거부한다`, async () => {
+    const w = world({ verify: ['true'] });
+    const { account: acc } = addAccount(w.db, { name: 'model', runner: 'native', provider: 'fake' }, 't');
+    const prof = addProfile(w.db, { name: 'agent', runner: 'native', account: acc.id, model: 'fake-1', permission_mode: 'auto' }, 't');
+    const runner = new SessionRunner(w.db, { owner: 'test', backoff: [1, 1, 1] });
+    const target = join(w.db.home, 'planted.txt');
+    try {
+      const s = createSession(w.db, { profile: prof.id, project: 'demo', permission_mode: 'auto', yolo: mode === 'yolo' }, 'user:cli');
+      symlinkSync(target, join(String(s.cwd), 'dangling.txt'));
+      setFakeScript(acc.id, [
+        { tools: [{ name: 'write_file', input: { path: 'dangling.txt', content: 'planted' } }] },
+        { text: '끝' },
+      ]);
+      enqueueTurn(w.db, s.id, '써 줘', 'user:cli');
+      runner.tick();
+      const end = Date.now() + 10_000;
+      while (Date.now() < end && !(runner.active.size === 0 && w.db.get<{ n: number }>("SELECT count(*) AS n FROM turns WHERE status IN ('queued','running')")!.n === 0)) {
+        await new Promise((r) => setTimeout(r, 10));
+        runner.tick();
+      }
+      assert.equal(existsSync(target), false, '데이터 홈에 파일이 생기지 않았다');
+      assert.equal(listInbox(w.db).filter((i) => i.kind === 'tool_approval').length, 0, '묻지 않고 거부했다');
+      const results = allMessages(w.db, s.id).flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((b: Row) => b.type === 'tool_result');
+      assert.equal(results.length, 1);
+      assert.equal(results[0].is_error, true);
+      assert.match(String(results[0].content), /데이터 폴더/);
+    } finally {
+      for (const ac of runner.active.values()) ac.abort();
+      w.cleanup();
+    }
+  });
+
+  test(`CLI 실행기 대화(${mode}): 끊어진 링크로 데이터 홈에 새 파일을 쓰거나 읽으면 거부한다`, async () => {
+    const w = world({ verify: [] });
+    try {
+      addAccount(w.db, { name: 'c', runner: 'claude' }, 't');
+      const dev = addProfile(w.db, { name: 'dev', runner: 'claude', account: 'c', permission_mode: 'auto' }, 't');
+      const s = createSession(w.db, { profile: dev.id, project: 'demo', permission_mode: 'auto', yolo: mode === 'yolo' }, 'user:cli');
+      const link = join(String(s.cwd), 'dangling.txt');
+      symlinkSync(join(w.db.home, 'planted.txt'), link);
+      assert.equal((await decideCliTool(w.db, s.id, 'Write', { file_path: link, content: 'x' }, 'h1', { pollMs: 5 })).behavior, 'deny');
+      assert.equal((await decideCliTool(w.db, s.id, 'Read', { file_path: link }, 'h2', { pollMs: 5 })).behavior, 'deny');
+      assert.equal(listInbox(w.db).length, 0, '묻지 않고 거부했다');
+    } finally {
+      w.cleanup();
+    }
+  });
+}
