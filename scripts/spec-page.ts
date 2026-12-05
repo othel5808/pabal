@@ -77,23 +77,57 @@ function typeOf(s: Json): string {
   return t;
 }
 
-/** 객체 스키마를 필드 표의 줄로 편다(안쪽 객체 · 배열의 객체는 a.b · a[].b로). $ref는 이름만 걸고 펴지 않는다. */
+/** 지금 만드는 명세의 components(allOf 안의 $ref를 풀 때 쓴다). renderApi가 정한다. */
+let COMPONENTS: Json = {};
+
+/** allOf를 하나로 합친다: 갈래마다(안의 $ref는 풀어서, 그 안의 allOf도) 필드를 모으고 required는 모든 갈래의 것을 합친다.
+ *  { required: ['name'] }처럼 필드 없이 필수만 더한 갈래도 앞 갈래의 필드에 먹는다. */
+function mergeAllOf(s: Json, seen: Set<string> = new Set()): { properties: Record<string, Json>; required: Set<string>; additionalProperties?: Json } {
+  const out = { properties: {} as Record<string, Json>, required: new Set<string>(), additionalProperties: undefined as Json };
+  const add = (part: Json) => {
+    if (!part || typeof part !== 'object') return;
+    if (part.$ref) {
+      const name = refName(part.$ref);
+      if (seen.has(name)) return;
+      const target = COMPONENTS.schemas?.[name];
+      if (target) addResolved(target, new Set([...seen, name]));
+      return;
+    }
+    addResolved(part, seen);
+  };
+  const addResolved = (part: Json, seen2: Set<string>) => {
+    if (part.allOf) {
+      const inner = mergeAllOf({ allOf: part.allOf }, seen2);
+      Object.assign(out.properties, inner.properties);
+      for (const r of inner.required) out.required.add(r);
+      if (inner.additionalProperties) out.additionalProperties = inner.additionalProperties;
+    }
+    Object.assign(out.properties, part.properties ?? {});
+    for (const r of part.required ?? []) out.required.add(r);
+    if (part.additionalProperties && typeof part.additionalProperties === 'object') out.additionalProperties = part.additionalProperties;
+  };
+  for (const part of s.allOf ?? []) add(part);
+  addResolved({ ...s, allOf: undefined }, seen);
+  return out;
+}
+
+/** 객체 스키마를 필드 표의 줄로 편다(안쪽 객체 · 배열의 객체는 a.b · a[].b로). 홀로 선 $ref는 이름만 걸고 펴지 않는다.
+ *  allOf는 mergeAllOf로 합쳐 참조한 스키마의 필드와 합친 required로 보인다. */
 function fieldRows(s: Json, prefix = '', depth = 0): string[][] {
   if (!s || typeof s !== 'object' || s.$ref || depth > 5) return [];
   const rows: string[][] = [];
-  if (s.allOf) for (const part of s.allOf) rows.push(...fieldRows(part, prefix, depth));
-  const req = new Set<string>(s.required ?? []);
-  for (const [name, p] of Object.entries<Json>(s.properties ?? {})) {
+  const m = s.allOf ? mergeAllOf(s) : { properties: s.properties ?? {}, required: new Set<string>(s.required ?? []), additionalProperties: s.additionalProperties };
+  for (const [name, p] of Object.entries<Json>(m.properties)) {
     const full = `${prefix}${name}`;
-    rows.push([code(full), typeOf(p), req.has(name) ? '필수' : '', cell(p?.description ?? '') + (p?.default !== undefined ? `${p?.description ? '<br>' : ''}기본값 ${code(JSON.stringify(p.default))}` : '')]);
+    rows.push([code(full), typeOf(p), m.required.has(name) ? '필수' : '', cell(p?.description ?? '') + (p?.default !== undefined ? `${p?.description ? '<br>' : ''}기본값 ${code(JSON.stringify(p.default))}` : '')]);
     if (p && !p.$ref) {
       if (p.properties || p.allOf) rows.push(...fieldRows(p, `${full}.`, depth + 1));
       const items = p.items;
       if (items && !items.$ref && (items.properties || items.allOf)) rows.push(...fieldRows(items, `${full}[].`, depth + 1));
     }
   }
-  if (s.additionalProperties && typeof s.additionalProperties === 'object')
-    rows.push([code(`${prefix}<이름>`), typeOf(s.additionalProperties), '', cell(s.additionalProperties.description ?? '그 밖의 이름마다')]);
+  const ap = m.additionalProperties;
+  if (ap && typeof ap === 'object') rows.push([code(`${prefix}<이름>`), typeOf(ap), '', cell(ap.description ?? '그 밖의 이름마다')]);
   return rows;
 }
 
@@ -113,6 +147,8 @@ function schemaBlock(s: Json): string {
     });
   } else {
     const rows = fieldRows(s);
+    const bases: string[] = (s.allOf ?? []).filter((x: Json) => x?.$ref).map((x: Json) => schemaLink(x.$ref));
+    if (bases.length && rows.length) out.push(`<p class="meta">${bases.join(' · ')}의 필드에 아래 것을 합쳐 편 표</p>`);
     if (rows.length) out.push(table(FIELD_HEAD, rows));
     else out.push(`<p>형: ${typeOf(s)}${s.description ? ` — ${inline(s.description)}` : ''}</p>`);
     if (s.items && !s.items.$ref && (s.items.properties || s.items.allOf)) out.push(`<p>배열의 한 칸:</p>${table(FIELD_HEAD, fieldRows(s.items))}`);
@@ -166,6 +202,7 @@ function opBlock(spec: Json, path: string, method: string, op: Json): string {
 }
 
 function renderApi(spec: Json): string {
+  COMPONENTS = spec.components ?? {};
   const out: string[] = [];
   const ops: { path: string; method: string; op: Json }[] = [];
   for (const [path, item] of Object.entries<Json>(spec.paths ?? {})) for (const m of METHODS) if (item[m]) ops.push({ path, method: m, op: item[m] });

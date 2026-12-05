@@ -54,6 +54,114 @@ test('경로 하나를 펴면 요청 · 응답 · 오류 · 보기가, 명령 �
   assert.ok(sec.includes('id="spec-auth"') && sec.includes('Bearer'), '인증 방식 단락이 없다');
 });
 
+/** 명세 탭에서 동작 하나의 글(펴면 보이는 것). */
+function opSection(sec: string, operationId: string): string {
+  const at = sec.indexOf(`id="spec-op-${operationId}"`);
+  assert.ok(at >= 0, `동작이 없다: ${operationId}`);
+  const rest = sec.slice(at);
+  return rest.slice(0, rest.indexOf('</details>'));
+}
+/** 필드 표에서 필드 이름 칸으로 시작하는 줄. */
+function fieldRow(html: string, name: string): string | undefined {
+  return html.match(new RegExp(`<tr><td><code>${name}</code></td>.*?</tr>`))?.[0];
+}
+
+test('allOf로 참조와 required를 합친 본문은 참조한 스키마의 필드와 합친 필수 여부를 보인다', () => {
+  const { openapi } = readSpecs(ROOT);
+  const one = opSection(marked(page()), openapi.paths['/api/projects'].post.operationId);
+  const req = one.slice(one.indexOf('<h4>요청</h4>'), one.indexOf('<h4>응답</h4>'));
+  for (const f of Object.keys(openapi.components.schemas.ProjectInput.properties)) {
+    const row = fieldRow(req, f);
+    assert.ok(row, `POST /api/projects 요청 표에 ${f}가 없다`);
+    assert.equal(row.includes('<td>필수</td>'), f === 'name' || f === 'path', `POST /api/projects의 ${f} 필수 여부가 틀렸다`);
+  }
+  // 만드는 함수 그대로: 참조 안의 allOf · 참조의 required · 덧붙인 필드가 다 합쳐진다.
+  const spec = {
+    openapi: '3.1.0', info: { title: 't', version: '0' },
+    paths: { '/x': { post: { operationId: 'x', tags: ['t'], requestBody: { required: true, content: { 'application/json': { schema: { allOf: [{ $ref: '#/components/schemas/B' }, { required: ['a'] }, { type: 'object', required: ['c'], properties: { c: { type: 'string' } } }] } } } }, responses: { 204: { description: 'ok' } } } } },
+    components: { schemas: { A: { type: 'object', required: ['b'], properties: { a: { type: 'string' }, b: { type: 'integer' } } }, B: { allOf: [{ $ref: '#/components/schemas/A' }, { type: 'object', properties: { d: { type: 'boolean' } } }] } } },
+  };
+  const x = opSection(renderSpecSection(spec, { name: 'iris', commands: [] }), 'x');
+  for (const [f, need] of [['a', true], ['b', true], ['c', true], ['d', false]] as const) {
+    const row = fieldRow(x, f);
+    assert.ok(row, `합친 표에 ${f}가 없다`);
+    assert.equal(row.includes('<td>필수</td>'), need, `${f}의 필수 여부가 틀렸다`);
+  }
+});
+
+/** 페이지의 <script>를 작은 가짜 DOM에서 돌려, 링크를 누르면 무엇이 켜지는지 본다. */
+function fakePage(scriptText: string, hash = '') {
+  // 같은 이름의 라디오: 하나를 켜면 나머지가 꺼진다.
+  let on0 = 0;
+  const radios = [0, 1, 2, 3, 4].map((i) => ({
+    get checked() { return on0 === i; },
+    set checked(v: boolean) { if (v) on0 = i; else if (on0 === i) on0 = -1; },
+  }));
+  const panels = radios.map((_, i) => ({ i }));
+  const scrolled: string[] = [];
+  const opened: string[] = [];
+  const details = { tagName: 'DETAILS', open: false, parentElement: null as any, id: 'spec-tag-1' };
+  const elements: Record<string, any> = {
+    'spec-api': { id: 'spec-api', panel: panels[4], parentElement: null },
+    'spec-op-x': { id: 'spec-op-x', panel: panels[4], parentElement: details },
+    'server-api-web': { id: 'server-api-web', panel: panels[0], parentElement: null },
+  };
+  for (const el of Object.values<any>(elements)) {
+    el.closest = (sel: string) => (sel === 'section.tab-panel' ? el.panel : null);
+    el.scrollIntoView = () => scrolled.push(el.id);
+  }
+  Object.defineProperty(details, 'open', { get: () => opened.includes('spec-tag-1'), set: (v) => { if (v) opened.push('spec-tag-1'); } });
+  const listeners: Record<string, ((e: any) => void)[]> = {};
+  const on = (t: string, f: (e: any) => void) => { (listeners[t] ??= []).push(f); };
+  const location = { hash };
+  const document = {
+    getElementById: (id: string) => elements[id] ?? null,
+    querySelectorAll: (sel: string) => (sel.includes('input.tab-radio') ? radios : sel.includes('section.tab-panel') ? panels : []),
+    addEventListener: on,
+  };
+  const window = { addEventListener: on, location };
+  const history = { pushState: (_s: unknown, _t: string, url: string) => { location.hash = url; } };
+  new Function('document', 'window', 'location', 'history', scriptText)(document, window, location, history);
+  const click = (href: string) => {
+    let prevented = false;
+    const a = { getAttribute: (n: string) => (n === 'href' ? href : null) };
+    const e = { target: { closest: (sel: string) => (sel.startsWith('a') ? a : null) }, button: 0, preventDefault: () => { prevented = true; } };
+    for (const f of listeners.click ?? []) f(e);
+    // 막지 않았으면 브라우저가 주소를 바꾸고(같은 주소면 hashchange가 없다) hashchange를 낸다.
+    if (!prevented && location.hash !== href) { location.hash = href; for (const f of listeners.hashchange ?? []) f({}); }
+  };
+  return { radios, scrolled, opened, click, location };
+}
+
+test('인수인계 탭 7 · 8절의 명세 링크를 누르면 명세 탭이 켜지고 그 자리로 간다', () => {
+  const html = page();
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  assert.equal(scripts.length, 1, '페이지 스크립트는 하나여야 한다');
+  const h7 = html.slice(html.indexOf('<h2 id="server-api-web">'), html.indexOf('<h2 id="commands">'));
+  const h8 = html.slice(html.indexOf('<h2 id="commands">'), html.indexOf('<h2 id="operations">'));
+  assert.ok(h7.includes('href="#spec-api"') && h8.includes('href="#spec-cli"'));
+
+  const p = fakePage(scripts[0]);
+  p.click('#spec-api');
+  assert.equal(p.radios[4].checked, true, '명세 탭이 켜지지 않았다');
+  assert.equal(p.radios[0].checked, false);
+  assert.ok(p.scrolled.includes('spec-api'), '명세 자리로 가지 않았다');
+
+  // 주소가 이미 #spec-api인 채로 다른 탭을 눌렀다가 같은 링크를 다시 눌러도(hashchange 없음) 켜진다.
+  p.radios[4].checked = false; p.radios[0].checked = true; p.scrolled.length = 0;
+  p.click('#spec-api');
+  assert.equal(p.radios[4].checked, true, '같은 주소의 링크를 다시 누르면 명세 탭이 켜지지 않았다');
+  assert.ok(p.scrolled.includes('spec-api'));
+
+  // 접힌 묶음 안의 자리면 묶음을 편다.
+  p.click('#spec-op-x');
+  assert.deepEqual(p.opened, ['spec-tag-1'], '접힌 묶음을 펴지 않았다');
+
+  // 처음 열 때 주소의 # 자리도 켠다.
+  const q = fakePage(scripts[0], '#spec-api');
+  assert.equal(q.radios[4].checked, true, '처음 열 때 주소의 명세 자리가 켜지지 않았다');
+});
+
 test('명세 글은 HTML 이스케이프된다', () => {
   assert.equal(escapeHtml(`<a href="x">&'</a>`), '&lt;a href=&quot;x&quot;&gt;&amp;&#39;&lt;/a&gt;');
   const sec = marked(page());
