@@ -228,7 +228,7 @@ test('로그인 실패: 그 계정만 "로그인 필요"가 되고 확인함 알
     assert.match(notes()[0]!.title, /가짜 A/);
     // 되풀이해도(직접 동기화, 알림을 닫은 뒤에도) 쌓이지 않는다
     await syncConnection(h.db, h.store, A.id, { at: t0 + 12 * 60_000 });
-    resolveInbox(h.db, notes()[0]!.id, 'ok', undefined, 'test');
+    resolveInbox(h.db, notes()[0]!.id, 'ok', undefined, 'user:web');
     await syncConnection(h.db, h.store, A.id, { at: t0 + 13 * 60_000 });
     // 주기 실행은 로그인 필요인 계정을 다시 두드리지 않는다
     sa.calls.length = 0;
@@ -448,7 +448,7 @@ test('로그인 알림을 닫은 뒤 새 비밀값을 넣으면: 다시 틀리�
     sa.password = 'FAKE-calpass-A-rotated';
     await syncConnection(h.db, h.store, A.id, { at: t0 });
     assert.equal(notes().length, 1);
-    resolveInbox(h.db, notes()[0]!.id, 'ok', undefined, 'test');
+    resolveInbox(h.db, notes()[0]!.id, 'ok', undefined, 'user:web');
 
     // 틀린 새 비밀값: 주기 실행이 다시 돌고, 실패하면 확인함에 새로 알린다(조용히 멈추지 않는다)
     setConnectionSecret(h.db, h.store, A.id, 'FAKE-calpass-A-wrong', 'test');

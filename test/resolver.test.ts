@@ -20,8 +20,11 @@ function cli(w: World, args: string[], env: Record<string, string | undefined> =
   return spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', BIN, ...args, '--home', w.db.home], { encoding: 'utf8', env: e as NodeJS.ProcessEnv });
 }
 
+// 이 파일은 처리자 이름표를 본다 — 에이전트도 닫을 수 있는 종류(에이전트 몫)로 만든다. 사용자 몫의 거절은 test/inbox-owner-close.test.ts가 본다.
+const AGENT_KIND = 'merge_blocked';
+
 function item(w: World, title = '확인'): string {
-  return addInbox(w.db, { kind: 'test_note', title, body: '', options: [{ id: 'ok', label: '좋다', effect: '설명.' }, { id: 'no', label: '싫다', effect: '설명.' }] }, 'test')!;
+  return addInbox(w.db, { kind: AGENT_KIND, title, body: '', options: [{ id: 'ok', label: '좋다', effect: '설명.' }, { id: 'no', label: '싫다', effect: '설명.' }] }, 'test')!;
 }
 const row = (w: World, id: string): Row => w.db.get('SELECT * FROM inbox WHERE id = ?', id)!;
 const AGENT_SHELL = { IRIS_TEST_AGENT_ENV: '1', CLAUDECODE: '1' };
@@ -180,7 +183,7 @@ test('resolveInbox: 처리자가 사용자 · 에이전트면 이벤트 data.by�
 // task cancel · inbox dismiss도 inbox resolve와 같은 처리자 규칙(docs/tasks/a5-actor-cancel-dismiss.md).
 function cancellable(w: World): { task: string; inbox: string } {
   const task = createTask(w.db, { project: 'demo', title: '취소할 작업' }, 'test').task.id;
-  const inbox = addInbox(w.db, { kind: 'test_note', title: '묶인 확인', body: '', task_id: task, options: [{ id: 'ok', label: '좋다', effect: '설명.' }] }, 'test')!;
+  const inbox = addInbox(w.db, { kind: AGENT_KIND, title: '묶인 확인', body: '', task_id: task, options: [{ id: 'ok', label: '좋다', effect: '설명.' }] }, 'test')!;
   return { task, inbox };
 }
 const cancelEvent = (w: World, task: string): Row =>

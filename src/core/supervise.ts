@@ -6,6 +6,7 @@ import type { Db, Row } from './db.ts';
 import { IrisError, now, parseJson } from './util.ts';
 import { emit } from './events.ts';
 import { getSettings } from './settings.ts';
+import { inboxOwnerIn } from './inbox-owner.ts';
 import { getTask, inflateInbox, openBlockingFindings, resolveInbox, setTaskFields, withTaskNow } from './tasks.ts';
 
 /** 감독이 보는 확인 요청 종류(엔진이 작업을 세우고 여는 것들). */
@@ -92,6 +93,9 @@ function defectSignature(db: Db, task: Row, kind: string): string[] {
 export function autoDecision(db: Db, item: Row, advice: Row, project: Row): { apply: boolean; reason: string; signature: string[] } {
   const no = (reason: string) => ({ apply: false, reason, signature: [] });
   if (project.supervisor_auto !== 'fix') return no('스스로 돌려보내기가 꺼져 있음(supervisor_auto=off) — 의견만 붙임');
+  // 사용자 몫(inbox-owner.ts — 설정 inbox_owner를 따른다)은 감독이 닫지 않는다. resolveInbox가 거절하기 전에 여기서 건너뛰어 감독 흐름이 멈추지 않게.
+  const owner = inboxOwnerIn(db, item as Pick<Row, 'kind' | 'title'>);
+  if (owner.owner === 'user') return no(`사용자 몫(${owner.reason}) — 감독은 적용하지 않고 의견만 붙임`);
   if (advice.status !== 'ok') {
     const why: Record<string, string> = { unparsable: '감독 출력을 읽지 못함', limited: '감독 계정을 쓸 수 없어 의견이 없음', failed: '감독 실행이 실패함', skipped: '감독이 의견을 내지 않음' };
     return no(`${why[advice.status] ?? '의견이 없음'} — 사용자에게 남김`);

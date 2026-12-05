@@ -11,6 +11,7 @@ import { reviewDecisionsInfo, noteAuthor, agentNoteChunk, inboxResolver, checkRe
 import { flakyStats } from './flaky.ts';
 import { longRunNote } from './usage.ts';
 import { getSettings } from './settings.ts';
+import { assertMayResolve, assertMayCloseTaskAsks } from './inbox-owner.ts';
 
 export const STATUSES = ['planned', 'queued', 'running', 'waiting', 'needs_user', 'done', 'cancelled'] as const;
 export type TaskStatus = (typeof STATUSES)[number];
@@ -515,6 +516,8 @@ export function addComment(db: Db, taskId: string, body: string, actor: string):
 export function cancelTask(db: Db, taskId: string, reason: string, actor: string): void {
   const t = getTask(db, taskId);
   if (t.status === 'done' || t.status === 'cancelled') throw new IrisError('task_closed', `이미 끝난 작업입니다(${t.status}).`, 409);
+  // 대기 요청을 함께 닫는다 — 사용자 몫이 걸려 있으면 사용자만 취소한다(에이전트 이름표로는 거절).
+  assertMayCloseTaskAsks(db, taskId, actor, '취소');
   db.tx(() => {
     transition(db, taskId, { status: 'cancelled', reason: reason || (inboxResolver(actor, null)?.resolver === 'agent' ? '에이전트가 취소함' : '사용자가 취소함'), actor });
     db.run("UPDATE inbox SET status='resolved', resolution='task_cancelled', resolved_by=?, resolved_at=? WHERE task_id=? AND status='pending'", actor, now(), taskId);
@@ -527,6 +530,8 @@ export function retryTask(db: Db, taskId: string, note: string | undefined, acto
   if (t.status !== 'needs_user' && t.status !== 'cancelled') throw new IrisError('bad_state', `다시 실행할 수 없는 상태입니다(${t.status}). 확인 대기·취소 상태에서만 됩니다.`, 409);
   if (t.status === 'cancelled' && t.merged_sha) throw new IrisError('bad_state', '이미 반영된 작업입니다.', 409);
   if (t.status === 'cancelled' && t.flags?.planned) throw new IrisError('bad_state', '예정 상태에서 취소된 작업은 지시서가 없어 다시 실행할 수 없습니다. 새 작업으로 올리세요.', 409);
+  // 대기 요청을 함께 닫는다 — 사용자 몫이 걸려 있으면 사용자만 다시 실행한다(에이전트 이름표로는 메모가 있어도 거절).
+  assertMayCloseTaskAsks(db, taskId, actor, '다시 실행');
   // 검토자가 "정할 일"로 세운 요청이 걸려 있으면, 정한 것(메모) 없이 다시 실행해 그 요청을 닫을 수 없다(확인함의 "한 번 더 고치기"와 같은 규칙).
   if (!note?.trim()) {
     const ask = db.all("SELECT * FROM inbox WHERE task_id = ? AND status = 'pending'", taskId).find(isReviewDecisionAsk);
@@ -799,9 +804,11 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     if (item.kind === 'user_question' && choice === 'answer' && !note?.trim()) throw new IrisError('bad_choice', '답을 메모(--note)에 적어 주세요.');
     if (!opt) throw new IrisError('bad_choice', `선택지는 ${options.map((o) => o.id).join(' | ')} 중 하나여야 합니다.`);
     const relayed = typeof ro.relayed_words === 'string' ? checkRelayedWords(ro.relayed_words) : null;
+    if (relayed !== null && actor !== AGENT_NOTE_ACTOR) throw new IrisError('bad_args', '사용자 말 옮김은 에이전트 처리(ext-agent:cli)에만 남깁니다.');
+    // 사용자 몫(inbox-owner.ts)은 사용자 또는 사용자 말 옮김만 닫는다.
+    assertMayResolve(db, item, actor, relayed);
     if (item.kind === 'plan_decision' && choice === 'answer' && !note?.trim() && relayed === null) throw new IrisError('bad_choice', '결정 내용을 메모(--note)에 적어 주세요.');
     if (isReviewDecisionAsk(item) && choice === 'another_round' && !note?.trim() && relayed === null) throw new IrisError('bad_choice', '정한 것을 메모(--note)에 적어 주세요 — 검토자가 정할 일로 표시한 요청은 정한 것 없이 다시 고치게 할 수 없습니다.');
-    if (relayed !== null && actor !== AGENT_NOTE_ACTOR) throw new IrisError('bad_args', '사용자 말 옮김은 에이전트 처리(ext-agent:cli)에만 남깁니다.');
     const change = workerChange(db, item, choice, ro);
     db.run("UPDATE inbox SET status='resolved', resolution=?, resolved_note=?, resolved_by=?, resolved_at=?, relayed_words=? WHERE id=?", choice, note ?? null, actor, now(), relayed, inboxId);
     const by = inboxResolver(actor, relayed)!;

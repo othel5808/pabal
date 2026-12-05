@@ -10,6 +10,7 @@ import { AGENT_ENV_MARKERS } from '../src/core/decisions.ts';
 import { addProfile, updateProject } from '../src/core/config.ts';
 import { askUser, createTask, getTask, listInbox, resolveInbox, retryTask } from '../src/core/tasks.ts';
 import { IrisError } from '../src/core/util.ts';
+import { updateSettings } from '../src/core/settings.ts';
 
 const REJECT = '정한 것을 메모(--note)에 적어 주세요 — 검토자가 정할 일로 표시한 요청은 정한 것 없이 다시 고치게 할 수 없습니다.';
 const AGENT_HINT = '검토자는 사용자가 정한 것만 결정으로 받습니다 — 이 에이전트 의견만으로는 정할 일이 닫히지 않을 수 있습니다';
@@ -95,7 +96,8 @@ test('메모 없이(또는 공백뿐) "한 번 더 고치기"를 고르면 거�
     const before = getTask(w.db, task.id);
     rejects(() => resolveInbox(w.db, item.id, 'another_round', undefined, 'user:web'));
     rejects(() => resolveInbox(w.db, item.id, 'another_round', '   ', 'user:web'));
-    rejects(() => resolveInbox(w.db, item.id, 'another_round', undefined, 'ext-agent:cli'));
+    // 에이전트는 "정할 일"(사용자 몫)을 사용자 말 없이 처리하지 못한다 — 메모 필수보다 먼저 그 까닭으로 거절된다.
+    assert.throws(() => resolveInbox(w.db, item.id, 'another_round', undefined, 'ext-agent:cli'), (e: unknown) => e instanceof IrisError && e.code === 'user_owned');
     const after = getTask(w.db, task.id);
     assert.equal(w.db.get('SELECT status FROM inbox WHERE id = ?', item.id)!.status, 'pending');
     assert.equal(after.status, 'needs_user');
@@ -133,10 +135,14 @@ test('사용자 메모 · 옮긴 사용자 말이 있으면 처리되고 안내�
   }
 });
 
-test('에이전트가 사용자 말 없이 메모만으로 고르면 처리되고 결과 줄에 안내가 붙는다', async () => {
+test('에이전트가 사용자 말 없이 메모만으로 고르면 거절된다; 사용자가 설정으로 "정할 일"을 에이전트에게 맡겼으면 처리되고 결과 줄에 안내가 붙는다', async () => {
   const w = reviewWorld();
   try {
     const { task, item } = await decisionAsk(w, 'd');
+    assert.throws(() => resolveInbox(w.db, item.id, 'another_round', '메모리에만 두는 쪽으로 봄', 'ext-agent:cli'), (e: unknown) => e instanceof IrisError && e.code === 'user_owned' && /--on-behalf/.test(e.message));
+    assert.equal(w.db.get('SELECT status FROM inbox WHERE id = ?', item.id)!.status, 'pending');
+    assert.equal(getTask(w.db, task.id).status, 'needs_user');
+    updateSettings(w.db, { inbox_owner: { review_decision: 'agent' } }, 'user:cli');
     const r = resolveInbox(w.db, item.id, 'another_round', '메모리에만 두는 쪽으로 봄', 'ext-agent:cli');
     assert.equal(r.outcome, `작업을 작업자에게 되돌림 — 리뷰 회차 0부터 · 에이전트 의견을 작업자에게 전달 · ${AGENT_HINT}`);
     const t = getTask(w.db, task.id);
@@ -181,18 +187,20 @@ function ok(r: ReturnType<typeof cli>): string {
   return r.stdout;
 }
 
-test('CLI: 에이전트 셸에서 메모 없이는 거절, 메모만이면 결과 줄에 안내, --on-behalf면 안내 없음', async () => {
+test('CLI: 에이전트 셸에서 사용자 말 없이는(메모만이어도) 거절, --on-behalf면 처리되고 안내 없음', async () => {
   const w = reviewWorld();
   try {
     const a = await decisionAsk(w, 'a');
-    const bad = cli(w, ['inbox', 'resolve', a.item.id, 'another_round'], AGENT_SHELL);
-    assert.notEqual(bad.status, 0);
+    // "정할 일"은 사용자 몫 — 에이전트 셸에서는 메모가 있든 없든 사용자 말 없이 거절되고, 어떻게 하면 되는지(--on-behalf) 알려 준다.
+    for (const extra of [[], ['--note', '메모리에만']]) {
+      const bad = cli(w, ['inbox', 'resolve', a.item.id, 'another_round', ...extra], AGENT_SHELL);
+      assert.notEqual(bad.status, 0);
+      assert.match(bad.stdout + bad.stderr, /사용자가 정할 것이라[\s\S]*--on-behalf/);
+      assert.equal(getTask(w.db, a.task.id).status, 'needs_user');
+    }
+    // 사용자는 메모 없이는 지금처럼 거절된다.
+    const bad = cli(w, ['inbox', 'resolve', a.item.id, 'another_round', '--as', 'user'], AGENT_SHELL);
     assert.match(bad.stdout + bad.stderr, /정한 것을 메모\(--note\)에 적어 주세요/);
-    assert.equal(getTask(w.db, a.task.id).status, 'needs_user');
-
-    const out = ok(cli(w, ['inbox', 'resolve', a.item.id, 'another_round', '--note', '메모리에만'], AGENT_SHELL));
-    const line = out.split('\n').find((l) => l.startsWith('결과: ')) ?? '';
-    assert.ok(line.includes('검토자는 사용자가 정한 것만 결정으로 받습니다'), out);
 
     const b = await decisionAsk(w, 'b');
     const out2 = ok(cli(w, ['inbox', 'resolve', b.item.id, 'another_round', '--on-behalf', '메모리에만 두기로 함'], AGENT_SHELL));

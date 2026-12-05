@@ -11,6 +11,7 @@ import { addProfile, getProject, updateProject } from '../src/core/config.ts';
 import { addComment, addInbox, askUser, createTask, getTask, listInbox, resolveInbox, retryTask, taskDetail } from '../src/core/tasks.ts';
 import { noteAuthor, agentNoteDecisions, agentNoteSection, userDecisions, decisionsSection, AGENT_NOTE_HEAD, RELAYED_DECISION_HEAD } from '../src/core/decisions.ts';
 import { buildReviewPrompt, buildWorkPrompt } from '../src/engine/prompt.ts';
+import { updateSettings } from '../src/core/settings.ts';
 
 const BIN = join(import.meta.dirname, '..', 'bin', 'iris.mjs');
 const OP_SECTION = '## 에이전트 의견 (사용자 결정이 아님)';
@@ -291,6 +292,8 @@ test('CLI: IRIS_ACTOR가 빈 문자열이면 user로 넘기지 않고 오류(환
 test('확인함에서 새 작업을 올리는 선택지(작업 제안 · 흔들린 시험 · 가드 작업): 에이전트 메모는 "에이전트 의견" 절로, 사용자 메모는 지금처럼 "사용자 추가 지시"로', () => {
   const w = world();
   try {
+    // 작업 제안은 기본이 사용자 몫이라 에이전트가 사용자 말 없이 닫지 못한다 — 이 시험은 메모가 실리는 자리를 보므로 사용자가 설정으로 에이전트에게 맡긴 것으로 둔다.
+    updateSettings(w.db, { inbox_owner: { task_proposal: 'agent' } }, 'user:cli');
     const lesson = w.db.get('SELECT id FROM lessons LIMIT 1');
     const cases: { kind: string; choice: string; payload: Row; project: boolean }[] = [
       { kind: 'task_proposal', choice: 'approve', payload: { project_id: w.project.id, title: '제안된 일', body: '제안 본문' }, project: true },

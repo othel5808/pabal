@@ -365,6 +365,8 @@ ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
     task say · task retry · task cancel · task add(예정 · 보통) · task after · task edit · task ready · task done · inbox resolve · inbox dismiss에 쓰임. 에이전트 CLI(Claude Code · Codex · agy) 안에서 부르면 주지 않아도 에이전트로 남는다.
     사람이 그 안에서 직접 칠 때는 --as user. 그 밖(에이전트 CLI 밖)에서 주지 않으면 사용자로 남는다. 신원 확인이 아니라 붙이는 이름표다.
   --on-behalf "<사용자 말 원문>": 사용자가 말로 정한 것을 에이전트가 대신 처리할 때(inbox resolve에서만). 처리자는 에이전트, 원문이 함께 남는다(2000자까지).
+  사용자 몫(내가 정할 것 — 기본 표는 src/core/inbox-owner.ts, 바꾸려면 iris settings --inbox-owner)인 요청은 사용자(--as user · 웹 · Discord)나 --on-behalf로만 처리된다.
+    에이전트 이름표로 그냥 처리하면 거절(오류 user_owned)되고, 그런 요청이 걸린 작업의 task retry · task cancel도 거절된다 — 사용자에게 묻고 inbox resolve --on-behalf로 먼저 처리한다.
 
 ${bold('그 밖')}
   iris lesson list [--all] | show <id> | approve <id> | retire <id> | restore <id> | rm <id>

@@ -363,7 +363,7 @@ test('CLI task add --planned: 에이전트 셸이면 처리자는 에이전트, 
   }
 });
 
-test('CLI plan_decision: --as user 답은 사용자, --on-behalf는 옮긴 말, 에이전트 셸의 메모만은 에이전트. 취소는 작업 취소', () => {
+test('CLI plan_decision: --as user 답은 사용자, --on-behalf는 옮긴 말, 에이전트 셸의 메모만은 거절. 취소는 작업 취소', () => {
   const w = world();
   try {
     ok(cli(w, ['task', 'add', '--project', 'demo', '결정 A', '--planned', '--needs-decision', 'A안 vs B안?'], AGENT_SHELL));
@@ -395,8 +395,11 @@ test('CLI plan_decision: --as user 답은 사용자, --on-behalf는 옮긴 말, 
     ok(cli(w, ['task', 'add', '--project', 'demo', '결정 C', '--planned', '--needs-decision', 'C?'], AGENT_SHELL));
     const cT = taskByTitle(w, '결정 C');
     const ic = pendingOf(w.db, cT.id)[0].id;
-    ok(cli(w, ['inbox', 'resolve', ic, 'answer', '--note', '내 생각'], AGENT_SHELL));
-    assert.equal(inboxRow(w, ic).resolver, 'agent');
+    // 예정 작업의 결정은 사용자 몫 — 에이전트 셸의 메모만으로는 거절되고 대기로 남는다(어떻게 하면 되는지 알려 준다).
+    const refused = cli(w, ['inbox', 'resolve', ic, 'answer', '--note', '내 생각'], AGENT_SHELL);
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stdout + refused.stderr, /--on-behalf/);
+    assert.equal(inboxRow(w, ic).status, 'pending');
 
     ok(cli(w, ['task', 'add', '--project', 'demo', '결정 D', '--planned', '--needs-decision', 'D?']));
     const d = taskByTitle(w, '결정 D');

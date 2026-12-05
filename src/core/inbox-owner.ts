@@ -5,6 +5,8 @@
 import type { Db, Row } from './db.ts';
 import { isReviewDecisionAsk } from './tasks.ts';
 import { getSettings } from './settings.ts';
+import { inboxResolver } from './decisions.ts';
+import { IrisError } from './util.ts';
 
 export type InboxOwner = 'user' | 'agent' | 'notice';
 /** 설정으로 덮어쓸 수 있는 몫. 알림은 덮어쓰지 않는다. */
@@ -83,3 +85,38 @@ export function inboxOwnerIn(db: Db, item: Pick<Row, 'kind' | 'title'>): { owner
 
 /** 덮어쓸 수 있는 종류(알림 밖의 표 이름). */
 export const OVERRIDABLE_KINDS = Object.keys(INBOX_OWNERS).filter((k) => INBOX_OWNERS[k]!.owner !== 'notice');
+
+// ───────────────────────── 사용자 몫은 사용자 말 없이 닫지 못한다 ─────────────────────────
+
+/** 에이전트 이름표가 사용자 몫 요청을 사용자 말 없이 닫으려 할 때의 오류 코드. */
+export const USER_OWNED_CODE = 'user_owned';
+
+/** 이 처리자가 사용자 몫을 닫을 수 있는가: 사용자(user:*) 또는 사용자 말 옮김(relayed_words)만. 이름표만 본다(신원 확인이 아니다). */
+export function closesForUser(actor: string, relayedWords?: string | null): boolean {
+  const r = inboxResolver(actor, relayedWords ?? null);
+  return r?.resolver === 'user' || r?.resolver === 'relay';
+}
+
+const HOW_TO = (id: string) => `사용자에게 묻고 사용자 말을 옮겨 처리하세요: iris inbox resolve ${id} <선택> --on-behalf "<사용자 말>". 또는 사용자가 직접 처리합니다(웹 · Discord · iris inbox resolve ... --as user).`;
+
+/** 확인 요청 하나를 이 처리자가 닫아도 되는지. 사용자 몫인데 사용자도 사용자 말 옮김도 아니면 거절(USER_OWNED_CODE). */
+export function assertMayResolve(db: Db, item: Row, actor: string, relayedWords?: string | null): void {
+  if (closesForUser(actor, relayedWords)) return;
+  const o = inboxOwnerIn(db, item as Pick<Row, 'kind' | 'title'>);
+  if (o.owner !== 'user') return;
+  throw new IrisError(USER_OWNED_CODE, `이 요청(${item.id})은 사용자가 정할 것이라(${o.reason}) ${actor}은(는) 사용자 말 없이 처리할 수 없습니다. ${HOW_TO(String(item.id))}`, 403);
+}
+
+/** 작업에 걸린 대기 요청 가운데 사용자 몫. */
+export function pendingUserOwned(db: Db, taskId: string): Row[] {
+  return db.all("SELECT * FROM inbox WHERE task_id = ? AND status = 'pending' ORDER BY created_at", taskId).filter((i) => inboxOwnerIn(db, i as Pick<Row, 'kind' | 'title'>).owner === 'user');
+}
+
+/** 작업의 대기 요청을 함께 닫는 길(다시 실행 · 취소): 사용자 몫이 걸려 있으면 사용자만. verb는 오류 글의 "다시 실행" · "취소". */
+export function assertMayCloseTaskAsks(db: Db, taskId: string, actor: string, verb: string): void {
+  if (closesForUser(actor)) return;
+  const asks = pendingUserOwned(db, taskId);
+  if (!asks.length) return;
+  const first = asks[0]!;
+  throw new IrisError(USER_OWNED_CODE, `사용자가 정할 요청이 답을 기다립니다(${asks.map((i) => `${i.id}: ${i.title}`).join(', ')}) — ${actor}은(는) 이 작업을 ${verb}해 그 요청을 닫을 수 없습니다. 확인함에서 먼저 처리하세요. ${HOW_TO(String(first.id))}`, 403);
+}
