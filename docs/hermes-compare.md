@@ -1086,7 +1086,7 @@ Iris는 MCP 클라이언트다: 사용자가 더한 외부 도구 서버(표준 
 | 연결 · 토큰 저장 위치 | 앱 user-data의 파일들 → Hermes 홈의 `gateway-connections.json` · `gateway-connection-tokens.json`(키체인 암호화 안 됨) | — | 해당 없음 | Hermes 데스크톱의 저장 위치 변경이다. Iris는 연결 계정 비밀값을 키체인에 둔다(`iris connect secret <이름> [--clear]`) |
 | 데스크톱의 "classic group chat" | 더 만들지 않음, 새 그룹 채팅은 모두 게이트웨이 소유 | — | 없음 | 3.14 "봇 그룹 채팅" 줄과 같은 까닭: 여러 에이전트의 그룹 채팅이 없다 |
 | 봇 모드의 세로 배치 | 사이드바 Sessions \| Bots 탭으로 | — | 해당 없음 | 데스크톱 화면 배치 변경이다 |
-| 작업 폴더의 `SOUL.md` | 더 읽지 않음, `HERMES_HOME`에서만 | — | 해당 없음 | Iris에는 SOUL.md가 없다. 지침은 프로필의 `--instructions`에서만 온다(3.13 "정체성 파일" 줄) |
+| 작업 폴더의 `SOUL.md` | 더 읽지 않음, `HERMES_HOME`에서만 | — | 해당 없음 | Iris에는 SOUL.md가 없다. 대화 에이전트의 지침은 프로필 `--instructions`(3.13 "정체성 파일" 줄), 큐 작업 · 검토 지시문에는 프로젝트 `--rules-file <경로>`의 기준 문서와 공통 지시문(`common_brief`)도 실린다 — 둘 다 작업 폴더가 아니라 기준 브랜치의 글을 읽는다(`src/engine/rules.ts` `loadRules`, `src/engine/engine.ts`) |
 | 성격 설정 | 업그레이드 뒤 첫 실행에 저장된 선택이 한 번 `none`으로, 성격이 `agent.system_prompt`를 건드리지 않음 | — | 해당 없음 | Hermes 업그레이드 때의 동작이다 |
 | 내장 webview 로그인 | 구형 게이트웨이용 대체로 밀려남, 기본은 시스템 브라우저 + PKCE | — | 해당 없음 | 데스크톱 앱의 로그인 방식 변경이다 |
 | `~/.hermes/sessions/`의 JSONL 대화 기록 | 더 쓰지도 읽지도 않음, `sessions.json`은 호환용 사본(끌 수 있음) | — | 해당 없음 | Hermes 저장 형식 변경이다. Iris 대화는 DB에 둔다(`src/core/sessions.ts`) |
@@ -1100,7 +1100,7 @@ Iris는 MCP 클라이언트다: 사용자가 더한 외부 도구 서버(표준 
 | Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
 |---|---|---|---|---|
 | `hermes import-agent` · `hermes claw` | 코어에서 빠져 공식 `agent-importers` 플러그인으로 | — | 없음 | 3.16 "다른 에이전트에서 가져오기" 줄과 같은 까닭 |
-| `singularity` · `sprites` 터미널 백엔드 | 플러그인으로 제공 | — | 없음 | 컨테이너 · 원격 터미널 백엔드가 없다(3.13 "터미널 백엔드") |
+| `singularity` · `sprites` 터미널 백엔드 | 플러그인으로 제공 | — | 없음 | "기억 · 스킬 · 위임 …" 소분류의 "번들 → 카탈로그 플러그인" 줄과 같은 내용(터미널 백엔드 부분). 컨테이너 · 원격 터미널 백엔드가 없다(3.13 "터미널 백엔드") |
 | 체크포인트 v1(작업 디렉터리마다 그림자 저장소) | v2 단일 저장소로, 옛 것은 `legacy-<timestamp>`로, v2부터 기본 꺼짐 | — | 없음 | 3.2 "체크포인트 · 되돌리기"와 같은 까닭: 대화에 파일 스냅숏 · 되돌리기가 없다 |
 | 반복 예산 70% · 90% 중간 경고 | 없어짐, `agent.max_turns` 기본이 무제한으로 | 프로필 `--max-turns N` | 일부 | Hermes 쪽 미확인(본문 "기본 500턴"과 설정 예시 무제한이 어긋남). Iris는 상한이 기본으로 있고(native 60 · claude 200) 중간 경고가 없다 |
 | `gateway.multiplex_profiles: false` | "retired and ignored", 다중화로 이전 중, `gateway.standalone: true`는 임시 호환 | — | 해당 없음 | Hermes 설정 키 폐기다 |
@@ -1128,7 +1128,7 @@ Iris는 MCP 클라이언트다: 사용자가 더한 외부 도구 서버(표준 
 | Curator | `curator.auxiliary.{provider,model}` 폐기 예정 → `auxiliary.curator`, `plan` 스킬이 내장 `/plan` 명령으로 | `/mode <plan\|ask\|edit\|auto>` | 일부 | Curator는 없다(3.4). 계획은 명령이 아니라 승인 방식 `plan`으로 둔다 |
 | cron | 모델 고정 작업은 전역 대체로 넘어가지 않음, 최종 응답이 자동 전달, `fallback_model`은 옛 이름 | `iris schedule add ... [--profile p]`, 프로필 `--fallback <계정>` | 일부 | 일정의 결과는 큐 작업 결과로 남고 알림은 정해 둔 곳으로 간다(3.7 "전달 대상"). 대체는 프로필의 계정 사이에서만 한다 |
 | kanban | `hermes kanban daemon`은 DEPRECATED(게이트웨이 내장 디스패처) | `iris serve [--port 4747]`(엔진 내장) | 있음 | Hermes 쪽 미확인(kanban 보드 관리 명령 · 워커 레인 세부). 엔진이 `iris serve` 안에서 돈다(`--no-engine`으로 끌 수 있다). 따로 된 데몬이 없다 |
-| 번들 → 카탈로그 플러그인 | Langfuse · Google Meet · Teams 회의 파이프라인, cron 전달 대상 `homeassistant` · `qqbot`, 터미널 백엔드 `singularity` · `sprites`는 플러그인 필요 | — | 없음 | Iris에는 플러그인 체계가 없고 이 연동들도 없다 |
+| 번들 → 카탈로그 플러그인 | Langfuse · Google Meet · Teams 회의 파이프라인, cron 전달 대상 `homeassistant` · `qqbot`, 터미널 백엔드 `singularity` · `sprites`는 플러그인 필요 | — | 없음 | Teams 회의 파이프라인은 "메신저 · 게이트웨이" 소분류의 "Teams meeting pipeline" 줄, `singularity` · `sprites`는 "보안 · 프로필 · 설정 · 운영" 소분류의 터미널 백엔드 줄과 같은 내용. Iris에는 플러그인 체계가 없고 이 연동들도 없다 |
 | 프로젝트 로컬 플러그인(`./.hermes/plugins/`) | 게이트웨이가 로드하지 않음(문서끼리 설명이 다름) | — | 없음 | Iris에는 플러그인 체계가 없다 |
 | `code_execution.kernel_mode` | 더 이상 별도 스위치가 아님 | — | 해당 없음 | Hermes 설정 키 폐기다 |
 | `plugins.entries.<id>.allow_platform_actions` | 옛 키(`gateway.platform_actions` 권한으로 대체) | — | 해당 없음 | Hermes 설정 키 바꾸기다 |
@@ -1145,7 +1145,7 @@ Iris가 잇는 메신저는 Discord뿐이다(3.9 머리). 플랫폼이 옮겨진
 | Feishu / Lark, QQ Bot, DingTalk, Weixin | core → plugin(v0.23.6), Weixin · QQ Bot은 기본 설치, DingTalk은 Hermes Labs | — | 없음 | Hermes 쪽 미확인(Feishu 기본 설치 여부가 릴리스 노트와 문서에서 다름) |
 | WeCom(AI Bot · Callback), Yuanbao | Hermes Labs plugin(지원 없음) | — | 없음 | Hermes 쪽 미확인(옮겨진 판이 지정된 릴리스 노트에 없음) |
 | Home Assistant | 공식 카탈로그 plugin `homeassistant`(v0.22.0) | — | 없음 | |
-| Teams meeting pipeline | 번들 `teams_pipeline` → 카탈로그 `teams-pipeline`(opt-in) | — | 없음 | Hermes 쪽 미확인(옮겨진 판이 지정된 릴리스 노트에 없음) |
+| Teams meeting pipeline | 번들 `teams_pipeline` → 카탈로그 `teams-pipeline`(opt-in) | — | 없음 | Hermes 쪽 미확인(옮겨진 판이 지정된 릴리스 노트에 없음). "기억 · 스킬 · 위임 …" 소분류의 "번들 → 카탈로그 플러그인" 줄과 같은 내용(Teams 회의 파이프라인 부분) |
 | Signal, Weixin, BlueBubbles, QQ Bot, Yuanbao, WhatsApp Cloud | 번들 platform plugin으로(v0.23.0 릴리스 노트) | — | 없음 | Hermes 쪽 미확인("Every messaging adapter is now a plugin"을 페이지별로 확인하지 못함) |
 | Webhook Generic V1 서명 | 거부됨(404), V2 서명으로 옮겨야 함 | — | 없음 | 밖에서 오는 웹훅을 받는 곳이 없다(3.9 "웹훅 · 외부 트리거" 머리) |
 | A2A의 fallback `hermes chat` 프로세스 | 없어짐, 그 프로필의 게이트웨이로 제출 | — | 해당 없음 | Hermes A2A 안의 전달 경로 변경이다. Iris에는 A2A가 없다(3.15) |
