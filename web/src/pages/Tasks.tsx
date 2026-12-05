@@ -694,7 +694,7 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
                   </Banner>
                 ))}
                 {answered.length > 0 && (
-                  <Collapsible defaultIsOpen={false} chevronPosition="start" trigger={<Text type="label">{`이 작업에 대해 답한 확인함 요청 ${answered.length}개`}</Text>}>
+                  <Collapsible defaultIsOpen={false} chevronPosition="start" trigger={<Text type="label">{`이 작업에서 답한 확인함 요청 ${answered.length}개`}</Text>}>
                     <VStack gap={3}>
                       {answered.map((item: Row) => (
                         <VStack key={item.id} gap={1}>

@@ -72,7 +72,7 @@ export function loginHint(account: Row): string {
   if (account.runner === 'codex') return account.config_dir ? `CODEX_HOME="${account.config_dir}" codex login` : 'codex login';
   if (account.runner === 'agy') return 'agy  (터미널에서 한 번 실행해 Google 계정으로 로그인)';
   if (account.runner === 'native') return account.key_env ? `환경 변수 ${account.key_env} 의 키를 확인하고 iris를 다시 시작` : account.provider === 'anthropic' ? 'ANTHROPIC_API_KEY 를 설정하거나 `ant auth login`' : '공급자의 키 설정을 확인';
-  return '해당 도구의 로그인 절차';
+  return '그 도구의 로그인 절차';
 }
 
 /** 한도 실패를 계정×모델 공유 상태로 올린다. 이 계정을 쓰는 모든 호출이 같은 판단을 따른다(X5). */

@@ -299,7 +299,7 @@ ${bold('연결 계정')} (캘린더 · 메일 서버에 붙을 계정, 여러 �
                                          다른 컴퓨터의 브라우저면 "연결할 수 없음" 화면의 주소창 주소 전체를 복사해 붙여 넣는다
   iris connect logout <이름>             OAuth 로그아웃: Google에 토큰 폐기를 요청하고 키체인에서 지운다
 
-${bold('캘린더')} (연결 계정들의 캘린더를 한 목록으로 — CalDAV 계정(앱 비밀번호 · Google OAuth)과 미리 설정 fake인 가짜 계정이 동기화된다)
+${bold('캘린더')} (연결 계정의 캘린더를 한 목록으로 — CalDAV 계정(앱 비밀번호 · Google OAuth)과 미리 설정 fake인 가짜 계정이 동기화된다)
   iris calendar list [--account <계정>]        계정별 캘린더 · 켜짐 · 마지막 동기화
   iris calendar show|hide <캘린더>              켜고 끔(캘린더 ID, 이름, 또는 "계정/캘린더")
   iris calendar sync [<계정>]                   지금 동기화(계정을 안 주면 켜 둔 계정 모두). serve 중에는 설정 calendar_sync_min(기본 10분)마다 돈다
@@ -307,7 +307,7 @@ ${bold('캘린더')} (연결 계정들의 캘린더를 한 목록으로 — CalD
   iris calendar default [<캘린더> | none]       에이전트가 캘린더를 고르지 않고 일정을 만들 때 쓸 기본 캘린더(없으면 에이전트가 묻는다)
   iris calendar agent-writes [--all]           에이전트가 한 일정 쓰기의 기록(누가 · 어느 대화에서 · 무엇을 · 승인 대기 · 결과)
 
-${bold('메일')} (연결 계정들의 메일을 한 목록으로 — IMAP으로 읽기만 한다(읽음 표시도 바꾸지 않는다). 보내기는 초안을 거쳐 SMTP로. AI 비서와의 편지는 iris mailbox)
+${bold('메일')} (연결 계정의 메일을 한 목록으로 — IMAP으로 읽기만 한다(읽음 표시도 바꾸지 않는다). 보내기는 초안을 거쳐 SMTP로. AI 비서와의 편지는 iris mailbox)
   iris mail list [--account <계정>] [--unread] [--from <주소>] [--q <글자>] [--threads] [--limit N]   여러 계정이 한 목록(최신 순). --threads는 대화 묶음으로
   iris mail show <id>                          본문 보기(HTML만 있는 메일은 글로 바꿔서). 본문을 아직 안 가져왔으면 이때 가져온다
   iris mail sync [<계정>]                       지금 동기화(받은편지함). 처음에는 최근 것만(설정 mail_recent_days · mail_recent_count). serve 중에는 mail_sync_min(기본 10분)마다
