@@ -8,6 +8,7 @@ import { emit } from './events.ts';
 import { getSettings } from './settings.ts';
 import { inboxOwnerIn, ownerCountLine, OWNER_SHORT, type InboxOwner } from './inbox-owner.ts';
 import { getTask, inflateInbox, openBlockingFindings, resolveInbox, setTaskFields, withTaskNow } from './tasks.ts';
+import { yoloState, yoloUnlocks } from './yolo.ts';
 
 /** 감독이 보는 확인 요청 종류(엔진이 작업을 세우고 여는 것들). */
 export const SUPERVISED_KINDS = ['review_limit', 'attempts_exhausted', 'review_unparsable', 'merge_blocked', 'baseline_broken', 'config_error'] as const;
@@ -64,14 +65,48 @@ export function parseAdvice(text: string, options: { id: string; label?: string 
   return null;
 }
 
-/** 감독 의견이 필요한(아직 보지 않은) 확인 요청: 대기 중 · 작업에 묶임 · 감독하는 종류 · 프로젝트에 감독 프로필이 있음. */
-export function needsSupervision(db: Db, limit = 20): Row[] {
-  return db.all(
-    `SELECT i.* FROM inbox i JOIN tasks t ON t.id = i.task_id JOIN projects p ON p.id = t.project_id
-     WHERE i.status = 'pending' AND i.advice IS NULL AND p.supervisor_profile_id IS NOT NULL AND i.kind IN (${SUPERVISED_KINDS.map(() => '?').join(',')})
-     ORDER BY i.created_at LIMIT ?`,
-    ...SUPERVISED_KINDS, limit,
-  );
+/**
+ * 감독이 이 요청을 yolo로 처리하는가(yolo 2/4 — 작업 t_candsj9t): yolo가 지금 켜져 있고(yoloUnlocks — 작업에 묶인 사용자 몫, YOLO_EXEMPT 밖),
+ * 요청이 yolo를 켠 뒤에 생겼으면 참. 켜기 전부터 대기 중이던 요청은 새로 감독하지도, yolo로 적용하지도 않는다(새로 생긴 요청부터).
+ * at: 지금 시각(ms) — 시험이 시계를 넣는다.
+ */
+export function yoloSupervises(db: Db, item: Row, at: number = Date.now()): boolean {
+  if (!yoloUnlocks(db, item, at)) return false;
+  const since = yoloState(db, at).since;
+  return since !== null && Number(item.created_at) >= Date.parse(since);
+}
+
+/**
+ * 감독 의견이 필요한(아직 보지 않은) 확인 요청: 대기 중 · 작업에 묶임 · 프로젝트에 감독 프로필이 있음, 그리고
+ * 감독하는 종류(SUPERVISED_KINDS)이거나 yolo로 감독하는 요청(yoloSupervises — 켠 뒤 생긴 사용자 몫). at: 지금 시각(ms).
+ */
+export function needsSupervision(db: Db, limit = 20, at: number = Date.now()): Row[] {
+  const base = `SELECT i.* FROM inbox i JOIN tasks t ON t.id = i.task_id JOIN projects p ON p.id = t.project_id
+     WHERE i.status = 'pending' AND i.advice IS NULL AND p.supervisor_profile_id IS NOT NULL`;
+  const marks = SUPERVISED_KINDS.map(() => '?').join(',');
+  const rows = db.all(`${base} AND i.kind IN (${marks}) ORDER BY i.created_at LIMIT ?`, ...SUPERVISED_KINDS, limit);
+  const y = yoloState(db, at);
+  if (!y.on || !y.since) return rows;
+  const extra = db.all(`${base} AND i.kind NOT IN (${marks}) AND i.created_at >= ? ORDER BY i.created_at`, ...SUPERVISED_KINDS, Date.parse(y.since))
+    .filter((r) => yoloSupervises(db, r, at));
+  if (!extra.length) return rows;
+  return [...rows, ...extra].sort((a, b) => a.created_at - b.created_at).slice(0, limit);
+}
+
+/** yolo를 켜도 감독이 처리하지 못하는 프로젝트의 까닭: 감독 프로필 없음 · 횟수 상한 0. (supervisor_auto=off는 까닭이 아니다 — yolo로 풀린 요청에는 off여도 적용한다.) */
+export type YoloGapReason = 'no_supervisor' | 'max_zero';
+
+/**
+ * yolo를 켤 때 알려 줄 것(3단계 CLI · 4단계 웹이 쓴다): 이 프로젝트들은 감독이 사용자 몫 요청을 처리하지 못하므로 yolo가 켜져도 밖의 에이전트가 처리해야 한다.
+ * label은 까닭 한 줄(출력 글은 부르는 쪽이 만든다).
+ */
+export function yoloSupervisorGaps(db: Db): { project_id: string; project: string; reason: YoloGapReason; label: string }[] {
+  const out: { project_id: string; project: string; reason: YoloGapReason; label: string }[] = [];
+  for (const p of db.all('SELECT id, name, supervisor_profile_id, supervisor_max FROM projects ORDER BY name')) {
+    if (!p.supervisor_profile_id) out.push({ project_id: p.id, project: p.name, reason: 'no_supervisor', label: '감독 프로필이 없음' });
+    else if (Number(p.supervisor_max ?? 2) <= 0) out.push({ project_id: p.id, project: p.name, reason: 'max_zero', label: '감독이 스스로 적용하는 횟수 상한(supervisor_max)이 0' });
+  }
+  return out;
 }
 
 /** 의견을 요청에 적는다(처리된 뒤에도 남는다 — "방금 처리한 것"에 함께 보인다). */
@@ -89,40 +124,51 @@ function defectSignature(db: Db, task: Row, kind: string): string[] {
   return open.length ? open : [`${kind}: ${String(task.status_reason ?? '').replace(/\s+/g, ' ').trim()}`];
 }
 
-/** 스스로 적용할지와 그 까닭. 적용하지 않는 경우가 기본이다 — 아래 조건을 모두 지나야만 적용한다. */
-export function autoDecision(db: Db, item: Row, advice: Row, project: Row): { apply: boolean; reason: string; signature: string[] } {
-  const no = (reason: string) => ({ apply: false, reason, signature: [] });
-  if (project.supervisor_auto !== 'fix') return no('스스로 돌려보내기가 꺼져 있음(supervisor_auto=off) — 의견만 붙임');
-  // 사용자 몫(inbox-owner.ts — 설정 inbox_owner를 따른다)은 감독이 닫지 않는다. resolveInbox가 거절하기 전에 여기서 건너뛰어 감독 흐름이 멈추지 않게.
+/**
+ * 스스로 적용할지와 그 까닭. 적용하지 않는 경우가 기본이다 — 아래 조건을 모두 지나야만 적용한다.
+ * yolo(yoloSupervises가 참 — 켠 뒤 생긴, yolo로 풀린 사용자 몫)면: supervisor_auto가 off여도, 가름이 정할 일(decide)이어도,
+ * 권하는 선택지가 다시 돌리는 것(AUTO_CHOICES)이 아니어도 그 요청의 선택지 안이면 적용한다. 나머지 조건(의견 ok · unclear는 남김 · always_block ·
+ * 작업 상태 · 횟수 상한 supervisor_max · 같은 결함)은 그대로다. 에이전트 몫은 yolo와 상관없이 지금처럼 supervisor_auto를 따른다.
+ * at: 지금 시각(ms) — 시험이 시계를 넣는다.
+ */
+export function autoDecision(db: Db, item: Row, advice: Row, project: Row, at: number = Date.now()): { apply: boolean; reason: string; signature: string[]; yolo: boolean } {
+  const yolo = yoloSupervises(db, item, at);
+  const no = (reason: string) => ({ apply: false, reason, signature: [], yolo: false });
+  if (!yolo && project.supervisor_auto !== 'fix') return no('스스로 돌려보내기가 꺼져 있음(supervisor_auto=off) — 의견만 붙임');
+  // 사용자 몫(inbox-owner.ts — 설정 inbox_owner를 따른다)은 감독이 닫지 않는다 — yolo로 풀린 요청은 빼고. resolveInbox가 거절하기 전에 여기서 건너뛰어 감독 흐름이 멈추지 않게.
   const owner = inboxOwnerIn(db, item as Pick<Row, 'kind' | 'title'>);
-  if (owner.owner === 'user') return no(`사용자 몫(${owner.reason}) — 감독은 적용하지 않고 의견만 붙임`);
+  if (owner.owner === 'user' && !yolo) return no(`사용자 몫(${owner.reason}) — 감독은 적용하지 않고 의견만 붙임`);
   if (advice.status !== 'ok') {
     const why: Record<string, string> = { unparsable: '감독 출력을 읽지 못함', limited: '감독 계정을 쓸 수 없어 의견이 없음', failed: '감독 실행이 실패함', skipped: '감독이 의견을 내지 않음' };
     return no(`${why[advice.status] ?? '의견이 없음'} — 사용자에게 남김`);
   }
-  if (advice.class === 'decide') return no('가름이 정할 일(decide) — 사람이 정한다');
-  if (advice.class !== 'fix') return no('가름이 모르겠음(unclear) — 사용자에게 남김');
+  if (advice.class === 'decide' && !yolo) return no('가름이 정할 일(decide) — 사람이 정한다');
+  if (advice.class !== 'fix' && advice.class !== 'decide') return no('가름이 모르겠음(unclear) — 사용자에게 남김');
   if (!advice.recommend) return no('권하는 선택지가 이 요청의 선택지에 없음 — 사용자에게 남김');
+  const label = (item.options as Row[]).find((o) => o.id === advice.recommend)?.label;
+  if (!label) return no('권하는 선택지가 이 요청의 선택지에 없음 — 사용자에게 남김');
   if (advice.always_block) return no('남은 결함이 언제나 막는 것(비밀값 · 승인 없는 외부 동작 · 데이터 손실 · 테스트 무력화)에 해당한다고 감독이 표시함 — 사용자에게 남김');
-  const label = (item.options as Row[]).find((o) => o.id === advice.recommend)?.label ?? advice.recommend;
-  if (!AUTO_CHOICES.has(`${item.kind}:${advice.recommend}`)) return no(`권하는 선택지(${label})는 작업을 다시 돌리는 것이 아니라 사용자만 고른다`);
+  if (!yolo && !AUTO_CHOICES.has(`${item.kind}:${advice.recommend}`)) return no(`권하는 선택지(${label})는 작업을 다시 돌리는 것이 아니라 사용자만 고른다`);
   const task = getTask(db, item.task_id);
-  if (task.status !== 'needs_user') return no(`작업이 확인 대기가 아님(지금: ${task.status})`);
+  // 요청이 기다리는 작업 상태: 예정 작업의 "결정 필요"(plan_decision)는 예정(planned), 그 밖은 확인 대기(needs_user).
+  const waitStatus = item.kind === 'plan_decision' ? 'planned' : 'needs_user';
+  if (task.status !== waitStatus) return no(`작업이 ${waitStatus === 'planned' ? '예정' : '확인 대기'}가 아님(지금: ${task.status})`);
   const sent = Number(task.flags.supervisor_sends ?? 0);
   const max = Number(project.supervisor_max ?? 2);
-  if (sent >= max) return no(`감독이 스스로 돌려보내는 상한(${max}번)을 다 씀 — 사용자에게 남김`);
+  if (sent >= max) return no(`감독이 스스로 ${yolo ? '적용하는' : '돌려보내는'} 상한(${max}번)을 다 씀 — 사용자에게 남김`);
   const signature = defectSignature(db, task, item.kind);
   const before: string[] = Array.isArray(task.flags.supervisor_sent_defects) ? task.flags.supervisor_sent_defects : [];
   const same = signature.filter((s) => before.includes(s));
   if (same.length) return no(`감독이 돌려보낸 뒤에도 같은 결함이 남음 — 더 돌려보내지 않음: ${same[0]!.slice(0, 120)}`);
-  return { apply: true, reason: `가름이 고칠 일 · ${label} (${sent + 1}/${max}번째)`, signature };
+  const cls = CLASS_KO[advice.class as AdviceClass];
+  return { apply: true, reason: `${yolo ? `yolo — 사용자 몫(${owner.reason})을 감독이 승인 없이 처리 · ` : ''}가름이 ${cls} · ${label} (${sent + 1}/${max}번째)`, signature, yolo };
 }
 
 /**
  * 의견을 붙인 뒤: 켜 두었고 조건을 모두 지나면 감독이 그 선택지를 메모와 함께 적용한다(처리한 쪽은 supervisor:<프로필>).
  * 적용하지 않으면 까닭만 의견에 적는다. 요청이 이미 처리됐으면 아무것도 하지 않는다.
  */
-export function applySupervisorAdvice(db: Db, inboxId: string): Row | null {
+export function applySupervisorAdvice(db: Db, inboxId: string, at: number = Date.now()): Row | null {
   return db.tx(() => {
     const raw = db.get('SELECT * FROM inbox WHERE id = ?', inboxId);
     if (!raw || raw.status !== 'pending' || !raw.task_id) return null;
@@ -132,8 +178,9 @@ export function applySupervisorAdvice(db: Db, inboxId: string): Row | null {
     const t = db.get('SELECT project_id FROM tasks WHERE id = ?', item.task_id);
     const project = t ? db.get('SELECT * FROM projects WHERE id = ?', t.project_id) : null;
     if (!project) return null;
-    const d = autoDecision(db, item, advice, project);
-    const mode = project.supervisor_auto === 'fix' ? 'fix' : 'off';
+    const d = autoDecision(db, item, advice, project, at);
+    // mode: 어떤 규칙으로 판정했는가 — yolo로 적용한 것은 'yolo', 그 밖은 프로젝트의 supervisor_auto.
+    const mode = d.yolo ? 'yolo' : project.supervisor_auto === 'fix' ? 'fix' : 'off';
     if (!d.apply) {
       db.run('UPDATE inbox SET advice = ? WHERE id = ?', JSON.stringify({ ...advice, auto: { mode, applied: false, reason: d.reason } }), inboxId);
       return withTaskNow(db, inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!, getSettings(db).inbox_owner));
@@ -143,9 +190,10 @@ export function applySupervisorAdvice(db: Db, inboxId: string): Row | null {
     const task = getTask(db, item.task_id);
     const n = Number(task.flags.supervisor_sends ?? 0) + 1;
     setTaskFields(db, task.id, { flags: JSON.stringify({ ...task.flags, supervisor_sends: n, supervisor_sent_defects: d.signature }) });
-    const outcome = `감독 ${advice.profile}이(가) 스스로 적용(${n}/${project.supervisor_max}번째): ${r.outcome ?? ''}`.slice(0, 500);
+    const how = d.yolo ? 'yolo로 승인 없이 적용' : '스스로 적용';
+    const outcome = `감독 ${advice.profile}이(가) ${how}(${n}/${project.supervisor_max}번째): ${r.outcome ?? ''}`.slice(0, 500);
     db.run('UPDATE inbox SET outcome = ? WHERE id = ?', outcome, inboxId);
-    emit(db, { type: 'supervise.applied', actor: `supervisor:${advice.profile}`, task_id: task.id, project_id: task.project_id, message: `감독이 스스로 돌려보냄(${n}/${project.supervisor_max}): ${item.title} → ${advice.recommend_label ?? advice.recommend}`, data: { inbox_id: inboxId, choice: advice.recommend, sends: n } });
+    emit(db, { type: 'supervise.applied', actor: `supervisor:${advice.profile}`, task_id: task.id, project_id: task.project_id, message: `감독이 ${d.yolo ? 'yolo로 승인 없이 적용' : '스스로 돌려보냄'}(${n}/${project.supervisor_max}): ${item.title} → ${advice.recommend_label ?? advice.recommend}`, data: { inbox_id: inboxId, choice: advice.recommend, sends: n, mode } });
     return withTaskNow(db, inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!, getSettings(db).inbox_owner));
   });
 }
