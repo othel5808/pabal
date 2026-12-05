@@ -26,7 +26,7 @@ export interface DecideInput {
   allow: string[];
   /** 외부·파괴적 동작의 "항상 허용"은 같은 명령에만 적용된다. */
   exact: string;
-  /** 작업 폴더 안이지만 자동으로 바꾸지 않는 경로(git 내부 · 셸/도구 설정 · 자격 파일)를 바꾸면 그 경로. tools.ts의 protectedPath · commandGuard가 정한다. */
+  /** 자동으로 바꾸지 않는 경로(git 내부 · 셸/도구 설정 · 자격 파일 — 작업 폴더 밖의 것 포함)를 바꾸면 그 경로. tools.ts의 guardedPath · commandGuard가 정한다. */
   guarded?: string;
   /** 승인 방식 · 허용 기억과 상관없이 막는 명령(키체인 읽기, 연결 계정을 바꾸는 iris connect). tools.ts의 shellBlocked가 정한다. */
   blocked?: string;

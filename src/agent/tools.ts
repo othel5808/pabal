@@ -78,21 +78,24 @@ export function capResult(text: string, max = MAX_RESULT): string {
 }
 
 /** 모델이 준 경로는 믿을 수 없는 값이다. 작업 폴더 기준으로 풀고, 밖으로 나가는지 판정한다(심볼릭 링크 포함). */
+/** 심볼릭 링크를 푼 실제 경로. 아직 없는 끝부분은 있는 조상까지 풀고 그대로 붙인다. */
+function realPath(x: string): string {
+  let cur = x;
+  const rest: string[] = [];
+  while (!existsSync(cur) && dirname(cur) !== cur) {
+    rest.unshift(cur.slice(dirname(cur).length + 1));
+    cur = dirname(cur);
+  }
+  try {
+    return join(realpathSync(cur), ...rest);
+  } catch {
+    return x;
+  }
+}
+
 export function resolvePath(ctx: { cwd: string }, p: string): { abs: string; outside: boolean } {
   const abs = isAbsolute(p) ? resolve(p) : resolve(ctx.cwd, p);
-  const real = (x: string): string => {
-    let cur = x;
-    const rest: string[] = [];
-    while (!existsSync(cur) && dirname(cur) !== cur) {
-      rest.unshift(cur.slice(dirname(cur).length + 1));
-      cur = dirname(cur);
-    }
-    try {
-      return join(realpathSync(cur), ...rest);
-    } catch {
-      return x;
-    }
-  };
+  const real = realPath;
   const root = real(ctx.cwd);
   const rel = relative(root, real(abs));
   return { abs, outside: rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel) };
@@ -116,15 +119,28 @@ const PROTECTED_FILE = /^(?:\.env(?:\..+)?|\.envrc|\.npmrc|\.yarnrc(?:\.yml)?|\.
 /** 값이 없는 견본 파일은 보호하지 않는다. */
 const ENV_SAMPLE = /^\.env\.(?:example|sample|template|dist|defaults)$/;
 
-/** 작업 폴더 안의 보호 경로면 그 상대 경로를, 아니면 null. 작업 폴더 밖은 따로(outside) 묻는다. */
+/** 작업 폴더 안의 보호 경로면 그 상대 경로를, 아니면 null. 작업 폴더 밖까지 보려면 guardedPath를 쓴다. */
 export function protectedPath(cwd: string, abs: string): string | null {
   const rel = relative(resolve(cwd), resolve(abs));
   if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
-  const segs = rel.split(sep);
-  const base = segs.at(-1)!;
-  if (segs.some((x) => PROTECTED_DIRS.has(x))) return rel;
-  if (segs.some((x, i) => x === '.github' && segs[i + 1] === 'workflows')) return rel;
-  if (PROTECTED_FILE.test(base) && !ENV_SAMPLE.test(base)) return rel;
+  return protectedSegs(rel.split(sep)) ? rel : null;
+}
+
+function protectedSegs(segs: string[]): boolean {
+  const base = segs.at(-1) ?? '';
+  if (segs.some((x) => PROTECTED_DIRS.has(x))) return true;
+  if (segs.some((x, i) => x === '.github' && segs[i + 1] === 'workflows')) return true;
+  return PROTECTED_FILE.test(base) && !ENV_SAMPLE.test(base);
+}
+
+/**
+ * 쓰기 대상이 보호 경로면 그 경로를, 아니면 null. 작업 폴더 안은 protectedPath 그대로(상대 경로).
+ * 작업 폴더 밖(outside — resolvePath의 판정)도 본다: 경로나 심볼릭 링크를 푼 실제 경로의 어느 마디가 보호 대상이면(~/.zshrc · ~/.ssh/… ·
+ * 다른 저장소의 .git/… · 도구 설정 · 자격 파일) 그 절대 경로. 밖 쓰기를 묻지 않는 yolo에서도 보호 경로는 건별로 묻게 하려는 것이다.
+ */
+export function guardedPath(cwd: string, abs: string, outside: boolean): string | null {
+  if (!outside) return protectedPath(cwd, abs);
+  for (const p of new Set([resolve(abs), realPath(abs)])) if (protectedSegs(p.split(sep).filter(Boolean))) return p;
   return null;
 }
 
@@ -421,7 +437,7 @@ const writeFile: Tool = {
   },
   classify(input, ctx) {
     const r = resolvePath(ctx, str(input.path));
-    return { kind: 'write', outside: r.outside ? r.abs : undefined, guarded: protectedPath(ctx.cwd, r.abs) ?? undefined, summary: `쓰기 ${input.path} (${str(input.content).length}자)` };
+    return { kind: 'write', outside: r.outside ? r.abs : undefined, guarded: guardedPath(ctx.cwd, r.abs, r.outside) ?? undefined, summary: `쓰기 ${input.path} (${str(input.content).length}자)` };
   },
   async run(input, ctx) {
     const { abs } = resolvePath(ctx, str(input.path));
@@ -440,7 +456,7 @@ const editFile: Tool = {
   },
   classify(input, ctx) {
     const r = resolvePath(ctx, str(input.path));
-    return { kind: 'write', outside: r.outside ? r.abs : undefined, guarded: protectedPath(ctx.cwd, r.abs) ?? undefined, summary: `고치기 ${input.path}` };
+    return { kind: 'write', outside: r.outside ? r.abs : undefined, guarded: guardedPath(ctx.cwd, r.abs, r.outside) ?? undefined, summary: `고치기 ${input.path}` };
   },
   async run(input, ctx) {
     const { abs } = resolvePath(ctx, str(input.path));

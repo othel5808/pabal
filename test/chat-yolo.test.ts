@@ -2,7 +2,7 @@
 // 턴 상태는 DB에 직접 만들어 시험한다(시간에 기대지 않는다).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { world, type World } from './helpers.ts';
@@ -18,7 +18,8 @@ import { decide, type DecideInput } from '../src/agent/permissions.ts';
 import { buildSystem } from '../src/agent/system.ts';
 import { SessionRunner } from '../src/agent/runner.ts';
 import { setFakeScript } from '../src/agent/providers/index.ts';
-import { decideCliTool } from '../src/agent/cli-approve.ts';
+import { classifyAcpTool, classifyCliTool, decideCliTool } from '../src/agent/cli-approve.ts';
+import { guardedPath, resolvePath } from '../src/agent/tools.ts';
 
 // ───────────────────────── decide ─────────────────────────
 
@@ -378,5 +379,86 @@ test('CLI 실행기 대화의 판정(cli-approve)도 yolo를 넘긴다: 계획 �
     await push;
   } finally {
     w.cleanup();
+  }
+});
+
+// ───────────────────────── 작업 폴더 밖 보호 경로 ─────────────────────────
+
+test('보호 경로 판정은 작업 폴더 밖도 본다: 밖의 셸 설정 · ssh · git 내부 · 도구 설정 · 자격 파일(심볼릭 링크로 가리킨 것 포함)', () => {
+  const base = mkdtempSync(join(tmpdir(), 'iris-yolo-guard-'));
+  try {
+    const cwd = join(base, 'w');
+    mkdirSync(cwd);
+    const home = join(base, 'home');
+    mkdirSync(home);
+    writeFileSync(join(home, '.zshrc'), '# x');
+    symlinkSync(join(home, '.zshrc'), join(cwd, 'rc'));
+    const g = (p: string): string | null => { const r = resolvePath({ cwd }, p); return guardedPath(cwd, r.abs, r.outside); };
+    for (const p of [join(home, '.zshrc'), join(home, '.ssh/config'), join(home, '.claude/settings.json'), join(base, 'other/.git/hooks/pre-commit'), join(base, 'other/.env'), join(base, 'other/.github/workflows/ci.yml'), '../home/.bashrc']) assert.ok(g(p), `${p}는 보호 경로`);
+    assert.ok(g('rc'), '작업 폴더 안의 링크가 밖의 보호 파일을 가리키면 보호 경로');
+    for (const p of [join(home, 'notes.txt'), join(base, 'other/.env.example'), join(base, 'other/src/a.ts')]) assert.equal(g(p), null, `${p}는 보호 경로가 아님`);
+    assert.equal(g('.env'), '.env', '작업 폴더 안은 지금처럼 상대 경로');
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('하네스 본체 대화: yolo여도 작업 폴더 밖 보호 파일(.zshrc) 쓰기는 건별로 묻고, 거절하면 쓰지 않는다', async () => {
+  const w = world({ verify: ['true'] });
+  const outDir = mkdtempSync(join(tmpdir(), 'iris-yolo-out-'));
+  const target = join(outDir, '.zshrc');
+  const { account: acc } = addAccount(w.db, { name: 'model', runner: 'native', provider: 'fake' }, 't');
+  const prof = addProfile(w.db, { name: 'agent', runner: 'native', account: acc.id, model: 'fake-1', permission_mode: 'auto' }, 't');
+  setFakeScript(acc.id, [{ tools: [{ name: 'write_file', input: { path: target, content: 'export X=1' } }] }, { text: '끝' }]);
+  const runner = new SessionRunner(w.db, { owner: 'test', backoff: [1, 1, 1] });
+  try {
+    const s = createSession(w.db, { profile: prof.id, project: 'demo', permission_mode: 'auto', yolo: true }, 'user:cli');
+    enqueueTurn(w.db, s.id, '셸 설정에 써 줘', 'user:cli');
+    runner.tick();
+    const approvals = (): Row[] => listInbox(w.db).filter((i) => i.kind === 'tool_approval');
+    let end = Date.now() + 10_000;
+    while (Date.now() < end && approvals().length === 0) {
+      await new Promise((r) => setTimeout(r, 10));
+      runner.tick();
+    }
+    assert.equal(approvals().length, 1, '보호 경로라 확인함에 올라간다');
+    assert.match(String(approvals()[0]!.body ?? approvals()[0]!.title ?? ''), /보호 경로/);
+    assert.equal(existsSync(target), false, '승인 전에는 쓰지 않았다');
+    w.db.run("UPDATE inbox SET status = 'resolved', resolution = 'deny' WHERE status = 'pending'");
+    end = Date.now() + 10_000;
+    while (Date.now() < end && !(runner.active.size === 0 && w.db.get<{ n: number }>("SELECT count(*) AS n FROM turns WHERE status IN ('queued','running')")!.n === 0)) {
+      await new Promise((r) => setTimeout(r, 10));
+      runner.tick();
+    }
+    assert.equal(existsSync(target), false, '거절했으니 쓰지 않았다');
+  } finally {
+    for (const ac of runner.active.values()) ac.abort();
+    w.cleanup();
+    rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test('CLI 실행기 대화: yolo여도 작업 폴더 밖 보호 파일 쓰기(Write · ACP 고치기)는 건별로 묻는다', async () => {
+  const w = world({ verify: [] });
+  const outDir = mkdtempSync(join(tmpdir(), 'iris-yolo-cliout-'));
+  try {
+    addAccount(w.db, { name: 'c', runner: 'claude' }, 't');
+    const dev = addProfile(w.db, { name: 'dev', runner: 'claude', account: 'c', permission_mode: 'auto' }, 't');
+    const s = createSession(w.db, { profile: dev.id, project: 'demo', permission_mode: 'auto', yolo: true }, 'user:cli');
+    let settled = false;
+    const p = decideCliTool(w.db, s.id, 'Write', { file_path: join(outDir, '.ssh', 'config'), content: 'x' }, 'g1', { pollMs: 5 }).then((d) => { settled = true; return d; });
+    const end = Date.now() + 5000;
+    while (Date.now() < end && listInbox(w.db).length === 0) await new Promise((r) => setTimeout(r, 5));
+    assert.equal(listInbox(w.db).length, 1, '밖의 보호 경로는 확인함에 올라간다');
+    assert.equal(settled, false);
+    w.db.run("UPDATE inbox SET status = 'resolved', resolution = 'deny' WHERE status = 'pending'");
+    assert.equal((await p).behavior, 'deny');
+    assert.ok(classifyCliTool('Write', { file_path: join(outDir, '.zshrc') }, w.db.home).guarded);
+    assert.ok(classifyAcpTool({ name: 'edit', kind: 'edit', locations: [{ path: join(outDir, '.npmrc') }] }, w.db.home).guarded);
+    // 보호 경로가 아닌 밖 쓰기는 그대로 허용
+    assert.equal((await decideCliTool(w.db, s.id, 'Write', { file_path: join(outDir, 'plain.txt'), content: 'x' }, 'g2', { pollMs: 5 })).behavior, 'allow');
+  } finally {
+    w.cleanup();
+    rmSync(outDir, { recursive: true, force: true });
   }
 });

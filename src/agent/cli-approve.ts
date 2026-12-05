@@ -17,7 +17,7 @@ import { addInbox } from '../core/tasks.ts';
 import { recordToolCall } from '../core/usage.ts';
 import { appVersion } from '../core/settings.ts';
 import { allowKey, breakerText, breakerTripped, decide, noteDecision } from './permissions.ts';
-import { classifyCommand, commandGuard, shellBlocked, insideHome, protectedPath, resolvePath, type ActionKind } from './tools.ts';
+import { classifyCommand, commandGuard, shellBlocked, insideHome, guardedPath, resolvePath, type ActionKind } from './tools.ts';
 import { ALL_TOOLS } from './toolset.ts';
 import { effectiveMode, effectiveYolo, planModeOf, requestHandoff } from '../core/handoff.ts';
 import { requestMail } from '../gateway/mailbox.ts';
@@ -44,7 +44,7 @@ export function classifyCliTool(tool: string, input: Row, cwd: string): CliToolC
   const path = String(input.file_path ?? input.notebook_path ?? input.path ?? '');
   const where = path ? resolvePath({ cwd }, path) : null;
   const outside = where?.outside ? where.abs : undefined;
-  const guarded = where && !where.outside ? protectedPath(cwd, where.abs) ?? undefined : undefined;
+  const guarded = where ? guardedPath(cwd, where.abs, where.outside) ?? undefined : undefined;
   // 하네스 자신의 도구(할 일 목록 등)는 파일이나 바깥을 건드리지 않는다.
   if (tool.startsWith('mcp__iris__')) return { kind: 'read', summary: tool.slice('mcp__iris__'.length) };
   if (tool === 'Bash') return { kind: classifyCommand(String(input.command ?? '')), guarded: commandGuard(String(input.command ?? '')) ?? undefined, blocked: shellBlocked(String(input.command ?? '')) ?? undefined, summary: `$ ${String(input.command ?? '').replace(/\s+/g, ' ').slice(0, 200)}` };
@@ -75,7 +75,7 @@ export function classifyAcpTool(call: Row, cwd: string): CliToolClass & { tool: 
     const cmd = String(input.CommandLine ?? input.command ?? call.title ?? '');
     return { tool, input, kind: classifyCommand(cmd), guarded: commandGuard(cmd) ?? undefined, blocked: shellBlocked(cmd) ?? undefined, summary: `$ ${cmd.replace(/\s+/g, ' ').slice(0, 200)}` };
   }
-  if (kind === 'edit' || kind === 'delete' || kind === 'move') return { tool, input, kind: 'write', outside, guarded: where && !where.outside ? protectedPath(cwd, where.abs) ?? undefined : undefined, summary: `${kind === 'edit' ? '쓰기' : kind === 'delete' ? '지우기' : '옮기기'} ${path}` };
+  if (kind === 'edit' || kind === 'delete' || kind === 'move') return { tool, input, kind: 'write', outside, guarded: where ? guardedPath(cwd, where.abs, where.outside) ?? undefined : undefined, summary: `${kind === 'edit' ? '쓰기' : kind === 'delete' ? '지우기' : '옮기기'} ${path}` };
   if (kind === 'read' || kind === 'search' || kind === 'think') return { tool, input, kind: 'read', outside, summary: `${tool} ${path}`.trim() };
   if (kind === 'fetch') return { tool, input, kind: 'network', summary: `${tool} ${String(input.Url ?? input.url ?? input.Query ?? input.query ?? '').slice(0, 200)}` };
   return { tool, input, kind: 'exec', outside, summary: `${tool} ${JSON.stringify(input).slice(0, 160)}` };
