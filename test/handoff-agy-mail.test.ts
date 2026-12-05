@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitIn, tmp, world, type World } from './helpers.ts';
+import { assertAsk } from './ask-assert.ts';
 import type { Row } from '../src/core/db.ts';
 import { addAccount, addProfile } from '../src/core/config.ts';
 import { createSession, enqueueTurn, allMessages, cancelTurns, getSession } from '../src/core/sessions.ts';
@@ -469,7 +470,7 @@ test('우편함: 수신 확인뿐인 편지에는 답장하지 않고([답장 �
 
     const items = listInbox(m.db, { status: 'pending' });
     assert.equal(items.length, 1);
-    assert.equal(items[0]!.kind, 'mail_letter');
+    assertAsk(items[0]!, 'mail_letter');
     assert.match(items[0]!.title, /내일 일정/);
     assert.match(items[0]!.body, /> 내일 3시 회의가 잡혔습니다/);
     assert.throws(() => resolveInbox(m.db, items[0]!.id, 'reply', undefined, 'user:test'), /답장 내용을 메모에/);
@@ -501,7 +502,7 @@ test('우편함: 에이전트가 먼저 쓰는 편지는 확인함 승인 뒤에
     await m.settle();
     assert.deepEqual(m.pickleFiles('to-pickle'), [], '승인 전에는 나가지 않는다');
     const item = listInbox(m.db, { status: 'pending' })[0]!;
-    assert.equal(item.kind, 'mail_send');
+    assertAsk(item, 'mail_send');
     assert.match(item.body, /> 12월 20일 항공권 예약 상태/);
     resolveInbox(m.db, item.id, 'approve', undefined, 'user:test');
     await mailboxTick(m.db);
@@ -552,7 +553,7 @@ test('우편함: 편지 폴더 밖의 파일이 원격에서 바뀌면 자동 �
     assert.deepEqual(v.tampered, ['bridge/poll.sh']);
     assert.equal(m.db.get<{ n: number }>('SELECT count(*) AS n FROM turns')!.n, 0, '멈춘 동안에는 전달하지 않는다');
     const item = listInbox(m.db, { status: 'pending' })[0]!;
-    assert.equal(item.kind, 'mail_tampered');
+    assertAsk(item, 'mail_tampered');
     assert.match(item.body, /bridge\/poll\.sh/);
     await mailboxTick(m.db);
     assert.equal(listInbox(m.db, { status: 'pending' }).length, 1, '같은 일로 두 번 묻지 않는다');

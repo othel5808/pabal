@@ -6,6 +6,7 @@ import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createApp } from '../src/server/server.ts';
 import { world, gitIn, type World } from './helpers.ts';
+import { assertAsk } from './ask-assert.ts';
 import { createTask, getTask, taskDetail, listInbox, resolveInbox, cancelTask, listTasks } from '../src/core/tasks.ts';
 import { setTaskAfter, orderState, parseAfter } from '../src/core/order.ts';
 import { updateProject, getProject } from '../src/core/config.ts';
@@ -227,7 +228,7 @@ test('--then-briefs: 맞는 파일이 없으면 확인함에 알리고, +로 기
     assert.equal(getTask(w.db, plan.id).status, 'done');
     assert.equal(workRuns(w, last.id).length, 0);
     const [item] = listInbox(w.db);
-    assert.equal(item.kind, 'chain_empty');
+    assertAsk(item, 'chain_empty');
     assert.deepEqual(item.options.map((o: Row) => o.id), ['rescan', 'skip']);
     resolveInbox(w.db, item.id, 'skip', undefined, 'user:test');
     await w.engine.drain();

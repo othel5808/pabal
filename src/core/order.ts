@@ -12,7 +12,8 @@ import type { Db, Row } from './db.ts';
 import { IrisError, now, parseJson } from './util.ts';
 import { emit } from './events.ts';
 import { getProject, resolveRef } from './config.ts';
-import { addInbox, createTask, getTask, SPLIT_DIR, type InboxOutcome } from './tasks.ts';
+import { addInbox, createTask, getTask, SPLIT_DIR, type InboxOption, type InboxOutcome } from './tasks.ts';
+import { askBody } from '../engine/ask-body.ts';
 import { checkRepoPath, listFromBase, readFromBase } from '../engine/rules.ts';
 import * as g from '../engine/git.ts';
 
@@ -351,14 +352,20 @@ export function spawnChain(db: Db, parentId: string, actor = 'engine'): Row[] {
       db.run("UPDATE tasks SET chain_state = 'empty', updated_at = ? WHERE id = ?", now(), parent.id);
       const why = found.ok ? `기준 브랜치 ${src.base_branch}(${found.sha.slice(0, 7)})에 "${spec.glob}"에 맞는 파일이 없음` : found.reason;
       emit(db, { type: 'task.chain_empty', actor, task_id: parent.id, project_id: parent.project_id, message: `이어 올릴 지시문이 없음: ${why}`, data: { glob: spec.glob } });
+      const options: InboxOption[] = [
+        { id: 'rescan', label: '다시 찾기', effect: '기준 브랜치에서 다시 찾아 맞는 지시문을 작업으로 올립니다(파일을 넣은 뒤에 고르세요).' },
+        { id: 'skip', label: '넘어가기', effect: '이어 올릴 작업 없이 묶음을 끝난 것으로 둡니다. 이 묶음 뒤를 기다리던 작업이 시작됩니다.' },
+      ];
       addInbox(db, {
         kind: 'chain_empty', task_id: parent.id, project_id: parent.project_id, dedupe_key: `chain_empty:${parent.id}`,
         title: `이어 올릴 지시문이 없음 — ${parent.title}`,
-        body: `작업 ${parent.id}가 반영된 뒤 지시문 파일을 찾았지만 없었습니다.\n\n- 글롭: ${spec.glob}\n- ${why}\n\n이 묶음 뒤를 기다리는 작업(\`--after ${parent.id}+\`)은 정할 때까지 시작하지 않습니다.`,
-        options: [
-          { id: 'rescan', label: '다시 찾기', effect: '기준 브랜치에서 다시 찾아 맞는 지시문을 작업으로 올립니다(파일을 넣은 뒤에 고르세요).' },
-          { id: 'skip', label: '넘어가기', effect: '이어 올릴 작업 없이 묶음을 끝난 것으로 둡니다. 이 묶음 뒤를 기다리던 작업이 시작됩니다.' },
-        ],
+        body: askBody({
+          ask: '지시문을 다시 찾을지 넘어갈지 정해 주세요',
+          before: `작업 "${parent.title}"(${parent.id})이 반영된 뒤, 그 작업이 만든 지시문 파일을 찾아 다음 작업으로 이어 올리려 했습니다.`,
+          problem: `맞는 지시문 파일이 없었습니다. 이 묶음 뒤를 기다리는 작업(\`--after ${parent.id}+\`)은 정할 때까지 시작하지 않습니다.`,
+          detail: `- 글롭: ${spec.glob}\n- ${why}`,
+        }, options),
+        options,
       }, actor);
       return [];
     }

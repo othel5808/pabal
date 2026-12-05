@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmp, world } from './helpers.ts';
+import { assertAsk } from './ask-assert.ts';
 import { FakeSmtpServer } from './fake-smtp-server.ts';
 import type { Db, Row } from '../src/core/db.ts';
 import { listEvents } from '../src/core/events.ts';
@@ -283,6 +284,7 @@ test('에이전트: 초안은 승인 없이 쓴다. 보내기 요청 → 승인 
     const items = listInbox(h.db).filter((i) => i.kind === 'email_send');
     assert.equal(items.length, 1);
     const item = items[0]!;
+    assertAsk(item, 'email_send');
     for (const want of ['개인 메일', ME, 'chulsoo@example.test', 'boss@example.test', 'Re: 회의 일정', '끝 문장입니다.', '회의 일정', '김철수']) assert.ok(item.body.includes(want), `요청 글에 ${want}`);
     assert.ok(item.body.includes(longBody), '본문 전체');
     assert.doesNotMatch(item.body, /처음 보는 받는이/, '대화에서 준 주소 · 답장 대상의 주소는 처음 보는 받는이가 아니다');

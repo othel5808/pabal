@@ -3,7 +3,8 @@
 import type { Db, Row } from './db.ts';
 import { now, parseJson } from './util.ts';
 import { emit } from './events.ts';
-import { addInbox } from './tasks.ts';
+import { addInbox, type InboxOption } from './tasks.ts';
+import { askBody } from '../engine/ask-body.ts';
 
 /** 증거 메모 · 이벤트에 적는 떨어진 시험 이름의 수. */
 export const FLAKY_NAMES_MAX = 5;
@@ -79,14 +80,20 @@ export function recordFlaky(db: Db, e: { task_id: string; project_id: string; co
     const key = `flaky_test:${e.project_id}:${s.name}`;
     // 한 시험에 한 번만 알린다(처리한 뒤에도 다시 만들지 않는다).
     if (db.get('SELECT 1 FROM inbox WHERE dedupe_key = ?', key)) continue;
+    const options: InboxOption[] = [
+      { id: 'fix_task', label: '고치는 작업 올리기', effect: '이 시험이 흔들리지 않게 고치는 작업을 이 프로젝트 큐에 올립니다.' },
+      { id: 'ack', label: '알겠음', effect: '알림만 닫습니다. 이 시험으로는 다시 알리지 않습니다.' },
+    ];
     addInbox(db, {
       kind: 'flaky_test', project_id: e.project_id, dedupe_key: key, payload: { project_id: e.project_id, test: s.name, count: s.count, command: e.command, tasks: s.tasks },
       title: `자주 흔들리는 시험 — ${s.name}`,
-      body: `최근 7일 동안 이 시험이 ${s.count}번 흔들렸습니다(첫 번째 실행에서 떨어지고 다시 돌리면 통과). 시스템은 시험을 건너뛰거나 고치지 않습니다.\n\n시험: ${s.name}\n검증 명령: ${e.command}\n흔들린 작업: ${s.tasks.join(', ')}`,
-      options: [
-        { id: 'fix_task', label: '고치는 작업 올리기', effect: '이 시험이 흔들리지 않게 고치는 작업을 이 프로젝트 큐에 올립니다.' },
-        { id: 'ack', label: '알겠음', effect: '알림만 닫습니다. 이 시험으로는 다시 알리지 않습니다.' },
-      ],
+      body: askBody({
+        ask: '자주 흔들리는 시험을 고치는 작업을 올릴지 정해 주세요',
+        before: '작업의 검증이 첫 번째 실행에서 떨어지고 다시 돌려 통과하면 "흔들림"으로 기록합니다.',
+        problem: `최근 7일 동안 이 시험이 ${s.count}번 흔들렸습니다. 시스템은 시험을 건너뛰거나 고치지 않습니다.`,
+        detail: `시험: ${s.name}\n검증 명령: ${e.command}\n흔들린 작업: ${s.tasks.join(', ')}`,
+      }, options),
+      options,
     }, 'engine');
   }
 }

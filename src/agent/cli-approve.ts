@@ -22,7 +22,7 @@ import { ALL_TOOLS } from './toolset.ts';
 import { effectiveMode, requestHandoff } from '../core/handoff.ts';
 import { requestMail } from '../gateway/mailbox.ts';
 import { insideUploads } from '../core/attachments.ts';
-import { proposeSchedule, proposeTask, recallHistory, rememberLesson, saveTodo, userTodoOp } from './harness-ops.ts';
+import { proposeSchedule, proposeTask, recallHistory, rememberLesson, saveTodo, userTodoOp, TOOL_APPROVAL_OPTIONS, toolApprovalBody } from './harness-ops.ts';
 import { fmtTime } from '../core/util.ts';
 import { calendarRead, calendarWrite } from '../connect/agent-calendar.ts';
 import { mailRead, emailDraft, emailSend, sessionReadMail, MAIL_WRITE_TOOLS, DRAFT_RESULT_MAX } from '../connect/agent-mail.ts';
@@ -120,12 +120,8 @@ export async function decideCliTool(db: Db, sessionId: string, tool: string, inp
   const key = `tool:${toolUseId ?? `${sessionId}:${now()}`}`;
   addInbox(db, {
     kind: 'tool_approval', session_id: sessionId, project_id: s.project_id, title: `도구 승인: ${cls.summary.slice(0, 80)}`, dedupe_key: key, payload: { tool, input, reason: d.reason, via: 'cli' },
-    body: `${d.reason}.\n\n${cls.summary}\n\n입력:\n${JSON.stringify(input, null, 2).slice(0, 3000)}`,
-    options: [
-      { id: 'allow', label: '이번만 허용', effect: '이 호출 한 번만 실행합니다.' },
-      { id: 'allow_always', label: '이 세션에서 계속 허용', effect: '이 세션에서 같은 종류의 동작은 다시 묻지 않습니다(외부·파괴적 동작은 똑같은 명령에만 적용).' },
-      { id: 'deny', label: '거부', effect: '실행하지 않고, 거부됐다는 사실을 에이전트에게 알립니다. 메모를 적으면 그 말도 함께 전합니다.' },
-    ],
+    body: toolApprovalBody(cls.summary, d.reason, input),
+    options: TOOL_APPROVAL_OPTIONS,
   }, 'engine');
   setSessionStatus(db, sessionId, 'waiting_approval', `승인 대기: ${cls.summary.slice(0, 120)}`);
   // 답할 때까지 기다린다. 만료시키지 않는다.

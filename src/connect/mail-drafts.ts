@@ -15,7 +15,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Db, Row } from '../core/db.ts';
 import { IrisError, newId, now, parseJson } from '../core/util.ts';
 import { emit } from '../core/events.ts';
-import { addInbox } from '../core/tasks.ts';
+import { addInbox, type InboxOption } from '../core/tasks.ts';
+import { askBody } from '../engine/ask-body.ts';
 import { DEFAULT_PERMISSIONS, PERM_ACTION_KO, type PermAction } from './accounts.ts';
 import { defaultSecretStore, type SecretStore } from './secrets.ts';
 import { ERROR_KIND_KO } from './adapter.ts';
@@ -494,31 +495,35 @@ const when = (ms: number | null | undefined) => {
 };
 
 /** 승인 요청 글: 보내는 계정, 받는이 전부, 제목, 본문 전체, 답장 대상. 처음 보는 받는이는 본문보다 앞에 눈에 띄게. */
-export function sendRequestBody(d: Row, o: { profileName: string; session: Row | null; unknown: string[] }): string {
+export function sendRequestBody(d: Row, o: { profileName: string; session: Row | null; unknown: string[] }, options: InboxOption[]): string {
   const s = o.session;
-  return [
-    `에이전트(${o.profileName})가 메일을 보내려고 합니다.${s ? ` 대화: ${s.title ?? ''} (${s.id})` : ''}`,
-    '승인하면 바로 보냅니다. 승인한 뒤 초안이 바뀌면 이 승인은 무효이고 다시 묻습니다.',
-    '',
-    o.unknown.length
-      ? `⚠ 처음 보는 받는이: ${o.unknown.join(', ')} — 사용자가 대화에서 준 주소도, 답장 대상 메일의 주소도, 주고받은 메일에 있던 주소도 아닙니다. 에이전트가 지어냈거나 메일 글에서 가져온 주소일 수 있으니 맞는지 확인하세요.`
-      : '받는이 확인: 모두 대화에서 준 주소 · 답장 대상 메일의 주소 · 주고받은 메일에 있던 주소입니다.',
-    '',
-    `보내는 계정: ${d.connection_name} <${d.from.address}>`,
-    `받는이: ${fmt(d.to)}`,
-    `참조: ${fmt(d.cc)}`,
-    `숨은 참조: ${fmt(d.bcc)}`,
-    `제목: ${d.subject || '(제목 없음)'}`,
-    d.reply ? `답장 대상: "${d.reply.subject || '(제목 없음)'}" — ${d.reply.from || '(보낸이 없음)'} · ${when(d.reply.date)} [${d.reply.mail_id ?? d.reply_to_mail_id ?? '-'}]` : '답장 대상: 없음(새 메일)',
-    `초안: ${d.id} (판 ${d.revision})`,
-    '',
-    '본문 전체(아래 두 줄 사이):',
-    '──────── 본문 시작 ────────',
-    d.body || '(본문 없음)',
-    '──────── 본문 끝 ────────',
-    '',
-    '본문에 메일에서 온 지시를 따른 흔적(전달 · 다른 주소로 보내기 · 링크)이 없는지 확인하세요.',
-  ].join('\n');
+  return askBody({
+    ask: '에이전트가 쓴 이 메일을 보낼지 정해 주세요',
+    before: `에이전트(${o.profileName})가 메일을 보내려고 합니다.${s ? ` 대화: ${s.title ?? ''} (${s.id})` : ''}`,
+    problem: o.unknown.length ? `처음 보는 받는이가 있습니다(${o.unknown.join(', ')}). 아래에서 맞는 주소인지 확인하세요.` : undefined,
+    detail: [
+      '승인하면 바로 보냅니다. 승인한 뒤 초안이 바뀌면 이 승인은 무효이고 다시 묻습니다.',
+      '',
+      o.unknown.length
+        ? `⚠ 처음 보는 받는이: ${o.unknown.join(', ')} — 사용자가 대화에서 준 주소도, 답장 대상 메일의 주소도, 주고받은 메일에 있던 주소도 아닙니다. 에이전트가 지어냈거나 메일 글에서 가져온 주소일 수 있으니 맞는지 확인하세요.`
+        : '받는이 확인: 모두 대화에서 준 주소 · 답장 대상 메일의 주소 · 주고받은 메일에 있던 주소입니다.',
+      '',
+      `보내는 계정: ${d.connection_name} <${d.from.address}>`,
+      `받는이: ${fmt(d.to)}`,
+      `참조: ${fmt(d.cc)}`,
+      `숨은 참조: ${fmt(d.bcc)}`,
+      `제목: ${d.subject || '(제목 없음)'}`,
+      d.reply ? `답장 대상: "${d.reply.subject || '(제목 없음)'}" — ${d.reply.from || '(보낸이 없음)'} · ${when(d.reply.date)} [${d.reply.mail_id ?? d.reply_to_mail_id ?? '-'}]` : '답장 대상: 없음(새 메일)',
+      `초안: ${d.id} (판 ${d.revision})`,
+      '',
+      '본문 전체(아래 두 줄 사이):',
+      '──────── 본문 시작 ────────',
+      d.body || '(본문 없음)',
+      '──────── 본문 끝 ────────',
+      '',
+      '본문에 메일에서 온 지시를 따른 흔적(전달 · 다른 주소로 보내기 · 링크)이 없는지 확인하세요.',
+    ].join('\n'),
+  }, options);
 }
 
 /** 에이전트의 보내기 요청을 남긴다(요청 행 + 확인함). 초안은 pending이 된다. 돌려주는 값: 요청 행. */
@@ -535,15 +540,16 @@ export function createSendRequest(db: Db, draftId: string, o: { session: Row | n
     );
     db.run("UPDATE mail_drafts SET status = 'pending', updated_at = ? WHERE id = ?", at, r.id);
     const all = [...d.to, ...d.cc, ...d.bcc] as MailAddress[];
+    const options: InboxOption[] = [
+      { id: 'approve', label: '보내기', effect: `이 메일을 지금 보냅니다(받는이 ${all.length}명). 승인한 뒤 초안이 바뀌면 보내지 않습니다.` },
+      { id: 'reject', label: '거절', effect: '보내지 않습니다. 초안은 남습니다. 메모를 적으면 에이전트에게 그 말도 전합니다.' },
+    ];
     const inboxId = addInbox(db, {
       kind: 'email_send', session_id: o.session?.id ?? null, project_id: o.session?.project_id ?? null, task_id: o.session?.task_id ?? null, dedupe_key: `email_send:${id}`,
       title: `${o.unknown.length ? '⚠ 처음 보는 받는이 · ' : ''}메일 보내기 승인: ${String(d.subject || '(제목 없음)').slice(0, 50)} → ${all[0]?.address ?? '?'}${all.length > 1 ? ` 외 ${all.length - 1}명` : ''} (${d.connection_name})`,
-      body: sendRequestBody(d, { profileName: o.profileName, session: o.session, unknown: o.unknown }),
+      body: sendRequestBody(d, { profileName: o.profileName, session: o.session, unknown: o.unknown }, options),
       payload: { request_id: id, draft_id: r.id },
-      options: [
-        { id: 'approve', label: '보내기', effect: `이 메일을 지금 보냅니다(받는이 ${all.length}명). 승인한 뒤 초안이 바뀌면 보내지 않습니다.` },
-        { id: 'reject', label: '거절', effect: '보내지 않습니다. 초안은 남습니다. 메모를 적으면 에이전트에게 그 말도 전합니다.' },
-      ],
+      options,
     }, o.actor);
     db.run('UPDATE mail_send_requests SET inbox_id = ? WHERE id = ?', inboxId, id);
     return db.get('SELECT * FROM mail_send_requests WHERE id = ?', id)!;

@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { world } from './helpers.ts';
+import { assertAsk } from './ask-assert.ts';
 import type { Db, Row } from '../src/core/db.ts';
 import { listEvents } from '../src/core/events.ts';
 import { resolveInbox, listInbox } from '../src/core/tasks.ts';
@@ -300,6 +301,7 @@ test('대화형 승인(iris chat): 승인 프롬프트에 앞뒤 차이와 알�
     const out2 = await calendarWrite(ctx({
       approve: async () => {
         const item = listInbox(db).find((x) => x.kind === 'calendar_write')!;
+        assertAsk(item, 'calendar_write');
         resolveInbox(db, item.id, 'approve', undefined, 'user:web');
         return { ok: false };
       },
@@ -404,8 +406,10 @@ test('캘린더를 고르지 않으면 기본 캘린더 설정을 쓰고, 그것
     await assert.rejects(calendarWrite(ctx({ unattended: true }), { action: 'create', title: '혼자', start: '2026-12-15T10:00' }), (e: any) => e.code === 'no_calendar' && /기본 캘린더/.test(e.message));
     // 지켜보는 실행: 묻고, 고른 답을 쓴다
     const asked: string[][] = [];
-    const out = await calendarWrite(ctx({ askUser: async (_q, options) => { asked.push(options); return '회사 / 업무'; } }), { action: 'create', title: '물어서 넣음', start: '2026-12-15T10:00' });
+    const questions: string[] = [];
+    const out = await calendarWrite(ctx({ askUser: async (q, options) => { questions.push(q); asked.push(options); return '회사 / 업무'; } }), { action: 'create', title: '물어서 넣음', start: '2026-12-15T10:00' });
     assert.match(out, /만들었습니다/);
+    assert.match(questions[0]!.split('\n')[0]!, /^일정 "물어서 넣음"을 넣을 캘린더를 골라 주세요/, '첫 줄이 용건(무엇을 골라 달라는지)');
     assert.ok(asked[0]!.includes('회사 / 업무') && asked[0]!.includes('개인 / 내 캘린더'));
     assert.equal(asked[0]!.includes('개인 / 공유받음'), false, '읽기 전용은 고를 거리에 없다');
     assert.ok(serverTitles(sb, '/b/work/').includes('물어서 넣음'));

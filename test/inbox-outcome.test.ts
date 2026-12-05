@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { world, fake, type World } from './helpers.ts';
+import { assertAsk } from './ask-assert.ts';
 import type { Row } from '../src/core/db.ts';
 import { addAccount, addProfile, getProject, updateProject } from '../src/core/config.ts';
 import { createSession } from '../src/core/sessions.ts';
@@ -78,6 +79,7 @@ function guardRequest(w: World, prof: Row, text: string, cue: string, failure: s
   }
   const inbox = listInbox(w.db).find((i) => i.kind === 'lesson_guard' && i.payload?.lesson_id === lesson.id)!;
   assert.ok(inbox, '가드 요청이 생긴다');
+  assertAsk(inbox, 'lesson_guard');
   return { lesson, inbox };
 }
 

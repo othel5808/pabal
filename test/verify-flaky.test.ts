@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { world, fake, makeRepo, tmp } from './helpers.ts';
+import { assertAsk } from './ask-assert.ts';
 import { createTask, getTask, taskDetail, listInbox, resolveInbox, addComment, addInbox } from '../src/core/tasks.ts';
 import { addProfile, addProject, updateProject } from '../src/core/config.ts';
 import { updateSettings, getSettings } from '../src/core/settings.ts';
@@ -278,6 +279,7 @@ test('같은 시험이 3번 넘게 흔들리면 확인함에 알림 한 건 — 
     let items = listInbox(w.db);
     assert.equal(items.length, 1);
     assert.equal(items[0].kind, 'flaky_test');
+    assertAsk(items[0], 'flaky_test');
     assert.deepEqual(items[0].options.map((o: any) => o.id), ['fix_task', 'ack']);
     rec();
     assert.equal(listInbox(w.db).length, 1, '대기 중에 또 흔들려도 새로 만들지 않는다');

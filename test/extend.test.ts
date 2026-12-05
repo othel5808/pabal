@@ -6,6 +6,7 @@ import { basename, join } from 'node:path';
 import { createServer } from 'node:http';
 import { spawnSync } from 'node:child_process';
 import { tmp, world, type World } from './helpers.ts';
+import { assertAsk } from './ask-assert.ts';
 import type { Row } from '../src/core/db.ts';
 import { addAccount, addProfile } from '../src/core/config.ts';
 import { createSession, enqueueTurn, allMessages, getSession } from '../src/core/sessions.ts';
@@ -362,6 +363,7 @@ test('일정 제안: 에이전트가 되풀이 일을 제안하면 확인함에 
     assert.match(res[1]!.content, /일정 제안을 올렸습니다\(주기 0 9 \* \* \*/);
     assert.equal(h.db.get<{ n: number }>('SELECT count(*) AS n FROM schedules')!.n, 0, '승인 전에는 생기지 않는다');
     const item = listInbox(h.db).find((i) => i.kind === 'schedule_proposal')!;
+    assertAsk(item, 'schedule_proposal');
     assert.match(item.body, /주기: 0 9 \* \* \*/);
     resolveInbox(h.db, item.id, 'approve', '30 8 * * 1-5', 'user:web');
     const sch = h.db.get('SELECT * FROM schedules')!;

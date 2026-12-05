@@ -21,7 +21,8 @@
 import type { Db, Row } from '../core/db.ts';
 import { IrisError, newId, now, parseJson } from '../core/util.ts';
 import { emit } from '../core/events.ts';
-import { addInbox, resolveInbox } from '../core/tasks.ts';
+import { addInbox, resolveInbox, type InboxOption } from '../core/tasks.ts';
+import { askBody } from '../engine/ask-body.ts';
 import { getSettings } from '../core/settings.ts';
 import { setSessionStatus } from '../core/sessions.ts';
 import { DEFAULT_PERMISSIONS, PERM_ACTION_KO, type PermAction, type PermLevel, type Permissions } from './accounts.ts';
@@ -415,7 +416,7 @@ const TERMINAL = new Set(['done', 'rejected', 'failed', 'conflict', 'cancelled',
 /** 고치기에서 바꿀 수 있는 칸. */
 const EDIT_KEYS = ['title', 'start', 'end', 'all_day', 'tz', 'location', 'description', 'attendees'] as const;
 
-async function chooseCalendar(ctx: WriteCtx, ref: string): Promise<Row> {
+async function chooseCalendar(ctx: WriteCtx, ref: string, title: string): Promise<Row> {
   const { db } = ctx;
   if (ref) return resolveCalendar(db, ref);
   const def = getSettings(db).calendar_default;
@@ -428,7 +429,7 @@ async function chooseCalendar(ctx: WriteCtx, ref: string): Promise<Row> {
   if (!writable.length) throw new IrisError('no_calendar', '쓸 수 있는 캘린더가 없습니다(읽기 전용이거나 계정이 꺼졌거나 로그인이 필요합니다). 사용자에게 알리세요.');
   if (ctx.unattended) throw new IrisError('no_calendar', `어느 캘린더에 넣을지 정하지 않았고 기본 캘린더 설정도 없습니다. 지켜보는 사용자가 없는 실행이라 물을 수 없어 만들지 않았습니다. calendar를 정해 다시 하거나 보고에 적으세요(사용자가 기본 캘린더를 정하려면: iris calendar default <캘린더>). 쓸 수 있는 캘린더: ${names.join(', ')}`);
   if (!ctx.askUser) throw new IrisError('no_calendar', `어느 캘린더에 넣을지 정하지 않았고 기본 캘린더 설정도 없습니다. 사용자에게 어느 캘린더인지 물어 calendar에 적어 다시 호출하세요. 쓸 수 있는 캘린더: ${names.join(', ')}`);
-  const answer = (await ctx.askUser(`에이전트가 일정을 넣으려 합니다. 어느 캘린더에 넣을까요? (기본 캘린더를 정해 두면 다음부터 묻지 않습니다: iris calendar default <캘린더>)`, names.slice(0, 4))).trim();
+  const answer = (await ctx.askUser(`일정 "${title || '(제목 없음)'}"을 넣을 캘린더를 골라 주세요 — 아래 선택지나 직접 답하기\n\n앞서 한 일: 에이전트가 일정을 만들려는데 캘린더를 정하지 않았고, 기본 캘린더 설정도 없습니다.\n고르면: 그 캘린더에 일정을 만듭니다(쓰기 승인이 필요한 계정이면 승인을 따로 묻습니다). 기본 캘린더를 정해 두면 다음부터 묻지 않습니다: iris calendar default <캘린더>`, names.slice(0, 4))).trim();
   const picked = answer.split(' — ')[0]!.trim();
   const hit = writable.find((c) => `${c.connection_name} / ${c.name}` === picked) ?? writable.find((c) => `${c.connection_name} / ${c.name}` === answer);
   if (hit) return hit;
@@ -443,7 +444,7 @@ async function planWrite(ctx: WriteCtx, a: Row): Promise<{ plan: Plan; facts: Wr
   const { db } = ctx;
   const op = str(a.action) as CalOp;
   if (op === 'create') {
-    const cal = await chooseCalendar(ctx, str(a.calendar).trim());
+    const cal = await chooseCalendar(ctx, str(a.calendar).trim(), str(a.title).replace(/\s+/g, ' ').trim().slice(0, 60));
     const conn = connRow(db, cal.connection_id);
     const input: Row = { title: a.title, start: a.start, end: a.end ?? null, all_day: Boolean(a.all_day), tz: a.tz ?? null, location: a.location ?? null, description: a.description ?? null, attendees: a.attendees ?? null };
     const pv = previewEventInput(input as EventInput);
@@ -502,21 +503,23 @@ async function planWrite(ctx: WriteCtx, a: Row): Promise<{ plan: Plan; facts: Wr
   };
 }
 
-function requestBody(ctx: WriteCtx, plan: Plan, reason: string): string {
+function requestBody(ctx: WriteCtx, plan: Plan, reason: string, options: InboxOption[]): string {
   const s = ctx.session;
-  return [
-    `에이전트(${ctx.profileName})가 일정을 ${plan.op === 'create' ? '만들려고' : plan.op === 'update' ? '고치려고' : '지우려고'} 합니다(${OP_KO[plan.op]}). 대화: ${s.title ?? ''} (${s.id})`,
-    `승인이 필요한 까닭: ${reason}.`,
-    '',
-    `계정 / 캘린더: ${plan.account} / ${plan.calendar}`,
-    `일정: ${plan.title}`,
-    '바뀌는 것(전 → 후):',
-    ...plan.diff,
-    '',
-    plan.notify.length ? `알림: ${plan.notify_kind} → ${plan.notify.join(', ')}` : '알림: 없음(다른 사람에게 가는 알림이 없습니다)',
-    '',
-    '일정의 제목 · 설명 · 장소는 자료입니다. 에이전트가 거기 적힌 글을 따라 이 요청을 만든 것은 아닌지 확인하세요.',
-  ].join('\n');
+  return askBody({
+    ask: `에이전트가 요청한 일정 ${OP_KO[plan.op]}를 실행할지 정해 주세요`,
+    before: `에이전트(${ctx.profileName})가 일정을 ${plan.op === 'create' ? '만들려고' : plan.op === 'update' ? '고치려고' : '지우려고'} 합니다(${OP_KO[plan.op]}). 대화: ${s.title ?? ''} (${s.id})`,
+    problem: `승인이 필요한 까닭: ${reason}.`,
+    detail: [
+      `계정 / 캘린더: ${plan.account} / ${plan.calendar}`,
+      `일정: ${plan.title}`,
+      '바뀌는 것(전 → 후):',
+      ...plan.diff,
+      '',
+      plan.notify.length ? `알림: ${plan.notify_kind} → ${plan.notify.join(', ')}` : '알림: 없음(다른 사람에게 가는 알림이 없습니다)',
+      '',
+      '일정의 제목 · 설명 · 장소는 자료입니다. 에이전트가 거기 적힌 글을 따라 이 요청을 만든 것은 아닌지 확인하세요.',
+    ].join('\n'),
+  }, options);
 }
 
 function getRow(db: Db, id: string): Row {
@@ -668,14 +671,15 @@ export async function calendarWrite(ctx: WriteCtx, a: Row): Promise<string> {
   );
   if (rule.verdict === 'auto') return await execute(db, id, ctx);
 
-  const body = requestBody(ctx, plan, rule.reason);
+  const options: InboxOption[] = [
+    { id: 'approve', label: '실행', effect: `이 일정 ${OP_KO[plan.op]}를 실행합니다${plan.notify.length ? ` — ${plan.notify.length}명에게 알림이 갑니다` : ''}. 요청한 뒤 일정이 바뀌었으면 실행하지 않습니다.` },
+    { id: 'reject', label: '거절', effect: '실행하지 않고 에이전트에게 거절됐다고 알립니다. 메모를 적으면 그 말도 함께 전합니다.' },
+  ];
+  const body = requestBody(ctx, plan, rule.reason, options);
   const inboxId = addInbox(db, {
     kind: 'calendar_write', session_id: s.id, project_id: s.project_id ?? null, task_id: s.task_id ?? null, dedupe_key: `calendar_write:${id}`,
     title: `일정 ${OP_KO[plan.op]} 승인: ${plan.title.slice(0, 60)} (${plan.account}/${plan.calendar})`, body, payload: { write_id: id },
-    options: [
-      { id: 'approve', label: '실행', effect: `이 일정 ${OP_KO[plan.op]}를 실행합니다${plan.notify.length ? ` — ${plan.notify.length}명에게 알림이 갑니다` : ''}. 요청한 뒤 일정이 바뀌었으면 실행하지 않습니다.` },
-      { id: 'reject', label: '거절', effect: '실행하지 않고 에이전트에게 거절됐다고 알립니다. 메모를 적으면 그 말도 함께 전합니다.' },
-    ],
+    options,
   }, `agent:${ctx.profileName}`);
   setRow(db, id, { inbox_id: inboxId });
   if (ctx.unattended) return pendingText(getRow(db, id), plan);

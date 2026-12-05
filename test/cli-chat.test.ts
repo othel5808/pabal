@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmp, world, type World } from './helpers.ts';
+import { assertAsk } from './ask-assert.ts';
 import type { Row } from '../src/core/db.ts';
 import { addAccount, addProfile, listAccounts, updateProfile, setAccountState } from '../src/core/config.ts';
 import { createSession, enqueueTurn, allMessages, getSession, addMessage, patchSession } from '../src/core/sessions.ts';
@@ -351,6 +352,7 @@ test('CLI 승인 다리: Claude Code의 도구 호출을 하네스 본체와 같
     assert.equal(done, null);
     const item = listInbox(h.db)[0]!;
     assert.deepEqual([item.kind, item.session_id], ['tool_approval', s.id]);
+    assertAsk(item, 'tool_approval');
     assert.match(item.body, /명령을 실행합니다[\s\S]*\$ npm test/);
     assert.equal(getSession(h.db, s.id).status, 'waiting_approval');
     resolveInbox(h.db, item.id, 'allow_always', undefined, 'user:discord:1');

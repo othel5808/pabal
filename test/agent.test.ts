@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { world, gitIn, type World } from './helpers.ts';
+import { assertAsk } from './ask-assert.ts';
 import type { Row } from '../src/core/db.ts';
 import { addAccount, addProfile, updateProfile, updateProject, listAccounts, setAccountState } from '../src/core/config.ts';
 import { createSession, enqueueTurn, getSession, activeMessages, allMessages, cancelTurns, addMessage, sessionDetail, boardPanes } from '../src/core/sessions.ts';
@@ -100,7 +101,7 @@ test('승인: 묻기 방식에서는 쓰기 전에 확인함에 올리고 답할
     await h.until(() => getSession(h.db, s.id).status === 'waiting_approval');
     assert.equal(existsSync(join(h.repo, 'a.txt')), false);
     let item = listInbox(h.db)[0];
-    assert.equal(item.kind, 'tool_approval');
+    assertAsk(item, 'tool_approval');
     assert.equal(item.session_id, s.id);
     assert.match(item.body, /a\.txt/);
     assert.equal(item.payload.tool, 'write_file');
@@ -425,7 +426,7 @@ test('인증 실패: 계정을 막고 재로그인 확인 요청을 만든다. �
     await h.until(() => getSession(h.db, s.id).status === 'waiting_account');
     assert.equal(listAccounts(h.db).find((a) => a.id === h.acc.id)!.states[0].status, 'auth_blocked');
     const item = listInbox(h.db)[0];
-    assert.equal(item.kind, 'account_auth');
+    assertAsk(item, 'account_auth');
     assert.match(item.body, /해결 방법/);
   } finally {
     h.cleanup();

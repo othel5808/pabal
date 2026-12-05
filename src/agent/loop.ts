@@ -31,7 +31,8 @@ import { anthropicSearchTool, fromProviderSearch, looksSecret, renderSearch, sea
 import { procStatus, startProc, stopProc } from './procs.ts';
 import { mcpHub } from './mcp.ts';
 import { MAX_IMAGES_PER_TURN, attachmentNote, imageLabel, insideUploads, isImageRef, kindOf, toFileMeta, toImageRef, type Attachment, type ImageRef } from '../core/attachments.ts';
-import { proposeSchedule, proposeTask, recallHistory, rememberLesson, saveTodo, userTodoOp, type TodoItem } from './harness-ops.ts';
+import { proposeSchedule, proposeTask, recallHistory, rememberLesson, saveTodo, userTodoOp, TOOL_APPROVAL_OPTIONS, toolApprovalBody, type TodoItem } from './harness-ops.ts';
+import { askBody } from '../engine/ask-body.ts';
 import { fmtTime } from '../core/util.ts';
 import { calendarRead, calendarWrite } from '../connect/agent-calendar.ts';
 import { mailRead, sessionReadMail, emailDraft, emailSend, MAIL_WRITE_TOOLS } from '../connect/agent-mail.ts';
@@ -274,10 +275,15 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
         },
         saveSkill: (name, description, body) => {
           writePendingSkill(db.home, name, description, body);
+          const options = [{ id: 'approve', label: '저장', effect: '스킬 목록에 넣습니다. 다음 세션부터 에이전트가 불러 쓸 수 있습니다.' }, { id: 'reject', label: '버림', effect: '저장하지 않습니다.' }];
           addInbox(db, {
             kind: 'skill_proposal', session_id: s.id, project_id: s.project_id, title: `스킬 저장 제안: ${name}`, dedupe_key: `skill:${name}`, payload: { name },
-            body: `에이전트(${profile.name})가 되풀이해 쓸 절차를 스킬로 저장하자고 제안했습니다.\n\n이름: ${name}\n설명: ${description}\n\n${body.slice(0, 2500)}${body.length > 2500 ? '\n…(뒤 생략 — 전체는 스킬 화면에서)' : ''}`,
-            options: [{ id: 'approve', label: '저장', effect: '스킬 목록에 넣습니다. 다음 세션부터 에이전트가 불러 쓸 수 있습니다.' }, { id: 'reject', label: '버림', effect: '저장하지 않습니다.' }],
+            body: askBody({
+              ask: `에이전트가 제안한 스킬 "${name}"을 저장할지 정해 주세요`,
+              before: `에이전트(${profile.name})가 되풀이해 쓸 절차를 스킬로 저장하자고 제안했습니다.`,
+              detail: `이름: ${name}\n설명: ${description}\n\n${body.slice(0, 2500)}${body.length > 2500 ? '\n…(뒤 생략 — 전체는 스킬 화면에서)' : ''}`,
+            }, options),
+            options,
           }, `agent:${profile.name}`);
           return '스킬을 제안했습니다. 사용자가 확인함에서 승인하면 목록에 나타납니다. 기다리지 말고 하던 일을 계속하세요.';
         },
@@ -677,14 +683,10 @@ async function requestApproval(deps: LoopDeps, s: Row, use: ToolUseBlock, summar
   const key = `tool:${use.id}`;
   const prior = db.get("SELECT * FROM inbox WHERE dedupe_key = ? AND status = 'resolved' ORDER BY created_at DESC LIMIT 1", key);
   if (prior) return { choice: prior.resolution as ApprovalChoice, note: String(prior.resolved_note ?? '') };
-  const body = `${reason}.\n\n${summary}\n\n입력:\n${JSON.stringify(use.input, null, 2).slice(0, 3000)}`;
+  const body = toolApprovalBody(summary, reason, use.input);
   addInbox(db, {
     kind: 'tool_approval', session_id: s.id, project_id: s.project_id, task_id: s.task_id, title: `도구 승인: ${summary.slice(0, 80)}`, body, dedupe_key: key, payload: { tool: use.name, input: use.input, reason },
-    options: [
-      { id: 'allow', label: '이번만 허용', effect: '이 호출 한 번만 실행합니다.' },
-      { id: 'allow_always', label: '이 세션에서 계속 허용', effect: '이 세션에서 같은 종류의 동작은 다시 묻지 않습니다(외부·파괴적 동작은 똑같은 명령에만 적용).' },
-      { id: 'deny', label: '거부', effect: '실행하지 않고, 거부됐다는 사실을 에이전트에게 알립니다. 메모를 적으면 그 말도 함께 전합니다.' },
-    ],
+    options: TOOL_APPROVAL_OPTIONS,
   }, 'engine');
   setSessionStatus(db, s.id, 'waiting_approval', `승인 대기: ${summary.slice(0, 120)}`);
   deps.onEvent?.({ type: 'status', text: `승인 대기: ${summary}` });

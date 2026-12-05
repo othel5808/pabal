@@ -20,7 +20,8 @@ import { IrisError, newId, now, parseJson } from '../core/util.ts';
 import { emit } from '../core/events.ts';
 import { getSettings, updateSettings } from '../core/settings.ts';
 import { enqueueTurn } from '../core/sessions.ts';
-import { addInbox } from '../core/tasks.ts';
+import { addInbox, type InboxOption } from '../core/tasks.ts';
+import { askBody } from '../engine/ask-body.ts';
 import { lastAnswer, originOf, runningOrigin } from '../core/handoff.ts';
 
 const BOXES = ['to-claude', 'to-pickle', 'archive'] as const;
@@ -101,14 +102,20 @@ async function pullNow(db: Db, repo: string): Promise<boolean> {
   writeState(db, { last_pull: now(), pull_error: r.code === 0 ? null : r.out.slice(-300) || '저장소를 당겨오지 못했습니다.', tampered });
   if (outside.length && !prev.tampered.length) {
     emit(db, { type: 'mail.tampered', actor: 'mailbox', message: `우편함 저장소에서 편지 폴더 밖 파일이 바뀌어 자동 처리를 멈춤: ${outside.slice(0, 5).join(', ')}`, data: { files: outside.slice(0, 20) } });
+    const options: InboxOption[] = [
+      { id: 'trust', label: '확인했음 — 다시 처리', effect: '바뀐 파일을 확인한 것으로 보고 편지 처리를 다시 시작합니다.' },
+      { id: 'off', label: '우편함 끄기', effect: '우편함 연결을 끕니다. 저장소는 그대로 둡니다.' },
+      { id: 'keep', label: '멈춘 채로 두기', effect: '아무것도 바꾸지 않습니다. 우편함 화면에서 나중에 다시 켤 수 있습니다.' },
+    ];
     addInbox(db, {
       kind: 'mail_tampered', title: '우편함 저장소에서 편지가 아닌 파일이 바뀌었습니다', dedupe_key: 'mail_tampered',
-      body: `비서는 편지 폴더(to-claude/)에만 쓰기로 돼 있는데, 원격 저장소에서 다른 파일이 바뀌었습니다. 편지 자동 처리를 멈췄습니다.\n\n바뀐 파일:\n${outside.slice(0, 20).map((f) => `- ${f}`).join('\n')}\n\n직접 바꾼 것이 맞는지 저장소에서 확인한 뒤 고르세요. Iris는 이 저장소의 스크립트를 실행하지 않습니다.`,
-      options: [
-        { id: 'trust', label: '확인했음 — 다시 처리', effect: '바뀐 파일을 확인한 것으로 보고 편지 처리를 다시 시작합니다.' },
-        { id: 'off', label: '우편함 끄기', effect: '우편함 연결을 끕니다. 저장소는 그대로 둡니다.' },
-        { id: 'keep', label: '멈춘 채로 두기', effect: '아무것도 바꾸지 않습니다. 우편함 화면에서 나중에 다시 켤 수 있습니다.' },
-      ],
+      body: askBody({
+        ask: '멈춘 우편함 편지 처리를 어떻게 할지 정해 주세요',
+        before: '비서는 편지 폴더(to-claude/)에만 쓰기로 돼 있습니다. Iris가 우편함 저장소를 당겨왔습니다.',
+        problem: '원격 저장소에서 편지 폴더 밖 파일이 바뀌어(아래 목록) 편지 자동 처리를 멈췄습니다. 직접 바꾼 것이 맞는지 저장소에서 확인한 뒤 고르세요.',
+        detail: `바뀐 파일:\n${outside.slice(0, 20).map((f) => `- ${f}`).join('\n')}\n\nIris는 이 저장소의 스크립트를 실행하지 않습니다.`,
+      }, options),
+      options,
     }, 'mailbox');
   }
   return r.code === 0;
@@ -260,22 +267,23 @@ function upsertLetter(db: Db, l: { file: string; subject: string }, f: { status:
 /** 편지를 사용자의 확인함에 올린다(편지 하나에 한 번). */
 function toOwner(db: Db, l: Letter, reason: string | null, intended: Row | null): void {
   upsertLetter(db, l, { status: 'inbox', to_session: intended?.id ?? null, error: reason });
+  const options: InboxOption[] = [
+    { id: 'reply', label: '답장하고 보관', effect: '메모에 적은 글을 답장으로 보내고 편지를 보관함으로 옮깁니다.' },
+    { id: 'archive', label: '답장 없이 보관', effect: '편지를 보관함(archive/)으로 옮깁니다.' },
+    { id: 'keep', label: '그대로 두기', effect: '편지를 받은 편지함에 남겨 둡니다. 우편함 화면에서 나중에 처리할 수 있습니다.' },
+  ];
   addInbox(db, {
     kind: 'mail_letter', title: `비서의 편지: ${l.subject.slice(0, 80)}`, dedupe_key: `mail:${l.file}`, payload: { file: l.file, path: l.path, subject: l.subject },
-    body: [
-      reason ? `(대화에 자동으로 전달하지 않은 이유: ${reason})\n` : '',
-      `보낸 이: ${one(l.meta.from, 60) || '비서'} · ${one(l.meta.created, 40)}`,
-      '',
-      fence(l.body.slice(0, 6000)),
-      l.body.length > 6000 ? '\n(길어서 줄였습니다. 전체는 우편함 화면에서 봅니다.)' : '',
-      '',
-      '특정 대화에 넘기려면 우편함 화면에서 "대화에 전달"을 누르세요.',
-    ].filter((x) => x !== '').join('\n'),
-    options: [
-      { id: 'reply', label: '답장하고 보관', effect: '메모에 적은 글을 답장으로 보내고 편지를 보관함으로 옮깁니다.' },
-      { id: 'archive', label: '답장 없이 보관', effect: '편지를 보관함(archive/)으로 옮깁니다.' },
-      { id: 'keep', label: '그대로 두기', effect: '편지를 받은 편지함에 남겨 둡니다. 우편함 화면에서 나중에 처리할 수 있습니다.' },
-    ],
+    body: askBody({
+      ask: '비서의 편지에 답장할지, 보관할지 정해 주세요',
+      before: `AI 비서(${one(l.meta.from, 60) || '비서'})가 편지를 보냈습니다(${one(l.meta.created, 40)}). 특정 대화에 넘기려면 우편함 화면에서 "대화에 전달"을 누르세요.`,
+      problem: reason ? `대화에 자동으로 전달하지 않은 이유: ${reason}` : undefined,
+      detail: [
+        fence(l.body.slice(0, 6000)),
+        l.body.length > 6000 ? '\n(길어서 줄였습니다. 전체는 우편함 화면에서 봅니다.)' : '',
+      ].filter((x) => x !== '').join('\n'),
+    }, options),
+    options,
   }, 'mailbox');
   emit(db, { type: 'mail.received', actor: 'mailbox', message: `비서의 편지: ${l.subject}`, data: { file: l.file } });
 }
@@ -619,10 +627,15 @@ export function requestMail(db: Db, s: Row, subject: string, body: string): stri
     kick(db);
     return `편지를 보냅니다(접수 ${id}). 비서가 답하면 답장이 이 대화에 요청으로 들어옵니다(몇 분 이상 걸립니다). 기다리지 말고 지금 할 일을 끝내세요.`;
   }
+  const options: InboxOption[] = [{ id: 'approve', label: '보내기', effect: '편지를 보냅니다. 메모를 적으면 편지 끝에 덧붙습니다.' }, { id: 'reject', label: '보내지 않음', effect: '편지를 버립니다.' }];
   addInbox(db, {
     kind: 'mail_send', session_id: s.id, project_id: s.project_id, title: `비서에게 보낼 편지: ${one(subject, 80)}`, dedupe_key: `mail_send:${id}`, payload: { outbox_id: id },
-    body: `「${s.title}」 대화의 에이전트가 AI 비서에게 이 편지를 보내려 합니다. 승인하면 우편함 저장소에 올라갑니다.\n\n제목: ${one(subject, 120)}\n\n${fence(body.trim().slice(0, 6000))}`,
-    options: [{ id: 'approve', label: '보내기', effect: '편지를 보냅니다. 메모를 적으면 편지 끝에 덧붙습니다.' }, { id: 'reject', label: '보내지 않음', effect: '편지를 버립니다.' }],
+    body: askBody({
+      ask: '에이전트가 쓴 이 편지를 비서에게 보낼지 정해 주세요',
+      before: `「${s.title}」 대화의 에이전트가 AI 비서에게 이 편지를 보내려 합니다. 보내면 우편함 저장소에 올라갑니다.`,
+      detail: `제목: ${one(subject, 120)}\n\n${fence(body.trim().slice(0, 6000))}`,
+    }, options),
+    options,
   }, `agent:${s.id}`);
   return `확인함에 올렸습니다(접수 ${id}). 사용자가 승인하면 편지가 가고, 비서의 답장은 나중에 이 대화에 요청으로 들어옵니다. 기다리지 말고 지금 할 일을 끝내고, 답에 무슨 편지를 올렸는지 적으세요.`;
 }

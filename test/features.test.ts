@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { world, type World } from './helpers.ts';
+import { assertAsk } from './ask-assert.ts';
 import type { Row } from '../src/core/db.ts';
 import { addAccount, addProfile, updateAccount, updateProfile, updateProject, getProject, listAccounts } from '../src/core/config.ts';
 import { createSession, enqueueTurn, allMessages, getSession } from '../src/core/sessions.ts';
@@ -263,6 +264,7 @@ test('작업 제안과 스킬 저장: 에이전트는 제안만 하고, 사용�
     assert.equal(listTasks(h.db).length, 0, '승인 전에는 작업이 없다');
     assert.equal(listSkills(h.db.home, null).length, 0, '승인 전에는 스킬 목록에 없다');
     const items = listInbox(h.db);
+    for (const i of items) assertAsk(i, i.kind);
     assert.deepEqual(items.map((i) => i.kind).sort(), ['skill_proposal', 'task_proposal']);
     resolveInbox(h.db, items.find((i) => i.kind === 'task_proposal')!.id, 'approve', '오타도 같이', 'user:test');
     resolveInbox(h.db, items.find((i) => i.kind === 'skill_proposal')!.id, 'approve', undefined, 'user:test');
@@ -362,7 +364,7 @@ test('학습: 적용 기록 → 판정 → 해로움이 쌓이면 되돌리기 �
     assert.equal(listInbox(w.db).length, 0);
     judge(w.db, b.id, l2.id, 'hurt', '사용자가 그만하라고 함');
     const revert = listInbox(w.db)[0]!;
-    assert.equal(revert.kind, 'lesson_revert');
+    assertAsk(revert, 'lesson_revert');
     resolveInbox(w.db, revert.id, 'retire', undefined, 'u');
     row = listLessons(w.db).find((x) => x.id === l2.id)!;
     assert.equal(row.status, 'retired');
