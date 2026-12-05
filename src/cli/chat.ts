@@ -91,7 +91,11 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
     if (o.mode) say(dim(modeChangeText(changePermissionMode(db, session.id, checkMode(o.mode), 'user:cli').applied, o.mode, session.permission_mode)));
     if (actor) say(chatCommand(db, session.id, { type: 'yolo', value: true }, actor).text);
     session = getSession(db, session.id);
-  } else draft = startDraft(db, { project: o.project, profile: o.profile, mode: o.mode, yolo: o.yolo, yoloActor: o.yolo ? yoloActor() : undefined });
+  } else {
+    draft = startDraft(db, { project: o.project, profile: o.profile, mode: o.mode, yolo: o.yolo, yoloActor: o.yolo ? yoloActor() : undefined });
+    // 새 대화를 --yolo로 열면 /yolo로 켤 때와 같은 알림(계획 방식 · 실행기의 다른 점)을 첫 요청 전에 보인다.
+    if (draft.yolo) for (const n of draftYoloNotes(db, draft)) say(n);
+  }
   // 지금 보이는 값: 대화가 있으면 대화의 것, 아직 없으면 초안의 것.
   let profile: Row = {};
   let cliRunner: string | null = null;
@@ -524,8 +528,7 @@ export function draftCommand(db: Db, d: ChatDraft, cmd: ChatCommand, yoloActor =
         const on = cmd.value ?? !d.yolo;
         assertSessionYoloActor(yoloActor);
         const applied = on === d.yolo ? 'unchanged' : 'now';
-        const notes = [v.mode === 'plan' ? YOLO_FROM_PLAN_NOTE : '', runnerYoloNote(db, { id: '', profile_id: v.profile.id, permission_mode: v.mode })];
-        return { text: yoloChangeText(applied, on, v.mode, notes), draft: { ...d, yolo: on } };
+        return { text: yoloChangeText(applied, on, v.mode, draftYoloNotes(db, d)), draft: { ...d, yolo: on } };
       }
       case 'mode':
         if (!cmd.value) return { text: `지금: ${MODE_LABEL[v.mode] ?? v.mode}`, draft: d };
@@ -562,6 +565,12 @@ export function draftCommand(db: Db, d: ChatDraft, cmd: ChatCommand, yoloActor =
   } catch (e) {
     return { text: (e as Error).message, draft: d, error: true };
   }
+}
+
+/** 초안을 yolo로 켤 때 덧붙일 줄: 계획 방식이면 그 알림, CLI 실행기면 다른 점(빈 줄은 뺀다). /yolo와 --yolo가 같이 쓴다. */
+export function draftYoloNotes(db: Db, d: ChatDraft): string[] {
+  const v = draftSettings(db, d);
+  return [v.mode === 'plan' ? YOLO_FROM_PLAN_NOTE : '', runnerYoloNote(db, { id: '', profile_id: v.profile.id, permission_mode: v.mode })].filter(Boolean);
 }
 
 /** 첫 메시지 때 초안으로 대화를 만든다. 고르지 않은 승인 방식 · 모델은 넘기지 않는다(그 프로필 것). yolo면 만든 뒤 켠다. */

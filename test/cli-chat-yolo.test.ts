@@ -186,6 +186,49 @@ test('iris chat 대화형: --yolo면 머리에 대화 YOLO 표시, 프롬프트�
   } finally { h.cleanup(); }
 });
 
+test('새 대화 --yolo: 계획 방식(--mode plan · 계획 프로필)이면 첫 요청 전에 계획 방식 알림, 아니면 없음', async () => {
+  const h = setup();
+  try {
+    for (const o of [{ mode: 'plan' }, { profile: 'planner' }] as ChatOptions[]) {
+      const t = typing(h.db, { ...o, yolo: true });
+      await t.exit();
+      assert.ok(t.out().includes(YOLO_FROM_PLAN_NOTE), JSON.stringify(o));
+      assert.ok(t.out().indexOf(YOLO_FROM_PLAN_NOTE) < t.out().indexOf('› '), '첫 프롬프트 전에');
+    }
+    const plain = typing(h.db, { yolo: true });
+    await plain.exit();
+    assert.ok(!plain.out().includes(YOLO_FROM_PLAN_NOTE));
+    const off = typing(h.db, { mode: 'plan' });
+    await off.exit();
+    assert.ok(!off.out().includes(YOLO_FROM_PLAN_NOTE), '--yolo 없으면 없음');
+  } finally { h.cleanup(); }
+});
+
+test('새 대화 --profile <CLI 실행기> --yolo: 첫 요청 전에 실행기의 다른 점 알림', async () => {
+  const h = setup();
+  try {
+    addProfile(h.db, { name: 'cc', runner: 'claude' }, 't');
+    addProfile(h.db, { name: 'cx', runner: 'codex', permission_mode: 'edit' }, 't');
+    for (const [profile, note] of [['cc', /Claude 실행기에서는/], ['cx', /Codex 실행기는/]] as const) {
+      const t = typing(h.db, { profile, yolo: true });
+      await t.exit();
+      assert.match(t.out(), note, profile);
+      const off = typing(h.db, { profile });
+      await off.exit();
+      assert.doesNotMatch(off.out(), note, `${profile} --yolo 없으면 없음`);
+    }
+  } finally { h.cleanup(); }
+});
+
+test('iris chat --profile planner --yolo "메시지"(파이프 아닌 한 번 보내기): 요청 전에 계획 방식 알림', () => {
+  const h = setup();
+  try {
+    const r = cli(h.db.home, ['chat', '--profile', 'planner', '--yolo', '안녕']);
+    assert.equal(r.code, 0, r.out);
+    assert.ok(r.out.includes(YOLO_FROM_PLAN_NOTE), r.out);
+  } finally { h.cleanup(); }
+});
+
 test('iris chat --resume --yolo: 붙는 대화의 yolo를 켠다', async () => {
   const h = setup();
   try {
