@@ -11,7 +11,7 @@
 //            Antigravity(agy)는 ACP 통로(`agy acp`, acp.ts)로 부린다 — 승인이 필요한 동작을 건별로 물어 오므로 Claude Code와 같은 판정을 지나고,
 //            하네스 도구도 대화마다 붙는다(CLI의 전역 설정은 건드리지 않는다).
 import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { effectiveMode } from '../core/handoff.ts';
+import { planModeOf } from '../core/handoff.ts';
 import { getSettings } from '../core/settings.ts';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -109,15 +109,46 @@ function irisServer(db: Db, session: Row, approve: boolean): { command: string; 
  * 입력도 한 줄에 메시지 하나(stream-json)로 준다 — 요청이 도는 동안 사용자가 보탠 말을 같은 입력 통로에 써 넣으면
  * CLI가 다음 단계 사이에 받아 지금 하던 일에 반영한다(2026-12-02 실측, claude 2.1.330).
  */
-function claudeArgs(db: Db, session: Row, profile: Row, account: Row | null, system: string, resume: string | null): string[] {
+/**
+ * 실행기에 넘기는 권한 인자 · 샌드박스. 판정은 decide(permissions.ts) 한곳에서 한다 — 여기서는 그 판정이 닿을 수 있게만 연다.
+ * - Claude · Antigravity: 승인이 필요한 호출을 Iris에 물어 온다. 계획 방식이면 실행기 자체의 계획 모드로 두고,
+ *   대화의 yolo가 적용되면(planModeOf · effectiveYolo) 계획 모드를 풀어 모든 쓰기 · 실행이 Iris 판정을 지나게 한다(yolo 판정은 decide가 한다).
+ * - Codex: 승인을 물어 오는 통로가 없어 승인 방식을 샌드박스로 번역한다. yolo로 샌드박스를 넓히지 않는다 —
+ *   넓히면 Iris 판정을 거치지 않고 보호 경로까지 열리기 때문이다. 다른 점은 yoloRunnerNote로 알린다.
+ * 실행기의 "모든 권한 건너뛰기" 인자(--dangerously-skip-permissions · danger-full-access 등)는 어느 경우에도 쓰지 않는다.
+ * 인자는 실행기를 띄울 때마다(요청 하나 · 검증 뒤 되돌림 · 재시작) 지금 세션 값으로 새로 만든다.
+ */
+export function cliPermission(db: Db, session: Row): { claude: string[]; codexSandbox: 'read-only' | 'workspace-write'; acpMode: 'plan' | 'default' } {
+  const plan = planModeOf(db, session);
+  return {
+    claude: plan ? ['--permission-mode', 'plan'] : ['--permission-mode', 'default', '--permission-prompt-tool', APPROVE_TOOL],
+    codexSandbox: session.permission_mode === 'plan' || session.permission_mode === 'ask' ? 'read-only' : 'workspace-write',
+    acpMode: plan ? 'plan' : 'default',
+  };
+}
+
+/**
+ * 대화의 yolo를 켤 때 보여 줄 "이 실행기에서는 yolo여도 이것은 다르다"(한두 줄). 다른 점이 없으면(native · Antigravity) 빈 값.
+ * 세션의 지금 yolo 값과 상관없이, yolo가 적용된다면 무엇이 다른지를 적는다.
+ */
+export function yoloRunnerNote(db: Db, session: Row): string {
+  const profile = db.get('SELECT runner FROM profiles WHERE id = ?', session.profile_id);
+  const runner = String(profile?.runner ?? '');
+  if (runner === 'claude') return 'Claude 실행기에서는 git push · PR 만들기 같은 명령이 yolo여도 묻지 않고 막힌다(실행기에 넘기는 금지 목록).';
+  if (runner !== 'codex') return '';
+  if (cliPermission(db, session).codexSandbox === 'read-only') return 'Codex 실행기는 승인을 Iris에 물어 오는 통로가 없어 yolo여도 지금 승인 방식의 읽기 전용 샌드박스 그대로다 — 파일 쓰기 · 명령 실행이 되지 않는다. 쓰게 하려면 승인 방식을 수정 자동 · 자동으로 바꾼다.';
+  return 'Codex 실행기는 승인을 Iris에 물어 오는 통로가 없어 yolo가 바꾸는 것이 없다 — 작업 폴더 밖 쓰기와 네트워크는 Codex 샌드박스가 막고, 작업 폴더 안 보호 경로(.env 등)는 묻지 않고 샌드박스 규칙대로 된다.';
+}
+
+/** @internal 시험에서 인자를 직접 보려고 내보낸다. */
+export function claudeArgs(db: Db, session: Row, profile: Row, account: Row | null, system: string, resume: string | null): string[] {
   const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'];
   if (resume) args.push('--resume', resume);
   if (session.model) args.push('--model', session.model);
   // Iris의 도구 서버: 승인 판정(approve)과 하네스 도구(할 일 목록·과거 기록·기억·검토·제안)를 내준다.
   const mcp = { mcpServers: { iris: irisServer(db, session, true) } };
   args.push('--mcp-config', JSON.stringify(mcp));
-  if (session.permission_mode === 'plan') args.push('--permission-mode', 'plan');
-  else args.push('--permission-mode', 'default', '--permission-prompt-tool', APPROVE_TOOL);
+  args.push(...cliPermission(db, session).claude);
   // 하네스 자신의 도구는 묻지 않고 쓰게 한다(파일도 바깥도 건드리지 않는다). 그 밖의 도구는 미리 허용하지 않는다.
   args.push('--allowedTools', ...irisCliToolNames());
   args.push('--disallowedTools', 'Bash(git push:*)', 'Bash(gh pr create:*)', 'Bash(gh pr merge:*)', 'Bash(gh repo create:*)', 'Bash(gh release create:*)');
@@ -135,8 +166,9 @@ function claudeArgs(db: Db, session: Row, profile: Row, account: Row | null, sys
  * Codex CLI: 승인을 밖에 묻는 공식 통로가 없어 승인 방식을 샌드박스로 번역한다.
  * 하네스 도구(할 일 목록·과거 기록·기억·검토·제안)는 설정 덮어쓰기(-c mcp_servers.iris.*)로 붙이고, 이미지는 -i 로 넘긴다.
  */
-function codexArgs(db: Db, session: Row, profile: Row, resume: string | null, lastMsg: string, images: string[]): string[] {
-  const sandbox = session.permission_mode === 'plan' || session.permission_mode === 'ask' ? 'read-only' : 'workspace-write';
+/** @internal 시험에서 인자를 직접 보려고 내보낸다. */
+export function codexArgs(db: Db, session: Row, profile: Row, resume: string | null, lastMsg: string, images: string[]): string[] {
+  const sandbox = cliPermission(db, session).codexSandbox;
   const srv = irisServer(db, session, false);
   // -c 의 값은 TOML로 읽힌다. 문자열·배열은 JSON 표기가 그대로 TOML이다.
   const mcp = ['-c', `mcp_servers.iris.command=${JSON.stringify(srv.command)}`, '-c', `mcp_servers.iris.args=${JSON.stringify(srv.args)}`, '-c', `mcp_servers.iris.env={${Object.entries(srv.env).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(', ')}}`];
@@ -368,10 +400,10 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
     const uploads = join(db.home, 'uploads', session.id);
     const srv = irisServer(db, session, false);
     // 프로필의 추가 인자는 `agy -p`(큐 작업)용이라 여기에는 붙이지 않는다 — `agy acp`는 받는 인자가 다르다.
-    // CLI의 방식은 계획이 아니면 "기본"(수정 · 명령마다 묻는다)으로 둔다 — 그래야 전부 Iris의 판정을 지난다.
+    // CLI의 방식은 계획이 아니면(yolo가 적용되면 계획이어도) "기본"(수정 · 명령마다 묻는다)으로 둔다 — 그래야 전부 Iris의 판정을 지난다.
     const r = await runAcp({
       cmd: 'agy', args: ['acp', ...(existsSync(uploads) ? ['--add-dir', uploads] : [])], cwd: session.cwd, env, logPath, signal, timeoutMs: TIMEOUT_MS,
-      resume, system, prompt, model: session.model ?? null, mode: effectiveMode(db, session) === 'plan' ? 'plan' : 'default',
+      resume, system, prompt, model: session.model ?? null, mode: cliPermission(db, session).acpMode,
       mcpServers: [{ name: 'iris', command: srv.command, args: srv.args, env: Object.entries(srv.env).map(([name, value]) => ({ name, value })) }],
       onUpdate, onPermission,
     });
