@@ -73,7 +73,7 @@ export function applyInboxEffect(db: Db, item: Row, choice: string, note: string
         `- 흔들린 작업: ${Array.isArray(p.tasks) ? p.tasks.join(', ') : '-'}`,
         '- 시험을 지우거나 건너뛰거나 제한 시간을 늘려 감추지 않는다. 고정된 기다림 대신 상태가 될 때까지 기다리게 한다.',
         noteSectionForNewTask(note, actor, item.relayed_words),
-        `(확인함 요청 ${item.id}에서 올림)`,
+        `(확인 요청 ${item.id}에서 올림)`,
       ].filter(Boolean).join('\n\n');
       const { task, duplicate } = createTask(db, { project: project.id, title: `흔들리는 시험 고치기: ${String(p.test ?? '').replace(/\s+/g, ' ').slice(0, 60)}`, body, profile: worker?.profile ?? null, model: worker?.model ?? null }, actor);
       return { text: duplicate ? `같은 작업이 이미 있어 새로 만들지 않음: ${task.id}` : `작업 큐에 넣음: ${task.id}${workerNote(db, task, worker)}`, refs: { task_id: task.id, project_id: project.id } };
@@ -130,7 +130,7 @@ function guardTask(db: Db, item: Row, note: string | undefined, actor: string, w
     `## 교훈\n${lesson?.text ?? '(교훈을 찾을 수 없음)'}`,
     `## 마지막 실패\n${String(p.failure ?? '').trim() || '(기록 없음 — 확인 요청 글을 보라)'}`,
     noteSectionForNewTask(note, actor, item.relayed_words),
-    `(확인함 요청 ${item.id}에서 올림)`,
+    `(확인 요청 ${item.id}에서 올림)`,
   ].filter(Boolean).join('\n\n');
   const title = `가드 만들기: ${String(lesson?.text ?? item.title).replace(/\s+/g, ' ').slice(0, 60)}`;
   const { task, duplicate } = createTask(db, { project: project.id, title, body, profile: worker?.profile ?? null, model: worker?.model ?? null }, actor);

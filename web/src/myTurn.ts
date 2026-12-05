@@ -11,9 +11,12 @@ export function legacyRedirect(route: string[]): string | null {
   return route[0] === 'inbox' ? MY_TURN_ROUTE : null;
 }
 
-/** 내 차례 수: 사용자 몫의 대기 요청만(서버 summary.inbox_pending). 에이전트가 처리할 수 있는 것 · 알림은 세지 않는다. */
+/**
+ * 내 차례 수: 답을 기다리는 확인 요청 — 사용자 몫(summary.inbox_pending)과 에이전트가 처리할 수 있는 것(summary.inbox_agent — 학습 · 가드 제안 등).
+ * 둘 다 "내 차례" 칸에 나오므로 같이 센다. 알림은 세지 않는다.
+ */
 export function myTurnCount(summary: Item | undefined): number {
-  return Number(summary?.inbox_pending ?? 0);
+  return Number(summary?.inbox_pending ?? 0) + Number(summary?.inbox_agent ?? 0);
 }
 
 export interface NavBadge {
@@ -33,36 +36,43 @@ export function tasksNavBadges(summary: Item | undefined): NavBadge[] {
 }
 
 export interface MyTurnGroups {
-  /** 사용자 몫("내 차례"). 방금 처리한 것은 결과와 함께 제자리에 남는다. */
-  mine: Item[];
-  /** 에이전트가 처리할 수 있는 것. */
-  theirs: Item[];
+  /** "내 차례" 칸: 사용자 몫이 먼저, 그 아래 에이전트가 처리할 수 있는 것. 다른 요청이 기다리는 동안은 방금 처리한 것도 결과와 함께 제자리에 남는다. */
+  turn: Item[];
   /** 알리기만 하는 것. */
   notices: Item[];
-  mineWaiting: number;
-  theirsWaiting: number;
+  turnWaiting: number;
   noticesWaiting: number;
+  /** 방금 처리했지만 그 칸에 기다리는 것이 더 없어 "처리한 확인 요청" 칸으로 옮겨 보일 것. */
+  moved: Item[];
 }
 
 /**
- * 대기 중인 요청(loaded)과 이 화면에서 방금 처리한 것(fresh: id → 처리된 요청)을 몫별로 나눈다.
+ * 대기 중인 요청(loaded)과 이 화면에서 방금 처리한 것(fresh: id → 처리된 요청)을 칸별로 나눈다.
  * 방금 처리한 것은 서버 목록에서 빠져도 그 자리에 남고(치우면 사라진다), 건수에는 대기 중인 것만 센다. 새것이 위다.
+ * 한 칸에 기다리는 것이 하나도 없으면 그 칸은 비운다("내 차례 (0)"이 남지 않게) — 방금 처리한 것은 moved로 간다.
  */
 export function myTurnGroups(loaded: Item[], fresh: Record<string, Item>): MyTurnGroups {
-  const items = [...loaded.map(i => (fresh[i.id] && i.status === 'pending' ? fresh[i.id]! : i)), ...Object.values(fresh).filter(f => !loaded.some(i => i.id === f.id))]
+  const items = [...loaded.map(i => fresh[i.id] ?? i), ...Object.values(fresh).filter(f => !loaded.some(i => i.id === f.id))]
     .filter(i => !fresh[i.id]?.dismissed_at)
     .sort((a, b) => b.created_at - a.created_at);
   const of = (owner: string) => items.filter(i => i.owner === owner);
   const waiting = (xs: Item[]) => xs.filter(i => i.status === 'pending').length;
-  const mine = of('user');
-  const theirs = of('agent');
+  const turn = [...of('user'), ...of('agent')];
   const notices = of('notice');
-  return {mine, theirs, notices, mineWaiting: waiting(mine), theirsWaiting: waiting(theirs), noticesWaiting: waiting(notices)};
+  const turnWaiting = waiting(turn);
+  const noticesWaiting = waiting(notices);
+  return {
+    turn: turnWaiting ? turn : [],
+    notices: noticesWaiting ? notices : [],
+    turnWaiting,
+    noticesWaiting,
+    moved: [...(turnWaiting ? [] : turn), ...(noticesWaiting ? [] : notices)],
+  };
 }
 
-/** 사용자 몫의 대기 요청이 걸린 작업들 — 작업 줄에 "내 차례" 표시를 붙일 곳. */
+/** 답을 기다리는 요청(알림 빼고)이 걸린 작업들 — 작업 줄에 "내 차례" 표시를 붙일 곳. */
 export function myTurnTaskIds(pending: Item[]): Set<string> {
-  return new Set(pending.filter(i => i.owner === 'user' && i.status === 'pending' && i.task_id).map(i => i.task_id as string));
+  return new Set(pending.filter(i => i.owner !== 'notice' && i.status === 'pending' && i.task_id).map(i => i.task_id as string));
 }
 
 /** "처리한 확인 요청" 칸의 보기(목록 주소는 yolo.ts의 inboxPath가 만든다). */

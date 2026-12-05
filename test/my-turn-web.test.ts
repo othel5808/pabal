@@ -24,37 +24,59 @@ test('사이드바 "작업" 배지: 실행 수와 내 차례 수를 이름을 �
     { key: 'turn', label: '내 차례 2', variant: 'purple' },
     { key: 'running', label: '실행 1', variant: 'info' },
   ]);
-  // 내 차례 수는 사용자 몫만이다(에이전트가 처리할 수 있는 것 · 알림은 세지 않는다).
-  assert.equal(myTurnCount({ inbox_pending: 2, inbox_agent: 5, inbox_notice: 1 }), 2);
+  // 내 차례 수는 답을 기다리는 것 전부다: 사용자 몫 + 에이전트가 처리할 수 있는 것(학습 · 가드 제안 등 — 같은 칸에 나온다). 알림은 세지 않는다.
+  assert.equal(myTurnCount({ inbox_pending: 2, inbox_agent: 5, inbox_notice: 1 }), 7);
   assert.equal(myTurnCount(undefined), 0);
+  assert.deepEqual(tasksNavBadges({ tasks: { running: 0 }, inbox_pending: 0, inbox_agent: 1 }), [{ key: 'turn', label: '내 차례 1', variant: 'purple' }]);
 });
 
-test('내 차례 묶음: 사용자 몫 · 에이전트가 처리할 수 있는 것 · 알림으로 나누고, 방금 처리한 것은 제자리에 남되 건수에는 세지 않는다', () => {
+test('내 차례 묶음: 사용자 몫과 에이전트가 처리할 수 있는 것이 같은 칸에(사용자 몫 먼저), 알림은 따로. 방금 처리한 것은 제자리에 남되 건수에는 세지 않는다', () => {
   const loaded = [item('a', 'user', { created_at: 1 }), item('b', 'agent', { created_at: 2 }), item('c', 'notice', { created_at: 3 }), item('d', 'user', { created_at: 4 })];
   const g = myTurnGroups(loaded, {});
-  assert.deepEqual(g.mine.map(i => i.id), ['d', 'a']);
-  assert.deepEqual(g.theirs.map(i => i.id), ['b']);
+  assert.deepEqual(g.turn.map(i => i.id), ['d', 'a', 'b']);
   assert.deepEqual(g.notices.map(i => i.id), ['c']);
-  assert.deepEqual([g.mineWaiting, g.theirsWaiting, g.noticesWaiting], [2, 1, 1]);
+  assert.deepEqual([g.turnWaiting, g.noticesWaiting], [3, 1]);
 
-  // a를 방금 처리했다: 서버 목록(대기 중)에서는 빠졌지만 화면에는 결과와 함께 남는다. 건수는 준다.
+  // a를 방금 처리했다: 서버 목록(대기 중)에서는 빠졌지만 다른 요청이 기다리는 동안은 결과와 함께 제자리에 남는다. 건수는 준다.
   const done = { ...item('a', 'user'), status: 'resolved', outcome: '작업을 되돌림' };
   const after = myTurnGroups(loaded.filter(i => i.id !== 'a'), { a: done });
-  assert.deepEqual(after.mine.map(i => i.id), ['d', 'a']);
-  assert.equal(after.mine[1]!.status, 'resolved');
-  assert.equal(after.mineWaiting, 1);
+  assert.deepEqual(after.turn.map(i => i.id), ['d', 'a', 'b']);
+  assert.equal(after.turn[1]!.status, 'resolved');
+  assert.equal(after.turnWaiting, 2);
 
   // 서버 목록이 아직 옛 값(대기 중)이어도 방금 처리한 결과를 쓴다.
-  assert.equal(myTurnGroups(loaded, { a: done }).mine.find(i => i.id === 'a')!.status, 'resolved');
+  assert.equal(myTurnGroups(loaded, { a: done }).turn.find(i => i.id === 'a')!.status, 'resolved');
   // 치운 것은 사라진다.
-  assert.deepEqual(myTurnGroups([], { a: { ...done, dismissed_at: 5 } }).mine, []);
-  // 답할 것이 없으면 비어 있다(칸을 그리지 않는 조건).
-  assert.deepEqual(myTurnGroups([item('b', 'agent')], {}).mine, []);
+  assert.deepEqual(myTurnGroups([], { a: { ...done, dismissed_at: 5 } }).turn, []);
 });
 
-test('확인을 기다리는 작업 줄 표시: 사용자 몫 대기 요청이 걸린 작업만 "내 차례"다', () => {
-  const ids = myTurnTaskIds([item('a', 'user', { task_id: 't_1' }), item('b', 'agent', { task_id: 't_2' }), item('c', 'user', { task_id: null }), item('d', 'user', { task_id: 't_3', status: 'resolved' })]);
-  assert.deepEqual([...ids], ['t_1']);
+test('학습 · 가드 제안처럼 에이전트가 처리할 수 있는 것만 기다려도 "내 차례" 칸에 나온다', () => {
+  const g = myTurnGroups([item('g', 'agent', { kind: 'lesson_guard' })], {});
+  assert.deepEqual(g.turn.map(i => i.id), ['g']);
+  assert.equal(g.turnWaiting, 1);
+});
+
+test('마지막 요청을 처리하면 "내 차례 (0)" 칸이 남지 않는다 — 방금 처리한 것은 처리한 확인 요청 칸으로 간다', () => {
+  const done = { ...item('a', 'user'), status: 'resolved' };
+  // 서버 목록에서 빠진 뒤에도, 아직 옛 값(대기 중)으로 남아 있어도 같다.
+  for (const loaded of [[], [item('a', 'user')]]) {
+    const g = myTurnGroups(loaded, { a: done });
+    assert.deepEqual(g.turn, []);
+    assert.equal(g.turnWaiting, 0);
+    assert.deepEqual(g.moved.map(i => i.id), ['a']);
+  }
+  // 알림만 남아 있어도 내 차례 칸은 없다. 알림도 마지막 것을 닫으면 칸이 없어진다.
+  const n = myTurnGroups([item('c', 'notice')], { a: done });
+  assert.deepEqual([n.turn.length, n.notices.length], [0, 1]);
+  const ack = myTurnGroups([], { c: { ...item('c', 'notice'), status: 'resolved' } });
+  assert.deepEqual([ack.notices.length, ack.moved.map(i => i.id)], [0, ['c']]);
+  // 기다리는 것이 남아 있으면 옮기지 않는다.
+  assert.deepEqual(myTurnGroups([item('d', 'user')], { a: done }).moved, []);
+});
+
+test('확인을 기다리는 작업 줄 표시: 답을 기다리는 요청(알림 빼고)이 걸린 작업이 "내 차례"다', () => {
+  const ids = myTurnTaskIds([item('a', 'user', { task_id: 't_1' }), item('b', 'agent', { task_id: 't_2' }), item('c', 'user', { task_id: null }), item('d', 'user', { task_id: 't_3', status: 'resolved' }), item('e', 'notice', { task_id: 't_4' })]);
+  assert.deepEqual([...ids], ['t_1', 't_2']);
 });
 
 test('처리한 확인 요청 보기: 방금 처리한 것 · 처리됨 · yolo로 처리됨의 목록 주소', () => {
@@ -89,4 +111,19 @@ test('사이드바: "확인함" 항목이 없고 옛 화면(InboxPage)을 그리
   assert.ok(!app.includes('InboxPage'));
   assert.ok(app.includes('tasksNavBadges('));
   assert.ok(app.includes('legacyRedirect('));
+});
+
+test('서버가 사용자에게 보이는 글(오류 · 기록 · Discord)로 없어진 "확인함" 메뉴를 가리키지 않는다 — 작업 화면의 "내 차례"를 안내한다', () => {
+  const src = (f: string) => readFileSync(join(import.meta.dirname, '..', 'src', f), 'utf8');
+  const tasks = src('core/tasks.ts');
+  // 예정 작업의 결정 대기 오류 · 정할 일 표시 요청이 남은 채 다시 실행
+  assert.equal((tasks.match(/IrisError\('(decision_pending|bad_choice)', `[^`]*확인함/g) ?? []).length, 0);
+  assert.equal((tasks.match(/IrisError\('decision_pending', `[^`]*작업 화면의 내 차례\(CLI: iris inbox\)/g) ?? []).length, 3);
+  assert.ok(!/message: `[^`]*확인함에서/.test(tasks), '기록(이벤트) 글');
+  assert.ok(!src('core/order.ts').includes('확인함에서 정해'));
+  assert.ok(!src('core/effects.ts').includes('확인함 요청'));
+  const discord = src('gateway/discord.ts');
+  assert.ok(!discord.includes('웹 화면의 확인함'));
+  assert.ok(discord.includes('웹 작업 화면의 내 차례에서 전체를 보고 답해 주세요'));
+  assert.ok(!/\\n확인함 \$\{/.test(discord), '!status');
 });

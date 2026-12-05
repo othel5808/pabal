@@ -261,7 +261,7 @@ export function orderState(db: Db, taskId: string): OrderState {
   const open = deps.filter((d) => d.state !== 'done' && d.state !== 'waived');
   const cancelled = open.filter((d) => d.state === 'cancelled');
   const lead = cancelled[0] ?? open.find((d) => d.state === 'needs_user') ?? open[0];
-  const text = lead ? `${lead.note}${cancelled.length ? ' — 확인함에서 정해 주세요' : ''}${open.length > 1 ? ` (외 ${open.length - 1}개)` : ''}` : null;
+  const text = lead ? `${lead.note}${cancelled.length ? ' — 내 차례에서 정해 주세요' : ''}${open.length > 1 ? ` (외 ${open.length - 1}개)` : ''}` : null;
   return { deps, blocked: open.length > 0, cancelled, text };
 }
 

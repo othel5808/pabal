@@ -252,7 +252,7 @@ export function editPlannedTask(db: Db, taskId: string, patch: { title?: string;
       const q = patch.needs_decision.trim();
       if (!q) throw new IrisError('bad_task', '결정 필요(--needs-decision)의 물음이 비어 있습니다.');
       const ex = db.get("SELECT id FROM inbox WHERE task_id = ? AND kind = 'plan_decision' AND status = 'pending'", taskId);
-      if (ex) throw new IrisError('decision_pending', `이미 답을 기다리는 결정이 있습니다(${ex.id}). 확인함에서 먼저 처리하세요.`, 409);
+      if (ex) throw new IrisError('decision_pending', `이미 답을 기다리는 결정이 있습니다(${ex.id}). 작업 화면의 내 차례(CLI: iris inbox)에서 먼저 처리하세요.`, 409);
       set.status_reason = planDecisionReason(q);
       changed.push('결정 필요');
     }
@@ -272,7 +272,7 @@ export function finishPlannedTask(db: Db, taskId: string, note: string | undefin
     const t = getTask(db, taskId);
     if (t.status !== 'planned') throw new IrisError('bad_state', `예정 상태의 작업만 완료로 닫을 수 있습니다(지금: ${statusKo(t.status)}). 대기열로 넘긴 작업의 완료는 검증 · 검토 · 반영이 정합니다.`, 409);
     const pend = db.get("SELECT id FROM inbox WHERE task_id = ? AND status = 'pending'", taskId);
-    if (pend) throw new IrisError('decision_pending', `답을 기다리는 결정이 있습니다(${pend.id}). 확인함에서 먼저 정한 뒤 닫으세요.`, 409);
+    if (pend) throw new IrisError('decision_pending', `답을 기다리는 결정이 있습니다(${pend.id}). 작업 화면의 내 차례(CLI: iris inbox)에서 먼저 정한 뒤 닫으세요.`, 409);
     const result = note?.trim() ?? '';
     const who = knownActor(actor) ? actorLabel(actor) : actor;
     transition(db, taskId, {
@@ -307,7 +307,7 @@ export function readyTask(db: Db, taskId: string, input: ReadyInput, actor: stri
     const t = getTask(db, taskId);
     if (t.status !== 'planned') throw new IrisError('bad_state', `예정 상태의 작업만 대기열로 넘길 수 있습니다(지금: ${statusKo(t.status)}).`, 409);
     const pend = db.get("SELECT id FROM inbox WHERE task_id = ? AND status = 'pending'", taskId);
-    if (pend) throw new IrisError('decision_pending', `답을 기다리는 결정이 있습니다(${pend.id}). 확인함에서 먼저 정한 뒤 넘기세요.`, 409);
+    if (pend) throw new IrisError('decision_pending', `답을 기다리는 결정이 있습니다(${pend.id}). 작업 화면의 내 차례(CLI: iris inbox)에서 먼저 정한 뒤 넘기세요.`, 409);
     const project = db.get('SELECT * FROM projects WHERE id = ?', t.project_id)!;
     const briefPath = checkRepoPath(input.brief ?? null, '작업 지시문');
     const body = input.body?.trim() ? input.body : '';
@@ -542,7 +542,7 @@ export function retryTask(db: Db, taskId: string, note: string | undefined, acto
   // 검토자가 "정할 일"로 세운 요청이 걸려 있으면, 정한 것(메모) 없이 다시 실행해 그 요청을 닫을 수 없다(확인함의 "한 번 더 고치기"와 같은 규칙).
   if (!note?.trim()) {
     const ask = db.all("SELECT * FROM inbox WHERE task_id = ? AND status = 'pending'", taskId).find(isReviewDecisionAsk);
-    if (ask) throw new IrisError('bad_choice', `검토자가 정할 일로 표시한 요청(${ask.id})이 답을 기다립니다 — 정한 것 없이 처음부터 다시 실행할 수 없습니다. 정한 것을 메모(--note)에 적어 다시 실행하거나 확인함에서 처리하세요.`);
+    if (ask) throw new IrisError('bad_choice', `검토자가 정할 일로 표시한 요청(${ask.id})이 답을 기다립니다 — 정한 것 없이 처음부터 다시 실행할 수 없습니다. 정한 것을 메모(--note)에 적어 다시 실행하거나 작업 화면의 내 차례(CLI: iris inbox)에서 처리하세요.`);
   }
   db.tx(() => {
     db.run("UPDATE inbox SET status='resolved', resolution='retry', resolved_by=?, resolved_at=? WHERE task_id=? AND status='pending'", actor, now(), taskId);
@@ -743,7 +743,7 @@ export function dismissInbox(db: Db, inboxId: string, actor: string): Row {
   if (item.status !== 'resolved') throw new IrisError('bad_state', '아직 처리하지 않은 요청은 치울 수 없습니다. 먼저 고르세요.', 409);
   if (!item.dismissed_at) {
     db.run('UPDATE inbox SET dismissed_at = ? WHERE id = ?', now(), inboxId);
-    emit(db, { type: 'inbox.dismissed', actor, task_id: item.task_id, project_id: item.project_id, message: `확인함에서 치움: ${item.title}`, data: { inbox_id: inboxId } });
+    emit(db, { type: 'inbox.dismissed', actor, task_id: item.task_id, project_id: item.project_id, message: `처리한 확인 요청을 치움: ${item.title}`, data: { inbox_id: inboxId } });
   }
   return withTaskNow(db, inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!, getSettings(db).inbox_owner));
 }
@@ -980,7 +980,7 @@ function reassignWorker(db: Db, t: Row, profile: Row, model: string | null, acto
   db.run('UPDATE tasks SET profile_id = ?, model = ?, updated_at = ? WHERE id = ?', profile.id, model, now(), t.id);
   const what = `작업자를 ${before}${t.model ? `(${t.model})` : ''} → ${profile.name}(${model ?? (profile.model ? `프로필 모델 ${profile.model}` : '실행기 기본 모델')})로 바꿈`;
   emit(db, {
-    type: 'task.reassigned', actor, task_id: t.id, project_id: t.project_id, message: `${what} — 확인함에서`,
+    type: 'task.reassigned', actor, task_id: t.id, project_id: t.project_id, message: `${what} — 확인 요청에서`,
     data: { inbox_id: inboxId, from: { profile_id: t.profile_id, model: t.model ?? null }, to: { profile_id: profile.id, model } },
   });
   return ` · ${what}`;

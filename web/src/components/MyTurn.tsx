@@ -528,7 +528,7 @@ function InboxCard({item, fresh, onDone, onDismiss}: {item: Row; fresh?: boolean
 /** "내 차례"와 "처리한 확인 요청"이 같이 쓰는 상태: 대기 중인 요청, 이 화면에서 방금 처리한 것, 최근 처리 기록, 치우기. */
 export interface TurnState {
   groups: MyTurnGroups;
-  /** 사용자 몫의 대기 요청이 걸린 작업 — 작업 줄에 "내 차례"를 붙인다. */
+  /** 답을 기다리는 요청이 걸린 작업 — 작업 줄에 "내 차례"를 붙인다. */
   taskIds: Set<string>;
   /** 방금 처리한 것 가운데 위 칸에 남아 있지 않은 것(최근 24시간 · 치우지 않은 것). */
   rest: Row[];
@@ -547,7 +547,7 @@ export function useTurn(): TurnState {
   const loaded = inbox.data ?? [];
   const recentRows = recent.data ?? [];
   const groups = myTurnGroups(loaded, fresh);
-  const shown = new Set([...groups.mine, ...groups.theirs, ...groups.notices].map(i => i.id));
+  const shown = new Set([...groups.turn, ...groups.notices].map(i => i.id));
   const onDone = (r: Row) => {
     setFresh(f => ({...f, [r.id]: r}));
     inbox.reload();
@@ -569,7 +569,9 @@ export function useTurn(): TurnState {
     const live = item.status !== 'pending' ? recentRows.find(r => r.id === item.id) ?? item : item;
     return <InboxCard key={item.id} item={live} fresh={Boolean(fresh[item.id])} onDone={onDone} onDismiss={() => dismiss(item.id)} />;
   };
-  return {groups, taskIds: myTurnTaskIds(loaded), rest: recentRows.filter(r => !shown.has(r.id)), error: inbox.error ?? error, card, dismiss};
+  // 위 칸에 남지 않은 방금 처리한 것: 서버가 고른 최근 기록에, 아직 다시 읽히지 않은 방금 것(moved)을 앞에 붙인다.
+  const rest = [...groups.moved.filter(m => !recentRows.some(r => r.id === m.id)), ...recentRows.filter(r => !shown.has(r.id))];
+  return {groups, taskIds: myTurnTaskIds(loaded), rest, error: inbox.error ?? error, card, dismiss};
 }
 
 function GroupHead({title, hint}: {title: string; hint: string}) {
@@ -584,40 +586,30 @@ function GroupHead({title, hint}: {title: string; hint: string}) {
 }
 
 /**
- * 작업 화면 맨 위의 "내 차례 (N)": 사용자가 답해야 진행되는 요청(작업에 묶인 것과 대화의 도구 승인 · 학습 · 가드 제안처럼 묶이지 않은 것 모두).
- * 답할 것이 없으면 그리지 않는다. 에이전트가 처리할 수 있는 것 · 알림은 그 아래 접힌 칸에 둔다(내 차례 수에 세지 않는다).
+ * 작업 화면 맨 위의 "내 차례 (N)": 답을 기다리는 요청 전부 — 작업에 묶인 것과 대화의 도구 승인 · 학습 · 가드 제안처럼 묶이지 않은 것,
+ * 사용자 몫과 에이전트가 처리할 수 있는 것(카드마다 누구 몫인지 표시가 붙는다) 모두. 기다리는 것이 없으면 그리지 않는다.
+ * 알리기만 하는 것은 그 아래 접힌 칸에 둔다(내 차례 수에 세지 않는다).
  */
 export function MyTurnBlock({turn}: {turn: TurnState}) {
   const g = turn.groups;
-  const others = g.theirs.length + g.notices.length;
-  if (!g.mine.length && !others && !turn.error) return null;
+  if (!g.turn.length && !g.notices.length && !turn.error) return null;
   return (
     <>
       {turn.error && <Banner status="error" title="확인 요청을 읽거나 처리하지 못했습니다" description={turn.error} />}
-      {g.mine.length > 0 && (
+      {g.turn.length > 0 && (
         <VStack gap={3}>
-          <GroupHead title={`내 차례 (${g.mineWaiting})`} hint="내가 답해야 진행되는 요청입니다. 답하지 않아도 실패 처리되지 않고 그대로 기다립니다." />
-          {g.mine.map(turn.card)}
+          <GroupHead
+            title={`내 차례 (${g.turnWaiting})`}
+            hint="답을 기다리는 요청입니다. 답하지 않아도 실패 처리되지 않고 그대로 기다립니다. “에이전트가 처리할 수 있음” 표시가 붙은 것은 에이전트 · 감독이 대신 처리할 수도 있습니다."
+          />
+          {g.turn.map(turn.card)}
         </VStack>
       )}
-      {others > 0 && (
-        <Collapsible
-          defaultIsOpen={false}
-          chevronPosition="start"
-          trigger={<Text type="label">{[g.theirs.length ? `에이전트가 처리할 수 있는 것 ${g.theirsWaiting}` : '', g.notices.length ? `알림 ${g.noticesWaiting}` : ''].filter(Boolean).join(' · ')}</Text>}>
-          <VStack gap={4}>
-            {g.theirs.length > 0 && (
-              <VStack gap={3}>
-                <GroupHead title={`에이전트가 처리할 수 있는 것 (${g.theirsWaiting})`} hint="에이전트 · 감독이 처리해도 되는 요청입니다. 사용자도 언제든 처리할 수 있습니다." />
-                {g.theirs.map(turn.card)}
-              </VStack>
-            )}
-            {g.notices.length > 0 && (
-              <VStack gap={3}>
-                <GroupHead title={`알림 (${g.noticesWaiting})`} hint="알리기만 하는 것입니다. 정할 것이 아니며 내 차례 숫자에 세지 않습니다." />
-                {g.notices.map(turn.card)}
-              </VStack>
-            )}
+      {g.notices.length > 0 && (
+        <Collapsible defaultIsOpen={false} chevronPosition="start" trigger={<Text type="label">{`알림 ${g.noticesWaiting}`}</Text>}>
+          <VStack gap={3}>
+            <GroupHead title={`알림 (${g.noticesWaiting})`} hint="알리기만 하는 것입니다. 정할 것이 아니며 내 차례 숫자에 세지 않습니다." />
+            {g.notices.map(turn.card)}
           </VStack>
         </Collapsible>
       )}
@@ -659,9 +651,7 @@ export function HandledBlock({turn}: {turn: TurnState}) {
         </Text>
         {list.error && <Banner status="error" title={list.error} />}
         {rows && rows.length === 0 && <EmptyState title={view === 'recent' ? '방금 처리한 요청이 없습니다' : view === 'yolo' ? 'yolo로 처리된 요청이 없습니다' : '처리된 확인 요청이 없습니다'} isCompact />}
-        {(rows ?? []).map(item => (
-          <InboxCard key={item.id} item={item} onDismiss={view === 'recent' ? () => turn.dismiss(item.id) : undefined} />
-        ))}
+        {(rows ?? []).map(item => (view === 'recent' ? turn.card(item) : <InboxCard key={item.id} item={item} />))}
       </VStack>
     </Collapsible>
   );

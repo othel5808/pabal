@@ -352,7 +352,7 @@ export class DiscordBridge {
         if (cmd === '!status') {
           const s = summary(db);
           const cur = this.currentSession(d.channel_id);
-          return void (mark('command'), await this.say(d.channel_id, `**${project.name}** · 작업: 실행 ${s.tasks.running} · 대기열 ${s.tasks.queued} · 확인 필요 ${s.tasks.needs_user} · 계정 대기 ${s.tasks.waiting}\n확인함 ${s.inbox_pending}건${s.inbox_agent ? ` (에이전트가 처리할 수 있는 것 ${s.inbox_agent}건 따로)` : ''}${s.inbox_notice ? ` (알림 ${s.inbox_notice}건 따로)` : ''}${cur ? `\n이 채널의 대화: ${cur.title} — ${cur.status === 'idle' ? '쉬는 중' : cur.status_reason || cur.status}` : ''}`));
+          return void (mark('command'), await this.say(d.channel_id, `**${project.name}** · 작업: 실행 ${s.tasks.running} · 대기열 ${s.tasks.queued} · 확인 필요 ${s.tasks.needs_user} · 계정 대기 ${s.tasks.waiting}\n내 차례 ${s.inbox_pending + s.inbox_agent}건${s.inbox_agent ? ` (그중 에이전트가 처리할 수 있는 것 ${s.inbox_agent}건)` : ''}${s.inbox_notice ? ` (알림 ${s.inbox_notice}건 따로)` : ''}${cur ? `\n이 채널의 대화: ${cur.title} — ${cur.status === 'idle' ? '쉬는 중' : cur.status_reason || cur.status}` : ''}`));
         }
         if (cmd === '!stop') {
           const cur = this.currentSession(d.channel_id);
@@ -523,7 +523,7 @@ export class DiscordBridge {
         for (const p of shown.slice(0, -1)) await this.t.send(channel, { content: p });
         const options = item.options as Row[];
         const buttons = options.slice(0, 5).map((o, i) => ({ type: 2, style: /^(deny|cancel|reject|retire)$/.test(o.id) ? 4 : i === 0 ? 1 : 2, label: String(o.label).slice(0, 80), custom_id: `iris:${item.id}:${o.id}` }));
-        const lastText = cut ? `${shown.at(-1)}\n\n…내용이 길어 여기에는 일부만 보냈습니다. 다 읽지 못한 것을 승인하지 않도록 버튼을 붙이지 않았습니다. 웹 화면의 확인함에서 전체를 보고 답해 주세요.` : `${shown.at(-1)}\n${options.map((o) => `-# ${o.label}: ${o.effect}`).join('\n')}`.slice(0, 1990);
+        const lastText = cut ? `${shown.at(-1)}\n\n…내용이 길어 여기에는 일부만 보냈습니다. 다 읽지 못한 것을 승인하지 않도록 버튼을 붙이지 않았습니다. 웹 작업 화면의 내 차례에서 전체를 보고 답해 주세요.` : `${shown.at(-1)}\n${options.map((o) => `-# ${o.label}: ${o.effect}`).join('\n')}`.slice(0, 1990);
         const id = await this.t.send(channel, { content: lastText, ...(cut || !buttons.length ? {} : { components: [{ type: 1, components: buttons }] }) });
         this.setDelivery('inbox', item.id, cut ? 'sent_no_buttons' : 'sent', id);
       } catch (e) {
