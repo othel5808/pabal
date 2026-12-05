@@ -44,6 +44,7 @@ import { closeMcp } from '../agent/mcp.ts';
 import { accountUsage, COST_NOTE } from '../core/usage.ts';
 import { refreshAgyLimits } from '../engine/runners/agy.ts';
 import { serveApprove } from '../agent/cli-approve.ts';
+import { YOLO_ALLOWS_DATA_HOME } from '../agent/permissions.ts';
 import { createDiscordBridge } from '../gateway/discord.ts';
 import { checkLogins, liveExitCode, projectPlace, startupLoginCheck, PROMPT_TEXT, type LoginCheck } from '../engine/logincheck.ts';
 import { loginHint } from '../core/routing.ts';
@@ -227,7 +228,7 @@ ${bold('시작하기')}
 ${bold('대화')} (하네스 본체로 직접 일하기)
   iris chat [--project <p>] [--profile <p>] [--mode plan|ask|edit|auto] [--yolo] ["한 번만 보낼 메시지"]
   iris chat --resume <세션 id> [--yolo]
-    --yolo · 대화 중 /yolo [on|off]: 이 대화에서 도구 승인 물음을 건너뜀(외부 동작 · 보호 경로는 그대로 묻고, 데이터 홈 · 키체인은 막힘). 사용자만(--as agent · 에이전트 CLI 안에서는 거절)
+    --yolo · 대화 중 /yolo [on|off]: 이 대화에서 도구 승인 물음을 건너뜀(외부 동작 · 보호 경로는 그대로 묻고, ${YOLO_ALLOWS_DATA_HOME ? '키체인은 막힘 — 개발 중에는 데이터 홈도 막지 않음(정식 버전에서 다시 막음)' : '데이터 홈 · 키체인은 막힘'}). 사용자만(--as agent · 에이전트 CLI 안에서는 거절)
     iris yolo는 큐의 확인함, 대화의 yolo는 iris chat --yolo · /yolo — 따로 켠다
   iris chat --image <이미지 파일>... "이 화면에서 뭐가 잘못됐어?"     이미지를 붙여 보내기(대화 중에는 /image <파일>)
   iris chat --file <파일>... "이 녹음 내용 정리해 줘"               오디오 · 영상 · 문서 붙이기(대화 중에는 /file <파일>). 모델에는 파일 위치가 전달된다

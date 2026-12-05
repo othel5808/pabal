@@ -10,6 +10,7 @@ import { createSession, enqueueTurn, getSession } from '../src/core/sessions.ts'
 import { listInbox } from '../src/core/tasks.ts';
 import { claudeArgs, cliPermission, codexArgs, yoloRunnerNote } from '../src/agent/cli-turn.ts';
 import { decideCliTool } from '../src/agent/cli-approve.ts';
+import { setYoloAllowsDataHomeForTest } from '../src/agent/permissions.ts';
 
 const MODES = ['plan', 'ask', 'edit', 'auto'] as const;
 const SKIP = /dangerously|bypass|skip-permissions|danger-full-access|full-auto|approval_policy|ask-for-approval|--yolo/i;
@@ -109,7 +110,7 @@ async function asks(h: H, sid: string, tool: string, input: Row, id: string): Pr
   assert.equal((await p).behavior, 'deny');
 }
 
-test('승인 다리(yolo, 계획 · 묻기 방식): 쓰기 · 실행 · 밖 쓰기 · 되돌리기 어려운 명령은 허용, 외부 동작 · 보호 경로는 묻고, 데이터 홈 · 키체인은 거부', async () => {
+test('승인 다리(yolo, 계획 · 묻기 방식): 쓰기 · 실행 · 밖 쓰기 · 되돌리기 어려운 명령은 허용, 외부 동작 · 보호 경로는 묻고, 키체인은 거부, 데이터 홈은 개발 중 허용 · 정식 버전 거부', async () => {
   const h = setup();
   try {
     for (const mode of ['plan', 'ask']) {
@@ -123,10 +124,19 @@ test('승인 다리(yolo, 계획 · 묻기 방식): 쓰기 · 실행 · 밖 쓰�
       await asks(h, s.id, 'Bash', { command: 'git push origin main' }, `${mode}-e`);
       await asks(h, s.id, 'Write', { file_path: join(String(s.cwd), '.git', 'hooks', 'pre-commit'), content: 'x' }, `${mode}-g`);
       const deny = async (tool: string, input: Row, id: string) => assert.equal((await decideCliTool(h.db, s.id, tool, input, `${mode}-${id}`, { pollMs: 5 })).behavior, 'deny', `${mode}: ${tool}`);
-      await deny('Write', { file_path: join(h.db.home, 'x.txt'), content: 'x' }, 'h');
-      await deny('Read', { file_path: join(h.db.home, 'iris.db') }, 'hr');
+      // 개발 중(YOLO_ALLOWS_DATA_HOME = true): 데이터 홈은 yolo에서 묻지 않고 허용
+      await allow('Write', { file_path: join(h.db.home, 'x.txt'), content: 'x' }, 'h-dev');
+      await allow('Read', { file_path: join(h.db.home, 'iris.db') }, 'hr-dev');
+      // 정식 버전(false): 앞 묶음 그대로 거부
+      const restore = setYoloAllowsDataHomeForTest(false);
+      try {
+        await deny('Write', { file_path: join(h.db.home, 'x.txt'), content: 'x' }, 'h');
+        await deny('Read', { file_path: join(h.db.home, 'iris.db') }, 'hr');
+      } finally {
+        restore();
+      }
       await deny('Bash', { command: 'security find-generic-password -s iris' }, 'k');
-      assert.equal(listInbox(h.db).filter((i) => i.status === 'pending').length, 0, '데이터 홈 · 키체인은 묻지 않고 거부');
+      assert.equal(listInbox(h.db).filter((i) => i.status === 'pending').length, 0, '데이터 홈 · 키체인은 묻지 않는다');
     }
   } finally {
     h.cleanup();

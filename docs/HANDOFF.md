@@ -1008,6 +1008,12 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 | 작업 단계에 걸음 상한이 없다. 150걸음을 넘으면 이벤트 `run.long`만 남긴다 | `src/engine/runners/claude.ts` 8 ~ 20행(인자에 걸음 상한 없음), `src/core/usage.ts` 177행 `LONG_RUN_STEPS` | 남음 |
 | 확인함 요청은 종류와 상관없이 누구나 풀 수 있다 — 처리자를 적기만 하고 거르지 않는다. 보호 경로 · 반영 승인도 에이전트가 사용자 이름(`user:cli`)으로 풀 수 있어, 기록으로 사람과 에이전트를 가를 수 없다 | `src/core/tasks.ts` `resolveInbox`(555 ~ 566행), `src/cli/main.ts` `noteActor` | 남음 |
 
+### 정식 버전 전에 되돌릴 것
+
+| 무엇 | 근거 | 되돌리는 법 |
+|---|---|---|
+| yolo인 대화에서 Iris 데이터 홈을 막지 않는다(개발 중에만). 사용자 말(2026-12-05): "\"Iris 데이터 폴더는 yolo에서도 막는다\"는 요구를 개발 중에는 빼줘. 지금 현재는 괜찮을 것 같아. 정식버전이 되면 추가하자." | `src/agent/permissions.ts` `YOLO_ALLOWS_DATA_HOME = true`, 지시서 `docs/tasks/y3-yolo-data-home.md` | 상수를 `false`로(판정 · 시스템 프롬프트 줄 · `iris` 도움말이 따라 바뀐다). 웹 글(`web/src/chatYolo.ts` `KEEPS`, `web/src/pages/Chat.tsx` 대화 YOLO 설명)과 `README.md` 대화 yolo 칸은 손으로 되돌리고, 시험(`test/chat-yolo.test.ts` · `chat-yolo-cli.test.ts` · `chat-yolo-web.test.ts`의 개발 중 값 시험)을 고친다 |
+
 드러난 문제 2(시간에 기대는 테스트)는 `t_c9evqva0`으로 고쳤다고 적혀 있지만, 어느 테스트를 어떻게 고쳤는지 코드로 따로 대조하지 않았다(확인 못 함).
 
 ### 고쳐져서 뺀 것 (코드로 확인)

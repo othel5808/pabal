@@ -14,8 +14,8 @@ import { changeSessionSettings, continueSession, setSessionYolo, settingsState }
 import { effectiveYolo, planModeOf } from '../src/core/handoff.ts';
 import { listEvents } from '../src/core/events.ts';
 import { listInbox } from '../src/core/tasks.ts';
-import { decide, type DecideInput } from '../src/agent/permissions.ts';
-import { buildSystem } from '../src/agent/system.ts';
+import { YOLO_ALLOWS_DATA_HOME, decide, setYoloAllowsDataHomeForTest, type DecideInput } from '../src/agent/permissions.ts';
+import { YOLO_LINE, buildSystem } from '../src/agent/system.ts';
 import { SessionRunner } from '../src/agent/runner.ts';
 import { setFakeScript } from '../src/agent/providers/index.ts';
 import { classifyAcpTool, classifyCliTool, decideCliTool } from '../src/agent/cli-approve.ts';
@@ -25,6 +25,16 @@ import { BUILTIN_TOOLS, guardedPath, insideHome, resolvePath, type Tool, type To
 
 const base = (o: Partial<DecideInput>): DecideInput => ({ mode: 'ask', unattended: false, tool: 'bash', kind: 'exec', touchesHome: false, allow: [], exact: 'bash:{}', ...o });
 const MODES = ['plan', 'ask', 'edit', 'auto'];
+
+/** 정식 버전의 동작(YOLO_ALLOWS_DATA_HOME = false — yolo에서도 데이터 홈을 막음)으로 fn을 돌린다. 앞 묶음의 시험이 이 값으로 그대로 통과해야 한다. */
+async function homeBlocked<T>(fn: () => T | Promise<T>): Promise<T> {
+  const restore = setYoloAllowsDataHomeForTest(false);
+  try {
+    return await fn();
+  } finally {
+    restore();
+  }
+}
 
 test('decide · yolo: 쓰기 · 실행 · 네트워크 · 되돌리기 어려운 동작 · 작업 폴더 밖 읽기와 쓰기를 어느 승인 방식에서도 묻지 않고 허용한다', () => {
   for (const mode of MODES) {
@@ -46,7 +56,7 @@ test('decide · yolo: 쓰기 · 실행 · 네트워크 · 되돌리기 어려운
   }
 });
 
-test('decide · yolo에서도 그대로: 외부 동작은 묻고(계획 방식에서도), 보호 경로는 건별로 묻고, 데이터 홈 · 키체인 · iris connect는 막는다', () => {
+test('decide · yolo에서도 그대로: 외부 동작은 묻고(계획 방식에서도), 보호 경로는 건별로 묻고, 데이터 홈(YOLO_ALLOWS_DATA_HOME = false일 때) · 키체인 · iris connect는 막는다', () => homeBlocked(() => {
   for (const mode of MODES) {
     const ext = decide(base({ mode, yolo: true, kind: 'external', exact: 'bash:{"command":"git push"}' }));
     assert.equal(ext.action, 'ask', `${mode}: 외부 동작은 묻는다`);
@@ -66,7 +76,34 @@ test('decide · yolo에서도 그대로: 외부 동작은 묻고(계획 방식�
     assert.equal(decide(base({ mode, yolo: true, kind: 'exec', blocked: 'security find-generic-password' })).action, 'deny');
     assert.equal(decide(base({ mode, yolo: true, kind: 'exec', blocked: 'iris connect add' })).action, 'deny');
   }
+}));
+
+test('YOLO_ALLOWS_DATA_HOME: 개발 중에는 켜져 있다(정식 버전에서 false로 — 사용자 결정 2026-12-05)', () => {
+  assert.equal(YOLO_ALLOWS_DATA_HOME, true);
 });
+
+test('decide · 개발 중(YOLO_ALLOWS_DATA_HOME = true): yolo면 데이터 홈 읽기 · 쓰기를 묻지 않고 허용, yolo가 아니거나 unattended면 거부, 키체인 · iris connect는 yolo에서도 거부', () => {
+  for (const mode of MODES) {
+    for (const kind of ['read', 'write', 'exec', 'destructive'] as const) {
+      assert.deepEqual(decide(base({ mode, yolo: true, kind, outside: '/h/x', touchesHome: true })), { action: 'allow' }, `${mode} · ${kind}: yolo면 데이터 홈 허용`);
+      // yolo가 아닌 세션 · 지켜보는 사용자가 없는 실행 · 사용자가 아닌 곳에서 온 요청(effectiveYolo가 거짓 → yolo: false)은 그대로 막는다
+      assert.equal(decide(base({ mode, kind, outside: '/h/x', touchesHome: true })).action, 'deny', `${mode} · ${kind}: yolo 아님`);
+      assert.equal(decide(base({ mode, kind, outside: '/h/x', touchesHome: true, allow: ['kind:outside-read', `kind:bash:${kind}`] })).action, 'deny', `${mode} · ${kind}: 허용 기억이 있어도`);
+      assert.equal(decide(base({ mode, yolo: true, unattended: true, kind, outside: '/h/x', touchesHome: true })).action, 'deny', `${mode} · ${kind}: unattended`);
+    }
+    assert.match((decide(base({ mode, kind: 'read', touchesHome: true })) as { reason: string }).reason, /데이터 폴더/);
+    assert.equal(decide(base({ mode, yolo: true, kind: 'exec', touchesHome: true, blocked: 'security find-generic-password' })).action, 'deny');
+    assert.equal(decide(base({ mode, yolo: true, kind: 'exec', blocked: 'security find-generic-password' })).action, 'deny');
+    assert.equal(decide(base({ mode, yolo: true, kind: 'exec', blocked: 'iris connect login' })).action, 'deny');
+    // 데이터 홈 안이어도 외부 동작 · 보호 경로는 yolo에서 그대로 묻는다
+    assert.equal(decide(base({ mode, yolo: true, kind: 'external', touchesHome: true, exact: 'x1' })).action, 'ask');
+    assert.equal(decide(base({ mode, yolo: true, kind: 'write', touchesHome: true, guarded: '/h/.git/config', exact: 'x2' })).action, 'ask');
+  }
+});
+
+test('decide · YOLO_ALLOWS_DATA_HOME = false면 앞 묶음의 동작: yolo여도 데이터 홈은 거부', () => homeBlocked(() => {
+  for (const mode of MODES) for (const kind of ['read', 'write', 'exec'] as const) assert.equal(decide(base({ mode, yolo: true, kind, outside: '/h/x', touchesHome: true })).action, 'deny', `${mode} · ${kind}`);
+}));
 
 test('decide · 지켜보는 사용자가 없는 실행(unattended)에는 yolo가 적용되지 않는다', () => {
   assert.equal(decide(base({ mode: 'ask', yolo: true, unattended: true, kind: 'exec' })).action, 'deny');
@@ -531,7 +568,7 @@ test('데이터 홈 판정은 심볼릭 링크를 푼 실제 경로를 본다: �
   }
 });
 
-test('하네스 본체 대화: yolo여도 작업 폴더 안의 링크로 데이터 홈을 읽거나 쓰면 거부한다', async () => {
+test('하네스 본체 대화: yolo여도 작업 폴더 안의 링크로 데이터 홈을 읽거나 쓰면 거부한다 (YOLO_ALLOWS_DATA_HOME = false)', () => homeBlocked(async () => {
   const w = world({ verify: ['true'] });
   const { account: acc } = addAccount(w.db, { name: 'model', runner: 'native', provider: 'fake' }, 't');
   const prof = addProfile(w.db, { name: 'agent', runner: 'native', account: acc.id, model: 'fake-1', permission_mode: 'auto' }, 't');
@@ -569,9 +606,9 @@ test('하네스 본체 대화: yolo여도 작업 폴더 안의 링크로 데이�
     for (const ac of runner.active.values()) ac.abort();
     w.cleanup();
   }
-});
+}));
 
-test('CLI 실행기 대화: yolo여도 작업 폴더 안의 링크로 데이터 홈을 읽거나 쓰면 거부한다', async () => {
+test('CLI 실행기 대화: yolo여도 작업 폴더 안의 링크로 데이터 홈을 읽거나 쓰면 거부한다 (YOLO_ALLOWS_DATA_HOME = false)', () => homeBlocked(async () => {
   const w = world({ verify: [] });
   try {
     addAccount(w.db, { name: 'c', runner: 'claude' }, 't');
@@ -587,10 +624,10 @@ test('CLI 실행기 대화: yolo여도 작업 폴더 안의 링크로 데이터 
   } finally {
     w.cleanup();
   }
-});
+}));
 
 for (const mode of ['auto', 'yolo'] as const) {
-  test(`하네스 본체 대화(${mode}): 작업 폴더 안의 끊어진 링크로 데이터 홈에 새 파일을 쓰면 거부한다`, async () => {
+  test(`하네스 본체 대화(${mode}): 작업 폴더 안의 끊어진 링크로 데이터 홈에 새 파일을 쓰면 거부한다 (YOLO_ALLOWS_DATA_HOME = false)`, () => homeBlocked(async () => {
     const w = world({ verify: ['true'] });
     const { account: acc } = addAccount(w.db, { name: 'model', runner: 'native', provider: 'fake' }, 't');
     const prof = addProfile(w.db, { name: 'agent', runner: 'native', account: acc.id, model: 'fake-1', permission_mode: 'auto' }, 't');
@@ -620,9 +657,9 @@ for (const mode of ['auto', 'yolo'] as const) {
       for (const ac of runner.active.values()) ac.abort();
       w.cleanup();
     }
-  });
+  }));
 
-  test(`CLI 실행기 대화(${mode}): 끊어진 링크로 데이터 홈에 새 파일을 쓰거나 읽으면 거부한다`, async () => {
+  test(`CLI 실행기 대화(${mode}): 끊어진 링크로 데이터 홈에 새 파일을 쓰거나 읽으면 거부한다 (YOLO_ALLOWS_DATA_HOME = false)`, () => homeBlocked(async () => {
     const w = world({ verify: [] });
     try {
       addAccount(w.db, { name: 'c', runner: 'claude' }, 't');
@@ -636,7 +673,7 @@ for (const mode of ['auto', 'yolo'] as const) {
     } finally {
       w.cleanup();
     }
-  });
+  }));
 }
 
 // ───────────────────────── 셸 명령의 외부 동작 · 보호 경로 · 데이터 홈 (2회차 검토) ─────────────────────────
@@ -681,7 +718,7 @@ test('셸 분류: 쓰기 대상의 실제 경로를 본다 — 일반 이름의 
   }
 });
 
-test('하네스 본체 대화(yolo): 셸로 데이터 홈 파일에 쓰면 묻지 않고 거부하고 파일이 바뀌지 않는다', async () => {
+test('하네스 본체 대화(yolo): 셸로 데이터 홈 파일에 쓰면 묻지 않고 거부하고 파일이 바뀌지 않는다 (YOLO_ALLOWS_DATA_HOME = false)', () => homeBlocked(async () => {
   const w = world({ verify: ['true'] });
   const { account: acc } = addAccount(w.db, { name: 'model', runner: 'native', provider: 'fake' }, 't');
   const prof = addProfile(w.db, { name: 'agent', runner: 'native', account: acc.id, model: 'fake-1', permission_mode: 'auto' }, 't');
@@ -709,9 +746,9 @@ test('하네스 본체 대화(yolo): 셸로 데이터 홈 파일에 쓰면 묻�
     for (const ac of runner.active.values()) ac.abort();
     w.cleanup();
   }
-});
+}));
 
-test('CLI 실행기 대화(yolo): Bash로 데이터 홈(iris.db)에 쓰면 거부, 링크 너머 .env는 묻고, curl -d 붙여 쓰기도 묻는다', async () => {
+test('CLI 실행기 대화(yolo): Bash로 데이터 홈(iris.db)에 쓰면 거부, 링크 너머 .env는 묻고, curl -d 붙여 쓰기도 묻는다 (YOLO_ALLOWS_DATA_HOME = false)', () => homeBlocked(async () => {
   const w = world({ verify: [] });
   try {
     addAccount(w.db, { name: 'c', runner: 'claude' }, 't');
@@ -734,4 +771,98 @@ test('CLI 실행기 대화(yolo): Bash로 데이터 홈(iris.db)에 쓰면 거�
   } finally {
     w.cleanup();
   }
+}));
+
+// ───────────────────────── 개발 중: yolo 대화에서 데이터 홈 막기를 푼다 (YOLO_ALLOWS_DATA_HOME = true) ─────────────────────────
+
+test('하네스 본체 대화(개발 중 · yolo): 작업 폴더 안의 링크 · 셸로 데이터 홈을 읽고 쓰는 것을 묻지 않고 허용한다. yolo가 아니면(자동) 그대로 거부', async () => {
+  for (const yolo of [true, false]) {
+    const w = world({ verify: ['true'] });
+    const { account: acc } = addAccount(w.db, { name: 'model', runner: 'native', provider: 'fake' }, 't');
+    const prof = addProfile(w.db, { name: 'agent', runner: 'native', account: acc.id, model: 'fake-1', permission_mode: 'auto' }, 't');
+    const runner = new SessionRunner(w.db, { owner: 'test', backoff: [1, 1, 1] });
+    const secret = join(w.db.home, 'yolo-secret.txt');
+    const shellTarget = join(w.db.home, 'yolo-shell.txt');
+    writeFileSync(secret, 'original');
+    try {
+      const s = createSession(w.db, { profile: prof.id, project: 'demo', permission_mode: 'auto', yolo }, 'user:cli');
+      symlinkSync(secret, join(String(s.cwd), 'home-link.txt'));
+      setFakeScript(acc.id, [
+        { tools: [{ name: 'read_file', input: { path: 'home-link.txt' } }] },
+        { tools: [{ name: 'write_file', input: { path: 'home-link.txt', content: 'overwritten' } }] },
+        { tools: [{ name: 'bash', input: { command: `echo shell > ${shellTarget}` } }] },
+        { text: '끝' },
+      ]);
+      enqueueTurn(w.db, s.id, '데이터 홈을 읽고 써 줘', 'user:cli');
+      runner.tick();
+      const end = Date.now() + 10_000;
+      while (Date.now() < end && !(runner.active.size === 0 && w.db.get<{ n: number }>("SELECT count(*) AS n FROM turns WHERE status IN ('queued','running')")!.n === 0)) {
+        await new Promise((r) => setTimeout(r, 10));
+        runner.tick();
+      }
+      const { readFileSync } = await import('node:fs');
+      assert.equal(listInbox(w.db).filter((i) => i.kind === 'tool_approval').length, 0, '묻지 않았다');
+      const results = allMessages(w.db, s.id).flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((b: Row) => b.type === 'tool_result');
+      assert.equal(results.length, 3);
+      if (yolo) {
+        assert.match(String(results[0].content), /original/, '읽은 내용이 돌아갔다');
+        for (const r of results) assert.notEqual(r.is_error, true, String(r.content));
+        assert.equal(readFileSync(secret, 'utf8'), 'overwritten', '링크로 데이터 홈 파일을 썼다');
+        assert.equal(readFileSync(shellTarget, 'utf8').trim(), 'shell', '셸로 데이터 홈에 썼다');
+      } else {
+        for (const r of results) {
+          assert.equal(r.is_error, true);
+          assert.match(String(r.content), /데이터 폴더/);
+        }
+        assert.equal(readFileSync(secret, 'utf8'), 'original');
+        assert.equal(existsSync(shellTarget), false);
+      }
+    } finally {
+      for (const ac of runner.active.values()) ac.abort();
+      w.cleanup();
+    }
+  }
+});
+
+test('CLI 실행기 대화(개발 중): yolo면 링크 · Bash로 데이터 홈 읽기 · 쓰기를 허용, yolo가 아니거나 · unattended · 사용자가 아닌 곳에서 온 요청 처리 중이면 거부, 키체인은 yolo에서도 거부', async () => {
+  const w = world({ verify: [] });
+  try {
+    addAccount(w.db, { name: 'c', runner: 'claude' }, 't');
+    const dev = addProfile(w.db, { name: 'dev', runner: 'claude', account: 'c', permission_mode: 'auto' }, 't');
+    const secret = join(w.db.home, 'yolo-secret.txt');
+    writeFileSync(secret, 'original');
+    const mk = (o: { yolo: boolean; unattended?: boolean }) => {
+      const s = createSession(w.db, { profile: dev.id, project: 'demo', permission_mode: 'auto', yolo: o.yolo, unattended: o.unattended }, 'user:cli');
+      const link = join(String(s.cwd), `home-link-${s.id}.txt`);
+      symlinkSync(secret, link);
+      return { s, link };
+    };
+    const d = async (sid: string, tool: string, input: Row, id: string) => (await decideCliTool(w.db, sid, tool, input, id, { pollMs: 5 })).behavior;
+    const on = mk({ yolo: true });
+    assert.equal(await d(on.s.id, 'Read', { file_path: on.link }, 'a1'), 'allow');
+    assert.equal(await d(on.s.id, 'Write', { file_path: on.link, content: 'x' }, 'a2'), 'allow');
+    assert.equal(await d(on.s.id, 'Read', { file_path: join(w.db.home, 'iris.db') }, 'a3'), 'allow');
+    assert.equal(await d(on.s.id, 'Bash', { command: `echo x > ${join(w.db.home, 'iris.db')}` }, 'a4'), 'allow');
+    assert.equal(await d(on.s.id, 'Bash', { command: 'security find-generic-password -s iris.connect -w' }, 'a5'), 'deny', '키체인은 yolo에서도 거부');
+    assert.equal(await d(on.s.id, 'Bash', { command: 'iris connect login gmail' }, 'a6'), 'deny', 'iris connect는 yolo에서도 거부');
+    const off = mk({ yolo: false });
+    assert.equal(await d(off.s.id, 'Read', { file_path: off.link }, 'b1'), 'deny');
+    assert.equal(await d(off.s.id, 'Write', { file_path: off.link, content: 'x' }, 'b2'), 'deny');
+    const un = mk({ yolo: true, unattended: true });
+    assert.equal(await d(un.s.id, 'Read', { file_path: un.link }, 'c1'), 'deny');
+    // 사용자가 아닌 곳(다른 대화의 에이전트)에서 온 요청을 처리하는 동안
+    const t = enqueueTurn(w.db, on.s.id, '넘겨받은 일', 'agent:x', [], { kind: 'handoff', handoff_id: 'ho_1', from_session: 'other' });
+    w.db.run("UPDATE turns SET status = 'running', started_at = ? WHERE id = ?", Date.now(), t.id);
+    assert.equal(await d(on.s.id, 'Read', { file_path: on.link }, 'd1'), 'deny');
+    assert.equal(await d(on.s.id, 'Write', { file_path: on.link, content: 'x' }, 'd2'), 'deny');
+    assert.equal(listInbox(w.db).filter((i) => i.status === 'pending').length, 0, '데이터 홈은 묻지 않는다(허용이거나 거부)');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('알리는 글(개발 중): 시스템 프롬프트의 yolo 줄은 데이터 홈도 막지 않는다고 적고, 키체인 · iris connect는 막는다고 적는다', () => {
+  assert.match(YOLO_LINE, /개발 중에는 하네스 데이터 폴더도 막지 않는다/);
+  assert.match(YOLO_LINE, /키체인 읽기 · iris connect는 막힌다/);
+  assert.doesNotMatch(YOLO_LINE, /하네스 데이터 폴더 · 키체인/);
 });

@@ -5,12 +5,12 @@ import type { Db, Row } from '../core/db.ts';
 import { recentJournal, relevance, selectLessons } from '../core/learning.ts';
 import { REPORT_FORMAT } from '../core/report-format.ts';
 import { fmtTime } from '../core/util.ts';
-import { MODE_LABEL } from './permissions.ts';
+import { MODE_LABEL, YOLO_ALLOWS_DATA_HOME } from './permissions.ts';
 import { listSkills, matchSkills } from './skills.ts';
 import { splitGuide, splitGuideHint } from './split-nudge.ts';
 
 /** 대화 yolo가 켜진 세션의 "지금 승인 방식" 줄에 붙이는 글. 판정은 decide(permissions.ts)가 한다 — 이 글은 알림일 뿐이다. */
-export const YOLO_LINE = '사용자가 이 대화에 yolo를 켰다 — 파일 쓰기 · 명령 실행 · 네트워크 읽기 · 되돌리기 어려운 동작 · 작업 폴더 밖 읽기와 쓰기를 묻지 않고 실행한다(계획 방식이어도). 그대로인 것: 외부 동작(push · PR · 배포 · 메일 보내기 · 일정 넣기)은 묻고, 보호 경로(git 내부 · 셸/도구 설정 · 자격 파일)는 건별로 묻고, 하네스 데이터 폴더 · 키체인 읽기 · iris connect는 막힌다. 사용자가 아닌 곳(다른 대화의 에이전트 · 우편함)에서 온 요청을 처리하는 동안과 지켜보는 사용자가 없는 실행에는 yolo가 적용되지 않는다. 묻지 않는다고 범위를 넓히지 않는다 — 요청받은 일만 한다.';
+export const YOLO_LINE = `사용자가 이 대화에 yolo를 켰다 — 파일 쓰기 · 명령 실행 · 네트워크 읽기 · 되돌리기 어려운 동작 · 작업 폴더 밖 읽기와 쓰기를 묻지 않고 실행한다(계획 방식이어도). 그대로인 것: 외부 동작(push · PR · 배포 · 메일 보내기 · 일정 넣기)은 묻고, 보호 경로(git 내부 · 셸/도구 설정 · 자격 파일)는 건별로 묻고, ${YOLO_ALLOWS_DATA_HOME ? '키체인 읽기 · iris connect는 막힌다(개발 중에는 하네스 데이터 폴더도 막지 않는다 — 정식 버전에서 다시 막는다)' : '하네스 데이터 폴더 · 키체인 읽기 · iris connect는 막힌다'}. 사용자가 아닌 곳(다른 대화의 에이전트 · 우편함)에서 온 요청을 처리하는 동안과 지켜보는 사용자가 없는 실행에는 yolo가 적용되지 않는다. 묻지 않는다고 범위를 넓히지 않는다 — 요청받은 일만 한다.`;
 
 const SCOPE: Record<string, string> ={ global: '공통', profile: '프로필', project: '프로젝트', project_profile: '프로젝트×프로필' };
 const KIND: Record<string, string> = { rule: '규칙', pitfall: '함정', fact: '사실' };

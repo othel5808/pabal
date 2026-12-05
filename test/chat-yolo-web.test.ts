@@ -133,6 +133,10 @@ test('서버 GET /api/sessions/yolo-notes: 켤 때 보일 안내 — 계획 방�
 test('웹 확인 글: 풀리는 것 · 그대로인 것 · 끄면 돌아갈 승인 방식 · 큐 yolo와 따로 · 서버가 준 안내를 잇는다', () => {
   const t = chatYoloConfirmText('ask', ['계획 알림', 'Codex 다른 점']);
   for (const part of [/되돌리기 어려운/, /작업 폴더 밖/, /외부 동작/, /보호 경로/, /데이터 홈/, /끄면 켜기 전 승인 방식\(묻기\)/, /큐의 iris yolo와 따로/, /계획 알림/, /Codex 다른 점/]) assert.match(t, part);
+  // 개발 중(서버 YOLO_ALLOWS_DATA_HOME = true): 데이터 홈은 막지 않는다고 알리고, 키체인 · iris connect는 막는다고 알린다
+  assert.match(t, /개발 중에는 Iris 데이터 홈도 막지 않습니다/);
+  assert.match(t, /키체인 읽기 · iris connect는 막습니다/);
+  assert.doesNotMatch(t, /데이터 홈 · 키체인 읽기 · iris connect는 막습니다/);
   assert.match(CHAT_YOLO_TITLE, /^대화 YOLO/);
 });
 

@@ -813,7 +813,7 @@ function YoloField({on, next, reason, onChange}: {on: boolean; next?: string | n
           </Text>
         </SettingFit>
       )}
-      <InfoTip label="대화 YOLO 설명" content="이 대화만 도구 승인 물음을 건너뜁니다 — 되돌리기 어려운 명령 · 작업 폴더 밖 쓰기도 묻지 않습니다. 외부 동작 · 보호 경로는 그대로 묻고 Iris 데이터 홈 · 키체인은 막습니다. 끄면 켜기 전 승인 방식으로 돌아갑니다. 큐의 iris yolo(시스템 화면)와 따로 켭니다. 입력칸에서 /yolo로도 켜고 끕니다." />
+      <InfoTip label="대화 YOLO 설명" content="이 대화만 도구 승인 물음을 건너뜁니다 — 되돌리기 어려운 명령 · 작업 폴더 밖 쓰기도 묻지 않습니다. 외부 동작 · 보호 경로는 그대로 묻고 키체인은 막습니다. 개발 중에는 Iris 데이터 홈도 막지 않습니다(정식 버전에서 다시 막습니다). 끄면 켜기 전 승인 방식으로 돌아갑니다. 큐의 iris yolo(시스템 화면)와 따로 켭니다. 입력칸에서 /yolo로도 켜고 끕니다." />
     </SettingField>
   );
 }

@@ -33,16 +33,34 @@ export interface DecideInput {
   /**
    * 대화의 yolo가 실제로 적용되는가(core/handoff.ts effectiveYolo — 켜져 있고 · 지켜보는 사용자가 있고 · 사용자가 넣은 요청일 때).
    * 참이면 쓰기 · 실행 · 네트워크 · 되돌리기 어려운 동작 · 작업 폴더 밖 읽기와 쓰기를 묻지 않는다(계획 방식이어도).
-   * 그대로인 것: 데이터 홈 · blocked는 막고, 외부 동작은 묻고, 보호 경로는 건별로 묻는다. unattended면 적용하지 않는다.
+   * 그대로인 것: blocked는 막고, 외부 동작은 묻고, 보호 경로는 건별로 묻는다. unattended면 적용하지 않는다.
+   * 데이터 홈은 개발 중에는 막지 않는다(YOLO_ALLOWS_DATA_HOME — 정식 버전에서 다시 막는다).
    */
   yolo?: boolean;
+}
+
+/**
+ * 개발 중에만 — 정식 버전에서 false로(사용자 결정 2026-12-05: "\"Iris 데이터 폴더는 yolo에서도 막는다\"는 요구를 개발 중에는 빼줘. … 정식버전이 되면 추가하자.").
+ * true: yolo가 실제로 적용되는 대화(지켜보는 사용자가 있고 · 사용자가 넣은 요청)에서는 데이터 홈을 건드리는 도구 호출을 막지 않고 묻지도 않는다.
+ * false: 앞 묶음의 동작 — yolo에서도 데이터 홈은 막는다. yolo가 아닌 세션 · unattended · 사용자가 아닌 곳에서 온 요청은 값과 상관없이 막는다.
+ * 이 값을 바꾸면 알리는 글도 따라 바뀐다(system.ts YOLO_LINE · main.ts 도움말). 웹(web/src/chatYolo.ts · pages/Chat.tsx)과 README는 손으로 맞춘다 — docs/HANDOFF.md "정식 버전 전에 되돌릴 것".
+ */
+export const YOLO_ALLOWS_DATA_HOME = true;
+
+let yoloAllowsDataHome = YOLO_ALLOWS_DATA_HOME;
+/** @internal 시험 전용: 두 값을 모두 시험하려고 잠시 바꾼다. 되돌리는 함수를 돌려준다. */
+export function setYoloAllowsDataHomeForTest(v: boolean): () => void {
+  const prev = yoloAllowsDataHome;
+  yoloAllowsDataHome = v;
+  return () => { yoloAllowsDataHome = prev; };
 }
 
 /** "이 세션에서 계속 허용"으로 기억할 열쇠. 외부·파괴적 동작과 보호 경로는 똑같은 호출에만 적용된다. */
 export const allowKey = (tool: string, kind: ActionKind, exact: string, guarded = false): string => (guarded || kind === 'external' || kind === 'destructive' ? `exact:${exact}` : kind === 'network' ? 'kind:network' : `kind:${tool}:${kind}`);
 
 export function decide(i: DecideInput): Decision {
-  if (i.touchesHome) return { action: 'deny', reason: '하네스의 데이터 폴더는 에이전트가 읽거나 쓸 수 없습니다.' };
+  // 데이터 홈: 개발 중에는 yolo가 실제로 적용될 때만 풀린다(YOLO_ALLOWS_DATA_HOME). 풀리면 아래 yolo 갈래가 다른 동작처럼 판정한다.
+  if (i.touchesHome && !(yoloAllowsDataHome && i.yolo && !i.unattended)) return { action: 'deny', reason: '하네스의 데이터 폴더는 에이전트가 읽거나 쓸 수 없습니다.' };
   if (i.blocked?.startsWith('iris connect')) return { action: 'deny', reason: `연결 계정의 추가 · 로그인 · 로그아웃은 사용자가 화면이나 터미널에서 직접 합니다(${i.blocked} — 에이전트에게는 승인 방식과 상관없이 막혀 있습니다). 보기(iris connect list · show)와 접속 시험(iris connect test)은 됩니다.` };
   if (i.blocked) return { action: 'deny', reason: `키체인의 비밀값을 읽는 명령(${i.blocked})은 에이전트에게 막혀 있습니다(승인 방식과 상관없이). 연결 계정의 비밀값은 Iris만 다룹니다.` };
   const ask = (reason: string): Decision => (i.unattended ? { action: 'deny', reason: `${reason} — 지켜보는 사용자가 없는 실행이라 승인을 받을 수 없어 막았습니다.` } : { action: 'ask', reason });
