@@ -4,6 +4,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { world } from './helpers.ts';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { INBOX_OWNERS, REVIEW_DECISION_KIND } from '../src/core/inbox-owner.ts';
 import { REVIEW_DECISION_TITLE, addInbox, askUser, cancelTask, createTask, getTask, resolveInbox, retryTask } from '../src/core/tasks.ts';
 import { updateSettings } from '../src/core/settings.ts';
@@ -142,4 +144,33 @@ test('감독 자동 적용: 사용자 몫이면 적용하지 않고 의견만 �
     resolveInbox(w.db, u.inboxId, 'another_round', advice.note, 'user:web');
     assert.equal(w.db.get('SELECT status FROM inbox WHERE id = ?', u.inboxId)!.status, 'resolved');
   } finally { w.cleanup(); }
+});
+
+test('CLI iris mailbox trust: 에이전트 CLI 안에서는 에이전트 이름표로 불려 사용자 몫(mail_tampered)을 닫지 못하고, --as user · 설정으로 에이전트 몫이면 된다', () => {
+  const w = world();
+  try {
+    const bin = join(import.meta.dirname, '..', 'bin', 'iris.mjs');
+    const run = (args: string[], env: Record<string, string | undefined>) => {
+      const e: Record<string, string | undefined> = { ...process.env, NO_COLOR: '1', IRIS_TEST: '1', IRIS_ACTOR: undefined, ...env };
+      for (const k of Object.keys(e)) if (e[k] === undefined) delete e[k];
+      return spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', bin, ...args, '--home', w.db.home], { encoding: 'utf8', env: e as NodeJS.ProcessEnv });
+    };
+    const ask = () => addInbox(w.db, { kind: 'mail_tampered', title: '우편함 저장소에서 편지가 아닌 파일이 바뀌었습니다', dedupe_key: 'mail_tampered', options: [{ id: 'trust', label: '확인', effect: '' }] }, 'test')!;
+    const id = ask();
+    let r = run(['mailbox', 'trust'], { IRIS_ACTOR: 'agent' });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr + r.stdout, /--on-behalf/);
+    assert.equal(w.db.get('SELECT status FROM inbox WHERE id = ?', id)!.status, 'pending');
+    r = run(['mailbox', 'trust', '--as', 'user'], { IRIS_ACTOR: 'agent' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual({ ...w.db.get('SELECT status, resolved_by FROM inbox WHERE id = ?', id)! }, { status: 'resolved', resolved_by: 'user:cli' });
+    // 사용자가 에이전트 몫으로 바꾸면 에이전트 이름표로 된다(이름표가 그대로 남는다)
+    updateSettings(w.db, { inbox_owner: { mail_tampered: 'agent' } }, 'user:cli');
+    const id2 = ask();
+    r = run(['mailbox', 'trust'], { IRIS_ACTOR: 'agent' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual({ ...w.db.get('SELECT status, resolved_by FROM inbox WHERE id = ?', id2)! }, { status: 'resolved', resolved_by: 'ext-agent:cli' });
+  } finally {
+    w.cleanup();
+  }
 });

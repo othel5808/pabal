@@ -407,6 +407,8 @@ iris mailbox send --subject "제목" --body "글" [--reply-to to-claude/<편지>
 iris mailbox forward to-claude/<편지> <대화 id 또는 제목> | ack to-claude/<편지> | trust | off
 ```
 
+`forward` · `ack` · `trust`는 그 편지(바뀐 파일)의 확인 요청을 함께 닫는다. 처리자는 `iris task say`와 같은 규칙(`--as user|agent` · `IRIS_ACTOR` · 에이전트 CLI 안이면 에이전트)으로 정하고, 그 요청이 사용자 몫(기본: `mail_letter` · `mail_tampered`)이면 에이전트 이름표로는 오류 `user_owned`로 거절한다 — 사용자에게 묻고 `iris inbox resolve <id> <선택> --on-behalf "<사용자 말>"`로 처리하거나 사용자가 직접(웹 · `--as user`) 한다. 확인 요청이 없는 편지는 지금처럼 된다.
+
 | 폴더 | 뜻 |
 |---|---|
 | `to-claude/` | 비서 → Iris. 고치지 않는다. 처리한 뒤 `archive/`로 옮기기만 한다 |

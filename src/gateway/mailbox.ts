@@ -21,6 +21,7 @@ import { emit } from '../core/events.ts';
 import { getSettings, updateSettings } from '../core/settings.ts';
 import { enqueueTurn } from '../core/sessions.ts';
 import { addInbox, type InboxOption } from '../core/tasks.ts';
+import { assertMayResolve } from '../core/inbox-owner.ts';
 import { askBody } from '../engine/ask-body.ts';
 import { lastAnswer, originOf, runningOrigin } from '../core/handoff.ts';
 
@@ -512,6 +513,14 @@ function needRepo(db: Db): string {
   return repo;
 }
 
+/**
+ * 우편함 명령(trust · ack · forward)이 함께 닫는 대기 요청을 이 처리자가 닫아도 되는지 — 일을 하기 전에 본다.
+ * 사용자 몫(inbox-owner.ts)이면 사용자만(에이전트 이름표로는 거절, 확인함에서 --on-behalf로 처리하도록 안내).
+ */
+function assertMayClosePending(db: Db, dedupeKey: string, actor: string): void {
+  for (const item of db.all("SELECT * FROM inbox WHERE dedupe_key = ? AND status = 'pending'", dedupeKey)) assertMayResolve(db, item, actor);
+}
+
 function closeInbox(db: Db, file: string, resolution: string, actor: string): void {
   db.run("UPDATE inbox SET status = 'resolved', resolution = ?, resolved_by = ?, resolved_at = ? WHERE dedupe_key = ? AND status = 'pending'", resolution, actor, now(), `mail:${file}`);
 }
@@ -524,6 +533,7 @@ export function setupMailbox(db: Db, path: string, opts: { auto?: boolean; roste
 }
 
 export function trustMailbox(db: Db, actor: string): void {
+  assertMayClosePending(db, 'mail_tampered', actor);
   writeState(db, { tampered: [] });
   db.run("UPDATE inbox SET status = 'resolved', resolution = 'trust', resolved_by = ?, resolved_at = ? WHERE dedupe_key = 'mail_tampered' AND status = 'pending'", actor, now());
   emit(db, { type: 'mail.trusted', actor, message: '우편함 저장소의 바뀐 파일을 확인함 — 편지 처리를 다시 시작', data: {} });
@@ -550,6 +560,7 @@ export async function ackLetter(db: Db, path: string, actor: string): Promise<Ro
   if (!l || l.box !== 'to-claude') throw new IrisError('bad_letter', '받은 편지함(to-claude/)의 편지만 보관할 수 있습니다.');
   const rec = db.get('SELECT status FROM mail_letters WHERE file = ?', l.file);
   if (rec?.status === 'forwarded') throw new IrisError('busy_letter', '이 편지는 대화에서 처리 중입니다. 끝난 뒤에 보관됩니다.', 409);
+  assertMayClosePending(db, `mail:${l.file}`, actor);
   upsertLetter(db, l, { status: 'done' });
   closeInbox(db, l.file, 'archive', actor);
   await locked(() => flush(db, repo));
@@ -565,6 +576,7 @@ export function forwardLetter(db: Db, path: string, session: string, actor: stri
   if (rec?.status === 'forwarded') throw new IrisError('busy_letter', '이 편지는 이미 대화에서 처리 중입니다.', 409);
   const s = chatSession(db, session);
   if (!s) throw new IrisError('not_found', `그런 대화를 찾지 못했습니다(id나 정확한 제목): ${session}`, 404);
+  assertMayClosePending(db, `mail:${l.file}`, actor);
   const turn = forward(db, l, s, true);
   closeInbox(db, l.file, 'forward', actor);
   return { turn_id: turn.id, session_id: s.id, title: s.title };

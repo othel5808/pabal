@@ -366,7 +366,7 @@ ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
     사람이 그 안에서 직접 칠 때는 --as user. 그 밖(에이전트 CLI 밖)에서 주지 않으면 사용자로 남는다. 신원 확인이 아니라 붙이는 이름표다.
   --on-behalf "<사용자 말 원문>": 사용자가 말로 정한 것을 에이전트가 대신 처리할 때(inbox resolve에서만). 처리자는 에이전트, 원문이 함께 남는다(2000자까지).
   사용자 몫(내가 정할 것 — 기본 표는 src/core/inbox-owner.ts, 바꾸려면 iris settings --inbox-owner)인 요청은 사용자(--as user · 웹 · Discord)나 --on-behalf로만 처리된다.
-    에이전트 이름표로 그냥 처리하면 거절(오류 user_owned)되고, 그런 요청이 걸린 작업의 task retry · task cancel도 거절된다 — 사용자에게 묻고 inbox resolve --on-behalf로 먼저 처리한다.
+    에이전트 이름표로 그냥 처리하면 거절(오류 user_owned)되고, 그런 요청이 걸린 작업의 task retry · task cancel, 그 요청을 함께 닫는 mailbox trust · ack · forward도 거절된다 — 사용자에게 묻고 inbox resolve --on-behalf로 먼저 처리한다.
 
 ${bold('그 밖')}
   iris lesson list [--all] | show <id> | approve <id> | retire <id> | restore <id> | rm <id>
@@ -1405,7 +1405,11 @@ export async function main(argv: string[]): Promise<void> {
       else if (cmd === 'skill' || cmd === 'skills') await skillCmd(db, cli(a));
       else if (cmd === 'usage') usageCmd(db, cli(a));
       else if (cmd === 'discord') discordCmd(db, cli(a));
-      else if (cmd === 'mailbox') await mailboxCmd(db, cli(a));
+      else if (cmd === 'mailbox') {
+        // 확인함 요청을 함께 닫는 명령(trust · ack · forward)은 처리자를 noteActor로 — 에이전트 CLI 안에서는 에이전트 이름표가 붙어 사용자 몫을 닫지 못한다.
+        const closes = ['trust', 'ack', 'forward'].includes(String(a._[1] ?? ''));
+        await mailboxCmd(db, closes ? { ...cli(a), actor: noteActor(a) } : cli(a));
+      }
       else if (cmd === 'mail' || cmd === 'email') await mailCmd(db, cli(a));
       else if (cmd === 'mcp-approve') {
         // 내부용: Claude Code가 띄우는 승인 도구 서버. 사람이 직접 실행하는 명령이 아니다.

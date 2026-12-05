@@ -571,6 +571,10 @@ test('우편함: 편지 폴더 밖의 파일이 원격에서 바뀌면 자동 �
     gitIn(m.pickle, 'push', '-q');
     await mailboxTick(m.db);
     assert.deepEqual(mailboxView(m.db).tampered, ['README.md']);
+    // 사용자 몫(mail_tampered)은 에이전트 이름표가 우편함 명령으로 대신 닫지 못한다(inbox-owner.ts)
+    for (const who of ['ext-agent:cli', 'supervisor:sup', 'agent:x']) assert.throws(() => trustMailbox(m.db, who), (e: any) => e.code === 'user_owned' && /--on-behalf/.test(e.message));
+    assert.deepEqual(mailboxView(m.db).tampered, ['README.md'], '거절되면 멈춘 상태도 그대로');
+    assert.equal(listInbox(m.db, { status: 'pending' }).filter((i) => i.kind === 'mail_tampered').length, 1);
     trustMailbox(m.db, 'user:test');
     assert.deepEqual(mailboxView(m.db).tampered, []);
     assert.equal(listInbox(m.db, { status: 'pending' }).filter((i) => i.kind === 'mail_tampered').length, 0);
@@ -596,6 +600,12 @@ test('우편함: 같은 대화로 가는 편지가 한도를 넘거나 받는 �
 
     // 사용자가 직접 넘기는 것은 한도와 관계없이 들어간다
     const overFile = over.payload.file as string;
+    // 사용자 몫(mail_letter)은 에이전트 이름표가 넘기기 · 보관으로 대신 닫지 못한다
+    const turnsBefore = m.db.get<{ n: number }>('SELECT count(*) AS n FROM turns')!.n;
+    assert.throws(() => forwardLetter(m.db, `to-claude/${overFile}`, s.id, 'ext-agent:cli'), (e: any) => e.code === 'user_owned');
+    await assert.rejects(() => ackLetter(m.db, `to-claude/${lost}`, 'ext-agent:cli'), (e: any) => e.code === 'user_owned');
+    assert.equal(m.db.get<{ n: number }>('SELECT count(*) AS n FROM turns')!.n, turnsBefore, '거절되면 넘기지 않는다');
+    assert.equal(listInbox(m.db, { status: 'pending' }).length, 2);
     const r = forwardLetter(m.db, `to-claude/${overFile}`, s.id, 'user:test');
     assert.equal(r.session_id, s.id);
     assert.equal(listInbox(m.db, { status: 'pending' }).length, 1, '넘긴 편지의 확인 요청은 닫힌다');
