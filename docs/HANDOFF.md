@@ -359,10 +359,10 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 | `chatSettings.ts` · `chatDraft.ts` · `settingLine.ts` | 대화 설정 줄 · 입력칸 `/명령` · 계정 한 줄 · agy 한도 새로고침 결과 글, 창 없이 새 대화 시작(초안), 기록 속 "설정 바뀜" 한 줄 |
 | `transcriptGroups.ts` · `transcriptView.ts` | 대화 기록의 잇단 도구 호출 · 추론을 한 묶음으로 접기, 보기 방식 셋(기본 / 추론 보기 / 자세히)과 브라우저 저장 |
 | `copy.tsx` · `sessionList.ts` · `sessionMenu.tsx` · `addAccount.ts` · `connPerms.ts` | 복사 · 내보내기 부품, 대화 목록 정리 · 줄 메뉴(이름 바꾸기 · 삭제), 계정 추가 창의 흐름, 연결 계정 쓰기 권한 규칙 |
-
-이 표의 `.ts` 모듈은 화면 없이 Node 시험이 직접 부른다(각 파일 머리 주석).
 | `index.html` | HTML 껍데기 |
 | `pages/*.tsx` | 화면 하나씩(7절 표) |
+
+이 표의 `.ts` 모듈은 화면 없이 Node 시험이 직접 부른다(각 파일 머리 주석).
 
 ### `test/` — 무엇을 지키는가
 
