@@ -14,7 +14,7 @@ import {
   getTask, transition, REVIEW_DECISION_TITLE, setTaskFields, startRun, finishRun, noteRunProgress, addEvidence, openBlockingFindings, askUser, addInbox, recentAdvisories, inflateInbox,
   type Stage, type TaskStatus, type InboxOption,
 } from '../core/tasks.ts';
-import { needsSupervision, saveAdvice, applySupervisorAdvice, parseAdvice, checkStaleInbox, staleLine } from '../core/supervise.ts';
+import { needsSupervision, saveAdvice, applySupervisorAdvice, parseAdvice, checkStaleInbox, staleLine, yoloSuperviseBrief } from '../core/supervise.ts';
 import { notifiesNow, ownerCountLine, type InboxOwner } from '../core/inbox-owner.ts';
 import { fireDueSchedules } from '../core/schedules.ts';
 import { longRunNote, recordRateLimits } from '../core/usage.ts';
@@ -1303,7 +1303,9 @@ export class Engine {
     const t = getTask(this.db, item.task_id);
     const project = getProject(this.db, t.project_id)!;
     const profile = project.supervisor_profile_id ? this.profile(project.supervisor_profile_id) : null;
-    const base: Row = { at: now(), profile_id: profile?.id ?? null, profile: profile?.name ?? null, runner: profile?.runner ?? null, model: profile?.model ?? null };
+    // yolo로 감독하는 요청(켠 뒤 생긴 사용자 몫)이면 지시문에 yolo 안내를 싣고, 실었다는 것을 의견에 남긴다(yolo_brief — 이것이 있어야 yolo로 적용한다).
+    const yoloBrief = yoloSuperviseBrief(this.db, item);
+    const base: Row = { at: now(), profile_id: profile?.id ?? null, profile: profile?.name ?? null, runner: profile?.runner ?? null, model: profile?.model ?? null, ...(yoloBrief ? { yolo_brief: true } : {}) };
     const finish = (a: Row) => {
       saveAdvice(this.db, inboxId, { ...base, ...a });
       applySupervisorAdvice(this.db, inboxId);
@@ -1311,7 +1313,7 @@ export class Engine {
     if (!profile) return finish({ status: 'failed', why: '감독 프로필을 찾을 수 없음' });
     if (profile.id === t.profile_id) return finish({ status: 'skipped', why: '감독 프로필이 이 작업의 작업자와 같아 의견을 내지 않음' });
     try {
-      const out = await this.runSupervisor(t, project, profile, item, signal);
+      const out = await this.runSupervisor(t, project, profile, item, signal, yoloBrief);
       if (out) finish(out);
     } catch (e) {
       finish({ status: 'failed', why: `감독 실행 오류: ${(e as Error).message.slice(0, 300)}` });
@@ -1319,7 +1321,7 @@ export class Engine {
   }
 
   /** 감독 지시문의 자료: 회차별 막는 결함 · 지금까지의 메모(처리된 요청 · 추가 지시) · 검증 기록 · 기준 문서의 운영하는 쪽과 검토자 묶음. */
-  private supervisePrompt(t: Row, project: Row, profile: Row, item: Row): string {
+  private supervisePrompt(t: Row, project: Row, profile: Row, item: Row, yoloBrief: string | null = null): string {
     const findings = this.db.all("SELECT * FROM findings WHERE task_id = ? AND severity = 'blocking' ORDER BY round, created_at", t.id);
     const notes: string[] = [];
     for (const r of this.db.all("SELECT * FROM inbox WHERE task_id = ? AND status = 'resolved' ORDER BY resolved_at", t.id)) {
@@ -1337,6 +1339,7 @@ export class Engine {
         if (sec.text) rules.push(sec.text);
       }
     }
+    if (yoloBrief) rules.push(yoloBrief);
     return buildSupervisePrompt({ task: t, project, supervisor: profile, item, findings, notes, evidence, rules });
   }
 
@@ -1345,7 +1348,7 @@ export class Engine {
    * 계정을 쓸 수 없으면 작업을 대기로 보내지 않고 의견 없이(limited) 돌아온다. 엔진이 꺼지며 끊기면 null.
    * 작업 폴더가 깨끗하면 그 폴더에서 돌리고, 끝난 뒤 바뀐 것이 있으면 되돌린다. 깨끗하지 않으면(되돌릴 기준이 없으면) 빈 폴더에서 돌린다.
    */
-  private async runSupervisor(t: Row, project: Row, profile: Row, item: Row, signal: AbortSignal): Promise<Row | null> {
+  private async runSupervisor(t: Row, project: Row, profile: Row, item: Row, signal: AbortSignal, yoloBrief: string | null = null): Promise<Row | null> {
     const model = profile.model ?? null;
     const route = this.route(profile, model);
     if ('wait' in route) return { status: 'limited', why: `감독 계정을 지금 쓸 수 없어 의견 없이 남김 — ${waitText(route.wait)}` };
@@ -1366,7 +1369,7 @@ export class Engine {
     const logDir = join(this.home, 'logs', t.id);
     mkdirSync(logDir, { recursive: true });
     const logPath = join(logDir, `supervise-${seq}.log`);
-    const prompt = this.supervisePrompt(t, project, profile, item);
+    const prompt = this.supervisePrompt(t, project, profile, item, yoloBrief);
     const runId = startRun(this.db, { task_id: t.id, stage: 'supervise', attempt: seq, profile_id: profile.id, account_requested: route.requested?.id ?? null, account_used: account?.id ?? null, model, log_path: logPath });
     const hide: string[] = (project.hide_paths as string[] | undefined) ?? [];
     let sandbox: string | undefined;

@@ -84,13 +84,35 @@ export function needsSupervision(db: Db, limit = 20, at: number = Date.now()): R
   const base = `SELECT i.* FROM inbox i JOIN tasks t ON t.id = i.task_id JOIN projects p ON p.id = t.project_id
      WHERE i.status = 'pending' AND i.advice IS NULL AND p.supervisor_profile_id IS NOT NULL`;
   const marks = SUPERVISED_KINDS.map(() => '?').join(',');
-  const rows = db.all(`${base} AND i.kind IN (${marks}) ORDER BY i.created_at LIMIT ?`, ...SUPERVISED_KINDS, limit);
   const y = yoloState(db, at);
-  if (!y.on || !y.since) return rows;
+  if (!y.on || !y.since) return db.all(`${base} AND i.kind IN (${marks}) ORDER BY i.created_at LIMIT ?`, ...SUPERVISED_KINDS, limit);
+  // yolo가 켜져 있으면: 감독하는 종류라도 켜기 전부터 대기 중인 사용자 몫(yolo가 풀어 주는 것)은 새로 감독하지 않는다(새로 생긴 요청부터).
+  // 에이전트 몫 · 켠 뒤 생긴 것은 지금처럼. (yolo가 꺼져 있을 때는 지금처럼 사용자 몫에도 의견만 붙인다.)
+  const sinceMs = Date.parse(y.since);
+  const rows = db.all(`${base} AND i.kind IN (${marks}) ORDER BY i.created_at`, ...SUPERVISED_KINDS)
+    .filter((r) => !(Number(r.created_at) < sinceMs && yoloUnlocks(db, r, at)))
+    .slice(0, limit);
   const extra = db.all(`${base} AND i.kind NOT IN (${marks}) AND i.created_at >= ? ORDER BY i.created_at`, ...SUPERVISED_KINDS, Date.parse(y.since))
     .filter((r) => yoloSupervises(db, r, at));
   if (!extra.length) return rows;
   return [...rows, ...extra].sort((a, b) => a.created_at - b.created_at).slice(0, limit);
+}
+
+/**
+ * yolo로 감독하는 요청의 감독 지시문에 덧붙이는 안내(엔진이 rules 자리에 싣는다 — buildSupervisePrompt의 형식 · JSON 필드는 그대로).
+ * 감독 지시문의 note 설명은 "정할 일이면 사람이 정해야 할 것을 적는다"인데, yolo로 적용되면 note가 그대로 결정 · 메모로 기록된다
+ * (예: 예정 작업의 "결정 필요"에 answer → note가 결정 내용). 그래서 이 요청에서는 note에 감독이 정한 결정 자체를 쓰게 한다.
+ */
+export const YOLO_SUPERVISE_RULE = [
+  '## yolo 모드 — 이 요청은 네 의견대로 사용자 승인 없이 처리될 수 있다',
+  '- 이 요청은 사용자가 정할 몫이지만 사용자가 yolo 모드를 켜 두었다. 네 의견이 조건을 지나면 사용자에게 묻지 않고 권하는 선택지가 그대로 적용된다.',
+  '- 그래서 이 요청에서는 note에 사람이 정해야 할 것을 묻지 말고, 네가 정한 결정 내용 자체를 적는다(예: "결정 필요"에 답하는 선택지를 권하면 note가 그 답으로 기록된다). 적용되면 note가 결정 · 작업자 메모로 그대로 남는다.',
+  '- 자료만으로 정할 수 없으면 class를 unclear로 한다 — 그러면 사용자에게 남는다. always_block 기준은 그대로다.',
+].join('\n');
+
+/** 이 요청의 감독 지시문에 yolo 안내를 실을지(yoloSupervises가 참이면 YOLO_SUPERVISE_RULE). 엔진은 실은 사실을 의견의 yolo_brief로 남긴다. */
+export function yoloSuperviseBrief(db: Db, item: Row, at: number = Date.now()): string | null {
+  return yoloSupervises(db, item, at) ? YOLO_SUPERVISE_RULE : null;
 }
 
 /** yolo를 켜도 감독이 처리하지 못하는 프로젝트의 까닭: 감독 프로필 없음 · 횟수 상한 0. (supervisor_auto=off는 까닭이 아니다 — yolo로 풀린 요청에는 off여도 적용한다.) */
@@ -142,6 +164,8 @@ export function autoDecision(db: Db, item: Row, advice: Row, project: Row, at: n
     const why: Record<string, string> = { unparsable: '감독 출력을 읽지 못함', limited: '감독 계정을 쓸 수 없어 의견이 없음', failed: '감독 실행이 실패함', skipped: '감독이 의견을 내지 않음' };
     return no(`${why[advice.status] ?? '의견이 없음'} — 사용자에게 남김`);
   }
+  // yolo로 적용하는 것은 yolo 안내(YOLO_SUPERVISE_RULE)를 받고 낸 의견뿐이다 — 안내 없이 낸 note는 "사람이 정해야 할 것"을 묻는 글일 수 있어 결정으로 기록하면 안 된다.
+  if (yolo && advice.yolo_brief !== true) return no('감독 의견이 yolo 안내 없이 나와 메모가 결정 내용이 아닐 수 있음 — 사용자에게 남김');
   if (advice.class === 'decide' && !yolo) return no('가름이 정할 일(decide) — 사람이 정한다');
   if (advice.class !== 'fix' && advice.class !== 'decide') return no('가름이 모르겠음(unclear) — 사용자에게 남김');
   if (!advice.recommend) return no('권하는 선택지가 이 요청의 선택지에 없음 — 사용자에게 남김');

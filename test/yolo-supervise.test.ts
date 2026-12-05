@@ -4,11 +4,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
-import { world, makeRepo, type World } from './helpers.ts';
+import { readFileSync } from 'node:fs';
+import { world, makeRepo, fake, type World } from './helpers.ts';
 import type { Row } from '../src/core/db.ts';
 import { addProfile, addProject, updateProject } from '../src/core/config.ts';
 import { REVIEW_DECISION_TITLE, addInbox, askUser, createTask, getTask, listInbox } from '../src/core/tasks.ts';
-import { applySupervisorAdvice, needsSupervision, saveAdvice, yoloSupervisorGaps } from '../src/core/supervise.ts';
+import { YOLO_SUPERVISE_RULE, applySupervisorAdvice, needsSupervision, saveAdvice, yoloSupervisorGaps } from '../src/core/supervise.ts';
 import { setYolo } from '../src/core/yolo.ts';
 import { YOLO_EXEMPT } from '../src/core/inbox-owner.ts';
 import { agentNoteDecisions, userDecisions } from '../src/core/decisions.ts';
@@ -40,7 +41,8 @@ function planned(w: World): { task: Row; id: string } {
 
 /** 감독 의견을 붙이고 자동 적용을 부른다(엔진이 하는 순서). */
 function advise(w: World, id: string, recommend: string, at: number, extra: Row = {}): Row {
-  saveAdvice(w.db, id, { status: 'ok', class: 'decide', recommend, note: 'B로 한다. 다른 곳은 건드리지 않는다.', why: '자료로 정할 수 있다.', user_summary: '요약', always_block: false, profile: 'overseer', ...extra });
+  // yolo_brief: 엔진이 yolo 안내(YOLO_SUPERVISE_RULE)를 실어 감독을 돌렸다는 표시 — 엔진이 붙이는 것처럼 붙인다.
+  saveAdvice(w.db, id, { status: 'ok', class: 'decide', recommend, note: 'B로 한다. 다른 곳은 건드리지 않는다.', why: '자료로 정할 수 있다.', user_summary: '요약', always_block: false, profile: 'overseer', yolo_brief: true, ...extra });
   return applySupervisorAdvice(w.db, id, at)!;
 }
 
@@ -235,4 +237,69 @@ test('yoloSupervisorGaps: 감독이 없는 프로젝트 · supervisor_max=0 프�
     w.cleanup();
     for (const r of repos) rmSync(r, { recursive: true, force: true });
   }
+});
+
+test('needsSupervision: yolo 켜짐 — 켜기 전부터 대기 중인 사용자 몫 정할 일(review_limit)은 감독하는 종류여도 새로 감독하지 않고, 에이전트 몫은 지금처럼 감독한다', () => {
+  const w = supWorld({ auto: 'off' });
+  try {
+    const userOwned = ask(w, 'review_limit', { title: REVIEW_DECISION_TITLE });
+    const agentOwned = ask(w, 'review_limit');
+    for (const x of [userOwned, agentOwned]) w.db.run('UPDATE inbox SET created_at = ? WHERE id = ?', Date.now() - 10 * MIN, x.id);
+    // yolo 꺼짐: 지금처럼 둘 다 감독한다(사용자 몫은 의견만).
+    let ids = needsSupervision(w.db, 20, Date.now()).map((i) => i.id);
+    assert.ok(ids.includes(userOwned.id) && ids.includes(agentOwned.id), 'yolo 꺼짐: 지금처럼');
+    yoloOn(w, { at: Date.now() - 5 * MIN });
+    ids = needsSupervision(w.db, 20, Date.now()).map((i) => i.id);
+    assert.ok(!ids.includes(userOwned.id), '켜기 전부터 대기 중인 사용자 몫은 새로 감독하지 않는다');
+    assert.ok(ids.includes(agentOwned.id), '에이전트 몫은 지금처럼');
+    // 켠 뒤 생긴 사용자 몫 정할 일은 감독한다.
+    const fresh = ask(w, 'review_limit', { title: REVIEW_DECISION_TITLE });
+    assert.ok(needsSupervision(w.db, 20, Date.now() + 10).some((i) => i.id === fresh.id));
+  } finally { w.cleanup(); }
+});
+
+test('yolo 안내 없이 나온 의견(yolo_brief 없음)은 yolo로 적용하지 않는다 — 메모가 사람에게 묻는 글일 수 있다', () => {
+  const w = supWorld({ auto: 'off', max: 5 });
+  try {
+    yoloOn(w);
+    const { task, id } = planned(w);
+    const r = advise(w, id, 'answer', Date.now(), { yolo_brief: undefined, note: '사람이 정해야 할 것: A로 할지 B로 할지.' });
+    assert.equal(r.status, 'pending');
+    assert.equal(r.advice.auto.applied, false);
+    assert.match(r.advice.auto.reason, /yolo 안내/);
+    assert.equal(getTask(w.db, task.id).status, 'planned');
+  } finally { w.cleanup(); }
+});
+
+test('엔진: yolo 켜짐 — 예정 작업의 "결정 필요"에 감독이 yolo 안내를 받고 돌아, 감독이 정한 결정 내용이 답(answer)으로 기록된다', async () => {
+  const w = supWorld({ auto: 'off', max: 2 });
+  try {
+    yoloOn(w);
+    const body = `B로 할지 정해 둔다.\n\n${fake({ supervise: [{ advice: { class: 'decide', recommend: 'answer', note: 'B로 한다 — 기존 API와 맞다.', why: '자료로 정할 수 있다.', user_summary: '요약' } }] })}`;
+    const { task } = createTask(w.db, { project: 'demo', title: 'plan-yolo', planned: true, needs_decision: 'A와 B 가운데 무엇으로 할까?' }, 'user:cli');
+    // 예정 작업은 본문을 받지 않는다 — 가짜 감독 대본만 시험용으로 본문 자리에 넣는다.
+    w.db.run('UPDATE tasks SET body = ? WHERE id = ?', body, task.id);
+    await w.engine.drain();
+    const run = w.db.get("SELECT * FROM runs WHERE task_id = ? AND stage = 'supervise'", task.id)!;
+    const prompt = readFileSync(`${run.log_path}.prompt.txt`, 'utf8');
+    assert.ok(prompt.includes(YOLO_SUPERVISE_RULE), '감독 지시문에 yolo 안내가 실린다');
+    assert.ok(prompt.lastIndexOf(YOLO_SUPERVISE_RULE) < prompt.lastIndexOf('## 출력'), '출력 형식 절은 그대로 맨 뒤');
+    const i = listInbox(w.db, { status: 'all', limit: 5000 }).find((x) => x.task_id === task.id && x.kind === 'plan_decision')!;
+    assert.equal(i.advice.yolo_brief, true);
+    assert.equal(i.status, 'resolved', i.advice?.auto?.reason);
+    assert.equal(i.resolution, 'answer');
+    assert.equal(i.resolved_note, 'B로 한다 — 기존 API와 맞다.', '감독이 정한 결정 내용이 답으로');
+    assert.equal(i.resolved_yolo, true);
+    assert.equal(getTask(w.db, task.id).status, 'planned', '작업은 예정 상태로 남는다');
+    assert.equal(userDecisions(w.db, task.id).length, 0);
+  } finally { w.cleanup(); }
+});
+
+test('엔진: yolo 꺼짐 — 감독하는 종류가 아닌 사용자 몫(예정 작업의 "결정 필요")은 감독하지 않고 yolo 안내도 싣지 않는다', async () => {
+  const w = supWorld({ auto: 'off' });
+  try {
+    const { task } = createTask(w.db, { project: 'demo', title: 'plan-off', planned: true, needs_decision: '무엇으로 할까?' }, 'user:cli');
+    await w.engine.drain();
+    assert.equal(w.db.get("SELECT count(*) AS n FROM runs WHERE task_id = ? AND stage = 'supervise'", task.id)!.n, 0);
+  } finally { w.cleanup(); }
 });
