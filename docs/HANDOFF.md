@@ -1,6 +1,6 @@
 # Iris 인수인계 문서
 
-> 기준 커밋 `913153e` (커밋 시각 2026-12-05 22:35:57 +0900, 브랜치 `iris/<작업 ID>` ← 기준 `planner-next`) · 쓴 날 2026-12-05 · 14절은 2026-12-03에 더함 · 이번 판(`11dd424..913153e`의 커밋 125개 반영)에서 머리 줄 · 처음 보는 낱말 · 1 · 4 · 5.1절을 이 기준으로 고침. **5.2 · 5.3 · 6절은 2단계, 3 · 7 ~ 14절은 3단계가 이 기준으로 고친다 — 그때까지 그 절들은 아래 이전 판 기준 그대로다.** 이전 판 머리 줄: 기준 `11dd424`(2026-12-04 17:36)에서 머리 줄 · 1 · 2 · 4 · 5.1 · 8절, `57f6dfa` 기준으로 9 ~ 11 · 13 · 14절을 고침. 그 판에서 고치지 않은 절(3 · 5.2 ~ 5.5 · 6 · 7 · 12절)은 더 이전 판(기준 `afcc3f3`) 그대로다. 15절(Hermes 비교)과 11절 "정식 버전 전에 되돌릴 것"은 `11dd424` 뒤의 작업(t_mtvjbdhp · t_dkjz413r)이 이미 더했다
+> 기준 커밋 `913153e` (커밋 시각 2026-12-05 22:35:57 +0900, 브랜치 `iris/<작업 ID>` ← 기준 `planner-next`) · 쓴 날 2026-12-05 · 14절은 2026-12-03에 더함 · 이번 판(`11dd424..913153e`의 커밋 125개 반영)에서 머리 줄 · 처음 보는 낱말 · 1 · 4 · 5.1절(1단계), 5.2 · 5.3 · 6절(2단계)을 이 기준으로 고침. **3 · 7 ~ 14절은 3단계가 이 기준으로 고친다 — 그때까지 그 절들은 아래 이전 판 기준 그대로다.** 이전 판 머리 줄: 기준 `11dd424`(2026-12-04 17:36)에서 머리 줄 · 1 · 2 · 4 · 5.1 · 8절, `57f6dfa` 기준으로 9 ~ 11 · 13 · 14절을 고침. 그 판에서 고치지 않은 절(3 · 5.2 ~ 5.5 · 6 · 7 · 12절)은 더 이전 판(기준 `afcc3f3`) 그대로다. 15절(Hermes 비교)과 11절 "정식 버전 전에 되돌릴 것"은 `11dd424` 뒤의 작업(t_mtvjbdhp · t_dkjz413r)이 이미 더했다
 > 코드에서 확인한 것만 적음 · 운영 사실은 에이전트가 알려 준 것(그 부분은 "에이전트가 알려 줌"으로 표시).
 > 에이전트: 사용자를 대신해 CLI로 Iris를 부리는 AI 세션. 예전 글의 '운영자'다. 큐의 작업자 · 검토자, Iris 안의 대화 에이전트와는 다르다.
 
@@ -539,7 +539,7 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 
 대화는 "세션(대화 하나) → 턴(사용자 요청 한 번, 큐 항목) → 메시지"로 저장된다. 대화 창을 닫아도 턴은 DB에 남아 이어진다(`src/agent/runner.ts` 머리 주석).
 
-1. **세션 만들기** — `createSession`(`src/core/sessions.ts`). 웹 `POST /api/sessions`, `iris chat`(`src/cli/chat.ts`), Discord(`src/gateway/discord.ts`)가 부른다. 프로필의 실행기가 대화용(`CHAT_RUNNERS` = native · claude · codex · agy)이 아니면 거부한다 — shell · fake는 큐 작업 전용(`src/core/config.ts`). 작업 폴더는 프로젝트 경로, 없으면 `<데이터 홈>/workspace`. 승인 방식 · 모델은 프로필 값이 기본. 세션 종류: `chat` · `task`(native 큐 작업) · `review`(상호 검토, plan · 지켜보지 않음) · `sub`(위임 하위 세션).
+1. **세션 만들기** — `createSession`(`src/core/sessions.ts`). 웹 `POST /api/sessions`, `iris chat`(`src/cli/chat.ts`), Discord(`src/gateway/discord.ts`)가 부른다. 프로필의 실행기가 대화용(`CHAT_RUNNERS` = native · claude · codex · agy)이 아니면 거부한다 — shell · fake는 큐 작업 전용(`src/core/config.ts`). 작업 폴더는 프로젝트 경로, 없으면 `<데이터 홈>/workspace`. 승인 방식 · 모델은 프로필 값이 기본(모델은 만들 때 고를 수 있다 — 아래 "대화마다 모델"). 세션 종류: `chat` · `task`(native 큐 작업) · `review`(상호 검토, plan · 지켜보지 않음) · `sub`(위임 하위 세션).
 2. **턴 넣기** — `enqueueTurn`이 `turns`에 `queued`로 넣는다(제목이 '새 대화'면 입력 앞 60자로). 출처(`origin`)는 다른 대화가 넘긴 일 · 그 보고 · 우편함 편지일 때만 채운다(`src/core/handoff.ts`).
 3. **턴 집기** — `SessionRunner.tick`(`src/agent/runner.ts`). `iris serve`에서는 엔진 틱마다(`engine.ts` `tick` → `sessions.tick()`), `iris chat`에서는 그 프로세스가 따로 만든 실행기가 돈다. 둘이 같이 돌아도 `claimTurn`이 `queued|waiting`일 때만 `running`으로 바꿔 한 번만 돈다. 세션당 동시 1턴, 전체 상한 4. 계정이 없으면 턴 `waiting`, 세션 `waiting_account`.
 4. **한 턴 돌리기** — `SessionRunner.run`: 프로필 실행기가 claude · codex · agy면 `runCliTurn`(`src/agent/cli-turn.ts`), native면 `runTurn`(`src/agent/loop.ts`). 진행 중에 보탠 말은 `takeSteer`가 같은 턴에 합친다.
@@ -579,9 +579,41 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 
 - **첫 메시지 전 프로젝트 · 프로필**: `changeSessionSettings`(`session-settings.ts`)가 모두 검사한 뒤 한꺼번에 바꾼다. 프로젝트를 바꾸면 작업 폴더를 옮기고, 프로필을 바꾸면 모델 · 시스템 글 · CLI 세션을 비운다. 사용자가 승인 방식을 직접 고른 적이 없으면(`state.mode_touched`) 새 프로필의 방식과 견줘 넓히지 않는 쪽으로 맞춘다(`lowerMode`). 턴이 하나라도 있으면(`started` · `profile_started`) · 돌고 있으면(`busy`) 등은 409로 막고 "이어 가기"를 가리킨다(`blockedReason`). 대화용이 아닌 실행기 프로필이면 409 `no_profile`.
 - **이어 가기**: 첫 메시지 뒤에는 `POST /api/sessions/:id/continue`(`continueSession`)가 다른 프로젝트 · 프로필로 새 대화 `이어서: <제목>`을 만들고 앞 대화의 사람 · 에이전트 글만 발췌해(메시지당 4,000자, 모두 24,000자 — `src/core/session-carry.ts`) `<이어 온 대화>` … `</이어 온 대화>`로 감싸 첫 요청에 한 번 싣는다. 승인 방식은 넓히지 않는다. 이벤트 `session.continued`.
-- **`/명령`**: 웹과 `iris chat`이 같은 해석기를 쓴다(`src/core/chat-commands.ts` `parseCommand`, `COMMAND_HELP`): `/project` · `/profile` · `/mode` · `/continue project|profile` · `/help`, `/model`은 "모델은 프로필로 바꿉니다" 안내만. `//abc`는 글자 `/abc`를 보내고, 모르는 명령은 보내지 않는다. `iris chat`에는 `/file`(`/image`) · `/compact` · `/exit`(`/quit`)가 더 있다(`src/cli/chat.ts` `LOCAL_COMMANDS`). 웹 설정 줄은 `web/src/pages/Chat.tsx` `SessionSettingsRow`.
+- **`/명령`**: 웹과 `iris chat`이 같은 해석기를 쓴다(`src/core/chat-commands.ts` `parseCommand`, `COMMAND_HELP`): `/project` · `/profile` · `/mode` · `/model [이름 | -]` · `/yolo [on|off]` · `/continue project|profile` · `/help`. `//abc`는 글자 `/abc`를 보내고, 모르는 명령은 보내지 않는다. `iris chat`에는 `/file`(`/image`) · `/compact` · `/exit`(`/quit`)가 더 있다(`src/cli/chat.ts` `LOCAL_COMMANDS`). 웹 설정 줄은 `web/src/pages/Chat.tsx` `SessionSettingsRow`.
 - **창 없이 시작하기**: 웹 "새 대화"는 `#/chat/new` 초안을 열고(`web/src/chatDraft.ts`, 기본값 `GET /api/sessions/defaults`), 첫 메시지를 보낼 때 `POST /api/sessions`로 대화를 만든다. `iris chat`도 `--resume` 없이는 초안을 들고 있다가 첫 메시지에 만든다(`startDraft`) — 메시지 없이 끝내면 대화가 남지 않는다. `POST /api/sessions`에 프로필을 주지 않으면 `defaultChatProfile`(프로젝트 기본이 대화용이면 그것, 아니면 가장 오래된 대화용 프로필, native 먼저).
-- `POST /api/sessions` · `PATCH /api/sessions/:id` · `POST /api/sessions/:id/continue`는 Host와 맞는 Origin 머리가 있어야 한다(`src/server/server.ts` `originRequired`, 없으면 403 `origin_required`). 에이전트 도구에는 설정을 바꾸는 길이 없다.
+- `POST /api/sessions` · `PATCH /api/sessions/:id` · `POST /api/sessions/:id/continue`는 Host와 맞는 Origin 머리가 있어야 한다(`src/server/server.ts` `originRequired`, 없으면 403 `origin_required`). 에이전트 도구에는 설정을 바꾸는 길이 없다. 403 안내 글은 터미널의 `/mode` · `/model` · `/project` · `/profile` · `/continue`를 가리킨다(커밋 `32a361a`).
+
+**대화마다 모델**(커밋 `f24b12f` · `d760197` · `9bfddba` · `4872cd6`, 지시서 `docs/tasks/c2a-session-model-api.md` · `c3-chat-model-field.md` · `c1-header-null-model.md`)
+
+- 만들 때: `POST /api/sessions`의 `model`(없거나 빈 값이면 프로필의 모델). 첫 메시지 뒤: `PATCH /api/sessions/:id`의 `model`(`null` · 빈 값 = 프로필 기본) → `changeSessionSettings`. 프로젝트 · 프로필과 달리 첫 메시지 뒤에도 바꾼다 — 막는 것은 사용자 대화(`chat`)가 아닐 때(409 `not_chat`)와 요청이 도는 중(409 `busy`)뿐이다(`src/core/session-settings.ts` `modelBlockedReason`). 실행기 세션(`state.cli_session`)은 그대로 두고 다음 요청부터 새 모델로 이어 간다. 바뀌면 설정 기록 한 줄(`kind: 'setting'`, 칸 "모델")과 이벤트 `session.settings`(`src/core/turn-boundary.ts`).
+- 이름 검사: 앞뒤 공백을 떼고 영문 · 숫자로 시작, 영문 · 숫자 · `. _ : / @ [ ] + -`만 128자까지(CLI 인자로 넘어가므로 `-`로 시작 · 공백 든 값을 받지 않음). 실제로 있는 모델인지는 보지 않는다. 어긋나면 400 `bad_value`(`checkModelName`).
+- 출처: `settingsState`의 `model_source` — 대화의 모델이 프로필의 모델과 같으면(둘 다 비어도) `profile`, 아니면 `session`. 따로 저장하지 않고 견줘 낸다.
+- `/model`: 이름 없이 치면 지금 모델 · 출처와 같은 실행기 프로필들의 모델 목록("목록에 없는 이름도 쓸 수 있습니다"), `/model <이름>`은 바꾸기, `/model -`는 프로필 기본(`src/cli/chat.ts` `chatCommand` · `modelInfo`). 대화를 만들기 전(초안)에는 초안에 들고 있다가 만들 때 넘긴다. 초안에서 `/profile`로 다른 프로필을 고르면 고른 모델을 버리고, 지금 프로필을 다시 고르면 그대로 둔다(`draftCommand`).
+- 웹: 설정 줄의 "모델" 칸 — 새 대화(초안) · 진행 중인 대화 모두. 선택지는 프로필 기본 · 같은 실행기 프로필의 모델 · 직접 적기(`web/src/chatSettings.ts` `modelOptions` · `MODEL_NOTE`, `web/src/chatDraft.ts`, `web/src/pages/Chat.tsx` `SessionSettingsRow`). 모델이 빈 대화는 웹 머리줄과 `iris session show`에 "null" 대신 "기본 모델"로 보인다(`chatSettings.ts` `modelFieldLabel`, `src/cli/main.ts` session show).
+- 요청이 도는 동안 바꿀 수 없는 까닭은 칸마다가 아니라 설정 줄 아래 한 번만 보인다(좁은 화면에서 글이 세로로 깨지던 것, 커밋 `ab5a737`, 지시서 `docs/tasks/f3-settings-row-narrow.md`).
+
+**이 대화의 계정과 한도**(커밋 `494d2b9` · `c75a55b`, 지시서 `docs/tasks/c4-session-account-server.md`)
+
+- `GET /api/sessions/:id`가 `account`를 싣는다(`src/core/usage.ts` `sessionAccount`). 계정: 이 대화의 모델 호출(`model_calls`) 가운데 계정이 적힌 마지막 호출의 계정(`source: 'last_call'`), 없으면 프로필의 기본 계정(`'profile'`), 둘 다 없으면 `null`. 상태는 `account_states`의 이름과 해제 시각만, 한도는 이미 있는 기록만 읽는다(`observed` CLI 창 관측 · `not_observed` · `provider` 공급자 응답 머리글 · `unknown`). agy는 대화의 모델이 속한 묶음을 `active_group`으로. 계정의 로그인 폴더 · 키 환경 변수 이름 등은 싣지 않고 이름만.
+- 웹 대화 머리줄에 한 줄: "계정 이름 · 5시간 창 n% · 초기화 시각"(5시간 창이 없으면 7일 창, agy는 묶음 라벨을 붙인 한 묶음), 7일 창 · 모든 묶음 · 관측 시각은 자세히(툴팁)에. 계정이 없으면 "계정 지정 없음 · CLI 기본 로그인", 남은 양을 알려 주지 않는 실행기는 "쓴 양만 앎"(`web/src/chatSettings.ts` `accountLineView`). 한도 표 자체는 "AI 계정" 화면에 있다(7절).
+
+**대화 화면 보기 방식**(커밋 `03dc40a` · `c46fb78`)
+
+- 셋 가운데 고른다: 기본(도구 호출과 추론을 한 줄로 접음) · 추론 보기(도구 호출은 접고 추론 요약을 함께) · 자세히(도구 호출의 입력 · 결과와 추론을 모두 펼침). 브라우저 `localStorage`의 `iris.transcriptView`에 기억하고, 한 대화 보기와 보드의 모든 창 · 다른 탭이 같이 바뀐다(`web/src/transcriptView.ts` `TRANSCRIPT_VIEWS`, `web/src/pages/Chat.tsx` `useTranscriptView`).
+- 답의 글 사이에 낀 잇단 도구 호출 · 추론은 메시지를 넘어 한 묶음으로 접힌다. 접힌 줄의 요약: 끝났으면 "도구 N번 (실패 n) · 추론 n — 읽기 n · 수정 n · 명령 n · 웹 n · 기타 n", 도는 중이면 "승인 대기 — <도구>" · "실행 중 — <도구>"(`web/src/transcriptGroups.ts` `buildTranscriptItems`).
+
+**대화의 yolo**(커밋 `db72cc0` · `111a4e3` · `33c2fac` · `30bec30` · `913153e`, 지시서 묶음 `t_spxfytgt`, 데이터 홈은 `docs/tasks/y3-yolo-data-home.md`) — 큐의 yolo(5.3)와 따로 켠다. 낱말은 "처음 보는 낱말"의 yolo(대화).
+
+- 켜고 끄기: `iris chat --yolo`(새 대화는 만들 때, `--resume`이면 붙는 대화) · 대화 중 `/yolo [on|off]`(이름 없이 치면 뒤집기) · 웹 설정 줄의 YOLO 스위치(켤 때 확인 대화상자) · `PATCH /api/sessions/:id`의 `yolo` · `POST /api/sessions`의 `yolo`(만든 뒤 켜기 함수로, 한 트랜잭션). 모두 `setSessionYolo`(`src/core/session-settings.ts`)로 가고, 이름표는 `user:cli` · `user:web`만(`SESSION_YOLO_ACTORS`, 아니면 403 `forbidden` — `--as agent` · 에이전트 CLI 안 · 메신저 · 우편함은 거절). 사용자 대화(`chat`)만. 승인 방식과 같이 쉬면 바로, 도는 중이면 `state.next_yolo`에 걸어 두었다가 턴 경계에서 옮긴다(`src/core/turn-boundary.ts` `applyNextMode`). 승인 방식(`permission_mode`)은 바꾸지 않아 끄면 켜기 전 방식 그대로다. 위임 하위 세션(`sub`)은 부모의 yolo를 물려받고(`src/agent/loop.ts` delegate), "이어 가기"로 만든 새 대화는 꺼짐으로 시작한다.
+- 적용 조건: 켜져 있고 · 지켜보는 사용자가 있고(`unattended` 아님) · 다른 대화 · 우편함에서 온 턴이 아닐 때만(`src/core/handoff.ts` `effectiveYolo`). 판정은 `decide()`의 yolo 갈래(6절 "에이전트 도구 쪽 판정").
+- 실행기별: native · Claude · Antigravity는 승인을 Iris에 물어 오므로 `decide()`가 그대로 걸린다. 계획 방식이어도 yolo가 적용되면 실행기의 계획 모드를 풀어(Claude는 `--permission-mode default --permission-prompt-tool …`, agy는 `default`) 쓰기 · 실행이 Iris 판정을 지나게 한다(`src/agent/cli-turn.ts` `cliPermission`, `handoff.ts` `planModeOf`). 실행기의 "모든 권한 건너뛰기" 인자는 어느 경우에도 쓰지 않는다. Codex는 샌드박스를 넓히지 않는다 — 넓히면 Iris 판정 없이 보호 경로까지 열리기 때문(`cliPermission` 주석). Claude는 git push · PR 만들기가 yolo여도 금지 목록으로 막힌다. 이 다른 점은 켤 때 한두 줄로 알린다(`yoloRunnerNote`, 웹은 `GET /api/sessions/yolo-notes`로 읽어 확인 대화상자에 보이고, 읽지 못하면 켜지 않는다 — `web/src/chatYolo.ts` `chatYoloConfirmView`). 계획 방식에서 켜면 "쓰기 · 실행까지 묻지 않는다"는 알림이 붙는다(`YOLO_FROM_PLAN_NOTE`).
+- 시스템 프롬프트: 켜진 세션의 "지금 승인 방식" 줄에 무엇이 풀리고 무엇이 그대로인지 한 줄을 붙인다(`src/agent/system.ts` `YOLO_LINE` — 알림일 뿐 판정은 `decide()`). 켜고 끄면 시스템 글을 비워 다음 요청에서 다시 만든다.
+- 보이는 곳: `iris chat` 머리 · 프롬프트 앞 `YOLO`(빨간 바탕), `iris session list`의 상태 칸, `iris session show`의 한 줄 · "다음 턴부터" 줄(`src/cli/chat.ts` `CHAT_YOLO_HEAD`, `src/cli/main.ts`), 웹 대화 화면 위쪽 표시(`web/src/pages/Chat.tsx` `ChatYoloBanner`)와 보드의 YOLO 표(`web/src/pages/Board.tsx`).
+- 기록: 켜고 끌 때마다 설정 기록 한 줄(칸 "yolo", 바로 · 걸어 둠 · 걸어 둔 것 거둠 · 옮김)과 이벤트 `session.settings`(`turn-boundary.ts` `writeSettingRecord`). DB 칸 `sessions.yolo`(`src/core/db.ts`).
+
+**보고 형식**(커밋 `780a9cc`, `src/core/report-format.ts` `REPORT_FORMAT`): 대화 에이전트의 시스템 글에 공용 보고 형식을 싣는다 — native `buildSystem`(`src/agent/system.ts`), CLI 실행기는 붙이는 시스템 글(`src/agent/cli-turn.ts`). 위임 하위 세션 · 검토 세션에는 싣지 않는다. 사용자에게 묻는 도구(`ask_user` — `src/agent/tools.ts`)와 작업 · 일정 제안 도구(`propose_task` · `propose_schedule` — `src/agent/harness-tools.ts`)의 설명에도 실어, 확인함에서 읽힐 글을 용건부터 쓰게 한다.
+
+**`iris chat` 작은 고침**(커밋 `32a361a`, 지시서 `docs/tasks/s2-chat-cli-small-defects.md`): 표준 입력(파이프)으로 받은 글은 메시지 하나로 그대로 보내는데, 첫 줄(앞 빈 줄 건너뜀)이 `/명령`이면 실행기로 넘기지 않고 오류로 멈춘다 — 대화도 만들지 않는다(`src/cli/chat.ts` `pipedCommand`). `--resume` 첫 줄 "마지막 답"은 글 블록만 한 줄로, 120자를 넘을 때만 잘라 보인다(`lastAnswerLine`, 전에는 JSON이 그대로 보였다).
 
 **큰 일 나누기 알림**(커밋 `8d3f8b7` · `1081bb4`, 지시서 `docs/tasks/x19-chat-auto-split.md`, `src/agent/split-nudge.ts`)
 
@@ -592,19 +624,50 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 <a id="flow-inbox"></a>
 ### 5.3 확인함
 
-확인함 요청은 모두 `addInbox()`로 만든다(`src/core/tasks.ts`). 선택지마다 "고르면 무엇이 일어나는지"(`effect`) 글이 붙고, 같은 `dedupe_key`의 대기 항목이 있으면 새로 만들지 않는다. 만료되지 않는다. 답은 `resolveInbox()` 한 곳(웹 `POST /api/inbox/:id/resolve`, `iris inbox resolve <id> <선택지> [--note]`, Discord 버튼)이 받는다. 처리 순서: `account_auth`는 그 자리에서 → `applyInboxEffect`(`src/core/effects.ts`, 작업에 묶이지 않은 것) → 작업에 묶인 것은 작업 상태 전이. 모든 답은 `inbox.resolution` · `resolved_note` · `resolved_by`와 이벤트 `inbox.resolved`로 남는다.
+확인함 요청은 모두 `addInbox()`로 만든다(`src/core/tasks.ts`). 선택지마다 "고르면 무엇이 일어나는지"(`effect`) 글이 붙고, 같은 `dedupe_key`의 대기 항목이 있으면 새로 만들지 않는다. 만료되지 않는다. 답은 `resolveInbox()` 한 곳(웹 `POST /api/inbox/:id/resolve`, `iris inbox resolve <id> <선택지> [--note]`, Discord 버튼)이 받는다. 처리 순서: `account_auth`는 그 자리에서 → `applyInboxEffect`(`src/core/effects.ts`, 작업에 묶이지 않은 것) → 작업에 묶인 것은 작업 상태 전이. 모든 답은 `inbox.resolution` · `resolved_note` · `resolved_by`(옮긴 사용자 말이면 `relayed_words`, yolo로 닫았으면 `resolved_yolo=1`)와 이벤트 `inbox.resolved`로 남는다. 닫기 전에 "이 처리자가 닫아도 되는가"를 본다(아래 "몫").
 
-**고른 뒤 결과 보이기**(커밋 `d522fab` · `7a99680`, 지시서 `docs/tasks/x6-inbox-visible.md`): `resolveInbox`가 같은 트랜잭션에서 "무슨 일이 일어났나" 한 줄과 가리키는 곳을 `inbox.outcome` · `outcome_refs`(작업 · 프로젝트 · 교훈 ID)에 적는다(마이그레이션 18). 처리한 요청은 24시간 · 20개까지 "방금 처리한 것"으로 남고(`listInbox` `status=recent`, `RECENT_MS` · `RECENT_LIMIT`), "치우기"(`dismissInbox`, `iris inbox dismiss`, `POST /api/inbox/:id/dismiss`, 이벤트 `inbox.dismissed`)로 목록에서 뺀다. 선택지마다 메모가 무엇으로 쓰이는지(`note` · `note_required`)도 붙는다.
+**요청의 몫 — 내가 정할 것 / 에이전트가 처리할 수 있는 것 / 알림**(커밋 `cbae449` · `ba99ea8` · `cf501e7` · `cf8f80c`, 작업 t_sfe1gv3m · t_cxavqgc9 · t_re9yy5pe · t_91rh3sxv, `src/core/inbox-owner.ts`)
+
+- 종류 → 몫과 "왜 그 몫인지" 한 줄을 표 하나(`INBOX_OWNERS`)에 둔다. 처리 규칙 · 보이는 곳 · 알림이 모두 `inboxOwner()`를 쓴다. 기본값(에이전트가 낸 제안):
+  - 사용자 몫: `plan_decision` · 검토자가 세운 "정할 일"(가상 종류 `review_decision` — 실제 종류는 `review_limit`, 제목 "검토자가 정할 일을 표시함"으로 가른다, `src/core/tasks.ts` `isReviewDecisionAsk`) · `protected_paths` · 밖으로 나가는 것(`email_send` · `email_unknown` · `mail_send` · `mail_letter` · `mail_tampered` · `calendar_write`) · 대화에서 나온 것(`tool_approval` · `skill_proposal` · `task_proposal` · `schedule_proposal` · `user_question`) · 직접 로그인해야 끝나는 것(`account_auth` · `worker_env_login` · `mail_login` · `calendar_login`).
+  - 에이전트 몫: `review_limit` · `review_unparsable` · `attempts_exhausted` · `baseline_broken` · `config_error` · `brief_missing` · `after_cancelled` · `chain_empty` · `flaky_test` · `merge_blocked` · `lesson_guard` · `lesson_revert` · `merge_approval`.
+  - 알림: `morning_brief` · `calendar_conflict`(덮어쓰지 않는다).
+  - 표에 없는 종류는 사용자 몫("분류되지 않은 종류라 사용자에게 남김"). 새 종류를 만들면 표에도 더한다(`test/inbox-owner.test.ts`가 잡는다).
+- 덮어쓰기: 설정 `inbox_owner`(`{ 종류: 'user' | 'agent' }`, `iris settings --inbox-owner "<종류>=user|agent|default[,…]"`). **사용자 이름표만** 바꾼다 — 에이전트면 403 `forbidden`(`src/core/settings.ts` `updateSettings` · `checkInboxOwner`, `src/cli/main.ts` `inboxOwnerPatch`).
+- 닫기 규칙: 사용자 몫은 사용자(`user:*`) 또는 사용자 말 옮김(`--on-behalf`)만 닫는다. 에이전트 · 감독 · Iris 안의 에이전트가 그냥 닫으면 403 `user_owned`, 오류 글은 "사용자에게 묻고 `--on-behalf`로 처리하거나 사용자가 직접"을 안내한다(`assertMayResolve`). 사용자 몫 요청이 걸린 작업을 에이전트가 `task retry` · `task cancel`로 함께 닫는 길(`assertMayCloseTaskAsks`)과, 그 요청을 함께 닫는 우편함 `trust` · `ack` · `forward`도 막힌다(`src/cli/main.ts` 도움말). 예외는 큐 yolo(아래). 이름표만 보며 신원 확인은 아니다.
+- 보이는 곳: `iris inbox`는 대기 요청을 "내가 정할 것 (n)" → "에이전트가 처리할 수 있는 것 (n)" → "알림 (n)" 묶음으로 가르고 줄마다 "몫 · 까닭" 칸을 둔다(`src/cli/main.ts` inbox list). 웹 확인함도 같은 세 묶음, 묶음 건수는 대기 중인 것만 센다(`web/src/pages/Inbox.tsx`). 확인함 숫자(웹 배지 · `iris status` · Discord `!status`)는 사용자 몫만 세고 에이전트 몫(`inbox_agent`) · 알림(`inbox_notice`)은 따로 적는다(`src/core/tasks.ts` `inboxOwnerCounts`, `src/gateway/discord.ts`).
+- 알림: 요청이 생길 때 바로 알리는 것(macOS · Discord · 프로젝트 웹훅)은 사용자 몫 · 알림뿐이다(`notifiesNow`). 에이전트 몫은 `stale_inbox_min`분 넘게 서 있을 때 `inbox.stale`로 알린다 — 작업에 묶이지 않았어도(`src/core/supervise.ts` `checkStaleInbox`, 글에 "내가 정할 것 n · 에이전트가 처리할 수 있는 것 n" — `ownerCountLine`).
+
+**처리자 셋**(커밋 `20e9f8d` · `7d3fdef` · `d8eeb5d` · `ef42f47`, 작업 t_p4sv31g7 · t_kqn7ber5 · t_dq0azvhe · t_ztxbdega, `src/core/decisions.ts` `inboxResolver`): 처리 기록의 이름표는 **사용자**(`user:cli` · `user:web` · `user:discord:…` → "사용자(CLI)" · "사용자(웹)" · "사용자(Discord)") · **에이전트**(`ext-agent:cli` → "에이전트") · **에이전트(사용자 말 옮김)**(→ `에이전트(사용자 말 옮김: "<원문>")`) 셋이고, 감독 · 엔진 등은 그 밖(actor 그대로). yolo로 닫았으면 "에이전트(yolo)" · "감독 <이름>(yolo)" · "Iris 안의 에이전트 <이름>(yolo)"가 된다.
+- 고르는 순서(`src/cli/main.ts` `noteActor`): `--as user|agent` → `--on-behalf "<사용자 말>"`(`inbox resolve`에서만, 처리자는 에이전트, 원문 2000자까지 — `--as user`와 함께 못 씀) → 환경 변수 `IRIS_ACTOR` → 에이전트 CLI 안에서 불렸으면 에이전트(`inAgentShell` — `CLAUDECODE` · `AI_AGENT` · `CODEX_THREAD_ID` · `CODEX_SANDBOX` · `ANTIGRAVITY_CONVERSATION_ID` 가운데 하나가 있으면, `AGENT_ENV_MARKERS`) → 사용자.
+- 같은 규칙을 쓰는 명령: `inbox resolve` · `inbox dismiss` · `task cancel`(사유를 주지 않으면 "에이전트가 취소함" / "사용자가 취소함") · `task retry` · `task say`(5.1 "처리자와 사용자 결정").
+- 웹 확인함 · 작업 화면은 처리자를 서버가 준 `resolver_label`로 보인다. `iris inbox`의 목록과 "방금 처리한 것" 표에 "처리" 칸이 있다. 작업 화면 개요의 "만든 이"도 사람이 읽는 이름이다(`web/src/actors.ts`, `web/src/pages/Tasks.tsx`).
+
+**검토자가 세운 "정할 일"의 메모 필수**(커밋 `4fd8610` · `6c0037a`, 지시서 `docs/tasks/d1-decision-memo-required.md`): 그 요청의 "한 번 더 고치기"(`another_round`)는 메모 필수다 — 저장된 선택지 위에 얹어 예전 요청에도 붙는다(`src/core/tasks.ts` `inflateInbox`). 메모 · 옮긴 말 없이 고르면 `bad_choice`. 그 요청이 걸린 작업의 메모 없는 `task retry`(CLI · 웹 버튼)도 거절된다(`retryTask`). 에이전트 의견만으로(옮긴 말 없이) "한 번 더 고치기"를 하면 결과 줄에 "검토자는 사용자가 정한 것만 결정으로 받습니다 — 이 에이전트 의견만으로는 정할 일이 닫히지 않을 수 있습니다"가 붙는다(`resolveInbox`).
+
+**yolo(큐)**(커밋 `dd27915` · `c817af9` · `82e24bf` · `1cc05f2`, 작업 묶음 t_xqxhdfyd, `src/core/yolo.ts`) — 대화의 yolo(5.2)와 따로다.
+
+- 켜기 · 끄기: `iris yolo on [--min N]` · `off` · `status`, 웹 시스템 화면의 yolo 스위치(켤 때 확인 대화상자, `web/src/pages/Others.tsx`), `GET` · `POST /api/yolo`. 상태는 설정 `yolo`(`{ since, until }`, `until`이 없으면 끌 때까지)에 두어 서버를 다시 띄워도 남는다. 켜져 있을 때 다시 켜면 시간을 새로 정한다. `until`이 지나면 엔진 틱이 꺼짐으로 되돌린다(`checkYoloExpiry`). 설정 PATCH로는 바꾸지 못한다(`updateSettings`).
+- **사용자 이름표만** 켜고 끈다 — 에이전트 이름표(`--as agent`, 에이전트 CLI 안)로 부르면 403 `forbidden`("에이전트는 스스로 승인을 풀 수 없습니다", `assertUserSetsYolo`). 에이전트는 `iris yolo on` · `off`를 부르지 않는다.
+- 풀리는 것: 켜져 있는 동안 **작업에 묶인** 사용자 몫 요청(지금 설정으로 사용자 몫인 것 — 예정 작업의 결정 · 검토자가 세운 정할 일 · 보호 경로 승인 · 설정으로 사용자 몫에 둔 큐 종류)을 에이전트 · 감독 · Iris 안의 에이전트가 사용자 말 옮김 없이 닫을 수 있다(`yoloUnlocks`). 풀리지 않는 것: 밖으로 나가는 것 · 사용자가 직접 해야 끝나는 것 · 대화에서 나온 요청(`src/core/inbox-owner.ts` `YOLO_EXEMPT_GROUPS`), 작업에 묶이지 않은 요청, 분류 표에 없는 종류. 확인함 처리 규칙만 풀 뿐, 요청은 지금처럼 만들어지고 엔진 단계(검증 · 검토 · 시도 상한 · 보호 경로 감지)는 그대로다. 켤 때 CLI · 웹이 풀리는 종류와 감독이 처리하지 못하는 프로젝트(감독 프로필 없음 · 상한 0, `yoloSupervisorGaps`)를 보인다.
+- 처리 기록: yolo로 풀려서 닫은 요청은 `inbox.resolved_yolo=1`, 이름표에 "(yolo)"가 붙고 메모는 처리자가 누구든 **에이전트 의견**으로 실린다 — 사용자 결정으로 실리지 않는다(`src/core/tasks.ts` `markYolo` · `retryTask`). `iris inbox --yolo`와 웹 확인함의 "yolo로 처리됨" 거르기로 모아 본다. 웹은 그 요청에 "yolo" 표를 단다.
+- 감독 자동 적용(`src/core/supervise.ts` `yoloSupervises` · `autoDecision`): yolo를 **켠 뒤 생긴** 풀린 사용자 몫 요청은 감독이 돌고, 감독 지시문에 "네 의견대로 처리될 수 있다"는 안내(`YOLO_SUPERVISE_RULE`)가 실린다. 그 안내를 받고 낸 의견이면 `supervisor_auto=off`여도 · 가름이 정할 일이어도 · 권하는 선택지가 다시 돌리기가 아니어도 그 요청의 선택지 안이면 적용한다. 의견 없음 · 모름 · 언제나 막는 결함 표시 · 작업 상태 · 상한 `supervisor_max` · 같은 결함 되풀이 조건은 그대로다. 켜기 전부터 서 있던 요청은 새로 감독하지 않는다.
+- 보이는 곳 · 알림: CLI는 `status` · `doctor` · `inbox` 맨 위에 "YOLO 켜짐 — <언제까지> · 끄기: iris yolo off"(`yoloHeadLine`), 웹은 모든 화면 위쪽 표시(`web/src/App.tsx`, 끄기는 묻지 않고 바로). 켜짐 · 꺼짐 · 시간 다 돼 꺼짐은 이벤트 `yolo.on` · `yolo.off` · `yolo.expired`로 남고 macOS 알림 · Discord 알림 채널 · 프로젝트 웹훅이 한 번씩 알린다(`takeYoloEvents` · `yoloNotice`).
+
+**요청 글을 용건부터**(커밋 `6bca8ba` · `031dca2`, 작업 t_fakcmzs0 · t_z8xtrvd0): 엔진이 작업을 멈추며 올리는 요청(`src/engine/engine.ts`)과 엔진 밖의 요청(흔들리는 시험 `src/core/flaky.ts`, 교훈 `learning.ts`, 계정 인증 `routing.ts`, 이어 올리기 `order.ts`, 에이전트의 질문 · 제안 `src/agent/loop.ts` · `harness-ops.ts`, 메일 `src/connect/mail-drafts.ts`, 캘린더 고르기 `agent-calendar.ts`)이 같은 틀 `askBody`(`src/engine/ask-body.ts`)를 쓴다: 첫 줄 "무엇을 정해 주세요 — 선택지들", 그 아래 앞서 한 일 · 문제 · 고르면(선택지마다 "<이름>: <효과>" — 실제 선택지에서 만들어 어긋나지 않게) · 확인하지 못한 것, 긴 원문은 맨 아래. 알림 "[확인 필요]"의 첫 줄도 그 용건 줄이다(`askNotice`). 예정 작업의 결정 물음은 원문 앞에 정해 달라는 줄을 붙인다(`src/core/tasks.ts` `planDecisionBody`).
+
+**고른 뒤 결과 보이기**(커밋 `d522fab` · `7a99680`, 지시서 `docs/tasks/x6-inbox-visible.md`): `resolveInbox`가 같은 트랜잭션에서 "무슨 일이 일어났나" 한 줄과 가리키는 곳을 `inbox.outcome` · `outcome_refs`(작업 · 프로젝트 · 교훈 ID)에 적는다(마이그레이션 18). 처리한 요청은 24시간 · 20개까지 "방금 처리한 것"으로 남고(`listInbox` `status=recent`, `RECENT_MS` · `RECENT_LIMIT`), "치우기"(`dismissInbox`, `iris inbox dismiss`, `POST /api/inbox/:id/dismiss`, 이벤트 `inbox.dismissed`)로 목록에서 뺀다. 선택지마다 메모가 무엇으로 쓰이는지(`note` · `note_required`)도 붙는다. "방금 처리한 것" 표에는 처리자 칸이 있다(CLI `iris inbox`, 웹 확인함 — 커밋 `ef42f47`).
 
 **요청의 출처와 "누가 이어서 하나"**(커밋 `7a99680`, 지시서 `x7-inbox-context.md`, `src/core/inbox-view.ts`): 목록 · 상세를 읽을 때 `viewInbox`가 `origin`(작업 · 교훈 · 대화 · 계정 · 연결 계정 가운데 어디서 왔나, 작업이면 단계 · 시도 · 리뷰 회차 · 작업자 · 검토자)과 선택지마다 `next`(고르면 어느 단계를 누가 — 프로필 · 모델 · 계정 — 돌리나, 새 작업을 만드나)를 만들어 붙인다. 답할 때 `--profile` · `--model`(API `profile` · `model`)로 다음 작업자를 바꿀 수 있다(이벤트 `task.reassigned`).
 
-**멈춤 감독**(커밋 `7bc7cca`, 지시서 `x12-supervisor.md`, `src/core/supervise.ts`): 프로젝트 설정 `supervisor_profile`(기본 없음 = 감독 안 함, 작업자와 다른 프로필), `supervisor_auto`(`off` 기본 | `fix`), `supervisor_max`(기본 2). 감독 프로필이 있으면 작업에 묶인 요청 여섯 종류(`SUPERVISED_KINDS`: `review_limit` · `attempts_exhausted` · `review_unparsable` · `merge_blocked` · `baseline_broken` · `config_error`)마다 읽기 전용 감독 실행을 한 번 돌려 의견(고칠 일 `fix` · 정할 일 `decide` · 모름, 권하는 선택지, 까닭)을 `inbox.advice`에 적는다(이벤트 `inbox.advice`). 사용자는 `iris inbox resolve <id> --as-advised`로 의견대로 고를 수 있다. **스스로 돌려보내기**는 `supervisor_auto=fix`일 때만 — 의견이 `fix`이고, 권한 선택지가 다시 돌리기 종류(`AUTO_CHOICES`)이고, 보낸 수가 `supervisor_max` 아래이고, 같은 결함이 돌려보낸 뒤 또 남지 않았을 때(이벤트 `supervise.applied`, 감독 메모는 사용자 결정이 아니라 "감독 메모"로 실린다). 따로, 전역 설정 `stale_inbox_min`(기본 30분, 0이면 끔)보다 오래 대기한 작업 요청은 이벤트 `inbox.stale`(요청마다 한 시간에 한 번)로 OS 알림 · Discord · 프로젝트 웹훅에 알린다(`checkStaleInbox`, `engine.ts` `staleTick`).
+**멈춤 감독**(커밋 `7bc7cca`, 지시서 `x12-supervisor.md`, `src/core/supervise.ts`): 프로젝트 설정 `supervisor_profile`(기본 없음 = 감독 안 함, 작업자와 다른 프로필), `supervisor_auto`(`off` 기본 | `fix`), `supervisor_max`(기본 2). 감독 프로필이 있으면 작업에 묶인 요청 여섯 종류(`SUPERVISED_KINDS`: `review_limit` · `attempts_exhausted` · `review_unparsable` · `merge_blocked` · `baseline_broken` · `config_error`)마다 읽기 전용 감독 실행을 한 번 돌려 의견(고칠 일 `fix` · 정할 일 `decide` · 모름, 권하는 선택지, 까닭)을 `inbox.advice`에 적는다(이벤트 `inbox.advice`). 사용자는 `iris inbox resolve <id> --as-advised`로 의견대로 고를 수 있다. **스스로 돌려보내기**는 `supervisor_auto=fix`일 때만 — 의견이 `fix`이고, 권한 선택지가 다시 돌리기 종류(`AUTO_CHOICES`)이고, 보낸 수가 `supervisor_max` 아래이고, 같은 결함이 돌려보낸 뒤 또 남지 않았을 때(이벤트 `supervise.applied`, 감독 메모는 사용자 결정이 아니라 "감독 메모"로 실린다). yolo가 켜져 있으면 사용자 몫 요청에도 감독 의견을 적용할 수 있다(아래 "yolo(큐)"). 따로, 전역 설정 `stale_inbox_min`(기본 30분, 0이면 끔)보다 오래 대기한 작업 요청과 에이전트 몫 요청(작업에 묶이지 않았어도)은 이벤트 `inbox.stale`(요청마다 한 시간에 한 번)로 OS 알림 · Discord · 프로젝트 웹훅에 알린다(`checkStaleInbox`, `engine.ts` `staleTick`).
 
-**메모 · 추가 지시의 글쓴이**(커밋 `2d97ed7` · `b02a212`, 지시서 `x21-note-author.md` · `x26-rename-operator-in-code.md`, `src/core/decisions.ts`): CLI의 `iris task say` · `task retry --note` · `inbox resolve --note`는 `--as user|agent`, 없으면 환경 변수 `IRIS_ACTOR`, 둘 다 없으면 `user`로 글쓴이를 정한다(`src/cli/main.ts` `noteActor`). `user`면 `user:cli`, `agent`면 `ext-agent:cli`(`AGENT_NOTE_ACTOR` — Iris 안의 에이전트 `agent:<프로필>`과 구별), 빈 문자열 · 그 밖의 값은 거절한다. 웹은 늘 `user:web`, Discord는 `user:discord:<id>`. `noteAuthor`가 `ext-agent:`(와 이름을 바꾸기 전의 옛 글쓴이 값, 옛 꼬리표로 시작하는 `user:` 글)를 에이전트로 가른다. 실리는 곳:
+**메모 · 추가 지시의 글쓴이**(커밋 `2d97ed7` · `b02a212`, 지시서 `x21-note-author.md` · `x26-rename-operator-in-code.md`, `src/core/decisions.ts`): CLI의 `iris task say` · `task retry --note` · `inbox resolve --note`는 `--as user|agent`, 없으면 환경 변수 `IRIS_ACTOR`, 그것도 없으면 에이전트 CLI 안에서 불렸을 때 `agent`, 아니면 `user`로 글쓴이를 정한다(`src/cli/main.ts` `noteActor`, 순서 전체는 위 "처리자 셋"). `user`면 `user:cli`, `agent`면 `ext-agent:cli`(`AGENT_NOTE_ACTOR` — Iris 안의 에이전트 `agent:<프로필>`과 구별), 빈 문자열 · 그 밖의 값은 거절한다. 웹은 늘 `user:web`, Discord는 `user:discord:<id>`. `noteAuthor`가 `ext-agent:`(와 이름을 바꾸기 전의 옛 글쓴이 값, 옛 꼬리표로 시작하는 `user:` 글)를 에이전트로 가른다. 실리는 곳:
 - 작업 지시문(`buildWorkPrompt`): 에이전트가 확인함 답 · 다시 시도에 적은 메모는 피드백 절("이전 시도에서 돌아온 것") 안에 `에이전트 의견(사용자 결정 아님): `을 앞에 붙여(`AGENT_NOTE_HEAD`), 에이전트 코멘트(`task say --as agent`)는 "사용자 추가 지시" 뒤의 따로 된 절 `## 에이전트 의견 (사용자 결정이 아님)`(`AGENT_NOTE_WORK_HEAD`)에. 에이전트로 갈리지 않은 코멘트는 "사용자 추가 지시"에 실린다.
 - 검토 지시문(`buildReviewPrompt`): 사용자 글은 작업 요청 바로 뒤 "## 사용자가 정한 것"(`decisionsSection`), 에이전트 글은 그 바로 뒤 `## 에이전트 의견 (사용자 결정이 아님)`(`agentNoteSection`). 둘 다 4,000자(`DECISIONS_LIMIT`), 넘으면 오래된 것부터 뺀다.
 - 확인함에서 새 작업을 만드는 답(작업 제안 승인 · `flaky_test`의 고칠 작업 · `lesson_guard`의 가드 작업)의 메모도 글쓴이에 따라 "사용자 추가 지시" 또는 에이전트 의견 절로 간다(`noteSectionForNewTask`).
-- 한계: 호출한 쪽이 준 꼬리표를 믿을 뿐 신원 확인이 아니다 — `--as agent`를 빠뜨린 에이전트 글은 사용자 글로 실린다(`decisions.ts` 머리 주석, `main.ts` `noteActor` 주석).
+- 에이전트가 `--on-behalf`로 옮긴 사용자 말은 "사용자 결정(에이전트가 옮김): " 머리를 달고 사용자 결정 쪽에 실린다(5.1 "처리자와 사용자 결정", `RELAYED_DECISION_HEAD`). 새 작업을 만드는 답이면 "## 사용자 추가 지시 (에이전트가 옮긴 사용자 말)" 절로(`RELAYED_NOTE_TASK_HEAD`).
+- 한계: 호출한 쪽이 준 꼬리표와 환경 변수를 믿을 뿐 신원 확인이 아니다 — 에이전트 CLI 밖(표시 환경 변수가 없는 셸)에서 `--as agent`를 빠뜨린 에이전트 글은 사용자 글로 실린다(`decisions.ts` `inAgentShell` 주석, `main.ts` `noteActor` 주석).
 
 **작업에 묶인 요청**(엔진이 `askUser`로 작업을 `needs_user`로 바꾸며 만든다 — `src/engine/engine.ts`, 처리 `src/core/tasks.ts` `resolveInbox`)
 
@@ -615,13 +678,14 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 | `protected_paths` | 보호 경로를 바꿈 | 변경 승인 · 다시 작업 · 취소 | `verify`(그 커밋을 `flags.protected_ok_sha`로, 물은 파일들의 내용을 `flags.protected_ok`로 — 같은 내용이면 커밋이 바뀌어도 다시 묻지 않음) / 메모를 붙여 `work` | `tasks.flags` |
 | `baseline_broken` | 검증이 기준 브랜치에서도 실패 | 무시하고 진행 · 이 작업이 고칠 대상 · 검증만 다시 · 취소 | `verify`(`baseline_override`) / `work`(`baseline_expected`) / 작업자 없이 `verify`(멈춤 감독이 스스로 고를 수 있는 선택지) | `tasks.flags`, `evidence` |
 | `review_unparsable` | 리뷰 판정 JSON을 2번 못 읽음 | 리뷰 다시 · 리뷰 없이 진행 · 취소 | `review` / `merge`(`review_overridden`) | `tasks.flags` |
-| `review_limit` | 리뷰 상한에도 막는 결함, 또는 회차와 상관없이 `[정해야 함]` 결함(`flags.review_decision`) | 이대로 반영 · 한 번 더 고치기 · 취소 | `merge`(`review_overridden`) / 리뷰 회차 0으로 `work`(메모는 글쓴이에 따라 사용자 결정 또는 에이전트 의견으로 지시문에) | `tasks.review_round` · `flags` |
+| `review_limit` | 리뷰 상한에도 막는 결함, 또는 회차와 상관없이 `[정해야 함]` 결함(`flags.review_decision`) | 이대로 반영 · 한 번 더 고치기(`[정해야 함]`이면 메모 필수) · 취소 | `merge`(`review_overridden`) / 리뷰 회차 0으로 `work`(메모는 글쓴이에 따라 사용자 결정 또는 에이전트 의견으로 지시문에) | `tasks.review_round` · `flags` |
 | `after_cancelled` | 앞 작업(`--after`)이 취소됨(`engine.ts` `readyToStart`) | 그래도 시작 · 이 작업도 취소 | 취소된 앞 작업을 기다리지 않고 대기열로(`waiveCancelledDeps`) / `cancelled` | `task_deps.waived_at` |
 | `brief_missing` | `--brief` 지시서를 기준 브랜치에서 못 읽음 | 다시 읽기 · 작업 취소 | 다시 읽어 시작 / `cancelled` | `tasks` |
 | `merge_approval` | 반영 방식 `approval` | 반영 승인 · 다시 작업 · 취소 | `merge`(`flags.merge_approved_sha`=그 커밋) | `tasks.flags`, 반영되면 `merged_sha` · `evidence(merge)` |
 | `merge_blocked` | 빨리감기 실패 | 다시 시도 · 취소 | `merge` | `evidence(merge)` |
+| `plan_decision` | 예정 작업에 "결정 필요"를 붙임(`task add --planned --needs-decision` · `task edit`, 엔진이 아니라 `addPlanDecision`이 만든다) | 결정 답하기(메모 필수) · 예정 취소 | 작업은 예정에 남고 답이 기록된다 / `cancelled` | `inbox.resolved_note`, 상태 사유 |
 
-`iris task cancel` · `retry`도 대기 중인 요청을 `task_cancelled` · `retry`로 닫는다(`cancelTask` · `retryTask`).
+`iris task cancel` · `retry`도 대기 중인 요청을 `task_cancelled` · `retry`로 닫는다(`cancelTask` · `retryTask`). 사용자 몫 요청이 걸려 있으면 에이전트 이름표로는 거절된다(yolo로 풀리는 것은 빼고 — 위 "몫").
 
 **작업에 묶이지 않은 요청**
 
@@ -783,13 +847,19 @@ native 작업자는 리뷰 단계에서 새 교훈을 만들지 않고(`noteRecu
 ### 에이전트 도구 쪽 판정
 
 `decide()`(`src/agent/permissions.ts`)가 native 루프와 CLI 도구 서버 양쪽의 판정을 한다. 승인 방식과 상관없이:
-- 하네스 데이터 홈을 건드리면 거부.
+- 하네스 데이터 홈을 건드리면 거부. **개발 중 예외**: 대화의 yolo가 실제로 적용될 때(아래)는 막지 않는다 — `YOLO_ALLOWS_DATA_HOME = true`. 사용자 결정으로 개발 중에만 푼 것이고, 되돌리는 법은 11절 "정식 버전 전에 되돌릴 것"에 있다(커밋 `913153e`).
 - 키체인을 읽는 셸 명령(`security find-generic-password` 등, `/usr/bin/security`를 경로로 부르는 모양까지)은 거부 — `keychainRead`(`src/agent/tools.ts`). 대리 스크립트를 피해 가는 모양을 여기서 막는다(`guard.ts` 주석).
 - 작업 폴더 밖 읽기는 묻기, plan이 아닌 방식에서 작업 폴더 밖 쓰기는 묻기, 보호 경로(git 내부 · 셸/도구 설정 · 자격 파일)는 묻기.
 - 지켜보지 않는 실행에서는 묻기 → 거부. 한 요청에서 연속 3번 또는 합계 20번 거부되면 더 묻지 않고 막는다(`noteDecision`).
 - 다른 에이전트 · 우편함에서 온 턴은 `auto`를 `edit`으로 낮춘다(`effectiveMode`).
 - 셸 명령의 동작 종류는 정규식 분류(`classifyCommand`)라 교묘한 명령은 "일반 실행"으로 분류될 수 있다(`README.md` "알려진 한계"). 사용자가 붙인 MCP 서버 도구의 종류는 서버가 스스로 적은 표시(`destructiveHint` · `readOnlyHint`)로 정한다(`src/agent/mcp.ts` `mcpKind`).
 - 메일을 읽은 실행의 보내기 금지와 일정 쓰기 규칙은 5.5절.
+
+**대화의 yolo가 건너뛰는 범위**(`decide()`의 yolo 갈래, 켜는 법 · 실행기별 차이는 5.2 "대화의 yolo"): 켜져 있고 · 지켜보는 사용자가 있고 · 사용자가 넣은 요청일 때만(`src/core/handoff.ts` `effectiveYolo`) 적용된다. 판정 차례는 데이터 홈(위 예외) → 키체인 읽기 · `iris connect` 추가 · 로그인 · 로그아웃 거부(yolo여도 그대로) → yolo 갈래:
+- 묻지 않고 허용: 읽기(작업 폴더 밖 포함) · 쓰기 · 실행 · 네트워크 · 되돌리기 어려운 동작 · 작업 폴더 밖 쓰기. 계획 방식이어도 그렇다.
+- 그대로 묻기: 외부 동작(push · PR · 배포 · 메일 보내기 · 일정 넣기 — "계속 허용"으로 기억한 것은 통과), 보호 경로(git 내부 · 셸/도구 설정 · 자격 파일 — 똑같은 호출을 기억한 것만 통과). 보호 경로를 먼저 본다.
+- 적용되지 않는 곳: 지켜보지 않는 실행(`unattended`), 다른 대화 · 우편함에서 온 턴, 큐 작업의 작업자 실행 환경(위 대리 스크립트 · push 주소 덮기는 대화 yolo와 상관없다).
+- Codex 대화는 승인을 Iris에 물어 오지 않으므로 이 판정이 걸리지 않고 승인 방식대로의 샌드박스만 남는다 — 데이터 홈 읽기 · 키체인 접근에도 Iris의 거부가 걸리지 않는다(yolo와 상관없이, `src/agent/cli-turn.ts` `yoloRunnerNote`). [에이전트] 이것은 yolo가 만든 틈이 아니라 Codex 실행기의 원래 한계다.
 
 ### 비밀값이 가지 않는 곳
 
