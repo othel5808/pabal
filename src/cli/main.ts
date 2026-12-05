@@ -329,6 +329,7 @@ ${bold('작업')}
   iris task ready <id> (--body <글>|@파일 | --brief <파일>) [--title <글>] [--profile <p>] [--model <m>] [--priority N] [--after <id>]
                   [--then-briefs <glob>] [--then-project <p>] [--then-model <m>] [--then-max N] [--fixes-baseline] [--no-common] [--no-split] [--as user|agent]
                                     지시서를 붙여 대기열로 넘긴다. 답을 기다리는 결정이 있으면 거절
+  iris task done <id> [--note <결과>|@파일] [--as user|agent]     예정 작업을 완료로 닫기(엔진 밖에서 끝낸 일 — 검증 · 반영 없음). 답을 기다리는 결정이 있으면 거절
   iris task list [--project <p>] [--status <s>] [--all]
   iris task show <id> | diff <id> | logs <id> [--run <run id>] [-f] [--raw] [--prompt]
   iris task say <id> "<추가 지시>" [--as user|agent] | cancel <id> [--reason <사유>] [--as user|agent] | retry <id> [--note <지시>] [--as user|agent]
@@ -342,7 +343,7 @@ ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
   iris inbox resolve <id> --as-advised [--note <고친 메모>] [--as user|agent | --on-behalf "<사용자 말>"]   감독 의견대로: 권하는 선택지를 메모 초안(또는 고친 메모)과 함께 적용
   iris inbox dismiss <id> [--as user|agent]       "방금 처리한 것"에서 치우기(처리됨 목록에는 남음)
   --as agent (또는 환경 변수 IRIS_ACTOR=agent): 에이전트(사용자를 대신해 CLI로 Iris를 부리는 AI — 이 작업의 작업자 · 검토자, Iris 안의 대화 에이전트가 아니다)가 남기는 글 · 처리. 작업자 · 검토자에게 "사용자 결정"이 아니라 "에이전트 의견"으로 실림.
-    task say · task retry · task cancel · task add(예정 · 보통) · task after · task edit · task ready · inbox resolve · inbox dismiss에 쓰임. 에이전트 CLI(Claude Code · Codex · agy) 안에서 부르면 주지 않아도 에이전트로 남는다.
+    task say · task retry · task cancel · task add(예정 · 보통) · task after · task edit · task ready · task done · inbox resolve · inbox dismiss에 쓰임. 에이전트 CLI(Claude Code · Codex · agy) 안에서 부르면 주지 않아도 에이전트로 남는다.
     사람이 그 안에서 직접 칠 때는 --as user. 그 밖(에이전트 CLI 밖)에서 주지 않으면 사용자로 남는다. 신원 확인이 아니라 붙이는 이름표다.
   --on-behalf "<사용자 말 원문>": 사용자가 말로 정한 것을 에이전트가 대신 처리할 때(inbox resolve에서만). 처리자는 에이전트, 원문이 함께 남는다(2000자까지).
 
@@ -809,6 +810,11 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
     if (!extra) throw new IrisError('bad_args', '지시 내용을 주세요: iris task say <id> "<내용>"');
     const cm = tk.addComment(db, ref, extra, noteActor(a));
     return out(a, cm, () => console.log('지시를 남겼습니다. 다음 작업 실행 때 작업자에게 전달됩니다.'));
+  }
+  if (sub === 'done') {
+    // 예정 작업을 완료로 닫는다(엔진 밖에서 끝낸 일). --note는 결과 메모(@파일 가능).
+    const t = tk.finishPlannedTask(db, ref, readText(str(a, 'note')), noteActor(a));
+    return out(a, t, () => console.log(`예정 작업을 완료로 닫았습니다: ${t.id}`));
   }
   if (sub === 'cancel') {
     tk.cancelTask(db, ref, str(a, 'reason') ?? '', noteActor(a));

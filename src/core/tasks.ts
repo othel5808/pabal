@@ -253,6 +253,27 @@ export function editPlannedTask(db: Db, taskId: string, patch: { title?: string;
   });
 }
 
+/**
+ * 예정 작업을 "완료"로 닫는다 — 엔진 밖(에이전트 세션 · 사람)에서 끝낸 일을 취소가 아니라 완료로 남기는 길이다.
+ * 지시서가 없으므로 검증 · 반영 단계는 없다. 결과 메모를 주면 예정 메모를 그것으로 바꾼다. 답을 기다리는 결정이 있으면 거절한다.
+ */
+export function finishPlannedTask(db: Db, taskId: string, note: string | undefined, actor: string): Row {
+  return db.tx(() => {
+    const t = getTask(db, taskId);
+    if (t.status !== 'planned') throw new IrisError('bad_state', `예정 상태의 작업만 완료로 닫을 수 있습니다(지금: ${statusKo(t.status)}). 대기열로 넘긴 작업의 완료는 검증 · 검토 · 반영이 정합니다.`, 409);
+    const pend = db.get("SELECT id FROM inbox WHERE task_id = ? AND status = 'pending'", taskId);
+    if (pend) throw new IrisError('decision_pending', `답을 기다리는 결정이 있습니다(${pend.id}). 확인함에서 먼저 정한 뒤 닫으세요.`, 409);
+    const result = note?.trim() ?? '';
+    const who = knownActor(actor) ? actorLabel(actor) : actor;
+    transition(db, taskId, {
+      status: 'done', actor, from: ['planned'],
+      reason: `엔진 밖에서 끝냄 — ${who}가 닫음${result ? `: ${clipOneLine(result, 200)}` : ''}`,
+      ...(result ? { flags: { plan_note: result } } : {}),
+    });
+    return getTask(db, taskId);
+  });
+}
+
 export interface ReadyInput {
   body?: string;
   brief?: string | null;
@@ -490,6 +511,11 @@ export function retryTask(db: Db, taskId: string, note: string | undefined, acto
   if (t.status !== 'needs_user' && t.status !== 'cancelled') throw new IrisError('bad_state', `다시 실행할 수 없는 상태입니다(${t.status}). 확인 대기·취소 상태에서만 됩니다.`, 409);
   if (t.status === 'cancelled' && t.merged_sha) throw new IrisError('bad_state', '이미 반영된 작업입니다.', 409);
   if (t.status === 'cancelled' && t.flags?.planned) throw new IrisError('bad_state', '예정 상태에서 취소된 작업은 지시서가 없어 다시 실행할 수 없습니다. 새 작업으로 올리세요.', 409);
+  // 검토자가 "정할 일"로 세운 요청이 걸려 있으면, 정한 것(메모) 없이 다시 실행해 그 요청을 닫을 수 없다(확인함의 "한 번 더 고치기"와 같은 규칙).
+  if (!note?.trim()) {
+    const ask = db.all("SELECT * FROM inbox WHERE task_id = ? AND status = 'pending'", taskId).find(isReviewDecisionAsk);
+    if (ask) throw new IrisError('bad_choice', `검토자가 정할 일로 표시한 요청(${ask.id})이 답을 기다립니다 — 정한 것 없이 처음부터 다시 실행할 수 없습니다. 정한 것을 메모(--note)에 적어 다시 실행하거나 확인함에서 처리하세요.`);
+  }
   db.tx(() => {
     db.run("UPDATE inbox SET status='resolved', resolution='retry', resolved_by=?, resolved_at=? WHERE task_id=? AND status='pending'", actor, now(), taskId);
     if (t.status === 'cancelled') restoreCancelledTaskLessons(db, taskId, actor);

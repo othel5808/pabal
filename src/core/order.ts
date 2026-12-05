@@ -200,7 +200,7 @@ export function chainProgress(db: Db, parentId: string): { done: number; total: 
 }
 
 function depView(db: Db, d: Row, selfChainParent: string | null): DepView {
-  const a = db.get('SELECT id, title, status, chain_state, then_briefs FROM tasks WHERE id = ?', d.after_id);
+  const a = db.get('SELECT id, title, status, chain_state, then_briefs, flags FROM tasks WHERE id = ?', d.after_id);
   const chain = Boolean(d.chain);
   const base = { id: d.after_id, title: a?.title ?? null, status: a?.status ?? null, chain };
   const r = ref(d.after_id, chain);
@@ -214,6 +214,8 @@ function depView(db: Db, d: Row, selfChainParent: string | null): DepView {
       : { ...base, state: 'waiting', note: `앞 작업 ${r}이(가) 예정 상태(지시서 대기)` };
   }
   if (a.status !== 'done') return { ...base, state: 'waiting', note: `앞 작업 ${r}의 반영을 기다림` };
+  // 예정 상태에서 완료로 닫힌 작업(엔진 밖에서 끝낸 일): 반영한 것이 없으므로 "끝남"으로 적는다.
+  if (parseJson<Row>(a.flags, {}).planned) return { ...base, state: 'done', note: `앞 작업 ${r} 끝남(엔진 밖)` };
   const spec = a.then_briefs ? parseJson<ThenBriefs | null>(a.then_briefs, null) : null;
   const autoSplit = Boolean(spec?.auto);
   // --then-briefs를 건 작업(사람이 건 것 · 나누기 auto): 이어 올리기를 마치고(또는 넘어가기로 하고) 이어 올린 작업이 모두 반영돼야 한다.

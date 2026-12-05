@@ -8,7 +8,7 @@ import { world, fake, type World } from './helpers.ts';
 import type { Row } from '../src/core/db.ts';
 import { AGENT_ENV_MARKERS } from '../src/core/decisions.ts';
 import { addProfile, updateProject } from '../src/core/config.ts';
-import { askUser, createTask, getTask, listInbox, resolveInbox } from '../src/core/tasks.ts';
+import { askUser, createTask, getTask, listInbox, resolveInbox, retryTask } from '../src/core/tasks.ts';
 import { IrisError } from '../src/core/util.ts';
 
 const REJECT = '정한 것을 메모(--note)에 적어 주세요 — 검토자가 정할 일로 표시한 요청은 정한 것 없이 다시 고치게 할 수 없습니다.';
@@ -198,6 +198,59 @@ test('CLI: 에이전트 셸에서 메모 없이는 거절, 메모만이면 결�
     const out2 = ok(cli(w, ['inbox', 'resolve', b.item.id, 'another_round', '--on-behalf', '메모리에만 두기로 함'], AGENT_SHELL));
     assert.ok(!out2.includes('검토자는 사용자가 정한 것만'), out2);
     assert.equal(getTask(w.db, b.task.id).status, 'queued');
+  } finally {
+    w.cleanup();
+  }
+});
+
+// ───────────────────────── 처음부터 다시 실행(task retry) ─────────────────────────
+
+test('"정할 일" 요청이 걸린 작업은 메모 없이 처음부터 다시 실행할 수 없고, 메모를 주면 다시 돈다; 일반 리뷰 상한은 지금처럼 메모 없이 된다', async () => {
+  const w = reviewWorld(2);
+  try {
+    const { task, item } = await decisionAsk(w, 'r');
+    for (const note of [undefined, '   ']) {
+      assert.throws(
+        () => retryTask(w.db, task.id, note, 'user:web'),
+        (e: unknown) => e instanceof IrisError && e.code === 'bad_choice' && e.message.includes(item.id) && e.message.includes('정한 것 없이 처음부터 다시 실행할 수 없습니다'),
+      );
+    }
+    assert.equal(getTask(w.db, task.id).status, 'needs_user');
+    assert.equal(w.db.get('SELECT status FROM inbox WHERE id = ?', item.id)!.status, 'pending', '거절하면 확인 요청도 그대로');
+
+    retryTask(w.db, task.id, '메모리에만 둔다', 'user:web');
+    const t = getTask(w.db, task.id);
+    assert.equal(t.status, 'queued');
+    assert.equal(t.stage, 'work');
+    assert.equal(t.feedback, '메모리에만 둔다');
+    assert.equal(w.db.get('SELECT resolution FROM inbox WHERE id = ?', item.id)!.resolution, 'retry');
+
+    // 일반 리뷰 상한(정할 일이 아님): 메모 없이 다시 실행된다.
+    const body = fake({
+      work: [{ write: { 'g.txt': '1' } }, { write: { 'g.txt': '2' } }, { write: { 'g.txt': '3' } }],
+      review: [{ verdict: 'block', blocking: ['결함 A'] }, { verdict: 'block', blocking: ['결함 B'] }, { verdict: 'pass' }],
+    });
+    const { task: g } = createTask(w.db, { project: 'demo', title: 'g', body }, 'test');
+    w.db.run("UPDATE tasks SET status = 'cancelled' WHERE id = ?", task.id); // 앞 작업은 더 돌리지 않는다
+    await w.engine.drain();
+    assert.equal(getTask(w.db, g.id).status, 'needs_user');
+    retryTask(w.db, g.id, undefined, 'user:web');
+    assert.equal(getTask(w.db, g.id).status, 'queued');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('CLI task retry: "정할 일"이 걸려 있으면 메모 없이는 거절하고, --note를 주면 다시 큐에 넣는다', async () => {
+  const w = reviewWorld();
+  try {
+    const { task } = await decisionAsk(w, 'c');
+    const bad = cli(w, ['task', 'retry', task.id]);
+    assert.notEqual(bad.status, 0);
+    assert.match(bad.stdout + bad.stderr, /정한 것 없이 처음부터 다시 실행할 수 없습니다/);
+    assert.equal(getTask(w.db, task.id).status, 'needs_user');
+    ok(cli(w, ['task', 'retry', task.id, '--note', '보관소에 쓴다']));
+    assert.equal(getTask(w.db, task.id).status, 'queued');
   } finally {
     w.cleanup();
   }

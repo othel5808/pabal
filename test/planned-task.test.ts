@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { world, type World } from './helpers.ts';
 import { AGENT_ENV_MARKERS } from '../src/core/decisions.ts';
-import { createTask, getTask, taskDetail, listInbox, resolveInbox, cancelTask, retryTask, editPlannedTask, readyTask, summary, askUser, addComment } from '../src/core/tasks.ts';
+import { createTask, getTask, taskDetail, listInbox, resolveInbox, cancelTask, retryTask, editPlannedTask, readyTask, finishPlannedTask, summary, askUser, addComment } from '../src/core/tasks.ts';
 import { setTaskAfter, orderState } from '../src/core/order.ts';
 import { updateProject } from '../src/core/config.ts';
 import type { Row } from '../src/core/db.ts';
@@ -640,6 +640,77 @@ test('예정 작업에 이미 남아 있던 지시는 ready 뒤 첫 작업 실�
     await w.engine.drain();
     assert.equal(getTask(w.db, p.id).status, 'done');
     assert.ok(w.db.get('SELECT consumed_at FROM comments WHERE id = ?', 'c_old')!.consumed_at);
+  } finally {
+    w.cleanup();
+  }
+});
+
+// ───────────────────────── 완료로 닫기(task done) ─────────────────────────
+
+test('예정 작업을 완료로 닫는다: 엔진은 돌리지 않고, 결과 메모가 예정 메모를 바꾸며, 뒤 작업이 풀린다', async () => {
+  const w = world({ verify: ['true'] });
+  try {
+    const a = createTask(w.db, { project: 'demo', title: '실제 확인', planned: true, note: '확인 예정' }, 'user:test').task;
+    const b = createTask(w.db, { project: 'demo', title: '뒤 작업', body: fk({ work: [{ write: { 'b.txt': '1' } }] }) }, 'user:test').task;
+    setTaskAfter(w.db, b.id, a.id, 'user:test');
+    assert.equal(orderState(w.db, b.id).blocked, true);
+
+    const done = finishPlannedTask(w.db, a.id, '  결함 없음 — 시험 913개 통과  ', 'ext-agent:cli');
+    assert.equal(done.status, 'done');
+    assert.equal(done.status_reason, '엔진 밖에서 끝냄 — 에이전트가 닫음: 결함 없음 — 시험 913개 통과');
+    assert.equal(done.plan_note, '결함 없음 — 시험 913개 통과');
+    assert.ok(done.finished_at);
+    assert.equal(done.flags.planned, true, '예정에서 닫힌 작업임을 남긴다');
+    assert.equal(done.merged_sha ?? null, null);
+
+    assert.equal(orderState(w.db, b.id).blocked, false);
+    assert.equal(taskDetail(w.db, b.id).after[0].note, `앞 작업 ${a.id} 끝남(엔진 밖)`);
+    await w.engine.drain();
+    assert.equal(runsOf(w.db, a.id).length, 0, '닫힌 예정 작업은 엔진이 돌리지 않는다');
+    assert.equal(getTask(w.db, b.id).status, 'done');
+
+    // 메모 없이 닫으면 예정 메모는 그대로, 사유에는 처리자만.
+    const c = createTask(w.db, { project: 'demo', title: '메모 없이', planned: true, note: '그대로' }, 'user:test').task;
+    const cd = finishPlannedTask(w.db, c.id, undefined, 'user:web');
+    assert.equal(cd.status_reason, '엔진 밖에서 끝냄 — 사용자(웹)가 닫음');
+    assert.equal(cd.plan_note, '그대로');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('완료로 닫기는 예정 작업만, 답을 기다리는 결정이 없을 때만 된다', () => {
+  const w = world();
+  try {
+    const q = createTask(w.db, { project: 'demo', title: '물음', planned: true, needs_decision: 'A안 vs B안?' }, 'user:test').task;
+    assert.deepEqual(code(() => finishPlannedTask(w.db, q.id, '끝', 'user:test')), { code: 'decision_pending', status: 409 });
+    assert.equal(getTask(w.db, q.id).status, 'planned');
+
+    const n = createTask(w.db, { project: 'demo', title: '보통', body: '본문' }, 'user:test').task;
+    assert.deepEqual(code(() => finishPlannedTask(w.db, n.id, '끝', 'user:test')), { code: 'bad_state', status: 409 });
+    assert.equal(getTask(w.db, n.id).status, 'queued');
+
+    const p = createTask(w.db, { project: 'demo', title: '두 번', planned: true }, 'user:test').task;
+    finishPlannedTask(w.db, p.id, undefined, 'user:test');
+    assert.deepEqual(code(() => finishPlannedTask(w.db, p.id, undefined, 'user:test')), { code: 'bad_state', status: 409 });
+    assert.deepEqual(code(() => retryTask(w.db, p.id, undefined, 'user:test')), { code: 'bad_state', status: 409 });
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('CLI task done: 예정 작업을 완료로 닫고 처리자를 남긴다; help에 줄이 있다', () => {
+  const w = world();
+  try {
+    ok(cli(w, ['task', 'add', '--project', 'demo', '조사', '--planned']));
+    const t = taskByTitle(w, '조사');
+    const out = ok(cli(w, ['task', 'done', t.id, '--note', '조사 끝'], AGENT_SHELL));
+    assert.match(out, new RegExp(`예정 작업을 완료로 닫았습니다: ${t.id}`));
+    const r = getTask(w.db, t.id);
+    assert.equal(r.status, 'done');
+    assert.equal(r.status_reason, '엔진 밖에서 끝냄 — 에이전트가 닫음: 조사 끝');
+    assert.notEqual(cli(w, ['task', 'done', t.id]).status, 0, '이미 끝난 작업은 거절');
+    assert.match(ok(cli(w, ['help'])), /iris task done <id>/);
   } finally {
     w.cleanup();
   }

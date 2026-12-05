@@ -654,12 +654,15 @@ function EditPlannedDialog({task, canAsk, isOpen, onClose, onDone}: {task: Row; 
 function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => void}) {
   const detail = useData<Row>(taskId ? `/api/tasks/${taskId}` : null);
   const [tab, setTab] = useState('overview');
-  const [confirm, setConfirm] = useState<'cancel' | 'ready' | 'edit' | null>(null);
+  const [confirm, setConfirm] = useState<'cancel' | 'ready' | 'edit' | 'done' | null>(null);
   const [reason, setReason] = useState('');
+  const [result, setResult] = useState('');
   const task = detail.data;
   const isPlanned = task?.status === 'planned';
   const decisionWaiting = task ? hasPendingDecision(task) : false;
   const pending = task?.inbox.filter((i: Row) => i.status === 'pending') ?? [];
+  // 검토자가 "정할 일"로 세운 요청이 걸려 있으면 정한 것 없이 다시 실행할 수 없다(서버도 거절한다).
+  const reviewDecisionWaiting = pending.some((i: Row) => (i.options ?? []).some((o: Row) => o.id === 'another_round' && o.note_required));
   const answered = task?.inbox.filter((i: Row) => i.status !== 'pending') ?? [];
   const open = task && task.status !== 'done' && task.status !== 'cancelled';
   return (
@@ -731,6 +734,13 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
                   <>
                     <Button label="제목 · 메모 고치기" variant="secondary" onClick={() => setConfirm('edit')} />
                     <Button
+                      label="완료로 닫기"
+                      variant="secondary"
+                      isDisabled={decisionWaiting}
+                      tooltip={decisionWaiting ? '답을 기다리는 결정이 있습니다. 위 확인 요청에 먼저 답하세요.' : '엔진 밖에서 끝낸 일을 완료로 남깁니다.'}
+                      onClick={() => setConfirm('done')}
+                    />
+                    <Button
                       label="지시서 붙여 대기열로"
                       variant="primary"
                       isDisabled={decisionWaiting}
@@ -740,7 +750,12 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
                   </>
                 )}
                 {(task.status === 'needs_user' || (task.status === 'cancelled' && !task.merged_sha && !task.flags?.planned)) && (
-                  <Button label="처음부터 다시 실행" clickAction={async () => { await api('POST', `/api/tasks/${task.id}/retry`, {}); detail.reload(); }} />
+                  <Button
+                    label="처음부터 다시 실행"
+                    isDisabled={reviewDecisionWaiting}
+                    tooltip={reviewDecisionWaiting ? '검토자가 정할 일로 표시한 요청이 있습니다. 위 확인 요청에 정한 것을 적어 처리하세요.' : undefined}
+                    clickAction={async () => { await api('POST', `/api/tasks/${task.id}/retry`, {}); detail.reload(); }}
+                  />
                 )}
                 {open && <Button label="작업 취소" variant="destructive" onClick={() => setConfirm('cancel')} />}
               </HStack>
@@ -761,6 +776,19 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
           detail.reload();
         }}>
         <TextInput label="사유 (선택)" value={reason} onChange={setReason} />
+      </FormDialog>
+      <FormDialog
+        title="완료로 닫을까요?"
+        subtitle="엔진 밖에서 끝낸 일을 완료로 남깁니다. 지시서가 없는 작업이라 검증 · 반영은 하지 않습니다."
+        isOpen={confirm === 'done'}
+        onClose={() => setConfirm(null)}
+        submitLabel="완료로 닫기"
+        onSubmit={async () => {
+          await api('POST', `/api/tasks/${taskId}/done`, {note: result.trim() || undefined});
+          setResult('');
+          detail.reload();
+        }}>
+        <TextInput label="결과 메모 (선택)" value={result} onChange={setResult} description="적으면 예정 메모가 이 글로 바뀝니다." />
       </FormDialog>
       {task && isPlanned && (
         <>
