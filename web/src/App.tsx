@@ -20,7 +20,7 @@ import {TextInput} from '@astryxdesign/core/TextInput';
 import {
   ChatBubbleLeftRightIcon, EnvelopeIcon, QueueListIcon, InboxIcon, FolderIcon, UserGroupIcon, KeyIcon, AcademicCapIcon, ClockIcon, BoltIcon, Cog6ToothIcon, EyeIcon, PuzzlePieceIcon, ChartBarIcon, ChatBubbleOvalLeftEllipsisIcon, WrenchScrewdriverIcon, CheckCircleIcon, CalendarDaysIcon, LinkIcon, InboxStackIcon, CheckIcon, ChevronUpDownIcon,
 } from '@heroicons/react/24/outline';
-import {api, authStore, connectLive, go, reconnectLive, replaceRoute, useAuthRequired, useData, useLive, useRoute, type Row} from './api';
+import {api, authStore, connectLive, go, hopSettingsLinks, reconnectLive, replaceRoute, useAuthRequired, useData, useLive, useRoute, type Row} from './api';
 import {ChatPage} from './pages/Chat';
 import {TasksPage} from './pages/Tasks';
 import {TodosPage} from './pages/Todos';
@@ -89,7 +89,7 @@ function settingsMark(): SettingsMark | null {
 function SettingsModal({item, blocked, onPick, onClose, children}: {item: string; blocked: number; onPick: (id: string) => void; onClose: () => void; children: ReactNode}) {
   const isNarrow = useNarrow();
   return (
-    <Dialog isOpen onOpenChange={open => !open && onClose()} purpose="form" variant={isNarrow ? 'fullscreen' : 'standard'} width={1200} maxHeight="92dvh">
+    <Dialog isOpen onOpenChange={open => !open && onClose()} purpose="form" variant={isNarrow ? 'fullscreen' : 'standard'} width="92dvw" maxHeight="92dvh">
       <VStack height={isNarrow ? '100%' : '84dvh'}>
         <Layout
           height="fill"
@@ -102,7 +102,6 @@ function SettingsModal({item, blocked, onPick, onClose, children}: {item: string
                 <DropdownMenu
                   items={settingsMenu(item, blocked, onPick)}
                   alignment="end"
-                  menuMaxHeight={480}
                   renderTrigger={props => <IconButton {...props} label="다른 설정 항목" tooltip="다른 설정 항목으로" variant="ghost" icon={<Icon icon={ChevronUpDownIcon} size="sm" />} />}
                 />
               }
@@ -208,7 +207,6 @@ function NavFooterIcons({collapsible, item, blocked, onPick}: {collapsible: Coll
         items={settingsMenu(item, blocked, pick)}
         placement={collapsed ? 'end' : 'above'}
         alignment={collapsed ? 'end' : 'start'}
-        menuMaxHeight={560}
         renderTrigger={props => <IconButton {...props} label="설정" tooltip={blocked ? `설정 · AI 계정 막힘 ${blocked}` : '설정'} variant={item ? 'secondary' : 'ghost'} aria-pressed={Boolean(item)} icon={<Icon icon={Cog6ToothIcon} size="sm" />} />}
       />
       {blocked > 0 && <Badge label={collapsed ? String(blocked) : `막힘 ${blocked}`} variant="error" />}
@@ -241,13 +239,17 @@ export function App() {
     cameFromPage.current = !item;
   }, [routeKey, item, redirect]);
 
+  // 모달이 열려 있는 동안 화면 안의 설정 링크는 지금 칸을 바꾼다(뒤로 가기 한 번에 닫히게).
+  const modalOpen = item !== null;
+  useEffect(() => (modalOpen ? hopSettingsLinks() : undefined), [modalOpen]);
+
   if (authRequired) return <Login />;
 
   const s = state.data;
   const summary = s?.summary;
   const engineOn = Boolean(s?.engine?.running);
   const blocked = summary?.accounts_blocked ?? 0;
-  const openSettings = (id: string) => (item ? replaceRoute(settingsPath(id), true) : go(settingsPath(id)));
+  const openSettings = (id: string) => go(settingsPath(id));
   const closeSettings = () => {
     const t = closeTarget(settingsMark(), behind.current.join('/'));
     if ('back' in t) window.history.back();

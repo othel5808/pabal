@@ -1,5 +1,6 @@
 // 서버 API 호출과 실시간 갱신. 화면은 상태를 따로 들지 않고, 이벤트가 오면 서버에서 다시 읽는다.
 import {useCallback, useEffect, useRef, useState, useSyncExternalStore} from 'react';
+import {settingsHop} from './settingsNav';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Row = Record<string, any>;
@@ -229,7 +230,29 @@ export function useRoute(): string[] {
 
 /** 다른 화면으로 옮긴다. 기록에 한 칸 남는다(뒤로 가기로 돌아온다). */
 export function go(path: string): void {
+  // 설정 모달 안에서 다른 설정 항목으로 가는 것은 지금 칸을 바꾼다(뒤로 가기 한 번에 모달이 닫히게).
+  const hop = settingsHop(readRoute(), path);
+  if (hop) return replaceRoute(hop, true);
   window.location.hash = `#/${path}`;
+}
+
+/**
+ * 설정 모달이 열려 있는 동안 화면 안의 링크(<a href="#/settings/…">)도 go()와 같은 길로 보낸다.
+ * 새 탭으로 열기(보조 키 · 가운데 단추 · target)는 그대로 둔다. 돌려주는 함수로 뗀다.
+ */
+export function hopSettingsLinks(): () => void {
+  const onClick = (e: MouseEvent) => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const a = e.target instanceof Element ? e.target.closest('a') : null;
+    const href = a?.getAttribute('href');
+    if (!a || !href?.startsWith('#/') || (a.target && a.target !== '_self')) return;
+    const hop = settingsHop(readRoute(), href.slice(2));
+    if (!hop) return;
+    e.preventDefault();
+    replaceRoute(hop, true);
+  };
+  document.addEventListener('click', onClick, true);
+  return () => document.removeEventListener('click', onClick, true);
 }
 
 /** 지금 칸의 주소만 고친다(자동 정리처럼 사용자가 한 일이 아닌 고침). 기록을 늘리지 않는다. keepState면 칸에 적어 둔 표시(history.state)를 남긴다. */

@@ -64,6 +64,16 @@ export function resolveSettings(route: string[]): {item: string | null; redirect
   return {item: null, redirect: null};
 }
 
+/**
+ * 설정 모달이 열린 채(from) 다른 설정 항목(to — '#/' 뒤의 주소)으로 가려 할 때, 지금 기록 칸에 바꿔 쓸 주소를 준다.
+ * 칸을 늘리지 않아야 뒤로 가기 한 번에 모달이 닫히고 열기 전 화면으로 돌아간다. 그런 이동이 아니면 null(보통 이동).
+ */
+export function settingsHop(from: string[], to: string): string | null {
+  if (resolveSettings(from).item === null) return null;
+  const item = resolveSettings(to.split('/').filter(Boolean)).item;
+  return item ? settingsPath(item) : null;
+}
+
 /** 기록 칸에 적어 두는 표시. fromPage는 이 칸이 앱 안의 화면에서 넘어와 생겼는지(그러면 뒤로 가기가 그 화면이다). */
 export interface SettingsMark {
   fromPage: boolean;

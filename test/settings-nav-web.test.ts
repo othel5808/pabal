@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { SETTINGS_GROUPS, closeTarget, resolveSettings, settingsLabel, settingsPath } from '../web/src/settingsNav.ts';
+import { SETTINGS_GROUPS, closeTarget, resolveSettings, settingsHop, settingsLabel, settingsPath } from '../web/src/settingsNav.ts';
 
 const OLD = ['projects', 'profiles', 'connections', 'accounts', 'skills', 'mcp', 'lessons', 'schedules', 'discord', 'mailbox', 'usage', 'events', 'system'];
 
@@ -47,6 +47,28 @@ test('닫기: 앱 안의 화면에서 열었으면 뒤로 가기, 아니면(새�
   assert.deepEqual(closeTarget(null, ''), { replace: 'chat' });
   assert.deepEqual(closeTarget(undefined, 'settings/profiles'), { replace: 'chat' });
   assert.deepEqual(closeTarget({ fromPage: false }, 'profiles'), { replace: 'chat' });
+});
+
+test('모달 안에서 다른 설정 항목으로 가는 링크 · 이동은 지금 기록 칸을 바꾼다(칸을 늘리지 않아 뒤로 가기 한 번에 닫힌다)', () => {
+  // 시스템 모달에서 AI 계정 링크를 누른 경우.
+  assert.equal(settingsHop(['settings', 'system'], 'settings/accounts'), 'settings/accounts');
+  assert.equal(settingsHop(['settings', 'system'], 'accounts'), 'settings/accounts');
+  assert.equal(settingsHop(['settings', 'profiles'], 'settings'), 'settings/accounts');
+  // 모달이 열려 있지 않으면 보통 이동(기록에 한 칸)이다.
+  assert.equal(settingsHop(['chat', 's_1'], 'settings/accounts'), null);
+  assert.equal(settingsHop([], 'settings/accounts'), null);
+  // 모달에서 운영 화면으로 가는 것도 보통 이동이다.
+  assert.equal(settingsHop(['settings', 'system'], 'tasks/t_1'), null);
+  assert.equal(settingsHop(['settings', 'system'], ''), null);
+});
+
+test('설정 모달 · 메뉴에 고정 숫자 크기(px)를 쓰지 않는다', () => {
+  const src = readFileSync(join(import.meta.dirname, '..', 'web', 'src', 'App.tsx'), 'utf8');
+  const start = src.indexOf('function SettingsModal');
+  assert.ok(start > 0);
+  const modal = src.slice(start, src.indexOf('\nfunction ', start + 1));
+  assert.doesNotMatch(modal, /(width|height|maxHeight|menuWidth|menuMaxHeight)=\{\d/i);
+  assert.doesNotMatch(src, /menuMaxHeight=\{\d/);
 });
 
 test('화면 코드에 옛 주소로 보내는 링크 · 이동이 남아 있지 않다', () => {
