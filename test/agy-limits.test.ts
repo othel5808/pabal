@@ -511,6 +511,46 @@ test('refreshAgyLimits: 메모리 쿨다운이 비어도(새 CLI 프로세스와
   }
 });
 
+test('refreshAgyLimits: DB의 최근 성공 관측과 이 프로세스의 조회 실패가 함께 있으면 더 나중 것의 글과 남은 초를 보인다', async () => {
+  const w = world({ verify: [] });
+  try {
+    const google = addAccount(w.db, { name: 'google', runner: 'agy' }, 't').account;
+    const seen = (observed_at: number) => recordRateLimits(w.db, google.id, agyUsageLimits(USAGE_TEXT).map((o) => ({ ...o, observed_at })));
+
+    // 다른 프로세스(CLI)의 20초 전 성공 관측 뒤에 이 프로세스의 조회가 실패 → 실패 글
+    await fresh(async () => {
+      w.db.run('DELETE FROM account_cli_limits');
+      seen(Date.now() - 20_000);
+      const bad = stubBin(USAGE_TEXT, 1);
+      const env = stubEnv(bad.bin);
+      const failed = await refreshAgyLimits(w.db, { ref: 'google', actor: 'user:test', env, force: true });
+      assert.equal(failed.status, 'error');
+      const r = await refreshAgyLimits(w.db, { ref: 'google', actor: 'user:test', env });
+      assert.equal(r.status, 'cooldown');
+      assert.match(r.message, /^방금 한도 읽기에 실패했습니다\. \d+초 뒤에 다시 시도하세요\.$/);
+      assert.ok(r.retry_after_sec! > 40, `실패 시각부터 센 남은 초여야 한다: ${r.retry_after_sec}`);
+      assert.equal(usageCalls(bad.calls()), 1);
+    });
+
+    // 이 프로세스의 조회 실패 뒤에 다른 프로세스(CLI)가 성공 관측을 남김 → 성공 글
+    await fresh(async () => {
+      w.db.run('DELETE FROM account_cli_limits');
+      const bad = stubBin(USAGE_TEXT, 1);
+      const env = stubEnv(bad.bin);
+      const failed = await refreshAgyLimits(w.db, { ref: 'google', actor: 'user:test', env });
+      assert.equal(failed.status, 'error');
+      seen(Date.now());
+      const r = await refreshAgyLimits(w.db, { ref: 'google', actor: 'user:test', env });
+      assert.equal(r.status, 'cooldown');
+      assert.match(r.message, /^방금 한도를 읽었습니다\. \d+초 뒤에 다시 시도하세요\.$/);
+      assert.ok(r.retry_after_sec! >= 1);
+      assert.equal(usageCalls(bad.calls()), 1);
+    });
+  } finally {
+    w.cleanup();
+  }
+});
+
 test('refreshAgyLimits: 진행 중에 겹친 두 요청은 agy를 한 번만 부르고 둘 다 ok, 계정이 둘이어도 한 번만 불러 둘 다 저장', async () => {
   const w = world({ verify: [] });
   try {

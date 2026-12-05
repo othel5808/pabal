@@ -21,11 +21,14 @@ let lastProbeAt = 0;
 let inflight: Promise<AgyProbeResult> | null = null;
 /** 마지막 공유 조회가 실패했는지 — 쿨다운 글을 성공 뒤와 가른다. */
 let lastProbeFailed = false;
+/** 마지막으로 끝난 공유 조회가 실패였다면 그 조회를 시작한 시각(쿨다운을 세는 기준과 같다), 아니면 0. 이 프로세스 안에서만 기억한다. */
+let lastFailureAt = 0;
 
 export function resetAgyUsageCache(): void {
   lastProbeAt = 0;
   inflight = null;
   lastProbeFailed = false;
+  lastFailureAt = 0;
 }
 
 export type AgyProbeErrorReason = 'spawn' | 'timeout' | 'aborted' | 'exit' | 'empty';
@@ -73,7 +76,8 @@ function runSharedProbe(env: NodeJS.ProcessEnv, opts?: ProbeOpts): Promise<AgyPr
     const retryAfterSec = Math.max(1, Math.ceil((agyUsageProbe.minIntervalMs - (Date.now() - lastProbeAt)) / 1000));
     return Promise.resolve({ status: 'cooldown', retryAfterSec, afterFailure: lastProbeFailed, limits: [] });
   }
-  lastProbeAt = Date.now();
+  const startedAt = Date.now();
+  lastProbeAt = startedAt;
   const fail = (reason: AgyProbeErrorReason, message: string): AgyProbeResult => ({ status: 'error', reason, message, limits: [] });
   const p = (async (): Promise<AgyProbeResult> => {
     try {
@@ -93,11 +97,16 @@ function runSharedProbe(env: NodeJS.ProcessEnv, opts?: ProbeOpts): Promise<AgyPr
   inflight = p;
   void p.then((r) => {
     lastProbeFailed = r.status !== 'ok';
+    lastFailureAt = lastProbeFailed ? startedAt : 0;
   });
   void p.finally(() => {
     if (inflight === p) inflight = null;
   });
   return p;
+}
+
+function cooldownMessage(afterFailure: boolean, sec: number): string {
+  return afterFailure ? `방금 한도 읽기에 실패했습니다. ${sec}초 뒤에 다시 시도하세요.` : `방금 한도를 읽었습니다. ${sec}초 뒤에 다시 시도하세요.`;
 }
 
 export interface AgyRefreshResult {
@@ -127,17 +136,23 @@ export async function refreshAgyLimits(db: Db, opts: { ref?: string | null; acto
   const accounts = () => targets.map((a) => ({ id: a.id as string, name: a.name as string, cli_limits: accountCliLimits(db, a.id) }));
   if (!opts.force) {
     // 프로세스 사이(CLI)의 쿨다운: agy는 CLI 로그인 하나를 읽으므로 agy 계정 전체의 가장 새로운 관측으로 판정한다. 미래 관측(시계 어긋남)은 치지 않는다.
+    // 이 프로세스가 기억하는 조회 실패가 그 관측보다 나중이면 실패 글을 보인다 — 더 나중 것의 글과, 그 시각부터 센 남은 초(사용자 결정 2026-12-05).
     const now = opts.nowMs ?? Date.now();
+    const recent = (at: number, nowAt: number) => at > nowAt - agyUsageProbe.minIntervalMs && at <= nowAt;
     const t = db.get("SELECT MAX(l.observed_at) AS t FROM account_cli_limits l JOIN accounts a ON a.id = l.account_id WHERE a.runner = 'agy'")?.t as number | null | undefined;
-    if (t != null && t > now - agyUsageProbe.minIntervalMs && t <= now) {
-      const n = Math.max(1, Math.ceil((agyUsageProbe.minIntervalMs - (now - t)) / 1000));
-      return { status: 'cooldown', retry_after_sec: n, message: `방금 한도를 읽었습니다. ${n}초 뒤에 다시 시도하세요.`, accounts: accounts() };
+    const seenAt = t != null && recent(t, now) ? t : 0;
+    const failedAt = !inflight && lastFailureAt && recent(lastFailureAt, Date.now()) ? lastFailureAt : 0;
+    if (seenAt || failedAt) {
+      const afterFailure = failedAt > seenAt;
+      const n = afterFailure
+        ? Math.max(1, Math.ceil((agyUsageProbe.minIntervalMs - (Date.now() - failedAt)) / 1000))
+        : Math.max(1, Math.ceil((agyUsageProbe.minIntervalMs - (now - seenAt)) / 1000));
+      return { status: 'cooldown', retry_after_sec: n, message: cooldownMessage(afterFailure, n), accounts: accounts() };
     }
   }
   const res = await probeAgyUsageManual(opts.env ?? workerEnv(db.home, null), { nowMs: opts.nowMs, force: opts.force, signal: opts.signal });
   if (res.status === 'cooldown') {
-    const message = res.afterFailure ? `방금 한도 읽기에 실패했습니다. ${res.retryAfterSec}초 뒤에 다시 시도하세요.` : `방금 한도를 읽었습니다. ${res.retryAfterSec}초 뒤에 다시 시도하세요.`;
-    return { status: 'cooldown', retry_after_sec: res.retryAfterSec, message, accounts: accounts() };
+    return { status: 'cooldown', retry_after_sec: res.retryAfterSec, message: cooldownMessage(res.afterFailure, res.retryAfterSec), accounts: accounts() };
   }
   if (res.status === 'error') return { status: 'error', reason: res.reason, message: res.message, accounts: accounts() };
   for (const a of targets) recordRateLimits(db, a.id, res.limits);
