@@ -8,6 +8,9 @@ import { world } from './helpers.ts';
 import { createApp, MEDIA_MIME } from '../src/server/server.ts';
 import { createSession } from '../src/core/sessions.ts';
 import { addAccount, addProfile } from '../src/core/config.ts';
+import { MemorySecretStore } from '../src/connect/secrets.ts';
+import { fakeServerFor, seedFakeServer } from '../src/connect/fake.ts';
+import { fakeMailPath, fakeMailServerFor, seedFakeMail } from '../src/connect/fake-imap.ts';
 
 const SPEC = join(import.meta.dirname, '..', 'docs', 'spec', 'openapi.json');
 const METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'] as const;
@@ -362,5 +365,107 @@ test('명세: 계정 · 프로필을 더할 때는 name · runner가 필수, 고
     assert.ok(matches(spec, create.schema, create.example), `POST ${path}: 보기는 맞아야 한다`);
     const patch = spec.paths[`${path}/{id}`].patch.requestBody.content['application/json'];
     assert.ok(matches(spec, patch.schema, { note: 'x' }), `PATCH ${path}/{id}: 칸 하나만 준 본문도 맞아야 한다`);
+  }
+});
+
+// ── 3단계: 필드 수준 시험(모든 동작) ──
+
+test('명세: 필드를 아직 적지 않은 동작(x-iris-detail: "todo")이 하나도 남지 않았다', () => {
+  const spec = loadSpec();
+  assert.deepEqual(specOps(spec).filter((o) => o.op['x-iris-detail'] !== undefined).map((o) => o.key), []);
+});
+
+const deref = (spec: any, x: any, kind: 'responses' | 'parameters' | 'requestBodies') => (x?.$ref ? spec.components[kind][x.$ref.split('/').pop()] : x);
+
+test('명세: 모든 동작 — 성공 응답(모양 · 보기), 오류 응답, 경로 변수 양쪽 일치, 쓰기 방법의 본문(또는 본문을 받지 않는다는 표시와 그 뜻)', () => {
+  const spec = loadSpec();
+  const problems: string[] = [];
+  for (const { key, path, method, op } of specOps(spec)) {
+    const oks = Object.keys(op.responses ?? {}).filter((c) => /^2\d\d$/.test(c));
+    if (!oks.length) problems.push(`${key}: 2xx 응답 없음`);
+    for (const c of oks) {
+      const res = deref(spec, op.responses[c], 'responses');
+      if (typeof res?.description !== 'string' || !res.description.trim()) problems.push(`${key} ${c}: description 없음`);
+      // HEAD는 본문이 없다 — 머리(headers)만 적는다. 그 밖의 성공 응답은 content마다 모양(schema)과 보기가 있다.
+      if (method === 'head') continue;
+      const media = Object.entries<any>(res?.content ?? {});
+      if (!media.length) problems.push(`${key} ${c}: content(모양) 없음`);
+      for (const [type, m] of media) {
+        if (!m.schema) problems.push(`${key} ${c} ${type}: schema 없음`);
+        if (m.example === undefined && m.examples === undefined && res['x-iris-example'] === undefined && m.schema?.format !== 'binary') problems.push(`${key} ${c} ${type}: 보기 없음`);
+      }
+    }
+    if (!Object.keys(op.responses ?? {}).some((c) => /^[45]\d\d$/.test(c) || c === 'default')) problems.push(`${key}: 오류 응답 없음`);
+    // 경로 변수: 경로 글자의 {x}와 parameters(in: path)가 양쪽으로 같다.
+    const params = [...(spec.paths[path].parameters ?? []), ...(op.parameters ?? [])].map((p: any) => deref(spec, p, 'parameters'));
+    const inPath = [...path.matchAll(/\{([a-z]+)\}/g)].map((m) => m[1]).sort();
+    const declared = params.filter((p: any) => p?.in === 'path').map((p: any) => p.name).sort();
+    if (JSON.stringify(inPath) !== JSON.stringify(declared)) problems.push(`${key}: 경로 변수 ${inPath.join(',')} ≠ 선언 ${declared.join(',')}`);
+    for (const p of params) if (!p?.description || !p.schema) problems.push(`${key}: 변수 ${p?.name}의 description · schema 없음`);
+    if (['post', 'put', 'patch'].includes(method)) {
+      if (op.requestBody) {
+        const body = deref(spec, op.requestBody, 'requestBodies');
+        for (const [type, m] of Object.entries<any>(body.content ?? {})) if (!m.schema) problems.push(`${key} 요청 ${type}: schema 없음`);
+        if (!Object.keys(body.content ?? {}).length) problems.push(`${key}: 요청 본문 content 없음`);
+      } else if (op['x-iris-no-body'] !== true) problems.push(`${key}: 요청 본문(requestBody)도 x-iris-no-body: true도 없음`);
+      else if (typeof op.description !== 'string' || !/본문/.test(op.description)) problems.push(`${key}: 본문을 받지 않는 뜻이 description에 없음`);
+    }
+  }
+  assert.deepEqual(problems, []);
+});
+
+test('명세: 3단계 묶음(할 일 · 연결 계정 · OAuth · 캘린더 · 메일)의 GET 응답이 실제 응답과 맞는다(바깥에 접속하지 않는 가짜 계정으로)', async () => {
+  const spec = loadSpec();
+  const w = world();
+  const secrets = new MemorySecretStore();
+  const app = createApp(w.db, { port: 0, webDir: join(w.db.home, 'no-web'), secrets });
+  try {
+    const { port } = await app.listen();
+    const base = `http://127.0.0.1:${port}`;
+    const call = async (method: string, p: string, b?: unknown) => {
+      const res = await fetch(base + p, { method, headers: b === undefined ? {} : { 'content-type': 'application/json' }, body: b === undefined ? undefined : JSON.stringify(b) });
+      const json: any = await res.json();
+      assert.ok(res.ok, `${method} ${p}: ${res.status} ${JSON.stringify(json)}`);
+      return json;
+    };
+    const todo = await call('POST', '/api/todos', { title: '명세 확인', due: '2026-12-31' });
+    // 가짜(fake) 서비스는 어떤 서버에도 접속하지 않는다(src/connect/fake.ts · fake-imap.ts).
+    const conn = await call('POST', '/api/connections', { name: 'spec-fake', preset: 'fake', mail: true, calendar: true });
+    // 가짜 캘린더 서버는 처음에 비어 있다 — 일정 보기를 채워 둔다(지금 기준이지만 기다림은 없다).
+    seedFakeServer(fakeServerFor(w.db.home, conn.id), Date.now());
+    await call('POST', '/api/calendars/sync', { account: conn.id });
+    const box = fakeMailServerFor(w.db.home, conn.id);
+    seedFakeMail(box, Date.now());
+    box.saveTo(fakeMailPath(w.db.home, conn.id));
+    await call('POST', '/api/mail/sync', { account: conn.id });
+    const draft = await call('POST', '/api/mail/drafts', { account: conn.id, subject: '명세', body: '본문' });
+    const checks: [string, string][] = [
+      ['/api/todos', '/api/todos'], ['/api/todos/{id}', `/api/todos/${todo.id}`],
+      ['/api/connections', '/api/connections'], ['/api/connections/{id}', `/api/connections/${conn.id}`],
+      ['/api/connection-presets', '/api/connection-presets'], ['/api/connection-services', '/api/connection-services'], ['/api/oauth-clients', '/api/oauth-clients'],
+      ['/api/calendars', '/api/calendars'], ['/api/calendar-events', '/api/calendar-events'],
+      ['/api/mail', '/api/mail'], ['/api/mail/threads', '/api/mail/threads'], ['/api/mail-folders', '/api/mail-folders'],
+      ['/api/mail/drafts', '/api/mail/drafts?box=all'], ['/api/mail/drafts/{id}', `/api/mail/drafts/${draft.id}`],
+    ];
+    const problems: string[] = [];
+    for (const [specPath, url] of checks) {
+      let actual: any = await call('GET', url);
+      let schema = spec.paths[specPath].get.responses['200'].content['application/json'].schema;
+      if (!matches(spec, schema, actual)) problems.push(`GET ${specPath}: 실제 응답이 스키마에 맞지 않음 ${JSON.stringify(actual).slice(0, 300)}`);
+      if (schema.$ref) schema = schema.$ref.slice(2).split('/').reduce((o: any, p: string) => o?.[p], spec);
+      if (schema.type === 'array') {
+        if (!Array.isArray(actual) || !actual.length) { problems.push(`GET ${specPath}: 빈 목록 — 시험 자료가 모자람`); continue; }
+        actual = actual[0];
+        schema = schema.items;
+      }
+      const f = fieldsOf(spec, schema);
+      if (!f || !actual || typeof actual !== 'object' || Array.isArray(actual)) continue;
+      for (const k of Object.keys(actual)) if (!f.props.has(k)) problems.push(`GET ${specPath}: 명세에 없는 칸 ${k}`);
+      for (const k of f.required) if (!(k in actual)) problems.push(`GET ${specPath}: 실제 응답에 없는 필수 칸 ${k}`);
+    }
+    assert.deepEqual(problems, []);
+  } finally {
+    await app.close();
+    w.cleanup();
   }
 });
