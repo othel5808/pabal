@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import type { Db, Row } from './db.ts';
 import { IrisError, now, parseJson } from './util.ts';
 import { emit } from './events.ts';
+import { byUser } from './decisions.ts';
+import { OVERRIDABLE_KINDS, type OwnerOverride } from './inbox-owner.ts';
 
 export interface Settings {
   /** 동시에 돌릴 작업 수. */
@@ -63,10 +65,12 @@ export interface Settings {
   split_nudge_steps: number;
   /** 교훈이 실렸는데도 되풀이된 실패가 이 수 이상의 작업 · 대화에 걸쳤을 때만 가드 후보(lesson_guard)를 확인함에 올린다. 1이면 한 작업의 검토 회차들만으로도 올린다. */
   guard_min_tasks: number;
+  /** 확인함 요청의 몫(user: 내가 정할 것 | agent: 에이전트가 처리할 수 있는 것)을 종류별로 덮어쓴다. 기본 {} — 표(src/core/inbox-owner.ts)대로. 검토자가 세운 "정할 일"은 review_decision. 사용자만 바꾼다. */
+  inbox_owner: Record<string, OwnerOverride>;
 }
 
 export const LEARNING_MODES = ['auto', 'propose', 'off'] as const;
-const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, guard_min_tasks: 2 };
+const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, guard_min_tasks: 2, inbox_owner: {} };
 
 export function getSettings(db: Db): Settings {
   const row = db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'settings'");
@@ -74,8 +78,12 @@ export function getSettings(db: Db): Settings {
 }
 
 export function updateSettings(db: Db, patch: Partial<Settings>, actor: string): Settings {
+  if (patch.inbox_owner !== undefined && !byUser(actor)) {
+    throw new IrisError('forbidden', `확인함 몫 설정(inbox_owner)은 사용자만 바꿉니다(처리자: ${actor}). 사용자에게 바꿔 달라고 하세요 — 웹 설정 또는 iris settings --inbox-owner ... --as user.`, 403);
+  }
   const before = getSettings(db);
   const next = { ...before };
+  if (patch.inbox_owner !== undefined) next.inbox_owner = checkInboxOwner(patch.inbox_owner);
   const MAX: Record<string, number> = { max_parallel: 16, verify_parallel: 16, mail_recent_days: 3650, mail_recent_count: 5000 };
   for (const k of ['max_parallel', 'verify_parallel', 'limit_wait_min', 'calendar_sync_min', 'mail_sync_min', 'mail_recent_days', 'mail_recent_count'] as const) {
     if (patch[k] === undefined) continue;
@@ -183,6 +191,18 @@ export function updateSettings(db: Db, patch: Partial<Settings>, actor: string):
   db.run("INSERT INTO meta (key, value) VALUES ('settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", JSON.stringify(next));
   emit(db, { type: 'settings.updated', actor, message: `설정 변경: ${JSON.stringify(patch)}`, data: { from: before, to: next } });
   return next;
+}
+
+/** inbox_owner 값 검사: { 종류: 'user' | 'agent' }. 종류는 몫 표에 있는 것만(알림 제외, "정할 일"은 review_decision). */
+function checkInboxOwner(v: unknown): Record<string, OwnerOverride> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new IrisError('bad_value', 'inbox_owner 값은 { 종류: "user" | "agent" } 꼴이어야 합니다.');
+  const out: Record<string, OwnerOverride> = {};
+  for (const [k, o] of Object.entries(v as Record<string, unknown>)) {
+    if (!OVERRIDABLE_KINDS.includes(k)) throw new IrisError('bad_value', `inbox_owner에 둘 수 없는 종류입니다: ${k}. 둘 수 있는 것: ${OVERRIDABLE_KINDS.join(', ')}`);
+    if (o !== 'user' && o !== 'agent') throw new IrisError('bad_value', `inbox_owner.${k} 값은 user | agent 중 하나여야 합니다: ${String(o)}`);
+    out[k] = o;
+  }
+  return out;
 }
 
 // ───────────────────────── 엔진 단일 실행 잠금 ─────────────────────────
