@@ -1,5 +1,6 @@
-// 확인함: 사용자가 결정할 일이 모이는 한 곳. 응답이 없어도 만료되지 않는다.
-import {useState} from 'react';
+// 확인 요청을 그리고 처리하는 부품들과, 작업 화면 맨 위의 "내 차례" 칸 · 아래쪽의 "처리한 확인 요청" 칸.
+// 사용자가 답해야 진행되는 것이 한 곳(작업 화면)에 모인다. 응답이 없어도 만료되지 않는다. 셈 · 나눔은 myTurn.ts(순수 모듈)에 있다.
+import {useState, type ReactNode} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
@@ -15,11 +16,12 @@ import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {Tooltip} from '@astryxdesign/core/Tooltip';
 import {api, useData, type Row} from '../api';
-import {ModelPicker} from '../components/ModelPicker';
-import {Page, Pick, StatusBadge, Time} from '../ui';
+import {ModelPicker} from './ModelPicker';
+import {Pick, StatusBadge, Time, useNarrow} from '../ui';
 import {CopyMenu, CopyableProse} from '../copy';
 import {resolverView} from '../actors';
 import {inboxPath, isYoloResolved} from '../yolo';
+import {HANDLED_VIEWS, myTurnGroups, myTurnTaskIds, type MyTurnGroups} from '../myTurn';
 import {showsRunCounts} from '../plannedTasks.ts';
 
 const KIND: Record<string, string> = {
@@ -515,7 +517,7 @@ function InboxCard({item, fresh, onDone, onDismiss}: {item: Row; fresh?: boolean
         {pending ? <InboxActions item={item} onDone={onDone} /> : <Resolved item={item} />}
         {!pending && onDismiss && !item.dismissed_at && (
           <HStack gap={2} hAlign="end">
-            <Button label="치우기" variant="secondary" size="sm" tooltip="방금 처리한 것에서 빼고 처리됨 목록에만 둡니다" clickAction={onDismiss} />
+            <Button label="치우기" variant="secondary" size="sm" tooltip="방금 처리한 것에서 빼고 처리됨 보기에만 둡니다" clickAction={onDismiss} />
           </HStack>
         )}
       </VStack>
@@ -523,37 +525,33 @@ function InboxCard({item, fresh, onDone, onDismiss}: {item: Row; fresh?: boolean
   );
 }
 
-export function InboxPage() {
-  const [filter, setFilter] = useState('pending');
-  // 이 화면에서 방금 처리한 요청. "대기 중" 보기에서도 사라지지 않고 그 자리에 결과를 보인다(보기를 바꾸면 비운다).
+/** "내 차례"와 "처리한 확인 요청"이 같이 쓰는 상태: 대기 중인 요청, 이 화면에서 방금 처리한 것, 최근 처리 기록, 치우기. */
+export interface TurnState {
+  groups: MyTurnGroups;
+  /** 사용자 몫의 대기 요청이 걸린 작업 — 작업 줄에 "내 차례"를 붙인다. */
+  taskIds: Set<string>;
+  /** 방금 처리한 것 가운데 위 칸에 남아 있지 않은 것(최근 24시간 · 치우지 않은 것). */
+  rest: Row[];
+  error: string | null;
+  card: (item: Row) => ReactNode;
+  dismiss: (id: string) => Promise<void>;
+}
+
+export function useTurn(): TurnState {
+  // 이 화면에서 방금 처리한 요청. 대기 목록에서 빠져도 그 자리에 결과를 보인다(화면을 떠나면 비운다).
   const [fresh, setFresh] = useState<Record<string, Row>>({});
   const [error, setError] = useState<string | null>(null);
-  const inbox = useData<Row[]>(inboxPath(filter));
+  const inbox = useData<Row[]>(inboxPath('pending'));
   // "방금 처리한 것": 최근 24시간 · 치우지 않은 것(서버가 고른다). 작업이 진행되면 다시 읽어 지금 상태가 따라 바뀐다.
-  const recent = useData<Row[]>(filter === 'pending' ? '/api/inbox?status=recent' : null);
+  const recent = useData<Row[]>(inboxPath('recent'));
   const loaded = inbox.data ?? [];
   const recentRows = recent.data ?? [];
-  const live = (id: string) => recentRows.find(r => r.id === id) ?? loaded.find(i => i.id === id && i.status !== 'pending');
-  const items = [...loaded.map(i => fresh[i.id] && i.status === 'pending' ? fresh[i.id]! : i), ...Object.values(fresh).filter(f => !loaded.some(i => i.id === f.id))]
-    .filter(i => !(filter === 'pending' && fresh[i.id]?.dismissed_at))
-    .sort((a, b) => b.created_at - a.created_at);
-  // 대기 중 보기: "내가 정할 것"(사용자 몫)을 위에, "에이전트가 처리할 수 있는 것"을 아래에, 알림은 따로. 방금 처리한 것은 제 묶음 자리에 남되 건수에는 대기 중인 것만 센다.
-  const grouped = filter === 'pending';
-  const mine = items.filter(i => i.owner === 'user');
-  const theirs = items.filter(i => i.owner === 'agent');
-  const notices = items.filter(i => i.owner === 'notice');
-  const waiting = (xs: Row[]) => xs.filter(i => i.status === 'pending').length;
-  const shownIds = new Set(items.map(i => i.id));
-  const rest = recentRows.filter(r => !shownIds.has(r.id));
+  const groups = myTurnGroups(loaded, fresh);
+  const shown = new Set([...groups.mine, ...groups.theirs, ...groups.notices].map(i => i.id));
   const onDone = (r: Row) => {
     setFresh(f => ({...f, [r.id]: r}));
     inbox.reload();
     recent.reload();
-  };
-  const card = (item: Row) => {
-    // 방금 처리한 것은 다시 읽은 값(지금 작업 상태가 새로 반영된)이 있으면 그것을 쓴다.
-    const shown = item.status !== 'pending' ? live(item.id) ?? item : item;
-    return <InboxCard key={item.id} item={shown} fresh={Boolean(fresh[item.id])} onDone={onDone} onDismiss={filter === 'pending' ? () => dismiss(item.id) : undefined} />;
   };
   const dismiss = async (id: string) => {
     setError(null);
@@ -566,78 +564,105 @@ export function InboxPage() {
       setError((e as Error).message);
     }
   };
+  const card = (item: Row) => {
+    // 방금 처리한 것은 다시 읽은 값(지금 작업 상태가 새로 반영된)이 있으면 그것을 쓴다.
+    const live = item.status !== 'pending' ? recentRows.find(r => r.id === item.id) ?? item : item;
+    return <InboxCard key={item.id} item={live} fresh={Boolean(fresh[item.id])} onDone={onDone} onDismiss={() => dismiss(item.id)} />;
+  };
+  return {groups, taskIds: myTurnTaskIds(loaded), rest: recentRows.filter(r => !shown.has(r.id)), error: inbox.error ?? error, card, dismiss};
+}
+
+function GroupHead({title, hint}: {title: string; hint: string}) {
   return (
-    <Page
-      title="확인함"
-      description="사용자가 결정해야 하는 일은 모두 여기 모입니다. 답하지 않으면 실패 처리되지 않고 그대로 기다립니다."
-      width={960}
-      error={inbox.error ?? error}
-      actions={
-        <SegmentedControl
-          label="보기"
-          value={filter}
-          onChange={v => {
-            setFilter(v);
-            setFresh({});
-          }}>
-          <SegmentedControlItem value="pending" label="대기 중" />
-          <SegmentedControlItem value="resolved" label="처리됨" />
-          <SegmentedControlItem value="all" label="전체" />
-          <SegmentedControlItem value="yolo" label="yolo로 처리됨" />
-        </SegmentedControl>
-      }>
-      {inbox.data && items.length === 0 ? (
-        <EmptyState title={filter === 'pending' ? '결정할 일이 없습니다' : filter === 'yolo' ? 'yolo로 처리된 요청이 없습니다' : '확인 요청이 없습니다'} description={filter === 'yolo' ? 'yolo 모드가 켜져 있는 동안 에이전트 · 감독이 사용자 대신 처리한 요청이 여기 모입니다.' : '작업이 승인이나 판단을 필요로 하면 여기에 올라옵니다.'} />
-      ) : grouped ? (
-        <>
-          <VStack gap={3}>
-            <VStack gap={0.5}>
-              <Heading level={2}>{`내가 정할 것 (${waiting(mine)})`}</Heading>
-              <Text type="supporting" color="secondary">
-                {waiting(mine) ? '사용자가 정해야 하는 요청입니다. 에이전트는 사용자 말을 옮길 때만 처리할 수 있습니다.' : '지금 사용자가 정할 요청은 없습니다.'}
-              </Text>
-            </VStack>
-            {mine.map(card)}
-          </VStack>
-          {theirs.length > 0 && (
-            <VStack gap={3}>
-              <VStack gap={0.5}>
-                <Heading level={2}>{`에이전트가 처리할 수 있는 것 (${waiting(theirs)})`}</Heading>
-                <Text type="supporting" color="secondary">
-                  에이전트 · 감독이 처리해도 되는 요청입니다. 사용자도 언제든 처리할 수 있습니다.
-                </Text>
-              </VStack>
-              {theirs.map(card)}
-            </VStack>
-          )}
-          {notices.length > 0 && (
-            <VStack gap={3}>
-              <VStack gap={0.5}>
-                <Heading level={2}>{`알림 (${waiting(notices)})`}</Heading>
-                <Text type="supporting" color="secondary">
-                  알리기만 하는 것입니다. 정할 것이 아니며 확인함 숫자에 세지 않습니다.
-                </Text>
-              </VStack>
-              {notices.map(card)}
-            </VStack>
-          )}
-        </>
-      ) : (
-        items.map(card)
-      )}
-      {filter === 'pending' && rest.length > 0 && (
+    <VStack gap={0.5}>
+      <Heading level={2}>{title}</Heading>
+      <Text type="supporting" color="secondary">
+        {hint}
+      </Text>
+    </VStack>
+  );
+}
+
+/**
+ * 작업 화면 맨 위의 "내 차례 (N)": 사용자가 답해야 진행되는 요청(작업에 묶인 것과 대화의 도구 승인 · 학습 · 가드 제안처럼 묶이지 않은 것 모두).
+ * 답할 것이 없으면 그리지 않는다. 에이전트가 처리할 수 있는 것 · 알림은 그 아래 접힌 칸에 둔다(내 차례 수에 세지 않는다).
+ */
+export function MyTurnBlock({turn}: {turn: TurnState}) {
+  const g = turn.groups;
+  const others = g.theirs.length + g.notices.length;
+  if (!g.mine.length && !others && !turn.error) return null;
+  return (
+    <>
+      {turn.error && <Banner status="error" title="확인 요청을 읽거나 처리하지 못했습니다" description={turn.error} />}
+      {g.mine.length > 0 && (
         <VStack gap={3}>
-          <VStack gap={0.5}>
-            <Heading level={2}>방금 처리한 것</Heading>
-            <Text type="supporting" color="secondary">
-              최근 24시간 안에 고른 요청과 그 뒤 일어난 일입니다. 치우거나 하루가 지나면 처리됨 목록으로만 갑니다.
-            </Text>
-          </VStack>
-          {rest.map(item => (
-            <InboxCard key={item.id} item={item} onDismiss={() => dismiss(item.id)} />
-          ))}
+          <GroupHead title={`내 차례 (${g.mineWaiting})`} hint="내가 답해야 진행되는 요청입니다. 답하지 않아도 실패 처리되지 않고 그대로 기다립니다." />
+          {g.mine.map(turn.card)}
         </VStack>
       )}
-    </Page>
+      {others > 0 && (
+        <Collapsible
+          defaultIsOpen={false}
+          chevronPosition="start"
+          trigger={<Text type="label">{[g.theirs.length ? `에이전트가 처리할 수 있는 것 ${g.theirsWaiting}` : '', g.notices.length ? `알림 ${g.noticesWaiting}` : ''].filter(Boolean).join(' · ')}</Text>}>
+          <VStack gap={4}>
+            {g.theirs.length > 0 && (
+              <VStack gap={3}>
+                <GroupHead title={`에이전트가 처리할 수 있는 것 (${g.theirsWaiting})`} hint="에이전트 · 감독이 처리해도 되는 요청입니다. 사용자도 언제든 처리할 수 있습니다." />
+                {g.theirs.map(turn.card)}
+              </VStack>
+            )}
+            {g.notices.length > 0 && (
+              <VStack gap={3}>
+                <GroupHead title={`알림 (${g.noticesWaiting})`} hint="알리기만 하는 것입니다. 정할 것이 아니며 내 차례 숫자에 세지 않습니다." />
+                {g.notices.map(turn.card)}
+              </VStack>
+            )}
+          </VStack>
+        </Collapsible>
+      )}
+    </>
+  );
+}
+
+/** 작업 화면 아래쪽의 접힌 칸: 방금 처리한 것(최근 24시간 · 치우기)과 처리된 요청 전체 · yolo로 처리된 것. */
+export function HandledBlock({turn}: {turn: TurnState}) {
+  const isNarrow = useNarrow();
+  const [isOpen, setOpen] = useState(false);
+  const [view, setView] = useState('recent');
+  const list = useData<Row[]>(isOpen && view !== 'recent' ? inboxPath(view) : null);
+  const rows = view === 'recent' ? turn.rest : list.data;
+  return (
+    <Collapsible
+      isOpen={isOpen}
+      onOpenChange={setOpen}
+      chevronPosition="start"
+      trigger={<Text type="label">{`처리한 확인 요청${turn.rest.length ? ` — 방금 처리한 것 ${turn.rest.length}` : ''}`}</Text>}>
+      <VStack gap={3}>
+        <HStack gap={2} vAlign="center" wrap="wrap">
+          {isNarrow ? (
+            <Pick label="처리한 요청 보기" isLabelHidden variant="secondary" options={HANDLED_VIEWS} value={view} onChange={v => v && setView(v)} />
+          ) : (
+            <SegmentedControl label="처리한 요청 보기" value={view} onChange={setView}>
+              {HANDLED_VIEWS.map(o => (
+                <SegmentedControlItem key={o.value} value={o.value} label={o.label} />
+              ))}
+            </SegmentedControl>
+          )}
+        </HStack>
+        <Text type="supporting" color="secondary">
+          {view === 'recent'
+            ? '최근 24시간 안에 고른 요청과 그 뒤 일어난 일입니다. 치우거나 하루가 지나면 처리됨 보기로만 갑니다.'
+            : view === 'yolo'
+              ? 'yolo 모드가 켜져 있는 동안 에이전트 · 감독이 사용자 대신 처리한 요청입니다.'
+              : '지금까지 처리된 확인 요청입니다.'}
+        </Text>
+        {list.error && <Banner status="error" title={list.error} />}
+        {rows && rows.length === 0 && <EmptyState title={view === 'recent' ? '방금 처리한 요청이 없습니다' : view === 'yolo' ? 'yolo로 처리된 요청이 없습니다' : '처리된 확인 요청이 없습니다'} isCompact />}
+        {(rows ?? []).map(item => (
+          <InboxCard key={item.id} item={item} onDismiss={view === 'recent' ? () => turn.dismiss(item.id) : undefined} />
+        ))}
+      </VStack>
+    </Collapsible>
   );
 }

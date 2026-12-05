@@ -25,7 +25,7 @@ import {api, go, useData, type Row} from '../api';
 import {Block, COST_NOTE, FormDialog, Mono, Page, STAGE, STATUS, StatusBadge, Time, fmtClock, fmtTokens, short, Pick, narrowColumns, useNarrow} from '../ui';
 import {CopyMenu, CopyableProse} from '../copy';
 import {actorText, decisionView, eventActorText} from '../actors';
-import {AuthorBadge, InboxActions, Prose, Resolved} from './Inbox';
+import {AuthorBadge, HandledBlock, InboxActions, MyTurnBlock, Prose, Resolved, useTurn} from '../components/MyTurn';
 import {commentBlockView, hasPendingDecision, isAgentCreated, newTaskSubtitle, plannedSummaryLine, queueSummaryText, showsRunCounts, splitQueueTasks} from '../plannedTasks.ts';
 
 const stripFake = (s: string) => (s ?? '').replace(/<fake>[\s\S]*?<\/fake>/g, '(fake 실행기 대본)').trim();
@@ -117,7 +117,7 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
       {planned && (
         <>
           <TextArea label="메모" isOptional value={note} onChange={setNote} placeholder="무엇을 할 일인지 짧게. 지시서는 나중에 붙입니다." />
-          <TextInput label="결정 필요 물음" isOptional value={question} onChange={setQuestion} placeholder="예: A안과 B안 중 어느 쪽으로?" description="적으면 확인함에 결정 요청이 올라가고, 답하기 전에는 대기열로 넘기지 않습니다." />
+          <TextInput label="결정 필요 물음" isOptional value={question} onChange={setQuestion} placeholder="예: A안과 B안 중 어느 쪽으로?" description="적으면 내 차례에 결정 요청이 올라가고, 답하기 전에는 대기열로 넘기지 않습니다." />
         </>
       )}
       {!planned && !brief.trim() && <TextArea label="요청 내용" value={body} onChange={setBody} placeholder="무엇을, 어디까지 해야 하는지. 바꾸면 안 되는 범위가 있으면 함께 적습니다." />}
@@ -377,7 +377,7 @@ function OrderBlock({task}: {task: Row}) {
         {ci?.role === 'parent' && (
           <VStack gap={1}>
             <Text type="supporting" color="secondary">
-              {ci.split ? `나눔: ${ci.total}단계 — 작업자가 크다고 가늠해 나눈 지시서를 차례로 올림 · 묶음 진행 ${ci.done}/${ci.total}` : `이어 올림: ${ci.glob} (최대 ${ci.max}개) — ${ci.state === 'pending' ? '반영되면 찾아 올림' : ci.state === 'empty' ? '맞는 지시문 없음 · 확인함' : ci.state === 'skipped' ? '넘어감' : `${ci.total}개 올림 · 묶음 진행 ${ci.done}/${ci.total}`}`}
+              {ci.split ? `나눔: ${ci.total}단계 — 작업자가 크다고 가늠해 나눈 지시서를 차례로 올림 · 묶음 진행 ${ci.done}/${ci.total}` : `이어 올림: ${ci.glob} (최대 ${ci.max}개) — ${ci.state === 'pending' ? '반영되면 찾아 올림' : ci.state === 'empty' ? '맞는 지시문 없음 · 내 차례에 물음' : ci.state === 'skipped' ? '넘어감' : `${ci.total}개 올림 · 묶음 진행 ${ci.done}/${ci.total}`}`}
             </Text>
             {chain.map(c => (
               <Text key={c.id} display="block">
@@ -476,7 +476,7 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
       {open && (task.next_run?.decisions?.length > 0 || task.next_run?.agent_notes?.length > 0 || task.next_run?.comments?.length > 0 || task.next_run?.supervisor_notes?.length > 0) && (
         <Block
           title={`다음 작업 실행에 실릴 사용자 결정 · ${(task.next_run.agent_notes ?? []).length > 0 || (task.next_run.comments as Row[]).some((c: Row) => c.note_author === 'agent') ? '에이전트 의견 · ' : ''}추가 지시`}
-          hint="확인함에서 적은 결정 · 의견과 아직 전달되지 않은 추가 지시입니다. 다음 작업 실행의 지시문에 그대로 실립니다. 에이전트(사용자를 대신해 CLI로 Iris를 부리는 AI)가 적은 것은 사용자 결정이 아니라 에이전트 의견으로 실립니다.">
+          hint="확인 요청에 답하며 적은 결정 · 의견과 아직 전달되지 않은 추가 지시입니다. 다음 작업 실행의 지시문에 그대로 실립니다. 에이전트(사용자를 대신해 CLI로 Iris를 부리는 AI)가 적은 것은 사용자 결정이 아니라 에이전트 의견으로 실립니다.">
           <VStack gap={2}>
             {(task.next_run.decisions as string[]).map((raw, i) => {
               const d = decisionView(raw);
@@ -651,7 +651,7 @@ function EditPlannedDialog({task, canAsk, isOpen, onClose, onDone}: {task: Row; 
       }}>
       <TextInput label="제목" value={title} onChange={setTitle} isRequired />
       <TextArea label="메모" isOptional value={note} onChange={setNote} description="비우면 메모를 지웁니다." />
-      {canAsk && <TextInput label="결정 필요 물음" isOptional value={question} onChange={setQuestion} placeholder="예: A안과 B안 중 어느 쪽으로?" description="적으면 확인함에 결정 요청이 올라갑니다." />}
+      {canAsk && <TextInput label="결정 필요 물음" isOptional value={question} onChange={setQuestion} placeholder="예: A안과 B안 중 어느 쪽으로?" description="적으면 내 차례에 결정 요청이 올라갑니다." />}
     </FormDialog>
   );
 }
@@ -699,7 +699,7 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
                   </Banner>
                 ))}
                 {answered.length > 0 && (
-                  <Collapsible defaultIsOpen={false} chevronPosition="start" trigger={<Text type="label">{`이 작업에서 답한 확인함 요청 ${answered.length}개`}</Text>}>
+                  <Collapsible defaultIsOpen={false} chevronPosition="start" trigger={<Text type="label">{`이 작업에서 답한 확인 요청 ${answered.length}개`}</Text>}>
                     <VStack gap={3}>
                       {answered.map((item: Row) => (
                         <VStack key={item.id} gap={1}>
@@ -824,6 +824,10 @@ export function TasksPage({taskId, summary}: {taskId: string | null; summary: Ro
   const projects = useData<Row[]>('/api/projects');
   const query = `/api/tasks?${view === 'open' ? 'open=1' : view === 'all' ? '' : `status=${view}`}${project ? `&project=${project}` : ''}`;
   const tasks = useData<Row[]>(query);
+  // 내 차례: 사용자가 답해야 진행되는 확인 요청. 맨 위 칸에 모으고, 그 요청이 걸린 작업 줄에 표시를 붙인다(줄을 누르면 작업 상세에서 같은 단추로 답한다).
+  const turn = useTurn();
+  const turnKey = [...turn.taskIds].sort().join(',');
+  const turnBadge = (t: Row) => (turn.taskIds.has(t.id) ? <Badge variant="purple" label="내 차례" /> : null);
 
   const columns = useMemo<TableColumn<Row>[]>(
     () => [
@@ -834,7 +838,10 @@ export function TasksPage({taskId, summary}: {taskId: string | null; summary: Ro
         key: 'title', header: '작업', width: proportional(2, {minWidth: 280}),
         renderCell: t => (
           <VStack gap={0.5}>
-            <Link href={`#/tasks/${t.id}`}>{t.title}</Link>
+            <HStack gap={2} vAlign="center" wrap="wrap">
+              <Link href={`#/tasks/${t.id}`}>{t.title}</Link>
+              {turnBadge(t)}
+            </HStack>
             <Text type="supporting" color="secondary" maxLines={1}>
               {t.status === 'running' && t.run_activity ? liveLine(t.run_activity, t.run_activity_at, t.run_steps) : t.status_reason}
             </Text>
@@ -848,7 +855,8 @@ export function TasksPage({taskId, summary}: {taskId: string | null; summary: Ro
       {key: 'attempt', header: '재시도', width: pixel(70), align: 'end', renderCell: t => String(t.attempt)},
       {key: 'updated_at', header: '갱신', width: pixel(110), renderCell: t => <Time ms={t.updated_at} />},
     ],
-    [],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- turnBadge는 turnKey(내 차례인 작업들)로만 바뀐다
+    [turnKey],
   );
 
   // 예정(planned) 표: 제목 칸에 [에이전트] 꼬리표와 메모 한 줄. 순서 칸 대신 메모를 보이고, 폭 규칙은 위 표와 같다(최소 합 1010 이하).
@@ -861,6 +869,7 @@ export function TasksPage({taskId, summary}: {taskId: string | null; summary: Ro
             <HStack gap={2} vAlign="center" wrap="wrap">
               <Link href={`#/tasks/${t.id}`}>{t.title}</Link>
               {isAgentCreated(t) && <Badge variant="warning" label="에이전트" />}
+              {turnBadge(t)}
             </HStack>
             <Text type="supporting" color="secondary" maxLines={1}>
               {plannedSummaryLine(t)}
@@ -874,7 +883,8 @@ export function TasksPage({taskId, summary}: {taskId: string | null; summary: Ro
       {key: 'created_by', header: '만든 이', width: pixel(120), renderCell: t => <Text type="supporting">{actorText(t.created_by)}</Text>},
       {key: 'created_at', header: '만든 시각', width: pixel(110), renderCell: t => <Time ms={t.created_at} />},
     ],
-    [],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- turnBadge는 turnKey(내 차례인 작업들)로만 바뀐다
+    [turnKey],
   );
   const plannedTable = (rows: Row[], empty?: ReactNode) => (
     <Table
@@ -889,6 +899,7 @@ export function TasksPage({taskId, summary}: {taskId: string | null; summary: Ro
               <HStack gap={2} vAlign="center" wrap="wrap">
                 {isAgentCreated(t) && <Badge variant="warning" label="에이전트" />}
                 <StatusBadge task={t} />
+                {turnBadge(t)}
                 <Time ms={t.created_at} />
               </HStack>
               <Text type="supporting" color="secondary" maxLines={1}>
@@ -923,6 +934,7 @@ export function TasksPage({taskId, summary}: {taskId: string | null; summary: Ro
                   <Link href={`#/tasks/${t.id}`}>{t.title}</Link>
                   <HStack gap={2} vAlign="center" wrap="wrap">
                     <StatusBadge task={t} />
+                    {turnBadge(t)}
                     <Time ms={t.updated_at} />
                   </HStack>
                   <Text type="supporting" color="secondary" maxLines={1}>
@@ -976,6 +988,7 @@ export function TasksPage({taskId, summary}: {taskId: string | null; summary: Ro
             <Button label="새 작업" variant="primary" onClick={() => setNew(true)} />
           </>
         }>
+        <MyTurnBlock turn={turn} />
         {waitTitle && <Banner status="warning" title={waitTitle} description={wait?.probing ? '해제 시각이 지나 작업 하나로 시험하고 있습니다. 모델의 첫 응답이 오면 기다리던 작업이 바로 이어집니다.' : '해제 시각이 지나면 작업 하나로 먼저 시험하고, 모델이 응답하면 나머지가 이어집니다.'} />}
         {view === 'planned' ? (
           plannedTable(split.planned, tasks.data ? <EmptyState title="예정된 작업이 없습니다" description="새 작업에서 “예정으로 먼저 올리기”를 켜면 지시서 없이 제목만 먼저 올려 둘 수 있습니다." /> : <EmptyState title="읽는 중…" isCompact />)
@@ -994,6 +1007,7 @@ export function TasksPage({taskId, summary}: {taskId: string | null; summary: Ro
         ) : (
           mainTable(tasks.data ?? [])
         )}
+        <HandledBlock turn={turn} />
       </Page>
       <NewTaskDialog isOpen={isNew} onClose={() => setNew(false)} defaultProject={project} />
       <TaskDrawer key={taskId ?? 'none'} taskId={taskId} onClose={() => go('tasks')} />

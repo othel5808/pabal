@@ -1,4 +1,4 @@
-// 웹의 yolo 표시(yolo 4/4 — 작업 t_ve6wj0rg): 위쪽 표시를 띄울지, 남은 시간 글, 확인함의 yolo 배지 · 거름, 켜기 확인 글.
+// 웹의 yolo 표시(yolo 4/4 — 작업 t_ve6wj0rg): 위쪽 표시를 띄울지, 남은 시간 글, 확인 요청의 yolo 배지 · 거름, 켜기 확인 글.
 // 화면 없이 시험한다(test/yolo-web.test.ts). 서버 쪽 정본은 src/core/yolo.ts(상태) · src/core/inbox-owner.ts(YOLO_EXEMPT_GROUPS)이고,
 // 여기는 서버가 준 값(GET /api/yolo · /api/state의 yolo)을 글로 옮기기만 한다.
 
@@ -33,12 +33,12 @@ export function yoloRemainingText(until: string | null, now: number): string {
   return m ? `${h}시간 ${m}분 남음` : `${h}시간 남음`;
 }
 
-/** 확인함에서 yolo 배지를 붙일지: 처리된 요청이고 서버가 resolved_yolo로 표시했으면. */
+/** 처리된 확인 요청에 yolo 배지를 붙일지: 처리된 요청이고 서버가 resolved_yolo로 표시했으면. */
 export function isYoloResolved(item: {status?: unknown; resolved_yolo?: unknown}): boolean {
   return item.status !== 'pending' && Boolean(item.resolved_yolo);
 }
 
-/** 확인함 보기(pending · resolved · all · yolo)별 목록 주소. yolo는 처리된 것 중 yolo로 처리된 것만. */
+/** 확인 요청 보기(pending · resolved · all · yolo)별 목록 주소. yolo는 처리된 것 중 yolo로 처리된 것만. */
 export function inboxPath(filter: string): string {
   return filter === 'yolo' ? '/api/inbox?status=resolved&yolo=1' : `/api/inbox?status=${encodeURIComponent(filter)}`;
 }

@@ -18,7 +18,7 @@ import {TextInput} from '@astryxdesign/core/TextInput';
 import {ArrowUturnLeftIcon, PencilSquareIcon, TrashIcon} from '@heroicons/react/24/outline';
 import {api, useData, type Row} from '../api';
 import {Block, FormDialog, Page} from '../ui';
-import {Prose} from './Inbox';
+import {Prose} from '../components/MyTurn';
 
 const DUE_HINT = '예: 2026-12-03, 2026-12-03 14:30, 오늘, 내일 9:00. 비우면 기한 없음.';
 

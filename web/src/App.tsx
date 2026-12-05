@@ -11,20 +11,21 @@ import {Heading} from '@astryxdesign/core/Heading';
 import {Icon} from '@astryxdesign/core/Icon';
 import {IconButton} from '@astryxdesign/core/IconButton';
 import {Layout, LayoutContent} from '@astryxdesign/core/Layout';
+import {Link} from '@astryxdesign/core/Link';
 import {NavIcon} from '@astryxdesign/core/NavIcon';
 import {SideNav, SideNavCollapseButton, SideNavHeading, SideNavItem, SideNavSection} from '@astryxdesign/core/SideNav';
 import {HStack, VStack} from '@astryxdesign/core/Stack';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
+import {Tooltip} from '@astryxdesign/core/Tooltip';
 import {
-  ChatBubbleLeftRightIcon, EnvelopeIcon, QueueListIcon, InboxIcon, FolderIcon, UserGroupIcon, KeyIcon, AcademicCapIcon, ClockIcon, BoltIcon, Cog6ToothIcon, EyeIcon, PuzzlePieceIcon, ChartBarIcon, ChatBubbleOvalLeftEllipsisIcon, WrenchScrewdriverIcon, CheckCircleIcon, CalendarDaysIcon, LinkIcon, InboxStackIcon, CheckIcon, ChevronUpDownIcon,
+  ChatBubbleLeftRightIcon, EnvelopeIcon, QueueListIcon, FolderIcon, UserGroupIcon, KeyIcon, AcademicCapIcon, ClockIcon, BoltIcon, Cog6ToothIcon, EyeIcon, PuzzlePieceIcon, ChartBarIcon, ChatBubbleOvalLeftEllipsisIcon, WrenchScrewdriverIcon, CheckCircleIcon, CalendarDaysIcon, LinkIcon, InboxStackIcon, CheckIcon, ChevronUpDownIcon,
 } from '@heroicons/react/24/outline';
 import {api, authStore, connectLive, go, hopSettingsLinks, reconnectLive, replaceRoute, useAuthRequired, useData, useLive, useRoute, type Row} from './api';
 import {ChatPage} from './pages/Chat';
 import {TasksPage} from './pages/Tasks';
 import {TodosPage} from './pages/Todos';
-import {InboxPage} from './pages/Inbox';
 import {ProjectsPage} from './pages/Projects';
 import {ProfilesPage} from './pages/Profiles';
 import {AccountsPage} from './pages/Accounts';
@@ -37,6 +38,7 @@ import {MailboxPage} from './pages/Mailbox';
 import {MailPage} from './pages/Mail';
 import {SidebarAccounts} from './components/SidebarAccounts';
 import {SETTINGS_GROUPS, closeTarget, resolveSettings, settingsLabel, settingsPath, type SettingsMark} from './settingsNav';
+import {legacyRedirect, myTurnCount, tasksNavBadges} from './myTurn';
 import {useNarrow} from './ui';
 import {yoloActive, yoloRemainingText} from './yolo';
 
@@ -221,6 +223,8 @@ export function App() {
   const routeKey = route.join('/');
   // #/settings/<항목>은 그 항목의 모달이 열린 상태다. 본문에는 모달을 열기 전에 보던 화면이 그대로 남는다.
   const {item, redirect} = resolveSettings(route);
+  const legacy = legacyRedirect(route);
+  const isNarrow = useNarrow();
   const behind = useRef<string[]>((stored('session', BEHIND_KEY) ?? '').split('/').filter(Boolean));
   if (!item) behind.current = route;
   const pageRoute = item ? behind.current : route;
@@ -234,11 +238,13 @@ export function App() {
   useEffect(() => {
     // 옛 주소(항목 이름만 있는 주소)는 새 주소로 고쳐 쓴다(기록을 늘리지 않는다).
     if (redirect) replaceRoute(redirect);
+    // 없어진 "확인 요청 모음" 화면의 옛 주소(inbox)는 작업 화면(맨 위 "내 차례")으로 옮긴다.
+    else if (legacy) replaceRoute(legacy);
     // 새로 생긴 설정 칸에는 앱 안의 화면에서 넘어왔는지를 적어 둔다 — 닫을 때 뒤로 갈지, 주소를 바꿀지를 이것으로 정한다.
     if (item && !settingsMark()) window.history.replaceState({[MARK]: {fromPage: cameFromPage.current} satisfies SettingsMark}, '');
     if (!item) store('session', BEHIND_KEY, routeKey);
     cameFromPage.current = !item;
-  }, [routeKey, item, redirect]);
+  }, [routeKey, item, redirect, legacy]);
 
   // 모달이 열려 있는 동안 화면 안의 설정 링크는 지금 칸을 바꾼다(뒤로 가기 한 번에 닫히게).
   const modalOpen = item !== null;
@@ -264,7 +270,19 @@ export function App() {
     },
     hasButton: false,
   };
-  const count = (n: number | undefined) => (n ? <Badge label={String(n)} variant="purple" /> : undefined);
+  // "작업" 항목의 배지: 내 차례(답을 기다리는 확인 요청) 수와 실행 중인 작업 수. 접은 사이드바에는 항목 옆 배지가 나오지 않으므로 내 차례 수만 아이콘 아래에 따로 둔다.
+  const navBadges = tasksNavBadges(summary);
+  const turn = myTurnCount(summary);
+  const railTurn =
+    collapsed && !isNarrow && turn > 0 ? (
+      <Center>
+        <Tooltip content={`내 차례 ${turn} — 답을 기다리는 확인 요청`}>
+          <Link href="#/tasks" aria-label={`내 차례 ${turn}`}>
+            <Badge label={String(turn)} variant="purple" />
+          </Link>
+        </Tooltip>
+      </Center>
+    ) : null;
   const nav = (id: string, label: string, icon: typeof QueueListIcon, endContent?: React.ReactNode) => (
     <SideNavItem key={id} label={label} icon={icon} href={`#/${id}`} isSelected={page === id || (id === 'chat' && page === 'board')} endContent={endContent} />
   );
@@ -300,8 +318,8 @@ export function App() {
             {nav('todos', '할 일', CheckCircleIcon, summary?.todos_open ? <Badge label={summary.todos_overdue ? `${summary.todos_open} · 지남 ${summary.todos_overdue}` : String(summary.todos_open)} variant={summary.todos_overdue ? 'error' : 'neutral'} /> : undefined)}
             {nav('calendar', '일정', CalendarDaysIcon)}
             {nav('mail', '메일', InboxStackIcon)}
-            {nav('tasks', '작업', QueueListIcon, summary?.tasks.running ? <Badge label={`실행 ${summary.tasks.running}`} variant="info" /> : undefined)}
-            {nav('inbox', '확인함', InboxIcon, count(summary?.inbox_pending))}
+            {nav('tasks', '작업', QueueListIcon, navBadges.length ? <HStack gap={1}>{navBadges.map(b => <Badge key={b.key} label={b.label} variant={b.variant} />)}</HStack> : undefined)}
+            {railTurn}
           </SideNavSection>
           <SidebarAccounts collapsed={collapsed} />
         </SideNav>
@@ -310,7 +328,6 @@ export function App() {
       {page === 'board' && <BoardPage spec={pageRoute[1] ?? null} />}
       {page === 'todos' && <TodosPage />}
       {page === 'tasks' && <TasksPage taskId={pageRoute[1] ?? null} summary={summary} />}
-      {page === 'inbox' && <InboxPage />}
       {page === 'calendar' && <CalendarPage route={pageRoute} />}
       {page === 'mail' && <MailPage key={pageRoute[1] ?? ''} mailId={pageRoute[1] ?? null} />}
       {item && (

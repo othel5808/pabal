@@ -76,7 +76,7 @@ export function newTaskSubtitle(planned: boolean): string {
     : '큐에 넣으면 엔진이 작업 → 검증 → 리뷰 → 반영 순서로 진행합니다.';
 }
 
-/** 시도 · 리뷰 회차 같은 큐 실행용 수를 보일까. 예정 작업은 아직 실행되지 않으므로 감춘다(서랍 개요 · 확인함 출처). */
+/** 시도 · 리뷰 회차 같은 큐 실행용 수를 보일까. 예정 작업은 아직 실행되지 않으므로 감춘다(서랍 개요 · 확인 요청의 출처). */
 export function showsRunCounts(task: Task): boolean {
   return task.status !== 'planned';
 }

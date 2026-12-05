@@ -13,19 +13,19 @@ import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, useData, type Row} from '../api';
 import {Block, FormDialog, Mono, Page, Pick, Time} from '../ui';
-import {Prose} from './Inbox';
+import {Prose} from '../components/MyTurn';
 
 type Variant = 'success' | 'warning' | 'error' | 'neutral' | 'info' | 'purple';
 const LETTER: Record<string, {label: string; variant: Variant}> = {
   new: {label: '새 편지', variant: 'info'},
-  inbox: {label: '확인함에 있음', variant: 'purple'},
+  inbox: {label: '내 차례에 있음', variant: 'purple'},
   forwarded: {label: '대화에서 처리 중', variant: 'info'},
   done: {label: '보관 대기', variant: 'neutral'},
   archived: {label: '보관됨', variant: 'neutral'},
   failed: {label: '처리 실패', variant: 'error'},
 };
 const OUT: Record<string, {label: string; variant: Variant}> = {
-  pending: {label: '확인함 승인 대기', variant: 'purple'},
+  pending: {label: '내 차례 승인 대기', variant: 'purple'},
   approved: {label: '올리는 중', variant: 'info'},
   failed: {label: '보내지 못함', variant: 'error'},
 };
@@ -119,7 +119,7 @@ export function MailboxPage() {
     }
     box.reload();
   };
-  const describe = '이메일이 아닙니다(이메일은 “메일” 화면). AI 비서(예: 피클)와 깃 저장소로 편지를 주고받습니다. 실시간 대화가 아니라 몇 분 단위로 오가는 편지입니다. 받는 대화가 적힌 편지는 그 대화에 요청으로 들어가고, 나머지는 확인함으로 옵니다.';
+  const describe = '이메일이 아닙니다(이메일은 “메일” 화면). AI 비서(예: 피클)와 깃 저장소로 편지를 주고받습니다. 실시간 대화가 아니라 몇 분 단위로 오가는 편지입니다. 받는 대화가 적힌 편지는 그 대화에 요청으로 들어가고, 나머지는 작업 화면의 “내 차례”로 옵니다.';
 
   if (!v.enabled) {
     return (
@@ -166,7 +166,7 @@ export function MailboxPage() {
         {o.error && <Text color="secondary">{o.error}</Text>}
       </HStack>
     )},
-    {key: 'x', header: '', width: pixel(110), align: 'end', renderCell: o => (o.status === 'pending' ? <Button size="sm" variant="ghost" label="확인함" href="#/inbox" /> : <Button size="sm" variant="ghost" label="다시 보내기" clickAction={() => run(() => api('POST', `/api/mailbox/outbox/${o.id}/retry`, {}))} />)},
+    {key: 'x', header: '', width: pixel(110), align: 'end', renderCell: o => (o.status === 'pending' ? <Button size="sm" variant="ghost" label="내 차례" href="#/tasks" /> : <Button size="sm" variant="ghost" label="다시 보내기" clickAction={() => run(() => api('POST', `/api/mailbox/outbox/${o.id}/retry`, {}))} />)},
   ];
 
   return (
@@ -195,10 +195,10 @@ export function MailboxPage() {
             <MetadataListItem label="저장소 폴더"><Mono>{v.repo}</Mono></MetadataListItem>
             <MetadataListItem label="마지막 확인">{v.last_pull ? <Time ms={v.last_pull} /> : <Text color="secondary">아직 없음 — iris serve 가 1분마다 확인합니다</Text>}</MetadataListItem>
           </MetadataList>
-          <CheckboxInput label="받는 대화가 적힌 편지를 그 대화에 자동으로 전달" description={`끄면 모든 편지가 확인함으로 옵니다. 켜도 같은 대화에 한 시간에 6통까지만 자동으로 넣습니다.`} value={Boolean(v.auto)} onChange={on => run(() => api('PATCH', '/api/settings', {mailbox_auto: on}))} />
+          <CheckboxInput label="받는 대화가 적힌 편지를 그 대화에 자동으로 전달" description={`끄면 모든 편지가 내 차례로 옵니다. 켜도 같은 대화에 한 시간에 6통까지만 자동으로 넣습니다.`} value={Boolean(v.auto)} onChange={on => run(() => api('PATCH', '/api/settings', {mailbox_auto: on}))} />
           <CheckboxInput label="대화 명단을 저장소에 올리기" description="비서가 누구에게 보낼지 알 수 있게 대화의 이름 · id · 프로젝트를 village/sessions.md 에 올립니다." value={Boolean(v.roster)} onChange={on => run(() => api('PATCH', '/api/settings', {mailbox_roster: on}))} />
           <HStack gap={2} vAlign="end" wrap="wrap">
-            <Pick label="에이전트가 먼저 쓰는 편지" options={[{value: 'ask', label: '확인함에서 승인한 뒤 보냄'}, {value: 'auto', label: '바로 보냄'}]} value={v.send} onChange={send => send && run(() => api('PATCH', '/api/settings', {mailbox_send: send}))} />
+            <Pick label="에이전트가 먼저 쓰는 편지" options={[{value: 'ask', label: '내 차례에서 승인한 뒤 보냄'}, {value: 'auto', label: '바로 보냄'}]} value={v.send} onChange={send => send && run(() => api('PATCH', '/api/settings', {mailbox_send: send}))} />
             <Button label="연결 끊기" variant="ghost" clickAction={() => run(() => api('POST', '/api/mailbox/off', {}))} />
           </HStack>
         </VStack>

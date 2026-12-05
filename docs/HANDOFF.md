@@ -989,7 +989,7 @@ native 작업자는 리뷰 단계에서 새 교훈을 만들지 않고(`noteRecu
 | `#/calendar[/<보기>/<날짜>]` | `pages/Calendar.tsx` | `/api/calendar-events`, `/api/calendars`(목록 · PATCH · sync), `/api/connections`, `/api/todos` |
 | `#/mail` | `pages/Mail.tsx` | `/api/mail`(목록 · 묶음 · 열기 · todo · 첨부 · sync · older), `/api/mail-folders`, `/api/mail/drafts`(전부), `/api/connections`, `/api/inbox` |
 | `#/tasks`, `#/tasks/<id>` | `pages/Tasks.tsx` | `/api/tasks`(목록 · 만들기 · 상세 · PATCH · ready · done · cancel · retry · comments · diff), `/api/runs/:id/log`, `/api/evidence/:id/output`, `/api/projects`, `/api/profiles` |
-| `#/inbox` | `pages/Inbox.tsx` | `/api/inbox`(`?yolo=1` 포함), `/api/inbox/:id/resolve` · `dismiss`, `/api/profiles` |
+| `#/tasks` 맨 위 "내 차례" · 아래 "처리한 확인 요청"(옛 `#/inbox`는 `#/tasks`로 옮김) | `components/MyTurn.tsx`, `myTurn.ts` | `/api/inbox`(`?yolo=1` 포함), `/api/inbox/:id/resolve` · `dismiss`, `/api/profiles` |
 | `#/settings/projects` | `pages/Projects.tsx` | `/api/projects`, `/api/profiles` |
 | `#/settings/profiles` | `pages/Profiles.tsx` | `/api/profiles`, `/api/accounts` |
 | `#/settings/connections` | `pages/Connections.tsx` | `/api/connections`(전부 · secret · test · test-mail · oauth), `/api/connection-presets`, `/api/oauth-clients`, `/api/oauth-logins` |

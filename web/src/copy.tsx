@@ -1,4 +1,4 @@
-// 복사 · 내보내기 부품(R11). 어느 화면이든(대화 · 보드의 창 · 작업 보고 · 확인함 · 메일 본문) 같은 복사를 쓴다.
+// 복사 · 내보내기 부품(R11). 어느 화면이든(대화 · 보드의 창 · 작업 보고 · 확인 요청 · 메일 본문) 같은 복사를 쓴다.
 // 복사할 글은 화면에 그려진 모양이 아니라 원문에서 만든다(src/core/copy-format.ts) — 화면 폭이 달라도 결과가 같다.
 import {useEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {Banner} from '@astryxdesign/core/Banner';
@@ -141,7 +141,7 @@ export function CopyableMarkdown({text}: {text: string}) {
 }
 
 /**
- * 글 그대로 보이는 본문(작업자 보고 · 확인함의 요청 내용)을 그린다. 보이는 모양은 render(기존 Prose)가 정하고,
+ * 글 그대로 보이는 본문(작업자 보고 · 확인 요청의 내용)을 그린다. 보이는 모양은 render(기존 Prose)가 정하고,
  * 원문에 든 표 · 코드 블록마다(인용 · 목록 안의 것까지) 원문 조각으로 복사 단추를 단다.
  */
 export function CopyableProse({text, render}: {text: string; render: (text: string) => ReactNode}) {

@@ -69,7 +69,7 @@ function ProjectDialog({project, profiles, onClose, onSaved}: {project: Row | nu
       {isGit && (
         <Pick
           label="반영 정책"
-          options={Object.entries(MERGE_POLICY).map(([value, label]) => ({value, label, description: value === 'auto' ? '검증(과 리뷰)을 통과하면 바로 기준 브랜치에 반영' : value === 'approval' ? '통과하면 확인함에 승인 요청을 올리고, 승인한 커밋만 반영' : '검증까지만 하고 작업 브랜치에 남김'}))}
+          options={Object.entries(MERGE_POLICY).map(([value, label]) => ({value, label, description: value === 'auto' ? '검증(과 리뷰)을 통과하면 바로 기준 브랜치에 반영' : value === 'approval' ? '통과하면 내 차례에 승인 요청을 올리고, 승인한 커밋만 반영' : '검증까지만 하고 작업 브랜치에 남김'}))}
           value={policy}
           onChange={setPolicy}
         />
@@ -110,13 +110,13 @@ function ProjectDialog({project, profiles, onClose, onSaved}: {project: Row | nu
         />
       )}
       <HStack gap={3}>
-        <NumberInput label="최대 시도" value={maxAttempts} onChange={setMaxAttempts} description="넘으면 확인함으로" />
-        <NumberInput label="최대 리뷰 회차" value={maxRounds} onChange={setMaxRounds} description="넘으면 확인함으로" />
+        <NumberInput label="최대 시도" value={maxAttempts} onChange={setMaxAttempts} description="넘으면 내 차례로" />
+        <NumberInput label="최대 리뷰 회차" value={maxRounds} onChange={setMaxRounds} description="넘으면 내 차례로" />
         <NumberInput label="단계 제한 시간(분)" value={timeout} onChange={setTimeoutMin} />
       </HStack>
       <Pick
         label="멈춤 감독"
-        description="작업이 결정 대기(리뷰 상한 · 시도 상한 · 리뷰 판정 없음 · 반영 막힘 · 기준 실패 · 오류)로 서면 이 프로필이 읽기 전용으로 한 번 돌아 확인함 요청에 의견(고칠 일 / 정할 일, 권하는 선택지, 메모 초안)을 붙입니다. 작업자와 다른 프로필만 됩니다."
+        description="작업이 결정 대기(리뷰 상한 · 시도 상한 · 리뷰 판정 없음 · 반영 막힘 · 기준 실패 · 오류)로 서면 이 프로필이 읽기 전용으로 한 번 돌아 그 확인 요청에 의견(고칠 일 / 정할 일, 권하는 선택지, 메모 초안)을 붙입니다. 작업자와 다른 프로필만 됩니다."
         options={options.filter(o => o.value !== worker)}
         value={supervisor}
         onChange={setSupervisor}

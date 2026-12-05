@@ -39,7 +39,7 @@ function LessonDetail({lesson, onClose}: {lesson: Row; onClose: () => void}) {
         <MetadataListItem label="기대 효과">{lesson.expected || '-'}</MetadataListItem>
         <MetadataListItem label="출처">{lesson.source}</MetadataListItem>
         <MetadataListItem label="적용·판정">{`적용 ${lesson.applied}번 — 도움 ${lesson.helped} · 해로움 ${lesson.hurt} · 효과 없음 ${lesson.no_effect} · 되풀이 ${lesson.recurred}`}</MetadataListItem>
-        {lesson.guard_waiting && <MetadataListItem label="가드 후보">{`${guardWaitingLabel(lesson)} — 되풀이는 됐으나 걸친 작업 · 대화가 설정(guard_min_tasks)보다 적어 확인함에 올리지 않았습니다`}</MetadataListItem>}
+        {lesson.guard_waiting && <MetadataListItem label="가드 후보">{`${guardWaitingLabel(lesson)} — 되풀이는 됐으나 걸친 작업 · 대화가 설정(guard_min_tasks)보다 적어 내 차례에 올리지 않았습니다`}</MetadataListItem>}
       </MetadataList>
       <Block title="판정 기록" hint="교훈이 들어간 실행이 끝난 뒤, 검증·검토 결과와 회고로 남긴 판정입니다.">
         <VStack gap={1}>
@@ -125,7 +125,7 @@ export function LessonsPage() {
   return (
     <Page
       title="학습"
-      description="실행 프롬프트에 붙는 교훈입니다. 교훈마다 근거와 기대 효과를 두고, 적용된 실행이 끝나면 판정을 쌓습니다. 해로우면 되돌리기를, 되풀이되면 검증 명령으로 올리기를 확인함에 제안합니다."
+      description="실행 프롬프트에 붙는 교훈입니다. 교훈마다 근거와 기대 효과를 두고, 적용된 실행이 끝나면 판정을 쌓습니다. 해로우면 되돌리기를, 되풀이되면 검증 명령으로 올리기를 작업 화면의 “내 차례”에 제안합니다."
       error={lessons.error}
       actions={<><CheckboxInput label="꺼진 것도 보기" value={showRetired} onChange={setShowRetired} /><Button label="교훈 추가" variant="primary" onClick={() => setNew(true)} /></>}>
       <Table data={rows} columns={shown} idKey="id" verticalAlign="top" emptyState={<EmptyState title="교훈이 없습니다" description="검증 실패·검토 지적·사용자의 교정이 있었던 실행이 끝나면 회고에서 생깁니다. 직접 추가할 수도 있습니다." />} />
@@ -254,7 +254,7 @@ function PlannerSettings({settings, reload}: {settings: Row; reload: () => void}
     }
   };
   return (
-    <Block title="오늘 요약 · 일정 겹침 · 메일에서 할 일" hint="모두 확인함 알림(답이 필요 없는 종류)으로 오고, 이 컴퓨터의 알림 · Discord는 위 알림 설정을 그대로 따릅니다.">
+    <Block title="오늘 요약 · 일정 겹침 · 메일에서 할 일" hint="모두 작업 화면의 알림(답이 필요 없는 종류, “내 차례” 아래 접힌 칸)으로 오고, 이 컴퓨터의 알림 · Discord는 위 알림 설정을 그대로 따릅니다.">
       <VStack gap={3}>
         {error && <Banner status="error" title={error} isDismissable onDismiss={() => setError(null)} />}
         <Switch label="아침 요약" description="정한 시각에 오늘의 일정 · 오늘과 지난 기한의 할 일 · 지난 요약 뒤에 온 안 읽은 메일(보낸이 · 제목만)을 한 번 알립니다. 같은 날 두 번 가지 않습니다." value={Boolean(v('morning_brief'))} onChange={x => set('morning_brief', x)} />
@@ -463,7 +463,7 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
           </HStack>
           <Pick
             label="이 컴퓨터의 알림"
-            description="서버가 도는 Mac의 알림 센터에 띄웁니다(다른 앱에서 일하는 동안 놓치지 않게). 확인함이 정본이고 알림은 사본입니다."
+            description="서버가 도는 Mac의 알림 센터에 띄웁니다(다른 앱에서 일하는 동안 놓치지 않게). 작업 화면의 “내 차례”가 정본이고 알림은 사본입니다."
             options={[
               {value: 'inbox', label: '내 결정이 필요할 때만', description: '승인·질문 등 확인 요청이 생겼을 때'},
               {value: 'all', label: '끝난 일도', description: '대화 응답이 끝났을 때와 작업이 완료됐을 때도 알립니다'},
@@ -476,7 +476,7 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
             label="오래 선 결정 알림(분)"
             value={st}
             onChange={setStale}
-            description="작업에 묶인 결정과 에이전트가 처리할 수 있는 요청이 이만큼 넘게 확인함에 서 있으면 알림(이 컴퓨터 · Discord · 프로젝트 웹훅)을 한 번 보내고, 그 뒤로는 한 시간에 한 번까지만 보냅니다. 0이면 끕니다."
+            description="작업에 묶인 결정과 에이전트가 처리할 수 있는 요청이 이만큼 넘게 답을 기다리며 서 있으면 알림(이 컴퓨터 · Discord · 프로젝트 웹훅)을 한 번 보내고, 그 뒤로는 한 시간에 한 번까지만 보냅니다. 0이면 끕니다."
           />
           <TextInput label="미디어 생성 서버 주소" isOptional value={mu} onChange={setMediaUrl} placeholder="http://127.0.0.1:11234" description="이 컴퓨터에서 도는 생성 서버(mlx-serve)의 주소. 적으면 에이전트가 이미지·음악을 만들 수 있습니다. 이 컴퓨터 자신의 주소만 받습니다 — 지시문이 밖으로 나가지 않습니다. 비우면 끕니다." />
           {state.settings.media_url && media.data && (

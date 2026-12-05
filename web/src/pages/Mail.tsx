@@ -1,6 +1,6 @@
 // 메일: 여러 연결 계정의 받은편지함(IMAP 사본)을 한 목록에서 읽는다. 읽기는 메일 서버의 어떤 것도 바꾸지 않는다(읽음 표시도).
 // 9단계: 새 메일 쓰기 · 답장(초안으로 저장) · 초안 목록 · 보낸 기록. 보내기는 초안에서 "보내기" → 계정 · 받는이를 다시 보여 주는 확인 한 번 → SMTP.
-//  에이전트가 쓴 초안 중 승인 대기인 것은 여기서도 보이고(확인함과 같은 선택지로 승인 · 거절할 수 있다), 사용자가 직접 보내도 된다(그 누름이 승인).
+//  에이전트가 쓴 초안 중 승인 대기인 것은 여기서도 보이고(작업 화면의 내 차례와 같은 선택지로 승인 · 거절할 수 있다), 사용자가 직접 보내도 된다(그 누름이 승인).
 // AI 비서와 깃 저장소로 주고받는 편지("비서 우편함", Mailbox.tsx)와는 다른 것이다.
 //
 // 본문은 서버가 글로 준 것만 그린다(HTML을 그대로 그리지 않는다): 글 본문이 기본이고, HTML만 있는 메일은 서버가 글로 바꿔 준다.
@@ -28,7 +28,7 @@ import {ArrowPathIcon, PaperClipIcon, PencilSquareIcon} from '@heroicons/react/2
 import {api, fmtBytes, go, useData, type Row} from '../api';
 import {Block, FormDialog, Page, Pick, Time} from '../ui';
 import {CopyMenu} from '../copy';
-import {InboxActions} from './Inbox';
+import {InboxActions} from '../components/MyTurn';
 import {addrField, addrInput, addrsField} from '../addr';
 
 type View = 'mail' | 'threads' | 'drafts' | 'sent';
@@ -396,7 +396,7 @@ function SendConfirm({d, onClose, onSent}: {d: Row; onClose: () => void; onSent:
   );
 }
 
-/** 승인 대기인 에이전트 초안: 확인함의 그 요청을 여기서도 답한다(같은 선택지). */
+/** 승인 대기인 에이전트 초안: 내 차례의 그 요청을 여기서도 답한다(같은 선택지). */
 function PendingApproval({inboxId}: {inboxId: string}) {
   const inbox = useData<Row[]>('/api/inbox?status=pending');
   const item = (inbox.data ?? []).find(i => i.id === inboxId);
@@ -614,7 +614,7 @@ export function MailPage({mailId = null}: {mailId?: string | null} = {}) {
         </>
       }>
       {pendingAgent.length > 0 && (
-        <Banner status="info" title={`에이전트가 보내기 승인을 기다리는 메일 ${pendingAgent.length}통`} description="확인함과 같은 요청입니다. 초안을 열어 받는이 · 본문을 확인하고 승인하거나 거절하세요."
+        <Banner status="info" title={`에이전트가 보내기 승인을 기다리는 메일 ${pendingAgent.length}통`} description="작업 화면의 “내 차례”에 있는 것과 같은 요청입니다. 초안을 열어 받는이 · 본문을 확인하고 승인하거나 거절하세요."
           endContent={<Button size="sm" variant="secondary" label="초안 보기" onClick={() => (pendingAgent.length === 1 ? setOpenDraft(pendingAgent[0]!.id) : setView('drafts'))} />}
         />
       )}

@@ -20,7 +20,7 @@ export interface ModelGroup {
 
 /** 목록의 "기본" 줄(프로필 기본 등)의 값. 모델 이름은 영문 · 숫자로 시작하므로(서버 checkModelName) 겹치지 않는다. */
 export const BASE_MODEL = '__profile__';
-/** "기본" 줄: 고르면 모델을 비운다(null). 대화 · 확인함의 "프로필 기본", 프로필 화면(CLI 실행기)의 "CLI 기본 모델". */
+/** "기본" 줄: 고르면 모델을 비운다(null). 대화 · 확인 요청의 "프로필 기본", 프로필 화면(CLI 실행기)의 "CLI 기본 모델". */
 export interface BaseRow {
   label: string;
   description?: string;

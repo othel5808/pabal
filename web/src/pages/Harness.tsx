@@ -13,7 +13,7 @@ import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, useData, type Row} from '../api';
 import {Block, FormDialog, Mono, Page, Pick, Time, lines} from '../ui';
-import {Prose} from './Inbox';
+import {Prose} from '../components/MyTurn';
 
 const TRUST: Record<string, string> = {builtin: '공식', trusted: '신뢰 저장소', community: '커뮤니티', local: '이 컴퓨터'};
 const VERDICT: Record<string, {label: string; variant: 'success' | 'warning' | 'error'}> = {
@@ -127,7 +127,7 @@ export function SkillsPage() {
   return (
     <Page title="스킬" description="되풀이해 쓰는 절차입니다. 프롬프트에는 이름과 한 줄 설명만 들어가고, 에이전트가 필요할 때 본문을 불러옵니다. 요청에 맞는 스킬은 하네스가 먼저 찾아 알려 줍니다." error={skills.error}>
       <Block title={`설치된 스킬 ${skills.data?.length ?? 0}개`} hint={unused ? `${unused}개는 한 번도 불리지 않았습니다. 설명이 “언제 쓰는지”를 말하지 않으면 에이전트가 고르지 못합니다.` : undefined}>
-        <Table data={skills.data ?? []} columns={installed} idKey="path" verticalAlign="top" emptyState={<EmptyState title="설치된 스킬이 없습니다" description="아래에서 마켓을 찾아 설치하거나, 에이전트가 save_skill로 제안한 것을 확인함에서 승인하세요." isCompact />} />
+        <Table data={skills.data ?? []} columns={installed} idKey="path" verticalAlign="top" emptyState={<EmptyState title="설치된 스킬이 없습니다" description="아래에서 마켓을 찾아 설치하거나, 에이전트가 save_skill로 제안한 것을 작업 화면의 “내 차례”에서 승인하세요." isCompact />} />
       </Block>
       <Block title="스킬 마켓" hint="Hermes Skills Hub의 색인에서 찾습니다. 설치는 받아서 격리 → 검사 → 신뢰 등급 판정을 거칩니다. 위험 판정은 강제로도 설치되지 않습니다.">
         <VStack gap={3}>
@@ -364,7 +364,7 @@ export function DiscordPage() {
     {key: 'x', header: '', width: pixel(90), align: 'end', renderCell: b => <Button size="sm" variant="ghost" label="끊기" clickAction={() => save({bindings: c.bindings.filter((x: Row) => x.channel_id !== b.channel_id)})} />},
   ];
   return (
-    <Page title="Discord" description="채널이나 DM에 쓴 글을 지시로 받고, 답과 확인 요청을 보내고, 버튼으로 승인을 받습니다. 공개 웹훅 없이 이 컴퓨터가 밖으로 여는 연결만 씁니다. 화면의 확인함이 정본이고 Discord는 사본입니다." width={900} error={cfg.error}>
+    <Page title="Discord" description="채널이나 DM에 쓴 글을 지시로 받고, 답과 확인 요청을 보내고, 버튼으로 승인을 받습니다. 공개 웹훅 없이 이 컴퓨터가 밖으로 여는 연결만 씁니다. 작업 화면의 “내 차례”가 정본이고 Discord는 사본입니다." width={900} error={cfg.error}>
       {error && <Banner status="error" title={error} />}
       <Block title="연결" hint="설정을 바꾼 뒤에는 iris serve 를 다시 시작해야 적용됩니다.">
         <VStack gap={3}>

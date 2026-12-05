@@ -31,7 +31,7 @@ export const ACCOUNT_STATE: Record<string, {label: string; variant: BadgeVariant
 };
 
 export function StatusBadge({task}: {task: Row}) {
-  // 예정은 단계 없이 "예정" / "결정 필요", 그 밖은 "상태 · 단계"(목록 · 서랍 · 확인함 어디서나 같은 글).
+  // 예정은 단계 없이 "예정" / "결정 필요", 그 밖은 "상태 · 단계"(목록 · 서랍 · 확인 요청 어디서나 같은 글).
   const s = taskStatusView(task);
   return <Badge variant={s.variant} label={s.label} />;
 }

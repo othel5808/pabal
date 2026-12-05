@@ -227,7 +227,7 @@ function PermissionsDialog({conn, onClose, onSaved}: {conn: Row; onClose: () => 
   return (
     <FormDialog
       title={`에이전트 쓰기 권한: ${conn.name}`}
-      subtitle="에이전트가 이 계정으로 할 수 있는 쓰기. 자동은 바로, 승인 후는 확인함에서 승인해야 실행됩니다. 읽기(일정 보기)는 늘 됩니다."
+      subtitle="에이전트가 이 계정으로 할 수 있는 쓰기. 자동은 바로, 승인 후는 작업 화면의 “내 차례”에서 승인해야 실행됩니다. 읽기(일정 보기)는 늘 됩니다."
       isOpen
       onClose={onClose}
       onSubmit={async () => {

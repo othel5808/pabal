@@ -1,4 +1,4 @@
-// 웹 확인함 · 작업 화면의 처리자 표시: "사용자 / 에이전트 / 에이전트(사용자 말 옮김)". 화면 없이 시험한다(test/actor-label.test.ts).
+// 웹 확인 요청 · 작업 화면의 처리자 표시: "사용자 / 에이전트 / 에이전트(사용자 말 옮김)". 화면 없이 시험한다(test/actor-label.test.ts).
 // 에이전트 = 사용자를 대신해 CLI로 Iris를 부리는 AI(actor ext-agent:, 예전 operator:). Iris 안의 대화 에이전트(agent:)와 다르다.
 // 서버가 준 resolver · resolver_label(src/core/decisions.ts inboxResolver)을 먼저 쓰고, 예전 응답이면 같은 규칙으로 actor에서 만든다.
 // decisions.ts는 DB 쪽을 끌어오므로 웹 번들에 넣지 않고 규칙만 여기 따로 적는다 — 글을 바꾸면 두 곳을 같이 바꾼다.

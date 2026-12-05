@@ -31,7 +31,7 @@ import {Token} from '@astryxdesign/core/Token';
 import {AdjustmentsHorizontalIcon, ArrowDownTrayIcon, DocumentIcon, FilmIcon, MusicalNoteIcon, PaperClipIcon, Squares2X2Icon, XMarkIcon} from '@heroicons/react/24/outline';
 import {BOARD_MAX, addToBoard, api, boardPath, fmtBytes, forgetSession, go, hasFiles, hasItem, lastBoard, lastChat, parseBoard, readItem, rememberChat, replaceRoute, startItemDrag, uploadFile, useData, type Row, type Uploaded} from '../api';
 import {FormDialog, Pick, Time, fmtHM, useNarrow, type PickOption} from '../ui';
-import {InboxActions, Prose} from './Inbox';
+import {InboxActions, Prose} from '../components/MyTurn';
 import {CopyMenu, CopyableMarkdown, CopyableProse, ExportDialog} from '../copy';
 import {DeleteDialog, RenameDialog, SessionRowMenu} from '../sessionMenu';
 import {afterDelete, filterSessions, noMatchText, shownTitle} from '../sessionList';
@@ -1715,7 +1715,7 @@ export function ChatPage({sessionId}: {sessionId: string | null}) {
           <LayoutContent>
             <EmptyState
               title="에이전트와 대화하기"
-              description="대화는 서버의 큐에서 처리됩니다. 창을 닫아도 진행되고, 승인이 필요하면 확인함에 올라옵니다. 터미널에서는 iris chat 으로 같은 세션을 이어 갈 수 있습니다."
+              description="대화는 서버의 큐에서 처리됩니다. 창을 닫아도 진행되고, 승인이 필요하면 작업 화면의 “내 차례”에 올라옵니다. 터미널에서는 iris chat 으로 같은 세션을 이어 갈 수 있습니다."
               actions={
                 <>
                   <Button label="새 대화" variant="primary" onClick={() => startDraft(null)} />
