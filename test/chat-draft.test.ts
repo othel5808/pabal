@@ -9,7 +9,7 @@ import type { Row } from '../src/core/db.ts';
 import type { Db } from '../src/core/db.ts';
 import { addAccount, addProfile } from '../src/core/config.ts';
 import { createApp } from '../src/server/server.ts';
-import { PROFILE_MODEL_OPTION, CUSTOM_MODEL } from '../web/src/chatSettings.ts';
+import { PROFILE_MODEL_OPTION } from '../web/src/chatSettings.ts';
 import { LOADING_SEND_TEXT, chooseDraftModel, MODEL_CHECK_TEXT, NO_PROFILE_TEXT, changeDraft, checkModel, closeFinishedDraftPane, createBody, draftPaneOpener, createFailure, draftInput, draftView, newDraft, retryTarget, settleDraft, type DraftDefaults } from '../web/src/chatDraft.ts';
 
 const projects = [
@@ -448,8 +448,9 @@ test('초안의 모델 칸: 고른 값 / 프로필 기본, 목록은 초안이 �
   const v = draftView(newDraft(), c);
   assert.equal(v.modelValue, PROFILE_MODEL_OPTION);
   assert.equal(v.modelLabel, 'model-x (프로필 기본)');
-  assert.deepEqual(v.modelOptions.map((o) => o.value), [PROFILE_MODEL_OPTION, 'model-x', 'model-y', CUSTOM_MODEL]);
-  assert.equal(v.modelOptions[0]!.label, '프로필 기본 · model-x');
+  // 목록은 초안이 쓸 프로필의 실행기 · 계정으로 받는다(GET /api/models). "프로필 기본" 줄은 그 프로필의 모델.
+  assert.equal(v.modelRunner, 'native');
+  assert.equal(v.modelBase.label, '프로필 기본 · model-x');
   // 고르기 → 들고 있는 값.
   const a = chooseDraftModel(newDraft(), c, 'model-y');
   assert.equal(a.kind, 'draft');
@@ -460,9 +461,10 @@ test('초안의 모델 칸: 고른 값 / 프로필 기본, 목록은 초안이 �
   assert.equal(w.modelValue, 'model-y');
   assert.equal(w.modelLabel, 'model-y');
   assert.deepEqual(createBody(d), { model: 'model-y' });
-  // 목록 밖의 고른 모델(직접 적기)도 목록에 든다.
+  // 목록 밖의 고른 모델(직접 적기)도 지금 값으로 보인다.
   const custom = (chooseDraftModel(newDraft(), c, 'my-model') as { draft: ReturnType<typeof newDraft> }).draft;
-  assert.ok(draftView(custom, c).modelOptions.some((o) => o.value === 'my-model'));
+  assert.equal(draftView(custom, c).modelValue, 'my-model');
+  assert.equal(draftView(custom, c).modelLabel, 'my-model');
   // 프로필 기본으로.
   const back = chooseDraftModel(d, c, null);
   assert.equal((back as { draft: ReturnType<typeof newDraft> }).draft.model, null);
@@ -473,7 +475,8 @@ test('초안의 모델 칸: 고른 값 / 프로필 기본, 목록은 초안이 �
   const pv = draftView(pc, c);
   assert.equal(pv.modelValue, PROFILE_MODEL_OPTION);
   assert.equal(pv.modelLabel, '기본 모델 (프로필 기본)');
-  assert.deepEqual(pv.modelOptions.map((o) => o.value), [PROFILE_MODEL_OPTION, 'claude-opus-5-5', CUSTOM_MODEL]);
+  assert.equal(pv.modelRunner, 'claude');
+  assert.equal(pv.modelBase.label, '프로필 기본 · 기본 모델');
   // 프로젝트의 기본값을 읽는 중이면 고르지 않고 기다리라고 한다.
   assert.deepEqual(chooseDraftModel({ ...newDraft(), project: 'prj_a' }, c, 'model-y'), { kind: 'error', message: LOADING_SEND_TEXT });
   // /model 명령도 같은 길이다.

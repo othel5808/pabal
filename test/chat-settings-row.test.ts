@@ -1,7 +1,8 @@
 // 웹 대화 화면의 설정 줄과 입력칸 /명령(docs/chat-settings-plan.md 5.5). 화면 없이 순수 모듈만 시험한다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ADD_PROJECT, CUSTOM_MODEL, NO_PROJECT, PROCESS_NOTE, PROFILE_MODEL_OPTION, handoverView, modelOptions, modelPick, inputAction, profileOptions, projectOptions, resultText, sessionHeadText, settingsView, stripCarry, type SettingsState } from '../web/src/chatSettings.ts';
+import { BASE_MODEL, pickerView, type ModelGroup } from '../web/src/modelPicker.ts';
+import { ADD_PROJECT, NO_PROJECT, PROCESS_NOTE, PROFILE_MODEL_OPTION, handoverView, profileModelBase, inputAction, profileOptions, projectOptions, resultText, sessionHeadText, settingsView, stripCarry, type SettingsState } from '../web/src/chatSettings.ts';
 
 const projects = [
   { id: 'prj_a', name: '가게', path: '/tmp/example/shop' },
@@ -226,28 +227,27 @@ const modelProfiles = [
   { id: 'pf_sh', name: '셸', runner: 'shell', model: 'claude-shell' },
 ];
 
-test('모델 고르기 목록: 프로필 기본 · 같은 실행기 프로필의 모델(빈 값 · 중복 없이) · 직접 적기…', () => {
-  const opts = modelOptions('claude', modelProfiles, null, 'claude-opus-5-5');
-  assert.deepEqual(opts.map((o) => o.value), [PROFILE_MODEL_OPTION, 'claude-opus-5-5', 'claude-sonnet-5', CUSTOM_MODEL]);
-  assert.equal(opts[0]!.label, '프로필 기본 · claude-opus-5-5');
-  assert.equal(opts.at(-1)!.label, '직접 적기…');
-  // 표시값은 모델 이름 규칙(영문 · 숫자로 시작)과 겹치지 않는다.
-  assert.match(PROFILE_MODEL_OPTION, /^_/);
-  assert.match(CUSTOM_MODEL, /^_/);
-  // 지금 모델이 목록 밖이면 그것도 넣는다(직접 적기 앞).
-  assert.deepEqual(modelOptions('claude', modelProfiles, 'claude-x', 'claude-opus-5-5').map((o) => o.value), [PROFILE_MODEL_OPTION, 'claude-opus-5-5', 'claude-sonnet-5', 'claude-x', CUSTOM_MODEL]);
-  assert.equal(modelOptions('claude', modelProfiles, 'claude-sonnet-5', null).length, 4, '목록 안의 지금 모델은 다시 넣지 않는다');
-  // 프로필 모델이 없으면 "기본 모델".
-  assert.equal(modelOptions('claude', modelProfiles, null, null)[0]!.label, '프로필 기본 · 기본 모델');
-  assert.deepEqual(modelOptions('codex', modelProfiles, null, undefined).map((o) => o.value), [PROFILE_MODEL_OPTION, 'gpt-x', CUSTOM_MODEL]);
-  // 실행기를 아직 모르면 프로필 기본 · 직접 적기만.
-  assert.deepEqual(modelOptions(undefined, modelProfiles, null, null).map((o) => o.value), [PROFILE_MODEL_OPTION, CUSTOM_MODEL]);
-});
+// 목록은 이제 서버(GET /api/models)가 내준다 — 예전의 "같은 실행기 프로필에 적힌 모델"은 서버 목록의 used 항목으로 온다.
+const modelGroup = (runner: string, ids: string[]): ModelGroup => ({ runner, account: null, items: ids.map((id) => ({ id, source: 'used' as const })), fetched_at: 1, live: true, reason: null, cached: false });
+const rowValues = (g: ModelGroup[] | undefined, current: string | null, profileModel: string | null | undefined) => pickerView({ groups: g, current, base: profileModelBase(profileModel), query: '' }).rows.map((r) => r.value);
 
-test('모델 고르기 값 → 할 일: 프로필 기본은 null, 직접 적기는 대화상자, 그 밖은 그 모델', () => {
-  assert.deepEqual(modelPick(PROFILE_MODEL_OPTION), { kind: 'set', model: null });
-  assert.deepEqual(modelPick(CUSTOM_MODEL), { kind: 'custom' });
-  assert.deepEqual(modelPick('claude-sonnet-5'), { kind: 'set', model: 'claude-sonnet-5' });
+test('모델 고르기 목록: 프로필 기본 · 받은 목록(중복 없이) · 목록 밖의 지금 모델', () => {
+  const claude = [modelGroup('claude', ['claude-opus-5-5', 'claude-sonnet-5'])];
+  const view = pickerView({ groups: claude, current: null, base: profileModelBase('claude-opus-5-5'), query: '' });
+  assert.deepEqual(view.rows.map((r) => r.value), [BASE_MODEL, 'claude-opus-5-5', 'claude-sonnet-5']);
+  assert.equal(view.rows[0]!.label, '프로필 기본 · claude-opus-5-5');
+  // 표시값은 모델 이름 규칙(영문 · 숫자로 시작)과 겹치지 않는다. 설정 줄의 표시값과 같은 값이다.
+  assert.match(PROFILE_MODEL_OPTION, /^_/);
+  assert.equal(BASE_MODEL, PROFILE_MODEL_OPTION);
+  // 지금 모델이 목록 밖이면 그것도 넣는다.
+  assert.deepEqual(rowValues(claude, 'claude-x', 'claude-opus-5-5').sort(), [BASE_MODEL, 'claude-opus-5-5', 'claude-sonnet-5', 'claude-x'].sort());
+  assert.equal(rowValues(claude, 'claude-sonnet-5', null).length, 3, '목록 안의 지금 모델은 다시 넣지 않는다');
+  // 프로필 모델이 없으면 "기본 모델".
+  assert.equal(profileModelBase(null).label, '프로필 기본 · 기본 모델');
+  assert.equal(profileModelBase(undefined).label, '프로필 기본 · 기본 모델');
+  assert.deepEqual(rowValues([modelGroup('codex', ['gpt-x'])], null, undefined), [BASE_MODEL, 'gpt-x']);
+  // 목록을 아직 못 받았으면(실행기를 모르는 때 포함) 프로필 기본만 — 직접 적기는 선택 창에 늘 있다.
+  assert.deepEqual(rowValues(undefined, null, null), [BASE_MODEL]);
 });
 
 test('설정 줄의 모델 칸: 출처가 프로필이면 "(프로필 기본)", 이 대화에서 고른 것이면 그 이름, 막혔으면 까닭', () => {

@@ -5,7 +5,7 @@
 import {COMMAND_HELP, parseCommand} from '../../src/core/chat-commands.ts';
 import {MODE_SHORT} from './settingLine.ts';
 import {CHAT_YOLO_TITLE, onOffText, yoloOffText} from './chatYolo.ts';
-import {NO_PROJECT, PROFILE_MODEL, PROFILE_MODEL_OPTION, chatProfiles, modeLabel, modelFieldLabel, modelInfoText, modelOptions, modelResultText, profileLabel, projectLabel, type Option, type ProfileRef, type ProjectRef} from './chatSettings.ts';
+import {NO_PROJECT, PROFILE_MODEL, PROFILE_MODEL_OPTION, chatProfiles, modeLabel, modelFieldLabel, modelInfoText, modelResultText, profileLabel, profileModelBase, projectLabel, type ProfileRef, type ProjectRef} from './chatSettings.ts';
 
 /** 초안이 들고 있는 값. null은 "고르지 않음" — 서버 기본값을 쓴다. */
 export interface Draft {
@@ -117,10 +117,12 @@ export interface DraftView {
   mode: string;
   /** 지금 모델 글: 고른 것, 없으면 고른 프로필(없으면 기본 프로필)의 모델, 그것도 없으면 "기본 모델". 아직 모르면 읽는 중. */
   model: string;
-  /** 설정 줄 모델 칸: 고르기의 지금 값(PROFILE_MODEL_OPTION 또는 고른 모델) · 보일 글 · 목록(초안이 쓸 프로필의 실행기). */
+  /** 설정 줄 모델 칸: 지금 값(PROFILE_MODEL_OPTION 또는 고른 모델) · 보일 글 · 선택 창의 "프로필 기본" 줄 · 목록을 받을 실행기 · 계정(초안이 쓸 프로필의 것, 아직 모르면 null). */
   modelValue: string;
   modelLabel: string;
-  modelOptions: Option[];
+  modelBase: {label: string; description: string};
+  modelRunner: string | null;
+  modelAccount: string | null;
 }
 
 export const LOADING_TEXT = '기본값을 읽는 중…';
@@ -148,7 +150,9 @@ export function draftView(d: Draft, ctx: DraftContext): DraftView {
     model: d.model ?? (profile ? profile.model || '기본 모델' : d.profile || !ready ? LOADING_TEXT : '기본 모델'),
     modelValue: d.model ?? PROFILE_MODEL_OPTION,
     modelLabel: d.model ? modelFieldLabel(d.model, false) : profile || (ready && !d.profile) ? modelFieldLabel(profile?.model, true) : LOADING_TEXT,
-    modelOptions: modelOptions(profile?.runner, ctx.profiles, d.model, profile?.model),
+    modelBase: profileModelBase(profile?.model),
+    modelRunner: profile?.runner ?? null,
+    modelAccount: profile?.account_id ?? null,
   };
 }
 

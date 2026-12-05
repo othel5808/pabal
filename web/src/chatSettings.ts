@@ -8,7 +8,7 @@ import {onOffText, yoloResultText} from './chatYolo.ts';
 
 type Ref = {id: string; name: string; [k: string]: unknown};
 export type ProjectRef = Ref & {path?: string};
-export type ProfileRef = Ref & {runner: string; model?: string | null; permission_mode?: string};
+export type ProfileRef = Ref & {runner: string; model?: string | null; permission_mode?: string; account_id?: string | null};
 export type Blocked = {code: string; message: string} | null;
 
 /** GET /api/sessions/:id 의 settings(src/core/session-settings.ts settingsState). */
@@ -71,7 +71,7 @@ export interface ModelFieldView {
   label: string;
   /** 고르기의 지금 값: 프로필 기본이면 PROFILE_MODEL_OPTION, 아니면 모델 이름. */
   value: string;
-  /** 목록(modelOptions)에 쓸 실행기 · 프로필의 모델 · 이 대화에서 고른 모델(프로필 기본이면 null). */
+  /** 모델 선택 창에 쓸 실행기 · 프로필의 모델 · 이 대화에서 고른 모델(프로필 기본이면 null). */
   runner: string | null;
   profileModel: string | null;
   current: string | null;
@@ -204,28 +204,12 @@ export function runnerModels(profiles: ProfileRef[], runner: string | null | und
   return [...new Set(chatProfiles(profiles).filter(p => p.runner === runner && p.model).map(p => String(p.model)))];
 }
 
-/** 모델 고르기의 "프로필 기본" · "직접 적기…" 표시값. 모델 이름은 영문 · 숫자로 시작하므로(서버 checkModelName) 겹치지 않는다. */
+/** 모델 칸의 지금 값이 "프로필 기본"일 때의 표시값. 모델 이름은 영문 · 숫자로 시작하므로(서버 checkModelName) 겹치지 않는다. */
 export const PROFILE_MODEL_OPTION = '__profile__';
-export const CUSTOM_MODEL = '__custom__';
 
-/**
- * 모델 고르기 목록: 맨 앞 "프로필 기본 · <프로필의 모델 또는 기본 모델>", 같은 실행기를 쓰는 대화용 프로필들에 적힌 모델(runnerModels),
- * 지금 고른 모델(current)이 목록에 없으면 그것, 맨 끝 "직접 적기…". 실행기를 모르면 프로필 기본 · 직접 적기만.
- */
-export function modelOptions(runner: string | null | undefined, profiles: ProfileRef[], current: string | null | undefined, profileModel: string | null | undefined): Option[] {
-  const models = runner ? runnerModels(profiles, runner) : [];
-  if (current && !models.includes(current)) models.push(current);
-  return [
-    {value: PROFILE_MODEL_OPTION, label: `프로필 기본 · ${profileModel || '기본 모델'}`, description: '프로필에 적힌 모델(비어 있으면 실행기의 기본 모델)'},
-    ...models.map(m => ({value: m, label: m})),
-    {value: CUSTOM_MODEL, label: '직접 적기…', description: '목록에 없는 모델 이름을 적습니다'},
-  ];
-}
-
-/** 모델 고르기에서 고른 값 → 할 일: 프로필 기본은 model null, 직접 적기는 대화상자, 그 밖은 그 모델. */
-export function modelPick(value: string): {kind: 'set'; model: string | null} | {kind: 'custom'} {
-  if (value === CUSTOM_MODEL) return {kind: 'custom'};
-  return {kind: 'set', model: value === PROFILE_MODEL_OPTION ? null : value};
+/** 모델 선택 창(components/ModelPicker.tsx)의 "프로필 기본" 줄. 목록 자체는 GET /api/models에서 받는다(modelPicker.ts). */
+export function profileModelBase(profileModel: string | null | undefined): {label: string; description: string} {
+  return {label: `프로필 기본 · ${profileModel || '기본 모델'}`, description: '프로필에 적힌 모델(비어 있으면 실행기의 기본 모델)'};
 }
 
 /** 모델 칸의 설명(InfoTip). */

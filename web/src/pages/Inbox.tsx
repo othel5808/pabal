@@ -15,6 +15,7 @@ import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {Tooltip} from '@astryxdesign/core/Tooltip';
 import {api, useData, type Row} from '../api';
+import {ModelPicker} from '../components/ModelPicker';
 import {Page, Pick, StatusBadge, Time} from '../ui';
 import {CopyMenu, CopyableProse} from '../copy';
 import {resolverView} from '../actors';
@@ -239,6 +240,8 @@ function WorkerPicker({item, options, profile, model, onProfile, onModel}: {
   const reviewer = item.origin?.task?.reviewer?.profile_id ?? (options[0]?.next?.steps as Row[] | undefined)?.find(st => st.role === 'reviewer')?.actor?.profile_id;
   const list = (profiles.data ?? []).filter(p => p.id !== reviewer);
   const picked = profile ? list.find(p => p.id === profile) : null;
+  // 모델 목록을 받을 프로필: 새로 고른 것, 없으면 지금 작업자의 프로필.
+  const target = picked ?? (profiles.data ?? []).find(p => p.id === cur?.profile_id) ?? null;
   return (
     <Collapsible
       isOpen={isOpen}
@@ -260,13 +263,14 @@ function WorkerPicker({item, options, profile, model, onProfile, onModel}: {
           onChange={v => onProfile(v && v !== cur?.profile_id ? v : null)}
           placeholder="프로필 고르기"
         />
-        <TextInput
+        <ModelPicker
           label="모델"
-          isOptional
-          description={`비우면 ${picked ? `프로필 ${picked.name}의 모델(${picked.model ?? '실행기 기본'})` : '프로필(실행기) 기본 모델'}. 손대지 않으면 ${profile ? '그 프로필의 모델' : '지금 그대로'}입니다.`}
-          value={model ?? (profile ? '' : cur?.model_source === 'task' ? cur.model ?? '' : '')}
-          onChange={v => onModel(v)}
-          placeholder={picked?.model ?? cur?.model ?? '예: claude-opus-5-5'}
+          description={`손대지 않으면 ${profile ? '그 프로필의 모델' : '지금 그대로'}입니다.`}
+          runner={target?.runner ?? null}
+          account={target?.account_id ?? null}
+          value={(model ?? (profile ? '' : cur?.model_source === 'task' ? cur.model ?? '' : '')) || null}
+          base={{label: `프로필 기본 · ${target?.model ?? '실행기 기본 모델'}`, description: picked ? `프로필 ${picked.name}의 모델` : '프로필에 적힌 모델(비어 있으면 실행기의 기본 모델)'}}
+          onChange={m => onModel(m ?? '')}
         />
         {(profile !== null || model !== null) && (
           <HStack gap={2}>

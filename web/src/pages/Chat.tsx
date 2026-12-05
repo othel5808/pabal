@@ -42,7 +42,8 @@ import {CHAT_YOLO_DESCRIPTION, CHAT_YOLO_TITLE, chatYoloConfirmView, yoloNotesPa
 import {RELAY_HEADS, splitUserText} from '../../../src/core/transcript-export.ts';
 import {bashNeedsBody, buildTranscriptItems, thinkingPreview, toolCallHead, type ActivityStatus, type TranscriptItem} from '../transcriptGroups';
 import {TRANSCRIPT_VIEWS, TRANSCRIPT_VIEW_KEY, activityThinkingSummary, parseTranscriptView, readTranscriptView, transcriptViewRules, writeTranscriptView, type TranscriptView, type TranscriptViewRules} from '../transcriptView';
-import {ADD_PROJECT, MODEL_NOTE, NO_PROJECT, accountLineView, handoverView, inputAction, modelOptions, modelPick, profileOptions, projectOptions, resultText, sessionHeadText, settingsView, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SessionAccount, type SessionHead, type SettingsState} from '../chatSettings';
+import {ModelPicker} from '../components/ModelPicker';
+import {ADD_PROJECT, MODEL_NOTE, NO_PROJECT, accountLineView, handoverView, inputAction, profileModelBase, profileOptions, projectOptions, resultText, sessionHeadText, settingsView, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SessionAccount, type SessionHead, type SettingsState} from '../chatSettings';
 
 export const MODES: Record<string, {label: string; description: string}> = {
   plan: {label: '계획', description: '읽기만 한다. 바꾸려는 내용을 계획으로 설명한다.'},
@@ -718,42 +719,15 @@ function SettingChoice({name, view, options, value, onPick, onContinue, onNew}: 
 }
 
 /**
- * 모델 칸: 고르기(프로필 기본 · 같은 실행기 프로필의 모델 · 직접 적기…)와 설명. 첫 메시지 뒤에도 고른다(이어 가기가 없다).
- * "직접 적기…"는 대화상자에서 이름을 받는다 — 비우면 프로필 기본. 이름 검사는 서버가 한다(화면은 하지 않는다). onSet(null)은 프로필 기본.
+ * 모델 칸: 공용 모델 선택 창(목록 · 검색 · 프로필 기본 · 직접 적기 · 새로 받기)과 설명. 첫 메시지 뒤에도 고른다(이어 가기가 없다).
+ * 이름 검사는 서버가 한다(화면은 하지 않는다). onSet(null)은 프로필 기본. reason이 있으면(요청이 도는 중 등) 고를 수 없다.
  */
-function ModelField({options, value, text, reason, placeholder, onSet}: {options: PickOption[]; value: string; text: string; reason?: string | null; placeholder: string; onSet: (model: string | null) => unknown}) {
-  const [isCustom, setCustom] = useState(false);
-  const [name, setName] = useState('');
+function ModelField({runner, account, current, base, text, reason, onSet}: {runner: string | null; account: string | null; current: string | null; base: {label: string; description: string}; text: string; reason?: string | null; onSet: (model: string | null) => unknown}) {
   return (
-    <>
-      <SettingField label="모델">
-        <Pick
-          label="모델"
-          isLabelHidden
-          variant="ghost"
-          size="sm"
-          options={options}
-          value={value}
-          valueText={text}
-          isDisabled={Boolean(reason)}
-          disabledMessage={reason ?? undefined}
-          onChange={v => {
-            if (!v || v === value) return;
-            const a = modelPick(v);
-            if (a.kind === 'custom') {
-              setName('');
-              setCustom(true);
-            } else void onSet(a.model);
-          }}
-        />
-        <InfoTip label="모델 설명" content={MODEL_NOTE} />
-      </SettingField>
-      {isCustom && (
-        <FormDialog title="모델 직접 적기" isOpen onClose={() => setCustom(false)} onSubmit={async () => onSet(name.trim() || null)}>
-          <TextInput label="모델 이름" isOptional description="실행기에 그대로 넘깁니다. 비우면 프로필 기본" value={name} onChange={setName} placeholder={placeholder} />
-        </FormDialog>
-      )}
-    </>
+    <SettingField label="모델">
+      <ModelPicker label="모델" variant="inline" runner={runner} account={account} value={current} valueText={text} base={base} isDisabled={Boolean(reason)} disabledMessage={reason ?? undefined} onChange={onSet} />
+      <InfoTip label="모델 설명" content={MODEL_NOTE} />
+    </SettingField>
   );
 }
 
@@ -863,11 +837,12 @@ export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, 
         </SettingField>
         <SettingChoice name="프로필" view={v.profile} options={profileOptions(profiles as ProfileRef[])} value={s.profile?.id ?? ''} onPick={p => void patch({profile: p})} onContinue={p => void cont({profile: p})} onNew={onNew} />
         <ModelField
-          options={modelOptions(v.model.runner, profiles as ProfileRef[], v.model.current, v.model.profileModel)}
-          value={v.model.value}
+          runner={v.model.runner}
+          account={((profiles as ProfileRef[]).find(p => p.id === s.profile?.id)?.account_id ?? null) as string | null}
+          current={v.model.current}
+          base={profileModelBase(v.model.profileModel)}
           text={v.model.label}
           reason={v.model.state === 'blocked' ? v.model.reason : null}
-          placeholder={v.model.profileModel || '예: claude-opus-5-5'}
           onSet={model => patch({model})}
         />
         <SettingField label="승인 방식">
@@ -1400,7 +1375,6 @@ export function DraftConversation({project, pane}: {project: string | null; pane
   };
   const modeInfo = MODES[v.mode];
   // 직접 적기 대화상자의 placeholder: 초안이 쓸 프로필의 모델.
-  const draftProfileModel = ((draft.profile ? ctx.profiles.find(p => p.id === draft.profile) : v.ready ? ctx.defaults.profile : null)?.model ?? null) as string | null;
   /** 설정 줄 스위치 · 위쪽 표시의 끄기: 켜기는 확인 대화상자로, 끄기는 바로(승인 방식은 그대로). */
   const toggleYolo = (on: boolean) => {
     const act = draftYolo(draft, on, v.mode);
@@ -1465,10 +1439,11 @@ export function DraftConversation({project, pane}: {project: string | null; pane
                 <Pick label="프로필" isLabelHidden variant="ghost" size="sm" options={profileOptions(ctx.profiles)} value={v.profileValue || null} placeholder={v.profileLabel} onChange={p => p && setDraft(changeDraft(draft, {profile: p}, ctx), '')} />
               </SettingField>
               <ModelField
-                options={v.modelOptions}
-                value={v.modelValue}
+                runner={v.modelRunner}
+                account={v.modelAccount}
+                current={draft.model}
+                base={v.modelBase}
                 text={v.modelLabel}
-                placeholder={draftProfileModel || '예: claude-opus-5-5'}
                 onSet={model => {
                   const act = chooseDraftModel(draft, ctx, model);
                   if (act.kind === 'draft') setDraft(act.draft, act.message);

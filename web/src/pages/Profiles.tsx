@@ -10,6 +10,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, useData, type Row} from '../api';
+import {ModelPicker} from '../components/ModelPicker';
 import {FormDialog, Page, RUNNERS, lines, Pick, narrowColumns, useNarrow} from '../ui';
 
 function ProfileDialog({profile, accounts, profiles, onClose, onSaved}: {profile: Row | null; accounts: Row[]; profiles: Row[]; onClose: () => void; onSaved: () => void}) {
@@ -38,6 +39,7 @@ function ProfileDialog({profile, accounts, profiles, onClose, onSaved}: {profile
       width={600}
       onClose={onClose}
       onSubmit={async () => {
+        if (runner === 'native' && !model) throw new Error('모델을 고르세요. native 실행기는 모델이 꼭 있어야 합니다.');
         const body = {name, account, fallback_accounts: fallback.filter(id => id !== account && usable.some(a => a.id === id)), model: model || null, instructions, runner_args: lines(args), ...(runner === 'native' ? {permission_mode: mode, max_turns: maxTurns, context_window: windowSize, effort, description, reviewer, auto_review: autoReview} : runner === 'claude' ? {max_turns: maxTurns} : {})};
         if (profile) await api('PATCH', `/api/profiles/${profile.id}`, body);
         else await api('POST', '/api/profiles', {...body, runner});
@@ -67,7 +69,16 @@ function ProfileDialog({profile, accounts, profiles, onClose, onSaved}: {profile
           ))}
         </VStack>
       )}
-      <TextInput label="모델" isOptional={runner !== 'native'} isRequired={runner === 'native'} value={model} onChange={setModel} description={runner === 'native' ? '공급자의 모델 ID. 예: claude-opus-5-5, claude-sonnet-5-5, qwen3.6:35b-a3b' : '비워 두면 CLI의 기본 모델을 씁니다.'} placeholder={runner === 'native' ? 'claude-opus-5-5' : '예: sonnet, opus'} />
+      <ModelPicker
+        label="모델"
+        isRequired={runner === 'native'}
+        description={runner === 'native' ? '공급자의 모델 ID. 계정을 고르면 그 계정이 내주는 목록이 보입니다.' : '고르지 않으면 CLI의 기본 모델을 씁니다.'}
+        runner={runner}
+        account={account}
+        value={model || null}
+        base={runner === 'native' ? null : {label: 'CLI 기본 모델', description: '모델을 적지 않고 CLI가 고르게 둡니다'}}
+        onChange={m => setModel(m ?? '')}
+      />
       {runner === 'native' && (
         <Pick
           label="도구 승인 방식 (대화 기본값)"
