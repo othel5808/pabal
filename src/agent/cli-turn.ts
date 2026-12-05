@@ -20,6 +20,7 @@ import { ACP_IRIS, APPROVE_TOOL, classifyAcpTool, decideCliTool, irisCliToolName
 import { runAcp } from './acp.ts';
 import { attachmentNote, kindOf, toFileMeta, toImageRef, type Attachment } from '../core/attachments.ts';
 import { now } from '../core/util.ts';
+import { REPORT_FORMAT } from '../core/report-format.ts';
 import { emit } from '../core/events.ts';
 import { inflateProfile } from '../core/config.ts';
 import { pickAccount, recordMove, markLimited, markAuthBlocked, clearProbes, probeAnswered, isProbing, waitText } from '../core/routing.ts';
@@ -85,6 +86,8 @@ function preamble(db: Db, session: Row, profile: Row, project: Row | null): { te
     if (verify.length && project.chat_verify) rules.push(`파일을 바꾸고 답을 끝내면 하네스가 검증 명령(${verify.map((v) => `\`${v}\``).join(', ')})을 직접 돌린다. 실패하면 그 결과가 다음 메시지로 온다.`);
   }
   parts.push(rules.map((r) => `- ${r}`).join('\n'));
+  // 사용자에게 보이는 답 · 보고 · 물음의 형식(공용 문구, 하네스 본체의 시스템 프롬프트와 같은 글).
+  if (session.kind !== 'sub' && session.kind !== 'review') parts.push(REPORT_FORMAT);
   const { picked } = selectLessons(db, project?.id ?? null, profile.id);
   if (picked.length) parts.push(`이전 실행에서 배운 것(반드시 지킨다):\n${picked.map((l) => `- [${KIND[l.kind] ?? l.kind}] ${l.text}`).join('\n')}`);
   const journal = recentJournal(db, project?.id ?? null, session.id);

@@ -3,6 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import type { Db, Row } from '../core/db.ts';
 import { recentJournal, relevance, selectLessons } from '../core/learning.ts';
+import { REPORT_FORMAT } from '../core/report-format.ts';
 import { fmtTime } from '../core/util.ts';
 import { MODE_LABEL } from './permissions.ts';
 import { listSkills, matchSkills } from './skills.ts';
@@ -47,6 +48,8 @@ export function buildSystem(db: Db, session: Row, profile: Row, project: Row | n
       '- 스스로 정할 수 있는 것은 정하고 알린다. 중간에 멈춰 "계속할까요"를 묻지 않는다. 사용자만 정할 수 있는 것(되돌리기 어려운 선택, 요구사항의 해석)만 ask_user로 묻고, 답을 기다리는 일과 무관한 나머지는 먼저 끝낸다.',
     ].join('\n'),
   );
+  // 사용자에게 보이는 답 · 보고 · 물음의 형식(공용 문구). 하위 에이전트 · 검토자의 글은 사용자가 아니라 에이전트가 읽는다.
+  if (!sub && !review) parts.push(REPORT_FORMAT);
 
   if (!review) {
     const reviewer = reviewerFor(db, profile, project, null);

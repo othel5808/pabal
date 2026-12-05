@@ -14,6 +14,8 @@ import { SessionRunner } from '../src/agent/runner.ts';
 import { setFakeScript } from '../src/agent/providers/index.ts';
 import { buildSystem } from '../src/agent/system.ts';
 import { FEATURE_OF } from '../src/agent/toolset.ts';
+import { BUILTIN_TOOLS } from '../src/agent/tools.ts';
+import { REPORT_FORMAT } from '../src/core/report-format.ts';
 
 interface H extends World { runner: SessionRunner; acc: Row; prof: Row; seen: Row[]; until: (cond: () => boolean, ms?: number) => Promise<void>; settle: () => Promise<void> }
 
@@ -358,6 +360,57 @@ test('CLI 대화: 한 응답의 도구 호출 묶음이 두 문턱을 함께 넘
     assert.match(got[0]!, /^\[하네스\] 이 요청에 7걸음을 썼다\./);
     assert.match(got[1]!, /두 번째 알림$/);
     assert.equal(listEvents(h.db, { limit: 200 }).filter((e) => e.type === 'turn.split_nudge').length, 2);
+  } finally {
+    h.restore();
+  }
+});
+
+// ───────────── 사용자에게 보이는 보고 형식(공용 문구) ─────────────
+
+test('보고 형식: native 대화 · 작업의 시스템 글에 공용 문구가 그대로 한 번 실리고, 하위 에이전트 · 리뷰 대화에는 없다', async () => {
+  const h = harness([{ text: '네.' }]);
+  try {
+    const s = createSession(h.db, { profile: h.prof.id, project: 'demo' }, 'user:test');
+    enqueueTurn(h.db, s.id, '이것 좀 해줘', 'user:test');
+    await h.settle();
+    const sys = h.seen[0]!.system as string;
+    assert.ok(sys.includes(REPORT_FORMAT), '새 대화의 시스템 글에 실린다');
+    assert.equal(sys.split(REPORT_FORMAT).length, 2, '한 번만 실린다');
+    const build = (kind: string) => buildSystem(h.db, { id: 'x', kind, cwd: h.repo, permission_mode: 'auto', state: {} }, h.prof, h.project).text;
+    assert.ok(build('task').includes(REPORT_FORMAT));
+    assert.ok(!build('sub').includes(REPORT_FORMAT));
+    assert.ok(!build('review').includes(REPORT_FORMAT));
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('보고 형식: 사용자에게 묻는 도구(ask_user)의 설명에 공용 문구가 그대로 실리고, 질문 글이 사용자가 읽는 글이라고 먼저 적는다', () => {
+  const ask = BUILTIN_TOOLS.find((t) => t.spec.name === 'ask_user')!;
+  const desc = ask.spec.description;
+  assert.ok(desc.includes(REPORT_FORMAT));
+  assert.equal(desc.split(REPORT_FORMAT).length, 2);
+  assert.match(desc.slice(0, desc.indexOf(REPORT_FORMAT)), /^question에 쓴 글이 곧 사용자가 [^.]*읽는 글이다/);
+});
+
+test('보고 형식: CLI 대화의 지침(Claude Code는 덧붙이는 시스템 글, Codex는 첫 지시 앞)에 공용 문구가 그대로 실린다', async () => {
+  const h = cliSetup();
+  try {
+    const claude = addProfile(h.db, { name: 'max', runner: 'claude', permission_mode: 'auto' }, 't');
+    writeFileSync(join(h.bin, 'claude.out.1'), `${resultLine}\n`);
+    const a = createSession(h.db, { profile: claude.id, project: 'demo' }, 'user:test');
+    enqueueTurn(h.db, a.id, '이것 좀 해줘', 'user:test');
+    await h.settle();
+    const args = readFileSync(join(h.bin, 'claude.args.1'), 'utf8');
+    assert.ok(args.includes(REPORT_FORMAT), 'Claude Code의 --append-system-prompt에 실린다');
+    assert.equal((getSession(h.db, a.id).system as string).split(REPORT_FORMAT).length, 2, '한 번만 실린다');
+
+    const codex = addProfile(h.db, { name: 'gpt', runner: 'codex', permission_mode: 'auto' }, 't');
+    writeFileSync(join(h.bin, 'codex.out.1'), `${[JSON.stringify({ type: 'thread.started', thread_id: 'th-1' }), JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: '끝' } }), JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } })].join('\n')}\n`);
+    const b = createSession(h.db, { profile: codex.id, project: 'demo' }, 'user:test');
+    enqueueTurn(h.db, b.id, '이것 좀 해줘', 'user:test');
+    await h.settle();
+    assert.ok(readFileSync(join(h.bin, 'codex.stdin.1'), 'utf8').includes(REPORT_FORMAT), 'Codex의 첫 지시 앞에 실린다');
   } finally {
     h.restore();
   }

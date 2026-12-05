@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSyn
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import type { Row } from '../core/db.ts';
+import { REPORT_FORMAT } from '../core/report-format.ts';
 import { sh } from '../engine/exec.ts';
 import { workerEnv } from '../engine/guard.ts';
 import type { ToolSpec } from './types.ts';
@@ -542,7 +543,7 @@ const delegate: Tool = {
 const askUser: Tool = {
   spec: {
     name: 'ask_user',
-    description: '진행하려면 사용자의 결정이 꼭 필요할 때 묻는다. 질문은 사용자의 확인함에 올라가고, 답이 올 때까지 기다린다. 스스로 정할 수 있는 것은 묻지 말고 정한 뒤 알린다.',
+    description: `question에 쓴 글이 곧 사용자가 확인함에서 읽는 글이다 — 아래 보고 형식대로 쓴다(용건, 곧 정해 달라는 것이 첫 줄). 진행하려면 사용자의 결정이 꼭 필요할 때 묻는다. 답이 올 때까지 기다린다. 스스로 정할 수 있는 것은 묻지 말고 정한 뒤 알린다.\n\n${REPORT_FORMAT}`,
     input_schema: { type: 'object', properties: { question: { type: 'string' }, options: { type: 'array', items: { type: 'string' }, description: '고를 수 있는 답(2~4개). 비우면 자유 답변.' } }, required: ['question'] },
   },
   classify(input) {
