@@ -1,9 +1,15 @@
 // 작업자가 한 실행 안에서 전체 검증 시험을 몇 번 돌렸는지 실행 로그로 센다(재는 장치 — 작업자를 막지 않는다).
 // 시스템 검증(엔진이 직접 돌리는 검증 명령)은 작업자 로그에 없으므로 세지 않는다.
-// 기준은 프로젝트의 검증 명령이다: 각 명령을 &&·||·; 로 나눈 조각 가운데 "test"가 든 것(예: `ln … && npm test`의 `npm test`).
-// 타입 검사 · 웹 빌드처럼 "test"가 없는 조각, 시험 파일 하나를 돌리는 명령(`node --test test/x.test.ts`, `npm test -- x`)은 세지 않는다.
+// 기준은 프로젝트의 검증 명령이다: 각 명령을 &&·||·; 로 나눈 조각 가운데 준비 명령(ln · cd · export …)과
+// 타입 검사 · 빌드 · 린트를 뺀 것(예: `ln … && npm test`의 `npm test`, `make check`). 명령 이름에 "test"가 없어도 된다.
+// 시험 파일 하나를 돌리는 명령(`node --test test/x.test.ts`, `npm test -- x`)은 검증 조각과 같지 않으므로 세지 않는다.
 
 const SEP = /&&|\|\||;|\n/;
+
+/** 검증 명령 앞에 붙는 준비 명령(전체 시험이 아니다). */
+const SETUP = new Set(['ln', 'cd', 'pushd', 'export', 'set', 'unset', 'source', '.', 'mkdir', 'cp', 'mv', 'rm', 'touch', 'echo', 'true', 'false', ':']);
+/** 세지 않는 검증 조각: 타입 검사 · 빌드 · 린트 · 서식. */
+const EXCLUDED = /(?:^|[\s:/-])(?:type-?check|tsc|build|lint|fmt|format|prettier|eslint)(?:$|[\s:])/i;
 
 function norm(s: string): string {
   return s.replace(/\s+/g, ' ').trim();
@@ -14,7 +20,7 @@ export function fullTestCommands(verify: string[]): string[] {
   const out = new Set<string>();
   for (const cmd of verify) for (const part of cmd.split(SEP)) {
     const p = norm(part);
-    if (/test/i.test(p)) out.add(p);
+    if (p && !SETUP.has(p.split(' ')[0]!) && !EXCLUDED.test(p)) out.add(p);
   }
   return [...out];
 }
@@ -25,7 +31,9 @@ function unwrapShell(cmd: string): string {
   return m ? m[2]! : cmd;
 }
 
-/** 실행 로그(CLI가 낸 JSON 줄)에서 작업자가 돌린 셸 명령들. 같은 도구 호출이 여러 줄에 실려도 한 번만 센다. */
+const NATIVE_BASH = /^ {2}⏺ (?:백그라운드 실행 )?\$ (.+)$/;
+
+/** 실행 로그(CLI가 낸 JSON 줄 · native 작업자의 도구 시작 줄)에서 작업자가 돌린 셸 명령들. 같은 도구 호출이 여러 줄에 실려도 한 번만 센다. */
 export function logCommands(text: string): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
@@ -39,6 +47,12 @@ export function logCommands(text: string): string[] {
     out.push(cmd);
   };
   for (const line of text.split('\n')) {
+    // native 작업자: 일반 글 로그의 도구 시작 줄(`  ⏺ $ 명령`, 엔진 runners/native.ts). 도구 결과 안의 줄은 더 들여 써져 걸리지 않는다.
+    const nat = NATIVE_BASH.exec(line);
+    if (nat) {
+      add(null, nat[1]);
+      continue;
+    }
     if (!line.startsWith('{')) continue;
     let ev: any;
     try {

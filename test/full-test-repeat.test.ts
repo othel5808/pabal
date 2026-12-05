@@ -25,6 +25,27 @@ test('검증 명령에서 시험 부분만 고른다: 타입 검사 · 웹 빌�
   assert.deepEqual(fullTestCommands(['true']), []);
 });
 
+test('검증 명령 이름에 "test"가 없어도 센다(make check 등). 준비 명령 · 타입 검사 · 빌드 · 린트는 빠진다', () => {
+  assert.deepEqual(fullTestCommands(['cd sub && make check']), ['make check']);
+  assert.deepEqual(fullTestCommands([`${LN} && npm run typecheck`, 'npx tsc --noEmit', 'npm run lint', 'cargo build', 'export CI=1; ./scripts/verify.sh']), ['./scripts/verify.sh']);
+  const log = [bash('make check'), bash('make check 2>&1 | tail -20'), bash('make lint')].join('\n');
+  assert.deepEqual(countFullTests(log, ['make lint && make check']), { count: 2, command: 'make check' });
+});
+
+test('native 작업자의 일반 글 로그(⏺ $ 명령)도 센다. 도구 결과 안의 글은 세지 않는다', () => {
+  const log = [
+    '[native] session=s_1 mode=work model=m account=a',
+    '  ⏺ $ npm test',
+    '  ✓ ok',
+    '    ⏺ $ npm test',
+    '  ⏺ $ node --test test/a.test.ts',
+    '  ⏺ 백그라운드 실행 $ npm test 2>&1 | tail -5',
+    '  ⏺ read_file {"path":"x"}',
+  ].join('\n');
+  assert.deepEqual(logCommands(log), ['npm test', 'node --test test/a.test.ts', 'npm test 2>&1 | tail -5']);
+  assert.deepEqual(countFullTests(log, VERIFY), { count: 2, command: 'npm test' });
+});
+
 test('로그의 명령: Claude 도구 호출(같은 id는 한 번) · Codex 명령 실행(셸 감싼 것을 벗김)', () => {
   const tu = bash('npm test');
   const codex = JSON.stringify({ type: 'item.completed', item: { id: 'item_1', type: 'command_execution', command: "/bin/zsh -lc 'npm test 2>&1 | tail -40'", exit_code: 0, aggregated_output: '' } });
@@ -54,10 +75,13 @@ test('한 실행에서 전체 시험을 두 번째로 돌리면 이벤트가 한
   const w = world({ verify: ['true || npm test'], merge_policy: 'approval' });
   try {
     const twice = { work: [{ write: { 'a.txt': '1\n' }, log: [bash('npm test'), bash('node --test test/a.test.ts'), bash('npm test 2>&1 | tail -5')] }] };
+    const native = { work: [{ write: { 'c.txt': '1\n' }, log: ['  ⏺ $ npm test', '  ✓ ok', '  ⏺ $ npm test'] }] };
     const once = { work: [{ write: { 'b.txt': '1\n' }, log: [bash('npm test'), bash('npm run typecheck')] }] };
     const { task } = createTask(w.db, { project: 'demo', title: '두 번 돌림', body: fake(twice) }, 'test');
     const { task: one } = createTask(w.db, { project: 'demo', title: '한 번 돌림', body: fake(once) }, 'test');
+    const { task: nat } = createTask(w.db, { project: 'demo', title: 'native 두 번', body: fake(native) }, 'test');
     await w.engine.drain();
+    assert.equal(listEvents(w.db, { task_id: nat.id }).filter((e) => e.type === 'run.full_test_repeat').length, 1, 'native 꼴 로그도 센다');
     const ev = listEvents(w.db, { task_id: task.id }).filter((e) => e.type === 'run.full_test_repeat');
     assert.equal(ev.length, 1);
     assert.match(ev[0]!.message, /전체 시험\(`npm test`\)을 2번/);
@@ -69,9 +93,9 @@ test('한 실행에서 전체 시험을 두 번째로 돌리면 이벤트가 한
     const r = iris(w.db.home, 'task', 'show', task.id);
     assert.match(r.stdout, /전체 시험\(`npm test`\)을 2번/);
     const u = usageReport(w.db, {}, { days: 30 });
-    assert.deepEqual(u.full_test_repeat, { runs: 2, repeated: 1 });
+    assert.deepEqual(u.full_test_repeat, { runs: 3, repeated: 2 });
     const ru = iris(w.db.home, 'usage');
-    assert.match(ru.stdout, /전체 시험 되풀이: 작업자 실행 2건 중 1건/);
+    assert.match(ru.stdout, /전체 시험 되풀이: 작업자 실행 3건 중 2건/);
   } finally {
     w.cleanup();
   }
