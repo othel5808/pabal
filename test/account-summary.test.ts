@@ -111,6 +111,66 @@ test('5시간 창 환산: 쓴 만큼 줄고, 환산 비용을 알려 주지 않�
   }
 });
 
+test('이 컴퓨터의 모델 서버라도 5시간 창 크기를 정했으면 "한도 없음"이 아니라 창 환산을 보인다', () => {
+  const w = world();
+  try {
+    const db = w.db;
+    const local = addAccount(db, { name: 'local-win', runner: 'native', provider: 'openai', base_url: 'http://localhost:11434/v1' }, 'test').account;
+    addAccount(db, { name: 'local-free', runner: 'native', provider: 'openai', base_url: 'http://127.0.0.1:11434/v1' }, 'test');
+    updateAccount(db, local.id, { usage_window_usd: 20 }, 'test');
+    const tid = createTask(db, { project: 'demo', title: '로컬 창', body: 'x' }, 'test').task.id;
+    db.run("INSERT INTO runs (id, task_id, stage, attempt, status, account_used, cost_usd, started_at) VALUES (?,?,?,1,?,?,?,?)", 'lr1', tid, 'work', 'done', local.id, 5, T - H);
+    const rows = accountSummary(db, T).accounts;
+    const l = of(rows, 'local-win');
+    assert.equal(l.unlimited, false);
+    assert.deepEqual({ p: item(l, 'quota').remaining_pct, b: item(l, 'quota').basis }, { p: 75, b: 'window_estimate' });
+    assert.equal(of(rows, 'local-free').unlimited, true, '창 크기도 하루 한도도 없을 때만 한도 없음');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('한도가 여럿 걸리면 가장 적게 남은 것과 그 근거를 보인다(하루 토큰 · 하루 예산 · 창 환산 · 관측)', () => {
+  const w = world();
+  try {
+    const db = w.db;
+    const both = addAccount(db, { name: 'both', runner: 'native', provider: 'anthropic' }, 'test').account;
+    const tokFirst = addAccount(db, { name: 'tok-first', runner: 'native', provider: 'anthropic' }, 'test').account;
+    const noPrice = addAccount(db, { name: 'no-price', runner: 'native', provider: 'anthropic' }, 'test').account;
+    const obs = addAccount(db, { name: 'obs', runner: 'claude' }, 'test').account;
+    const win = addAccount(db, { name: 'win', runner: 'claude' }, 'test').account;
+    // 토큰은 60% 남았는데 비용 예산은 20%만 남았다($4 / $5).
+    updateAccount(db, both.id, { daily_tokens: 10_000_000, daily_budget_usd: 5, price_in: 1, price_out: 1 }, 'test');
+    // 토큰이 먼저 준다: 토큰 10% 남음, 예산 60% 남음.
+    updateAccount(db, tokFirst.id, { daily_tokens: 4_444_444, daily_budget_usd: 10, price_in: 1, price_out: 1 }, 'test');
+    // 단가가 없어 비용을 모르면 토큰만으로 셈한다.
+    updateAccount(db, noPrice.id, { daily_tokens: 8_000_000 }, 'test');
+    db.run('UPDATE accounts SET daily_budget_usd = 5 WHERE id = ?', noPrice.id);
+    // CLI 관측(94% 남음)이 있어도 하루 예산이 더 조이면(20%) 그쪽이 쓸 수 있는 양이다.
+    updateAccount(db, obs.id, { daily_budget_usd: 5, price_in: 1, price_out: 1 }, 'test');
+    recordRateLimits(db, obs.id, [{ window: 'five_hour', utilization: 0.06, resets_at: T + 2 * H, status: 'allowed', observed_at: T - 1000 }]);
+    // 창 환산(쓴 것 없음 → 100%)과 하루 토큰(50%) 가운데 적은 쪽.
+    updateAccount(db, win.id, { usage_window_usd: 20, daily_tokens: 8_000_000 }, 'test');
+    for (const a of [both, tokFirst, noPrice, obs, win]) {
+      db.run("INSERT INTO model_calls (account_id, model, purpose, input, output, cache_read, cache_write, ok, created_at) VALUES (?,?,?,?,?,?,?,1,?)", a.id, 'm', 'chat', 4_000_000, 0, 0, 0, T - 1000);
+    }
+    const rows = accountSummary(db, T).accounts;
+    const q = (name: string) => { const i = item(of(rows, name), 'quota'); return { p: i.remaining_pct, b: i.basis, r: i.resets_at }; };
+    assert.deepEqual(q('both'), { p: 20, b: 'daily_budget', r: null }, '비용 예산이 먼저 준다');
+    assert.deepEqual(q('tok-first'), { p: 10, b: 'daily_tokens', r: null });
+    assert.deepEqual(q('no-price'), { p: 50, b: 'daily_tokens', r: null });
+    assert.deepEqual(q('obs'), { p: 20, b: 'daily_budget', r: null }, '하루 예산의 초기화 때는 관측한 창의 것이 아니다');
+    assert.deepEqual(q('win'), { p: 50, b: 'daily_tokens', r: null });
+
+    // 예산이 느슨하면 관측이 그대로 남는다(초기화 때도).
+    updateAccount(db, obs.id, { daily_budget_usd: 400 }, 'test');
+    const o = item(of(accountSummary(db, T).accounts, 'obs'), 'quota');
+    assert.deepEqual({ p: o.remaining_pct, b: o.basis, r: o.resets_at }, { p: 94, b: 'cli_observed', r: T + 2 * H });
+  } finally {
+    w.cleanup();
+  }
+});
+
 test('막힘: 계정 전체가 막힌 것이 먼저, 시험 중은 막힘이 아니다. 사유 · 증거 글은 싣지 않는다. API로도 같은 것이 온다', async () => {
   const w = world();
   const app = createApp(w.db, { port: 0, webDir: join(w.db.home, 'no-web') });

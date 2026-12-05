@@ -22,8 +22,13 @@ const FOCUS_KEY = 'iris.sidenav.accounts.focus';
 const OPEN_KEY = 'iris.sidenav.accounts.open';
 /** 다시 받는 주기(계정 쪽 실시간 이벤트가 오면 그때도 받는다). */
 const REFRESH_MS = 60_000;
-/** 계정이 이보다 많으면 칸의 높이를 묶고 칸 안에서만 스크롤한다(메뉴 항목과 아래쪽 바를 가리지 않게). */
-const SCROLL_OVER = 6;
+/**
+ * 칸의 가장 큰 높이. 계정 수와 상관없이 내용(펼친 항목까지)이 이보다 길어지면 칸 안에서만 스크롤한다 —
+ * 메뉴 항목과 아래쪽 바를 가리지 않고, 펼친 내용이 아래로 잘리지 않는다. 내용이 짧으면 내용만큼만 차지한다.
+ * 화면 높이에서 사이드바의 나머지(머리 · 메뉴 여섯 줄 · 칸 제목 · 아래쪽 바 · 위쪽 알림 띠 한 줄, 합쳐 32rem쯤)를 뺀 만큼이고,
+ * 화면이 아주 낮아도 두세 줄은 보이게 10rem 아래로는 줄지 않는다(그때는 사이드바 전체의 스크롤이 받는다).
+ */
+const LIST_MAX_BLOCK = 'max(10rem, calc(100dvh - 32rem))';
 
 function read(key: string): string | null {
   try {
@@ -166,12 +171,10 @@ export function SidebarAccounts({collapsed}: {collapsed: boolean}) {
             AI 계정 추가
           </Link>
         </VStack>
-      ) : accounts.length > SCROLL_OVER ? (
-        <ScrollableArea label="AI 계정 목록" height="36dvh" paddingInlineEnd={2}>
+      ) : (
+        <ScrollableArea label="AI 계정 목록" paddingInlineEnd={2} style={{maxBlockSize: LIST_MAX_BLOCK}}>
           {rows}
         </ScrollableArea>
-      ) : (
-        rows
       )}
     </SideNavSection>
   );

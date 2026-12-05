@@ -368,9 +368,10 @@ const left = (usedPct: number): number => Math.max(0, Math.min(100, Math.round(1
 /**
  * 사이드바의 "AI 계정" 칸에 쓰는 가벼운 요약: 계정마다 남은 양 항목과 막힘. 이미 있는 기록만 읽는다(모델을 부르지 않는다).
  * 쓴 양(달러 · 토큰) · 사유 · 증거 글 · 계정의 내부 값(config_dir · key_env · identity · base_url)은 싣지 않는다.
- * 쿼터(quota)의 근거 순서: CLI 관측(agy는 읽어 온 묶음별 한도) → 5시간 창 환산(usage_window_usd) → 하루 토큰 → 하루 예산. 없으면 null.
+ * 쿼터(quota): 창의 값(CLI 관측 — agy는 읽어 온 묶음별 한도 — 이 없으면 5시간 창 환산 usage_window_usd)과 하루 토큰 · 하루 예산 가운데
+ * 가장 적게 남은 것과 그 근거. 아는 것이 없으면 null.
  * 주간(weekly)은 CLI 관측만. Fable(claude 계정의 모델별 주간 한도)은 Iris가 저장하는 값이 없어 늘 null이다.
- * unlimited: 이 컴퓨터에서 도는 모델 서버(base_url이 127.0.0.1 · localhost)이고 하루 예산 · 토큰을 정하지 않은 계정 — 항목을 싣지 않는다.
+ * unlimited: 이 컴퓨터에서 도는 모델 서버(base_url이 127.0.0.1 · localhost)이고 하루 예산 · 토큰 · 5시간 창 크기를 정하지 않은 계정 — 항목을 싣지 않는다.
  * state: limited · auth_blocked만(probe는 막힘이 아니다). 계정 전체('*')가 먼저, 다음은 무거운 것.
  */
 export function accountSummary(db: Db, nowMs = now()): { accounts: AccountSummary[] } {
@@ -379,30 +380,35 @@ export function accountSummary(db: Db, nowMs = now()): { accounts: AccountSummar
     const st = states.filter((s) => s.account_id === a.id)
       .sort((x, y) => Number(y.model === '*') - Number(x.model === '*') || (STATE_WEIGHT[y.status] ?? 0) - (STATE_WEIGHT[x.status] ?? 0))[0];
     const base = { id: a.id as string, name: a.name as string, runner: a.runner as string, state: st ? { status: st.status as string, model: st.model as string, release_at: (st.release_at as number | null) ?? null } : null };
-    const budgeted = a.daily_tokens != null || a.daily_budget_usd != null;
-    if (a.runner === 'native' && !budgeted && LOCAL_URL.test(String(a.base_url ?? ''))) return { ...base, unlimited: true, items: [] };
+    const limited = a.daily_tokens != null || a.daily_budget_usd != null || !!a.usage_window_usd;
+    if (a.runner === 'native' && !limited && LOCAL_URL.test(String(a.base_url ?? ''))) return { ...base, unlimited: true, items: [] };
 
     const unknown = (key: SummaryItem['key'], group: string | null = null): SummaryItem => ({ key, group, remaining_pct: null, basis: null, resets_at: null, observed_at: null });
     const observed = (key: SummaryItem['key'], obs: Row | null, basis: RemainingBasis, group: string | null = null): SummaryItem =>
       obs ? { key, group, remaining_pct: left(obs.utilization * 100), basis, resets_at: obs.resets_at ?? null, observed_at: obs.observed_at ?? null } : unknown(key, group);
+    // Iris가 거는 하루 한도(토큰 · 예산). 창의 한도와 따로 걸리므로, 더 적게 남은 쪽이 실제로 쓸 수 있는 양이다.
+    const daily: SummaryItem[] = [];
+    if (a.daily_tokens != null || a.daily_budget_usd != null) {
+      const t = totals(db, a.id, startOfDay(nowMs));
+      const cost = estimateCost(a, t);
+      if (a.daily_tokens > 0) daily.push({ ...unknown('quota'), remaining_pct: left((t.tokens / a.daily_tokens) * 100), basis: 'daily_tokens' });
+      if (cost != null && a.daily_budget_usd > 0) daily.push({ ...unknown('quota'), remaining_pct: left((cost / a.daily_budget_usd) * 100), basis: 'daily_budget' });
+    }
+    /** 창의 값(관측 · 환산)과 하루 한도 가운데 가장 적게 남은 것. 같으면 앞의 것(창 → 토큰 → 예산). */
+    const tightest = (windowItem: SummaryItem): SummaryItem =>
+      [windowItem, ...daily].reduce((x, y) => (y.remaining_pct != null && (x.remaining_pct == null || y.remaining_pct < x.remaining_pct) ? { ...y, group: windowItem.group } : x));
     const cli = CLI_LIMIT_RUNNERS.has(a.runner) ? accountCliLimits(db, a.id, nowMs) : null;
     const items: SummaryItem[] = [];
     if (cli?.groups?.length) {
-      for (const g of cli.groups) items.push(observed('quota', g.five_hour, 'agy_read', g.label), observed('weekly', g.seven_day, 'agy_read', g.label));
+      for (const g of cli.groups) items.push(tightest(observed('quota', g.five_hour, 'agy_read', g.label)), observed('weekly', g.seven_day, 'agy_read', g.label));
     } else {
       const basis: RemainingBasis = a.runner === 'agy' ? 'agy_read' : 'cli_observed';
       let quota = observed('quota', cli?.five_hour ?? null, basis);
       if (quota.basis === null) {
         const est = windowEstimate(db, a, nowMs);
         if (est.pct != null) quota = { ...quota, remaining_pct: left(est.pct), basis: 'window_estimate' };
-        else if (budgeted) {
-          const t = totals(db, a.id, startOfDay(nowMs));
-          const cost = estimateCost(a, t);
-          if (a.daily_tokens != null) quota = { ...quota, remaining_pct: left((t.tokens / a.daily_tokens) * 100), basis: 'daily_tokens' };
-          else if (cost != null && a.daily_budget_usd > 0) quota = { ...quota, remaining_pct: left((cost / a.daily_budget_usd) * 100), basis: 'daily_budget' };
-        }
       }
-      items.push(quota, observed('weekly', cli?.seven_day ?? null, basis));
+      items.push(tightest(quota), observed('weekly', cli?.seven_day ?? null, basis));
     }
     if (a.runner === 'claude') items.push(unknown('fable'));
     return { ...base, unlimited: false, items };
