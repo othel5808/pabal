@@ -2107,16 +2107,210 @@
         "tags": [
           "AI 계정"
         ],
-        "summary": "사이드바용 계정 요약: 계정별 남은 양 · 막힘 · 최근 쓴 양(모델을 호출하지 않는다)",
+        "summary": "사이드바용 계정 요약: 계정별 남은 양 · 막힘(모델을 호출하지 않는다)",
+        "description": "사이드바 \"AI 계정\" 칸에 쓰는 가벼운 요약(`src/core/usage.ts` `accountSummary`). 이미 있는 기록만 읽고 모델을 부르지 않는다. 계정은 만든 순. 쓴 양(달러 · 토큰) · 사유 · 증거 글 · 계정 내부 값(config_dir · key_env · identity · base_url)은 싣지 않는다. quota는 창의 값(CLI 관측 — agy는 읽어 온 묶음별 한도 — 이 없으면 usage_window_usd로 환산한 5시간 창)과 하루 토큰 · 하루 예산 가운데 가장 적게 남은 것이다. 쿼리 · 본문은 없다.",
         "responses": {
           "200": {
-            "description": "성공. 필드는 아직 적지 않았다(뒤 단계에서 채운다)."
+            "description": "계정별 요약",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "accounts"
+                  ],
+                  "properties": {
+                    "accounts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "name",
+                          "runner",
+                          "unlimited",
+                          "state",
+                          "items"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "runner": {
+                            "type": "string",
+                            "description": "실행기(claude · codex · agy · native …)"
+                          },
+                          "unlimited": {
+                            "type": "boolean",
+                            "description": "이 컴퓨터에서 도는 모델 서버(base_url이 이 컴퓨터를 가리킨다)이고 하루 한도 · 5시간 창 크기를 정하지 않은 native 계정. 그러면 items는 빈 배열이다"
+                          },
+                          "state": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "description": "지금 막힘(limited · auth_blocked만 — probe는 뺀다). 계정 전체(`*`)가 먼저, 다음은 무거운 것 하나. 없으면 null",
+                            "required": [
+                              "status",
+                              "model",
+                              "release_at"
+                            ],
+                            "properties": {
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "limited",
+                                  "auth_blocked"
+                                ]
+                              },
+                              "model": {
+                                "type": "string",
+                                "description": "`*`면 계정 전체"
+                              },
+                              "release_at": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ],
+                                "description": "풀리는 시각(ms)"
+                              }
+                            }
+                          },
+                          "items": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "key",
+                                "group",
+                                "remaining_pct",
+                                "basis",
+                                "resets_at",
+                                "observed_at"
+                              ],
+                              "properties": {
+                                "key": {
+                                  "type": "string",
+                                  "enum": [
+                                    "quota",
+                                    "weekly",
+                                    "fable"
+                                  ],
+                                  "description": "quota: 5시간 창(없으면 하루 한도) · weekly: 7일 창 · fable: Claude의 모델별 주간 한도(Iris가 저장하는 값이 없어 늘 모름)"
+                                },
+                                "group": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ],
+                                  "description": "agy가 읽어 온 한도 묶음의 이름. 묶음이 없으면 null"
+                                },
+                                "remaining_pct": {
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ],
+                                  "minimum": 0,
+                                  "maximum": 100,
+                                  "description": "남은 양(%). Iris가 아는 한도 값이 없으면 null(지어내지 않는다)"
+                                },
+                                "basis": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ],
+                                  "enum": [
+                                    "cli_observed",
+                                    "agy_read",
+                                    "window_estimate",
+                                    "daily_tokens",
+                                    "daily_budget",
+                                    null
+                                  ],
+                                  "description": "남은 양의 근거. remaining_pct가 null이면 null"
+                                },
+                                "resets_at": {
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ],
+                                  "description": "창이 초기화되는 시각(ms). 관측값에만 있다"
+                                },
+                                "observed_at": {
+                                  "type": [
+                                    "integer",
+                                    "null"
+                                  ],
+                                  "description": "관측한 시각(ms). 관측값에만 있다"
+                                }
+                              }
+                            },
+                            "description": "남은 양 항목. 보통 quota · weekly(agy는 묶음마다 한 쌍), claude 계정은 fable을 더한다"
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "example": {
+                  "accounts": [
+                    {
+                      "id": "acc_abcd1234",
+                      "name": "claude-main",
+                      "runner": "claude",
+                      "unlimited": false,
+                      "state": {
+                        "status": "limited",
+                        "model": "*",
+                        "release_at": 1764982800000
+                      },
+                      "items": [
+                        {
+                          "key": "quota",
+                          "group": null,
+                          "remaining_pct": 35,
+                          "basis": "cli_observed",
+                          "resets_at": 1764982800000,
+                          "observed_at": 1764979200000
+                        },
+                        {
+                          "key": "weekly",
+                          "group": null,
+                          "remaining_pct": 80,
+                          "basis": "cli_observed",
+                          "resets_at": 1765411200000,
+                          "observed_at": 1764979200000
+                        },
+                        {
+                          "key": "fable",
+                          "group": null,
+                          "remaining_pct": null,
+                          "basis": null,
+                          "resets_at": null,
+                          "observed_at": null
+                        }
+                      ]
+                    },
+                    {
+                      "id": "acc_efgh5678",
+                      "name": "local",
+                      "runner": "native",
+                      "unlimited": true,
+                      "state": null,
+                      "items": []
+                    }
+                  ]
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           }
-        },
-        "x-iris-detail": "todo"
+        }
       }
     },
     "/api/accounts/run-usage": {
