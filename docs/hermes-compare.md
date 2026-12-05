@@ -478,4 +478,324 @@ Iris의 작업 관리는 프로젝트마다 하나인 큐다(`src/core/tasks.ts`
 
 목록 7줄 · 표 7줄 · 있음 0 / 일부 6 / 없음 0 / 해당 없음 1 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 3
 
+### 3.9 메신저 · 게이트웨이
+
+Iris의 메신저 연결은 Discord 하나다(`src/gateway/discord.ts`의 `DiscordBridge`, `iris discord setup` · `bind` · `dm`, 웹 "Discord" 화면). `iris serve` 안에서 돌고, 이 컴퓨터가 밖으로 여는 연결(Discord Gateway)만 쓴다 — 공개 웹훅 · 중계 서버가 없다. 허용 사용자가 묶은 채널 · DM에 쓴 글이 지시가 되고, 답 · 확인 요청(버튼) · 작업 완료가 그 채널로 간다. 그 밖에 밖으로 알리는 길은 프로젝트 `--webhook <URL>`(Discord 호환, `src/engine/notify.ts`의 `notify`)과 OS 알림(`iris settings --os-notify off|inbox|all`)이다. 메일은 연결 계정(IMAP · SMTP, `iris mail`)으로 읽고 보내지만 지시를 받는 통로로 쓰지 않는다.
+
+#### 지원 플랫폼
+
+Discord · Email 밖의 32줄은 같은 까닭으로 `없음`이다: Iris에 그 플랫폼과 잇는 코드가 없다(`src/gateway/`에는 `discord.ts`와 깃 저장소로 AI 비서와 편지를 주고받는 `mailbox.ts`뿐이다). 그 줄에는 표시만 두고, 다른 점 칸에는 "Hermes 쪽 미확인"만 적는다.
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| Telegram | Bot API 폴링 · 웹훅 모드. 포럼 토픽, draft 스트리밍, 인라인 키보드, 음성 등 | — | 없음 | Hermes 쪽 미확인(core · plugin 구분, 세부 설정 키) |
+| Discord | Gateway WebSocket. 멘션 · 자유 응답 채널, 자동 스레드, 스킬을 슬래시 명령으로, 역할 허용, 봇 핸드오프, 음성 채널, `/model` 선택 UI | `iris discord setup --user <내 사용자 ID>... [--token-env DISCORD_BOT_TOKEN] [--notify-channel <채널 ID>]`, `iris discord bind --channel <채널 ID> --project <프로젝트> [--profile <프로필>]`, `iris discord dm --project <프로젝트> [--profile <프로필>]`, 웹 "Discord" 화면 | 일부 | Hermes 쪽 미확인(core · plugin 구분, 세부 설정 키). 묶은 채널 · DM의 글을 지시로 받고 확인 요청을 버튼으로 보낸다. 자동 스레드 · 스킬 슬래시 명령 · 역할 허용 · 봇 허용 · 음성 채널 · `/model` 선택이 없다 |
+| Slack | Socket Mode. 네이티브 슬래시 명령, 상태 줄, 네이티브 스트리밍 · task card, 다중 워크스페이스 | — | 없음 | Hermes 쪽 미확인(core · plugin 구분, 세부 설정 키) |
+| WhatsApp (Baileys) | 내장 Baileys 브리지(WhatsApp Web 에뮬레이션). 봇 번호 / self-chat, poll, 인용 답장, 그룹 정책 | — | 없음 | Hermes 쪽 미확인(core · plugin 구분, 세부 설정 키) |
+| WhatsApp Cloud | Meta 공식 Business Cloud API, 공개 HTTPS 웹훅. 네이티브 버튼, 음성 노트 | — | 없음 | |
+| Signal | signal-cli 데몬(SSE 수신 · JSON-RPC 송신). 서식 · 인용 · 반응 | — | 없음 | |
+| SMS | Twilio API + 수신 웹훅. 글만, 1600자 분할, 서명 검증 | — | 없음 | Hermes 쪽 미확인(core · plugin 구분) |
+| Email | IMAP 폴링 + SMTP로 에이전트와 메일을 주고받음. 스레드 답장, 첨부, 모르는 발신자 무시 | `iris connect add --name <이름> --preset naver\|gmail\|custom\|fake ... [--mail on\|off]`, `iris mail list` · `show` · `draft` · `send ...`, 대화 도구 `mail` | 일부 | Hermes 쪽 미확인(core · plugin 구분). 메일을 읽고 초안을 써서 승인 뒤 SMTP로 보낸다. 받은 메일을 지시로 받아 대화를 돌리고 답장하는 통로는 없다 |
+| Matrix | homeserver sync. 스레드, E2EE, 반응으로 승인, 방 단위 세션 | — | 없음 | Hermes 쪽 미확인(core · plugin 구분, 세부 설정 키) |
+| Mattermost | REST API v4 + WebSocket. 답장 모드, 멘션, 채널별 prompt | — | 없음 | Hermes 쪽 미확인(core · plugin 구분) |
+| Microsoft Teams | Teams가 공개 HTTPS 웹훅을 부름. 멘션, Adaptive Card 승인, 회의 요약 전달 | — | 없음 | |
+| Teams Meetings | MS Graph 웹훅 → transcript 또는 녹화 + STT → 요약을 Teams로(카탈로그 plugin) | — | 없음 | Hermes 쪽 미확인(plugin으로 옮겨진 판) |
+| Google Chat | Cloud Pub/Sub 수신 + Chat REST 송신. clarify 카드 | — | 없음 | Hermes 쪽 미확인(core · plugin 구분, 세부 설정 키) |
+| LINE | Messaging API. 1:1 · 허용 그룹, 느린 응답 때 버튼 말풍선 | — | 없음 | |
+| IRC | IRC 프로토콜 직접(TLS). 글만, NickServ | — | 없음 | Hermes 쪽 미확인(core · plugin 구분) |
+| ntfy | HTTP pub-sub. 토픽 이름이 신원, 보내기 전용 설정 | — | 없음 | Hermes 쪽 미확인(core · plugin 구분) |
+| SimpleX | `simplex-chat` 데몬에 WebSocket. 그룹 opt-in, 첨부 | — | 없음 | Hermes 쪽 미확인(core · plugin 구분) |
+| BlueBubbles (iMessage) | Mac의 BlueBubbles Server + 웹훅. tapback · 읽음 표시, 미디어 | — | 없음 | |
+| Photon (iMessage) | Photon 관리형 서비스에 gRPC 스트림(Node sidecar). 그룹 멘션 | — | 없음 | |
+| Home Assistant | `state_changed` 이벤트 구독 + REST 도구 4개(카탈로그 plugin) | — | 없음 | |
+| Open WebUI (API server) | Open WebUI가 Hermes의 OpenAI 호환 API 서버에 접속. 프로필마다 다른 포트 | — | 없음 | Hermes 쪽 미확인(core · plugin 구분, api-server.md 일부만 읽음) |
+| Raft | 로컬 wake-channel 브리지(내용 없는 깨우기), 읽기 · 답장은 에이전트가 Raft CLI로 | — | 없음 | Hermes 쪽 미확인(core · plugin 구분) |
+| Buzz | Nostr WebSocket 수신(또는 CLI 폴링), `buzz` CLI 송신. 호출될 때만 응답, 스레드 답장 | — | 없음 | |
+| A2A (Agent-to-Agent) | HTTP JSON-RPC(A2A v1.0). 다른 에이전트를 도구로 부르고, 다른 에이전트가 Hermes에 task를 보냄 | — | 없음 | |
+| Hermes Relay (실험적) | 게이트웨이가 connector로 나가는 인증 WebSocket 하나, 플랫폼 토큰은 connector가 가짐 | — | 없음 | Hermes 쪽 미확인(core · plugin 구분) |
+| MS Graph webhook | Microsoft Graph 변경 알림을 받는 HTTP listener(수신 전용) | — | 없음 | Hermes 쪽 미확인(core · plugin 구분) |
+| Webhooks | HTTP 서버가 POST를 받아 에이전트 실행(아래 "웹훅 · 외부 트리거") | — | 없음 | Hermes 쪽 미확인(core · plugin 구분) |
+| Feishu / Lark | 카탈로그 plugin. 문서 댓글 도구 | — | 없음 | Hermes 쪽 미확인(기본 설치 여부가 문서끼리 어긋남) |
+| DingTalk | Stream Mode 봇(Labs plugin). AI Cards, QR 설정 | — | 없음 | |
+| WeCom (AI Bot) | WebSocket(Labs plugin). DM · 그룹 정책 | — | 없음 | Hermes 쪽 미확인(Labs plugin으로 옮겨진 판) |
+| WeCom Callback | self-built app callback(같은 Labs plugin) | — | 없음 | Hermes 쪽 미확인(Labs plugin으로 옮겨진 판) |
+| Weixin (WeChat) | Tencent iLink Bot API, QR 로그인(카탈로그 plugin) | — | 없음 | Hermes 쪽 미확인(기본 설치 여부가 문서끼리 어긋남) |
+| QQ Bot | Official QQ Bot API v2(카탈로그 plugin). C2C · 그룹 · guild, 음성 전사 | — | 없음 | Hermes 쪽 미확인(기본 설치 여부가 문서끼리 어긋남) |
+| Yuanbao | Labs plugin. `yb_*` 도구 | — | 없음 | Hermes 쪽 미확인(Labs plugin으로 옮겨진 판) |
+
+목록 34줄 · 표 34줄 · 있음 0 / 일부 2 / 없음 32 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 24
+
+#### 게이트웨이 공통 기능
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| 게이트웨이 프로세스 | 백그라운드 프로세스 하나가 모든 플랫폼에 연결하고 채팅별 세션 · cron · 음성 전달을 맡음 | `iris serve [--port 4747]` | 일부 | 한 프로세스가 웹 · 엔진 · Discord 연결 · 일정(`fireDueSchedules`)을 함께 돌린다. 잇는 플랫폼은 Discord 하나이고 음성 전달이 없다 |
+| 대화형 설정 마법사 | 화살표 키로 플랫폼을 골라 설정, 끝나면 시작 · 재시작 제안 | `iris discord setup ...`, 웹 "Discord" 화면 | 일부 | 마법사가 아니라 명령 인자 · 화면 칸으로 정한다. 바꾼 설정은 `iris serve`를 다시 시작하면 적용된다(`src/cli/extra.ts`의 `discordCmd`) |
+| 서비스로 설치 · 시작 · 중지 · 상태 | systemd · launchd · Windows 예약 작업으로 등록, start · stop · status | `iris service install [--port 4747] [--host <주소>] \| uninstall \| status \| print` | 일부 | Hermes 쪽 미확인(index.md의 macOS launchd 절 일부만 읽음). macOS 로그인 때 자동 시작만 된다. Linux · Windows 등록과 start · stop 명령이 없다 |
+| 재시작 드레인 | 진행 중인 턴이 끝날 때까지 기다렸다가 재시작 | — | 없음 | Hermes 쪽 미확인(들어온 판). 끌 때 엔진이 진행 중인 일을 중단한다(`src/engine/engine.ts`의 `Engine.stop`). 끝나기를 기다리는 재시작이 없다 |
+| 재시작 알림 | 재시작 · 종료 때 홈 채널에 "shutting down" / "online" 알림 | — | 없음 | 켜짐 · 꺼짐을 채팅에 알리지 않는다(활동 기록에 이벤트 `engine.stopped`만 남는다) |
+| 재시작 뒤 세션 자동 재개 | 끊긴 턴을 표시해 다음 시작 때 한 번 재개, 연속 재시작이면 자동 중단 | `src/agent/runner.ts`의 `SessionRunner.recover` | 일부 | Hermes 쪽 미확인(developer-guide 일부만 읽음). 돌던 요청을 다시 큐에 넣어 저장된 지점부터 잇는다. 신선도 한도 · 연속 재시작 중단이 없다 |
+| 전달 장부(delivery ledger) | 최종 응답을 기록해 두고 전송 확인 전에 죽으면 다시 보냄(at-least-once), 백오프 재시도 | `src/gateway/discord.ts`의 `deliveries` 표(`deliverTurns`) | 일부 | 답마다 전달 상태를 남기지만, 보내다 끊기면 `unknown`으로 두고 다시 보내지 않는다(같은 답이 두 번 나가지 않는 쪽). 재시도 · 복구 머리말이 없다 |
+| 사용자 허용 목록 | 허용 목록에 없고 페어링도 안 된 사용자는 기본 거부 | `iris discord setup --user <내 사용자 ID>...` | 있음 | 목록이 비면 아무도 지시하지 못한다(`DiscordBridge.allowed`). 모두 허용하는 설정은 없다 |
+| DM 페어링 | 모르는 사용자에게 1회용 코드, 운영자가 승인 | — | 없음 | 허용 사용자는 CLI · 화면에서 ID로만 더한다 |
+| 관리자 / 일반 사용자 구분 | 허용 사용자를 admin · user로 나눠 명령 제한 | — | 없음 | 허용된 사용자는 모두 같은 명령을 쓴다 |
+| 채팅에서 위험 명령 승인 | 대기 중인 위험 명령을 채팅에서 승인 · 거부, 네이티브 버튼, 응답자 제한 | Discord 확인 요청 버튼(`deliverInbox`, 도구 승인 `tool_approval` 포함) | 일부 | Hermes 쪽 미확인(`approvals.approvers` 판). 도구 승인을 포함한 확인 요청이 버튼으로 오고 허용 사용자만 누른다. `/approve` · `/deny` 같은 채팅 명령은 없다 |
+| 다른 봇 처리 · 봇 루프 방지 | 봇은 `*_ALLOW_BOTS`로만 허용, `max_hops` 뒤 교환 종료 | `DiscordBridge.allowed`(봇 · 웹훅 글은 늘 무시) | 일부 | 봇 글을 늘 무시하므로 봇끼리 주고받는 일이 없다. 봇을 골라 허용하는 설정이 없다 |
+| 세션 지속(시간 기반 리셋 없음) | 무활동 · 일 경계로 리셋하지 않고 새 대화는 명시적으로만 | Discord `!new [지시]`, `channel_sessions` 표 | 있음 | Hermes 쪽 미확인(developer-guide 일부만 읽음). 채널의 대화는 `!new`로만 새로 시작한다 |
+| 채팅 · 스레드 · 사용자별 세션 키 | DM은 개인, 그룹은 사용자별 격리, 스레드는 공유(설정) | `channel_sessions`(플랫폼 · 채널마다 대화 하나) | 일부 | Hermes 쪽 미확인(developer-guide 일부만 읽음). 채널(또는 DM) 하나에 대화 하나다. 사용자별 · 스레드별로 나누지 않는다 |
+| 지난 세션 찾기 · 재개 | 채팅의 세션 목록, 번호 · 이름 · id로 재개, 검색 | `iris chat --resume <세션 id>`, `iris session list [--all]`, 웹 "대화" 화면 | 일부 | Hermes 쪽 미확인(`/resume search` 판). Discord 안에서 지난 대화로 돌아가는 명령은 없다. 지난 대화는 CLI · 웹에서 잇는다 |
+| `/model` 세션 고정 | 채팅에서 바꾼 모델이 재시작 뒤에도 유지 | — | 없음 | Discord에서 모델을 바꾸는 명령이 없다. 채널의 모델은 묶은 프로필(아래 줄)로 정해진다 |
+| 채널별 모델 · 시스템 프롬프트 | 채널 · 스레드 id별로 모델 · 공급자 · 시스템 글 · 압축을 다르게 | `iris discord bind --channel <채널 ID> --project <프로젝트> [--profile <프로필>]` | 일부 | Hermes 쪽 미확인(`channel_overrides` 판). 채널마다 프로젝트 · 프로필(모델 · `--instructions`)을 고른다. 채널에 모델 · 시스템 글을 직접 적는 칸과 압축 설정은 없다 |
+| 침묵 토큰 | 답 전체가 `[SILENT]` 등이면 채팅에 아무것도 보내지 않음 | — | 없음 | 답을 보내지 않고 넘기는 표식이 없다(빈 답이면 "(답이 비어 있습니다)"를 보낸다) |
+| 플랫폼 · 방별 침묵 허용 | 멘션된 경우에도 토큰만 있는 턴을 조용히 넘기게 허용 | — | 없음 | 윗줄의 표식 자체가 없다 |
+| 바쁠 때 온 메시지 처리 | 기본 interrupt, `queue` · `steer` 고름, `/steer` · `/queue` · `/stop` | Discord에 새 글(`enqueueTurn`), `!stop` | 일부 | Hermes 쪽 미확인(developer-guide 일부만 읽음). 돌던 요청에 합쳐지면 "지금 하고 있는 일에 반영했습니다"로 답한다(`stop_reason` `merged`). interrupt · queue · steer를 고르는 설정이 없다 |
+| Clarify 질문(다중 선택) | `clarify` 질문을 번호 목록 · 버튼으로, 다중 선택 | 대화 도구 `ask_user`(question · options 2~4개) → Discord 버튼 | 일부 | 하나만 고른다(다중 선택 없음). 직접 답하기는 버튼을 눌러 입력 창에 적는다 |
+| 도구 진행 표시 | 도구 호출 상황을 채팅에 표시, 한 말풍선을 고쳐 가며 누적 | — | 없음 | Discord에는 접수 · 끝남 반응(👀 · ✅)만 단다. 도구 호출은 웹 "대화" 화면에서 본다 |
+| 도구 진행 `log` 모드 | 채팅 대신 로그 파일에 기록(크기 순환, 비밀값 가림) | 대화 기록(웹 "대화" 화면, `iris session show <id>`) | 일부 | Hermes 쪽 미확인(`tool_calls.log` 판). 도구 호출은 채팅에 보내지 않고 대화 기록에 남는다. 따로 로그 파일 · 크기 순환이 없다 |
+| 상태 문구 설정 | 오래 걸리는 작업의 heartbeat 문구를 사용자 파일로 | — | 없음 | Hermes 쪽 미확인(`status_phrases` 판) |
+| 진행 표시 정리 · 경고 숨김 · 모바일 기본값 | 끝난 뒤 진행 말풍선 지우기, 경고 알림 숨김 | — | 없음 | Hermes 쪽 미확인(경고 숨김 세부 규칙 일부만 읽음). 진행 말풍선을 보내지 않으므로 지울 것이 없고, 경고 숨김 설정이 없다 |
+| 입력 중 표시 | 처리 중 typing 표시 | 접수 반응 👀(`DiscordBridge.onMessage`) | 일부 | 처리 중 typing 표시는 없고 받았다는 반응 하나만 단다 |
+| 메시지 시각을 모델 문맥에 | 사용자 메시지 앞에 보낸 시각을 붙여 모델에 전달 | — | 없음 | |
+| 백그라운드 세션 | `/bg <prompt>`를 별도 세션에서 비동기 실행하고 결과를 같은 채팅으로 | Discord `!task 제목` | 일부 | 별도 대화가 아니라 큐 작업으로 넣고, 끝나면 그 채널에 "[완료]"를 알린다(`deliverTaskEvents`). 작업은 검증 · 리뷰 · 반영을 거친다 |
+| 곁가지 질문 | `/btw`로 대화를 끊지 않고 질문 | — | 없음 | |
+| 백그라운드 프로세스 알림 | `terminal(background=true)` 프로세스의 끝남 · 출력을 채팅으로 | — | 없음 | Hermes 쪽 미확인(developer-guide 일부만 읽음). 대화 도구 `process`로 띄운 프로세스의 끝남을 채팅에 알리지 않는다 |
+| 홈 채널 | 플랫폼별 기본 전달 채팅(cron · 알림 · `hermes send`) | `iris discord setup ... [--notify-channel <채널 ID>]` | 일부 | 프로젝트에 묶이지 않은 확인 요청이 가는 곳이다(없으면 첫 허용 사용자 DM). 채팅 안 명령(`/sethome`)이 없다 |
+| 플랫폼별 도구세트 | 플랫폼마다 자기 toolset | — | 없음 | 도구는 프로필 · 승인 방식으로 정해지고 메신저로 왔다고 달라지지 않는다 |
+| 어댑터 일시 중지 · 재개 | 재시작 없이 어댑터를 멈추고 다시 켬 | `iris discord ... on \| off \| status` | 일부 | 켜고 끈 것은 `iris serve`를 다시 시작해야 적용된다. 재시작 없이 멈추는 길이 없다 |
+| 자동 회로 차단기 | 실패가 반복되면 어댑터를 자동 일시 중지하고 다른 홈 채널로 알림 | — | 없음 | |
+| 자격 증명이 남은 플랫폼 끄기 | 토큰이 있어도 어댑터를 시작하지 않음(보내기 전용 도구는 동작) | `iris discord off` | 있음 | 토큰은 환경 변수 이름만 적어 두므로 꺼도 값은 그대로다. Hermes의 보내기 전용 도구에 해당하는 것은 없다 |
+| 상속된 프록시 무시 | 어댑터가 환경의 `HTTP_PROXY` 등을 따르지 않게 함 | — | 없음 | Hermes 쪽 미확인(`gateway.trust_env` 판) |
+| 진단: 스택 덤프 · 이벤트 루프 워치독 | 신호로 스택 덤프, 멈춘 루프 감지 | — | 없음 | Hermes 쪽 미확인(watchdog 판 · 설정 일부만 읽음). Discord 처리 오류는 이벤트(`discord.error`)로 남는다 |
+| 멀티 프로필 게이트웨이(multiplexing) | 한 프로세스가 여러 프로필을 서비스(프로필별 어댑터 · 비밀값 · 세션 · cron), 공유 봇의 채팅을 프로필로 | `iris discord bind ... [--profile <프로필>]`, `iris discord dm --project <프로젝트> [--profile <프로필>]` | 일부 | Hermes 쪽 미확인(multi-profile-gateways.md 세부, developer-guide 일부만 읽음). 봇 하나가 채널마다 다른 프로젝트 · 프로필로 보낸다. 프로필마다 다른 봇 · 비밀값을 두지 않는다 |
+| 게이트웨이 소유 로컬 세션 | CLI · TUI · GUI 세션을 게이트웨이가 만들고 실행(JSON-RPC) | 웹 "대화" 화면(`iris serve`가 돌림), `iris chat`(`src/cli/chat.ts`의 `SessionRunner`) | 일부 | Hermes 쪽 미확인(들어온 판, developer-guide 일부만 읽음). 웹 대화는 서버가 돌리고 `iris chat`은 제 프로세스에서 돌리되 같은 DB를 쓴다. JSON-RPC 통로는 없다 |
+| Desktop · 대시보드 메시징 상태 | 프로필의 메시징 상태 표시, Desktop이 게이트웨이를 시작 · 합류 | 웹 "Discord" 화면(`GET /api/discord`의 연결 상태), `iris discord status` | 일부 | Hermes 쪽 미확인(`hermes gateway ensure` 판). 상태를 보일 뿐 화면에서 서버를 띄우지는 않는다 |
+| 스크립트에서 메시지 보내기 | 게이트웨이 · LLM 없이 플랫폼으로 글 · 파일 보내기(`hermes send`) | — | 없음 | 1절 `hermes send`와 같다 |
+| 스트리밍 응답 | 응답을 진행 중에 조금씩 표시(draft · 메시지 편집) | — | 없음 | Discord에는 끝난 답을 한 번에 보낸다(웹 "대화" 화면은 글이 나오는 대로 보인다) |
+| 미디어 입출력 | 이미지 · 파일 · 음성 송수신, 응답의 `MEDIA:` 태그로 파일 전송 | Discord 첨부 받기(`DiscordBridge.onMessage`: 이미지 5MB · 4장, 그 밖 25MB) | 일부 | 받은 이미지는 모델이 보고, 오디오 · 영상 · 문서는 파일 위치로 넘긴다. 답에 파일을 실어 보내는 길이 없다 |
+| 음성 응답 · 음성 채널 | 음성 답장 · 음성 메시지 전사, Discord 음성 채널 참여 | — | 없음 | 음성 기능이 없다(3.10 머리) |
+| 그룹에서 멘션 · 자유 응답 | 그룹은 기본 @mention 필요, 채널 · 방 단위로 멘션 없이 응답 | `iris discord bind --channel <채널 ID> ...` | 일부 | 묶은 채널에서는 허용 사용자의 글이 모두 지시다(멘션 불필요). 묶지 않은 채널은 멘션해도 안내만 한다. 멘션을 요구하는 설정이 없다 |
+| 채널별 prompt · skill binding | 채널 · DM에 매 턴 prompt 주입, 세션 시작 때 skill 자동 로드 | `iris discord bind ... [--profile <프로필>]`(프로필 `--instructions <글>\|@파일`) | 일부 | 채널마다 프로필의 지시를 고르는 셈이다. 채널에 글을 붙이는 칸 · 스킬 묶기는 없다 |
+| cron 결과 전달 | 게이트웨이 cron의 결과를 플랫폼으로, 대상이 없으면 홈 채널 | `iris schedule add ...` + Discord "[완료]" 알림(`deliverTaskEvents`), 프로젝트 `--webhook <URL>` | 일부 | 일정은 큐 작업을 만들고, 작업이 끝나면 프로젝트에 묶인 채널 · 웹훅으로 알린다. 일정마다 대상을 고르지 않는다 |
+| 중복 수신 방지 · rate limit | delivery ID 캐시, event id 중복 제거, 페어링 rate limit, flood 재시도, route당 분당 30회 | `inbound` 표(같은 글은 한 번만), 5분 넘은 글은 실행하지 않음(`STALE_MS`) | 일부 | Hermes 쪽 미확인(게이트웨이 전역 rate limit 설정). 받는 글 수를 제한하지 않는다 |
+| 채팅 안 슬래시 명령 | 초기화 · 재시도 · 되돌리기 · 상태 · 사용량 · 압축 · 추론 수준 · 체크포인트 · MCP reload · 업데이트 · 스킬 호출 | Discord `!new` `!stop` `!status` `!task` `!help` | 일부 | 재시도 · 되돌리기 · 압축 · 사용량 · 추론 수준 · 스킬 호출 명령이 없다 |
+| Hermes Cloud Team Gateway | Hermes Cloud에서 공유 봇을 통해 에이전트에 닿음 | — | 해당 없음 | Iris에는 클라우드 서비스가 없다(이 컴퓨터에서만 돈다) |
+
+목록 50줄 · 표 50줄 · 있음 3 / 일부 26 / 없음 20 / 해당 없음 1 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 19
+
+#### 웹훅 · 외부 트리거
+
+아래 15줄은 같은 까닭으로 `없음`이다: Iris에는 밖에서 오는 HTTP 요청(웹훅)을 받아 일을 시작하는 곳이 없다. 프로젝트 `--webhook <URL>`은 Iris가 밖으로 보고를 보내는 쪽(`src/engine/notify.ts`의 `notify`)이고, Discord도 이 컴퓨터가 밖으로 여는 연결만 쓴다(`src/gateway/discord.ts` 머리). 1절 `hermes webhook` 줄과 같다.
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| Webhook 어댑터 | HTTP 서버가 외부 POST를 받아 payload를 prompt로 바꿔 에이전트 실행 · 결과 전달 | — | 없음 | |
+| 정적 route | route마다 이벤트 · prompt 템플릿 · skill · 전달 대상 | — | 없음 | |
+| 동적 구독(CLI) | 재시작 없이 구독 생성 · 목록 · 삭제 · 테스트 | — | 없음 | |
+| 서명 검증 | GitHub · GitLab · Standard Webhooks · Generic V2 서명, secret 필수 | — | 없음 | |
+| payload 필터 · 스크립트 · coalesce | 선언형 필터, 스크립트 변환, 연속 이벤트 묶기 | — | 없음 | |
+| 전달 대상 | 응답을 로그 · GitHub 댓글 · 메신저로, 세션 기록에 남기기 | — | 없음 | |
+| Direct delivery(에이전트 없이 전달) | 렌더된 prompt를 그대로 메시지로, LLM 호출 없음 | — | 없음 | |
+| 이벤트로 cron job 실행 | 이벤트가 오면 기존 cron job을 실행 | — | 없음 | |
+| route별 toolset | 웹훅 실행의 기본 도구를 좁게, 신뢰하는 route만 넓힘 | — | 없음 | |
+| route의 프로필 바인딩 | multiplex 게이트웨이에서 route · secret을 한 프로필에 묶음 | — | 없음 | |
+| rate limit · idempotency · body 크기 | route당 분당 30회, delivery ID 캐시, 1 MB 초과 거부 | — | 없음 | |
+| MS Graph webhook listener | Graph 변경 알림 수신, `clientState` 비교, 리소스 · CIDR 허용 목록 | — | 없음 | |
+| Telegram webhook 모드 | 폴링 대신 Telegram이 push | — | 없음 | |
+| Home Assistant 이벤트 트리거 | `state_changed`가 필터에 맞으면 에이전트에 메시지로 | — | 없음 | |
+| A2A 인바운드 task | 다른 에이전트가 HTTP JSON-RPC로 task를 보냄 | — | 없음 | |
+
+목록 15줄 · 표 15줄 · 있음 0 / 일부 0 / 없음 15 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 0
+
+3.9 전체: 목록 99줄 · 표 99줄 · 있음 3 / 일부 28 / 없음 67 / 해당 없음 1 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 43
+
+### 3.10 음성 · 미디어
+
+Iris에는 소리를 만들거나 받아쓰는 코드가 없다(TTS · STT · 마이크 입력 · 호출어가 없다). 오디오 파일은 첨부로 받아 모델에게 파일 위치만 넘긴다(`iris chat --file <파일>...`, 대화 중 `/file <파일>`, `src/core/attachments.ts`). 이미지는 모델에게 직접 보이고(`iris chat --image <이미지 파일>...`, 대화 도구 `view_image`), 새 이미지 · 음악은 이 컴퓨터에서 도는 생성 서버로 만든다(대화 도구 `media_generate`, `src/agent/media.ts`).
+
+#### 음성(TTS · STT · 음성 모드 · 호출어)
+
+아래 14줄은 같은 까닭으로 `없음`이다: 위 머리의 첫 문장 그대로, Iris에 음성 기능이 없다. `media_generate`의 음악 만들기는 글을 읽어 주는 TTS가 아니다.
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| 글 → 음성(TTS, `text_to_speech`) | 제공자 11개로 음성 생성, 메신저 음성 말풍선 · 파일 저장, 긴 글 분할 합성 | — | 없음 | Hermes 쪽 미확인(Piper · 명령형 제공자 세부, 일부 제공자 판) |
+| ElevenLabs 음성을 에이전트가 고르기 | ElevenLabs일 때 `voice_id` · `find_voices` 인자가 더 붙음 | — | 없음 | |
+| 로컬 TTS 엔진 미리 올리기 · 내리기 | Piper · KittenTTS 모델을 미리 올리고 쓰지 않으면 내림 | — | 없음 | |
+| 사용자 정의 TTS · STT 제공자 | 셸 명령형 · 파이썬 플러그인형 엔진 붙이기 | — | 없음 | Hermes 쪽 미확인(명령형 제공자 세부) |
+| 음성 메시지 받아쓰기(STT) | 메신저로 온 음성을 글로 바꿔 대화에 넣음, 제공자 여럿 | — | 없음 | Hermes 쪽 미확인(STT 제공자별 세부, 일부 제공자 판) |
+| 말하는 동안 받아쓰기(streaming STT) | 말이 끝나기 전에 부분 글자를 입력칸에 | — | 없음 | |
+| CLI · TUI 음성 모드 | 마이크로 말하고 소리로 듣기, 침묵 감지 | — | 없음 | Hermes 쪽 미확인(voice-mode.md 설치 요구 사항) |
+| 스트리밍 TTS | 답을 다 만들기 전에 문장 단위로 읽어 줌 | — | 없음 | Hermes 쪽 미확인(들어온 판) |
+| 끼어들기(barge-in) | 읽는 중에 말하면 끊고 다음 메시지로 | — | 없음 | |
+| 데스크톱 원격: 제공자 직접 호출 음성 | 원격 게이트웨이에 붙은 데스크톱이 STT · TTS 제공자를 직접 부름 | — | 없음 | |
+| GPT-Live 음성 대화 모드(데스크톱) | 한 모델이 듣고 말하는 양방향 음성 대화 | — | 없음 | |
+| 음성 턴 전용 모델(`auxiliary.voice_chat`) | 말로 한 턴만 다른 모델로 | — | 없음 | |
+| 메시징 음성 답장 · Discord 음성 채널 | Telegram · Discord 음성 답, Discord 음성 채널에서 듣고 답함 | — | 없음 | Hermes 쪽 미확인(voice-mode.md의 Discord 봇 설정) |
+| 호출어(Wake Word) · 말로 끝내기 | 기기 안에서 호출어를 듣다가 새 세션, "stop"으로 끝냄 | — | 없음 | Hermes 쪽 미확인(wake-word.md 일부만 읽음, 들어온 판) |
+
+목록 14줄 · 표 14줄 · 있음 0 / 일부 0 / 없음 14 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 7
+
+#### 이미지 · 미디어 생성
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| 이미지 생성(`image_generate`) | 글로 이미지 생성, FAL 모델 11개와 여러 백엔드, 화면비 셋, 업스케일 | 대화 도구 `media_generate`(kind `image`), `iris settings --media-url <주소>\|none` | 일부 | Hermes 쪽 미확인(GPT Image 절 · 업스케일 세부). 이 컴퓨터에서 도는 생성 서버(mlx-serve) 하나만 부르고 한 번에 하나만 만든다. 크기는 다섯 가지 가운데 고르고(`IMAGE_SIZES`), 클라우드 백엔드 · 업스케일이 없다. 음악도 만든다 |
+| OpenRouter 이미지 카탈로그 · OpenAI 호환 이미지 엔드포인트 | OpenRouter 이미지 모델 목록에서 고름, OpenAI 호환 `/v1/images/generations`를 따로 가리킴 | — | 없음 | Hermes 쪽 미확인(OpenAI 호환 이미지 엔드포인트 설정 키). 생성 서버 주소는 이 컴퓨터 자신만 허용한다(`src/agent/media.ts` 머리) |
+| Meta Muse Image | Meta Model API로 이미지 생성 | — | 없음 | 바깥 이미지 API를 부르지 않는다(윗줄과 같다) |
+| Krea 3 · Nous 구독 한 줄 모델 선택 | Nous Subscription 한 줄에서 FAL · Krea · Nous Portal 이미지 모델을 고름 | — | 해당 없음 | Iris는 Nous 구독과 잇지 않는다(1절 `hermes portal`과 같다) |
+| 이미지 고치기(image-to-image) | 원본 · 참고 이미지를 주면 편집 엔드포인트로 | — | 없음 | `media_generate`는 원본 이미지를 받지 않는다(`MediaRequest`에 이미지 칸이 없다) |
+
+목록 5줄 · 표 5줄 · 있음 0 / 일부 1 / 없음 3 / 해당 없음 1 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 2
+
+#### 비전 · 이미지 입력
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| 클립보드 이미지 붙이기 | CLI에서 클립보드 이미지를 붙여 모델에 보냄, 여러 장 | `iris chat --image <이미지 파일>...`, 대화 중 `/image <파일>`, 웹 "대화" 화면에 붙여 넣기(`web/src/pages/Chat.tsx`의 `onPaste`) | 일부 | CLI는 파일로 붙이고 클립보드에서 바로 붙이지 않는다. 웹 입력칸에서는 붙여 넣을 수 있다. 한 요청에 4장 · 장마다 5MB까지 |
+| 이미지 보내는 길 고르기 · `vision_analyze` | 이미지를 받는 모델은 원본으로, 글만 받는 모델은 보조 비전 모델이 설명한 글로 | 대화 도구 `view_image`, `src/agent/providers/openai.ts`의 `openaiProvider`(못 받으면 이미지를 빼고 다시 보냄) | 일부 | 원본으로 보낸다. 글만 받는 모델이면 이미지를 자리 표시 글로 바꾸고 그 사실을 남긴다 — 보조 비전 모델이 설명해 주는 길이 없다 |
+| 붙은 이미지 크기 · 횟수 한도 | 한도를 넘거나 넓으면 JPEG로 줄이고, 같은 이미지를 정한 횟수 넘게 실으면 거절 | `src/core/attachments.ts`의 `MAX_IMAGE_BYTES`(5MB) · `MAX_IMAGES_PER_TURN`(4) | 일부 | 넘으면 받지 않는다. 줄여 보내기 · 같은 이미지 횟수 제한 · 설정이 없다 |
+| 이어지는 턴에 최근 이미지 다시 보내기 | 세션을 되살릴 때 최근 이미지(기본 3장)를 다시 붙임 | `src/agent/providers/anthropic.ts`의 `toAnthropicMessages`(기록의 이미지 파일을 호출마다 다시 읽어 보냄) | 일부 | 대화 기록에 남은 이미지를 모두 다시 보낸다. 개수를 정하거나 끄는 설정이 없다 |
+
+목록 4줄 · 표 4줄 · 있음 0 / 일부 4 / 없음 0 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 0
+
+3.10 전체: 목록 23줄 · 표 23줄 · 있음 0 / 일부 5 / 없음 17 / 해당 없음 1 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 9
+
+### 3.11 브라우저 · 컴퓨터 사용 · 웹 검색
+
+Iris의 브라우저는 따로 만든 도구가 아니라 외부 도구 서버(MCP)다: `iris mcp add browser --preset browser`가 Playwright MCP를 더한다(`src/agent/mcp.ts`의 프리셋 `browser`). 그 서버가 주는 도구는 Iris 코드 밖에 있어서, Iris 코드로 확인할 수 있는 것은 이 연결까지다. 화면을 조종하는 도구는 없다. 웹 검색 · 읽기는 대화 도구 `web_search` · `web_fetch`다(`src/agent/tools.ts`, `src/agent/websearch.ts`).
+
+#### 브라우저 자동화
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| 브라우저 조종(`browser_exec`) | 모델이 쓴 파이썬을 CDP로 브라우저에서 실행, 탭 · 쿠키 유지 | `iris mcp add browser --preset browser`, 웹 "외부 도구" 화면 | 일부 | 모델이 코드를 쓰는 방식이 아니라 Playwright MCP의 도구를 부른다. 그 도구 목록은 Iris 코드 밖이다 |
+| 로컬 Chromium(기본) · 창 보이게 | 묶어 온 Chromium을 세션마다 화면 없이, 쓰지 않으면 닫음, 창 보이게 설정 | `iris mcp add browser --preset browser` | 확인하지 못함 | 브라우저를 띄우는 방식(화면 유무 · 닫는 때)은 Playwright MCP가 정하고, Iris 설정에는 그 칸이 없다 |
+| 클라우드 브라우저 · 사설 주소는 로컬로 | Browserbase 등 클라우드 백엔드, 사설 주소는 로컬로 따로 | — | 없음 | Hermes 쪽 미확인(Browserbase · Firecrawl 환경 변수 세부) |
+| 내 프로필로 브라우징(real profile) | 평소 브라우저 프로필을 복사해 로그인 · 쿠키가 있는 채로 | — | 없음 | Hermes 쪽 미확인(들어온 판). 프리셋에 내 브라우저 프로필을 쓰는 칸이 없다 |
+| Lightpanda 로컬 엔진 | 가벼운 화면 없는 브라우저를 로컬 엔진으로 | — | 없음 | |
+| 내 브라우저에 붙기(`/browser connect`) | 돌고 있는 Chrome 계열 브라우저에 CDP로 붙음 | `iris mcp add browser --preset browser` | 일부 | 2절 `/browser`와 같다. 이미 띄운 브라우저에 붙는 명령이 아니라 브라우저 도구를 더한다 |
+| CDP 직접 호출 · 대화상자 처리(`browser_cdp`, `browser_dialog`) | CDP 명령 하나를 그대로 보냄, alert · confirm 등을 받거나 닫음 | — | 확인하지 못함 | 되는지는 Playwright MCP의 도구에 달렸고 Iris 코드로는 확인하지 못했다 |
+| 로그인 · 2단계 인증 넣기(`browser_vault`) | 저장한 로그인 · 카드 · 코드를 모델이 값을 보지 못한 채 입력칸에 넣음 | — | 없음 | Hermes 쪽 미확인(금고 키 보관 · 들어온 판). 연결 계정 비밀값은 키체인에 두지만(`iris connect secret <이름>`) 브라우저 입력칸에 채우는 길은 없다 |
+
+목록 8줄 · 표 8줄 · 있음 0 / 일부 2 / 없음 4 / 해당 없음 0 / 확인하지 못함 2 · 그 가운데 Hermes 쪽 미확인 3
+
+#### 컴퓨터 사용
+
+아래 5줄은 같은 까닭으로 `없음`이다: Iris에는 화면을 찍고 클릭 · 입력하는 도구가 없다(`src/agent/tools.ts`, `src/agent/harness-tools.ts`).
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| 컴퓨터 사용(`computer_use`) | `cua-driver`로 창을 앞으로 가져오지 않고 클릭 · 입력 · 스크롤 · 끌기, 위험 동작 승인 | — | 없음 | Hermes 쪽 미확인(computer-use.md의 한계 · 텔레메트리 절) |
+| 권한 모드(standard · bounded · unrestricted) | 승인 방식을 드라이버 실행 모드에 맞춤 | — | 없음 | Hermes 쪽 미확인(bounded 능력 목록 형식) |
+| 어느 기계를 조종하나(샌드박스 안 실행) | 터미널 백엔드에 따라 샌드박스 안에서 드라이버 실행 | — | 없음 | |
+| 실제 화면 캡처 받기 | 찍은 화면을 달라고 하면 메신저 · 데스크톱에 첨부 | — | 없음 | |
+| 봇 화면 넘겨받기(Bot Screen) | 봇의 데스크톱을 보고 사람이 넘겨받아 조종했다가 돌려줌 | — | 없음 | Hermes 쪽 미확인(요구 사항 · 샌드박스 이미지, `-desktop` 이미지 태그) |
+
+목록 5줄 · 표 5줄 · 있음 0 / 일부 0 / 없음 5 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 3
+
+#### 웹 검색 · 추출
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| 웹 검색 · 추출(`web_search`, `web_extract`) | 검색 결과와 URL 본문, 백엔드 11개, 검색 · 추출 백엔드 따로 | 대화 도구 `web_search`, `web_fetch`, `iris settings [--search auto\|off] [--searxng-url <주소>\|none]` | 일부 | Hermes 쪽 미확인(제공자별 설정 절). 검색은 직접 띄운 SearXNG나 Anthropic 계정의 내장 검색 두 길뿐이고(둘 다 없으면 도구를 내주지 않는다), 본문은 `web_fetch`(GET, HTML은 글자만)로 읽는다 |
+| 키 없이 쓰는 무료 순환(keyless ring) | 자격 증명이 없어도 무료 구간을 돌아가며 씀 | — | 없음 | Hermes 쪽 미확인(들어온 판). 일반 검색 사이트를 긁지 않는다(`src/agent/websearch.ts` 머리) |
+| 긴 쪽 자르기 · 결과 캐시 | 글자 수로 자르고 전체 글 파일 경로, 검색 · 추출 캐시 | `src/agent/tools.ts`의 `capResult`(30 000자, 앞 60% · 뒤 40%) | 일부 | 넘치면 가운데를 줄이고 그 사실을 적는다. 상한 설정 · 전체 글 파일 · 캐시가 없다 |
+| OpenAI Native 검색(Codex Responses) | OpenAI가 서버에서 돌리는 `web_search`를 씀 | — | 없음 | 공급자 내장 검색은 Anthropic 계정만 쓴다(`anthropicSearchTool`). openai 공급자는 내장 검색이 없다고 거절한다 |
+| X 검색(`x_search`) | xAI API로 X 글 · 프로필 · 스레드를 찾음 | — | 없음 | |
+
+목록 5줄 · 표 5줄 · 있음 0 / 일부 2 / 없음 3 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 2
+
+3.11 전체: 목록 18줄 · 표 18줄 · 있음 0 / 일부 4 / 없음 12 / 해당 없음 0 / 확인하지 못함 2 · 그 가운데 Hermes 쪽 미확인 8
+
+### 3.12 모델 · 공급자 · 계정
+
+Iris가 모델에 닿는 길은 둘이다(`iris account add`, 웹 "AI 계정" 화면).
+- **native 실행기**: Iris가 공급자 API를 직접 부른다(`src/agent/providers/`). `--provider anthropic`은 Anthropic Messages API(`--base-url`로 주소를 바꿀 수 있다), `--provider openai`는 OpenAI 호환 `/chat/completions`(`--base-url`을 꼭 적는다, `src/core/config.ts`). 키는 `--key-env`로 환경 변수 이름만 적고, 키를 Bearer 머리글로 보낸다(openai). `--key-env`가 없으면 키를 보내지 않는다.
+- **CLI 실행기**: `--runner claude|codex|agy`가 공식 CLI(Claude Code · Codex · Antigravity)를 부리고 로그인은 그 CLI가 한다(`src/engine/runners/`). `--config-dir`로 계정마다 로그인 폴더를 나눈다(claude · codex).
+
+공급자 목록의 표시는 이렇게 정했다. 목록이 OpenAI 호환 · `/v1` 주소 · Anthropic Messages 엔드포인트라고 적은 공급자는 native 실행기에 주소로 붙는다고 보고 `일부`로 적었다(공급자 고유 기능 · OAuth는 없고, 실제 접속은 시험하지 않았다). 목록에 그런 말이 없는 API key 공급자는 Iris가 붙을 수 있는지 가리지 못해 "확인하지 못함"으로 적었다. OAuth · IAM처럼 키 하나로 부를 수 없는 공급자는 `없음`이다.
+
+#### 공급자 목록
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| Nous Portal (`nous`) | OAuth(기기 코드) 구독. 300개 넘는 모델과 Tool Gateway | — | 해당 없음 | Hermes 쪽 미확인(nous-portal.md의 Tool Gateway 표 뒷부분). Iris는 Nous Portal과 잇지 않는다(1절 `hermes portal`과 같다) |
+| OpenAI Codex (`openai-codex`) | ChatGPT 구독 OAuth, Responses 전송, `~/.codex` 자격 가져오기 | `iris account add --name <이름> --runner claude\|codex\|agy\|shell\|fake [--config-dir <폴더>] ...`(codex) | 일부 | Iris가 Responses를 직접 부르지 않고 Codex CLI(`codex exec`)를 그 CLI의 로그인으로 부린다 |
+| OpenAI API (direct) (`openai-api`) | API key, Responses로 도구 호출, 기본 모델 있음 | `iris account add --name <이름> --runner native --provider anthropic\|openai [--base-url <주소>] [--key-env <환경 변수 이름>]`(openai) | 일부 | Responses가 아니라 `/chat/completions`로 부른다. 주소를 꼭 적어야 하고 기본 모델이 없다(모델은 프로필에) |
+| Anthropic (`anthropic`; 별칭 `claude`, `claude-code`) | OAuth(Claude Max) · API key · setup-token · Claude Code 자격 자동 감지 | 같은 명령(anthropic), CLI 실행기 `claude` | 일부 | API key는 native로 바로 쓴다. 구독은 Iris가 토큰을 쓰지 않고 Claude Code CLI를 그 로그인으로 부린다. setup-token 칸은 없다 |
+| OpenRouter (`openrouter`) | API key 또는 OAuth, `provider_routing`, 라우터 모델 | — | 확인하지 못함 | 목록에 호환 형식이 적혀 있지 않다. OAuth · `provider_routing`은 없다 |
+| Google / Gemini (`gemini`) | API key, AI Studio 네이티브 Gemini API(OpenAI 호환 아님), 소비자 구독 경로 없음 | CLI 실행기 `agy`(Antigravity CLI, Google 구독 로그인 — `src/engine/runners/agy.ts`) | 일부 | Hermes 쪽 미확인(가이드 도입부만 읽음). Gemini 네이티브 API를 부르는 공급자는 없고, Google 쪽 모델은 Antigravity CLI를 그 로그인으로 부려 쓴다 |
+| Google Vertex AI (`vertex`) | 서비스 계정 · ADC OAuth2(약 1시간 토큰 자동 갱신), OpenAI 호환 엔드포인트 | — | 없음 | Hermes 쪽 미확인(가이드 도입부만 읽음). 키는 환경 변수 하나이고 바뀌는 토큰을 받아 쓰는 길이 없다 |
+| AWS Bedrock (`bedrock`) | IAM 자격 체인 또는 Bedrock 토큰, Converse · Anthropic SDK | — | 없음 | Hermes 쪽 미확인(가이드 도입부만 읽음, Guardrails 세부 키). IAM 자격을 쓰지 않는다 |
+| Azure AI Foundry (`azure-foundry`) | 엔드포인트 + API key 또는 Entra ID, OpenAI식 · Anthropic식 엔드포인트 자동 판별 | `iris account add ... --runner native --provider anthropic\|openai --base-url <주소> --key-env <이름>` | 확인하지 못함 | Hermes 쪽 미확인(가이드 도입부만 읽음, Entra ID 설정 키). 주소는 가리킬 수 있지만 키를 보내는 방식이 맞는지 확인하지 못했다. Entra ID는 없다 |
+| xAI (Grok) (`xai`) | API key, `codex_responses` 전송, 캐싱 헤더 자동 | — | 확인하지 못함 | 목록은 `codex_responses` 전송이라고 적는다. 캐싱 헤더는 없다 |
+| xAI Grok OAuth (`xai-oauth`) | 브라우저 OAuth(SuperGrok · X Premium+), 토큰을 여러 도구가 재사용 | — | 없음 | Hermes 쪽 미확인(가이드 도입부만 읽음). 구독 OAuth 로그인이 없다 |
+| MiniMax (`minimax`, `minimax-cn`) | API key, 글로벌 · 중국 엔드포인트 | — | 확인하지 못함 | |
+| MiniMax OAuth (`minimax-oauth`) | 브라우저 OAuth(PKCE), `anthropic_messages` 전송 | — | 없음 | Hermes 쪽 미확인(가이드 도입부만 읽음). OAuth 로그인이 없다 |
+| GitHub Copilot (`copilot`, `copilot-acp`) | 기기 코드 또는 GitHub 토큰, labs plugin | — | 없음 | 기기 코드 로그인 · Copilot 토큰을 쓰는 길이 없다 |
+| Ollama Cloud (`ollama-cloud`) | API key, 모델 목록을 받아 캐시 | `iris account add ... --runner native --provider openai --base-url <주소> --key-env <이름>` | 일부 | Hermes 쪽 미확인(OAuth 여부). `/v1` 주소로 붙인다. 모델 목록을 받아 오지 않는다 |
+| LM Studio (`lmstudio`) | 키 없음(선택), 로컬 `/v1`, 미리 올리기 생략 설정 | 같은 명령(openai, `--key-env` 없이) | 일부 | `/v1` 주소로 붙는다. 미리 올리기 설정은 없다 |
+| 로컬 서버: Ollama · vLLM · SGLang · llama.cpp | 키 생략, Custom endpoint로 연결 | 같은 명령(openai, `--key-env` 없이) | 있음 | 키 없이 OpenAI 호환 주소로 붙는다(`src/core/config.ts`의 안내가 Ollama를 예로 든다) |
+| Custom Endpoint (`custom`) · Named Custom Providers | OpenAI 호환이면 연결, `transport` 셋, `key_cmd`, `/model custom:<name>:<model>` | `--provider anthropic\|openai [--base-url <주소>] [--key-env <환경 변수 이름>]`, 계정 이름 | 일부 | 전송은 `/chat/completions`(openai)와 Anthropic Messages(anthropic) 둘이고 `codex_responses` · `key_cmd`가 없다. 이름 붙인 공급자 대신 계정마다 이름을 둔다 |
+| 프록시 · 그 밖의 호환 서비스(LiteLLM Proxy, ClawRouter, Together AI, Groq 등) | 모두 Custom endpoint로 연결 | 같은 명령(openai) | 일부 | Bearer 머리글로 키를 보내는 OpenAI 호환 주소면 붙는다. 서비스마다 되는지는 시험하지 않았고, 서비스 고유 기능(결제 등)은 없다 |
+| NVIDIA Build / NIM (`nvidia`) | API key, 로컬 NIM, 과금 출처 헤더 | — | 확인하지 못함 | |
+| Hugging Face Inference Providers (`huggingface`) | 토큰, Hugging Face 라우터의 `/v1` 주소, 모델 이름 접미 | 같은 명령(openai) | 일부 | `/v1` 주소로 붙는다. 모델 이름 접미는 Iris가 풀지 않고 그대로 넘긴다 |
+| DeepInfra (`deepinfra`) | API key, 실시간 목록, 최상위 `reasoning_effort` | — | 확인하지 못함 | openai 공급자는 `reasoning_effort` 필드를 보내지 않는다 |
+| Alibaba: Qwen Cloud / DashScope · Coding Plan · Token Plan | API key 여럿(국제 · 중국), Coding Plan `/v1` 엔드포인트 | 같은 명령(openai) | 일부 | 목록에 `/v1` 주소가 있는 Coding Plan만 붙는다고 보았다. 나머지는 확인하지 못했다 |
+| Qwen OAuth (`qwen-oauth`) | 옛 Qwen CLI 토큰 파일, 중단됨 | — | 없음 | 토큰 파일을 읽는 길이 없다(Hermes에서도 중단됨) |
+| Kimi / Moonshot · z.ai / GLM | API key, 엔드포인트 자동 탐색 | — | 확인하지 못함 | |
+| Tencent TokenHub · TokenPlan | API key, TokenPlan은 Anthropic Messages 엔드포인트 | `iris account add ... --runner native --provider anthropic --base-url <주소> --key-env <이름>` | 일부 | TokenPlan(Anthropic Messages)만 붙는다고 보았다. TokenHub는 확인하지 못했다 |
+| Ramp Router (`router`) | API key, Responses 네이티브 게이트웨이 | — | 확인하지 못함 | 목록은 Responses 네이티브라고 적는다 |
+| Actual Computer (`actual`) | 호스티드 릴레이 키 · 로컬 데몬, `/v1/chat/completions`만 | 같은 명령(openai) | 일부 | `/chat/completions`로 붙는다. 호스티드 · 로컬을 고르는 칸은 따로 없다(주소로 정한다) |
+| OpenCode Zen · OpenCode Go | API key, 대화별 세션 헤더, `/zen/v1` · `/zen/go/v1` 릴레이 | 같은 명령(openai) | 일부 | `/zen/v1` 주소로 붙는다고 보았다. 대화별 세션 머리글 · 릴레이 고르기가 없다 |
+| CommandCode (`commandcode`, `commandcode-anthropic`) | API key, 요금제 조건 | — | 확인하지 못함 | |
+| Meta Model API (`meta-ai`) | API key, `-contributor` 등급 확인 | — | 확인하지 못함 | 등급 확인은 없다 |
+| 그 밖의 API key 공급자(Fireworks, NovitaAI, AI Gateway, Arcee, GMI, Nebius, Kilo Code, Xiaomi MiMo, DeepSeek, StepFun) | API key, OpenAI 호환, 기본 URL 바꿈 | 같은 명령(openai) | 일부 | 목록이 OpenAI 호환이라고 적는다. 기본 주소가 없어 주소를 적어야 한다 |
+
+목록 32줄 · 표 32줄 · 있음 1 / 일부 14 / 없음 6 / 해당 없음 1 / 확인하지 못함 10 · 그 가운데 Hermes 쪽 미확인 8
+
+#### 모델 · 계정 기능
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| 공급자 · 기본 모델 설정 마법사 | 공급자 추가 · OAuth · 키 · 엔드포인트까지 하고 기본 모델 기록 | `iris account add ...`, `iris profile add ... [--model <모델>]`, 웹 "AI 계정" · "프로필" 화면 | 일부 | 마법사가 아니라 명령 인자 · 화면 칸으로 정한다(1절 `hermes model`과 같다). 모델은 프로필마다 둔다 |
+| 세션 안 모델 바꾸기 | 설정된 모델 사이 전환, 기본은 세션만 · `--global`은 설정에도, 압축 경고 | `/model <이름 \| ->` | 일부 | 대화에만 적용되고(첫 메시지 뒤에도) 기본을 바꾸려면 `iris profile set <프로필> [...]`. 바꿀 때 압축 예상 경고는 없다 |
+| 한 턴만 모델 바꾸기 | 다음 한 턴만 다른 모델로, 끝나면 복귀 | — | 없음 | |
+| 대시보드 Models 페이지 | 주 모델 · 보조 작업별 모델을 고르는 화면 | 웹 "프로필" 화면 | 일부 | 프로필마다 모델을 고른다. 보조 작업별 모델 칸은 없다 |
+| 모델 별칭 | 짧은 이름으로 `/model <alias>`, 주소 · 키도 지정 | — | 없음 | 모델 이름을 그대로 적는다. 가장 가까운 것은 모델 · 계정을 묶은 프로필 이름으로 고르는 것이다 |
+| 보조 모델(작업별) | vision · compression · title 등 곁일을 작업마다 다른 모델로 | `iris settings [--assistant-profile <프로필>\|none]` | 일부 | 다듬기 · 판단(아침 요약 · 메일 할 일 제안)만 다른 프로필로 돌린다. 압축 · 회고는 대화의 모델을 낮은 강도로 부른다(`src/agent/loop.ts`) |
+| 보조 작업 용량 오류 대체 | 보조 공급자가 할당량 소진이면 작업별 체인 → 주 모델 | — | 없음 | |
+| 추론 강도 | 전역 · 모델별 추론 강도, 공급자 범위로 자동 조정 | 프로필 `--effort low\|medium\|high\|xhigh\|max`(native 전용) | 일부 | Hermes 쪽 미확인(Per-Model Reasoning Overrides 절은 제목만). anthropic 공급자에만 실린다(`output_config.effort`). 대화 중 명령 · 모델별 덮어쓰기 · 자동 조정이 없다 |
+| 속도 등급(Fast · Ultrafast) | Priority · Ultrafast 등급 요청(`/fast`) | — | 없음 | |
+| 확장 컨텍스트 선택지 | 조건이 맞는 모델에 `-900k` 선택지 | — | 없음 | 프로필 `--context-window <토큰>`은 Iris가 창 크기를 어림하는 값이고 다른 모델을 고르게 하지 않는다 |
+| 주 모델 대체 체인 | 429 · 5xx · 401/403 · 404 등에서 다음 공급자:모델로 | 프로필 `--fallback <계정>`(`src/core/routing.ts`의 `pickAccount`), Anthropic 서버 쪽 대체(`src/agent/providers/anthropic.ts`의 `FALLBACK_MODELS`) | 일부 | Hermes 쪽 미확인(`fallback_providers` 공급자 목록 일부만). 같은 실행기의 계정 사이에서만 옮기고, 계정이 한도 · 인증 막힘이면 옮기거나 기다린다. 다른 공급자 · 모델로 넘기는 사슬이 없다 |
+| 대체 체인 점검 | 세션 없이 항목마다 자격 확인, `--live`, 종료 코드 | `iris doctor --live [--prompt]` | 일부 | 계정마다 CLI 로그인을 확인한다(native 키는 `iris doctor`). 대체 순서대로 풀어 보이지는 않는다 |
+| 곧 풀리는 한도면 전환 생략 | 재개 시각이 가까우면 대체로 넘기지 않고 기다림 | — | 없음 | 막힌 계정은 건너뛰고 모두 막히면 가장 이른 해제 시각까지 기다린다(모를 때는 `iris settings --limit-wait-min N`). 해제가 가까우면 옮기지 않는 문턱은 없다 |
+| 하위 에이전트 · cron 공급자 지정 | 하위 에이전트를 다른 공급자:모델로, 대체 체인도 따로 | 대화 도구 `delegate`의 `profile`, `iris schedule add ... [--profile p]` | 일부 | 호출 · 일정마다 프로필을 고른다. 전역 위임 모델 · 따로 두는 대체 사슬은 없다 |
+| OpenRouter 공급자 라우팅 | 하위 공급자 정렬 · 허용 · 제외 · 순서 | — | 없음 | |
+| 모델별 라우팅 고정 | 특정 모델에만 다른 라우팅 키 | — | 없음 | |
+| OpenRouter Pareto Code Router | 코딩 기준을 넘는 가장 싼 모델로 자동 | — | 없음 | |
+| OAuth 로그인 | 공급자별 OAuth 자격 저장, 갱신 실패 토큰 격리 | CLI 실행기(`--config-dir <폴더>`), `iris connect login <이름> [--timeout <분>]` | 일부 | 모델 공급자의 OAuth는 각 CLI가 하고 Iris는 로그인 폴더만 가리킨다. Iris가 직접 하는 OAuth는 연결 계정(Google 캘린더 · 메일)뿐이다 |
+| 빌린 CLI 로그인 통제 | Claude Code · Codex CLI 로그인을 읽거나 갱신할지 정함 | — | 해당 없음 | Iris는 CLI의 로그인 파일을 읽어 쓰지 않고 그 CLI를 실행할 뿐이다 |
+| 원격 호스트에서 OAuth | 루프백 콜백이 필요한 로그인을 SSH 터널로 | `iris connect login <이름> [--timeout <분>]`(다른 컴퓨터면 주소창 주소를 붙여 넣음) | 일부 | Google 연결 계정에만 있다. 모델 공급자 · MCP OAuth에는 없다 |
+| 구독 요금제 안내표 | 소비자 요금제가 쓰이는지와 무엇이 차감되는지 정리 | — | 없음 | |
+| Nous Portal 명령 | 로그인 · 구독 상태, 라우팅 확인, 구독 페이지 | — | 해당 없음 | Hermes 쪽 미확인(nous-portal.md의 Tool Gateway 표 뒷부분). Iris는 Nous Portal과 잇지 않는다 |
+| 구독 프록시 | 구독 자격을 붙여 주는 로컬 OpenAI 호환 통과 서버 | — | 없음 | 1절 `hermes proxy`와 같다 |
+| 프롬프트 캐싱(공급자 자동) | 대화마다 캐시 헤더를 보내 캐시 유지 | `src/agent/providers/anthropic.ts`의 `anthropicProvider`(`cache_control`) | 일부 | anthropic 공급자의 요청에 캐시 표시를 단다. 다른 공급자의 캐시 머리글은 없다 |
+| 컨텍스트 길이 감지 · 고정 | 설정 → 공급자 → `/models` → … → 기본 128K 순으로 창 크기 | 프로필 `--context-window <토큰>` | 일부 | 적은 값이 없으면 200 000으로 본다(`src/agent/loop.ts`). 공급자에서 알아내지 않는다 |
+| 반복 출력 차단 | 반복 루프에 빠진 응답을 닫고 턴 종료 | — | 없음 | |
+| 공급자별 요청 옵션 | 공급자 항목에 머리글 · 본문 · 키 명령 · 전송 | — | 없음 | 계정에는 주소와 키 환경 변수 이름만 적는다 |
+| 로컬 모델 런타임 | llama.cpp를 내려받아 관리, 빌드 · 컨텍스트 자동 | — | 없음 | 이미 도는 로컬 서버에 주소로 붙을 뿐 내려받거나 띄우지 않는다 |
+| 모델 카탈로그 매니페스트 | 선택 목록을 원격 JSON에서 받아 캐시 | — | 없음 | `/model`은 같은 실행기 프로필에 적힌 모델을 보일 뿐이다(`src/cli/chat.ts`의 `modelInfo`) |
+| 선택기에서 공급자 숨기기 | 자격이 있어도 `/model` 선택기에 안 보이게 | — | 없음 | |
+| 모델 목록 REST | 인증된 공급자와 모델 목록을 스크립트로 조회 | — | 없음 | `GET /api/accounts`는 계정 목록이고 공급자의 모델을 묻지 않는다 |
+| 데이터 학습 등급 확인 | `-contributor` 모델은 고를 때 확인, 무인 실행은 승인 기록 필요 | — | 없음 | |
+| 퇴역 xAI 모델 설정 고치기 | 퇴역 모델을 가리키는 설정을 찾아 바꿈 | — | 해당 없음 | Iris에는 xAI 전용 설정이 없다 |
+| Mixture of Agents | 프리셋이 가상 공급자 `moa`로, 참조 모델 → aggregator | — | 없음 | 3.6의 MoA 줄과 같다 |
+| Codex app-server 런타임 | `openai/*` 턴을 Codex app-server에 넘겨 Codex 도구 · 샌드박스로, Hermes 도구는 MCP 콜백 | CLI 실행기 `codex`(`src/agent/cli-turn.ts`의 `codexArgs`) | 일부 | Hermes 쪽 미확인(Trade-offs · 승인 세부). app-server가 아니라 `codex exec`로 부르고 Iris 도구는 MCP 서버(`iris`)로 붙인다. 모델 단위가 아니라 프로필 전체가 Codex로 돈다 |
+
+목록 35줄 · 표 35줄 · 있음 0 / 일부 13 / 없음 19 / 해당 없음 3 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 4
+
+3.12 전체: 목록 67줄 · 표 67줄 · 있음 1 / 일부 27 / 없음 25 / 해당 없음 4 / 확인하지 못함 10 · 그 가운데 Hermes 쪽 미확인 12
+
 ## Iris에만 있는 것
