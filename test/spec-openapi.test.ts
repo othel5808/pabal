@@ -285,3 +285,59 @@ test('명세: 이 단계가 채운 GET 응답의 맨 위 칸이 실제 응답의
     w.cleanup();
   }
 });
+
+/** 2단계(대화 · 프로필 · 계정 쪽)가 맡은 동작인가. tag로 가르고, 다른 tag에 든 프로필 · 예약 · OAuth 로그인 창은 경로로 더한다. */
+const STAGE2_TAGS = new Set(['대화', 'AI 계정', '모델 목록', '스킬', '외부 도구 · 미디어', '학습', 'Discord · 우편함']);
+const stage2 = (o: { key: string; op: any }) =>
+  (o.op.tags ?? []).some((t: string) => STAGE2_TAGS.has(t)) || /^(GET|POST|PATCH|DELETE) \/api\/(profiles|schedules|oauth-logins|oauth-signins)(\/|$)/.test(o.key);
+
+test('명세: 2단계 묶음(대화 · 미디어 · 모델 · 프로필 · 계정 · OAuth 로그인 창 · 스킬 · MCP · 교훈 · 예약 · Discord · 우편함)은 필드까지 채웠다', () => {
+  const spec = loadSpec();
+  const ops = specOps(spec).filter(stage2);
+  assert.ok(ops.length >= 60, `2단계 동작이 너무 적습니다: ${ops.length}`);
+  assert.deepEqual(ops.filter((o) => o.op['x-iris-detail'] !== undefined).map((o) => o.key), []);
+  // POST · PATCH · PUT 중 본문을 읽는 동작은 requestBody를 적는다(본문을 안 읽는 동작은 x-iris-no-body: true로 밝힌다).
+  const noBody = ops.filter((o) => ['post', 'patch', 'put'].includes(o.method) && !o.op.requestBody && o.op['x-iris-no-body'] !== true).map((o) => o.key);
+  assert.deepEqual(noBody, [], '요청 본문(requestBody) 또는 x-iris-no-body가 없는 쓰기 동작');
+});
+
+test('명세: 2단계가 채운 GET 응답의 맨 위 칸이 실제 응답의 칸과 맞는다', async () => {
+  const spec = loadSpec();
+  const w = world();
+  const app = createApp(w.db, { port: 0, webDir: join(w.db.home, 'no-web') });
+  try {
+    const { port } = await app.listen();
+    const base = `http://127.0.0.1:${port}`;
+    const { account } = addAccount(w.db, { name: 'spec2-model', runner: 'native', provider: 'fake' }, 'user:test');
+    const prof = addProfile(w.db, { name: 'spec2-chat', runner: 'native', account: account.id, model: 'fake-1' }, 'user:test');
+    const s = createSession(w.db, { profile: prof.id, project: w.project.id }, 'user:test');
+    const checks: [string, string][] = [
+      ['/api/accounts', '/api/accounts'], ['/api/profiles', '/api/profiles'], ['/api/sessions', '/api/sessions'], ['/api/sessions/{id}', `/api/sessions/${s.id}`],
+      ['/api/sessions/defaults', `/api/sessions/defaults?project=${w.project.id}`], ['/api/sessions/yolo-notes', `/api/sessions/yolo-notes?mode=plan&profile=${prof.id}`],
+      ['/api/lessons', '/api/lessons'], ['/api/schedules', '/api/schedules'], ['/api/mcp', '/api/mcp'], ['/api/skills', '/api/skills'],
+      ['/api/discord', '/api/discord'], ['/api/mailbox', '/api/mailbox'], ['/api/accounts/usage', '/api/accounts/usage'], ['/api/accounts/run-usage', '/api/accounts/run-usage'],
+    ];
+    const problems: string[] = [];
+    for (const [specPath, url] of checks) {
+      const res = await fetch(base + url);
+      assert.equal(res.status, 200, `${url}: ${res.status}`);
+      let actual: any = await res.json();
+      let schema = spec.paths[specPath].get.responses['200'].content['application/json'].schema;
+      if (!matches(spec, schema, actual)) problems.push(`GET ${specPath}: 실제 응답이 스키마에 맞지 않음`);
+      if (schema.$ref) schema = schema.$ref.slice(2).split('/').reduce((o: any, p: string) => o?.[p], spec);
+      if (schema.type === 'array') {
+        if (!Array.isArray(actual) || !actual.length) continue;
+        actual = actual[0];
+        schema = schema.items;
+      }
+      const f = fieldsOf(spec, schema);
+      if (!f || !actual || typeof actual !== 'object' || Array.isArray(actual)) continue;
+      for (const k of Object.keys(actual)) if (!f.props.has(k)) problems.push(`GET ${specPath}: 명세에 없는 칸 ${k}`);
+      for (const k of f.required) if (!(k in actual)) problems.push(`GET ${specPath}: 실제 응답에 없는 필수 칸 ${k}`);
+    }
+    assert.deepEqual(problems, []);
+  } finally {
+    await app.close();
+    w.cleanup();
+  }
+});
