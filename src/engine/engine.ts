@@ -23,6 +23,7 @@ import { sh, pidAlive, type ExecResult as ShResult } from './exec.ts';
 import * as g from './git.ts';
 import { ensureShims, workerEnv } from './guard.ts';
 import { notify } from './notify.ts';
+import { askBody, askLine } from './ask-body.ts';
 import { buildWorkPrompt, buildReviewPrompt, buildSupervisePrompt, parseVerdict } from './prompt.ts';
 import { loadRules, rulesSection, rulesSummary, droppedNote, readFromBase, commonSection, commonCutNote } from './rules.ts';
 import { orderState, loadBrief, spawnChain, splitOutcome, splitBriefs } from '../core/order.ts';
@@ -247,10 +248,16 @@ export class Engine {
         // 이어 올리다 실패하면(예: 이어 올릴 프로젝트가 지워짐) 확인함에 묻고 넘어간다 — 다음 틱마다 되풀이하지 않게 상태를 바꾼다.
         this.db.run("UPDATE tasks SET chain_state = 'empty' WHERE id = ?", p.id);
         const t = getTask(this.db, p.id);
+        const options: InboxOption[] = [{ id: 'rescan', label: '다시 찾기', effect: '기준 브랜치에서 다시 찾아 맞는 지시문을 작업으로 올립니다.' }, { id: 'skip', label: '넘어가기', effect: '이어 올릴 작업 없이 묶음을 끝난 것으로 둡니다.' }];
         addInbox(this.db, {
           kind: 'chain_empty', task_id: t.id, project_id: t.project_id, dedupe_key: `chain_empty:${t.id}`, title: `지시문을 이어 올리지 못함 — ${t.title}`,
-          body: `${(e as Error).message}\n\n원인을 고친 뒤 "다시 찾기"를 고르세요.`,
-          options: [{ id: 'rescan', label: '다시 찾기', effect: '기준 브랜치에서 다시 찾아 맞는 지시문을 작업으로 올립니다.' }, { id: 'skip', label: '넘어가기', effect: '이어 올릴 작업 없이 묶음을 끝난 것으로 둡니다.' }],
+          body: askBody({
+            ask: '지시문을 다시 찾을지 넘어갈지 정해 주세요',
+            before: `작업 "${t.title}"(${t.id})이 반영되어, 그 작업이 만든 지시문을 다음 작업으로 이어 올리려 했습니다.`,
+            problem: '이어 올리다 오류가 나 올리지 못했습니다(오류 원문은 아래). 원인을 고친 뒤 "다시 찾기"를 고르세요.',
+            detail: (e as Error).message,
+          }, options),
+          options,
         }, 'engine');
       }
     }
@@ -265,15 +272,21 @@ export class Engine {
     if (st.cancelled.length) {
       const t = getTask(this.db, id);
       const project = getProject(this.db, t.project_id)!;
+      const options: InboxOption[] = [
+        { id: 'start', label: '그래도 시작', effect: '취소된 앞 작업은 기다리지 않고 이 작업을 대기열에 올립니다. 다른 앞 작업이 남아 있으면 그것은 계속 기다립니다.' },
+        { id: 'cancel', label: '이 작업도 취소', effect: '이 작업도 취소합니다.' },
+      ];
+      const body = askBody({
+        ask: '앞 작업이 취소됐는데 이 작업을 그래도 시작할지 정해 주세요',
+        before: '이 작업은 앞 작업이 반영되기를 기다리며 대기열에 있었습니다.',
+        problem: '기다리던 앞 작업이 취소됐습니다(아래 목록). 저절로 시작하지도 취소하지도 않고 묻습니다.',
+        detail: st.cancelled.map((d) => `- ${d.note}: ${d.title ?? ''} (${d.id})`).join('\n'),
+      }, options);
       askUser(this.db, t, {
         kind: 'after_cancelled', title: `앞 작업이 취소됨 — ${t.title}`, reason: `앞 작업 ${st.cancelled.map((d) => d.id).join(', ')}이(가) 취소되어 시작 전 확인 대기`,
-        body: `이 작업이 기다리던 앞 작업이 취소됐습니다. 저절로 시작하지도 취소하지도 않고 묻습니다.\n\n${st.cancelled.map((d) => `- ${d.note}: ${d.title ?? ''} (${d.id})`).join('\n')}`,
-        options: [
-          { id: 'start', label: '그래도 시작', effect: '취소된 앞 작업은 기다리지 않고 이 작업을 대기열에 올립니다. 다른 앞 작업이 남아 있으면 그것은 계속 기다립니다.' },
-          { id: 'cancel', label: '이 작업도 취소', effect: '이 작업도 취소합니다.' },
-        ],
+        body, options,
       });
-      void notify(this.db, project, t, `**[확인 필요]** ${project.name} · ${t.title} (${t.id})\n앞 작업이 취소됨`);
+      void notify(this.db, project, t, `**[확인 필요]** ${project.name} · ${t.title} (${t.id})\n${askLine(body)}\n앞 작업이 취소됨`);
       return false;
     }
     if (st.blocked) return false;
@@ -282,12 +295,18 @@ export class Engine {
       const r = loadBrief(this.db, id);
       if (!r.ok) {
         const project = getProject(this.db, t.project_id)!;
+        const options: InboxOption[] = [{ id: 'retry', label: '다시 읽기', effect: '기준 브랜치에서 지시문 파일을 다시 읽어 시작합니다.' }, { id: 'cancel', label: '작업 취소', effect: '작업을 취소합니다.' }];
+        const body = askBody({
+          ask: '지시문 파일을 다시 읽을지 작업을 취소할지 정해 주세요',
+          before: `이 작업의 본문은 기준 브랜치의 ${t.brief_path}에서 읽습니다. 시작하려고 그 파일을 읽었습니다.`,
+          problem: '파일을 읽지 못해 시작하지 않았습니다(까닭은 아래). 파일을 기준 브랜치에 넣은 뒤 "다시 읽기"를 고르세요.',
+          detail: r.reason,
+        }, options);
         askUser(this.db, t, {
           kind: 'brief_missing', title: `지시문 파일을 읽지 못함 — ${t.title}`, reason: `지시문 ${t.brief_path}를 읽지 못해 시작하지 않음: ${r.reason}`,
-          body: `이 작업의 본문은 기준 브랜치의 ${t.brief_path}에서 읽습니다. 시작하려 했지만 읽지 못했습니다.\n\n${r.reason}\n\n파일을 기준 브랜치에 넣은 뒤 "다시 읽기"를 고르세요.`,
-          options: [{ id: 'retry', label: '다시 읽기', effect: '기준 브랜치에서 지시문 파일을 다시 읽어 시작합니다.' }, { id: 'cancel', label: '작업 취소', effect: '작업을 취소합니다.' }],
+          body, options,
         });
-        void notify(this.db, project, t, `**[확인 필요]** ${project.name} · ${t.title} (${t.id})\n지시문 파일을 읽지 못함`);
+        void notify(this.db, project, t, `**[확인 필요]** ${project.name} · ${t.title} (${t.id})\n${askLine(body)}\n지시문 파일을 읽지 못함`);
         return false;
       }
     }
@@ -363,10 +382,16 @@ export class Engine {
         else await this.stageMerge(t, project);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
+        const options = [{ id: 'retry', label: '다시 시도', effect: '같은 단계를 다시 실행합니다.' }, OPT_CANCEL];
         this.ask(getTask(this.db, id), project, {
           kind: 'config_error', title: `${STAGE_LABEL[t.stage as Stage]} 단계에서 오류`, reason: `오류로 멈춤: ${msg.slice(0, 200)}`,
-          body: `${msg}\n\n원인을 고친 뒤 "다시 시도"를 고르세요.`,
-          options: [{ id: 'retry', label: '다시 시도', effect: '같은 단계를 다시 실행합니다.' }, OPT_CANCEL],
+          body: askBody({
+            ask: '원인을 고친 뒤 다시 시도할지 작업을 취소할지 정해 주세요',
+            before: `${STAGE_LABEL[t.stage as Stage]} 단계를 실행하고 있었습니다.`,
+            problem: '오류로 멈췄습니다(오류 원문은 아래). 원인을 고친 뒤 "다시 시도"를 고르세요.',
+            detail: msg,
+          }, options),
+          options,
         });
         return;
       }
@@ -396,7 +421,8 @@ export class Engine {
   private ask(t: Row, project: Row, a: { kind: string; title: string; body: string; options: InboxOption[]; reason: string }): void {
     if (getTask(this.db, t.id).status !== 'running') return;
     askUser(this.db, t, a);
-    void notify(this.db, project, t, `**[확인 필요]** ${project.name} · ${t.title} (${t.id})\n${a.title}\n${a.reason}`);
+    // 알림도 용건(본문 첫 줄)을 먼저 옮긴다. 제목 · 사유는 그 아래.
+    void notify(this.db, project, t, `**[확인 필요]** ${project.name} · ${t.title} (${t.id})\n${askLine(a.body)}\n${a.title}\n${a.reason}`);
   }
 
   /** 시도 실패: 상한 안이면 피드백을 붙여 다시 작업, 넘으면 사용자 결정으로 넘긴다. 자동 완료는 없다. */
@@ -404,10 +430,16 @@ export class Engine {
     const attempt = t.attempt + 1;
     if (attempt >= project.max_attempts) {
       setTaskFields(this.db, t.id, { attempt, feedback });
+      const options = [{ id: 'retry', label: '다시 시도', effect: `시도 횟수를 0으로 되돌리고 다시 맡깁니다(최대 ${project.max_attempts}번).` }, OPT_CANCEL];
       this.ask(t, project, {
         kind: 'attempts_exhausted', title: `${attempt}번 시도했지만 통과하지 못함`, reason: `시도 상한(${project.max_attempts}) 도달: ${reason}`,
-        body: `마지막 실패:\n\n${feedback}`,
-        options: [{ id: 'retry', label: '다시 시도', effect: `시도 횟수를 0으로 되돌리고 다시 맡깁니다(최대 ${project.max_attempts}번).` }, OPT_CANCEL],
+        body: askBody({
+          ask: '다시 맡길지 작업을 취소할지 정해 주세요',
+          before: `작업자에게 ${attempt}번 맡겼지만 통과하지 못했습니다(시도 상한 ${project.max_attempts}번).`,
+          problem: `마지막 실패는 "${reason}"입니다(원문은 아래). 자동으로 끝내지 않고 결정을 기다립니다.`,
+          detail: `마지막 실패:\n\n${feedback}`,
+        }, options),
+        options,
       });
     } else {
       this.to(t, 'queued', 'work', `${reason} → 다시 작업 (${attempt + 1}/${project.max_attempts}번째 시도)`, { attempt, feedback });
@@ -454,9 +486,16 @@ export class Engine {
       markAuthBlocked(this.db, account, detail, who);
       this.to(t, 'queued', t.stage, `계정 ${account.name} 인증 실패 → 계정 다시 고름`);
     } else {
+      const options = [{ id: 'retry', label: '다시 시도', effect: '같은 단계를 다시 실행합니다.' }, OPT_CANCEL];
       this.ask(t, getProject(this.db, t.project_id)!, {
-        kind: 'config_error', title: '기본 로그인 인증 실패', reason: '인증 실패로 멈춤', body: `${detail.slice(0, 500)}\n\nCLI에 다시 로그인한 뒤 "다시 시도"를 고르세요.`,
-        options: [{ id: 'retry', label: '다시 시도', effect: '같은 단계를 다시 실행합니다.' }, OPT_CANCEL],
+        kind: 'config_error', title: '기본 로그인 인증 실패', reason: '인증 실패로 멈춤',
+        body: askBody({
+          ask: 'CLI에 다시 로그인한 뒤 다시 시도할지 작업을 취소할지 정해 주세요',
+          before: `${STAGE_LABEL[t.stage as Stage]} 단계를 계정을 정하지 않은 프로필(CLI의 기본 로그인)로 실행했습니다.`,
+          problem: 'CLI가 인증 실패를 돌려줬습니다(원문은 아래). CLI에 다시 로그인한 뒤 "다시 시도"를 고르세요.',
+          detail: detail.slice(0, 500),
+        }, options),
+        options,
       });
     }
   }
@@ -779,10 +818,16 @@ export class Engine {
       if (pending.length && !legacyOk && !carried) {
         t.flags = { ...t.flags, protected_pending: pendingBlobs };
         setTaskFields(this.db, t.id, { flags: JSON.stringify(t.flags) });
+        const options = [{ id: 'approve', label: '변경 승인', effect: '이 파일들의 지금 내용을 받아들이고 검증을 이어갑니다. 승인 뒤 이 파일들이 다시 바뀌면 다시 묻습니다.' }, OPT_REWORK, OPT_CANCEL];
         this.ask(t, project, {
           kind: 'protected_paths', title: `보호 경로 ${pending.length}개를 바꿈`, reason: `보호 경로 변경 승인 대기: ${pending.slice(0, 3).join(', ')}${pending.length > 3 ? ' 외' : ''}`,
-          body: `작업자가 보호 경로의 파일을 바꿨습니다. 검증을 통과시키려고 테스트를 고친 것은 아닌지 확인하세요.${rulesFile && pending.includes(rulesFile) ? `\n${rulesFile}는 이 프로젝트의 기준 문서입니다(작업 · 검토 지시문에 실림). 반영되면 다음 작업부터 기준이 바뀝니다.` : ''}${commonFile && pending.includes(commonFile) ? `\n${commonFile}는 이 프로젝트의 공통 지시문입니다(모든 작업자 지시문에 붙음). 반영되면 다음 작업부터 지시가 바뀝니다.` : ''}\n\n${pending.map((h) => `- ${h}${h === rulesFile ? ' (기준 문서)' : h === commonFile ? ' (공통 지시문)' : ''}`).join('\n')}${same.length ? `\n\n이미 승인한 내용과 같은 보호 파일: ${same.join(', ')}` : ''}\n\n변경 요약:\n${g.diffStat(cwd, baseTip, head)}`,
-          options: [{ id: 'approve', label: '변경 승인', effect: '이 파일들의 지금 내용을 받아들이고 검증을 이어갑니다. 승인 뒤 이 파일들이 다시 바뀌면 다시 묻습니다.' }, OPT_REWORK, OPT_CANCEL],
+          body: askBody({
+            ask: '보호 경로(사람이 봐야 하는 파일) 변경을 승인할지 정해 주세요',
+            before: '작업자가 작업을 마쳐, 검증 전에 바뀐 파일을 살폈습니다.',
+            problem: `작업자가 보호 경로의 파일 ${pending.length}개를 바꿨습니다(목록은 아래). 검증을 통과시키려고 테스트를 고친 것은 아닌지 확인하세요.${rulesFile && pending.includes(rulesFile) ? `\n${rulesFile}는 이 프로젝트의 기준 문서입니다(작업 · 검토 지시문에 실림). 반영되면 다음 작업부터 기준이 바뀝니다.` : ''}${commonFile && pending.includes(commonFile) ? `\n${commonFile}는 이 프로젝트의 공통 지시문입니다(모든 작업자 지시문에 붙음). 반영되면 다음 작업부터 지시가 바뀝니다.` : ''}`,
+            detail: `${pending.map((h) => `- ${h}${h === rulesFile ? ' (기준 문서)' : h === commonFile ? ' (공통 지시문)' : ''}`).join('\n')}${same.length ? `\n\n이미 승인한 내용과 같은 보호 파일: ${same.join(', ')}` : ''}\n\n변경 요약:\n${g.diffStat(cwd, baseTip, head)}`,
+          }, options),
+          options,
         });
         return;
       }
@@ -861,15 +906,21 @@ export class Engine {
           }
           if (!t.flags.baseline_expected) {
             setTaskFields(this.db, t.id, { feedback: `시스템이 돌린 검증 명령이 실패했습니다(기준 브랜치에서도 실패하던 명령).\n명령: ${cmd}\n종료 코드: ${r.code}\n출력(끝부분):\n${tail(r.output, 4000)}` });
+            const options = [
+              { id: 'override', label: '무시하고 진행', effect: '기준에서도 실패하는 명령은 넘어간 것으로 기록하고 다음 단계로 갑니다.' },
+              { id: 'fix', label: '이 작업이 고칠 대상', effect: '이 실패를 고치는 것이 작업 목표라고 보고, 통과할 때까지 작업자에게 다시 맡깁니다.' },
+              { id: 'reverify', label: '검증만 다시', effect: '작업자를 다시 돌리지 않고 검증만 다시 합니다. 기준 브랜치를 따로 고쳤다면 작업 브랜치를 그 위로 다시 올린 뒤 검증합니다. 또 기준에서도 실패하면 이 확인 요청이 다시 옵니다.' },
+              OPT_CANCEL,
+            ];
             this.ask(t, project, {
               kind: 'baseline_broken', title: '기준 브랜치에서 이미 실패하는 검증', reason: `검증 \`${cmd}\`가 기준 ${project.base_branch}(${baseTip!.slice(0, 8)})에서도 실패`,
-              body: `${failureHeadline(cur.failures, r)}\n\n이 작업의 변경과 무관하게 기준 브랜치가 이미 이 검증에 실패합니다. 작업자에게 재시도를 시켜도 풀리지 않을 수 있어 먼저 묻습니다.\n\n명령: ${cmd}\n작업 브랜치 출력(끝부분):\n${tail(r.output, 1500)}`,
-              options: [
-                { id: 'override', label: '무시하고 진행', effect: '기준에서도 실패하는 명령은 넘어간 것으로 기록하고 다음 단계로 갑니다.' },
-                { id: 'fix', label: '이 작업이 고칠 대상', effect: '이 실패를 고치는 것이 작업 목표라고 보고, 통과할 때까지 작업자에게 다시 맡깁니다.' },
-                { id: 'reverify', label: '검증만 다시', effect: '작업자를 다시 돌리지 않고 검증만 다시 합니다. 기준 브랜치를 따로 고쳤다면 작업 브랜치를 그 위로 다시 올린 뒤 검증합니다. 또 기준에서도 실패하면 이 확인 요청이 다시 옵니다.' },
-                OPT_CANCEL,
-              ],
+              body: askBody({
+                ask: '기준 브랜치에서도 실패하는 검증을 어떻게 할지 정해 주세요',
+                before: `작업자가 작업을 마쳐 검증 명령을 돌렸고, 실패해서 기준 브랜치(${project.base_branch})에서도 같은 명령을 돌려 봤습니다.`,
+                problem: '이 작업의 변경과 무관하게 기준 브랜치가 이미 이 검증에 실패합니다. 작업자에게 재시도를 시켜도 풀리지 않을 수 있어 먼저 묻습니다.',
+                detail: `${failureHeadline(cur.failures, r)}\n\n명령: ${cmd}\n작업 브랜치 출력(끝부분):\n${tail(r.output, 1500)}`,
+              }, options),
+              options,
             });
             return;
           }
@@ -1015,10 +1066,16 @@ export class Engine {
       const why = out.res.ok ? '리뷰어 출력에서 판정(JSON)을 읽을 수 없음' : `리뷰어 실행 실패: ${out.res.failureDetail ?? ''}`;
       if (fails >= 2) {
         setTaskFields(this.db, t.id, { flags: JSON.stringify({ ...t.flags, review_parse_failures: fails }) });
+        const options = [{ id: 'retry', label: '리뷰 다시', effect: '리뷰를 다시 실행합니다.' }, { id: 'skip', label: '리뷰 없이 진행', effect: '독립 리뷰를 건너뛴 것으로 기록하고 반영 단계로 갑니다.' }, OPT_CANCEL];
         this.ask(t, project, {
           kind: 'review_unparsable', title: '리뷰 판정을 얻지 못함', reason: `${why} (${fails}회)`,
-          body: `${why}\n\n리뷰어 출력(끝부분):\n${tail(out.res.finalText, 1500)}`,
-          options: [{ id: 'retry', label: '리뷰 다시', effect: '리뷰를 다시 실행합니다.' }, { id: 'skip', label: '리뷰 없이 진행', effect: '독립 리뷰를 건너뛴 것으로 기록하고 반영 단계로 갑니다.' }, OPT_CANCEL],
+          body: askBody({
+            ask: '리뷰를 다시 할지, 리뷰 없이 진행할지 정해 주세요',
+            before: `작업이 검증을 통과해 독립 리뷰를 ${fails}번 돌렸습니다.`,
+            problem: `${why}. 판정을 추측해서 넘기지 않고 묻습니다(리뷰어 출력은 아래).`,
+            detail: `리뷰어 출력(끝부분):\n${tail(out.res.finalText, 1500)}`,
+          }, options),
+          options,
         });
       } else this.to(t, 'queued', 'review', `${why} → 리뷰 다시 실행`, undefined, { review_parse_failures: fails });
       return;
@@ -1070,27 +1127,39 @@ export class Engine {
     if (decisions.length) {
       const others = remaining.filter((f) => !decisions.some((d) => d.id === f.id));
       setTaskFields(this.db, t.id, { review_round: round, feedback, flags: JSON.stringify({ ...t.flags, review_parse_failures: 0, review_decision: true }) });
+      const options = [
+        { id: 'approve', label: '이대로 반영', effect: '남은 결함을 받아들이고 반영 단계로 갑니다(리뷰를 넘겼다고 기록됩니다).' },
+        { id: 'another_round', label: '한 번 더 고치기', effect: `작업자에게 다시 맡기고 리뷰 회차를 0으로 되돌립니다(최대 ${project.max_review_rounds}회).`, note: '정한 것(필수). "사용자 결정"으로 작업자에게 가는 지시에 붙습니다.' },
+        OPT_CANCEL,
+      ];
       this.ask(t, project, {
         kind: 'review_limit', title: REVIEW_DECISION_TITLE, reason: `리뷰 ${round}회차: 검토자가 정할 일 ${decisions.length}건을 표시함 → 작업자에게 되돌리지 않고 결정을 기다림`,
-        body: `검토자가 요청의 다른 요구와 부딪힌다고 표시한 지적입니다. 작업자가 고칠 일이 아니라 정할 일이라 바로 묻습니다. "한 번 더 고치기"는 정한 것을 메모에 적어야 고를 수 있고, 적은 메모가 결정으로 작업자에게 갑니다.\n\n정할 일:\n${decisions.map((f) => `- ${f.text}`).join('\n')}${others.length ? `\n\n함께 남은 막는 결함:\n${others.map((f) => `- ${f.text}`).join('\n')}` : ''}`,
-        options: [
-          { id: 'approve', label: '이대로 반영', effect: '남은 결함을 받아들이고 반영 단계로 갑니다(리뷰를 넘겼다고 기록됩니다).' },
-          { id: 'another_round', label: '한 번 더 고치기', effect: `작업자에게 다시 맡기고 리뷰 회차를 0으로 되돌립니다(최대 ${project.max_review_rounds}회).`, note: '정한 것(필수). "사용자 결정"으로 작업자에게 가는 지시에 붙습니다.' },
-          OPT_CANCEL,
-        ],
+        body: askBody({
+          ask: '검토자가 표시한 "정할 일"을 정해 주세요',
+          before: `독립 리뷰 ${round}회차에서 검토자가 지적 ${decisions.length}건을 사람이 정할 일로 표시했습니다(목록은 아래).`,
+          problem: '요청의 다른 요구와 부딪힌다는 지적이라 작업자가 고칠 일이 아니라 정할 일입니다. "한 번 더 고치기"는 정한 것을 메모에 적어야 고를 수 있고, 적은 메모가 결정으로 작업자에게 갑니다.',
+          detail: `정할 일:\n${decisions.map((f) => `- ${f.text}`).join('\n')}${others.length ? `\n\n함께 남은 막는 결함:\n${others.map((f) => `- ${f.text}`).join('\n')}` : ''}`,
+        }, options),
+        options,
       });
       return;
     }
     if (round >= project.max_review_rounds) {
       setTaskFields(this.db, t.id, { review_round: round, feedback });
+      const options = [
+        { id: 'approve', label: '이대로 반영', effect: '남은 결함을 받아들이고 반영 단계로 갑니다(리뷰를 넘겼다고 기록됩니다).' },
+        { id: 'another_round', label: '한 번 더 고치기', effect: `작업자에게 다시 맡기고 리뷰 회차를 0으로 되돌립니다(최대 ${project.max_review_rounds}회).`, note: '정한 것 · 범위가 있으면 적으세요. "사용자 결정"으로 작업자에게 가는 지시의 맨 앞에 붙습니다.' },
+        OPT_CANCEL,
+      ];
       this.ask(t, project, {
         kind: 'review_limit', title: `리뷰 ${round}회차에도 막는 결함이 남음`, reason: `리뷰 상한(${project.max_review_rounds}회) 도달 · 막는 결함 ${remaining.length}건`,
-        body: `리뷰가 수렴하지 않았습니다. 자동으로 승인하지 않고 결정을 기다립니다.\n\n남은 막는 결함:\n${remaining.map((f) => `- ${f.text}`).join('\n')}`,
-        options: [
-          { id: 'approve', label: '이대로 반영', effect: '남은 결함을 받아들이고 반영 단계로 갑니다(리뷰를 넘겼다고 기록됩니다).' },
-          { id: 'another_round', label: '한 번 더 고치기', effect: `작업자에게 다시 맡기고 리뷰 회차를 0으로 되돌립니다(최대 ${project.max_review_rounds}회).`, note: '정한 것 · 범위가 있으면 적으세요. "사용자 결정"으로 작업자에게 가는 지시의 맨 앞에 붙습니다.' },
-          OPT_CANCEL,
-        ],
+        body: askBody({
+          ask: '남은 결함을 받아들일지, 한 번 더 고치게 할지 정해 주세요',
+          before: `독립 리뷰를 ${round}회 돌렸고 막는 결함이 나올 때마다 작업자에게 되돌렸습니다(리뷰 상한 ${project.max_review_rounds}회).`,
+          problem: `막는 결함 ${remaining.length}건이 남아 리뷰가 수렴하지 않았습니다(목록은 아래). 자동으로 승인하지 않고 결정을 기다립니다.`,
+          detail: `남은 막는 결함:\n${remaining.map((f) => `- ${f.text}`).join('\n')}`,
+        }, options),
+        options,
       });
     } else {
       this.to(t, 'queued', 'work', `리뷰 ${round}회차: 막는 결함 ${remaining.length}건 → 다시 작업`, { review_round: round, feedback }, { review_parse_failures: 0 });
@@ -1129,10 +1198,16 @@ export class Engine {
     }
     if (project.merge_policy === 'approval' && t.flags.merge_approved_sha !== head && t.flags.approval_carried_sha !== head) {
       const ev = this.db.all("SELECT * FROM evidence WHERE task_id = ? AND revision = ? AND kind IN ('verify','review','note')", t.id, head);
+      const options = [{ id: 'approve', label: '반영 승인', effect: `이 커밋(${head.slice(0, 8)})을 ${base}에 빨리감기로 반영합니다. 그 사이 기준이 바뀌면 다시 검증합니다.` }, OPT_REWORK, OPT_CANCEL];
       this.ask(t, project, {
         kind: 'merge_approval', title: `${base}에 반영 승인`, reason: `반영 승인 대기 (${head.slice(0, 8)})`,
-        body: `검증을 통과했습니다. ${base}에 반영하려면 승인하세요.\n\n시스템이 수집한 증거:\n${ev.map((e) => `- ${e.passed ? '통과' : '실패'} · ${e.command}${e.note ? ` (${e.note})` : ''}`).join('\n') || '- 없음'}\n\n변경 요약:\n${g.diffStat(cwd, baseTip, head)}\n\n작업자 보고(자기보고):\n${tail(t.result ?? '', 1200)}`,
-        options: [{ id: 'approve', label: '반영 승인', effect: `이 커밋(${head.slice(0, 8)})을 ${base}에 빨리감기로 반영합니다. 그 사이 기준이 바뀌면 다시 검증합니다.` }, OPT_REWORK, OPT_CANCEL],
+        body: askBody({
+          ask: `${base}에 반영할지 정해 주세요`,
+          before: '작업자가 작업을 마쳤고 검증을 통과했습니다(시스템이 수집한 증거는 아래).',
+          problem: `이 프로젝트는 반영 전에 사용자 승인을 받습니다. 승인하지 않으면 ${base}에 들어가지 않습니다.`,
+          detail: `시스템이 수집한 증거:\n${ev.map((e) => `- ${e.passed ? '통과' : '실패'} · ${e.command}${e.note ? ` (${e.note})` : ''}`).join('\n') || '- 없음'}\n\n변경 요약:\n${g.diffStat(cwd, baseTip, head)}\n\n작업자 보고(자기보고):\n${tail(t.result ?? '', 1200)}`,
+        }, options),
+        options,
       });
       return;
     }
@@ -1140,10 +1215,16 @@ export class Engine {
       const r = g.fastForward(project.path, base, head, baseTip);
       if (!r.ok || !g.isAncestor(project.path, head, `refs/heads/${base}`)) {
         addEvidence(this.db, { task_id: t.id, project_id: project.id, kind: 'merge', command: `git merge --ff-only (${base} ← ${t.branch})`, cwd: project.path, revision: head, exit_code: r.code, passed: false, note: r.err.slice(0, 500) });
+        const options = [{ id: 'retry', label: '다시 시도', effect: '반영을 다시 시도합니다.' }, OPT_CANCEL];
         this.ask(t, project, {
           kind: 'merge_blocked', title: `${base}에 반영하지 못함`, reason: `반영 실패: ${r.err.split('\n')[0]?.slice(0, 160)}`,
-          body: `빨리감기 반영이 거부됐습니다. 기준 브랜치가 체크아웃된 폴더에 커밋하지 않은 변경이 겹치는 경우가 많습니다.\n\n${r.err}\n\n원인을 정리한 뒤 "다시 시도"를 고르세요.`,
-          options: [{ id: 'retry', label: '다시 시도', effect: '반영을 다시 시도합니다.' }, OPT_CANCEL],
+          body: askBody({
+            ask: '원인을 정리한 뒤 반영을 다시 시도할지 작업을 취소할지 정해 주세요',
+            before: `작업이 검증까지 통과해 ${base}에 빨리감기로 반영하려 했습니다.`,
+            problem: 'git이 반영을 거부했습니다(원문은 아래). 기준 브랜치가 체크아웃된 폴더에 커밋하지 않은 변경이 겹치는 경우가 많습니다. 원인을 정리한 뒤 "다시 시도"를 고르세요.',
+            detail: r.err,
+          }, options),
+          options,
         });
         return;
       }

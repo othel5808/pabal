@@ -239,7 +239,7 @@ test('기준에서도 실패했지만 기준 커밋이 같은 명령을 통과�
   }
 });
 
-test('기준 실패 확인 요청의 본문 맨 위에 떨어진 시험 이름과 실패 종류가 온다', async () => {
+test('기준 실패 확인 요청은 용건 · 짧은 보고 바로 아래(원문 맨 위)에 떨어진 시험 이름과 실패 종류가 온다', async () => {
   const p = planProbe('F', 'F');
   const w = world({ verify: [p.cmd] });
   try {
@@ -247,7 +247,10 @@ test('기준 실패 확인 요청의 본문 맨 위에 떨어진 시험 이름�
     await w.engine.drain();
     const [item] = listInbox(w.db);
     assert.equal(item.kind, 'baseline_broken');
-    assert.match(item.body.split('\n\n')[0], /^떨어진 시험:\n- 흔들리는 시험 — 단언 실패$/);
+    const blocks = item.body.split('\n\n');
+    assert.match(blocks[0], /^기준 브랜치에서도 실패하는 검증을 어떻게 할지 정해 주세요 — /, '첫 줄은 용건');
+    assert.match(blocks[1], /^앞서 한 일: [\s\S]*\n고르면:\n/);
+    assert.match(blocks[2], /^떨어진 시험:\n- 흔들리는 시험 — 단언 실패$/);
   } finally {
     w.cleanup();
   }
