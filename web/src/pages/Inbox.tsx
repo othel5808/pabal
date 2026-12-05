@@ -18,6 +18,7 @@ import {api, useData, type Row} from '../api';
 import {Page, Pick, StatusBadge, Time} from '../ui';
 import {CopyMenu, CopyableProse} from '../copy';
 import {resolverView} from '../actors';
+import {inboxPath, isYoloResolved} from '../yolo';
 import {showsRunCounts} from '../plannedTasks.ts';
 
 const KIND: Record<string, string> = {
@@ -397,6 +398,11 @@ export function Resolved({item}: {item: Row}) {
   return (
     <VStack gap={2}>
       <HStack gap={2} vAlign="start" wrap="wrap">
+        {isYoloResolved(item) && (
+          <Tooltip content="yolo 모드가 켜져 있는 동안 사용자 대신 처리됨 — 사용자 결정이 아니라 에이전트 의견으로 실립니다">
+            <Badge variant="error" label="yolo" />
+          </Tooltip>
+        )}
         {by?.resolver === 'agent' && <Badge variant="warning" label="에이전트" />}
         {by?.resolver === 'relay' && <Badge variant="warning" label="에이전트가 옮김" />}
         {item.resolved_note && !(by?.resolver === 'agent' && item.note_author === 'agent') && <AuthorBadge author={item.note_author} />}
@@ -518,7 +524,7 @@ export function InboxPage() {
   // 이 화면에서 방금 처리한 요청. "대기 중" 보기에서도 사라지지 않고 그 자리에 결과를 보인다(보기를 바꾸면 비운다).
   const [fresh, setFresh] = useState<Record<string, Row>>({});
   const [error, setError] = useState<string | null>(null);
-  const inbox = useData<Row[]>(`/api/inbox?status=${filter}`);
+  const inbox = useData<Row[]>(inboxPath(filter));
   // "방금 처리한 것": 최근 24시간 · 치우지 않은 것(서버가 고른다). 작업이 진행되면 다시 읽어 지금 상태가 따라 바뀐다.
   const recent = useData<Row[]>(filter === 'pending' ? '/api/inbox?status=recent' : null);
   const loaded = inbox.data ?? [];
@@ -573,10 +579,11 @@ export function InboxPage() {
           <SegmentedControlItem value="pending" label="대기 중" />
           <SegmentedControlItem value="resolved" label="처리됨" />
           <SegmentedControlItem value="all" label="전체" />
+          <SegmentedControlItem value="yolo" label="yolo로 처리됨" />
         </SegmentedControl>
       }>
       {inbox.data && items.length === 0 ? (
-        <EmptyState title={filter === 'pending' ? '결정할 일이 없습니다' : '확인 요청이 없습니다'} description="작업이 승인이나 판단을 필요로 하면 여기에 올라옵니다." />
+        <EmptyState title={filter === 'pending' ? '결정할 일이 없습니다' : filter === 'yolo' ? 'yolo로 처리된 요청이 없습니다' : '확인 요청이 없습니다'} description={filter === 'yolo' ? 'yolo 모드가 켜져 있는 동안 에이전트 · 감독이 사용자 대신 처리한 요청이 여기 모입니다.' : '작업이 승인이나 판단을 필요로 하면 여기에 올라옵니다.'} />
       ) : grouped ? (
         <>
           <VStack gap={3}>

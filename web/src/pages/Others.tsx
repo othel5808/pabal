@@ -1,5 +1,6 @@
 // 학습 · 일정 · 활동 기록 · 시스템.
 import {useState} from 'react';
+import {AlertDialog} from '@astryxdesign/core/AlertDialog';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
@@ -17,6 +18,7 @@ import {TextInput} from '@astryxdesign/core/TextInput';
 import {TimeInput, type ISOTimeString} from '@astryxdesign/core/TimeInput';
 import {api, useData, type Row} from '../api';
 import {Block, FormDialog, Mono, Page, SCOPE, Time, fmtClock, Pick, narrowColumns, useNarrow} from '../ui';
+import {parseYoloMin, yoloActive, yoloConfirmText, yoloRemainingText, type YoloInfo} from '../yolo';
 
 // ───────────────────────── 학습 ─────────────────────────
 
@@ -281,6 +283,94 @@ function PlannerSettings({settings, reload}: {settings: Row; reload: () => void}
   );
 }
 
+/**
+ * yolo 모드 스위치(src/core/yolo.ts — 켜고 끄는 처리자는 웹의 사용자). 켤 때는 확인 대화상자를 한 번 거치고, 끌 때는 바로 끈다.
+ * 바꾼 뒤 reload로 /api/state를 다시 읽어 모든 화면 위쪽의 표시가 따라오게 한다.
+ */
+function YoloSettings({reload}: {reload: () => void}) {
+  const info = useData<YoloInfo>('/api/yolo');
+  const [min, setMin] = useState<number | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const y = info.data;
+  const on = yoloActive(y, Date.now());
+  const send = async (body: Row) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api('POST', '/api/yolo', body);
+      info.reload();
+      reload();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+    setBusy(false);
+    setConfirming(false);
+  };
+  const parsed = parseYoloMin(min);
+  const askOn = () => {
+    if ('error' in parsed) return setError(parsed.error);
+    setError(null);
+    setConfirming(true);
+  };
+  return (
+    <Block
+      title="YOLO 모드"
+      hint="켜 두는 동안 작업에 묶인 사용자 몫 요청(예정 작업의 결정 · 검토자가 세운 정할 일 · 보호 경로 승인 · 설정으로 사용자 몫에 둔 큐 종류)을 에이전트 · 감독이 사용자 말 없이 처리합니다. 기록에는 “(yolo)”로 남고 사용자 결정으로 싣지 않습니다. 밖으로 나가는 것(메일 · 일정 쓰기) · 직접 로그인해야 하는 것 · 대화에서 나온 요청은 켜져 있어도 그대로 묻습니다. 검증 · 검토 · 보호 경로 감지는 그대로 돕니다. 끄는 순간 대기 중인 사용자 몫 요청은 다시 사용자만 처리합니다.">
+      <VStack gap={3}>
+        {error && <Banner status="error" title={error} isDismissable onDismiss={() => setError(null)} />}
+        {!y ? (
+          <Text color="secondary">{info.error ?? '읽는 중…'}</Text>
+        ) : (
+          <>
+            <HStack gap={2} vAlign="center" wrap="wrap">
+              <Badge variant={on ? 'error' : 'neutral'} label={on ? 'YOLO 켜짐' : '꺼짐'} />
+              {on && <Text type="supporting" color="secondary">{`${yoloRemainingText(y.until, Date.now())}${y.since ? ` · ${fmtClock(Date.parse(y.since))} 켬` : ''}`}</Text>}
+            </HStack>
+            <Switch
+              label="YOLO 모드"
+              description={on ? '끄면 바로 꺼집니다.' : '켜기 전에 무엇이 풀리는지 한 번 더 보여 줍니다.'}
+              value={on}
+              isDisabled={busy}
+              onChange={x => (x ? askOn() : void send({on: false}))}
+            />
+            <NumberInput
+              label={on ? '다시 켤 때 꺼질 시간(분)' : '꺼질 시간(분)'}
+              isOptional
+              hasClear
+              isIntegerOnly
+              min={1}
+              value={min}
+              onChange={setMin}
+              placeholder="비우면 끌 때까지"
+              description={on ? '켜진 채로 시간을 새로 정하려면 적고 “시간 새로 정하기”를 누르세요.' : '적으면 그만큼 뒤 스스로 꺼집니다. 비우면 끌 때까지 켜져 있습니다.'}
+            />
+            {on && (
+              <HStack>
+                <Button label="시간 새로 정하기" variant="secondary" isDisabled={busy} clickAction={askOn} />
+              </HStack>
+            )}
+          </>
+        )}
+      </VStack>
+      {y && confirming && !('error' in parsed) && (
+        <AlertDialog
+          isOpen
+          onOpenChange={open => !open && !busy && setConfirming(false)}
+          title={on ? 'YOLO 시간을 새로 정할까요?' : 'YOLO 모드를 켤까요?'}
+          description={yoloConfirmText(y, parsed.min)}
+          actionLabel="켜기"
+          actionVariant="primary"
+          cancelLabel="취소"
+          isActionLoading={busy}
+          onAction={() => send({on: true, min: parsed.min})}
+        />
+      )}
+    </Block>
+  );
+}
+
 export function SystemPage({state, reload}: {state: Row | undefined; reload: () => void}) {
   const [parallel, setParallel] = useState<number | null>(null);
   const [wait, setWait] = useState<number | null>(null);
@@ -425,6 +515,7 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
           </HStack>
         </VStack>
       </Block>
+      <YoloSettings reload={reload} />
       <PlannerSettings settings={state.settings} reload={reload} />
     </Page>
   );

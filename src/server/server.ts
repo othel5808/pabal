@@ -10,7 +10,9 @@ import { IrisError } from '../core/util.ts';
 import { listEvents, lastEventId } from '../core/events.ts';
 import * as cfg from '../core/config.ts';
 import * as tk from '../core/tasks.ts';
-import { resolveAsAdvised } from '../core/supervise.ts';
+import { resolveAsAdvised, yoloSupervisorGaps } from '../core/supervise.ts';
+import { setYolo, yoloState, yoloUnlockedKinds } from '../core/yolo.ts';
+import { YOLO_EXEMPT_GROUPS } from '../core/inbox-owner.ts';
 import { setTaskAfter } from '../core/order.ts';
 import * as sch from '../core/schedules.ts';
 import * as td from '../core/todos.ts';
@@ -165,8 +167,20 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   // ── 상태 ──
   route('GET', '/api/state', () => ({
     version: appVersion(), home: db.home, engine: engineStatus(db), settings: getSettings(db), summary: { ...tk.summary(db), ...todoCounts() }, last_event_id: lastEventId(db), auth: Boolean(token),
+    // 모든 화면 위쪽의 YOLO 표시가 읽는다(꺼질 시각이 지났으면 on: false).
+    yolo: yoloState(db),
   }));
   route('PATCH', '/api/settings', ({ body }) => updateSettings(db, body, ACTOR));
+
+  // ── yolo 모드(src/core/yolo.ts) ── 상태와 켤 때 보일 풀리는 것 · 그대로인 것 · 감독이 처리하지 못하는 프로젝트. 켜고 끄는 처리자는 웹의 사용자(ACTOR).
+  const yoloInfo = () => ({ ...yoloState(db), unlocked: yoloUnlockedKinds(db), exempt: YOLO_EXEMPT_GROUPS, supervisor_gaps: yoloSupervisorGaps(db) });
+  route('GET', '/api/yolo', yoloInfo);
+  route('POST', '/api/yolo', ({ body }) => {
+    if (typeof body.on !== 'boolean') throw new IrisError('bad_value', 'on 은 true 또는 false 여야 합니다.');
+    // min: 양의 정수(분) 또는 비움(null · 없음 — 끌 때까지). 끌 때는 보지 않는다. 숫자가 아닌 값은 setYolo가 거절한다.
+    setYolo(db, { on: body.on, min: body.on ? (body.min ?? null) : null, actor: ACTOR });
+    return yoloInfo();
+  });
 
   // ── 계정 ──
   route('GET', '/api/accounts', () => cfg.listAccounts(db));

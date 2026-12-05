@@ -31,6 +31,7 @@ import {DiscordPage, McpPage, SkillsPage, UsagePage} from './pages/Harness';
 import {BoardPage} from './pages/Board';
 import {MailboxPage} from './pages/Mailbox';
 import {MailPage} from './pages/Mail';
+import {yoloActive, yoloRemainingText} from './yolo';
 
 function Login() {
   const [token, setToken] = useState('');
@@ -63,6 +64,29 @@ function Login() {
   );
 }
 
+/** yolo가 켜져 있는 동안의 위쪽 표시. 끄기는 묻지 않고 바로 끈다(켤 때만 설정 화면에서 확인을 거친다). */
+function YoloBanner({until, onOff}: {until: string | null; onOff: () => void}) {
+  const [error, setError] = useState<string | null>(null);
+  const off = async () => {
+    setError(null);
+    try {
+      await api('POST', '/api/yolo', {on: false});
+      onOff();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  return (
+    <Banner
+      status="error"
+      container="section"
+      title="YOLO — 에이전트가 승인 없이 처리 중"
+      description={error ?? `${yoloRemainingText(until, Date.now())} · 작업에 묶인 사용자 몫 요청을 에이전트 · 감독이 처리합니다. 설정은 시스템 화면에 있습니다.`}
+      endContent={<Button size="sm" variant="secondary" label="끄기" clickAction={off} />}
+    />
+  );
+}
+
 export function App() {
   const route = useRoute();
   const page = route[0] ?? 'chat';
@@ -81,15 +105,25 @@ export function App() {
     <SideNavItem key={id} label={label} icon={icon} href={`#/${id}`} isSelected={page === id || (id === 'chat' && page === 'board')} endContent={endContent} />
   );
 
+  // yolo가 켜져 있으면 모든 화면 위쪽에 표시한다(상태는 /api/state를 새로 읽을 때 따라온다 — 시간이 다 되면 다음 읽기에서 사라진다).
+  const yolo = yoloActive(s?.yolo, Date.now()) ? s!.yolo : null;
+  const engineBanner =
+    s && !engineOn ? (
+      <Banner status="warning" container="section" title="엔진이 꺼져 있습니다" description="작업은 엔진이 돌 때만 진행됩니다. 터미널에서 iris serve 를 실행하세요(--no-engine 없이)." />
+    ) : state.error && !s ? (
+      <Banner status="error" container="section" title="서버에 연결할 수 없습니다" description={state.error} />
+    ) : null;
+  const yoloBanner = yolo ? <YoloBanner until={yolo.until} onOff={state.reload} /> : null;
   return (
     <AppShell
       contentPadding={0}
       banner={
-        s && !engineOn ? (
-          <Banner status="warning" container="section" title="엔진이 꺼져 있습니다" description="작업은 엔진이 돌 때만 진행됩니다. 터미널에서 iris serve 를 실행하세요(--no-engine 없이)." />
-        ) : state.error && !s ? (
-          <Banner status="error" container="section" title="서버에 연결할 수 없습니다" description={state.error} />
-        ) : undefined
+        yoloBanner && engineBanner ? (
+          <VStack gap={0}>
+            {yoloBanner}
+            {engineBanner}
+          </VStack>
+        ) : (yoloBanner ?? engineBanner ?? undefined)
       }
       sideNav={
         <SideNav
