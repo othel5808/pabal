@@ -140,8 +140,8 @@ Hermes는 세션 안에서 치는 `/명령`이다. Iris에서 대화 안의 명�
 | `/stop` | 진행 중인 턴을 끊고 백그라운드 프로세스 · 하위 에이전트 종료 | `iris chat`에서 Ctrl+C, 웹 입력칸의 멈춤 단추, Discord `!stop`, `iris session stop <id>` | 일부 | 슬래시가 아니다. 그 대화의 `process` 도구로 띄운 프로세스까지 끝내는지는 확인하지 못했다 |
 | `/pause [reason \| off]` | 전역 비상 정지(세션 안 형태) | — | 없음 | |
 | `/discard [admission_id]` | 게이트웨이 재시작으로 잃은 턴을 버려 대기 중인 프롬프트가 진행되게 함 | — | 없음 | |
-| `/queue <prompt>` (별칭 `/q`) | 다음 턴으로 프롬프트 대기(목록 · 고치기 · 지우기 · 옮기기) | 다른 대화 · 우편함에서 온 요청, Codex 실행기로 도는 대화에 보낸 메시지 | 일부 | 슬래시가 없다. 사용자가 도는 중에 보낸 말은 대기하지 않고 지금 실행에 합쳐진다(`/steer` 줄). 따로 차례를 기다리는 것은 출처가 있는 요청(`src/core/sessions.ts`의 `takeSteer`가 `origin`이 있는 것은 합치지 않음)과 Codex 실행기 대화뿐이다. 대기 목록을 보거나 고치거나 순서를 바꾸는 명령이 없다 |
-| `/steer <prompt>` | 다음 도구 호출 뒤에 끼워 넣는 중간 지시 | 도는 중에 보낸 메시지(웹 입력칸 · `iris chat`) — "진행 중 피드백" | 일부 | Hermes 쪽 미확인(일부 문서에서 언급뿐). 슬래시가 아니라 도는 중에 보내면 늘 이렇게 된다: `src/core/sessions.ts`의 `takeSteer`가 꺼내 본체 루프는 다음 모델 호출 앞에(`src/agent/loop.ts`의 `absorb`), Claude Code 실행기는 다음 단계 사이에(`src/agent/cli-turn.ts`의 `steer`) 끼워 넣는다. Codex 실행기 대화는 합치지 않고 다음 차례로 돈다 |
+| `/queue <prompt>` (별칭 `/q`) | 다음 턴으로 프롬프트 대기(목록 · 고치기 · 지우기 · 옮기기) | 다른 대화 · 우편함에서 온 요청, Codex · agy 실행기로 도는 대화에 보낸 메시지 | 일부 | 슬래시가 없다. 사용자가 도는 중에 보낸 말은 대기하지 않고 지금 실행에 합쳐진다(`/steer` 줄). 따로 차례를 기다리는 것은 출처가 있는 요청(`src/core/sessions.ts`의 `takeSteer`가 `origin`이 있는 것은 합치지 않음)과 Codex · agy 실행기 대화(`src/agent/cli-turn.ts`가 `steer`를 Claude Code 실행기에서만 부름)뿐이다. 대기 목록을 보거나 고치거나 순서를 바꾸는 명령이 없다 |
+| `/steer <prompt>` | 다음 도구 호출 뒤에 끼워 넣는 중간 지시 | 도는 중에 보낸 메시지(웹 입력칸 · `iris chat`) — "진행 중 피드백" | 일부 | Hermes 쪽 미확인(일부 문서에서 언급뿐). 슬래시가 아니라 도는 중에 보내면 늘 이렇게 된다: `src/core/sessions.ts`의 `takeSteer`가 꺼내 본체 루프는 다음 모델 호출 앞에(`src/agent/loop.ts`의 `absorb`), Claude Code 실행기는 다음 단계 사이에(`src/agent/cli-turn.ts`의 `steer`) 끼워 넣는다. Codex · agy 실행기 대화는 합치지 않고 다음 차례로 돈다 |
 | `/goal <text>` | 지속 목표: 판정 모델이 완료 여부를 보고 자동 계속 | — | 없음 | Hermes 쪽 미확인(일부 문서에서 이름만) |
 | `/loop [interval] <prompt> [--times N] [--forever] [--later] [--until <cond>]` | 이 세션에서 프롬프트를 주기적으로 다시 실행 | — | 없음 | Hermes 쪽 미확인(일부 문서에서 찾지 못함). `iris schedule`은 대화가 아니라 큐 작업을 만든다 |
 | `/refine [focus]` | 기억 · 스킬 자기 개선 검토를 지금 실행 | — | 없음 | Iris 회고 학습은 설정(`iris settings --learning auto\|propose\|off`)대로 돌 뿐, 지금 돌리는 명령이 없다 |
@@ -170,7 +170,7 @@ Hermes는 세션 안에서 치는 `/명령`이다. Iris에서 대화 안의 명�
 | `/yolo` | YOLO 모드 토글(위험 명령 승인 생략) | `/mode auto` | 일부 | 자동에서도 외부 공개 · 되돌리기 어려운 동작은 승인을 받는다 |
 | `/approvals [manual\|smart\|off]` | 위험 명령 승인 모드 보기 · 설정 | `/mode <plan\|ask\|edit\|auto>`, 웹 설정 줄 "승인 방식" | 일부 | 단계가 넷(계획 · 묻기 · 수정 자동 · 자동)이고 대화마다 둔다. 도는 중이면 다음 턴부터 |
 | `/footer [on\|off\|status]` | 최종 답 아래 런타임 정보 표시 | — | 없음 | |
-| `/busy [queue\|steer\|interrupt\|status]` | 작업 중에 온 메시지 처리 방식 | — | 없음 | 처리 방식을 고르는 설정이 없다. 사용자의 말은 늘 지금 실행에 합쳐지고(`/steer` 줄), 출처가 있는 요청과 Codex 실행기 대화는 늘 다음 차례로 돈다(`/queue` 줄) |
+| `/busy [queue\|steer\|interrupt\|status]` | 작업 중에 온 메시지 처리 방식 | — | 없음 | 처리 방식을 고르는 설정이 없다. 사용자의 말은 늘 지금 실행에 합쳐지고(`/steer` 줄), 출처가 있는 요청과 Codex · agy 실행기 대화는 늘 다음 차례로 돈다(`/queue` 줄) |
 | `/autoprune [on\|off\|later\|status]` | 끝난 옛 세션 자동 정리 여부 | — | 없음 | |
 | `/timestamps [on\|off\|status]` | 메시지에 `[HH:MM]` 표시 | — | 없음 | |
 | `/wake [on\|off\|status]` | "Hey Hermes" 호출어 듣기 토글 | — | 없음 | Hermes 쪽 미확인(호출어 판 · wake-word 문서 일부) |
