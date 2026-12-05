@@ -469,3 +469,39 @@ test('명세: 3단계 묶음(할 일 · 연결 계정 · OAuth · 캘린더 · �
     w.cleanup();
   }
 });
+
+test('명세: 서버가 받아 정상 처리하는 쿼리 값을 명세의 쿼리 스키마(enum 등)가 거부하지 않는다', async () => {
+  const spec = loadSpec();
+  const param = (p: string, name: string) => spec.paths[p].get.parameters.find((x: any) => x.in === 'query' && x.name === name);
+  // [명세 경로, 쿼리 이름, 값, 실제로 불러 볼지]. 서버는 이 값들을 오류 없이 받는다(참 · 거짓으로 읽거나, 맞는 행이 없는 거르기로 쓴다).
+  // GET /api/models는 실행기에 따라 바깥에 묻을 수 있어 부르지 않고 명세만 본다.
+  const cases: [string, string, string, boolean][] = [
+    ['/api/todos', 'undated', 'other', true], ['/api/todos', 'undated', 'false', true],
+    ['/api/mail', 'unread', 'false', true], ['/api/mail', 'unread', '0', true],
+    ['/api/mail/threads', 'unread', 'false', true],
+    ['/api/tasks', 'open', 'true', true], ['/api/tasks', 'status', 'other', true],
+    ['/api/inbox', 'yolo', 'true', true], ['/api/inbox', 'status', 'other', true],
+    ['/api/events', 'order', 'other', true],
+    ['/api/models', 'refresh', 'true', false],
+  ];
+  const w = world();
+  const app = createApp(w.db, { port: 0, webDir: join(w.db.home, 'no-web'), secrets: new MemorySecretStore() });
+  try {
+    const { port } = await app.listen();
+    const problems: string[] = [];
+    for (const [p, name, value, live] of cases) {
+      const q = param(p, name);
+      if (!q) { problems.push(`GET ${p}: 쿼리 ${name}가 명세에 없음`); continue; }
+      if (live) {
+        const res = await fetch(`http://127.0.0.1:${port}${p}?${name}=${encodeURIComponent(value)}`);
+        await res.arrayBuffer();
+        if (!res.ok) problems.push(`GET ${p}?${name}=${value}: 서버가 ${res.status}로 거절 — 이 시험의 전제가 틀림`);
+      }
+      if (!matches(spec, q.schema, value)) problems.push(`GET ${p}?${name}=${value}: 서버는 받는데 명세 스키마가 거부함`);
+    }
+    assert.deepEqual(problems, []);
+  } finally {
+    await app.close();
+    w.cleanup();
+  }
+});
