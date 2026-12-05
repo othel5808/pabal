@@ -3,6 +3,7 @@
 import type { Row } from '../core/db.ts';
 import { capResult, classifyCommand, commandGuard, shellBlocked, type Tool } from './tools.ts';
 import { DRAFT_RESULT_MAX } from '../connect/agent-mail.ts';
+import { REPORT_FORMAT } from '../core/report-format.ts';
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 
@@ -271,7 +272,7 @@ const proposeTask: Tool = {
   spec: {
     name: 'propose_task',
     description:
-      '지금 대화에서 바로 끝낼 수 없는 일을 작업 큐에 올리자고 제안한다(예: 사용자가 "이거 목표로 넣어 줘"라고 했을 때, 범위 밖에서 발견한 고칠 거리, 오래 걸리는 별개의 일). 사용자가 확인함에서 승인하면 큐에 들어가 전용 작업 폴더에서 실행 → 시스템 검증 → 독립 리뷰 → 반영까지 사람이 지켜보지 않아도 진행된다. body에는 목표·관련 파일·끝난 상태의 기준을 이 대화를 모르는 작업자가 읽어도 되게 적는다.',
+      `지금 대화에서 바로 끝낼 수 없는 일을 작업 큐에 올리자고 제안한다(예: 사용자가 "이거 목표로 넣어 줘"라고 했을 때, 범위 밖에서 발견한 고칠 거리, 오래 걸리는 별개의 일). 사용자가 확인함에서 승인하면 큐에 들어가 전용 작업 폴더에서 실행 → 시스템 검증 → 독립 리뷰 → 반영까지 사람이 지켜보지 않아도 진행된다. body에는 목표·관련 파일·끝난 상태의 기준을 이 대화를 모르는 작업자가 읽어도 되게 적는다. title과 body는 사용자가 확인함의 승인 요청에서 읽는 글이기도 하다 — 아래 보고 형식대로, 무엇을 왜 올리는지가 먼저 보이게 쓴다.\n\n${REPORT_FORMAT}`,
     input_schema: { type: 'object', properties: { title: { type: 'string' }, body: { type: 'string' }, profile: { type: 'string', description: '맡길 프로필 이름(선택, 기본은 프로젝트의 기본 프로필)' } }, required: ['title', 'body'] },
   },
   classify(input) {
@@ -287,7 +288,7 @@ const proposeSchedule: Tool = {
   spec: {
     name: 'propose_schedule',
     description:
-      '되풀이해서 돌릴 일을 일정으로 만들자고 제안한다(예: 사용자가 "매일 아침 이거 확인해 줘", "매주 의존성 점검해 줘"라고 했을 때). 사용자가 확인함에서 승인하면, 정한 시각마다 작업이 큐에 만들어져 지켜보지 않아도 진행된다. cron은 "분 시 일 월 요일" 다섯 칸(이 컴퓨터의 시간대) 또는 "@every 30m" 꼴. body에는 매번 할 일을 이 대화를 모르는 작업자가 읽어도 되게 적는다.',
+      `되풀이해서 돌릴 일을 일정으로 만들자고 제안한다(예: 사용자가 "매일 아침 이거 확인해 줘", "매주 의존성 점검해 줘"라고 했을 때). 사용자가 확인함에서 승인하면, 정한 시각마다 작업이 큐에 만들어져 지켜보지 않아도 진행된다. cron은 "분 시 일 월 요일" 다섯 칸(이 컴퓨터의 시간대) 또는 "@every 30m" 꼴. body에는 매번 할 일을 이 대화를 모르는 작업자가 읽어도 되게 적는다. name · title · body는 사용자가 확인함의 승인 요청에서 읽는 글이기도 하다 — 아래 보고 형식대로, 무엇을 언제 왜 되풀이하는지가 먼저 보이게 쓴다.\n\n${REPORT_FORMAT}`,
     input_schema: { type: 'object', properties: { name: { type: 'string', description: '일정 이름(짧게)' }, cron: { type: 'string', description: '예: "0 9 * * 1-5"(평일 9시), "@every 6h"' }, title: { type: 'string', description: '매번 만들어질 작업의 제목' }, body: { type: 'string' }, profile: { type: 'string', description: '맡길 프로필 이름(선택)' } }, required: ['name', 'cron', 'title', 'body'] },
   },
   classify(input) {

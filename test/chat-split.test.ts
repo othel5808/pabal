@@ -15,6 +15,7 @@ import { setFakeScript } from '../src/agent/providers/index.ts';
 import { buildSystem } from '../src/agent/system.ts';
 import { FEATURE_OF } from '../src/agent/toolset.ts';
 import { BUILTIN_TOOLS } from '../src/agent/tools.ts';
+import { HARNESS_TOOLS } from '../src/agent/harness-tools.ts';
 import { REPORT_FORMAT } from '../src/core/report-format.ts';
 
 interface H extends World { runner: SessionRunner; acc: Row; prof: Row; seen: Row[]; until: (cond: () => boolean, ms?: number) => Promise<void>; settle: () => Promise<void> }
@@ -391,6 +392,15 @@ test('보고 형식: 사용자에게 묻는 도구(ask_user)의 설명에 공용
   assert.ok(desc.includes(REPORT_FORMAT));
   assert.equal(desc.split(REPORT_FORMAT).length, 2);
   assert.match(desc.slice(0, desc.indexOf(REPORT_FORMAT)), /^question에 쓴 글이 곧 사용자가 [^.]*읽는 글이다/);
+});
+
+test('보고 형식: 승인 요청을 만드는 도구(propose_task · propose_schedule)의 설명에 각각 공용 문구가 그대로 한 번 실린다', () => {
+  for (const name of ['propose_task', 'propose_schedule']) {
+    const desc = HARNESS_TOOLS.find((t) => t.spec.name === name)!.spec.description;
+    assert.ok(desc.includes(REPORT_FORMAT), name);
+    assert.equal(desc.split(REPORT_FORMAT).length, 2, name);
+    assert.match(desc.slice(0, desc.indexOf(REPORT_FORMAT)), /사용자가 확인함의 승인 요청에서 읽는 글/, name);
+  }
 });
 
 test('보고 형식: CLI 대화의 지침(Claude Code는 덧붙이는 시스템 글, Codex는 첫 지시 앞)에 공용 문구가 그대로 실린다', async () => {
