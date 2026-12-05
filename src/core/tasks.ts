@@ -1232,16 +1232,14 @@ export function decisionsWaitingText(d: { count: number; oldest_min: number | nu
 }
 
 /**
- * 대기 요청을 몫으로 센다. user: 사용자가 볼 것(사용자 몫 + 알림) — 확인함 숫자(배지 · iris status · !status)가 이것만 센다.
- * agent: 에이전트가 처리할 수 있는 것 — 따로 적는다. 지금 설정(inbox_owner)을 따른다.
+ * 대기 요청을 몫으로 센다. user: 사용자 몫 — 확인함 숫자(배지 · iris status · !status)가 이것만 센다.
+ * agent: 에이전트가 처리할 수 있는 것, notice: 알림(NOTICE_KINDS) — 둘 다 따로 적는다. 지금 설정(inbox_owner)을 따른다.
  */
-export function inboxOwnerCounts(db: Db): { user: number; agent: number } {
+export function inboxOwnerCounts(db: Db): { user: number; agent: number; notice: number } {
   const own = getSettings(db).inbox_owner;
-  let user = 0, agent = 0;
-  for (const r of db.all("SELECT kind, title FROM inbox WHERE status = 'pending'")) {
-    if (inboxOwner(r as Pick<Row, 'kind' | 'title'>, own).owner === 'agent') agent++; else user++;
-  }
-  return { user, agent };
+  const n = { user: 0, agent: 0, notice: 0 };
+  for (const r of db.all("SELECT kind, title FROM inbox WHERE status = 'pending'")) n[inboxOwner(r as Pick<Row, 'kind' | 'title'>, own).owner]++;
+  return n;
 }
 
 export function summary(db: Db): Row {
@@ -1252,9 +1250,10 @@ export function summary(db: Db): Row {
   return {
     tasks: counts,
     planned_needs_decision: db.get<{ n: number }>("SELECT count(DISTINCT t.id) AS n FROM tasks t JOIN inbox i ON i.task_id = t.id WHERE t.status = 'planned' AND i.status = 'pending'")!.n,
-    /** 확인함 숫자: 사용자 몫(알림 포함)만. 에이전트 몫은 inbox_agent. */
+    /** 확인함 숫자: 사용자 몫만. 에이전트 몫은 inbox_agent, 알림은 inbox_notice. */
     inbox_pending: inbox.user,
     inbox_agent: inbox.agent,
+    inbox_notice: inbox.notice,
     decisions_waiting: decisionsWaiting(db),
     accounts_blocked: db.get<{ n: number }>("SELECT count(DISTINCT account_id) AS n FROM account_states WHERE status != 'probe'")!.n,
     account_wait: accountWait(db),

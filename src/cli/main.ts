@@ -870,14 +870,16 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
       const list = (xs: Row[]) => table(['ID', '상태', '프로젝트', '작업 · 나온 곳', '요청', '선택지', '몫 · 까닭', '처리', '생성'], xs.map((i) => [
         i.id, i.status === 'pending' ? c('35', '대기') : dim(`처리(${i.resolution})`), i.origin?.project?.name ?? i.project_name ?? '-', where(i), clip(i.title, 36), i.options.map((o: Row) => o.id).join('|'), clip(`${OWNER_LABEL[i.owner] ?? i.owner}: ${i.owner_reason ?? ''}`, 48), i.resolver_label ? clip(i.resolver_label, 30) : '-', fmtTime(i.created_at).slice(5, 16),
       ]));
-      // 대기 요청은 "내가 정할 것"(사용자 몫 · 알림)을 위에, "에이전트가 처리할 수 있는 것"을 아래에 갈라 찍는다. 처리된 것(--all)은 그 아래.
+      // 대기 요청은 "내가 정할 것"(사용자 몫)을 위에, "에이전트가 처리할 수 있는 것"을 아래에, 알림은 따로 갈라 찍는다. 처리된 것(--all)은 그 아래.
       const pending = rows.filter((i) => i.status === 'pending');
-      const mine = pending.filter((i) => i.owner !== 'agent');
+      const mine = pending.filter((i) => i.owner === 'user');
       const theirs = pending.filter((i) => i.owner === 'agent');
+      const notices = pending.filter((i) => i.owner === 'notice');
       const done = rows.filter((i) => i.status !== 'pending');
       if (!rows.length) list([]);
       if (pending.length) { console.log(bold(`내가 정할 것 (${mine.length})`)); if (mine.length) list(mine); else console.log(dim('  없음')); }
       if (theirs.length) { console.log(`\n${bold(`에이전트가 처리할 수 있는 것 (${theirs.length})`)} ${dim('— 에이전트 · 감독이 처리해도 되는 것, 사용자도 언제든 처리할 수 있다')}`); list(theirs); }
+      if (notices.length) { console.log(`\n${bold(`알림 (${notices.length})`)} ${dim('— 알리기만 하는 것, 정할 것이 아니다')}`); list(notices); }
       if (done.length) { console.log(`\n${bold(`처리됨 (${done.length})`)}`); list(done); }
       if (rows.some((r) => r.status === 'pending')) console.log(dim('자세히: iris inbox show <id>   처리: iris inbox resolve <id> <선택> [--note 메모] [--profile <프로필>] [--model <모델>] [--as agent | --on-behalf "<사용자 말>"]'));
       if (recent.length) {
@@ -1138,7 +1140,7 @@ function statusCmd(db: Db, a: Args): void {
     console.log(`${bold('iris')} ${state.version}   홈: ${state.home}`);
     console.log(`엔진: ${state.engine.running ? c('32', `실행 중 (pid ${state.engine.pid}, 버전 ${state.engine.version}, 동시 ${state.settings.max_parallel}개)`) : c('33', '꺼짐 — `iris serve` 로 시작')}`);
     console.log(`작업: ${c('34', `실행 ${s.tasks.running}`)} · 대기열 ${s.tasks.queued} · 예정 ${s.tasks.planned}${s.planned_needs_decision ? c('35', `(결정 필요 ${s.planned_needs_decision})`) : ''} · ${c('33', `계정 대기 ${s.tasks.waiting}`)} · ${c('35', `확인 필요 ${s.tasks.needs_user}`)} · ${c('32', `완료 ${s.tasks.done}`)} · 취소 ${s.tasks.cancelled}`);
-    console.log(`확인함: ${s.inbox_pending ? c('35', `${s.inbox_pending}건 대기 — iris inbox`) : '비어 있음'}${s.inbox_agent ? dim(` (에이전트가 처리할 수 있는 것 ${s.inbox_agent}건 따로)`) : ''}   막힌 계정: ${s.accounts_blocked ? c('31', String(s.accounts_blocked)) : '0'}`);
+    console.log(`확인함: ${s.inbox_pending ? c('35', `${s.inbox_pending}건 대기 — iris inbox`) : '비어 있음'}${s.inbox_agent ? dim(` (에이전트가 처리할 수 있는 것 ${s.inbox_agent}건 따로)`) : ''}${s.inbox_notice ? dim(` (알림 ${s.inbox_notice}건 따로)`) : ''}   막힌 계정: ${s.accounts_blocked ? c('31', String(s.accounts_blocked)) : '0'}`);
     const waiting = tk.decisionsWaitingText(s.decisions_waiting);
     if (waiting) console.log(c('35', waiting));
     const wait = tk.accountWaitText(s.account_wait);

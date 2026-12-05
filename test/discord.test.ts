@@ -103,11 +103,12 @@ test('Discord: 허용한 사용자의 글만 지시가 되고, 답은 그 채널
     await h.msg('!status');
     assert.match(h.t.sent.at(-1)!.payload.content, /확인함 0건/);
     // 확인함 숫자는 사용자 몫만 센다 — 에이전트가 처리할 수 있는 것은 따로 적는다.
-    const ownAsks = ['plan_decision', 'merge_blocked', 'baseline_broken'].map((kind) => addInbox(h.db, { kind, title: `시험 ${kind}`, options: [{ id: 'ok', label: '확인', effect: '시험.' }] }, 'test')!);
+    const ownAsks = ['plan_decision', 'merge_blocked', 'baseline_broken', 'morning_brief'].map((kind) => addInbox(h.db, { kind, title: `시험 ${kind}`, options: [{ id: 'ok', label: '확인', effect: '시험.' }] }, 'test')!);
     await h.msg('!status');
     const statusText = h.t.sent.map((m) => String(m.payload.content ?? '')).filter((x) => x.includes('확인함')).at(-1)!;
     assert.match(statusText, /확인함 1건/);
     assert.match(statusText, /에이전트가 처리할 수 있는 것 2건/);
+    assert.match(statusText, /알림 1건/);
     for (const id of ownAsks) resolveInbox(h.db, id, 'ok', undefined, 'user:test');
     await h.bridge.pump();
     await h.msg('!new');

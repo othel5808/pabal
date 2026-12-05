@@ -132,3 +132,30 @@ test('iris status: 확인함 숫자는 사용자 몫, 에이전트 몫은 따로
     assert.match(r.out, /에이전트가 처리할 수 있는 것 2건/);
   } finally { w.cleanup(); }
 });
+
+test('알림(NOTICE_KINDS)은 사용자 몫 숫자 · "내가 정할 것"에 들지 않고 따로 센다', () => {
+  const w = world();
+  try {
+    ask(w.db, 'plan_decision');
+    ask(w.db, 'merge_blocked');
+    const n1 = ask(w.db, 'morning_brief');
+    ask(w.db, 'calendar_conflict');
+    const s = summary(w.db);
+    assert.equal(s.inbox_pending, 1);
+    assert.equal(s.inbox_agent, 1);
+    assert.equal(s.inbox_notice, 2);
+    const r = cli(w.db.home, 'inbox');
+    assert.equal(r.code, 0, r.out);
+    const mine = r.out.indexOf('내가 정할 것');
+    const theirs = r.out.indexOf('에이전트가 처리할 수 있는 것');
+    const notes = r.out.indexOf('알림 (2)');
+    assert.ok(mine >= 0 && theirs > mine && notes > mine, r.out);
+    assert.match(r.out, /내가 정할 것 \(1\)/);
+    // 알림은 "내가 정할 것" 묶음 안에 찍히지 않는다.
+    const nIdx = r.out.indexOf(n1);
+    assert.ok(nIdx > notes, r.out);
+    const st = cli(w.db.home, 'status');
+    assert.match(st.out, /확인함: 1건 대기/);
+    assert.match(st.out, /알림 2건/);
+  } finally { w.cleanup(); }
+});

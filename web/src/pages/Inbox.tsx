@@ -527,10 +527,12 @@ export function InboxPage() {
   const items = [...loaded.map(i => fresh[i.id] && i.status === 'pending' ? fresh[i.id]! : i), ...Object.values(fresh).filter(f => !loaded.some(i => i.id === f.id))]
     .filter(i => !(filter === 'pending' && fresh[i.id]?.dismissed_at))
     .sort((a, b) => b.created_at - a.created_at);
-  // 대기 중 보기: "내가 정할 것"(사용자 몫 · 알림)을 위에, "에이전트가 처리할 수 있는 것"을 아래에 따로. 방금 처리한 것은 제 묶음 자리에 남는다.
+  // 대기 중 보기: "내가 정할 것"(사용자 몫)을 위에, "에이전트가 처리할 수 있는 것"을 아래에, 알림은 따로. 방금 처리한 것은 제 묶음 자리에 남되 건수에는 대기 중인 것만 센다.
   const grouped = filter === 'pending';
-  const mine = grouped ? items.filter(i => i.owner !== 'agent') : items;
-  const theirs = grouped ? items.filter(i => i.owner === 'agent') : [];
+  const mine = items.filter(i => i.owner === 'user');
+  const theirs = items.filter(i => i.owner === 'agent');
+  const notices = items.filter(i => i.owner === 'notice');
+  const waiting = (xs: Row[]) => xs.filter(i => i.status === 'pending').length;
   const shownIds = new Set(items.map(i => i.id));
   const rest = recentRows.filter(r => !shownIds.has(r.id));
   const onDone = (r: Row) => {
@@ -579,9 +581,9 @@ export function InboxPage() {
         <>
           <VStack gap={3}>
             <VStack gap={0.5}>
-              <Heading level={2}>{`내가 정할 것 (${mine.length})`}</Heading>
+              <Heading level={2}>{`내가 정할 것 (${waiting(mine)})`}</Heading>
               <Text type="supporting" color="secondary">
-                {mine.length ? '사용자가 정해야 하는 요청입니다. 에이전트는 사용자 말을 옮길 때만 처리할 수 있습니다.' : '지금 사용자가 정할 요청은 없습니다.'}
+                {waiting(mine) ? '사용자가 정해야 하는 요청입니다. 에이전트는 사용자 말을 옮길 때만 처리할 수 있습니다.' : '지금 사용자가 정할 요청은 없습니다.'}
               </Text>
             </VStack>
             {mine.map(card)}
@@ -589,12 +591,23 @@ export function InboxPage() {
           {theirs.length > 0 && (
             <VStack gap={3}>
               <VStack gap={0.5}>
-                <Heading level={2}>{`에이전트가 처리할 수 있는 것 (${theirs.length})`}</Heading>
+                <Heading level={2}>{`에이전트가 처리할 수 있는 것 (${waiting(theirs)})`}</Heading>
                 <Text type="supporting" color="secondary">
                   에이전트 · 감독이 처리해도 되는 요청입니다. 사용자도 언제든 처리할 수 있습니다.
                 </Text>
               </VStack>
               {theirs.map(card)}
+            </VStack>
+          )}
+          {notices.length > 0 && (
+            <VStack gap={3}>
+              <VStack gap={0.5}>
+                <Heading level={2}>{`알림 (${waiting(notices)})`}</Heading>
+                <Text type="supporting" color="secondary">
+                  알리기만 하는 것입니다. 정할 것이 아니며 확인함 숫자에 세지 않습니다.
+                </Text>
+              </VStack>
+              {notices.map(card)}
             </VStack>
           )}
         </>
