@@ -14,6 +14,7 @@ import { getSettings, updateSettings } from '../src/core/settings.ts';
 import { noticeFor } from '../src/core/osnotify.ts';
 import { createApp } from '../src/server/server.ts';
 import { now } from '../src/core/util.ts';
+import { REPORT_FORMAT } from '../src/core/report-format.ts';
 
 const BIN = join(import.meta.dirname, '..', 'bin', 'iris.mjs');
 function cli(home: string, ...args: string[]) {
@@ -108,6 +109,16 @@ test('감독 의견이 요청 카드에 붙는다: 요약 · 가름 · 권하는
     const out = p.lastIndexOf('## 출력');
     assert.ok(out > p.lastIndexOf('결함 A') && out > p.lastIndexOf('[O-01]'), '출력 형식 절이 맨 뒤');
     assert.match(p.slice(out), /"class"/);
+
+    // 공용 보고 형식: 감독 지시문 · 작업 지시문 각각에 한 번씩 그대로 실린다.
+    const once = (s: string) => s.split(REPORT_FORMAT).length - 1;
+    assert.equal(once(p), 1, '감독 지시문에 공용 보고 형식이 한 번');
+    assert.match(p, /user_summary: [^\n]*보고 형식대로[^\n]*첫 줄이 사용자가 정할 것과 권하는 선택지/, 'user_summary가 보고 형식을 가리킨다');
+    assert.doesNotMatch(p, /세 줄/, '옛 "세 줄" 설명은 없다');
+    const wp = workPrompt(w, task.id, 1);
+    assert.equal(once(wp), 1, '작업 지시문에 공용 보고 형식이 한 번');
+    assert.doesNotMatch(wp, /마지막 메시지에 무엇을 왜 바꿨는지 짧게 적는다/, '옛 보고 줄과 겹치지 않는다');
+    assert.match(wp, /마지막 메시지는 [^\n]*보고 형식/, '작업 규칙이 보고 형식을 가리킨다');
 
     // CLI에 보인다.
     const show = cli(w.db.home, 'inbox', 'show', i.id);

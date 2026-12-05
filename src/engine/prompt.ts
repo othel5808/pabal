@@ -1,5 +1,6 @@
 import type { Row } from '../core/db.ts';
 import { feedbackForPrompt, noteAuthor, AGENT_NOTE_WORK_HEAD } from '../core/decisions.ts';
+import { REPORT_FORMAT } from '../core/report-format.ts';
 
 const SCOPE_LABEL: Record<string, string> = { global: '공통', profile: '프로필', project: '프로젝트', project_profile: '프로젝트×프로필' };
 
@@ -79,8 +80,11 @@ export function buildWorkPrompt(o: { task: Row; project: Row; profile: Row; less
   if (project.protected.length) rules.push(`보호 경로(${project.protected.join(', ')})를 바꾸면 사용자 승인이 필요하다. 검증을 통과시키려고 테스트를 고치거나 끄지 않는다.`);
   if (o.isGit && project.rules_file) rules.push(`이 프로젝트의 기준 문서(${project.rules_file})를 바꾸면 사용자 승인이 필요하다.`);
   if (o.isGit && project.common_brief) rules.push(`이 프로젝트의 공통 지시문(${project.common_brief})을 바꾸면 사용자 승인이 필요하다.`);
-  rules.push('요청 범위 밖은 건드리지 않는다. 마지막 메시지에 무엇을 왜 바꿨는지 짧게 적는다.');
+  rules.push('요청 범위 밖은 건드리지 않는다.');
+  // 보고 형식은 공용 문구(REPORT_FORMAT) 하나만 싣고, 작업 규칙에는 그것을 가리키는 줄만 둔다. 나누기 절의 "바로 함 · 나눔" 줄이 보고 맨 앞을 정한다.
+  rules.push('마지막 메시지는 아래 보고 형식으로 쓴다 — 무엇을 왜 바꿨는지가 용건이다. 요청이 보고에 적으라고 한 것은 그 아래에 둔다. 위에서 보고 맨 앞 줄을 정했으면(나누기) 그 줄 다음이 용건이다.');
   parts.push(`## 작업 규칙\n${rules.map((r) => `- ${r}`).join('\n')}`);
+  parts.push(REPORT_FORMAT);
   if (o.rules) parts.push(o.rules);
 
   if (o.lessons.length) parts.push(`## 지침 (이전 작업에서 배운 것)\n${o.lessons.map((l) => `- [${SCOPE_LABEL[l.scope]}] ${l.text}`).join('\n')}`);
@@ -211,6 +215,7 @@ export function buildSupervisePrompt(o: { task: Row; project: Row; supervisor: R
   for (const r of o.rules ?? []) parts.push(r);
   const options = (item.options as Row[]).map((op) => `- \`${op.id}\` — ${op.label}: ${String(op.effect ?? '').replace(/\s+/g, ' ').trim()}`);
   parts.push(`## 이 요청의 선택지\n${options.join('\n')}`);
+  parts.push(REPORT_FORMAT);
   parts.push(
     [
       '## 가르는 기준',
@@ -220,12 +225,12 @@ export function buildSupervisePrompt(o: { task: Row; project: Row; supervisor: R
       '- recommend는 위 선택지 id 가운데 하나만 쓴다. 결함을 받아들이는 것(이대로 반영 등) · 취소 · 리뷰 없이 진행은 사용자만 고른다(권할 수는 있지만 스스로 적용되지 않는다).',
       '- always_block: 남은 결함이 언제나 막는 것(비밀값 유출 · 승인 없는 외부 동작 · 데이터 손실 · 테스트 무력화)에 해당하면 true.',
       '- note: 작업자에게 갈 메모 초안. 무엇을 고치고 무엇은 하지 않을지 범위를 좁혀 쓴다. 정할 일이면 사람이 정해야 할 것을 적는다.',
-      '- user_summary: 사용자가 읽을 세 줄 — 어느 작업이, 무엇을 만들다, 왜 섰나.',
+      '- user_summary: 사용자가 읽을 글 — 위 보고 형식대로, 첫 줄이 사용자가 정할 것과 권하는 선택지.',
       '',
       '## 출력',
       '설명 뒤에, 마지막에 아래 형식의 JSON 코드 블록 하나를 반드시 붙인다. note · why · user_summary는 비워 둘 수 없다(비면 의견을 읽지 못한 것으로 사용자에게 남는다).',
       '```json',
-      '{"class": "fix" | "decide" | "unclear", "recommend": "<선택지 id>", "note": "<작업자에게 갈 메모 초안>", "why": "<한두 문장>", "user_summary": "<세 줄 요약>", "always_block": false}',
+      '{"class": "fix" | "decide" | "unclear", "recommend": "<선택지 id>", "note": "<작업자에게 갈 메모 초안>", "why": "<한두 문장>", "user_summary": "<사용자가 읽을 요약>", "always_block": false}',
       '```',
     ].join('\n'),
   );
