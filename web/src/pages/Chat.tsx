@@ -40,7 +40,7 @@ import {PROCESS_NOTE} from '../chatSettings';
 import {NO_PROFILE_TEXT, changeDraft, checkModel, chooseDraftModel, createBody, createFailure, draftInput, draftYolo, draftView, newDraft, retryTarget, settleDraft, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
 import {CHAT_YOLO_DESCRIPTION, CHAT_YOLO_TITLE, chatYoloConfirmView, yoloNotesPath} from '../chatYolo';
 import {RELAY_HEADS, splitUserText} from '../../../src/core/transcript-export.ts';
-import {bashNeedsBody, buildTranscriptItems, thinkingPreview, toolCallHead, type ActivityStatus, type TranscriptItem} from '../transcriptGroups';
+import {bashNeedsBody, buildTranscriptItems, groupExchanges, shortFileName, thinkingPreview, toolCallHead, type ActivityStatus, type TranscriptItem, type TranscriptTurn} from '../transcriptGroups';
 import {TRANSCRIPT_VIEWS, TRANSCRIPT_VIEW_KEY, activityThinkingSummary, parseTranscriptView, readTranscriptView, transcriptViewRules, writeTranscriptView, type TranscriptView, type TranscriptViewRules} from '../transcriptView';
 import {ModelPicker} from '../components/ModelPicker';
 import {ADD_PROJECT, MODEL_NOTE, NO_PROJECT, accountLineView, handoverView, inputAction, profileModelBase, profileOptions, projectOptions, resultText, sessionHeadText, settingsView, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SessionAccount, type SessionHead, type SettingsState} from '../chatSettings';
@@ -118,6 +118,18 @@ export function TranscriptViewMenu({size}: {size?: 'sm' | 'md' | 'lg'}) {
   );
 }
 
+/**
+ * 접는 줄의 머리글 한 줄. 한 줄로 자르는 글(명령 · 경로 · 주소 · 파일 이름)은 띄어쓰기가 없으면 제 길이만큼 자리를 달라고 해서,
+ * 그대로 두면 Collapsible의 머리글 칸이 대화 칸보다 넓어지고 화면 전체가 가로로 밀린다. 머리글의 너비를 내용이 아니라 놓인 칸이 정하게 한다.
+ */
+function TriggerLine({children}: {children: React.ReactNode}) {
+  return (
+    <HStack gap={2} vAlign="center" style={{contain: 'inline-size'}}>
+      {children}
+    </HStack>
+  );
+}
+
 /** 도구 호출 한 줄과, 펼치면 보이는 입력·결과. */
 function ToolCall({use, result, open = false}: {use: Row; result: Row | undefined; open?: boolean}) {
   const input = use.input ?? {};
@@ -127,12 +139,12 @@ function ToolCall({use, result, open = false}: {use: Row; result: Row | undefine
       defaultIsOpen={open}
       chevronPosition="start"
       trigger={
-        <HStack gap={2} vAlign="center">
+        <TriggerLine>
           <StatusDot variant={!result ? 'accent' : result.is_error ? 'error' : 'success'} label={!result ? '실행 중' : result.is_error ? '실패' : '완료'} isPulsing={!result} />
           <Text type="code" maxLines={1}>
             {toolCallHead(use)}
           </Text>
-        </HStack>
+        </TriggerLine>
       }>
       <VStack gap={2}>
         {!bash && <CodeBlock code={JSON.stringify(input, null, 2)} language="json" hasCopyButton={false} hasLanguageLabel={false} maxHeight={220} />}
@@ -201,12 +213,12 @@ function ActivityGroup({item, rules}: {item: Extract<TranscriptItem, {kind: 'act
       onOpenChange={setIsOpen}
       chevronPosition="start"
       trigger={
-        <HStack gap={2} vAlign="center">
+        <TriggerLine>
           <StatusDot variant={dot.variant} label={dot.label} isPulsing={item.status === 'running'} />
           <Text type="supporting" color={item.status === 'error' ? 'primary' : 'secondary'} maxLines={1}>
             {item.summary}
           </Text>
-        </HStack>
+        </TriggerLine>
       }>
       <VStack gap={1}>
         {item.entries.map(e =>
@@ -218,9 +230,11 @@ function ActivityGroup({item, rules}: {item: Extract<TranscriptItem, {kind: 'act
               defaultIsOpen={rules.thinkingOpen}
               chevronPosition="start"
               trigger={
-                <Text type="supporting" color="secondary" maxLines={1}>
-                  {`추론 — ${thinkingPreview(e.text)}`}
-                </Text>
+                <TriggerLine>
+                  <Text type="supporting" color="secondary" maxLines={1}>
+                    {`추론 — ${thinkingPreview(e.text)}`}
+                  </Text>
+                </TriggerLine>
               }>
               <ThinkingBody text={e.text} />
             </Collapsible>
@@ -234,7 +248,7 @@ function ActivityGroup({item, rules}: {item: Extract<TranscriptItem, {kind: 'act
     <VStack gap={1}>
       {group}
       {summary && !isOpen && (
-        <Text type="supporting" color="secondary" maxLines={3}>
+        <Text type="supporting" color="secondary" maxLines={3} wordBreak="break-word">
           {summary}
         </Text>
       )}
@@ -316,7 +330,7 @@ function MediaItem({src, kind, name, bytes}: {src: string; kind: string; name: s
     );
   if (kind === 'html')
     return (
-      <Collapsible defaultIsOpen chevronPosition="start" trigger={caption}>
+      <Collapsible defaultIsOpen chevronPosition="start" trigger={<TriggerLine>{caption}</TriggerLine>}>
         <AspectRatio ratio={16 / 10}>
           {/* 작업 폴더의 HTML은 격리해서 그린다: 스크립트는 돌지만 이 화면의 출처·쿠키를 갖지 못한다. */}
           <iframe src={src} title={`${name} 미리보기`} sandbox="allow-scripts" loading="lazy" style={{width: '100%', height: '100%', border: 'var(--border-width-thin, thin) solid var(--color-border-subtle)', borderRadius: 'var(--radius-md)', background: 'white'}} />
@@ -349,7 +363,7 @@ function Files({sid, files}: {sid: string; files: Row[] | undefined}) {
             <MediaItem src={attUrl(sid, f.file)} kind={f.kind} name={f.name} bytes={f.bytes} />
           </Card>
         ) : (
-          <Token key={f.file} label={`${f.name} · ${fmtBytes(f.bytes)}`} icon={<Icon icon={DocumentIcon} size="sm" />} href={attUrl(sid, f.file)} />
+          <Token key={f.file} label={`${shortFileName(f.name)} · ${fmtBytes(f.bytes)}`} description={f.name} icon={<Icon icon={DocumentIcon} size="sm" />} href={attUrl(sid, f.file)} />
         ),
       )}
     </VStack>
@@ -359,6 +373,23 @@ function Files({sid, files}: {sid: string; files: Row[] | undefined}) {
 /** 사용자 메시지에서 하네스가 붙인 부분(환경 · 안내 · 첨부 설명 · 이어 온 대화의 첫 요청에 붙인 발췌)을 뗀다. 내보내기와 같은 규칙이다. */
 function userText(blocks: Row[], carry?: {first: boolean; carry: Row | null | undefined}): {text: string; hint: string | undefined} {
   return splitUserText(blocks.filter(b => b.type === 'text').map(b => b.text).join('\n'), carry?.carry ?? null, carry?.first ?? false);
+}
+
+const TURN_SENDER = {user: '나', relay: '넘어온 글', agent: '에이전트'} as const;
+
+/** 차례 머리: 누가 · 언제 보냈는지. 한 번에 보낸 것이 여기서 시작한다. 사용자 쪽은 말풍선처럼 오른쪽에 붙인다. */
+function TurnHead({sender, at}: {sender: TranscriptTurn['sender']; at: number | null}) {
+  if (!sender) return null;
+  return (
+    <HStack gap={2} vAlign="center" hAlign={sender === 'user' ? 'end' : 'start'}>
+      <Text type="label">{TURN_SENDER[sender]}</Text>
+      {at !== null && (
+        <Text type="supporting" color="secondary">
+          {fmtHM(at)}
+        </Text>
+      )}
+    </HStack>
+  );
 }
 
 const HANDOFF: Record<string, string> = {open: '진행 중', done: '완료', failed: '실패', cancelled: '멈춤'};
@@ -381,6 +412,7 @@ export function Transcript({detail, live, liveTool}: {detail: Row; live: string;
   // 하네스는 이어 온 대화의 발췌를 첫 사용자 요청에만 붙인다 — 그 말풍선에서만 뗀다.
   const firstUserId = messages.find(m => m.role === 'user' && (m.kind ?? 'normal') === 'normal' && (m.content as Row[]).some(b => b.type === 'text'))?.id;
   const items = useMemo(() => buildTranscriptItems(messages, results, {carry: detail.state?.carry, sessionStatus: detail.status}), [messages, results, detail.state?.carry, detail.status]);
+  const exchanges = useMemo(() => groupExchanges(items), [items]);
   const showLiveTool = !!liveTool && !messages.some(m => (m.content as Row[]).some(b => b.type === 'tool_use' && b.id === liveTool.id));
   /** 사람 쪽 메시지 · 설정 기록 · 이어 온 대화 줄. */
   const renderMessage = (m: Row) => {
@@ -496,29 +528,29 @@ export function Transcript({detail, live, liveTool}: {detail: Row; live: string;
     }
     return null;
   };
-  return (
-    <VStack gap={4}>
-      {items.map(item =>
-        item.kind === 'message' ? (
-          <React.Fragment key={item.key}>{renderMessage(item.message)}</React.Fragment>
-        ) : item.kind === 'text' ? (
-          <VStack key={item.key} gap={2}>
-            <CopyableMarkdown text={item.text} />
-            {item.copySource && <CopyMenu source={item.copySource} label="답 복사" />}
-          </VStack>
-        ) : item.kind === 'assistant_tail' ? (
-          <VStack key={item.key} gap={2}>
-            <MediaList sid={detail.id} media={item.message.media} />
-            {item.message.meta?.stop === 'refusal' && <Badge variant="warning" label="모델이 요청을 거절함" />}
-          </VStack>
-        ) : item.kind === 'tool' ? (
-          <ToolCall key={`${view}:${item.key}`} use={item.use} result={item.result} open={rules.toolOpen} />
-        ) : item.kind === 'thinking' ? (
-          <ThinkingGroup key={`${view}:${item.key}`} blocks={item.blocks} open={rules.thinkingOpen} />
-        ) : (
-          <ActivityGroup key={`${view}:${item.key}`} item={item} rules={rules} />
-        ),
-      )}
+  const renderItem = (item: TranscriptItem) =>
+    item.kind === 'message' ? (
+      <React.Fragment key={item.key}>{renderMessage(item.message)}</React.Fragment>
+    ) : item.kind === 'text' ? (
+      <VStack key={item.key} gap={2}>
+        <CopyableMarkdown text={item.text} />
+        {item.copySource && <CopyMenu source={item.copySource} label="답 복사" />}
+      </VStack>
+    ) : item.kind === 'assistant_tail' ? (
+      <VStack key={item.key} gap={2}>
+        <MediaList sid={detail.id} media={item.message.media} />
+        {item.message.meta?.stop === 'refusal' && <Badge variant="warning" label="모델이 요청을 거절함" />}
+      </VStack>
+    ) : item.kind === 'tool' ? (
+      <ToolCall key={`${view}:${item.key}`} use={item.use} result={item.result} open={rules.toolOpen} />
+    ) : item.kind === 'thinking' ? (
+      <ThinkingGroup key={`${view}:${item.key}`} blocks={item.blocks} open={rules.thinkingOpen} />
+    ) : (
+      <ActivityGroup key={`${view}:${item.key}`} item={item} rules={rules} />
+    );
+  // 아직 저장되지 않은 것(도는 중인 도구 · 흘러나오는 글)은 에이전트의 지금 차례에 붙는다.
+  const liveNodes = (showLiveTool && liveTool) || live ? (
+    <>
       {showLiveTool && liveTool && (
         <HStack gap={2} vAlign="center">
           <StatusDot variant="accent" label="실행 중" isPulsing />
@@ -531,6 +563,39 @@ export function Transcript({detail, live, liveTool}: {detail: Row; live: string;
         <Markdown contentWidth="100%" headingLevelStart={3} isStreaming>
           {live}
         </Markdown>
+      )}
+    </>
+  ) : null;
+  const lastTurn = exchanges[exchanges.length - 1]?.turns.slice(-1)[0];
+  const liveJoins = lastTurn?.sender === 'agent';
+  // 덩어리(요청 하나와 그 답) 사이는 구분선과 넓은 간격, 한 덩어리 안의 차례 사이는 중간, 한 차례 안의 조각은 좁게 붙인다.
+  return (
+    <VStack gap={6}>
+      {exchanges.map((ex, i) => (
+        <React.Fragment key={ex.key}>
+          {i > 0 && <Divider />}
+          <VStack gap={4}>
+            {ex.turns.map(turn => (
+              <VStack key={turn.key} gap={2}>
+                <TurnHead sender={turn.sender} at={turn.at} />
+                {turn.items.map(renderItem)}
+                {liveJoins && turn === lastTurn && liveNodes}
+              </VStack>
+            ))}
+            {!liveJoins && liveNodes && i === exchanges.length - 1 && (
+              <VStack gap={2}>
+                <TurnHead sender="agent" at={null} />
+                {liveNodes}
+              </VStack>
+            )}
+          </VStack>
+        </React.Fragment>
+      ))}
+      {exchanges.length === 0 && liveNodes && (
+        <VStack gap={2}>
+          <TurnHead sender="agent" at={null} />
+          {liveNodes}
+        </VStack>
       )}
     </VStack>
   );
@@ -1130,7 +1195,7 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
                           f.kind === 'image' ? (
                             <Thumbnail key={f.file} src={attUrl(id, f.file)} alt={f.name} label={f.name} showRemoveOn="always" onRemove={() => setFiles(filesRef.current.filter(x => x.file !== f.file))} />
                           ) : (
-                            <Token key={f.file} label={`${FILE_KIND[f.kind]} · ${f.name} · ${fmtBytes(f.bytes)}`} icon={<Icon icon={KIND_ICON[f.kind]} size="sm" />} onRemove={() => setFiles(filesRef.current.filter(x => x.file !== f.file))} />
+                            <Token key={f.file} label={`${FILE_KIND[f.kind]} · ${shortFileName(f.name)} · ${fmtBytes(f.bytes)}`} description={f.name} icon={<Icon icon={KIND_ICON[f.kind]} size="sm" />} onRemove={() => setFiles(filesRef.current.filter(x => x.file !== f.file))} />
                           ),
                         )}
                         {uploading > 0 && (

@@ -225,3 +225,69 @@ test('요약 줄 · 상태: 실패 뒤 다음 도구가 실행 중 · 승인 대
   assert.equal(p.status, 'error');
   assert.equal(p.summary, '도구 2번 (실패 1) — 명령 2');
 });
+
+// ── 한 번에 보낸 것의 경계(주고받음 · 차례) ──
+
+import { groupExchanges, shortFileName } from '../web/src/transcriptGroups.ts';
+
+const shape = (messages: Row[], opts: { sessionStatus?: string; carry?: Row | null } = {}) =>
+  groupExchanges(build(messages, opts)).map((ex) => ex.turns.map((t) => `${t.sender ?? '-'}:${t.items.map((i) => i.kind).join('+')}`));
+
+test('주고받음: 사용자 요청 하나와 그 답 전체(글 · 도구 · 미디어)가 한 덩어리, 답은 한 차례로 묶인다', () => {
+  const ms = [
+    msg('user', [text('해 줘')]),
+    msg('assistant', [think('찾자'), use('a', 'Read', { file_path: 'x' }), use('b', 'Grep', { pattern: 'y' })]),
+    msg('user', [res('a'), res('b')]),
+    msg('assistant', [text('찾았다'), use('c', 'Edit', { file_path: 'x' })]),
+    msg('user', [res('c')]),
+    msg('assistant', [text('끝')], { media: [{ rel: 'a.png' }] }),
+    msg('user', [text('하나 더')]),
+    msg('assistant', [text('네')]),
+    msg('assistant', [text('덧붙임')]),
+  ];
+  assert.deepEqual(shape(ms), [
+    ['user:message', 'agent:activity+text+tool+text+assistant_tail'],
+    ['user:message', 'agent:text+text'],
+  ]);
+  const ex = groupExchanges(build(ms));
+  // 차례 머리에 쓸 시각: 그 차례의 첫 메시지 시각.
+  assert.equal(ex[0]!.turns[0]!.at, ms[0]!.created_at);
+  assert.equal(ex[0]!.turns[1]!.at, ms[1]!.created_at);
+  assert.equal(ex[1]!.turns[1]!.at, ms[7]!.created_at);
+  // 열쇠는 첫 항목에서 와서, 뒤에 조각이 붙어도 바뀌지 않는다(접기 상태가 유지된다).
+  const more = groupExchanges(build([...ms, msg('assistant', [use('z', 'bash', { command: 'ls' })])]));
+  assert.deepEqual(more.map((e) => e.key), ex.map((e) => e.key));
+  assert.deepEqual(more.flatMap((e) => e.turns.map((t) => t.key)), ex.flatMap((e) => e.turns.map((t) => t.key)));
+});
+
+test('주고받음: 사용자가 이어 보낸 말은 저마다 새 덩어리, 넘어온 요청도 새 덩어리(보낸 이는 relay)', () => {
+  const ms = [msg('user', [text('하나')]), msg('user', [text('둘')], { meta: { steer: true } }), msg('assistant', [text('답')]), msg('user', [text('【넘긴 일의 보고】 끝남')]), msg('assistant', [text('확인')])];
+  assert.deepEqual(shape(ms), [['user:message'], ['user:message', 'agent:text'], ['relay:message', 'agent:text']]);
+});
+
+test('주고받음: 사람의 말이 아닌 줄(설정 기록 · 하네스 알림 · 요약)은 덩어리를 새로 열지 않고, 답 가운데 오면 답을 끊지 않는다', () => {
+  const ms = [
+    msg('user', [text('')], { kind: 'setting', meta: {} }),
+    msg('user', [text('해 줘')]),
+    msg('user', [text('[하네스] 알림')]),
+    msg('assistant', [text('하는 중')]),
+    msg('user', [text('나눠라')], { meta: { split_nudge: 40 } }),
+    msg('assistant', [text('끝')]),
+    msg('user', [res('zz'), { type: 'image', path: '/a/b.png' }]),
+  ];
+  assert.deepEqual(shape(ms), [['-:message'], ['user:message', '-:message', 'agent:text+message+text+message']]);
+});
+
+test('주고받음: 답으로 시작하는 대화도 묶인다 · 빈 대화는 빈 목록', () => {
+  assert.deepEqual(shape([msg('assistant', [text('먼저 말함')])]), [['agent:text']]);
+  assert.deepEqual(shape([]), []);
+});
+
+test('shortFileName: 긴 파일 이름은 가운데를 줄이고 확장자를 남긴다 · 짧으면 그대로', () => {
+  assert.equal(shortFileName('보고서.pdf'), '보고서.pdf');
+  const long = `${'아주-긴-이름-'.repeat(20)}끝.pdf`;
+  const s = shortFileName(long, 40);
+  assert.ok(s.length <= 40, `${s.length}자`);
+  assert.ok(s.startsWith('아주-긴-이름-') && s.endsWith('끝.pdf') && s.includes('…'), s);
+  assert.equal(shortFileName('a'.repeat(100), 40).length, 40);
+});

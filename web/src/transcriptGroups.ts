@@ -1,6 +1,6 @@
 // 대화 기록의 잇단 도구 호출 · 추론을 메시지를 넘어 한 묶음으로 접기 위한 순수 규칙. 화면(web/src/pages/Chat.tsx의 Transcript)이 쓴다.
 // React · DOM에 기대지 않는다(test/transcript-groups.test.ts가 node로 바로 시험한다).
-import { splitUserText } from '../../src/core/transcript-export.ts';
+import { RELAY_HEADS, splitUserText } from '../../src/core/transcript-export.ts';
 
 // 저장된 메시지 · 블록은 모양이 느슨하다(실행기마다 다르다).
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -57,15 +57,20 @@ export function thinkingPreview(text: string, max = 120): string {
 export type ActivityEntry = { kind: 'tool_use'; key: string; use: Row; result: Row | undefined } | { kind: 'thinking'; key: string; text: string };
 export type ActivityStatus = 'waiting_approval' | 'running' | 'error' | 'pending' | 'done';
 
+/** 화면 항목을 보낸 쪽. note는 사람의 말도 에이전트의 답도 아닌 줄(설정 기록 · 이어 온 대화 · 요약 · 하네스 알림)이다. */
+export type ItemSender = 'user' | 'relay' | 'agent' | 'note';
+
+/** at은 그 항목이 나온 메시지의 시각(묶음은 첫 항목의 것). 차례 머리의 시각에 쓴다. */
 export type TranscriptItem =
-  | { kind: 'message'; key: string; message: Row }
-  | { kind: 'text'; key: string; text: string; copySource?: string }
-  | { kind: 'assistant_tail'; key: string; message: Row }
-  | { kind: 'tool'; key: string; use: Row; result: Row | undefined }
-  | { kind: 'thinking'; key: string; blocks: string[] }
+  | { kind: 'message'; key: string; at?: number; message: Row; sender: ItemSender }
+  | { kind: 'text'; key: string; at?: number; text: string; copySource?: string }
+  | { kind: 'assistant_tail'; key: string; at?: number; message: Row }
+  | { kind: 'tool'; key: string; at?: number; use: Row; result: Row | undefined }
+  | { kind: 'thinking'; key: string; at?: number; blocks: string[] }
   | {
       kind: 'activity';
       key: string;
+      at?: number;
       entries: ActivityEntry[];
       toolCount: number;
       thinkingCount: number;
@@ -83,13 +88,13 @@ export interface TranscriptOpts {
 const blocksOf = (m: Row): Row[] => (Array.isArray(m.content) ? (m.content as Row[]) : []);
 
 /** 활동 버퍼를 화면 항목 하나로 닫는다. key는 버퍼 첫 항목에서 와서, 뒤에 호출이 붙어도 바뀌지 않는다. */
-function closeBuffer(buf: ActivityEntry[], sessionStatus: string | undefined): TranscriptItem | null {
+function closeBuffer(buf: ActivityEntry[], sessionStatus: string | undefined, at: number | undefined): TranscriptItem | null {
   if (buf.length === 0) return null;
   const key = `g:${buf[0]!.key}`;
   const tools = buf.filter((e): e is Extract<ActivityEntry, { kind: 'tool_use' }> => e.kind === 'tool_use');
   const thinks = buf.filter((e): e is Extract<ActivityEntry, { kind: 'thinking' }> => e.kind === 'thinking');
-  if (tools.length === 1 && thinks.length === 0) return { kind: 'tool', key, use: tools[0]!.use, result: tools[0]!.result };
-  if (tools.length === 0) return { kind: 'thinking', key, blocks: thinks.map((t) => t.text) };
+  if (tools.length === 1 && thinks.length === 0) return { kind: 'tool', key, at, use: tools[0]!.use, result: tools[0]!.result };
+  if (tools.length === 0) return { kind: 'thinking', key, at, blocks: thinks.map((t) => t.text) };
   const toolCount = tools.length;
   const thinkingCount = thinks.length;
   const errorCount = tools.filter((t) => t.result?.is_error).length;
@@ -122,7 +127,19 @@ function closeBuffer(buf: ActivityEntry[], sessionStatus: string | undefined): T
       .join(' · ');
     summary = `도구 ${toolCount}번${errorCount > 0 ? ` (실패 ${errorCount})` : ''}${thinkingCount > 0 ? ` · 추론 ${thinkingCount}` : ''} — ${cats}`;
   }
-  return { kind: 'activity', key, entries: [...buf], toolCount, thinkingCount, errorCount, pendingTool, status, summary };
+  return { kind: 'activity', key, at, entries: [...buf], toolCount, thinkingCount, errorCount, pendingTool, status, summary };
+}
+
+/**
+ * 화면에 보이는 사용자 쪽 메시지(role user)를 누가 보낸 것으로 볼까. text는 하네스가 붙인 것을 뗀 글이다.
+ * Chat.tsx의 말풍선이 갈리는 차례와 같다: 글 없는 이미지(에이전트가 도구로 연 것) → 요약 → 넘어온 요청 → 하네스 알림 → 사람의 말.
+ */
+function userSender(m: Row, text: string): ItemSender {
+  if (!text) return 'agent';
+  if (m.kind === 'summary') return 'note';
+  if (RELAY_HEADS.some(([re]) => re.test(text))) return 'relay';
+  if (m.meta?.split_nudge || text.startsWith('[하네스]')) return 'note';
+  return 'user';
 }
 
 /**
@@ -134,16 +151,22 @@ export function buildTranscriptItems(messages: Row[], results: Map<string, Row>,
   const firstUserId = messages.find((m) => m.role === 'user' && (m.kind ?? 'normal') === 'normal' && blocksOf(m).some((b) => b.type === 'text'))?.id;
   const out: TranscriptItem[] = [];
   let buf: ActivityEntry[] = [];
+  let bufAt: number | undefined;
   const flush = () => {
-    const item = closeBuffer(buf, opts.sessionStatus);
+    const item = closeBuffer(buf, opts.sessionStatus, bufAt);
     if (item) out.push(item);
     buf = [];
   };
+  const hold = (e: ActivityEntry, at: number | undefined) => {
+    if (buf.length === 0) bufAt = at;
+    buf.push(e);
+  };
   for (const m of messages) {
     const blocks = blocksOf(m);
+    const at = typeof m.created_at === 'number' ? m.created_at : undefined;
     if (m.kind === 'setting' || m.kind === 'handover') {
       flush();
-      out.push({ kind: 'message', key: String(m.id), message: m });
+      out.push({ kind: 'message', key: String(m.id), at, message: m, sender: 'note' });
       continue;
     }
     if (m.role === 'user') {
@@ -154,7 +177,7 @@ export function buildTranscriptItems(messages: Row[], results: Map<string, Row>,
       // tool_result만 든 메시지는 화면에 그리지 않는다 — 묶음을 끊지 않는다.
       if (!text && !hasImages && !files?.length) continue;
       flush();
-      out.push({ kind: 'message', key: String(m.id), message: m });
+      out.push({ kind: 'message', key: String(m.id), at, message: m, sender: userSender(m, text) });
       continue;
     }
     if (m.role !== 'assistant') continue;
@@ -169,18 +192,70 @@ export function buildTranscriptItems(messages: Row[], results: Map<string, Row>,
     });
     blocks.forEach((b, i) => {
       const key = `${m.id}:${i}`;
-      if (b.type === 'tool_use') buf.push({ kind: 'tool_use', key, use: b, result: results.get(b.id) });
-      else if (b.type === 'thinking' && typeof b.thinking === 'string' && b.thinking.trim()) buf.push({ kind: 'thinking', key, text: b.thinking });
+      if (b.type === 'tool_use') hold({ kind: 'tool_use', key, use: b, result: results.get(b.id) }, at);
+      else if (b.type === 'thinking' && typeof b.thinking === 'string' && b.thinking.trim()) hold({ kind: 'thinking', key, text: b.thinking }, at);
       else if (b.type === 'text' && b.text) {
         flush();
-        out.push(i === lastText && answer.trim() ? { kind: 'text', key, text: String(b.text), copySource: answer } : { kind: 'text', key, text: String(b.text) });
+        out.push(i === lastText && answer.trim() ? { kind: 'text', key, at, text: String(b.text), copySource: answer } : { kind: 'text', key, at, text: String(b.text) });
       }
     });
     if (m.media?.length || m.meta?.stop === 'refusal') {
       flush();
-      out.push({ kind: 'assistant_tail', key: `${m.id}:tail`, message: m });
+      out.push({ kind: 'assistant_tail', key: `${m.id}:tail`, at, message: m });
     }
   }
   flush();
   return out;
+}
+
+// ── 한 번에 보낸 것의 경계 ──
+
+/** 차례: 한쪽이 한 번에 보낸 것. 사용자의 메시지 하나, 또는 에이전트가 다음 사용자 메시지 전까지 낸 답 전체(글 · 도구 · 미디어). sender가 null이면 머리 없는 줄들이다. */
+export interface TranscriptTurn {
+  key: string;
+  sender: 'user' | 'relay' | 'agent' | null;
+  at: number | null;
+  items: TranscriptItem[];
+}
+
+/** 주고받음: 요청 하나와 그에 대한 답. 화면은 주고받음 사이를 구분선으로 가른다. */
+export interface TranscriptExchange {
+  key: string;
+  turns: TranscriptTurn[];
+}
+
+/**
+ * 화면 항목을 주고받음 · 차례로 묶는다. 순서와 항목은 그대로다.
+ * 사용자의 말 · 넘어온 요청은 저마다 새 주고받음을 연다. 에이전트의 조각은 이어지는 한 차례가 된다.
+ * 사람의 말이 아닌 줄(note)은 주고받음을 새로 열지 않는다 — 답 가운데 오면 답에 끼고(답을 끊지 않는다), 아니면 머리 없는 차례가 된다.
+ * 열쇠는 첫 항목에서 와서, 뒤에 조각이 붙어도 바뀌지 않는다.
+ */
+export function groupExchanges(items: TranscriptItem[]): TranscriptExchange[] {
+  const out: TranscriptExchange[] = [];
+  // 지금 이어 붙일 수 있는 차례(없으면 undefined).
+  const last = (): TranscriptTurn | undefined => out[out.length - 1]?.turns.slice(-1)[0];
+  const open = (item: TranscriptItem, sender: TranscriptTurn['sender'], fresh: boolean) => {
+    const turn: TranscriptTurn = { key: `t:${item.key}`, sender, at: item.at ?? null, items: [item] };
+    if (fresh || out.length === 0) out.push({ key: `x:${item.key}`, turns: [turn] });
+    else out[out.length - 1]!.turns.push(turn);
+  };
+  for (const item of items) {
+    const sender: ItemSender = item.kind === 'message' ? item.sender : 'agent';
+    const turn = last();
+    if (sender === 'user' || sender === 'relay') open(item, sender, true);
+    else if (sender === 'agent') {
+      if (turn?.sender === 'agent') turn.items.push(item);
+      else open(item, 'agent', false);
+    } else if (turn && turn.sender !== 'user' && turn.sender !== 'relay') turn.items.push(item);
+    else open(item, null, false);
+  }
+  return out;
+}
+
+/** 붙인 파일 이름이 길면 가운데를 줄인다(앞과 확장자 쪽 끝을 남긴다). 전체 이름은 화면이 따로 알려 준다. */
+export function shortFileName(name: string, max = 40): string {
+  const chars = [...name];
+  if (chars.length <= max) return name;
+  const tail = Math.min(12, Math.floor((max - 1) / 2));
+  return `${chars.slice(0, max - 1 - tail).join('')}…${chars.slice(chars.length - tail).join('')}`;
 }
