@@ -83,24 +83,118 @@ function tsFiles(dir: string): string[] {
     return statSync(p).isDirectory() ? tsFiles(p) : p.endsWith('.ts') ? [p] : [];
   });
 }
-/** 확인 요청을 만드는 호출(addInbox( · askUser(this.db, · 엔진의 this.ask() 바로 뒤의 첫 kind: '...'를 모은다. */
-function sourceInboxKinds(files: string[] = tsFiles(SRC)): Map<string, string> {
-  const out = new Map<string, string>();
-  const re = /(?:\baddInbox\(|\baskUser\(this\.db,|\bthis\.ask\()[^]{0,300}?\bkind: '([a-z_]+)'/g;
-  for (const f of files) {
-    for (const m of readFileSync(f, 'utf8').matchAll(re)) if (!out.has(m[1]!)) out.set(m[1]!, f);
+/**
+ * 확인 요청을 만드는 호출 하나: addInbox( (확인함 행을 넣는 유일한 함수) · tasks.ts의 askUser( (그 파일이 가져다 쓸 때) · 엔진의 this.ask(.
+ * 호출의 괄호를 끝까지 짝 맞춰 읽고(글자 · 주석 · 템플릿 안의 괄호는 건너뜀), 넘긴 객체의 맨 바깥 kind 값을 읽는다.
+ * kind가 글자 그대로(작은 · 큰따옴표, ${} 없는 템플릿)가 아니면 expr에 그 식을 남긴다 — 시험은 정해 둔 감싸개 둘 밖의 것을 떨어뜨린다.
+ */
+interface InboxCall { file: string; line: number; kind?: string; expr?: string }
+function scanInboxCalls(text: string, file: string): InboxCall[] {
+  const calls: InboxCall[] = [];
+  const importsAskUser = /import\s*\{[^}]*\baskUser\b[^}]*\}\s*from\s*['"][./]*(?:core\/)?tasks\.ts['"]/.test(text);
+  const re = importsAskUser ? /\b(?:addInbox|askUser)\(|\bthis\.ask\(/g : /\baddInbox\(|\bthis\.ask\(/g;
+  for (const m of text.matchAll(re)) {
+    const before = text.slice(Math.max(0, m.index! - 20), m.index!);
+    if (/(?:function|private)\s+$/.test(before) || /\.$/.test(before) && !m[0].startsWith('this.')) continue; // 정의 · 다른 것의 메서드
+    const line = text.slice(0, m.index!).split('\n').length;
+    const start = m.index! + m[0].length; // 여는 괄호 바로 뒤
+    const stack: string[] = ['('];
+    let i = start;
+    let found: { kind?: string; expr?: string } | undefined;
+    let sawObject = false;
+    let prev = '(';
+    const readString = (q: string): string => { let s = ''; i++; while (i < text.length && text[i] !== q) { if (text[i] === '\\') { s += text[i + 1]; i += 2; continue; } s += text[i++]; } i++; return s; };
+    while (i < text.length && stack.length) {
+      const c = text[i]!;
+      const top = stack[stack.length - 1];
+      if (top === '`') {
+        if (c === '\\') { i += 2; continue; }
+        if (c === '`') { stack.pop(); i++; continue; }
+        if (c === '$' && text[i + 1] === '{') { stack.push('${'); i += 2; continue; }
+        i++; continue;
+      }
+      if (!/\s/.test(c) && !(c === '/' && (text[i + 1] === '/' || text[i + 1] === '*'))) {
+        // 넘긴 객체의 맨 바깥 속성 kind(앞의 뜻 있는 글자가 { 또는 , 일 때만 — 주석 · 빈칸은 건너뛰고 본다)
+        if (!found && stack.length === 2 && stack[1] === '{' && (prev === '{' || prev === ',') && /^kind\b/.test(text.slice(i, i + 5))) {
+          i += 4;
+          while (/\s/.test(text[i]!)) i++;
+          prev = 'k';
+          if (text[i] !== ':') { found = { expr: 'kind(줄임꼴)' }; continue; }
+          i++;
+          while (/\s/.test(text[i]!)) i++;
+          const q = text[i]!;
+          if (q === "'" || q === '"') { found = { kind: readString(q) }; continue; }
+          if (q === '`') {
+            const end = text.indexOf('`', i + 1);
+            const s = text.slice(i + 1, end);
+            found = s.includes('${') ? { expr: `\`${s}\`` } : { kind: s };
+            i = end + 1; continue;
+          }
+          found = { expr: /^[^,}\n]+/.exec(text.slice(i))![0].trim() };
+          continue;
+        }
+        prev = c;
+      }
+      if (c === "'" || c === '"') { readString(c); continue; }
+      if (c === '/' && text[i + 1] === '/') { i = text.indexOf('\n', i); if (i < 0) i = text.length; continue; }
+      if (c === '/' && text[i + 1] === '*') { i = text.indexOf('*/', i) + 2; continue; }
+      if (c === '`') { stack.push('`'); i++; continue; }
+      if (c === '(' || c === '[' || c === '{') { if (c === '{' && stack.length === 1) sawObject = true; stack.push(c); i++; continue; }
+      if (c === ')' || c === ']' || c === '}') { stack.pop(); i++; continue; }
+      i++;
+    }
+    const args = text.slice(start, i - 1).replace(/\s+/g, ' ').trim();
+    calls.push({ file, line, ...(found ?? { expr: sawObject ? '(kind 없음)' : args }) });
   }
-  return out;
+  return calls;
+}
+/** kind를 넘겨받아 그대로 넘기는 감싸개(종류는 그 호출자에서 글자 그대로 잡힌다). 파일 이름: kind 식. */
+const WRAPPERS = new Set(['tasks.ts: ask.kind', 'engine.ts: this.db, t, a']);
+function sourceInboxCalls(): InboxCall[] {
+  return tsFiles(SRC).flatMap((f) => scanInboxCalls(readFileSync(f, 'utf8'), f));
+}
+function missingKinds(calls: InboxCall[], table: Record<string, unknown>): string[] {
+  return calls.filter((c) => c.kind !== undefined && !table[c.kind]).map((c) => `${c.kind} (${c.file}:${c.line})`);
 }
 
-test('소스: addInbox · askUser로 만드는 모든 종류가 몫 표에 있다(새 종류를 표 없이 더하면 떨어진다)', () => {
-  const kinds = sourceInboxKinds();
+test('소스 모으기: 큰따옴표 · 템플릿 · 긴 본문 뒤의 kind도 잡고, 안쪽 객체의 kind는 무시하고, 글자 그대로가 아닌 kind는 남긴다', () => {
+  const src = [
+    `addInbox(db, { title: "x", kind: "dq_kind", options: [] }, 'engine');`,
+    'addInbox(db, { kind: `tpl_kind`, title: `a ${f(1)} )`, options: [] }, a);',
+    `addInbox(db, {\n  title: '${'긴 '.repeat(400)}',\n  payload: { kind: 'inner_kind' },\n  body: f(')'), // ) 주석\n  kind: 'late_kind',\n  options: [],\n}, actor);`,
+    `addInbox(db, { kind: someVar, title: 't', options: [] }, a);`,
+    `addInbox(db, { kind, title: 't', options: [] }, a);`,
+    'addInbox(db, { kind: `k_${x}`, title: "t", options: [] }, a);',
+    `addInbox(db, row, a);`,
+    `export function addInbox(db: Db, i: { kind: string }): void {}`,
+    `this.ask(t, p, { kind: 'engine_kind', title: 't', body: '', options: [], reason: '' });`,
+    `askUser(this.db, t, { kind: 'not_imported', title: 't' });`,
+  ].join('\n');
+  const calls = scanInboxCalls(src, 'x.ts');
+  assert.deepEqual(calls.filter((c) => c.kind).map((c) => c.kind), ['dq_kind', 'tpl_kind', 'late_kind', 'engine_kind']);
+  assert.deepEqual(calls.filter((c) => c.expr).map((c) => c.expr), ['someVar', 'kind(줄임꼴)', '`k_${x}`', 'db, row, a']);
+  // tasks.ts의 askUser를 가져다 쓰는 파일이면 askUser 호출도 센다.
+  const withImport = `import { askUser } from '../core/tasks.ts';\naskUser(db, t, { title: 't', kind: "imported_kind" });`;
+  assert.deepEqual(scanInboxCalls(withImport, 'y.ts').map((c) => c.kind), ['imported_kind']);
+});
+
+test('소스: 확인함을 만드는 모든 호출의 종류가 몫 표에 있다(새 종류를 표 없이 더하면 떨어진다)', () => {
+  const calls = sourceInboxCalls();
+  const kinds = new Set(calls.map((c) => c.kind).filter(Boolean));
   // 모으는 식이 실제로 잡는지: 알려진 종류가 흩어진 파일마다 잡혀야 한다.
-  for (const k of ['plan_decision', 'merge_approval', 'review_limit', 'tool_approval', 'email_send', 'mail_tampered', 'worker_env_login', 'morning_brief', 'calendar_conflict', 'flaky_test', 'lesson_guard']) {
+  for (const k of ['plan_decision', 'merge_approval', 'review_limit', 'tool_approval', 'email_send', 'mail_tampered', 'worker_env_login', 'morning_brief', 'calendar_conflict', 'flaky_test', 'lesson_guard', 'skill_proposal', 'user_question']) {
     assert.ok(kinds.has(k), `모으는 식이 ${k}를 잡지 못함`);
   }
-  const missing = [...kinds].filter(([k]) => !INBOX_OWNERS[k]).map(([k, f]) => `${k} (${f})`);
+  // 종류를 글자 그대로 쓰지 않은 호출은 정해 둔 감싸개뿐이다 — 새로 생기면 글자 그대로 쓰거나 이 시험을 고친다.
+  const unresolved = calls.filter((c) => c.expr !== undefined && !WRAPPERS.has(`${c.file.split('/').pop()}: ${c.expr}`)).map((c) => `${c.file}:${c.line} kind=${c.expr}`);
+  assert.deepEqual(unresolved, [], `종류를 읽을 수 없는 확인함 생성 호출: ${unresolved.join(', ')}`);
+  const missing = missingKinds(calls, INBOX_OWNERS);
   assert.deepEqual(missing, [], `몫 표(src/core/inbox-owner.ts)에 없는 확인함 종류: ${missing.join(', ')}`);
+  // 표에서 어느 하나를 빼면 떨어진다.
+  for (const k of kinds) {
+    const { [k!]: _, ...less } = INBOX_OWNERS;
+    assert.ok(missingKinds(calls, less).length > 0, `${k}를 표에서 빼도 시험이 떨어지지 않음`);
+  }
 });
 
 // ───────────────────────── 설정 inbox_owner ─────────────────────────
@@ -188,6 +282,14 @@ test('CLI settings --inbox-owner: 사용자는 바꾸고 되돌린다, 에이전
 
     r = cli(w, ['settings', '--inbox-owner', 'oops']);
     assert.notEqual(r.status, 0);
+
+    // default로 지우는 것도 종류를 검사한다 — 잘못 친 종류는 거절하고 아무것도 바꾸지 않는다.
+    for (const spec of ['typo_kind=default', 'morning_brief=default', 'merge_approval=user,typo_kind=default']) {
+      r = cli(w, ['settings', '--inbox-owner', spec]);
+      assert.notEqual(r.status, 0, spec);
+      assert.match(r.stderr, /둘 수 없는 종류/, spec);
+      assert.equal(getSettings(w.db).inbox_owner.merge_approval, undefined, spec);
+    }
 
     r = cli(w, ['settings', '--max-parallel', '4'], AGENT_SHELL);
     assert.equal(r.status, 0, r.stderr);

@@ -14,6 +14,7 @@ import { AGENT_NOTE_ACTOR, inAgentShell, checkRelayedWords, inboxResolver } from
 import * as sch from '../core/schedules.ts';
 import { listEvents } from '../core/events.ts';
 import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
+import { OVERRIDABLE_KINDS } from '../core/inbox-owner.ts';
 import { Engine } from '../engine/engine.ts';
 import { createApp, isLoopback, fileToken } from '../server/server.ts';
 import { diffText, diffStat, revParse } from '../engine/git.ts';
@@ -76,6 +77,8 @@ function inboxOwnerPatch(cur: Record<string, 'user' | 'agent'>, spec: string): R
   for (const part of spec.split(',').map((x) => x.trim()).filter(Boolean)) {
     const m = /^([a-z_]+)=(user|agent|default)$/.exec(part);
     if (!m) throw new IrisError('bad_args', `--inbox-owner 는 <종류>=user|agent|default 꼴로 주세요(쉼표로 여럿): ${part}`);
+    // default(지우기)도 종류를 검사한다 — 잘못 친 종류가 조용히 넘어가지 않게.
+    if (!OVERRIDABLE_KINDS.includes(m[1]!)) throw new IrisError('bad_value', `inbox_owner에 둘 수 없는 종류입니다: ${m[1]}. 둘 수 있는 것: ${OVERRIDABLE_KINDS.join(', ')}`);
     if (m[2] === 'default') delete next[m[1]!];
     else next[m[1]!] = m[2] as 'user' | 'agent';
   }
