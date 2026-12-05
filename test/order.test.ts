@@ -239,6 +239,87 @@ test('--then-briefs: 맞는 파일이 없으면 확인함에 알리고, +로 기
   }
 });
 
+// ───── 사람이 건 --then-briefs도 --after <id>(+ 없이)면 이어 올린 작업까지 기다린다 (t_5q4dty04) ─────
+
+const approveMerge = (w: World, taskId: string) => {
+  const item = listInbox(w.db).find((i) => i.task_id === taskId && i.kind === 'merge_approval');
+  assert.ok(item, `${taskId}의 반영 승인 요청`);
+  resolveInbox(w.db, item!.id, 'approve', undefined, 'user:test');
+};
+
+test('--then-briefs: --after <id>(+ 없이)로 세운 작업도 이어 올린 작업이 모두 반영된 뒤에 시작한다', async () => {
+  const w = world({ verify: ['true'], merge_policy: 'approval' });
+  try {
+    const brief = (name: string) => `# 단계 ${name}\n${fk({ work: [{ write: { [`out/${name}.txt`]: name } }] })}\n`;
+    const m = createTask(w.db, { project: 'demo', title: '계획', then_briefs: 'docs/plan/*.md', body: fk({ work: [{ write: { 'docs/plan/01-a.md': brief('a'), 'docs/plan/02-b.md': brief('b') } }] }) }, 'test').task;
+    const z = createTask(w.db, { project: 'demo', title: 'Z', body: fk({ work: [{ write: { 'z.txt': '1' } }] }), after: m.id }, 'test').task;
+    await w.engine.drain();
+    approveMerge(w, m.id);
+    await w.engine.drain();
+    const [c1, c2] = taskDetail(w.db, m.id).chain;
+    assert.ok(c1 && c2, '이어 올린 작업 둘');
+    assert.equal(getTask(w.db, c1.id).status, 'needs_user', '첫째 이어 올린 작업은 계획 반영 직후 시작한다');
+    assert.equal(workRuns(w, z.id).length, 0, '계획 반영만으로 Z가 시작되면 안 된다');
+    // 1/2 반영 · 둘째는 아직 대기열(잠깐 다른 앞 작업에 걸어 둔다).
+    const hold = createTask(w.db, { project: 'demo', title: '잠깐 붙잡기', planned: true }, 'test').task;
+    setTaskAfter(w.db, c2.id, `${c1.id},${hold.id}`, 'test');
+    approveMerge(w, c1.id);
+    await w.engine.drain();
+    assert.equal(getTask(w.db, c2.id).status, 'queued');
+    assert.equal(taskDetail(w.db, z.id).after[0].note, `앞 작업 ${m.id}의 묶음(1/2)을 기다림`);
+    assert.equal(workRuns(w, z.id).length, 0);
+    setTaskAfter(w.db, c2.id, c1.id, 'test');
+    cancelTask(w.db, hold.id, '시험 끝', 'test');
+    await w.engine.drain();
+    approveMerge(w, c2.id);
+    await w.engine.drain();
+    assert.equal(getTask(w.db, c2.id).status, 'done');
+    assert.equal(workRuns(w, z.id).length, 1);
+    assert.ok(workRuns(w, z.id)[0].started_at >= getTask(w.db, c2.id).finished_at, '둘째 이어 올린 작업 반영 뒤에 시작');
+    assert.equal(taskDetail(w.db, z.id).after[0].note, `앞 작업 ${m.id}과 묶음 2개 반영됨`);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('--then-briefs: 맞는 파일이 없으면 + 없이 기다리던 작업도 "넘어가기"를 고른 뒤에 시작한다', async () => {
+  const w = world({ verify: ['true'] });
+  try {
+    const plan = createTask(w.db, { project: 'demo', title: '계획', then_briefs: 'docs/plan/*.md', body: fk({ work: [{ write: { 'p.txt': '1' } }] }) }, 'test').task;
+    const last = createTask(w.db, { project: 'demo', title: '마무리', body: fk({ work: [{ write: { 'z.txt': '1' } }] }), after: plan.id }, 'test').task;
+    await w.engine.drain();
+    assert.equal(getTask(w.db, plan.id).status, 'done');
+    assert.equal(workRuns(w, last.id).length, 0, '넘어가기 전에는 시작하지 않는다');
+    assert.equal(taskDetail(w.db, last.id).after[0].note, `앞 작업 ${plan.id}: 이어 올릴 지시문이 없어 결정 대기 중`);
+    const [item] = listInbox(w.db);
+    assert.equal(item.kind, 'chain_empty');
+    resolveInbox(w.db, item.id, 'skip', undefined, 'user:test');
+    await w.engine.drain();
+    assert.equal(getTask(w.db, last.id).status, 'done');
+    assert.equal(taskDetail(w.db, last.id).after[0].note, `앞 작업 ${plan.id}과 묶음 0개 반영됨`);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('--then-briefs: 계획 뒤(+ 없이)에 세운 작업을 이어 올린 작업이 기다리게 하면 돌고 도는 순서로 거절', async () => {
+  const w = world({ verify: ['true'], merge_policy: 'approval' });
+  try {
+    const brief = (name: string) => `# 단계 ${name}\n${fk({ work: [{ write: { [`out/${name}.txt`]: name } }] })}\n`;
+    const m = createTask(w.db, { project: 'demo', title: '계획', then_briefs: 'docs/plan/*.md', body: fk({ work: [{ write: { 'docs/plan/01-a.md': brief('a'), 'docs/plan/02-b.md': brief('b') } }] }) }, 'test').task;
+    const b = createTask(w.db, { project: 'demo', title: '뒤', body: fk({ work: [{ write: { 'b.txt': '1' } }] }), after: m.id }, 'test').task;
+    await w.engine.drain();
+    approveMerge(w, m.id);
+    await w.engine.drain();
+    const [c1, c2] = taskDetail(w.db, m.id).chain;
+    assert.ok(c1 && c2);
+    assert.equal(getTask(w.db, c2.id).status, 'queued', '둘째는 아직 시작하지 않았다(첫째의 반영 승인 대기)');
+    assert.throws(() => setTaskAfter(w.db, c2.id, b.id, 'test'), /돌고 도는/);
+  } finally {
+    w.cleanup();
+  }
+});
+
 // ───────────────────────── 공통 지시문 ─────────────────────────
 
 test('common_brief: 기준 브랜치의 공통 지시문이 본문 뒤 · 작업 규칙 앞에 붙고, --no-common이면 안 붙는다. 그 파일을 바꾸면 사람이 본다', async () => {

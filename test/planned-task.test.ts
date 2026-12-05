@@ -578,7 +578,7 @@ test('CLI help: task after 줄이 있다', () => {
   const w = world();
   try {
     const out = ok(cli(w, ['help']));
-    assert.ok(out.split('\n').includes('  iris task after <id> <앞 작업>[,<앞 작업>…] | after <id> --clear [--as user|agent]     아직 시작하지 않은 작업의 앞 작업 바꾸기(<id>+는 그 작업이 이어 올린 것까지)'), out);
+    assert.ok(out.split('\n').includes('  iris task after <id> <앞 작업>[,<앞 작업>…] | after <id> --clear [--as user|agent]     아직 시작하지 않은 작업의 앞 작업 바꾸기(--then-briefs를 건 작업은 + 없이도 그것이 이어 올린 것까지, <id>+는 예전 표기)'), out);
   } finally {
     w.cleanup();
   }

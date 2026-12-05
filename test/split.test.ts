@@ -692,7 +692,7 @@ test('split auto: 나뉜 작업 뒤 작업을 조각이 기다리게 하면 돌�
   }
 });
 
-test('split auto여도 사람이 건 --then-briefs는 기존 규칙: --after <id>는 반영 직후, --after <id>+는 묶음이 모두 반영된 뒤', async () => {
+test('split auto에서 사람이 건 --then-briefs: --after <id>도 --after <id>+도 묶음이 모두 반영된 뒤', async () => {
   const w = world({ verify: ['true'] });
   try {
     updateProject(w.db, 'demo', { split: 'auto' }, 'test');
@@ -703,8 +703,8 @@ test('split auto여도 사람이 건 --then-briefs는 기존 규칙: --after <id
     await w.engine.drain();
     const [c] = taskDetail(w.db, m.id).chain;
     assert.ok(c);
-    assert.ok(workRuns(w, x.id)[0].started_at <= workRuns(w, c.id)[0].started_at, 'X는 묶음을 기다리지 않는다');
-    assert.equal(taskDetail(w.db, x.id).after[0].note, `앞 작업 ${m.id} 반영됨`);
+    assert.ok(workRuns(w, x.id)[0].started_at >= getTask(w.db, c.id).finished_at, 'X도 묶음 뒤(+ 없이)');
+    assert.equal(taskDetail(w.db, x.id).after[0].note, `앞 작업 ${m.id}과 묶음 1개 반영됨`);
     assert.ok(workRuns(w, y.id)[0].started_at >= getTask(w.db, c.id).finished_at, 'Y는 묶음 뒤');
     assert.equal(taskDetail(w.db, y.id).after[0].note, `앞 작업 ${m.id}+과 묶음 1개 반영됨`);
   } finally {

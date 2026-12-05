@@ -332,7 +332,7 @@ ${bold('작업')}
   iris task list [--project <p>] [--status <s>] [--all]
   iris task show <id> | diff <id> | logs <id> [--run <run id>] [-f] [--raw] [--prompt]
   iris task say <id> "<추가 지시>" [--as user|agent] | cancel <id> [--reason <사유>] [--as user|agent] | retry <id> [--note <지시>] [--as user|agent]
-  iris task after <id> <앞 작업>[,<앞 작업>…] | after <id> --clear [--as user|agent]     아직 시작하지 않은 작업의 앞 작업 바꾸기(<id>+는 그 작업이 이어 올린 것까지)
+  iris task after <id> <앞 작업>[,<앞 작업>…] | after <id> --clear [--as user|agent]     아직 시작하지 않은 작업의 앞 작업 바꾸기(--then-briefs를 건 작업은 + 없이도 그것이 이어 올린 것까지, <id>+는 예전 표기)
   iris task advice [--project <p>] [--all] | advice done|drop|open <권고 id> [--note <메모>]     반영된 작업의 리뷰 권고(다음 작업 지시에 참고로 실림)
 
 ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
@@ -816,7 +816,7 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
   }
   if (sub === 'after') {
     // 아직 시작하지 않은 작업의 앞 작업을 바꾼다: iris task after <작업> <앞 작업,...> | --clear
-    if (!extra && !a.flags.clear) throw new IrisError('bad_args', '사용법: iris task after <작업> <앞 작업>[,<앞 작업>…] (그 작업이 이어 올린 것까지: <id>+) | --clear');
+    if (!extra && !a.flags.clear) throw new IrisError('bad_args', '사용법: iris task after <작업> <앞 작업>[,<앞 작업>…] (--then-briefs를 건 작업은 이어 올린 것까지 기다림) | --clear');
     setTaskAfter(db, ref, a.flags.clear ? null : extra, noteActor(a));
     const d = tk.taskDetail(db, ref);
     return out(a, d, () => console.log(d.after.length ? `앞 작업: ${d.after.map((x: Row) => `${x.id}${x.chain ? '+' : ''}`).join(', ')}` : '앞 작업을 지웠습니다.'));

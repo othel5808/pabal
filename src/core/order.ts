@@ -97,21 +97,23 @@ export function isAutoSplit(thenBriefs: unknown): boolean {
 
 /**
  * 앞 작업 줄이 그 작업이 이어 올린 묶음(조각)까지 기다리는가.
- * `<id>+`면 그렇다(기존 규칙). `+`가 없어도 나누기가 자동으로 건 작업이면 그렇다 — 나누기 커밋에는 구현이 없고,
- * 뒤 작업을 세운 쪽은 그 작업이 나뉠지 미리 알 수 없다. 다만 기다리는 쪽이 그 작업의 조각 자신이면(첫째 조각은 부모를 앞 작업으로 가진다)
- * 자기 자신을 기다리게 되므로 따르지 않는다.
+ * 대상에 `--then-briefs`가 걸려 있으면(사람이 건 것이든 나누기가 자동으로 건 것이든) `+`가 없어도 그렇다 —
+ * 그 작업의 커밋에는 지시문만 있고 구현이 없으며, 뒤 작업을 세운 쪽이 `+`를 기억해야 하는 일을 없앤다.
+ * `<id>+`는 예전 표기로 계속 받으며 뜻이 같다. 다만 기다리는 쪽이 그 작업이 이어 올린 작업 자신이면
+ * (첫째는 부모를 앞 작업으로 가진다) 자기 자신을 기다리게 되므로 `+`가 없을 때는 따르지 않는다
+ * (`<부모>+`를 걸면 지금처럼 돌고 도는 순서로 거절된다).
  */
 export function followsChain(depChain: boolean, selfChainParent: string | null | undefined, targetId: string, targetThenBriefs: unknown): boolean {
   if (!targetThenBriefs) return false;
   if (depChain) return true;
-  return isAutoSplit(targetThenBriefs) && selfChainParent !== targetId;
+  return selfChainParent !== targetId;
 }
 
 const chainChildren = (db: Db, parentId: string): string[] => db.all('SELECT id FROM tasks WHERE chain_parent = ?', parentId).map((c) => c.id);
 const chainParentOf = (db: Db, taskId: string): string | null => db.get('SELECT chain_parent FROM tasks WHERE id = ?', taskId)?.chain_parent ?? null;
 const thenBriefsOf = (db: Db, taskId: string): unknown => db.get('SELECT then_briefs FROM tasks WHERE id = ?', taskId)?.then_briefs ?? null;
 
-/** 이 작업이 기다리는 작업 id들(+ 또는 나누기 묶음은 이어 올린 작업까지 펼친다). 돌고 도는 순서를 찾는 데 쓴다. */
+/** 이 작업이 기다리는 작업 id들(--then-briefs를 건 작업은 이어 올린 작업까지 펼친다 — followsChain). 돌고 도는 순서를 찾는 데 쓴다. */
 function waitsOn(db: Db, taskId: string): string[] {
   const out: string[] = [];
   const self = chainParentOf(db, taskId);
@@ -214,7 +216,7 @@ function depView(db: Db, d: Row, selfChainParent: string | null): DepView {
   if (a.status !== 'done') return { ...base, state: 'waiting', note: `앞 작업 ${r}의 반영을 기다림` };
   const spec = a.then_briefs ? parseJson<ThenBriefs | null>(a.then_briefs, null) : null;
   const autoSplit = Boolean(spec?.auto);
-  // + 묶음 또는 나누기(auto)로 나뉜 작업: 이어 올리기를 마치고(또는 넘어가기로 하고) 이어 올린 작업이 모두 반영돼야 한다.
+  // --then-briefs를 건 작업(사람이 건 것 · 나누기 auto): 이어 올리기를 마치고(또는 넘어가기로 하고) 이어 올린 작업이 모두 반영돼야 한다.
   // "바로 함" · 섞임(direct)과 나누기를 넘어간 것(skipped)은 묶음이 없으므로 그 작업만 본다(묶음 0/0을 보이지 않는다).
   if (!followsChain(chain, selfChainParent, a.id, spec) || a.chain_state === 'direct' || (autoSplit && a.chain_state === 'skipped')) {
     return { ...base, state: 'done', note: `앞 작업 ${r} 반영됨` };
