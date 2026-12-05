@@ -19,7 +19,7 @@ import { buildSystem } from '../src/agent/system.ts';
 import { SessionRunner } from '../src/agent/runner.ts';
 import { setFakeScript } from '../src/agent/providers/index.ts';
 import { classifyAcpTool, classifyCliTool, decideCliTool } from '../src/agent/cli-approve.ts';
-import { guardedPath, insideHome, resolvePath } from '../src/agent/tools.ts';
+import { BUILTIN_TOOLS, guardedPath, insideHome, resolvePath, type Tool, type ToolContext } from '../src/agent/tools.ts';
 
 // ───────────────────────── decide ─────────────────────────
 
@@ -400,6 +400,37 @@ test('보호 경로 판정은 작업 폴더 밖도 본다: 밖의 셸 설정 · 
     assert.equal(g('.env'), '.env', '작업 폴더 안은 지금처럼 상대 경로');
   } finally {
     rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('보호 경로 판정은 작업 폴더 안의 링크도 실제 대상을 본다: 일반 이름의 링크가 같은 작업 폴더의 .env · .git/config를 가리키면 보호 경로', () => {
+  const top = mkdtempSync(join(tmpdir(), 'iris-yolo-guard-in-'));
+  try {
+    const cwd = join(top, 'w');
+    const dir = cwd;
+    mkdirSync(join(cwd, '.git'), { recursive: true });
+    writeFileSync(join(cwd, '.env'), 'X=1');
+    writeFileSync(join(cwd, '.git', 'config'), '[core]');
+    writeFileSync(join(cwd, 'plain.txt'), 'x');
+    symlinkSync(join(cwd, '.env'), join(cwd, 'settings.txt'));
+    symlinkSync(join(cwd, '.git', 'config'), join(cwd, 'conf'));
+    symlinkSync('.git', join(cwd, 'gitdir'));
+    symlinkSync(join(cwd, 'plain.txt'), join(cwd, 'alias.txt'));
+    const g = (p: string): string | null => { const r = resolvePath({ cwd }, p); return guardedPath(cwd, r.abs, r.outside); };
+    assert.ok(g('settings.txt'), '.env를 가리키는 링크는 보호 경로');
+    assert.ok(g('conf'), '.git/config를 가리키는 링크는 보호 경로');
+    assert.ok(g('gitdir/config'), '.git 폴더를 가리키는 링크 아래도 보호 경로');
+    assert.equal(g('alias.txt'), null, '보호 경로가 아닌 곳을 가리키는 링크는 그대로');
+    assert.equal(g('plain.txt'), null);
+    // 도구의 분류(write_file · edit_file)도 보호 경로로 실어 decide가 건별로 묻게 한다
+    const tool = (n: string): Tool => BUILTIN_TOOLS.find((t) => t.spec.name === n)!;
+    const ctx = { cwd: dir, home: join(dir, '..', 'home') } as unknown as ToolContext;
+    const w = tool('write_file').classify({ path: 'settings.txt', content: 'Y=2' }, ctx);
+    const e = tool('edit_file').classify({ path: 'conf', old_string: 'a', new_string: 'b' }, ctx);
+    assert.ok(w.guarded && e.guarded);
+    for (const a of [w, e]) assert.equal(decide(base({ mode: 'auto', yolo: true, kind: 'write', tool: 'write_file', guarded: a.guarded })).action, 'ask', '보호 경로는 yolo여도 묻는다');
+  } finally {
+    rmSync(top, { recursive: true, force: true });
   }
 });
 

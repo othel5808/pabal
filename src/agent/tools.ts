@@ -156,7 +156,13 @@ function protectedSegs(segs: string[]): boolean {
  * 다른 저장소의 .git/… · 도구 설정 · 자격 파일) 그 절대 경로. 밖 쓰기를 묻지 않는 yolo에서도 보호 경로는 건별로 묻게 하려는 것이다.
  */
 export function guardedPath(cwd: string, abs: string, outside: boolean): string | null {
-  if (!outside) return protectedPath(cwd, abs);
+  if (!outside) {
+    // 작업 폴더 안의 링크도 실제 대상을 본다: 일반 이름의 링크가 같은 작업 폴더의 .env · .git/config를 가리키면 보호 경로다.
+    const own = protectedPath(cwd, abs);
+    if (own) return own;
+    const target = protectedPath(realPath(resolve(cwd)), realPath(resolve(abs)));
+    return target ? `${relative(resolve(cwd), resolve(abs))} → ${target}` : null;
+  }
   for (const p of new Set([resolve(abs), realPath(abs)])) if (protectedSegs(p.split(sep).filter(Boolean))) return p;
   return null;
 }
