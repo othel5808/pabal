@@ -3,11 +3,14 @@
 //
 // 실행기마다 목록을 얻는 길(2026-12-05 이 컴퓨터에서 확인):
 //   native  계정의 base_url · key_env로 공급자의 모델 목록 API를 조회한다(OpenAI 호환 `<base_url>/models`, Anthropic `/v1/models`).
+//           Anthropic은 실행 경로(src/agent/providers/anthropic.ts)와 같은 SDK로 묻는다 — key_env가 없을 때의 기본 자격증명과
+//           여러 쪽으로 나뉜 목록을 SDK가 실행 때와 똑같이 다룬다. 한 쪽이라도 실패하면 조회 전체를 실패로 본다.
 //   agy     `agy models`가 `id<탭>표시 이름` 줄을 내준다(대화를 열지 않는다).
 //   codex   목록 명령은 없고, 로그인 폴더의 models_cache.json(fetched_at, models[].slug)에 CLI가 받아 둔 목록이 있다.
 //   claude  목록 명령이 없다. 로그인 토큰을 꺼내 서버에 묻지도 않는다 — 아래에 적어 둔 목록만 쓴다.
 // 조회가 안 되면 기본 목록 + 이미 쓴 모델로 돌아가고 live:false와 까닭을 준다. 조회 실패가 화면 · 명령을 막지 않는다.
 import { existsSync, readFileSync } from 'node:fs';
+import Anthropic from '@anthropic-ai/sdk';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Db, Row } from './db.ts';
@@ -141,15 +144,35 @@ async function fetchJson(deps: ModelDeps, url: string, headers: Record<string, s
   return (await res.json()) as Row;
 }
 
+/** 실행 경로와 같게 만든 SDK 클라이언트로 모든 쪽을 모은다. 중간 쪽이 실패하면 던진다(일부만 성공으로 내지 않는다). */
+async function fetchAnthropic(account: Row, key: string | undefined, deps: ModelDeps): Promise<Row[]> {
+  const client = new Anthropic({
+    ...(key ? { apiKey: key } : {}),
+    ...(account.base_url ? { baseURL: account.base_url } : {}),
+    maxRetries: 0,
+    timeout: TIMEOUT_MS,
+    fetch: deps.fetch as never,
+  });
+  const rows: Row[] = [];
+  try {
+    for await (const m of client.models.list({ limit: 1000 })) rows.push(m as unknown as Row);
+  } catch (e) {
+    if (e instanceof Anthropic.APIError && e.status) throw new Error(`공급자가 오류를 돌려줬습니다(HTTP ${e.status}).`);
+    if (e instanceof Error && /Could not resolve authentication method/i.test(e.message)) {
+      throw new Error('Anthropic 자격증명이 없어 목록을 조회하지 못했습니다. ANTHROPIC_API_KEY를 설정하거나 `ant auth login`으로 로그인하세요.');
+    }
+    throw e;
+  }
+  return rows;
+}
+
 async function fetchNative(account: Row, deps: ModelDeps): Promise<Fetched> {
   const key = account.key_env ? deps.env[account.key_env] : undefined;
   if (account.key_env && !key) throw new Error(`환경 변수 ${account.key_env} 가 비어 있어 목록을 조회하지 못했습니다.`);
   try {
     let rows: Row[];
     if (account.provider === 'anthropic') {
-      const base = String(account.base_url || 'https://api.anthropic.com').replace(/\/+$/, '');
-      const j = await fetchJson(deps, `${base}/v1/models?limit=1000`, { 'anthropic-version': '2023-06-01', ...(key ? { 'x-api-key': key } : {}) });
-      rows = Array.isArray(j.data) ? j.data : [];
+      rows = await fetchAnthropic(account, key, deps);
     } else if (account.provider === 'openai') {
       const base = String(account.base_url ?? '').replace(/\/+$/, '');
       const j = await fetchJson(deps, `${base}/models`, key ? { authorization: `Bearer ${key}` } : {});
@@ -196,6 +219,10 @@ function readCache(db: Db, runner: string, account: Row | null, at: number): Fet
   return { items: c.items, fetched_at: c.fetched_at };
 }
 
+function dropCache(db: Db, runner: string, account: Row | null): void {
+  db.run('DELETE FROM meta WHERE key = ?', cacheKey(runner, account));
+}
+
 function writeCache(db: Db, runner: string, account: Row | null, f: Fetched): void {
   db.run('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', cacheKey(runner, account), JSON.stringify({ ...f, stamp: account?.updated_at ?? null }));
 }
@@ -233,7 +260,9 @@ export async function listModels(db: Db, q: { runner: string; account?: string |
     if (runner === 'native' && !account) reason = 'native 실행기는 계정을 골라야 목록을 조회할 수 있습니다.';
     else {
       // 캐시가 어긋나거나 못 써도 목록은 내준다.
-      if (!q.refresh) try { got = readCache(db, runner, account, at); cached = Boolean(got); } catch {}
+      // refresh면 앞서 캐시한 것을 먼저 지운다 — 다시 조회가 실패해도 다음 요청이 낡은 목록을 실시간처럼 내주지 않게.
+      if (q.refresh) try { dropCache(db, runner, account); } catch {}
+      else try { got = readCache(db, runner, account, at); cached = Boolean(got); } catch {}
       if (!got) {
         try {
           got = runner === 'native' ? await fetchNative(account!, deps) : await fetchAgy(deps);

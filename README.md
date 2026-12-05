@@ -361,13 +361,13 @@ iris service install                              # 로그인할 때 iris serve 
 
 | 실행기 | 목록을 얻는 길 | 안 되면 |
 |---|---|---|
-| `native` | 계정의 `--base-url` · `--key-env`로 공급자의 모델 목록 API를 조회(OpenAI 호환 `<base-url>/models`, Anthropic `/v1/models`). 1시간 캐시 | 이미 쓴 모델 |
+| `native` | 계정의 `--base-url` · `--key-env`로 공급자의 모델 목록 API를 조회(OpenAI 호환 `<base-url>/models`, Anthropic `/v1/models`). Anthropic은 실행 때와 같은 SDK로 묻는다 — `--key-env`가 없으면 실행 때처럼 기본 자격증명(`ANTHROPIC_API_KEY` · `ant auth login`)을 쓰고, 여러 쪽으로 나뉜 목록은 모두 합친다(한 쪽이라도 실패하면 조회 실패). 1시간 캐시 | 이미 쓴 모델 |
 | `agy` | `agy models`(대화를 열지 않는다). 1시간 캐시 | 이미 쓴 모델 |
 | `codex` | 목록 명령이 없어, 계정 로그인 폴더(`CODEX_HOME`)의 `models_cache.json`(Codex가 받아 둔 목록)을 읽는다. 숨김 표시된 모델은 뺀다 | 코드에 둔 기본 목록(`gpt-6.1-sol` · `gpt-6.1-terra` · `gpt-6-sol`) |
 | `claude` | 목록 명령이 없고, 로그인 토큰을 꺼내 서버에 묻지도 않는다 — 늘 코드에 둔 목록(별칭 `default` · `fable` · `opus` · `sonnet` · `haiku` · `opusplan`, 그 뒤에 전체 이름 4개) | — |
 
 - 모든 실행기에서 같은 실행기의 프로필 · 대화에 **이미 적혀 있는 모델**을 목록 뒤에 합친다(출처 "이미 씀"). 중복은 뺀다.
-- 조회가 실패해도 명령 · API는 막히지 않는다 — `live: false`와 까닭(`reason`)을 주고 기본 목록 + 이미 쓴 모델을 돌려준다. 실패는 캐시하지 않는다. 응답 · 까닭에 API 키는 실리지 않는다.
+- 조회가 실패해도 명령 · API는 막히지 않는다 — `live: false`와 까닭(`reason`)을 주고 기본 목록 + 이미 쓴 모델을 돌려준다. 실패는 캐시하지 않고, `--refresh`(`refresh=1`)는 조회 전에 캐시를 지운다 — 다시 조회가 실패하면 다음 요청도 낡은 목록을 실시간처럼 내주지 않는다. 응답 · 까닭에 API 키는 실리지 않는다.
 - **목록에 없는 이름도 그대로 저장 · 실행된다**(새 모델을 바로 적을 수 있어야 한다). 프로필 저장(`iris profile add|set --model`, `POST|PATCH /api/profiles`)은 이름의 모양만 본다 — 영문 · 숫자로 시작, 영문 · 숫자 · `. _ : / @ [ ] + -`, 128자까지(`-`로 시작하거나 공백이 든 값은 400).
 - 기본 목록의 이름은 2026-12-05에 실제 CLI로 받는 것을 확인한 것만 넣었다(Claude Code 2.1.330 `claude --model <이름> -p "hi"`, Codex 0.159.3 `codex exec -m <이름> "hi"`).
 - Claude Code가 모델 이름을 못 알아보면(출력의 `[claude-code:unrecognized_model]`, 종료 코드 1 — 모델 호출 전에 끝난다) 작업 · 대화의 실패 사유에 `모델 "<이름>"을 Claude가 받지 않습니다. 목록에서 다시 고르거나 이름을 확인하세요`로 보이고, 계정을 한도 · 막힘으로 기록하지 않는다(대역 CLI 시험으로 확인, 실제 CLI로 큐 작업 · 대화를 돌려 본 것은 아니다).

@@ -9,7 +9,7 @@ import { unrecognizedModel } from '../src/engine/runners/types.ts';
 import { createApp } from '../src/server/server.ts';
 
 const KEY_ENV = 'IRIS_TEST_MODELS_KEY';
-const SECRET = 'sk-test-지어낸-값-123';
+const SECRET = 'sk-test-made-up-value-123';
 
 /** 어떤 조회 길도 열지 않는 대역. 부르면 시험이 실패한다. */
 function closed(over: Partial<ModelDeps> = {}): ModelDeps {
@@ -23,9 +23,15 @@ function closed(over: Partial<ModelDeps> = {}): ModelDeps {
   };
 }
 
+/** 대역이 받은 머리(SDK는 Headers로, 직접 부를 때는 객체로 준다)를 소문자 이름의 객체로. */
+function headersOf(h: unknown): Record<string, string> {
+  if (h instanceof Headers) return Object.fromEntries(h.entries());
+  return Object.fromEntries(Object.entries((h ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));
+}
+
 function jsonFetch(body: unknown, seen: { url: string; headers: Record<string, string> }[] = [], status = 200): typeof fetch {
   return (async (url: string, init?: RequestInit) => {
-    seen.push({ url: String(url), headers: { ...(init?.headers as Record<string, string>) } });
+    seen.push({ url: String(url), headers: headersOf(init?.headers) });
     return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
   }) as unknown as typeof fetch;
 }
@@ -41,7 +47,7 @@ test('native(openai 호환): 계정의 주소 · 키로 /models를 조회하고 
     const deps = closed({ fetch: jsonFetch({ data: [{ id: 'm-b' }, { id: 'm-a' }, { id: 'm-b' }] }, seen), env: { [KEY_ENV]: SECRET }, now: () => t });
 
     const first = await listModels(w.db, { runner: 'native', account: account.id }, deps);
-    assert.equal(first.live, true);
+    assert.equal(first.live, true, first.reason ?? "");
     assert.equal(first.reason, null);
     assert.equal(first.cached, false);
     assert.equal(first.fetched_at, 1_000_000);
@@ -74,7 +80,10 @@ test('native(openai 호환): 계정의 주소 · 키로 /models를 조회하고 
   }
 });
 
-test('native(anthropic): 모델 목록 API를 x-api-key로 부르고 표시 이름을 싣는다', async () => {
+/** SDK가 키를 실은 머리(판에 따라 x-api-key 또는 Bearer). */
+const sentKey = (h: Record<string, string>) => h['x-api-key'] ?? h.authorization?.replace(/^Bearer /, '');
+
+test('native(anthropic): 실행 경로와 같은 SDK로 모델 목록 API를 계정의 키로 부르고 표시 이름을 싣는다', async () => {
   const w = world();
   try {
     const { account } = addAccount(w.db, { name: 'ant', runner: 'native', provider: 'anthropic', key_env: KEY_ENV }, 't');
@@ -83,8 +92,82 @@ test('native(anthropic): 모델 목록 API를 x-api-key로 부르고 표시 이�
     const l = await listModels(w.db, { runner: 'native', account: account.id }, deps);
     assert.deepEqual(l.items, [{ id: 'claude-x-1', label: 'Claude X 1', source: 'live' }]);
     assert.match(seen[0]!.url, /^https:\/\/api\.anthropic\.com\/v1\/models/);
-    assert.equal(seen[0]!.headers['x-api-key'], SECRET);
+    assert.equal(sentKey(seen[0]!.headers), SECRET);
     assert.ok(seen[0]!.headers['anthropic-version']);
+  } finally {
+    w.cleanup();
+  }
+});
+
+/** Anthropic 모델 목록을 여러 쪽으로 나눠 주는 대역. failAt 쪽에서는 500을 준다. */
+function pagedFetch(pages: { id: string }[][], seen: string[], failAt = -1): typeof fetch {
+  return (async (url: string) => {
+    const u = new URL(String(url));
+    seen.push(u.search);
+    const after = u.searchParams.get('after_id');
+    const i = after ? pages.findIndex((p) => p[p.length - 1]!.id === after) + 1 : 0;
+    if (i === failAt) return new Response(JSON.stringify({ type: 'error', error: { type: 'api_error', message: 'boom' } }), { status: 500, headers: { 'content-type': 'application/json' } });
+    const data = pages[i]!;
+    return new Response(JSON.stringify({ data, has_more: i < pages.length - 1, first_id: data[0]!.id, last_id: data[data.length - 1]!.id }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as unknown as typeof fetch;
+}
+
+test('native(anthropic): 목록이 여러 쪽이면 모두 합친다. 중간 쪽이 실패하면 live:false이고 일부를 캐시하지 않는다', async () => {
+  const w = world();
+  try {
+    const { account } = addAccount(w.db, { name: 'ant', runner: 'native', provider: 'anthropic', key_env: KEY_ENV }, 't');
+    const pages = [[{ id: 'claude-a' }, { id: 'claude-b' }], [{ id: 'claude-c' }], [{ id: 'claude-d' }]];
+    const seen: string[] = [];
+    const l = await listModels(w.db, { runner: 'native', account: account.id }, closed({ fetch: pagedFetch(pages, seen), env: { [KEY_ENV]: SECRET } }));
+    assert.equal(l.live, true);
+    assert.deepEqual(ids(l), ['claude-a', 'claude-b', 'claude-c', 'claude-d']);
+    assert.equal(seen.length, 3);
+    assert.match(seen[1]!, /after_id=claude-b/);
+
+    const seen2: string[] = [];
+    const bad = await listModels(w.db, { runner: 'native', account: account.id, refresh: true }, closed({ fetch: pagedFetch(pages, seen2, 1), env: { [KEY_ENV]: SECRET } }));
+    assert.equal(bad.live, false, '중간 쪽 실패를 성공으로 보이지 않는다');
+    assert.match(bad.reason ?? '', /500/);
+    assert.deepEqual(ids(bad), []);
+    assert.ok(!JSON.stringify(bad).includes(SECRET));
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('native(anthropic): key_env가 없으면 실행 경로와 같이 SDK의 기본 자격증명으로 조회한다', async () => {
+  const w = world();
+  const saved = { key: process.env.ANTHROPIC_API_KEY, token: process.env.ANTHROPIC_AUTH_TOKEN };
+  try {
+    process.env.ANTHROPIC_API_KEY = SECRET;
+    delete process.env.ANTHROPIC_AUTH_TOKEN;
+    const { account } = addAccount(w.db, { name: 'ant', runner: 'native', provider: 'anthropic' }, 't');
+    const seen: { url: string; headers: Record<string, string> }[] = [];
+    const l = await listModels(w.db, { runner: 'native', account: account.id }, closed({ fetch: jsonFetch({ data: [{ id: 'claude-x-1' }], has_more: false }, seen) }));
+    assert.equal(l.live, true, l.reason ?? '');
+    assert.deepEqual(ids(l), ['claude-x-1']);
+    assert.equal(sentKey(seen[0]!.headers), SECRET);
+  } finally {
+    if (saved.key === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = saved.key;
+    if (saved.token !== undefined) process.env.ANTHROPIC_AUTH_TOKEN = saved.token;
+    w.cleanup();
+  }
+});
+
+test('refresh 조회가 실패하면 앞서 캐시한 성공 결과도 버린다 — 다음 일반 요청이 낡은 목록을 live:true로 내주지 않는다', async () => {
+  const w = world();
+  try {
+    const { account } = addAccount(w.db, { name: 'local', runner: 'native', provider: 'openai', base_url: 'http://127.0.0.1:9/v1', key_env: KEY_ENV }, 't');
+    const ok = await listModels(w.db, { runner: 'native', account: account.id }, closed({ fetch: jsonFetch({ data: [{ id: 'm-a' }] }), env: { [KEY_ENV]: SECRET } }));
+    assert.equal(ok.live, true);
+    let calls = 0;
+    const failing = closed({ fetch: (async () => { calls++; throw new Error('connect ECONNREFUSED'); }) as unknown as typeof fetch, env: { [KEY_ENV]: SECRET } });
+    const forced = await listModels(w.db, { runner: 'native', account: account.id, refresh: true }, failing);
+    assert.equal(forced.live, false);
+    const next = await listModels(w.db, { runner: 'native', account: account.id }, failing);
+    assert.equal(calls, 2, '캐시가 버려져 다시 조회한다');
+    assert.equal(next.live, false);
+    assert.equal(next.cached, false);
   } finally {
     w.cleanup();
   }
