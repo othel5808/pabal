@@ -358,7 +358,7 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
       }
     };
     const onPermission = async (call: Row, aborted: () => boolean): Promise<boolean> => {
-      const c = classifyAcpTool(call, session.cwd);
+      const c = classifyAcpTool(call, session.cwd, db.home);
       // 하네스 자신의 도구는 묻지 않는다(파일도 바깥도 건드리지 않는다).
       if (c.tool.startsWith(ACP_IRIS)) return true;
       const d = await decideCliTool(db, session.id, c.tool, c.input, String(call.toolCallId ?? '') || null, { aborted, classified: c });

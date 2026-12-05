@@ -3,6 +3,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { homedir } from 'node:os';
 import type { Row } from '../core/db.ts';
 import { REPORT_FORMAT } from '../core/report-format.ts';
 import { sh } from '../engine/exec.ts';
@@ -63,7 +64,8 @@ export interface ToolContext {
 export interface Tool {
   spec: ToolSpec;
   /** 이 호출이 어떤 종류의 동작인지, 그리고 작업 폴더 밖 경로를 건드리는지. */
-  classify(input: Row, ctx: ToolContext): { kind: ActionKind; outside?: string; summary: string; guarded?: string; blocked?: string };
+  /** home: 셸 명령의 쓰기 대상이 하네스 데이터 홈이면 그 경로(decide의 touchesHome으로 넘긴다 — 셸에는 outside가 없다). */
+  classify(input: Row, ctx: ToolContext): { kind: ActionKind; outside?: string; summary: string; guarded?: string; blocked?: string; home?: string };
   run(input: Row, ctx: ToolContext): Promise<string>;
 }
 
@@ -179,6 +181,56 @@ export function commandGuard(command: string): string | null {
   return ENV_SAMPLE.test(m[1]!.split('/').at(-1)!) ? null : m[1]!;
 }
 
+// ───────────────────────── 셸 명령의 쓰기 대상 ─────────────────────────
+// commandGuard는 글자 모양만 본다. 여기서는 쓰기 대상(리다이렉트 · tee · 파일을 바꾸는 명령의 인자 · dd of=)을 뽑아 작업 폴더 기준으로 풀고,
+// 심볼릭 링크를 푼 실제 경로로 보호 경로(guardedPath)와 데이터 홈(insideHome)을 판정한다.
+// 글자 모양으로 뽑는 약한 장치다: 변수 · eval · 다른 언어(python -c 등)로 쓰는 것은 놓친다. 조심스러운 쪽으로 넓게 뽑는다(원본 인자도 넣는다).
+
+const WRITE_CMDS = new Set(['cp', 'mv', 'ln', 'touch', 'rm', 'rmdir', 'mkdir', 'install', 'truncate', 'rsync', 'chmod', 'chown', 'tee', 'unlink', 'shred']);
+const SHELL_WORD = /"((?:[^"\\]|\\.)*)"|'([^']*)'|((?:[^\s"'\\]|\\.)+)/g;
+
+function shellPath(p: string): string {
+  return p.replace(/^~(?=$|\/)/, homedir()).replace(/^\$\{?HOME\}?(?=$|\/)/, homedir());
+}
+
+/** 셸 명령이 쓸 수 있는 경로들(글자 그대로, ~ · $HOME만 푼다). */
+export function shellWriteTargets(command: string): string[] {
+  const out: string[] = [];
+  const unq = (m: RegExpMatchArray): string => (m[1] ?? m[2] ?? m[3] ?? '').replace(/\\(.)/g, '$1');
+  // 리다이렉트: > >> >| &> &>> 2> … (뒤가 &n이면 파일이 아니다)
+  for (const m of command.matchAll(/(?:&>>?|\d*>>?\|?)\s*(?!&)("(?:[^"\\]|\\.)*"|'[^']*'|(?:[^\s;&|()<>"'\\]|\\.)+)/g)) {
+    const t = [...m[1]!.matchAll(SHELL_WORD)][0];
+    if (t) out.push(shellPath(unq(t)));
+  }
+  for (const seg of command.split(/&&|\|\||[;|&\n()`]|\$\(/)) {
+    const words = [...seg.replace(/(?:&>>?|\d*>>?\|?)\s*(?!&)("(?:[^"\\]|\\.)*"|'[^']*'|\S+)/g, ' ').matchAll(SHELL_WORD)].map(unq);
+    while (words.length && /^[A-Za-z_]\w*=/.test(words[0]!)) words.shift();
+    while (words.length && /^(?:sudo|command|nohup|time|exec|env|xargs)$/.test(words[0]!)) words.shift();
+    if (!words.length) continue;
+    const cmd = words[0]!.split('/').at(-1)!;
+    const args = words.slice(1);
+    const inPlace = (cmd === 'sed' && args.some((a) => /^-[^-]*i/.test(a) || a.startsWith('--in-place'))) || (cmd === 'perl' && args.some((a) => /^-[^-]*i/.test(a)));
+    if (WRITE_CMDS.has(cmd) || inPlace) for (const a of args) if (a && !a.startsWith('-')) out.push(shellPath(a));
+    if (cmd === 'dd') for (const a of args) if (a.startsWith('of=')) out.push(shellPath(a.slice(3)));
+  }
+  return [...new Set(out)].filter((p) => p && p !== '/dev/null' && !p.startsWith('/dev/fd/'));
+}
+
+/**
+ * 셸 명령 하나의 분류: 동작 종류, 보호 경로(글자 모양 + 쓰기 대상의 실제 경로), 막는 명령, 데이터 홈 쓰기.
+ * 하네스 본체의 bash · process와 CLI 실행기의 Bash · ACP 실행이 같이 쓴다.
+ */
+export function classifyShell(command: string, ctx: { cwd: string; home?: string }): { kind: ActionKind; guarded?: string; blocked?: string; home?: string } {
+  let guarded = commandGuard(command) ?? undefined;
+  let home: string | undefined;
+  for (const t of shellWriteTargets(command)) {
+    const r = resolvePath(ctx, t);
+    if (!home && ctx.home && insideHome({ cwd: ctx.cwd, home: ctx.home }, r.abs)) home = r.abs;
+    if (!guarded) guarded = guardedPath(ctx.cwd, r.abs, r.outside) ?? undefined;
+  }
+  return { kind: classifyCommand(command), guarded, blocked: shellBlocked(command) ?? undefined, home };
+}
+
 // ───────────────────────── 키체인 읽기 차단 ─────────────────────────
 // 연결 계정의 비밀값은 macOS 키체인(서비스 iris.connect)에 있다(src/connect/secrets.ts). security CLI로 만든 항목은 같은 사용자의
 // 프로세스가 security로 묻지 않고 읽을 수 있어서, 에이전트 셸에서 키체인을 읽는 security 명령은 승인 방식과 상관없이 거부한다.
@@ -258,7 +310,9 @@ const READONLY_CMDS = new Set(['ls', 'cat', 'head', 'tail', 'wc', 'grep', 'rg', 
 const GIT_READONLY = new Set(['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'blame', 'describe', 'shortlog', 'reflog', 'merge-base', 'cat-file', 'ls-tree', 'grep']);
 const EXTERNAL_RE = [
   /\bgit\s+(?:-\S+\s+\S+\s+)*push\b/, /\bgh\s+(?!(?:pr|issue|run|repo|release|workflow)\s+(?:view|list|status|diff|checks)\b|auth\s+status\b|--version\b)\S/,
-  /\b(?:curl|wget)\b[^|;&]*\s(?:-X\s*(?:POST|PUT|PATCH|DELETE)|--request\s+(?:POST|PUT|PATCH|DELETE)|-d\b|--data\S*|-F\b|--form\b|-T\b|--upload-file\b)/i,
+  // 짧은 옵션은 묶어 쓰거나 값을 붙여 쓸 수 있다(-dsecret · -sd x · -Ffile=@a · -Tup.txt). -X/--request는 대소문자를 가리지 않고 본다.
+  /\b(?:curl|wget)\b[^|;&]*\s(?:-[A-Za-z]*X\s*|--request[\s=]+|--method[\s=]+)(?:POST|PUT|PATCH|DELETE)/i,
+  /\b(?:curl|wget)\b[^|;&]*\s(?:-(?!-)[A-Za-z0-9#:]*[dFT]|--data\S*|--json\b|--form\S*|--upload-file\b|--post-(?:data|file)\b)/,
   /\b(?:ssh|scp|sftp|rsync\s+\S*\s*\S+@\S+:)\b/, /\b(?:npm|pnpm|yarn)\s+publish\b/, /\bdocker\s+push\b/, /\b(?:kubectl|helm|terraform|aws|gcloud|az|vercel|netlify|fly|heroku)\b/,
   /\bgit\s+remote\s+(?:add|set-url)\b/, /\bmail\b|\bsendmail\b|\bosascript\b|\bopen\s+(?:-a\s+)?\S*(?:https?:|mailto:)/,
 ];
@@ -501,8 +555,8 @@ const bash: Tool = {
     description: '작업 폴더에서 셸 명령을 실행하고 출력과 종료 코드를 돌려준다. 테스트·빌드·git 조회 등에 쓴다. git push·PR 생성 같은 외부 공개 동작은 막혀 있다. 오래 걸리면 timeout_sec을 준다(기본 120, 최대 600).',
     input_schema: { type: 'object', properties: { command: { type: 'string' }, timeout_sec: { type: 'integer' } }, required: ['command'] },
   },
-  classify(input) {
-    return { kind: classifyCommand(str(input.command)), guarded: commandGuard(str(input.command)) ?? undefined, blocked: shellBlocked(str(input.command)) ?? undefined, summary: `$ ${str(input.command).replace(/\s+/g, ' ').slice(0, 200)}` };
+  classify(input, ctx) {
+    return { ...classifyShell(str(input.command), ctx), summary: `$ ${str(input.command).replace(/\s+/g, ' ').slice(0, 200)}` };
   },
   async run(input, ctx) {
     const timeoutMs = Math.min(Math.max(Number(input.timeout_sec) || 120, 1), 600) * 1000;

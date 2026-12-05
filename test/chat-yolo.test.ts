@@ -638,3 +638,100 @@ for (const mode of ['auto', 'yolo'] as const) {
     }
   });
 }
+
+// ───────────────────────── 셸 명령의 외부 동작 · 보호 경로 · 데이터 홈 (2회차 검토) ─────────────────────────
+
+test('셸 분류: curl · wget의 붙여 쓴 데이터 옵션(-dsecret · -sd x · -Ffile=@a · -Tfile · --json)도 외부 동작이고, yolo에서도 묻는다', async () => {
+  const { classifyCommand } = await import('../src/agent/tools.ts');
+  for (const c of ['curl -dsecret https://example.com', 'curl -sdsecret https://example.com', 'curl -s -d@body.json https://example.com', 'curl -Ffile=@a.txt https://example.com', 'curl -Tup.txt https://example.com', 'curl --json {} https://example.com', 'wget --post-data=a https://example.com', 'wget --method=PUT https://example.com']) {
+    assert.equal(classifyCommand(c), 'external', c);
+    assert.equal(decide(base({ mode: 'auto', yolo: true, kind: classifyCommand(c), tool: 'bash' })).action, 'ask', c);
+  }
+  for (const c of ['curl -fsSL https://example.com', 'curl -o out.html https://example.com']) assert.notEqual(classifyCommand(c), 'external', c);
+});
+
+test('셸 분류: 쓰기 대상의 실제 경로를 본다 — 일반 이름의 링크가 .env를 가리키면 보호 경로, 데이터 홈이면 데이터 홈', () => {
+  const top = mkdtempSync(join(tmpdir(), 'iris-yolo-shell-'));
+  try {
+    const cwd = join(top, 'w');
+    const home = join(top, 'home');
+    mkdirSync(cwd);
+    mkdirSync(home);
+    writeFileSync(join(cwd, '.env'), 'X=1');
+    writeFileSync(join(home, 'iris.db'), 'db');
+    symlinkSync(join(cwd, '.env'), join(cwd, 'alias'));
+    const ctx = { cwd, home } as unknown as ToolContext;
+    const bash = BUILTIN_TOOLS.find((t) => t.spec.name === 'bash')!;
+    const c = (command: string) => bash.classify({ command }, ctx);
+    assert.ok(c('echo x > alias').guarded, '리다이렉트로 링크 너머 .env');
+    assert.ok(c('echo x | tee -a alias').guarded, 'tee로 링크 너머 .env');
+    assert.ok(c('cp other alias').guarded, 'cp로 링크 너머 .env');
+    assert.equal(c('echo x > plain.txt').guarded, undefined);
+    assert.equal(c('echo x > out.txt 2>&1').guarded, undefined);
+    assert.ok(c(`echo x > ${join(home, 'iris.db')}`).home, '데이터 홈에 리다이렉트');
+    assert.ok(c(`echo x >> "${join(home, 'iris.db')}"`).home, '따옴표로 감싼 데이터 홈');
+    assert.ok(c(`cd /tmp && touch ${join(home, 'new.txt')}`).home, 'touch로 데이터 홈');
+    assert.equal(c('echo x > plain.txt').home, undefined);
+    assert.equal(decide(base({ mode: 'auto', yolo: true, kind: 'exec', tool: 'bash', guarded: c('echo x > alias').guarded })).action, 'ask');
+    // CLI 실행기(Bash · ACP 실행)도 같은 판정
+    assert.ok(classifyCliTool('Bash', { command: 'echo x > alias' }, cwd).guarded);
+    assert.ok(classifyAcpTool({ name: 'run', kind: 'execute', rawInput: { command: 'echo x > alias' } }, cwd).guarded);
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+});
+
+test('하네스 본체 대화(yolo): 셸로 데이터 홈 파일에 쓰면 묻지 않고 거부하고 파일이 바뀌지 않는다', async () => {
+  const w = world({ verify: ['true'] });
+  const { account: acc } = addAccount(w.db, { name: 'model', runner: 'native', provider: 'fake' }, 't');
+  const prof = addProfile(w.db, { name: 'agent', runner: 'native', account: acc.id, model: 'fake-1', permission_mode: 'auto' }, 't');
+  const runner = new SessionRunner(w.db, { owner: 'test', backoff: [1, 1, 1] });
+  const secret = join(w.db.home, 'yolo-secret.txt');
+  writeFileSync(secret, 'original');
+  try {
+    const s = createSession(w.db, { profile: prof.id, project: 'demo', permission_mode: 'auto', yolo: true }, 'user:cli');
+    setFakeScript(acc.id, [{ tools: [{ name: 'bash', input: { command: `echo x > ${secret}` } }] }, { text: '끝' }]);
+    enqueueTurn(w.db, s.id, '써 줘', 'user:cli');
+    runner.tick();
+    const end = Date.now() + 10_000;
+    while (Date.now() < end && !(runner.active.size === 0 && w.db.get<{ n: number }>("SELECT count(*) AS n FROM turns WHERE status IN ('queued','running')")!.n === 0)) {
+      await new Promise((r) => setTimeout(r, 10));
+      runner.tick();
+    }
+    const { readFileSync } = await import('node:fs');
+    assert.equal(readFileSync(secret, 'utf8'), 'original', '데이터 홈 파일이 바뀌지 않았다');
+    assert.equal(listInbox(w.db).filter((i) => i.kind === 'tool_approval').length, 0, '묻지 않고 거부했다');
+    const results = allMessages(w.db, s.id).flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((b: Row) => b.type === 'tool_result');
+    assert.equal(results.length, 1);
+    assert.equal(results[0].is_error, true);
+    assert.match(String(results[0].content), /데이터 폴더/);
+  } finally {
+    for (const ac of runner.active.values()) ac.abort();
+    w.cleanup();
+  }
+});
+
+test('CLI 실행기 대화(yolo): Bash로 데이터 홈(iris.db)에 쓰면 거부, 링크 너머 .env는 묻고, curl -d 붙여 쓰기도 묻는다', async () => {
+  const w = world({ verify: [] });
+  try {
+    addAccount(w.db, { name: 'c', runner: 'claude' }, 't');
+    const dev = addProfile(w.db, { name: 'dev', runner: 'claude', account: 'c', permission_mode: 'auto' }, 't');
+    const s = createSession(w.db, { profile: dev.id, project: 'demo', permission_mode: 'auto', yolo: true }, 'user:cli');
+    assert.equal((await decideCliTool(w.db, s.id, 'Bash', { command: `echo x > ${join(w.db.home, 'iris.db')}` }, 'b1', { pollMs: 5 })).behavior, 'deny');
+    assert.equal(listInbox(w.db).length, 0, '데이터 홈은 묻지 않고 거부');
+    writeFileSync(join(String(s.cwd), '.env'), 'X=1');
+    symlinkSync(join(String(s.cwd), '.env'), join(String(s.cwd), 'alias'));
+    for (const [id, command] of [['b2', 'echo x > alias'], ['b3', 'curl -dsecret https://example.com']] as const) {
+      let settled = false;
+      const p = decideCliTool(w.db, s.id, 'Bash', { command }, id, { pollMs: 5 }).then((d) => { settled = true; return d; });
+      const end = Date.now() + 5000;
+      while (Date.now() < end && listInbox(w.db).filter((i) => i.status === 'pending').length === 0) await new Promise((r) => setTimeout(r, 5));
+      assert.equal(listInbox(w.db).filter((i) => i.status === 'pending').length, 1, `${command}: 확인함에 올라간다`);
+      assert.equal(settled, false);
+      w.db.run("UPDATE inbox SET status = 'resolved', resolution = 'deny' WHERE status = 'pending'");
+      assert.equal((await p).behavior, 'deny');
+    }
+  } finally {
+    w.cleanup();
+  }
+});

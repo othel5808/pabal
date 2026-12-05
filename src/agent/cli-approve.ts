@@ -17,7 +17,7 @@ import { addInbox } from '../core/tasks.ts';
 import { recordToolCall } from '../core/usage.ts';
 import { appVersion } from '../core/settings.ts';
 import { allowKey, breakerText, breakerTripped, decide, noteDecision } from './permissions.ts';
-import { classifyCommand, commandGuard, shellBlocked, insideHome, guardedPath, resolvePath, type ActionKind } from './tools.ts';
+import { classifyShell, insideHome, guardedPath, resolvePath, type ActionKind } from './tools.ts';
 import { ALL_TOOLS } from './toolset.ts';
 import { effectiveMode, effectiveYolo, planModeOf, requestHandoff } from '../core/handoff.ts';
 import { requestMail } from '../gateway/mailbox.ts';
@@ -38,16 +38,17 @@ const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead', 'TodoW
 const NET_TOOLS = new Set(['WebFetch', 'WebSearch']);
 
 /** Claude Code의 도구 호출을 Iris의 동작 종류로 옮긴다. 모르는 도구는 "실행"으로 본다(조심스러운 쪽). */
-export interface CliToolClass { kind: ActionKind; outside?: string; summary: string; guarded?: string; blocked?: string }
+export interface CliToolClass { kind: ActionKind; outside?: string; summary: string; guarded?: string; blocked?: string; /** 셸 명령의 쓰기 대상이 데이터 홈이면 그 경로(tools.ts classifyShell). */ home?: string }
 
-export function classifyCliTool(tool: string, input: Row, cwd: string): CliToolClass {
+/** home: 하네스 데이터 홈(셸 명령의 쓰기 대상을 데이터 홈과 견준다). 주지 않으면 그 판정만 뺀다. */
+export function classifyCliTool(tool: string, input: Row, cwd: string, home?: string): CliToolClass {
   const path = String(input.file_path ?? input.notebook_path ?? input.path ?? '');
   const where = path ? resolvePath({ cwd }, path) : null;
   const outside = where?.outside ? where.abs : undefined;
   const guarded = where ? guardedPath(cwd, where.abs, where.outside) ?? undefined : undefined;
   // 하네스 자신의 도구(할 일 목록 등)는 파일이나 바깥을 건드리지 않는다.
   if (tool.startsWith('mcp__iris__')) return { kind: 'read', summary: tool.slice('mcp__iris__'.length) };
-  if (tool === 'Bash') return { kind: classifyCommand(String(input.command ?? '')), guarded: commandGuard(String(input.command ?? '')) ?? undefined, blocked: shellBlocked(String(input.command ?? '')) ?? undefined, summary: `$ ${String(input.command ?? '').replace(/\s+/g, ' ').slice(0, 200)}` };
+  if (tool === 'Bash') return { ...classifyShell(String(input.command ?? ''), { cwd, home }), summary: `$ ${String(input.command ?? '').replace(/\s+/g, ' ').slice(0, 200)}` };
   if (WRITE_TOOLS.has(tool)) return { kind: 'write', outside, guarded, summary: `${tool === 'Write' ? '쓰기' : '고치기'} ${path}` };
   if (READ_TOOLS.has(tool)) return { kind: 'read', outside, summary: `${tool} ${path}`.trim() };
   if (NET_TOOLS.has(tool)) return { kind: 'network', summary: `${tool} ${String(input.url ?? input.query ?? '').slice(0, 200)}` };
@@ -62,7 +63,7 @@ export const ACP_IRIS = 'mcp_iris_';
  * ACP는 호출마다 종류(kind: read · edit · delete · move · search · execute · fetch · think · other)와 대상 경로(locations)를 알려 준다.
  * 모르는 종류는 "실행"으로 본다(조심스러운 쪽).
  */
-export function classifyAcpTool(call: Row, cwd: string): CliToolClass & { tool: string; input: Row } {
+export function classifyAcpTool(call: Row, cwd: string, home?: string): CliToolClass & { tool: string; input: Row } {
   const tool = String(call.name ?? call.title ?? '도구');
   const input = (call.rawInput ?? call.args ?? {}) as Row;
   const kind = String(call.kind ?? 'other');
@@ -73,7 +74,7 @@ export function classifyAcpTool(call: Row, cwd: string): CliToolClass & { tool: 
   if (tool.startsWith(ACP_IRIS)) return { tool, input, kind: 'read', summary: tool.slice(ACP_IRIS.length) };
   if (kind === 'execute') {
     const cmd = String(input.CommandLine ?? input.command ?? call.title ?? '');
-    return { tool, input, kind: classifyCommand(cmd), guarded: commandGuard(cmd) ?? undefined, blocked: shellBlocked(cmd) ?? undefined, summary: `$ ${cmd.replace(/\s+/g, ' ').slice(0, 200)}` };
+    return { tool, input, ...classifyShell(cmd, { cwd, home }), summary: `$ ${cmd.replace(/\s+/g, ' ').slice(0, 200)}` };
   }
   if (kind === 'edit' || kind === 'delete' || kind === 'move') return { tool, input, kind: 'write', outside, guarded: where ? guardedPath(cwd, where.abs, where.outside) ?? undefined : undefined, summary: `${kind === 'edit' ? '쓰기' : kind === 'delete' ? '지우기' : '옮기기'} ${path}` };
   if (kind === 'read' || kind === 'search' || kind === 'think') return { tool, input, kind: 'read', outside, summary: `${tool} ${path}`.trim() };
@@ -91,7 +92,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  */
 export async function decideCliTool(db: Db, sessionId: string, tool: string, input: Row, toolUseId: string | null, opts: { pollMs?: number; aborted?: () => boolean; classified?: CliToolClass } = {}): Promise<CliDecision> {
   const s = getSession(db, sessionId);
-  const cls = opts.classified ?? classifyCliTool(tool, input, s.cwd);
+  const cls = opts.classified ?? classifyCliTool(tool, input, s.cwd, db.home);
   // 이 대화에 붙인 이미지는 데이터 홈 안에 있지만 읽게 둔다(사용자가 보라고 준 파일이다).
   if (cls.kind === 'read' && cls.outside && insideUploads(db.home, sessionId, cls.outside)) cls.outside = undefined;
   const exact = `${tool}:${JSON.stringify(input)}`;
@@ -99,7 +100,7 @@ export async function decideCliTool(db: Db, sessionId: string, tool: string, inp
   // 큰 입력은 되돌려 보내지 않는다(되돌려 보낸 값이 한도를 넘으면 CLI가 결과를 버린다).
   const allow = (): CliDecision => (JSON.stringify(input).length < 20_000 ? { behavior: 'allow', updatedInput: input } : { behavior: 'allow' });
   const record = (outcome: 'ok' | 'denied') => recordToolCall(db, { session_id: sessionId, project_id: s.project_id, profile_id: s.profile_id, tool: `cli:${tool}`, kind: cls.kind, outcome, duration_ms: now() - started });
-  const d = decide({ mode: effectiveMode(db, s), yolo: effectiveYolo(db, s), unattended: Boolean(s.unattended), tool, kind: cls.kind, outside: cls.outside, touchesHome: Boolean(cls.outside && insideHome({ home: db.home, cwd: s.cwd }, cls.outside)), allow: s.state.allow ?? [], exact, guarded: cls.guarded, blocked: cls.blocked });
+  const d = decide({ mode: effectiveMode(db, s), yolo: effectiveYolo(db, s), unattended: Boolean(s.unattended), tool, kind: cls.kind, outside: cls.outside, touchesHome: Boolean(cls.home || (cls.outside && insideHome({ home: db.home, cwd: s.cwd }, cls.outside))), allow: s.state.allow ?? [], exact, guarded: cls.guarded, blocked: cls.blocked });
   if (d.action === 'allow') {
     record('ok');
     noteDecision(db, sessionId, false);

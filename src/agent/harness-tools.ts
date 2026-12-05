@@ -1,7 +1,7 @@
 // 하네스 기능을 모델이 쓰는 통로: 진행 단계 목록(todo) · 사용자의 할 일(user_todo) · 사용자의 일정(calendar · calendar_write) · 사용자의 메일 읽기(email) · 메일 초안 · 보내기 요청(email_draft · email_send) · 과거 대화 검색 · 백그라운드 실행 · 상호 검토 · 큐에 올리기 · 스킬.
 // 도구는 얇다. 실제 동작은 루프가 넣어 주는 hooks(세션·DB를 아는 쪽)에 있다.
 import type { Row } from '../core/db.ts';
-import { capResult, classifyCommand, commandGuard, shellBlocked, type Tool } from './tools.ts';
+import { capResult, classifyShell, type Tool } from './tools.ts';
 import { DRAFT_RESULT_MAX } from '../connect/agent-mail.ts';
 import { REPORT_FORMAT } from '../core/report-format.ts';
 
@@ -230,11 +230,11 @@ const processTool: Tool = {
       '오래 도는 명령(개발 서버, 감시 빌드, 긴 테스트)을 백그라운드로 돌린다. action: start(command 필요 — 바로 돌아오고 id를 준다) | status(id의 최근 출력과 상태, id를 비우면 목록) | stop(id). 금방 끝나는 명령은 bash를 쓴다.',
     input_schema: { type: 'object', properties: { action: { type: 'string', enum: ['start', 'status', 'stop'] }, command: { type: 'string' }, id: { type: 'string' }, lines: { type: 'integer', description: 'status에서 볼 출력 줄 수(기본 40)' } }, required: ['action'] },
   },
-  classify(input) {
+  classify(input, ctx) {
     const a = str(input.action);
     if (a === 'start') {
-      const k = classifyCommand(str(input.command));
-      return { kind: k === 'read' ? 'exec' : k, guarded: commandGuard(str(input.command)) ?? undefined, blocked: shellBlocked(str(input.command)) ?? undefined, summary: `백그라운드 실행 $ ${str(input.command).replace(/\s+/g, ' ').slice(0, 160)}` };
+      const c = classifyShell(str(input.command), ctx);
+      return { ...c, kind: c.kind === 'read' ? 'exec' : c.kind, summary: `백그라운드 실행 $ ${str(input.command).replace(/\s+/g, ' ').slice(0, 160)}` };
     }
     if (a === 'stop') return { kind: 'exec', summary: `백그라운드 중지 ${str(input.id)}` };
     return { kind: 'read', summary: `백그라운드 상태 ${str(input.id) || '(목록)'}` };
