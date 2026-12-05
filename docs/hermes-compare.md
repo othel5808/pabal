@@ -238,11 +238,11 @@ Hermes는 게이트웨이가 세션을 소유하고 CLI · TUI · 메신저가 �
 | Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
 |---|---|---|---|---|
 | 대화형 CLI — 게이트웨이 클라이언트 (classic CLI) | 터미널 대화 화면. 에이전트는 게이트웨이에서 돌고 CLI는 WebSocket으로 붙어, 터미널을 닫아도 받은 일은 계속된다. 이 모드의 슬래시 명령은 열 개뿐 | `iris chat [--project <p>] [--profile <p>] [--mode plan\|ask\|edit\|auto]`, `iris chat --resume <세션 id>` | 일부 | Hermes 쪽 미확인(classic CLI에서 되는 슬래시 명령 · 옵션이 문서끼리 어긋남). `iris chat`은 서버에 붙지 않고 요청을 자기 프로세스에서 돌린다. 터미널을 닫은 뒤에도 그 요청이 이어지는지는 확인하지 못했다(재시작으로 끊긴 요청은 `runner.recover`가 다시 큐에 넣는다) |
-| 단발 질의 (single query) | 대화 없이 한 번 묻고 끝낸다. 파일 · stdin 입력, `oneshot` 출처로 저장하고 고르기 화면에서 숨김 | `iris chat [...] "한 번만 보낼 메시지"` | 일부 | 파일 · stdin에서 질의를 읽는 옵션이 없다. 단발 대화를 따로 표시해 숨기는 것도 없다 |
+| 단발 질의 (single query) | 대화 없이 한 번 묻고 끝낸다. 파일 · stdin 입력, `oneshot` 출처로 저장하고 고르기 화면에서 숨김 | `iris chat [...] "한 번만 보낼 메시지"`, 메시지 없이 표준 입력을 넘기면 그 글을 한 번 보냄(`src/cli/chat.ts`의 `chatCmd`) | 일부 | stdin 입력은 된다(메시지 인자가 없고 입력이 터미널이 아닐 때). 파일 내용을 질의로 읽는 옵션은 없다(`--file`은 파일을 첨부로 붙인다). 단발 대화를 따로 표시해 숨기는 것도 없다 |
 | 작업 중 입력 처리 · 대기열 (busy input mode, /queue) | 일하는 중에 보낸 입력을 interrupt · queue · steer 가운데 고른 방식으로 처리. 대기열 목록 · 고치기 · 옮기기, 모든 화면이 함께 봄 | 도는 중에 보낸 메시지(웹 입력칸 · `iris chat`) — "진행 중 피드백", 웹 입력칸의 멈춤 단추, `iris chat`의 Ctrl+C | 일부 | Hermes 쪽 미확인(`/steer`는 일부 문서에서 언급뿐). 방식을 고를 수 없다: 사용자의 말은 지금 실행에 합쳐지고(`src/core/sessions.ts`의 `takeSteer`), 출처가 있는 요청과 Codex · agy 실행기 대화만 다음 차례로 돈다. 대기열을 보거나 고치는 것이 없다 |
 | 백그라운드 세션 · 곁가지 질문 (/bg, /btw) | `/bg`: 분리된 세션에서 돌리고 결과를 패널로. `/btw`: 대화를 끊지 않고 곁가지 질문 | `iris task add --project <프로젝트> "<제목>" ...`, Discord `!task 제목`, 대화 도구 `propose_task` | 일부 | `/bg`에 가까운 것은 큐 작업이고 결과는 작업 화면 · 확인함으로 온다. `/btw`에 맞는 것은 없다 |
 | 셸 모드 (`!` Shell Mode) | `!`로 시작한 줄을 모델 없이 셸에서 바로 실행 | — | 없음 | `iris chat`의 `/` 명령에 셸 실행이 없다. Discord의 `!`는 Iris 명령(`!new` 등)이다 |
-| 빠른 명령 (quick_commands) | 셸 실행이나 별칭이 되는 사용자 정의 명령 | — | 없음 | |
+| 빠른 명령 (quick_commands) | 셸 실행이나 별칭이 되는 사용자 정의 명령 | — | 없음 | 사용자가 명령 · 별칭을 정하는 설정이 없다. `iris chat`의 `/` 명령은 정해진 것뿐이다(`src/core/chat-commands.ts`의 `COMMAND_HELP`) |
 | 스킬 미리 싣기 (`-s`, `skills.auto_load`) | 고른 스킬을 첫 턴 전에 프롬프트에 싣는다. `--ignore-rules`로 규칙 · 기억 주입을 건너뜀 | `src/agent/system.ts`의 `buildSystem`(스킬 목록), `turnHints`(요청에 맞아 보이는 스킬 알림) | 일부 | 사람이 고른 스킬을 미리 싣는 옵션이 없다. 스킬은 이름 · 한 줄 설명만 늘 싣고, 요청 글에 맞으면(`matchSkills`) 그 턴에 불러 보라고 알린다. 규칙 · 교훈 주입을 끄는 옵션이 없다 |
 | 격리 worktree 실행 · 정리 | 저장소의 `.worktrees/` 아래 일회용 worktree에서 실행. 깨끗하면 지우고 아니면 남김, 6시간마다 자동 정리 · 복원 | 큐 작업의 작업 폴더(`src/engine/git.ts`) | 일부 | Hermes 쪽 미확인(`-w`가 classic CLI에서 거부된다는 문서와 어긋남, `worktree:` 설정 동작 미확인). 대화에는 worktree 실행이 없다. 큐 작업은 엔진이 작업마다 worktree를 만들고 치우며, 사람이 부르는 정리 · 복원 명령은 없다 |
 | 지속 목표 (/goal) | 판정 모델이 턴마다 끝났는지 보고 안 끝났으면 자동으로 이어 간다(기본 20턴) | — | 없음 | Hermes 쪽 미확인(일부 문서에서 이름만). Iris 대화는 호출 상한(`--max-turns N`)에 닿으면 정리하고 멈추며 "이어서"로 계속한다 |
@@ -265,7 +265,7 @@ Hermes는 게이트웨이가 세션을 소유하고 CLI · TUI · 메신저가 �
 | 메신저로 대화 넘기기 (/handoff) | CLI의 진행 중 대화를 메신저 홈 채널로 옮김(같은 세션) | — | 없음 | 대화 도구 `handoff`는 다른 대화에 일을 넘기는 것이지 플랫폼 이동이 아니다 |
 | 세션 내보내기 | 한 세션 또는 여러 세션을 jsonl · md · html · trace로. 사용자 프롬프트만 뽑기, 비밀 가리기 | `iris session export <id> [--format md\|html] [--from <메시지 번호>] [--to <메시지 번호>] [--out <파일>]`, 웹 "대화 내보내기" 단추 | 일부 | Hermes 쪽 미확인(`/save`는 일부 문서에서 언급뿐). 한 대화씩 md · html만 된다. 여러 대화 · jsonl · 사용자 글만 · 비밀 가림 · 올리기가 없고 범위 고르기가 있다 |
 | 세션 삭제 · 정리 · 보관 · 고정 | 삭제, 조건별 일괄 정리, 보관(숨김), 고정, 자동 정리 | `iris session rm <id>`, 웹 대화 메뉴 "삭제" | 일부 | 하나씩 지우기만 된다. 일괄 정리 · 보관 · 고정 · 자동 정리가 없다 |
-| 다른 CLI의 대화 가져오기 (Claude Code · Codex CLI) | Claude Code · Codex CLI의 대화 기록을 새 세션으로 복사 | — | 없음 | |
+| 다른 CLI의 대화 가져오기 (Claude Code · Codex CLI) | Claude Code · Codex CLI의 대화 기록을 새 세션으로 복사 | — | 없음 | 다른 CLI의 대화 기록을 읽어 들이는 명령이 없다(`iris session`은 list · show · stop · rm · export) |
 | 지난 대화 검색 도구 (session_search) | 에이전트가 지난 세션을 FTS5로 찾고 앞뒤 메시지를 훑음(검색 · 스크롤 · 세션 읽기 · 최근 목록) | 대화 도구 `recall` | 일부 | 낱말이 모두 든 메시지를 최근 것부터 찾는다(`src/agent/recall.ts`의 `searchHistory`, 색인 없는 LIKE 검색). 범위는 이 프로젝트 또는 전체. 앞뒤 넘겨 보기 · 세션 통째 읽기가 없다 |
 | 진행 중 세션의 프롬프트 새로 고침 | 첫 턴에 만든 시스템 프롬프트를 다음 턴에 다시 만들게 하는 명령 | — | 없음 | Iris도 시스템 글을 대화 시작 때 한 번 만들어 고정한다(`src/agent/loop.ts`의 `runTurn`). 다시 만드는 명령은 없고, 요청에 맞는 교훈 · 스킬은 턴마다 `turnHints`로 덧붙인다 |
 | 잃은 턴 처리 · 저장소 복구 명령 | 게이트웨이가 턴 도중 멈추면 결과 불명으로 남겨 버릴 때까지 막음. 라우팅 · 저장 프롬프트 · 프로필 상태 복구, 저널 전환 | `src/agent/runner.ts`의 `recover` | 일부 | Hermes 쪽 미확인(`sessions repair` · `recover`는 언급뿐). Iris는 재시작 때 끊긴 요청을 다시 큐에 넣어 저장된 지점부터 이어 간다. 버리기 · 저장소 복구 명령이 없다 |
@@ -319,7 +319,7 @@ Iris의 대화 도구 승인은 `src/agent/permissions.ts`의 `decide`가 정한
 |---|---|---|---|---|
 | 자격 증명 볼트 (Passwords & Logins) | 로그인 페이지에서 아이디 · 비밀번호를 받아 암호화 저장하고 직접 채움(모델은 못 봄), TOTP | — | 없음 | Hermes 쪽 미확인(금고 키 보관 · 보장 범위). Iris의 키체인 보관은 연결 계정의 비밀값뿐이고(`iris connect secret <이름>`) 에이전트가 쓰지 않는다 |
 | 1Password · Bitwarden · 실제 브라우저 로그인 연동 | `op` · `bw` CLI와 브라우저에 저장된 비밀번호도 채움 출처로 | — | 없음 | Hermes 쪽 미확인("내 프로필로 브라우징"이 들어온 판) |
-| 카드 · 주소 채움 | 카드 · 주소를 저장해 결제 사이트에서만 채움(매번 승인) | — | 없음 | |
+| 카드 · 주소 채움 | 카드 · 주소를 저장해 결제 사이트에서만 채움(매번 승인) | — | 없음 | 카드 · 주소를 저장하거나 채우는 기능이 없다. 키체인 보관은 연결 계정의 비밀값뿐이다 |
 | 자격 증명 풀 (Credential Pools) | 같은 공급자에 키 · OAuth 토큰 여럿, 429 · 402 · 401 때 다음 키로 자동 전환, 환경 변수 자동 수집 | `iris profile add ... [--fallback <계정>]...`, `src/core/routing.ts`의 `pickAccount` | 일부 | Hermes 쪽 미확인(풀의 세부 동작). 기본 계정이 한도 · 인증으로 막히면 프로필에 적은 대체 계정으로만 옮긴다. 공급자별 풀 · 키 자동 수집이 없다 |
 | 풀 회전 전략 · 우선순위 | `fill_first` · `round_robin` · `least_used` · `random`, 우선순위 바꾸기 | `iris profile set <프로필> [--fallback <계정>]...` | 일부 | 순서는 기본 계정 다음 `--fallback`을 적은 차례 하나뿐이다. 전략 고르기가 없다 |
 
@@ -342,9 +342,9 @@ Iris의 기억은 "교훈"(DB `lessons`, 범위 전역 · 프로필 · 프로젝
 | 백그라운드 자기개선 검토 | 턴 뒤 대화를 다시 읽어 기억 · 스킬을 저장 · 수정. 모델 · 토큰 상한 · 알림 수준 설정, 수동 `/refine` | `src/agent/loop.ts`의 `reflectSession`, `iris settings --learning auto\|propose\|off` | 일부 | 대화 요청이 끝난 뒤 회고가 교훈을 더하고 실렸던 교훈을 판정한다. 큐 작업은 리뷰 지적에서 배운다(`learnFromReview`). 스킬은 고치지 않고, 모델 · 상한 설정과 지금 돌리는 명령이 없다 |
 | 외부 기억 제공자(Memory Providers) | 내장 기억과 나란히 외부 제공자 하나(Honcho · Mem0 등)를 켬 | — | 없음 | 외부 기억 제공자를 잇는 길이 없다 |
 | Honcho 기억 | 대화를 추론해 사용자 모델을 쌓는 제공자, 도구 5개 | — | 없음 | 윗줄과 같다 |
-| 마이크로 압축(micro-compaction) | 턴마다 가장 오래된 교환 하나를 누적 요약에 접어 넣음(기본 꺼짐) | `src/agent/loop.ts`의 `compact`, `/compact` (`iris chat`만) | 없음 | Iris는 native 실행기 대화가 창의 75%를 넘으면 한 번에 줄인다. 턴마다 조금씩 접는 방식은 없다 |
+| 마이크로 압축(micro-compaction) | 턴마다 가장 오래된 교환 하나를 누적 요약에 접어 넣음(기본 꺼짐) | `src/agent/loop.ts`의 `compact`, `/compact` (`iris chat`만) | 일부 | Iris는 native 실행기 대화가 창의 75%를 넘으면 한 번에 줄인다. 턴마다 조금씩 접는 방식은 없다 |
 
-목록 8줄 · 표 8줄 · 있음 0 / 일부 5 / 없음 3 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 1
+목록 8줄 · 표 8줄 · 있음 0 / 일부 6 / 없음 2 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 1
 
 ### 3.4 스킬
 
@@ -359,12 +359,12 @@ Iris 스킬은 Hermes 스킬과 같은 SKILL.md 형식이다. 데이터 홈의 `
 | SKILL.md 선언 항목 | `platforms`, 도구 유무에 따른 조건부 노출, 필요한 환경 변수, 설정, 미디어 전달 표식 | `src/agent/skills.ts`의 `readOne` · `listSkills` | 일부 | `name` · `description` · `tags` · `platforms` · `triggers` · `metadata.hermes.tags`만 읽고, 이 컴퓨터에서 못 쓰는 `platforms`는 목록에서 뺀다. 조건부 노출 · 환경 변수 · 설정 · 전달 표식이 없다 |
 | 외부 스킬 디렉터리 · 생성 위치 바꾸기 | 다른 폴더의 스킬을 함께 스캔, 새 스킬을 쓰는 곳 바꾸기 | — | 없음 | 스킬 폴더는 두 곳으로 정해져 있다(`listSkills`) |
 | 프로젝트 로컬 스킬 | 저장소의 `.hermes/skills/` 등을 그 저장소 세션에만, 신뢰한 저장소만 · 매번 보안 스캔 | 프로젝트의 `.iris/skills/`(`listSkills`) | 일부 | 프로젝트 스킬이 같은 이름의 전역 스킬보다 앞선다. 신뢰 결정 · 읽을 때 검사가 없다 |
-| 스킬 묶음(Skill Bundles) | 스킬 여러 개를 슬래시 명령 하나로 묶는 YAML | — | 없음 | |
+| 스킬 묶음(Skill Bundles) | 스킬 여러 개를 슬래시 명령 하나로 묶는 YAML | — | 없음 | 스킬을 묶는 형식이 없다. 스킬은 하나씩 `load_skill`로 부르고, 스킬을 슬래시로 부르는 길도 없다 |
 | 에이전트가 스킬 관리(`skill_manage`)와 쓰기 승인 | 에이전트가 스킬을 만들고 고치고 지움(파일 단위 포함), 린터, 승인을 켜면 대기 | 대화 도구 `save_skill`, `src/agent/skills.ts`의 `writePendingSkill` · `approvePendingSkill` | 일부 | 만들기 · 같은 이름 고쳐 쓰기만 된다. 늘 승인 대기를 거친다(끄는 설정 없음). 지우기 · 딸린 파일 쓰기 · 린터가 없다 |
 | Skills Hub(설치 · 검색 · 갱신 · tap) | 온라인 출처에서 찾아 설치, 설치마다 보안 스캔과 신뢰 등급, 직접 고친 스킬은 갱신에서 건너뜀, tap 추가, 게시 | `iris skill search <낱말…> [--source official\|github\|skills-sh\|clawhub]`, `iris skill inspect <식별자>`, `iris skill install <식별자> [--force]`, `iris skill update [<이름>] [--apply] \| rm <이름>`, `iris skill list \| show <이름> \| audit`, 웹 "스킬" 화면 | 일부 | 설치마다 검사하고 신뢰 등급(builtin · trusted · community · local)으로 정하며 dangerous는 `--force`로도 설치하지 않는다(`src/skills/guard.ts`의 `installAllowed`). 출처는 넷과 URL · `hermes/<이름>`. tap · 게시 · 스냅숏 내보내기가 없고, 직접 고친 스킬을 건너뛰는지는 확인하지 못했다 |
 | 번들 스킬 동기화 · 초기화 · 빈 프로필 | 번들 스킬을 설치 · 업데이트 때 복사, 원본으로 되돌리기, 번들 없이 시작 | — | 없음 | Hermes 쪽 미확인(카탈로그 개수는 표 행 수로 센 근사치). 저장소에 함께 싣는 스킬이 없다(스킬은 `iris skill install`로만 들어온다) |
-| Curator(스킬 자동 정리) | 에이전트가 만든 스킬을 사용 기록으로 stale · archived로 옮김, 통합, 보고서 | — | 없음 | |
-| 스킬 보호 · 되돌리기(pin · lock · 백업 · 원장) | 보관 · 변경 막기, 스냅숏 · 롤백, 변경 원장 | — | 없음 | |
+| Curator(스킬 자동 정리) | 에이전트가 만든 스킬을 사용 기록으로 stale · archived로 옮김, 통합, 보고서 | — | 없음 | 스킬을 자동으로 옮기거나 합치는 기능이 없다. 지우기는 사람이 `iris skill update [<이름>] [--apply] \| rm <이름>`의 `rm`으로 한다 |
+| 스킬 보호 · 되돌리기(pin · lock · 백업 · 원장) | 보관 · 변경 막기, 스냅숏 · 롤백, 변경 원장 | — | 없음 | 스킬 고정 · 잠금 · 스냅숏 · 변경 기록이 없다. 바꾸는 길은 `save_skill`의 승인 대기와 `iris skill update`뿐이다 |
 
 목록 11줄 · 표 11줄 · 있음 0 / 일부 6 / 없음 5 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 1
 
@@ -387,14 +387,14 @@ Iris 대화의 도구 목록은 묶음으로 켜고 끄지 않는다. 기본 도
 | `skills` 묶음 | `skills_list`, `skill_view`, `skill_manage` | 시스템 글의 스킬 목록, 도구 `load_skill`, `save_skill` | 일부 | 목록은 도구가 아니라 시스템 글에 있다. 지우기가 없다(3.4) |
 | `todo` 묶음 | `todo_list`(세션 안 작업 목록, 중첩) | 도구 `todo` | 일부 | 상태(pending · doing · done · blocked)가 있는 평평한 목록이다. 중첩이 없다 |
 | `clarify` 묶음 | `clarify`(질문 1–5개를 한 번에) | 도구 `ask_user` | 일부 | 한 번에 질문 하나(선택지 2~4개)이고 "확인함"에 온다 |
-| `code_execution` 묶음 | `execute_code`(도구를 부르는 Python 스크립트) | — | 없음 | |
+| `code_execution` 묶음 | `execute_code`(도구를 부르는 Python 스크립트) | — | 없음 | 아래 "코드 실행" 줄과 같다: Iris 도구를 부르는 스크립트 실행 도구가 없다 |
 | `delegation` 묶음 | `delegate_task`(격리된 하위 에이전트, 목록 · 조종 · 정지) | 도구 `delegate` | 일부 | 목록 · 조종 · 정지가 없다(3.6) |
 | `cronjob` 묶음 | `cronjob_manage`(create · list · update · pause · resume · run · remove) | 도구 `propose_schedule` | 일부 | 일정을 제안만 하고 확인함에서 승인해야 생긴다. 목록 · 고치기 · 멈추기가 없다 |
 | `kanban` 묶음 | `kanban_*` 도구 14개(보기 · 완료 · 차단 · 검토 요청 · 만들기 · 연결 · 첨부 등) | 도구 `propose_task` | 일부 | 큐 작업을 제안만 한다(확인함에서 승인). 큐 작업의 작업자는 보드를 도구로 다루지 않는다(3.8) |
 | `computer_use` 묶음 | 화면 캡처 · 클릭 · 드래그 · 입력(사용자의 커서를 뺏지 않음) | — | 없음 | Hermes 쪽 미확인(computer-use 문서 일부만 읽음) |
 | `connections` 묶음 | `manage_connections`(호스팅 커넥터 계정 · 카탈로그 MCP 연결, 계정 추가 · 이름 바꾸기) | — | 없음 | Hermes 쪽 미확인(커넥터 계정 여러 개가 들어온 판). 연결 계정을 바꾸는 `iris connect`는 에이전트에게 막혀 있다(`src/agent/tools.ts`의 `connectChange`) |
 | `desktop_ui` · `project` · `catalog` 묶음 | 데스크톱 앱 전용 도구(터미널 읽기 · 미리 보기 · 프로젝트 전환 · 카탈로그 설치 등) | — | 없음 | Iris에는 데스크톱 앱이 없다 |
-| `x_search` 묶음 | xAI의 X 검색(읽기 전용) | — | 없음 | |
+| `x_search` 묶음 | xAI의 X 검색(읽기 전용) | — | 없음 | X 검색 도구가 없다. 검색 도구는 `web_search` 하나다 |
 | `discord` · `discord_admin` 묶음 | 멤버 검색 · 메시지 읽기/보내기 · 채널 · 역할 · 추방 등 | — | 없음 | Iris의 Discord 연결은 채널의 대화를 잇는 것이고(`src/gateway/discord.ts`) 에이전트에게 Discord 도구를 주지 않는다 |
 | 합성 묶음 | `coding` · `debugging` · `safe`(쓰기 · 터미널 · 코드 실행 없음) | `/mode plan` | 일부 | 묶음 고르기가 없다. 승인 방식 "계획(읽기만)"이 쓰기 · 실행을 막아 `safe`와 비슷하다 |
 | 플랫폼 묶음 | 플랫폼마다 정해진 묶음(ACP · API 서버 · 웹훅은 일부 도구 제외 등) | `src/agent/loop.ts`의 `runTurn`(실행 종류별로 도구 빼기) | 일부 | 플랫폼이 아니라 실행 종류(사용자 대화 · 큐 작업 · 하위 에이전트 · 리뷰)로 뺀다. 사람이 조정하는 설정이 없다 |
@@ -425,7 +425,7 @@ Iris의 위임은 대화 도구 `delegate`(`src/agent/loop.ts`의 `delegate`)다
 |---|---|---|---|---|
 | 하위 에이전트 위임(`delegate_task`) | 자식 에이전트를 띄워 최종 요약만 돌려받음. 단일 또는 `tasks` 배열 병렬(동시 상한 설정), 일부 도구 금지 | 대화 도구 `delegate`(title · task · profile) | 일부 | 한 메시지에서 여러 번 부르면 동시에 돈다. 배열 인자 · 동시 상한 설정이 없다 |
 | 백그라운드 실행과 결과 전달 | 핸들을 바로 돌려주고 결과를 나중 메시지로, 재시작 뒤에도 전달 | 대화 도구 `handoff`, `propose_task` | 일부 | `delegate`는 끝날 때까지 기다린다. 기다리지 않는 것은 이미 있는 대화에 넘기는 `handoff`(보고가 나중에 이 대화로 온다)와 큐 작업 제안이다 |
-| 구조화 출력 · 이미지 전달 | `output_schema`로 자식의 답 검증, 이미지 최대 8개 넘김 | — | 없음 | |
+| 구조화 출력 · 이미지 전달 | `output_schema`로 자식의 답 검증, 이미지 최대 8개 넘김 | — | 없음 | `delegate`는 title · task · profile만 받고(`src/agent/tools.ts`) 자식의 답은 글로 돌아온다. 스키마 검증 · 이미지 넘기기가 없다 |
 | 하위 에이전트 모델 지정 | 모든 자식을 다른 모델 · 공급자로(전역 고정) | `delegate`의 `profile` | 일부 | 다른 native 프로필에게 맡기면 그 프로필의 모델로 돈다(호출마다 고른다). 모든 자식에 쓰는 전역 설정은 없다 |
 | 위임 전략(`delegation.backend`) | 작업별 경로를 고르는 플러그인 전략(`model_map` · `profile_routes`) | — | 없음 | Iris에는 플러그인 체계가 없다. 프로필로 맡기기는 윗줄의 `profile`이다 |
 | 작업물 검토(`/review`) | 최근 메시지를 근거로 독립 하위 에이전트가 검토하고 같은 세션에 돌려줌 | 대화 도구 `request_review` | 일부 | Hermes 쪽 미확인(들어온 판이 근사치). 다른 프로필의 검토자가 변경과 focus만 읽기 전용으로 본다(`peerReview`, 요청 한 번에 2번 — `REVIEW_BUDGET`). 사용자가 치는 명령이 아니다 |
@@ -433,7 +433,7 @@ Iris의 위임은 대화 도구 `delegate`(`src/agent/loop.ts`의 `delegate`)다
 | 반복 한도 · 타임아웃 · 정체 감지 | 자식당 반복 한도, 무활동 타임아웃, 멈춘 자식 중단 · 알림 | 프로필 `--max-turns N` | 일부 | 자식도 같은 루프(`runTurn`)로 돌아 그 프로필의 호출 상한을 따른다. 타임아웃 · 정체 감지가 없다 |
 | 실행 중 관찰 · 조정 · 이어가기 | 자식 트리 · 실시간 로그, 부모가 list · steer · stop · continue, 멈춘 자식 재개 | 하위 대화(`kind: 'sub'`), 이벤트 `session.sub_done` | 일부 | 하위 대화와 끝남 이벤트가 남는다. 부모가 조종 · 멈추기 · 이어 가기를 하는 길이 없다 |
 | 하위 에이전트 worktree 격리 | 자식마다 자기 브랜치의 worktree | — | 없음 | 자식은 부모의 작업 폴더(`cwd`)를 함께 쓴다 |
-| Mixture of Agents(MoA) | 참조 모델들의 조언을 aggregator가 받아 응답 | — | 없음 | |
+| Mixture of Agents(MoA) | 참조 모델들의 조언을 aggregator가 받아 응답 | — | 없음 | 여러 모델의 답을 모아 합치는 기능이 없다. 다른 프로필의 의견은 `request_review`(검토)로만 받는다 |
 
 목록 11줄 · 표 11줄 · 있음 0 / 일부 7 / 없음 4 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 1
 
@@ -449,14 +449,14 @@ Iris의 예약은 일정(`iris schedule`, 웹 "예약 실행" 화면, `src/core/
 | 일정 형식 · 반복 횟수 | 상대 지연 · 간격 · 자연어 요일 · cron 식 · ISO 시각, `repeat` | `--cron "<분 시 일 월 요일>\|@every 30m"`(`parseCron`) | 일부 | cron 다섯 칸과 `@every`만 된다. 한 번짜리 · 자연어 · ISO · 반복 횟수가 없다 |
 | 작업 생명주기 | 목록 · 멈춤 · 재개 · 수동 실행 · 실행 중 멈추기 · 삭제 · 수정, 전체 긴급 정지 | `iris schedule list`, `iris schedule on\|off\|rm <일정>` | 일부 | 지금 돌리기 · 고치기 · 멈춘 채 만들기 · 전체 정지가 없다. 만든 작업은 `iris task cancel <id>`로 멈춘다 |
 | 전달 대상 | 최종 응답을 원래 채팅 · 플랫폼 홈 채널 · 특정 채팅 등으로 자동 전달 | 작업 화면 · "확인함", `iris settings --os-notify off\|inbox\|all`, `iris discord setup ... [--notify-channel <채널 ID>]`, 프로젝트 `--webhook <URL>` | 일부 | 결과는 큐 작업의 결과로 남고 알림은 정해 둔 곳으로 간다. 일정마다 전달 대상을 고르는 것이 없다 |
-| 전달물에 답해 이어가기 · 응답 표식 | 전달된 결과에 답장해 이어 감, `[SILENT]` · `[CRON_FAILURE]` 표식, 머리말 감싸기 끄기 | — | 없음 | |
+| 전달물에 답해 이어가기 · 응답 표식 | 전달된 결과에 답장해 이어 감, `[SILENT]` · `[CRON_FAILURE]` 표식, 머리말 감싸기 끄기 | — | 없음 | 일정의 결과는 큐 작업 결과로 남고 알림에 답장해 이어 가는 길이 없다(다시 돌리기는 `iris task retry <id> [--note <지시>]`). 응답 표식 · 머리말 설정이 없다 |
 | 작업별 설정(스킬 · 작업 폴더 · 시간대 · 모델 · 도구) | 스킬 부착, 작업 폴더, 시간대, 모델 고정, 추론 강도, 도구 제한, 동시 실행 상한 | `iris schedule add ... --project <p> [--profile p]` | 일부 | 일정마다 프로젝트(작업 폴더)와 프로필(실행기 · 모델)만 정한다. 시간대는 이 컴퓨터의 것이고 스킬 · 도구 제한이 없다 |
 | 스크립트 전용 작업 · 실행 전 게이트 | LLM 없이 스크립트만 돌려 출력 전달, 사전 스크립트가 에이전트 실행을 건너뛰게 함 | — | 확인하지 못함 | 일정에는 스크립트 칸이 없다. 셸 실행기(`iris account add ... --runner shell --command <셸 명령>`) 프로필을 일정에 맡겨 모델 없이 돌리는 길이 되는지는 확인하지 못했다. 실행 전 게이트는 없다 |
 | 작업 잇기(`context_from` · `continuity`) | 다른 작업 · 자기 직전 출력을 프롬프트 앞에 붙임 | — | 없음 | 큐 작업의 시스템 글에 최근 작업 일지가 실리지만(`recentJournal`) 일정이 출력을 고르는 기능은 아니다 |
 | 실행 이력 | 실행 시도를 claimed → completed · failed · unknown으로 기록, 재시작에 살아남게 함 | `iris task list [--project <p>] [--status <s>] [--all]`, `iris task logs <id> [--run <run id>]` | 일부 | Hermes 쪽 미확인(`cron runs` 설명 없음). 일정이 만든 작업에는 일정 id가 붙고(`schedule_id`) 작업마다 실행 기록이 남는다. 일정별 이력 명령이 없다 |
 | 실패 처리 · 점검 | 실행 전 설정 검사, 닿지 못한 실패 자동 재실행, 같은 오류를 사건으로 묶어 한 번만 알림, 사용량 창이 닫히면 보류, 점검 명령 | 이벤트 `schedule.failed`, 프로젝트 `--max-attempts N`, `iris settings --limit-wait-min N` | 일부 | Hermes 쪽 미확인(`cron incidents` 설명 없음). 작업을 못 만들면 이벤트로 남고, 작업 실패는 큐 작업처럼 시도 상한 · 확인함으로 간다. 계정이 한도면 기다린다(`waiting`). 사건 묶기 · 점검 명령이 없다 |
 | 놓친 실행 처리 | 꺼져 놓친 반복 작업을 한 번만 따라잡음, 창 조정 · 끄기, `missed ×N` 기록 | `src/core/schedules.ts`의 `fireDueSchedules` | 일부 | 꺼져 있던 동안 밀린 회차는 한 번만 돈다. 창 조정 · 끄기 · 놓친 횟수 기록이 없다 |
-| 자동화 블루프린트(Automation Blueprints) | 미리 만든 자동화의 칸만 채워 cron 작업으로 등록 | — | 없음 | |
+| 자동화 블루프린트(Automation Blueprints) | 미리 만든 자동화의 칸만 채워 cron 작업으로 등록 | — | 없음 | 미리 만든 일정 틀이 없다. 일정은 `iris schedule add`에 칸을 다 적어 만든다 |
 
 목록 12줄 · 표 12줄 · 있음 0 / 일부 8 / 없음 3 / 해당 없음 0 / 확인하지 못함 1 · 그 가운데 Hermes 쪽 미확인 2
 
