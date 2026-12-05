@@ -102,12 +102,16 @@ export function resolvePath(ctx: { cwd: string }, p: string): { abs: string; out
 }
 
 /** 하네스 자신의 데이터 홈은 에이전트가 건드릴 수 없다(공유 DB 직접 쓰기 방지). 세션 작업 폴더로 준 곳은 예외. */
+/** 경로와 심볼릭 링크를 푼 실제 경로를 둘 다 본다: 작업 폴더 안의 링크가 데이터 홈을 가리켜도 막는다. */
 export function insideHome(ctx: { home: string; cwd: string }, abs: string): boolean {
-  const rel = relative(resolve(ctx.home), abs);
-  const inHome = !(rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel));
-  if (!inHome) return false;
-  const relCwd = relative(resolve(ctx.cwd), abs);
-  return relCwd === '..' || relCwd.startsWith(`..${sep}`) || isAbsolute(relCwd);
+  const within = (root: string, p: string): boolean => {
+    const rel = relative(root, p);
+    return !(rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel));
+  };
+  const homes = [resolve(ctx.home), realPath(resolve(ctx.home))];
+  const cwds = [resolve(ctx.cwd), realPath(resolve(ctx.cwd))];
+  const lexical = resolve(abs);
+  return [lexical, realPath(lexical)].some((p) => homes.some((h) => within(h, p)) && !cwds.some((c) => within(c, p)));
 }
 
 // ───────────────────────── 보호 경로 ─────────────────────────

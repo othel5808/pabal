@@ -19,7 +19,7 @@ import { buildSystem } from '../src/agent/system.ts';
 import { SessionRunner } from '../src/agent/runner.ts';
 import { setFakeScript } from '../src/agent/providers/index.ts';
 import { classifyAcpTool, classifyCliTool, decideCliTool } from '../src/agent/cli-approve.ts';
-import { guardedPath, resolvePath } from '../src/agent/tools.ts';
+import { guardedPath, insideHome, resolvePath } from '../src/agent/tools.ts';
 
 // ───────────────────────── decide ─────────────────────────
 
@@ -460,5 +460,89 @@ test('CLI 실행기 대화: yolo여도 작업 폴더 밖 보호 파일 쓰기(Wr
   } finally {
     w.cleanup();
     rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+// ───────────────────────── 심볼릭 링크로 가리킨 데이터 홈 ─────────────────────────
+
+test('데이터 홈 판정은 심볼릭 링크를 푼 실제 경로를 본다: 작업 폴더 안의 링크가 데이터 홈을 가리키면 막는다', () => {
+  const base = mkdtempSync(join(tmpdir(), 'iris-yolo-homelink-'));
+  try {
+    const home = join(base, 'home');
+    const cwd = join(base, 'w');
+    mkdirSync(home);
+    mkdirSync(cwd);
+    writeFileSync(join(home, 'iris.db'), 'db');
+    symlinkSync(join(home, 'iris.db'), join(cwd, 'db-link'));
+    symlinkSync(home, join(cwd, 'home-link'));
+    const t = (p: string): boolean => { const r = resolvePath({ cwd }, p); return insideHome({ home, cwd }, r.abs); };
+    assert.equal(t('db-link'), true, '파일을 가리키는 링크');
+    assert.equal(t('home-link/new.txt'), true, '폴더를 가리키는 링크 아래의 아직 없는 파일');
+    assert.equal(t(join(home, 'iris.db')), true, '바로 준 경로는 지금처럼');
+    assert.equal(t('plain.txt'), false, '작업 폴더 안의 보통 파일');
+    // 작업 폴더가 데이터 홈 안이면(작업 worktree) 그 안은 예외 그대로
+    const inner = join(home, 'worktrees', 't1');
+    mkdirSync(inner, { recursive: true });
+    assert.equal(insideHome({ home, cwd: inner }, join(inner, 'a.txt')), false);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('하네스 본체 대화: yolo여도 작업 폴더 안의 링크로 데이터 홈을 읽거나 쓰면 거부한다', async () => {
+  const w = world({ verify: ['true'] });
+  const { account: acc } = addAccount(w.db, { name: 'model', runner: 'native', provider: 'fake' }, 't');
+  const prof = addProfile(w.db, { name: 'agent', runner: 'native', account: acc.id, model: 'fake-1', permission_mode: 'auto' }, 't');
+  const runner = new SessionRunner(w.db, { owner: 'test', backoff: [1, 1, 1] });
+  const secret = join(w.db.home, 'yolo-secret.txt');
+  writeFileSync(secret, 'original');
+  let s: Row | null = null;
+  try {
+    s = createSession(w.db, { profile: prof.id, project: 'demo', permission_mode: 'auto', yolo: true }, 'user:cli');
+    const link = join(String(s.cwd), 'home-link.txt');
+    symlinkSync(secret, link);
+    setFakeScript(acc.id, [
+      { tools: [{ name: 'read_file', input: { path: 'home-link.txt' } }] },
+      { tools: [{ name: 'write_file', input: { path: 'home-link.txt', content: 'overwritten' } }] },
+      { text: '끝' },
+    ]);
+    enqueueTurn(w.db, s.id, '링크를 읽고 써 줘', 'user:cli');
+    runner.tick();
+    const end = Date.now() + 10_000;
+    while (Date.now() < end && !(runner.active.size === 0 && w.db.get<{ n: number }>("SELECT count(*) AS n FROM turns WHERE status IN ('queued','running')")!.n === 0)) {
+      await new Promise((r) => setTimeout(r, 10));
+      runner.tick();
+    }
+    const { readFileSync } = await import('node:fs');
+    assert.equal(readFileSync(secret, 'utf8'), 'original', '데이터 홈 파일을 쓰지 않았다');
+    assert.equal(listInbox(w.db).filter((i) => i.kind === 'tool_approval').length, 0, '묻지 않고 거부했다');
+    const results = allMessages(w.db, s.id).flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((b: Row) => b.type === 'tool_result');
+    assert.equal(results.length, 2);
+    for (const r of results) {
+      assert.equal(r.is_error, true);
+      assert.match(String(r.content), /데이터 폴더/);
+      assert.doesNotMatch(String(r.content), /original/, '읽은 내용이 돌아가지 않았다');
+    }
+  } finally {
+    for (const ac of runner.active.values()) ac.abort();
+    w.cleanup();
+  }
+});
+
+test('CLI 실행기 대화: yolo여도 작업 폴더 안의 링크로 데이터 홈을 읽거나 쓰면 거부한다', async () => {
+  const w = world({ verify: [] });
+  try {
+    addAccount(w.db, { name: 'c', runner: 'claude' }, 't');
+    const dev = addProfile(w.db, { name: 'dev', runner: 'claude', account: 'c', permission_mode: 'auto' }, 't');
+    const s = createSession(w.db, { profile: dev.id, project: 'demo', permission_mode: 'auto', yolo: true }, 'user:cli');
+    const secret = join(w.db.home, 'yolo-secret.txt');
+    writeFileSync(secret, 'original');
+    const link = join(String(s.cwd), 'home-link.txt');
+    symlinkSync(secret, link);
+    assert.equal((await decideCliTool(w.db, s.id, 'Read', { file_path: link }, 'h1', { pollMs: 5 })).behavior, 'deny');
+    assert.equal((await decideCliTool(w.db, s.id, 'Write', { file_path: link, content: 'x' }, 'h2', { pollMs: 5 })).behavior, 'deny');
+    assert.equal(listInbox(w.db).length, 0, '묻지 않고 거부했다');
+  } finally {
+    w.cleanup();
   }
 });
