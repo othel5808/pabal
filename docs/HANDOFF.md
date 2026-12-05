@@ -445,7 +445,7 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 | `turn.split_nudge` | 대화 한 요청의 도구 호출이 설정 `split_nudge_steps`(2배에서 한 번 더)에 닿아 나누기 알림을 보냄 | `src/agent/split-nudge.ts` `noteSplitNudge` |
 | `lesson.guard_waiting` | 실린 교훈인데도 실패가 되풀이됐으나 걸친 작업 · 대화가 설정 `guard_min_tasks`보다 적어 가드 후보로 올리지 않음 | `src/core/learning.ts` |
 | `lesson.guard_task` | 확인함에서 가드 만들기를 골라 작업을 큐에 넣음 | `src/core/effects.ts` |
-| `inbox.stale` | 작업에 묶인 결정이 설정 `stale_inbox_min`분 넘게 서 있음(처음 한 번, 그 뒤 한 시간에 한 번까지). OS 알림 · Discord가 이것을 본다 | `src/core/supervise.ts` `checkStaleInbox`, `src/core/osnotify.ts`, `src/gateway/discord.ts` |
+| `inbox.stale` | 작업에 묶인 결정과 에이전트 몫 요청(작업에 묶이지 않았어도)이 설정 `stale_inbox_min`분 넘게 서 있음(처음 한 번, 그 뒤 한 시간에 한 번까지). 항목마다 `owner`, 글에 몫 수. OS 알림 · Discord · 프로젝트 웹훅이 이것을 본다 | `src/core/supervise.ts` `checkStaleInbox`, `src/core/osnotify.ts`, `src/gateway/discord.ts` |
 | `inbox.advice` · `supervise.applied` · `supervise.reverted` | 감독 의견을 붙임 / 감독이 스스로 돌려보냄 / 감독이 작업 폴더를 바꿔 감독 전 상태로 되돌림 | `supervise.ts` `saveAdvice` · `applySupervisorAdvice`, `engine.ts` |
 | `inbox.dismissed` | "방금 처리한 것"에서 치움 | `src/core/tasks.ts` `dismissInbox` |
 | `verify.waiting` · `verify.retry` · `verify.flaky` · `verify.skipped` | 같은 저장소의 다른 검증을 기다림 / 흔들림 의심으로 그 명령만 한 번 다시 돌림 / 흔들린 시험으로 기록 / 나누기 지시서만 바뀐 커밋이라 검증 명령을 건너뜀(`reason: split_briefs`, 증거 `note`도 남김) | `engine.ts` `stageVerify`, `src/core/flaky.ts` `recordFlaky` |

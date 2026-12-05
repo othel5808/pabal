@@ -14,7 +14,8 @@ import {
   getTask, transition, REVIEW_DECISION_TITLE, setTaskFields, startRun, finishRun, noteRunProgress, addEvidence, openBlockingFindings, askUser, addInbox, recentAdvisories, inflateInbox,
   type Stage, type TaskStatus, type InboxOption,
 } from '../core/tasks.ts';
-import { needsSupervision, saveAdvice, applySupervisorAdvice, parseAdvice, checkStaleInbox } from '../core/supervise.ts';
+import { needsSupervision, saveAdvice, applySupervisorAdvice, parseAdvice, checkStaleInbox, staleLine } from '../core/supervise.ts';
+import { notifiesNow, ownerCountLine, type InboxOwner } from '../core/inbox-owner.ts';
 import { fireDueSchedules } from '../core/schedules.ts';
 import { longRunNote, recordRateLimits } from '../core/usage.ts';
 import { getSettings, readEngineLock, writeEngineLock, appVersion, LOCK_STALE_MS } from '../core/settings.ts';
@@ -287,7 +288,7 @@ export class Engine {
         kind: 'after_cancelled', title: `앞 작업이 취소됨 — ${t.title}`, reason: `앞 작업 ${st.cancelled.map((d) => d.id).join(', ')}이(가) 취소되어 시작 전 확인 대기`,
         body, options,
       });
-      void notify(this.db, project, t, askNotice(project, t, body, '앞 작업이 취소됨'));
+      this.notifyAsk(project, t, 'after_cancelled', `앞 작업이 취소됨 — ${t.title}`, askNotice(project, t, body, '앞 작업이 취소됨'));
       return false;
     }
     if (st.blocked) return false;
@@ -307,7 +308,7 @@ export class Engine {
           kind: 'brief_missing', title: `지시문 파일을 읽지 못함 — ${t.title}`, reason: `지시문 ${t.brief_path}를 읽지 못해 시작하지 않음: ${r.reason}`,
           body, options,
         });
-        void notify(this.db, project, t, askNotice(project, t, body, '지시문 파일을 읽지 못함'));
+        this.notifyAsk(project, t, 'brief_missing', `지시문 파일을 읽지 못함 — ${t.title}`, askNotice(project, t, body, '지시문 파일을 읽지 못함'));
         return false;
       }
     }
@@ -423,7 +424,13 @@ export class Engine {
     if (getTask(this.db, t.id).status !== 'running') return;
     askUser(this.db, t, a);
     // 알림도 첫 줄이 용건(본문 첫 줄)이다. 프로젝트 · 작업, 제목 · 사유는 그 아래.
-    void notify(this.db, project, t, askNotice(project, t, a.body, a.title, a.reason));
+    this.notifyAsk(project, t, a.kind, a.title, askNotice(project, t, a.body, a.title, a.reason));
+  }
+
+  /** 확인 요청을 프로젝트 웹훅으로 바로 알린다 — 사용자 몫 · 알림만. 에이전트 몫은 오래 서 있을 때 staleTick이 알린다. */
+  private notifyAsk(project: Row, t: Row, kind: string, title: string, text: string): void {
+    if (!notifiesNow(this.db, { kind, title })) return;
+    void notify(this.db, project, t, text);
   }
 
   /** 시도 실패: 상한 안이면 피드백을 붙여 다시 작업, 넘으면 사용자 결정으로 넘긴다. 자동 완료는 없다. */
@@ -1272,7 +1279,7 @@ export class Engine {
     }
   }
 
-  /** 오래 선 결정을 알린다(이벤트 inbox.stale → OS 알림 · Discord). 프로젝트 웹훅에도 보낸다. */
+  /** 오래 선 결정을 알린다(이벤트 inbox.stale → OS 알림 · Discord). 프로젝트 웹훅에도 보낸다 — 프로젝트가 없는 요청은 웹훅에서 빠지고 OS 알림 · Discord 알림 채널로만 간다. */
   private staleTick(): void {
     const ev = checkStaleInbox(this.db);
     if (!ev) return;
@@ -1281,7 +1288,7 @@ export class Engine {
     for (const [pid, items] of byProject) {
       const project = getProject(this.db, pid);
       if (!project) continue;
-      void notify(this.db, project, null, `**[결정 대기]** ${project.name} — ${ev.data.stale_min}분 넘게 서 있는 결정 ${items.length}건\n${items.map((i) => `- ${i.task_title ?? i.task_id}: ${i.title} (${i.minutes}분째, ${i.inbox_id})`).join('\n')}`);
+      void notify(this.db, project, null, `**[결정 대기]** ${project.name} — ${ev.data.stale_min}분 넘게 서 있는 결정 ${items.length}건(${ownerCountLine(items as { owner: InboxOwner }[])})\n${items.map((i) => staleLine(i, false)).join('\n')}`);
     }
   }
 

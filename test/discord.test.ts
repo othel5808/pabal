@@ -166,8 +166,8 @@ test('Discord: 도구 승인이 버튼으로 오고, 허용한 사용자가 누�
     await click({ id: ME });
     assert.match(h.t.responses.at(-1)!.payload.data.content, /이미 처리된 요청/);
 
-    // 웹·CLI에서 먼저 답하면 Discord의 버튼이 닫힌다
-    addInbox(h.db, { kind: 'merge_blocked', project_id: h.project.id, title: '다른 요청', body: '본문', options: [{ id: 'retry', label: '다시', effect: 'e' }] }, 'engine');
+    // 웹·CLI에서 먼저 답하면 Discord의 버튼이 닫힌다(사용자 몫 요청 — 에이전트 몫은 Discord로 바로 보내지 않는다)
+    addInbox(h.db, { kind: 'plan_decision', project_id: h.project.id, title: '다른 요청', body: '본문', options: [{ id: 'retry', label: '다시', effect: 'e' }] }, 'engine');
     await h.bridge.pump();
     const second = listInbox(h.db)[0]!;
     resolveInbox(h.db, second.id, 'retry', undefined, 'user:web');
@@ -183,8 +183,8 @@ test('Discord: 도구 승인이 버튼으로 오고, 허용한 사용자가 누�
     await h.bridge.onEvent('INTERACTION_CREATE', { type: 5, id: 'i2', token: 'tok', user: { id: ME }, data: { custom_id: `iris:${q.id}:answer`, components: [{ components: [{ value: '8080으로' }] }] } });
     assert.deepEqual({ ...h.db.get('SELECT resolution, resolved_note FROM inbox WHERE id = ?', q.id)! }, { resolution: 'answer', resolved_note: '8080으로' });
 
-    // 길어서 다 못 보내는 요청에는 버튼을 붙이지 않는다
-    addInbox(h.db, { kind: 'merge_approval', project_id: h.project.id, title: '긴 요청', body: '줄\n'.repeat(4000), options: [{ id: 'approve', label: '승인', effect: 'e' }] }, 'engine');
+    // 길어서 다 못 보내는 요청에는 버튼을 붙이지 않는다(사용자 몫 요청)
+    addInbox(h.db, { kind: 'protected_paths', project_id: h.project.id, title: '긴 요청', body: '줄\n'.repeat(4000), options: [{ id: 'approve', label: '승인', effect: 'e' }] }, 'engine');
     const before = h.t.sent.length;
     await h.bridge.pump();
     const long = h.t.sent.slice(before);

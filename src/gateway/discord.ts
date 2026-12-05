@@ -12,6 +12,8 @@ import { CHAT_RUNNERS_SQL } from '../core/config.ts';
 import { createTask, inflateInbox, resolveInbox, summary } from '../core/tasks.ts';
 import { chunk } from '../engine/notify.ts';
 import { NOTICE_KINDS } from '../core/osnotify.ts';
+import { notifiesNow, ownerCountLine, type InboxOwner } from '../core/inbox-owner.ts';
+import { staleLine } from '../core/supervise.ts';
 import { MAX_FILES_PER_TURN, MAX_IMAGE_BYTES, MAX_IMAGES_PER_TURN, kindOf, saveFile, type Attachment } from '../core/attachments.ts';
 
 /** Discord에서 받는 첨부 하나의 상한(Discord의 일반 상한과 같게). */
@@ -505,7 +507,9 @@ export class DiscordBridge {
   /** 확인 요청을 버튼과 함께 보낸다. 내용이 잘릴 만큼 길면 버튼을 붙이지 않는다 — 다 읽지 못한 것을 승인하게 하지 않는다. */
   private async deliverInbox(): Promise<void> {
     const { db } = this;
-    const rows = db.all("SELECT i.* FROM inbox i WHERE i.status = 'pending' AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.platform = ? AND d.kind = 'inbox' AND d.ref = i.id) ORDER BY i.created_at LIMIT 10", PLATFORM);
+    // 에이전트 몫은 보내지 않는다(오래 서 있으면 inbox.stale 알림이 알림 채널로 간다). 보낸 것으로 적지도 않는다 — 설정으로 사용자 몫이 되면 그때 간다.
+    const rows = db.all("SELECT i.* FROM inbox i WHERE i.status = 'pending' AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.platform = ? AND d.kind = 'inbox' AND d.ref = i.id) ORDER BY i.created_at", PLATFORM)
+      .filter((r) => notifiesNow(db, r as Pick<Row, 'kind' | 'title'>)).slice(0, 10);
     for (const raw of rows) {
       const item = inflateInbox(raw);
       const channel = await this.channelFor(item);
@@ -551,7 +555,7 @@ export class DiscordBridge {
           const ch = cfg.bindings.find((x) => x.project_id === it.project_id)?.channel_id ?? cfg.notify_channel_id ?? null;
           if (ch) groups.set(ch, [...(groups.get(ch) ?? []), it]);
         }
-        for (const [ch, items] of groups) await this.say(ch, `⏳ **[결정 대기]** ${e.data?.stale_min ?? ''}분 넘게 서 있는 결정 ${items.length}건\n${items.map((i) => `- ${i.project_name ?? ''} · ${i.task_title ?? i.task_id}: ${i.title} (${i.minutes}분째, ${i.inbox_id})`).join('\n')}`).catch(() => {});
+        for (const [ch, items] of groups) await this.say(ch, `⏳ **[결정 대기]** ${e.data?.stale_min ?? ''}분 넘게 서 있는 결정 ${items.length}건(${ownerCountLine(items as { owner: InboxOwner }[])})\n${items.map((i) => staleLine(i)).join('\n')}`).catch(() => {});
         continue;
       }
       if (e.type !== 'task.status' || e.data?.to?.status !== 'done' || !e.task_id) continue;

@@ -6,7 +6,7 @@ import type { Db, Row } from './db.ts';
 import { IrisError, now, parseJson } from './util.ts';
 import { emit } from './events.ts';
 import { getSettings } from './settings.ts';
-import { inboxOwnerIn } from './inbox-owner.ts';
+import { inboxOwnerIn, ownerCountLine, OWNER_SHORT, type InboxOwner } from './inbox-owner.ts';
 import { getTask, inflateInbox, openBlockingFindings, resolveInbox, setTaskFields, withTaskNow } from './tasks.ts';
 
 /** 감독이 보는 확인 요청 종류(엔진이 작업을 세우고 여는 것들). */
@@ -168,8 +168,22 @@ export function resolveAsAdvised(db: Db, inboxId: string, actor: string, note?: 
 
 const HOUR = 3600_000;
 
+/** 오래 선 요청 하나의 자리: "프로젝트 · 작업" — 작업 · 프로젝트가 없으면 빈 글. withProject=false면 프로젝트 이름을 뺀다(프로젝트 웹훅). */
+function staleWhere(i: Row, withProject = true): string {
+  return [withProject ? i.project_name : null, i.task_title ?? i.task_id].filter(Boolean).join(' · ');
+}
+
+/** 오래 선 결정 알림의 한 줄(Discord · 프로젝트 웹훅): "- 프로젝트 · 작업: 요청 제목 (에이전트 몫 · 42분째, inb_…)". 작업 · 프로젝트가 없으면 요청 제목만. */
+export function staleLine(i: Row, withProject = true): string {
+  const where = staleWhere(i, withProject);
+  const owner = OWNER_SHORT[i.owner as InboxOwner] ?? OWNER_SHORT.user;
+  return `- ${where ? `${where}: ` : ''}${i.title} (${owner} · ${i.minutes}분째, ${i.inbox_id})`;
+}
+
 /**
- * 작업에 묶인 요청이 stale_inbox_min(분) 넘게 대기면 이벤트(inbox.stale)를 한 번 낸다. 같은 요청은 그 뒤 한 시간에 한 번까지만.
+ * 작업에 묶인 요청과 에이전트 몫 요청이 stale_inbox_min(분) 넘게 대기면 이벤트(inbox.stale)를 한 번 낸다. 같은 요청은 그 뒤 한 시간에 한 번까지만.
+ * 에이전트 몫은 생길 때 바로 알리지 않으므로(notifiesNow) 작업에 묶이지 않았어도 여기서 알린다 — 어느 쪽으로도 알려지지 않는 요청이 없게.
+ * 작업에 묶이지 않은 사용자 몫은 이미 바로 알렸으므로 넣지 않는다. 몫은 지금 설정으로 정한다.
  * 이번에 알릴 것이 없으면 null. at: 지금 시각(시험이 시간을 정한다).
  */
 export function checkStaleInbox(db: Db, at = now()): Row | null {
@@ -178,15 +192,17 @@ export function checkStaleInbox(db: Db, at = now()): Row | null {
   const rows = db.all(
     `SELECT i.id, i.kind, i.title, i.task_id, i.project_id, i.created_at, t.title AS task_title, p.name AS project_name
      FROM inbox i LEFT JOIN tasks t ON t.id = i.task_id LEFT JOIN projects p ON p.id = i.project_id
-     WHERE i.status = 'pending' AND i.task_id IS NOT NULL AND i.created_at <= ? AND (i.stale_notified_at IS NULL OR i.stale_notified_at <= ?)
+     WHERE i.status = 'pending' AND i.created_at <= ? AND (i.stale_notified_at IS NULL OR i.stale_notified_at <= ?)
      ORDER BY i.created_at`,
     at - min * 60_000, at - HOUR,
-  );
+  ).map((r): Row & { owner: InboxOwner } => ({ ...r, owner: inboxOwnerIn(db, r as Pick<Row, 'kind' | 'title'>).owner }))
+    .filter((r) => r.task_id || r.owner === 'agent');
   if (!rows.length) return null;
-  const items = rows.map((r) => ({ inbox_id: r.id, kind: r.kind, title: r.title, task_id: r.task_id, task_title: r.task_title, project_id: r.project_id, project_name: r.project_name, minutes: Math.floor((at - r.created_at) / 60_000) }));
+  const items = rows.map((r) => ({ inbox_id: r.id, kind: r.kind, title: r.title, owner: r.owner, task_id: r.task_id, task_title: r.task_title, project_id: r.project_id, project_name: r.project_name, minutes: Math.floor((at - r.created_at) / 60_000) }));
   db.run(`UPDATE inbox SET stale_notified_at = ? WHERE id IN (${rows.map(() => '?').join(',')})`, at, ...rows.map((r) => r.id));
   const first = items[0]!;
-  const message = `결정 대기 ${items.length}건이 ${min}분 넘게 서 있음 — 가장 오래된 것 ${first.minutes}분: ${[first.project_name, first.task_title].filter(Boolean).join(' · ')} — ${first.title}`;
+  const where = staleWhere(first);
+  const message = `결정 대기 ${items.length}건이 ${min}분 넘게 서 있음(${ownerCountLine(items)}) — 가장 오래된 것 ${first.minutes}분: ${where ? `${where} — ` : ''}${first.title}`;
   const data = { items, stale_min: min };
   const id = emit(db, { type: 'inbox.stale', actor: 'engine', task_id: items.length === 1 ? first.task_id : null, project_id: items.length === 1 ? first.project_id : null, message, data });
   return { id, type: 'inbox.stale', message, data };

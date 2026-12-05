@@ -386,7 +386,7 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
             label="오래 선 결정 알림(분)"
             value={st}
             onChange={setStale}
-            description="작업에 묶인 결정이 이만큼 넘게 확인함에 서 있으면 알림(이 컴퓨터 · Discord · 프로젝트 웹훅)을 한 번 보내고, 그 뒤로는 한 시간에 한 번까지만 보냅니다. 0이면 끕니다."
+            description="작업에 묶인 결정과 에이전트가 처리할 수 있는 요청이 이만큼 넘게 확인함에 서 있으면 알림(이 컴퓨터 · Discord · 프로젝트 웹훅)을 한 번 보내고, 그 뒤로는 한 시간에 한 번까지만 보냅니다. 0이면 끕니다."
           />
           <TextInput label="미디어 생성 서버 주소" isOptional value={mu} onChange={setMediaUrl} placeholder="http://127.0.0.1:11234" description="이 컴퓨터에서 도는 생성 서버(mlx-serve)의 주소. 적으면 에이전트가 이미지·음악을 만들 수 있습니다. 이 컴퓨터 자신의 주소만 받습니다 — 지시문이 밖으로 나가지 않습니다. 비우면 끕니다." />
           {state.settings.media_url && media.data && (

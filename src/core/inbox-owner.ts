@@ -120,3 +120,18 @@ export function assertMayCloseTaskAsks(db: Db, taskId: string, actor: string, ve
   const first = asks[0]!;
   throw new IrisError(USER_OWNED_CODE, `사용자가 정할 요청이 답을 기다립니다(${asks.map((i) => `${i.id}: ${i.title}`).join(', ')}) — ${actor}은(는) 이 작업을 ${verb}해 그 요청을 닫을 수 없습니다. 확인함에서 먼저 처리하세요. ${HOW_TO(String(first.id))}`, 403);
 }
+
+// ───────────────────────── 알림: 사용자 몫만 바로, 에이전트 몫은 오래 서 있을 때만 ─────────────────────────
+
+/** 확인 요청이 생길 때 바로 알리는가(macOS · Discord 보내기 · 프로젝트 웹훅). 에이전트 몫만 아니다 — 그것은 오래 선 결정(checkStaleInbox)으로 알린다. */
+export function notifiesNow(db: Db, item: Pick<Row, 'kind' | 'title'>): boolean {
+  return inboxOwnerIn(db, item).owner !== 'agent';
+}
+
+export const OWNER_SHORT: Record<InboxOwner, string> = { user: '내가 정할 것', agent: '에이전트 몫', notice: '알림' };
+
+/** 오래 선 결정 알림의 몫 한 줄: "내가 정할 것 2 · 에이전트가 처리할 수 있는 것 1". */
+export function ownerCountLine(items: { owner: InboxOwner }[]): string {
+  const n = (o: InboxOwner) => items.filter((i) => i.owner === o).length;
+  return `내가 정할 것 ${n('user') + n('notice')} · 에이전트가 처리할 수 있는 것 ${n('agent')}`;
+}

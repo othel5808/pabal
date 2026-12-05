@@ -254,7 +254,7 @@ ${bold('구성')}
                    [--usage-window-usd <$>]   이 계정의 5시간 창을 환산 비용으로 얼마로 볼지. 있으면 iris usage --accounts 에 "창의 약 N%"를 보인다(지우려면 none)
   iris settings [--max-parallel N] [--limit-wait-min N] [--learning auto|propose|off] [--search auto|off] [--searxng-url <주소>|none] [--os-notify off|inbox|all] [--media-url <주소>|none] [--calendar-sync-min N]
                 [--verify-parallel N]   같은 저장소(프로젝트 경로)에서 동시에 돌릴 검증 단계 수(기본 1 — 차례로). 작업 · 검토 단계는 같이 돈다
-                [--stale-inbox-min N]   작업에 묶인 결정이 N분(기본 30) 넘게 서 있으면 알림(그 뒤 한 시간에 한 번까지). 0이면 끔
+                [--stale-inbox-min N]   작업에 묶인 결정과 에이전트 몫이 N분(기본 30) 넘게 서 있으면 알림(그 뒤 한 시간에 한 번까지). 0이면 끔
                 [--split-nudge-steps N] 대화의 한 요청에서 도구 호출이 N번(기본 40)에 닿으면 남은 일을 todo로 나누고 delegate로 맡기라고 한 번 알림(2N에서 한 번 더). 0이면 끔
                 [--inbox-owner <종류>=user|agent|default[,...]]   확인함 요청의 몫을 종류별로 덮어씀(user: 내가 정할 것 · agent: 에이전트가 처리할 수 있는 것 · default: 표대로).
                                         검토자가 세운 "정할 일"은 review_decision. 사용자만 바꾼다(에이전트 CLI 안에서는 --as user)

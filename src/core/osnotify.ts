@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import type { Db, Row } from './db.ts';
 import { lastEventId, listEvents } from './events.ts';
 import { getSettings } from './settings.ts';
+import { notifiesNow } from './inbox-owner.ts';
 
 export type OsNotifyMode = 'off' | 'inbox' | 'all';
 export const OS_NOTIFY_MODES = ['off', 'inbox', 'all'] as const;
@@ -35,6 +36,9 @@ export function noticeFor(db: Db, ev: Row, mode: OsNotifyMode): Notice | null {
   if (mode === 'off') return null;
   if (ev.type === 'inbox.added') {
     const notice = NOTICE_KINDS[String(ev.data?.kind ?? '')];
+    // 에이전트 몫은 바로 알리지 않는다 — 오래 서 있으면 inbox.stale로 알린다. 몫은 지금 설정으로 정한다.
+    const item = ev.data?.inbox_id ? db.get('SELECT kind, title FROM inbox WHERE id = ?', ev.data.inbox_id) : null;
+    if (!notice && !notifiesNow(db, (item as Pick<Row, 'kind' | 'title'> | null) ?? { kind: ev.data?.kind ?? '', title: String(ev.message).replace(/^확인 요청:\s*/, '') })) return null;
     return { title: notice ? `Iris — ${notice}` : 'Iris — 확인 필요', body: String(ev.message).replace(/^확인 요청:\s*/, '') };
   }
   // 오래 선 결정(src/core/supervise.ts checkStaleInbox): 처음 한 번, 그 뒤 한 시간에 한 번까지만 생긴다.

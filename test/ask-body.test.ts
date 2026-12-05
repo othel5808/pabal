@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { world, fake, gitIn, type World } from './helpers.ts';
 import { createTask, getTask, listInbox, cancelTask, type InboxOption } from '../src/core/tasks.ts';
 import { addProfile, updateProject } from '../src/core/config.ts';
+import { updateSettings } from '../src/core/settings.ts';
 import { askBody, askLine } from '../src/engine/ask-body.ts';
 import { assertAsk } from './ask-assert.ts';
 import type { Row } from '../src/core/db.ts';
@@ -184,6 +185,7 @@ test('알림 "[확인 필요]"도 첫 줄이 용건 — ask · 앞 작업 취소
     return new Response(null, { status: 204 });
   }) as typeof fetch;
   const hook = 'https://hook.example.invalid/x';
+  const OWN = { attempts_exhausted: 'user', after_cancelled: 'user', brief_missing: 'user' } as const;
   const firstLineOf = (item: Row) => {
     const msg = sent.find((s) => s.startsWith('**[확인 필요]**') && s.includes(item.task_id));
     assert.ok(msg, `${item.kind}: 알림이 가야 한다\n${sent.join('\n---\n')}`);
@@ -193,6 +195,8 @@ test('알림 "[확인 필요]"도 첫 줄이 용건 — ask · 앞 작업 취소
     const w = world({ verify: ['test ! -f a.txt || grep -q ok a.txt'], max_attempts: 1 });
     try {
       updateProject(w.db, 'demo', { notify_webhook: hook }, 'test');
+      // 세 종류는 기본이 에이전트 몫이라 바로 알리지 않는다(test/inbox-owner-notify.test.ts). 글 모양을 보려고 사용자 몫으로 둔다.
+      updateSettings(w.db, { inbox_owner: OWN }, 'user:cli');
       createTask(w.db, { project: 'demo', title: 'a', body: fake({ work: [{ write: { 'a.txt': 'bad\n' } }] }) }, 'test');
       await w.engine.drain();
       const item = only(w, 'attempts_exhausted');
@@ -203,6 +207,8 @@ test('알림 "[확인 필요]"도 첫 줄이 용건 — ask · 앞 작업 취소
     const w2 = world({ verify: ['true'], merge_policy: 'approval' });
     try {
       updateProject(w2.db, 'demo', { notify_webhook: hook }, 'test');
+      // 세 종류는 기본이 에이전트 몫이라 바로 알리지 않는다(test/inbox-owner-notify.test.ts). 글 모양을 보려고 사용자 몫으로 둔다.
+      updateSettings(w2.db, { inbox_owner: OWN }, 'user:cli');
       const a = createTask(w2.db, { project: 'demo', title: 'A', body: fake({ work: [{ write: { 'a.txt': '1' } }] }) }, 'test').task;
       const b = createTask(w2.db, { project: 'demo', title: 'B', body: fake({ work: [{ write: { 'b.txt': '1' } }] }), after: a.id }, 'test').task;
       await w2.engine.drain();
@@ -216,6 +222,8 @@ test('알림 "[확인 필요]"도 첫 줄이 용건 — ask · 앞 작업 취소
     const w3 = world({ verify: ['true'] });
     try {
       updateProject(w3.db, 'demo', { notify_webhook: hook }, 'test');
+      // 세 종류는 기본이 에이전트 몫이라 바로 알리지 않는다(test/inbox-owner-notify.test.ts). 글 모양을 보려고 사용자 몫으로 둔다.
+      updateSettings(w3.db, { inbox_owner: OWN }, 'user:cli');
       createTask(w3.db, { project: 'demo', brief: 'docs/tasks/none.md' }, 'test');
       await w3.engine.drain();
       const item = only(w3, 'brief_missing');
