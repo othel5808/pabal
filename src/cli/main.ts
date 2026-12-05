@@ -105,6 +105,9 @@ interface Args {
 const MULTI = new Set(['verify', 'protect', 'hide', 'fallback', 'arg', 'user', 'env', 'image', 'file', 'perm']);
 const BOOL = new Set(['json', 'help', 'force', 'no-common', 'no-split', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent', 'show', 'live', 'prompt', 'as-advised', 'accounts', 'planned', 'refresh', 'yolo']);
 
+/** 명세 시험(test/spec-cli.test.ts)이 옵션 값의 꼴(값 없는 옵션 · 여러 번 주는 옵션)을 읽는 내보내기. 동작에는 쓰지 않는다. */
+export const CLI_FLAG_KINDS: { readonly bool: ReadonlySet<string>; readonly multi: ReadonlySet<string> } = { bool: BOOL, multi: MULTI };
+
 function parseArgs(argv: string[]): Args {
   const out: Args = { _: [], flags: {} };
   for (let i = 0; i < argv.length; i++) {
@@ -216,7 +219,8 @@ const warn = (ws: string[]) => ws.forEach((w) => console.log(c('33', `주의: ${
 
 // ───────────────────────── 도움말 ─────────────────────────
 
-const HELP = `${bold('iris')} — 에이전트 작업 운영 도구 (${appVersion()})
+/** 도움말 글. 내보내기는 명세 시험이 "숨은 옵션" 표시를 맞춰 보는 데만 쓴다(목록은 여기서 얻지 않는다). */
+export const HELP = `${bold('iris')} — 에이전트 작업 운영 도구 (${appVersion()})
 
 ${bold('시작하기')}
   iris init                         데이터 홈을 만들고 다음 할 일을 안내
