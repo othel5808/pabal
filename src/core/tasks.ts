@@ -153,7 +153,7 @@ export function createTask(db: Db, input: TaskInput, actor: string): { task: Row
     const id = newId('t');
     if (autoSplit) thenBriefs = { ...checkThenBriefs(db, splitGlob(id), { model: input.model ?? null }), auto: true };
     const ts = now();
-    const reason = !input.planned ? `생성됨 (${actor})` : question ? planDecisionReason(question) : `${actorLabel(actor)}가 올림`;
+    const reason = !input.planned ? (knownActor(actor) ? `${actorLabel(actor)}가 올림` : `생성됨 (${actor})`) : question ? planDecisionReason(question) : `${actorLabel(actor)}가 올림`;
     db.run(
       `INSERT INTO tasks (id, project_id, profile_id, title, body, kind, status, stage, status_reason, priority, idem_key, model, schedule_id, flags, created_by, created_at, updated_at,
          brief_path, brief_project_id, then_briefs, chain_state, chain_parent, chain_seq)
@@ -176,6 +176,8 @@ export function createTask(db: Db, input: TaskInput, actor: string): { task: Row
 const planDecisionReason = (q: string) => `결정 필요: ${oneLineTitle(q).slice(0, 120)}`;
 /** 상태 사유에 싣는 처리자 이름표(에이전트 · 사용자(웹) · 사용자(CLI) …). 모르는 actor는 원문. */
 const actorLabel = (actor: string) => inboxResolver(actor, null)?.label ?? actor;
+/** 사람이 읽는 이름표로 사유를 쓸 처리자인가(사용자 경로 · 에이전트). 일정 · 이어 올리기 · 엔진 등은 아니다 — 사유에 원문을 남긴다. */
+const knownActor = (actor: string) => { const r = inboxResolver(actor, null)?.resolver; return r === 'user' || r === 'agent'; };
 /** 작업 상태의 한국어 글. CLI도 이 표를 쓴다. */
 export const TASK_STATUS_KO: Record<string, string> = { planned: '예정', queued: '대기열', running: '실행 중', waiting: '대기(계정)', needs_user: '확인 필요', done: '완료', cancelled: '취소' };
 const statusKo = (status: string) => TASK_STATUS_KO[status] ?? status;
@@ -494,7 +496,7 @@ export function retryTask(db: Db, taskId: string, note: string | undefined, acto
     // 에이전트가 적은 메모는 에이전트 머리를 붙여 넣는다(사용자 결정으로 읽히지 않게). 사용자 메모는 지금처럼 그대로.
     const agentNote = note && noteAuthor(actor, note) === 'agent' ? decisionText(note) : null;
     const feedback = agentNote ? `${AGENT_NOTE_HEAD}${agentNote}` : note ?? t.feedback;
-    transition(db, taskId, { status: 'queued', stage: 'work', reason: `다시 실행 (${actor})${note ? `: ${note}` : ''}`, actor, set: { attempt: 0, review_round: 0, feedback } });
+    transition(db, taskId, { status: 'queued', stage: 'work', reason: `${knownActor(actor) ? `${actorLabel(actor)}가 다시 실행` : `다시 실행 (${actor})`}${note ? `: ${note}` : ''}`, actor, set: { attempt: 0, review_round: 0, feedback } });
   });
 }
 

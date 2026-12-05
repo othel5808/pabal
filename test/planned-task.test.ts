@@ -353,9 +353,9 @@ test('CLI task add --planned: 에이전트 셸이면 처리자는 에이전트, 
     assert.match(listLine(w, nm.id), /  지시서 대기/);
     assert.doesNotMatch(listLine(w, am.id), /결정 필요/);
 
-    // 일반 task add는 그대로 user:cli(에이전트 셸이어도).
+    // 일반 task add도 같은 규칙: 에이전트 셸이면 에이전트(test/task-actor-wording.test.ts).
     ok(cli(w, ['task', 'add', '--project', 'demo', '일반', '--body', 'b'], AGENT_SHELL));
-    assert.equal(taskByTitle(w, '일반').created_by, 'user:cli');
+    assert.equal(taskByTitle(w, '일반').created_by, 'ext-agent:cli');
     assert.equal(taskByTitle(w, '일반').status, 'queued');
   } finally {
     w.cleanup();
@@ -578,7 +578,7 @@ test('CLI help: task after 줄이 있다', () => {
   const w = world();
   try {
     const out = ok(cli(w, ['help']));
-    assert.ok(out.split('\n').includes('  iris task after <id> <앞 작업>[,<앞 작업>…] | after <id> --clear     아직 시작하지 않은 작업의 앞 작업 바꾸기(<id>+는 그 작업이 이어 올린 것까지)'), out);
+    assert.ok(out.split('\n').includes('  iris task after <id> <앞 작업>[,<앞 작업>…] | after <id> --clear [--as user|agent]     아직 시작하지 않은 작업의 앞 작업 바꾸기(<id>+는 그 작업이 이어 올린 것까지)'), out);
   } finally {
     w.cleanup();
   }

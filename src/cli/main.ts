@@ -50,7 +50,7 @@ const ACTOR = 'user:cli';
 
 /**
  * 작업 · 검토 지시문에 실리는 글을 남기는 명령(task say · task retry · inbox resolve)과 task cancel · inbox dismiss,
- * 예정 작업 명령(task add --planned · task edit · task ready)의 글쓴이 · 처리자. 일반 task add는 이것을 쓰지 않는다(늘 user:cli).
+ * 작업 명령(task add — 예정 · 보통 모두 · task after · task edit · task ready 등)의 글쓴이 · 처리자.
  * --as <user|agent> > --on-behalf(inbox resolve에서만 — 에이전트) > IRIS_ACTOR > 에이전트 CLI 안(inAgentShell — 환경 변수가 있다 / 없다만) > user.
  * agent면 ext-agent:cli(에이전트 — 사용자 결정으로 싣지 않는다). 신원 확인이 아니라 호출한 쪽이 준 이름표 · 환경을 믿는다.
  */
@@ -322,7 +322,7 @@ ${bold('메일')} (연결 계정들의 메일을 한 목록으로 — IMAP으로
   iris mail discard <초안 id> | copy <초안 id>   초안 버리기 · 같은 내용으로 새 초안(보냈는지 모를 때 확인한 뒤 새로 보내는 길)
 
 ${bold('작업')}
-  iris task add --project <프로젝트> "<제목>" [--body <글>|@파일] [--profile <프로필>] [--kind change|report] [--key <멱등키>] [--model <m>] [--priority N] [--fixes-baseline] [--no-split]
+  iris task add --project <프로젝트> "<제목>" [--body <글>|@파일] [--profile <프로필>] [--kind change|report] [--key <멱등키>] [--model <m>] [--priority N] [--fixes-baseline] [--no-split] [--as user|agent]
   iris task add --project <프로젝트> "<제목>" --planned [--note <글>|@파일] [--needs-decision "<물음>"] [--as user|agent]
                                     예정: 제목 · 메모만 올려 둔다(엔진은 돌리지 않음). 물음을 주면 확인함에 "결정 필요"(plan_decision)로 올린다
   iris task edit <id> [--title <글>] [--note <글>|@파일|none] [--needs-decision "<물음>"] [--as user|agent]     예정 작업 고치기(답을 기다리는 결정은 확인함에서만 푼다)
@@ -332,7 +332,7 @@ ${bold('작업')}
   iris task list [--project <p>] [--status <s>] [--all]
   iris task show <id> | diff <id> | logs <id> [--run <run id>] [-f] [--raw] [--prompt]
   iris task say <id> "<추가 지시>" [--as user|agent] | cancel <id> [--reason <사유>] [--as user|agent] | retry <id> [--note <지시>] [--as user|agent]
-  iris task after <id> <앞 작업>[,<앞 작업>…] | after <id> --clear     아직 시작하지 않은 작업의 앞 작업 바꾸기(<id>+는 그 작업이 이어 올린 것까지)
+  iris task after <id> <앞 작업>[,<앞 작업>…] | after <id> --clear [--as user|agent]     아직 시작하지 않은 작업의 앞 작업 바꾸기(<id>+는 그 작업이 이어 올린 것까지)
   iris task advice [--project <p>] [--all] | advice done|drop|open <권고 id> [--note <메모>]     반영된 작업의 리뷰 권고(다음 작업 지시에 참고로 실림)
 
 ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
@@ -342,7 +342,7 @@ ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
   iris inbox resolve <id> --as-advised [--note <고친 메모>] [--as user|agent | --on-behalf "<사용자 말>"]   감독 의견대로: 권하는 선택지를 메모 초안(또는 고친 메모)과 함께 적용
   iris inbox dismiss <id> [--as user|agent]       "방금 처리한 것"에서 치우기(처리됨 목록에는 남음)
   --as agent (또는 환경 변수 IRIS_ACTOR=agent): 에이전트(사용자를 대신해 CLI로 Iris를 부리는 AI — 이 작업의 작업자 · 검토자, Iris 안의 대화 에이전트가 아니다)가 남기는 글 · 처리. 작업자 · 검토자에게 "사용자 결정"이 아니라 "에이전트 의견"으로 실림.
-    task say · task retry · task cancel · task add --planned · task edit · task ready · inbox resolve · inbox dismiss에 쓰임. 에이전트 CLI(Claude Code · Codex · agy) 안에서 부르면 주지 않아도 에이전트로 남는다.
+    task say · task retry · task cancel · task add(예정 · 보통) · task after · task edit · task ready · inbox resolve · inbox dismiss에 쓰임. 에이전트 CLI(Claude Code · Codex · agy) 안에서 부르면 주지 않아도 에이전트로 남는다.
     사람이 그 안에서 직접 칠 때는 --as user. 그 밖(에이전트 CLI 밖)에서 주지 않으면 사용자로 남는다. 신원 확인이 아니라 붙이는 이름표다.
   --on-behalf "<사용자 말 원문>": 사용자가 말로 정한 것을 에이전트가 대신 처리할 때(inbox resolve에서만). 처리자는 에이전트, 원문이 함께 남는다(2000자까지).
 
@@ -706,7 +706,7 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
       force: Boolean(a.flags.force), fixes_baseline: Boolean(a.flags['fixes-baseline']),
       after: str(a, 'after'), brief: str(a, 'brief'), then_briefs: str(a, 'then-briefs'), then_project: str(a, 'then-project'), then_model: str(a, 'then-model'), then_max: num(a, 'then-max'),
       no_common: Boolean(a.flags['no-common']), no_split: Boolean(a.flags['no-split']),
-    }, ACTOR);
+    }, noteActor(a));
     return out(a, r, () => {
       if (r.duplicate) console.log(c('33', `같은 작업이 이미 있습니다: ${r.task.id} (${STATUS_KO[r.task.status]}). 새로 만들지 않았습니다. 그래도 만들려면 --force`));
       else {
@@ -817,7 +817,7 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
   if (sub === 'after') {
     // 아직 시작하지 않은 작업의 앞 작업을 바꾼다: iris task after <작업> <앞 작업,...> | --clear
     if (!extra && !a.flags.clear) throw new IrisError('bad_args', '사용법: iris task after <작업> <앞 작업>[,<앞 작업>…] (그 작업이 이어 올린 것까지: <id>+) | --clear');
-    setTaskAfter(db, ref, a.flags.clear ? null : extra, ACTOR);
+    setTaskAfter(db, ref, a.flags.clear ? null : extra, noteActor(a));
     const d = tk.taskDetail(db, ref);
     return out(a, d, () => console.log(d.after.length ? `앞 작업: ${d.after.map((x: Row) => `${x.id}${x.chain ? '+' : ''}`).join(', ')}` : '앞 작업을 지웠습니다.'));
   }
