@@ -1229,3 +1229,32 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 | Iris가 이 문서를 직접 읽어 작업 · 검토 지시문에 싣기 | **코드에 들어와 있다.** 프로젝트 설정 `rules_file`(표 `projects`의 칸, `iris project` 의 `--rules-file <경로>`, git 프로젝트만)에 저장소 뿌리 기준 경로를 적으면, 엔진이 실행마다 기준 브랜치 끝 커밋의 그 파일을 읽어(작업 폴더의 파일은 보지 않는다) "### 검토자" 묶음은 리뷰 지시문에, "### 작업자" 묶음은 작업 지시문에 싣고, 실은 기준 수를 증거로 남긴다. 설정하지 않은 프로젝트에는 실리지 않는다 — 2026-12-03 20:23부터 프로젝트 `planner` · `planner-cx`에 `docs/working-rules.md`로 설정돼 있고, 프로필 `anti-review`가 검토하는 프로젝트들에는 설정이 없다(에이전트가 알려 줌) | `src/engine/engine.ts` `rulesFor`가 `src/engine/rules.ts` `loadRules` · `parseRules` · `rulesSection`으로 절을 만들어 `src/engine/prompt.ts` `buildWorkPrompt` · `buildReviewPrompt`의 `rules`로 넘긴다. 설정 칸은 `src/core/config.ts` · `src/core/db.ts` |
 | 사용자 결정 → 검토 지시문 | 작성자가 `user:`로 시작하는(웹 · CLI · Discord) 추가 지시와, 확인함에서 처리하며 적은 메모를 시간순으로 모아 리뷰 지시문의 작업 요청 바로 뒤에 "## 사용자가 정한 것" 절로 싣는다. 단 글이 "[운영자]" · "[에이전트]"로 시작하면(앞 공백은 무시) 작성자가 `user:`여도 에이전트 의견으로 가른다 — 작성자가 `ext-agent:`(CLI `--as agent`, 예전 `operator:`)인 글과 함께 바로 뒤 "## 에이전트 의견 (사용자 결정이 아님)" 절로 싣는다. 그래서 O-12대로 "[에이전트]"를 붙인 에이전트 글은 "사용자가 정한 것"에 실리지 않는다. 작업자 · 감독 · 엔진이 쓴 글은 어느 절에도 싣지 않는다. 각 절 본문은 4000자 상한이고 넘으면 오래된 것부터 뺀다. 사용자 결정의 실은 수를 증거(`decisions`)로 남긴다 | `src/core/decisions.ts` `noteAuthor`(가르기 — `AGENT_NOTE_MARKS` · `ext-agent:` · `operator:`) · `userDecisions` · `decisionsSection` · `agentNoteDecisions` · `agentNoteSection` → `src/engine/engine.ts`(검토 실행) → `src/engine/prompt.ts` `buildReviewPrompt`의 `decisions` · `agentNotes` |
 | "한 번 더 고치기" 메모 → 작업 지시문 | 확인함 "검토 상한"(`review_limit`)에서 "한 번 더 고치기"(`another_round`)를 고르면 메모가 "사용자 결정: "을 머리로 작업의 `feedback` 맨 앞에 붙고(감독이 적용하면 "감독 메모(프로필): ", 에이전트 글 — 작성자 `ext-agent:`이거나 메모가 "[운영자]" · "[에이전트]"로 시작 — 이면 "에이전트 의견(사용자 결정 아님): "), 다음 작업 지시문의 "## 이전 시도에서 돌아온 것" 절에 실린다. 예전에 "사용자 결정: [운영자]…"로 저장된 덩어리는 지시문에 실을 때 에이전트 머리로 바꾼다. 작업 단계로 돌려보내는 다른 선택지도 같은 길이다 | `src/core/tasks.ts` `resolveInbox`(`go` · `withDecision` · `DECISION_HEAD` · `AGENT_NOTE_HEAD`) → `src/engine/prompt.ts` `buildWorkPrompt`(`task.feedback`, `src/core/decisions.ts` `feedbackForPrompt`) |
+
+## 15. Hermes와 비교
+
+정본은 `docs/hermes-compare.md`다(인수인계 페이지 `docs/handoff/index.html`의 "Hermes와 비교" 탭에도 같은 내용). Hermes Agent v0.23.6의 명령 · 기능 목록(`docs/tasks/hermes-inventory-v0.23.6.md`)의 줄마다 Iris 대응과 표시(`있음` · `일부` · `없음` · `해당 없음` · 확인하지 못함)를 적었다. 긴 표 · "Hermes 쪽 미확인 항목" · "Iris에만 있는 것"은 정본에만 있다. 아래는 정본의 요약 표다.
+
+| 영역 | Hermes 항목 | 있음 | 일부 | 없음 | 해당 없음 | 확인하지 못함 | 그 가운데 Hermes 쪽 미확인 |
+|---|---|---|---|---|---|---|---|
+| 1. CLI 명령 | 76 | 0 | 27 | 47 | 2 | 0 | 26 |
+| 2. 슬래시 명령 | 98 | 2 | 43 | 48 | 5 | 0 | 16 |
+| 3.1 대화 · 실행 방식 | 25 | 0 | 17 | 8 | 0 | 0 | 8 |
+| 3.2 승인 · 보안 | 24 | 0 | 12 | 10 | 2 | 0 | 5 |
+| 3.3 기억 · 학습 | 8 | 0 | 6 | 2 | 0 | 0 | 1 |
+| 3.4 스킬 | 11 | 0 | 6 | 5 | 0 | 0 | 1 |
+| 3.5 도구 · 도구 묶음 | 27 | 0 | 17 | 10 | 0 | 0 | 8 |
+| 3.6 위임 · 하위 에이전트 | 11 | 0 | 7 | 4 | 0 | 0 | 1 |
+| 3.7 예약 · 자동화 | 12 | 0 | 8 | 3 | 0 | 1 | 2 |
+| 3.8 작업 관리(kanban) | 7 | 0 | 6 | 0 | 1 | 0 | 3 |
+| 3.9 메신저 · 게이트웨이 | 99 | 3 | 28 | 67 | 1 | 0 | 43 |
+| 3.10 음성 · 미디어 | 23 | 0 | 5 | 17 | 1 | 0 | 9 |
+| 3.11 브라우저 · 컴퓨터 사용 · 웹 검색 | 18 | 0 | 4 | 12 | 0 | 2 | 8 |
+| 3.12 모델 · 공급자 · 계정 | 67 | 1 | 23 | 25 | 4 | 14 | 12 |
+| 3.13 프로필 · 설정 | 40 | 0 | 20 | 17 | 2 | 1 | 9 |
+| 3.14 화면(TUI · 웹 · 대시보드 · 데스크톱) | 22 | 0 | 14 | 8 | 0 | 0 | 7 |
+| 3.15 연동(MCP · ACP · IDE · API 서버) | 45 | 2 | 13 | 27 | 2 | 1 | 6 |
+| 3.16 운영(로그 · 백업 · 업데이트 · 진단) | 10 | 0 | 2 | 7 | 0 | 1 | 4 |
+| 3.17 그 밖(플러그인 · 훅 · 배치 실행 · Tool Gateway) | 19 | 0 | 3 | 15 | 1 | 0 | 7 |
+| 3.18 없어졌거나 옮겨진 것(글머리표) | 66 | 3 | 7 | 23 | 33 | 0 | 9 |
+| **합계** | **708** | **11** | **268** | **355** | **54** | **20** | **185** |
+| Hermes 쪽 미확인 항목(따로) | 12 | 0 | 1 | 2 | 0 | 9 | 12 |
