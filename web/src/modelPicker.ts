@@ -54,6 +54,8 @@ export interface PickerView {
   rows: PickerRow[];
   /** 목록 위 한 줄: 받는 중 · 실패 · 실시간 조회가 아닌 기본 목록. 없으면 null. */
   notice: string | null;
+  /** 조회 요청이 실패했다(처음 받기든 새로 받기든). 알림 한 줄을 눈에 띄게 보인다. */
+  failed: boolean;
   /** 모델 줄이 하나도 없을 때의 한 줄(기본 줄은 세지 않는다). */
   emptyText: string | null;
 }
@@ -69,11 +71,14 @@ export const customModel = (text: string): string | null => text.trim() || null;
 
 function notice(input: PickerInput): string | null {
   if (!input.groups) return input.error ? `목록을 받지 못했습니다(${input.error}). ${CUSTOM_HINT}` : `목록을 받는 중입니다. 기다리지 않고 ${CUSTOM_HINT}`;
+  // 앞서 받은 목록이 있는데 새로 받기가 실패했다: 목록은 남기되 실패한 사실을 알린다.
+  const stale = input.error ? `목록을 새로 받지 못했습니다(${input.error}). 앞서 받은 목록을 그대로 보여 줍니다. ${CUSTOM_HINT}` : null;
   const off = input.groups.filter(g => !g.live);
-  if (!off.length) return null;
+  if (!off.length) return stale;
   const many = input.groups.length > 1;
   const reasons = [...new Set(off.filter(g => g.reason).map(g => (many && g.account ? `${g.account.name}: ${g.reason}` : String(g.reason))))];
-  return `실시간 조회가 아닌 기본 목록입니다${reasons.length ? ` — ${reasons.join(' / ')}` : '.'}`;
+  const fallback = `실시간 조회가 아닌 기본 목록입니다${reasons.length ? ` — ${reasons.join(' / ')}` : '.'}`;
+  return stale ? `${stale} ${fallback}` : fallback;
 }
 
 /** 선택 창에 보일 것. 기본 줄 → (목록 밖의 지금 값) → 받은 목록 순서. 검색은 모델 줄만 거른다. */
@@ -97,5 +102,5 @@ export function pickerView(input: PickerInput): PickerView {
   const shown = q ? models.filter(r => r.value.toLowerCase().includes(q) || (r.description ?? '').toLowerCase().includes(q)) : models;
   const rows: PickerRow[] = [...(input.base ? [{value: BASE_MODEL, label: input.base.label, ...(input.base.description ? {description: input.base.description} : {}), isCurrent: !current}] : []), ...shown];
   const emptyText = shown.length ? null : q ? `“${input.query.trim()}”에 맞는 모델이 목록에 없습니다. ${CUSTOM_HINT}` : input.groups ? `보여 줄 모델이 없습니다. ${CUSTOM_HINT}` : null;
-  return {currentText: triggerText(current, input.base), rows, notice: notice(input), emptyText};
+  return {currentText: triggerText(current, input.base), rows, notice: notice(input), failed: Boolean(input.error), emptyText};
 }

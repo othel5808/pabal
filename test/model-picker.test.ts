@@ -76,7 +76,17 @@ test('알림 한 줄: 받는 중 · 실패 · 기본 목록을 보여 주는 중
   assert.equal(failed.notice, '목록을 받지 못했습니다(서버에 닿지 못했습니다). “직접 적기”로 넣을 수 있습니다.');
   assert.deepEqual(failed.rows.map((r) => r.value), [BASE_MODEL]);
   // 앞서 받은 목록이 있으면 실패해도 그 목록은 남는다.
-  assert.equal(pickerView({ groups: [group()], error: '끊김', current: null, base, query: '' }).rows.length, 5);
+  const stale = pickerView({ groups: [group()], error: '끊김', current: null, base, query: '' });
+  assert.equal(stale.rows.length, 5);
+  assert.equal(stale.failed, true);
+  assert.equal(pickerView({ groups: [group()], current: null, base, query: '' }).failed, false);
+  // 새로 받기가 실패하면 앞서 받은 목록을 보여 주는 중이라는 것과 직접 적을 수 있다는 것을 알린다.
+  assert.equal(stale.notice, '목록을 새로 받지 못했습니다(끊김). 앞서 받은 목록을 그대로 보여 줍니다. “직접 적기”로 넣을 수 있습니다.');
+  // 앞서 받은 목록이 기본 목록이었으면 그 사실도 함께 남는다.
+  assert.equal(
+    pickerView({ groups: [group({ live: false, reason: null })], error: '끊김', current: null, base, query: '' }).notice,
+    '목록을 새로 받지 못했습니다(끊김). 앞서 받은 목록을 그대로 보여 줍니다. “직접 적기”로 넣을 수 있습니다. 실시간 조회가 아닌 기본 목록입니다.',
+  );
   const fallback = pickerView({ groups: [group({ live: false, reason: 'Claude Code는 모델 목록을 내주지 않아 코드에 적어 둔 목록을 씁니다.' })], current: null, base, query: '' });
   assert.equal(fallback.notice, '실시간 조회가 아닌 기본 목록입니다 — Claude Code는 모델 목록을 내주지 않아 코드에 적어 둔 목록을 씁니다.');
   assert.equal(pickerView({ groups: [group({ live: false, reason: null })], current: null, base, query: '' }).notice, '실시간 조회가 아닌 기본 목록입니다.');

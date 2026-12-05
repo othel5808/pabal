@@ -129,11 +129,14 @@ function ModelPickerDialog({label, runner, account, value, base, onChange, onClo
                   <Button label="넣기" variant="primary" isDisabled={!typed || busy !== null} onClick={() => typed && void pick(typed)} />
                 </StackItem>
               </HStack>
-              {view.notice && (
-                <Text type="supporting" color="secondary">
-                  {view.notice}
-                </Text>
-              )}
+              {view.notice &&
+                (view.failed ? (
+                  <Banner status="warning" title={view.notice} />
+                ) : (
+                  <Text type="supporting" color="secondary">
+                    {view.notice}
+                  </Text>
+                ))}
               {view.rows.length > 0 && (
                 <List density="compact" hasDividers>
                   {view.rows.map(r => (
