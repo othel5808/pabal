@@ -35,6 +35,7 @@ import {DiscordPage, McpPage, SkillsPage, UsagePage} from './pages/Harness';
 import {BoardPage} from './pages/Board';
 import {MailboxPage} from './pages/Mailbox';
 import {MailPage} from './pages/Mail';
+import {SidebarAccounts} from './components/SidebarAccounts';
 import {SETTINGS_GROUPS, closeTarget, resolveSettings, settingsLabel, settingsPath, type SettingsMark} from './settingsNav';
 import {useNarrow} from './ui';
 import {yoloActive, yoloRemainingText} from './yolo';
@@ -302,6 +303,7 @@ export function App() {
             {nav('tasks', '작업', QueueListIcon, summary?.tasks.running ? <Badge label={`실행 ${summary.tasks.running}`} variant="info" /> : undefined)}
             {nav('inbox', '확인함', InboxIcon, count(summary?.inbox_pending))}
           </SideNavSection>
+          <SidebarAccounts collapsed={collapsed} />
         </SideNav>
       }>
       {page === 'chat' && <ChatPage sessionId={pageRoute[1] ?? null} />}

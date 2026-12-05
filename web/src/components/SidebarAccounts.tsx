@@ -1,0 +1,178 @@
+// 사이드바의 "AI 계정" 칸: 연결된 계정마다 남은 양을 막대로 보인다. 셈과 글은 sidebarAccounts.ts(순수 모듈)에 있다.
+import {useEffect, useRef, useState} from 'react';
+import {useAppShellMobile} from '@astryxdesign/core/AppShell';
+import {Badge} from '@astryxdesign/core/Badge';
+import {Icon} from '@astryxdesign/core/Icon';
+import {IconButton} from '@astryxdesign/core/IconButton';
+import {Link} from '@astryxdesign/core/Link';
+import {ProgressBar} from '@astryxdesign/core/ProgressBar';
+import {ScrollableArea} from '@astryxdesign/core/ScrollableArea';
+import {Selector} from '@astryxdesign/core/Selector';
+import {SideNavSection} from '@astryxdesign/core/SideNav';
+import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
+import {Text} from '@astryxdesign/core/Text';
+import {Tooltip} from '@astryxdesign/core/Tooltip';
+import {ChevronDownIcon, ChevronRightIcon} from '@heroicons/react/24/outline';
+import {api, useAccountTick} from '../api';
+import {FOCUS_OPTIONS, accountRowView, parseFocus, type Focus, type ItemView, type SummaryAccount} from '../sidebarAccounts';
+
+const ACCOUNTS_HREF = '#/settings/accounts';
+// 무엇을 먼저 볼지와 계정별 펼침을 이 브라우저에 기억한다.
+const FOCUS_KEY = 'iris.sidenav.accounts.focus';
+const OPEN_KEY = 'iris.sidenav.accounts.open';
+/** 다시 받는 주기(계정 쪽 실시간 이벤트가 오면 그때도 받는다). */
+const REFRESH_MS = 60_000;
+/** 계정이 이보다 많으면 칸의 높이를 묶고 칸 안에서만 스크롤한다(메뉴 항목과 아래쪽 바를 가리지 않게). */
+const SCROLL_OVER = 6;
+
+function read(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function write(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* 저장하지 못해도 화면은 그대로 쓴다 */
+  }
+}
+
+function readOpen(): string[] {
+  try {
+    const v = JSON.parse(read(OPEN_KEY) ?? '[]');
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+const BAR_VARIANT = {normal: 'accent', warning: 'warning', error: 'error', unknown: 'neutral'} as const;
+
+/** 항목 하나의 막대. 모르는 값은 빈 막대에 "알 수 없음". */
+function ItemBar({item}: {item: ItemView}) {
+  return <ProgressBar label={item.label} value={item.value} variant={BAR_VARIANT[item.tone]} isDisabled={item.tone === 'unknown'} hasValueLabel formatValueLabel={() => item.text} />;
+}
+
+function AccountRow({account, focus, isOpen, onToggle, onGo, nowMs}: {account: SummaryAccount; focus: Focus; isOpen: boolean; onToggle: () => void; onGo: () => void; nowMs: number}) {
+  const v = accountRowView(account, focus, nowMs);
+  const rest = v.main ? v.items.filter(i => i !== v.main && !(i.label === v.main!.label && i.text === v.main!.text)) : v.items;
+  const canOpen = rest.length > 0;
+  const tip = (
+    <VStack gap={0.5}>
+      {v.tip.split('\n').map((line, i) => (
+        <Text key={i} type="supporting" color="inherit">
+          {line}
+        </Text>
+      ))}
+    </VStack>
+  );
+  return (
+    <Tooltip content={tip} placement="end" hasHoverIndication={false}>
+      <VStack gap={1} paddingInline={2}>
+        <HStack gap={1} vAlign="center">
+          {canOpen && (
+            <IconButton
+              label={isOpen ? `${account.name} 접기` : `${account.name} 펼치기`}
+              variant="ghost"
+              size="sm"
+              aria-expanded={isOpen}
+              icon={<Icon icon={isOpen ? ChevronDownIcon : ChevronRightIcon} size="sm" />}
+              onClick={onToggle}
+            />
+          )}
+          <StackItem size="fill">
+            <Link href={ACCOUNTS_HREF} onClick={onGo} color="primary" weight="medium" type="supporting" display="block" maxLines={1} label={`${account.name} — AI 계정 화면으로`}>
+              {account.name}
+            </Link>
+          </StackItem>
+          {v.blocked && <Badge label={v.blocked.label} variant={v.blocked.variant} />}
+        </HStack>
+        {v.unlimited && (
+          <Text type="supporting" color="secondary">
+            한도 없음
+          </Text>
+        )}
+        {v.main && <ItemBar item={v.main} />}
+        {canOpen && isOpen && rest.map((i, n) => <ItemBar key={`${i.label}-${n}`} item={i} />)}
+      </VStack>
+    </Tooltip>
+  );
+}
+
+/** 사이드바를 접었을 때(넓은 화면)는 그리지 않는다 — 막힌 계정 수는 아래 톱니 단추 옆에 남는다. */
+export function SidebarAccounts({collapsed}: {collapsed: boolean}) {
+  const {isMobile, closeMobileNav} = useAppShellMobile();
+  const tick = useAccountTick();
+  const [accounts, setAccounts] = useState<SummaryAccount[] | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [focus, setFocus] = useState<Focus>(() => parseFocus(read(FOCUS_KEY)));
+  const [open, setOpen] = useState<string[]>(readOpen);
+  const [beat, setBeat] = useState(0);
+  const seq = useRef(0);
+  const hidden = collapsed && !isMobile;
+
+  useEffect(() => {
+    if (hidden) return;
+    const mine = ++seq.current;
+    api<{accounts: SummaryAccount[]}>('GET', '/api/accounts/summary').then(
+      d => {
+        if (mine !== seq.current) return;
+        setAccounts(d.accounts);
+        setNowMs(Date.now());
+      },
+      () => {
+        /* 받지 못하면 앞서 받은 것을 그대로 둔다 */
+      },
+    );
+  }, [tick, beat, hidden]);
+  useEffect(() => {
+    const t = setInterval(() => setBeat(b => b + 1), REFRESH_MS);
+    return () => clearInterval(t);
+  }, []);
+
+  if (hidden || accounts === null) return null;
+  const pickFocus = (v: string | null) => {
+    const f = parseFocus(v);
+    setFocus(f);
+    write(FOCUS_KEY, f);
+  };
+  const toggle = (id: string) => {
+    setOpen(prev => {
+      const next = prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id];
+      write(OPEN_KEY, JSON.stringify(next));
+      return next;
+    });
+  };
+  // 좁은 화면에서는 덮어 연 메뉴를 닫고 설정 모달을 띄운다.
+  const onGo = () => closeMobileNav();
+  const rows = (
+    <VStack gap={3} paddingBlock={1}>
+      {accounts.map(a => (
+        <AccountRow key={a.id} account={a} focus={focus} isOpen={open.includes(a.id)} onToggle={() => toggle(a.id)} onGo={onGo} nowMs={nowMs} />
+      ))}
+    </VStack>
+  );
+  return (
+    <SideNavSection
+      title="AI 계정"
+      endContent={accounts.length > 0 ? <Selector label="먼저 볼 항목" isLabelHidden size="sm" variant="ghost" options={FOCUS_OPTIONS} value={focus} onChange={pickFocus} /> : undefined}>
+      {accounts.length === 0 ? (
+        <VStack paddingInline={2}>
+          <Link href={ACCOUNTS_HREF} onClick={onGo} type="supporting">
+            AI 계정 추가
+          </Link>
+        </VStack>
+      ) : accounts.length > SCROLL_OVER ? (
+        <ScrollableArea label="AI 계정 목록" height="36dvh" paddingInlineEnd={2}>
+          {rows}
+        </ScrollableArea>
+      ) : (
+        rows
+      )}
+    </SideNavSection>
+  );
+}

@@ -302,6 +302,21 @@ export function sessionAccount(db: Db, sessionId: string, nowMs = now()): Row | 
   };
 }
 
+/**
+ * 5시간 창의 어림값: usage_window_usd가 있을 때만, 최근 5시간 실행의 환산 비용으로 셈한다.
+ * 그 창 안에 환산 비용을 알려 주지 않은 끝난 실행이 있으면 퍼센트를 셈하지 않는다(pct null, unknown에 그 수).
+ */
+function windowEstimate(db: Db, a: Row, nowMs: number): { cost: number | null; pct: number | null; unknown: number } {
+  if (!a.usage_window_usd) return { cost: null, pct: null, unknown: 0 };
+  const wnd = db.get<{ c: number | null; unknown: number | null }>(
+    "SELECT sum(cost_usd) AS c, sum(CASE WHEN cost_usd IS NULL AND status <> 'running' THEN 1 ELSE 0 END) AS unknown FROM runs WHERE account_used = ? AND started_at >= ?",
+    a.id, nowMs - WINDOW_MS,
+  )!;
+  const unknown = wnd.unknown ?? 0;
+  const cost = wnd.c ?? (unknown ? null : 0);
+  return { cost, pct: unknown ? null : Math.round((cost! / a.usage_window_usd) * 100), unknown };
+}
+
 type Tokens = { input: number; cache_write: number; cache_read: number; output: number };
 
 /**
@@ -329,18 +344,7 @@ export function runUsageByAccount(db: Db, since: number, nowMs = now()): { since
        LIMIT 3`,
       a.id, since,
     );
-    let windowCost: number | null = null;
-    let pct: number | null = null;
-    let unknown = 0;
-    if (a.usage_window_usd) {
-      const wnd = db.get<{ c: number | null; unknown: number | null }>(
-        "SELECT sum(cost_usd) AS c, sum(CASE WHEN cost_usd IS NULL AND status <> 'running' THEN 1 ELSE 0 END) AS unknown FROM runs WHERE account_used = ? AND started_at >= ?",
-        a.id, nowMs - WINDOW_MS,
-      )!;
-      unknown = wnd.unknown ?? 0;
-      windowCost = wnd.c ?? (unknown ? null : 0);
-      if (!unknown) pct = Math.round((windowCost! / a.usage_window_usd) * 100);
-    }
+    const { cost: windowCost, pct, unknown } = windowEstimate(db, a, nowMs);
     return {
       id: a.id, name: a.name, runner: a.runner, runs: t.runs, cost_usd: t.cost ?? null, cost_unknown_runs: t.cost_unknown ?? 0, tokens, top,
       usage_window_usd: a.usage_window_usd ?? null, window_cost_usd: windowCost, window_pct: pct, window_cost_unknown_runs: unknown,
@@ -348,4 +352,60 @@ export function runUsageByAccount(db: Db, since: number, nowMs = now()): { since
     };
   });
   return { since, window_ms: WINDOW_MS, cost_note: COST_NOTE, accounts };
+}
+
+// ───────────────────────── 사이드바용 요약 ─────────────────────────
+
+/** 남은 양의 근거. null이면 Iris가 아는 한도 값이 없다(남은 양을 지어내지 않는다). */
+export type RemainingBasis = 'cli_observed' | 'agy_read' | 'window_estimate' | 'daily_tokens' | 'daily_budget';
+/** quota: 5시간 창(없으면 하루 예산) · weekly: 7일 창 · fable: Claude의 모델별 주간 한도. */
+export interface SummaryItem { key: 'quota' | 'weekly' | 'fable'; group: string | null; remaining_pct: number | null; basis: RemainingBasis | null; resets_at: number | null; observed_at: number | null }
+export interface AccountSummary { id: string; name: string; runner: string; unlimited: boolean; state: { status: string; model: string; release_at: number | null } | null; items: SummaryItem[] }
+
+const LOCAL_URL = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i;
+const left = (usedPct: number): number => Math.max(0, Math.min(100, Math.round(100 - usedPct)));
+
+/**
+ * 사이드바의 "AI 계정" 칸에 쓰는 가벼운 요약: 계정마다 남은 양 항목과 막힘. 이미 있는 기록만 읽는다(모델을 부르지 않는다).
+ * 쓴 양(달러 · 토큰) · 사유 · 증거 글 · 계정의 내부 값(config_dir · key_env · identity · base_url)은 싣지 않는다.
+ * 쿼터(quota)의 근거 순서: CLI 관측(agy는 읽어 온 묶음별 한도) → 5시간 창 환산(usage_window_usd) → 하루 토큰 → 하루 예산. 없으면 null.
+ * 주간(weekly)은 CLI 관측만. Fable(claude 계정의 모델별 주간 한도)은 Iris가 저장하는 값이 없어 늘 null이다.
+ * unlimited: 이 컴퓨터에서 도는 모델 서버(base_url이 127.0.0.1 · localhost)이고 하루 예산 · 토큰을 정하지 않은 계정 — 항목을 싣지 않는다.
+ * state: limited · auth_blocked만(probe는 막힘이 아니다). 계정 전체('*')가 먼저, 다음은 무거운 것.
+ */
+export function accountSummary(db: Db, nowMs = now()): { accounts: AccountSummary[] } {
+  const states = db.all("SELECT account_id, model, status, release_at FROM account_states WHERE status != 'probe'");
+  const accounts = db.all('SELECT * FROM accounts ORDER BY created_at').map((a): AccountSummary => {
+    const st = states.filter((s) => s.account_id === a.id)
+      .sort((x, y) => Number(y.model === '*') - Number(x.model === '*') || (STATE_WEIGHT[y.status] ?? 0) - (STATE_WEIGHT[x.status] ?? 0))[0];
+    const base = { id: a.id as string, name: a.name as string, runner: a.runner as string, state: st ? { status: st.status as string, model: st.model as string, release_at: (st.release_at as number | null) ?? null } : null };
+    const budgeted = a.daily_tokens != null || a.daily_budget_usd != null;
+    if (a.runner === 'native' && !budgeted && LOCAL_URL.test(String(a.base_url ?? ''))) return { ...base, unlimited: true, items: [] };
+
+    const unknown = (key: SummaryItem['key'], group: string | null = null): SummaryItem => ({ key, group, remaining_pct: null, basis: null, resets_at: null, observed_at: null });
+    const observed = (key: SummaryItem['key'], obs: Row | null, basis: RemainingBasis, group: string | null = null): SummaryItem =>
+      obs ? { key, group, remaining_pct: left(obs.utilization * 100), basis, resets_at: obs.resets_at ?? null, observed_at: obs.observed_at ?? null } : unknown(key, group);
+    const cli = CLI_LIMIT_RUNNERS.has(a.runner) ? accountCliLimits(db, a.id, nowMs) : null;
+    const items: SummaryItem[] = [];
+    if (cli?.groups?.length) {
+      for (const g of cli.groups) items.push(observed('quota', g.five_hour, 'agy_read', g.label), observed('weekly', g.seven_day, 'agy_read', g.label));
+    } else {
+      const basis: RemainingBasis = a.runner === 'agy' ? 'agy_read' : 'cli_observed';
+      let quota = observed('quota', cli?.five_hour ?? null, basis);
+      if (quota.basis === null) {
+        const est = windowEstimate(db, a, nowMs);
+        if (est.pct != null) quota = { ...quota, remaining_pct: left(est.pct), basis: 'window_estimate' };
+        else if (budgeted) {
+          const t = totals(db, a.id, startOfDay(nowMs));
+          const cost = estimateCost(a, t);
+          if (a.daily_tokens != null) quota = { ...quota, remaining_pct: left((t.tokens / a.daily_tokens) * 100), basis: 'daily_tokens' };
+          else if (cost != null && a.daily_budget_usd > 0) quota = { ...quota, remaining_pct: left((cost / a.daily_budget_usd) * 100), basis: 'daily_budget' };
+        }
+      }
+      items.push(quota, observed('weekly', cli?.seven_day ?? null, basis));
+    }
+    if (a.runner === 'claude') items.push(unknown('fable'));
+    return { ...base, unlimited: false, items };
+  });
+  return { accounts };
 }

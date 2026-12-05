@@ -56,6 +56,8 @@ function createStore<T>(initial: T) {
 export const authStore = createStore(false);
 /** 서버 이벤트가 올 때마다 올라가는 숫자. 화면이 이 값에 맞춰 다시 읽는다. */
 const tickStore = createStore(0);
+/** 계정 쪽 이벤트(account.* — 추가 · 고침 · 삭제 · 막힘 · 한도 새로고침)가 올 때만 올라가는 숫자. 사이드바의 "AI 계정" 칸이 이것으로 다시 읽는다. */
+const accountTickStore = createStore(0);
 /** 실시간 연결 상태. */
 export const liveStore = createStore<'connecting' | 'live' | 'offline'>('connecting');
 
@@ -74,6 +76,7 @@ export function connectLive(): void {
       const sid = ev?.data?.session_id;
       if (typeof sid === 'string') notifySession(sid);
       else if (/^(inbox|session)\./.test(String(ev?.type))) notifySession(null);
+      if (/^account\./.test(String(ev?.type))) accountTickStore.set(accountTickStore.get() + 1);
     } catch {
       // 모르는 모양의 이벤트는 전체 갱신에만 쓴다
     }
@@ -178,8 +181,10 @@ export function reconnectLive(): void {
   source = null;
   connectLive();
   tickStore.set(tickStore.get() + 1);
+  accountTickStore.set(accountTickStore.get() + 1);
 }
 
+export const useAccountTick = () => useSyncExternalStore(accountTickStore.subscribe, accountTickStore.get);
 export const useTick = () => useSyncExternalStore(tickStore.subscribe, tickStore.get);
 export const useLive = () => useSyncExternalStore(liveStore.subscribe, liveStore.get);
 export const useAuthRequired = () => useSyncExternalStore(authStore.subscribe, authStore.get);
