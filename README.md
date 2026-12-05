@@ -468,6 +468,8 @@ src/skills/     스킬 마켓(hub)과 설치 전 검사(guard)       src/gateway
 src/server/     JSON API + SSE + 정적 파일      src/cli/   명령      web/   React + Vite + Astryx
 ```
 
+**API · CLI 명세**: 서버 HTTP API는 `docs/spec/openapi.json`(OpenAPI 3.1), 명령줄은 `docs/spec/cli.json`에 있다. 코드가 정본이고 명세는 그 사본이다. 경로나 명령 · 옵션을 더하거나 바꾸면 명세 파일도 고치고 `npm run spec:page`로 인수인계 페이지(`docs/handoff/index.html`)의 "명세" 탭을 다시 만든다. 빠뜨리면 시험이 알려 준다 — 서버가 등록한 경로와 OpenAPI가 다르면 `test/spec-openapi.test.ts`, 명령줄이 받는 명령 · 옵션과 CLI 명세가 다르면 `test/spec-cli.test.ts`, 페이지의 "명세" 탭이 명세 파일과 다르면 `test/spec-page.test.ts`가 떨어진다. 이름 목록은 시험이 코드에서 얻어 맞춰 보지만, 필드의 뜻 · 보기는 손으로 맞춘다.
+
 ## 검증한 것과 못 한 것 (2026-12-02)
 
 - **실제 모델로 확인**: 로컬 Ollama(`qwen3.6:35b-a3b`)로 ① 터미널 대화(파일 읽기 → 수정 → 테스트 → 보고) ② 큐 작업 전체(작업 → 시스템 검증 → 독립 리뷰 → 반영) ③ 웹 대화 ④ **하네스 기능**: 한 요청에서 에이전트가 할 일 목록을 만들고, 다른 프로필에게 검토를 받고, 남은 할 일이 있을 때 하네스가 돌려보내고, 끝날 때 하네스가 `npm test`를 직접 돌려 통과를 기록했다.

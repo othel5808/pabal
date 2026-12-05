@@ -15,7 +15,8 @@
     "test": "IRIS_TEST=1 node --disable-warning=ExperimentalWarning --test --test-timeout=180000 --test-concurrency=5 test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "build:web": "npm --prefix web run build",
-    "dev:web": "npm --prefix web run dev"
+    "dev:web": "npm --prefix web run dev",
+    "spec:page": "node scripts/spec-page.ts"
   },
   "license": "UNLICENSED",
   "devDependencies": {

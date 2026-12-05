@@ -922,6 +922,8 @@ native 작업자는 리뷰 단계에서 새 교훈을 만들지 않고(`noteRecu
 <a id="server-api-web"></a>
 ## 7. 서버 · API · 화면
 
+**API 명세**: 경로마다 요청 · 응답 필드 · 오류 · 보기는 `docs/spec/openapi.json`(OpenAPI 3.1)에 있다. 인수인계 페이지(`docs/handoff/index.html`)의 "명세" 탭에서 묶음별로 펴 볼 수 있다. 명세를 고치면 `npm run spec:page`로 탭을 다시 만든다. 아래 표는 요약이다.
+
 ### `iris serve`가 띄우는 것 (`src/cli/main.ts` `serveCmd`)
 
 | 것 | 함수 | 간격 · 비고 |
@@ -1016,6 +1018,8 @@ native 작업자는 리뷰 단계에서 새 교훈을 만들지 않고(`noteRecu
 
 <a id="commands"></a>
 ## 8. 명령 지도
+
+**CLI 명세**: 명령 · 하위 명령마다 위치 인자 · 옵션(형 · 기본값 · 뜻) · 같이 못 쓰는 옵션 · 이름표 · 끝남 코드 · 보기는 `docs/spec/cli.json`에 있다. 인수인계 페이지의 "명세" 탭에서 명령별로 볼 수 있다(다시 만들기: `npm run spec:page`). 아래 표는 요약이다.
 
 디스패처는 `src/cli/main.ts` `main()`. 도움말은 고정 글 하나(`main.ts`의 도움말 문자열)라 `iris help` · `-h` · `iris <명령> --help`가 모두 같은 전체 도움말을 낸다. 복수형(`tasks` · `profiles` 등)은 단수형과 같고, `email`은 `mail`과 같다. 모든 명령에 `--json` · `--home`. 기본 홈에 `iris.db`가 없으면 `init` · `serve` 말고는 안내만 하고 끝난다.
 
