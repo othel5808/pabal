@@ -244,6 +244,16 @@ export interface ProfileInput {
   auto_review?: boolean;
 }
 
+/** 모델 이름의 모양. 값이 CLI 인자(--model · -m)로 넘어가므로 `-`로 시작하거나 공백 · 줄바꿈이 든 값을 받지 않는다. */
+export const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]+-]{0,127}$/;
+
+/** 모델 이름의 모양만 본다(실제로 있는 모델인지는 보지 않는다 — 목록에 없는 새 이름도 적을 수 있어야 한다). 어긋나면 400 bad_value. 공백 뗀 이름을 돌려준다. */
+export function checkModelName(v: unknown): string {
+  const name = typeof v === 'string' ? v.trim() : '';
+  if (!MODEL_NAME.test(name)) throw new IrisError('bad_value', '모델 이름은 영문 · 숫자로 시작하고 영문 · 숫자 · . _ : / @ [ ] + - 만 128자까지 쓸 수 있습니다.');
+  return name;
+}
+
 function checkProfileNative(p: Row): void {
   if (!PERMISSION_MODES.includes(p.permission_mode)) throw new IrisError('bad_value', `승인 방식은 ${PERMISSION_MODES.join(' | ')} 중 하나여야 합니다.`);
   if (!Number.isInteger(p.max_turns) || p.max_turns < 1 || p.max_turns > 1000) throw new IrisError('bad_value', '최대 호출 수는 1~1000 사이의 정수여야 합니다.');
@@ -283,13 +293,14 @@ export function addProfile(db: Db, input: ProfileInput, actor: string): Row {
   const { accountId, fallbackIds } = checkProfileAccounts(db, input.runner, input.account, input.fallback_accounts ?? []);
   if ((input.runner === 'shell' || input.runner === 'native') && !accountId) throw new IrisError('bad_profile', `${input.runner} 실행기 프로필에는 계정(--account)이 필요합니다.`);
   if (input.runner === 'native' && !input.model) throw new IrisError('bad_profile', 'native 실행기 프로필에는 모델(--model)이 필요합니다. 예: claude-opus-5-5, qwen3.6:35b-a3b');
+  const model = input.model ? checkModelName(input.model) : null;
   const extra = { permission_mode: input.permission_mode ?? 'ask', max_turns: input.max_turns ?? (input.runner === 'claude' ? 200 : 60), context_window: input.context_window ?? null, effort: input.effort ?? null };
   checkProfileNative(extra);
   const id = newId('prof');
   const ts = now();
   db.run(
     'INSERT INTO profiles (id, name, runner, account_id, fallback_account_ids, model, instructions, runner_args, permission_mode, max_turns, context_window, effort, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-    id, name, input.runner, accountId, JSON.stringify(fallbackIds), input.model ?? null, input.instructions ?? '', JSON.stringify(input.runner_args ?? []),
+    id, name, input.runner, accountId, JSON.stringify(fallbackIds), model, input.instructions ?? '', JSON.stringify(input.runner_args ?? []),
     extra.permission_mode, extra.max_turns, extra.context_window, extra.effort, ts, ts,
   );
   emit(db, { type: 'profile.added', actor, message: `프로필 추가: ${name} (${input.runner})`, data: { profile_id: id } });
@@ -314,7 +325,7 @@ export function updateProfile(db: Db, ref: string, input: ProfileInput, actor: s
     next.account_id = accountId;
     next.fallback_account_ids = JSON.stringify(fallbackIds);
   }
-  if (input.model !== undefined) next.model = input.model || null;
+  if (input.model !== undefined) next.model = input.model ? checkModelName(input.model) : null;
   if (input.instructions !== undefined) next.instructions = input.instructions;
   if (input.runner_args !== undefined) next.runner_args = JSON.stringify(input.runner_args);
   if (input.permission_mode !== undefined) next.permission_mode = input.permission_mode;

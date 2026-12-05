@@ -94,6 +94,22 @@ export function looksLikeAccountNotice(text: string): boolean {
   return classifyFailure(text).cls !== 'error';
 }
 
+/**
+ * Claude Code가 모델 이름을 못 알아보고 끝난 출력이면 사용자에게 보일 쉬운 말을, 아니면 null을 돌려준다.
+ * 2026-12-05 실제 CLI(2.1.330)에서 확인: 틀린 이름이면 모델을 부르기 전에 `[claude-code:unrecognized_model] {"model":"<이름>",…}` 줄을 내고 종료 코드 1로 끝난다.
+ * 계정 한도 · 로그인 문제가 아니므로 이것을 먼저 보고, 맞으면 한도 · 막힘으로 분류하지 않는다.
+ */
+export function unrecognizedModel(output: string, model: string | null | undefined): string | null {
+  const tagged = /\[claude-code:unrecognized_model\]\s*(\{[^\n]*\})?/.exec(output);
+  if (!tagged && !/There's an issue with the selected model/i.test(output)) return null;
+  let name = model || '';
+  try {
+    const m = tagged?.[1] ? JSON.parse(tagged[1]).model : null;
+    if (typeof m === 'string' && m) name = m;
+  } catch {}
+  return `모델 ${name ? `"${name}"` : ''}을 Claude가 받지 않습니다. 목록에서 다시 고르거나 이름을 확인하세요(iris model list --runner claude).`.replace('모델 을', '고른 모델을');
+}
+
 /** 실패 출력을 한도/인증/기타로 나눈다. "대기(한도)"와 "막힘(오류)"을 서로 다른 상태로 다루기 위해서다(H-12). */
 export function classifyFailure(text: string): { cls: FailureClass; releaseAt: number | null } {
   if (AUTH_RE.test(text)) return { cls: 'auth', releaseAt: null };

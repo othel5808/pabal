@@ -20,6 +20,11 @@ case "$prompt" in
     printf '%s\\n' '{"type":"assistant","error":"rate_limit","message":{"content":[{"type":"text","text":"limit"}]}}'
     printf '%s\\n' '{"type":"result","subtype":"success","is_error":true,"result":"You have hit your limit. Try again in 30 minutes","total_cost_usd":0}'
     exit 1;;
+  *BADMODEL*)
+    echo '[claude-code:unrecognized_model] {"model":"no-such-model-1","query_source":"sdk"}'
+    printf '%s\\n' '{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"There is an issue with the selected model (no-such-model-1). It may not exist or you may not have access to it. Rate limit info: n/a"}]}}'
+    printf '%s\\n' '{"type":"result","subtype":"success","is_error":true,"result":"There is an issue with the selected model (no-such-model-1). It may not exist or you may not have access to it. Rate limit info: n/a","total_cost_usd":0}'
+    exit 1;;
 esac
 case "$*" in
   *"--permission-mode plan"*)
@@ -154,6 +159,28 @@ test('claude 한도 응답: 계정을 한도 대기로 올리고 해제 시각�
       assert.equal(st.status, 'limited');
       assert.match(st.reason, /해제 시각은 공급자 응답에서 읽음/);
       assert.ok(Math.abs(st.release_at - (before + 30 * 60_000)) < 10_000, '“Try again in 30 minutes”를 해제 시각으로 읽는다');
+    } finally {
+      w.cleanup();
+    }
+  });
+});
+
+test('claude가 모델 이름을 못 알아보면: 쉬운 말로 실패 사유를 남기고 계정을 한도 · 막힘으로 올리지 않는다', async () => {
+  await withStubs(async () => {
+    const w = world({ verify: ['true'] });
+    try {
+      addAccount(w.db, { name: 'c', runner: 'claude' }, 't');
+      const dev = addProfile(w.db, { name: 'dev', runner: 'claude', account: 'c', model: 'no-such-model-1' }, 't');
+      updateProject(w.db, 'demo', { default_profile: dev.id }, 't');
+      const { task } = createTask(w.db, { project: 'demo', title: 'BADMODEL 시험' }, 't');
+      await w.engine.drain();
+      const d = taskDetail(w.db, task.id);
+      const run = d.runs.at(-1);
+      assert.equal(run.failure_class, 'error');
+      assert.match(run.summary, /모델 "no-such-model-1"을 Claude가 받지 않습니다\. 목록에서 다시 고르거나 이름을 확인하세요/);
+      assert.notEqual(getTask(w.db, task.id).status, 'waiting', '한도 대기로 가지 않는다');
+      const states = listAccounts(w.db).find((a) => a.name === 'c')!.states;
+      assert.ok(!states.some((s: Row) => s.status === 'limited' || s.status === 'blocked'), '계정을 한도 · 막힘으로 기록하지 않는다');
     } finally {
       w.cleanup();
     }

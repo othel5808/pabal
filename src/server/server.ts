@@ -34,6 +34,7 @@ import { defaultSecretStore, type SecretStore } from '../connect/secrets.ts';
 import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
 import { diffText, diffStat, revParse } from '../engine/git.ts';
 import * as ss from '../core/sessions.ts';
+import { listModelGroups, type ModelDeps } from '../core/models.ts';
 import { sessionHandoffs } from '../core/handoff.ts';
 import { applyNextMode } from '../core/turn-boundary.ts';
 import { NO_PROFILE_MESSAGE, YOLO_FROM_PLAN_NOTE, assertSessionYoloActor, changeSessionSettings, checkModelName, continueSession, defaultChatProfile, setSessionYolo, settingsState } from '../core/session-settings.ts';
@@ -63,6 +64,8 @@ export interface ServerOptions {
   discordStatus?: () => Row | null;
   /** 연결 계정의 비밀값 보관소. 없으면 운영 키체인(시험에서는 메모리). */
   secrets?: SecretStore;
+  /** 모델 목록을 조회하는 길(시험에서 대역을 넣는다). 없으면 실제 공급자 API · CLI. */
+  modelDeps?: Partial<ModelDeps>;
 }
 
 const MIME: Record<string, string> = {
@@ -198,6 +201,8 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('POST', '/api/accounts/:id/refresh-limits', ({ params }) => refreshAgyLimits(db, { ref: params[0]!, actor: ACTOR }));
 
   // ── 프로필 ──
+  // 실행기 · 계정별 쓸 수 있는 모델. 조회가 안 되면 기본 목록 + 이미 쓴 모델과 까닭을 준다(live:false). refresh=1이면 캐시를 버린다.
+  route('GET', '/api/models', async ({ query }) => ({ groups: await listModelGroups(db, { runner: query.get('runner') || null, account: query.get('account') || null, refresh: query.get('refresh') === '1' }, opts.modelDeps) }));
   route('GET', '/api/profiles', () => cfg.listProfiles(db));
   route('POST', '/api/profiles', ({ body }) => cfg.addProfile(db, body, ACTOR));
   route('PATCH', '/api/profiles/:id', ({ params, body }) => cfg.updateProfile(db, params[0]!, body, ACTOR));

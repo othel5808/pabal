@@ -274,6 +274,7 @@ iris settings --verify-parallel 1                                  # 같은 저�
 | `iris settings --inbox-owner <종류>=user\|agent\|default[,...]` | 확인함 요청의 몫(설정 `inbox_owner`, 기본 `{}`)을 종류별로 덮어쓴다 — `user`: 내가 정할 것, `agent`: 에이전트가 처리할 수 있는 것, `default`: 덮어쓰기를 지우고 기본 표대로. 기본 표 · 종류마다의 까닭은 `src/core/inbox-owner.ts`(표에 없는 종류는 사용자 몫, 알림 `morning_brief` · `calendar_conflict`는 덮어쓰지 않음). 검토자가 세운 "정할 일"(`review_limit` 가운데 정할 일)은 `review_decision`으로 가리킨다. **사용자만 바꾼다** — 처리자가 `user:`가 아니면(에이전트 CLI 안에서 `--as` 없이, 감독, Iris 안의 에이전트) 거절한다. 웹은 `PATCH /api/settings`의 `inbox_owner`(맵 전체를 바꿈) |
 | `iris yolo on [--min N] \| off \| status` | yolo 모드(위 "yolo 모드") 켜기 · 끄기 · 보기. `--min N`(양의 정수 분)을 주면 N분 뒤 스스로 꺼지고, 주지 않으면 끌 때까지. 이미 켜져 있을 때 다시 켜면 시간을 새로 정한다. 켤 때 무엇이 풀리고 무엇이 그대로인지, 감독이 처리하지 못하는 프로젝트를 서너 줄로 보인다. `on` · `off`의 처리자는 `task say`와 같은 규칙(`--as` · `IRIS_ACTOR` · 에이전트 CLI 안)이고 에이전트면 거절, `status`는 누구나. `iris inbox --yolo`는 yolo로 처리된 것만 보인다(목록 줄의 처리자에 `(yolo)`). `--json`은 상태(`on` · `since` · `until`) |
 | `iris account · profile · project · schedule · settings` | 구성. 프로젝트의 작업 기준 문서: `iris project add|set <프로젝트> --rules-file docs/working-rules.md`(저장소 뿌리 기준 상대 경로, git 프로젝트만, 지우려면 `none`). API `PATCH /api/projects/<id>` `{rules_file}`, 웹 프로젝트 편집의 "작업 기준 문서". 공통 지시문: `--common-brief docs/tasks/_common.md`(같은 규칙) · `{common_brief}` · 웹 "공통 지시문". 멈춤 감독: `--supervisor <프로필>|none` · `--supervisor-auto off|fix` · `--supervisor-max N`(위 "멈춤 감독"). 큰 요청 나누기: `--split off|auto`(git만) · `{split}` · 웹 "큰 작업은 나눠서 올리기"(위 "작업 순서와 묶음"). `settings --stale-inbox-min N`(0이면 끔). 대화의 큰 일 나누기 알림: `settings --split-nudge-steps N`(기본 40, 0이면 끔 — 위 "큰 일 나누기(대화)"). 활용(위 "아침 요약" · "일정 충돌 알림" · "메일에서 할 일 제안"): `settings --morning-brief on|off --morning-brief-time HH:MM --morning-brief-until HH:MM --morning-brief-agent on|off --calendar-conflicts on|off --mail-todo-suggest on|off --mail-todo-agent on|off --assistant-profile <프로필>|none` — 웹은 시스템 화면의 "오늘 요약 · 일정 겹침 · 메일에서 할 일" |
+| `iris model list [--runner <실행기>] [--account <계정>] [--refresh]` | 실행기 · 계정별 **쓸 수 있는 모델** 목록(아래 "쓸 수 있는 모델 목록"). 조회가 안 된 묶음은 기본 목록 + 이미 쓴 모델과 까닭을 보인다. 1시간 캐시, `--refresh`로 다시 조회. API `GET /api/models?runner=<r>&account=<id>&refresh=1` |
 | `iris account usage [--refresh [<계정>]]` | 계정별 사용량·하루 예산·남은 한도. `--refresh`로 agy 계정의 한도를 실행 없이 지금 읽어 온다(`agy -p "/usage"`, 모델 호출 없음 · 60초 간격, API `POST /api/accounts/<id>/refresh-limits`, 웹 "AI 계정" 화면의 "한도 새로고침" 단추). Claude · Codex는 실행 뒤에만 읽힘 |
 | `iris account set <계정> --usage-window-usd <달러>` | 그 계정의 5시간 창을 환산 비용으로 얼마로 볼지(지우려면 `none`). 있으면 `iris usage --accounts`와 웹 "시스템"에 "5시간 창 약 N% (어림값 …)"(Claude CLI가 알려 준 관측이 없거나 초기화가 지났을 때) |
 | `iris skill list · search · inspect · install · update · audit · rm` | 스킬과 스킬 마켓 |
@@ -353,6 +354,23 @@ iris service install                              # 로그인할 때 iris serve 
 | `claude` · `codex` | 그 공식 CLI 자체. 대화와 큐 작업 모두 된다 | CLI의 로그인(**구독 요금제 포함**), `CLAUDE_CONFIG_DIR` / `CODEX_HOME` |
 | `agy` | Antigravity CLI(Google 구독). 대화(건별 승인 · 하네스 도구 포함)와 큐 작업 모두 된다 — 아래 "Antigravity" 참고 | CLI의 로그인 하나(계정별 로그인 폴더 없음) |
 | `shell` · `fake` | 직접 지정한 명령 / 시험용 대본 — 큐 작업 전용 | — |
+
+### 쓸 수 있는 모델 목록
+
+모델 이름을 손으로 치지 않고 고를 수 있게, 실행기 · 계정별 목록을 내준다: `iris model list`, `GET /api/models`(응답 `{ groups: [{ runner, account, items: [{ id, label?, source }], fetched_at, live, reason, cached }] }`). 웹 화면에서 고르는 것은 아직 없다(다음 작업).
+
+| 실행기 | 목록을 얻는 길 | 안 되면 |
+|---|---|---|
+| `native` | 계정의 `--base-url` · `--key-env`로 공급자의 모델 목록 API를 조회(OpenAI 호환 `<base-url>/models`, Anthropic `/v1/models`). 1시간 캐시 | 이미 쓴 모델 |
+| `agy` | `agy models`(대화를 열지 않는다). 1시간 캐시 | 이미 쓴 모델 |
+| `codex` | 목록 명령이 없어, 계정 로그인 폴더(`CODEX_HOME`)의 `models_cache.json`(Codex가 받아 둔 목록)을 읽는다. 숨김 표시된 모델은 뺀다 | 코드에 둔 기본 목록(`gpt-6.1-sol` · `gpt-6.1-terra` · `gpt-6-sol`) |
+| `claude` | 목록 명령이 없고, 로그인 토큰을 꺼내 서버에 묻지도 않는다 — 늘 코드에 둔 목록(별칭 `default` · `fable` · `opus` · `sonnet` · `haiku` · `opusplan`, 그 뒤에 전체 이름 4개) | — |
+
+- 모든 실행기에서 같은 실행기의 프로필 · 대화에 **이미 적혀 있는 모델**을 목록 뒤에 합친다(출처 "이미 씀"). 중복은 뺀다.
+- 조회가 실패해도 명령 · API는 막히지 않는다 — `live: false`와 까닭(`reason`)을 주고 기본 목록 + 이미 쓴 모델을 돌려준다. 실패는 캐시하지 않는다. 응답 · 까닭에 API 키는 실리지 않는다.
+- **목록에 없는 이름도 그대로 저장 · 실행된다**(새 모델을 바로 적을 수 있어야 한다). 프로필 저장(`iris profile add|set --model`, `POST|PATCH /api/profiles`)은 이름의 모양만 본다 — 영문 · 숫자로 시작, 영문 · 숫자 · `. _ : / @ [ ] + -`, 128자까지(`-`로 시작하거나 공백이 든 값은 400).
+- 기본 목록의 이름은 2026-12-05에 실제 CLI로 받는 것을 확인한 것만 넣었다(Claude Code 2.1.330 `claude --model <이름> -p "hi"`, Codex 0.159.3 `codex exec -m <이름> "hi"`).
+- Claude Code가 모델 이름을 못 알아보면(출력의 `[claude-code:unrecognized_model]`, 종료 코드 1 — 모델 호출 전에 끝난다) 작업 · 대화의 실패 사유에 `모델 "<이름>"을 Claude가 받지 않습니다. 목록에서 다시 고르거나 이름을 확인하세요`로 보이고, 계정을 한도 · 막힘으로 기록하지 않는다(대역 CLI 시험으로 확인, 실제 CLI로 큐 작업 · 대화를 돌려 본 것은 아니다).
 
 ### 구독 요금제(Claude Max · ChatGPT)로 대화하기
 

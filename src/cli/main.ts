@@ -7,6 +7,7 @@ import { openDb, type Db, type Row } from '../core/db.ts';
 import { IrisError, fmtTime, fmtTokens, resolveHome, defaultHome } from '../core/util.ts';
 import { readableLine, readableLog } from '../engine/logview.ts';
 import * as cfg from '../core/config.ts';
+import { listModelGroups } from '../core/models.ts';
 import * as tk from '../core/tasks.ts';
 import { setTaskAfter } from '../core/order.ts';
 import { resolveAsAdvised, CLASS_KO, yoloSupervisorGaps } from '../core/supervise.ts';
@@ -243,6 +244,7 @@ ${bold('구성')}
                    native 전용: [--mode plan|ask|edit|auto] [--context-window <토큰>] [--effort low|medium|high|xhigh|max]
                    native · claude: [--max-turns N]   요청 하나의 모델 호출 상한(기본 native 60 · claude 200). 닿으면 정리하고 멈추며 "이어서"로 계속한다
   iris profile list | set <프로필> [...] | rm <프로필>
+  iris model list [--runner <실행기>] [--account <계정>] [--refresh]   실행기 · 계정별 쓸 수 있는 모델(1시간 캐시, --refresh 로 다시 조회)
   iris project add --name <이름> --path <폴더> [--base <브랜치>] [--verify <명령>]... [--merge auto|approval|none]
                    [--profile <기본 작업자>] [--reviewer <리뷰어>] [--protect <glob>]... [--max-attempts N] [--max-review-rounds N] [--webhook <URL>] [--timeout-min N] [--chat-verify on|off]
                    [--hide <경로>]...   큐 작업의 작업자·리뷰어가 읽지 못하게 숨길 경로(macOS 샌드박스). "!경로"는 숨긴 폴더 안에서 열어 둘 곳. 비우려면 --hide ""
@@ -531,6 +533,26 @@ function profileCmd(db: Db, a: Args): void {
     return out(a, { ok: true }, () => console.log('프로필을 삭제했습니다.'));
   }
   throw new IrisError('bad_args', `모르는 명령: profile ${sub}`);
+}
+
+/** 실행기 · 계정별 쓸 수 있는 모델. 조회가 안 된 묶음은 기본 목록 + 이미 쓴 모델과 까닭을 보여 준다. */
+async function modelCmd(db: Db, a: Args): Promise<void> {
+  const [sub] = a._.slice(1);
+  if (sub && sub !== 'list') throw new IrisError('bad_args', `모르는 명령: model ${sub}`);
+  const groups = await listModelGroups(db, { runner: str(a, 'runner') ?? null, account: str(a, 'account') ?? null, refresh: Boolean(a.flags.refresh) });
+  const SOURCE: Record<string, string> = { live: '조회', default: '기본 목록', used: '이미 씀' };
+  return out(a, { groups }, () => {
+    if (!groups.length) console.log(dim('보여 줄 실행기가 없습니다.'));
+    groups.forEach((g, i) => {
+      if (i) console.log('');
+      const when = new Date(g.fetched_at).toLocaleString();
+      console.log(`${bold(g.runner)}${g.account ? ` · 계정 ${g.account.name}` : ''}  ${g.live ? c('32', `실시간 조회${g.cached ? '(캐시)' : ''} · ${when}`) : c('33', '기본 목록 + 이미 쓴 모델')}`);
+      if (g.reason) console.log(dim(`  ${g.reason}`));
+      if (g.items.length) table(['모델', '표시 이름', '출처'], g.items.map((m) => [m.id, m.label ?? '-', SOURCE[m.source] ?? m.source]));
+      else console.log(dim('  (목록 없음 — 모델 이름을 직접 적어 쓸 수 있습니다)'));
+    });
+    console.log(dim('\n목록에 없는 이름도 --model 로 직접 적을 수 있습니다. 다시 조회: iris model list --refresh'));
+  });
 }
 
 function projectInput(a: Args): cfg.ProjectInput {
@@ -1461,6 +1483,7 @@ export async function main(argv: string[]): Promise<void> {
       else if (cmd === 'doctor') await doctorCmd(db, a);
       else if (cmd === 'account' || cmd === 'accounts') await accountCmd(db, a);
       else if (cmd === 'profile' || cmd === 'profiles') profileCmd(db, a);
+      else if (cmd === 'model' || cmd === 'models') await modelCmd(db, a);
       else if (cmd === 'project' || cmd === 'projects') projectCmd(db, a);
       else if (cmd === 'task' || cmd === 'tasks') await taskCmd(db, a);
       else if (cmd === 'inbox') await inboxCmd(db, a);

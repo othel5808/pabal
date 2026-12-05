@@ -1,7 +1,7 @@
 // Claude Code CLI를 헤드리스로 부린다. 로그인·토큰 갱신은 CLI가 단독으로 맡고 Iris는 토큰을 읽지도 저장하지도 않는다(H-08).
 import { exec } from '../exec.ts';
 import { claudeResultUsage, rateLimitCollector } from '../tokens.ts';
-import { classifyFailure, looksLikeAccountNotice, withoutRateLimitEvents, sayBrief, toolBrief, type Runner, type RunRequest, type RunResult } from './types.ts';
+import { classifyFailure, looksLikeAccountNotice, unrecognizedModel, withoutRateLimitEvents, sayBrief, toolBrief, type Runner, type RunRequest, type RunResult } from './types.ts';
 
 export const claudeRunner: Runner = {
   async run(req: RunRequest): Promise<RunResult> {
@@ -71,6 +71,9 @@ export const claudeRunner: Runner = {
     // 관측 줄(rate_limit_event)은 실패의 근거가 아니다 — 빼고 나서 꼬리를 자르고 분류한다.
     const output = withoutRateLimitEvents(r.output);
     const blob = `${errors.join('\n')}\n${finalText}\n${output.slice(-4000)}`;
+    // 모델 이름을 못 알아본 것은 계정 한도 · 로그인 문제가 아니다 — 먼저 가려 쉬운 말로 알린다.
+    const badModel = unrecognizedModel(blob, req.model);
+    if (badModel) return { ok: false, exitCode: r.code, finalText, failureClass: 'error', failureDetail: badModel, costUsd: cost, usage, model, rateLimits: limits.list() };
     const { cls, releaseAt } = classifyFailure(blob);
     return { ok: false, exitCode: r.code, finalText, failureClass: cls, failureDetail: (finalText || output.slice(-600)).trim().slice(0, 800), releaseAt, costUsd: cost, usage, model, rateLimits: limits.list() };
   },

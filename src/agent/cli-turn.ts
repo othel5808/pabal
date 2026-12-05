@@ -37,7 +37,7 @@ import { breakerTripped } from './permissions.ts';
 import { fmtTime } from '../core/util.ts';
 import { exec } from '../engine/exec.ts';
 import { workerEnv } from '../engine/guard.ts';
-import { classifyFailure, looksLikeAccountNotice, withoutRateLimitEvents } from '../engine/runners/types.ts';
+import { classifyFailure, looksLikeAccountNotice, unrecognizedModel, withoutRateLimitEvents } from '../engine/runners/types.ts';
 import type { Block } from './types.ts';
 import { changedFiles, chatVerify, patchTurn, treeHash, turnState, type LoopEvent, type TurnResult } from './loop.ts';
 import { dueSplitNudge, noteSplitNudge, splitGuide, splitGuideHint, splitNudgeLine, splitNudgeText } from './split-nudge.ts';
@@ -464,7 +464,11 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
   if (r.code === 0 && resultSeen && !isError && !errors.length) return { ...out, ok: true };
   // Claude CLI의 관측 줄(rate_limit_event)은 실패의 근거가 아니다 — 빼고 나서 꼬리를 자르고 분류한다.
   const output = withoutRateLimitEvents(r.output);
-  const { cls, releaseAt } = classifyFailure(`${errors.join('\n')}\n${out.text}\n${output.slice(-4000)}`);
+  const blob = `${errors.join('\n')}\n${out.text}\n${output.slice(-4000)}`;
+  // Claude가 모델 이름을 못 알아본 것은 계정 한도 · 로그인 문제가 아니다 — 먼저 가려 쉬운 말로 알린다.
+  const badModel = runner === 'claude' ? unrecognizedModel(blob, session.model) : null;
+  if (badModel) return { ...out, failure: { cls: 'error', detail: badModel, releaseAt: null } };
+  const { cls, releaseAt } = classifyFailure(blob);
   return { ...out, failure: { cls, detail: (errors.join('\n') || out.text || output.slice(-600)).trim().slice(0, 800), releaseAt } };
 }
 

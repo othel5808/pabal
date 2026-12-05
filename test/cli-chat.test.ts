@@ -766,3 +766,27 @@ test('대화의 모델을 첫 메시지 뒤에 바꾸면 이어 가는 턴의 CL
     h.restore();
   }
 });
+
+test('Claude CLI 대화: 모델 이름을 못 알아보면 쉬운 말로 실패 사유를 보이고 계정을 한도 · 막힘으로 올리지 않는다', async () => {
+  const h = setup();
+  try {
+    const { account: a } = addAccount(h.db, { name: 'max-1', runner: 'claude' }, 't');
+    const prof = addProfile(h.db, { name: 'max', runner: 'claude', account: a.id, model: 'no-such-model-1' }, 't');
+    const s = createSession(h.db, { profile: prof.id, project: h.project.id }, 'user:test');
+    const text = 'There is an issue with the selected model (no-such-model-1). It may not exist or you may not have access to it. Rate limit info: n/a';
+    h.plan('claude', 1, {
+      do: `echo '[claude-code:unrecognized_model] {"model":"no-such-model-1","query_source":"sdk"}'`,
+      events: [{ type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text }] } }, { type: 'result', subtype: 'success', is_error: true, result: text, session_id: 'cs-1', total_cost_usd: 0 }],
+      exit: 1,
+    });
+    const t = enqueueTurn(h.db, s.id, '안녕', 'user:test');
+    await h.until(() => h.db.get('SELECT status FROM turns WHERE id = ?', t.id)!.status === 'failed');
+    await h.settle();
+    assert.match(h.db.get('SELECT status_reason FROM sessions WHERE id = ?', s.id)!.status_reason, /모델 "no-such-model-1"을 Claude가 받지 않습니다\. 목록에서 다시 고르거나 이름을 확인하세요/);
+    const states = listAccounts(h.db).find((x) => x.name === 'max-1')!.states;
+    assert.ok(!states.some((st: Row) => st.status === 'limited' || st.status === 'blocked'), '계정을 한도 · 막힘으로 기록하지 않는다');
+    assert.equal(h.read('claude', 'args', 2), '', '같은 이름으로 다시 던지지 않는다');
+  } finally {
+    h.restore();
+  }
+});

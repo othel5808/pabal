@@ -3,7 +3,7 @@
 import type { Db, Row } from './db.ts';
 import { IrisError, now } from './util.ts';
 import { emit } from './events.ts';
-import { CHAT_RUNNERS, CHAT_RUNNERS_SQL, PERMISSION_MODES, resolveRef } from './config.ts';
+import { CHAT_RUNNERS, CHAT_RUNNERS_SQL, PERMISSION_MODES, checkModelName, resolveRef } from './config.ts';
 import { addMessage, createSession, getSession, patchSession, renameSession } from './sessions.ts';
 import { turnActive, writeSettingRecord, type SettingApplied, type SettingChange } from './turn-boundary.ts';
 import { buildCarry, carryPrefix } from './session-carry.ts';
@@ -151,18 +151,8 @@ function modelBlockedReason(db: Db, s: Row): Blocked | null {
   return null;
 }
 
-const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]+-]{0,127}$/;
-
-/**
- * 모델 이름 검사: 앞뒤 공백을 떼고, 영문 · 숫자로 시작하고 영문 · 숫자 · `. _ : / @ [ ] + -`만, 128자까지.
- * 값이 CLI 인자(--model · -m)로 넘어가므로 `-`로 시작하거나 공백 · 줄바꿈이 든 값을 받지 않는다. 실제로 있는 모델인지는 보지 않는다.
- * 어긋나면 400 bad_value. 고친 이름(공백 뗀 것)을 돌려준다.
- */
-export function checkModelName(v: unknown): string {
-  const name = typeof v === 'string' ? v.trim() : '';
-  if (!MODEL_NAME.test(name)) throw new IrisError('bad_value', '모델 이름은 영문 · 숫자로 시작하고 영문 · 숫자 · . _ : / @ [ ] + - 만 128자까지 쓸 수 있습니다.');
-  return name;
-}
+/** 모델 이름 모양 검사는 프로필 저장과 같이 쓰도록 config.ts에 있다. 예전에 여기서 가져다 쓰던 곳을 위해 다시 내보낸다. */
+export { checkModelName };
 
 /** 모델 값 해석: undefined = 바꾸지 않음, null · '' · 공백 = 프로필 기본(null로 돌려줌), 글 = 검사한 이름. */
 function modelPatch(v: unknown): string | null | undefined {
