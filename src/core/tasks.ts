@@ -514,14 +514,20 @@ export function addComment(db: Db, taskId: string, body: string, actor: string):
   return db.get('SELECT * FROM comments WHERE id = ?', id)!;
 }
 
+/** yolo로 풀려서 함께 닫힌 요청에 표시를 남긴다(inbox.resolved_yolo). */
+function markYolo(db: Db, ids: string[]): void {
+  for (const id of ids) db.run('UPDATE inbox SET resolved_yolo = 1 WHERE id = ?', id);
+}
+
 export function cancelTask(db: Db, taskId: string, reason: string, actor: string): void {
   const t = getTask(db, taskId);
   if (t.status === 'done' || t.status === 'cancelled') throw new IrisError('task_closed', `이미 끝난 작업입니다(${t.status}).`, 409);
   // 대기 요청을 함께 닫는다 — 사용자 몫이 걸려 있으면 사용자만 취소한다(에이전트 이름표로는 거절).
-  assertMayCloseTaskAsks(db, taskId, actor, '취소');
+  const yolo = assertMayCloseTaskAsks(db, taskId, actor, '취소');
   db.tx(() => {
-    transition(db, taskId, { status: 'cancelled', reason: reason || (inboxResolver(actor, null)?.resolver === 'agent' ? '에이전트가 취소함' : '사용자가 취소함'), actor });
+    transition(db, taskId, { status: 'cancelled', reason: reason || (yolo.length ? `${inboxResolver(actor, null, true)!.label}가 취소함` : inboxResolver(actor, null)?.resolver === 'agent' ? '에이전트가 취소함' : '사용자가 취소함'), actor });
     db.run("UPDATE inbox SET status='resolved', resolution='task_cancelled', resolved_by=?, resolved_at=? WHERE task_id=? AND status='pending'", actor, now(), taskId);
+    markYolo(db, yolo);
   });
 }
 
@@ -532,7 +538,7 @@ export function retryTask(db: Db, taskId: string, note: string | undefined, acto
   if (t.status === 'cancelled' && t.merged_sha) throw new IrisError('bad_state', '이미 반영된 작업입니다.', 409);
   if (t.status === 'cancelled' && t.flags?.planned) throw new IrisError('bad_state', '예정 상태에서 취소된 작업은 지시서가 없어 다시 실행할 수 없습니다. 새 작업으로 올리세요.', 409);
   // 대기 요청을 함께 닫는다 — 사용자 몫이 걸려 있으면 사용자만 다시 실행한다(에이전트 이름표로는 메모가 있어도 거절).
-  assertMayCloseTaskAsks(db, taskId, actor, '다시 실행');
+  const yolo = assertMayCloseTaskAsks(db, taskId, actor, '다시 실행');
   // 검토자가 "정할 일"로 세운 요청이 걸려 있으면, 정한 것(메모) 없이 다시 실행해 그 요청을 닫을 수 없다(확인함의 "한 번 더 고치기"와 같은 규칙).
   if (!note?.trim()) {
     const ask = db.all("SELECT * FROM inbox WHERE task_id = ? AND status = 'pending'", taskId).find(isReviewDecisionAsk);
@@ -540,11 +546,14 @@ export function retryTask(db: Db, taskId: string, note: string | undefined, acto
   }
   db.tx(() => {
     db.run("UPDATE inbox SET status='resolved', resolution='retry', resolved_by=?, resolved_at=? WHERE task_id=? AND status='pending'", actor, now(), taskId);
+    markYolo(db, yolo);
     if (t.status === 'cancelled') restoreCancelledTaskLessons(db, taskId, actor);
     // 에이전트가 적은 메모는 에이전트 머리를 붙여 넣는다(사용자 결정으로 읽히지 않게). 사용자 메모는 지금처럼 그대로.
-    const agentNote = note && noteAuthor(actor, note) === 'agent' ? decisionText(note) : null;
+    // yolo로 사용자 몫 요청을 함께 닫은 다시 실행이면 처리자가 누구든(감독 · Iris 안의 에이전트 포함) 에이전트 의견이다.
+    const agentNote = note && (yolo.length || noteAuthor(actor, note) === 'agent') ? decisionText(note) : null;
     const feedback = agentNote ? `${AGENT_NOTE_HEAD}${agentNote}` : note ?? t.feedback;
-    transition(db, taskId, { status: 'queued', stage: 'work', reason: `${knownActor(actor) ? `${actorLabel(actor)}가 다시 실행` : `다시 실행 (${actor})`}${note ? `: ${note}` : ''}`, actor, set: { attempt: 0, review_round: 0, feedback } });
+    const who = yolo.length ? `${inboxResolver(actor, null, true)!.label}가 다시 실행` : knownActor(actor) ? `${actorLabel(actor)}가 다시 실행` : `다시 실행 (${actor})`;
+    transition(db, taskId, { status: 'queued', stage: 'work', reason: `${who}${note ? `: ${note}` : ''}`, actor, set: { attempt: 0, review_round: 0, feedback } });
   });
 }
 
@@ -687,8 +696,10 @@ export function inflateInbox(i: Row, overrides?: Record<string, OwnerOverride>):
   // "정할 일"의 "한 번 더 고치기"는 메모 필수 — 저장된 값 뒤에 얹어 예전 요청에도 붙는다.
   const options = parseJson<InboxOption[]>(i.options, []).map((o) => ({ ...optionNote(i.kind, o.id, Boolean(i.task_id)), ...o, ...(decision && o.id === 'another_round' ? { note_required: true } : {}) }));
   // 처리자(resolver · resolver_label): actor와 옮긴 사용자 말(relayed_words)로만 정한다. 대기 중이면 null.
-  const r = i.status === 'pending' ? null : inboxResolver(i.resolved_by, i.relayed_words);
-  return { ...i, options, owner: own.owner, owner_reason: own.reason, note_author: i.resolved_note ? noteAuthor(i.resolved_by, i.resolved_note) : null, resolver: r?.resolver ?? null, resolver_label: r?.label ?? null, payload: parseJson<Row | null>(i.payload, null), outcome: i.outcome ?? null, outcome_refs: parseJson<Row | null>(i.outcome_refs ?? null, null), advice: parseJson<Row | null>(i.advice ?? null, null) };
+  // resolved_yolo: yolo 모드로 풀려서 닫혔는가(true면 이름표에 "(yolo)").
+  const yolo = i.status !== 'pending' && Boolean(i.resolved_yolo);
+  const r = i.status === 'pending' ? null : inboxResolver(i.resolved_by, i.relayed_words, yolo);
+  return { ...i, options, owner: own.owner, owner_reason: own.reason, resolved_yolo: yolo, note_author: i.resolved_note ? noteAuthor(i.resolved_by, i.resolved_note) : null, resolver: r?.resolver ?? null, resolver_label: r?.label ?? null, payload: parseJson<Row | null>(i.payload, null), outcome: i.outcome ?? null, outcome_refs: parseJson<Row | null>(i.outcome_refs ?? null, null), advice: parseJson<Row | null>(i.advice ?? null, null) };
 }
 
 /** "방금 처리한 것": 이만큼 안에 처리했고 치우지 않은 것, 최대 RECENT_LIMIT개. */
@@ -697,12 +708,16 @@ export const RECENT_LIMIT = 20;
 
 /**
  * 확인 요청 목록. status: pending(기본) | resolved | all | recent(방금 처리한 것 — 최근 24시간 · 치우지 않은 것 · 최대 20개, 처리한 시각 순).
+ * yolo: true면 yolo 모드로 풀려서 처리된 것(resolved_yolo)만.
  * 요청마다 머리(origin) · 선택지별 이어서 하는 쪽(next) · 지금 작업 상태(task_now)를 붙인다(inbox-view.ts).
  */
-export function listInbox(db: Db, opts: { status?: string; limit?: number } = {}): Row[] {
+export function listInbox(db: Db, opts: { status?: string; limit?: number; yolo?: boolean } = {}): Row[] {
   const status = opts.status ?? 'pending';
   const recent = status === 'recent';
-  const where = recent ? "WHERE i.status = 'resolved' AND i.dismissed_at IS NULL AND i.resolved_at >= ?" : status === 'all' ? '' : 'WHERE i.status = ?';
+  const base = recent ? "i.status = 'resolved' AND i.dismissed_at IS NULL AND i.resolved_at >= ?" : status === 'all' ? '' : 'i.status = ?';
+  // yolo: yolo로 풀려서 처리된 것만.
+  const conds = [base, opts.yolo ? 'i.resolved_yolo = 1' : ''].filter(Boolean);
+  const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
   const rows = db.all(
     `SELECT i.*, t.title AS task_title, p.name AS project_name, s.title AS session_title FROM inbox i
      LEFT JOIN tasks t ON t.id = i.task_id LEFT JOIN projects p ON p.id = i.project_id LEFT JOIN sessions s ON s.id = i.session_id
@@ -813,13 +828,14 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     const relayed = typeof ro.relayed_words === 'string' ? checkRelayedWords(ro.relayed_words) : null;
     if (relayed !== null && actor !== AGENT_NOTE_ACTOR) throw new IrisError('bad_args', '사용자 말 옮김은 에이전트 처리(ext-agent:cli)에만 남깁니다.');
     // 사용자 몫(inbox-owner.ts)은 사용자 또는 사용자 말 옮김만 닫는다.
-    assertMayResolve(db, item, actor, relayed);
+    // yolo가 켜져 있으면 작업에 묶인 사용자 몫 요청(YOLO_EXEMPT 밖)은 풀린다 — 그렇게 닫으면 기록에 yolo로 남긴다.
+    const yolo = assertMayResolve(db, item, actor, relayed);
     if (item.kind === 'plan_decision' && choice === 'answer' && !note?.trim() && relayed === null) throw new IrisError('bad_choice', '결정 내용을 메모(--note)에 적어 주세요.');
     if (isReviewDecisionAsk(item) && choice === 'another_round' && !note?.trim() && relayed === null) throw new IrisError('bad_choice', '정한 것을 메모(--note)에 적어 주세요 — 검토자가 정할 일로 표시한 요청은 정한 것 없이 다시 고치게 할 수 없습니다.');
     const change = workerChange(db, item, choice, ro);
-    db.run("UPDATE inbox SET status='resolved', resolution=?, resolved_note=?, resolved_by=?, resolved_at=?, relayed_words=? WHERE id=?", choice, note ?? null, actor, now(), relayed, inboxId);
-    const by = inboxResolver(actor, relayed)!;
-    emit(db, { type: 'inbox.resolved', actor, task_id: item.task_id, project_id: item.project_id, message: `확인 처리: ${item.title} → ${opt.label}${note ? ` (${note})` : ''} · 처리: ${by.label}`, data: { inbox_id: inboxId, kind: item.kind, choice, by: by.resolver, ...(relayed !== null ? { relayed_words: relayed } : {}) } });
+    db.run("UPDATE inbox SET status='resolved', resolution=?, resolved_note=?, resolved_by=?, resolved_at=?, relayed_words=?, resolved_yolo=? WHERE id=?", choice, note ?? null, actor, now(), relayed, yolo ? 1 : 0, inboxId);
+    const by = inboxResolver(actor, relayed, yolo)!;
+    emit(db, { type: 'inbox.resolved', actor, task_id: item.task_id, project_id: item.project_id, message: `확인 처리: ${item.title} → ${opt.label}${note ? ` (${note})` : ''} · 처리: ${by.label}`, data: { inbox_id: inboxId, kind: item.kind, choice, by: by.resolver, ...(relayed !== null ? { relayed_words: relayed } : {}), ...(yolo ? { yolo: true } : {}) } });
 
     const done = (o: InboxOutcome | null): Row => {
       if (o) db.run('UPDATE inbox SET outcome = ?, outcome_refs = ? WHERE id = ?', o.text.slice(0, 500), o.refs ? JSON.stringify(o.refs) : null, inboxId);
@@ -851,7 +867,7 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
       if (choice === 'cancel') {
         const why = relayed !== null
           ? `사용자 결정 — 에이전트가 옮김(${opt.label}): ${quoted(relayed)}${note ? ` · 에이전트 메모: ${note}` : ''}`
-          : `${noteAuthor(actor, note) === 'agent' ? '에이전트 의견' : '사용자 결정'}(${opt.label})${note ? `: ${note}` : ''}`;
+          : `${yolo ? `에이전트 의견 — yolo(${by.label})` : noteAuthor(actor, note) === 'agent' ? '에이전트 의견' : '사용자 결정'}(${opt.label})${note ? `: ${note}` : ''}`;
         transition(db, t.id, { status: 'cancelled', reason: why, actor });
         return done({ text: '예정 작업을 취소함', refs });
       }
@@ -864,11 +880,12 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     // 감독이 스스로 적용한 것(actor supervisor:<프로필>)은 사용자 결정이 아니라 감독 결정 · 감독 메모로 남긴다.
     const bySupervisor = actor.startsWith('supervisor:');
     // 에이전트(ext-agent:cli, 또는 예전처럼 "[운영자]" · "[에이전트]"로 시작하는 메모)가 고른 것은 사용자 결정이 아니라 에이전트 의견으로 남긴다.
-    const byAgentNote = noteAuthor(actor, note) === 'agent';
+    // yolo로 풀려서 닫은 것도(감독 밖의 처리자 — Iris 안의 agent: 포함) 에이전트 의견이다.
+    const byAgentNote = (yolo && !bySupervisor) || noteAuthor(actor, note) === 'agent';
     // 에이전트가 사용자 말을 옮겨 처리했으면 그 원문은 사용자 결정(에이전트가 옮김)으로, 에이전트 메모는 따로 에이전트 의견으로 남긴다.
     const why = relayed !== null
       ? `사용자 결정 — 에이전트가 옮김(${opt.label}): ${quoted(relayed)}${note ? ` · 에이전트 메모: ${note}` : ''}`
-      : `${bySupervisor ? `감독 결정(${actor})` : byAgentNote ? '에이전트 의견' : '사용자 결정'}(${opt.label})${note ? `: ${note}` : ''}`;
+      : `${bySupervisor ? `감독 결정(${actor}${yolo ? ' · yolo' : ''})` : byAgentNote ? (yolo ? `에이전트 의견 — yolo(${by.label})` : '에이전트 의견') : '사용자 결정'}(${opt.label})${note ? `: ${note}` : ''}`;
     // 작업 단계로 보내는 선택지는 모두 여기서 메모를 "사용자 결정"으로 피드백 맨 앞에 붙인다(선택지마다 따로 붙이지 않는다 —
     // 새 선택지가 메모를 버리지 않게). 그 밖의 선택지에서 메모는 상태 사유 · 처리 기록에만 남는다.
     const decision = decisionText(note);

@@ -7,6 +7,7 @@ import { isReviewDecisionAsk } from './tasks.ts';
 import { getSettings } from './settings.ts';
 import { inboxResolver } from './decisions.ts';
 import { IrisError } from './util.ts';
+import { yoloUnlocks } from './yolo.ts';
 
 export type InboxOwner = 'user' | 'agent' | 'notice';
 /** 설정으로 덮어쓸 수 있는 몫. 알림은 덮어쓰지 않는다. */
@@ -58,6 +59,19 @@ export const INBOX_OWNERS: Record<string, { owner: InboxOwner; reason: string }>
   calendar_conflict: N('알림 — 일정 겹침'),
 };
 
+/**
+ * yolo가 켜져 있어도 풀리지 않는 종류(src/core/yolo.ts yoloUnlocks). 원래 요청(작업 t_xqxhdfyd) 범위 2번 그대로 — 바꾸는 것은 사용자 결정이다.
+ * 밖으로 나가는 것 · 사용자가 직접 해야 끝나는 것 · 대화에서 나온 요청.
+ */
+export const YOLO_EXEMPT: readonly string[] = [
+  // 밖으로 나가는 것
+  'email_send', 'email_unknown', 'mail_send', 'mail_letter', 'mail_tampered', 'calendar_write',
+  // 사용자가 직접 해야 끝나는 것
+  'account_auth', 'worker_env_login', 'mail_login', 'calendar_login',
+  // 대화에서 나온 요청
+  'user_question', 'tool_approval', 'skill_proposal', 'task_proposal', 'schedule_proposal',
+];
+
 const UNCLASSIFIED = '분류되지 않은 종류라 사용자에게 남김';
 
 /** 표 · 설정에서 이 요청을 가리키는 이름. "정할 일"이면 REVIEW_DECISION_KIND, 아니면 kind. */
@@ -99,11 +113,15 @@ export function closesForUser(actor: string, relayedWords?: string | null): bool
 
 const HOW_TO = (id: string) => `사용자에게 묻고 사용자 말을 옮겨 처리하세요: iris inbox resolve ${id} <선택> --on-behalf "<사용자 말>". 또는 사용자가 직접 처리합니다(웹 · Discord · iris inbox resolve ... --as user).`;
 
-/** 확인 요청 하나를 이 처리자가 닫아도 되는지. 사용자 몫인데 사용자도 사용자 말 옮김도 아니면 거절(USER_OWNED_CODE). */
-export function assertMayResolve(db: Db, item: Row, actor: string, relayedWords?: string | null): void {
-  if (closesForUser(actor, relayedWords)) return;
+/**
+ * 확인 요청 하나를 이 처리자가 닫아도 되는지. 사용자 몫인데 사용자도 사용자 말 옮김도 아니면 거절(USER_OWNED_CODE) — yolo가 풀어 주는 요청(yoloUnlocks)은 빼고.
+ * 돌려주는 값: yolo로 풀려서 닫는 것인가(처리 기록 inbox.resolved_yolo에 남긴다). 사용자 · 사용자 말 옮김 · 에이전트 몫이면 false.
+ */
+export function assertMayResolve(db: Db, item: Row, actor: string, relayedWords?: string | null): boolean {
+  if (closesForUser(actor, relayedWords)) return false;
   const o = inboxOwnerIn(db, item as Pick<Row, 'kind' | 'title'>);
-  if (o.owner !== 'user') return;
+  if (o.owner !== 'user') return false;
+  if (yoloUnlocks(db, item)) return true;
   throw new IrisError(USER_OWNED_CODE, `이 요청(${item.id})은 사용자가 정할 것이라(${o.reason}) ${actor}은(는) 사용자 말 없이 처리할 수 없습니다. ${HOW_TO(String(item.id))}`, 403);
 }
 
@@ -112,11 +130,16 @@ export function pendingUserOwned(db: Db, taskId: string): Row[] {
   return db.all("SELECT * FROM inbox WHERE task_id = ? AND status = 'pending' ORDER BY created_at", taskId).filter((i) => inboxOwnerIn(db, i as Pick<Row, 'kind' | 'title'>).owner === 'user');
 }
 
-/** 작업의 대기 요청을 함께 닫는 길(다시 실행 · 취소): 사용자 몫이 걸려 있으면 사용자만. verb는 오류 글의 "다시 실행" · "취소". */
-export function assertMayCloseTaskAsks(db: Db, taskId: string, actor: string, verb: string): void {
-  if (closesForUser(actor)) return;
-  const asks = pendingUserOwned(db, taskId);
-  if (!asks.length) return;
+/**
+ * 작업의 대기 요청을 함께 닫는 길(다시 실행 · 취소): 사용자 몫이 걸려 있으면 사용자만 — yolo가 풀어 주는 요청은 빼고.
+ * verb는 오류 글의 "다시 실행" · "취소". 돌려주는 값: yolo로 풀려서 함께 닫히는 요청 id(처리 기록에 표시할 것).
+ */
+export function assertMayCloseTaskAsks(db: Db, taskId: string, actor: string, verb: string): string[] {
+  if (closesForUser(actor)) return [];
+  const owned = pendingUserOwned(db, taskId);
+  const unlocked = owned.filter((i) => yoloUnlocks(db, i));
+  const asks = owned.filter((i) => !unlocked.includes(i));
+  if (!asks.length) return unlocked.map((i) => String(i.id));
   const first = asks[0]!;
   throw new IrisError(USER_OWNED_CODE, `사용자가 정할 요청이 답을 기다립니다(${asks.map((i) => `${i.id}: ${i.title}`).join(', ')}) — ${actor}은(는) 이 작업을 ${verb}해 그 요청을 닫을 수 없습니다. 확인함에서 먼저 처리하세요. ${HOW_TO(String(first.id))}`, 403);
 }

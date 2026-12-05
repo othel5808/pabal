@@ -1075,6 +1075,10 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE inbox ADD COLUMN relayed_words TEXT;
   `,
+  // 확인 요청이 yolo 모드로 풀려서 닫혔는가(src/core/yolo.ts): 사용자 몫인데 사용자 · 사용자 말 옮김이 아닌 처리자가 yolo가 켜진 동안 닫았으면 1. 그 밖은 0.
+  `
+  ALTER TABLE inbox ADD COLUMN resolved_yolo INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 function migrate(db: Db): void {

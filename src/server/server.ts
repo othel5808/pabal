@@ -387,7 +387,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('GET', '/api/journal', ({ query }) => db.all(`SELECT j.*, p.name AS project_name FROM journal j LEFT JOIN projects p ON p.id = j.project_id ${query.get('project') ? 'WHERE j.project_id = ?' : ''} ORDER BY j.id DESC LIMIT 100`, ...(query.get('project') ? [query.get('project')] : [])));
 
   // ── 확인함 ──
-  route('GET', '/api/inbox', ({ query }) => tk.listInbox(db, { status: query.get('status') ?? 'pending' }));
+  route('GET', '/api/inbox', ({ query }) => tk.listInbox(db, { status: query.get('status') ?? 'pending', yolo: query.get('yolo') === '1' }));
   // profile · model(선택): 작업자를 바꿔 다시 맡기기. 주지 않으면 지금 그대로 돈다.
   // as_advised: 감독 의견대로(권하는 선택지 + 메모 초안, note를 주면 고친 메모).
   route('POST', '/api/inbox/:id/resolve', ({ params, body }) => body.as_advised === true ? resolveAsAdvised(db, params[0]!, ACTOR, typeof body.note === 'string' ? body.note : undefined) : tk.resolveInbox(db, params[0]!, body.choice, body.note || undefined, ACTOR, {

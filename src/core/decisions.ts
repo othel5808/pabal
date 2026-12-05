@@ -74,12 +74,19 @@ export type Resolver = 'user' | 'agent' | 'relay' | 'other';
 /**
  * 확인 요청의 처리자. actor와 옮긴 말(relayed_words)로만 정한다 — 메모의 "[에이전트]" 꼬리표는 보지 않는다(그것은 메모 글쓴이 noteAuthor의 일).
  * 옮긴 말이 있으면 relay, ext-agent: (예전 operator:) → agent, user: → user, 그 밖(감독 · 엔진 · Iris 안의 agent:) → other(actor 그대로).
- * actor가 없으면(대기 중) null.
+ * actor가 없으면(대기 중) null. yolo: yolo로 풀려서 닫은 것(inbox.resolved_yolo) — 이름표에 "(yolo)"를 붙인다.
  */
-export function inboxResolver(actor: string | null | undefined, relayedWords: string | null | undefined): { resolver: Resolver; label: string } | null {
+export function inboxResolver(actor: string | null | undefined, relayedWords: string | null | undefined, yolo = false): { resolver: Resolver; label: string } | null {
   if (typeof actor !== 'string' || !actor) return null;
   if (typeof relayedWords === 'string' && relayedWords !== '') return { resolver: 'relay', label: `에이전트(사용자 말 옮김: "${relayedWords}")` };
-  if (AGENT_NOTE_PREFIXES.some((p) => actor.startsWith(p))) return { resolver: 'agent', label: '에이전트' };
+  if (AGENT_NOTE_PREFIXES.some((p) => actor.startsWith(p))) return { resolver: 'agent', label: yolo ? '에이전트(yolo)' : '에이전트' };
+  // yolo로 풀려서 닫은 것(inbox.resolved_yolo): 감독 · Iris 안의 에이전트를 에이전트와 구별해 드러낸다. 사용자는 yolo로 표시되지 않는다.
+  if (yolo && !byUser(actor)) {
+    const name = (p: string) => actor.slice(p.length).replace(/[()\n]/g, '');
+    if (actor.startsWith('supervisor:')) return { resolver: 'other', label: `감독 ${name('supervisor:')}(yolo)` };
+    if (actor.startsWith('agent:')) return { resolver: 'other', label: `Iris 안의 에이전트 ${name('agent:')}(yolo)` };
+    return { resolver: 'other', label: `${actor}(yolo)` };
+  }
   if (byUser(actor)) {
     const where = actor === 'user:web' ? '웹' : actor === 'user:cli' ? 'CLI' : actor.startsWith('user:discord:') ? 'Discord' : null;
     return { resolver: 'user', label: where ? `사용자(${where})` : '사용자' };
@@ -167,14 +174,16 @@ function notesBy(db: Db, taskId: string, who: 'user' | 'agent'): { at: number; t
     if (noteAuthor(c.author, c.body) !== who || !String(c.body ?? '').trim()) continue;
     out.push({ at: c.created_at, text: `[${fmtTime(c.created_at)} · 추가 지시 · ${whereOf(c.author)}] ${oneLine(c.body)}` });
   }
-  for (const i of db.all("SELECT title, options, resolution, resolved_note, resolved_by, resolved_at, relayed_words FROM inbox WHERE task_id = ? AND status = 'resolved' AND (resolved_note IS NOT NULL OR relayed_words IS NOT NULL) ORDER BY resolved_at", taskId)) {
+  for (const i of db.all("SELECT title, options, resolution, resolved_note, resolved_by, resolved_at, relayed_words, resolved_yolo FROM inbox WHERE task_id = ? AND status = 'resolved' AND (resolved_note IS NOT NULL OR relayed_words IS NOT NULL) ORDER BY resolved_at", taskId)) {
     const label = parseJson<Row[]>(i.options, []).find((o) => o.id === i.resolution)?.label ?? i.resolution;
     // 에이전트가 옮긴 사용자 말은 사용자 쪽에 원문과 함께. 같은 처리의 에이전트 메모는 아래에서 지금처럼 따로 간다.
     if (who === 'user' && typeof i.relayed_words === 'string' && i.relayed_words.trim()) {
       out.push({ at: i.resolved_at, text: `[${fmtTime(i.resolved_at)} · 확인함 · 에이전트가 옮긴 사용자 말] "${oneLine(i.title)}" → ${label}: 사용자 말 ${quoted(i.relayed_words)}` });
     }
-    if (i.resolved_note == null || noteAuthor(i.resolved_by, i.resolved_note) !== who || !String(i.resolved_note).trim()) continue;
-    out.push({ at: i.resolved_at, text: `[${fmtTime(i.resolved_at)} · 확인함 · ${whereOf(i.resolved_by)}] "${oneLine(i.title)}" → ${label}: ${oneLine(i.resolved_note)}` });
+    // yolo로 풀려서 닫은 것은 처리자가 누구든(감독 · Iris 안의 에이전트 포함) 사용자 결정이 아니라 에이전트 의견이다.
+    const author = i.resolved_yolo ? 'agent' : noteAuthor(i.resolved_by, i.resolved_note);
+    if (i.resolved_note == null || author !== who || !String(i.resolved_note).trim()) continue;
+    out.push({ at: i.resolved_at, text: `[${fmtTime(i.resolved_at)} · 확인함 · ${i.resolved_yolo ? `${whereOf(i.resolved_by)} · yolo` : whereOf(i.resolved_by)}] "${oneLine(i.title)}" → ${label}: ${oneLine(i.resolved_note)}` });
   }
   return out.sort((a, b) => a.at - b.at);
 }

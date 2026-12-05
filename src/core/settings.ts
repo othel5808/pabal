@@ -7,6 +7,7 @@ import { IrisError, now, parseJson } from './util.ts';
 import { emit } from './events.ts';
 import { byUser } from './decisions.ts';
 import { OVERRIDABLE_KINDS, type OwnerOverride } from './inbox-owner.ts';
+import { assertUserSetsYolo } from './yolo.ts';
 
 export interface Settings {
   /** 동시에 돌릴 작업 수. */
@@ -67,10 +68,12 @@ export interface Settings {
   guard_min_tasks: number;
   /** 확인함 요청의 몫(user: 내가 정할 것 | agent: 에이전트가 처리할 수 있는 것)을 종류별로 덮어쓴다. 기본 {} — 표(src/core/inbox-owner.ts)대로. 검토자가 세운 "정할 일"은 review_decision. 사용자만 바꾼다. */
   inbox_owner: Record<string, OwnerOverride>;
+  /** yolo 모드(src/core/yolo.ts): null이면 꺼짐(기본). 켜짐은 { since: ISO, until: ISO | null } — until이 null이면 끌 때까지, 지났으면 꺼진 것으로 읽는다. 사용자만 바꾼다. */
+  yolo: { since: string; until: string | null } | null;
 }
 
 export const LEARNING_MODES = ['auto', 'propose', 'off'] as const;
-const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, guard_min_tasks: 2, inbox_owner: {} };
+const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, guard_min_tasks: 2, inbox_owner: {}, yolo: null };
 
 export function getSettings(db: Db): Settings {
   const row = db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'settings'");
@@ -81,9 +84,11 @@ export function updateSettings(db: Db, patch: Partial<Settings>, actor: string):
   if (patch.inbox_owner !== undefined && !byUser(actor)) {
     throw new IrisError('forbidden', `확인함 몫 설정(inbox_owner)은 사용자만 바꿉니다(처리자: ${actor}). 사용자에게 바꿔 달라고 하세요 — 웹 설정 또는 iris settings --inbox-owner ... --as user.`, 403);
   }
+  if (patch.yolo !== undefined) assertUserSetsYolo(actor);
   const before = getSettings(db);
   const next = { ...before };
   if (patch.inbox_owner !== undefined) next.inbox_owner = checkInboxOwner(patch.inbox_owner);
+  if (patch.yolo !== undefined) next.yolo = checkYolo(patch.yolo);
   const MAX: Record<string, number> = { max_parallel: 16, verify_parallel: 16, mail_recent_days: 3650, mail_recent_count: 5000 };
   for (const k of ['max_parallel', 'verify_parallel', 'limit_wait_min', 'calendar_sync_min', 'mail_sync_min', 'mail_recent_days', 'mail_recent_count'] as const) {
     if (patch[k] === undefined) continue;
@@ -203,6 +208,17 @@ function checkInboxOwner(v: unknown): Record<string, OwnerOverride> {
     out[k] = o;
   }
   return out;
+}
+
+/** yolo 값 검사: null(꺼짐) 또는 { since: ISO, until: ISO | null }. */
+function checkYolo(v: unknown): Settings['yolo'] {
+  if (v === null) return null;
+  const iso = (x: unknown) => typeof x === 'string' && !Number.isNaN(Date.parse(x));
+  const o = v as { since?: unknown; until?: unknown };
+  if (!v || typeof v !== 'object' || Array.isArray(v) || !iso(o.since) || !(o.until === null || iso(o.until))) {
+    throw new IrisError('bad_value', 'yolo 값은 null 또는 { since: ISO 시각, until: ISO 시각 | null } 꼴이어야 합니다 — 켜고 끄기는 iris yolo on | off 로 하세요.');
+  }
+  return { since: String(o.since), until: o.until === null ? null : String(o.until) };
 }
 
 // ───────────────────────── 엔진 단일 실행 잠금 ─────────────────────────
