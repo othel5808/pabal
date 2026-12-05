@@ -798,4 +798,391 @@ Iris가 모델에 닿는 길은 둘이다(`iris account add`, 웹 "AI 계정" �
 
 3.12 전체: 목록 67줄 · 표 67줄 · 있음 1 / 일부 23 / 없음 25 / 해당 없음 4 / 확인하지 못함 14 · 그 가운데 Hermes 쪽 미확인 12
 
+### 3.13 프로필 · 설정
+
+Iris의 프로필은 실행기 · 계정 · 모델 · 지시문을 묶은 것이다(`iris profile add`, 웹 "프로필" 화면). 기억 · 대화 · 스킬 · 일정은 데이터 홈 하나(기본 `~/.iris`)를 모든 프로필이 같이 쓰고, 따로 떨어진 인스턴스는 공통 옵션 `--home <폴더>` 또는 `IRIS_HOME`으로 데이터 홈을 따로 두어 만든다. 설정은 설정 파일이 아니라 데이터 홈의 DB에 두고 `iris settings`와 웹 "시스템" 화면의 "엔진 설정"으로 바꾼다(`src/core/settings.ts`).
+
+#### 프로필
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| 프로필 (Profiles) | 프로필마다 따로 된 홈(설정 · `.env` · `SOUL.md` · 기억 · 세션 · 스킬 · 크론 · 상태 DB). 이름이 곧 명령 별칭, `-p`로 지정 · `profile use`로 기본 고정, 목록 · 상세 · 이름 바꾸기 · 삭제 | `iris profile add --name <이름> --runner <실행기> ...`, `iris profile list \| set <프로필> [...] \| rm <프로필>`, 웹 "프로필" 화면, 공통 `--home <폴더>` 또는 `IRIS_HOME` | 일부 | 1절 `hermes profile`과 같다. 프로필은 실행기 · 계정 · 모델 · 지시문의 묶음이고 기억 · 대화는 데이터 홈에서 같이 쓴다. 이름 별칭 명령 · 기본 프로필 고정 명령이 없다(기본 작업자는 프로젝트의 `--profile`) |
+| 프로필 복제 옵션 | `--clone`(설정 · 스킬 · 기억 일부), `--clone-all`(전부). 메신저 채널은 복사하지 않고 따로 고름 | — | 없음 | 프로필을 복제하는 명령 · 단추가 없다 |
+| 프로필 내보내기 · 가져오기 (파일) | 프로필을 `.tar.gz` 하나로 묶고(자격 증명 빼고) 다른 곳에서 새 프로필로 풂 | — | 없음 | |
+| 프로필 배포판 (Profile Distributions) | git 저장소로 에이전트 전체(SOUL · 설정 · 스킬 · 크론 · MCP)를 배포 · 설치 · 갱신, 기억 · 세션 · 설정은 보존 | — | 없음 | 가장 가까운 것은 스킬 하나를 받는 `iris skill install <식별자> [--force]`이고 프로필 전체를 받지는 않는다 |
+| 프로필별 게이트웨이 서비스 · 토큰 잠금 | 프로필마다 자체 서비스로 게이트웨이를 띄움, 두 프로필이 같은 봇 토큰을 쓰면 두 번째를 거부 | `iris service install [--port 4747] [--host <주소>] \| uninstall \| status \| print` | 일부 | Hermes 쪽 미확인(multi-profile-gateways.md 일부만 읽음). 자동 시작 서비스는 데이터 홈에 하나(macOS)이고 그 서버가 모든 프로필을 돌린다. 프로필마다 서비스를 따로 띄우지 않는다 |
+| 게이트웨이 다중화 (multiplexing) · 프로필 라우팅 | 게이트웨이 하나가 모든 프로필 메시지를 받음, 봇 토큰 · 주소 접두 `/p/<profile>/` · 길드 · 채널 · 사용자별로 프로필을 고름 | `iris serve [--port 4747]`, `iris discord bind --channel <채널 ID> --project <프로젝트> [--profile <프로필>]` | 일부 | Hermes 쪽 미확인(multi-profile-gateways.md 일부만 읽음). 서버 하나가 처음부터 모든 프로필을 돌린다. Discord는 채널마다 프로젝트 · 프로필을 고르고, 주소 접두로 프로필을 고르는 길은 없다 |
+
+목록 6줄 · 표 6줄 · 있음 0 / 일부 3 / 없음 3 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 2
+
+#### 설정(config.yaml 주요 영역)
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| 설정 관리 명령 · 우선순위 | CLI 인자 > `config.yaml` > `.env` > 기본값, 비밀은 `.env`, `${VAR_NAME}` 참조, `config` 하위 명령(edit · get · set · unset · check · migrate) | `iris settings [--max-parallel N] [...]`, 웹 "시스템" 화면의 "엔진 설정" | 일부 | 1절 `hermes config`와 같다. 설정은 DB에 두고 정해 둔 옵션만 바꾼다. 설정 파일 · 키 이름으로 읽기 · 지우기 · 환경 변수 참조가 없다. 비밀은 환경 변수 이름(`--key-env` 등)이나 키체인(`iris connect secret`)으로만 둔다 |
+| 관리 범위 (Managed Scope) | 관리자가 고정한 키가 사용자 설정보다 우선, 고정 키는 `config set`이 거부 | — | 없음 | |
+| 원격 설정 (Remote Config) | 설정 평면에서 층별로 설정을 받아 합치고 상위 잠금, 못 받으면 종료 | — | 없음 | |
+| 보조 모델 (Auxiliary Models) | 이미지 분석 · 제목 · 압축 같은 곁일 모델을 작업별로, 기본은 주 모델, 대체 사슬 · 동시 제한 | `iris settings [--assistant-profile <프로필>\|none]` | 일부 | 3.12 "보조 모델(작업별)" 줄과 같은 내용 |
+| 추론 강도 · 답 길이 · 빠른 모드 | 추론 강도 여덟 단계, 답 길이(Responses 계열), 우선 처리 등급 | 프로필 `--effort low\|medium\|high\|xhigh\|max`(native 전용) | 일부 | Hermes 쪽 미확인(Per-Model Reasoning Overrides 절은 제목만). 강도는 다섯 단계이고 anthropic 공급자에만 실린다(3.12 "추론 강도"). 답 길이 · 서비스 등급이 없다 |
+| 표시 · 스트리밍 옵션 | 도구 진행 표시 단계, 포커스 보기, 플랫폼별 덮어쓰기, 중간 메시지, 스킨, 압축 출력, 토큰 · 추론 스트리밍 | 웹 "대화 보기" 메뉴 | 일부 | 2절 `/verbose`와 같다. 웹에서 보기 방식을 고를 뿐 설정 키 · 플랫폼별 덮어쓰기 · 스킨이 없다 |
+| 빠른 명령 (Quick Commands) | LLM 없이 셸 명령을 돌리는 사용자 정의 명령 · 슬래시 별칭, 메신저에서도 | — | 없음 | 모르는 `/낱말`은 보내지 않고 안내한다(`parseCommand`). 사용자가 명령을 더하는 길이 없다 |
+| 도구 출력 · 파일 읽기 한도 | `read_file` 글자 · 줄 한도, 터미널 출력 한도(앞 40% · 뒤 60%), 큰 결과는 디스크에 두고 미리 보기, 설정 키 | `src/agent/tools.ts`의 `capResult`(30 000자, 앞 60% · 뒤 40%), 도구 `read_file`(한 번 기본 2 000줄, 최대 5 000줄) | 일부 | 한도가 코드에 고정되어 설정이 없다. 큰 결과를 디스크에 두지 않고 가운데를 줄인다(3.11 "긴 쪽 자르기") |
+| 프롬프트 캐싱 | 지원 공급자면 자동, Claude에 `cache_control` 지점, TTL 고르기 · 끄기 · 공급자별 상한 | `src/agent/providers/anthropic.ts`의 `anthropicProvider`(`cache_control`) | 일부 | 3.12 "프롬프트 캐싱(공급자 자동)" 줄과 같은 내용. TTL 고르기 · 끄기 설정이 없다 |
+| 도구 사용 강제 · 도구 루프 가드 | 말로만 하는 모델에 지침, 같은 호출 반복 실패 · 같은 결과 반복이면 경고 · 턴 멈춤 | `src/agent/loop.ts`의 거부 누적 차단기(`breakerTripped`, 연속 3번 · 합계 20번), `iris settings [--split-nudge-steps N]` | 일부 | 승인 거부가 이어질 때만 도구를 거두고 보고를 받는다. 같은 결과 반복 감지 · 도구를 안 부르는 모델용 지침이 없다. `--split-nudge-steps`는 도구 호출이 많으면 나누라고 알릴 뿐이다 |
+| 끝내기 전 검증 (Verify-on-Stop) | 코드를 고쳤는데 테스트 · 빌드 · 린트 증거가 없으면 최종 답을 받지 않고 이어 하게 함(기본 꺼짐, 턴당 3번) | 프로젝트 `--verify <명령>`, `--chat-verify on\|off`(`src/agent/loop.ts`의 `chatVerify`) | 일부 | 증거를 묻는 대신 파일이 바뀌었으면 하네스가 프로젝트의 검증 명령을 직접 돌리고 실패를 모델에게 돌려준다. git 프로젝트에 검증 명령이 있을 때만 돈다 |
+| 그 밖의 설정 영역(묶음) | 실행 한도, DB 저널, 업데이트, 기억 한도 · 쓰기 승인, 도구셋 끄기, PII · 비밀 가리기, human delay, 코드 실행, 위임, 되묻기 제한 시간, 목표 턴, IPv4 강제, 웹앱 · 대시보드, 게이트웨이 운영 | `iris settings [--max-parallel N] [--learning auto\|propose\|off] [...]` | 일부 | Hermes 쪽 미확인(Human Delay 세부 등 제목만 읽은 영역). 대응하는 것은 동시 실행 수 · 기억 쓰기 승인에 가까운 학습 방식 정도다. 실행 한도 · DB 저널 · PII 가리기 · IPv4 강제 같은 키는 없다 |
+
+목록 12줄 · 표 12줄 · 있음 0 / 일부 9 / 없음 3 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 2
+
+#### 실행 환경(터미널 백엔드 · Docker · 워크트리 · OS)
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| 터미널 백엔드 (`terminal.backend`) | 셸이 도는 곳: local · docker · ssh · modal · daytona · vercel_sandbox · 플러그인 백엔드, 명령당 제한 시간 | 도구 `bash`(`src/agent/tools.ts`, 기본 120초 · 최대 600초) | 일부 | 3.5 "도구 모음 · 터미널 백엔드" 줄과 같다. 셸은 이 컴퓨터에서만 돈다. 컨테이너 · 원격 · 클라우드 백엔드가 없다 |
+| Docker 백엔드 옵션 · 강화 | 프로필마다 지속 컨테이너, capability 제거 · PID 제한 · tmpfs, 마운트 · 자격은 명시해야만 | — | 없음 | 컨테이너를 쓰지 않는다. 큐 작업은 macOS 샌드박스로 경로를 숨길 수 있다(프로젝트 `--hide <경로>`, `src/engine/sandbox.ts`) |
+| 원격 상태 되돌려 받기 | SSH · Modal · Daytona 세션 끝에 바뀐 상태 파일을 호스트로 돌려받음 | — | 해당 없음 | 원격 터미널 백엔드가 없어 되돌려 받을 상태가 없다 |
+| 셸 상태 유지 · HOME 정책 · 임시 디렉터리 | 명령 사이에 작업 폴더 · `export` 변수 유지, 하위 프로세스 HOME 고르기, 임시 · 스크래치 폴더 | — | 없음 | 도구 `bash`는 명령마다 새로 돈다(`sh`). 작업 폴더 · 변수를 잇는 설정과 HOME · 임시 폴더 설정이 없다 |
+| Git 워크트리 격리 | `-w`로 일회용 워크트리 · 가지에서 세션, `/worktree new`, 끝낼 때 유지 · 보관 · 버림, 낡은 트리 정리, 복원 | 큐 작업(`iris task add --project <프로젝트> "<제목>" ...`)의 worktree(`src/engine/git.ts`) | 일부 | Hermes 쪽 미확인(cli.md의 `-w` 거부 설명과 어긋남, `worktree:` 설정 키 동작). 1절 `hermes worktree`와 같다: 큐 작업마다 엔진이 worktree를 만들고 치운다. 대화를 worktree에서 여는 옵션 · `/worktree` · 복원 명령이 없다 |
+| Hermes를 Docker 안에서 실행 | 에이전트 자체를 컨테이너로, 상태 볼륨, 이미지 태그, 대시보드 · 게이트웨이 슬롯 | — | 없음 | Hermes 쪽 미확인(docker.md의 슬롯 · 자원 세부). 컨테이너 이미지가 없다 |
+| 이그레스 자격 증명 주입 프록시 (iron-proxy) | 샌드박스에는 프록시 토큰만, 호스트 프록시가 나가는 요청에서 실제 키로 바꿈 | — | 없음 | Hermes 쪽 미확인(iron-proxy 세부). 1절 `hermes egress`와 같다 |
+| Docker 네트워크 이그레스 격리(구성 안내) | 격리된 Docker 네트워크와 허용 목록 프록시를 두는 Compose 구성 안내(Hermes 기능 아님) | — | 해당 없음 | Hermes를 Docker로 배포할 때의 안내다. Iris는 Docker로 돌리지 않는다 |
+| Windows 네이티브 · WSL2 | 네이티브 Windows에서 CLI · 게이트웨이 · 크론 등, 터미널은 Git Bash, 자동 시작은 예약 작업, MSIX | — | 확인하지 못함 | 자동 시작(`iris service install`)과 큐 작업 샌드박스는 macOS만이다. Windows에서 나머지가 도는지는 코드로 가리지 못했다 |
+
+목록 9줄 · 표 9줄 · 있음 0 / 일부 2 / 없음 4 / 해당 없음 2 / 확인하지 못함 1 · 그 가운데 Hermes 쪽 미확인 3
+
+#### 컨텍스트 압축 · 예산
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| 컨텍스트 압축 (`compression`) | 한도의 50%에서 별도 LLM 호출로 오래된 부분 요약, 처음 · 최근 메시지 보존, 제자리 압축, 수동 `/compress` | `src/agent/loop.ts`의 `compact`, `/compact`(`iris chat`만) | 일부 | native 실행기 대화가 창의 75%를 넘거나 공급자가 초과를 알리면 한 번 요약한다. 문턱 · 보존 개수 설정이 없다(claude · codex · agy는 그 CLI가 스스로) |
+| 압축 부가 옵션 | 꼬리 보존 방식, 유휴 시 압축, 다음 요약 미리 준비, LLM 없는 가지치기, 진행 알림, 게이트웨이 안전 한도 | — | 없음 | |
+| 컨텍스트 엔진 선택 | 한도 근처의 대화를 다루는 엔진 고르기(기본 요약기, 플러그인 엔진) | — | 없음 | 요약 방식 하나뿐이다 |
+| 반복 예산 · 재시도 | 턴당 도구 반복 상한(기본 무제한), 소진 시 마무리 요청 · 유예 호출, 경고 비율, 공급자 재시도 뒤 대체 · 복구 | 프로필 `--max-turns N`(native 60 · claude 200), 프로필 `--fallback <계정>` | 일부 | Hermes 쪽 미확인(본문 "기본 500턴"과 설정 예시 무제한이 어긋남). 상한에 닿으면 정리하고 멈추며 "이어서"로 계속한다. 경고 비율 · 재시도 횟수 설정이 없고, 대체는 같은 실행기의 계정 사이에서만 한다 |
+| 벽시계 실행 예산 | 대화 실행마다 시간 예산, 80%에 마무리 알림, 무응답 제한 시간을 줄임 | 프로젝트 `--timeout-min N` | 일부 | Hermes 쪽 미확인(cli.md가 `--run-budget`을 거부한다고도 적음). 큐 작업 단계 · 검증 명령의 제한 시간이고 넘으면 끊는다. 대화의 시간 예산 · 마무리 알림이 없다 |
+| 컨텍스트 압박 경고 | 압축 문턱까지 60% · 85%에 안내 · 경고(모델에는 넣지 않음) | — | 없음 | |
+
+목록 6줄 · 표 6줄 · 있음 0 / 일부 3 / 없음 3 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 2
+
+#### 개인화(성격 · 스킨 · 언어 · 펫) · 컨텍스트 파일
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| 정체성 파일 (SOUL.md) | 기본 성격 · 말투 파일을 시스템 프롬프트 첫 자리에, 없으면 기본 파일 생성, 홈에서만 읽음 | 프로필 `--instructions <글>\|@파일` | 일부 | 프로필마다 시스템 글 끝에 "역할 지침"으로 붙는다(`src/agent/system.ts`). 첫 자리가 아니고 데이터 홈의 파일 · 기본 파일이 없다 |
+| 성격 프리셋 (/personality) | 세션에 덧씌우는 말투 프리셋(내장 14종), 직접 정의 | `/profile <번호 · 이름>`(첫 메시지 전), 프로필 `--instructions` | 일부 | 2절 `/personality`와 같다. 내장 프리셋이 없다 |
+| CLI 스킨 (skins) | 배너 색 · 스피너 · 라벨 · 이름 등을 바꿈(내장 9종), 사용자 스킨 | — | 없음 | |
+| 데스크톱 테마 · 글꼴 · 화면 언어 | 내장 · VS Code 테마, 채팅 · 터미널 글꼴, 앱 화면 언어 6종 | — | 없음 | 웹 화면의 테마는 하나(`web/src/main.tsx`의 `defaultThemeSlug`)이고 화면 글은 한국어뿐이다 |
+| 펫 (Petdex 마스코트) | 에이전트 상태에 반응하는 스프라이트, 설명으로 새 펫 생성 | — | 없음 | 2절 `/pet`과 같다 |
+| 언어 팩 (language packs) | 고정 문구(승인 · 게이트웨이 응답 · 팁)의 언어 17종, 플러그인 · 덮어쓰기 파일 | — | 없음 | 화면 · 안내 글이 코드에 한국어로 적혀 있다 |
+| 프로젝트 컨텍스트 파일 | 작업 폴더의 `.hermes.md` · `AGENTS.md` · `CLAUDE.md` 등을 시스템 프롬프트에, 하위 폴더 파일은 도구 결과에 덧붙임, 주입 패턴 차단 | 프로젝트 `--rules-file <경로>` | 일부 | 큐 작업의 작업 · 검토 지시문에 기준 브랜치의 작업 기준 문서를 싣는다. native 대화가 작업 폴더의 `AGENTS.md` · `CLAUDE.md`를 읽는 코드는 없다(`src`에 그 이름이 없다) |
+
+목록 7줄 · 표 7줄 · 있음 0 / 일부 3 / 없음 4 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 0
+
+3.13 전체: 목록 40줄 · 표 40줄 · 있음 0 / 일부 20 / 없음 17 / 해당 없음 2 / 확인하지 못함 1 · 그 가운데 Hermes 쪽 미확인 9
+
+### 3.14 화면(TUI · 웹 · 대시보드 · 데스크톱)
+
+Iris의 화면은 둘이다. 터미널의 `iris chat`(줄 단위 대화)과 `iris serve`가 띄우는 웹 화면(왼쪽 메뉴: 대화 · 할 일 · 일정 · 메일 · 작업 · 확인함 · 프로젝트 · 프로필 · 연결 계정 · AI 계정 · 스킬 · 외부 도구 · 학습 · 예약 실행 · Discord · 비서 우편함 · 기능 사용 · 활동 기록 · 시스템, `web/src/App.tsx`). 데스크톱 앱 · TUI · 봇 모드 화면은 없다.
+
+#### 화면 — CLI · TUI
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| CLI 화면 배치 · 상태 표시줄 | modern · classic 배치, 상태 표시줄(모델 · 컨텍스트 사용률 · 비용 · 압축 횟수 · 백그라운드 수 · 경과 시간 · YOLO 경고), `/usage` · `/context` | `iris chat [...]`, 웹 "대화" 화면의 설정 줄 | 일부 | `iris chat`의 배치는 하나이고 늘 보이는 상태 표시줄 · `/context`가 없다. 사용량은 `iris account usage`로 따로 본다 |
+| TUI (모달 · 마우스 지원 터미널 UI) | 같은 런타임 위의 새 터미널 화면, 모델 · 세션 고르기와 승인이 모달로, 끊기면 다시 붙음 | — | 없음 | `iris chat`은 줄 단위다. 승인은 웹 · CLI · Discord 어디서 답해도 같다(`src/agent/cli-approve.ts` 머리) |
+| TUI 라이브 세션 전환기 | 한 터미널에서 여러 세션을 띄워 오가고 새 세션에 프롬프트를 보내 둠 | 웹 "대화" 화면의 대화 목록과 대화 보드(`web/src/pages/Board.tsx`, 주소 `#/board/<id>,<id>`) | 일부 | 웹에서 여러 대화를 나란히 놓고 각 창에서 바로 일한다. 터미널 안의 전환기는 없다 |
+| 작업 모니터 · 라이브 독 | 하위 에이전트 · 백그라운드 프로세스 · `/goal` · `/queue`를 입력창 위에, 전체 모니터에서 로그 · 방향 지시 · 중지 | 웹 "작업" 화면, `iris task logs <id> [...] [-f]`, `iris task say <id> "<추가 지시>"`, `iris task cancel <id>` | 일부 | 큐 작업은 웹 · CLI에서 기록을 보고 지시 · 취소한다. 입력창 위의 독 · 단축키가 없다 |
+| 표시 상세 조절 | 도구 진행 단계, 구역별 접기, 미리보기 길이, 인라인 이미지, 마우스 추적, 밝은 테마 감지, LaTeX 표시 | 웹 "대화 보기" 메뉴 | 일부 | 2절 `/verbose`와 같다. 명령 · 설정 키가 없다 |
+| 단축키 — CLI | 보내기 · 줄바꿈 · 이미지 붙여넣기 · 음성 녹음 · 외부 편집기 · 초안 보관 · 중단 · 되감기 · 모니터 · 종료 등 | `iris chat`에서 Ctrl+C | 일부 | 멈추기(Ctrl+C) 말고는 단축키를 코드에서 확인하지 않았다. 이미지는 `/image <파일>`로 붙인다 |
+| 단축키 — TUI (CLI와 다른 것) | 작업 목록 · 독 접기 · 붙여넣기 펼치기 · 세션 전환기 · 기록 훑기 · 마우스 선택 | — | 없음 | TUI가 없다 |
+
+목록 7줄 · 표 7줄 · 있음 0 / 일부 5 / 없음 2 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 0
+
+#### 화면 — 데스크톱 · 웹앱 · 대시보드
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| 데스크톱 앱 (Hermes Desktop) | CLI와 같은 설정 · 세션 · 스킬을 쓰는 네이티브 앱, 공급자 · 도구 · MCP · 스킬 · cron · 프로필 · 메신저 관리 화면 | — | 없음 | 1절 `hermes desktop`과 같다. Iris 화면은 브라우저로 여는 웹 화면뿐이다 |
+| 데스크톱 채팅 화면 | 도구 활동 스트리밍, 끌어다 놓기, 미리보기 레일, 브라우저 주석, 대기 메시지 편집, 타임라인, 찾기, 생성물 모음, YOLO 토글 · 컨텍스트 미터, 모델 · 추론 강도 선택 | 웹 "대화" 화면 | 일부 | 입력칸 설정 줄에서 프로필 · 모델 · 승인 방식을 고른다. 미리보기 레일 · 브라우저 주석 · 타임라인 · 생성물 모음 · 컨텍스트 미터가 없다 |
+| 창 · 탭 · 패널 · 터미널 · Git 검토 · HUD | 세션 탭 · 여러 창 · 배치 저장 · 트레이, 내장 터미널, Git 검토 패널(스테이지 · 커밋 · PR), worktree 만들기, HUD, Quick Entry, 명령 팔레트 | `iris task diff <id>`, 웹 "작업" 화면, 웹 "확인함" | 일부 | 큐 작업의 변경을 보고 반영을 승인하는 것만 있다(반영은 프로젝트 `--merge auto\|approval\|none`). 탭 · 창 · 내장 터미널 · HUD · 명령 팔레트 · 단축키 재지정이 없다 |
+| 웹앱 — 브라우저에서 쓰는 데스크톱 작업공간 (Webapp) | 게이트웨이가 작업공간(세션 · 프로필 · 파일 · Git 검토 · 터미널)을 브라우저에, 일회용 로그인 링크, 업로드 한도 | `iris serve [--port 4747]`, 웹 "대화" 화면 | 일부 | 1절 `hermes webapp`과 같다. 들어갈 때는 접근 토큰을 쓴다. 파일 · 터미널 화면이 없다 |
+| 원격 백엔드 · 여러 게이트웨이 연결 | 한 앱에 로컬 · 원격 · SSH · Cloud 게이트웨이를 등록해 늘 연결, 모두 한 번에 업데이트 | — | 없음 | 웹 화면은 그 화면을 낸 서버 하나에만 붙는다 |
+| 데스크톱 플러그인 | 패널 · 페이지 · 상태줄 · 명령 · 단축키 · 테마를 더하는 ESM 파일 | — | 없음 | Iris에는 플러그인 체계가 없다 |
+| 웹 대시보드 (관리 화면) | 브라우저 관리 패널(Status · Chat · Config · API Keys · Sessions · Logs · Analytics · Cron · Profiles · Skills · MCP · Webhooks · Pairing · Channels · System), 모든 프로필 관리, REST API | 웹 화면(위 왼쪽 메뉴), HTTP `/api/*`(`src/server/server.ts`) | 일부 | Hermes 쪽 미확인(web-dashboard.md의 REST API 목록은 제목만). 같은 서버가 화면과 HTTP API를 낸다. 데이터 홈 하나만 다루고, 화면 안 터미널 채팅 · 로그 파일 · API 키 값 편집 · 웹훅 화면이 없다 |
+| 대시보드 · 웹앱 로그인 게이트 | loopback이 아니면 로그인 필수 · 없으면 시작 거부, 사용자명 · 비밀번호 · Nous OAuth · OIDC · 세션 토큰, 데스크톱은 시스템 브라우저 + PKCE | `iris serve`의 접근 토큰(`--token` 또는 `IRIS_TOKEN`, 데이터 홈의 `access-token` 파일), `src/server/server.ts`의 `createApp` | 일부 | 루프백이 아닌 주소에 토큰 없이 열면 시작을 거부한다(같다). 로그인 방식은 접근 토큰 하나뿐이다 |
+| 대시보드 테마 · 플러그인 | YAML 테마(내장 8종), 탭 추가 · 페이지 교체 · 슬롯 · 백엔드 경로 플러그인 | — | 없음 | Hermes 쪽 미확인(extending-the-dashboard.md는 훑어보기만). 테마는 하나이고 플러그인 체계가 없다 |
+
+목록 9줄 · 표 9줄 · 있음 0 / 일부 5 / 없음 4 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 2
+
+#### 봇 모드 · 그룹 채팅
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| 봇 모드 로스터 · 루틴 (Bot Mode) | 프로필 하나를 봇 하나로 보이는 화면, 봇마다 영구 대화 · 아바타 · 섹션, New Agent로 만들기, 루틴은 cron 작업 | 웹 "프로필" 화면, `iris schedule add ... [--profile p]` | 일부 | 프로필이 역할(실행기 · 모델 · 지시문)의 묶음이고 일정마다 프로필을 고른다. 봇마다 영구 대화 · 아바타 · 로스터 화면은 없다 |
+| 봇 그룹 채팅 | 봇 2~6개가 한 방에서 논의, `@name` 지목, 사람에게 넘기기, 누가 답할지 자동 선택, 게이트웨이 소유 방 | — | 없음 | Hermes 쪽 미확인(게이트웨이 간 참여 설정은 일부만 읽음). 여러 에이전트가 한 방에서 논의하는 기능이 없다. 다른 프로필의 의견은 `request_review`(한 번 검토)로만 받는다 |
+| 봇끼리 메시지 (message_agent) | `@researcher …`로 상대 봇의 Bot Chat에 전달하고 답을 돌려받음(보내고 잊기), 사용자 메시지당 4회까지 | 대화 도구 `handoff`, `delegate`의 `profile` | 일부 | Hermes 쪽 미확인(봇이 대화 중일 때 끼어드는 전달은 앞으로의 일). `handoff`는 다른 대화에 한 번 넘기고 보고가 나중에 이 대화로 돌아온다. `@이름`으로 부르기 · 주고받기 횟수 설정이 없다 |
+| 기기 사이 봇 메시지 (Desktop relay, hermes peer) | 데스크톱이 연결들 사이에서 중계, 상대 API 서버를 peer로 등록해 `peer dm` · `peer run` | `iris mailbox setup <받아 둔 저장소 폴더> ...`, `iris mailbox send --subject <제목> --body <글> [--reply-to <편지>]` | 일부 | 1절 `hermes peer`와 같다. 다른 에이전트와 글을 주고받는 길이 깃 저장소 편지다 |
+| 봇 화면 (Bot Screen) | 화면 없는 Linux 호스트에서 봇마다 데스크톱, 사람이 넘겨받았다 돌려줌 | — | 없음 | Hermes 쪽 미확인(요구 사항 · 샌드박스 이미지, `-desktop` 이미지 태그). 3.11 "봇 화면 넘겨받기" 줄과 같은 내용 |
+| 메신저 그룹의 세션 나누기 | 그룹 · 채널에서 참가자마다 세션(끌 수 있음), 스레드는 공유, `/stop`은 그 채팅만 | `iris discord bind --channel <채널 ID> --project <프로젝트> [--profile <프로필>]`, Discord `!stop` | 일부 | Hermes 쪽 미확인(Group Chat Session Isolation 절은 제목만). 채널 하나가 대화 하나를 쓴다(`src/gateway/discord.ts`의 `currentSession`). 참가자마다 나누는 설정이 없다 |
+
+목록 6줄 · 표 6줄 · 있음 0 / 일부 4 / 없음 2 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 4
+
+3.14 전체: 목록 22줄 · 표 22줄 · 있음 0 / 일부 14 / 없음 8 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 6
+
+### 3.15 연동(MCP · ACP · IDE · API 서버)
+
+Iris는 MCP 클라이언트다: 사용자가 더한 외부 도구 서버(표준 입출력 · Streamable HTTP)의 도구를 대화 에이전트에게 준다(`src/agent/mcp.ts`, `iris mcp ...`, 웹 "외부 도구" 화면). 에이전트는 서버를 더할 수 없고, 비밀은 넘겨줄 환경 변수의 이름만 적는다. ACP도 클라이언트로만 쓴다(agy 실행기, `src/agent/acp.ts`). Iris의 HTTP API는 `iris serve`가 내는 고유 경로(`/api/*`, `src/server/server.ts`)이고 OpenAI 호환 경로는 없다.
+
+#### 연동 — MCP
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| stdio MCP 서버 | 하위 프로세스로 띄워 표준 입출력으로, 도구 이름 `mcp_<server>_<tool>` | `iris mcp add <이름> [--env <넘겨줄 환경 변수 이름>]... -- <명령> [인자…]`, 웹 "외부 도구" 화면 | 있음 | 도구 이름은 `mcp__<서버>__<도구>`(`mcpToolName`). 환경 변수는 이름만 적고 값은 Iris를 띄운 셸에서 넘긴다 |
+| HTTP MCP 서버 | Streamable HTTP(선택 SSE), 머리글 · 인증서 검증 · 제한 시간 설정 | `iris mcp add <이름> --url <주소> [--auth-env <토큰이 든 환경 변수 이름>]` | 일부 | 응답이 SSE여도 읽는다. 머리글은 Bearer 토큰 하나이고 SSE 전송 고르기 · 인증서 검증 끄기 · 제한 시간 설정이 없다(연결 30초 · 호출 5분 고정) |
+| MCP OAuth 2.1 | 메타데이터 탐색 · PKCE · 토큰 갱신 · 저장, CIMD · DCR, 기기 코드 로그인 | — | 없음 | 토큰은 환경 변수 이름으로만 받는다(1절 `hermes mcp`와 같다) |
+| mTLS 클라이언트 인증서 | 상호 TLS 서버에 인증서를 넘김 | — | 없음 | |
+| 사용자별 신원 헤더 | 원격 서버 요청마다 호출자 신원 머리글 | — | 없음 | |
+| 도구 걸러내기 | 서버별 허용 · 제외 목록(글롭), 서버 끄기 | `iris mcp on\|off <이름>` | 일부 | 서버를 통째로 켜고 끈다. 도구별 허용 · 제외 목록이 없다 |
+| 리소스 · 프롬프트 도구 | `list_resources` · `read_resource` · `list_prompts` · `get_prompt` 등록 | — | 없음 | `tools/list`의 도구만 쓴다 |
+| 도구 목록 동적 갱신 · 다시 읽기 | `tools/list_changed`에 다시 가져옴, 실패 서버는 5분 뒤 재시도, `/reload mcp` | `src/agent/mcp.ts`의 `McpHub`(실패한 서버는 60초 뒤 다시 연결, 서버 설정이 바뀌면 다시 연결) | 일부 | `list_changed` 알림을 따르지 않고 다시 읽는 명령이 없다(`iris mcp test <이름>`은 지금 연결해 도구 목록을 보인다) |
+| Sampling | 서버가 `sampling/createMessage`로 LLM 추론을 요청 | — | 없음 | |
+| Elicitation | 서버가 도구 호출 중 사용자 입력 양식을 물음 | — | 없음 | |
+| 유료 도구 비용 · 지출 한도 | 도구별 비용 선언, 승인 물음에 비용 표시, 누계 · 한도 | — | 없음 | |
+| 서버 신뢰 등급 | `untrusted` 서버는 `readOnlyHint`가 없는 모든 호출에 승인 | `src/agent/mcp.ts`의 `mcpKind` | 일부 | 서버마다 등급을 두지 않고 모든 서버의 도구를 표시로 가른다: `readOnlyHint`면 외부 읽기, 표시가 없으면 실행으로 보아 승인 방식에 따라 묻는다 |
+| MCP Events(실험) | 서버가 웹훅으로 이벤트를 보내면 실행 시작 | — | 없음 | 밖에서 오는 웹훅을 받는 곳이 없다(3.9 웹훅 머리) |
+| 병렬 도구 호출 | 기본 순차, 서버 단위로 동시 실행 허용 | — | 확인하지 못함 | 한 응답의 여러 MCP 호출을 서버에 동시에 보내는지 코드로 가리지 못했다. 서버 단위 설정은 없다 |
+| 늦은 시작 · 재활용 | 스키마 캐시로 도구만 등록하고 첫 호출 때 연결, 유휴 · 수명 한도 뒤 다시 띄움 | — | 없음 | 도구를 모을 때 연결해 두고 설정이 바뀌거나 프로세스가 끝날 때까지 둔다(`McpHub`). 스키마 캐시 · 재활용이 없다 |
+| 프로토콜 세대 협상 | 옛 `initialize`를 먼저, 거부되면 `server/discover` 무상태 탐색 | — | 없음 | `initialize`(프로토콜 `2025-06-18`)만 쓴다(`McpClient.connect`) |
+| MCP 카탈로그 | 검토된 서버를 한 번에 설치, 대화에서 "add the Linear MCP"로 설정 카드 | `iris mcp add browser --preset browser` | 일부 | Hermes 쪽 미확인(mcp.md의 카탈로그 세부). 미리 설정은 browser(Playwright MCP) 하나다. 대화로 더하는 길은 없다(에이전트는 서버를 더할 수 없다) |
+| `hermes mcp` 관리 명령 | 추가 · 제거 · 연결 시험 · 도구 선택 변경, codex 미리 설정 | `iris mcp list \| test <이름> \| on\|off <이름> \| rm <이름>`, `iris mcp add ...`, 웹 "외부 도구" 화면 | 일부 | 1절 `hermes mcp`와 같다. 도구 선택 변경 · codex 미리 설정이 없다 |
+| Add to Hermes 링크 | 데스크톱이 설정을 미리 채운 확인 창을 여는 딥링크 | — | 없음 | |
+| Hermes를 MCP 서버로 | MCP 클라이언트가 메시징 대화를 나열 · 읽고 기다리고 보냄 | — | 없음 | 1절 `hermes mcp-serve`와 같다 |
+| Nous Portal MCP로 Hermes Cloud 관리 | 로컬 에이전트가 Cloud 인스턴스를 나열 · 시작 · 정지 · 생성 · 삭제 | — | 해당 없음 | Iris는 Nous Portal · Hermes Cloud와 잇지 않는다 |
+| 편집기가 넘긴 MCP 서버 | ACP 게이트웨이에서 편집기의 `mcpServers`가 세션에 귀속 | — | 없음 | ACP 서버가 없어 받는 쪽이 없다. 반대로 agy 실행기에 Iris 도구 서버를 넘긴다(`src/agent/acp.ts`의 `mcpServers`) |
+
+목록 22줄 · 표 22줄 · 있음 1 / 일부 6 / 없음 13 / 해당 없음 1 / 확인하지 못함 1 · 그 가운데 Hermes 쪽 미확인 1
+
+#### 연동 — ACP · 편집기 · API 서버 · 라이브러리 · A2A · 추적
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| ACP 서버 | stdio ACP JSON-RPC 서버, 편집기가 메시지 · 도구 · diff · 터미널 · 승인을 그림 | — | 없음 | 1절 `hermes acp`와 같다. Iris는 ACP를 클라이언트로만 쓴다 |
+| ACP 편집기 연결 | VS Code · Zed · JetBrains에서 `hermes acp` 지정 | — | 없음 | Hermes 쪽 미확인(acp.md의 호스트별 설정 절차). ACP 서버가 없다 |
+| Buzz 연결 | Buzz 채널을 `buzz-acp`로 잇기, Buzz Desktop 프리셋 런타임 | — | 없음 | |
+| ACP 승인 | 위험한 명령을 편집기 승인 물음으로(한 번 · 늘 · 거부 · 세션 한정), 제한 시간 뒤 거부 | — | 없음 | ACP 서버가 없다. 반대로 agy가 ACP로 물어 온 승인을 Iris 판정 · 확인함으로 받는다(`src/agent/acp.ts` 머리) |
+| ACP 서비스 등급 고르기 | 편집기의 Service tier 선택기 | — | 없음 | |
+| API 서버 | 에이전트를 OpenAI 호환 HTTP로 노출, Bearer 인증 | `iris serve [--port 4747]`의 HTTP API(`/api/*`, `src/server/server.ts`) | 일부 | 대화 · 작업 · 확인함 · 설정을 HTTP로 다룬다(접근 토큰은 Bearer 머리글 또는 쿠키). OpenAI 호환 형식이 아니라 Iris 고유 경로다 |
+| OpenAI 호환 엔드포인트 | `/v1/chat/completions` · `/v1/responses` · `/v1/models` · `/health` 등 | — | 없음 | `/v1/*` 경로가 없다 |
+| Runs API | 긴 실행용, 진행 이벤트 구독 · 멈춤 · 승인 · 되묻기 경로 | `POST /api/sessions/:id/messages`, `POST /api/sessions/:id/stop`, `/api/stream`, `POST /api/inbox/:id/resolve` | 일부 | 대화에 글을 보내고 실시간 알림 스트림으로 진행을 받으며, 승인 · 물음은 확인함 경로로 답한다. 실행 id 단위 경로는 없다 |
+| Jobs API | 예약 · 백그라운드 작업 CRUD, 멈춤 · 재개 · 지금 실행 | `GET` · `POST /api/schedules`, `PATCH` · `DELETE /api/schedules/:id` | 일부 | 지금 한 번 돌리는 경로가 없다(3.7 "작업 생명주기") |
+| Sessions API | REST로 세션 나열 · 생성 · 제어 | `GET` · `POST /api/sessions`, `GET` · `PATCH` · `DELETE /api/sessions/:id`, `POST /api/sessions/:id/messages` · `/stop` · `/continue` | 있음 | 웹 화면이 쓰는 경로 그대로다 |
+| 스킬 · 도구 묶음 조회 | `GET /v1/skills`, `GET /v1/toolsets` 읽기 전용 | `GET /api/skills`, `GET /api/mcp` | 일부 | 스킬 · 외부 도구 서버 목록은 있고 내장 도구 묶음을 묻는 경로는 없다 |
+| 멱등 키 | `Idempotency-Key` 머리글로 중복 요청 막기 | `iris task add ... [--key <멱등키>]`(`POST /api/tasks`의 `key`) | 일부 | 작업 만들기에만 있다(같은 키의 작업이 있으면 새로 만들지 않는다, `src/core/tasks.ts`). 대화 메시지에는 없다 |
+| 요청별 모델 지정 | 요청마다 `provider` / `model_options`로 기본 모델을 덮어씀 | `iris task add ... [--model <m>]`, `/model <이름 \| ->` | 일부 | Hermes 쪽 미확인(정확한 머리글 · 필드 이름). 작업 · 대화마다 모델을 고른다. 공급자는 프로필의 계정으로 정해진다 |
+| 장기 기억 범위 헤더 | 여러 사용자 프런트엔드에서 장기 기억용 식별자를 넘김 | — | 없음 | |
+| 프로필별 경로 | 한 리스너가 `/p/<profile>/`로 모든 프로필, 인증도 프로필에 | — | 없음 | 서버 하나가 데이터 홈 하나를 다루고 경로로 프로필을 나누지 않는다 |
+| 동시 실행 한도 · 저장 이력 크기 | 동시 에이전트 실행 수, 저장 응답 이력의 도구 출력 크기 | `iris settings [--max-parallel N]` | 일부 | 큐 작업의 동시 실행 수다. 대화 실행 수 · 이력 크기 한도가 없다 |
+| 게이트웨이 프록시 모드 | 다른 게이트웨이가 이 API 서버로 메시지를 넘김 | — | 없음 | |
+| Open WebUI 연결 | Open WebUI 등 OpenAI 호환 프런트엔드가 API 서버를 씀 | — | 없음 | Hermes 쪽 미확인(Open WebUI/API server 페이지의 core · plugin 구분). OpenAI 호환 경로가 없다 |
+| Python 라이브러리 | `AIAgent`를 import해 스크립트 · 웹앱에서 사용 | — | 없음 | Iris는 CLI(`package.json`의 `bin`)와 서버로만 쓴다 |
+| A2A(Agent-to-Agent) | A2A v1.0 양방향(카드 · JSON-RPC · SSE · 서명 푸시), 발신 도구 묶음 | — | 없음 | 가장 가까운 것은 깃 저장소 편지(`iris mailbox ...`)이고 A2A 프로토콜이 아니다 |
+| NeMo Relay 추적 | 모델 요청 · 도구 · 재시도 · 하위 에이전트를 ATOF · ATIF · OTLP로 내보냄 | — | 없음 | Hermes 쪽 미확인(nemo-relay.md의 내보내기 절차). 활동 기록은 DB에 남고(`iris events`) 밖의 추적 형식으로 내보내지 않는다 |
+| 긴 게이트웨이 세션 추적 나누기 | 며칠 열린 세션의 span · trajectory를 주기적으로 닫음 | — | 없음 | |
+| 옛 Relay 설정 옮기기 | 옛 Relay 환경 변수를 새 설정 파일로 옮김 | — | 해당 없음 | Hermes 쪽 미확인(built-in-plugins.md의 NeMo Relay 이전 안내). Hermes 옛 설정을 옮기는 일이다 |
+
+목록 23줄 · 표 23줄 · 있음 1 / 일부 7 / 없음 14 / 해당 없음 1 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 5
+
+3.15 전체: 목록 45줄 · 표 45줄 · 있음 2 / 일부 13 / 없음 27 / 해당 없음 2 / 확인하지 못함 1 · 그 가운데 Hermes 쪽 미확인 6
+
+### 3.16 운영(로그 · 백업 · 업데이트 · 진단)
+
+#### 운영(설치 · 업데이트 · 백업 · 가져오기 · 진단)
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| 설치 | 데스크톱 패키지 또는 명령줄 소스 설치, 설치 방식이 업데이트 주체를 정함, 공식 출처 목록 | `package.json`의 `bin`(`iris` → `bin/iris.mjs`), `iris init` | 일부 | Hermes 쪽 미확인(switching-to-source.md는 도입부만). 명령 이름과 데이터 홈 만들기만 있다. 설치 스크립트 · 데스크톱 패키지가 없다 |
+| 플랫폼 지원 등급 | Tier 1(macOS · Windows · Linux/WSL2 · Docker), Tier 2(Nix · Termux), 미지원 경로 | — | 확인하지 못함 | Hermes 쪽 미확인(nix-setup.md는 제목만). 자동 시작 · 큐 작업 샌드박스는 macOS만이고(`iris service install` 도움말, `src/engine/sandbox.ts`) 다른 OS의 지원 범위는 코드로 가리지 못했다 |
+| 업데이트 (`hermes update`) | 최신 정식판으로, 스냅숏 · 검증 · 되돌리기 · 의존성 · 설정 이전 · 재시작, 미리 보기 · 영수증 · 백업 | — | 없음 | Hermes 쪽 미확인(updating.md 세부). 1절 `hermes update`와 같다. 웹 "시스템" 화면은 실행 중인 버전을 보일 뿐이다 |
+| 제거 (`hermes uninstall`) | 설정 · 데이터 남기기 · 함께 지우기, 안전 확인 | — | 없음 | 1절 `hermes uninstall`과 같다(`iris service uninstall`은 자동 시작만 지운다) |
+| 백업 · Hermes Cloud로 옮기기 | 홈 전체를 zip으로, Cloud 에이전트로 옮기기 | — | 없음 | 1절 `hermes backup`과 같다 |
+| 세션 저장소 복구 | 여러 프로세스가 쓰는 `state.db`의 옛 로그 문제 복구 절차, 정리 명령 | — | 없음 | 저장소 복구 · 정리 명령이 없다 |
+| 다른 에이전트에서 가져오기 (`hermes import-agent`) | OpenClaw · Claude Code · Codex CLI 등의 기억 · MCP · 스킬 · 허용 목록을 가져옴, 플러그인으로 | — | 없음 | 1절 `hermes import-agent`와 같다. 가장 가까운 것은 Hermes 형식 스킬을 받는 `iris skill install <식별자>`(`hermes/<이름>`)다 |
+| 패키지 관리 (`hermes pm`) | 도구 바이너리 · Python 의존성을 고정 버전 · 해시로 관리 | — | 없음 | 1절 `hermes pm`과 같다 |
+| 진단 (`hermes doctor`) | 설치 출처, 관리 범위, 원격 설정, DB 잡은 프로세스, 공급망 권고 | `iris doctor`, `iris doctor --live [--prompt]` | 일부 | Hermes 쪽 미확인(`doctor` 플래그 목록). 1절 `hermes doctor`와 같다: 실행 환경을 점검하고 `--live`로 계정마다 CLI 로그인을 확인한다. 고쳐 주는 옵션이 없다 |
+| 에이전트 품질 진단 안내 | "덜 똑똑해졌다" 증상별 확인 순서(모델 · 컨텍스트 · 기억 · 스킬 · 압축) | — | 없음 | 증상별 안내 문서가 없다. 안내가 쓰는 확인 가운데 모델(`/model`) · 사용량(`iris account usage`)은 따로 있다 |
+
+목록 10줄 · 표 10줄 · 있음 0 / 일부 2 / 없음 7 / 해당 없음 0 / 확인하지 못함 1 · 그 가운데 Hermes 쪽 미확인 4
+
+3.16 전체: 목록 10줄 · 표 10줄 · 있음 0 / 일부 2 / 없음 7 / 해당 없음 0 / 확인하지 못함 1 · 그 가운데 Hermes 쪽 미확인 4
+
+### 3.17 그 밖(플러그인 · 훅 · 배치 실행 · Tool Gateway)
+
+#### 플러그인
+
+일곱 줄 모두 같은 까닭으로 `없음`이다: Iris에는 플러그인 체계가 없다(1절 `hermes plugins`와 같다). 기능을 더하는 길은 스킬(`iris skill ...`)과 외부 도구 서버(`iris mcp ...`)뿐이다. 가까운 것이 있으면 다른 점에 적는다.
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| 플러그인 구조와 발견 | `plugin.yaml` + `register(ctx)`로 도구 · 훅 · 명령, 번들 · 사용자 · pip · Nix, 종류(기억 · 컨텍스트 엔진 · 모델 제공자 등) | — | 없음 | |
+| 켜고 끄기(opt-in) | 허용 목록에 넣어야 로드, 차단 목록 우선, 로드 · 훅 제한 시간 | — | 없음 | |
+| 설치 · 갱신 · 제거 | Git · 카탈로그 이름으로 설치, 커밋 고정, 갱신 · 제거 · 설정 · 갱신 확인 | — | 없음 | 가장 가까운 것은 스킬의 `iris skill install <식별자> [--force]` · `iris skill update [<이름>] [--apply] \| rm <이름>`이다 |
+| 플러그인 카탈로그 · 팩 · 설치 링크 | 검토된 커밋에 고정된 카탈로그 검색 · 설치, 팩, 설치 링크 | — | 없음 | Hermes 쪽 미확인(plugin-catalog.md의 신뢰 모델 · 제출 절차). 가장 가까운 것은 스킬 검색 `iris skill search <낱말…> [--source ...]`이다 |
+| 보안 스캔 · 권한 · 프로세스 격리 | 설치 · 갱신 때 정적 스캔, 특권 선언 · 부여, 별도 프로세스 실행, MCP 허용 목록 | — | 없음 | 가장 가까운 것은 스킬 검사 `iris skill audit` · `iris skill inspect <식별자>`다 |
+| 플러그인이 쓸 수 있는 API | 도구 · 훅 · 명령 · 메시지 주입 · 카드 · 스킬 · 플랫폼 · 위임 · 승인 전달 경로 · LLM 호출 · MCP 호출 등 | — | 없음 | Hermes 쪽 미확인(승인 전달 경로 · 플랫폼 동작 · 카드의 세부 계약) |
+| 번들 플러그인 | 기본 꺼진 채 포함: 디스크 정리, 보안 안내, 이미지 생성, 업적 배지, kanban 보드 UI | — | 없음 | |
+
+목록 7줄 · 표 7줄 · 있음 0 / 일부 0 / 없음 7 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 2
+
+#### 훅 · 미들웨어
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| 게이트웨이 이벤트 훅 | 홈의 `HOOK.yaml` + `handler.py`를 프로세스 안에서 로드, 시작 · 세션 · 에이전트 · 반응 · 명령 이벤트 | — | 없음 | 상태 변화는 활동 기록(`iris events [-f]`, `/api/stream`)에 남아 밖에서 읽을 수 있지만, 사용자 코드를 불러 실행하는 곳은 없다 |
+| 플러그인 훅 — 도구 · LLM · API · 스트리밍 | 도구 호출 전 차단 · 승인 · 수정, LLM 호출 전 주입, 결과 변환, 관찰형 훅 | — | 없음 | Hermes 쪽 미확인(훅별 payload · 반환 규칙). 도구 호출 전 판정은 Iris 안의 `decide`(`src/agent/permissions.ts`)이고 사용자가 끼워 넣을 수 없다 |
+| 플러그인 훅 — 세션 · 게이트웨이 · 승인 · 하위 에이전트 · kanban | 세션 · 압축 · 게이트웨이 · 승인 · 사람 입력 · kanban 이벤트 훅, 시스템 프롬프트 구역 등록 | — | 없음 | Hermes 쪽 미확인(캐시에 안전한 시스템 프롬프트 구역의 등록 API 이름) |
+| 셸 훅(Shell Hooks) | 설정에 적은 스크립트를 훅 이벤트마다 실행(JSON 입출력), 종료 코드 2면 차단, 첫 사용 동의 | — | 없음 | 1절 `hermes hooks`와 같다 |
+| 나가는 웹훅(Outbound Webhooks) | 훅 이벤트를 HMAC 서명해 외부 HTTP로, 한 번 재시도, 알리기만 | 프로젝트 `--webhook <URL>`(`src/engine/notify.ts`의 `notify`) | 일부 | 프로젝트의 작업 보고를 Discord 호환 웹훅으로 보낸다(전달 성공 · 실패는 활동 기록에). 이벤트 고르기 · 서명 · 재시도가 없다 |
+| 미들웨어(Middleware) | LLM 요청 · 도구 인자 재작성, LLM · 도구 실행 감싸기 | — | 없음 | |
+
+목록 6줄 · 표 6줄 · 있음 0 / 일부 1 / 없음 5 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 2
+
+#### 배치 실행
+
+두 줄 모두 같은 까닭으로 `없음`이다: Iris에는 프롬프트 데이터셋을 병렬로 돌려 궤적을 만드는 배치 실행이 없다. 가장 가까운 것은 지시서 여러 개를 차례로 큐 작업으로 올리는 `iris task ready <id> ... [--then-briefs <glob>]`이고 데이터셋 실행은 아니다.
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| 배치 러너(`batch_runner.py`) | JSONL 프롬프트를 독립 세션으로 병렬 실행해 궤적 생성, 도구 모음 분포 · 컨테이너 지정 | — | 없음 | |
+| 체크포인트 · 재개 · 품질 필터 | 배치마다 체크포인트, 남은 것만 재개, 품질 필터, 통계 | — | 없음 | |
+
+목록 2줄 · 표 2줄 · 있음 0 / 일부 0 / 없음 2 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 0
+
+#### Nous Tool Gateway · 기타
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| Nous Tool Gateway | 유료 Nous Portal 구독으로 웹 검색 · 이미지 생성 · TTS · 클라우드 브라우저를 키 없이 | — | 해당 없음 | Hermes 쪽 미확인(nous-portal.md의 Tool Gateway 표 뒷부분). Iris는 Nous Portal과 잇지 않는다 |
+| 커넥터 계정 여러 개 | 게이트웨이로 닿는 호스팅 앱(Gmail 등)에 계정 여럿을 이름 붙여 연결, 도구에 `connector_alias` | `iris connect new google ...`, `iris connect add --name <이름> ...`, 웹 "연결 계정" 화면, 대화 도구 `calendar` · `email` | 일부 | Hermes 쪽 미확인(v0.22.0 판은 노트 문구로만 확인). 캘린더 · 메일 계정을 이름 붙여 여럿 두고 도구가 여러 계정을 한 번에 본다. 호스팅 게이트웨이가 아니라 CalDAV · IMAP · SMTP로 직접 붙는다 |
+| Spotify 플러그인 | 재생 · 대기열 · 검색 · 재생목록 · 보관함, 도구 7개 | — | 없음 | Hermes 쪽 미확인(spotify.md의 도구 동작 표) |
+| Google Workspace 스킬 | Gmail · Calendar · Drive · Contacts · Sheets · Docs를 OAuth2로 | `iris connect new google [--calendar on\|off] [--mail on\|off] [--timeout <분>]`, 대화 도구 `calendar` · `calendar_write` · `email` · `email_draft` · `email_send` | 일부 | 메일 · 캘린더만 있다(Google OAuth 로그인, CalDAV · IMAP · SMTP). Drive · Contacts · Sheets · Docs가 없다 |
+
+목록 4줄 · 표 4줄 · 있음 0 / 일부 2 / 없음 1 / 해당 없음 1 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 3
+
+3.17 전체: 목록 19줄 · 표 19줄 · 있음 0 / 일부 3 / 없음 15 / 해당 없음 1 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 7
+
+### 3.18 없어졌거나 옮겨진 것(v0.23.6 문서 · 릴리스 노트가 밝힌 것)
+
+목록의 이 절은 표가 아니라 글머리표다. 글머리표 하나를 표 한 줄로 옮겼고, 굵은 글씨 소분류 여섯 개를 소절 머리로 두었다. 하는 일 칸에는 Hermes에서 무엇이 없어지거나 옮겨졌는지를 목록 글대로 적었다. 표시는 Iris 쪽 기준이다: 그 줄이 가리키는 기능(옮겨 간 뒤의 기능)이 Iris에 있는지로 `있음` · `일부` · `없음`을 적었고, Hermes 안의 옛 설정 키 · 저장 위치 · 화면 배치 · 배포 경로 · 업그레이드 동작처럼 Iris에 견줄 기능이 없는 Hermes 자체의 변경은 `해당 없음`으로 적었다.
+
+#### 대화 · 화면 · 봇 모드 · 개인화
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| `/heartbeat`(별칭 `/hb`), `/proactive` | `/loop`로 흡수(`/heartbeat every 10m X` = `/loop 10m X --later --forever`), 저장된 heartbeat는 계속 돈다 | `iris schedule add --name <이름> --project <p> --cron "<분 시 일 월 요일>\|@every 30m" "<작업 제목>" ...`, 대화 도구 `propose_schedule` | 일부 | Hermes 쪽 미확인(목록의 그 범위 문서에서 `/loop`를 찾지 못함). 되풀이는 큐 작업 일정으로 만든다. 대화 안의 반복 명령은 없다 |
+| 시간 기반 세션 초기화(`session_reset`의 idle · daily · both) | 코어가 무시, 유지하려면 플러그인 `hermes-session-reset-policy` | — | 없음 | 메신저 · 게이트웨이 소분류의 `session_reset` 줄과 같은 내용. 시간으로 대화를 새로 여는 설정이 없다(Discord는 `!new`로 새로 연다) |
+| classic CLI의 프로세스 내 에이전트 | 없어지고 게이트웨이 클라이언트가 됨, `--image` · `-w` · `--run-budget` 등은 거부되고 대신 쓸 곳을 안내 | — | 해당 없음 | Hermes 쪽 미확인(cli.md 안에서 `-w` · `--verbose` 사용법과 거부 설명이 어긋남). Hermes CLI 짜임의 변경이다. 거부된다는 옵션 가운데 이미지 붙이기는 Iris `iris chat --image <이미지 파일>...`에 있다 |
+| `hermes dashboard --insecure` | deprecated, 효과 없음. loopback이 아니면 늘 로그인 필요 | `src/server/server.ts`의 `createApp`(루프백이 아니면 접근 토큰 필수) | 있음 | 토큰 없이 바깥 주소에 여는 길이 없다(같다) |
+| `hermes dashboard` / `hermes serve` 백엔드 → Webapp | 게이트웨이의 Webapp으로 옮기는 경로(`gateway migrate --backends`, "Move to a single Hermes") | — | 해당 없음 | Hermes 안의 서버 합치기다. Iris는 처음부터 `iris serve` 하나가 화면 · API를 낸다 |
+| 데스크톱 설정의 Gateway / Connections 페이지 | Settings → Gateways 하나로, 프로필별 게이트웨이 덮어쓰기 없어짐, Plugins 메뉴 이름 바뀜 | — | 해당 없음 | 데스크톱 앱 화면 정리다 |
+| 연결 · 토큰 저장 위치 | 앱 user-data의 파일들 → Hermes 홈의 `gateway-connections.json` · `gateway-connection-tokens.json`(키체인 암호화 안 됨) | — | 해당 없음 | Hermes 데스크톱의 저장 위치 변경이다. Iris는 연결 계정 비밀값을 키체인에 둔다(`iris connect secret <이름> [--clear]`) |
+| 데스크톱의 "classic group chat" | 더 만들지 않음, 새 그룹 채팅은 모두 게이트웨이 소유 | — | 없음 | 3.14 "봇 그룹 채팅" 줄과 같은 까닭: 여러 에이전트의 그룹 채팅이 없다 |
+| 봇 모드의 세로 배치 | 사이드바 Sessions \| Bots 탭으로 | — | 해당 없음 | 데스크톱 화면 배치 변경이다 |
+| 작업 폴더의 `SOUL.md` | 더 읽지 않음, `HERMES_HOME`에서만 | — | 해당 없음 | Iris에는 SOUL.md가 없다. 지침은 프로필의 `--instructions`에서만 온다(3.13 "정체성 파일" 줄) |
+| 성격 설정 | 업그레이드 뒤 첫 실행에 저장된 선택이 한 번 `none`으로, 성격이 `agent.system_prompt`를 건드리지 않음 | — | 해당 없음 | Hermes 업그레이드 때의 동작이다 |
+| 내장 webview 로그인 | 구형 게이트웨이용 대체로 밀려남, 기본은 시스템 브라우저 + PKCE | — | 해당 없음 | 데스크톱 앱의 로그인 방식 변경이다 |
+| `~/.hermes/sessions/`의 JSONL 대화 기록 | 더 쓰지도 읽지도 않음, `sessions.json`은 호환용 사본(끌 수 있음) | — | 해당 없음 | Hermes 저장 형식 변경이다. Iris 대화는 DB에 둔다(`src/core/sessions.ts`) |
+| `dashboard.ws_orphan_reap_grace_s`, `dashboard.startup_orphan_sweep` | 구 설정, 새 키는 `sessions.orphan_end_grace_s` | — | 해당 없음 | Hermes 설정 키 이름 바꾸기다 |
+| Docker 샌드박스 기본 이미지 | 기본 이미지가 `nousresearch/hermes-sandbox:desktop`으로, 있던 컨테이너는 고를 때까지 유지 | — | 해당 없음 | Hermes 쪽 미확인(bot-screen.md의 샌드박스 이미지). Iris에는 Docker 샌드박스가 없다 |
+
+목록 글머리표 15개 · 표 15줄 · 있음 1 / 일부 1 / 없음 2 / 해당 없음 11 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 3
+
+#### 보안 · 프로필 · 설정 · 운영
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| `hermes import-agent` · `hermes claw` | 코어에서 빠져 공식 `agent-importers` 플러그인으로 | — | 없음 | 3.16 "다른 에이전트에서 가져오기" 줄과 같은 까닭 |
+| `singularity` · `sprites` 터미널 백엔드 | 플러그인으로 제공 | — | 없음 | 컨테이너 · 원격 터미널 백엔드가 없다(3.13 "터미널 백엔드") |
+| 체크포인트 v1(작업 디렉터리마다 그림자 저장소) | v2 단일 저장소로, 옛 것은 `legacy-<timestamp>`로, v2부터 기본 꺼짐 | — | 없음 | 3.2 "체크포인트 · 되돌리기"와 같은 까닭: 대화에 파일 스냅숏 · 되돌리기가 없다 |
+| 반복 예산 70% · 90% 중간 경고 | 없어짐, `agent.max_turns` 기본이 무제한으로 | 프로필 `--max-turns N` | 일부 | Hermes 쪽 미확인(본문 "기본 500턴"과 설정 예시 무제한이 어긋남). Iris는 상한이 기본으로 있고(native 60 · claude 200) 중간 경고가 없다 |
+| `gateway.multiplex_profiles: false` | "retired and ignored", 다중화로 이전 중, `gateway.standalone: true`는 임시 호환 | — | 해당 없음 | Hermes 설정 키 폐기다 |
+| `HERMES_CA_BUNDLE`과 옛 CA 환경 변수 | 공급자 TLS 신뢰 선택에 더 쓰지 않음(`truststore`) | — | 해당 없음 | Hermes 환경 변수 폐기다. Iris에는 CA 묶음 설정이 없다 |
+| 보조 모델 `auto` | 예전에는 집계 공급자 사용자에게 싼 기본 모델, 이제 주 모델 | `iris settings [--assistant-profile <프로필>\|none]` | 일부 | 도우미 프로필이 없으면 주 모델이 아니라 규칙으로 대신한다(도움말 글). 압축 · 회고는 대화의 모델을 쓴다(3.12 "보조 모델(작업별)") |
+| 보조 모델용 환경 변수 | "Environment Variables (legacy)" 절로 남음 | — | 해당 없음 | Hermes 옛 설정이다 |
+| `verify_on_stop: "auto"`, `display.personality` | 각각 "legacy" 동작 · "Legacy cosmetic field"로 표시 | — | 해당 없음 | Hermes 옛 설정 값이다 |
+| Docker 백엔드의 Desktop 폴더별 샌드박스(`*_ws_*`) | 디렉터리는 남지만 더 쓰지 않음 | — | 해당 없음 | Iris에는 Docker 샌드박스가 없다 |
+| 미지원 설치 경로 | pypi · `uv tool install` · `brew` · AUR · Intel macOS 데스크톱 번들 · Windows 10 MSIX | — | 해당 없음 | Hermes 배포 경로 목록이다 |
+| Termux | 문서가 "currently broken", `stable` 채널 미발행 | — | 해당 없음 | Hermes 배포 경로 상태다 |
+| Windows NSIS/MSI 설치 프로그램 | 없어지고 MSIX만(릴리스 노트 v0.22.0) | — | 해당 없음 | Hermes 배포 경로 변경이다 |
+
+목록 글머리표 13개 · 표 13줄 · 있음 0 / 일부 2 / 없음 3 / 해당 없음 8 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 1
+
+#### 기억 · 스킬 · 위임 · 예약 · kanban · 플러그인 · 훅
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| 기억 제공자 Honcho · Hindsight · Supermemory · Mem0 · OpenViking · Holographic | Hermes 트리에서 빠져 플러그인 카탈로그로(자동 설치, 설정 · 데이터 그대로), pip extra 필요 없음 | — | 없음 | 3.3 "외부 기억 제공자" 줄과 같은 까닭: 외부 기억 제공자를 잇는 길이 없다 |
+| ByteRover · RetainDB | 유지 관리자를 못 찾아 Hermes Labs 플러그인(미지원)으로 | — | 없음 | 윗줄과 같다 |
+| `memory` 도구의 `replace` 액션 | 없어짐(`patch`를 쓰라는 오류) | — | 해당 없음 | Hermes 도구의 액션 하나가 없어진 일이다. Iris의 `remember`는 한 문장을 저장할 뿐 고치기 액션이 없다(3.3) |
+| `hermes honcho setup` | `hermes memory setup`으로, 업데이트가 Honcho peer를 채우지 않음 | — | 해당 없음 | Honcho 연동 명령의 이름 바꾸기다 |
+| MoA | `moa` 도구 모음이 가상 모델 공급자로, `/moa`는 인자를 프리셋 이름으로 해석하지 않음, 프리셋 · 슬롯 상한 중단, 기본 `fanout` 바뀜 | — | 없음 | 모델 · 공급자 · 연동 소분류의 `/moa <이름>` 줄과 `/moa` 인자 해석이 같은 내용. 3.6 MoA 줄과 같은 까닭: 여러 모델의 답을 모아 합치는 기능이 없다 |
+| 위임 | `delegate_task`의 `toolsets` 파라미터 없음, `role`은 무시, 고정 벽시계 타임아웃 없어지고 기본 무제한 | 대화 도구 `delegate`(title · task · profile) | 일부 | Iris `delegate`도 도구 묶음 인자 · 벽시계 타임아웃이 없고 맡을 프로필을 고른다. 위임 자체의 차이는 3.6과 같다 |
+| Curator | `curator.auxiliary.{provider,model}` 폐기 예정 → `auxiliary.curator`, `plan` 스킬이 내장 `/plan` 명령으로 | `/mode <plan\|ask\|edit\|auto>` | 일부 | Curator는 없다(3.4). 계획은 명령이 아니라 승인 방식 `plan`으로 둔다 |
+| cron | 모델 고정 작업은 전역 대체로 넘어가지 않음, 최종 응답이 자동 전달, `fallback_model`은 옛 이름 | `iris schedule add ... [--profile p]`, 프로필 `--fallback <계정>` | 일부 | 일정의 결과는 큐 작업 결과로 남고 알림은 정해 둔 곳으로 간다(3.7 "전달 대상"). 대체는 프로필의 계정 사이에서만 한다 |
+| kanban | `hermes kanban daemon`은 DEPRECATED(게이트웨이 내장 디스패처) | `iris serve [--port 4747]`(엔진 내장) | 있음 | Hermes 쪽 미확인(kanban 보드 관리 명령 · 워커 레인 세부). 엔진이 `iris serve` 안에서 돈다(`--no-engine`으로 끌 수 있다). 따로 된 데몬이 없다 |
+| 번들 → 카탈로그 플러그인 | Langfuse · Google Meet · Teams 회의 파이프라인, cron 전달 대상 `homeassistant` · `qqbot`, 터미널 백엔드 `singularity` · `sprites`는 플러그인 필요 | — | 없음 | Iris에는 플러그인 체계가 없고 이 연동들도 없다 |
+| 프로젝트 로컬 플러그인(`./.hermes/plugins/`) | 게이트웨이가 로드하지 않음(문서끼리 설명이 다름) | — | 없음 | Iris에는 플러그인 체계가 없다 |
+| `code_execution.kernel_mode` | 더 이상 별도 스위치가 아님 | — | 해당 없음 | Hermes 설정 키 폐기다 |
+| `plugins.entries.<id>.allow_platform_actions` | 옛 키(`gateway.platform_actions` 권한으로 대체) | — | 해당 없음 | Hermes 설정 키 바꾸기다 |
+
+목록 글머리표 13개 · 표 13줄 · 있음 1 / 일부 3 / 없음 5 / 해당 없음 4 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 1
+
+#### 메신저 · 게이트웨이
+
+Iris가 잇는 메신저는 Discord뿐이다(3.9 머리). 플랫폼이 옮겨진 줄(Feishu ~ WhatsApp Cloud, 다섯 줄)은 그 까닭으로 `없음`이다.
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| 시간 기반 세션 리셋(`session_reset` idle / daily / both) | core가 무시하고 경고만(v0.22.0), 유지하려면 `hermes-session-reset-policy` 플러그인 | — | 없음 | 대화 · 화면 · 봇 모드 · 개인화 소분류의 `session_reset` 줄과 같은 내용 |
+| Feishu / Lark, QQ Bot, DingTalk, Weixin | core → plugin(v0.23.6), Weixin · QQ Bot은 기본 설치, DingTalk은 Hermes Labs | — | 없음 | Hermes 쪽 미확인(Feishu 기본 설치 여부가 릴리스 노트와 문서에서 다름) |
+| WeCom(AI Bot · Callback), Yuanbao | Hermes Labs plugin(지원 없음) | — | 없음 | Hermes 쪽 미확인(옮겨진 판이 지정된 릴리스 노트에 없음) |
+| Home Assistant | 공식 카탈로그 plugin `homeassistant`(v0.22.0) | — | 없음 | |
+| Teams meeting pipeline | 번들 `teams_pipeline` → 카탈로그 `teams-pipeline`(opt-in) | — | 없음 | Hermes 쪽 미확인(옮겨진 판이 지정된 릴리스 노트에 없음) |
+| Signal, Weixin, BlueBubbles, QQ Bot, Yuanbao, WhatsApp Cloud | 번들 platform plugin으로(v0.23.0 릴리스 노트) | — | 없음 | Hermes 쪽 미확인("Every messaging adapter is now a plugin"을 페이지별로 확인하지 못함) |
+| Webhook Generic V1 서명 | 거부됨(404), V2 서명으로 옮겨야 함 | — | 없음 | 밖에서 오는 웹훅을 받는 곳이 없다(3.9 "웹훅 · 외부 트리거" 머리) |
+| A2A의 fallback `hermes chat` 프로세스 | 없어짐, 그 프로필의 게이트웨이로 제출 | — | 해당 없음 | Hermes A2A 안의 전달 경로 변경이다. Iris에는 A2A가 없다(3.15) |
+| Hermes Cloud Team Gateway가 켜진 인스턴스 | 자기 봇 직접 연결(Telegram · Discord · Slack)이 시작 때마다 꺼짐 | — | 해당 없음 | Iris는 Hermes Cloud와 잇지 않는다 |
+| `tool_progress_grouping: separate` | "pre-v0.9 style"(기본은 `accumulate`) | — | 해당 없음 | Hermes 옛 표시 설정이다 |
+
+목록 글머리표 10개 · 표 10줄 · 있음 0 / 일부 0 / 없음 7 / 해당 없음 3 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 4
+
+#### 음성 · 미디어 · 브라우저 · 웹 검색
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| 옛 브라우저 도구 10개(`browser_navigate`, `browser_click` 등)와 agent-browser | 없어지고 `browser_exec` 하나로(v0.23.0 노트) | `iris mcp add browser --preset browser`(Playwright MCP) | 일부 | 3.11 "브라우저 조종(`browser_exec`)" 줄과 같다. 그 도구 목록은 Iris 코드 밖이다 |
+| Camofox | 코어에서 빠져 플러그인으로, 쓰던 프로필은 업데이트 때 플러그인이 깔리고 코어 `browser` 묶음이 꺼짐 | — | 없음 | |
+| `computer_use.grant_existing_profile` | 없어짐, 로그인된 프로필의 브라우저 일은 `browser_exec`로, 남은 키는 무시 | — | 해당 없음 | Hermes 설정 키 폐기다 |
+| Spotify | 번들에서 카탈로그 플러그인으로(v0.22.0 노트), 쓰던 프로필은 업데이트 때 자동 설치 | — | 없음 | 3.17 "Spotify 플러그인" 줄과 같은 까닭 |
+| `use_gateway: true`(도구별 게이트웨이 스위치) | 더 쓰지 않음, 읽을 때 `nous`로 해석 | — | 해당 없음 | Hermes 옛 설정이다. Iris는 Nous Tool Gateway와 잇지 않는다 |
+| 브라우저를 끄는 설정 스위치 | 없다, `browser` 도구 묶음을 꺼야 한다(`hermes tools disable browser`) | `iris mcp on\|off <이름>`(browser 서버) | 있음 | 브라우저는 외부 도구 서버라 그 서버를 끄면 된다 |
+
+목록 글머리표 6개 · 표 6줄 · 있음 1 / 일부 1 / 없음 2 / 해당 없음 2 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 0
+
+#### 모델 · 공급자 · 연동
+
+| Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
+|---|---|---|---|---|
+| GitHub Copilot 공급자(`copilot`, `copilot-acp`) | 코어에서 빠져 `github-copilot` labs plugin으로, `gh` · Copilot CLI 로그인은 더 읽지 않음 | — | 없음 | 3.12 "GitHub Copilot" 줄과 같은 까닭 |
+| `hermes mcp serve` | 내장에서 `mcp-serve` plugin으로, `hermes mcp-serve`가 됨 | — | 없음 | 1절 `hermes mcp-serve`와 같다 |
+| Qwen OAuth(`qwen-oauth`) | 무료 등급 종료로 새 로그인 불가, 기존 토큰만 동작 | — | 없음 | 3.12 "Qwen OAuth" 줄과 같다 |
+| `.env`의 `LLM_MODEL` | 제거됨, `OPENAI_BASE_URL`은 `openai-api` 공급자에서만 | — | 해당 없음 | Hermes 환경 변수 정리다. Iris는 주소 · 모델을 계정 · 프로필에 적는다(`--base-url`, `--model`) |
+| 출력 상한 설정 `model.max_tokens` 등 | 더 이상 읽지 않음 | — | 해당 없음 | Hermes 옛 설정 키다 |
+| 브라우저 확장 제어 프로토콜(`/v1/browser-control/*`, `/v1/artifacts/*`) | 제거됨, 대신 `browser.cdp_url` / `/browser connect` | — | 해당 없음 | Hermes API 서버의 경로 제거다 |
+| `observability/nemo_relay` 플러그인과 옛 Relay 변수 | 설정 경로가 아님, `relay-plugins.toml` + `hermes migrate relay`로, `nemo_guardrails` deprecated | — | 해당 없음 | Hermes 옛 설정이다. Iris에는 추적 내보내기가 없다(3.15 "NeMo Relay 추적") |
+| `/moa <이름>` | 인자를 프리셋 이름으로 해석하지 않고 전체를 프롬프트로 | — | 없음 | 기억 · 스킬 · 위임 · 예약 · kanban · 플러그인 · 훅 소분류의 MoA 줄(`/moa` 인자 해석)과 같은 내용 |
+| xAI 퇴역 모델 | `grok-4*` 등 퇴역 모델 설정을 `hermes migrate xai`로 교체 | — | 해당 없음 | 3.12 "퇴역 xAI 모델 설정 고치기" 줄과 같다 |
+
+목록 글머리표 9개 · 표 9줄 · 있음 0 / 일부 0 / 없음 4 / 해당 없음 5 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 0
+
+3.18 전체: 목록 글머리표 66개 · 표 66줄 · 있음 3 / 일부 7 / 없음 23 / 해당 없음 33 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 9
+
 ## Iris에만 있는 것
