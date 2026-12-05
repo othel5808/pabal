@@ -11,7 +11,7 @@ import { allMessages, getSession } from '../src/core/sessions.ts';
 import { YOLO_FROM_PLAN_NOTE } from '../src/core/session-settings.ts';
 import { listEvents } from '../src/core/events.ts';
 import { createApp } from '../src/server/server.ts';
-import { CHAT_YOLO_TITLE, chatYoloConfirmText } from '../web/src/chatYolo.ts';
+import { CHAT_YOLO_TITLE, chatYoloConfirmText, chatYoloConfirmView } from '../web/src/chatYolo.ts';
 import { settingLine } from '../web/src/settingLine.ts';
 
 function setup() {
@@ -134,6 +134,24 @@ test('웹 확인 글: 풀리는 것 · 그대로인 것 · 끄면 돌아갈 승�
   const t = chatYoloConfirmText('ask', ['계획 알림', 'Codex 다른 점']);
   for (const part of [/되돌리기 어려운/, /작업 폴더 밖/, /외부 동작/, /보호 경로/, /데이터 홈/, /끄면 켜기 전 승인 방식\(묻기\)/, /큐의 iris yolo와 따로/, /계획 알림/, /Codex 다른 점/]) assert.match(t, part);
   assert.match(CHAT_YOLO_TITLE, /^대화 YOLO/);
+});
+
+test('웹 확인 대화상자: 실행기 안내를 읽어 보인 뒤에만 켤 수 있다 — 읽는 중은 기다림, 읽기 실패는 켜지 않고 다시 읽기', () => {
+  const wait = chatYoloConfirmView('ask', { data: undefined, error: null });
+  assert.equal(wait.action, 'wait');
+  const failed = chatYoloConfirmView('ask', { data: undefined, error: '서버 오류' });
+  assert.equal(failed.action, 'retry');
+  assert.match(failed.description, /실행기 안내를 읽지 못해 켤 수 없습니다/);
+  assert.match(failed.description, /서버 오류/);
+  const ok = chatYoloConfirmView('ask', { data: { notes: ['Codex 다른 점'] }, error: null });
+  assert.equal(ok.action, 'confirm');
+  assert.match(ok.description, /Codex 다른 점/);
+  // 한 번 읽은 안내가 있으면 그 뒤의 다시 읽기 실패에도 그 안내로 켤 수 있다(안내는 이미 보였다).
+  assert.equal(chatYoloConfirmView('ask', { data: { notes: ['Codex 다른 점'] }, error: '잠깐 끊김' }).action, 'confirm');
+  const chat = readFileSync(new URL('../web/src/pages/Chat.tsx', import.meta.url), 'utf8');
+  const dialog = chat.slice(chat.indexOf('function ChatYoloConfirm'), chat.indexOf('function ChatYoloBanner'));
+  assert.match(dialog, /chatYoloConfirmView\(/);
+  assert.match(dialog, /view\.action !== 'confirm'/);
 });
 
 test('기록 속 설정 줄: yolo 바뀜을 "대화 YOLO 꺼짐 → 켜짐"으로 보인다', () => {

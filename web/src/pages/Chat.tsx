@@ -38,7 +38,7 @@ import {afterDelete, filterSessions, noMatchText, shownTitle} from '../sessionLi
 import {settingLine} from '../settingLine';
 import {PROCESS_NOTE} from '../chatSettings';
 import {NO_PROFILE_TEXT, changeDraft, checkModel, chooseDraftModel, createBody, createFailure, draftInput, draftYolo, draftView, newDraft, retryTarget, settleDraft, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
-import {CHAT_YOLO_DESCRIPTION, CHAT_YOLO_TITLE, chatYoloConfirmText, yoloNotesPath} from '../chatYolo';
+import {CHAT_YOLO_DESCRIPTION, CHAT_YOLO_TITLE, chatYoloConfirmView, yoloNotesPath} from '../chatYolo';
 import {RELAY_HEADS, splitUserText} from '../../../src/core/transcript-export.ts';
 import {bashNeedsBody, buildTranscriptItems, thinkingPreview, toolCallHead, type ActivityStatus, type TranscriptItem} from '../transcriptGroups';
 import {TRANSCRIPT_VIEWS, TRANSCRIPT_VIEW_KEY, activityThinkingSummary, parseTranscriptView, readTranscriptView, transcriptViewRules, writeTranscriptView, type TranscriptView, type TranscriptViewRules} from '../transcriptView';
@@ -765,19 +765,23 @@ function ModelField({options, value, text, reason, placeholder, onSet}: {options
 function ChatYoloConfirm({profile, mode, onConfirm, onClose}: {profile: string | null | undefined; mode: string; onConfirm: () => unknown; onClose: () => void}) {
   const notes = useData<{notes: string[]}>(mode ? yoloNotesPath(profile, mode) : null);
   const [busy, setBusy] = useState(false);
-  const loaded = Boolean(notes.data || notes.error);
-  const description = notes.data ? chatYoloConfirmText(mode, notes.data.notes) : notes.error ? `${chatYoloConfirmText(mode, [])} (실행기 안내를 읽지 못했습니다: ${notes.error})` : '켤 때의 안내를 읽는 중…';
+  const view = chatYoloConfirmView(mode, notes);
   return (
     <AlertDialog
       isOpen
       onOpenChange={open => !open && !busy && onClose()}
       title="이 대화의 YOLO를 켤까요?"
-      description={description}
-      actionLabel="켜기"
+      description={view.description}
+      actionLabel={view.action === 'retry' ? '다시 읽기' : '켜기'}
       actionVariant="primary"
       cancelLabel="취소"
-      isActionLoading={busy || !loaded}
+      isActionLoading={busy || view.action === 'wait'}
       onAction={async () => {
+        // 안내를 읽어 보이기 전에는 켜지 않는다 — 읽기 실패면 다시 읽기만 한다(대화상자는 열어 둔다).
+        if (view.action !== 'confirm') {
+          if (view.action === 'retry') notes.reload();
+          return;
+        }
         setBusy(true);
         try {
           await onConfirm();

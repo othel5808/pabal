@@ -23,6 +23,16 @@ export function chatYoloConfirmText(mode: string, notes: string[]): string {
   return [`이 대화만 켭니다(큐의 iris yolo와 따로). ${UNLOCKS}`, KEEPS, `끄면 켜기 전 승인 방식(${modeName(mode)})으로 돌아갑니다.`, ...notes.filter(Boolean)].join(' ');
 }
 
+/**
+ * 켜기 확인 대화상자의 모습. 안내(계획 방식 알림 · CLI 실행기의 다른 점)를 읽어 보인 뒤에만 켤 수 있다:
+ * 읽는 중이면 기다리고(wait), 읽지 못했으면 켜지 않고 다시 읽기(retry)만 둔다 — 실행기의 다른 점을 보이지 않고 켜는 길을 막는다.
+ */
+export function chatYoloConfirmView(mode: string, notes: {data?: {notes: string[]}; error: string | null}): {description: string; action: 'confirm' | 'retry' | 'wait'} {
+  if (notes.data) return {description: chatYoloConfirmText(mode, notes.data.notes), action: 'confirm'};
+  if (notes.error) return {description: `실행기 안내를 읽지 못해 켤 수 없습니다(${notes.error}). 다시 읽어 안내를 본 뒤에 켭니다.`, action: 'retry'};
+  return {description: '켤 때의 안내를 읽는 중…', action: 'wait'};
+}
+
 /** 켜기 확인 대화상자의 안내를 읽을 주소. profile이 없으면 서버가 기본 프로필로 본다. */
 export const yoloNotesPath = (profile: string | null | undefined, mode: string): string =>
   `/api/sessions/yolo-notes?${profile ? `profile=${encodeURIComponent(profile)}&` : ''}mode=${encodeURIComponent(mode)}`;
