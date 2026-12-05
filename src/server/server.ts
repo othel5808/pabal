@@ -74,7 +74,7 @@ const MIME: Record<string, string> = {
 };
 
 /** 대화에서 보여 주는 파일(첨부, 작업 폴더의 미디어)의 종류. 여기 없는 확장자는 내주지 않는다. */
-const MEDIA_MIME: Record<string, string> = {
+export const MEDIA_MIME: Record<string, string> = {
   ...MIME, '.htm': 'text/html; charset=utf-8', '.jpeg': 'image/jpeg', '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.flac': 'audio/flac', '.weba': 'audio/webm',
   '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.ogv': 'video/ogg', '.mkv': 'video/x-matroska', '.pdf': 'application/pdf',
   '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8', '.markdown': 'text/plain; charset=utf-8', '.log': 'text/plain; charset=utf-8', '.csv': 'text/plain; charset=utf-8', '.tsv': 'text/plain; charset=utf-8',

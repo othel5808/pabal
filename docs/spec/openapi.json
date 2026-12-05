@@ -462,7 +462,7 @@
           "required": true,
           "description": "파일 바이트. 100MB까지(이미지는 5MB). Content-Type은 아무것이나.",
           "content": {
-            "application/octet-stream": {
+            "*/*": {
               "schema": {
                 "type": "string",
                 "format": "binary"
@@ -504,7 +504,182 @@
           "200": {
             "description": "파일 바이트. 머리: `Content-Type`(확장자로), `Content-Length`, `Content-Disposition: inline; filename*=UTF-8''<이름>`(octet-stream이면 `attachment`), `Cache-Control: private, no-cache`, `Accept-Ranges: bytes`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox allow-scripts; default-src 'self' 'unsafe-inline' data: blob:`.",
             "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
               "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "audio/flac": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "audio/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "audio/mpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "audio/ogg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "audio/wav": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "audio/webm": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "font/woff": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "font/woff2": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "image/gif": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "image/svg+xml": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "image/x-icon": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "text/css; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "text/html; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "text/javascript; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "text/plain; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "video/ogg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "video/quicktime": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "video/webm": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "video/x-matroska": {
                 "schema": {
                   "type": "string",
                   "format": "binary"
@@ -516,7 +691,182 @@
           "206": {
             "description": "`Range` 요청의 부분. `Content-Range: bytes <시작>-<끝>/<전체>`가 붙는다.",
             "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
               "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "audio/flac": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "audio/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "audio/mpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "audio/ogg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "audio/wav": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "audio/webm": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "font/woff": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "font/woff2": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "image/gif": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "image/svg+xml": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "image/x-icon": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "text/css; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "text/html; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "text/javascript; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "text/plain; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "video/ogg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "video/quicktime": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "video/webm": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "video/x-matroska": {
                 "schema": {
                   "type": "string",
                   "format": "binary"
@@ -574,7 +924,182 @@
           "200": {
             "description": "머리만(본문 없음).",
             "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
               "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "audio/flac": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "audio/mp4": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "audio/mpeg": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "audio/ogg": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "audio/wav": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "audio/webm": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "font/woff": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "font/woff2": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "image/gif": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "image/svg+xml": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "image/x-icon": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "text/css; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "text/html; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "text/javascript; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "text/plain; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "video/ogg": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "video/quicktime": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "video/webm": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "video/x-matroska": {
                 "schema": {
                   "type": "string",
                   "maxLength": 0
@@ -586,7 +1111,182 @@
           "206": {
             "description": "`Range` 요청의 머리만(`Content-Range` 포함).",
             "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
               "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "audio/flac": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "audio/mp4": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "audio/mpeg": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "audio/ogg": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "audio/wav": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "audio/webm": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "font/woff": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "font/woff2": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "image/gif": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "image/svg+xml": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "image/x-icon": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "text/css; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "text/html; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "text/javascript; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "text/plain; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "video/ogg": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "video/quicktime": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "video/webm": {
+                "schema": {
+                  "type": "string",
+                  "maxLength": 0
+                },
+                "example": ""
+              },
+              "video/x-matroska": {
                 "schema": {
                   "type": "string",
                   "maxLength": 0
@@ -1290,7 +1990,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AccountInput"
+                "$ref": "#/components/schemas/AccountCreateInput"
               },
               "example": {
                 "name": "api",
@@ -2098,7 +2798,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ProfileInput"
+                "$ref": "#/components/schemas/ProfileCreateInput"
               },
               "example": {
                 "name": "opus",
@@ -5191,7 +5891,182 @@
           "200": {
             "description": "파일 바이트. 머리: `Content-Type`(확장자로), `Content-Length`, `Content-Disposition: inline; filename*=UTF-8''<이름>`(octet-stream이면 `attachment`), `Cache-Control: private, no-cache`, `Accept-Ranges: bytes`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox allow-scripts; default-src 'self' 'unsafe-inline' data: blob:`(HTML · SVG가 이 서버의 출처 · 쿠키를 갖지 못하게).",
             "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
               "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "audio/flac": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "audio/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "audio/mpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "audio/ogg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "audio/wav": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "audio/webm": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "font/woff": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "font/woff2": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "image/gif": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "image/svg+xml": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "image/x-icon": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "text/css; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "text/html; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "text/javascript; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "text/plain; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "video/ogg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "video/quicktime": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "video/webm": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트>"
+              },
+              "video/x-matroska": {
                 "schema": {
                   "type": "string",
                   "format": "binary"
@@ -5203,7 +6078,182 @@
           "206": {
             "description": "`Range` 요청의 부분. 머리는 200과 같고 `Content-Range: bytes <시작>-<끝>/<전체>`가 붙는다.",
             "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
               "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "application/pdf": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "audio/flac": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "audio/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "audio/mpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "audio/ogg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "audio/wav": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "audio/webm": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "font/woff": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "font/woff2": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "image/gif": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "image/svg+xml": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "image/x-icon": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "text/css; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "text/html; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "text/javascript; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "text/plain; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "video/ogg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "video/quicktime": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "video/webm": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<파일 바이트 일부>"
+              },
+              "video/x-matroska": {
                 "schema": {
                   "type": "string",
                   "format": "binary"
@@ -16461,7 +17511,7 @@
       },
       "AccountInput": {
         "type": "object",
-        "description": "계정 칸. 더할 때는 `name` · `runner`가 필수, 고칠 때는 준 칸만 바뀐다(`runner` · `provider`는 바꿀 수 없다 — 다르게 주면 `immutable`).",
+        "description": "계정 칸. 고칠 때(PATCH)는 모두 선택이고 준 칸만 바뀐다(`runner` · `provider`는 바꿀 수 없다 — 다르게 주면 `immutable`). 더할 때는 `AccountCreateInput`(`name` · `runner` 필수).",
         "properties": {
           "name": {
             "type": "string",
@@ -17392,7 +18442,7 @@
       },
       "ProfileInput": {
         "type": "object",
-        "description": "프로필 칸. 더할 때는 `name` · `runner`가 필수, 고칠 때는 준 칸만 바뀐다(`runner`는 바꿀 수 없다). 계정 · 검토자는 ID 또는 이름.",
+        "description": "프로필 칸. 고칠 때(PATCH)는 모두 선택이고 준 칸만 바뀐다(`runner`는 바꿀 수 없다). 더할 때는 `ProfileCreateInput`(`name` · `runner` 필수). 계정 · 검토자는 ID 또는 이름.",
         "properties": {
           "name": {
             "type": "string",
@@ -19531,6 +20581,30 @@
             "description": "받은 대화 제목"
           }
         }
+      },
+      "AccountCreateInput": {
+        "description": "계정을 더할 때의 본문. 칸은 `AccountInput`과 같고 `name` · `runner`가 필수다.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/AccountInput"
+          }
+        ],
+        "required": [
+          "name",
+          "runner"
+        ]
+      },
+      "ProfileCreateInput": {
+        "description": "프로필을 더할 때의 본문. 칸은 `ProfileInput`과 같고 `name` · `runner`가 필수다.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProfileInput"
+          }
+        ],
+        "required": [
+          "name",
+          "runner"
+        ]
       }
     }
   }

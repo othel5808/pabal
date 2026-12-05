@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { world } from './helpers.ts';
-import { createApp } from '../src/server/server.ts';
+import { createApp, MEDIA_MIME } from '../src/server/server.ts';
 import { createSession } from '../src/core/sessions.ts';
 import { addAccount, addProfile } from '../src/core/config.ts';
 
@@ -339,5 +339,28 @@ test('명세: 2단계가 채운 GET 응답의 맨 위 칸이 실제 응답의 �
   } finally {
     await app.close();
     w.cleanup();
+  }
+});
+
+test('명세: 파일 올리기는 아무 Content-Type이나 받고, 파일 내려받기의 200 · 206 content는 서버가 실제로 보내는 종류(MEDIA_MIME) 그대로다', () => {
+  const spec = loadSpec();
+  const upload = spec.paths['/api/sessions/{id}/uploads'].post.requestBody.content;
+  assert.deepEqual(Object.keys(upload), ['*/*'], '올리기는 Content-Type을 보지 않는다 — */* 하나로 적는다');
+  const actual = [...new Set(Object.values(MEDIA_MIME))].sort();
+  for (const [path, method] of [['/api/sessions/{id}/attachments/{file}', 'get'], ['/api/sessions/{id}/files/{path}', 'get'], ['/api/sessions/{id}/files/{path}', 'head']] as const)
+    for (const status of ['200', '206']) {
+      const content = spec.paths[path][method].responses[status].content ?? {};
+      assert.deepEqual(Object.keys(content).sort(), actual, `${method.toUpperCase()} ${path} ${status}의 content 종류`);
+    }
+});
+
+test('명세: 계정 · 프로필을 더할 때는 name · runner가 필수, 고칠 때는 선택이다', () => {
+  const spec = loadSpec();
+  for (const path of ['/api/accounts', '/api/profiles']) {
+    const create = spec.paths[path].post.requestBody.content['application/json'];
+    assert.ok(matches(spec, create.schema, { note: 'x' }) === false, `POST ${path}: name · runner 없는 본문이 맞으면 안 된다`);
+    assert.ok(matches(spec, create.schema, create.example), `POST ${path}: 보기는 맞아야 한다`);
+    const patch = spec.paths[`${path}/{id}`].patch.requestBody.content['application/json'];
+    assert.ok(matches(spec, patch.schema, { note: 'x' }), `PATCH ${path}/{id}: 칸 하나만 준 본문도 맞아야 한다`);
   }
 });
