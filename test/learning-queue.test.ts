@@ -7,7 +7,7 @@ import { world, fake, type World } from './helpers.ts';
 import { createTask, getTask, taskDetail, listInbox, resolveInbox, listLessons, cancelTask, retryTask, addLesson, setAdvisoryStatus, recentAdvisories, cancelledTaskLessons, retireCancelledTaskLessons, setLessonStatus } from '../src/core/tasks.ts';
 import { addAccount, addProfile, updateProject } from '../src/core/config.ts';
 import { listEvents } from '../src/core/events.ts';
-import { condenseFinding, learnFromReview, lessonHistory } from '../src/core/learning.ts';
+import { condenseFinding, learnFromReview, lessonHistory, selectTaskLessons, TASK_LESSON_BUDGET } from '../src/core/learning.ts';
 import type { Row } from '../src/core/db.ts';
 
 function withReviewer(w: World): Row {
@@ -361,6 +361,77 @@ test('작업자가 실제로 돌지 못한 시도(샌드박스 규칙을 만들 
     assert.ok(runs.every((r) => /샌드박스|숨길 경로/.test(String(r.error ?? r.summary ?? JSON.stringify(r)))), JSON.stringify(runs.map((r) => r.error)));
     assert.equal(w.db.get<{ n: number }>('SELECT count(*) AS n FROM lesson_uses WHERE task_id = ?', t.id)!.n, 0);
     assert.equal(w.db.get<{ applied: number }>('SELECT applied FROM lessons WHERE id = ?', l.id)!.applied, 0);
+  } finally {
+    w.cleanup();
+  }
+});
+
+/** 시험용 함정 교훈 n개(각각 다른 글, 100자 남짓). created_at을 차례로 벌려 "최근"이 분명하게 한다. */
+function manyPitfalls(w: World, n: number): Row[] {
+  const out: Row[] = [];
+  for (let i = 0; i < n; i++) {
+    const l = addLesson(w.db, { scope: 'project_profile', project: 'demo', profile: w.worker.id, kind: 'pitfall', source: 'test', text: `함정 ${String(i).padStart(3, '0')}번: 달력 동기화가 끝나기 전에 창을 닫으면 마지막으로 받은 일정이 저장되지 않고 사라진다. 닫기 전에 저장이 끝났는지 확인해야 한다 (${i}).` }, 'test')!;
+    w.db.run('UPDATE lessons SET created_at = ? WHERE id = ?', 1_000_000 + i * 1000, l.id);
+    out.push(w.db.get('SELECT * FROM lessons WHERE id = ?', l.id)!);
+  }
+  return out;
+}
+
+test('작업 지시에 실을 교훈 고르기: 예산 안에서 규칙 먼저, 그다음 제목과 겹치는 것 · 최근 것부터', () => {
+  const w = world({ verify: ['true'] });
+  try {
+    const many = manyPitfalls(w, 80);
+    const total = many.reduce((a, l) => a + l.text.length, 0);
+    assert.ok(total > TASK_LESSON_BUDGET * 2, '전부 실으면 예산의 두 배를 넘는 양이다');
+    const rule = addLesson(w.db, { scope: 'project', project: 'demo', kind: 'rule', source: 'test', text: '오류 문구는 한국어로 적는다.' }, 'test')!;
+    w.db.run('UPDATE lessons SET created_at = 1 WHERE id = ?', rule.id);
+    // 가장 오래된 함정이지만 이 작업의 제목과 겹친다.
+    const old = addLesson(w.db, { scope: 'project_profile', project: 'demo', profile: w.worker.id, kind: 'pitfall', source: 'test', text: '영수증 내보내기에서 금액 합계를 반올림하지 않아 원 단위가 어긋난다.' }, 'test')!;
+    w.db.run('UPDATE lessons SET created_at = 2 WHERE id = ?', old.id);
+    const off = addLesson(w.db, { scope: 'project', project: 'demo', kind: 'rule', source: 'test', text: '꺼 둔 규칙은 실리지 않는다.' }, 'test')!;
+    setLessonStatus(w.db, off.id, 'retired', 'test');
+
+    const picked = selectTaskLessons(w.db, w.project.id, w.worker.id, '영수증 내보내기의 금액 합계 고치기');
+    const ids = new Set(picked.map((l) => l.id));
+    const size = picked.reduce((a, l) => a + l.text.length, 0);
+    assert.ok(size <= TASK_LESSON_BUDGET, `고른 교훈 ${size}자 ≤ 예산 ${TASK_LESSON_BUDGET}자`);
+    assert.ok(picked.length < many.length, '전부 싣지 않는다');
+    assert.ok(picked.length >= 10, `예산을 거의 채운다(${picked.length}개)`);
+    assert.ok(ids.has(rule.id), '사람이 적은 규칙은 실린다');
+    assert.ok(ids.has(old.id), '오래됐어도 제목과 겹치는 함정은 실린다');
+    assert.ok(!ids.has(off.id), '꺼진 교훈은 실리지 않는다');
+    assert.ok(ids.has(many[79]!.id) && ids.has(many[78]!.id), '겹침이 같으면 최근 것부터');
+    assert.ok(!ids.has(many[0]!.id) && !ids.has(many[1]!.id), '겹치지 않는 오래된 것은 빠진다');
+    assert.deepEqual(picked.map((l) => l.id), [...picked].sort((a, b) => (a.scope === 'project' ? 0 : 1) - (b.scope === 'project' ? 0 : 1) || a.created_at - b.created_at).map((l) => l.id), '찍히는 순서는 범위 → 만든 때');
+    // 다른 제목이면 그 함정은 겹치지 않아 빠지고(가장 오래됐다), 규칙은 그대로 실린다.
+    const other = new Set(selectTaskLessons(w.db, w.project.id, w.worker.id, '설정 화면의 단추 정렬').map((l) => l.id));
+    assert.ok(other.has(rule.id) && !other.has(old.id));
+    // 예산보다 긴 교훈 한 건은 건너뛰고 뒤의 짧은 것을 본다.
+    const huge = addLesson(w.db, { scope: 'project', project: 'demo', kind: 'rule', source: 'test', text: '긴 규칙 '.repeat(TASK_LESSON_BUDGET) }, 'test')!;
+    const again = new Set(selectTaskLessons(w.db, w.project.id, w.worker.id, '영수증 내보내기의 금액 합계 고치기').map((l) => l.id));
+    assert.ok(!again.has(huge.id) && again.has(rule.id) && again.has(old.id));
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('교훈이 많이 쌓여도 작업 지시문의 "지침" 절은 예산을 넘지 않고, 실린 것만 쓰임으로 남는다', async () => {
+  const w = world({ verify: ['true'] });
+  try {
+    const many = manyPitfalls(w, 60);
+    const t = createTask(w.db, { project: 'demo', title: '설정 화면의 단추 정렬', body: fake({ work: [{ write: { 'a.txt': '1' } }] }) }, 'test').task;
+    await w.engine.drain();
+    assert.equal(getTask(w.db, t.id).status, 'done');
+    const prompt = workPrompt(w, t.id);
+    const section = prompt.split('## 지침 (이전 작업에서 배운 것)\n')[1]?.split('\n## ')[0] ?? '';
+    const lines = section.split('\n').filter((x) => x.startsWith('- '));
+    assert.ok(lines.length >= 10 && lines.length < many.length, `지침 ${lines.length}줄`);
+    assert.ok(section.length <= TASK_LESSON_BUDGET + lines.length * 20, `지침 절 ${section.length}자`);
+    assert.match(section, /함정 059번/, '최근 교훈은 실린다');
+    assert.doesNotMatch(section, /함정 000번/, '오래된 교훈은 빠진다');
+    const uses = w.db.all('SELECT lesson_id FROM lesson_uses WHERE task_id = ?', t.id);
+    assert.equal(uses.length, lines.length, '실린 교훈만 쓰임으로 남는다');
+    assert.equal(w.db.get<{ applied: number }>('SELECT applied FROM lessons WHERE id = ?', many[0]!.id)!.applied, 0, '실리지 않은 교훈의 쓰임 횟수는 늘지 않는다');
   } finally {
     w.cleanup();
   }

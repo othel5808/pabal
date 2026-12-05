@@ -7,7 +7,8 @@ import { world, tmp, gitIn, fake } from './helpers.ts';
 import { openDb } from '../src/core/db.ts';
 import { resolveHome, globToRegExp } from '../src/core/util.ts';
 import { addAccount, updateAccount, removeAccount, listAccounts, addProfile, updateProfile, listProfiles, addProject, updateProject, setAccountState, clearAccountState, removeProfile } from '../src/core/config.ts';
-import { createTask, transition, addLesson, lessonsFor, summary, getTask } from '../src/core/tasks.ts';
+import { createTask, transition, addLesson, summary, getTask } from '../src/core/tasks.ts';
+import { selectTaskLessons } from '../src/core/learning.ts';
 import { parseCron, nextRun, addSchedule, fireDueSchedules } from '../src/core/schedules.ts';
 import { listEvents } from '../src/core/events.ts';
 import { ensureShims, workerEnv } from '../src/engine/guard.ts';
@@ -152,8 +153,8 @@ test('학습은 공통 → 프로필 → 프로젝트 → 프로젝트×프로�
     assert.equal(addLesson(w.db, { scope: 'global', text: 'A', source: 's' }, 't'), null, '같은 내용은 두 번 넣지 않는다');
     assert.throws(() => addLesson(w.db, { scope: 'profile', text: 'x', source: 's' }, 't'), /프로필이 필요/);
     const other = addProfile(w.db, { name: 'other', runner: 'fake' }, 't');
-    assert.deepEqual(lessonsFor(w.db, w.project.id, w.worker.id).map((l) => l.text), ['A', 'B', 'C', 'D']);
-    assert.deepEqual(lessonsFor(w.db, w.project.id, other.id).map((l) => l.text), ['A', 'C']);
+    assert.deepEqual(selectTaskLessons(w.db, w.project.id, w.worker.id, '').map((l) => l.text), ['A', 'B', 'C', 'D']);
+    assert.deepEqual(selectTaskLessons(w.db, w.project.id, other.id, '').map((l) => l.text), ['A', 'C']);
   } finally {
     w.cleanup();
   }

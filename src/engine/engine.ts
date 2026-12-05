@@ -11,7 +11,7 @@ import { getProject, inflateProfile, setAccountState } from '../core/config.ts';
 import { busyFor } from '../agent/inflight.ts';
 import { pickAccount, recordMove, markLimited, markAuthBlocked, clearProbes, probeAnswered, isProbing, waitText, type Route } from '../core/routing.ts';
 import {
-  getTask, transition, REVIEW_DECISION_TITLE, setTaskFields, startRun, finishRun, noteRunProgress, addEvidence, openBlockingFindings, askUser, addInbox, lessonsFor, recentAdvisories, inflateInbox,
+  getTask, transition, REVIEW_DECISION_TITLE, setTaskFields, startRun, finishRun, noteRunProgress, addEvidence, openBlockingFindings, askUser, addInbox, recentAdvisories, inflateInbox,
   type Stage, type TaskStatus, type InboxOption,
 } from '../core/tasks.ts';
 import { needsSupervision, saveAdvice, applySupervisorAdvice, parseAdvice, checkStaleInbox } from '../core/supervise.ts';
@@ -38,7 +38,7 @@ import { SessionRunner, routedCall } from '../agent/runner.ts';
 import { reflectSession } from '../agent/loop.ts';
 import { recoverProcs, stopProcs } from '../agent/procs.ts';
 import { RUN_MARK, sweepMarks, sweepMarksSync, leftoverMessage } from './leftover.ts';
-import { addJournal, hasSignal, judgeTaskEnd, learnFromReview, noteRecurrence, recordTaskUses, type Signals } from '../core/learning.ts';
+import { addJournal, hasSignal, judgeTaskEnd, learnFromReview, noteRecurrence, recordTaskUses, selectTaskLessons, type Signals } from '../core/learning.ts';
 import { getSession } from '../core/sessions.ts';
 import { parseTestFailures, isTimeoutFailure, failureHeadline, recordFlaky, FLAKY_NAMES_MAX, type TestFailure } from '../core/flaky.ts';
 import { userDecisions, decisionsSection, agentNoteDecisions, agentNoteSection } from '../core/decisions.ts';
@@ -671,7 +671,8 @@ export class Engine {
     const cwd = this.workspace(t, project);
     const comments = this.db.all('SELECT * FROM comments WHERE task_id = ? AND consumed_at IS NULL ORDER BY created_at', t.id);
     // native 작업자는 교훈을 시스템 프롬프트로 받는다(적용 기록도 거기서 남는다). 바깥 CLI 작업자에게는 지시문에 붙이고, 실행이 시작되면 쓰임을 남긴다.
-    const lessons = profile.runner === 'native' ? [] : lessonsFor(this.db, project.id, profile.id);
+    // 켜진 교훈을 전부 싣지 않는다: 글자 예산 안에서 규칙 먼저, 그다음 이 작업의 제목과 겹치는 것 · 최근 것부터(selectTaskLessons).
+    const lessons = profile.runner === 'native' ? [] : selectTaskLessons(this.db, project.id, profile.id, t.title);
     const advisories = recentAdvisories(this.db, project.id, t.id);
     const rules = this.rulesFor(t, project, 'work');
     const common = this.commonFor(t, project);

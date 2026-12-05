@@ -92,6 +92,33 @@ export function selectLessons(db: Db, projectId: string | null, profileId: strin
   return { picked, rest };
 }
 
+/** 큐 작업의 지시문 "지침" 절에 실을 교훈의 글자 예산. 넘는 교훈은 싣지 않는다(끄지 않는다 — 다음 작업에서 다시 고른다). */
+export const TASK_LESSON_BUDGET = 3000;
+
+/**
+ * 큐 작업(바깥 CLI 작업자)의 지시문에 실을 교훈을 고른다. 켜진 교훈을 전부 싣지 않는다 — 교훈이 쌓이면 지시문의 절반을 넘기 때문이다.
+ *   1. 사람이 적은 규칙(kind=rule)을 먼저, 오래된 것부터.
+ *   2. 나머지(함정 · 사실)는 이 작업의 제목과 겹치는 것부터, 같으면 최근 것부터.
+ * 예산에 들어가는 것까지만 싣고, 한 건이 넘치면 건너뛰고 더 짧은 것을 본다. 돌려주는 순서는 범위 → 만든 때(지시문에 찍히는 순서).
+ * 본문이 아니라 제목과 견준다: 본문은 길어서 어느 교훈과도 글자가 겹쳐 순서를 가리지 못한다.
+ */
+export function selectTaskLessons(db: Db, projectId: string, profileId: string, title: string, budget = TASK_LESSON_BUDGET): Row[] {
+  const all = activeLessons(db, projectId, profileId);
+  const score = new Map<string, number>(all.map((l) => [l.id, l.kind === 'rule' ? 0 : relevance(title, l)]));
+  const ranked = [...all].sort((a, b) =>
+    (a.kind === 'rule' ? 0 : 1) - (b.kind === 'rule' ? 0 : 1)
+    || (a.kind === 'rule' ? a.created_at - b.created_at : score.get(b.id)! - score.get(a.id)! || b.created_at - a.created_at)
+    || (a.id < b.id ? -1 : 1));
+  const picked: Row[] = [];
+  let used = 0;
+  for (const l of ranked) {
+    if (used + l.text.length > budget) continue;
+    picked.push(l);
+    used += l.text.length + 20;
+  }
+  return picked.sort((a, b) => SCOPE_ORDER[a.scope]! - SCOPE_ORDER[b.scope]! || a.created_at - b.created_at || (a.id < b.id ? -1 : 1));
+}
+
 /** 어느 실행에 어느 교훈(몇 번째 판)이 들어갔는지 남긴다. 이것이 없으면 사후 판정을 할 수 없다. */
 export function recordApplied(db: Db, session: Row, lessons: Row[]): void {
   for (const l of lessons) {

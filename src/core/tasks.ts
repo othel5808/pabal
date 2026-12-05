@@ -1062,19 +1062,6 @@ export function removeLesson(db: Db, id: string, actor: string): void {
   emit(db, { type: 'lesson.removed', actor, message: `학습 삭제: ${id}`, data: { lesson_id: id } });
 }
 
-/** 한 실행에 적용되는 학습: 공통 → 프로필 → 프로젝트 → 프로젝트×프로필 순서. */
-export function lessonsFor(db: Db, projectId: string, profileId: string): Row[] {
-  const order: Record<string, number> = { global: 0, profile: 1, project: 2, project_profile: 3 };
-  return db
-    .all(
-      `SELECT * FROM lessons WHERE status = 'active' AND (
-         scope = 'global' OR (scope = 'profile' AND profile_id = ?) OR (scope = 'project' AND project_id = ?)
-         OR (scope = 'project_profile' AND project_id = ? AND profile_id = ?))`,
-      profileId, projectId, projectId, profileId,
-    )
-    .sort((a, b) => order[a.scope]! - order[b.scope]! || a.created_at - b.created_at);
-}
-
 // ───────────────────────── 취소된 작업의 교훈 ─────────────────────────
 
 const CANCEL_REASON = '취소된 작업에서만 나온 교훈';
