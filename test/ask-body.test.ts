@@ -188,3 +188,56 @@ test('앞 작업 취소(after_cancelled) · 지시문 파일 못 읽음(brief_mi
     w3.cleanup();
   }
 });
+
+test('알림 "[확인 필요]"도 첫 줄이 용건 — ask · 앞 작업 취소 · 지시문 못 읽음 세 길', async () => {
+  const sent: string[] = [];
+  const real = globalThis.fetch;
+  // 밖으로 접속하지 않는다: 웹훅 호출을 가로채 글만 모은다.
+  globalThis.fetch = (async (_url: unknown, init?: { body?: string }) => {
+    sent.push(JSON.parse(String(init?.body ?? '{}')).content);
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+  const hook = 'https://hook.example.invalid/x';
+  const firstLineOf = (item: Row) => {
+    const msg = sent.find((s) => s.startsWith('**[확인 필요]**') && s.includes(item.task_id));
+    assert.ok(msg, `${item.kind}: 알림이 가야 한다\n${sent.join('\n---\n')}`);
+    return msg.split('\n', 1)[0];
+  };
+  try {
+    const w = world({ verify: ['test ! -f a.txt || grep -q ok a.txt'], max_attempts: 1 });
+    try {
+      updateProject(w.db, 'demo', { notify_webhook: hook }, 'test');
+      createTask(w.db, { project: 'demo', title: 'a', body: fake({ work: [{ write: { 'a.txt': 'bad\n' } }] }) }, 'test');
+      await w.engine.drain();
+      const item = only(w, 'attempts_exhausted');
+      assert.equal(firstLineOf(item), `**[확인 필요]** ${askLine(item.body)}`);
+    } finally {
+      w.cleanup();
+    }
+    const w2 = world({ verify: ['true'], merge_policy: 'approval' });
+    try {
+      updateProject(w2.db, 'demo', { notify_webhook: hook }, 'test');
+      const a = createTask(w2.db, { project: 'demo', title: 'A', body: fake({ work: [{ write: { 'a.txt': '1' } }] }) }, 'test').task;
+      const b = createTask(w2.db, { project: 'demo', title: 'B', body: fake({ work: [{ write: { 'b.txt': '1' } }] }), after: a.id }, 'test').task;
+      await w2.engine.drain();
+      cancelTask(w2.db, a.id, '필요 없어짐', 'user:test');
+      await w2.engine.drain();
+      const item = only(w2, 'after_cancelled', b.id);
+      assert.equal(firstLineOf(item), `**[확인 필요]** ${askLine(item.body)}`);
+    } finally {
+      w2.cleanup();
+    }
+    const w3 = world({ verify: ['true'] });
+    try {
+      updateProject(w3.db, 'demo', { notify_webhook: hook }, 'test');
+      createTask(w3.db, { project: 'demo', brief: 'docs/tasks/none.md' }, 'test');
+      await w3.engine.drain();
+      const item = only(w3, 'brief_missing');
+      assert.equal(firstLineOf(item), `**[확인 필요]** ${askLine(item.body)}`);
+    } finally {
+      w3.cleanup();
+    }
+  } finally {
+    globalThis.fetch = real;
+  }
+});

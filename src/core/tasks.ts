@@ -196,7 +196,7 @@ function plannedDuplicate(db: Db, ex: Row, note: string | null | undefined, ques
   const want = note?.trim() || null;
   const noteOk = !want || (ex.status === 'planned' && ex.plan_note === want);
   const pending = question ? db.get<{ id: string; body: string }>("SELECT id, body FROM inbox WHERE task_id = ? AND kind = 'plan_decision' AND status = 'pending'", ex.id) : null;
-  const decisionOk = !question || (ex.status === 'planned' && pending?.body === question);
+  const decisionOk = !question || (ex.status === 'planned' && pending != null && planDecisionQuestion(pending.body) === question);
   if (!noteOk || !decisionOk) {
     const what = [!noteOk ? '메모' : null, !decisionOk ? '결정 필요' : null].filter(Boolean).join(' · ');
     throw new IrisError('duplicate_planned', `같은 예정 작업이 이미 있습니다(${ex.id}, 지금: ${statusKo(ex.status)}) — 새 ${what}을(를) 버리지 않으려고 만들지 않았습니다. ${ex.status === 'planned' ? `task edit ${ex.id}로 붙이세요.` : '새 제목으로 올리세요.'}`, 409);
@@ -204,14 +204,23 @@ function plannedDuplicate(db: Db, ex: Row, note: string | null | undefined, ques
   return { task: ex, duplicate: true, ...(question ? { inbox_id: pending!.id } : {}) };
 }
 
+const PLAN_DECISION_OPTIONS: InboxOption[] = [
+  { id: 'answer', label: '결정 답하기', effect: '답을 기록합니다(작업은 예정 상태로 남으며, 지시서가 준비되면 대기열로 넘어갑니다). 메모는 기록에만 남습니다.', note: '결정 내용(필수).', note_required: true },
+  { id: 'cancel', label: '예정 취소', effect: '이 예정 작업을 취소합니다. 메모는 기록에만 남습니다.' },
+];
+/** "결정 필요" 본문의 첫 줄(정해 달라는 한 줄). 사용자가 적은 물음 원문은 바꾸지 않고 그 아래에 둔다. */
+const PLAN_DECISION_LEAD = `아래 물음에 답해 결정해 주세요 — ${PLAN_DECISION_OPTIONS.map((o) => o.label).join(' · ')}`;
+const planDecisionBody = (q: string): string => `${PLAN_DECISION_LEAD}\n\n${q}`;
+/** "결정 필요" 본문에서 물음 원문만 꺼낸다(앞줄이 붙기 전에 만든 요청은 본문 그대로). */
+export function planDecisionQuestion(body: string): string {
+  return body.startsWith(`${PLAN_DECISION_LEAD}\n\n`) ? body.slice(PLAN_DECISION_LEAD.length + 2) : body;
+}
+
 /** 예정 작업에 묶인 "결정 필요" 확인 요청(plan_decision)을 만든다. 같은 작업의 대기 요청이 있으면 null. */
 export function addPlanDecision(db: Db, task: Row, q: string, actor: string): string | null {
   return addInbox(db, {
-    kind: 'plan_decision', task_id: task.id, project_id: task.project_id, title: `결정 필요 — ${task.title}`, body: q, dedupe_key: `plan_decision:${task.id}`,
-    options: [
-      { id: 'answer', label: '결정 답하기', effect: '답을 기록합니다(작업은 예정 상태로 남으며, 지시서가 준비되면 대기열로 넘어갑니다). 메모는 기록에만 남습니다.', note: '결정 내용(필수).', note_required: true },
-      { id: 'cancel', label: '예정 취소', effect: '이 예정 작업을 취소합니다. 메모는 기록에만 남습니다.' },
-    ],
+    kind: 'plan_decision', task_id: task.id, project_id: task.project_id, title: `결정 필요 — ${task.title}`, body: planDecisionBody(q), dedupe_key: `plan_decision:${task.id}`,
+    options: PLAN_DECISION_OPTIONS,
   }, actor);
 }
 

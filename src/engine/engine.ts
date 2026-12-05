@@ -23,7 +23,7 @@ import { sh, pidAlive, type ExecResult as ShResult } from './exec.ts';
 import * as g from './git.ts';
 import { ensureShims, workerEnv } from './guard.ts';
 import { notify } from './notify.ts';
-import { askBody, askLine } from './ask-body.ts';
+import { askBody, askNotice } from './ask-body.ts';
 import { buildWorkPrompt, buildReviewPrompt, buildSupervisePrompt, parseVerdict } from './prompt.ts';
 import { loadRules, rulesSection, rulesSummary, droppedNote, readFromBase, commonSection, commonCutNote } from './rules.ts';
 import { orderState, loadBrief, spawnChain, splitOutcome, splitBriefs } from '../core/order.ts';
@@ -286,7 +286,7 @@ export class Engine {
         kind: 'after_cancelled', title: `앞 작업이 취소됨 — ${t.title}`, reason: `앞 작업 ${st.cancelled.map((d) => d.id).join(', ')}이(가) 취소되어 시작 전 확인 대기`,
         body, options,
       });
-      void notify(this.db, project, t, `**[확인 필요]** ${project.name} · ${t.title} (${t.id})\n${askLine(body)}\n앞 작업이 취소됨`);
+      void notify(this.db, project, t, askNotice(project, t, body, '앞 작업이 취소됨'));
       return false;
     }
     if (st.blocked) return false;
@@ -306,7 +306,7 @@ export class Engine {
           kind: 'brief_missing', title: `지시문 파일을 읽지 못함 — ${t.title}`, reason: `지시문 ${t.brief_path}를 읽지 못해 시작하지 않음: ${r.reason}`,
           body, options,
         });
-        void notify(this.db, project, t, `**[확인 필요]** ${project.name} · ${t.title} (${t.id})\n${askLine(body)}\n지시문 파일을 읽지 못함`);
+        void notify(this.db, project, t, askNotice(project, t, body, '지시문 파일을 읽지 못함'));
         return false;
       }
     }
@@ -421,8 +421,8 @@ export class Engine {
   private ask(t: Row, project: Row, a: { kind: string; title: string; body: string; options: InboxOption[]; reason: string }): void {
     if (getTask(this.db, t.id).status !== 'running') return;
     askUser(this.db, t, a);
-    // 알림도 용건(본문 첫 줄)을 먼저 옮긴다. 제목 · 사유는 그 아래.
-    void notify(this.db, project, t, `**[확인 필요]** ${project.name} · ${t.title} (${t.id})\n${askLine(a.body)}\n${a.title}\n${a.reason}`);
+    // 알림도 첫 줄이 용건(본문 첫 줄)이다. 프로젝트 · 작업, 제목 · 사유는 그 아래.
+    void notify(this.db, project, t, askNotice(project, t, a.body, a.title, a.reason));
   }
 
   /** 시도 실패: 상한 안이면 피드백을 붙여 다시 작업, 넘으면 사용자 결정으로 넘긴다. 자동 완료는 없다. */

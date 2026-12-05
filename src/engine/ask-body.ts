@@ -1,5 +1,6 @@
 // 엔진이 확인함에 올리는 요청 글의 본문 틀 — 용건 먼저, 아래는 짧은 보고서(src/core/report-format.ts의 REPORT_FORMAT과 같은 형식).
 import type { InboxOption } from '../core/tasks.ts';
+import type { Row } from '../core/db.ts';
 
 /**
  * 첫 줄은 "무엇을 정해 주세요 — 고를 수 있는 것"(선택지 label에서 만든다). 그 아래 앞서 한 일 · 문제 · 고르면(선택지마다 "<label>: <효과>")
@@ -20,4 +21,9 @@ export function askBody(a: { ask: string; before?: string; problem?: string; unk
 /** 알림 · 목록에 옮길 때 쓰는 용건 줄(본문 첫 줄). */
 export function askLine(body: string): string {
   return body.split('\n', 1)[0] ?? '';
+}
+
+/** 알림 "[확인 필요]" 글 — 첫 줄이 용건(본문 첫 줄), 그 아래 프로젝트 · 작업, 그 아래 덧붙일 줄(제목 · 사유 등). */
+export function askNotice(project: Row, t: Row, body: string, ...rest: string[]): string {
+  return [`**[확인 필요]** ${askLine(body)}`, `${project.name} · ${t.title} (${t.id})`, ...rest].join('\n');
 }

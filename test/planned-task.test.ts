@@ -56,7 +56,8 @@ test('예정 작업은 엔진이 돌리지 않고(나누기도 걸지 않음), r
     assert.equal(item.kind, 'plan_decision');
     assert.equal(item.task_id, b.id);
     assert.equal(item.title, '결정 필요 — 예정 B');
-    assert.equal(item.body, 'A안 vs B안?');
+    // 원문은 그대로 두고 그 앞에 정해 달라는 한 줄만 붙인다.
+    assert.equal(item.body, '아래 물음에 답해 결정해 주세요 — 결정 답하기 · 예정 취소\n\nA안 vs B안?');
     assert.equal(taskDetail(w.db, b.id).pending_inbox, 1);
     assert.equal(taskDetail(w.db, a.id).pending_inbox, 0);
 
@@ -711,6 +712,24 @@ test('CLI task done: 예정 작업을 완료로 닫고 처리자를 남긴다; h
     assert.equal(r.status_reason, '엔진 밖에서 끝냄 — 에이전트가 닫음: 조사 끝');
     assert.notEqual(cli(w, ['task', 'done', t.id]).status, 0, '이미 끝난 작업은 거절');
     assert.match(ok(cli(w, ['help'])), /iris task done <id>/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('plan_decision: 물음이 배경 설명으로 시작해도 본문 첫 줄은 정해 달라는 한 줄, 원문은 그 아래 그대로', () => {
+  const w = world();
+  try {
+    const q = '지난주 회의에서 두 안이 나왔다. 둘 다 비용이 비슷하다.\nA안으로 갈까, B안으로 갈까?';
+    const r = createTask(w.db, { project: 'demo', title: '배경 먼저', planned: true, needs_decision: q }, 'user:test');
+    const item = w.db.get('SELECT * FROM inbox WHERE id = ?', r.inbox_id)!;
+    const [first, ...rest] = String(item.body).split('\n');
+    assert.match(first!, /주세요 — 결정 답하기 · 예정 취소$/);
+    assert.equal(rest.join('\n'), `\n${q}`, '원문은 바꾸지 않는다');
+    // 같은 물음으로 다시 만들면 그대로 돌려준다(본문 앞줄이 붙어도 중복 판단은 물음 원문으로).
+    const again = createTask(w.db, { project: 'demo', title: '배경 먼저', planned: true, needs_decision: q }, 'user:test');
+    assert.equal(again.duplicate, true);
+    assert.equal(again.inbox_id, r.inbox_id);
   } finally {
     w.cleanup();
   }
