@@ -1,5 +1,5 @@
 // 대화 설정 바꾸기. 바꾸는 것은 사용자 조작(웹 고르기 · 사용자가 친 /명령)뿐이고, 에이전트 도구에는 없다.
-// 승인 방식은 턴 경계에서 적용한다: 쉬면 바로, 돌면 다음 턴부터(state.next_mode). 바뀔 때마다 기록 한 줄을 남긴다.
+// 승인 방식 · 대화 yolo는 턴 경계에서 적용한다: 쉬면 바로, 돌면 다음 턴부터(state.next_mode · state.next_yolo). 바뀔 때마다 기록 한 줄을 남긴다.
 import type { Db, Row } from './db.ts';
 import { IrisError, now } from './util.ts';
 import { emit } from './events.ts';
@@ -42,6 +42,56 @@ export function changePermissionMode(db: Db, id: string, mode: string, actor: st
       writeSettingRecord(db, id, { changes: [{ field: 'permission_mode', from: s.permission_mode, to: mode }], actor, applied: (applied = 'now') });
     }
     return { applied, session: getSession(db, id) };
+  });
+}
+
+// ───────────────────────── 대화의 yolo ─────────────────────────
+
+/**
+ * 대화 yolo를 켜고 끌 수 있는 이름표: 사용자가 터미널(iris chat)과 웹 화면에서 직접 한 조작뿐이다.
+ * 에이전트(agent:* · ext-agent:*) · 메신저(user:discord:* 등) · 우편함 · 엔진은 켜지도 끄지도 못한다(이름표만 본다, 신원 확인이 아니다).
+ */
+export const SESSION_YOLO_ACTORS: readonly string[] = ['user:cli', 'user:web'];
+
+export interface YoloChange {
+  /** now: 바로 바뀜 · requested: 다음 턴부터 · withdrawn: 걸어 둔 것을 거둠 · unchanged: 이미 그 값 */
+  applied: SettingApplied | 'unchanged';
+  session: Row;
+  /** 계획 방식에서 켤 때 달라지는 것을 알리는 한 줄. 그 밖에는 null. */
+  note: string | null;
+}
+
+export const YOLO_FROM_PLAN_NOTE = '이 대화는 계획(읽기만) 방식입니다 — yolo를 켜면 파일 쓰기 · 명령 실행 · 작업 폴더 밖 쓰기까지 묻지 않고 실행합니다. 끄면 다시 읽기만 합니다.';
+
+/**
+ * 대화 세션 하나의 yolo를 켜고 끈다. 승인 방식(permission_mode)은 건드리지 않는다 — 끄면 켜기 전의 방식 그대로다.
+ * 적용은 승인 방식 바꾸기(changePermissionMode)와 같다: 쉬면 바로, 돌면 다음 턴부터(state.next_yolo — applyNextMode가 옮긴다).
+ * 실제로 바뀌면 저장된 시스템 글을 비워 다음 요청이 "지금 승인 방식" 줄을 새로 만든다. 바뀔 때마다 기록 한 줄 · 사건(session.settings).
+ */
+export function setSessionYolo(db: Db, id: string, on: boolean, actor: string): YoloChange {
+  if (!SESSION_YOLO_ACTORS.includes(actor)) throw new IrisError('forbidden', '대화의 yolo는 사용자가 터미널(iris chat --yolo · /yolo)이나 웹 화면에서 직접 켜고 끕니다. 에이전트 · 메신저 · 우편함으로는 바꿀 수 없습니다.', 403);
+  return db.tx(() => {
+    const s = getSession(db, id);
+    if (s.kind !== 'chat') throw blockedError({ code: 'not_chat', message: '사용자 대화에서만 yolo를 켜고 끌 수 있습니다.' });
+    const cur = Boolean(s.yolo);
+    const { next_yolo: next, ...state } = (s.state ?? {}) as Row;
+    const note = on && s.permission_mode === 'plan' ? YOLO_FROM_PLAN_NOTE : null;
+    let applied: YoloChange['applied'];
+    if (on === cur) {
+      if (!next) return { applied: 'unchanged' as const, session: s, note: null };
+      patchSession(db, id, { state });
+      writeSettingRecord(db, id, { changes: [{ field: 'yolo', from: cur, to: Boolean(next.on) }], actor, applied: (applied = 'withdrawn') });
+      return { applied, session: getSession(db, id), note: null };
+    }
+    if (turnActive(db, id)) {
+      const requested_at = now();
+      patchSession(db, id, { state: { ...state, next_yolo: { on, actor, requested_at } } });
+      writeSettingRecord(db, id, { changes: [{ field: 'yolo', from: cur, to: on }], actor, applied: (applied = 'requested'), requested_at });
+    } else {
+      patchSession(db, id, { yolo: on ? 1 : 0, system: '', state });
+      writeSettingRecord(db, id, { changes: [{ field: 'yolo', from: cur, to: on }], actor, applied: (applied = 'now') });
+    }
+    return { applied, session: getSession(db, id), note };
   });
 }
 
@@ -144,8 +194,10 @@ export interface SettingsPatch {
   title?: string;
   /** undefined = 바꾸지 않음, null · '' = 프로필 기본(그 프로필의 model, 비어 있을 수 있음), 글 = 그 모델. 첫 메시지 뒤에도 바꾼다. */
   model?: string | null;
+  /** 대화 yolo 켜고 끄기(setSessionYolo — 사용자 이름표 user:cli · user:web만). undefined = 바꾸지 않음. */
+  yolo?: boolean;
 }
-export interface SettingsResult { session: Row; changes: SettingChange[]; mode_change: ModeChange['applied'] | null }
+export interface SettingsResult { session: Row; changes: SettingChange[]; mode_change: ModeChange['applied'] | null; yolo_change: YoloChange['applied'] | null; yolo_note: string | null }
 
 /**
  * 대화 설정 바꾸기(웹 PATCH · CLI /명령). 프로젝트 · 프로필은 첫 메시지 전에만, 승인 방식은 턴 경계에서.
@@ -154,6 +206,8 @@ export interface SettingsResult { session: Row; changes: SettingChange[]; mode_c
 export function changeSessionSettings(db: Db, id: string, patch: SettingsPatch, actor: string): SettingsResult {
   if (patch.permission_mode !== undefined && !(PERMISSION_MODES as readonly string[]).includes(patch.permission_mode)) throw new IrisError('bad_value', `승인 방식은 ${PERMISSION_MODES.join(' | ')} 중 하나여야 합니다.`);
   const model = modelPatch(patch.model);
+  if (patch.yolo !== undefined && typeof patch.yolo !== 'boolean') throw new IrisError('bad_value', 'yolo는 true | false여야 합니다.');
+  if (patch.yolo !== undefined && !SESSION_YOLO_ACTORS.includes(actor)) throw new IrisError('forbidden', '대화의 yolo는 사용자가 터미널(iris chat --yolo · /yolo)이나 웹 화면에서 직접 켜고 끕니다. 에이전트 · 메신저 · 우편함으로는 바꿀 수 없습니다.', 403);
   return db.tx(() => {
     const s = getSession(db, id);
     const changes: SettingChange[] = [];
@@ -224,7 +278,16 @@ export function changeSessionSettings(db: Db, id: string, patch: SettingsPatch, 
       mode_change = changePermissionMode(db, id, patch.permission_mode, actor).applied;
       if (mode_change === 'now') changes.push({ field: 'permission_mode', from: before, to: patch.permission_mode });
     }
-    return { session: getSession(db, id), changes, mode_change };
+    let yolo_change: YoloChange['applied'] | null = null;
+    let yolo_note: string | null = null;
+    if (patch.yolo !== undefined) {
+      const before = Boolean(getSession(db, id).yolo);
+      const r = setSessionYolo(db, id, patch.yolo, actor);
+      yolo_change = r.applied;
+      yolo_note = r.note;
+      if (yolo_change === 'now') changes.push({ field: 'yolo', from: before, to: patch.yolo });
+    }
+    return { session: getSession(db, id), changes, mode_change, yolo_change, yolo_note };
   });
 }
 
@@ -248,10 +311,12 @@ export function settingsState(db: Db, id: string): Row {
     model_source: (s.model ?? null) === (profile?.model ?? null) ? 'profile' : 'session',
     permission_mode: s.permission_mode,
     next_mode: s.state?.next_mode ?? null,
+    yolo: Boolean(s.yolo),
+    next_yolo: s.state?.next_yolo ?? null,
     mode_touched: s.state?.mode_touched === true,
     started: sessionStarted(db, s.id),
     busy: turnActive(db, s.id),
-    blocked: { project: blockedReason(db, s, 'project'), profile: blockedReason(db, s, 'profile'), permission_mode: null, model: modelBlockedReason(db, s) },
+    blocked: { project: blockedReason(db, s, 'project'), profile: blockedReason(db, s, 'profile'), permission_mode: null, model: modelBlockedReason(db, s), yolo: s.kind === 'chat' ? null : { code: 'not_chat', message: '사용자 대화에서만 yolo를 켜고 끌 수 있습니다.' } },
     carry: carry ? { from_session: carry.from_session, from_title: carry.from_title ?? null, chars: carry.chars ?? 0, omitted: carry.omitted ?? 0, delivered_at: carry.delivered_at ?? null } : null,
   };
 }
@@ -259,6 +324,7 @@ export function settingsState(db: Db, id: string): Row {
 /**
  * 새 대화로 이어 가기: 옛 대화는 그대로 두고, 고른 프로젝트 · 프로필로 새 대화를 만들어 발췌(state.carry)를 들려 보낸다.
  * 주지 않은 칸은 옛 대화 것. 승인 방식은 옛 값과 새 프로필 기본값 중 좁은 쪽. 허용 기억 · 실행기 세션 · 넘긴 일은 옮기지 않는다.
+ * yolo도 옮기지 않는다 — 새 대화는 꺼짐으로 시작하고, 필요하면 사용자가 다시 켠다.
  */
 export function continueSession(db: Db, id: string, input: { project?: string | null; profile?: string }, actor: string): Row {
   return db.tx(() => {

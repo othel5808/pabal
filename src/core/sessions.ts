@@ -32,6 +32,8 @@ export interface SessionInput {
   parent_id?: string | null;
   permission_mode?: string;
   unattended?: boolean;
+  /** 대화의 yolo(기본 꺼짐). 사용자가 켠 길(iris chat --yolo · /yolo · 웹)과 하위 대화의 물려받기에서만 준다. */
+  yolo?: boolean;
   model?: string | null;
   system?: string;
 }
@@ -45,10 +47,10 @@ export function createSession(db: Db, input: SessionInput, actor: string): Row {
   const id = newId('s');
   const ts = now();
   db.run(
-    `INSERT INTO sessions (id, title, kind, project_id, profile_id, task_id, parent_id, cwd, permission_mode, unattended, model, system, created_by, created_at, updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    `INSERT INTO sessions (id, title, kind, project_id, profile_id, task_id, parent_id, cwd, permission_mode, unattended, yolo, model, system, created_by, created_at, updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     id, input.title?.trim() || '새 대화', input.kind ?? 'chat', project?.id ?? null, profile.id, input.task_id ?? null, input.parent_id ?? null, cwd,
-    input.permission_mode ?? profile.permission_mode, input.unattended ? 1 : 0, input.model ?? profile.model, input.system ?? '', actor, ts, ts,
+    input.permission_mode ?? profile.permission_mode, input.unattended ? 1 : 0, input.yolo ? 1 : 0, input.model ?? profile.model, input.system ?? '', actor, ts, ts,
   );
   emit(db, { type: 'session.created', actor, project_id: project?.id ?? null, task_id: input.task_id ?? null, message: `세션 시작: ${input.title?.trim() || '새 대화'} (${profile.name})`, data: { session_id: id, kind: input.kind ?? 'chat' } });
   return getSession(db, id);
@@ -57,7 +59,7 @@ export function createSession(db: Db, input: SessionInput, actor: string): Row {
 export function listSessions(db: Db, opts: { kind?: string; limit?: number } = {}): Row[] {
   return db
     .all(
-      `SELECT s.id, s.title, s.kind, s.status, s.status_reason, s.permission_mode, s.model, s.cwd, s.project_id, s.profile_id, s.task_id, s.parent_id,
+      `SELECT s.id, s.title, s.kind, s.status, s.status_reason, s.permission_mode, s.yolo, s.model, s.cwd, s.project_id, s.profile_id, s.task_id, s.parent_id,
               s.input_tokens, s.output_tokens, s.created_at, s.updated_at, p.name AS project_name, pr.name AS profile_name,
               (SELECT count(*) FROM inbox i WHERE i.session_id = s.id AND i.status = 'pending') AS pending_inbox,
               (SELECT count(*) FROM todos t WHERE t.session_id = s.id) AS todos
@@ -294,7 +296,7 @@ export function boardPanes(db: Db, ids: string[]): Row[] {
     // 하네스가 붙인 안내와 환경 설명은 빼고, 사람이 쓴 말만 보여 준다.
     const request = recent.map((m) => (m.role === 'user' ? text(m).replace(/^<환경>[\s\S]*?<\/환경>\s*/, '').replace(/\s*<하네스 안내>[\s\S]*?<\/하네스 안내>\s*/, '').trim() : '')).find((t) => t && !t.startsWith('[하네스]'));
     return {
-      id, title: s.title, kind: s.kind, status: s.status, status_reason: s.status_reason, permission_mode: s.permission_mode, model: s.model, updated_at: s.updated_at,
+      id, title: s.title, kind: s.kind, status: s.status, status_reason: s.status_reason, permission_mode: s.permission_mode, yolo: s.yolo, model: s.model, updated_at: s.updated_at,
       profile_name: db.get<{ name: string }>('SELECT name FROM profiles WHERE id = ?', s.profile_id)?.name ?? null,
       project_name: s.project_id ? db.get<{ name: string }>('SELECT name FROM projects WHERE id = ?', s.project_id)?.name ?? null : null,
       todo: s.state?.todo ?? [],

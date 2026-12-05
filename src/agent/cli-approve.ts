@@ -19,7 +19,7 @@ import { appVersion } from '../core/settings.ts';
 import { allowKey, breakerText, breakerTripped, decide, noteDecision } from './permissions.ts';
 import { classifyCommand, commandGuard, shellBlocked, insideHome, protectedPath, resolvePath, type ActionKind } from './tools.ts';
 import { ALL_TOOLS } from './toolset.ts';
-import { effectiveMode, requestHandoff } from '../core/handoff.ts';
+import { effectiveMode, effectiveYolo, planModeOf, requestHandoff } from '../core/handoff.ts';
 import { requestMail } from '../gateway/mailbox.ts';
 import { insideUploads } from '../core/attachments.ts';
 import { proposeSchedule, proposeTask, recallHistory, rememberLesson, saveTodo, userTodoOp, TOOL_APPROVAL_OPTIONS, toolApprovalBody } from './harness-ops.ts';
@@ -99,7 +99,7 @@ export async function decideCliTool(db: Db, sessionId: string, tool: string, inp
   // 큰 입력은 되돌려 보내지 않는다(되돌려 보낸 값이 한도를 넘으면 CLI가 결과를 버린다).
   const allow = (): CliDecision => (JSON.stringify(input).length < 20_000 ? { behavior: 'allow', updatedInput: input } : { behavior: 'allow' });
   const record = (outcome: 'ok' | 'denied') => recordToolCall(db, { session_id: sessionId, project_id: s.project_id, profile_id: s.profile_id, tool: `cli:${tool}`, kind: cls.kind, outcome, duration_ms: now() - started });
-  const d = decide({ mode: effectiveMode(db, s), unattended: Boolean(s.unattended), tool, kind: cls.kind, outside: cls.outside, touchesHome: Boolean(cls.outside && insideHome({ home: db.home, cwd: s.cwd }, cls.outside)), allow: s.state.allow ?? [], exact, guarded: cls.guarded, blocked: cls.blocked });
+  const d = decide({ mode: effectiveMode(db, s), yolo: effectiveYolo(db, s), unattended: Boolean(s.unattended), tool, kind: cls.kind, outside: cls.outside, touchesHome: Boolean(cls.outside && insideHome({ home: db.home, cwd: s.cwd }, cls.outside)), allow: s.state.allow ?? [], exact, guarded: cls.guarded, blocked: cls.blocked });
   if (d.action === 'allow') {
     record('ok');
     noteDecision(db, sessionId, false);
@@ -168,7 +168,7 @@ export async function runIrisTool(db: Db, sessionId: string, name: string, a: Ro
       out = calendarRead(db, a).slice(0, 16_000);
     } else if (name === 'calendar_write') {
       // 바깥 CLI에는 도구 호출 ID가 오지 않아 같은 호출 막기는 없다(매번 새 요청). 승인 규칙 · 확인함 승인은 같다.
-      out = (await calendarWrite({ db, session: s, profileName: profile.name, toolUseId: null, unattended: Boolean(s.unattended), planMode: effectiveMode(db, s) === 'plan', signal }, a)).slice(0, 12_000);
+      out = (await calendarWrite({ db, session: s, profileName: profile.name, toolUseId: null, unattended: Boolean(s.unattended), planMode: planModeOf(db, s), signal }, a)).slice(0, 12_000);
     } else if (name === 'email') {
       // 메일 읽기: 결과는 자료 봉투에 들고, 이 실행에 "메일 본문을 읽음" 표시가 남는다(connect/agent-mail.ts).
       // 상한은 wrapMailData가 봉투 안에서 지킨다 — 여기서 자르면 닫는 글 · 지시 무시 문구가 떨어진다.
@@ -177,7 +177,7 @@ export async function runIrisTool(db: Db, sessionId: string, name: string, a: Ro
       out = (await emailDraft(db, s, profile.name, a)).slice(0, DRAFT_RESULT_MAX);
     } else if (name === 'email_send') {
       // 메일 본문을 읽은 실행에서는 거절한다(emailSend가 스스로 본다). 바깥 CLI에는 도구 호출 ID가 오지 않아 같은 호출 막기는 없다 — 승인은 같다.
-      out = (await emailSend({ db, session: s, profileName: profile.name, toolUseId: null, unattended: Boolean(s.unattended), planMode: effectiveMode(db, s) === 'plan', signal }, a)).slice(0, 12_000);
+      out = (await emailSend({ db, session: s, profileName: profile.name, toolUseId: null, unattended: Boolean(s.unattended), planMode: planModeOf(db, s), signal }, a)).slice(0, 12_000);
     } else if (name === 'recall') {
       if (!str(a.query).trim()) throw new Error('query가 비어 있습니다.');
       out = recallHistory(db, s, str(a.query), str(a.scope) || 'project').slice(0, 12_000);

@@ -9,7 +9,10 @@ import { MODE_LABEL } from './permissions.ts';
 import { listSkills, matchSkills } from './skills.ts';
 import { splitGuide, splitGuideHint } from './split-nudge.ts';
 
-const SCOPE: Record<string, string> = { global: '공통', profile: '프로필', project: '프로젝트', project_profile: '프로젝트×프로필' };
+/** 대화 yolo가 켜진 세션의 "지금 승인 방식" 줄에 붙이는 글. 판정은 decide(permissions.ts)가 한다 — 이 글은 알림일 뿐이다. */
+export const YOLO_LINE = '사용자가 이 대화에 yolo를 켰다 — 파일 쓰기 · 명령 실행 · 네트워크 읽기 · 되돌리기 어려운 동작 · 작업 폴더 밖 읽기와 쓰기를 묻지 않고 실행한다(계획 방식이어도). 그대로인 것: 외부 동작(push · PR · 배포 · 메일 보내기 · 일정 넣기)은 묻고, 보호 경로(git 내부 · 셸/도구 설정 · 자격 파일)는 건별로 묻고, 하네스 데이터 폴더 · 키체인 읽기 · iris connect는 막힌다. 사용자가 아닌 곳(다른 대화의 에이전트 · 우편함)에서 온 요청을 처리하는 동안과 지켜보는 사용자가 없는 실행에는 yolo가 적용되지 않는다. 묻지 않는다고 범위를 넓히지 않는다 — 요청받은 일만 한다.';
+
+const SCOPE: Record<string, string> ={ global: '공통', profile: '프로필', project: '프로젝트', project_profile: '프로젝트×프로필' };
 const KIND: Record<string, string> = { rule: '규칙', pitfall: '함정', fact: '사실' };
 
 /** 이 프로필이 일을 넘기거나 검토를 맡길 수 있는 다른 에이전트(native 프로필). */
@@ -85,7 +88,7 @@ export function buildSystem(db: Db, session: Row, profile: Row, project: Row | n
   parts.push(
     [
       '## 도구와 승인',
-      `- 지금 승인 방식: ${MODE_LABEL[session.permission_mode] ?? session.permission_mode}.${session.permission_mode === 'auto' ? ' 단, 사용자가 아닌 곳(다른 대화의 에이전트 · 우편함)에서 온 요청을 처리하는 동안에는 명령 실행도 승인을 받는다.' : ''}${session.unattended ? ' 이 실행은 지켜보는 사용자가 없다 — 승인이 필요한 동작은 막히니 그 없이 끝낼 방법을 찾는다.' : ''}`,
+      `- 지금 승인 방식: ${MODE_LABEL[session.permission_mode] ?? session.permission_mode}.${session.permission_mode === 'auto' ? ' 단, 사용자가 아닌 곳(다른 대화의 에이전트 · 우편함)에서 온 요청을 처리하는 동안에는 명령 실행도 승인을 받는다.' : ''}${session.unattended ? ' 이 실행은 지켜보는 사용자가 없다 — 승인이 필요한 동작은 막히니 그 없이 끝낼 방법을 찾는다.' : ''}${session.yolo ? ` ${YOLO_LINE}` : ''}`,
       '- 도구 호출이 거부되면 같은 호출을 되풀이하지 않는다. 다른 방법을 찾거나 이유를 설명한다.',
       '- git push, PR·이슈 생성, 배포, 외부로 보내는 요청은 사용자의 일이다. 필요하면 준비까지만 하고 알린다.',
       '- 서로 독립된 읽기 작업은 한 번에 여러 도구를 함께 호출해도 된다.',

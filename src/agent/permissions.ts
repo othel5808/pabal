@@ -30,6 +30,12 @@ export interface DecideInput {
   guarded?: string;
   /** 승인 방식 · 허용 기억과 상관없이 막는 명령(키체인 읽기, 연결 계정을 바꾸는 iris connect). tools.ts의 shellBlocked가 정한다. */
   blocked?: string;
+  /**
+   * 대화의 yolo가 실제로 적용되는가(core/handoff.ts effectiveYolo — 켜져 있고 · 지켜보는 사용자가 있고 · 사용자가 넣은 요청일 때).
+   * 참이면 쓰기 · 실행 · 네트워크 · 되돌리기 어려운 동작 · 작업 폴더 밖 읽기와 쓰기를 묻지 않는다(계획 방식이어도).
+   * 그대로인 것: 데이터 홈 · blocked는 막고, 외부 동작은 묻고, 보호 경로는 건별로 묻는다. unattended면 적용하지 않는다.
+   */
+  yolo?: boolean;
 }
 
 /** "이 세션에서 계속 허용"으로 기억할 열쇠. 외부·파괴적 동작과 보호 경로는 똑같은 호출에만 적용된다. */
@@ -41,6 +47,15 @@ export function decide(i: DecideInput): Decision {
   if (i.blocked) return { action: 'deny', reason: `키체인의 비밀값을 읽는 명령(${i.blocked})은 에이전트에게 막혀 있습니다(승인 방식과 상관없이). 연결 계정의 비밀값은 Iris만 다룹니다.` };
   const ask = (reason: string): Decision => (i.unattended ? { action: 'deny', reason: `${reason} — 지켜보는 사용자가 없는 실행이라 승인을 받을 수 없어 막았습니다.` } : { action: 'ask', reason });
   const remembered = i.allow.includes(allowKey(i.tool, i.kind, i.exact));
+
+  // yolo: 위의 막는 것은 지난 뒤다. 외부 동작 · 보호 경로만 지금처럼 묻고 나머지는 허용한다.
+  // 보호 경로를 먼저 본다 — 되돌리기 어려운 명령이나 밖 쓰기가 보호 경로를 건드려도 건별로 묻게.
+  if (i.yolo && !i.unattended) {
+    if (i.kind === 'read') return { action: 'allow' };
+    if (i.kind === 'external') return remembered ? { action: 'allow' } : ask('외부에 공개하거나 외부 시스템을 바꾸는 동작입니다(yolo에서도 묻습니다)');
+    if (i.guarded) return i.allow.includes(`exact:${i.exact}`) ? { action: 'allow' } : ask(`보호 경로를 바꾸려 합니다: ${i.guarded} (git 내부 · 셸/도구 설정 · 자격 파일은 yolo에서도 확인합니다)`);
+    return { action: 'allow' };
+  }
 
   if (i.kind === 'read') {
     if (!i.outside) return { action: 'allow' };

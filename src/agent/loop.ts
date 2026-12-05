@@ -22,7 +22,7 @@ import { ProviderError, isToolUse, textOf, type Block, type ModelRequest, type M
 import { insideHome, validateInput, type Tool, type ToolContext } from './tools.ts';
 import { generateMedia } from './media.ts';
 import { ALL_TOOLS } from './toolset.ts';
-import { effectiveMode, requestHandoff, runningOrigin } from '../core/handoff.ts';
+import { effectiveMode, effectiveYolo, planModeOf, requestHandoff, runningOrigin } from '../core/handoff.ts';
 import { requestMail } from '../gateway/mailbox.ts';
 import { allowKey, breakerText, breakerTripped, decide, noteDecision } from './permissions.ts';
 import { readSkill, writePendingSkill } from './skills.ts';
@@ -299,12 +299,12 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
         // 메일 초안: 승인 없이(보내지 않는다). 보내기 요청: 언제나 확인함 승인 — 같은 호출(use.id)은 두 번 요청되지 않는다. 메일을 읽은 실행에는 주지 않는다(위 거르기).
         emailDraft: top ? (input) => emailDraft(db, s, profile.name, input) : undefined,
         emailSend: top ? (input) => emailSend({
-          db, session: s, profileName: profile.name, toolUseId: use.id, unattended: Boolean(s.unattended), planMode: effectiveMode(db, s) === 'plan', signal: deps.signal, pollMs: deps.pollMs,
+          db, session: s, profileName: profile.name, toolUseId: use.id, unattended: Boolean(s.unattended), planMode: planModeOf(db, s), signal: deps.signal, pollMs: deps.pollMs,
           approve: deps.approve ? async (r) => ({ ok: (await deps.approve!({ tool: use.name, summary: r.summary, reason: r.reason, input: use.input, detail: r.body })) !== 'deny' }) : undefined,
         }, input) : undefined,
         // 일정 쓰기의 승인은 일반 도구 승인(decide)이 아니라 일정 쓰기 규칙이 정한다. 같은 호출(use.id)은 두 번 실행되지 않는다.
         calendarWrite: top ? (input) => calendarWrite({
-          db, session: s, profileName: profile.name, toolUseId: use.id, unattended: Boolean(s.unattended), planMode: effectiveMode(db, s) === 'plan', signal: deps.signal, pollMs: deps.pollMs,
+          db, session: s, profileName: profile.name, toolUseId: use.id, unattended: Boolean(s.unattended), planMode: planModeOf(db, s), signal: deps.signal, pollMs: deps.pollMs,
           askUser: s.unattended ? undefined : (q, options) => askUser(deps, s, `${use.id}:calendar`, q, options),
           // detail: 승인 요청의 본문(계정 · 캘린더, 앞뒤 차이, 알림 받을 사람) — 프롬프트에도 확인함과 같은 내용이 보여야 한다.
           approve: deps.approve ? async (r) => ({ ok: (await deps.approve!({ tool: use.name, summary: r.summary, reason: r.reason, input: use.input, detail: r.body })) !== 'deny' }) : undefined,
@@ -351,7 +351,7 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
     // 이 대화에 붙인 파일은 데이터 홈 안에 있지만 읽게 둔다(사용자가 보라고 준 파일이다).
     if (cls.kind === 'read' && cls.outside && insideUploads(db.home, s.id, cls.outside)) cls.outside = undefined;
     const exact = `${use.name}:${JSON.stringify(use.input)}`;
-    let d = decide({ mode: effectiveMode(db, s), unattended: Boolean(s.unattended), tool: use.name, kind: cls.kind, outside: cls.outside, touchesHome: Boolean(cls.outside && insideHome(ctx, cls.outside)), allow: s.state.allow ?? [], exact, guarded: cls.guarded, blocked: cls.blocked });
+    let d = decide({ mode: effectiveMode(db, s), yolo: effectiveYolo(db, s), unattended: Boolean(s.unattended), tool: use.name, kind: cls.kind, outside: cls.outside, touchesHome: Boolean(cls.outside && insideHome(ctx, cls.outside)), allow: s.state.allow ?? [], exact, guarded: cls.guarded, blocked: cls.blocked });
     // 거부가 이어져 차단기가 올라간 뒤에는 이 요청에서 더 묻지 않는다.
     if (d.action === 'ask' && breakerTripped(db, sessionId)) d = { action: 'deny', reason: `${d.reason} — 앞선 거부가 이어져 이번 요청에서는 더 묻지 않습니다.` };
     if (d.action === 'ask') {
@@ -734,7 +734,7 @@ async function delegate(deps: LoopDeps, parent: Row, task: string, title: string
     target = peer;
   }
   const other = target.id !== own.id;
-  const child = createSession(db, { profile: target.id, project: parent.project_id, title: `↳ ${other ? `${target.name}: ` : ''}${title}`.slice(0, 80), kind: 'sub', cwd: parent.cwd, parent_id: parent.id, task_id: parent.task_id, permission_mode: parent.permission_mode, unattended: Boolean(parent.unattended), model: other ? target.model : parent.model }, `agent:${parent.profile_id}`);
+  const child = createSession(db, { profile: target.id, project: parent.project_id, title: `↳ ${other ? `${target.name}: ` : ''}${title}`.slice(0, 80), kind: 'sub', cwd: parent.cwd, parent_id: parent.id, task_id: parent.task_id, permission_mode: parent.permission_mode, yolo: Boolean(parent.yolo), unattended: Boolean(parent.unattended), model: other ? target.model : parent.model }, `agent:${parent.profile_id}`);
   patchSession(db, child.id, { state: { allow: parent.state.allow ?? [] } });
   const finish = (status: string, summary: string) =>
     emit(db, { type: 'session.sub_done', actor: 'engine', project_id: parent.project_id, task_id: parent.task_id, message: `하위 에이전트 "${title}"${other ? ` (${target.name})` : ''} ${status}`, data: { session_id: parent.id, child_id: child.id, status, summary: summary.slice(0, 300) } });

@@ -43,6 +43,19 @@ export function effectiveMode(db: Db, s: Row): string {
   return s.permission_mode === 'auto' && runningOrigin(db, s.id) ? 'edit' : s.permission_mode;
 }
 
+/**
+ * 이번 판정에 대화의 yolo를 실제로 적용하는가(decide의 yolo). 세션 값이 켜져 있고, 지켜보는 사용자가 있는 실행이고,
+ * 사용자가 아닌 곳(다른 대화의 에이전트 · 우편함)에서 온 요청을 처리하는 중이 아닐 때만 참이다.
+ */
+export function effectiveYolo(db: Db, s: Row): boolean {
+  return Boolean(s.yolo) && !s.unattended && !runningOrigin(db, s.id);
+}
+
+/** 메일 보내기 · 일정 쓰기 도구에 넘기는 "계획 방식" 표시. yolo가 적용되면 계획 방식이어도 막지 않는다 — 그 도구들의 승인(외부 동작)은 그대로 거친다. */
+export function planModeOf(db: Db, s: Row): boolean {
+  return effectiveMode(db, s) === 'plan' && !effectiveYolo(db, s);
+}
+
 const STATUS: Record<string, string> = { idle: '대기', running: '실행 중', waiting_approval: '승인 대기', waiting_account: '계정 대기', error: '오류' };
 
 /** 넘길 수 있는 대화 목록(자기 자신 제외, 최근 것부터). */

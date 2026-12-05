@@ -1,4 +1,4 @@
-// 턴 경계: 대화가 "도는 중"인지 Iris의 턴 상태만으로 판정하고, 도는 중에 걸어 둔 승인 방식(state.next_mode)을 턴이 끝난 뒤 옮긴다.
+// 턴 경계: 대화가 "도는 중"인지 Iris의 턴 상태만으로 판정하고, 도는 중에 걸어 둔 승인 방식(state.next_mode) · 대화 yolo(state.next_yolo)를 턴이 끝난 뒤 옮긴다.
 // sessions.ts는 이 파일을 가져오지 않는다(고리를 만들지 않게). cancelTurns 뒤의 적용은 부르는 쪽이 한다.
 import type { Db, Row } from './db.ts';
 import { emit } from './events.ts';
@@ -29,7 +29,9 @@ export function turnActive(db: Db, id: string): boolean {
 }
 
 const ACTOR_KO = (actor: string): string => (actor === 'user:web' ? '웹에서' : actor === 'user:cli' ? '터미널에서' : actor);
-const FIELD_KO: Record<string, string> = { permission_mode: '승인 방식', project: '프로젝트', profile: '프로필', model: '모델' };
+const FIELD_KO: Record<string, string> = { permission_mode: '승인 방식', project: '프로젝트', profile: '프로필', model: '모델', yolo: 'yolo' };
+/** 대화 yolo 값의 이름(기록 한 줄에 쓴다). */
+export const yoloLabel = (on: unknown): string => (on ? '켜짐' : '꺼짐');
 
 /** 기록 본문(사람이 CLI 등에서 읽는 글). 화면은 meta로 다시 그린다. */
 function recordText(changes: SettingChange[], actor: string, applied: SettingApplied): string {
@@ -44,7 +46,11 @@ function recordText(changes: SettingChange[], actor: string, applied: SettingApp
  */
 export function writeSettingRecord(db: Db, id: string, r: { changes: SettingChange[]; actor: string; applied: SettingApplied; requested_at?: number }): number {
   const s = getSession(db, id);
-  const changes = r.changes.map((c) => (c.field === 'permission_mode' ? { ...c, from_label: MODE_SHORT[String(c.from)] ?? String(c.from), to_label: MODE_SHORT[String(c.to)] ?? String(c.to) } : c));
+  const changes = r.changes.map((c) =>
+    c.field === 'permission_mode' ? { ...c, from_label: MODE_SHORT[String(c.from)] ?? String(c.from), to_label: MODE_SHORT[String(c.to)] ?? String(c.to) }
+    : c.field === 'yolo' ? { ...c, from_label: yoloLabel(c.from), to_label: yoloLabel(c.to) }
+    : c,
+  );
   const text = recordText(changes, r.actor, r.applied);
   const meta: Row = { changes, actor: r.actor, applied: r.applied, ...(r.requested_at ? { requested_at: r.requested_at } : {}) };
   const mid = addMessage(db, id, 'user', [{ type: 'text', text }], { kind: 'setting', meta });
@@ -61,18 +67,34 @@ export function applyNextMode(db: Db, id: string): boolean {
   return db.tx(() => {
     const row = db.get('SELECT id FROM sessions WHERE id = ?', id);
     if (!row) return false;
-    const s = getSession(db, id);
-    const next = s.state?.next_mode as Row | undefined;
-    if (!next) return false;
+    let s = getSession(db, id);
+    if (!s.state?.next_mode && !s.state?.next_yolo) return false;
     if (turnActive(db, id)) return false;
-    const { next_mode: _drop, ...rest } = s.state as Row;
-    if (next.mode === s.permission_mode) {
-      patchSession(db, id, { state: rest });
-      return false;
+    let moved = false;
+    const next = s.state?.next_mode as Row | undefined;
+    if (next) {
+      const { next_mode: _drop, ...rest } = s.state as Row;
+      if (next.mode === s.permission_mode) patchSession(db, id, { state: rest });
+      else {
+        patchSession(db, id, { permission_mode: next.mode, state: rest });
+        writeSettingRecord(db, id, { changes: [{ field: 'permission_mode', from: s.permission_mode, to: next.mode }], actor: String(next.actor ?? 'user'), applied: 'applied', requested_at: next.requested_at ?? undefined });
+        moved = true;
+      }
+      s = getSession(db, id);
     }
-    patchSession(db, id, { permission_mode: next.mode, state: rest });
-    writeSettingRecord(db, id, { changes: [{ field: 'permission_mode', from: s.permission_mode, to: next.mode }], actor: String(next.actor ?? 'user'), applied: 'applied', requested_at: next.requested_at ?? undefined });
-    return true;
+    // 걸어 둔 대화 yolo(session-settings.ts setSessionYolo). 옮기면 시스템 글을 비워 다음 요청이 새 승인 방식 줄로 다시 만든다.
+    const ny = s.state?.next_yolo as Row | undefined;
+    if (ny) {
+      const { next_yolo: _drop, ...rest } = s.state as Row;
+      const to = ny.on ? 1 : 0;
+      if (to === (s.yolo ? 1 : 0)) patchSession(db, id, { state: rest });
+      else {
+        patchSession(db, id, { yolo: to, system: '', state: rest });
+        writeSettingRecord(db, id, { changes: [{ field: 'yolo', from: Boolean(s.yolo), to: Boolean(to) }], actor: String(ny.actor ?? 'user'), applied: 'applied', requested_at: ny.requested_at ?? undefined });
+        moved = true;
+      }
+    }
+    return moved;
   });
 }
 

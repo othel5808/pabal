@@ -1079,6 +1079,11 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE inbox ADD COLUMN resolved_yolo INTEGER NOT NULL DEFAULT 0;
   `,
+  // 대화의 yolo(대화 yolo 1/4): 사용자가 켠 대화 세션에서는 도구 승인 물음을 건너뛴다(src/agent/permissions.ts decide). 1이면 켜짐, 기본 0.
+  //  승인 방식(permission_mode)과 따로 둔다 — 끄면 켜기 전의 승인 방식 그대로다. 큐의 yolo(설정 yolo)와는 따로 켠다.
+  `
+  ALTER TABLE sessions ADD COLUMN yolo INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 function migrate(db: Db): void {
