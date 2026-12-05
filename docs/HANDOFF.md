@@ -348,7 +348,7 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 | 파일 | 하는 일 |
 |---|---|
 | `main.tsx` | 진입: Astryx CSS와 테마(`web/astryx-themes.js`)로 감싸 `App`을 그린다 |
-| `App.tsx` | 틀: 사이드 메뉴(운영 · 구성 · 기록), 해시 경로(`#/화면/…`)로 화면 고르기, 토큰이 필요하면 `Login`, 엔진 꺼짐 경고 |
+| `App.tsx` | 틀: 사이드 메뉴(운영만 — 접을 수 있다) · 아래쪽 톱니 단추의 설정 메뉴와 설정 모달(`#/settings/<항목>`, 목록 · 주소 로직은 `settingsNav.ts`), 해시 경로(`#/화면/…`)로 화면 고르기, 토큰이 필요하면 `Login`, 엔진 꺼짐 경고 |
 | `api.ts` | `api()` 호출, 실시간 갱신(`EventSource('/api/stream')` → 250ms 모아 다시 읽기, 30초마다도), `useData` · `useSession`, 해시 경로 `readRoute` · `go` |
 | `ui.tsx` | 함께 쓰는 부품(`Page`, `FormDialog`, `Block`, `Pick`)과 상태 표기 |
 | `addr.ts` | 메일 주소 칸 ↔ 주소 목록(테스트에서 바로 부른다) |
@@ -977,7 +977,7 @@ native 작업자는 리뷰 단계에서 새 교훈을 만들지 않고(`noteRecu
 
 ### 화면 (`web/src/App.tsx` 메뉴, 해시 경로)
 
-메뉴: **운영**(대화 · 할 일 · 일정 · 메일 · 작업 · 확인함) · **구성**(프로젝트 · 프로필 · 연결 계정 · AI 계정 · 스킬 · 외부 도구 · 학습 · 예약 실행 · Discord · 비서 우편함) · **기록**(기능 사용 · 활동 기록 · 시스템). 첫 화면은 대화, `#/board`는 메뉴에 없다. 모든 화면이 `GET /api/state`와 `/api/stream`을 쓴다. 메뉴의 확인함 숫자는 사용자 몫만 센다(`summary.inbox_pending`).
+사이드바 메뉴: **운영**(대화 · 할 일 · 일정 · 메일 · 작업 · 확인함). 나머지는 사이드바 아래쪽 톱니 단추(설정)의 메뉴에서 골라 **모달**로 연다(`#/settings/<항목>`, 본문에는 열기 전 화면이 남는다): **AI**(AI 계정 · 프로필 · 스킬 · 외부 도구 · 학습) · **연결**(프로젝트 · 연결 계정 · Discord · 비서 우편함 · 예약 실행) · **기록 · 시스템**(기능 사용 · 활동 기록 · 시스템). 옛 주소(`#/profiles` 등)는 새 주소로 옮겨진다. 첫 화면은 대화, `#/board`는 메뉴에 없다. 모든 화면이 `GET /api/state`와 `/api/stream`을 쓴다. 메뉴의 확인함 숫자는 사용자 몫만 센다(`summary.inbox_pending`).
 
 **모든 화면 위쪽의 YOLO 표시**: 큐 yolo가 켜져 있으면(`/api/state`의 `yolo`, 꺼질 시각이 지났으면 다음 읽기에서 사라짐) 모든 화면 위쪽에 빨간 배너 "YOLO — 에이전트가 승인 없이 처리 중"과 남은 시간 · "끄기" 단추가 보인다. 끄기는 묻지 않고 `POST /api/yolo {on:false}`. 켜기는 시스템 화면에서만(`web/src/App.tsx` `YoloBanner`, `web/src/yolo.ts`).
 
@@ -990,13 +990,13 @@ native 작업자는 리뷰 단계에서 새 교훈을 만들지 않고(`noteRecu
 | `#/mail` | `pages/Mail.tsx` | `/api/mail`(목록 · 묶음 · 열기 · todo · 첨부 · sync · older), `/api/mail-folders`, `/api/mail/drafts`(전부), `/api/connections`, `/api/inbox` |
 | `#/tasks`, `#/tasks/<id>` | `pages/Tasks.tsx` | `/api/tasks`(목록 · 만들기 · 상세 · PATCH · ready · done · cancel · retry · comments · diff), `/api/runs/:id/log`, `/api/evidence/:id/output`, `/api/projects`, `/api/profiles` |
 | `#/inbox` | `pages/Inbox.tsx` | `/api/inbox`(`?yolo=1` 포함), `/api/inbox/:id/resolve` · `dismiss`, `/api/profiles` |
-| `#/projects` | `pages/Projects.tsx` | `/api/projects`, `/api/profiles` |
-| `#/profiles` | `pages/Profiles.tsx` | `/api/profiles`, `/api/accounts` |
-| `#/connections` | `pages/Connections.tsx` | `/api/connections`(전부 · secret · test · test-mail · oauth), `/api/connection-presets`, `/api/oauth-clients`, `/api/oauth-logins` |
-| `#/accounts` | `pages/Accounts.tsx` | `/api/accounts`, `/api/accounts/usage`, `/api/accounts/run-usage`, clear, refresh-limits |
-| `#/skills` · `#/mcp` · `#/usage` · `#/discord` | `pages/Harness.tsx`(`SkillsPage` · `McpPage` · `UsagePage` · `DiscordPage`) | `/api/skills/*` · `/api/mcp/*` · `/api/usage` · `/api/journal` · `/api/discord` |
-| `#/lessons` · `#/schedules` · `#/events` · `#/system` | `pages/Others.tsx`(`LessonsPage` · `SchedulesPage` · `EventsPage` · `SystemPage`) | `/api/lessons/*` · `/api/schedules/*` · `/api/events` · `/api/media` · `/api/settings` · `/api/yolo` |
-| `#/mailbox` | `pages/Mailbox.tsx` | `/api/mailbox/*`, `/api/sessions`, `/api/settings` |
+| `#/settings/projects` | `pages/Projects.tsx` | `/api/projects`, `/api/profiles` |
+| `#/settings/profiles` | `pages/Profiles.tsx` | `/api/profiles`, `/api/accounts` |
+| `#/settings/connections` | `pages/Connections.tsx` | `/api/connections`(전부 · secret · test · test-mail · oauth), `/api/connection-presets`, `/api/oauth-clients`, `/api/oauth-logins` |
+| `#/settings/accounts` | `pages/Accounts.tsx` | `/api/accounts`, `/api/accounts/usage`, `/api/accounts/run-usage`, clear, refresh-limits |
+| `#/settings/skills` · `#/settings/mcp` · `#/settings/usage` · `#/settings/discord` | `pages/Harness.tsx`(`SkillsPage` · `McpPage` · `UsagePage` · `DiscordPage`) | `/api/skills/*` · `/api/mcp/*` · `/api/usage` · `/api/journal` · `/api/discord` |
+| `#/settings/lessons` · `#/settings/schedules` · `#/settings/events` · `#/settings/system` | `pages/Others.tsx`(`LessonsPage` · `SchedulesPage` · `EventsPage` · `SystemPage`) | `/api/lessons/*` · `/api/schedules/*` · `/api/events` · `/api/media` · `/api/settings` · `/api/yolo` |
+| `#/settings/mailbox` | `pages/Mailbox.tsx` | `/api/mailbox/*`, `/api/sessions`, `/api/settings` |
 
 `11dd424` 뒤 바뀐 화면(커밋 범위 `11dd424..913153e`):
 
@@ -1256,7 +1256,7 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 3. 테스트: `test/server.test.ts`의 서버 띄우기 모양.
 4. `web/src/api.ts`의 `api()` · `useData()`로 부른다. 실시간이 필요하면 서버 쪽이 `emit()`만 하면 `/api/stream`이 화면을 다시 읽게 한다.
 5. `web/src/pages/<화면>.tsx` — `ui.tsx`의 `Page`와 Astryx 부품으로(기존 화면 짜임 · 부품을 따르고 날것의 `<div>` · 직접 쓴 색 · px 값을 새로 들이지 않는다 — `_common.md`, `web/AGENTS.md`).
-6. `web/src/App.tsx` — 메뉴 항목(`SideNavItem`)과 `page === '…'` 분기.
+6. `web/src/App.tsx` — 메뉴 항목(`SideNavItem`)과 `page === '…'` 분기. 설정 항목이면 `web/src/settingsNav.ts`의 `SETTINGS_GROUPS`와 `App.tsx`의 `SETTINGS_ICONS` · 모달 안 `item === '…'` 분기.
 
 ### 새 에이전트 도구
 

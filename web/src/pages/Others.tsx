@@ -429,7 +429,7 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
         </MetadataList>
       </Block>
       <Text type="supporting" color="secondary">
-        계정별 작업 실행 사용량과 한도 창 사용률은 AI 계정 화면으로 옮겼습니다. <Link href="#/accounts">AI 계정 화면에서 보기</Link>
+        계정별 작업 실행 사용량과 한도 창 사용률은 AI 계정 화면으로 옮겼습니다. <Link href="#/settings/accounts">AI 계정 화면에서 보기</Link>
       </Text>
       <Block title="엔진 설정" hint="바꾸면 바로 적용되고, 이전 값과 함께 활동 기록에 남습니다.">
         <VStack gap={3}>

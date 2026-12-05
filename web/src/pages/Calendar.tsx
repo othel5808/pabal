@@ -29,7 +29,7 @@ import {TextInput} from '@astryxdesign/core/TextInput';
 import {TimeInput, type ISOTimeString} from '@astryxdesign/core/TimeInput';
 import {Token} from '@astryxdesign/core/Token';
 import {ArrowPathIcon, ChevronLeftIcon, ChevronRightIcon} from '@heroicons/react/24/outline';
-import {api, go, useData, useRoute, type Row} from '../api';
+import {api, go, useData, type Row} from '../api';
 import {Block, FormDialog, Page, Pick, Time} from '../ui';
 
 type View = 'day' | 'week' | 'month';
@@ -426,7 +426,7 @@ function SyncPanel({conns, calendars, colorOf, onError}: {conns: Row[]; calendar
   return (
     <Block title="계정 · 캘린더" hint="끈 캘린더는 목록에서 빠지고 동기화도 건너뜁니다.">
       {conns.length === 0 ? (
-        <EmptyState isCompact title="캘린더를 쓰는 연결 계정이 없습니다" actions={<Button label="연결 계정 추가" variant="secondary" onClick={() => go('connections')} />} />
+        <EmptyState isCompact title="캘린더를 쓰는 연결 계정이 없습니다" actions={<Button label="연결 계정 추가" variant="secondary" onClick={() => go('settings/connections')} />} />
       ) : (
         <VStack gap={3}>
           {conns.map(n => {
@@ -449,7 +449,7 @@ function SyncPanel({conns, calendars, colorOf, onError}: {conns: Row[]; calendar
                       {`오류: ${n.last_sync_error}`}
                     </Text>
                   )}
-                  {n.status === 'login_required' && <Button size="sm" variant="secondary" label="연결 계정에서 비밀값 넣기" onClick={() => go('connections')} />}
+                  {n.status === 'login_required' && <Button size="sm" variant="secondary" label="연결 계정에서 비밀값 넣기" onClick={() => go('settings/connections')} />}
                   {cals.length === 0 ? (
                     <Text type="supporting" color="secondary">아직 가져온 캘린더가 없습니다. “지금 동기화”를 누르세요.</Text>
                   ) : (
@@ -531,8 +531,8 @@ function OpenTodos({todos, onError}: {todos: Row[]; onError: (m: string | null) 
   );
 }
 
-export function CalendarPage() {
-  const route = useRoute();
+/** route는 이 화면의 주소다(설정 모달이 떠 있는 동안에는 모달을 열기 전의 주소 — App이 넘긴다). */
+export function CalendarPage({route}: {route: string[]}) {
   const view: View = route[1] === 'day' || route[1] === 'month' ? route[1] : 'week';
   const today = new Date();
   const anchor = route[2] && /^\d{4}-\d{2}-\d{2}$/.test(route[2]) ? parseYmd(route[2]) : today;
@@ -601,7 +601,7 @@ export function CalendarPage() {
       }>
       {needLogin.length > 0 && (
         <Banner status="error" title={`로그인이 필요한 계정: ${needLogin.map(c => c.name).join(', ')}`} description="앱 비밀번호가 없거나 서버가 받지 않았습니다. 그동안 이 계정은 동기화하지 않고, 이미 가져온 일정만 보입니다."
-          endContent={<Button size="sm" variant="secondary" label="연결 계정 화면으로" onClick={() => go('connections')} />}
+          endContent={<Button size="sm" variant="secondary" label="연결 계정 화면으로" onClick={() => go('settings/connections')} />}
         />
       )}
       {syncNote && (

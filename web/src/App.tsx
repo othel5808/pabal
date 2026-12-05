@@ -1,22 +1,26 @@
-import {useEffect, useState} from 'react';
-import {AppShell} from '@astryxdesign/core/AppShell';
+import {useEffect, useRef, useState, type ReactNode} from 'react';
+import {AppShell, useAppShellMobile} from '@astryxdesign/core/AppShell';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
 import {Center} from '@astryxdesign/core/Center';
+import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
+import {DropdownMenu, type DropdownMenuOption} from '@astryxdesign/core/DropdownMenu';
 import {Heading} from '@astryxdesign/core/Heading';
 import {Icon} from '@astryxdesign/core/Icon';
+import {IconButton} from '@astryxdesign/core/IconButton';
+import {Layout, LayoutContent} from '@astryxdesign/core/Layout';
 import {NavIcon} from '@astryxdesign/core/NavIcon';
-import {SideNav, SideNavHeading, SideNavItem, SideNavSection} from '@astryxdesign/core/SideNav';
+import {SideNav, SideNavCollapseButton, SideNavHeading, SideNavItem, SideNavSection} from '@astryxdesign/core/SideNav';
 import {HStack, VStack} from '@astryxdesign/core/Stack';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {
-  ChatBubbleLeftRightIcon, EnvelopeIcon, QueueListIcon, InboxIcon, FolderIcon, UserGroupIcon, KeyIcon, AcademicCapIcon, ClockIcon, BoltIcon, Cog6ToothIcon, EyeIcon, PuzzlePieceIcon, ChartBarIcon, ChatBubbleOvalLeftEllipsisIcon, WrenchScrewdriverIcon, CheckCircleIcon, CalendarDaysIcon, LinkIcon, InboxStackIcon,
+  ChatBubbleLeftRightIcon, EnvelopeIcon, QueueListIcon, InboxIcon, FolderIcon, UserGroupIcon, KeyIcon, AcademicCapIcon, ClockIcon, BoltIcon, Cog6ToothIcon, EyeIcon, PuzzlePieceIcon, ChartBarIcon, ChatBubbleOvalLeftEllipsisIcon, WrenchScrewdriverIcon, CheckCircleIcon, CalendarDaysIcon, LinkIcon, InboxStackIcon, CheckIcon, ChevronUpDownIcon,
 } from '@heroicons/react/24/outline';
-import {api, authStore, connectLive, reconnectLive, useAuthRequired, useData, useLive, useRoute, type Row} from './api';
+import {api, authStore, connectLive, go, reconnectLive, replaceRoute, useAuthRequired, useData, useLive, useRoute, type Row} from './api';
 import {ChatPage} from './pages/Chat';
 import {TasksPage} from './pages/Tasks';
 import {TodosPage} from './pages/Todos';
@@ -31,7 +35,85 @@ import {DiscordPage, McpPage, SkillsPage, UsagePage} from './pages/Harness';
 import {BoardPage} from './pages/Board';
 import {MailboxPage} from './pages/Mailbox';
 import {MailPage} from './pages/Mail';
+import {SETTINGS_GROUPS, closeTarget, resolveSettings, settingsLabel, settingsPath, type SettingsMark} from './settingsNav';
+import {useNarrow} from './ui';
 import {yoloActive, yoloRemainingText} from './yolo';
+
+const SETTINGS_ICONS: Record<string, typeof QueueListIcon> = {
+  accounts: KeyIcon, profiles: UserGroupIcon, skills: PuzzlePieceIcon, mcp: WrenchScrewdriverIcon, lessons: AcademicCapIcon,
+  projects: FolderIcon, connections: LinkIcon, discord: ChatBubbleOvalLeftEllipsisIcon, mailbox: EnvelopeIcon, schedules: ClockIcon,
+  usage: ChartBarIcon, events: BoltIcon, system: Cog6ToothIcon,
+};
+
+/** 설정 항목 메뉴(톱니 단추 · 모달 머리가 같이 쓴다). 열려 있는 항목에는 표시가, AI 계정에는 막힌 계정 수가 붙는다. */
+function settingsMenu(current: string | null, blocked: number, pick: (id: string) => void): DropdownMenuOption[] {
+  return SETTINGS_GROUPS.map(g => ({
+    type: 'section' as const,
+    title: g.title,
+    items: g.items.map(i => ({
+      label: i.label,
+      icon: SETTINGS_ICONS[i.id],
+      onClick: () => pick(i.id),
+      endContent:
+        i.id === 'accounts' && blocked ? <Badge label={`막힘 ${blocked}`} variant="error" /> : i.id === current ? <Icon icon={CheckIcon} size="sm" /> : undefined,
+    })),
+  }));
+}
+
+// 설정 모달 뒤에 깔 화면(모달을 열기 전에 보던 주소)과 사이드바 접힘을 이 브라우저에 기억한다.
+const BEHIND_KEY = 'iris.settings.behind';
+const COLLAPSED_KEY = 'iris.sidenav.collapsed';
+const MARK = 'irisSettings';
+
+function stored(store: 'session' | 'local', key: string): string | null {
+  try {
+    return (store === 'session' ? sessionStorage : localStorage).getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function store(kind: 'session' | 'local', key: string, value: string): void {
+  try {
+    (kind === 'session' ? sessionStorage : localStorage).setItem(key, value);
+  } catch {
+    /* 저장하지 못해도 화면은 그대로 쓴다 */
+  }
+}
+
+function settingsMark(): SettingsMark | null {
+  return (window.history.state as Record<string, SettingsMark> | null)?.[MARK] ?? null;
+}
+
+/** 설정 항목 하나를 모달로 띄운다. 페이지 컴포넌트를 그대로 넣는다. 좁은 화면에서는 화면 전체를 덮는다. */
+function SettingsModal({item, blocked, onPick, onClose, children}: {item: string; blocked: number; onPick: (id: string) => void; onClose: () => void; children: ReactNode}) {
+  const isNarrow = useNarrow();
+  return (
+    <Dialog isOpen onOpenChange={open => !open && onClose()} purpose="form" variant={isNarrow ? 'fullscreen' : 'standard'} width={1200} maxHeight="92dvh">
+      <VStack height={isNarrow ? '100%' : '84dvh'}>
+        <Layout
+          height="fill"
+          header={
+            <DialogHeader
+              title={settingsLabel(item)}
+              subtitle="설정"
+              onOpenChange={onClose}
+              endContent={
+                <DropdownMenu
+                  items={settingsMenu(item, blocked, onPick)}
+                  alignment="end"
+                  menuMaxHeight={480}
+                  renderTrigger={props => <IconButton {...props} label="다른 설정 항목" tooltip="다른 설정 항목으로" variant="ghost" icon={<Icon icon={ChevronUpDownIcon} size="sm" />} />}
+                />
+              }
+            />
+          }
+          content={<LayoutContent padding={0}>{children}</LayoutContent>}
+        />
+      </VStack>
+    </Dialog>
+  );
+}
 
 function Login() {
   const [token, setToken] = useState('');
@@ -87,19 +169,98 @@ function YoloBanner({until, onOff}: {until: string | null; onOff: () => void}) {
   );
 }
 
+/** 사이드바 아래쪽의 엔진 상태 · 버전. 사이드바를 접으면 상태 점만 남는다(글은 점의 이름표로 읽힌다). */
+function NavFooter({collapsed, engineOn, running, text, version}: {collapsed: boolean; engineOn: boolean; running: boolean; text: string; version: string}) {
+  const isNarrow = useNarrow();
+  const dot = <StatusDot variant={engineOn ? 'success' : 'warning'} label={collapsed && !isNarrow ? `${text} · ${version}` : engineOn ? '엔진 실행 중' : '엔진 꺼짐'} isPulsing={engineOn && running} />;
+  if (collapsed && !isNarrow) return <Center padding={3}>{dot}</Center>;
+  return (
+    <VStack gap={1} padding={3}>
+      <HStack gap={2} vAlign="center">
+        {dot}
+        <Text type="supporting">{text}</Text>
+      </HStack>
+      <Text type="supporting" color="secondary">
+        {version}
+      </Text>
+    </VStack>
+  );
+}
+
+type Collapsible = {isCollapsed: boolean; onCollapsedChange: (isCollapsed: boolean) => void; hasButton: boolean};
+
+/** 사이드바 맨 아래 단추 줄: 접기 · 펼치기와 설정(톱니). 톱니를 누르면 설정 항목 메뉴가 뜨고, 막힌 AI 계정 수가 옆에 붙는다. */
+function NavFooterIcons({collapsible, item, blocked, onPick}: {collapsible: Collapsible; item: string | null; blocked: number; onPick: (id: string) => void}) {
+  const {isMobile, closeMobileNav} = useAppShellMobile();
+  const collapsed = collapsible.isCollapsed && !isMobile;
+  const Row = collapsed ? VStack : HStack;
+  // 좁은 화면에서는 덮어 연 메뉴를 닫고 모달을 띄운다(모달을 닫았을 때 메뉴가 남아 있지 않게).
+  const pick = (id: string) => {
+    closeMobileNav();
+    onPick(id);
+  };
+  const toggle = <SideNavCollapseButton collapsible={collapsible} label={collapsed ? '메뉴 펼치기' : '메뉴 접기'} />;
+  // 접힌 상태에서는 펼치기 단추를 맨 아래에 둔다(톱니의 풍선말이 그 위에 떠도 가리지 않게).
+  return (
+    <Row gap={1} {...(collapsed ? {hAlign: 'center' as const} : {vAlign: 'center' as const})}>
+      {!collapsed && toggle}
+      <DropdownMenu
+        items={settingsMenu(item, blocked, pick)}
+        placement={collapsed ? 'end' : 'above'}
+        alignment={collapsed ? 'end' : 'start'}
+        menuMaxHeight={560}
+        renderTrigger={props => <IconButton {...props} label="설정" tooltip={blocked ? `설정 · AI 계정 막힘 ${blocked}` : '설정'} variant={item ? 'secondary' : 'ghost'} aria-pressed={Boolean(item)} icon={<Icon icon={Cog6ToothIcon} size="sm" />} />}
+      />
+      {blocked > 0 && <Badge label={collapsed ? String(blocked) : `막힘 ${blocked}`} variant="error" />}
+      {collapsed && toggle}
+    </Row>
+  );
+}
+
 export function App() {
   const route = useRoute();
-  const page = route[0] ?? 'chat';
+  const routeKey = route.join('/');
+  // #/settings/<항목>은 그 항목의 모달이 열린 상태다. 본문에는 모달을 열기 전에 보던 화면이 그대로 남는다.
+  const {item, redirect} = resolveSettings(route);
+  const behind = useRef<string[]>((stored('session', BEHIND_KEY) ?? '').split('/').filter(Boolean));
+  if (!item) behind.current = route;
+  const pageRoute = item ? behind.current : route;
+  const page = pageRoute[0] ?? 'chat';
+  const cameFromPage = useRef(false);
+  const [collapsed, setCollapsed] = useState(() => stored('local', COLLAPSED_KEY) === '1');
   const authRequired = useAuthRequired();
   const live = useLive();
   const state = useData<Row>(authRequired ? null : '/api/state');
   useEffect(connectLive, []);
+  useEffect(() => {
+    // 옛 주소(항목 이름만 있는 주소)는 새 주소로 고쳐 쓴다(기록을 늘리지 않는다).
+    if (redirect) replaceRoute(redirect);
+    // 새로 생긴 설정 칸에는 앱 안의 화면에서 넘어왔는지를 적어 둔다 — 닫을 때 뒤로 갈지, 주소를 바꿀지를 이것으로 정한다.
+    if (item && !settingsMark()) window.history.replaceState({[MARK]: {fromPage: cameFromPage.current} satisfies SettingsMark}, '');
+    if (!item) store('session', BEHIND_KEY, routeKey);
+    cameFromPage.current = !item;
+  }, [routeKey, item, redirect]);
 
   if (authRequired) return <Login />;
 
   const s = state.data;
   const summary = s?.summary;
   const engineOn = Boolean(s?.engine?.running);
+  const blocked = summary?.accounts_blocked ?? 0;
+  const openSettings = (id: string) => (item ? replaceRoute(settingsPath(id), true) : go(settingsPath(id)));
+  const closeSettings = () => {
+    const t = closeTarget(settingsMark(), behind.current.join('/'));
+    if ('back' in t) window.history.back();
+    else replaceRoute(t.replace);
+  };
+  const collapsible = {
+    isCollapsed: collapsed,
+    onCollapsedChange: (c: boolean) => {
+      setCollapsed(c);
+      store('local', COLLAPSED_KEY, c ? '1' : '0');
+    },
+    hasButton: false,
+  };
   const count = (n: number | undefined) => (n ? <Badge label={String(n)} variant="purple" /> : undefined);
   const nav = (id: string, label: string, icon: typeof QueueListIcon, endContent?: React.ReactNode) => (
     <SideNavItem key={id} label={label} icon={icon} href={`#/${id}`} isSelected={page === id || (id === 'chat' && page === 'board')} endContent={endContent} />
@@ -127,20 +288,10 @@ export function App() {
       }
       sideNav={
         <SideNav
-          collapsible
+          collapsible={collapsible}
           header={<SideNavHeading heading="Iris" subheading="에이전트 하네스" headingHref="#/chat" icon={<NavIcon icon={<Icon icon={EyeIcon} size="sm" />} />} />}
-          footer={
-            <VStack gap={1} padding={3}>
-              <HStack gap={2} vAlign="center">
-                <StatusDot variant={engineOn ? 'success' : 'warning'} label={engineOn ? '엔진 실행 중' : '엔진 꺼짐'} isPulsing={engineOn && (summary?.tasks.running ?? 0) > 0} />
-                <Text type="supporting">{engineOn ? `엔진 실행 중 · 작업 ${s?.engine.active.length ?? 0}개` : '엔진 꺼짐'}</Text>
-              </HStack>
-              <Text type="supporting" color="secondary">
-                {s ? `버전 ${s.version}` : '…'}
-                {live === 'offline' ? ' · 실시간 연결 끊김' : ''}
-              </Text>
-            </VStack>
-          }>
+          footerIcons={<NavFooterIcons collapsible={collapsible} item={item} blocked={blocked} onPick={openSettings} />}
+          footer={<NavFooter collapsed={collapsed} engineOn={engineOn} running={(summary?.tasks.running ?? 0) > 0} text={engineOn ? `엔진 실행 중 · 작업 ${s?.engine.active.length ?? 0}개` : '엔진 꺼짐'} version={`${s ? `버전 ${s.version}` : '…'}${live === 'offline' ? ' · 실시간 연결 끊김' : ''}`} />}>
           <SideNavSection title="운영" isHeaderHidden>
             {nav('chat', '대화', ChatBubbleLeftRightIcon)}
             {nav('todos', '할 일', CheckCircleIcon, summary?.todos_open ? <Badge label={summary.todos_overdue ? `${summary.todos_open} · 지남 ${summary.todos_overdue}` : String(summary.todos_open)} variant={summary.todos_overdue ? 'error' : 'neutral'} /> : undefined)}
@@ -149,45 +300,32 @@ export function App() {
             {nav('tasks', '작업', QueueListIcon, summary?.tasks.running ? <Badge label={`실행 ${summary.tasks.running}`} variant="info" /> : undefined)}
             {nav('inbox', '확인함', InboxIcon, count(summary?.inbox_pending))}
           </SideNavSection>
-          <SideNavSection title="구성">
-            {nav('projects', '프로젝트', FolderIcon)}
-            {nav('profiles', '프로필', UserGroupIcon)}
-            {nav('connections', '연결 계정', LinkIcon)}
-            {nav('accounts', 'AI 계정', KeyIcon, summary?.accounts_blocked ? <Badge label={`막힘 ${summary.accounts_blocked}`} variant="error" /> : undefined)}
-            {nav('skills', '스킬', PuzzlePieceIcon)}
-            {nav('mcp', '외부 도구', WrenchScrewdriverIcon)}
-            {nav('lessons', '학습', AcademicCapIcon)}
-            {nav('schedules', '예약 실행', ClockIcon)}
-            {nav('discord', 'Discord', ChatBubbleOvalLeftEllipsisIcon)}
-            {nav('mailbox', '비서 우편함', EnvelopeIcon)}
-          </SideNavSection>
-          <SideNavSection title="기록">
-            {nav('usage', '기능 사용', ChartBarIcon)}
-            {nav('events', '활동 기록', BoltIcon)}
-            {nav('system', '시스템', Cog6ToothIcon)}
-          </SideNavSection>
         </SideNav>
       }>
-      {page === 'chat' && <ChatPage sessionId={route[1] ?? null} />}
-      {page === 'board' && <BoardPage spec={route[1] ?? null} />}
-      {page === 'mcp' && <McpPage />}
+      {page === 'chat' && <ChatPage sessionId={pageRoute[1] ?? null} />}
+      {page === 'board' && <BoardPage spec={pageRoute[1] ?? null} />}
       {page === 'todos' && <TodosPage />}
-      {page === 'tasks' && <TasksPage taskId={route[1] ?? null} summary={summary} />}
+      {page === 'tasks' && <TasksPage taskId={pageRoute[1] ?? null} summary={summary} />}
       {page === 'inbox' && <InboxPage />}
-      {page === 'projects' && <ProjectsPage />}
-      {page === 'profiles' && <ProfilesPage />}
-      {page === 'accounts' && <AccountsPage />}
-      {page === 'calendar' && <CalendarPage />}
-      {page === 'connections' && <ConnectionsPage />}
-      {page === 'lessons' && <LessonsPage />}
-      {page === 'skills' && <SkillsPage />}
-      {page === 'usage' && <UsagePage />}
-      {page === 'discord' && <DiscordPage />}
-      {page === 'mailbox' && <MailboxPage />}
-      {page === 'mail' && <MailPage key={route[1] ?? ''} mailId={route[1] ?? null} />}
-      {page === 'schedules' && <SchedulesPage />}
-      {page === 'events' && <EventsPage />}
-      {page === 'system' && <SystemPage state={s} reload={state.reload} />}
+      {page === 'calendar' && <CalendarPage route={pageRoute} />}
+      {page === 'mail' && <MailPage key={pageRoute[1] ?? ''} mailId={pageRoute[1] ?? null} />}
+      {item && (
+        <SettingsModal item={item} blocked={blocked} onPick={openSettings} onClose={closeSettings}>
+          {item === 'accounts' && <AccountsPage />}
+          {item === 'profiles' && <ProfilesPage />}
+          {item === 'skills' && <SkillsPage />}
+          {item === 'mcp' && <McpPage />}
+          {item === 'lessons' && <LessonsPage />}
+          {item === 'projects' && <ProjectsPage />}
+          {item === 'connections' && <ConnectionsPage />}
+          {item === 'discord' && <DiscordPage />}
+          {item === 'mailbox' && <MailboxPage />}
+          {item === 'schedules' && <SchedulesPage />}
+          {item === 'usage' && <UsagePage />}
+          {item === 'events' && <EventsPage />}
+          {item === 'system' && <SystemPage state={s} reload={state.reload} />}
+        </SettingsModal>
+      )}
     </AppShell>
   );
 }

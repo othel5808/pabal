@@ -232,9 +232,9 @@ export function go(path: string): void {
   window.location.hash = `#/${path}`;
 }
 
-/** 지금 칸의 주소만 고친다(자동 정리처럼 사용자가 한 일이 아닌 고침). 기록을 늘리지 않는다. */
-export function replaceRoute(path: string): void {
-  window.history.replaceState(null, '', `#/${path}`);
+/** 지금 칸의 주소만 고친다(자동 정리처럼 사용자가 한 일이 아닌 고침). 기록을 늘리지 않는다. keepState면 칸에 적어 둔 표시(history.state)를 남긴다. */
+export function replaceRoute(path: string, keepState = false): void {
+  window.history.replaceState(keepState ? window.history.state : null, '', `#/${path}`);
   routeStore.set(readRoute().join('/'));
 }
 

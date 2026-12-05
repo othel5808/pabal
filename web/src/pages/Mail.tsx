@@ -503,7 +503,7 @@ function AccountsPanel({conns, folders, onError, onDone}: {conns: Row[]; folders
   return (
     <Block title="메일 계정" hint="받은편지함만 동기화합니다. 처음에는 최근 메일만 가져옵니다.">
       {conns.length === 0 ? (
-        <EmptyState isCompact title="메일을 쓰는 연결 계정이 없습니다" description="연결 계정에서 메일(IMAP)을 켜고 앱 비밀번호를 넣으세요." actions={<Button label="연결 계정 화면" variant="secondary" onClick={() => go('connections')} />} />
+        <EmptyState isCompact title="메일을 쓰는 연결 계정이 없습니다" description="연결 계정에서 메일(IMAP)을 켜고 앱 비밀번호를 넣으세요." actions={<Button label="연결 계정 화면" variant="secondary" onClick={() => go('settings/connections')} />} />
       ) : (
         <VStack gap={3}>
           {conns.map(c => {
@@ -531,7 +531,7 @@ function AccountsPanel({conns, folders, onError, onDone}: {conns: Row[]; folders
                     </Text>
                   )}
                   <HStack gap={1} wrap="wrap">
-                    {c.status === 'login_required' && <Button size="sm" variant="secondary" label="비밀값 넣기" onClick={() => go('connections')} />}
+                    {c.status === 'login_required' && <Button size="sm" variant="secondary" label="비밀값 넣기" onClick={() => go('settings/connections')} />}
                     {hasOlder && <Button size="sm" variant="ghost" label="더 오래된 메일 가져오기" isLoading={busy === c.id} onClick={() => older(c)} />}
                   </HStack>
                 </VStack>
@@ -620,7 +620,7 @@ export function MailPage({mailId = null}: {mailId?: string | null} = {}) {
       )}
       {needLogin.length > 0 && (
         <Banner status="error" title={`로그인이 필요한 계정: ${needLogin.map(c => c.name).join(', ')}`} description="앱 비밀번호가 없거나 메일 서버가 받지 않았습니다. 그동안 이 계정은 동기화하지 않고, 이미 가져온 메일만 보입니다."
-          endContent={<Button size="sm" variant="secondary" label="연결 계정 화면으로" onClick={() => go('connections')} />}
+          endContent={<Button size="sm" variant="secondary" label="연결 계정 화면으로" onClick={() => go('settings/connections')} />}
         />
       )}
       {syncNote && (

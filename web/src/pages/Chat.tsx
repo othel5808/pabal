@@ -828,8 +828,8 @@ export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, 
           view={v.project}
           options={projectOptions(projects as ProjectRef[])}
           value={s.project?.id ?? NO_PROJECT}
-          onPick={p => (p === ADD_PROJECT ? go('projects') : void patch({project: p === NO_PROJECT ? null : p}))}
-          onContinue={p => (p === ADD_PROJECT ? go('projects') : void cont({project: p === NO_PROJECT ? null : p}))}
+          onPick={p => (p === ADD_PROJECT ? go('settings/projects') : void patch({project: p === NO_PROJECT ? null : p}))}
+          onContinue={p => (p === ADD_PROJECT ? go('settings/projects') : void cont({project: p === NO_PROJECT ? null : p}))}
           onNew={onNew}
         />
         <SettingField label="폴더">
@@ -1309,7 +1309,7 @@ export function DraftConversation({project, pane}: {project: string | null; pane
   const settled = settleDraft(draft, ctx);
   if (settled !== draft) setDraftState(settled);
   const v = draftView(draft, ctx);
-  if (noProfile || v.noProfile) return bare(<EmptyState title={NO_PROFILE_TEXT} description="AI 계정을 추가한 뒤 프로필 화면에서 native · claude · codex · agy 실행기 프로필을 만들면 바로 대화할 수 있습니다." actions={<Button label="프로필 화면" variant="primary" onClick={() => go('profiles')} />} isCompact={Boolean(pane)} />);
+  if (noProfile || v.noProfile) return bare(<EmptyState title={NO_PROFILE_TEXT} description="AI 계정을 추가한 뒤 프로필 화면에서 native · claude · codex · agy 실행기 프로필을 만들면 바로 대화할 수 있습니다." actions={<Button label="프로필 화면" variant="primary" onClick={() => go('settings/profiles')} />} isCompact={Boolean(pane)} />);
   const setDraft = (next: Draft, message: string) => {
     setDraftState(next);
     setError(null);
@@ -1430,7 +1430,7 @@ export function DraftConversation({project, pane}: {project: string | null; pane
             {over === 'files' && <Banner status="info" title="여기에 놓으면 첫 메시지에 붙입니다" description="이미지 · 오디오 · 영상 · 문서를 받습니다." />}
             <SettingRow>
               <SettingField label="프로젝트">
-                <Pick label="프로젝트" isLabelHidden variant="ghost" size="sm" options={projectOptions(ctx.projects)} value={v.projectValue} onChange={p => (p === ADD_PROJECT ? go('projects') : p && setDraft(changeDraft(draft, {project: p === NO_PROJECT ? null : p}, ctx), ''))} />
+                <Pick label="프로젝트" isLabelHidden variant="ghost" size="sm" options={projectOptions(ctx.projects)} value={v.projectValue} onChange={p => (p === ADD_PROJECT ? go('settings/projects') : p && setDraft(changeDraft(draft, {project: p === NO_PROJECT ? null : p}, ctx), ''))} />
               </SettingField>
               <SettingField label="폴더">
                 {folderValue(v.folder)}
@@ -1740,7 +1740,7 @@ function AccountLine({account}: {account: SessionAccount | null}) {
       {v.badge && <Badge variant={v.badge.variant} label={v.badge.label} />}
       {v.toneBadge && <Badge variant={v.toneBadge.variant} label={v.toneBadge.label} />}
       <StackItem size="fill">
-        <Link href="#/accounts" type="supporting" color="secondary" maxLines={1}>
+        <Link href="#/settings/accounts" type="supporting" color="secondary" maxLines={1}>
           {v.text}
         </Link>
       </StackItem>

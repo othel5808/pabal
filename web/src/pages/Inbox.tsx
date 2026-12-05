@@ -427,8 +427,8 @@ export function Resolved({item}: {item: Row}) {
       {item.task_now && <TaskNow task={item.task_now} />}
       {(refs.project_id || refs.lesson_id) && (
         <HStack gap={3} wrap="wrap">
-          {refs.project_id && <Link href="#/projects">{item.kind === 'lesson_guard' ? '프로젝트 설정(검증 명령)' : '프로젝트 설정'}</Link>}
-          {refs.lesson_id && <Link href="#/lessons">학습(교훈)</Link>}
+          {refs.project_id && <Link href="#/settings/projects">{item.kind === 'lesson_guard' ? '프로젝트 설정(검증 명령)' : '프로젝트 설정'}</Link>}
+          {refs.lesson_id && <Link href="#/settings/lessons">학습(교훈)</Link>}
         </HStack>
       )}
     </VStack>
