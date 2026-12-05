@@ -4,6 +4,7 @@
 // 화면(pages/Chat.tsx)은 그리기만 한다. 화면 없이 시험한다(test/chat-draft.test.ts).
 import {COMMAND_HELP, parseCommand} from '../../src/core/chat-commands.ts';
 import {MODE_SHORT} from './settingLine.ts';
+import {CHAT_YOLO_TITLE, onOffText, yoloOffText} from './chatYolo.ts';
 import {NO_PROJECT, PROFILE_MODEL, PROFILE_MODEL_OPTION, chatProfiles, modeLabel, modelFieldLabel, modelInfoText, modelOptions, modelResultText, profileLabel, projectLabel, type Option, type ProfileRef, type ProjectRef} from './chatSettings.ts';
 
 /** 초안이 들고 있는 값. null은 "고르지 않음" — 서버 기본값을 쓴다. */
@@ -20,6 +21,8 @@ export interface Draft {
    * 그 프로젝트의 기본 프로필이 modelFor와 같으면 빼고, 다르면 모델을 버린다(checkModel). 비기 전에는 첫 메시지를 보내지 않는다.
    */
   modelCheck?: (string | null)[];
+  /** 대화 yolo(/yolo · 설정 줄). 켜 두면 첫 메시지로 만드는 대화가 yolo로 만들어진다(createBody의 yolo). 없으면 꺼짐. */
+  yolo?: boolean;
 }
 
 /** GET /api/sessions/defaults?project= 의 응답(초안의 지금 프로젝트로 읽은 것). */
@@ -150,8 +153,8 @@ export function draftView(d: Draft, ctx: DraftContext): DraftView {
 }
 
 /** 첫 메시지 때 보낼 POST /api/sessions 본문. 고르지 않은 칸은 넣지 않는다. */
-export function createBody(d: Draft): {project?: string; profile?: string; permission_mode?: string; model?: string} {
-  return {...(d.project ? {project: d.project} : {}), ...(d.profile ? {profile: d.profile} : {}), ...(d.mode ? {permission_mode: d.mode} : {}), ...(d.model ? {model: d.model} : {})};
+export function createBody(d: Draft): {project?: string; profile?: string; permission_mode?: string; model?: string; yolo?: true} {
+  return {...(d.project ? {project: d.project} : {}), ...(d.profile ? {profile: d.profile} : {}), ...(d.mode ? {permission_mode: d.mode} : {}), ...(d.model ? {model: d.model} : {}), ...(d.yolo ? {yolo: true as const} : {})};
 }
 
 export type CreateBody = ReturnType<typeof createBody>;
@@ -171,7 +174,7 @@ export function retryTarget(created: CreatedSession | null, d: Draft): {kind: 'c
   if (!created) return {kind: 'create'};
   const a = createBody(d);
   const b = created.body;
-  const same = a.project === b.project && a.profile === b.profile && a.permission_mode === b.permission_mode && a.model === b.model;
+  const same = a.project === b.project && a.profile === b.profile && a.permission_mode === b.permission_mode && a.model === b.model && a.yolo === b.yolo;
   return same ? {kind: 'reuse', id: created.id} : {kind: 'create'};
 }
 
@@ -198,7 +201,8 @@ export function createFailure(e: {code?: string; message?: string} | null | unde
   return {kind: 'error', message: e?.message ?? '대화를 만들지 못했습니다.'};
 }
 
-export type DraftAction = {kind: 'none'} | {kind: 'send'; text: string} | {kind: 'draft'; draft: Draft; message: string} | {kind: 'info'; message: string} | {kind: 'error'; message: string};
+/** draft의 confirm: 'yolo'면 바꾸기 전에 켜기 확인 대화상자를 거친다(대화 yolo 켜기). */
+export type DraftAction = {kind: 'none'} | {kind: 'send'; text: string} | {kind: 'draft'; draft: Draft; message: string; confirm?: 'yolo'} | {kind: 'info'; message: string} | {kind: 'error'; message: string};
 
 /** 번호면 목록의 그 항목, 아니면 이름 · id로 찾는다. */
 function find<T extends {id: string; name: string}>(list: T[], value: string): T | undefined {
@@ -222,6 +226,17 @@ export function chooseDraftModel(d: Draft, ctx: DraftContext, model: string | nu
   const used = usedProfile(d, ctx);
   if (used === undefined) return {kind: 'error', message: LOADING_SEND_TEXT};
   return {kind: 'draft', draft: {...d, model, modelFor: used, modelCheck: []}, message: modelResultText(model, model)};
+}
+
+/**
+ * 초안의 yolo 켜고 끄기(입력칸 /yolo · 설정 줄의 스위치). 들고 있는 값만 바꾼다(서버에 보내지 않는다) — 첫 메시지로 대화를 만들 때 createBody에 실린다.
+ * 켜기는 확인 대화상자를 거치는 할 일(confirm: 'yolo'), 끄기는 바로 — 승인 방식은 그대로. 이미 그 상태면 안내 한 줄. mode: 지금 보이는 승인 방식.
+ */
+export function draftYolo(d: Draft, on: boolean, mode: string): DraftAction {
+  const cur = Boolean(d.yolo);
+  if (on === cur) return {kind: 'info', message: `대화 YOLO: 이미 ${onOffText(cur)}`};
+  if (on) return {kind: 'draft', draft: {...d, yolo: true}, message: `${CHAT_YOLO_TITLE} · 첫 메시지로 만드는 대화에 적용됩니다`, confirm: 'yolo'};
+  return {kind: 'draft', draft: {...d, yolo: false}, message: yoloOffText(mode)};
 }
 
 /**
@@ -278,8 +293,7 @@ export function draftInput(text: string, d: Draft, ctx: DraftContext, hasFiles =
       return chooseDraftModel(d, ctx, cmd.value === PROFILE_MODEL ? null : cmd.value);
     }
     case 'yolo':
-      // 웹 입력칸의 /yolo는 아직 없다(대화 yolo 4단계가 만든다). 해석기에 종류가 더해져 갈래만 둔다.
-      return {kind: 'error', message: '웹 입력칸의 /yolo는 아직 없습니다 — 터미널의 iris chat에서 /yolo로 켜고 끄세요.'};
+      return draftYolo(d, cmd.value ?? !d.yolo, v.mode);
     case 'unknown':
     case 'error':
       return {kind: 'error', message: cmd.message};

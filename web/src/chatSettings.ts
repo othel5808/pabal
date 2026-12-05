@@ -4,6 +4,7 @@
 // 설정 값은 주소(경로 · 쿼리 · #)에서 읽지 않는다 — 서버 응답과 사용자가 고른 것만.
 import {COMMAND_HELP, parseCommand} from '../../src/core/chat-commands.ts';
 import {MODE_SHORT, nextModeText} from './settingLine.ts';
+import {onOffText, yoloResultText} from './chatYolo.ts';
 
 type Ref = {id: string; name: string; [k: string]: unknown};
 export type ProjectRef = Ref & {path?: string};
@@ -22,9 +23,13 @@ export interface SettingsState {
   model_source?: 'profile' | 'session' | string;
   permission_mode: string;
   next_mode: {mode?: string; [k: string]: unknown} | null;
+  /** 대화의 yolo(대화 yolo 4/4). 옛 응답에는 없을 수 있다 — 꺼짐으로 본다. */
+  yolo?: boolean;
+  /** 도는 중에 걸어 둔 yolo 바꾸기(다음 턴부터). */
+  next_yolo?: {on?: boolean; [k: string]: unknown} | null;
   started: boolean;
   busy: boolean;
-  blocked: {project: Blocked; profile: Blocked; permission_mode: Blocked; model?: Blocked};
+  blocked: {project: Blocked; profile: Blocked; permission_mode: Blocked; model?: Blocked; yolo?: Blocked};
   carry?: unknown;
   [k: string]: unknown;
 }
@@ -81,7 +86,12 @@ export interface SettingsView {
   notes: string[];
   folder: string;
   mode: {value: string; label: string; next: string | null; canUndo: boolean; note: string};
+  /** 대화 yolo: 지금 값, 걸어 둔 바꾸기 글("다음 턴부터 YOLO 켜짐"), 서버가 막은 까닭. */
+  yolo: {on: boolean; next: string | null; blocked: string | null};
 }
+
+/** 지금 yolo 값 — 도는 중에 걸어 둔 것이 있으면 그것(iris chat의 /yolo와 같은 규칙). */
+const yoloNow = (s: SettingsState): boolean => (s.next_yolo ? Boolean(s.next_yolo.on) : Boolean(s.yolo));
 
 /** 서버가 "첫 메시지 뒤라 못 바꾼다"고 막은 것. 이때만 이어 가기를 낸다 — 요청 중 · 넘긴 일 · 하위 대화 등 다른 이유면 이유를 보이고 막는다. */
 const STARTED = ['started', 'profile_started'];
@@ -128,6 +138,7 @@ export function settingsView(s: SettingsState): SettingsView {
     notes,
     folder: s.cwd,
     mode: {value: s.permission_mode, label: modeLabel(s.permission_mode), next: nextModeText(s.next_mode), canUndo: Boolean(s.next_mode?.mode), note: PROCESS_NOTE},
+    yolo: {on: Boolean(s.yolo), next: s.next_yolo ? `다음 턴부터 YOLO ${onOffText(Boolean(s.next_yolo.on))}` : null, blocked: s.blocked?.yolo?.message ?? null},
   };
 }
 
@@ -158,12 +169,13 @@ export function profileOptions(profiles: ProfileRef[]): Option[] {
 // ───────────────────────── 입력칸 /명령 ─────────────────────────
 
 /** model: 글 = 그 모델, null = 프로필 기본. */
-export type PatchBody = {project?: string | null; profile?: string; permission_mode?: string; model?: string | null};
+export type PatchBody = {project?: string | null; profile?: string; permission_mode?: string; model?: string | null; yolo?: boolean};
 export type ContinueBody = {project?: string | null; profile?: string};
 export type InputAction =
   | {kind: 'none'}
   | {kind: 'send'; text: string}
-  | {kind: 'patch'; body: PatchBody}
+  /** confirm: 'yolo'면 보내기 전에 켜기 확인 대화상자를 거친다(대화 yolo 켜기). */
+  | {kind: 'patch'; body: PatchBody; confirm?: 'yolo'}
   | {kind: 'continue'; body: ContinueBody}
   | {kind: 'info'; message: string}
   | {kind: 'error'; message: string};
@@ -272,9 +284,15 @@ export function inputAction(text: string, ctx: InputContext): InputAction {
       if (b) return {kind: 'error', message: b.message};
       return {kind: 'patch', body: {model: modelValue(cmd.value)}};
     }
-    case 'yolo':
-      // 웹 입력칸의 /yolo는 아직 없다(대화 yolo 4단계가 만든다). 해석기에 종류가 더해져 갈래만 둔다.
-      return {kind: 'error', message: '웹 입력칸의 /yolo는 아직 없습니다 — 터미널의 iris chat에서 /yolo로 켜고 끄세요.'};
+    case 'yolo': {
+      // 켜기는 확인 대화상자를 거친 뒤 보낸다(화면이 confirm을 보고 연다). 끄기는 묻지 않고 보낸다.
+      const b = s.blocked?.yolo ?? null;
+      if (b) return {kind: 'error', message: b.message};
+      const cur = yoloNow(s);
+      const on = cmd.value ?? !cur;
+      if (on === cur) return {kind: 'info', message: `대화 YOLO: 이미 ${onOffText(cur)}`};
+      return on ? {kind: 'patch', body: {yolo: true}, confirm: 'yolo'} : {kind: 'patch', body: {yolo: false}};
+    }
     case 'unknown':
     case 'error':
       return {kind: 'error', message: cmd.message};
@@ -294,7 +312,7 @@ const ro = (word: string): string => {
 export const modelResultText = (chosen: string | null, now: string | null | undefined): string => (chosen === null ? `모델 → 프로필 기본 (${now || '기본 모델'})` : `모델 → ${now || chosen}`);
 
 /** PATCH /api/sessions/:id 의 결과를 한 줄로(설정 줄의 고르기와 /명령이 같이 쓴다). */
-export function resultText(body: PatchBody, res: {mode_change?: string | null; settings: SettingsState}): string {
+export function resultText(body: PatchBody, res: {mode_change?: string | null; yolo_change?: string | null; yolo_note?: string | null; settings: SettingsState}): string {
   const s = res.settings;
   const parts: string[] = [];
   if (body.project !== undefined) parts.push(`프로젝트 → ${projectLabel(s.project)} (${s.cwd})`);
@@ -308,6 +326,7 @@ export function resultText(body: PatchBody, res: {mode_change?: string | null; s
     else parts.push(`승인 방식 → ${to}`);
   }
   if (body.model !== undefined) parts.push(modelResultText(body.model, s.model));
+  if (body.yolo !== undefined) parts.push(yoloResultText(res.yolo_change, body.yolo, s.permission_mode, res.yolo_note));
   return parts.join(' · ');
 }
 

@@ -36,7 +36,8 @@ import { diffText, diffStat, revParse } from '../engine/git.ts';
 import * as ss from '../core/sessions.ts';
 import { sessionHandoffs } from '../core/handoff.ts';
 import { applyNextMode } from '../core/turn-boundary.ts';
-import { NO_PROFILE_MESSAGE, changeSessionSettings, checkModelName, continueSession, defaultChatProfile, settingsState } from '../core/session-settings.ts';
+import { NO_PROFILE_MESSAGE, YOLO_FROM_PLAN_NOTE, assertSessionYoloActor, changeSessionSettings, checkModelName, continueSession, defaultChatProfile, setSessionYolo, settingsState } from '../core/session-settings.ts';
+import { yoloRunnerNote } from '../agent/cli-turn.ts';
 import { sessionBus } from '../agent/runner.ts';
 import { listSkills, readSkill } from '../agent/skills.ts';
 import { FEATURE_OF } from '../agent/toolset.ts';
@@ -265,7 +266,22 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     // model: 글이면 검사한 그 모델, 없거나 null · ''이면 프로필의 모델.
     const model = body.model === undefined || body.model === null || (typeof body.model === 'string' && body.model.trim() === '') ? undefined : checkModelName(body.model);
     if (!profile) throw new IrisError('no_profile', NO_PROFILE_MESSAGE, 409);
-    return ss.createSession(db, { profile, project, permission_mode: body.permission_mode || undefined, title: body.title, model }, ACTOR);
+    // yolo: true면 만든 뒤 켜기 함수로 켠다(켠 기록 · 사건이 남는다). 처리자는 웹의 사용자(ACTOR). 둘은 한 트랜잭션 — 켜기가 실패하면 만들지 않는다.
+    if (body.yolo !== undefined && typeof body.yolo !== 'boolean') throw new IrisError('bad_value', 'yolo는 true | false여야 합니다.');
+    if (body.yolo) assertSessionYoloActor(ACTOR);
+    return db.tx(() => {
+      const s = ss.createSession(db, { profile: profile!, project, permission_mode: body.permission_mode || undefined, title: body.title, model }, ACTOR);
+      return body.yolo ? setSessionYolo(db, s.id, true, ACTOR).session : s;
+    });
+  });
+  // 대화 yolo를 켤 때 확인 대화상자에 보일 안내(읽기 전용): 계획 방식이면 그 알림, CLI 실행기면 다른 점(cli-turn.ts yoloRunnerNote).
+  // 초안(아직 대화가 없음)과 기존 대화가 같이 쓴다. profile을 생략하면 기본 프로필. /api/sessions/:id 보다 앞에 둔다.
+  route('GET', '/api/sessions/yolo-notes', ({ query }) => {
+    const mode = query.get('mode') ?? '';
+    if (!cfg.PERMISSION_MODES.includes(mode as any)) throw new IrisError('bad_value', `승인 방식은 ${cfg.PERMISSION_MODES.join(' | ')} 중 하나여야 합니다.`);
+    const profile = query.get('profile') ? cfg.resolveRef(db, 'profiles', query.get('profile')!, '프로필') : defaultChatProfile(db, null);
+    const runner = profile ? yoloRunnerNote(db, { id: '', profile_id: profile.id, permission_mode: mode, unattended: 0, yolo: 1 }) : '';
+    return { notes: [mode === 'plan' ? YOLO_FROM_PLAN_NOTE : '', runner].filter(Boolean) };
   });
   // 새 대화를 만들 때 쓰일 값(읽기 전용): 프로필 · 승인 방식 · 폴더. /api/sessions/:id 보다 앞에 둔다.
   route('GET', '/api/sessions/defaults', ({ query }) => {
@@ -322,9 +338,11 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
       title: typeof body.title === 'string' ? body.title : undefined,
       // undefined = 그대로, null · '' = 프로필 기본, 글 = 그 모델(첫 메시지 뒤에도, 도는 중이면 409 busy)
       model: body.model as string | null | undefined,
+      // undefined = 그대로, true · false = 켜기 · 끄기(setSessionYolo — 처리자는 웹의 사용자). 그 밖의 값은 changeSessionSettings가 400으로 거절한다.
+      yolo: body.yolo as boolean | undefined,
     };
     const r = changeSessionSettings(db, id, patch, ACTOR);
-    return { ...r.session, next_mode: r.session.state?.next_mode ?? null, mode_change: r.mode_change, settings: settingsState(db, id) };
+    return { ...r.session, next_mode: r.session.state?.next_mode ?? null, mode_change: r.mode_change, yolo_change: r.yolo_change, yolo_note: r.yolo_note, settings: settingsState(db, id) };
   });
   // 새 대화로 이어 가기: 옛 대화는 그대로, 발췌를 들고 고른 프로젝트 · 프로필의 새 대화를 연다.
   route('POST', '/api/sessions/:id/continue', ({ params, body }) => {

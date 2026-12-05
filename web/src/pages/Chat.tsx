@@ -1,5 +1,6 @@
 // 대화: 하네스 본체와 직접 일하는 창구. 요청은 서버의 큐에서 처리되므로 창을 닫아도 계속되고, 다른 기기에서 이어 볼 수 있다.
 import React, {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
+import {AlertDialog} from '@astryxdesign/core/AlertDialog';
 import {AspectRatio} from '@astryxdesign/core/AspectRatio';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
@@ -22,6 +23,7 @@ import {Markdown} from '@astryxdesign/core/Markdown';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
+import {Switch} from '@astryxdesign/core/Switch';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {Thumbnail} from '@astryxdesign/core/Thumbnail';
@@ -35,7 +37,8 @@ import {DeleteDialog, RenameDialog, SessionRowMenu} from '../sessionMenu';
 import {afterDelete, filterSessions, noMatchText, shownTitle} from '../sessionList';
 import {settingLine} from '../settingLine';
 import {PROCESS_NOTE} from '../chatSettings';
-import {NO_PROFILE_TEXT, changeDraft, checkModel, chooseDraftModel, createBody, createFailure, draftInput, draftView, newDraft, retryTarget, settleDraft, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
+import {NO_PROFILE_TEXT, changeDraft, checkModel, chooseDraftModel, createBody, createFailure, draftInput, draftYolo, draftView, newDraft, retryTarget, settleDraft, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
+import {CHAT_YOLO_DESCRIPTION, CHAT_YOLO_TITLE, chatYoloConfirmText, yoloNotesPath} from '../chatYolo';
 import {RELAY_HEADS, splitUserText} from '../../../src/core/transcript-export.ts';
 import {bashNeedsBody, buildTranscriptItems, thinkingPreview, toolCallHead, type ActivityStatus, type TranscriptItem} from '../transcriptGroups';
 import {TRANSCRIPT_VIEWS, TRANSCRIPT_VIEW_KEY, activityThinkingSummary, parseTranscriptView, readTranscriptView, transcriptViewRules, writeTranscriptView, type TranscriptView, type TranscriptViewRules} from '../transcriptView';
@@ -755,11 +758,68 @@ function ModelField({options, value, text, reason, placeholder, onSet}: {options
 }
 
 /**
+ * 대화 yolo 켜기 확인 대화상자(설정 화면의 큐 yolo 확인과 같은 모양). 무엇이 풀리고 무엇이 그대로인지와, 서버가 준 안내
+ * (계획 방식이면 달라지는 것 · CLI 실행기의 다른 점 — GET /api/sessions/yolo-notes)를 보인다. 안내를 읽기 전에는 켜지 않는다.
+ * 기존 대화(설정 줄 스위치 · 입력칸 /yolo)와 초안이 같이 쓴다. profile이 없으면 서버가 기본 프로필로 본다. mode가 비면(읽는 중) 기다린다.
+ */
+function ChatYoloConfirm({profile, mode, onConfirm, onClose}: {profile: string | null | undefined; mode: string; onConfirm: () => unknown; onClose: () => void}) {
+  const notes = useData<{notes: string[]}>(mode ? yoloNotesPath(profile, mode) : null);
+  const [busy, setBusy] = useState(false);
+  const loaded = Boolean(notes.data || notes.error);
+  const description = notes.data ? chatYoloConfirmText(mode, notes.data.notes) : notes.error ? `${chatYoloConfirmText(mode, [])} (실행기 안내를 읽지 못했습니다: ${notes.error})` : '켤 때의 안내를 읽는 중…';
+  return (
+    <AlertDialog
+      isOpen
+      onOpenChange={open => !open && !busy && onClose()}
+      title="이 대화의 YOLO를 켤까요?"
+      description={description}
+      actionLabel="켜기"
+      actionVariant="primary"
+      cancelLabel="취소"
+      isActionLoading={busy || !loaded}
+      onAction={async () => {
+        setBusy(true);
+        try {
+          await onConfirm();
+        } finally {
+          setBusy(false);
+          onClose();
+        }
+      }}
+    />
+  );
+}
+
+/** 대화 yolo가 켜져 있는 동안 대화 화면 위쪽 표시 — 모든 화면 위쪽의 큐 YOLO 표시(App.tsx YoloBanner)와 같은 모양 · 같은 말에 "대화"를 붙인다. 끄기는 묻지 않는다. */
+function ChatYoloBanner({detail, onOff}: {detail?: string; onOff: () => unknown}) {
+  return <Banner status="error" container="section" title={CHAT_YOLO_TITLE} description={detail ? `${CHAT_YOLO_DESCRIPTION} ${detail}` : CHAT_YOLO_DESCRIPTION} endContent={<Button size="sm" variant="secondary" label="끄기" clickAction={async () => {
+    await onOff();
+  }} />} />;
+}
+
+/** 설정 줄의 대화 YOLO 칸: 스위치(켜기는 확인을 거친다 — onChange(true)를 받은 쪽이 대화상자를 연다), 걸어 둔 바꾸기, 설명. */
+function YoloField({on, next, reason, onChange}: {on: boolean; next?: string | null; reason?: string | null; onChange: (on: boolean) => void}) {
+  return (
+    <SettingField label="YOLO">
+      <Switch label="대화 YOLO" isLabelHidden size="sm" value={on} isDisabled={Boolean(reason)} disabledMessage={reason ?? undefined} onChange={onChange} />
+      {next && (
+        <SettingFit>
+          <Text type="supporting" color="secondary" maxLines={1}>
+            {next}
+          </Text>
+        </SettingFit>
+      )}
+      <InfoTip label="대화 YOLO 설명" content="이 대화만 도구 승인 물음을 건너뜁니다 — 되돌리기 어려운 명령 · 작업 폴더 밖 쓰기도 묻지 않습니다. 외부 동작 · 보호 경로는 그대로 묻고 Iris 데이터 홈 · 키체인은 막습니다. 끄면 켜기 전 승인 방식으로 돌아갑니다. 큐의 iris yolo(시스템 화면)와 따로 켭니다. 입력칸에서 /yolo로도 켜고 끕니다." />
+    </SettingField>
+  );
+}
+
+/**
  * 입력칸 위 설정 줄: 프로젝트 · 폴더 · 프로필 · 모델 · 승인 방식. 값은 서버 응답(settings)에서만 읽는다(주소에서 읽지 않는다).
  * 바꾸면 PATCH /api/sessions/:id, 첫 메시지 뒤의 프로젝트 · 프로필은 POST /api/sessions/:id/continue 로 새 대화를 열어 그리로 간다.
  * onResult에는 결과 한 줄(오류면 isError)을 넘긴다.
  */
-export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, onNew}: {d: Row; projects: Row[]; profiles: Row[]; onChanged: () => void; onResult: (text: string, isError?: boolean) => void; onNew?: () => void}) {
+export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, onNew, onAskYolo}: {d: Row; projects: Row[]; profiles: Row[]; onChanged: () => void; onResult: (text: string, isError?: boolean) => void; onNew?: () => void; /** 대화 YOLO 스위치를 켜려 할 때(확인 대화상자를 연다). 없으면 YOLO 칸을 두지 않는다. */ onAskYolo?: () => void}) {
   const isNarrow = useNarrow();
   const s = d.settings as SettingsState | undefined;
   if (!s) return null;
@@ -767,7 +827,7 @@ export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, 
   const patch = async (body: PatchBody) => {
     try {
       const r = await api<Row>('PATCH', `/api/sessions/${d.id}`, body);
-      onResult(resultText(body, r as {mode_change?: string | null; settings: SettingsState}));
+      onResult(resultText(body, r as {mode_change?: string | null; yolo_change?: string | null; yolo_note?: string | null; settings: SettingsState}));
     } catch (e) {
       onResult((e as Error).message, true);
     }
@@ -818,6 +878,10 @@ export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, 
           )}
           {v.mode.canUndo && <Button label="되돌리기" tooltip={`${v.mode.label} 그대로 둡니다`} variant="ghost" size="sm" onClick={() => void patch({permission_mode: v.mode.value})} />}
         </SettingField>
+        {onAskYolo && (
+          // 스위치는 바라는 값(걸어 둔 바꾸기가 있으면 그것)을 보인다. 지금 값은 위쪽 표시가 보인다.
+          <YoloField on={v.yolo.next ? !v.yolo.on : v.yolo.on} next={v.yolo.next} reason={v.yolo.blocked} onChange={x => (x ? onAskYolo() : void patch({yolo: false}))} />
+        )}
       </SettingRow>
       {v.notes.map(note => (
         <Text key={note} type="supporting" color="secondary" display="block" wordBreak="break-word">
@@ -845,6 +909,8 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
   const [error, setError] = useState<string | null>(null);
   // 설정 줄 · /명령의 결과 한 줄(오류는 error로).
   const [notice, setNotice] = useState<string | null>(null);
+  // 대화 YOLO 켜기 확인 대화상자(설정 줄 스위치 · 입력칸 /yolo가 연다).
+  const [yoloAsk, setYoloAsk] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [files, setFilesState] = useState<Uploaded[]>([]);
   const [uploading, setUploading] = useState(0);
@@ -965,6 +1031,13 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
       setDraft('');
       return onResult(act.message);
     }
+    if (act.kind === 'patch' && act.confirm === 'yolo') {
+      // 켜기는 확인 대화상자를 거친 뒤 보낸다(입력칸에 확인 없이 켜는 길을 두지 않는다).
+      setDraft('');
+      setError(null);
+      setNotice(null);
+      return setYoloAsk(true);
+    }
     if (act.kind === 'patch' || act.kind === 'continue') {
       setError(null);
       setNotice(null);
@@ -976,7 +1049,7 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
         }
         const r = await api<Row>('PATCH', `/api/sessions/${id}`, act.body);
         setDraft('');
-        onResult(resultText(act.body, r as {mode_change?: string | null; settings: SettingsState}));
+        onResult(resultText(act.body, r as {mode_change?: string | null; yolo_change?: string | null; yolo_note?: string | null; settings: SettingsState}));
       } catch (e) {
         keep();
         onResult((e as Error).message, true);
@@ -997,6 +1070,16 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
       setError((e as Error).message);
     }
   };
+  /** 대화 YOLO 켜고 끄기(위쪽 표시의 끄기 · 확인 대화상자의 켜기). 결과는 설정 줄 아래 한 줄. */
+  const setYolo = async (on: boolean) => {
+    try {
+      const r = await api<Row>('PATCH', `/api/sessions/${id}`, {yolo: on});
+      onResult(resultText({yolo: on}, r as {yolo_change?: string | null; yolo_note?: string | null; settings: SettingsState}));
+    } catch (e) {
+      onResult((e as Error).message, true);
+    }
+    detail.reload();
+  };
   const hasAv = files.some(f => f.kind === 'audio' || f.kind === 'video');
   const hasDoc = files.some(f => f.kind === 'document');
   return (
@@ -1006,6 +1089,8 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
       header={
         <LayoutHeader hasDivider padding={3}>
           <VStack gap={0.5}>
+            {Boolean(settings?.yolo) && <ChatYoloBanner onOff={() => setYolo(false)} />}
+            {yoloAsk && settings && <ChatYoloConfirm profile={settings.profile?.id} mode={settings.permission_mode} onConfirm={() => setYolo(true)} onClose={() => setYoloAsk(false)} />}
             <HStack gap={3} vAlign="center">
               <StackItem size="fill">
                 <VStack gap={0.5}>
@@ -1045,7 +1130,7 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
           <VStack gap={2}>
             {over === 'files' && <Banner status="info" title="여기에 놓으면 이 대화에 붙입니다" description="이미지 · 오디오 · 영상 · 문서를 받습니다." />}
             {over === 'item' && <Banner status="info" title="여기에 놓으면 이 대화와 나란히 대화 보드에 올립니다" description="프로젝트를 놓으면 그 프로젝트에서 새 대화를 만들어 나란히 올립니다." />}
-            <SessionSettingsRow d={d} projects={projects.data ?? []} profiles={profiles.data ?? []} onChanged={detail.reload} onResult={onResult} onNew={() => onNew(null)} />
+            <SessionSettingsRow d={d} projects={projects.data ?? []} profiles={profiles.data ?? []} onChanged={detail.reload} onResult={onResult} onNew={() => onNew(null)} onAskYolo={() => setYoloAsk(true)} />
             {notice && (
               <Text type="supporting" color="secondary">
                 {notice}
@@ -1143,6 +1228,8 @@ export function DraftConversation({project, pane}: {project: string | null; pane
   const [notice, setNotice] = useState<string | null>(null);
   const [noProfile, setNoProfile] = useState(false);
   const [sending, setSending] = useState(false);
+  // 대화 YOLO 켜기 확인 대화상자(설정 줄 스위치 · 입력칸 /yolo가 연다). 켜면 보일 결과 한 줄을 들고 있다.
+  const [yoloAsk, setYoloAsk] = useState<string | null>(null);
   // 대화를 만든 뒤 파일 · 메시지 보내기가 실패하면, 다시 보낼 때 설정이 그대로면 그 대화를 쓰고 바뀌었으면 새로 만든다(retryTarget —
   // 앞 대화는 지우지 않는다).
   const created = useRef<CreatedSession | null>(null);
@@ -1263,6 +1350,12 @@ export function DraftConversation({project, pane}: {project: string | null; pane
       setError(null);
       return setNotice(act.message);
     }
+    if (act.kind === 'draft' && act.confirm === 'yolo') {
+      // 켜기는 확인 대화상자를 거친 뒤 초안 값만 바꾼다(서버에 보내지 않는다).
+      setText('');
+      setError(null);
+      return setYoloAsk(act.message);
+    }
     if (act.kind === 'draft') {
       setText('');
       return setDraft(act.draft, act.message);
@@ -1304,6 +1397,12 @@ export function DraftConversation({project, pane}: {project: string | null; pane
   const modeInfo = MODES[v.mode];
   // 직접 적기 대화상자의 placeholder: 초안이 쓸 프로필의 모델.
   const draftProfileModel = ((draft.profile ? ctx.profiles.find(p => p.id === draft.profile) : v.ready ? ctx.defaults.profile : null)?.model ?? null) as string | null;
+  /** 설정 줄 스위치 · 위쪽 표시의 끄기: 켜기는 확인 대화상자로, 끄기는 바로(승인 방식은 그대로). */
+  const toggleYolo = (on: boolean) => {
+    const act = draftYolo(draft, on, v.mode);
+    if (act.kind === 'draft' && act.confirm === 'yolo') setYoloAsk(act.message);
+    else if (act.kind === 'draft') setDraft(act.draft, act.message);
+  };
   // 기본값을 읽기 전에 보내려 했던 안내는 기본값이 오면 거둔다.
   const shownError = error === LOADING_SEND_TEXT && v.ready ? null : error;
   return frame(
@@ -1331,6 +1430,15 @@ export function DraftConversation({project, pane}: {project: string | null; pane
             </StackItem>
             {close}
           </HStack>
+          {draft.yolo && <ChatYoloBanner detail="첫 메시지로 만드는 대화에 적용됩니다." onOff={() => toggleYolo(false)} />}
+          {yoloAsk !== null && (
+            <ChatYoloConfirm
+              profile={draft.profile ?? (v.ready ? ctx.defaults.profile?.id : null)}
+              mode={v.ready || draft.profile ? v.mode : ''}
+              onConfirm={() => setDraft({...draft, yolo: true}, yoloAsk)}
+              onClose={() => setYoloAsk(null)}
+            />
+          )}
         </LayoutHeader>
       }
       content={
@@ -1367,6 +1475,7 @@ export function DraftConversation({project, pane}: {project: string | null; pane
                 <Pick label="승인 방식" isLabelHidden variant="ghost" size="sm" options={Object.entries(MODES).map(([value, m]) => ({value, label: m.label, description: m.description}))} value={v.mode || null} placeholder={LOADING_TEXT} onChange={m => m && setDraft({...draft, mode: m}, '')} />
                 <InfoTip label="승인 방식 설명" content={`${modeInfo?.description ?? ''} 고르지 않으면 프로필의 기본 승인 방식을 씁니다. ${PROCESS_NOTE}`} />
               </SettingField>
+              <YoloField on={Boolean(draft.yolo)} onChange={toggleYolo} />
             </SettingRow>
             {(sending || notice) && (
               <Text type="supporting" color="secondary">
@@ -1504,6 +1613,7 @@ export function SessionList({view, sessions, projects, isLoaded, selected, onSwi
                 }}
                 endContent={
                   <HStack gap={1} vAlign="center">
+                    {Boolean(s.yolo) && <Badge variant="error" label="YOLO" />}
                     {s.pending_inbox ? <Badge variant="purple" label="확인" /> : s.status !== 'idle' ? <StatusDot variant={STATUS[s.status]?.dot ?? 'neutral'} label={STATUS[s.status]?.label ?? s.status} isPulsing={s.status === 'running'} /> : <Time ms={s.updated_at} />}
                     <SessionRowMenu
                       s={s}

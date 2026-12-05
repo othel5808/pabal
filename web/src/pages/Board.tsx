@@ -2,6 +2,7 @@
 // 무엇을 올렸는지는 주소가 정본이다(#/board/<id>,<id>). 주소를 복사하면 같은 보드가 열린다.
 // 실시간 글자는 창마다 연결을 열지 않고 보드 하나가 한 연결(/api/board/stream)로 받아 나눠 준다.
 import React, {useEffect, useRef, useState, useSyncExternalStore} from 'react';
+import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
@@ -133,6 +134,7 @@ function Pane({id, live, draft, onDraft, focusTick, isMaximized, canMaximize, on
                   {d.title}
                 </Text>
                 <HStack gap={1} vAlign="center">
+                  {Boolean(d.yolo) && <Badge variant="error" label="YOLO" />}
                   <StatusDot variant={st.dot} label={st.label} isPulsing={d.status === 'running'} />
                   <Text type="supporting" color="secondary" maxLines={1}>
                     {`${st.label} · ${d.project?.name ?? '기본 작업 공간'} · ${d.profile?.name ?? '?'}`}

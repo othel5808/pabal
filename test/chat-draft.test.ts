@@ -479,3 +479,38 @@ test('초안의 모델 칸: 고른 값 / 프로필 기본, 목록은 초안이 �
   // /model 명령도 같은 길이다.
   assert.deepEqual(draftInput('/model model-y', newDraft(), c), a);
 });
+
+// ───────────── 대화 yolo(4/4 웹): 초안의 /yolo ─────────────
+
+test('초안 /yolo on: 확인을 거치는 초안 바꾸기, createBody에 yolo가 실린다. 이어 /yolo off면 빠지고 승인 방식은 그대로 — 서버 호출 없음', () => {
+  const d0 = { ...newDraft(), mode: 'plan' };
+  const on = draftInput('/yolo on', d0, ctx);
+  assert.equal(on.kind, 'draft');
+  assert.equal((on as { confirm?: string }).confirm, 'yolo');
+  const d1 = (on as { draft: typeof d0 }).draft;
+  assert.deepEqual(createBody(d1), { permission_mode: 'plan', yolo: true });
+  const off = draftInput('/yolo off', d1, ctx);
+  assert.equal(off.kind, 'draft');
+  assert.equal((off as { confirm?: string }).confirm, undefined);
+  const d2 = (off as { draft: typeof d0; message: string }).draft;
+  assert.deepEqual(createBody(d2), { permission_mode: 'plan' });
+  assert.match((off as { message: string }).message, /대화 YOLO 꺼짐/);
+  // 인자 없는 /yolo는 바꾸기
+  assert.equal((draftInput('/yolo', d0, ctx) as { draft: { yolo?: boolean } }).draft.yolo, true);
+  assert.equal((draftInput('/yolo', d1, ctx) as { draft: { yolo?: boolean } }).draft.yolo, false);
+});
+
+test('초안 /yolo: 이미 그 상태면 안내, 잘못된 인자는 오류, //yolo는 글, /help에 /yolo', () => {
+  assert.equal(draftInput('/yolo off', newDraft(), ctx).kind, 'info');
+  assert.equal(draftInput('/yolo on', { ...newDraft(), yolo: true }, ctx).kind, 'info');
+  assert.equal(draftInput('/yolo maybe', newDraft(), ctx).kind, 'error');
+  assert.deepEqual(draftInput('//yolo', newDraft(), ctx), { kind: 'send', text: '/yolo' });
+  assert.match((draftInput('/help', newDraft(), ctx) as { message: string }).message, /\/yolo \[on\|off\]/);
+});
+
+test('초안 yolo: 다시 보낼 때 yolo를 바꿨으면 앞 대화를 다시 쓰지 않는다', () => {
+  const d = newDraft();
+  const created = { id: 's_1', body: createBody(d) };
+  assert.deepEqual(retryTarget(created, { ...d, yolo: true }), { kind: 'create' });
+  assert.deepEqual(retryTarget({ id: 's_2', body: createBody({ ...d, yolo: true }) }, { ...d, yolo: true }), { kind: 'reuse', id: 's_2' });
+});

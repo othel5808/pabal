@@ -301,3 +301,57 @@ test('설정 줄: 막힌 까닭은 notes에 한 번만 모인다(같은 글은 �
   const old = settingsView({ ...base, busy: true, blocked: { project: busy, profile: busy, permission_mode: null } });
   assert.deepEqual(old.notes, ['요청이 끝난 뒤에 바꿀 수 있습니다. 지금 끝내려면 멈춤을 누르세요']);
 });
+
+// ───────────────────────── 대화 yolo(4/4 웹): 입력칸 /yolo · 설정 줄 · 결과 줄 ─────────────────────────
+
+const yctx = (s: Partial<SettingsState> = {}) => ({ settings: { ...base, yolo: false, next_yolo: null, ...s } as SettingsState, projects, profiles });
+
+test('/yolo(기존 대화): 꺼짐 → 켜기는 확인을 거치는 세션 패치, 켜짐 → 끄기는 바로 보내는 세션 패치, 메시지로 보내지 않는다', () => {
+  assert.deepEqual(inputAction('/yolo', yctx()), { kind: 'patch', body: { yolo: true }, confirm: 'yolo' });
+  assert.deepEqual(inputAction('/yolo', yctx({ yolo: true })), { kind: 'patch', body: { yolo: false } });
+  assert.deepEqual(inputAction('/yolo on', yctx()), { kind: 'patch', body: { yolo: true }, confirm: 'yolo' });
+  assert.deepEqual(inputAction('/yolo off', yctx({ yolo: true })), { kind: 'patch', body: { yolo: false } });
+  // 도는 중에 걸어 둔 값(next_yolo)이 있으면 그것을 지금 값으로 본다(iris chat과 같다).
+  assert.deepEqual(inputAction('/yolo', yctx({ yolo: false, next_yolo: { on: true } })), { kind: 'patch', body: { yolo: false } });
+});
+
+test('/yolo(기존 대화): 이미 그 상태면 안내 한 줄, 잘못된 인자는 해석기 오류, //yolo는 글, 막혔으면 서버가 준 까닭', () => {
+  const on = inputAction('/yolo on', yctx({ yolo: true }));
+  assert.equal(on.kind, 'info');
+  assert.match((on as { message: string }).message, /이미 켜짐/);
+  const off = inputAction('/yolo off', yctx());
+  assert.equal(off.kind, 'info');
+  assert.match((off as { message: string }).message, /이미 꺼짐/);
+  const bad = inputAction('/yolo maybe', yctx());
+  assert.equal(bad.kind, 'error');
+  assert.match((bad as { message: string }).message, /\/yolo on/);
+  assert.deepEqual(inputAction('//yolo', yctx()), { kind: 'send', text: '/yolo' });
+  const blocked = inputAction('/yolo', yctx({ blocked: { ...base.blocked, yolo: { code: 'not_chat', message: '사용자 대화에서만 yolo를 켜고 끌 수 있습니다.' } } }));
+  assert.deepEqual(blocked, { kind: 'error', message: '사용자 대화에서만 yolo를 켜고 끌 수 있습니다.' });
+});
+
+test('/help(기존 대화)에 /yolo가 나온다', () => {
+  const h = inputAction('/help', yctx());
+  assert.match((h as { message: string }).message, /\/yolo \[on\|off\]/);
+});
+
+test('결과 줄: yolo 켬 · 끔(켜기 전 승인 방식으로) · 다음 턴부터 · 이미 · 계획 방식 알림', () => {
+  const s = { ...base, yolo: true } as SettingsState;
+  assert.match(resultText({ yolo: true }, { yolo_change: 'now', yolo_note: null, settings: s }), /대화 YOLO 켜짐 — 이 대화만\(큐의 iris yolo와 따로\)/);
+  const offText = resultText({ yolo: false }, { yolo_change: 'now', yolo_note: null, settings: { ...base, yolo: false } as SettingsState });
+  assert.match(offText, /대화 YOLO 꺼짐/);
+  assert.match(offText, /켜기 전 승인 방식\(묻기\)으로 돌아갔습니다/);
+  assert.match(resultText({ yolo: true }, { yolo_change: 'requested', settings: base }), /지금 요청이 끝난 뒤 켜집니다/);
+  assert.match(resultText({ yolo: false }, { yolo_change: 'withdrawn', settings: s }), /걸어 둔 변경을 거두고 켜짐 그대로/);
+  assert.match(resultText({ yolo: true }, { yolo_change: 'unchanged', settings: s }), /이미 켜짐/);
+  assert.match(resultText({ yolo: true }, { yolo_change: 'now', yolo_note: '계획(읽기만) 방식입니다 — …', settings: s }), /계획\(읽기만\) 방식입니다/);
+});
+
+test('설정 줄: yolo 켜짐 · 꺼짐 · 다음 턴부터, 막힌 까닭', () => {
+  assert.deepEqual(settingsView({ ...base, yolo: false } as SettingsState).yolo, { on: false, next: null, blocked: null });
+  assert.deepEqual(settingsView({ ...base, yolo: true } as SettingsState).yolo, { on: true, next: null, blocked: null });
+  assert.equal(settingsView({ ...base, yolo: false, next_yolo: { on: true } } as SettingsState).yolo.next, '다음 턴부터 YOLO 켜짐');
+  assert.equal(settingsView({ ...base, yolo: true, next_yolo: { on: false } } as SettingsState).yolo.next, '다음 턴부터 YOLO 꺼짐');
+  // 옛 응답(yolo 없음)은 꺼짐
+  assert.equal(settingsView(base).yolo.on, false);
+});
