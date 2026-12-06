@@ -9,6 +9,8 @@ import { inflateRawSync } from 'node:zlib';
 import { IrisError } from '../core/util.ts';
 import { listSkills, parseFrontmatter } from '../agent/skills.ts';
 import { installAllowed, scanSkill, LIMITS, type ScanResult, type Trust } from './guard.ts';
+import type { Db } from '../core/db.ts';
+import { forgetSkillRecord, noteMarketSkill } from '../core/skill-records.ts';
 
 export const INDEX_URL = 'https://hermes-agent.nousresearch.com/docs/api/skills-index.json';
 const INDEX_TTL_MS = 6 * 3600_000;
@@ -22,6 +24,8 @@ export interface HubOptions {
   /** 이 컴퓨터의 Hermes 폴더(~/.hermes). 있으면 공식 스킬과 설치된 스킬을 네트워크 없이 가져온다. */
   hermesHome?: string | null;
   log?: (line: string) => void;
+  /** 있으면 설치 · 갱신 · 제거를 스킬 출처 기록(src/core/skill-records.ts)에 남긴다. */
+  db?: Db;
 }
 
 export interface IndexEntry {
@@ -421,6 +425,7 @@ export async function installSkill(home: string, identifier: string, o: HubOptio
       files: ins.scan.files, source_url: ins.url, installed_at: lock[ins.name]?.installed_at ?? nowIso, updated_at: nowIso,
     };
     writeLock(home, lock);
+    if (o.db) noteMarketSkill(o.db, ins.name);
     audit(home, existing ? 'UPDATE' : 'INSTALL', ins.name, `${tag} ${ins.identifier} by ${o.actor ?? 'user'}`);
     return { installed: true, name: ins.name, path: target, inspection: summary, message: `${existing ? '갱신' : '설치'}했습니다: ${ins.name} (${ins.allowed.reason})` };
   } finally {
@@ -428,7 +433,7 @@ export async function installSkill(home: string, identifier: string, o: HubOptio
   }
 }
 
-export function removeSkill(home: string, name: string, actor = 'user'): void {
+export function removeSkill(home: string, name: string, actor = 'user', db?: Db): void {
   const s = listSkills(home, null, { all: true }).find((x) => x.name === name && x.scope === 'global');
   if (!s) throw new IrisError('not_found', `설치된 스킬이 아닙니다: ${name}`, 404);
   rmSync(s.dir, { recursive: true, force: true });
@@ -437,6 +442,7 @@ export function removeSkill(home: string, name: string, actor = 'user'): void {
     delete lock[name];
     writeLock(home, lock);
   }
+  if (db) forgetSkillRecord(db, name);
   audit(home, 'REMOVE', name, `by ${actor}`);
 }
 

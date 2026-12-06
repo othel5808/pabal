@@ -1131,6 +1131,30 @@ const MIGRATIONS: string[] = [
   ALTER TABLE turns ADD COLUMN goal INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE turns ADD COLUMN goal_pending INTEGER NOT NULL DEFAULT 0;
   `,
+  // 스킬의 출처 · 쓰임 기록(스킬 자동 정리, src/core/skill-records.ts). 전역 스킬 이름마다 한 줄.
+  //  origin: agent(승인한 에이전트 스킬 — content_hash가 그때 옮겨 놓은 SKILL.md의 sha256) | market | unknown(그 밖 · 이 기능 전의 것).
+  //  last_used_at · use_count: Iris가 확인한 쓰임. last_use_scope: 마지막으로 센 범위(한 대화 턴 · 한 큐 실행 — 같은 범위는 한 번만 센다).
+  //  pinned · stage(active | stale | archived) · stage_at · archived_dir: 정리 판정이 쓴다.
+  //  옛 데이터: 성공한 load_skill 호출 기록으로 쓰임을 채운다(출처는 모두 unknown — 마켓 증거는 처음 읽을 때 폴더를 보고 채운다).
+  `
+  CREATE TABLE skill_records (
+    name TEXT PRIMARY KEY,
+    origin TEXT NOT NULL DEFAULT 'unknown',
+    created_at INTEGER NOT NULL,
+    content_hash TEXT,
+    last_used_at INTEGER,
+    use_count INTEGER NOT NULL DEFAULT 0,
+    last_use_scope TEXT,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    stage TEXT NOT NULL DEFAULT 'active',
+    stage_at INTEGER,
+    archived_dir TEXT,
+    updated_at INTEGER NOT NULL
+  ) STRICT;
+  INSERT INTO skill_records (name, origin, created_at, last_used_at, use_count, updated_at)
+    SELECT detail, 'unknown', min(created_at), max(created_at), count(*), max(created_at)
+    FROM tool_calls WHERE tool = 'load_skill' AND outcome = 'ok' AND detail IS NOT NULL AND detail <> '' GROUP BY detail;
+  `,
 ];
 
 function migrate(db: Db): void {

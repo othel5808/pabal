@@ -29,6 +29,7 @@ import { sh, pidAlive, type ExecResult as ShResult } from './exec.ts';
 import * as g from './git.ts';
 import { ensureShims, workerEnv } from './guard.ts';
 import { countFullTests, repeatTestNote } from './fulltest.ts';
+import { noteSkillsUsed, skillReadsFromLog } from '../core/skill-records.ts';
 import { notify } from './notify.ts';
 import { askBody, askNotice } from './ask-body.ts';
 import { buildWorkPrompt, buildReviewPrompt, buildSupervisePrompt, parseVerdict } from './prompt.ts';
@@ -756,6 +757,7 @@ export class Engine {
     }
     this.noteLongRun(t, runId);
     if (mode === 'work') this.noteFullTestRepeat(t, project, runId, logPath);
+    this.noteSkillReads(profile, runId, logPath);
     if (res.ok) clearProbes(this.db, got.account, `작업 ${t.id}`);
     else if (probing && !replied && got.account && res.failureClass !== 'cancelled' && res.failureClass !== 'rate_limit' && res.failureClass !== 'auth' && isProbing(this.db, got.account.id)) {
       // 응답 없이 작업 탓으로 실패했다: 한도가 풀렸는지 아직 모른다. 이 작업이 곧바로 다시 시험하지 않고 다음 작업에 시험을 넘긴다.
@@ -833,6 +835,17 @@ export class Engine {
       const { count, command } = countFullTests(readFileSync(logPath, 'utf8'), verify);
       const note = repeatTestNote(count, command);
       if (note) emit(this.db, { type: 'run.full_test_repeat', actor: 'engine', task_id: t.id, project_id: t.project_id, message: note, data: { run_id: runId, count, command } });
+    } catch {}
+  }
+
+  /**
+   * 스킬 쓰임(src/core/skill-records.ts): 실행이 끝나면 실행 로그에서 전역 스킬 파일 읽기(Claude Code Read · Bash, Codex 명령 실행 — 성공한 것만)를 찾아 센다.
+   * 한 실행 안의 되풀이는 한 번. native 작업자는 load_skill로 이미 세므로 보지 않는다. 실패해도 실행을 멈추지 않는다.
+   */
+  private noteSkillReads(profile: Row, runId: string, logPath: string): void {
+    try {
+      if (profile.runner === 'native' || !existsSync(logPath)) return;
+      noteSkillsUsed(this.db, skillReadsFromLog(readFileSync(logPath, 'utf8'), this.home), `run:${runId}`);
     } catch {}
   }
 

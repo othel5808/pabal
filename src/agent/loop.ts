@@ -29,7 +29,8 @@ import { ALL_TOOLS } from './toolset.ts';
 import { effectiveMode, effectiveYolo, planModeOf, requestHandoff, runningOrigin } from '../core/handoff.ts';
 import { requestMail } from '../gateway/mailbox.ts';
 import { allowKey, breakerText, breakerTripped, decide, noteDecision } from './permissions.ts';
-import { readSkill, writePendingSkill } from './skills.ts';
+import { listSkills, readSkill, writePendingSkill } from './skills.ts';
+import { noteSkillUsed } from '../core/skill-records.ts';
 import { buildSystem, peersOf, reviewerFor, turnHints } from './system.ts';
 import { anthropicSearchTool, fromProviderSearch, looksSecret, renderSearch, searxng } from './websearch.ts';
 import { procStatus, startProc, stopProc } from './procs.ts';
@@ -293,6 +294,7 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
         remember: (text, scope, lessonKind) => rememberLesson(db, s, profile.name, text, scope, lessonKind),
         loadSkill: (name, file) => {
           const body = readSkill(db.home, project?.path ?? null, name, file);
+          noteGlobalSkillUse(db, getSession(db, sessionId), project?.path ?? null, name);
           const st = getSession(db, sessionId).state;
           patchSession(db, sessionId, { state: { ...st, skills: [...new Set([...(st.skills ?? []), name])] } });
           return body;
@@ -906,6 +908,18 @@ function render(rows: Row[], budget: number): string {
   return text;
 }
 
+/**
+ * 스킬 본문이 모델에게 갔다(load_skill 성공 · 요약 뒤 다시 붙임): 전역 스킬이면 쓰임을 하나 센다(src/core/skill-records.ts).
+ * 같은 요청(턴) 안의 되풀이는 한 번 — 하위 에이전트도 맨 위 대화의 턴으로 모은다. 같은 이름의 프로젝트 스킬이 앞서면 그것은 대상이 아니다. 기록이 실패해도 도구는 그대로 된다.
+ */
+function noteGlobalSkillUse(db: Db, session: Row, projectPath: string | null, name: string): void {
+  try {
+    if (listSkills(db.home, projectPath).find((x) => x.name === name)?.scope !== 'global') return;
+    const turn = runningTurnId(db, session);
+    noteSkillUsed(db, name, { scope: turn ? `turn:${turn}` : `session:${session.id}` });
+  } catch {}
+}
+
 /** 지금까지의 대화를 요약 한 장으로 바꾼다. 원문 메시지는 지우지 않고 비활성으로 남긴다. */
 export async function compact(deps: LoopDeps, sessionId: string, model: string, why: string): Promise<void> {
   const { db } = deps;
@@ -923,7 +937,9 @@ export async function compact(deps: LoopDeps, sessionId: string, model: string, 
   const project = s.project_id ? db.get('SELECT path FROM projects WHERE id = ?', s.project_id) : null;
   const skills = ((s.state.skills ?? []) as string[]).map((name) => {
     try {
-      return `<스킬 name="${name}">\n${readSkill(db.home, project?.path ?? null, name)}\n</스킬>`;
+      const body = readSkill(db.home, project?.path ?? null, name);
+      noteGlobalSkillUse(db, s, project?.path ?? null, name);
+      return `<스킬 name="${name}">\n${body}\n</스킬>`;
     } catch {
       return '';
     }

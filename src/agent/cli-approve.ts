@@ -68,17 +68,29 @@ export const ACP_IRIS = 'mcp_iris_';
  * ACP는 호출마다 종류(kind: read · edit · delete · move · search · execute · fetch · think · other)와 대상 경로(locations)를 알려 준다.
  * 모르는 종류는 "실행"으로 본다(조심스러운 쪽).
  */
+/** ACP 도구 호출이 가리키는 파일 경로(없으면 ''). 승인 판정과 스킬 쓰임 기록(src/core/skill-records.ts)이 같이 쓴다. */
+export function acpToolPath(call: Row): string {
+  const input = (call.rawInput ?? call.args ?? {}) as Row;
+  const loc = Array.isArray(call.locations) ? call.locations[0]?.path : undefined;
+  return String(loc ?? input.Path ?? input.path ?? input.AbsolutePath ?? input.TargetFile ?? '');
+}
+
+/** ACP 실행 종류 도구의 명령 글. */
+export function acpToolCommand(call: Row): string {
+  const input = (call.rawInput ?? call.args ?? {}) as Row;
+  return String(input.CommandLine ?? input.command ?? call.title ?? '');
+}
+
 export function classifyAcpTool(call: Row, cwd: string, home?: string): CliToolClass & { tool: string; input: Row } {
   const tool = String(call.name ?? call.title ?? '도구');
   const input = (call.rawInput ?? call.args ?? {}) as Row;
   const kind = String(call.kind ?? 'other');
-  const loc = Array.isArray(call.locations) ? call.locations[0]?.path : undefined;
-  const path = String(loc ?? input.Path ?? input.path ?? input.AbsolutePath ?? input.TargetFile ?? '');
+  const path = acpToolPath(call);
   const where = path ? resolvePath({ cwd }, path) : null;
   const outside = where?.outside ? where.abs : undefined;
   if (tool.startsWith(ACP_IRIS)) return { tool, input, kind: 'read', summary: tool.slice(ACP_IRIS.length) };
   if (kind === 'execute') {
-    const cmd = String(input.CommandLine ?? input.command ?? call.title ?? '');
+    const cmd = acpToolCommand(call);
     return { tool, input, ...classifyShell(cmd, { cwd, home }), summary: `$ ${cmd.replace(/\s+/g, ' ').slice(0, 200)}` };
   }
   if (kind === 'edit' || kind === 'delete' || kind === 'move') return { tool, input, kind: 'write', outside, guarded: where ? guardedPath(cwd, where.abs, where.outside) ?? undefined : undefined, summary: `${kind === 'edit' ? '쓰기' : kind === 'delete' ? '지우기' : '옮기기'} ${path}` };

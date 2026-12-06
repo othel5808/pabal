@@ -555,10 +555,10 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     rmSync(i.quarantine, { recursive: true, force: true });
     return { ...i, quarantine: undefined, body: i.body.slice(0, 20_000) };
   });
-  route('POST', '/api/skills/install', ({ body }) => installSkill(db.home, String(body.identifier ?? ''), { force: Boolean(body.force), actor: ACTOR }));
-  route('POST', '/api/skills/update', ({ body }) => updateSkills(db.home, { apply: Boolean(body.apply), only: body.name ?? null }));
+  route('POST', '/api/skills/install', ({ body }) => installSkill(db.home, String(body.identifier ?? ''), { force: Boolean(body.force), actor: ACTOR, db }));
+  route('POST', '/api/skills/update', ({ body }) => updateSkills(db.home, { apply: Boolean(body.apply), only: body.name ?? null, db }));
   route('GET', '/api/skills/:name', ({ params }) => ({ name: params[0], body: readSkill(db.home, null, params[0]!) }));
-  route('DELETE', '/api/skills/:name', ({ params }) => (removeSkill(db.home, params[0]!, ACTOR), { ok: true }));
+  route('DELETE', '/api/skills/:name', ({ params }) => (removeSkill(db.home, params[0]!, ACTOR, db), { ok: true }));
 
   // ── 외부 도구 서버(MCP) ──
   route('GET', '/api/mcp', () => ({ servers: mcpHub(db.home).status(db), presets: Object.entries(MCP_PRESETS).map(([name, p]) => ({ name, command: [p.command, ...p.args].join(' '), about: p.about })) }));

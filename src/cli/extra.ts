@@ -66,7 +66,7 @@ export async function skillCmd(db: Db, x: Cli): Promise<void> {
     return x.out(rows, () => x.table(['이름', '판정', '걸린 패턴', '구조 문제', '출처'], rows.map((r) => [r.name, x.c(VERDICT_COLOR[r.verdict]!, r.verdict), String(r.findings), r.structural.join('; ') || '-', r.source ?? '직접 만듦'])));
   }
   if (sub === 'update') {
-    const rows = await updateSkills(home, { apply: Boolean(x.a.flags.apply), only: ref ?? null });
+    const rows = await updateSkills(home, { apply: Boolean(x.a.flags.apply), only: ref ?? null, db });
     return x.out(rows, () => {
       if (!rows.length) return console.log('마켓에서 설치한 스킬이 없습니다.');
       x.table(['이름', '상태', '내용'], rows.map((r) => [r.name, r.status, r.message]));
@@ -101,7 +101,7 @@ export async function skillCmd(db: Db, x: Cli): Promise<void> {
         console.log(i.body.trim().slice(0, 6000));
       });
     }
-    const r = await installSkill(home, identifier, { force: Boolean(x.a.flags.force), actor: x.actor });
+    const r = await installSkill(home, identifier, { force: Boolean(x.a.flags.force), actor: x.actor, db });
     return x.out(r, () => {
       printScan(r.inspection);
       console.log(r.installed ? x.c('32', `\n${r.message}\n새로 시작하는 대화부터 스킬 목록에 나타납니다.`) : x.c('31', `\n설치하지 않았습니다: ${r.message}`));
@@ -109,7 +109,7 @@ export async function skillCmd(db: Db, x: Cli): Promise<void> {
     });
   }
   if (sub === 'rm' || sub === 'remove') {
-    removeSkill(home, ref, x.actor);
+    removeSkill(home, ref, x.actor, db);
     return x.out({ ok: true }, () => console.log(`스킬을 지웠습니다: ${ref}`));
   }
   throw new IrisError('bad_args', `모르는 명령: skill ${sub}`);

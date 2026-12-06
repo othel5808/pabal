@@ -17,7 +17,8 @@ import { getSettings } from '../core/settings.ts';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Db, Row } from '../core/db.ts';
-import { ACP_IRIS, APPROVE_TOOL, classifyAcpTool, decideCliTool, irisCliToolNames } from './cli-approve.ts';
+import { ACP_IRIS, APPROVE_TOOL, acpToolCommand, acpToolPath, classifyAcpTool, decideCliTool, irisCliToolNames } from './cli-approve.ts';
+import { noteSkillsUsed, skillReadFromTool, skillReadTracker } from '../core/skill-records.ts';
 import { runAcp } from './acp.ts';
 import { attachmentNote, kindOf, toFileMeta, toImageRef, type Attachment } from '../core/attachments.ts';
 import { now } from '../core/util.ts';
@@ -273,7 +274,14 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
     }
   };
 
+  // 스킬 쓰임(src/core/skill-records.ts): 실행기가 내 준 도구 호출 · 결과에서 스킬 파일 읽기가 확인되면 센다. 같은 요청(턴) 안의 되풀이는 한 번.
+  const skillReads = skillReadTracker(db.home);
+  const skillScope = `turn:${runningTurnId(db, session) ?? `${session.id}:${startedAt}`}`;
+  const noteSkills = (names: string[]) => { if (names.length) noteSkillsUsed(db, names, skillScope); };
+  const seeSkills = (ev: Row) => { try { noteSkills(skillReads.event(ev)); } catch {} };
+
   const onClaude = (ev: Row) => {
+    seeSkills(ev);
     if (typeof ev.error === 'string') errors.push(ev.error);
     if (ev.session_id) out.cliSession = ev.session_id;
     if (ev.type === 'rate_limit_event') rateLimits.see(ev);
@@ -335,6 +343,7 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
 
   let n = 0;
   const onCodex = (ev: Row) => {
+    seeSkills(ev);
     rateLimits.see(ev);
     if (ev.type === 'thread.started' && ev.thread_id) out.cliSession = ev.thread_id;
     else if (ev.type === 'error' && ev.message && !/^Reconnecting/.test(String(ev.message))) errors.push(String(ev.message));
@@ -376,7 +385,7 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
       out.text = t;
       save('assistant', [{ type: 'text', text: t }]);
     };
-    const tools = new Map<string, { id: string; name: string; input: Row; saved: boolean }>();
+    const tools = new Map<string, { id: string; name: string; input: Row; saved: boolean; skills: string[] }>();
     const denied: string[] = [];
     const onUpdate = (u: Row) => {
       const kind = String(u.sessionUpdate ?? '');
@@ -396,13 +405,19 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
         const raw = (u.rawInput ?? u.args ?? {}) as Row;
         const isBash = u.kind === 'execute' && typeof raw.CommandLine === 'string';
         const name = isBash ? 'bash' : String(u.name ?? u.title ?? '도구');
-        t = { id: `cli_agy_${u.toolCallId}`, name, input: isBash ? { command: raw.CommandLine } : raw, saved: false };
+        // 스킬 읽기 후보: 읽기 종류 도구의 경로, 실행 종류 도구의 명령(같은 규칙). 완료(completed)로 끝날 때만 센다.
+        let skills: string[] = [];
+        try {
+          skills = u.kind === 'read' ? skillReadFromTool('read', { path: acpToolPath(u) }, db.home) : u.kind === 'execute' ? skillReadFromTool('bash', { command: acpToolCommand(u) }, db.home) : [];
+        } catch {}
+        t = { id: `cli_agy_${u.toolCallId}`, name, input: isBash ? { command: raw.CommandLine } : raw, saved: false, skills };
         tools.set(String(u.toolCallId), t);
         onEvent?.({ type: 'tool_start', id: t.id, name, summary: isBash ? `$ ${String(raw.CommandLine).slice(0, 200)}` : `${name} ${JSON.stringify(raw).slice(0, 160)}` });
       }
       if ((u.status === 'completed' || u.status === 'failed') && !t.saved) {
         t.saved = true;
         const failed = u.status === 'failed';
+        if (!failed) noteSkills(t.skills);
         const result = acpToolText(u) || (failed ? '실행되지 않았습니다(거부됐거나 실패).' : '완료');
         onEvent?.({ type: 'tool_end', id: t.id, name: t.name, summary: '', is_error: failed, result: result.slice(0, 2000) });
         save('assistant', [{ type: 'tool_use', id: t.id, name: t.name, input: t.input }]);

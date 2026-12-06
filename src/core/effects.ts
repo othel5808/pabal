@@ -8,6 +8,7 @@ import { emit } from './events.ts';
 import { noteSectionForNewTask } from './decisions.ts';
 import { createTask, setLessonStatus, oneLineTitle, type InboxOutcome } from './tasks.ts';
 import { approvePendingSkill, dropPendingSkill } from '../agent/skills.ts';
+import { agentApprovalRecords, noteAgentSkillSaved } from './skill-records.ts';
 import { addSchedule } from './schedules.ts';
 import { applyMailEffect } from '../gateway/mailbox.ts';
 import { applyCalendarWriteEffect } from '../connect/agent-calendar.ts';
@@ -37,7 +38,10 @@ export function applyInboxEffect(db: Db, item: Row, choice: string, note: string
     }
     case 'skill_proposal': {
       if (choice === 'approve') {
+        // 출처 기록: 새로 만든 스킬 · 에이전트가 다시 승인받아 고친 스킬만 agent(지금 SKILL.md의 지문과 함께). 마켓 · 손으로 넣은 폴더에 덮어쓰면 출처를 바꾸지 않는다.
+        const records = agentApprovalRecords(db, p.name);
         const dir = approvePendingSkill(db.home, p.name);
+        if (records) noteAgentSkillSaved(db, p.name, dir);
         emit(db, { type: 'skill.saved', actor, message: `스킬 저장: ${p.name}`, data: { name: p.name, dir } });
         return { text: `스킬을 저장함: ${p.name}` };
       }
