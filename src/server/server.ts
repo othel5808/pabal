@@ -442,7 +442,12 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     return { ...restoreCheckpoint(db, s.id, n, { file: body.file || null, actor: ACTOR }), runner_note: checkpointRunnerNote(sessionRunner(s)) };
   });
   route('GET', '/api/sessions/:id/undo', ({ params }) => previewUndo(db, params[0]!));
-  route('POST', '/api/sessions/:id/undo', ({ params }) => undoLastExchange(db, params[0]!, ACTOR));
+  // 실행에는 미리 보기에서 확인한 대상(message_id, 고를 수 있게 messages)을 함께 보낸다. 그 사이 대상이 바뀌었으면 코어가 409 stale.
+  route('POST', '/api/sessions/:id/undo', ({ params, body }) => {
+    if (!Number.isInteger(body.message_id) || body.message_id < 1) throw new IrisError('bad_value', 'message_id(미리 보기에서 확인한 주고받기의 첫 메시지 번호)가 필요합니다.');
+    if (body.messages !== undefined && (!Number.isInteger(body.messages) || body.messages < 1)) throw new IrisError('bad_value', 'messages는 1 이상의 정수여야 합니다.');
+    return undoLastExchange(db, params[0]!, ACTOR, { message_id: body.message_id, messages: body.messages });
+  });
   route('POST', '/api/sessions/:id/retry', ({ params }) => retryLastMessage(db, params[0]!, ACTOR));
   // 대화 삭제(R18-2): 끝나지 않은 요청이 있으면 409. 지운 미처리 확인 요청 수 · 연결을 푼 할 일 수를 돌려준다.
   route('DELETE', '/api/sessions/:id', ({ params }) => ss.deleteSession(db, params[0]!, ACTOR));

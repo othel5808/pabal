@@ -17555,6 +17555,35 @@
             }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "message_id"
+                ],
+                "properties": {
+                  "message_id": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "미리 보기(GET)에서 확인한 주고받기의 첫 메시지 번호. 지금의 마지막 주고받기와 다르면 409 stale"
+                  },
+                  "messages": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "미리 보기에서 확인한 메시지 수. 주면 같은 주고받기에 메시지가 더 붙었을 때도 409 stale"
+                  }
+                }
+              },
+              "example": {
+                "message_id": 42,
+                "messages": 4
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "뺀 결과",
@@ -17569,6 +17598,16 @@
                   "turn_id": "turn_abcd1234",
                   "files_note": "대화 기록에서만 뺍니다 — 파일은 되돌리지 않습니다. 작업 폴더를 되돌리려면 /rollback(스냅숏 목록)을 쓰세요.",
                   "runner_note": ""
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`bad_value` — message_id가 없거나 정수가 아니다(확인한 대상 없이는 빼지 않는다)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -17597,7 +17636,7 @@
             }
           },
           "409": {
-            "description": "`busy` — 요청이 도는 중(대기 · 실행 · 계정 대기)이거나 승인을 기다리는 중이다 · `nothing_to_undo` — 뺄 주고받기가 없다",
+            "description": "`busy` — 요청이 도는 중(대기 · 실행 · 계정 대기)이거나 승인을 기다리는 중이다 · `nothing_to_undo` — 뺄 주고받기가 없다 · `stale` — 미리 보기 뒤 대화가 바뀌어(다른 창의 요청이 끝남 등) 확인한 대상이 더는 마지막 주고받기가 아니다",
             "content": {
               "application/json": {
                 "schema": {
@@ -17610,8 +17649,7 @@
             "$ref": "#/components/responses/UnsupportedMediaType"
           }
         },
-        "description": "지우지 않고 비활성으로 돌려 모델에게 가지 않게 하고 meta.undone을 붙인다(기록에는 남는다). 파일은 되돌리지 않는다. 본문은 보지 않지만 JSON 요청이어야 한다. 사건 `session.undone`(요청 본문 없이).",
-        "x-iris-no-body": true
+        "description": "미리 보기(GET)에서 확인한 대상(message_id · messages)이 아직 마지막 주고받기일 때만 뺀다. 지우지 않고 비활성으로 돌려 모델에게 가지 않게 하고 meta.undone을 붙인다(기록에는 남는다). 파일은 되돌리지 않는다. 사건 `session.undone`(요청 본문 없이)."
       }
     },
     "/api/sessions/{id}/retry": {

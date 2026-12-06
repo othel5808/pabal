@@ -71,6 +71,8 @@ export interface LoopDeps {
   pollMs?: number;
   /** 도구가 띄우는 프로세스(셸 · 백그라운드 프로세스)의 환경에 더할 값. 엔진 실행의 표식(IRIS_RUN_MARK)을 넘길 때 쓴다. */
   env?: Record<string, string>;
+  /** 이 실행이 맡은 요청(turns) id. 사용자 요청 글의 meta.turn_id로 남긴다 — undo · retry가 글과 요청을 정확히 잇는다(src/core/session-undo.ts). */
+  turnId?: string;
 }
 
 /** denied: 승인되지 않은 동작이 이어져 하네스가 도구 쓰기를 멈추고 보고하게 한 것. */
@@ -222,7 +224,7 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
     const images = attachments.filter((a) => kindOf(a) === 'image').slice(0, MAX_IMAGES_PER_TURN);
     const files = attachments.filter((a) => kindOf(a) !== 'image');
     if (files.length) text = `${text}\n\n${attachmentNote(files)}`;
-    addMessage(db, sessionId, 'user', [{ type: 'text', text }, ...images.map(toImageRef)], files.length ? { meta: { files: files.map(toFileMeta) } } : {});
+    addMessage(db, sessionId, 'user', [{ type: 'text', text }, ...images.map(toImageRef)], { meta: { ...(deps.turnId ? { turn_id: deps.turnId } : {}), ...(files.length ? { files: files.map(toFileMeta) } : {}) } });
   }
   setSessionStatus(db, sessionId, 'running', '응답을 만드는 중');
 

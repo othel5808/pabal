@@ -195,10 +195,10 @@ export class SessionRunner {
       // CLI 실행기 프로필이면 공식 CLI가 루프를 돌린다(구독 요금제로 대화하는 길).
       const runnerKind = this.db.get<{ runner: string }>('SELECT runner FROM profiles WHERE id = ?', s.profile_id)?.runner ?? 'native';
       const r = isCliChat(runnerKind)
-        ? await runCliTurn(this.db, s.id, resumed ? null : turn.input, { signal: ac.signal, onEvent: publish, busy: busyFor(s.id), attachments })
+        ? await runCliTurn(this.db, s.id, resumed ? null : turn.input, { signal: ac.signal, onEvent: publish, busy: busyFor(s.id), attachments, turnId: turn.id })
         : await runTurn(
         {
-          db: this.db, signal: ac.signal, onEvent: publish, approve: this.opts.approve ? (req) => this.opts.approve!(s.id, req) : undefined, tools: this.opts.tools,
+          db: this.db, signal: ac.signal, onEvent: publish, turnId: turn.id, approve: this.opts.approve ? (req) => this.opts.approve!(s.id, req) : undefined, tools: this.opts.tools,
           call: routedCall(this.db, s.profile_id, { session_id: s.id, project_id: s.project_id, task_id: s.task_id }, this.opts.backoff),
           // 다른 역할(위임 대상·검토자)은 그 프로필의 계정 정책으로 부른다.
           callFor: (profileId, sessionId) => routedCall(this.db, profileId, { session_id: sessionId, project_id: s.project_id, task_id: s.task_id }, this.opts.backoff),

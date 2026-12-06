@@ -485,7 +485,7 @@ const loginHelp = (runner: string, account: Row | null): string =>
 /**
  * CLI 실행기 프로필의 대화 턴 하나. 하네스 본체의 runTurn과 같은 결과 모양을 돌려준다.
  */
-export async function runCliTurn(db: Db, sessionId: string, input: string | null, opts: { signal: AbortSignal; onEvent?: (ev: LoopEvent) => void; busy?: (accountId: string) => boolean; attachments?: Attachment[] }): Promise<TurnResult> {
+export async function runCliTurn(db: Db, sessionId: string, input: string | null, opts: { signal: AbortSignal; onEvent?: (ev: LoopEvent) => void; busy?: (accountId: string) => boolean; attachments?: Attachment[]; turnId?: string }): Promise<TurnResult> {
   let session = getSession(db, sessionId);
   const profile = inflateProfile(db.get('SELECT * FROM profiles WHERE id = ?', session.profile_id)!);
   const project = (session.project_id ? db.get('SELECT * FROM projects WHERE id = ?', session.project_id) : null) ?? null;
@@ -526,7 +526,8 @@ export async function runCliTurn(db: Db, sessionId: string, input: string | null
     if (images.length && runner !== 'codex') prompt = `${prompt}\n\n[Iris 하네스] 사용자가 이미지 ${images.length}장을 붙였다. 아래 파일을 ${runner === 'claude' ? 'Read 도구로' : '파일 보기 도구로'} 직접 열어 보고 답하라:\n${images.map((a) => `- ${a.path}`).join('\n')}`;
     if (runner === 'codex') turnImages = images.map((a) => a.path);
     patchSession(db, sessionId, { state: { ...session.state, turn: { ...turnState({ state: {} }), tree: project ? treeHash(session.cwd) : null, input: input.slice(0, 400) } } });
-    addMessage(db, sessionId, 'user', [{ type: 'text', text: input }, ...images.map(toImageRef)], files.length ? { meta: { files: files.map(toFileMeta) } } : {});
+    // 요청(turns) id를 남겨 undo · retry가 글과 요청을 정확히 잇는다(src/core/session-undo.ts).
+    addMessage(db, sessionId, 'user', [{ type: 'text', text: input }, ...images.map(toImageRef)], { meta: { ...(opts.turnId ? { turn_id: opts.turnId } : {}), ...(files.length ? { files: files.map(toFileMeta) } : {}) } });
   } else {
     // 끊긴 턴: 마지막 사용자 메시지를 다시 보낸다. CLI 쪽 대화는 --resume으로 이어진다.
     const last = activeMessages(db, sessionId).filter((m) => m.role === 'user' && (m.content as Row[]).some((b) => b.type === 'text')).at(-1);

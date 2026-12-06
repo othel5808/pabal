@@ -44,7 +44,7 @@ async function setup(runner: 'native' | 'claude' = 'native'): Promise<H> {
 
 function exchange(h: H, input: string, answer: string): Row {
   const t = enqueueTurn(h.db, h.s.id, input, 'user:test');
-  const u = addMessage(h.db, h.s.id, 'user', [{ type: 'text', text: input }]);
+  const u = addMessage(h.db, h.s.id, 'user', [{ type: 'text', text: input }], { meta: { turn_id: t.id } });
   const at = h.db.get<{ created_at: number }>('SELECT created_at FROM messages WHERE id = ?', u)!.created_at;
   h.db.run("UPDATE turns SET status = 'done', started_at = ?, ended_at = ? WHERE id = ?", at, at, t.id);
   addMessage(h.db, h.s.id, 'assistant', [{ type: 'text', text: answer }]);
@@ -153,18 +153,38 @@ test('undo API: 미리 보기(GET)는 바꾸지 않고, 실행(POST)은 마지�
     assert.equal(pv.json.text, '둘째 질문');
     assert.match(pv.json.files_note, /\/rollback/);
     assert.equal(activeMessages(h.db, h.s.id).length, 4, '미리 보기는 바꾸지 않는다');
-    assert.equal((await h.call('POST', `/api/sessions/${h.s.id}/undo`, {})).status, 403);
+    const seen = { message_id: pv.json.message_id, messages: pv.json.messages };
+    assert.equal((await h.call('POST', `/api/sessions/${h.s.id}/undo`, seen)).status, 403);
     const done = busy(h);
-    assert.equal((await h.web('POST', `/api/sessions/${h.s.id}/undo`, {})).status, 409);
+    assert.equal((await h.web('POST', `/api/sessions/${h.s.id}/undo`, seen)).status, 409);
     done();
-    const r = await h.web('POST', `/api/sessions/${h.s.id}/undo`, {});
+    const missing = await h.web('POST', `/api/sessions/${h.s.id}/undo`, {});
+    assert.equal(missing.status, 400, '확인한 대상(message_id) 없이는 빼지 않는다');
+    assert.equal(missing.json.error.code, 'bad_value');
+    const r = await h.web('POST', `/api/sessions/${h.s.id}/undo`, seen);
     assert.equal(r.status, 200, JSON.stringify(r.json));
     assert.equal(r.json.removed, 2);
     assert.equal(activeMessages(h.db, h.s.id).length, 2);
-    await h.web('POST', `/api/sessions/${h.s.id}/undo`, {});
-    const empty = await h.web('POST', `/api/sessions/${h.s.id}/undo`, {});
+    const pv2 = (await h.call('GET', `/api/sessions/${h.s.id}/undo`)).json;
+    await h.web('POST', `/api/sessions/${h.s.id}/undo`, { message_id: pv2.message_id, messages: pv2.messages });
+    const empty = await h.web('POST', `/api/sessions/${h.s.id}/undo`, { message_id: pv2.message_id });
     assert.equal(empty.status, 409);
     assert.equal(empty.json.error.code, 'nothing_to_undo');
+  } finally {
+    await h.close();
+  }
+});
+
+test('undo API: 미리 보기 뒤 다른 창의 새 요청이 끝났으면 확인한 대상이 아니므로 409 stale, 아무것도 빼지 않는다', async () => {
+  const h = await setup();
+  try {
+    exchange(h, '첫 질문', '첫 답');
+    const pv = (await h.call('GET', `/api/sessions/${h.s.id}/undo`)).json;
+    exchange(h, '다른 창의 질문', '다른 창의 답');
+    const r = await h.web('POST', `/api/sessions/${h.s.id}/undo`, { message_id: pv.message_id, messages: pv.messages });
+    assert.equal(r.status, 409);
+    assert.equal(r.json.error.code, 'stale');
+    assert.equal(activeMessages(h.db, h.s.id).length, 4, '새 주고받기도 그대로');
   } finally {
     await h.close();
   }

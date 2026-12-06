@@ -6005,10 +6005,16 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 </div></details>
 <details class="sp-op" id="spec-op-undoSessionExchange"><summary><span class="sp-method">POST</span> <code>/api/sessions/{id}/undo</code> <span class="sp-sum">마지막 주고받기를 대화에서 뺀다(웹 화면에서만 — Origin 필요)</span></summary>
 <div class="sp-op-body">
-<p>지우지 않고 비활성으로 돌려 모델에게 가지 않게 하고 meta.undone을 붙인다(기록에는 남는다). 파일은 되돌리지 않는다. 본문은 보지 않지만 JSON 요청이어야 한다. 사건 <code>session.undone</code>(요청 본문 없이).</p>
+<p>미리 보기(GET)에서 확인한 대상(message_id · messages)이 아직 마지막 주고받기일 때만 뺀다. 지우지 않고 비활성으로 돌려 모델에게 가지 않게 하고 meta.undone을 붙인다(기록에는 남는다). 파일은 되돌리지 않는다. 사건 <code>session.undone</code>(요청 본문 없이).</p>
 <h4>요청</h4>
 <div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)</td></tr></tbody></table></div>
-<p>본문을 읽지 않는다.</p>
+<p>본문(필수)</p>
+<p class="meta">내용 형식 <code>application/json</code></p>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>message_id</code></td><td>integer</td><td>필수</td><td>미리 보기(GET)에서 확인한 주고받기의 첫 메시지 번호. 지금의 마지막 주고받기와 다르면 409 stale</td></tr><tr><td><code>messages</code></td><td>integer</td><td></td><td>미리 보기에서 확인한 메시지 수. 주면 같은 주고받기에 메시지가 더 붙었을 때도 409 stale</td></tr></tbody></table></div>
+<h5>보기</h5><pre><code>{
+  &quot;message_id&quot;: 42,
+  &quot;messages&quot;: 4
+}</code></pre>
 <h4>응답</h4>
 <h5><code>200</code> 뺀 결과</h5><p class="meta">내용 형식 <code>application/json</code></p>
 <p>스키마 <a href="#spec-schema-UndoResult">UndoResult</a></p>
@@ -6020,7 +6026,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
   &quot;runner_note&quot;: &quot;&quot;
 }</code></pre>
 <h4>오류</h4>
-<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>origin_required</code> — 웹 화면(같은 출처)에서 온 요청이 아니다(Origin 없음)</td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 대화가 없다</td></tr><tr><td><code>409</code></td><td><code>busy</code> — 요청이 도는 중(대기 · 실행 · 계정 대기)이거나 승인을 기다리는 중이다 · <code>nothing_to_undo</code> — 뺄 주고받기가 없다</td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr></tbody></table></div>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_value</code> — message_id가 없거나 정수가 아니다(확인한 대상 없이는 빼지 않는다)</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>origin_required</code> — 웹 화면(같은 출처)에서 온 요청이 아니다(Origin 없음)</td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 대화가 없다</td></tr><tr><td><code>409</code></td><td><code>busy</code> — 요청이 도는 중(대기 · 실행 · 계정 대기)이거나 승인을 기다리는 중이다 · <code>nothing_to_undo</code> — 뺄 주고받기가 없다 · <code>stale</code> — 미리 보기 뒤 대화가 바뀌어(다른 창의 요청이 끝남 등) 확인한 대상이 더는 마지막 주고받기가 아니다</td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr></tbody></table></div>
 </div></details>
 <details class="sp-op" id="spec-op-retrySessionMessage"><summary><span class="sp-method">POST</span> <code>/api/sessions/{id}/retry</code> <span class="sp-sum">마지막 사용자 메시지를 다시 보낸다(웹 화면에서만 — Origin 필요)</span></summary>
 <div class="sp-op-body">
