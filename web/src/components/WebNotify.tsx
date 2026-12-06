@@ -1,7 +1,8 @@
 // 웹 화면의 알림(작업 t_s9vbtfyk): 어느 화면에 있든 내 차례가 새로 생기면 화면 한쪽에 잠깐 뜨는 한 줄 · 탭 제목 앞의 수 · (안전한 주소에서 허락했으면, 탭이 뒤에 있을 때) 브라우저 알림.
 // 고르는 규칙 · 한 번만 알리기 · 제목 수는 webNotify.ts(순수 함수). 여기서는 읽고 그린다.
-// 새로 두드리는 주기는 없다: 대기 중인 요청 목록(작업 화면의 "내 차례"가 쓰는 /api/inbox?status=pending)은 처음 한 번과 확인 요청 이벤트(inbox.*)가 올 때만,
-// 사건 기록(/api/events)은 실시간 연결이 설 때만(처음 · 다시) 화면을 연 뒤 · 마지막으로 다룬 사건 뒤를 한 번 따라 읽는다(webNotify.ts WebNotifyFeed).
+// 새로 두드리는 주기는 없다: 대기 중인 요청 목록(작업 화면의 "내 차례"가 쓰는 /api/inbox?status=pending)은 처음 한 번, 확인 요청 이벤트(inbox.*)가 올 때, 실시간 연결이 설 때만 읽는다.
+// 새 요청인지는 요청을 만든 때로 가른다 — 화면을 연 때는 /api/state의 서버 시각(server_time) − 화면을 연 뒤 지난 시간(webNotify.ts NoticeTracker).
+// 사건 기록(/api/events)은 "끝난 일도"의 알림을 위해 실시간 연결이 설 때만(처음 · 다시) 마지막으로 다룬 사건 뒤를 한 번 따라 읽는다(webNotify.ts WebNotifyFeed).
 // "끝난 일도"(모두)일 때만, 알릴 이벤트가 오면 그 작업(/api/tasks/:id) · 그 대화(/api/sessions?id= — 대화 목록을 번호로 고른 것)를 한 번 읽어 제목을 얻는다.
 import {useEffect, useRef, useState, useSyncExternalStore} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
@@ -83,9 +84,10 @@ function NoticeBody({n}: {n: WebNotice}) {
 
 /**
  * App 맨 위에서 한 번 부른다. summary는 /api/state의 summary(이미 이벤트마다 다시 읽는 것) — 탭 제목 수를 여기서 읽는다.
- * lastEventId는 같은 /api/state의 마지막 사건 번호 — 처음 받은 값을 "화면을 연 때"로 삼는다(그 뒤의 사건만 알린다).
+ * lastEventId는 같은 /api/state의 마지막 사건 번호 — 처음 받은 값부터의 사건으로 "끝난 일도"를 알린다.
+ * serverTime은 같은 /api/state의 서버 시각 — 처음 받은 값으로 화면을 연 때(서버 시각)를 정해, 그 뒤에 만든 요청만 새 요청으로 알린다.
  */
-export function useWebNotify(summary: Row | undefined, lastEventId: unknown, enabled = true): void {
+export function useWebNotify(summary: Row | undefined, lastEventId: unknown, serverTime: unknown, enabled = true): void {
   const lvl = useLevel();
   const levelRef = useRef(lvl);
   levelRef.current = lvl;
@@ -94,6 +96,7 @@ export function useWebNotify(summary: Row | undefined, lastEventId: unknown, ena
   const feed = useRef<WebNotifyFeed | null>(null);
   feed.current ??= new WebNotifyFeed({
     level: () => levelRef.current,
+    now: () => performance.now(),
     announce: n => announceRef.current(n),
     pending: () => api<Row[]>('GET', inboxPath('pending')),
     eventsAfter: after => api<Row[]>('GET', `/api/events?after=${after}&order=asc&limit=500`),
@@ -114,6 +117,10 @@ export function useWebNotify(summary: Row | undefined, lastEventId: unknown, ena
   }, [enabled, lastEventId]);
 
   useEffect(() => {
+    if (enabled && typeof serverTime === 'number') feed.current!.serverTime(serverTime);
+  }, [enabled, serverTime]);
+
+  useEffect(() => {
     if (!enabled) return;
     const f = feed.current!;
     announceRef.current = n => {
@@ -130,6 +137,7 @@ export function useWebNotify(summary: Row | undefined, lastEventId: unknown, ena
     const offEvent = onLiveEvent(ev => f.onEvent(ev));
     const offOpen = onLiveOpen(() => void f.opened());
     if (liveStore.get() === 'live') void f.opened();
+    else void f.refresh();
     return () => {
       offEvent();
       offOpen();

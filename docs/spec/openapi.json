@@ -1507,6 +1507,10 @@
                       "type": "integer",
                       "description": "마지막 사건 번호(없으면 0) — `/api/stream?after=`에 쓴다"
                     },
+                    "server_time": {
+                      "type": "integer",
+                      "description": "응답을 만든 서버 시각(밀리초 시각) — 웹 화면의 알림이 화면을 연 때를 서버 시각으로 정하는 데 쓴다"
+                    },
                     "auth": {
                       "type": "boolean",
                       "description": "토큰으로 열렸는지"
@@ -1524,6 +1528,7 @@
                     "settings",
                     "summary",
                     "last_event_id",
+                    "server_time",
                     "auth",
                     "yolo",
                     "queue"
@@ -1610,6 +1615,7 @@
                     "todos_overdue": 1
                   },
                   "last_event_id": 1201,
+                  "server_time": 1765090000000,
                   "auth": true,
                   "yolo": {
                     "on": false,

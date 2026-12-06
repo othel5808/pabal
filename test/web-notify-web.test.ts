@@ -30,22 +30,23 @@ test('알릴 것을 고르는 규칙: 사용자 몫 · 알림은 알리고, 에�
   assert.equal(inboxNotifiable(item('a', 'user'), 'off'), false);
 });
 
-test('화면을 열기 전부터 있던 요청은 띄우지 않고, 새 요청은 한 번만 알린다', () => {
+test('화면을 열기 전부터 있던 요청은 띄우지 않고, 새 요청은 한 번만 알린다(새 요청 = 화면을 연 뒤 서버에서 만든 것)', () => {
   const t = new NoticeTracker();
-  assert.deepEqual(t.take([item('old', 'user')], 'inbox'), [], '처음 읽은 것은 줄을 띄우지 않는다');
-  const first = t.take([item('old', 'user'), item('new', 'user')], 'inbox');
+  // 서버 시각 1500에 받은 응답, 화면을 연 지 500 지남 → 화면을 연 때는 서버 시각 1000.
+  assert.deepEqual(t.clock(1500, 500, 'inbox'), []);
+  assert.equal(t.openedAt, 1000);
+  assert.deepEqual(t.take([item('old', 'user', { created_at: 900 })], 'inbox'), [], '전부터 있던 것은 줄을 띄우지 않는다');
+  const first = t.take([item('old', 'user', { created_at: 900 }), item('new', 'user', { created_at: 1100 })], 'inbox');
   assert.deepEqual(first.map(n => n.key), ['inbox:new']);
-  assert.deepEqual(t.take([item('old', 'user'), item('new', 'user')], 'inbox'), [], '같은 요청은 다시 알리지 않는다');
-  assert.deepEqual(t.take([item('new', 'user')], 'inbox'), []);
+  assert.deepEqual(t.take([item('old', 'user', { created_at: 900 }), item('new', 'user', { created_at: 1100 })], 'inbox'), [], '같은 요청은 다시 알리지 않는다');
   // 에이전트 몫 · 꺼진 동안 온 것도 본 것으로 둔다 — 단계를 바꾼 뒤 몰아서 뜨지 않게.
-  assert.deepEqual(t.take([item('ag', 'agent'), item('quiet', 'user')], 'off'), []);
-  assert.deepEqual(t.take([item('ag', 'agent'), item('quiet', 'user')], 'inbox'), []);
-  // 처음 읽기가 실패해 아직 기준이 없으면 그다음 읽은 것도 기준만 잡는다.
-  const u = new NoticeTracker();
-  assert.equal(u.primed, false);
-  u.take([], 'inbox');
-  assert.equal(u.primed, true);
-  assert.deepEqual(u.take([item('x', 'notice')], 'inbox').map(n => n.key), ['inbox:x']);
+  assert.deepEqual(t.take([item('ag', 'agent', { created_at: 1200 }), item('quiet', 'user', { created_at: 1200 })], 'off'), []);
+  assert.deepEqual(t.take([item('ag', 'agent', { created_at: 1200 }), item('quiet', 'user', { created_at: 1200 })], 'inbox'), []);
+  // 화면을 연 때는 처음 한 번만 정한다.
+  t.clock(9000, 10, 'inbox');
+  assert.equal(t.openedAt, 1000);
+  // 만든 때를 모르면(경계가 애매하면) 알리는 쪽으로.
+  assert.deepEqual(t.take([item('nodate', 'user', { created_at: undefined })], 'inbox').map(n => n.key), ['inbox:nodate']);
 });
 
 test('알림 글에는 요청 제목과 나온 곳(프로젝트 · 작업 또는 대화 제목)만 싣는다 — 본문 · 교훈 글 · 명령은 싣지 않는다', () => {
@@ -132,21 +133,37 @@ test('"모두"는 이 컴퓨터 알림(os_notify)의 "모두"와 같은 대상: 
   );
 });
 
-test('첫 대기 목록 읽기가 끝나기 전에 생긴 요청(실시간 이벤트로 먼저 안 것)은 새 요청으로 한 번 알린다', () => {
-  // 첫 읽기 전에 이벤트가 먼저 온 경우.
+test('어느 길로 처음 보든(첫 목록 · 사건이 먼저 · 첫 읽기 실패 뒤 다시 · 둘째 쪽 실패 뒤 다시) 화면을 연 뒤 만든 것만 한 번씩 알린다', () => {
+  // 화면을 연 때는 서버 시각 1000(응답의 서버 시각 1500 − 화면을 연 뒤 지난 500).
+  const old = item('old', 'user', { created_at: 900 });
+  const n1 = item('n1', 'user', { created_at: 1001 });
+  const n2 = item('n2', 'notice', { created_at: 1400 });
+  const ag = item('ag', 'agent', { created_at: 1300 });
+  const all = [old, n1, n2, ag];
+  const run = (steps: ((t: NoticeTracker) => { key: string }[])[]) => {
+    const t = new NoticeTracker();
+    return steps.flatMap(f => f(t)).map(n => n.key);
+  };
+  const clock = (t: NoticeTracker) => t.clock(1500, 500, 'inbox');
+  const take = (items: typeof all) => (t: NoticeTracker) => t.take(items, 'inbox');
+  const failed = () => [] as { key: string }[]; // 읽기 실패: 아무것도 넘기지 못한다
+  const cases: Record<string, ((t: NoticeTracker) => { key: string }[])[]> = {
+    '(가) 첫 목록에 다 들어 있음': [take(all), clock],
+    '(가′) 서버 시각을 먼저 알고 첫 목록': [clock, take(all)],
+    '(나) 사건이 먼저 와 다시 읽은 목록에 일부, 그 뒤 첫 목록': [take([n1]), clock, take(all)],
+    '(다) 첫 읽기 실패 뒤 다시 읽음': [failed, clock, failed, take(all)],
+    '(라) 두 쪽으로 나눠 읽다 둘째 쪽 실패 뒤 다시 읽음': [take([old, n1]), failed, clock, take([old, n1]), take([n2, ag]), take(all)],
+    '(라′) 서버 시각을 안 뒤 둘째 쪽 실패': [clock, take([old, n1]), failed, take(all), take(all)],
+  };
+  for (const [name, steps] of Object.entries(cases)) {
+    assert.deepEqual(run(steps).sort(), ['inbox:n1', 'inbox:n2'], name);
+  }
+  // 서버 시각을 알기 전에 본 요청은 버리지 않고 시각을 안 뒤에 가른다.
   const t = new NoticeTracker();
-  t.noteAdded('new');
-  assert.deepEqual(t.take([item('old', 'user'), item('new', 'user')], 'inbox').map(n => n.key), ['inbox:new']);
-  assert.deepEqual(t.take([item('old', 'user'), item('new', 'user')], 'inbox'), [], '한 번만');
-  // 첫 읽기 결과에 이미 들어 있었고 이벤트는 그 뒤에 온 경우: 이벤트를 받고 다시 읽으면 한 번 알린다.
-  const u = new NoticeTracker();
-  assert.deepEqual(u.take([item('old', 'user'), item('late', 'user')], 'inbox'), []);
-  u.noteAdded('late');
-  assert.deepEqual(u.take([item('old', 'user'), item('late', 'user')], 'inbox').map(n => n.key), ['inbox:late']);
-  assert.deepEqual(u.take([item('old', 'user'), item('late', 'user')], 'inbox'), []);
-  // 이벤트가 없는 옛 요청은 끝까지 띄우지 않는다. 에이전트 몫은 이벤트가 와도 띄우지 않는다.
-  u.noteAdded('ag');
-  assert.deepEqual(u.take([item('old', 'user'), item('ag', 'agent')], 'inbox'), []);
+  assert.deepEqual(t.take(all, 'inbox'), []);
+  assert.equal(t.openedAt, null);
+  assert.deepEqual(t.clock(1500, 500, 'inbox').map(n => n.key).sort(), ['inbox:n1', 'inbox:n2']);
+  assert.deepEqual(t.take(all, 'inbox'), []);
 });
 
 test('알림을 누르면 그 요청을 가리킨다: 고른 요청 id를 화면(내 차례 카드)이 읽고 지운다', () => {
@@ -168,15 +185,18 @@ test('알림을 누르면 그 요청을 가리킨다: 고른 요청 id를 화면
 // ── 2회차 검토 뒤(작업 t_s9vbtfyk): 첫 목록 · 실시간 연결 사이의 틈, "모두"의 대화 찾기 ──
 
 type Ev = Record<string, any>;
-/** 가짜 서버: 사건 기록과 대기 목록을 들고, 읽기를 손으로 풀어 줄 수 있다(시간을 기다리지 않는다). */
+/** 가짜 서버: 사건 기록 · 대기 목록 · 서버 시각을 들고, 읽기를 손으로 풀거나 떨어뜨릴 수 있다(시간을 기다리지 않는다 — 시계는 넣어 준 값). */
 function fakeServer(level: 'off' | 'inbox' | 'all' = 'inbox') {
   const events: Ev[] = [];
   const pending: Ev[] = [];
   const sessions: Record<string, Ev> = {};
   const announced: string[] = [];
   const lookups: string[] = [];
+  let serverNow = 10_000; // 서버 시각
+  let clientNow = 0; // 브라우저의 단조 시계
   let hold: (() => void) | null = null;
   let holdNext = false;
+  let failLists = 0;
   const add = (ev: Ev) => {
     const e = { id: events.length + 1, ...ev };
     events.push(e);
@@ -184,8 +204,13 @@ function fakeServer(level: 'off' | 'inbox' | 'all' = 'inbox') {
   };
   const io = {
     level: () => level,
+    now: () => clientNow,
     announce: (n: { key: string }) => announced.push(n.key),
     pending: async () => {
+      if (failLists > 0) {
+        failLists--;
+        throw new Error('읽기 실패');
+      }
       const snap = pending.map(x => ({ ...x }));
       if (holdNext) {
         holdNext = false;
@@ -201,49 +226,67 @@ function fakeServer(level: 'off' | 'inbox' | 'all' = 'inbox') {
   };
   return {
     io, events, pending, sessions, announced, lookups, add,
+    /** 시간이 흐른다(서버 · 브라우저 같이). */
+    tick(ms: number) { serverNow += ms; clientNow += ms; },
+    serverNow: () => serverNow,
     newRequest(id: string, owner = 'user') {
-      pending.push(item(id, owner));
+      serverNow += 1;
+      clientNow += 1;
+      pending.push(item(id, owner, { created_at: serverNow }));
       return add({ type: 'inbox.added', data: { inbox_id: id } });
     },
     holdNextList() { holdNext = true; },
+    failNextLists(n: number) { failLists = n; },
     release() { const h = hold; hold = null; h?.(); },
   };
 }
 
-test('화면을 연 뒤 · 실시간 연결이 서기 전에 생겨 첫 목록에 든 요청도 한 번 알린다(연결이 선 뒤 화면을 연 때부터의 사건을 따라 읽는다)', async () => {
+test('화면을 연 직후 · 실시간 연결과 첫 상태 응답 전에 생겨 첫 목록에 든 요청도 한 번 알린다(사건을 받지 못해도)', async () => {
   const s = fakeServer();
   s.newRequest('old');
-  const feed = new WebNotifyFeed(s.io);
-  feed.start(s.events.length); // 화면을 연 때의 마지막 사건 번호
-  s.newRequest('gap'); // 실시간 연결이 서기 전에 생김 — 실시간으로는 오지 않는다
+  s.tick(100);
+  const feed = new WebNotifyFeed(s.io); // 화면을 엶
+  s.newRequest('gap'); // 실시간 연결 · 첫 상태 응답 전에 생김 — 실시간으로는 오지 않는다
   s.newRequest('gap2');
-  s.newRequest('gap3'); // 따라 읽기가 여러 쪽에 걸쳐도
-  await feed.opened();
-  assert.deepEqual(s.announced, ['inbox:gap', 'inbox:gap2', 'inbox:gap3'], '화면을 열기 전부터 있던 요청은 띄우지 않는다');
-  // 같은 사건이 실시간으로 다시 와도 한 번만.
-  feed.onEvent(s.events[1]!);
-  await feed.settled();
-  assert.deepEqual(s.announced, ['inbox:gap', 'inbox:gap2', 'inbox:gap3']);
-  // 실시간으로 온 새 요청.
-  feed.onEvent(s.newRequest('live'));
-  await feed.settled();
-  assert.deepEqual(s.announced, ['inbox:gap', 'inbox:gap2', 'inbox:gap3', 'inbox:live']);
-});
-
-test('연결이 서기 전 · 화면을 연 때가 정해지기 전에 온 실시간 사건은 기다렸다가 화면을 연 뒤의 것만 다룬다', async () => {
-  const s = fakeServer();
-  const before = s.newRequest('old');
-  const feed = new WebNotifyFeed(s.io);
-  feed.onEvent(before); // 화면을 연 때보다 앞선 사건
+  await feed.refresh(); // 첫 대기 목록
+  assert.deepEqual(s.announced, [], '서버 시각을 알기 전에는 가르지 않고 들고 있는다');
+  s.tick(50);
+  feed.serverTime(s.serverNow()); // 첫 /api/state 응답
+  assert.deepEqual(s.announced, ['inbox:gap', 'inbox:gap2'], '화면을 열기 전부터 있던 요청은 띄우지 않는다');
   feed.start(s.events.length);
   await feed.opened();
+  feed.onEvent(s.events[1]!); // 같은 사건이 실시간으로 다시 와도 한 번만
+  await feed.settled();
+  assert.deepEqual(s.announced, ['inbox:gap', 'inbox:gap2']);
+  feed.onEvent(s.newRequest('live')); // 실시간으로 온 새 요청
+  await feed.settled();
+  assert.deepEqual(s.announced, ['inbox:gap', 'inbox:gap2', 'inbox:live']);
+});
+
+test('첫 목록 읽기가 실패해도 다음 사건 · 다시 연결에서 다시 읽어 화면을 연 뒤의 요청을 한 번 알린다', async () => {
+  const s = fakeServer();
+  s.newRequest('old');
+  s.tick(100);
+  const feed = new WebNotifyFeed(s.io);
+  feed.serverTime(s.serverNow());
+  s.newRequest('n1');
+  s.failNextLists(2);
+  await feed.refresh();
+  await feed.opened();
   assert.deepEqual(s.announced, []);
+  feed.onEvent({ id: 999, type: 'task.status', data: {} }); // 다른 사건이 와도 밀린 읽기를 다시 한다
+  await feed.settled();
+  assert.deepEqual(s.announced, ['inbox:n1']);
+  await feed.opened();
+  assert.deepEqual(s.announced, ['inbox:n1']);
 });
 
 test('첫 목록을 읽는 동안 생긴 요청: 목록에 없고 사건으로만 알면 목록을 다시 읽어 한 번 알린다. 그동안 실시간으로 온 사건도 겹치지 않는다', async () => {
   const s = fakeServer();
   s.newRequest('old');
+  s.tick(100);
   const feed = new WebNotifyFeed(s.io);
+  feed.serverTime(s.serverNow());
   feed.start(s.events.length);
   s.holdNextList();
   const done = feed.opened();
@@ -256,9 +299,10 @@ test('첫 목록을 읽는 동안 생긴 요청: 목록에 없고 사건으로�
   assert.deepEqual(s.announced, ['inbox:during']);
 });
 
-test('실시간 연결이 끊겼다 다시 서면 끊긴 동안의 사건을 따라 읽는다', async () => {
+test('실시간 연결이 끊겼다 다시 서면 목록을 다시 읽어 끊긴 동안 생긴 요청을 알린다', async () => {
   const s = fakeServer();
   const feed = new WebNotifyFeed(s.io);
+  feed.serverTime(s.serverNow());
   feed.start(0);
   await feed.opened();
   s.newRequest('while-offline');

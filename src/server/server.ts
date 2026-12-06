@@ -224,7 +224,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
 
   // ── 상태 ──
   route('GET', '/api/state', () => ({
-    version: appVersion(), home: db.home, engine: engineStatus(db), settings: getSettings(db), summary: { ...tk.summary(db), ...todoCounts() }, last_event_id: lastEventId(db), auth: Boolean(token),
+    version: appVersion(), home: db.home, engine: engineStatus(db), settings: getSettings(db), summary: { ...tk.summary(db), ...todoCounts() }, last_event_id: lastEventId(db), server_time: Date.now(), auth: Boolean(token),
     // 모든 화면 위쪽의 YOLO 표시가 읽는다(꺼질 시각이 지났으면 on: false).
     yolo: yoloState(db),
     // 위쪽 큐 멈춤 표시가 읽는다(src/core/queue-pause.ts).
