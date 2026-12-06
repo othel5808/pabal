@@ -106,6 +106,35 @@ test('보관 한도: 넘으면 오래된 것부터 지우고, --out으로 만든
   db.close();
 });
 
+test('out이 기본 백업 폴더(backups/) 안을 가리키면 만들기 전에 거절하고, 다른 곳의 out 파일은 한도를 넘겨도 남는다', () => {
+  const db = home();
+  updateSettings(db, { backup_keep: 1 } as any, 'user:test');
+  const dir = backupDir(db.home);
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(join(dir, 'sub'), { recursive: true });
+  const before = readdirSync(dir).sort();
+  // 기본 이름 형식 · 다른 이름 · 하위 폴더 · '..'을 거친 경로 · 심볼릭 링크로 들어가는 경로 모두 거절.
+  const link = join(tmp('bklink'), 'to-backups');
+  symlinkSync(dir, link);
+  for (const p of [
+    join(dir, 'iris-backup-19700101-000001-mine.tar.gz'),
+    join(dir, 'mine.tar.gz'),
+    join(dir, 'sub', 'mine.tar.gz'),
+    join(db.home, 'skills', '..', 'backups', 'x.tar.gz'),
+    join(link, 'y.tar.gz'),
+  ]) {
+    assert.throws(() => createBackup(db, { actor: 'user:test', out: p }), /기본 백업 폴더/, p);
+  }
+  assert.deepEqual(readdirSync(dir).sort(), before, '거절하면 아무 파일도 만들지 않는다');
+  const out = createBackup(db, { actor: 'user:test', out: join(tmp('bkout'), 'keep.tar.gz'), at: 1_000 });
+  createBackup(db, { actor: 'user:test', at: 2_000 });
+  createBackup(db, { actor: 'user:test', at: 3_000 });
+  createBackup(db, { actor: 'user:test', at: 4_000 });
+  assert.equal(listBackups(db).length, 1);
+  assert.ok(existsSync(out.path), '다른 곳의 out 파일은 보관 한도가 지우지 않는다');
+  db.close();
+});
+
 test('보관 한도 설정은 사용자만 바꾼다, 기본 10', () => {
   const db = home();
   assert.equal(getSettings(db).backup_keep, 10);

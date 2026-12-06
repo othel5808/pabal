@@ -16,9 +16,9 @@
 // 비밀값 검사의 범위: 이름 · 숨은 폴더 · 내용(개인 키 블록 · 토큰 모양 등)으로 보는 검사는 폴더 항목(skills/) 안의 파일에만 하는
 // 최선의 노력이다(SKILL.md도 예외 없이). DB(iris.db) 안의 글(대화 · 작업 본문 등)은 검사 대상이 아니다 — DB는 통째로 들어간다.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, closeSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { openDb, type Db } from './db.ts';
 import { emit } from './events.ts';
 import { appVersion, engineStatus, getSettings } from './settings.ts';
@@ -206,7 +206,7 @@ function mirror(src: string, dst: string, rel: string, skipped: string[], secret
 }
 
 export interface CreateBackupOptions {
-  /** 기본 위치 대신 둘 파일 경로. 이렇게 만든 파일은 보관 한도로 지우지 않는다. 이미 있으면 거절. */
+  /** 기본 위치 대신 둘 파일 경로. 이렇게 만든 파일은 보관 한도로 지우지 않는다. 이미 있거나 기본 백업 폴더 안이면 거절. */
   out?: string;
   /** 비밀값과 비밀값이 들 수 있는 것(access-token · workspace/ · uploads/ · skills/ 안의 자격 파일)도 넣는다. */
   withSecrets?: boolean;
@@ -220,6 +220,26 @@ export interface CreateBackupOptions {
   keep?: string;
 }
 
+/** 경로를 풀어(심볼릭 링크 · '..') 본 결과 file이 dir 안(하위 폴더 포함)에 있는가. 아직 없는 끝 부분은 있는 조상까지만 푼다. */
+function insideDir(file: string, dir: string): boolean {
+  const real = (p: string): string => {
+    const rest: string[] = [];
+    let cur = resolve(p);
+    for (;;) {
+      try {
+        return join(realpathSync(cur), ...rest.reverse());
+      } catch {
+        const up = dirname(cur);
+        if (up === cur) return resolve(p);
+        rest.push(basename(cur));
+        cur = up;
+      }
+    }
+  };
+  const rel = relative(real(dir), real(file));
+  return rel === '' || (!!rel && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
 /** 데이터 홈을 한 파일로 남긴다. 기본 위치에 만들었으면 보관 한도(backup_keep)를 넘는 오래된 백업을 지운다. */
 export function createBackup(db: Db, opts: CreateBackupOptions = {}): BackupInfo {
   const home = db.home;
@@ -228,6 +248,9 @@ export function createBackup(db: Db, opts: CreateBackupOptions = {}): BackupInfo
   ensureDir(dir);
   const createdAt = opts.at ?? now();
   const target = opts.out ? resolve(opts.out) : join(dir, `iris-backup-${stamp(createdAt)}-${Math.random().toString(36).slice(2, 8) || 'x'}.tar.gz`);
+  if (opts.out && insideDir(target, dir)) {
+    throw new IrisError('out_in_backup_dir', `기본 백업 폴더(${dir}) 안에는 out으로 만들 수 없습니다 — 그 폴더는 Iris가 보관 한도로 관리합니다. 기본 위치에 만들려면 out 없이, 따로 둘 파일은 다른 폴더에 주세요.`);
+  }
   if (existsSync(target)) throw new IrisError('exists', `이미 있는 파일입니다: ${target}. 다른 이름을 주세요(덮어쓰지 않습니다).`);
   if (!existsSync(dirname(target))) throw new IrisError('not_found', `폴더가 없습니다: ${dirname(target)}`);
 
