@@ -2119,7 +2119,7 @@ iris inbox ; iris inbox resolve &lt;확인함 ID&gt; &lt;선택지&gt; [--note &
 <h1>명세 — API · CLI</h1>
 <p class="meta">이 탭은 <code>docs/spec/openapi.json</code> · <code>docs/spec/cli.json</code>에서 만들어 낸다(<code>scripts/spec-page.ts</code>). 여기를 손으로 고치지 말고 명세 파일을 고친 뒤 <code>npm run spec:page</code>를 돌린다. 어긋나면 <code>test/spec-page.test.ts</code>가 떨어진다. 코드가 정본이고 명세는 그 사본이다.</p>
 <ul><li><a href="#spec-api">API</a> — <a href="#spec-auth">인증</a> · <a href="#spec-common-errors">공통 오류</a> · <a href="#spec-paths">경로</a> · <a href="#spec-schemas">스키마</a></li><li><a href="#spec-cli">CLI</a> — <a href="#spec-cli-actor">이름표</a> · <a href="#spec-cli-global">모든 명령의 옵션</a> · <a href="#spec-cli-exit">끝남 코드</a> · <a href="#spec-cmds">명령</a></li></ul>
-<h2 id="spec-api">API <span class="meta">(Iris 서버 API 0.0.1 · OpenAPI 3.1.0 · 경로 133개 · 동작 169개)</span></h2>
+<h2 id="spec-api">API <span class="meta">(Iris 서버 API 0.0.1 · OpenAPI 3.1.0 · 경로 141개 · 동작 177개)</span></h2>
 <p>Iris 서버(<code>iris serve</code>, <code>src/server/server.ts</code> <code>createApp</code>)의 HTTP API. 코드가 정본이고 이 파일은 그 사본이다.<br>경로 목록(방법 + 경로)은 시험(<code>test/spec-openapi.test.ts</code>)이 서버의 등록부(<code>createApp(…).routes()</code>)와 양쪽으로 맞춰 본다. 요청 · 응답 필드는 손으로 맞춘 것이다.</p>
 <p>공통:</p>
 <ul><li>요청 본문은 JSON(<code>content-type: application/json</code>)이다. GET · DELETE가 아닌 요청이 JSON이 아니면 415 <code>bad_content_type</code>(파일 올리기는 예외). 본문은 2,000,000바이트까지(대화 메시지는 30,000,000), 넘으면 413 <code>too_large</code>. 객체가 아닌 JSON은 <code>{}</code>로 읽는다.</li><li>처리 함수가 아무것도 돌려주지 않으면 <code>{&quot;ok&quot;: true}</code>.</li><li>오류는 늘 <code>{&quot;error&quot;: {&quot;code&quot;, &quot;message&quot;}}</code>(스키마 <code>Error</code>). 상태 코드는 오류를 던진 곳이 정한다(<code>IrisError(code, message, status)</code>, 정하지 않으면 400). 코드 → 상태를 한곳에서 대응하는 함수는 없다 — 동작마다 적었다. <code>IrisError</code>가 아닌 예외는 500 <code>internal</code>.</li><li>웹의 처리자 이름표는 늘 사용자(<code>user:web</code>)다. 그래서 에이전트 이름표에만 나는 오류(<code>forbidden</code> · <code>user_owned</code> 403)는 이 API에서 나지 않는다.</li><li>시각은 따로 적지 않으면 1970년부터의 밀리초(정수)다.</li><li>모든 요청에 먼저 걸리는 검사: Host(루프백에 열렸는데 Host가 루프백이 아니면 403 <code>bad_host</code>) → Origin(다른 사이트면 403 <code>cross_site</code>) → 토큰(401 <code>unauthorized</code>) → 일부 경로의 Origin 필수(403 <code>origin_required</code>).</li></ul>
@@ -2315,7 +2315,7 @@ iris inbox ; iris inbox resolve &lt;확인함 ID&gt; &lt;선택지&gt; [--note &
   &quot;yolo&quot;: null
 }</code></pre>
 <h4>오류</h4>
-<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_value</code> — 칸의 값이 범위 · 꼴에 맞지 않다(정수 범위, 고를 수 있는 값, 주소 꼴, 우편함 저장소, 캘린더, 시각 HH:MM, 비서 프로필, <code>inbox_owner</code>의 종류 · 값), 또는 <code>yolo</code>를 바꾸려 했다</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>origin_required</code> — <code>url_allow_private</code>(사설망 · 루프백 풀기)를 Origin 머리 없이 바꾸려 했다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 주소 차단을 풀지 못하게). 터미널에서는 <code>iris deny private on | off</code>. 다른 칸은 Origin 없이도 바뀐다</td></tr></tbody></table></div>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_value</code> — 칸의 값이 범위 · 꼴에 맞지 않다(정수 범위, 고를 수 있는 값, 주소 꼴, 우편함 저장소, 캘린더, 시각 HH:MM, 비서 프로필, <code>inbox_owner</code>의 종류 · 값), 또는 <code>yolo</code>를 바꾸려 했다</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>origin_required</code> — Origin 머리 없이 <code>url_allow_private</code>(사설망 · 루프백 풀기)나 스킬 자동 정리 설정(<code>skill_curate</code> · <code>skill_stale_days</code> · <code>skill_archive_days</code> · <code>skill_curate_every_days</code>)을 바꾸려 했다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 주소 차단을 풀거나 자기가 만든 스킬의 정리를 바꾸지 못하게). 터미널에서는 <code>iris deny private on | off</code> · <code>iris settings --skill-*</code>. 다른 칸은 Origin 없이도 바뀐다</td></tr></tbody></table></div>
 </div></details>
 </details>
 <details class="sp-fold" id="spec-tag-2"><summary><strong>큐 yolo</strong> <span class="meta">2개 · 큐 yolo 모드(에이전트가 승인 없이 처리) 상태 · 켜고 끄기</span></summary>
@@ -6563,10 +6563,10 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 대화가 없다</td></tr></tbody></table></div>
 </div></details>
 </details>
-<details class="sp-fold" id="spec-tag-15"><summary><strong>스킬</strong> <span class="meta">8개 · 스킬 목록 · 장터</span></summary>
+<details class="sp-fold" id="spec-tag-15"><summary><strong>스킬</strong> <span class="meta">16개 · 스킬 목록 · 장터</span></summary>
 <details class="sp-op" id="spec-op-listSkills"><summary><span class="sp-method">GET</span> <code>/api/skills</code> <span class="sp-sum">스킬 목록</span></summary>
 <div class="sp-op-body">
-<p>설치된 스킬 전체(전역 + <code>project</code>를 주면 그 프로젝트의 스킬, 이름이 같으면 프로젝트 것이 이긴다). 다른 OS용 스킬도 넣는다. 분류 → 이름 차례. 쓰임 수(<code>loads</code> · <code>last_used</code>)와 마켓 설치 기록(<code>market</code>)을 붙인다.</p>
+<p>설치된 스킬 전체(전역 + <code>project</code>를 주면 그 프로젝트의 스킬, 이름이 같으면 프로젝트 것이 이긴다). 다른 OS용 스킬도 넣는다. 분류 → 이름 차례. 쓰임 수(<code>loads</code> · <code>last_used</code>)와 마켓 설치 기록(<code>market</code>)을 붙인다. 전역 스킬마다 자동 정리의 출처 · 단계 · 고정 · 마지막으로 쓰인 때(<code>origin</code> · <code>stage</code> · <code>pinned</code> · <code>last_used_at</code>)를 붙인다. 보관된 스킬은 빠진다.</p>
 <h4>요청</h4>
 <div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>project</code></td><td>쿼리</td><td>string</td><td></td><td>프로젝트 ID 또는 이름(그 프로젝트의 <code>.iris/skills</code>도 읽는다)</td></tr></tbody></table></div>
 <h4>응답</h4>
@@ -6606,7 +6606,34 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
       &quot;source_url&quot;: &quot;&lt;주소&gt;&quot;,
       &quot;installed_at&quot;: &quot;2026-12-06T00:00:00.000Z&quot;,
       &quot;updated_at&quot;: &quot;2026-12-06T00:00:00.000Z&quot;
-    }
+    },
+    &quot;origin&quot;: &quot;market&quot;,
+    &quot;stage&quot;: null,
+    &quot;pinned&quot;: false,
+    &quot;last_used_at&quot;: 1764979200000
+  },
+  {
+    &quot;name&quot;: &quot;deploy-check&quot;,
+    &quot;description&quot;: &quot;배포 전에 확인할 것을 차례로 본다&quot;,
+    &quot;path&quot;: &quot;/home/me/.iris/skills/deploy-check/SKILL.md&quot;,
+    &quot;dir&quot;: &quot;/home/me/.iris/skills/deploy-check&quot;,
+    &quot;scope&quot;: &quot;global&quot;,
+    &quot;category&quot;: &quot;&quot;,
+    &quot;tags&quot;: [],
+    &quot;triggers&quot;: [
+      &quot;deploy&quot;,
+      &quot;check&quot;
+    ],
+    &quot;version&quot;: &quot;&quot;,
+    &quot;platforms&quot;: [],
+    &quot;source&quot;: null,
+    &quot;loads&quot;: 0,
+    &quot;last_used&quot;: null,
+    &quot;market&quot;: null,
+    &quot;origin&quot;: &quot;agent&quot;,
+    &quot;stage&quot;: &quot;stale&quot;,
+    &quot;pinned&quot;: false,
+    &quot;last_used_at&quot;: null
   }
 ]</code></pre>
 <h4>오류</h4>
@@ -6799,6 +6826,265 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 }</code></pre>
 <h4>오류</h4>
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 그런 전역 스킬이 없다</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-skillCurateStatus"><summary><span class="sp-method">GET</span> <code>/api/skill-curate</code> <span class="sp-sum">스킬 자동 정리 상태</span></summary>
+<div class="sp-op-body">
+<p>설정 · 마지막으로 돈 때와 그 보고 · 전역 스킬마다 출처 · 단계 · 고정 · 마지막으로 쓰인 때 · 지난 날수 · 보관된 스킬(<code>iris skill curate status</code>와 같은 함수 <code>curatorStatus</code>). 읽기만 한다.</p>
+<h4>요청</h4>
+<p>경로 변수 · 쿼리 · 본문 없음.</p>
+<h4>응답</h4>
+<h5><code>200</code> 정리 상태</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>스키마 <a href="#spec-schema-SkillCuratorStatus">SkillCuratorStatus</a></p>
+<h5>보기</h5><pre><code>{
+  &quot;settings&quot;: {
+    &quot;enabled&quot;: true,
+    &quot;stale_days&quot;: 14,
+    &quot;archive_days&quot;: 30,
+    &quot;every_days&quot;: 7
+  },
+  &quot;last_run&quot;: {
+    &quot;at&quot;: 1764979200000,
+    &quot;auto&quot;: true,
+    &quot;actor&quot;: &quot;system:skill-curator&quot;,
+    &quot;moved&quot;: [
+      {
+        &quot;name&quot;: &quot;deploy-check&quot;,
+        &quot;from&quot;: &quot;active&quot;,
+        &quot;to&quot;: &quot;stale&quot;,
+        &quot;last_used_at&quot;: null,
+        &quot;created_at&quot;: 1761523200000,
+        &quot;base_at&quot;: 1761523200000,
+        &quot;days&quot;: 15,
+        &quot;reason&quot;: &quot;만든 날(2026-11-21, 쓰인 적 없음)부터 15일 지남 — 묵힘 기준 14일&quot;
+      }
+    ],
+    &quot;skipped&quot;: [],
+    &quot;failed&quot;: []
+  },
+  &quot;skills&quot;: [
+    {
+      &quot;name&quot;: &quot;deploy-check&quot;,
+      &quot;category&quot;: &quot;&quot;,
+      &quot;origin&quot;: &quot;agent&quot;,
+      &quot;stage&quot;: &quot;active&quot;,
+      &quot;pinned&quot;: false,
+      &quot;last_used_at&quot;: null,
+      &quot;use_count&quot;: 0,
+      &quot;created_at&quot;: 1764115200000,
+      &quot;base_at&quot;: 1764115200000,
+      &quot;days&quot;: 10
+    }
+  ],
+  &quot;archived&quot;: [
+    {
+      &quot;name&quot;: &quot;deploy-check&quot;,
+      &quot;category&quot;: &quot;&quot;,
+      &quot;dir&quot;: &quot;.archive/deploy-check&quot;,
+      &quot;origin&quot;: &quot;agent&quot;,
+      &quot;archived_at&quot;: 1764979200000,
+      &quot;last_used_at&quot;: null,
+      &quot;use_count&quot;: 0
+    }
+  ]
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-skillCuratePreview"><summary><span class="sp-method">GET</span> <code>/api/skill-curate/preview</code> <span class="sp-sum">스킬 정리 미리 보기</span></summary>
+<div class="sp-op-body">
+<p>지금 돌면 무엇을 어느 단계로 왜 옮길지만 돌려준다(<code>iris skill curate run --dry-run</code>). 파일 · DB · 사건을 바꾸지 않는다. 설정이 꺼져 있어도 된다.</p>
+<h4>요청</h4>
+<p>경로 변수 · 쿼리 · 본문 없음.</p>
+<h4>응답</h4>
+<h5><code>200</code> 옮길 것 · 건너뛸 것</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>스키마 <a href="#spec-schema-SkillCurateResult">SkillCurateResult</a></p>
+<h5>보기</h5><pre><code>{
+  &quot;at&quot;: 1764979200000,
+  &quot;dryRun&quot;: true,
+  &quot;auto&quot;: false,
+  &quot;off&quot;: false,
+  &quot;actor&quot;: &quot;user:web&quot;,
+  &quot;moved&quot;: [
+    {
+      &quot;name&quot;: &quot;deploy-check&quot;,
+      &quot;from&quot;: &quot;active&quot;,
+      &quot;to&quot;: &quot;archived&quot;,
+      &quot;last_used_at&quot;: null,
+      &quot;created_at&quot;: 1761523200000,
+      &quot;base_at&quot;: 1761523200000,
+      &quot;days&quot;: 40,
+      &quot;reason&quot;: &quot;만든 날(2026-10-27, 쓰인 적 없음)부터 40일 지남 — 보관 기준 30일&quot;
+    }
+  ],
+  &quot;skipped&quot;: [
+    {
+      &quot;name&quot;: &quot;release-notes&quot;,
+      &quot;reason&quot;: &quot;대상 아님(출처: 마켓)&quot;
+    }
+  ],
+  &quot;failed&quot;: []
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-listArchivedSkills"><summary><span class="sp-method">GET</span> <code>/api/skill-curate/archived</code> <span class="sp-sum">보관된 스킬 목록</span></summary>
+<div class="sp-op-body">
+<p><code>&lt;홈&gt;/skills/.archive</code> 아래의 스킬(<code>iris skill archived</code>). 프롬프트의 스킬 목록에는 나오지 않는다(지우지 않음).</p>
+<h4>요청</h4>
+<p>경로 변수 · 쿼리 · 본문 없음.</p>
+<h4>응답</h4>
+<h5><code>200</code> 보관된 스킬(이름 순)</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>형: array&lt;<a href="#spec-schema-ArchivedSkill">ArchivedSkill</a>&gt;</p>
+<h5>보기</h5><pre><code>[
+  {
+    &quot;name&quot;: &quot;deploy-check&quot;,
+    &quot;category&quot;: &quot;&quot;,
+    &quot;dir&quot;: &quot;.archive/deploy-check&quot;,
+    &quot;origin&quot;: &quot;agent&quot;,
+    &quot;archived_at&quot;: 1764979200000,
+    &quot;last_used_at&quot;: null,
+    &quot;use_count&quot;: 0
+  }
+]</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-skillCurateRun"><summary><span class="sp-method">POST</span> <code>/api/skill-curate/run</code> <span class="sp-sum">스킬 정리를 지금 한 번 돈다</span></summary>
+<div class="sp-op-body">
+<p>에이전트가 만든 전역 스킬(고정 빼고)을 마지막으로 쓰인 뒤(없으면 만든 뒤) 지난 날수에 따라 묵힘 · 보관으로 옮긴다(<code>iris skill curate run</code>). 보관은 <code>&lt;홈&gt;/skills/.archive</code>로 옮기고 지우지 않는다. 옮긴 스킬마다 사건 <code>skill.curated</code>, 한 번 돈 보고는 사건 <code>skill.curate_run</code>. 설정이 꺼져 있어도 돈다. 요청 본문은 읽지 않는다(<code>{}</code>를 보내도 된다). 바꾸는 길이라 웹 화면(Origin 있음)에서만 받는다 — 처리자는 웹의 사용자.</p>
+<h4>요청</h4>
+<p>본문을 읽지 않는다.</p>
+<h4>응답</h4>
+<h5><code>200</code> 돈 결과</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>스키마 <a href="#spec-schema-SkillCurateResult">SkillCurateResult</a></p>
+<h5>보기</h5><pre><code>{
+  &quot;at&quot;: 1764979200000,
+  &quot;dryRun&quot;: false,
+  &quot;auto&quot;: false,
+  &quot;off&quot;: false,
+  &quot;actor&quot;: &quot;user:web&quot;,
+  &quot;moved&quot;: [
+    {
+      &quot;name&quot;: &quot;deploy-check&quot;,
+      &quot;from&quot;: &quot;active&quot;,
+      &quot;to&quot;: &quot;archived&quot;,
+      &quot;last_used_at&quot;: null,
+      &quot;created_at&quot;: 1761523200000,
+      &quot;base_at&quot;: 1761523200000,
+      &quot;days&quot;: 40,
+      &quot;reason&quot;: &quot;만든 날(2026-10-27, 쓰인 적 없음)부터 40일 지남 — 보관 기준 30일&quot;
+    }
+  ],
+  &quot;skipped&quot;: [
+    {
+      &quot;name&quot;: &quot;release-notes&quot;,
+      &quot;reason&quot;: &quot;대상 아님(출처: 마켓)&quot;
+    }
+  ],
+  &quot;failed&quot;: []
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>origin_required</code> — Origin 머리가 없다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 자기가 만든 스킬의 정리를 바꾸지 못하게). 터미널에서는 <code>iris skill …</code>(사용자 이름표만)</td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-pinSkill"><summary><span class="sp-method">POST</span> <code>/api/skills/{name}/pin</code> <span class="sp-sum">스킬을 고정한다</span></summary>
+<div class="sp-op-body">
+<p>고정하면 자동 정리가 옮기지 않는다. 쓰는 중으로 두고 그때부터 다시 센다(<code>iris skill pin</code>). 사건 <code>skill.pinned</code>. 요청 본문은 읽지 않는다(<code>{}</code>를 보내도 된다). 바꾸는 길이라 웹 화면(Origin 있음)에서만 받는다 — 처리자는 웹의 사용자.</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>name</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>전역 스킬 이름</td></tr></tbody></table></div>
+<p>본문을 읽지 않는다.</p>
+<h4>응답</h4>
+<h5><code>200</code> 바뀐 뒤의 정리 기록</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>스키마 <a href="#spec-schema-SkillRecord">SkillRecord</a></p>
+<h5>보기</h5><pre><code>{
+  &quot;name&quot;: &quot;deploy-check&quot;,
+  &quot;origin&quot;: &quot;agent&quot;,
+  &quot;created_at&quot;: 1761523200000,
+  &quot;content_hash&quot;: &quot;&lt;SHA-256&gt;&quot;,
+  &quot;last_used_at&quot;: null,
+  &quot;use_count&quot;: 0,
+  &quot;pinned&quot;: 1,
+  &quot;stage&quot;: &quot;active&quot;,
+  &quot;stage_at&quot;: 1764979200000,
+  &quot;archived_dir&quot;: null,
+  &quot;updated_at&quot;: 1764979200000
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>origin_required</code> — Origin 머리가 없다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 자기가 만든 스킬의 정리를 바꾸지 못하게). 터미널에서는 <code>iris skill …</code>(사용자 이름표만)</td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 그런 전역 스킬이 없다</td></tr><tr><td><code>409</code></td><td><code>bad_state</code> — 보관된 스킬이다(되살린 뒤 고정한다)</td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-unpinSkill"><summary><span class="sp-method">POST</span> <code>/api/skills/{name}/unpin</code> <span class="sp-sum">스킬 고정을 푼다</span></summary>
+<div class="sp-op-body">
+<p>쓰는 중으로 두고 그때부터 다시 센다(<code>iris skill unpin</code>). 사건 <code>skill.unpinned</code>. 요청 본문은 읽지 않는다(<code>{}</code>를 보내도 된다). 바꾸는 길이라 웹 화면(Origin 있음)에서만 받는다 — 처리자는 웹의 사용자.</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>name</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>전역 스킬 이름</td></tr></tbody></table></div>
+<p>본문을 읽지 않는다.</p>
+<h4>응답</h4>
+<h5><code>200</code> 바뀐 뒤의 정리 기록</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>스키마 <a href="#spec-schema-SkillRecord">SkillRecord</a></p>
+<h5>보기</h5><pre><code>{
+  &quot;name&quot;: &quot;deploy-check&quot;,
+  &quot;origin&quot;: &quot;agent&quot;,
+  &quot;created_at&quot;: 1761523200000,
+  &quot;content_hash&quot;: &quot;&lt;SHA-256&gt;&quot;,
+  &quot;last_used_at&quot;: null,
+  &quot;use_count&quot;: 0,
+  &quot;pinned&quot;: 0,
+  &quot;stage&quot;: &quot;active&quot;,
+  &quot;stage_at&quot;: 1764979200000,
+  &quot;archived_dir&quot;: null,
+  &quot;updated_at&quot;: 1764979200000
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>origin_required</code> — Origin 머리가 없다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 자기가 만든 스킬의 정리를 바꾸지 못하게). 터미널에서는 <code>iris skill …</code>(사용자 이름표만)</td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 그런 전역 스킬이 없다</td></tr><tr><td><code>409</code></td><td><code>bad_state</code> — 보관된 스킬이다</td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-archiveSkillCurate"><summary><span class="sp-method">POST</span> <code>/api/skills/{name}/archive</code> <span class="sp-sum">스킬을 손으로 보관한다</span></summary>
+<div class="sp-op-body">
+<p>에이전트가 만든 스킬만 <code>&lt;홈&gt;/skills/.archive</code>로 옮긴다(지우지 않음, <code>iris skill archive</code>). 사건 <code>skill.archived</code>. 요청 본문은 읽지 않는다(<code>{}</code>를 보내도 된다). 바꾸는 길이라 웹 화면(Origin 있음)에서만 받는다 — 처리자는 웹의 사용자.</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>name</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>전역 스킬 이름</td></tr></tbody></table></div>
+<p>본문을 읽지 않는다.</p>
+<h4>응답</h4>
+<h5><code>200</code> 바뀐 뒤의 정리 기록</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>스키마 <a href="#spec-schema-SkillRecord">SkillRecord</a></p>
+<h5>보기</h5><pre><code>{
+  &quot;name&quot;: &quot;deploy-check&quot;,
+  &quot;origin&quot;: &quot;agent&quot;,
+  &quot;created_at&quot;: 1761523200000,
+  &quot;content_hash&quot;: &quot;&lt;SHA-256&gt;&quot;,
+  &quot;last_used_at&quot;: null,
+  &quot;use_count&quot;: 0,
+  &quot;pinned&quot;: 0,
+  &quot;stage&quot;: &quot;archived&quot;,
+  &quot;stage_at&quot;: 1764979200000,
+  &quot;archived_dir&quot;: &quot;.archive/deploy-check&quot;,
+  &quot;updated_at&quot;: 1764979200000
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>origin_required</code> — Origin 머리가 없다(웹 화면에서만 받는다)<br><code>forbidden</code> — 에이전트가 만든 스킬이 아니다(마켓 · 출처 모름은 보관하지 않는다 — 지우려면 <code>DELETE /api/skills/{name}</code>)</td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 그런 전역 스킬이 없다</td></tr><tr><td><code>409</code></td><td><code>bad_state</code> — 고정된 스킬이다(먼저 고정을 푼다)<br><code>conflict</code> — 같은 이름의 스킬이 이미 보관돼 있다</td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-restoreSkill"><summary><span class="sp-method">POST</span> <code>/api/skills/{name}/restore</code> <span class="sp-sum">보관된 스킬을 되살린다</span></summary>
+<div class="sp-op-body">
+<p>보관 폴더에서 원래 자리로 옮기고 쓰는 중으로 돌린다(그때부터 다시 센다, <code>iris skill restore</code>). 새로 시작하는 대화부터 목록에 나온다. 사건 <code>skill.restored</code>. 요청 본문은 읽지 않는다(<code>{}</code>를 보내도 된다). 바꾸는 길이라 웹 화면(Origin 있음)에서만 받는다 — 처리자는 웹의 사용자.</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>name</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>전역 스킬 이름</td></tr></tbody></table></div>
+<p>본문을 읽지 않는다.</p>
+<h4>응답</h4>
+<h5><code>200</code> 바뀐 뒤의 정리 기록</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>스키마 <a href="#spec-schema-SkillRecord">SkillRecord</a></p>
+<h5>보기</h5><pre><code>{
+  &quot;name&quot;: &quot;deploy-check&quot;,
+  &quot;origin&quot;: &quot;agent&quot;,
+  &quot;created_at&quot;: 1761523200000,
+  &quot;content_hash&quot;: &quot;&lt;SHA-256&gt;&quot;,
+  &quot;last_used_at&quot;: null,
+  &quot;use_count&quot;: 0,
+  &quot;pinned&quot;: 0,
+  &quot;stage&quot;: &quot;active&quot;,
+  &quot;stage_at&quot;: 1764979200000,
+  &quot;archived_dir&quot;: null,
+  &quot;updated_at&quot;: 1764979200000
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>origin_required</code> — Origin 머리가 없다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 자기가 만든 스킬의 정리를 바꾸지 못하게). 터미널에서는 <code>iris skill …</code>(사용자 이름표만)</td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 보관된 스킬이 아니다</td></tr><tr><td><code>409</code></td><td><code>conflict</code> — 같은 이름의 스킬이 이미 있다</td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr></tbody></table></div>
 </div></details>
 </details>
 <details class="sp-fold" id="spec-tag-16"><summary><strong>외부 도구 · 미디어</strong> <span class="meta">7개 · MCP 서버 · 로컬 미디어 생성</span></summary>
@@ -9636,7 +9922,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr></tbody></table></div>
 </div></details>
 </details>
-<h3 id="spec-schemas">스키마 <span class="meta">(154개)</span></h3>
+<h3 id="spec-schemas">스키마 <span class="meta">(160개)</span></h3>
 <details class="sp-op" id="spec-schema-Error"><summary><code>Error</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
 
 <div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>error</code></td><td>object</td><td>필수</td><td></td></tr><tr><td><code>error.code</code></td><td>string</td><td>필수</td><td><code>IrisError</code> 코드(기계가 가르는 값)</td></tr><tr><td><code>error.message</code></td><td>string</td><td>필수</td><td>사람이 읽는 글(한국어)</td></tr></tbody></table></div>
@@ -9718,7 +10004,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 </div></details>
 <details class="sp-op" id="spec-schema-Settings"><summary><code>Settings</code> <span class="sp-sum">설정 전체(<code>src/core/settings.ts</code>).</span></summary><div class="sp-op-body">
 
-<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>max_parallel</code></td><td>integer</td><td></td><td>동시 작업 수(1~16)<br>기본값 <code>3</code></td></tr><tr><td><code>limit_wait_min</code></td><td>integer</td><td></td><td>한도 풀림 시각을 모를 때 기다릴 분(1~1440)<br>기본값 <code>15</code></td></tr><tr><td><code>learning</code></td><td>string<br>값: <code>&quot;auto&quot;</code> · <code>&quot;propose&quot;</code> · <code>&quot;off&quot;</code></td><td></td><td>학습</td></tr><tr><td><code>search</code></td><td>string<br>값: <code>&quot;auto&quot;</code> · <code>&quot;off&quot;</code></td><td></td><td>검색</td></tr><tr><td><code>searxng_url</code></td><td>string | null</td><td></td><td>검색 서버 주소(http(s))</td></tr><tr><td><code>os_notify</code></td><td>string<br>값: <code>&quot;off&quot;</code> · <code>&quot;inbox&quot;</code> · <code>&quot;all&quot;</code></td><td></td><td>OS 알림</td></tr><tr><td><code>media_url</code></td><td>string | null</td><td></td><td>로컬 미디어 서버(루프백 http(s)만)</td></tr><tr><td><code>mailbox_repo</code></td><td>string | null</td><td></td><td>우편함 저장소(절대 경로, .git 있어야, 데이터 홈 밖)</td></tr><tr><td><code>mailbox_auto</code></td><td>boolean</td><td></td><td>우편함 자동</td></tr><tr><td><code>mailbox_roster</code></td><td>boolean</td><td></td><td>명부</td></tr><tr><td><code>mailbox_send</code></td><td>string<br>값: <code>&quot;ask&quot;</code> · <code>&quot;auto&quot;</code></td><td></td><td>편지 보내기</td></tr><tr><td><code>calendar_sync_min</code></td><td>integer</td><td></td><td>캘린더 동기화 간격(분, 1~1440)<br>기본값 <code>10</code></td></tr><tr><td><code>calendar_default</code></td><td>string | null</td><td></td><td>기본 캘린더 ID(읽기 전용 안 됨)</td></tr><tr><td><code>mail_sync_min</code></td><td>integer</td><td></td><td>메일 동기화 간격(분, 1~1440)<br>기본값 <code>10</code></td></tr><tr><td><code>mail_recent_days</code></td><td>integer</td><td></td><td>가져올 최근 날 수(1~3650)<br>기본값 <code>30</code></td></tr><tr><td><code>mail_recent_count</code></td><td>integer</td><td></td><td>가져올 최근 메일 수(1~5000)<br>기본값 <code>500</code></td></tr><tr><td><code>stale_inbox_min</code></td><td>integer</td><td></td><td>오래 선 요청 알림(분, 0은 끔, 0~1440)<br>기본값 <code>30</code></td></tr><tr><td><code>verify_parallel</code></td><td>integer</td><td></td><td>동시 검증 수(1~16)<br>기본값 <code>1</code></td></tr><tr><td><code>repo_parallel</code></td><td>integer</td><td></td><td>같은 저장소(git 공용 폴더의 실제 경로)를 쓰는 프로젝트들의 작업이 동시에 차지할 수 있는 단계 수(0~20, 0은 상한 없음)<br>기본값 <code>0</code></td></tr><tr><td><code>verify_retry_max</code></td><td>integer</td><td></td><td>흔들림 의심 검증을 같은 커밋에서 그 명령만 다시 돌리는 횟수(0~5, 0은 다시 돌리지 않음)<br>기본값 <code>1</code></td></tr><tr><td><code>review_parse_retries</code></td><td>integer</td><td></td><td>리뷰 판정을 못 얻었을 때 묻기 전에 리뷰를 다시 돌리는 횟수(0~5)<br>기본값 <code>1</code></td></tr><tr><td><code>verify_timeout_ask_at</code></td><td>integer</td><td></td><td>시간 초과뿐인 검증 실패가 같은 커밋에서 이 횟수째면 확인 요청(verify_timeout, 1~10)<br>기본값 <code>2</code></td></tr><tr><td><code>morning_brief</code></td><td>boolean</td><td></td><td>아침 요약</td></tr><tr><td><code>morning_brief_time</code></td><td>string</td><td></td><td>보낼 시각 HH:MM<br>기본값 <code>&quot;08:00&quot;</code></td></tr><tr><td><code>morning_brief_until</code></td><td>string</td><td></td><td>이때까지만 HH:MM(보낼 시각보다 뒤)<br>기본값 <code>&quot;12:00&quot;</code></td></tr><tr><td><code>morning_brief_agent</code></td><td>boolean</td><td></td><td>요약을 에이전트가 다듬음</td></tr><tr><td><code>calendar_conflicts</code></td><td>boolean</td><td></td><td>겹치는 일정 표시</td></tr><tr><td><code>mail_todo_suggest</code></td><td>boolean</td><td></td><td>메일에서 할 일 제안</td></tr><tr><td><code>mail_todo_agent</code></td><td>boolean</td><td></td><td>제안을 에이전트가</td></tr><tr><td><code>assistant_profile</code></td><td>string | null</td><td></td><td>비서 프로필(native만)</td></tr><tr><td><code>split_nudge_steps</code></td><td>integer</td><td></td><td>나누기 권고 걸음(0은 끔, 0~1000)<br>기본값 <code>40</code></td></tr><tr><td><code>guard_min_tasks</code></td><td>integer</td><td></td><td>교훈 가드 최소 작업 수(1~100)<br>기본값 <code>2</code></td></tr><tr><td><code>inbox_owner</code></td><td>object</td><td></td><td>확인함 종류별 몫 바꾸기(바꿀 수 있는 종류만)</td></tr><tr><td><code>yolo</code></td><td>object | null</td><td></td><td>큐 yolo 저장 값(읽기 전용 — 바꾸려면 <code>POST /api/yolo</code>)</td></tr><tr><td><code>yolo.since</code></td><td>string</td><td></td><td>켠 시각(ISO)</td></tr><tr><td><code>yolo.until</code></td><td>string | null</td><td></td><td>꺼질 시각(ISO)</td></tr><tr><td><code>queue_pause</code></td><td>object | null</td><td></td><td>큐 멈춤 저장 값(읽기 전용 — 바꾸려면 <code>POST /api/queue/pause</code> · <code>POST /api/queue/resume</code>). null이면 돎</td></tr><tr><td><code>queue_pause.since</code></td><td>string</td><td></td><td>멈춘 시각(ISO)</td></tr><tr><td><code>queue_pause.actor</code></td><td>string</td><td></td><td>멈춘 처리자 이름표</td></tr><tr><td><code>queue_pause.reason</code></td><td>string | null</td><td></td><td>멈춘 사유</td></tr></tbody></table></div>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>max_parallel</code></td><td>integer</td><td></td><td>동시 작업 수(1~16)<br>기본값 <code>3</code></td></tr><tr><td><code>limit_wait_min</code></td><td>integer</td><td></td><td>한도 풀림 시각을 모를 때 기다릴 분(1~1440)<br>기본값 <code>15</code></td></tr><tr><td><code>learning</code></td><td>string<br>값: <code>&quot;auto&quot;</code> · <code>&quot;propose&quot;</code> · <code>&quot;off&quot;</code></td><td></td><td>학습</td></tr><tr><td><code>search</code></td><td>string<br>값: <code>&quot;auto&quot;</code> · <code>&quot;off&quot;</code></td><td></td><td>검색</td></tr><tr><td><code>searxng_url</code></td><td>string | null</td><td></td><td>검색 서버 주소(http(s))</td></tr><tr><td><code>os_notify</code></td><td>string<br>값: <code>&quot;off&quot;</code> · <code>&quot;inbox&quot;</code> · <code>&quot;all&quot;</code></td><td></td><td>OS 알림</td></tr><tr><td><code>media_url</code></td><td>string | null</td><td></td><td>로컬 미디어 서버(루프백 http(s)만)</td></tr><tr><td><code>mailbox_repo</code></td><td>string | null</td><td></td><td>우편함 저장소(절대 경로, .git 있어야, 데이터 홈 밖)</td></tr><tr><td><code>mailbox_auto</code></td><td>boolean</td><td></td><td>우편함 자동</td></tr><tr><td><code>mailbox_roster</code></td><td>boolean</td><td></td><td>명부</td></tr><tr><td><code>mailbox_send</code></td><td>string<br>값: <code>&quot;ask&quot;</code> · <code>&quot;auto&quot;</code></td><td></td><td>편지 보내기</td></tr><tr><td><code>calendar_sync_min</code></td><td>integer</td><td></td><td>캘린더 동기화 간격(분, 1~1440)<br>기본값 <code>10</code></td></tr><tr><td><code>calendar_default</code></td><td>string | null</td><td></td><td>기본 캘린더 ID(읽기 전용 안 됨)</td></tr><tr><td><code>mail_sync_min</code></td><td>integer</td><td></td><td>메일 동기화 간격(분, 1~1440)<br>기본값 <code>10</code></td></tr><tr><td><code>mail_recent_days</code></td><td>integer</td><td></td><td>가져올 최근 날 수(1~3650)<br>기본값 <code>30</code></td></tr><tr><td><code>mail_recent_count</code></td><td>integer</td><td></td><td>가져올 최근 메일 수(1~5000)<br>기본값 <code>500</code></td></tr><tr><td><code>stale_inbox_min</code></td><td>integer</td><td></td><td>오래 선 요청 알림(분, 0은 끔, 0~1440)<br>기본값 <code>30</code></td></tr><tr><td><code>verify_parallel</code></td><td>integer</td><td></td><td>동시 검증 수(1~16)<br>기본값 <code>1</code></td></tr><tr><td><code>repo_parallel</code></td><td>integer</td><td></td><td>같은 저장소(git 공용 폴더의 실제 경로)를 쓰는 프로젝트들의 작업이 동시에 차지할 수 있는 단계 수(0~20, 0은 상한 없음)<br>기본값 <code>0</code></td></tr><tr><td><code>verify_retry_max</code></td><td>integer</td><td></td><td>흔들림 의심 검증을 같은 커밋에서 그 명령만 다시 돌리는 횟수(0~5, 0은 다시 돌리지 않음)<br>기본값 <code>1</code></td></tr><tr><td><code>review_parse_retries</code></td><td>integer</td><td></td><td>리뷰 판정을 못 얻었을 때 묻기 전에 리뷰를 다시 돌리는 횟수(0~5)<br>기본값 <code>1</code></td></tr><tr><td><code>verify_timeout_ask_at</code></td><td>integer</td><td></td><td>시간 초과뿐인 검증 실패가 같은 커밋에서 이 횟수째면 확인 요청(verify_timeout, 1~10)<br>기본값 <code>2</code></td></tr><tr><td><code>morning_brief</code></td><td>boolean</td><td></td><td>아침 요약</td></tr><tr><td><code>morning_brief_time</code></td><td>string</td><td></td><td>보낼 시각 HH:MM<br>기본값 <code>&quot;08:00&quot;</code></td></tr><tr><td><code>morning_brief_until</code></td><td>string</td><td></td><td>이때까지만 HH:MM(보낼 시각보다 뒤)<br>기본값 <code>&quot;12:00&quot;</code></td></tr><tr><td><code>morning_brief_agent</code></td><td>boolean</td><td></td><td>요약을 에이전트가 다듬음</td></tr><tr><td><code>calendar_conflicts</code></td><td>boolean</td><td></td><td>겹치는 일정 표시</td></tr><tr><td><code>mail_todo_suggest</code></td><td>boolean</td><td></td><td>메일에서 할 일 제안</td></tr><tr><td><code>mail_todo_agent</code></td><td>boolean</td><td></td><td>제안을 에이전트가</td></tr><tr><td><code>assistant_profile</code></td><td>string | null</td><td></td><td>비서 프로필(native만)</td></tr><tr><td><code>split_nudge_steps</code></td><td>integer</td><td></td><td>나누기 권고 걸음(0은 끔, 0~1000)<br>기본값 <code>40</code></td></tr><tr><td><code>guard_min_tasks</code></td><td>integer</td><td></td><td>교훈 가드 최소 작업 수(1~100)<br>기본값 <code>2</code></td></tr><tr><td><code>inbox_owner</code></td><td>object</td><td></td><td>확인함 종류별 몫 바꾸기(바꿀 수 있는 종류만)</td></tr><tr><td><code>yolo</code></td><td>object | null</td><td></td><td>큐 yolo 저장 값(읽기 전용 — 바꾸려면 <code>POST /api/yolo</code>)</td></tr><tr><td><code>yolo.since</code></td><td>string</td><td></td><td>켠 시각(ISO)</td></tr><tr><td><code>yolo.until</code></td><td>string | null</td><td></td><td>꺼질 시각(ISO)</td></tr><tr><td><code>queue_pause</code></td><td>object | null</td><td></td><td>큐 멈춤 저장 값(읽기 전용 — 바꾸려면 <code>POST /api/queue/pause</code> · <code>POST /api/queue/resume</code>). null이면 돎</td></tr><tr><td><code>queue_pause.since</code></td><td>string</td><td></td><td>멈춘 시각(ISO)</td></tr><tr><td><code>queue_pause.actor</code></td><td>string</td><td></td><td>멈춘 처리자 이름표</td></tr><tr><td><code>queue_pause.reason</code></td><td>string | null</td><td></td><td>멈춘 사유</td></tr><tr><td><code>skill_curate</code></td><td>boolean</td><td></td><td>스킬 자동 정리(<code>iris serve</code> 안의 주기 실행) 켜짐. 기본 true. 사용자만 바꾸고, 이 API에서는 웹 화면(Origin 있음)에서만</td></tr><tr><td><code>skill_stale_days</code></td><td>integer</td><td></td><td>마지막으로 쓰인 뒤(쓰인 적 없으면 만든 뒤) 이 날수가 지나면 묵힘. 기본 14. Origin 있을 때만</td></tr><tr><td><code>skill_archive_days</code></td><td>integer</td><td></td><td>이 날수가 지나면 보관(묵힘 날수보다 커야 한다). 기본 30. Origin 있을 때만</td></tr><tr><td><code>skill_curate_every_days</code></td><td>integer</td><td></td><td>자동 정리 간격(일). 기본 7. Origin 있을 때만</td></tr></tbody></table></div>
 </div></details>
 <details class="sp-op" id="spec-schema-YoloState"><summary><code>YoloState</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
 
@@ -9968,7 +10254,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 </div></details>
 <details class="sp-op" id="spec-schema-Skill"><summary><code>Skill</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
 
-<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>name</code></td><td>string</td><td>필수</td><td>스킬 이름(frontmatter <code>name</code>, 없으면 폴더 이름)</td></tr><tr><td><code>description</code></td><td>string</td><td>필수</td><td>한 줄 설명(frontmatter <code>description</code>, 없으면 본문 첫 줄)</td></tr><tr><td><code>path</code></td><td>string</td><td>필수</td><td>SKILL.md의 절대 경로</td></tr><tr><td><code>dir</code></td><td>string</td><td>필수</td><td>스킬 폴더의 절대 경로</td></tr><tr><td><code>scope</code></td><td>string<br>값: <code>&quot;global&quot;</code> · <code>&quot;project&quot;</code></td><td>필수</td><td>전역(<code>&lt;홈&gt;/skills</code>) · 프로젝트(<code>&lt;프로젝트&gt;/.iris/skills</code>)</td></tr><tr><td><code>category</code></td><td>string</td><td>필수</td><td>분류 폴더 이름(없으면 빈 글)</td></tr><tr><td><code>tags</code></td><td>array&lt;string&gt;</td><td>필수</td><td>태그(frontmatter <code>tags</code> + <code>metadata.hermes.tags</code>)</td></tr><tr><td><code>triggers</code></td><td>array&lt;string&gt;</td><td>필수</td><td>이 낱말이 요청에 나오면 하네스가 먼저 알려 준다(소문자). frontmatter <code>triggers</code>, 없으면 이름 조각과 태그</td></tr><tr><td><code>version</code></td><td>string</td><td>필수</td><td>frontmatter <code>version</code>(없으면 빈 글)</td></tr><tr><td><code>platforms</code></td><td>array&lt;string&gt;</td><td>필수</td><td>쓸 수 있는 OS(<code>macos</code> · <code>linux</code> · <code>windows</code>). 비면 모두. 이 목록은 다른 OS용도 보여 준다</td></tr><tr><td><code>source</code></td><td>string | null</td><td>필수</td><td>마켓에서 설치했으면 그 식별자(<code>.iris-source.json</code>)</td></tr><tr><td><code>loads</code></td><td>integer</td><td>필수</td><td><code>load_skill</code>로 불러온 횟수(성공만)</td></tr><tr><td><code>last_used</code></td><td>integer | null</td><td>필수</td><td>마지막으로 불러온 때</td></tr><tr><td><code>market</code></td><td><a href="#spec-schema-SkillLock">SkillLock</a> | null</td><td>필수</td><td>마켓 설치 기록(없으면 null)</td></tr></tbody></table></div>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>name</code></td><td>string</td><td>필수</td><td>스킬 이름(frontmatter <code>name</code>, 없으면 폴더 이름)</td></tr><tr><td><code>description</code></td><td>string</td><td>필수</td><td>한 줄 설명(frontmatter <code>description</code>, 없으면 본문 첫 줄)</td></tr><tr><td><code>path</code></td><td>string</td><td>필수</td><td>SKILL.md의 절대 경로</td></tr><tr><td><code>dir</code></td><td>string</td><td>필수</td><td>스킬 폴더의 절대 경로</td></tr><tr><td><code>scope</code></td><td>string<br>값: <code>&quot;global&quot;</code> · <code>&quot;project&quot;</code></td><td>필수</td><td>전역(<code>&lt;홈&gt;/skills</code>) · 프로젝트(<code>&lt;프로젝트&gt;/.iris/skills</code>)</td></tr><tr><td><code>category</code></td><td>string</td><td>필수</td><td>분류 폴더 이름(없으면 빈 글)</td></tr><tr><td><code>tags</code></td><td>array&lt;string&gt;</td><td>필수</td><td>태그(frontmatter <code>tags</code> + <code>metadata.hermes.tags</code>)</td></tr><tr><td><code>triggers</code></td><td>array&lt;string&gt;</td><td>필수</td><td>이 낱말이 요청에 나오면 하네스가 먼저 알려 준다(소문자). frontmatter <code>triggers</code>, 없으면 이름 조각과 태그</td></tr><tr><td><code>version</code></td><td>string</td><td>필수</td><td>frontmatter <code>version</code>(없으면 빈 글)</td></tr><tr><td><code>platforms</code></td><td>array&lt;string&gt;</td><td>필수</td><td>쓸 수 있는 OS(<code>macos</code> · <code>linux</code> · <code>windows</code>). 비면 모두. 이 목록은 다른 OS용도 보여 준다</td></tr><tr><td><code>source</code></td><td>string | null</td><td>필수</td><td>마켓에서 설치했으면 그 식별자(<code>.iris-source.json</code>)</td></tr><tr><td><code>loads</code></td><td>integer</td><td>필수</td><td><code>load_skill</code>로 불러온 횟수(성공만)</td></tr><tr><td><code>last_used</code></td><td>integer | null</td><td>필수</td><td>마지막으로 불러온 때</td></tr><tr><td><code>market</code></td><td><a href="#spec-schema-SkillLock">SkillLock</a> | null</td><td>필수</td><td>마켓 설치 기록(없으면 null)</td></tr><tr><td><code>origin</code></td><td>string | null<br>값: <code>&quot;agent&quot;</code> · <code>&quot;market&quot;</code> · <code>&quot;unknown&quot;</code> · <code>null</code></td><td>필수</td><td>출처(자동 정리의 대상 판정, <code>src/core/skill-records.ts</code> <code>skillOrigin</code>). <code>agent</code> 에이전트가 만든 것(승인한 save_skill) · <code>market</code> 마켓 설치 · <code>unknown</code> 출처 모름(손으로 넣은 것, 이 기능 전에 만든 것). 프로젝트 스킬은 null</td></tr><tr><td><code>stage</code></td><td>string | null<br>값: <code>&quot;active&quot;</code> · <code>&quot;stale&quot;</code> · <code>null</code></td><td>필수</td><td>자동 정리 단계 — <code>active</code> 쓰는 중 · <code>stale</code> 묵힘. 에이전트가 만든 전역 스킬만, 그 밖은 null. 보관된 것은 이 목록에 없다(<code>GET /api/skill-curate/archived</code>)</td></tr><tr><td><code>pinned</code></td><td>boolean</td><td>필수</td><td>고정했는가(고정하면 자동 정리가 옮기지 않는다)</td></tr><tr><td><code>last_used_at</code></td><td>integer | null</td><td>필수</td><td>정리 기록의 마지막으로 쓰인 때(native 대화의 <code>load_skill</code> · CLI 실행기 대화와 큐 작업자의 SKILL.md 읽기). 없으면 null</td></tr></tbody></table></div>
 </div></details>
 <details class="sp-op" id="spec-schema-SkillFinding"><summary><code>SkillFinding</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
 
@@ -10288,6 +10574,30 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <details class="sp-op" id="spec-schema-DenyInfo"><summary><code>DenyInfo</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
 
 <div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>rules</code></td><td>array&lt;object&gt;</td><td>필수</td><td>명령 규칙(번호 차례). 맞는 셸 명령은 승인 방식 · yolo와 상관없이 거부한다</td></tr><tr><td><code>rules[].n</code></td><td>integer</td><td>필수</td><td>번호(1부터)</td></tr><tr><td><code>rules[].pattern</code></td><td>string</td><td>필수</td><td>글롭 패턴(* 아무 글자, ? 한 글자)</td></tr><tr><td><code>sites</code></td><td>array&lt;object&gt;</td><td>필수</td><td>차단 사이트(번호 차례). 그 도메인과 하위 도메인으로는 주소 도구가 접속하지 않는다</td></tr><tr><td><code>sites[].n</code></td><td>integer</td><td>필수</td><td>번호(1부터)</td></tr><tr><td><code>sites[].site</code></td><td>string</td><td>필수</td><td>정리된 도메인(소문자 · 퓨니코드)</td></tr><tr><td><code>block_private</code></td><td>boolean</td><td>필수</td><td>사설망 · 루프백 주소를 막는가(기본 true, 설정 url_allow_private의 반대). 메타데이터 · 링크 로컬은 이 값과 상관없이 늘 막는다</td></tr><tr><td><code>gaps</code></td><td>object</td><td>필수</td><td>지금 프로필이 쓰는 실행기 가운데 명령 규칙이 닿지 않는 것(이름순)</td></tr><tr><td><code>gaps.chat</code></td><td>array&lt;string&gt;</td><td>필수</td><td>대화(예: codex)</td></tr><tr><td><code>gaps.queue</code></td><td>array&lt;string&gt;</td><td>필수</td><td>큐 작업(native 밖의 실행기)</td></tr><tr><td><code>gap_text</code></td><td>string</td><td>필수</td><td>gaps를 사람이 읽는 한 줄</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-schema-SkillCurateMove"><summary><code>SkillCurateMove</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
+
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>name</code></td><td>string</td><td>필수</td><td>스킬 이름</td></tr><tr><td><code>from</code></td><td>string<br>값: <code>&quot;active&quot;</code> · <code>&quot;stale&quot;</code> · <code>&quot;archived&quot;</code></td><td>필수</td><td>옮기기 전 단계</td></tr><tr><td><code>to</code></td><td>string<br>값: <code>&quot;active&quot;</code> · <code>&quot;stale&quot;</code> · <code>&quot;archived&quot;</code></td><td>필수</td><td>옮긴(옮길) 단계</td></tr><tr><td><code>last_used_at</code></td><td>integer | null</td><td>필수</td><td>마지막으로 쓰인 때(쓰인 적 없으면 null)</td></tr><tr><td><code>created_at</code></td><td>integer</td><td>필수</td><td>만든 때</td></tr><tr><td><code>base_at</code></td><td>integer</td><td>필수</td><td>지난 날수를 센 기준 시각(마지막으로 쓰인 때 · 만든 때 · 되살리기와 고정 바꿈 가운데 가장 늦은 때)</td></tr><tr><td><code>days</code></td><td>integer</td><td>필수</td><td>기준 시각부터 지난 날수</td></tr><tr><td><code>reason</code></td><td>string</td><td>필수</td><td>까닭(사람이 읽는 글)</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-schema-SkillCurateSkip"><summary><code>SkillCurateSkip</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
+
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>name</code></td><td>string</td><td>필수</td><td>스킬 이름</td></tr><tr><td><code>reason</code></td><td>string</td><td>필수</td><td>건너뛴 · 못 한 까닭(고정됨 · 대상 아님(출처) · 같은 이름이 이미 보관됨 · 옮기지 못함)</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-schema-SkillCurateResult"><summary><code>SkillCurateResult</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
+
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>at</code></td><td>integer</td><td>필수</td><td>돈 때</td></tr><tr><td><code>dryRun</code></td><td>boolean</td><td>필수</td><td>미리 보기였는가(true면 아무것도 옮기지 않았다)</td></tr><tr><td><code>auto</code></td><td>boolean</td><td>필수</td><td><code>iris serve</code>의 주기 실행이었는가(이 API는 늘 false)</td></tr><tr><td><code>off</code></td><td>boolean</td><td>필수</td><td>설정이 꺼져서 주기 실행이 아무것도 하지 않았는가(이 API는 늘 false — 사람이 부르면 꺼져 있어도 돈다)</td></tr><tr><td><code>actor</code></td><td>string</td><td>필수</td><td>처리자(<code>user:web</code>)</td></tr><tr><td><code>moved</code></td><td>array&lt;<a href="#spec-schema-SkillCurateMove">SkillCurateMove</a>&gt;</td><td>필수</td><td>옮긴(미리 보기면 옮길) 스킬</td></tr><tr><td><code>skipped</code></td><td>array&lt;<a href="#spec-schema-SkillCurateSkip">SkillCurateSkip</a>&gt;</td><td>필수</td><td>건너뛴 스킬(고정됨 · 대상 아님)</td></tr><tr><td><code>failed</code></td><td>array&lt;<a href="#spec-schema-SkillCurateSkip">SkillCurateSkip</a>&gt;</td><td>필수</td><td>옮기려 했으나 못 한 스킬</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-schema-ArchivedSkill"><summary><code>ArchivedSkill</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
+
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>name</code></td><td>string</td><td>필수</td><td>스킬 이름</td></tr><tr><td><code>category</code></td><td>string</td><td>필수</td><td>분류 폴더(없으면 빈 글)</td></tr><tr><td><code>dir</code></td><td>string</td><td>필수</td><td>보관 폴더 안의 자리(<code>&lt;홈&gt;/skills</code> 기준, 보기: <code>.archive/deploy-check</code>)</td></tr><tr><td><code>origin</code></td><td>string</td><td>필수</td><td>출처 기록(<code>agent</code> · <code>market</code> · <code>unknown</code>)</td></tr><tr><td><code>archived_at</code></td><td>integer | null</td><td>필수</td><td>보관한 때(기록이 없으면 null)</td></tr><tr><td><code>last_used_at</code></td><td>integer | null</td><td>필수</td><td>마지막으로 쓰인 때</td></tr><tr><td><code>use_count</code></td><td>integer</td><td>필수</td><td>쓰인 횟수</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-schema-SkillRecord"><summary><code>SkillRecord</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
+
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>name</code></td><td>string</td><td>필수</td><td>스킬 이름</td></tr><tr><td><code>origin</code></td><td>string</td><td>필수</td><td>출처 기록(<code>agent</code> · <code>market</code> · <code>unknown</code>)</td></tr><tr><td><code>created_at</code></td><td>integer</td><td>필수</td><td>만든 때</td></tr><tr><td><code>content_hash</code></td><td>string | null</td><td>필수</td><td>승인할 때의 SKILL.md 지문(에이전트 스킬만)</td></tr><tr><td><code>last_used_at</code></td><td>integer | null</td><td>필수</td><td>마지막으로 쓰인 때</td></tr><tr><td><code>use_count</code></td><td>integer</td><td>필수</td><td>쓰인 횟수</td></tr><tr><td><code>pinned</code></td><td>integer<br>값: <code>0</code> · <code>1</code></td><td>필수</td><td>고정 1 · 아님 0</td></tr><tr><td><code>stage</code></td><td>string<br>값: <code>&quot;active&quot;</code> · <code>&quot;stale&quot;</code> · <code>&quot;archived&quot;</code></td><td>필수</td><td>단계</td></tr><tr><td><code>stage_at</code></td><td>integer | null</td><td>필수</td><td>쓰는 중으로 들어간 때(되살리기 · 고정 바꿈 · 다시 쓰임) 또는 보관된 때</td></tr><tr><td><code>archived_dir</code></td><td>string | null</td><td>필수</td><td>보관 폴더 안의 자리(보관됐을 때만)</td></tr><tr><td><code>updated_at</code></td><td>integer</td><td>필수</td><td>기록을 바꾼 때</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-schema-SkillCuratorStatus"><summary><code>SkillCuratorStatus</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
+
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>settings</code></td><td>object</td><td>필수</td><td>설정(<code>skill_curate</code> · <code>skill_stale_days</code> · <code>skill_archive_days</code> · <code>skill_curate_every_days</code>)</td></tr><tr><td><code>settings.enabled</code></td><td>boolean</td><td>필수</td><td>자동 정리 켜짐(기본 켜짐)</td></tr><tr><td><code>settings.stale_days</code></td><td>integer</td><td>필수</td><td>묵힘 날수(기본 14)</td></tr><tr><td><code>settings.archive_days</code></td><td>integer</td><td>필수</td><td>보관 날수(기본 30)</td></tr><tr><td><code>settings.every_days</code></td><td>integer</td><td>필수</td><td><code>iris serve</code> 안에서 도는 간격(일, 기본 7)</td></tr><tr><td><code>last_run</code></td><td>object | null</td><td>필수</td><td>마지막으로 실제로 돈 정리의 보고(미리 보기는 남기지 않는다). 없으면 null</td></tr><tr><td><code>skills</code></td><td>array&lt;object&gt;</td><td>필수</td><td>지금 있는 전역 스킬마다(이름 순)</td></tr><tr><td><code>skills[].name</code></td><td>string</td><td>필수</td><td>스킬 이름</td></tr><tr><td><code>skills[].category</code></td><td>string</td><td>필수</td><td>분류 폴더</td></tr><tr><td><code>skills[].origin</code></td><td>string<br>값: <code>&quot;agent&quot;</code> · <code>&quot;market&quot;</code> · <code>&quot;unknown&quot;</code></td><td>필수</td><td>출처 판정 — <code>agent</code>만 정리 대상</td></tr><tr><td><code>skills[].stage</code></td><td>string<br>값: <code>&quot;active&quot;</code> · <code>&quot;stale&quot;</code></td><td>필수</td><td>단계(대상이 아니면 의미 없음 — 늘 <code>active</code>)</td></tr><tr><td><code>skills[].pinned</code></td><td>boolean</td><td>필수</td><td>고정했는가</td></tr><tr><td><code>skills[].last_used_at</code></td><td>integer | null</td><td>필수</td><td>마지막으로 쓰인 때</td></tr><tr><td><code>skills[].use_count</code></td><td>integer</td><td>필수</td><td>쓰인 횟수</td></tr><tr><td><code>skills[].created_at</code></td><td>integer | null</td><td>필수</td><td>만든 때(기록이 없으면 null)</td></tr><tr><td><code>skills[].base_at</code></td><td>integer | null</td><td>필수</td><td>지난 날수를 세는 기준 시각(기록이 없으면 null)</td></tr><tr><td><code>skills[].days</code></td><td>integer | null</td><td>필수</td><td>기준 시각부터 지난 날수</td></tr><tr><td><code>archived</code></td><td>array&lt;<a href="#spec-schema-ArchivedSkill">ArchivedSkill</a>&gt;</td><td>필수</td><td>보관된 스킬</td></tr></tbody></table></div>
 </div></details>
 <h2 id="spec-cli">CLI <span class="meta">(iris 0.0.1 · 명령 39개 · 하위 명령 149개)</span></h2>
 <p>Iris 명령줄. 읽기 · 쓰기는 데이터 홈의 저장소(DB)에 직접 하고, 실행은 엔진(iris serve)이 맡는다. 옵션은 --이름 값 또는 --이름=값으로 준다(값 없는 옵션은 type bool). 같은 옵션을 여러 번 줄 수 있는 것은 type list, 그 밖의 옵션을 여러 번 주면 마지막 값이 남는다. -- 뒤는 모두 위치 인자다. 명령줄은 모르는 옵션을 거절하지 않고 무시한다(이 명세에 없는 옵션은 아무 일도 하지 않는다).</p>

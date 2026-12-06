@@ -33,7 +33,7 @@ import { firstSyncAfterLogin } from '../connect/signin-sync.ts';
 import { addAccountWithSecret } from '../connect/quick-add.ts';
 import { connectionServices } from '../connect/services.ts';
 import { defaultSecretStore, type SecretStore } from '../connect/secrets.ts';
-import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
+import { getSettings, updateSettings, engineStatus, appVersion, SKILL_CURATE_KEYS } from '../core/settings.ts';
 import { diffText, diffStat, revParse } from '../engine/git.ts';
 import * as ss from '../core/sessions.ts';
 import { listModelGroups, type ModelDeps } from '../core/models.ts';
@@ -54,6 +54,7 @@ import { FEATURE_OF } from '../agent/toolset.ts';
 import { refreshAgyLimits } from '../engine/runners/agy.ts';
 import { accountSummary, accountUsage, parseSince, runUsageByAccount, sessionAccount, skillUsage, usageReport } from '../core/usage.ts';
 import { lessonHistory } from '../core/learning.ts';
+import { archiveSkill, curate, curatorStatus, listArchivedSkills, pinSkill, restoreSkill } from '../core/skill-curator.ts';
 import { auditSkills, inspectSkill, installSkill, readLock, removeSkill, searchHub, updateSkills } from '../skills/hub.ts';
 import { getDiscordConfig, setDiscordConfig } from '../gateway/discord.ts';
 import { ackLetter, forwardLetter, mailboxLetter, mailboxView, pullMailbox, retryOutbox, sendOwnerLetter, setupMailbox, trustMailbox } from '../gateway/mailbox.ts';
@@ -232,6 +233,8 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('PATCH', '/api/settings', ({ body, req }) => {
     // 사설망 · 루프백 풀기는 막는 규칙이다 — /api/deny/private처럼 웹 화면(Origin 있음)에서만 받는다. 에이전트 셸의 단순한 curl로 주소 차단을 풀지 못하게.
     if (body.url_allow_private !== undefined && !req.headers.origin) throw new IrisError('origin_required', '사설망 · 루프백 접속 풀기(url_allow_private)는 웹 화면에서만 바꿉니다(Origin 없음). 터미널에서는 iris deny private on | off 를 쓰세요.', 403);
+    // 스킬 자동 정리 설정도 같은 방식 — 에이전트가 셸의 curl로 자기가 만든 스킬의 정리를 끄거나 날수를 늘리지 못하게. 터미널에서는 iris settings --skill-*.
+    if (SKILL_CURATE_KEYS.some((k) => body[k] !== undefined) && !req.headers.origin) throw new IrisError('origin_required', '스킬 자동 정리 설정(skill_curate · skill_*_days)은 웹 화면에서만 바꿉니다(Origin 없음). 터미널에서는 iris settings --skill-curate on|off --skill-stale-days N --skill-archive-days N --skill-curate-every-days N 을 쓰세요.', 403);
     return updateSettings(db, body, ACTOR);
   });
 
@@ -546,8 +549,28 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     const project = query.get('project') ? cfg.resolveRef(db, 'projects', query.get('project')!, '프로젝트') : null;
     const usage = skillUsage(db);
     const lock = readLock(db.home);
-    return listSkills(db.home, project?.path ?? null, { all: true }).map((s) => ({ ...s, loads: usage.get(s.name)?.loads ?? 0, last_used: usage.get(s.name)?.last ?? null, market: lock[s.name] ?? null }));
+    // 자동 정리(src/core/skill-curator.ts)의 출처 · 단계 · 고정 · 마지막으로 쓰인 때. 전역 스킬만 — 프로젝트 스킬은 origin · stage가 null.
+    // 단계는 에이전트가 만든 것(origin agent)만, 그 밖은 null(iris skill list의 "—"와 같다). 보관된 것은 목록에 없다(GET /api/skill-curate/archived).
+    const cur = new Map(curatorStatus(db).skills.map((r) => [r.name, r]));
+    return listSkills(db.home, project?.path ?? null, { all: true }).map((s) => {
+      const c = s.scope === 'global' ? cur.get(s.name) : undefined;
+      return {
+        ...s, loads: usage.get(s.name)?.loads ?? 0, last_used: usage.get(s.name)?.last ?? null, market: lock[s.name] ?? null,
+        origin: c?.origin ?? null, stage: c?.origin === 'agent' ? c.stage : null, pinned: Boolean(c?.pinned), last_used_at: c?.last_used_at ?? null,
+      };
+    });
   });
+  // ── 스킬 자동 정리(src/core/skill-curator.ts) ── 읽기(상태 · 미리 보기 · 보관된 것)는 아무나, 바꾸기(돌리기 · 고정 · 보관 · 되살리기)는
+  // 웹 화면(Origin 있음)에서만 받는다(아래 originRequired). 처리자는 웹의 사용자 — 에이전트 도구 · 하네스 · 큐 작업자에는 이 길이 없다.
+  // 경로를 /api/skills/<낱말>로 두지 않은 것은 같은 이름의 스킬(GET /api/skills/:name)을 가리지 않으려는 것이다.
+  route('GET', '/api/skill-curate', () => curatorStatus(db));
+  route('GET', '/api/skill-curate/preview', () => curate(db, { dryRun: true, actor: ACTOR }));
+  route('GET', '/api/skill-curate/archived', () => listArchivedSkills(db));
+  route('POST', '/api/skill-curate/run', () => curate(db, { actor: ACTOR }));
+  route('POST', '/api/skills/:name/pin', ({ params }) => pinSkill(db, params[0]!, true, ACTOR));
+  route('POST', '/api/skills/:name/unpin', ({ params }) => pinSkill(db, params[0]!, false, ACTOR));
+  route('POST', '/api/skills/:name/archive', ({ params }) => archiveSkill(db, params[0]!, ACTOR));
+  route('POST', '/api/skills/:name/restore', ({ params }) => restoreSkill(db, params[0]!, ACTOR));
   route('GET', '/api/skills/audit', () => auditSkills(db.home));
   route('GET', '/api/skills/search', ({ query }) => searchHub(db.home, query.get('q') ?? '', { source: query.get('source') || undefined, limit: Number(query.get('limit') ?? 30) }));
   route('POST', '/api/skills/inspect', async ({ body }) => {
@@ -766,7 +789,9 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     return (req.method === 'POST' && path === '/api/sessions') || (req.method === 'PATCH' && /^\/api\/sessions\/[^/]+$/.test(path))
       || (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/(continue|undo|retry|checkpoints\/[^/]+\/restore|goal|goal\/off|goal\/resume)$/.test(path))
       // 막는 규칙 바꾸기(더하기 · 빼기 · 사설망 풀기): 에이전트 셸의 단순한 curl로 규칙을 걷지 못하게. 터미널에서는 iris deny(사용자 이름표만).
-      || ((req.method === 'POST' || req.method === 'DELETE') && /^\/api\/deny\//.test(path));
+      || ((req.method === 'POST' || req.method === 'DELETE') && /^\/api\/deny\//.test(path))
+      // 스킬 자동 정리의 바꾸기(돌리기 · 고정 · 고정 풀기 · 보관 · 되살리기): 에이전트가 자기가 만든 스킬의 정리를 셸의 curl로 바꾸지 못하게. 터미널에서는 iris skill(사용자 이름표만).
+      || (req.method === 'POST' && (path === '/api/skill-curate/run' || /^\/api\/skills\/[^/]+\/(pin|unpin|archive|restore)$/.test(path)));
   }
 
   /** 브라우저의 다른 사이트가 이 서버로 요청을 보내지 못하게 한다(Host·Origin 확인). */
@@ -819,7 +844,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
         const open = findDirect(false, req.method, path);
         if (open) return void (await open.d.h({ req, res, url, params: open.params }));
         if (!authorized(req)) return send(res, 401, { error: { code: 'unauthorized', message: '접근 토큰이 필요합니다.' } });
-        if (originRequired(req, path) && !req.headers.origin) return send(res, 403, { error: { code: 'origin_required', message: '대화를 만들거나 설정을 바꾸거나 되돌리거나(복원 · undo · retry) 지속 목표 · 막는 규칙을 바꾸는 요청은 웹 화면에서만 받습니다(Origin 없음). 터미널에서는 iris chat의 /mode · /model · /project · /profile · /continue · /goal, 막는 규칙은 iris deny를 쓰세요.' } });
+        if (originRequired(req, path) && !req.headers.origin) return send(res, 403, { error: { code: 'origin_required', message: '대화를 만들거나 설정을 바꾸거나 되돌리거나(복원 · undo · retry) 지속 목표 · 막는 규칙 · 스킬 자동 정리를 바꾸는 요청은 웹 화면에서만 받습니다(Origin 없음). 터미널에서는 iris chat의 /mode · /model · /project · /profile · /continue · /goal, 막는 규칙은 iris deny, 스킬 정리는 iris skill curate run · pin · unpin · archive · restore를 쓰세요.' } });
         const hit = findDirect(true, req.method, path);
         if (hit) return void (await hit.d.h({ req, res, url, params: hit.params }));
         if (req.method !== 'GET' && req.method !== 'DELETE' && !(req.headers['content-type'] ?? '').includes('application/json'))

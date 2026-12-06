@@ -1722,7 +1722,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "description": "`origin_required` — `url_allow_private`(사설망 · 루프백 풀기)를 Origin 머리 없이 바꾸려 했다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 주소 차단을 풀지 못하게). 터미널에서는 `iris deny private on | off`. 다른 칸은 Origin 없이도 바뀐다",
+            "description": "`origin_required` — Origin 머리 없이 `url_allow_private`(사설망 · 루프백 풀기)나 스킬 자동 정리 설정(`skill_curate` · `skill_stale_days` · `skill_archive_days` · `skill_curate_every_days`)을 바꾸려 했다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 주소 차단을 풀거나 자기가 만든 스킬의 정리를 바꾸지 못하게). 터미널에서는 `iris deny private on | off` · `iris settings --skill-*`. 다른 칸은 Origin 없이도 바뀐다",
             "content": {
               "application/json": {
                 "schema": {
@@ -7501,7 +7501,34 @@
                       "source_url": "<주소>",
                       "installed_at": "2026-12-06T00:00:00.000Z",
                       "updated_at": "2026-12-06T00:00:00.000Z"
-                    }
+                    },
+                    "origin": "market",
+                    "stage": null,
+                    "pinned": false,
+                    "last_used_at": 1764979200000
+                  },
+                  {
+                    "name": "deploy-check",
+                    "description": "배포 전에 확인할 것을 차례로 본다",
+                    "path": "/home/me/.iris/skills/deploy-check/SKILL.md",
+                    "dir": "/home/me/.iris/skills/deploy-check",
+                    "scope": "global",
+                    "category": "",
+                    "tags": [],
+                    "triggers": [
+                      "deploy",
+                      "check"
+                    ],
+                    "version": "",
+                    "platforms": [],
+                    "source": null,
+                    "loads": 0,
+                    "last_used": null,
+                    "market": null,
+                    "origin": "agent",
+                    "stage": "stale",
+                    "pinned": false,
+                    "last_used_at": null
                   }
                 ]
               }
@@ -7521,7 +7548,7 @@
             }
           }
         },
-        "description": "설치된 스킬 전체(전역 + `project`를 주면 그 프로젝트의 스킬, 이름이 같으면 프로젝트 것이 이긴다). 다른 OS용 스킬도 넣는다. 분류 → 이름 차례. 쓰임 수(`loads` · `last_used`)와 마켓 설치 기록(`market`)을 붙인다.",
+        "description": "설치된 스킬 전체(전역 + `project`를 주면 그 프로젝트의 스킬, 이름이 같으면 프로젝트 것이 이긴다). 다른 OS용 스킬도 넣는다. 분류 → 이름 차례. 쓰임 수(`loads` · `last_used`)와 마켓 설치 기록(`market`)을 붙인다. 전역 스킬마다 자동 정리의 출처 · 단계 · 고정 · 마지막으로 쓰인 때(`origin` · `stage` · `pinned` · `last_used_at`)를 붙인다. 보관된 스킬은 빠진다.",
         "parameters": [
           {
             "name": "project",
@@ -8244,6 +8271,570 @@
           }
         },
         "description": "전역 스킬의 폴더를 지우고 마켓 설치 기록에서도 뺀다(직접 만든 스킬도 지운다). `<홈>/skills/.hub/audit.log`에 한 줄 남긴다(사건은 남기지 않는다)."
+      }
+    },
+    "/api/skill-curate": {
+      "get": {
+        "operationId": "skillCurateStatus",
+        "tags": [
+          "스킬"
+        ],
+        "summary": "스킬 자동 정리 상태",
+        "description": "설정 · 마지막으로 돈 때와 그 보고 · 전역 스킬마다 출처 · 단계 · 고정 · 마지막으로 쓰인 때 · 지난 날수 · 보관된 스킬(`iris skill curate status`와 같은 함수 `curatorStatus`). 읽기만 한다.",
+        "responses": {
+          "200": {
+            "description": "정리 상태",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillCuratorStatus"
+                },
+                "example": {
+                  "settings": {
+                    "enabled": true,
+                    "stale_days": 14,
+                    "archive_days": 30,
+                    "every_days": 7
+                  },
+                  "last_run": {
+                    "at": 1764979200000,
+                    "auto": true,
+                    "actor": "system:skill-curator",
+                    "moved": [
+                      {
+                        "name": "deploy-check",
+                        "from": "active",
+                        "to": "stale",
+                        "last_used_at": null,
+                        "created_at": 1761523200000,
+                        "base_at": 1761523200000,
+                        "days": 15,
+                        "reason": "만든 날(2026-11-21, 쓰인 적 없음)부터 15일 지남 — 묵힘 기준 14일"
+                      }
+                    ],
+                    "skipped": [],
+                    "failed": []
+                  },
+                  "skills": [
+                    {
+                      "name": "deploy-check",
+                      "category": "",
+                      "origin": "agent",
+                      "stage": "active",
+                      "pinned": false,
+                      "last_used_at": null,
+                      "use_count": 0,
+                      "created_at": 1764115200000,
+                      "base_at": 1764115200000,
+                      "days": 10
+                    }
+                  ],
+                  "archived": [
+                    {
+                      "name": "deploy-check",
+                      "category": "",
+                      "dir": ".archive/deploy-check",
+                      "origin": "agent",
+                      "archived_at": 1764979200000,
+                      "last_used_at": null,
+                      "use_count": 0
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/skill-curate/preview": {
+      "get": {
+        "operationId": "skillCuratePreview",
+        "tags": [
+          "스킬"
+        ],
+        "summary": "스킬 정리 미리 보기",
+        "description": "지금 돌면 무엇을 어느 단계로 왜 옮길지만 돌려준다(`iris skill curate run --dry-run`). 파일 · DB · 사건을 바꾸지 않는다. 설정이 꺼져 있어도 된다.",
+        "responses": {
+          "200": {
+            "description": "옮길 것 · 건너뛸 것",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillCurateResult"
+                },
+                "example": {
+                  "at": 1764979200000,
+                  "dryRun": true,
+                  "auto": false,
+                  "off": false,
+                  "actor": "user:web",
+                  "moved": [
+                    {
+                      "name": "deploy-check",
+                      "from": "active",
+                      "to": "archived",
+                      "last_used_at": null,
+                      "created_at": 1761523200000,
+                      "base_at": 1761523200000,
+                      "days": 40,
+                      "reason": "만든 날(2026-10-27, 쓰인 적 없음)부터 40일 지남 — 보관 기준 30일"
+                    }
+                  ],
+                  "skipped": [
+                    {
+                      "name": "release-notes",
+                      "reason": "대상 아님(출처: 마켓)"
+                    }
+                  ],
+                  "failed": []
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/skill-curate/archived": {
+      "get": {
+        "operationId": "listArchivedSkills",
+        "tags": [
+          "스킬"
+        ],
+        "summary": "보관된 스킬 목록",
+        "description": "`<홈>/skills/.archive` 아래의 스킬(`iris skill archived`). 프롬프트의 스킬 목록에는 나오지 않는다(지우지 않음).",
+        "responses": {
+          "200": {
+            "description": "보관된 스킬(이름 순)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ArchivedSkill"
+                  }
+                },
+                "example": [
+                  {
+                    "name": "deploy-check",
+                    "category": "",
+                    "dir": ".archive/deploy-check",
+                    "origin": "agent",
+                    "archived_at": 1764979200000,
+                    "last_used_at": null,
+                    "use_count": 0
+                  }
+                ]
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/skill-curate/run": {
+      "post": {
+        "operationId": "skillCurateRun",
+        "tags": [
+          "스킬"
+        ],
+        "summary": "스킬 정리를 지금 한 번 돈다",
+        "description": "에이전트가 만든 전역 스킬(고정 빼고)을 마지막으로 쓰인 뒤(없으면 만든 뒤) 지난 날수에 따라 묵힘 · 보관으로 옮긴다(`iris skill curate run`). 보관은 `<홈>/skills/.archive`로 옮기고 지우지 않는다. 옮긴 스킬마다 사건 `skill.curated`, 한 번 돈 보고는 사건 `skill.curate_run`. 설정이 꺼져 있어도 돈다. 요청 본문은 읽지 않는다(`{}`를 보내도 된다). 바꾸는 길이라 웹 화면(Origin 있음)에서만 받는다 — 처리자는 웹의 사용자.",
+        "x-iris-no-body": true,
+        "responses": {
+          "200": {
+            "description": "돈 결과",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillCurateResult"
+                },
+                "example": {
+                  "at": 1764979200000,
+                  "dryRun": false,
+                  "auto": false,
+                  "off": false,
+                  "actor": "user:web",
+                  "moved": [
+                    {
+                      "name": "deploy-check",
+                      "from": "active",
+                      "to": "archived",
+                      "last_used_at": null,
+                      "created_at": 1761523200000,
+                      "base_at": 1761523200000,
+                      "days": 40,
+                      "reason": "만든 날(2026-10-27, 쓰인 적 없음)부터 40일 지남 — 보관 기준 30일"
+                    }
+                  ],
+                  "skipped": [
+                    {
+                      "name": "release-notes",
+                      "reason": "대상 아님(출처: 마켓)"
+                    }
+                  ],
+                  "failed": []
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`origin_required` — Origin 머리가 없다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 자기가 만든 스킬의 정리를 바꾸지 못하게). 터미널에서는 `iris skill …`(사용자 이름표만)"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          }
+        }
+      }
+    },
+    "/api/skills/{name}/pin": {
+      "post": {
+        "operationId": "pinSkill",
+        "tags": [
+          "스킬"
+        ],
+        "summary": "스킬을 고정한다",
+        "description": "고정하면 자동 정리가 옮기지 않는다. 쓰는 중으로 두고 그때부터 다시 센다(`iris skill pin`). 사건 `skill.pinned`. 요청 본문은 읽지 않는다(`{}`를 보내도 된다). 바꾸는 길이라 웹 화면(Origin 있음)에서만 받는다 — 처리자는 웹의 사용자.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "전역 스킬 이름",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-iris-no-body": true,
+        "responses": {
+          "200": {
+            "description": "바뀐 뒤의 정리 기록",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillRecord"
+                },
+                "example": {
+                  "name": "deploy-check",
+                  "origin": "agent",
+                  "created_at": 1761523200000,
+                  "content_hash": "<SHA-256>",
+                  "last_used_at": null,
+                  "use_count": 0,
+                  "pinned": 1,
+                  "stage": "active",
+                  "stage_at": 1764979200000,
+                  "archived_dir": null,
+                  "updated_at": 1764979200000
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`origin_required` — Origin 머리가 없다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 자기가 만든 스킬의 정리를 바꾸지 못하게). 터미널에서는 `iris skill …`(사용자 이름표만)"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`not_found` — 그런 전역 스킬이 없다"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`bad_state` — 보관된 스킬이다(되살린 뒤 고정한다)"
+          }
+        }
+      }
+    },
+    "/api/skills/{name}/unpin": {
+      "post": {
+        "operationId": "unpinSkill",
+        "tags": [
+          "스킬"
+        ],
+        "summary": "스킬 고정을 푼다",
+        "description": "쓰는 중으로 두고 그때부터 다시 센다(`iris skill unpin`). 사건 `skill.unpinned`. 요청 본문은 읽지 않는다(`{}`를 보내도 된다). 바꾸는 길이라 웹 화면(Origin 있음)에서만 받는다 — 처리자는 웹의 사용자.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "전역 스킬 이름",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-iris-no-body": true,
+        "responses": {
+          "200": {
+            "description": "바뀐 뒤의 정리 기록",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillRecord"
+                },
+                "example": {
+                  "name": "deploy-check",
+                  "origin": "agent",
+                  "created_at": 1761523200000,
+                  "content_hash": "<SHA-256>",
+                  "last_used_at": null,
+                  "use_count": 0,
+                  "pinned": 0,
+                  "stage": "active",
+                  "stage_at": 1764979200000,
+                  "archived_dir": null,
+                  "updated_at": 1764979200000
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`origin_required` — Origin 머리가 없다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 자기가 만든 스킬의 정리를 바꾸지 못하게). 터미널에서는 `iris skill …`(사용자 이름표만)"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`not_found` — 그런 전역 스킬이 없다"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`bad_state` — 보관된 스킬이다"
+          }
+        }
+      }
+    },
+    "/api/skills/{name}/archive": {
+      "post": {
+        "operationId": "archiveSkillCurate",
+        "tags": [
+          "스킬"
+        ],
+        "summary": "스킬을 손으로 보관한다",
+        "description": "에이전트가 만든 스킬만 `<홈>/skills/.archive`로 옮긴다(지우지 않음, `iris skill archive`). 사건 `skill.archived`. 요청 본문은 읽지 않는다(`{}`를 보내도 된다). 바꾸는 길이라 웹 화면(Origin 있음)에서만 받는다 — 처리자는 웹의 사용자.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "전역 스킬 이름",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-iris-no-body": true,
+        "responses": {
+          "200": {
+            "description": "바뀐 뒤의 정리 기록",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillRecord"
+                },
+                "example": {
+                  "name": "deploy-check",
+                  "origin": "agent",
+                  "created_at": 1761523200000,
+                  "content_hash": "<SHA-256>",
+                  "last_used_at": null,
+                  "use_count": 0,
+                  "pinned": 0,
+                  "stage": "archived",
+                  "stage_at": 1764979200000,
+                  "archived_dir": ".archive/deploy-check",
+                  "updated_at": 1764979200000
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`origin_required` — Origin 머리가 없다(웹 화면에서만 받는다)\n`forbidden` — 에이전트가 만든 스킬이 아니다(마켓 · 출처 모름은 보관하지 않는다 — 지우려면 `DELETE /api/skills/{name}`)"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`not_found` — 그런 전역 스킬이 없다"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`bad_state` — 고정된 스킬이다(먼저 고정을 푼다)\n`conflict` — 같은 이름의 스킬이 이미 보관돼 있다"
+          }
+        }
+      }
+    },
+    "/api/skills/{name}/restore": {
+      "post": {
+        "operationId": "restoreSkill",
+        "tags": [
+          "스킬"
+        ],
+        "summary": "보관된 스킬을 되살린다",
+        "description": "보관 폴더에서 원래 자리로 옮기고 쓰는 중으로 돌린다(그때부터 다시 센다, `iris skill restore`). 새로 시작하는 대화부터 목록에 나온다. 사건 `skill.restored`. 요청 본문은 읽지 않는다(`{}`를 보내도 된다). 바꾸는 길이라 웹 화면(Origin 있음)에서만 받는다 — 처리자는 웹의 사용자.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "전역 스킬 이름",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-iris-no-body": true,
+        "responses": {
+          "200": {
+            "description": "바뀐 뒤의 정리 기록",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillRecord"
+                },
+                "example": {
+                  "name": "deploy-check",
+                  "origin": "agent",
+                  "created_at": 1761523200000,
+                  "content_hash": "<SHA-256>",
+                  "last_used_at": null,
+                  "use_count": 0,
+                  "pinned": 0,
+                  "stage": "active",
+                  "stage_at": 1764979200000,
+                  "archived_dir": null,
+                  "updated_at": 1764979200000
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`origin_required` — Origin 머리가 없다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 자기가 만든 스킬의 정리를 바꾸지 못하게). 터미널에서는 `iris skill …`(사용자 이름표만)"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`not_found` — 보관된 스킬이 아니다"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`conflict` — 같은 이름의 스킬이 이미 있다"
+          }
+        }
       }
     },
     "/api/mcp": {
@@ -21476,6 +22067,28 @@
               }
             },
             "description": "큐 멈춤 저장 값(읽기 전용 — 바꾸려면 `POST /api/queue/pause` · `POST /api/queue/resume`). null이면 돎"
+          },
+          "skill_curate": {
+            "type": "boolean",
+            "description": "스킬 자동 정리(`iris serve` 안의 주기 실행) 켜짐. 기본 true. 사용자만 바꾸고, 이 API에서는 웹 화면(Origin 있음)에서만"
+          },
+          "skill_stale_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3650,
+            "description": "마지막으로 쓰인 뒤(쓰인 적 없으면 만든 뒤) 이 날수가 지나면 묵힘. 기본 14. Origin 있을 때만"
+          },
+          "skill_archive_days": {
+            "type": "integer",
+            "minimum": 2,
+            "maximum": 3650,
+            "description": "이 날수가 지나면 보관(묵힘 날수보다 커야 한다). 기본 30. Origin 있을 때만"
+          },
+          "skill_curate_every_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 365,
+            "description": "자동 정리 간격(일). 기본 7. Origin 있을 때만"
           }
         }
       },
@@ -25851,7 +26464,11 @@
           "source",
           "loads",
           "last_used",
-          "market"
+          "market",
+          "origin",
+          "stage",
+          "pinned",
+          "last_used_at"
         ],
         "properties": {
           "name": {
@@ -25935,6 +26552,42 @@
               }
             ],
             "description": "마켓 설치 기록(없으면 null)"
+          },
+          "origin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "agent",
+              "market",
+              "unknown",
+              null
+            ],
+            "description": "출처(자동 정리의 대상 판정, `src/core/skill-records.ts` `skillOrigin`). `agent` 에이전트가 만든 것(승인한 save_skill) · `market` 마켓 설치 · `unknown` 출처 모름(손으로 넣은 것, 이 기능 전에 만든 것). 프로젝트 스킬은 null"
+          },
+          "stage": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "active",
+              "stale",
+              null
+            ],
+            "description": "자동 정리 단계 — `active` 쓰는 중 · `stale` 묵힘. 에이전트가 만든 전역 스킬만, 그 밖은 null. 보관된 것은 이 목록에 없다(`GET /api/skill-curate/archived`)"
+          },
+          "pinned": {
+            "type": "boolean",
+            "description": "고정했는가(고정하면 자동 정리가 옮기지 않는다)"
+          },
+          "last_used_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "정리 기록의 마지막으로 쓰인 때(native 대화의 `load_skill` · CLI 실행기 대화와 큐 작업자의 SKILL.md 읽기). 없으면 null"
           }
         }
       },
@@ -31072,6 +31725,452 @@
           "gap_text": {
             "type": "string",
             "description": "gaps를 사람이 읽는 한 줄"
+          }
+        }
+      },
+      "SkillCurateMove": {
+        "type": "object",
+        "required": [
+          "name",
+          "from",
+          "to",
+          "last_used_at",
+          "created_at",
+          "base_at",
+          "days",
+          "reason"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "스킬 이름"
+          },
+          "from": {
+            "type": "string",
+            "enum": [
+              "active",
+              "stale",
+              "archived"
+            ],
+            "description": "옮기기 전 단계"
+          },
+          "to": {
+            "type": "string",
+            "enum": [
+              "active",
+              "stale",
+              "archived"
+            ],
+            "description": "옮긴(옮길) 단계"
+          },
+          "last_used_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "마지막으로 쓰인 때(쓰인 적 없으면 null)"
+          },
+          "created_at": {
+            "type": "integer",
+            "description": "만든 때"
+          },
+          "base_at": {
+            "type": "integer",
+            "description": "지난 날수를 센 기준 시각(마지막으로 쓰인 때 · 만든 때 · 되살리기와 고정 바꿈 가운데 가장 늦은 때)"
+          },
+          "days": {
+            "type": "integer",
+            "description": "기준 시각부터 지난 날수"
+          },
+          "reason": {
+            "type": "string",
+            "description": "까닭(사람이 읽는 글)"
+          }
+        }
+      },
+      "SkillCurateSkip": {
+        "type": "object",
+        "required": [
+          "name",
+          "reason"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "스킬 이름"
+          },
+          "reason": {
+            "type": "string",
+            "description": "건너뛴 · 못 한 까닭(고정됨 · 대상 아님(출처) · 같은 이름이 이미 보관됨 · 옮기지 못함)"
+          }
+        }
+      },
+      "SkillCurateResult": {
+        "type": "object",
+        "required": [
+          "at",
+          "dryRun",
+          "auto",
+          "off",
+          "actor",
+          "moved",
+          "skipped",
+          "failed"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "description": "돈 때"
+          },
+          "dryRun": {
+            "type": "boolean",
+            "description": "미리 보기였는가(true면 아무것도 옮기지 않았다)"
+          },
+          "auto": {
+            "type": "boolean",
+            "description": "`iris serve`의 주기 실행이었는가(이 API는 늘 false)"
+          },
+          "off": {
+            "type": "boolean",
+            "description": "설정이 꺼져서 주기 실행이 아무것도 하지 않았는가(이 API는 늘 false — 사람이 부르면 꺼져 있어도 돈다)"
+          },
+          "actor": {
+            "type": "string",
+            "description": "처리자(`user:web`)"
+          },
+          "moved": {
+            "type": "array",
+            "description": "옮긴(미리 보기면 옮길) 스킬",
+            "items": {
+              "$ref": "#/components/schemas/SkillCurateMove"
+            }
+          },
+          "skipped": {
+            "type": "array",
+            "description": "건너뛴 스킬(고정됨 · 대상 아님)",
+            "items": {
+              "$ref": "#/components/schemas/SkillCurateSkip"
+            }
+          },
+          "failed": {
+            "type": "array",
+            "description": "옮기려 했으나 못 한 스킬",
+            "items": {
+              "$ref": "#/components/schemas/SkillCurateSkip"
+            }
+          }
+        }
+      },
+      "ArchivedSkill": {
+        "type": "object",
+        "required": [
+          "name",
+          "category",
+          "dir",
+          "origin",
+          "archived_at",
+          "last_used_at",
+          "use_count"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "스킬 이름"
+          },
+          "category": {
+            "type": "string",
+            "description": "분류 폴더(없으면 빈 글)"
+          },
+          "dir": {
+            "type": "string",
+            "description": "보관 폴더 안의 자리(`<홈>/skills` 기준, 보기: `.archive/deploy-check`)"
+          },
+          "origin": {
+            "type": "string",
+            "description": "출처 기록(`agent` · `market` · `unknown`)"
+          },
+          "archived_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "보관한 때(기록이 없으면 null)"
+          },
+          "last_used_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "마지막으로 쓰인 때"
+          },
+          "use_count": {
+            "type": "integer",
+            "description": "쓰인 횟수"
+          }
+        }
+      },
+      "SkillRecord": {
+        "type": "object",
+        "required": [
+          "name",
+          "origin",
+          "created_at",
+          "content_hash",
+          "last_used_at",
+          "use_count",
+          "pinned",
+          "stage",
+          "stage_at",
+          "archived_dir",
+          "updated_at"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "스킬 이름"
+          },
+          "origin": {
+            "type": "string",
+            "description": "출처 기록(`agent` · `market` · `unknown`)"
+          },
+          "created_at": {
+            "type": "integer",
+            "description": "만든 때"
+          },
+          "content_hash": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "승인할 때의 SKILL.md 지문(에이전트 스킬만)"
+          },
+          "last_used_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "마지막으로 쓰인 때"
+          },
+          "use_count": {
+            "type": "integer",
+            "description": "쓰인 횟수"
+          },
+          "pinned": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ],
+            "description": "고정 1 · 아님 0"
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "active",
+              "stale",
+              "archived"
+            ],
+            "description": "단계"
+          },
+          "stage_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "쓰는 중으로 들어간 때(되살리기 · 고정 바꿈 · 다시 쓰임) 또는 보관된 때"
+          },
+          "archived_dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "보관 폴더 안의 자리(보관됐을 때만)"
+          },
+          "updated_at": {
+            "type": "integer",
+            "description": "기록을 바꾼 때"
+          }
+        }
+      },
+      "SkillCuratorStatus": {
+        "type": "object",
+        "required": [
+          "settings",
+          "last_run",
+          "skills",
+          "archived"
+        ],
+        "properties": {
+          "settings": {
+            "type": "object",
+            "description": "설정(`skill_curate` · `skill_stale_days` · `skill_archive_days` · `skill_curate_every_days`)",
+            "required": [
+              "enabled",
+              "stale_days",
+              "archive_days",
+              "every_days"
+            ],
+            "properties": {
+              "enabled": {
+                "type": "boolean",
+                "description": "자동 정리 켜짐(기본 켜짐)"
+              },
+              "stale_days": {
+                "type": "integer",
+                "description": "묵힘 날수(기본 14)"
+              },
+              "archive_days": {
+                "type": "integer",
+                "description": "보관 날수(기본 30)"
+              },
+              "every_days": {
+                "type": "integer",
+                "description": "`iris serve` 안에서 도는 간격(일, 기본 7)"
+              }
+            }
+          },
+          "last_run": {
+            "description": "마지막으로 실제로 돈 정리의 보고(미리 보기는 남기지 않는다). 없으면 null",
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "at",
+                  "auto",
+                  "actor",
+                  "moved",
+                  "skipped",
+                  "failed"
+                ],
+                "properties": {
+                  "at": {
+                    "type": "integer",
+                    "description": "돈 때"
+                  },
+                  "auto": {
+                    "type": "boolean",
+                    "description": "주기 실행이었는가"
+                  },
+                  "actor": {
+                    "type": "string",
+                    "description": "처리자(주기 실행은 `system:skill-curator`)"
+                  },
+                  "moved": {
+                    "type": "array",
+                    "description": "옮긴 스킬",
+                    "items": {
+                      "$ref": "#/components/schemas/SkillCurateMove"
+                    }
+                  },
+                  "skipped": {
+                    "type": "array",
+                    "description": "건너뛴 스킬",
+                    "items": {
+                      "$ref": "#/components/schemas/SkillCurateSkip"
+                    }
+                  },
+                  "failed": {
+                    "type": "array",
+                    "description": "못 한 스킬",
+                    "items": {
+                      "$ref": "#/components/schemas/SkillCurateSkip"
+                    }
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "skills": {
+            "type": "array",
+            "description": "지금 있는 전역 스킬마다(이름 순)",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "category",
+                "origin",
+                "stage",
+                "pinned",
+                "last_used_at",
+                "use_count",
+                "created_at",
+                "base_at",
+                "days"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "스킬 이름"
+                },
+                "category": {
+                  "type": "string",
+                  "description": "분류 폴더"
+                },
+                "origin": {
+                  "type": "string",
+                  "enum": [
+                    "agent",
+                    "market",
+                    "unknown"
+                  ],
+                  "description": "출처 판정 — `agent`만 정리 대상"
+                },
+                "stage": {
+                  "type": "string",
+                  "enum": [
+                    "active",
+                    "stale"
+                  ],
+                  "description": "단계(대상이 아니면 의미 없음 — 늘 `active`)"
+                },
+                "pinned": {
+                  "type": "boolean",
+                  "description": "고정했는가"
+                },
+                "last_used_at": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "마지막으로 쓰인 때"
+                },
+                "use_count": {
+                  "type": "integer",
+                  "description": "쓰인 횟수"
+                },
+                "created_at": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "만든 때(기록이 없으면 null)"
+                },
+                "base_at": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "지난 날수를 세는 기준 시각(기록이 없으면 null)"
+                },
+                "days": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "기준 시각부터 지난 날수"
+                }
+              }
+            }
+          },
+          "archived": {
+            "type": "array",
+            "description": "보관된 스킬",
+            "items": {
+              "$ref": "#/components/schemas/ArchivedSkill"
+            }
           }
         }
       }

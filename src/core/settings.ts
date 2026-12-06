@@ -113,7 +113,7 @@ export const DEFAULT_VERIFY_TIMEOUT_ASK_AT = 2;
 /** 정수 설정의 범위 [최소, 최대]. */
 const INT_RANGE = { verify_retry_max: [0, 5], review_parse_retries: [0, 5], verify_timeout_ask_at: [1, 10], repo_parallel: [0, 20], checkpoint_max_count: [1, 1000], checkpoint_max_mb: [1, 100000], checkpoint_file_mb: [1, 1000], backup_keep: [1, 1000], skill_stale_days: [1, 3650], skill_archive_days: [2, 3650], skill_curate_every_days: [1, 365] } as const;
 /** 스킬 자동 정리 설정 — 사용자만 바꾼다(에이전트가 자기가 만든 스킬의 정리를 스스로 끄거나 바꾸지 못하게). 기본값은 지시서를 쓴 에이전트가 정한 값이다(사용자 결정 아님). */
-const SKILL_CURATE_KEYS = ['skill_curate', 'skill_stale_days', 'skill_archive_days', 'skill_curate_every_days'] as const;
+export const SKILL_CURATE_KEYS = ['skill_curate', 'skill_stale_days', 'skill_archive_days', 'skill_curate_every_days'] as const;
 /** 되돌리기 스냅숏 설정 — 사용자만 바꾼다(에이전트가 스스로 안전망을 끄거나 넓히지 못하게). */
 const CHECKPOINT_KEYS = ['checkpoints', 'checkpoint_max_count', 'checkpoint_max_mb', 'checkpoint_file_mb'] as const;
 /** 백업 보관 개수의 기본값(src/core/backup.ts). 지시서를 쓴 에이전트가 정한 값이다(사용자 결정 아님). */

@@ -6,13 +6,16 @@ import {Button} from '@astryxdesign/core/Button';
 import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {MetadataList, MetadataListItem} from '@astryxdesign/core/MetadataList';
+import {NumberInput} from '@astryxdesign/core/NumberInput';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
-import {Table, pixel, type TableColumn} from '@astryxdesign/core/Table';
+import {Switch} from '@astryxdesign/core/Switch';
+import {Table, pixel, proportional, type TableColumn} from '@astryxdesign/core/Table';
 import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, useData, type Row} from '../api';
-import {Block, FormDialog, Mono, Page, Pick, Time, lines} from '../ui';
+import {Block, FormDialog, Mono, Page, Pick, Time, lines, narrowColumns, useNarrow} from '../ui';
+import {STAGE_LABEL, curateResultTitle, curateSettingsText, isCurated, lastRunText, lastUsedAt, moveText, skillSourceText} from '../skillCurate';
 import {Prose} from '../components/MyTurn';
 
 const TRUST: Record<string, string> = {builtin: '공식', trusted: '신뢰 저장소', community: '커뮤니티', local: '이 컴퓨터'};
@@ -72,8 +75,140 @@ function InstallDialog({identifier, onClose, onDone}: {identifier: string; onClo
   );
 }
 
+/** 정리 단계 · 고정 배지. 정리 대상(에이전트가 만든 전역 스킬)이 아니면 null. */
+function StageBadges({s}: {s: Row}) {
+  if (!isCurated(s)) return null;
+  return (
+    <HStack gap={1} wrap="wrap">
+      <Badge variant={s.stage === 'stale' ? 'warning' : 'neutral'} label={STAGE_LABEL[s.stage] ?? s.stage} />
+      {s.pinned && <Badge variant="info" label="고정됨" />}
+    </HStack>
+  );
+}
+
+/**
+ * 스킬 자동 정리(서버 src/core/skill-curator.ts): 설정(켜고 끄기 · 날수 · 주기) · 마지막으로 돈 때와 그 보고 · 미리 보기 · 지금 돌리기.
+ * 바꾸는 요청은 모두 웹 화면에서만 받는다(서버가 Origin 없는 요청을 거절). 결과가 오면 스킬 목록 · 보관 목록을 다시 읽는다(onChanged).
+ */
+function CuratePanel({status, onChanged}: {status: Row | null; onChanged: () => void}) {
+  const isNarrow = useNarrow();
+  const [patch, setPatch] = useState<Row>({});
+  const [result, setResult] = useState<Row | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  if (!status) return null;
+  const st = status.settings as {enabled: boolean; stale_days: number; archive_days: number; every_days: number};
+  const keyOf: Record<string, string> = {enabled: 'skill_curate', stale_days: 'skill_stale_days', archive_days: 'skill_archive_days', every_days: 'skill_curate_every_days'};
+  const v = <K extends keyof typeof st>(k: K): (typeof st)[K] => (keyOf[k]! in patch ? patch[keyOf[k]!] : st[k]);
+  const set = (k: keyof typeof st, x: unknown) => setPatch(p => ({...p, [keyOf[k]!]: x}));
+  const act = async (f: () => Promise<unknown>) => {
+    setError(null);
+    try {
+      await f();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      onChanged();
+    }
+  };
+  const lr = status.last_run as Row | null;
+  const moves: TableColumn<Row>[] = [
+    {key: 'name', header: '스킬', renderCell: m => (
+      <VStack gap={0.5}>
+        <Text weight="semibold">{m.name}</Text>
+        {isNarrow && <Text type="supporting" color="secondary">{`${moveText(m)} · ${m.days}일`}</Text>}
+        <Text type="supporting" color="secondary">{m.reason}</Text>
+      </VStack>
+    )},
+    {key: 'to', header: '단계', width: proportional(0.5), renderCell: m => <Badge variant={m.to === 'archived' ? 'warning' : 'neutral'} label={moveText(m)} />},
+    {key: 'days', header: '지난 날수', width: proportional(0.4), renderCell: m => `${m.days}일`},
+  ];
+  const skips = (list: Row[]) => list.map(x => `${x.name} — ${x.reason}`);
+  return (
+    <Block title="정리" hint="에이전트가 만든 스킬만 쓰임에 따라 옮깁니다(쓰는 중 → 묵힘 → 보관). 묵힘은 표시만 하고 그대로 쓰입니다. 보관은 프롬프트의 스킬 목록에서 빠지고 따로 둔 곳으로 옮길 뿐 지우지 않습니다. 다시 쓰이거나 되살리면 쓰는 중으로 돌아옵니다.">
+      <VStack gap={3}>
+        {error && <Banner status="error" title={error} isDismissable onDismiss={() => setError(null)} />}
+        <Text type="supporting" color="secondary">{curateSettingsText(st)}</Text>
+        <Switch label="자동 정리" description="켜면 iris serve가 주기마다(돌고 있는 실행이 없을 때) 한 번 돕니다. 고정한 스킬 · 마켓 스킬 · 직접 넣은 스킬은 옮기지 않습니다." value={Boolean(v('enabled'))} onChange={x => set('enabled', x)} />
+        <HStack gap={3} wrap="wrap">
+          <NumberInput label="묵힘 날수" value={v('stale_days')} onChange={x => set('stale_days', x)} description="1~3650" />
+          <NumberInput label="보관 날수" value={v('archive_days')} onChange={x => set('archive_days', x)} description="묵힘 날수보다 커야 합니다" />
+          <NumberInput label="도는 간격(일)" value={v('every_days')} onChange={x => set('every_days', x)} description="1~365" />
+        </HStack>
+        <HStack gap={2} wrap="wrap">
+          <Button label="설정 저장" variant="primary" isDisabled={!Object.keys(patch).length} clickAction={() => act(async () => { await api('PATCH', '/api/settings', patch); setPatch({}); })} />
+          <Button label="미리 보기" variant="secondary" clickAction={() => act(async () => setResult(await api<Row>('GET', '/api/skill-curate/preview')))} />
+          <Button label="지금 돌리기" variant="secondary" clickAction={() => act(async () => setResult(await api<Row>('POST', '/api/skill-curate/run', {})))} />
+        </HStack>
+        <MetadataList>
+          <MetadataListItem label="마지막으로 돈 때">
+            <VStack gap={0.5}>
+              {lr && <Time ms={lr.at} />}
+              <Text type="supporting" color="secondary">{lastRunText(lr)}</Text>
+            </VStack>
+          </MetadataListItem>
+        </MetadataList>
+        {result && (
+          <VStack gap={2}>
+            <Banner status={result.dryRun ? 'info' : 'success'} title={curateResultTitle(result)} isDismissable onDismiss={() => setResult(null)} />
+            {result.moved.length > 0 && <Table data={result.moved} columns={narrowColumns(moves, isNarrow, {name: {}})} idKey="name" verticalAlign="top" />}
+            {result.failed.length > 0 && <Banner status="error" title={`못 한 것 ${result.failed.length}개`} description={skips(result.failed).join('\n')} />}
+            {result.skipped.length > 0 && (
+              <VStack gap={0.5}>
+                <Text type="supporting" weight="semibold">{`건너뛴 것 ${result.skipped.length}개`}</Text>
+                {skips(result.skipped).map(line => (
+                  <Text key={line} type="supporting" color="secondary">{line}</Text>
+                ))}
+              </VStack>
+            )}
+          </VStack>
+        )}
+      </VStack>
+    </Block>
+  );
+}
+
+/** 보관된 스킬 목록과 되살리기(서버 GET /api/skill-curate/archived · POST /api/skills/<이름>/restore). */
+function ArchivedSkills({rows, onChanged}: {rows: Row[]; onChanged: () => void}) {
+  const isNarrow = useNarrow();
+  const [error, setError] = useState<string | null>(null);
+  const restore = async (name: string) => {
+    setError(null);
+    try {
+      await api('POST', `/api/skills/${encodeURIComponent(name)}/restore`, {});
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      onChanged();
+    }
+  };
+  const columns: TableColumn<Row>[] = [
+    {key: 'name', header: '스킬', renderCell: a => (
+      <VStack gap={0.5}>
+        <Text weight="semibold">{a.name}</Text>
+        <Mono>{`skills/${a.dir}`}</Mono>
+        {isNarrow && <Text type="supporting" color="secondary">{`쓰인 횟수 ${a.use_count}`}</Text>}
+      </VStack>
+    )},
+    {key: 'archived_at', header: '보관한 때', width: proportional(0.5), renderCell: a => <Time ms={a.archived_at} />},
+    {key: 'last_used_at', header: '마지막으로 쓰임', width: proportional(0.5), renderCell: a => <Time ms={a.last_used_at} />},
+    {key: 'use_count', header: '쓰인 횟수', width: proportional(0.4), renderCell: a => String(a.use_count)},
+    {key: 'dir', header: '', width: proportional(0.4), align: 'end', renderCell: a => <Button size="sm" variant="secondary" label="되살리기" clickAction={() => restore(a.name)} />},
+  ];
+  return (
+    <Block title={`보관된 스킬 ${rows.length}개`} hint="프롬프트의 스킬 목록에 나오지 않습니다(지우지 않았습니다). 되살리면 원래 자리로 돌아가 쓰는 중이 되고, 그날부터 다시 셉니다. 새로 시작하는 대화부터 목록에 나옵니다.">
+      <VStack gap={2}>
+        {error && <Banner status="error" title={error} isDismissable onDismiss={() => setError(null)} />}
+        <Table data={rows} columns={narrowColumns(columns, isNarrow, {name: {}, dir: {width: proportional(0.7)}})} idKey="name" verticalAlign="top" emptyState={<EmptyState title="보관된 스킬이 없습니다" isCompact />} />
+      </VStack>
+    </Block>
+  );
+}
+
 export function SkillsPage() {
   const skills = useData<Row[]>('/api/skills');
+  const curator = useData<Row>('/api/skill-curate');
+  const isNarrow = useNarrow();
+  const [rowError, setRowError] = useState<string | null>(null);
   const [q, setQ] = useState('');
   const [found, setFound] = useState<Row | null>(null);
   const [searching, setSearching] = useState(false);
@@ -93,21 +228,40 @@ export function SkillsPage() {
       setSearching(false);
     }
   };
+  const reloadAll = () => {
+    skills.reload();
+    curator.reload();
+  };
+  /** 줄의 고정 · 고정 풀기 · 보관. 실패하면 표 위에 까닭을 보인다. */
+  const rowAct = async (name: string, what: 'pin' | 'unpin' | 'archive') => {
+    setRowError(null);
+    try {
+      await api('POST', `/api/skills/${encodeURIComponent(name)}/${what}`, {});
+    } catch (e) {
+      setRowError((e as Error).message);
+    } finally {
+      reloadAll();
+    }
+  };
   const installed: TableColumn<Row>[] = [
     {key: 'name', header: '스킬', renderCell: s => (
       <VStack gap={0.5}>
         <Text weight="semibold">{s.name}</Text>
         <Text type="supporting" color="secondary" maxLines={2}>{s.description}</Text>
+        {isNarrow && <StageBadges s={s} />}
       </VStack>
     )},
     {key: 'category', header: '분류', width: pixel(130), renderCell: s => s.category || <Text color="secondary">-</Text>},
-    {key: 'source', header: '출처', width: pixel(170), renderCell: s => (s.market ? `${s.market.source} · ${TRUST[s.market.trust_level] ?? s.market.trust_level}` : s.scope === 'project' ? '프로젝트' : '직접 만듦')},
+    {key: 'source', header: '출처', width: pixel(170), renderCell: s => skillSourceText(s, TRUST)},
+    {key: 'stage', header: '단계', width: proportional(0.5), renderCell: s => (isCurated(s) ? <StageBadges s={s} /> : <Text color="secondary">—</Text>)},
     {key: 'loads', header: '불린 횟수', width: pixel(110), renderCell: s => (s.loads ? String(s.loads) : <Badge variant="warning" label="한 번도 안 불림" />)},
-    {key: 'last_used', header: '마지막', width: pixel(110), renderCell: s => <Time ms={s.last_used} />},
-    {key: 'path', header: '', width: pixel(140), align: 'end', renderCell: s => (
-      <HStack gap={1} hAlign="end">
+    {key: 'last_used', header: '마지막으로 쓰임', width: pixel(130), renderCell: s => <Time ms={lastUsedAt(s)} />},
+    {key: 'path', header: '', width: proportional(0.9), align: 'end', renderCell: s => (
+      <HStack gap={1} hAlign="end" wrap="wrap">
         <Button size="sm" variant="ghost" label="보기" clickAction={async () => setView(await api<Row>('GET', `/api/skills/${encodeURIComponent(s.name)}`))} />
-        {s.scope === 'global' && <Button size="sm" variant="ghost" label="삭제" clickAction={async () => { await api('DELETE', `/api/skills/${encodeURIComponent(s.name)}`); skills.reload(); }} />}
+        {isCurated(s) && <Button size="sm" variant="ghost" label={s.pinned ? '고정 풀기' : '고정'} clickAction={() => rowAct(s.name, s.pinned ? 'unpin' : 'pin')} />}
+        {isCurated(s) && <Button size="sm" variant="ghost" label="보관" isDisabled={Boolean(s.pinned)} tooltip={s.pinned ? '고정된 스킬은 보관하지 않습니다. 먼저 고정을 푸세요.' : '따로 둔 곳으로 옮깁니다(지우지 않음). 보관된 스킬 칸에서 되살립니다.'} clickAction={() => rowAct(s.name, 'archive')} />}
+        {s.scope === 'global' && <Button size="sm" variant="ghost" label="삭제" clickAction={async () => { await api('DELETE', `/api/skills/${encodeURIComponent(s.name)}`); reloadAll(); }} />}
       </HStack>
     )},
   ];
@@ -127,8 +281,13 @@ export function SkillsPage() {
   return (
     <Page title="스킬" description="되풀이해 쓰는 절차입니다. 프롬프트에는 이름과 한 줄 설명만 들어가고, 에이전트가 필요할 때 본문을 불러옵니다. 요청에 맞는 스킬은 하네스가 먼저 찾아 알려 줍니다." error={skills.error}>
       <Block title={`설치된 스킬 ${skills.data?.length ?? 0}개`} hint={unused ? `${unused}개는 한 번도 불리지 않았습니다. 설명이 “언제 쓰는지”를 말하지 않으면 에이전트가 고르지 못합니다.` : undefined}>
-        <Table data={skills.data ?? []} columns={installed} idKey="path" verticalAlign="top" emptyState={<EmptyState title="설치된 스킬이 없습니다" description="아래에서 마켓을 찾아 설치하거나, 에이전트가 save_skill로 제안한 것을 작업 화면의 “내 차례”에서 승인하세요." isCompact />} />
+        <VStack gap={2}>
+          {rowError && <Banner status="error" title={rowError} isDismissable onDismiss={() => setRowError(null)} />}
+          <Table data={skills.data ?? []} columns={narrowColumns(installed, isNarrow, {name: {}, path: {}})} idKey="path" verticalAlign="top" emptyState={<EmptyState title="설치된 스킬이 없습니다" description="아래에서 마켓을 찾아 설치하거나, 에이전트가 save_skill로 제안한 것을 작업 화면의 “내 차례”에서 승인하세요." isCompact />} />
+        </VStack>
       </Block>
+      <CuratePanel status={curator.data ?? null} onChanged={reloadAll} />
+      <ArchivedSkills rows={(curator.data?.archived ?? []) as Row[]} onChanged={reloadAll} />
       <Block title="스킬 마켓" hint="Hermes Skills Hub의 색인에서 찾습니다. 설치는 받아서 격리 → 검사 → 신뢰 등급 판정을 거칩니다. 위험 판정은 강제로도 설치되지 않습니다.">
         <VStack gap={3}>
           <HStack gap={2} vAlign="end">

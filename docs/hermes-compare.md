@@ -33,12 +33,12 @@
 
 | 영역 | Hermes 항목 | 있음 | 일부 | 없음 | 해당 없음 | 확인하지 못함 | 그 가운데 Hermes 쪽 미확인 |
 |---|---|---|---|---|---|---|---|
-| 1. CLI 명령 | 76 | 1 | 30 | 43 | 2 | 0 | 26 |
-| 2. 슬래시 명령 | 98 | 6 | 47 | 40 | 5 | 0 | 16 |
+| 1. CLI 명령 | 76 | 1 | 31 | 42 | 2 | 0 | 26 |
+| 2. 슬래시 명령 | 98 | 6 | 48 | 39 | 5 | 0 | 16 |
 | 3.1 대화 · 실행 방식 | 25 | 1 | 17 | 7 | 0 | 0 | 8 |
 | 3.2 승인 · 보안 | 24 | 1 | 17 | 5 | 1 | 0 | 5 |
 | 3.3 기억 · 학습 | 8 | 0 | 6 | 2 | 0 | 0 | 1 |
-| 3.4 스킬 | 11 | 0 | 6 | 5 | 0 | 0 | 1 |
+| 3.4 스킬 | 11 | 0 | 8 | 3 | 0 | 0 | 1 |
 | 3.5 도구 · 도구 묶음 | 27 | 0 | 17 | 10 | 0 | 0 | 8 |
 | 3.6 위임 · 하위 에이전트 | 11 | 0 | 7 | 4 | 0 | 0 | 1 |
 | 3.7 예약 · 자동화 | 12 | 0 | 8 | 3 | 0 | 1 | 2 |
@@ -53,7 +53,7 @@
 | 3.16 운영(로그 · 백업 · 업데이트 · 진단) | 10 | 0 | 4 | 5 | 0 | 1 | 4 |
 | 3.17 그 밖(플러그인 · 훅 · 배치 실행 · Tool Gateway) | 19 | 0 | 3 | 15 | 1 | 0 | 7 |
 | 3.18 없어졌거나 옮겨진 것(글머리표) | 66 | 3 | 7 | 23 | 33 | 0 | 9 |
-| **합계** | **708** | **19** | **282** | **334** | **53** | **20** | **185** |
+| **합계** | **708** | **19** | **286** | **330** | **53** | **20** | **185** |
 | Hermes 쪽 미확인 항목(따로) | 13 | 0 | 1 | 2 | 0 | 10 | 13 |
 
 ### Hermes에 있고 Iris에 없는 것 가운데 큰 것
@@ -135,7 +135,7 @@ Hermes는 `hermes <명령>`, Iris는 `iris <명령>`이다. 목록의 1절(소�
 | `hermes pairing` | 메신저 페어링 코드 승인 · 취소 | — | 없음 | Iris Discord는 페어링 코드 없이 허용 사용자 ID 목록만 받는다(`iris discord setup --user <내 사용자 ID>...`) |
 | `hermes skills` | 스킬 찾기 · 설치 · 게시 · 점검 | `iris skill list \| show <이름> \| audit`, `iris skill search <낱말…> [--source ...]`, `iris skill inspect <식별자>`, `iris skill install <식별자> [--force]`, `iris skill update [<이름>] [--apply] \| rm <이름>` | 일부 | 게시(`publish`) · tap · opt-in/out · reset · config가 없다 |
 | `hermes bundles` | 여러 스킬을 `/<name>` 하나로 묶기 | — | 없음 | |
-| `hermes curator` | 에이전트가 만든 스킬의 백그라운드 정리 | — | 없음 | |
+| `hermes curator` | 에이전트가 만든 스킬의 백그라운드 정리 | `iris skill curate status \| run [--dry-run]`, `iris skill pin \| unpin \| archive \| restore <이름>`, `iris skill archived`, `iris settings --skill-curate on\|off --skill-stale-days N --skill-archive-days N --skill-curate-every-days N` | 일부 | 상태 · 돌리기(미리 보기) · 고정 · 고정 풀기 · 보관 · 되살리기 · 보관된 것 목록은 있다. 멈추기 · 다시 켜기는 설정 `--skill-curate off\|on`으로 한다. 백업 · 되돌리기(`backup` · `rollback`) · 보관 지우기(`prune`) · 잠금(`lock`) · 백그라운드 실행 옵션이 없다. 바꾸는 명령은 사용자만(에이전트 이름표면 거절) |
 | `hermes journey` (별칭 `learning`, `memory-graph`) | 배운 스킬 · 기억의 타임라인 | `iris lesson list [--all] \| show <id> \| ... \| rm <id>`, 웹 "학습" 화면 | 일부 | 교훈 목록이지 타임라인이 아니다. 배운 스킬은 따로 `iris skill list` |
 | `hermes memory` | 외부 기억 공급자 플러그인 설정 | — | 없음 | |
 | `hermes acp` | 편집기 연동용 ACP stdio 서버로 실행 | — | 없음 | Hermes 쪽 미확인(ACP 문서 일부만 읽음). Iris는 ACP를 클라이언트로만 쓴다(`src/agent/acp.ts`, agy 실행기) |
@@ -164,7 +164,7 @@ Hermes는 `hermes <명령>`, Iris는 `iris <명령>`이다. 목록의 1절(소�
 | `hermes uninstall` | Hermes 제거 | — | 없음 | `iris service uninstall`은 자동 시작만 지운다 |
 | 플러그인이 더하는 명령 | 플러그인 설치 시 생기는 명령(`hermes honcho` 등) | — | 없음 | Hermes 쪽 미확인(이름만 모음). Iris에는 플러그인 체계가 없다 |
 
-목록 76줄 · 표 76줄 · 있음 1 / 일부 30 / 없음 43 / 해당 없음 2 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 26
+목록 76줄 · 표 76줄 · 있음 1 / 일부 31 / 없음 42 / 해당 없음 2 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 26
 
 ## 2. 슬래시 명령
 
@@ -236,7 +236,7 @@ Hermes는 세션 안에서 치는 `/명령`이다. Iris에서 대화 안의 명�
 | `/cron` | 예약 작업 관리 | `iris schedule ...`, 웹 "예약 실행" 화면, 대화 도구 `propose_schedule` | 일부 | 슬래시가 아니라 CLI · 웹. 대화에서는 에이전트가 제안하고 확인함에서 승인한다 |
 | `/suggestions [accept\|dismiss N\|catalog\|clear]` (별칭 `/suggest`) | 제안된 자동화 검토 · 수락 | "확인함" 화면, `iris inbox resolve <id> <선택>` | 일부 | 대화 도구 `propose_task` · `propose_schedule`의 제안이 확인함에 온다. 카탈로그가 없다 |
 | `/blueprint [name] [slot=value …]` (별칭 `/bp`) | 블루프린트 템플릿으로 자동화 만들기 | — | 없음 | |
-| `/curator [status\|run\|pin\|archive]` | 스킬 백그라운드 정리 제어 | — | 없음 | |
+| `/curator [status\|run\|pin\|archive]` | 스킬 백그라운드 정리 제어 | `iris skill curate status \| run`, `iris skill pin \| archive <이름>`, 웹 "스킬" 화면의 "정리" · "보관된 스킬" 칸과 줄마다 고정 · 보관 단추 | 일부 | 슬래시 · 메신저 명령이 아니라 CLI · 웹이다. 대화 에이전트에게는 이 길이 없다(사용자만 바꾼다) |
 | `/kanban <action>` | 대화 안에서 kanban 보드 조작 | 대화 도구 `propose_task`, Discord `!task 제목` | 일부 | Hermes 쪽 미확인(kanban 세부). 대화에서는 큐 작업 제안 · 넣기만 된다. 배정 · 완료 등은 `iris task ...` |
 | `/connectors` | 커넥터 계정 목록(이름 바꾸기 · 추가 · 해제) | 웹 "연결 계정" 화면, `iris connect ...` | 일부 | Hermes 쪽 미확인(일부 문서에서 언급뿐). 슬래시가 아니라 웹 · CLI |
 | `/reload [mcp\|skills]` | `.env` · MCP 서버 · 스킬 폴더 다시 읽기 | — | 없음 | |
@@ -273,7 +273,7 @@ Hermes는 세션 안에서 치는 `/명령`이다. Iris에서 대화 안의 명�
 | `/deny` | 대기 중인 위험 명령 거부 | "확인함" 화면의 거부, `iris inbox resolve <id> deny [--note <메모>]` | 일부 | 거부는 같다. 슬래시가 아니라 확인함 · CLI에서 한다 |
 | `/restart` | 진행 중인 실행을 비운 뒤 게이트웨이 재시작 | — | 없음 | |
 
-목록 98줄 · 표 98줄 · 있음 6 / 일부 47 / 없음 40 / 해당 없음 5 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 16
+목록 98줄 · 표 98줄 · 있음 6 / 일부 48 / 없음 39 / 해당 없음 5 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 16
 
 ## 3. 기능
 
@@ -413,10 +413,10 @@ Iris 스킬은 Hermes 스킬과 같은 SKILL.md 형식이다. 데이터 홈의 `
 | 에이전트가 스킬 관리(`skill_manage`)와 쓰기 승인 | 에이전트가 스킬을 만들고 고치고 지움(파일 단위 포함), 린터, 승인을 켜면 대기 | 대화 도구 `save_skill`, `src/agent/skills.ts`의 `writePendingSkill` · `approvePendingSkill` | 일부 | 만들기 · 같은 이름 고쳐 쓰기만 된다. 늘 승인 대기를 거친다(끄는 설정 없음). 지우기 · 딸린 파일 쓰기 · 린터가 없다 |
 | Skills Hub(설치 · 검색 · 갱신 · tap) | 온라인 출처에서 찾아 설치, 설치마다 보안 스캔과 신뢰 등급, 직접 고친 스킬은 갱신에서 건너뜀, tap 추가, 게시 | `iris skill search <낱말…> [--source official\|github\|skills-sh\|clawhub]`, `iris skill inspect <식별자>`, `iris skill install <식별자> [--force]`, `iris skill update [<이름>] [--apply] \| rm <이름>`, `iris skill list \| show <이름> \| audit`, 웹 "스킬" 화면 | 일부 | 설치마다 검사하고 신뢰 등급(builtin · trusted · community · local)으로 정하며 dangerous는 `--force`로도 설치하지 않는다(`src/skills/guard.ts`의 `installAllowed`). 출처는 넷과 URL · `hermes/<이름>`. tap · 게시 · 스냅숏 내보내기가 없고, 직접 고친 스킬을 건너뛰는지는 확인하지 못했다 |
 | 번들 스킬 동기화 · 초기화 · 빈 프로필 | 번들 스킬을 설치 · 업데이트 때 복사, 원본으로 되돌리기, 번들 없이 시작 | — | 없음 | Hermes 쪽 미확인(카탈로그 개수는 표 행 수로 센 근사치). 저장소에 함께 싣는 스킬이 없다(스킬은 `iris skill install`로만 들어온다) |
-| Curator(스킬 자동 정리) | 에이전트가 만든 스킬을 사용 기록으로 stale · archived로 옮김, 통합, 보고서 | — | 없음 | 스킬을 자동으로 옮기거나 합치는 기능이 없다. 지우기는 사람이 `iris skill update [<이름>] [--apply] \| rm <이름>`의 `rm`으로 한다 |
-| 스킬 보호 · 되돌리기(pin · lock · 백업 · 원장) | 보관 · 변경 막기, 스냅숏 · 롤백, 변경 원장 | — | 없음 | 스킬 고정 · 잠금 · 스냅숏 · 변경 기록이 없다. 바꾸는 길은 `save_skill`의 승인 대기와 `iris skill update`뿐이다 |
+| Curator(스킬 자동 정리) | 에이전트가 만든 스킬을 사용 기록으로 stale · archived로 옮김, 통합, 보고서 | `src/core/skill-curator.ts`의 `curate`(`iris serve` 안의 주기 실행 · `iris skill curate run`), 쓰임 기록 `src/core/skill-records.ts`, 웹 "스킬" 화면 | 일부 | 에이전트가 만든 스킬(승인한 `save_skill`, 지금 파일이 승인 때와 같은 것)만 마지막으로 쓰인 뒤(없으면 만든 뒤) 14일이면 묵힘, 30일이면 보관으로 옮긴다(날수는 설정, 기본 켜짐, 7일마다 · 돌고 있는 실행이 없을 때, 처음에는 주기 하나를 기다린다). 보관은 `<홈>/skills/.archive`로 옮길 뿐 지우지 않는다. 마켓 · 손으로 넣은 · 이 기능 전에 만든 스킬은 대상이 아니다. 보고는 파일이 아니라 사건(`skill.curated` · `skill.curate_run`)과 마지막 실행 기록이다. 비슷한 스킬 합치기(통합) · 통합 전 스냅숏과 되돌리기 · 변경 원장 · 잠금 · 보관 지우기 · 기본 스킬 보관이 없다 |
+| 스킬 보호 · 되돌리기(pin · lock · 백업 · 원장) | 보관 · 변경 막기, 스냅숏 · 롤백, 변경 원장 | `iris skill pin \| unpin <이름>`, 웹 "스킬" 화면의 고정 단추 | 일부 | 고정하면 자동 정리가 옮기지 않는다(보관만 막는다 — 지우기 `iris skill rm`은 막지 않는다). 잠금 · 스냅숏 · 롤백 · 변경 원장 · 보관 TTL 지우기가 없다. 바꾸는 길은 `save_skill`의 승인 대기와 `iris skill update`뿐이다 |
 
-목록 11줄 · 표 11줄 · 있음 0 / 일부 6 / 없음 5 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 1
+목록 11줄 · 표 11줄 · 있음 0 / 일부 8 / 없음 3 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 1
 
 ### 3.5 도구 · 도구 묶음
 
@@ -1175,7 +1175,7 @@ Iris는 MCP 클라이언트다: 사용자가 더한 외부 도구 서버(표준 
 | `hermes honcho setup` | `hermes memory setup`으로, 업데이트가 Honcho peer를 채우지 않음 | — | 해당 없음 | Honcho 연동 명령의 이름 바꾸기다 |
 | MoA | `moa` 도구 모음이 가상 모델 공급자로, `/moa`는 인자를 프리셋 이름으로 해석하지 않음, 프리셋 · 슬롯 상한 중단, 기본 `fanout` 바뀜 | — | 없음 | 모델 · 공급자 · 연동 소분류의 `/moa <이름>` 줄과 `/moa` 인자 해석이 같은 내용. 3.6 MoA 줄과 같은 까닭: 여러 모델의 답을 모아 합치는 기능이 없다 |
 | 위임 | `delegate_task`의 `toolsets` 파라미터 없음, `role`은 무시, 고정 벽시계 타임아웃 없어지고 기본 무제한 | 대화 도구 `delegate`(title · task · profile) | 일부 | Iris `delegate`도 도구 묶음 인자 · 벽시계 타임아웃이 없고 맡을 프로필을 고른다. 위임 자체의 차이는 3.6과 같다 |
-| Curator | `curator.auxiliary.{provider,model}` 폐기 예정 → `auxiliary.curator`, `plan` 스킬이 내장 `/plan` 명령으로 | `/mode <plan\|ask\|edit\|auto>` | 일부 | Curator는 없다(3.4). 계획은 명령이 아니라 승인 방식 `plan`으로 둔다 |
+| Curator | `curator.auxiliary.{provider,model}` 폐기 예정 → `auxiliary.curator`, `plan` 스킬이 내장 `/plan` 명령으로 | `/mode <plan\|ask\|edit\|auto>` | 일부 | Iris의 스킬 자동 정리는 모델을 쓰지 않아 보조 모델 설정이 없다(3.4). 계획은 명령이 아니라 승인 방식 `plan`으로 둔다 |
 | cron | 모델 고정 작업은 전역 대체로 넘어가지 않음, 최종 응답이 자동 전달, `fallback_model`은 옛 이름 | `iris schedule add ... [--profile p]`, 프로필 `--fallback <계정>` | 일부 | 일정의 결과는 큐 작업 결과로 남고 알림은 정해 둔 곳으로 간다(3.7 "전달 대상"). 대체는 프로필의 계정 사이에서만 한다 |
 | kanban | `hermes kanban daemon`은 DEPRECATED(게이트웨이 내장 디스패처) | `iris serve [--port 4747]`(엔진 내장) | 있음 | Hermes 쪽 미확인(kanban 보드 관리 명령 · 워커 레인 세부). 엔진이 `iris serve` 안에서 돈다(`--no-engine`으로 끌 수 있다). 따로 된 데몬이 없다 |
 | 번들 → 카탈로그 플러그인 | Langfuse · Google Meet · Teams 회의 파이프라인, cron 전달 대상 `homeassistant` · `qqbot`, 터미널 백엔드 `singularity` · `sprites`는 플러그인 필요 | — | 없음 | Teams 회의 파이프라인은 "메신저 · 게이트웨이" 소분류의 "Teams meeting pipeline" 줄, `singularity` · `sprites`는 "보안 · 프로필 · 설정 · 운영" 소분류의 터미널 백엔드 줄과 같은 내용. Iris에는 플러그인 체계가 없고 이 연동들도 없다 |
