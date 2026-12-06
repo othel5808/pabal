@@ -9,6 +9,7 @@ import type { Db, Row } from '../core/db.ts';
 import { IrisError, newId, now, parseJson } from '../core/util.ts';
 import { emit } from '../core/events.ts';
 import { appVersion } from '../core/settings.ts';
+import { guardedFetcher, recordDenyUrl, UrlDeniedError } from '../core/url-guard.ts';
 import { saveImage, toImageRef } from '../core/attachments.ts';
 import { capResult, type ActionKind, type Tool } from './tools.ts';
 
@@ -111,9 +112,12 @@ export class McpClient {
   private sessionId: string | null = null;
   private protocol = PROTOCOL;
   private closing = false;
+  /** HTTP 방식의 접속 함수. McpHub는 주소 차단(src/core/url-guard.ts의 guardedFetcher — 사용자가 적은 서버 주소의 호스트만 사설망 · 루프백 허용)을 넘긴다. */
+  private fetcher: typeof fetch;
 
-  constructor(cfg: McpServer) {
+  constructor(cfg: McpServer, fetcher: typeof fetch = fetch) {
     this.cfg = cfg;
+    this.fetcher = fetcher;
   }
 
   async connect(): Promise<void> {
@@ -247,9 +251,11 @@ export class McpClient {
     if (msg.method !== 'initialize') headers['mcp-protocol-version'] = this.protocol;
     let res: Response;
     try {
-      res = await fetch(this.cfg.url!, { method: 'POST', headers, body: JSON.stringify(msg), signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]) });
+      res = await this.fetcher(this.cfg.url!, { method: 'POST', headers, body: JSON.stringify(msg), signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]) });
     } catch (e) {
       if (signal?.aborted) throw abortError();
+      // 주소 차단으로 거부된 것은 그대로 올린다(대화 루프 · 연결 쪽이 사건을 남긴다).
+      if (e instanceof UrlDeniedError) throw e;
       throw new Error((e as Error).name === 'TimeoutError' ? `서버가 ${Math.round(timeoutMs / 1000)}초 안에 답하지 않았습니다(${msg.method}).` : `${this.cfg.url} 에 연결하지 못했습니다: ${(e as Error).message}`);
     }
     const sid = res.headers.get('mcp-session-id');
@@ -336,7 +342,7 @@ export class McpClient {
     if (this.cfg.transport === 'http' && this.sessionId) {
       // 서버 쪽 세션을 닫아 달라고 알린다(실패해도 상관없다).
       const token = this.cfg.auth_env ? process.env[this.cfg.auth_env] : undefined;
-      fetch(this.cfg.url!, { method: 'DELETE', headers: { 'mcp-session-id': this.sessionId, ...(token ? { authorization: `Bearer ${token}` } : {}) }, signal: AbortSignal.timeout(3000) }).catch(() => {});
+      this.fetcher(this.cfg.url!, { method: 'DELETE', headers: { 'mcp-session-id': this.sessionId, ...(token ? { authorization: `Bearer ${token}` } : {}) }, signal: AbortSignal.timeout(3000) }).catch(() => {});
       this.sessionId = null;
     }
   }
@@ -397,6 +403,11 @@ function toTool(client: McpClient, info: McpToolInfo, home: string): Tool {
   };
 }
 
+/** 허브가 쓰는 연결: HTTP 방식은 주소 차단을 지난다 — 사용자가 적은 서버 주소의 호스트만 사설망 · 루프백을 허용하고, 메타데이터 · 링크 로컬 · 차단 사이트는 막는다. */
+function newClient(db: Db, s: McpServer): McpClient {
+  return new McpClient(s, s.transport === 'http' ? guardedFetcher(db, { trustedUrl: s.url, setting: `도구 서버 ${s.name}의 주소` }) : fetch);
+}
+
 interface Slot { key: string; client: McpClient; failedAt: number; connecting: Promise<void> | null }
 
 /** 프로세스 하나가 가진 서버 연결들. 필요할 때 연결하고, 설정이 바뀌면 새로 연결한다. */
@@ -439,13 +450,14 @@ export class McpHub {
     if (slot?.connecting) return slot.connecting;
     if (slot?.client.state === 'ready') return;
     if (slot?.client.state === 'failed' && now() - slot.failedAt < RETRY_AFTER) return;
-    const client = new McpClient(s);
+    const client = newClient(db, s);
     const next: Slot = { key, client, failedAt: 0, connecting: null };
     this.slots.set(s.id, next);
     next.connecting = client.connect().then(
       () => { emit(db, { type: 'mcp.connected', actor: 'engine', message: `도구 서버 ${s.name} 연결됨 — 도구 ${client.tools.length}개`, data: { id: s.id } }); },
       (e) => {
         next.failedAt = now();
+        if (e instanceof UrlDeniedError) recordDenyUrl(db, { tool: `mcp:${s.name}`, hit: e.hit });
         emit(db, { type: 'mcp.failed', actor: 'engine', message: `도구 서버 ${s.name} 연결 실패: ${(e as Error).message.slice(0, 300)}`, data: { id: s.id } });
       },
     ).finally(() => { next.connecting = null; });
@@ -466,10 +478,11 @@ export class McpHub {
     const old = this.slots.get(s.id);
     old?.client.close();
     this.slots.delete(s.id);
-    const client = new McpClient(s);
+    const client = newClient(db, s);
     try {
       await client.connect();
     } catch (e) {
+      if (e instanceof UrlDeniedError) recordDenyUrl(db, { tool: `mcp:${s.name}`, hit: e.hit });
       this.slots.set(s.id, { key: `${s.id}:${s.updated_at}`, client, failedAt: now(), connecting: null });
       throw new IrisError('mcp_failed', `도구 서버 ${s.name}에 연결하지 못했습니다: ${(e as Error).message}`, 502);
     }

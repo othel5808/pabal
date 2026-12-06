@@ -6,6 +6,7 @@ import type { Db, Row } from '../core/db.ts';
 import { now, parseJson } from '../core/util.ts';
 import { emit } from '../core/events.ts';
 import { sniffImage } from '../core/attachments.ts';
+import { UrlDeniedError } from '../core/url-guard.ts';
 
 export const IMAGE_SIZES = ['512x512', '768x768', '1024x1024', '1024x768', '768x1024'] as const;
 export const MUSIC_SECONDS = { min: 10, max: 120, default: 30 };
@@ -51,6 +52,8 @@ export async function mediaStatus(base: string, fetcher: typeof fetch = fetch): 
     const pick = (cap: string) => models.filter((m) => m.caps.includes(cap)).sort((a, b) => Number(b.loaded) - Number(a.loaded) || a.bytes - b.bytes);
     return { ok: true, error: null, image: pick('image'), music: pick('music') };
   } catch (e) {
+    // 주소 차단으로 거부된 것은 그대로 올린다(대화 루프가 사건을 남긴다).
+    if (e instanceof UrlDeniedError) throw e;
     return { ok: false, error: `생성 서버에 닿지 못했습니다(${base}): ${(e as Error).message}`, image: [], music: [] };
   }
 }
@@ -157,6 +160,11 @@ export async function generateMedia(db: Db, base: string, input: Row, ctx: { cwd
       data = Buffer.from(b64, 'base64');
     } else data = Buffer.from(await res.arrayBuffer());
   } catch (e) {
+    // 주소 차단으로 거부됐으면 접속 자체를 하지 않았다 — 잠금을 풀고 그대로 올린다.
+    if (e instanceof UrlDeniedError) {
+      writeLock(db, null);
+      throw e;
+    }
     if (readMediaLock(db)?.state === 'running') {
       // 끊겼거나 시간이 넘었다. 서버가 아직 만들고 있을 수 있어 잠금을 남긴다.
       writeLock(db, { pid: process.pid, session_id: ctx.session_id, kind: req.kind, started_at: started, state: 'unknown', until: now() + UNKNOWN_HOLD_MS });

@@ -11,6 +11,7 @@ import { workerEnv } from '../engine/guard.ts';
 import type { ToolSpec } from './types.ts';
 import { untrusted } from './websearch.ts';
 import { saveImageFile, toImageRef, type ImageRef } from '../core/attachments.ts';
+import { guardedFetch, type UrlPolicy } from '../core/url-guard.ts';
 
 /** 동작 종류: read(읽기) < write(작업 폴더 안 쓰기) < exec(임의 실행) < network(외부 읽기) < destructive(되돌리기 어려움) / external(외부에 쓰기·공개) */
 export type ActionKind = 'read' | 'write' | 'exec' | 'network' | 'destructive' | 'external';
@@ -34,6 +35,8 @@ export interface ToolContext {
   env?: Record<string, string>;
   signal: AbortSignal;
   session: Row;
+  /** 주소 차단 정책(src/core/url-guard.ts) — web_fetch가 부를 때마다 읽는다. 없으면 가장 좁은 정책(사설망 · 루프백 막음, 차단 사이트 없음). */
+  urlPolicy?: () => UrlPolicy;
   /** 도구가 이미지를 모델에게 보여 줄 때 쓴다. 이미지는 이 도구들의 결과 메시지 뒤에 붙는다. 이미지를 붙일 수 없는 실행에는 없다. */
   attach?: (img: ImageRef) => void;
   /** 하위 에이전트 실행·사용자에게 묻기·학습 저장·스킬 불러오기는 루프가 넣어 준다. */
@@ -583,7 +586,7 @@ const bash: Tool = {
 const webFetch: Tool = {
   spec: {
     name: 'web_fetch',
-    description: '웹 주소의 내용을 읽어 온다(GET만). HTML은 글자만 추려 돌려준다.',
+    description: '웹 주소의 내용을 읽어 온다(GET만). HTML은 글자만 추려 돌려준다. 클라우드 메타데이터 · 링크 로컬 주소와 사용자가 막은 사이트는 읽지 않고, 이 컴퓨터(localhost) · 사설망 주소는 사용자가 풀어 두지 않았으면 읽지 않는다.',
     input_schema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
   },
   classify(input) {
@@ -592,7 +595,8 @@ const webFetch: Tool = {
   async run(input, ctx) {
     const url = new URL(str(input.url));
     if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('http(s) 주소만 읽을 수 있습니다.');
-    const res = await fetch(url, { signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(30_000)]), redirect: 'follow', headers: { 'user-agent': 'iris-agent' } });
+    // 주소 차단: 이름을 푼 주소를 판정하고 그 주소로만 접속한다. 리다이렉트는 옮겨 간 주소마다 같은 검사를 하며 따라간다(src/core/url-guard.ts).
+    const res = await guardedFetch(url, { signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(30_000)]), headers: { 'user-agent': 'iris-agent' } }, ctx.urlPolicy?.() ?? { allowPrivate: false, sites: [] });
     const type = res.headers.get('content-type') ?? '';
     let text = await res.text();
     if (type.includes('html')) text = text.replace(/<(script|style|noscript)[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n\n');

@@ -15,7 +15,8 @@ import type { Db } from './db.ts';
 import { IrisError } from './util.ts';
 import { emit } from './events.ts';
 import { byUser } from './decisions.ts';
-import { getSettings, writeDenyCommandsSetting } from './settings.ts';
+import { getSettings, writeDenyCommandsSetting, writeDenySitesSetting } from './settings.ts';
+import { normalizeSite } from './url-guard.ts';
 
 /** 걸린 규칙: 번호(1부터)와 사용자가 적은 패턴 그대로. */
 export interface DenyHit { n: number; pattern: string }
@@ -67,6 +68,47 @@ export function removeDenyRule(db: Db, n: number, actor: string): DenyHit {
     writeDenyCommandsSetting(db, rules.filter((_, i) => i !== n - 1));
     emit(db, { type: 'deny.rule_removed', actor, message: `막는 규칙 뺌 (${n}번): ${pattern}`, data: { n, pattern } });
     return { n, pattern };
+  });
+}
+
+// ───────────────────────── 차단 사이트(주소 차단, 막는 규칙 2/4) ─────────────────────────
+// 판정 · 접속은 src/core/url-guard.ts. 저장은 명령 규칙과 같은 짜임: 설정 deny_sites, 바꾸기는 사용자 이름표만, 바꿀 때마다 사건.
+
+/** 차단 사이트 하나: 번호(1부터)와 정리된 도메인. */
+export interface DenySite { n: number; site: string }
+export const DENY_SITE_MAX_COUNT = 500;
+
+export function listDenySites(db: Db): string[] {
+  return [...getSettings(db).deny_sites];
+}
+
+/** 차단 사이트를 더한다. 주소째 적어도 호스트만 남기고 소문자 · 퓨니코드로 정리한다(normalizeSite). 그 도메인과 하위 도메인이 막힌다. */
+export function addDenySite(db: Db, input: string, actor: string): DenySite {
+  assertUserSetsDenyRules(actor);
+  const site = normalizeSite(input);
+  return db.tx(() => {
+    const sites = listDenySites(db);
+    const at = sites.indexOf(site);
+    if (at >= 0) throw new IrisError('bad_value', `이미 있는 차단 사이트입니다(${at + 1}번): ${site}`);
+    if (sites.length >= DENY_SITE_MAX_COUNT) throw new IrisError('bad_value', `차단 사이트는 ${DENY_SITE_MAX_COUNT}개까지입니다.`);
+    const next = [...sites, site];
+    writeDenySitesSetting(db, next);
+    const hit = { n: next.length, site };
+    emit(db, { type: 'deny.site_added', actor, message: `차단 사이트 더함 (${hit.n}번): ${site}`, data: hit });
+    return hit;
+  });
+}
+
+/** 번호(1부터)로 차단 사이트를 뺀다. 뒤 번호들은 하나씩 당겨진다. */
+export function removeDenySite(db: Db, n: number, actor: string): DenySite {
+  assertUserSetsDenyRules(actor);
+  return db.tx(() => {
+    const sites = listDenySites(db);
+    if (!Number.isInteger(n) || n < 1 || n > sites.length) throw new IrisError('bad_value', `없는 차단 사이트 번호입니다: ${String(n)}. 지금 차단 사이트는 ${sites.length}개입니다.`);
+    const site = sites[n - 1]!;
+    writeDenySitesSetting(db, sites.filter((_, i) => i !== n - 1));
+    emit(db, { type: 'deny.site_removed', actor, message: `차단 사이트 뺌 (${n}번): ${site}`, data: { n, site } });
+    return { n, site };
   });
 }
 

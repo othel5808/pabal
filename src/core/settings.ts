@@ -92,6 +92,10 @@ export interface Settings {
   backup_keep: number;
   /** 무조건 막는 명령 규칙(src/core/deny-rules.ts): 글롭 패턴 목록. 맞는 셸 명령은 승인 방식 · yolo와 상관없이 거부한다. 기본 []. 사용자만 바꾸고, 바꾸기는 deny-rules.ts의 함수로만 한다. */
   deny_commands: string[];
+  /** 주소 차단의 차단 사이트(src/core/url-guard.ts): 정리된 도메인 목록 — 그 도메인과 하위 도메인으로는 대화 도구가 접속하지 않는다. 기본 []. 사용자만 바꾸고, 바꾸기는 deny-rules.ts의 함수로만 한다. */
+  deny_sites: string[];
+  /** 주소 차단에서 사설망 · 루프백 주소를 풀어 줄지(src/core/url-guard.ts). 기본 꺼짐 = 막음. 메타데이터 · 링크 로컬은 이 값과 상관없이 막는다. 사용자만 바꾼다. */
+  url_allow_private: boolean;
 }
 
 /** 아래 셋의 기본값은 이 설정이 생기기 전 코드에 박혀 있던 값이다(기본값에서 동작이 바뀌지 않게). 범위는 지시서를 쓴 에이전트가 정한 값이다(사용자 결정 아님). */
@@ -106,7 +110,7 @@ const CHECKPOINT_KEYS = ['checkpoints', 'checkpoint_max_count', 'checkpoint_max_
 export const DEFAULT_BACKUP_KEEP = 10;
 
 export const LEARNING_MODES = ['auto', 'propose', 'off'] as const;
-const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, repo_parallel: 0, verify_retry_max: DEFAULT_VERIFY_RETRY_MAX, review_parse_retries: DEFAULT_REVIEW_PARSE_RETRIES, verify_timeout_ask_at: DEFAULT_VERIFY_TIMEOUT_ASK_AT, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, guard_min_tasks: 2, inbox_owner: {}, yolo: null, queue_pause: null, checkpoints: false, checkpoint_max_count: 50, checkpoint_max_mb: 1000, checkpoint_file_mb: 20, backup_keep: DEFAULT_BACKUP_KEEP, deny_commands: [] };
+const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, repo_parallel: 0, verify_retry_max: DEFAULT_VERIFY_RETRY_MAX, review_parse_retries: DEFAULT_REVIEW_PARSE_RETRIES, verify_timeout_ask_at: DEFAULT_VERIFY_TIMEOUT_ASK_AT, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, guard_min_tasks: 2, inbox_owner: {}, yolo: null, queue_pause: null, checkpoints: false, checkpoint_max_count: 50, checkpoint_max_mb: 1000, checkpoint_file_mb: 20, backup_keep: DEFAULT_BACKUP_KEEP, deny_commands: [], deny_sites: [], url_allow_private: false };
 
 export function getSettings(db: Db): Settings {
   const row = db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'settings'");
@@ -133,6 +137,14 @@ export function updateSettings(db: Db, patch: Partial<Settings>, actor: string):
     // 더하고 빼기는 addDenyRule · removeDenyRule(src/core/deny-rules.ts) 한곳으로만 — 여기로 바꾸면 사건(deny.rule_added · deny.rule_removed)이 빠진다.
     if (!byUser(actor)) throw new IrisError('forbidden', `막는 규칙(deny_commands)은 사용자만 더하고 뺍니다(처리자: ${actor || '(없음)'}). 에이전트는 스스로 규칙을 바꿀 수 없습니다 — 필요하면 사용자에게 말하세요.`, 403);
     throw new IrisError('bad_value', 'deny_commands는 설정으로 직접 바꾸지 않습니다 — iris deny add <패턴> | rm <번호> 로 하세요.');
+  }
+  if (patch.deny_sites !== undefined) {
+    // 더하고 빼기는 addDenySite · removeDenySite(src/core/deny-rules.ts) 한곳으로만 — 여기로 바꾸면 사건(deny.site_added · deny.site_removed)이 빠진다.
+    if (!byUser(actor)) throw new IrisError('forbidden', `차단 사이트(deny_sites)는 사용자만 더하고 뺍니다(처리자: ${actor || '(없음)'}). 에이전트는 스스로 규칙을 바꿀 수 없습니다 — 필요하면 사용자에게 말하세요.`, 403);
+    throw new IrisError('bad_value', 'deny_sites는 설정으로 직접 바꾸지 않습니다 — iris deny site add <도메인> | rm <번호> 로 하세요.');
+  }
+  if (patch.url_allow_private !== undefined && !byUser(actor)) {
+    throw new IrisError('forbidden', `사설망 · 루프백 접속 풀기(url_allow_private)는 사용자만 바꿉니다(처리자: ${actor || '(없음)'}). 에이전트는 스스로 주소 차단을 풀 수 없습니다 — 필요하면 사용자에게 말하세요.`, 403);
   }
   if (patch.queue_pause !== undefined) {
     // 멈추고 재개하기는 pauseQueue · resumeQueue(src/core/queue-pause.ts) 한곳으로만 — 여기로 바꾸면 사건(queue.paused · queue.resumed)이 빠진다.
@@ -229,7 +241,7 @@ export function updateSettings(db: Db, patch: Partial<Settings>, actor: string):
       next.calendar_default = c.id;
     }
   }
-  for (const k of ['morning_brief', 'morning_brief_agent', 'calendar_conflicts', 'mail_todo_suggest', 'mail_todo_agent', 'checkpoints'] as const) {
+  for (const k of ['morning_brief', 'morning_brief_agent', 'calendar_conflicts', 'mail_todo_suggest', 'mail_todo_agent', 'checkpoints', 'url_allow_private'] as const) {
     if (patch[k] === undefined) continue;
     if (typeof patch[k] !== 'boolean') throw new IrisError('bad_value', `${k} 값은 true | false 중 하나여야 합니다.`);
     next[k] = patch[k];
@@ -279,6 +291,11 @@ export function writeYoloSetting(db: Db, v: Settings['yolo']): void {
 /** 막는 규칙 목록을 그대로 쓴다 — addDenyRule · removeDenyRule(src/core/deny-rules.ts)만 부른다(처리자 검사 · 사건은 그쪽이 맡는다). */
 export function writeDenyCommandsSetting(db: Db, v: string[]): void {
   db.run("INSERT INTO meta (key, value) VALUES ('settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", JSON.stringify({ ...getSettings(db), deny_commands: v }));
+}
+
+/** 차단 사이트 목록을 그대로 쓴다 — addDenySite · removeDenySite(src/core/deny-rules.ts)만 부른다(처리자 검사 · 사건은 그쪽이 맡는다). */
+export function writeDenySitesSetting(db: Db, v: string[]): void {
+  db.run("INSERT INTO meta (key, value) VALUES ('settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", JSON.stringify({ ...getSettings(db), deny_sites: v }));
 }
 
 /** 큐 멈춤 값을 그대로 쓴다 — pauseQueue · resumeQueue(src/core/queue-pause.ts)만 부른다(사건은 그쪽이 맡는다). */
