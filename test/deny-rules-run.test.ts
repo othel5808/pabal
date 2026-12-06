@@ -24,7 +24,9 @@ async function runNative(tools: Row[], o: { yolo?: boolean; mode?: string }) {
   const w = world({ verify: ['true'] });
   const { account: acc } = addAccount(w.db, { name: 'model', runner: 'native', provider: 'fake' }, 't');
   const prof = addProfile(w.db, { name: 'agent', runner: 'native', account: acc.id, model: 'fake-1', permission_mode: o.mode ?? 'auto' }, 't');
-  const runner = new SessionRunner(w.db, { owner: 'test', backoff: [1, 1, 1] });
+  // 실시간 알림(tool_start · tool_end 등)을 모아 둔다 — 사용자에게 보이는 알림에도 명령 원문이 없어야 한다.
+  const live: Row[] = [];
+  const runner = new SessionRunner(w.db, { owner: 'test', backoff: [1, 1, 1], onEvent: (_sid, e) => live.push(e as Row) });
   addDenyRule(w.db, 'rm -rf *', 'user:cli');
   const s = createSession(w.db, { profile: prof.id, project: 'demo', permission_mode: o.mode ?? 'auto', yolo: Boolean(o.yolo) }, 'user:cli');
   mkdirSync(join(String(s.cwd), 'build'), { recursive: true });
@@ -37,12 +39,12 @@ async function runNative(tools: Row[], o: { yolo?: boolean; mode?: string }) {
     runner.tick();
   }
   for (const ac of runner.active.values()) ac.abort();
-  return { w, s };
+  return { w, s, live };
 }
 
 for (const [label, o] of [['자동', { mode: 'auto' }], ['yolo', { mode: 'ask', yolo: true }]] as const) {
   test(`native 셸 도구(${label}): 걸린 명령은 묻지 않고 거부되고, 사건 deny.command가 남으며, 사건 전체에 명령 원문 · 앞의 비밀값이 없다`, async () => {
-    const { w, s } = await runNative([{ name: 'bash', input: { command: CMD } }], o);
+    const { w, s, live } = await runNative([{ name: 'bash', input: { command: CMD } }], o);
     try {
       assert.ok(existsSync(join(String(s.cwd), 'build')), '명령이 실행되지 않았다');
       assert.equal(listInbox(w.db).filter((i) => i.kind === 'tool_approval').length, 0, '묻지 않았다');
@@ -58,6 +60,14 @@ for (const [label, o] of [['자동', { mode: 'auto' }], ['yolo', { mode: 'ask', 
       const json = allEventsJson(w.db);
       assert.ok(!json.includes(SECRET), '사건 어디에도 비밀값이 없다');
       assert.ok(!json.includes('rm -rf build'), '사건 어디에도 명령 원문이 없다');
+      // 사용자에게 보이는 실시간 알림(도구 끝 알림): 걸린 패턴 · 번호만 싣고 명령 원문 · 비밀값은 없다.
+      const ends = live.filter((e) => e.type === 'tool_end');
+      assert.equal(ends.length, 1);
+      assert.equal(ends[0]!.is_error, true);
+      assert.ok(String(ends[0]!.summary).includes('1번') && String(ends[0]!.summary).includes('"rm -rf *"'), String(ends[0]!.summary));
+      const tools = JSON.stringify(live.filter((e) => e.type === 'tool_start' || e.type === 'tool_end' || e.type === 'status'));
+      assert.ok(!tools.includes(SECRET), '도구 알림 어디에도 비밀값이 없다');
+      assert.ok(!tools.includes('rm -rf build'), '도구 알림 어디에도 명령 원문이 없다');
     } finally {
       w.cleanup();
     }
@@ -65,13 +75,15 @@ for (const [label, o] of [['자동', { mode: 'auto' }], ['yolo', { mode: 'ask', 
 }
 
 test('native process 도구(백그라운드 시작)도 같은 규칙으로 거부된다', async () => {
-  const { w, s } = await runNative([{ name: 'process', input: { action: 'start', command: CMD } }], { mode: 'auto' });
+  const { w, s, live } = await runNative([{ name: 'process', input: { action: 'start', command: CMD } }], { mode: 'auto' });
   try {
     assert.ok(existsSync(join(String(s.cwd), 'build')));
     const ev = listEvents(w.db).filter((e) => e.type === 'deny.command');
     assert.equal(ev.length, 1);
     assert.equal(ev[0]!.data.tool, 'process');
     assert.ok(!allEventsJson(w.db).includes(SECRET));
+    const tools = JSON.stringify(live.filter((e) => e.type === 'tool_start' || e.type === 'tool_end'));
+    assert.ok(tools.includes('막는 규칙 1번') && tools.includes('rm -rf *') && !tools.includes(SECRET) && !tools.includes('rm -rf build'), tools);
   } finally {
     w.cleanup();
   }

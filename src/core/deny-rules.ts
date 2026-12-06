@@ -135,6 +135,11 @@ export function denyRuleFor(db: Db, command: string): DenyHit | null {
   return matchDenyRule(listDenyRules(db), command);
 }
 
+/** 사용자에게 보이는 한 줄(실시간 도구 알림의 요약 등). 명령 원문은 넣지 않고 걸린 규칙 번호 · 패턴만. */
+export function denyRuleSummary(tool: string, hit: DenyHit): string {
+  return `${tool} 거부 — 막는 규칙 ${hit.n}번("${hit.pattern}")`;
+}
+
 /** 거부 이유 글(에이전트에게 돌아간다). 명령 원문은 넣지 않는다 — 에이전트는 이미 제 명령을 안다. */
 export function denyRuleReason(hit: DenyHit): string {
   return `사용자가 정한 막는 규칙 ${hit.n}번("${hit.pattern}")에 걸려 실행하지 않았습니다. 이 규칙은 승인 방식 · yolo와 상관없이 막습니다. 같은 일을 다른 명령 · 스크립트 · 다른 도구로 우회하지 마세요 — 꼭 필요하면 사용자에게 알리고 지시를 기다리세요.`;
