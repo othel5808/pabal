@@ -311,12 +311,19 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   // ── 한도 근처 경고: 코어가 대화마다 단계별로 한 번 남기는 사건(session.context_warn)을 답이 끝난 뒤 한 줄로 보인다. ──
   // 이 창을 연 뒤에 생긴 것만 보인다(이어 연 대화의 옛 경고는 되풀이하지 않는다). 모델에게 가는 글에는 넣지 않는다.
   let warnSeen = db.get<{ n: number }>("SELECT coalesce(max(id), 0) AS n FROM events WHERE type = 'session.context_warn'")!.n;
-  const contextWarnNews = (sid: string) => {
-    for (const e of db.all("SELECT id, message FROM events WHERE type = 'session.context_warn' AND id > ? AND json_extract(data, '$.session_id') = ? ORDER BY id", warnSeen, sid)) {
+  // 사건은 요청 도중(모델 호출마다) 남으므로, 이 대화에 도는 요청이 없을 때(답이 끝난 뒤)만 보인다 — 이 창이 돌렸든
+  // 다른 실행기(iris serve 등)가 돌렸든. 입력을 기다리는 동안에는 아래 지켜보기(goalWatch)가 보고, 입력 물음을 다시 그린다.
+  const contextWarnNews = (sid: string): boolean => {
+    if (db.get("SELECT 1 FROM turns WHERE session_id = ? AND status = 'running'", sid)) return false;
+    const rows = db.all("SELECT id, message FROM events WHERE type = 'session.context_warn' AND id > ? AND json_extract(data, '$.session_id') = ? ORDER BY id", warnSeen, sid);
+    if (!rows.length) return false;
+    if (prompting && !streaming) out.write('\n');
+    for (const e of rows) {
       warnSeen = Math.max(warnSeen, Number(e.id));
       endLine();
       say(c('33', `  ⚠ ${e.message}`));
     }
+    return true;
   };
 
   // 실행기의 스냅숏 다른 점(checkpointRunnerNote)은 이 창에서 스냅숏 줄을 처음 보일 때 한 번만 덧붙인다.
@@ -422,6 +429,7 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   // 판정 뒤에 넣어진 자동 요청을 입력을 더 치지 않아도 돌리고, 그 사이 생긴 판정 · 멈춤 기록을 보인다. 앞에서 요청을 돌리는 중이면 그쪽이 맡는다.
   const goalWatch = setInterval(() => {
     if (!session || auto || stopCurrent || asking) return;
+    if (contextWarnNews(String(session.id)) && prompting) rl.prompt(true);
     goalNews(String(session.id));
     pumpGoal();
   }, 300);

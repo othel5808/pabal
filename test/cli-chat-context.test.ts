@@ -6,10 +6,12 @@ import { PassThrough } from 'node:stream';
 import { world } from './helpers.ts';
 import type { Db, Row } from '../src/core/db.ts';
 import { addAccount, addProfile } from '../src/core/config.ts';
-import { createSession, getSession, patchSession } from '../src/core/sessions.ts';
+import { createSession, enqueueTurn, getSession, patchSession } from '../src/core/sessions.ts';
 import { listInbox, resolveInbox } from '../src/core/tasks.ts';
 import { setFakeScript } from '../src/agent/providers/index.ts';
 import { chatCmd, type ChatOptions } from '../src/cli/chat.ts';
+import { SessionRunner } from '../src/agent/runner.ts';
+
 
 function setup() {
   const w = world({ verify: [] });
@@ -39,6 +41,7 @@ function typing(db: Db, o: Omit<ChatOptions, 'io'> = {}) {
   const done = chatCmd(db, { ...o, io: { input, output } });
   return {
     out: () => out,
+    until,
     /** 한 줄 치고 그 결과 뒤 다음 프롬프트가 뜰 때까지 기다린 뒤, 그 줄이 낸 출력을 돌려준다. */
     line: async (text: string): Promise<string> => {
       const n = prompts();
@@ -162,6 +165,25 @@ test('/agents: 없으면 한 줄, 하위 대화 · 이 대화의 제안으로 �
     const help = await t.line('/help');
     assert.match(help, /\/context/);
     assert.match(help, /\/agents/);
+    await t.exit();
+  } finally { h.cleanup(); }
+});
+
+test('다른 실행기(iris serve 등)가 처리한 답이 끝나면 입력을 기다리는 창에도 새 경고 한 줄 — 한 번만', async () => {
+  const h = setup();
+  try {
+    setFakeScript(h.acc.id, [{ text: '먼저', input_tokens: 10_000, output_tokens: 100 }, { text: '뒤에서', input_tokens: 50_000, output_tokens: 100 }]);
+    const t = typing(h.db);
+    await t.line('먼저');
+    const s = lastChat(h.db);
+    // 이 창이 입력을 기다리는 사이 다른 실행기가 이 대화의 요청을 집어 끝낸다.
+    const other = new SessionRunner(h.db, { owner: 'serve:test' });
+    const turn = enqueueTurn(h.db, s.id, '뒤에서 돌 요청', 'user:web');
+    await other.run(turn);
+    await t.until(() => /자동 요약 문턱의 60%에 닿았습니다/.test(t.out()));
+    const after = await t.line('/context');
+    assert.doesNotMatch(after, /자동 요약 문턱의/);
+    assert.equal(count(t.out(), /자동 요약 문턱의 60%/), 1);
     await t.exit();
   } finally { h.cleanup(); }
 });
