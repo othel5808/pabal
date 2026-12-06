@@ -174,6 +174,12 @@ test('보관: 폴더를 .archive로 옮기고(지우지 않음) 목록에서 빠
     assert.deepEqual(listArchivedSkills(db), []);
     assert.equal(curate(db, { now: back + DAY_MS, actor: USER }).moved.length, 0, '되살린 뒤 바로 다시 보관되지 않는다');
     assert.equal(curate(db, { now: back + 14 * DAY_MS, actor: USER }).moved[0]?.to, 'stale');
+    // 묵힘으로 옮긴 뒤에도 기준 시각은 되살린 때다 — 15일째 다시 돌아도 보관되지 않고, 30일째(29일째는 아님)에 보관된다.
+    assert.equal(curatorStatus(db, back + 15 * DAY_MS).skills.find((x) => x.name === 'to-archive')?.base_at, back);
+    assert.equal(curate(db, { now: back + 15 * DAY_MS, actor: USER }).moved.length, 0, '묵힘 뒤 다음 날 보관되지 않는다');
+    assert.equal(curate(db, { now: back + 29 * DAY_MS, actor: USER }).moved.length, 0, '29일째는 묵힘 그대로');
+    const late = curate(db, { now: back + 30 * DAY_MS, actor: USER, dryRun: true });
+    assert.deepEqual(late.moved.map((m) => [m.name, m.from, m.to, m.days, m.base_at]), [['to-archive', 'stale', 'archived', 30, back]]);
 
     // 분류 폴더 안의 스킬은 그 자리로 되돌아온다.
     const c2 = approve(db, 'nested');

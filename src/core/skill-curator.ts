@@ -3,6 +3,8 @@
 // 대상: 출처 판정(skillOrigin, src/core/skill-records.ts)이 agent라고 하는 것만 — 표의 origin 칸만 보지 않는다(지금 폴더의 마켓 증거 · SKILL.md 지문까지 맞춰 본다).
 //       고정(pinned)된 것은 옮기지 않는다. 마켓 · 출처 모름 스킬은 건드리지 않는다.
 // 기준 시각: 마지막으로 쓰인 때(없으면 만든 때). 되살리기 · 고정 · 고정 풀기는 그때부터 다시 센다(쓰는 중으로 들어간 때 stage_at) — 셋 가운데 가장 늦은 때.
+//  stage_at은 쓰는 중으로 들어간 때(되살리기 · 고정 바꿈 · 다시 쓰임)와 보관된 때만 적는다. 묵힘으로 옮길 때는 그대로 두어,
+//  되살린 뒤 묵힘이 된 스킬도 되살린 때부터 센다(묵힘 다음 날 보관되지 않게).
 // 단계: 지난 날수 ≥ 보관 날수 → 보관, ≥ 묵힘 날수 → 묵힘. 정리는 앞으로만 옮긴다(묵힘 → 쓰는 중은 다시 쓰임 · 되살리기 · 고정으로만).
 //  - 묵힘: 표시만(stage). 목록 · load_skill에 그대로 나온다. 다시 쓰이면 noteSkillUsed가 쓰는 중으로 돌린다.
 //  - 보관: 폴더를 <홈>/skills/.archive/<원래 자리>로 옮긴다(지우지 않는다). 점 폴더라 listSkills가 건너뛰어 프롬프트 목록에서 빠진다. 되살리기로만 돌아온다.
@@ -38,9 +40,9 @@ export function daysSince(baseAt: number, at: number): number {
   return Math.max(0, Math.floor((at - baseAt) / DAY_MS));
 }
 
-/** 기준 시각: 마지막으로 쓰인 때 · 만든 때 · 쓰는 중으로 들어간 때(되살리기 · 고정 바꿈) 가운데 가장 늦은 때. */
+/** 기준 시각: 마지막으로 쓰인 때 · 만든 때 · 쓰는 중으로 들어간 때(되살리기 · 고정 바꿈) 가운데 가장 늦은 때. 묵힘이어도 같다(묵힘 전환은 stage_at을 바꾸지 않는다). */
 export function baseTime(rec: Pick<SkillRecord, 'created_at' | 'last_used_at' | 'stage' | 'stage_at'>): number {
-  return Math.max(rec.created_at, rec.last_used_at ?? 0, rec.stage === 'active' ? rec.stage_at ?? 0 : 0);
+  return Math.max(rec.created_at, rec.last_used_at ?? 0, rec.stage !== 'archived' ? rec.stage_at ?? 0 : 0);
 }
 
 function stageOf(rec: SkillRecord | undefined): SkillStage {
@@ -147,7 +149,8 @@ export function curate(db: Db, o: { now?: number; dryRun?: boolean; actor?: stri
     if (!dryRun) {
       try {
         if (j.stage === 'archived') moveToArchive(db, s, at);
-        else db.run("UPDATE skill_records SET stage = 'stale', stage_at = ?, updated_at = ? WHERE name = ?", at, at, s.name);
+        // 묵힘은 표시만 — stage_at(다시 세기 시작한 때)은 그대로 둔다.
+        else db.run("UPDATE skill_records SET stage = 'stale', updated_at = ? WHERE name = ?", at, s.name);
       } catch (e) {
         result.failed.push({ name: s.name, reason: `옮기지 못함: ${(e as Error).message}` });
         continue;
