@@ -48,7 +48,7 @@ touches: src/core/deny-rules.ts, src/core/settings.ts, src/agent/permissions.ts,
 2. **맞추기.** 명령 줄과 패턴을 맞추는 함수를 둔다. 조사해서 정한다: 전체 문자열만 볼지, `&&` `||` `;` `|` 와 줄바꿈으로 나눈 조각마다 볼지(조각마다도 보기를 권한다), 앞뒤 공백 · 연속 공백 정리. 글롭은 `*`(아무 글자) · `?` 정도의 단순한 것으로 하고 npm 패키지를 더하지 않는다. 뚫리는 꼴(따옴표로 쪼갠 이름, 변수 `$X`, `sh -c '…'`, `eval`, 다른 경로의 실행 파일 `/bin/rm`)을 시험으로 남긴다 — 막히는 것과 못 막는 것을 둘 다 시험에 적는다. 못 막는 것의 목록은 뒤 단계(웹 · 문서)가 README에 옮기도록 보고에 적는다.
 3. **판정.** 규칙에 걸리면 승인 방식 · yolo · 허용 기억 · unattended(큐 작업)와 상관없이 거부한다. `decide`(`src/agent/permissions.ts`)의 입력에 걸린 규칙(예: `denyRule?: string`)을 더하고 고정 차단(`blocked`)처럼 맨 앞에서 거부한다. 거부 이유 글에 걸린 패턴과 "사용자가 정한 막는 규칙이라 승인 방식과 상관없이 막혔다, 다른 방법으로 우회하지 말라"를 넣는다. 값을 채우는 곳은 native 실행기의 셸 도구(`src/agent/loop.ts`의 `decide` 호출)와 CLI 실행기 승인 다리(`src/agent/cli-approve.ts`의 `decideCliTool` — Claude Code의 Bash, ACP 실행기의 셸 호출) 둘이다. 셸 명령인지 가리는 곳은 지금 코드(`classifyShell` · `classifyCliTool` · `classifyAcpTool`)를 따른다.
 4. **어디에 닿지 않는지.** Iris의 판정을 거치지 않는 실행기(지금 코드 주석상 Codex 실행기는 샌드박스만 쓴다 — `src/agent/cli-turn.ts`)와 큐 작업자(`src/engine/`)가 셸 명령을 Iris에 묻는지 조사한다. 닿지 않는 곳을 한 함수로 알 수 있게 둔다(예: 프로필 · 세션을 받아 "규칙이 적용되지 않는 실행기"인지 돌려주는 함수). 알리는 글은 뒤 단계(CLI · 웹)가 쓴다. `src/engine/`은 고치지 않는다(고쳐야 한다고 보면 보고에 적는다).
-5. **사건 기록.** 규칙으로 거부된 호출은 사건(예: `deny.command`)을 남긴다 — 세션 · 걸린 패턴 · 명령 앞부분. 비밀값이 섞일 수 있으니 명령은 지금 요약(summary)이 자르는 만큼만 싣는다.
+5. **사건 기록.** 규칙으로 거부된 호출은 사건(예: `deny.command`)을 남긴다 — 세션 · 실행기/도구 이름 · 걸린 패턴(사용자가 적은 글 그대로)만. **명령 원문은 앞부분이든 일부든 싣지 않는다.** 명령에는 토큰 등 비밀값이 앞쪽에도 섞일 수 있고(예: `TOKEN=… curl …`), 자르기 · 가리기로는 다 걸러낼 수 없기 때문이다(독립 리뷰 2회차 지적 [V-08]). 같은 까닭으로 거부 이유 글 · 사용자에게 보이는 알림 · 로그 · 오류 메시지에도 명령 원문을 새로 넣지 않는다(걸린 패턴과 몇 번째 규칙인지로 알린다). 에이전트에게 돌아가는 거부 이유 글도 패턴만 담는다 — 에이전트는 이미 제 명령을 안다. 시험: 비밀값처럼 지어낸 값(예: `IRIS_TEST_TOKEN=abc123fake`)을 명령 맨 앞에 넣은 호출이 거부될 때, 남은 사건의 내용(JSON 전체)에 그 값이 없는 것을 native 셸 도구와 CLI 승인 다리 둘 다에서 확인한다. 기존 승인 요청 · 도구 호출 기록이 명령을 어떻게 싣는지는 이 단계에서 바꾸지 않는다(범위 밖).
 
 ## 하지 않을 것 (다른 단계의 몫)
 - 주소 차단(`web_fetch`)은 2단계. CLI 명령 `iris deny …`는 3단계. 웹 화면 · 서버 API · README · `docs/hermes-compare.md`는 4단계.
@@ -59,6 +59,6 @@ touches: src/core/deny-rules.ts, src/core/settings.ts, src/agent/permissions.ts,
 `src/agent/permissions.ts`, `src/agent/tools.ts`(`classifyShell` · `shellBlocked` · `commandGuard`), `src/agent/loop.ts` 374줄 부근, `src/agent/cli-approve.ts`, `src/agent/cli-turn.ts`, `src/core/settings.ts`, `src/core/yolo.ts`, `src/core/events.ts`, 기존 `test/permissions*.test.ts`.
 
 ## 테스트
-먼저 쓰고 실패를 본다. 맞추기(조각 나누기 · 글롭 · 뚫리는 꼴), `decide`가 모든 승인 방식 · yolo · unattended · 허용 기억에서 거부하는지, native 셸 도구와 CLI 승인 다리 둘 다에서 거부되고 사건이 남는지, 에이전트 이름표로 규칙을 바꾸면 거절되는지.
+먼저 쓰고 실패를 본다. 맞추기(조각 나누기 · 글롭 · 뚫리는 꼴), `decide`가 모든 승인 방식 · yolo · unattended · 허용 기억에서 거부하는지, native 셸 도구와 CLI 승인 다리 둘 다에서 거부되고 사건이 남는지(사건에 명령 원문 · 명령 앞에 둔 지어낸 비밀값이 없는지), 에이전트 이름표로 규칙을 바꾸면 거절되는지.
 
 앞 단계는 없다. 지금 브랜치의 코드를 먼저 읽고 그 위에 만든다.
