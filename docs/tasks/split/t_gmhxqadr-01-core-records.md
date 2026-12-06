@@ -1,5 +1,5 @@
 # [스킬 자동 정리 1/4] 코어 — 스킬의 출처 · 쓰임 기록
-touches: src/core/db.ts, src/core/skill-records.ts, src/core/effects.ts, src/core/usage.ts, src/agent/skills.ts, src/agent/loop.ts, src/agent/cli-turn.ts, src/skills/hub.ts, test/skill-records*.test.ts
+touches: src/core/db.ts, src/core/skill-records.ts, src/core/effects.ts, src/core/usage.ts, src/agent/skills.ts, src/agent/loop.ts, src/agent/cli-turn.ts, src/agent/cli-approve.ts, src/engine/engine.ts, src/skills/hub.ts, test/skill-records*.test.ts
 
 원래 작업 t_gmhxqadr(스킬 자동 정리)를 나눈 첫째 단계다. 범위 1번(출처)과 2번(쓰임 기록)의 바탕을 만든다. 뒤 단계가 이 기록을 읽어 단계를 판정한다.
 
@@ -59,22 +59,38 @@ touches: src/core/db.ts, src/core/skill-records.ts, src/core/effects.ts, src/cor
 조사해 둔 지금 상태(다시 확인할 것):
 - 출처: 마켓 스킬은 스킬 폴더의 `.iris-source.json`과 잠금 기록(`src/skills/hub.ts`의 `readLock`)으로 알 수 있다. 에이전트가 `save_skill`로 만든 스킬은 확인함 승인 때 `approvePendingSkill`(`src/agent/skills.ts`)로 `<홈>/skills/<이름>`에 옮겨지고 사건 `skill.saved`(`src/core/effects.ts`)가 남는다 — 그 밖에 출처 기록은 없다. 사용자가 손으로 넣은 스킬은 아무 기록이 없다.
 - 쓰임: native 대화의 `load_skill`은 `tool_calls` 표에 `tool='load_skill'`, `detail=<이름>`으로 남고 `skillUsage`(`src/core/usage.ts`)가 집계한다. 하네스가 본문을 바로 붙이는 길(`src/agent/loop.ts` 926줄 부근)과 CLI 실행기 대화(`src/agent/cli-turn.ts` 521줄 — 파일 위치만 알려 주고 CLI가 파일을 직접 읽는다), 큐 작업자(`src/engine/` — 샌드박스가 `skills/` 읽기를 허락할 뿐)는 기록이 없다.
+- 그러나 Iris는 CLI가 쓴 도구를 **이미 받아 보고 있다**(새 통로가 필요 없다): CLI 실행기 대화는 실행기 출력의 도구 호출 · 결과를 읽어 대화 기록에 남긴다(`src/agent/cli-turn.ts` 281 · 298줄의 Claude Code `tool_use`/`tool_result`, 356줄 부근의 Codex `command_execution`, ACP 도구 호출은 `src/agent/cli-approve.ts`의 `classifyAcpTool` · `decideCliTool`). 큐 작업자는 출력이 실행 로그 파일에 남고, 엔진이 실행 끝에 그 로그를 읽어 명령을 센다(`src/engine/engine.ts`의 `noteFullTestRepeat` → `src/engine/fulltest.ts`의 `logCommands` — Claude Code `Bash`, Codex `command_execution`, Antigravity 도구 단계, native `⏺ $` 줄). native 작업자는 `runTurn`(`src/agent/loop.ts`)을 거치므로 `load_skill` 길로 잡힌다.
 
 할 일:
-1. **기록 표.** DB 마이그레이션을 맨 끝에 더해(기존 것은 고치지 않는다) 스킬마다 한 줄을 두는 표를 만든다(예: `skill_records(name PK, origin 'agent'|'market'|'user'|'unknown', created_at, last_used_at, use_count, pinned, stage, stage_at, archived_dir)` — 단계 · 고정 칸은 2단계가 쓰지만 표는 여기서 한 번에 만든다). 이름 · 모양은 지금 짜임에 맞춰 정한다. 새 모듈(예: `src/core/skill-records.ts`)에 읽기 · 쓰기 함수를 둔다.
-2. **출처 남기기.** `skill_proposal` 승인(`src/core/effects.ts`) 때 `origin='agent'`, `created_at=승인 시각`으로 남긴다. 마켓 설치(`src/skills/hub.ts`의 설치)는 `origin='market'`. 같은 이름을 에이전트가 고쳐 쓴 경우의 규칙을 정한다(이미 market/user이면 바꾸지 않기를 권한다).
-3. **이미 있는 스킬.** 마이그레이션(또는 첫 읽기) 때 채운다: 사건 `skill.saved`에 이름이 있으면 `agent`(만든 때 = 그 사건 시각), `.iris-source.json`/잠금 기록이 있으면 `market`, 둘 다 없으면 `unknown`(= 정리 대상 아님). 판단 근거를 보고 첫머리에 적는다. 기존 `tool_calls`의 `load_skill` 기록으로 `last_used_at` · `use_count`를 채운다.
-4. **쓰임 기록.** 본문이 실제로 모델에게 간 곳마다 한 함수(예: `noteSkillUsed(db, name, at)`)를 부른다: native `load_skill` 성공, 하네스가 본문을 붙이는 길. CLI 실행기 대화 · 큐 작업자는 Iris가 파일 읽기를 볼 수 없으면 억지로 길을 만들지 말고(W-03) "기록되지 않는 곳"으로 보고에 적는다 — 그 대신 매칭 안내를 했다는 것을 쓰임으로 볼지는 보지 않는 쪽을 권한다(본문이 읽혔는지 모른다). 프로젝트 스킬(`<프로젝트>/.iris/skills`)은 출처 기록 대상이 아니다(전역 `<홈>/skills`만).
+1. **기록 표.** DB 마이그레이션을 맨 끝에 더해(기존 것은 고치지 않는다) 스킬마다 한 줄을 두는 표를 만든다(예: `skill_records(name PK, origin 'agent'|'market'|'user'|'unknown', created_at, content_hash, last_used_at, use_count, pinned, stage, stage_at, archived_dir)` — 단계 · 고정 칸은 2단계가 쓰지만 표는 여기서 한 번에 만든다). 이름 · 모양은 지금 짜임에 맞춰 정한다. 새 모듈(예: `src/core/skill-records.ts`)에 읽기 · 쓰기 함수를 둔다.
+2. **출처 남기기 — 지금 폴더의 파일과 묶는다.** 이름만으로 출처를 정하지 않는다(에이전트 스킬을 지우고 같은 이름으로 사용자 · 마켓 스킬을 넣으면 이름만 같은 다른 스킬이 된다).
+   - `skill_proposal` 승인(`src/core/effects.ts`) 때 `origin='agent'`, `created_at=승인 시각`과 함께 **옮겨 놓은 `SKILL.md`의 내용 지문(sha256)**을 남긴다(칸 예: `content_hash`). 승인이 이미 있는 market · user · unknown 스킬 폴더에 덮어쓰는 경우(`approvePendingSkill`은 같은 이름의 전역 스킬이 있으면 그 폴더에 쓴다)는 출처를 바꾸지 않는다.
+   - 마켓 설치 · 갱신(`src/skills/hub.ts`)은 `origin='market'`으로 덮는다(에이전트 기록이 있던 이름이어도 마켓이 이긴다). `removeSkill`과 `iris skill rm`으로 지운 스킬은 기록도 지우거나 `origin='unknown'`으로 돌린다(단순한 쪽으로 정해 적는다).
+   - **출처 판정 함수 하나**(예: `skillOrigin(db, name)` — 2단계가 대상 판정에 이것만 쓴다): 지금 폴더에 마켓 증거(`.iris-source.json` 또는 잠금 기록의 이름)가 있으면 `market`. 아니면 기록이 `agent`이고 **지금 `SKILL.md`의 지문이 기록과 같을 때만** `agent`. 지문이 다르거나 파일이 없거나 기록이 없으면 `unknown`(= 정리 대상 아님). 지문이 다른 경우 사람이 손으로 고친 것인지 다른 스킬로 바뀐 것인지 가릴 수 없으므로 대상에서 뺀다. 에이전트가 같은 이름으로 다시 승인받아 고치면 그 승인이 지문을 새로 남긴다.
+3. **이미 있는 스킬.** 마이그레이션(또는 첫 읽기) 때 채운다: 마켓 증거가 있으면 `market`, 나머지는 **모두 `unknown`**. 예전 사건 `skill.saved`는 이름과 폴더만 담고 내용 지문이 없어 지금 폴더의 파일이 그때 저장된 것인지 확인할 수 없으므로 `agent`의 근거로 쓰지 않는다(승인 요청의 내용도 이름만 담는다 — `src/agent/loop.ts` 304줄). 결과적으로 이 기능이 들어오기 전에 에이전트가 만든 스킬은 자동 정리 대상이 아니다 — 이 판단과 까닭을 보고 첫머리에 적는다(뒤 단계의 문서에도 실린다). 기존 `tool_calls`의 `load_skill` 기록으로 `last_used_at` · `use_count`를 채운다(쓰임 수는 출처와 상관없이 채운다).
+4. **쓰임 기록 — 대화 · 큐 작업 모두.** 본문이 실제로 모델에게 간 곳마다 한 함수(예: `noteSkillUsed(db, name, at)`)를 부른다. 읽기가 실패한 호출은 세지 않는다. 한 대화 턴 · 한 실행 안에서 같은 스킬을 여러 번 읽어도 한 번으로 셀지 정해 적는다(한 번을 권한다). 새 통로를 열지 않고 **Iris가 이미 받는 출력만** 읽는다(W-03).
+   - native 대화: `load_skill` 성공, 하네스가 본문을 붙이는 길.
+   - CLI 실행기 대화(`src/agent/cli-turn.ts`, ACP는 `src/agent/cli-approve.ts`): 실행기의 도구 호출이 `<홈>/skills/<이름>/SKILL.md`(또는 그 폴더의 딸린 파일)를 읽고 성공했으면 그 스킬의 쓰임으로 센다 — Claude Code `Read`의 `file_path`, 셸 명령(Claude Code `Bash`, Codex `command_execution`, ACP 셸)의 명령 글에 그 경로가 든 경우. 성공은 짝이 되는 `tool_result`가 오류가 아님 · Codex는 끝난 항목의 종료 코드 0으로 본다. 경로는 홈 경로를 정규화해(실제 경로 · `~`) 맞추고, 스킬 이름은 `listSkills`에 지금 있는 전역 스킬만 받는다.
+   - 큐 작업자(`src/engine/engine.ts`): 실행이 끝날 때 실행 로그를 읽어(`noteFullTestRepeat`가 로그를 읽는 자리와 같은 방식, 같은 로그 해석) 위와 같은 규칙으로 스킬 파일 읽기를 찾아 센다. 해석 함수는 `src/core/skill-records.ts`에 두고(예: `skillReadsFromLog(text, home)` · `skillReadFromTool(tool, input, home)`) CLI 대화와 함께 쓴다. 실패해도 실행을 멈추지 않는다(`noteFullTestRepeat`처럼 감싼다). native 작업자는 `load_skill`로 이미 잡히니 두 번 세지 않게 한다.
+   - 매칭 안내(파일 위치를 알려 준 것)만으로는 세지 않는다(본문이 읽혔는지 모른다).
+   - 그래도 잡히지 않는 길(예: 셸 스크립트가 경로를 변수로 만들어 읽는 경우, 출력 꼴이 위와 다른 실행기)은 보고에 "기록되지 않는 곳"으로 적는다. 그런 길로만 쓰인 스킬은 묵힐 수 있다 — 묵힘은 표시뿐이고 보관은 지우지 않으므로 되살릴 수 있다는 것도 함께 적는다.
+   - 프로젝트 스킬(`<프로젝트>/.iris/skills`)은 출처 · 쓰임 기록 대상이 아니다(전역 `<홈>/skills`만).
 5. 기존 `skillUsage`와 그것을 쓰는 화면 · 명령(`src/cli/extra.ts`, `src/server/server.ts`)의 결과는 바꾸지 않는다.
 
 ## 하지 않을 것 (다른 단계의 몫)
 - 단계 판정 · 보관 · 되살리기 · 고정 · 설정은 2단계. CLI 명령 · 주기 실행은 3단계. 웹 · API · 문서는 4단계.
-- 스킬 파일의 저장 꼴(`SKILL.md`, `.iris-source.json`, `.pending`)과 설치 · 검사 · 읽기 동작은 바꾸지 않는다. `src/engine/`은 고치지 않는다.
+- 스킬 파일의 저장 꼴(`SKILL.md`, `.iris-source.json`, `.pending`)과 설치 · 검사 · 읽기 동작은 바꾸지 않는다. `src/engine/`은 실행 끝의 로그 읽기에 쓰임 기록 부르기를 더하는 것만 고친다(샌드박스 · 작업자 실행 방식은 고치지 않는다). 고쳤으므로 보고에 "실제 CLI로 확인 필요"를 적는다(W-04).
+- 실행기 · 작업자에 새 훅 · 소켓 · 파일 감시 같은 새 통로를 만들지 않는다(W-03).
 - 에이전트 · 대화 도구가 출처를 바꾸는 길을 만들지 않는다.
 
 ## 먼저 읽을 것
-`src/agent/skills.ts`, `src/core/effects.ts`의 `skill_proposal`, `src/skills/hub.ts`(설치 · `readLock` · `removeSkill`), `src/core/usage.ts`의 `skillUsage` · `recordToolCall`, `src/agent/loop.ts`의 `load_skill` 처리, `src/core/db.ts`의 마이그레이션 목록, `src/core/backup.ts`(백업 · 복원이 DB와 `skills/`를 함께 다룬다 — 새 표가 따라가는지 확인).
+`src/agent/skills.ts`, `src/core/effects.ts`의 `skill_proposal`, `src/skills/hub.ts`(설치 · `readLock` · `removeSkill`), `src/core/usage.ts`의 `skillUsage` · `recordToolCall`, `src/agent/loop.ts`의 `load_skill` 처리, `src/agent/cli-turn.ts`의 실행기 출력 읽기(Claude Code · Codex), `src/agent/cli-approve.ts`의 ACP 도구 처리, `src/engine/engine.ts`의 `noteFullTestRepeat`와 `src/engine/fulltest.ts`의 `logCommands`(로그 해석의 본보기), `src/core/db.ts`의 마이그레이션 목록, `src/core/backup.ts`(백업 · 복원이 DB와 `skills/`를 함께 다룬다 — 새 표가 따라가는지 확인).
 
 ## 테스트 (먼저 쓰고 실패를 본다)
-- 새 `test/skill-records.test.ts`: 승인으로 agent 기록, 마켓 설치로 market 기록(밖으로 접속하지 않게 기존 hub 시험의 가짜 출처 방식을 따른다), 옛 DB(새 표 없음 + `skill.saved` 사건 + `load_skill` 호출 기록)를 올렸을 때 agent/market/unknown과 쓰임 수가 맞게 채워지고 옛 데이터가 그대로 읽힘, `load_skill` 성공 · 실패에서 쓰임 수가 성공만 늘어남.
+- 새 `test/skill-records.test.ts`:
+  - 출처: 승인으로 agent 기록(지문 포함), 마켓 설치로 market 기록(밖으로 접속하지 않게 기존 hub 시험의 가짜 출처 방식을 따른다).
+  - 옛 DB(새 표 없음 + `skill.saved` 사건 + `load_skill` 호출 기록)를 올렸을 때 `skill.saved`에 이름이 있는 스킬도 `unknown`, 마켓 증거가 있으면 `market`, 쓰임 수가 맞게 채워지고 옛 데이터가 그대로 읽힘.
+  - 이름 재사용: 에이전트 스킬 승인 → 폴더를 손으로 지우고 같은 이름으로 사용자 스킬을 넣음 → 출처 판정이 `unknown`. 같은 이름으로 마켓 설치가 들어옴 → `market`. 기록은 agent인데 `SKILL.md`가 바뀜 → `unknown`. 에이전트가 같은 이름을 다시 승인받음 → 다시 `agent`.
+  - 쓰임(대화): native `load_skill` 성공 · 실패에서 성공만 늘어남. CLI 실행기 대화의 가짜 출력(Claude Code `Read` 성공 · 오류 결과, Codex `command_execution` 종료 코드 0 · 1)으로 성공만 늘어남 — 기존 CLI 턴 시험의 가짜 실행기 방식을 따른다. 매칭 안내만 한 턴은 늘지 않음.
+  - 쓰임(큐 작업): 가짜 작업자가 남긴 실행 로그(Claude Code · Codex 꼴)에 스킬 파일 읽기가 있으면 실행 끝에 쓰임이 늘어남 — 기존 엔진 시험의 가짜 작업자 방식을 따른다. 프로젝트 스킬 경로 · 없는 스킬 이름은 세지 않음.
 - 임시 홈만 쓴다. 운영 `~/.iris`의 스킬을 쓰지 않는다.
