@@ -255,6 +255,7 @@ ${bold('구성')}
   iris model list [--runner <실행기>] [--account <계정>] [--refresh]   실행기 · 계정별 쓸 수 있는 모델(1시간 캐시, --refresh 로 다시 조회)
   iris project add --name <이름> --path <폴더> [--base <브랜치>] [--verify <명령>]... [--merge auto|approval|none]
                    [--profile <기본 작업자>] [--reviewer <리뷰어>] [--protect <glob>]... [--max-attempts N] [--max-review-rounds N] [--webhook <URL>] [--timeout-min N] [--chat-verify on|off]
+                   [--parallel N]   이 프로젝트의 작업이 동시에 차지할 단계 수(0 ~ 20, 기본 0 = 상한 없음). 닿으면 그 작업은 건너뛰고 다음 작업이 돈다
                    [--max-steps N]   작업 단계 실행 한 번의 걸음(도구 호출 수) 상한(0 ~ 5000, 기본 250, 0 = 상한 없음). 넘으면 실행을 끊고 시도 하나를 쓴다. 리뷰 · 감독 · 대화에는 걸지 않는다
                    [--hide <경로>]...   큐 작업의 작업자·리뷰어가 읽지 못하게 숨길 경로(macOS 샌드박스). "!경로"는 숨긴 폴더 안에서 열어 둘 곳. 비우려면 --hide ""
                    [--rules-file <경로>]   작업 기준 문서(저장소 뿌리 기준 상대 경로, git만). 기준 브랜치의 글을 작업 · 검토 지시문에 싣는다. 지우려면 none
@@ -269,6 +270,7 @@ ${bold('구성')}
                    [--usage-window-usd <$>]   이 계정의 5시간 창을 환산 비용으로 얼마로 볼지. 있으면 iris usage --accounts 에 "창의 약 N%"를 보인다(지우려면 none)
   iris settings [--max-parallel N] [--limit-wait-min N] [--learning auto|propose|off] [--search auto|off] [--searxng-url <주소>|none] [--os-notify off|inbox|all] [--media-url <주소>|none] [--calendar-sync-min N]
                 [--verify-parallel N]   같은 저장소(프로젝트 경로)에서 동시에 돌릴 검증 단계 수(기본 1 — 차례로). 작업 · 검토 단계는 같이 돈다
+                [--repo-parallel N]   같은 저장소를 쓰는 프로젝트들의 작업이 동시에 차지할 단계 수(0 ~ 20, 기본 0 = 상한 없음). 닿으면 그 작업은 건너뛰고 다음 작업이 돈다
                 [--verify-retry-max N]  흔들림 의심 검증을 같은 커밋에서 그 명령만 다시 돌리는 횟수(0 ~ 5, 기본 1). 0이면 다시 돌리지 않는다
                 [--review-parse-retries N]   리뷰 판정을 못 얻었을 때 묻기 전에 리뷰를 다시 돌리는 횟수(0 ~ 5, 기본 1 — 두 번째 실패에서 물음)
                 [--verify-timeout-ask-at N]  시간 초과뿐인 검증 실패가 같은 커밋에서 N번째(1 ~ 10, 기본 2)면 검증만 다시 하지 않고 물음
@@ -580,7 +582,7 @@ async function modelCmd(db: Db, a: Args): Promise<void> {
 function projectInput(a: Args): cfg.ProjectInput {
   return {
     name: str(a, 'name'), path: str(a, 'path'), base_branch: str(a, 'base'), verify: list(a, 'verify'), merge_policy: str(a, 'merge'), default_profile: nullable(a, 'profile'), reviewer_profile: nullable(a, 'reviewer'),
-    protected: list(a, 'protect'), max_attempts: num(a, 'max-attempts'), max_review_rounds: num(a, 'max-review-rounds'), notify_webhook: nullable(a, 'webhook'), stage_timeout_min: num(a, 'timeout-min'), max_steps: num(a, 'max-steps'),
+    protected: list(a, 'protect'), max_attempts: num(a, 'max-attempts'), max_review_rounds: num(a, 'max-review-rounds'), notify_webhook: nullable(a, 'webhook'), stage_timeout_min: num(a, 'timeout-min'), max_steps: num(a, 'max-steps'), parallel: num(a, 'parallel'),
     chat_verify: onOff(str(a, 'chat-verify'), 'chat-verify'), hide_paths: list(a, 'hide'), rules_file: nullable(a, 'rules-file'), common_brief: nullable(a, 'common-brief'),
     supervisor_profile: nullable(a, 'supervisor'), supervisor_auto: str(a, 'supervisor-auto'), supervisor_max: num(a, 'supervisor-max'),
     split: str(a, 'split'),
@@ -593,8 +595,8 @@ function projectCmd(db: Db, a: Args): void {
     const rows = cfg.listProjects(db);
     const prof = new Map(cfg.listProfiles(db).map((x) => [x.id, x.name]));
     return out(a, rows, () =>
-      table(['ID', '이름', '종류', '기준', '반영', '작업자', '리뷰어', '검증 명령', '걸음 상한', '경로'], rows.map((r) => [
-        r.id, r.name, r.kind, r.base_branch ?? '-', r.merge_policy, prof.get(r.default_profile_id) ?? '-', prof.get(r.reviewer_profile_id) ?? '-', r.verify.length ? clip(r.verify.join(' && '), 30) : c('33', '없음'), r.max_steps ? String(r.max_steps) : '없음', clip(r.path, 40),
+      table(['ID', '이름', '종류', '기준', '반영', '작업자', '리뷰어', '검증 명령', '걸음 상한', '동시 수', '경로'], rows.map((r) => [
+        r.id, r.name, r.kind, r.base_branch ?? '-', r.merge_policy, prof.get(r.default_profile_id) ?? '-', prof.get(r.reviewer_profile_id) ?? '-', r.verify.length ? clip(r.verify.join(' && '), 30) : c('33', '없음'), r.max_steps ? String(r.max_steps) : '없음', r.parallel ? String(r.parallel) : '상한 없음', clip(r.path, 40),
       ])));
   }
   if (sub === 'add') {
@@ -1336,7 +1338,10 @@ async function waitCmd(db: Db, a: Args): Promise<void> {
 }
 
 function statusCmd(db: Db, a: Args): void {
-  const state = { version: appVersion(), home: db.home, engine: engineStatus(db), settings: getSettings(db), summary: tk.summary(db), stalled: stalledGroups(db) };
+  const stalled = stalledGroups(db);
+  // 동시 수 상한(프로젝트 · 저장소)에 닿아 기다리는 작업 수 — "서 있는 것"의 같은 계산에서 센다(두 숫자가 어긋나지 않게). 원인 작업 하나가 한 묶음이다.
+  const parallelWaiting = stalled.filter((g) => g.blocker.kind === 'parallel_limit');
+  const state = { version: appVersion(), home: db.home, engine: engineStatus(db), settings: getSettings(db), summary: tk.summary(db), stalled, parallel_waiting: parallelWaiting.length };
   out(a, state, () => {
     const s = state.summary;
     yoloHead(db);
@@ -1349,6 +1354,10 @@ function statusCmd(db: Db, a: Args): void {
     if (waiting) console.log(c('35', waiting));
     const wait = tk.accountWaitText(s.account_wait);
     if (wait) console.log(c('33', wait));
+    if (parallelWaiting.length) {
+      const by = (scope: string) => parallelWaiting.filter((g) => g.blocker.limit?.scope === scope).length;
+      console.log(c('33', `동시 수 상한에 닿아 기다리는 작업 ${parallelWaiting.length}개(프로젝트 ${by('project')} · 저장소 ${by('repo')}) — 앞 작업이 끝나면 차례대로 돈다. 상한: iris project set <p> --parallel N · iris settings --repo-parallel N`));
+    }
     printStalled(state.stalled);
     console.log(dim(`프로젝트 ${s.projects} · 프로필 ${s.profiles} · 계정 ${s.accounts}`));
   });
@@ -1675,8 +1684,8 @@ export async function main(argv: string[]): Promise<void> {
         const io = str(a, 'inbox-owner');
         const su = str(a, 'searxng-url');
         const mu = str(a, 'media-url');
-        const s = updateSettings(db, { max_parallel: num(a, 'max-parallel'), verify_parallel: num(a, 'verify-parallel'), verify_retry_max: num(a, 'verify-retry-max'), review_parse_retries: num(a, 'review-parse-retries'), verify_timeout_ask_at: num(a, 'verify-timeout-ask-at'), limit_wait_min: num(a, 'limit-wait-min'), learning: str(a, 'learning') as any, search: str(a, 'search') as any, searxng_url: su === undefined ? undefined : su === 'none' ? null : su, os_notify: str(a, 'os-notify') as any, media_url: mu === undefined ? undefined : mu === 'none' ? null : mu, calendar_sync_min: num(a, 'calendar-sync-min'), mail_sync_min: num(a, 'mail-sync-min'), mail_recent_days: num(a, 'mail-recent-days'), mail_recent_count: num(a, 'mail-recent-count'), stale_inbox_min: num(a, 'stale-inbox-min'), morning_brief: onOff(str(a, 'morning-brief'), 'morning-brief'), morning_brief_time: str(a, 'morning-brief-time'), morning_brief_until: str(a, 'morning-brief-until'), morning_brief_agent: onOff(str(a, 'morning-brief-agent'), 'morning-brief-agent'), calendar_conflicts: onOff(str(a, 'calendar-conflicts'), 'calendar-conflicts'), mail_todo_suggest: onOff(str(a, 'mail-todo-suggest'), 'mail-todo-suggest'), mail_todo_agent: onOff(str(a, 'mail-todo-agent'), 'mail-todo-agent'), assistant_profile: str(a, 'assistant-profile') === undefined ? undefined : str(a, 'assistant-profile') === 'none' ? null : str(a, 'assistant-profile'), split_nudge_steps: num(a, 'split-nudge-steps'), guard_min_tasks: num(a, 'guard-min-tasks'), inbox_owner: io === undefined ? undefined : inboxOwnerPatch(getSettings(db).inbox_owner, io) }, io === undefined ? ACTOR : noteActor(a));
-        out(a, s, () => console.log(`동시 실행 ${s.max_parallel}개 · 같은 저장소의 검증 동시 ${s.verify_parallel}개 · 흔들린 검증 다시 돌리기 커밋당 ${s.verify_retry_max}번 · 시간 초과뿐인 검증 실패는 ${s.verify_timeout_ask_at}번째에 물음 · 리뷰 판정 못 얻으면 ${s.review_parse_retries}번 다시 돌린 뒤 물음 · 한도 해제 시각을 모를 때 대기 ${s.limit_wait_min}분 · 회고 학습 ${s.learning} · 웹 검색 ${s.search === 'off' ? '끔' : s.searxng_url ? `검색 서버 ${s.searxng_url}` : '계정 공급자의 내장 검색(Anthropic 계정일 때만)'} · OS 알림 ${s.os_notify === 'off' ? '끔' : s.os_notify === 'inbox' ? '확인이 필요할 때만' : '확인 필요 + 끝났을 때'} · 미디어 생성 ${s.media_url ? `켬(${s.media_url})` : '끔'} · 캘린더 동기화 ${s.calendar_sync_min}분마다 · 메일 동기화 ${s.mail_sync_min}분마다(처음에는 최근 ${s.mail_recent_days}일 · ${s.mail_recent_count}통까지) · 오래 선 결정 알림 ${s.stale_inbox_min ? `${s.stale_inbox_min}분` : '끔'} · 아침 요약 ${s.morning_brief ? `${s.morning_brief_time}(늦으면 ${s.morning_brief_until}까지)${s.morning_brief_agent ? ' · 도우미가 다듬음' : ''}` : '끔'} · 일정 충돌 알림 ${s.calendar_conflicts ? '켬' : '끔'} · 메일 할 일 제안 ${s.mail_todo_suggest ? (s.mail_todo_agent ? '켬(도우미 판단)' : '켬(규칙)') : '끔'} · 도우미 프로필 ${s.assistant_profile ?? '없음'} · 나누기 알림 ${s.split_nudge_steps ? `${s.split_nudge_steps}걸음` : '끔'} · 가드 후보는 ${s.guard_min_tasks}개 작업 · 대화부터 · 확인함 몫 덮어쓰기 ${Object.entries(s.inbox_owner).map(([k, v]) => `${k}=${v}`).join(',') || '없음(기본 표대로)'}`));
+        const s = updateSettings(db, { max_parallel: num(a, 'max-parallel'), verify_parallel: num(a, 'verify-parallel'), repo_parallel: num(a, 'repo-parallel'), verify_retry_max: num(a, 'verify-retry-max'), review_parse_retries: num(a, 'review-parse-retries'), verify_timeout_ask_at: num(a, 'verify-timeout-ask-at'), limit_wait_min: num(a, 'limit-wait-min'), learning: str(a, 'learning') as any, search: str(a, 'search') as any, searxng_url: su === undefined ? undefined : su === 'none' ? null : su, os_notify: str(a, 'os-notify') as any, media_url: mu === undefined ? undefined : mu === 'none' ? null : mu, calendar_sync_min: num(a, 'calendar-sync-min'), mail_sync_min: num(a, 'mail-sync-min'), mail_recent_days: num(a, 'mail-recent-days'), mail_recent_count: num(a, 'mail-recent-count'), stale_inbox_min: num(a, 'stale-inbox-min'), morning_brief: onOff(str(a, 'morning-brief'), 'morning-brief'), morning_brief_time: str(a, 'morning-brief-time'), morning_brief_until: str(a, 'morning-brief-until'), morning_brief_agent: onOff(str(a, 'morning-brief-agent'), 'morning-brief-agent'), calendar_conflicts: onOff(str(a, 'calendar-conflicts'), 'calendar-conflicts'), mail_todo_suggest: onOff(str(a, 'mail-todo-suggest'), 'mail-todo-suggest'), mail_todo_agent: onOff(str(a, 'mail-todo-agent'), 'mail-todo-agent'), assistant_profile: str(a, 'assistant-profile') === undefined ? undefined : str(a, 'assistant-profile') === 'none' ? null : str(a, 'assistant-profile'), split_nudge_steps: num(a, 'split-nudge-steps'), guard_min_tasks: num(a, 'guard-min-tasks'), inbox_owner: io === undefined ? undefined : inboxOwnerPatch(getSettings(db).inbox_owner, io) }, io === undefined ? ACTOR : noteActor(a));
+        out(a, s, () => console.log(`동시 실행 ${s.max_parallel}개 · 같은 저장소의 검증 동시 ${s.verify_parallel}개 · 같은 저장소의 작업 동시 ${s.repo_parallel ? `${s.repo_parallel}개` : '상한 없음'} · 흔들린 검증 다시 돌리기 커밋당 ${s.verify_retry_max}번 · 시간 초과뿐인 검증 실패는 ${s.verify_timeout_ask_at}번째에 물음 · 리뷰 판정 못 얻으면 ${s.review_parse_retries}번 다시 돌린 뒤 물음 · 한도 해제 시각을 모를 때 대기 ${s.limit_wait_min}분 · 회고 학습 ${s.learning} · 웹 검색 ${s.search === 'off' ? '끔' : s.searxng_url ? `검색 서버 ${s.searxng_url}` : '계정 공급자의 내장 검색(Anthropic 계정일 때만)'} · OS 알림 ${s.os_notify === 'off' ? '끔' : s.os_notify === 'inbox' ? '확인이 필요할 때만' : '확인 필요 + 끝났을 때'} · 미디어 생성 ${s.media_url ? `켬(${s.media_url})` : '끔'} · 캘린더 동기화 ${s.calendar_sync_min}분마다 · 메일 동기화 ${s.mail_sync_min}분마다(처음에는 최근 ${s.mail_recent_days}일 · ${s.mail_recent_count}통까지) · 오래 선 결정 알림 ${s.stale_inbox_min ? `${s.stale_inbox_min}분` : '끔'} · 아침 요약 ${s.morning_brief ? `${s.morning_brief_time}(늦으면 ${s.morning_brief_until}까지)${s.morning_brief_agent ? ' · 도우미가 다듬음' : ''}` : '끔'} · 일정 충돌 알림 ${s.calendar_conflicts ? '켬' : '끔'} · 메일 할 일 제안 ${s.mail_todo_suggest ? (s.mail_todo_agent ? '켬(도우미 판단)' : '켬(규칙)') : '끔'} · 도우미 프로필 ${s.assistant_profile ?? '없음'} · 나누기 알림 ${s.split_nudge_steps ? `${s.split_nudge_steps}걸음` : '끔'} · 가드 후보는 ${s.guard_min_tasks}개 작업 · 대화부터 · 확인함 몫 덮어쓰기 ${Object.entries(s.inbox_owner).map(([k, v]) => `${k}=${v}`).join(',') || '없음(기본 표대로)'}`));
       } else throw new IrisError('bad_args', `모르는 명령: ${cmd}. iris help 를 보세요.`);
     } finally {
       try {

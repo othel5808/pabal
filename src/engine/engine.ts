@@ -21,6 +21,7 @@ import { fireDueSchedules } from '../core/schedules.ts';
 import { longRunNote, recordRateLimits } from '../core/usage.ts';
 import { getSettings, readEngineLock, writeEngineLock, appVersion, LOCK_STALE_MS, DEFAULT_VERIFY_TIMEOUT_ASK_AT } from '../core/settings.ts';
 import { isQueuePaused, markPausedQueued } from '../core/queue-pause.ts';
+import { limitConfig, limitWait, limitReason, type LimitConfig, type LimitHolder } from '../core/parallel-limit.ts';
 import { bumpAttemptKind, attemptKindsText, type AttemptKind } from '../core/attempt-kinds.ts';
 import { newId } from '../core/util.ts';
 import { sh, pidAlive, type ExecResult as ShResult } from './exec.ts';
@@ -265,12 +266,17 @@ export class Engine {
       const paused = isQueuePaused(this.db);
       if (paused) markPausedQueued(this.db);
       if (slots > 0 && !this.stopping && !paused) {
-        for (const row of this.db.all("SELECT id FROM tasks WHERE status = 'queued' ORDER BY priority DESC, created_at ASC")) {
+        // 프로젝트 · 저장소 동시 수(src/core/parallel-limit.ts): 상한에 닿은 작업은 건너뛰고 다음 작업을 본다(대기열 순서는 그대로). 상한이 없으면 null — 지금과 같다.
+        const limits = limitConfig(this.db, getSettings(this.db).repo_parallel);
+        const holders = limits ? this.activeHolders() : [];
+        for (const row of this.db.all("SELECT id, project_id FROM tasks WHERE status = 'queued' ORDER BY priority DESC, created_at ASC")) {
           if (slots <= 0) break;
           if (this.active.has(row.id)) continue;
           if (!this.readyToStart(row.id)) continue;
           if (this.verifyWait(row.id)) continue;
+          if (limits && this.parallelWait(row as LimitHolder, limits, holders)) continue;
           if (!this.claim(row.id)) continue;
+          if (limits) holders.push({ id: row.id, project_id: row.project_id });
           slots--;
           const ac = new AbortController();
           this.active.set(row.id, ac);
@@ -463,6 +469,9 @@ export class Engine {
       }
       // 같은 저장소의 다른 검증이 돌고 있으면 슬롯을 놓고 대기열에서 차례를 기다린다(틱이 다시 집는다).
       if (this.verifyWait(id)) return;
+      // 그사이 프로젝트 · 저장소 동시 수를 줄여 상한을 넘었으면 슬롯을 놓고 기다린다(자신은 빼고 센다 — 상한이 그대로면 이어 간다).
+      const limits = limitConfig(this.db, getSettings(this.db).repo_parallel);
+      if (limits && this.parallelWait({ id, project_id: after.project_id }, limits, this.activeHolders())) return;
       if (!this.claim(id)) return;
     }
   }
@@ -1149,6 +1158,28 @@ export class Engine {
     if (t.status_reason !== reason) {
       setTaskFields(this.db, id, { status_reason: reason });
       emit(this.db, { type: 'verify.waiting', actor: 'engine', task_id: id, message: reason, data: { running: running.map((o) => o.id), ahead: ahead.map((o) => o.id), limit } });
+    }
+    return true;
+  }
+
+  /** 이 엔진이 돌리고 있는 작업들(전역 슬롯이 세는 것과 같다)과 그 프로젝트. */
+  private activeHolders(): LimitHolder[] {
+    const ids = [...this.active.keys()];
+    if (!ids.length) return [];
+    return this.db.all<LimitHolder>(`SELECT id, project_id FROM tasks WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids);
+  }
+
+  /**
+   * 프로젝트 · 저장소 동시 수에 닿았으면 사유를 적고 true. 작업은 대기열에 그대로 있고 실행 슬롯을 잡지 않는다.
+   * 사유 · 사건은 사유가 바뀔 때만 쓴다(verifyWait와 같다) — 틱마다 쌓지 않는다.
+   */
+  private parallelWait(task: LimitHolder, limits: LimitConfig, holders: LimitHolder[]): boolean {
+    const w = limitWait(limits, task, holders);
+    if (!w) return false;
+    const reason = limitReason(w);
+    if (this.db.get<{ status_reason: string }>('SELECT status_reason FROM tasks WHERE id = ?', task.id)?.status_reason !== reason) {
+      setTaskFields(this.db, task.id, { status_reason: reason });
+      emit(this.db, { type: 'parallel.waiting', actor: 'engine', task_id: task.id, project_id: task.project_id, message: `${reason}(도는 작업: ${w.holders.join(', ')})`, data: { scope: w.scope, limit: w.limit, holders: w.holders } });
     }
     return true;
   }

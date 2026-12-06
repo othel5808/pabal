@@ -1557,6 +1557,7 @@
                     "mail_recent_count": 500,
                     "stale_inbox_min": 30,
                     "verify_parallel": 1,
+                    "repo_parallel": 0,
                     "verify_retry_max": 1,
                     "review_parse_retries": 1,
                     "verify_timeout_ask_at": 2,
@@ -1681,6 +1682,7 @@
                   "mail_recent_count": 500,
                   "stale_inbox_min": 30,
                   "verify_parallel": 1,
+                  "repo_parallel": 0,
                   "verify_retry_max": 1,
                   "review_parse_retries": 1,
                   "verify_timeout_ask_at": 2,
@@ -3365,6 +3367,7 @@
                     "notify_webhook": null,
                     "stage_timeout_min": 60,
                     "max_steps": 250,
+                    "parallel": 0,
                     "created_at": 1764979200000,
                     "updated_at": 1764979200000,
                     "chat_verify": 1,
@@ -3447,6 +3450,7 @@
                   "notify_webhook": null,
                   "stage_timeout_min": 60,
                   "max_steps": 250,
+                  "parallel": 0,
                   "created_at": 1764979200000,
                   "updated_at": 1764979200000,
                   "chat_verify": 1,
@@ -3560,6 +3564,7 @@
                   "notify_webhook": null,
                   "stage_timeout_min": 60,
                   "max_steps": 250,
+                  "parallel": 0,
                   "created_at": 1764979200000,
                   "updated_at": 1764979200000,
                   "chat_verify": 1,
@@ -17598,6 +17603,7 @@
               "needs_user",
               "account_limit",
               "verify_turn",
+              "parallel_limit",
               "running",
               "queued",
               "planned",
@@ -17607,7 +17613,7 @@
               "dep_cancelled",
               "cycle"
             ],
-            "description": "원인 종류: inbox 확인 요청 대기 · needs_user 확인 필요(요청 없음) · account_limit 계정 대기 · verify_turn 검증 차례 · running 실행 중 · queued 대기열 차례 · planned 예정 · queue_paused 큐 멈춤 · engine_off 엔진 꺼짐 · chain_pending 이어 올리는 중 · dep_cancelled 앞 작업(조각) 취소 · cycle 돌고 도는 순서"
+            "description": "원인 종류: inbox 확인 요청 대기 · needs_user 확인 필요(요청 없음) · account_limit 계정 대기 · verify_turn 검증 차례 · parallel_limit 프로젝트 · 저장소 동시 수 상한에 닿음 · running 실행 중 · queued 대기열 차례 · planned 예정 · queue_paused 큐 멈춤 · engine_off 엔진 꺼짐 · chain_pending 이어 올리는 중 · dep_cancelled 앞 작업(조각) 취소 · cycle 돌고 도는 순서"
           },
           "task_id": {
             "type": "string",
@@ -17726,6 +17732,36 @@
               "type": "string"
             },
             "description": "검증 차례일 때: 앞에서 돌거나 기다리는 작업들"
+          },
+          "limit": {
+            "type": "object",
+            "description": "동시 수 상한일 때(parallel_limit): 어느 상한에 몇으로 닿았고 무엇이 채우고 있는지",
+            "properties": {
+              "scope": {
+                "type": "string",
+                "enum": [
+                  "project",
+                  "repo"
+                ],
+                "description": "project 프로젝트 동시 수(projects.parallel) · repo 저장소 동시 수(설정 repo_parallel)"
+              },
+              "limit": {
+                "type": "integer",
+                "description": "닿은 상한"
+              },
+              "holders": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "상한을 채우고 있는(돌고 있는) 작업들"
+              }
+            },
+            "required": [
+              "scope",
+              "limit",
+              "holders"
+            ]
           }
         },
         "required": [
@@ -19176,6 +19212,10 @@
             "type": "integer",
             "description": "걸음 상한(작업 단계 실행 한 번의 도구 호출 수, 0 = 상한 없음)"
           },
+          "parallel": {
+            "type": "integer",
+            "description": "프로젝트 동시 수(이 프로젝트의 작업이 동시에 차지할 수 있는 단계 수, 0 = 상한 없음)"
+          },
           "created_at": {
             "type": "integer",
             "description": "(밀리초 시각)"
@@ -19344,6 +19384,12 @@
             "minimum": 0,
             "maximum": 5000
           },
+          "parallel": {
+            "type": "integer",
+            "description": "이 프로젝트의 작업이 동시에 차지할 수 있는 단계 수(작업 · 검증 · 리뷰 · 반영). 0~20, 0 = 상한 없음, 기본 0. 닿으면 그 작업은 대기열에서 건너뛰고 다음 작업이 돈다",
+            "minimum": 0,
+            "maximum": 20
+          },
           "chat_verify": {
             "type": "boolean",
             "description": "대화 검증 — 고칠 때만 먹는다(만들 때는 무시되고 1)"
@@ -19507,6 +19553,11 @@
             "type": "integer",
             "description": "동시 검증 수(1~16)",
             "default": 1
+          },
+          "repo_parallel": {
+            "type": "integer",
+            "description": "같은 저장소(git 공용 폴더의 실제 경로)를 쓰는 프로젝트들의 작업이 동시에 차지할 수 있는 단계 수(0~20, 0은 상한 없음)",
+            "default": 0
           },
           "verify_retry_max": {
             "type": "integer",

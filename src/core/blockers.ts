@@ -1,7 +1,7 @@
 // 작업이 서 있는 뿌리 원인과 상태별 누적 시간(개선 후보 6). 읽기만 한다 — 작업 상태 · 엔진 동작을 바꾸지 않고 새 DB 칸도 없다.
 //
 // 뿌리 원인(rootBlocker): 끝나지 않은 작업에서 출발해 앞 작업(task_deps)과 묶음(--then-briefs · 나누기가 이어 올린 조각)을 따라 내려가,
-//   실제로 무엇인가를 기다리는 작업(확인 요청 · 계정 한도 · 검증 차례 · 실행 중 · 대기열 차례 · 예정 · 큐 멈춤 · 엔진 꺼짐)에 닿으면 멈춘다.
+//   실제로 무엇인가를 기다리는 작업(확인 요청 · 계정 한도 · 검증 차례 · 동시 수 상한 · 실행 중 · 대기열 차례 · 예정 · 큐 멈춤 · 엔진 꺼짐)에 닿으면 멈춘다.
 //   앞 작업이 "끝났는가"의 판정은 order.ts의 depView와 같다(그 규칙을 메모리 위에서 다시 탄다 — 목록에서 작업마다 조회하지 않으려고).
 //   필요한 것(작업 · 앞 작업 줄 · 대기 요청 · 도는 실행 · 설정)을 blockerContext로 한 번에 읽고 그 위에서 모든 작업을 계산한다.
 // 상태별 시간(taskTimeline): 사건 기록의 task.created · task.status(data.from · data.to)를 이어 구간을 만든다.
@@ -13,6 +13,7 @@ import { getSettings, engineStatus } from './settings.ts';
 import { queueState } from './queue-pause.ts';
 import { inboxOwner, type InboxOwner } from './inbox-owner.ts';
 import { followsChain } from './order.ts';
+import { limitConfig, limitWait, limitReason, type LimitConfig, type LimitWait } from './parallel-limit.ts';
 
 // ───────────────────────── 뿌리 원인 ─────────────────────────
 
@@ -21,6 +22,7 @@ export type BlockerKind =
   | 'needs_user' // 확인 필요 상태인데 대기 요청이 없음(이어 올릴 지시문 없음 등)
   | 'account_limit' // 계정 한도 · 인증 대기
   | 'verify_turn' // 같은 저장소의 다른 검증이 끝나기를 기다림
+  | 'parallel_limit' // 프로젝트 동시 수 · 저장소 동시 수에 닿아 기다림(src/core/parallel-limit.ts)
   | 'running' // 실행 중
   | 'queued' // 대기열에서 차례를 기다림
   | 'planned' // 예정 상태(결정 필요 여부)
@@ -54,6 +56,8 @@ export interface Blocker {
   needs_decision?: boolean;
   /** 검증 차례: 앞에서 돌거나 기다리는 작업들. */
   ahead?: string[];
+  /** 동시 수 상한: 어느 상한(project · repo)에 몇으로 닿았고 무엇이 채우고 있는지. */
+  limit?: LimitWait;
 }
 
 const STAGE_KO: Record<string, string> = { work: '작업', verify: '검증', review: '리뷰', merge: '반영' };
@@ -78,6 +82,10 @@ export interface BlockerContext {
   engineOn: boolean;
   queue: { paused: boolean; actor_label: string | null; reason: string | null };
   verifyParallel: number;
+  /** 프로젝트 · 저장소 동시 수(상한이 하나도 없으면 null). 엔진과 같은 판정(limitWait)을 실행 중 작업으로 한다. */
+  limits: LimitConfig | null;
+  /** 동시 수에서 세는 것: 돌고 있는 작업(상한이 없으면 비움). */
+  holders: TaskLite[];
   projectPath: Map<string, string>;
   accountOf: Map<string, string | null>;
 }
@@ -113,11 +121,14 @@ export function blockerContext(db: Db, at = now()): BlockerContext {
   const started = new Set<string>(db.all("SELECT DISTINCT r.task_id FROM runs r JOIN tasks t ON t.id = r.task_id WHERE t.status NOT IN ('done','cancelled')").map((r) => r.task_id));
   const accountOf = new Map<string, string | null>(db.all('SELECT p.id, a.name FROM profiles p LEFT JOIN accounts a ON a.id = p.account_id').map((r) => [r.id, r.name ?? null]));
   const q = queueState(db);
+  const limits = limitConfig(db, getSettings(db).repo_parallel);
   return {
     at, tasks, deps, children, inbox, runs, started,
     engineOn: Boolean(engineStatus(db).running),
     queue: { paused: q.paused, actor_label: q.actor_label, reason: q.reason },
     verifyParallel: getSettings(db).verify_parallel,
+    limits,
+    holders: limits ? [...tasks.values()].filter((t) => t.status === 'running') : [],
     projectPath: new Map(db.all('SELECT id, path FROM projects').map((p) => [p.id, p.path])),
     accountOf,
   };
@@ -133,7 +144,7 @@ function leaf(t: TaskLite, path: string[], kind: BlockerKind, text: string, extr
   return { kind, task_id: t.id, task_title: t.title, path, text, ...extra };
 }
 
-/** 대기열 작업이 앞 작업에 막히지 않았을 때: 엔진 꺼짐 > 큐 멈춤 > 검증 차례 > 대기열 차례. */
+/** 대기열 작업이 앞 작업에 막히지 않았을 때: 엔진 꺼짐 > 큐 멈춤 > 검증 차례 > 동시 수 상한 > 대기열 차례(엔진 틱이 보는 순서와 같다). */
 function queuedLeaf(ctx: BlockerContext, t: TaskLite, path: string[]): Blocker {
   if (!ctx.engineOn) return leaf(t, path, 'engine_off', '엔진이 꺼져 있음 — iris serve로 시작');
   if (ctx.queue.paused) return leaf(t, path, 'queue_paused', `큐 멈춤 — ${ctx.queue.actor_label ?? '?'}${ctx.queue.reason ? ` · ${ctx.queue.reason}` : ''} · 재개: iris queue resume`);
@@ -148,6 +159,11 @@ function queuedLeaf(ctx: BlockerContext, t: TaskLite, path: string[]): Blocker {
       const ids = [...running, ...ahead].map((o) => o.id);
       return leaf(t, path, 'verify_turn', `검증 차례를 기다림 — 앞: ${ids.join(', ')}`, { ahead: ids });
     }
+  }
+  if (ctx.limits) {
+    // 엔진 parallelWait와 같은 판정: 세는 것은 돌고 있는 작업 단계.
+    const w = limitWait(ctx.limits, t, ctx.holders);
+    if (w) return leaf(t, path, 'parallel_limit', `${limitReason(w)} — 도는 작업: ${w.holders.join(', ')}`, { limit: w });
   }
   return leaf(t, path, 'queued', `대기열에서 차례를 기다림${t.stage !== 'work' ? `(${STAGE_KO[t.stage] ?? t.stage})` : ''}`);
 }

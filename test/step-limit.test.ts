@@ -36,14 +36,15 @@ test('마이그레이션: 칸이 없던 옛 DB의 프로젝트도 기본 걸음 
   const w = world();
   const home = w.db.home;
   try {
-    // 옛 DB를 흉내 낸다: 마지막 마이그레이션(걸음 상한 칸)을 되돌려 놓고 다시 연다.
+    // 옛 DB를 흉내 낸다: 걸음 상한 칸의 마이그레이션과 그 뒤의 것(프로젝트 동시 수 칸)을 되돌려 놓고 다시 연다.
     const v = w.db.get<{ v: number }>('SELECT max(v) AS v FROM schema_version')!.v;
+    w.db.raw.exec('ALTER TABLE projects DROP COLUMN parallel');
     w.db.raw.exec('ALTER TABLE projects DROP COLUMN max_steps');
-    w.db.run('DELETE FROM schema_version WHERE v = ?', v);
+    w.db.run('DELETE FROM schema_version WHERE v >= ?', v - 1);
     w.db.close();
     const db = openDb(home);
     try {
-      assert.equal(db.get<{ v: number }>('SELECT max(v) AS v FROM schema_version')!.v, v, '마지막 마이그레이션이 다시 걸렸다');
+      assert.equal(db.get<{ v: number }>('SELECT max(v) AS v FROM schema_version')!.v, v, '되돌린 마이그레이션이 다시 걸렸다');
       assert.equal(getProject(db, w.project.id)!.max_steps, DEFAULT_MAX_STEPS);
     } finally {
       db.close();

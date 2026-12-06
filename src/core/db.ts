@@ -1095,6 +1095,11 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE projects ADD COLUMN max_steps INTEGER NOT NULL DEFAULT ${DEFAULT_MAX_STEPS};
   `,
+  // projects.parallel: 이 프로젝트의 작업이 동시에 차지할 수 있는 단계 수(src/core/parallel-limit.ts). 0 = 프로젝트 상한 없음(기본 — 전역 max_parallel만 건다).
+  //  이미 있는 프로젝트도 0을 받는다(지금과 같은 동작).
+  `
+  ALTER TABLE projects ADD COLUMN parallel INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 function migrate(db: Db): void {

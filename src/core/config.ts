@@ -382,6 +382,8 @@ export interface ProjectInput {
   stage_timeout_min?: number;
   /** 작업 단계 실행 한 번의 걸음(도구 호출 수) 상한. 0이면 상한 없음. 범위 0 ~ MAX_STEPS_LIMIT, 기본 DEFAULT_MAX_STEPS. */
   max_steps?: number;
+  /** 이 프로젝트의 작업이 동시에 차지할 수 있는 단계 수. 0이면 프로젝트 상한 없음(기본). 범위 0 ~ PROJECT_PARALLEL_LIMIT. */
+  parallel?: number;
   /** 대화에서 파일을 바꾸고 끝낼 때 시스템이 검증 명령을 직접 돌릴지(기본 켜짐). */
   chat_verify?: boolean;
   /** 큐 작업의 작업자·리뷰어가 읽지 못하게 숨길 경로. "!경로"는 숨긴 폴더 안에서 열어 둘 곳. */
@@ -404,6 +406,11 @@ export const SUPERVISOR_AUTO = ['off', 'fix'] as const;
 /** 걸음 상한(max_steps)으로 받는 가장 큰 값. */
 export const MAX_STEPS_LIMIT = 5000;
 const maxSteps = (v: unknown) => intIn(v, 0, MAX_STEPS_LIMIT, '걸음 상한(max_steps, 0 = 상한 없음)');
+/** 프로젝트 동시 수(parallel)로 받는 가장 큰 값. 지시서를 쓴 에이전트가 정한 값. */
+export const PROJECT_PARALLEL_LIMIT = 20;
+// null · 빈 글 · 참거짓이 Number()로 0 · 1이 되어 지나가지 않게 숫자와 숫자 글만 받는다.
+const projectParallel = (v: unknown) =>
+  intIn(typeof v === 'number' || (typeof v === 'string' && v.trim() !== '') ? v : NaN, 0, PROJECT_PARALLEL_LIMIT, '프로젝트 동시 수(parallel, 0 = 상한 없음)');
 export const SPLIT_MODES = ['off', 'auto'] as const;
 
 function splitFor(kind: string, v: unknown): string {
@@ -501,6 +508,7 @@ export function addProject(db: Db, input: ProjectInput, actor: string): Row {
   checkSupervisor(db, null, defId, supId);
   if (input.supervisor_auto !== undefined) supervisorAuto(input.supervisor_auto);
   const split = input.split !== undefined ? splitFor(kind, input.split) : 'off';
+  const parallel = input.parallel !== undefined ? projectParallel(input.parallel) : 0;
   const id = newId('proj');
   const ts = now();
   db.run(
@@ -517,6 +525,7 @@ export function addProject(db: Db, input: ProjectInput, actor: string): Row {
   if (rulesFile) db.run('UPDATE projects SET rules_file = ? WHERE id = ?', rulesFile, id);
   if (commonBrief) db.run('UPDATE projects SET common_brief = ? WHERE id = ?', commonBrief, id);
   if (split !== 'off') db.run('UPDATE projects SET split = ? WHERE id = ?', split, id);
+  if (parallel) db.run('UPDATE projects SET parallel = ? WHERE id = ?', parallel, id);
   if (supId || input.supervisor_auto !== undefined || input.supervisor_max !== undefined)
     db.run('UPDATE projects SET supervisor_profile_id = ?, supervisor_auto = ?, supervisor_max = ? WHERE id = ?', supId, input.supervisor_auto !== undefined ? supervisorAuto(input.supervisor_auto) : 'off', input.supervisor_max !== undefined ? intIn(input.supervisor_max, 0, 20, '감독이 스스로 돌려보내는 횟수(supervisor_max)') : 2, id);
   emit(db, { type: 'project.added', actor, project_id: id, message: `프로젝트 추가: ${name} (${kind}${base ? `, 기준 ${base}` : ''})`, data: {} });
@@ -552,6 +561,7 @@ export function updateProject(db: Db, ref: string, input: ProjectInput, actor: s
   if (input.max_review_rounds !== undefined) next.max_review_rounds = intIn(input.max_review_rounds, 1, 20, '최대 리뷰 회차');
   if (input.stage_timeout_min !== undefined) next.stage_timeout_min = intIn(input.stage_timeout_min, 1, 1440, '단계 제한 시간(분)');
   if (input.max_steps !== undefined) next.max_steps = maxSteps(input.max_steps);
+  if (input.parallel !== undefined) next.parallel = projectParallel(input.parallel);
   if (input.notify_webhook !== undefined) {
     if (input.notify_webhook && !/^https?:\/\//.test(input.notify_webhook)) throw new IrisError('bad_value', '알림 웹훅은 http(s) URL이어야 합니다.');
     next.notify_webhook = input.notify_webhook || null;
@@ -564,8 +574,8 @@ export function updateProject(db: Db, ref: string, input: ProjectInput, actor: s
   const d = diff(before, next);
   if (Object.keys(d).length === 0) return inflateProject(before);
   db.run(
-    `UPDATE projects SET name=?, base_branch=?, verify=?, merge_policy=?, default_profile_id=?, reviewer_profile_id=?, max_attempts=?, max_review_rounds=?, protected=?, notify_webhook=?, stage_timeout_min=?, max_steps=?, chat_verify=?, hide_paths=?, rules_file=?, common_brief=?, supervisor_profile_id=?, supervisor_auto=?, supervisor_max=?, split=?, updated_at=? WHERE id=?`,
-    next.name, next.base_branch, next.verify, next.merge_policy, next.default_profile_id, next.reviewer_profile_id, next.max_attempts, next.max_review_rounds, next.protected, next.notify_webhook, next.stage_timeout_min, next.max_steps, next.chat_verify, next.hide_paths, next.rules_file ?? null, next.common_brief ?? null, next.supervisor_profile_id ?? null, next.supervisor_auto ?? 'off', next.supervisor_max ?? 2, next.split ?? 'off', now(), before.id,
+    `UPDATE projects SET name=?, base_branch=?, verify=?, merge_policy=?, default_profile_id=?, reviewer_profile_id=?, max_attempts=?, max_review_rounds=?, protected=?, notify_webhook=?, stage_timeout_min=?, max_steps=?, chat_verify=?, hide_paths=?, rules_file=?, common_brief=?, supervisor_profile_id=?, supervisor_auto=?, supervisor_max=?, split=?, parallel=?, updated_at=? WHERE id=?`,
+    next.name, next.base_branch, next.verify, next.merge_policy, next.default_profile_id, next.reviewer_profile_id, next.max_attempts, next.max_review_rounds, next.protected, next.notify_webhook, next.stage_timeout_min, next.max_steps, next.chat_verify, next.hide_paths, next.rules_file ?? null, next.common_brief ?? null, next.supervisor_profile_id ?? null, next.supervisor_auto ?? 'off', next.supervisor_max ?? 2, next.split ?? 'off', next.parallel ?? 0, now(), before.id,
   );
   emit(db, { type: 'project.updated', actor, project_id: before.id, message: `프로젝트 변경: ${before.name} (${Object.keys(d).join(', ')})`, data: { changes: d } });
   return getProject(db, before.id)!;

@@ -381,6 +381,7 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
   const [stale, setStale] = useState<number | null>(null);
   const [verifyParallel, setVerifyParallel] = useState<number | null>(null);
+  const [repoParallel, setRepoParallel] = useState<number | null>(null);
   const [verifyRetry, setVerifyRetry] = useState<number | null>(null);
   const [reviewRetries, setReviewRetries] = useState<number | null>(null);
   const [timeoutAskAt, setTimeoutAskAt] = useState<number | null>(null);
@@ -397,14 +398,16 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
   const st = stale ?? state.settings.stale_inbox_min ?? 30;
   // 기본값은 서버(src/core/settings.ts DEFAULTS)와 같다 — 그 칸을 모르는 옛 서버의 응답에서도 칸이 비지 않게.
   const vpSaved = state.settings.verify_parallel ?? 1;
+  const rpSaved = state.settings.repo_parallel ?? 0;
   const vrSaved = state.settings.verify_retry_max ?? 1;
   const rrSaved = state.settings.review_parse_retries ?? 1;
   const taSaved = state.settings.verify_timeout_ask_at ?? 2;
   const vp = verifyParallel ?? vpSaved;
+  const rp = repoParallel ?? rpSaved;
   const vr = verifyRetry ?? vrSaved;
   const rr = reviewRetries ?? rrSaved;
   const ta = timeoutAskAt ?? taSaved;
-  const dirty = p !== state.settings.max_parallel || w !== state.settings.limit_wait_min || lm !== state.settings.learning || sm !== state.settings.search || sx !== (state.settings.searxng_url ?? '') || nm !== state.settings.os_notify || mu !== (state.settings.media_url ?? '') || st !== (state.settings.stale_inbox_min ?? 30) || vp !== vpSaved || vr !== vrSaved || rr !== rrSaved || ta !== taSaved;
+  const dirty = p !== state.settings.max_parallel || w !== state.settings.limit_wait_min || lm !== state.settings.learning || sm !== state.settings.search || sx !== (state.settings.searxng_url ?? '') || nm !== state.settings.os_notify || mu !== (state.settings.media_url ?? '') || st !== (state.settings.stale_inbox_min ?? 30) || vp !== vpSaved || rp !== rpSaved || vr !== vrSaved || rr !== rrSaved || ta !== taSaved;
   return (
     <Page title="시스템" description="지금 실제로 돌고 있는 것이 무엇인지 보여 줍니다." width={860}>
       <Block title="실행 중인 버전">
@@ -452,6 +455,7 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
           </HStack>
           <HStack gap={3}>
             <NumberInput label="같은 저장소의 검증 동시 수" value={vp} onChange={setVerifyParallel} description="1~16. 같은 프로젝트 경로에서 동시에 돌릴 검증 단계 수입니다(1이면 차례로). 작업 · 검토 단계는 이 값과 상관없이 같이 돕니다." />
+            <NumberInput label="같은 저장소의 작업 동시 수" value={rp} onChange={setRepoParallel} min={0} max={20} isIntegerOnly description="0~20. 같은 저장소를 쓰는 프로젝트들의 작업이 동시에 차지할 단계 수입니다(0이면 상한 없음). 닿으면 그 작업은 건너뛰고 다음 작업이 돕니다. 프로젝트마다의 상한은 프로젝트 편집의 “동시 수”." />
             <NumberInput label="흔들린 검증 다시 돌리기(커밋당)" value={vr} onChange={setVerifyRetry} description="0~5. 흔들림이 의심되는 검증 실패를 같은 커밋에서 그 명령만 다시 돌리는 횟수입니다. 0이면 다시 돌리지 않습니다." />
           </HStack>
           <HStack gap={3}>
@@ -520,9 +524,10 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
               variant="primary"
               isDisabled={!dirty}
               clickAction={async () => {
-                await api('PATCH', '/api/settings', {max_parallel: p, limit_wait_min: w, learning: lm, search: sm, searxng_url: sx || null, os_notify: nm, media_url: mu || null, stale_inbox_min: st, verify_parallel: vp, verify_retry_max: vr, review_parse_retries: rr, verify_timeout_ask_at: ta});
+                await api('PATCH', '/api/settings', {max_parallel: p, limit_wait_min: w, learning: lm, search: sm, searxng_url: sx || null, os_notify: nm, media_url: mu || null, stale_inbox_min: st, verify_parallel: vp, repo_parallel: rp, verify_retry_max: vr, review_parse_retries: rr, verify_timeout_ask_at: ta});
                 setStale(null);
                 setVerifyParallel(null);
+                setRepoParallel(null);
                 setVerifyRetry(null);
                 setReviewRetries(null);
                 setTimeoutAskAt(null);

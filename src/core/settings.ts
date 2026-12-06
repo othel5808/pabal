@@ -46,6 +46,8 @@ export interface Settings {
   stale_inbox_min: number;
   /** 같은 저장소(프로젝트 경로)에서 동시에 돌릴 검증 단계 수. 작업 · 검토 단계는 이 값과 상관없이 같이 돈다. */
   verify_parallel: number;
+  /** 같은 저장소(git 공용 폴더의 실제 경로 — repoIdentity)를 쓰는 프로젝트들의 작업이 동시에 차지할 수 있는 단계 수(0 ~ 20). 0이면 저장소 상한 없음(기본). src/core/parallel-limit.ts */
+  repo_parallel: number;
   /** 흔들림 의심(같은 커밋이 통과한 적 있음 · 시간 초과 등) 검증을 같은 커밋에서 그 명령만 다시 돌리는 횟수(0 ~ 5). 0이면 다시 돌리지 않는다. 기본 1. */
   verify_retry_max: number;
   /** 리뷰 판정을 못 얻었을 때 묻기 전에 리뷰를 다시 돌리는 횟수(0 ~ 5). 1이면 두 번째 실패에서 묻는다(review_unparsable). 기본 1. */
@@ -85,10 +87,10 @@ export const DEFAULT_VERIFY_RETRY_MAX = 1;
 export const DEFAULT_REVIEW_PARSE_RETRIES = 1;
 export const DEFAULT_VERIFY_TIMEOUT_ASK_AT = 2;
 /** 정수 설정의 범위 [최소, 최대]. */
-const INT_RANGE = { verify_retry_max: [0, 5], review_parse_retries: [0, 5], verify_timeout_ask_at: [1, 10] } as const;
+const INT_RANGE = { verify_retry_max: [0, 5], review_parse_retries: [0, 5], verify_timeout_ask_at: [1, 10], repo_parallel: [0, 20] } as const;
 
 export const LEARNING_MODES = ['auto', 'propose', 'off'] as const;
-const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, verify_retry_max: DEFAULT_VERIFY_RETRY_MAX, review_parse_retries: DEFAULT_REVIEW_PARSE_RETRIES, verify_timeout_ask_at: DEFAULT_VERIFY_TIMEOUT_ASK_AT, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, guard_min_tasks: 2, inbox_owner: {}, yolo: null, queue_pause: null };
+const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, repo_parallel: 0, verify_retry_max: DEFAULT_VERIFY_RETRY_MAX, review_parse_retries: DEFAULT_REVIEW_PARSE_RETRIES, verify_timeout_ask_at: DEFAULT_VERIFY_TIMEOUT_ASK_AT, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, guard_min_tasks: 2, inbox_owner: {}, yolo: null, queue_pause: null };
 
 export function getSettings(db: Db): Settings {
   const row = db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'settings'");
