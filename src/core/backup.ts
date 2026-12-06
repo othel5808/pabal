@@ -9,8 +9,9 @@
 //
 // 복원: 엔진이 꺼져 있고 yes를 받았을 때만. 파일 이름 목록을 먼저 보고(.. · 절대 경로 · 모르는 항목 거절), 데이터 홈 안의 임시 폴더에
 // 풀어 심볼릭 링크 · 특수 파일 · 하드 링크를 거절한 뒤, DB 구조 버전을 지금 코드와 견주고, 지금 상태를 먼저 백업(before-restore)한 다음 바꾼다.
-// 백업에 없는 항목(비밀값을 빼고 만든 백업의 access-token 등)은 지금 것을 그대로 둔다. 비밀값을 빼고 만든 백업이면 폴더 항목 안의
-// 지금 자격 파일도 그대로 둔다(복원본에 옮겨 넣는다). 비밀값이 든 백업이면 복원 전 백업에도 비밀값을 넣는다(덮어쓸 지금 비밀값을 남기려고).
+// 덮어쓸 지금 폴더에 심볼릭 링크 · 특수 파일이 있으면 복원 전 백업에 담을 수 없으므로 아무것도 바꾸지 않고 거절한다.
+// 백업에 없는 항목(비밀값을 빼고 만든 백업의 access-token · workspace/ · uploads/ 등)은 지금 것을 그대로 둔다. 비밀값을 빼고 만든
+// 백업이면 skills/ 안의 지금 자격 파일도 그대로 둔다(복원본에 옮겨 넣는다). 비밀값이 든 백업이면 복원 전 백업에도 비밀값을 넣는다(덮어쓸 지금 비밀값을 남기려고).
 import { spawnSync } from 'node:child_process';
 import { chmodSync, closeSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -29,21 +30,22 @@ const FORMAT_VERSION = 1;
  * 백업에 넣는 것 — 이 목록에 없는 것은 넣지 않는다(빼는 목록이 아니라 넣는 목록).
  * - iris.db: 작업 · 대화 · 설정 · 교훈(기억) · 사건이 모두 여기 있다.
  * - skills/: 스킬(설치 기록 · 제안 대기 .pending 포함).
- * - workspace/: 프로젝트 없는 대화의 작업 폴더 — 사용자가 만든 파일이라 다시 만들 수 없다.
- * - uploads/: 대화에 올린 첨부 — 다시 만들 수 없다.
- * - access-token: 웹 접근 토큰(비밀값). withSecrets일 때만. 폴더 안의 자격 파일(.env · 개인 키 등, isCredentialFile)도 withSecrets일 때만.
+ * - workspace/: 프로젝트 없는 대화의 작업 폴더, uploads/: 대화에 올린 첨부 — 다시 만들 수 없지만 아무 파일이나 들 수 있어
+ *   (예: workspace/.docker/config.json의 인증 정보) 이름으로 자격 파일을 다 가릴 수 없다. 그래서 통째로 withSecrets일 때만 넣는다.
+ * - access-token: 웹 접근 토큰(비밀값). withSecrets일 때만.
+ * - skills/ 안의 자격 파일(isSecretPath — 이름으로 본 자격 파일, 숨은 폴더 안의 파일)도 withSecrets일 때만.
  * 넣지 않는 것과 까닭은 BACKUP_EXCLUDED. 키체인 안의 비밀값(연결 계정 비밀번호 · 토큰)은 어느 경우에도 읽지 않는다.
  */
 export const BACKUP_ITEMS: readonly { name: string; kind: 'db' | 'dir' | 'file'; secret?: boolean }[] = [
   { name: 'iris.db', kind: 'db' },
   { name: 'skills', kind: 'dir' },
-  { name: 'workspace', kind: 'dir' },
-  { name: 'uploads', kind: 'dir' },
+  { name: 'workspace', kind: 'dir', secret: true },
+  { name: 'uploads', kind: 'dir', secret: true },
   { name: 'access-token', kind: 'file', secret: true },
 ];
 
 /**
- * 폴더 항목(skills/ · workspace/ · uploads/) 안의 자격 파일 — 이름으로 가린다. 기본 백업에서 빼고 withSecrets일 때만 넣는다.
+ * 폴더 항목 안의 자격 파일 이름(isSecretPath가 쓴다). 기본 백업에서 빼고 withSecrets일 때만 넣는다.
  * 견본(.env.example 등)과 공개 키(.pub)는 비밀값이 아니라 넣는다.
  */
 const CREDENTIAL_FILE = /^(?:access-token|\.env(?:\..+)?|\.envrc|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.mcp\.json|\.claude\.json|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|credentials|.*credentials.*\.json|client_secret.*\.json|secrets?\.(?:json|ya?ml|toml)|token\.json|.*\.(?:pem|key|p12|pfx|keystore|jks))$/i;
@@ -52,6 +54,16 @@ const CREDENTIAL_SAMPLE = /^\.env\.(?:example|sample|template|dist|defaults)$/i;
 /** 이름으로 본 자격 파일인지. */
 export function isCredentialFile(name: string): boolean {
   return CREDENTIAL_FILE.test(name) && !CREDENTIAL_SAMPLE.test(name);
+}
+
+/**
+ * 폴더 항목 안의 파일(rel: 'skills/a/b')을 비밀값으로 다루는지 — 이름으로 본 자격 파일이거나 숨은 폴더(.docker · .aws · .ssh …) 안에 있으면.
+ * 스킬 제안 대기 폴더(skills/.pending)는 Iris가 쓰는 폴더라 숨은 폴더로 치지 않는다.
+ */
+export function isSecretPath(rel: string): boolean {
+  const parts = rel.split('/');
+  const dirs = parts.slice(1, -1).filter((d, i) => !(i === 0 && parts[0] === 'skills' && d === '.pending'));
+  return isCredentialFile(parts[parts.length - 1]!) || dirs.some((d) => d.startsWith('.'));
 }
 
 /** 넣지 않는 것과 까닭(보여 주기 · 문서용). */
@@ -132,7 +144,7 @@ function mirror(src: string, dst: string, rel: string, skipped: string[], secret
     mkdirSync(dst, { recursive: true, mode: 0o700 });
     for (const n of readdirSync(src)) mirror(join(src, n), join(dst, n), `${rel}/${n}`, skipped, secrets);
   } else if (st.isFile()) {
-    if (secrets && isCredentialFile(basename(src))) {
+    if (secrets && isSecretPath(rel)) {
       secrets.push(rel);
       return;
     }
@@ -147,7 +159,7 @@ function mirror(src: string, dst: string, rel: string, skipped: string[], secret
 export interface CreateBackupOptions {
   /** 기본 위치 대신 둘 파일 경로. 이렇게 만든 파일은 보관 한도로 지우지 않는다. 이미 있으면 거절. */
   out?: string;
-  /** 비밀값 파일(access-token)도 넣는다. */
+  /** 비밀값과 비밀값이 들 수 있는 것(access-token · workspace/ · uploads/ · skills/ 안의 자격 파일)도 넣는다. */
   withSecrets?: boolean;
   /** 왜 만들었는지(예: manual · before-restore · before-update). */
   reason?: string | null;
@@ -315,18 +327,26 @@ function checkTree(p: string, rel: string): void {
 }
 
 /** 지금 데이터 홈의 폴더 항목 안 자격 파일 가운데 푼 쪽에 없는 것을 푼 쪽으로 복사한다(비밀값 없는 복원이 지우지 않게). */
-function carrySecrets(cur: string, staged: string): void {
+function carrySecrets(cur: string, staged: string, rel: string): void {
   if (!existsSync(cur)) return;
   const st = lstatSync(cur);
   if (st.isDirectory()) {
-    for (const n of readdirSync(cur)) carrySecrets(join(cur, n), join(staged, n));
+    for (const n of readdirSync(cur)) carrySecrets(join(cur, n), join(staged, n), `${rel}/${n}`);
     return;
   }
-  if (!st.isFile() || !isCredentialFile(basename(cur)) || existsSync(staged)) return;
+  if (!st.isFile() || !isSecretPath(rel) || existsSync(staged)) return;
   const parent = dirname(staged);
   mkdirSync(parent, { recursive: true, mode: 0o700 });
   copyFileSync(cur, staged);
   chmodSync(staged, st.mode & 0o777);
+}
+
+/** 지금 폴더 안의 일반 파일 · 폴더가 아닌 것(심볼릭 링크 · 특수 파일)의 rel 경로를 모은다. 링크는 따라가지 않는다. */
+function findOdd(p: string, rel: string, out: string[]): void {
+  const st = lstatSync(p);
+  if (st.isDirectory()) {
+    for (const n of readdirSync(p)) findOdd(join(p, n), `${rel}/${n}`, out);
+  } else if (!st.isFile()) out.push(rel);
 }
 
 function unsafe(why: string): IrisError {
@@ -352,7 +372,7 @@ export function restoreBackup(db: Db, file: string, opts: RestoreOptions = {}): 
   if (!existsSync(src) || !statSync(src).isFile()) throw new IrisError('not_found', `백업 파일이 없습니다: ${src}`, 404);
   const eng = engineStatus(db);
   if (eng.running) refuse(new IrisError('engine_running', stopHint(db, eng.pid), 409));
-  if (!opts.yes) refuse(new IrisError('confirm_required', `복원하면 지금 데이터 홈(${home})의 DB · 스킬 · 작업 폴더 · 첨부를 백업 시점으로 덮어씁니다(덮어쓰기 전에 지금 상태를 먼저 백업합니다). 확인(--yes)이 필요합니다.`));
+  if (!opts.yes) refuse(new IrisError('confirm_required', `복원하면 지금 데이터 홈(${home})의 DB · 스킬(비밀값이 든 백업이면 작업 폴더 · 첨부 · 접근 토큰도)을 백업 시점으로 덮어씁니다(덮어쓰기 전에 지금 상태를 먼저 백업합니다). 확인(--yes)이 필요합니다.`));
 
   const allowed = new Set([BACKUP_MANIFEST, ...BACKUP_ITEMS.map((i) => i.name)]);
   let names: string[];
@@ -402,10 +422,16 @@ export function restoreBackup(db: Db, file: string, opts: RestoreOptions = {}): 
     if (top > current) return refuse(new IrisError('backup_too_new', `백업의 DB 구조 버전(${top})이 지금 코드(${current})보다 새로워 복원하지 않습니다. 코드를 먼저 올리세요.`));
 
     const present = BACKUP_ITEMS.filter((i) => existsSync(join(stage, i.name)));
+    // 덮어쓸 지금 폴더에 심볼릭 링크 · 특수 파일이 있으면 복원 전 백업이 담지 못한 채 지워지므로 거절한다.
+    const odd: string[] = [];
+    for (const it of present) if (it.kind === 'dir' && existsSync(join(home, it.name))) findOdd(join(home, it.name), it.name, odd);
+    if (odd.length) {
+      return refuse(new IrisError('restore_conflict', `덮어쓸 폴더에 백업에 담을 수 없는 항목(심볼릭 링크 · 특수 파일)이 있어 복원하지 않습니다: ${odd.slice(0, 10).join(', ')}${odd.length > 10 ? ` 외 ${odd.length - 10}개` : ''}. 데이터 홈 밖으로 옮기거나 지운 뒤 다시 복원하세요.`));
+    }
     // 비밀값 없는 백업: 폴더 항목 안의 지금 자격 파일을 푼 쪽으로 옮겨 둔다(덮어쓰기 전에 — 못 옮기면 아무것도 바꾸지 않고 거절).
     if (!manifest.with_secrets) {
       try {
-        for (const it of present) if (it.kind === 'dir') carrySecrets(join(home, it.name), join(stage, it.name));
+        for (const it of present) if (it.kind === 'dir') carrySecrets(join(home, it.name), join(stage, it.name), it.name);
       } catch (e) {
         return refuse(new IrisError('restore_conflict', `지금 자격 파일을 복원본으로 옮기지 못해 복원하지 않습니다(${(e as Error).message.slice(0, 200)}). 비밀값을 넣은 백업으로 복원하거나 그 파일을 먼저 옮기세요.`));
       }

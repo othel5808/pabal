@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { basename, join } from 'node:path';
 import { tmp } from './helpers.ts';
@@ -193,34 +193,87 @@ test('복원: backup_keep=1이고 원본 · 복원 전 백업의 시각이 같�
   }
 });
 
-test('자격 파일: workspace/ · skills/ 안의 자격 파일은 기본으로 빠지고 withSecrets면 들어가며, 비밀값 없는 복원은 지금 자격 파일을 지우지 않는다', () => {
+test('자격 파일: skills/ 안의 자격 파일은 기본으로 빠지고 withSecrets면 들어가며, 비밀값 없는 복원은 지금 자격 파일을 지우지 않는다', () => {
   let db = home();
-  mkdirSync(join(db.home, 'workspace', 'proj', '.ssh'), { recursive: true });
-  writeFileSync(join(db.home, 'workspace', 'proj', '.env'), 'API_KEY=made-up\n');
-  writeFileSync(join(db.home, 'workspace', 'proj', '.ssh', 'id_ed25519'), 'made-up-key\n');
-  writeFileSync(join(db.home, 'workspace', 'proj', 'server.pem'), 'made-up-pem\n');
-  writeFileSync(join(db.home, 'workspace', 'proj', '.env.example'), 'API_KEY=\n');
-  writeFileSync(join(db.home, 'workspace', 'proj', 'notes.md'), 'hi\n');
+  mkdirSync(join(db.home, 'skills', 'proj', '.ssh'), { recursive: true });
+  writeFileSync(join(db.home, 'skills', 'proj', '.env'), 'API_KEY=made-up\n');
+  writeFileSync(join(db.home, 'skills', 'proj', '.ssh', 'id_ed25519'), 'made-up-key\n');
+  writeFileSync(join(db.home, 'skills', 'proj', 'server.pem'), 'made-up-pem\n');
+  writeFileSync(join(db.home, 'skills', 'proj', '.env.example'), 'API_KEY=\n');
+  writeFileSync(join(db.home, 'skills', 'proj', 'notes.md'), 'hi\n');
   writeFileSync(join(db.home, 'skills', 'hello', 'credentials.json'), '{"k":"made-up"}\n');
-  const secretPaths = ['workspace/proj/.env', 'workspace/proj/.ssh/id_ed25519', 'workspace/proj/server.pem', 'skills/hello/credentials.json'];
+  const secretPaths = ['skills/proj/.env', 'skills/proj/.ssh/id_ed25519', 'skills/proj/server.pem', 'skills/hello/credentials.json'];
 
   const plain = createBackup(db, { actor: 'user:test' });
   const names = tarList(plain.path);
   for (const p of secretPaths) assert.ok(!names.includes(p), `${p} 는 기본 백업에 없어야 한다`);
-  assert.ok(names.includes('workspace/proj/notes.md'));
-  assert.ok(names.includes('workspace/proj/.env.example'), '견본 .env는 비밀값이 아니다');
+  assert.ok(names.includes('skills/proj/notes.md'));
+  assert.ok(names.includes('skills/proj/.env.example'), '견본 .env는 비밀값이 아니다');
 
   const full = createBackup(db, { actor: 'user:test', withSecrets: true });
   const fullNames = tarList(full.path);
   for (const p of secretPaths) assert.ok(fullNames.includes(p), `${p} 는 withSecrets 백업에 있어야 한다`);
 
-  writeFileSync(join(db.home, 'workspace', 'proj', '.env'), 'API_KEY=newer-made-up\n');
+  writeFileSync(join(db.home, 'skills', 'proj', '.env'), 'API_KEY=newer-made-up\n');
   db = restoreBackup(db, plain.path, { actor: 'user:test', yes: true }).db;
-  assert.equal(readFileSync(join(db.home, 'workspace', 'proj', '.env'), 'utf8'), 'API_KEY=newer-made-up\n', '비밀값 없는 복원은 지금 자격 파일을 둔다');
-  assert.ok(existsSync(join(db.home, 'workspace', 'proj', '.ssh', 'id_ed25519')));
+  assert.equal(readFileSync(join(db.home, 'skills', 'proj', '.env'), 'utf8'), 'API_KEY=newer-made-up\n', '비밀값 없는 복원은 지금 자격 파일을 둔다');
+  assert.ok(existsSync(join(db.home, 'skills', 'proj', '.ssh', 'id_ed25519')));
   assert.ok(existsSync(join(db.home, 'skills', 'hello', 'credentials.json')));
-  assert.ok(existsSync(join(db.home, 'workspace', 'proj', 'notes.md')));
+  assert.ok(existsSync(join(db.home, 'skills', 'proj', 'notes.md')));
   db.close();
+});
+
+test('사용자 폴더(workspace/ · uploads/)는 안의 자격 파일을 이름으로 다 가릴 수 없어 기본 백업에서 통째로 빠지고 withSecrets면 들어간다', () => {
+  let db = home();
+  mkdirSync(join(db.home, 'workspace', '.docker'), { recursive: true });
+  writeFileSync(join(db.home, 'workspace', '.docker', 'config.json'), '{"auths":{"made-up.example":{"auth":"bWFkZS11cA=="}}}\n');
+  writeFileSync(join(db.home, 'workspace', 'notes.md'), 'hi\n');
+  mkdirSync(join(db.home, 'uploads', 's1'), { recursive: true });
+  writeFileSync(join(db.home, 'uploads', 's1', 'a.txt'), 'up\n');
+  mkdirSync(join(db.home, 'skills', 'hello', '.docker'), { recursive: true });
+  writeFileSync(join(db.home, 'skills', 'hello', '.docker', 'config.json'), '{"auths":{}}\n');
+  mkdirSync(join(db.home, 'skills', '.pending', 'p1'), { recursive: true });
+  writeFileSync(join(db.home, 'skills', '.pending', 'p1', 'SKILL.md'), '# p1\n');
+
+  const plain = createBackup(db, { actor: 'user:test' });
+  const names = tarList(plain.path);
+  assert.ok(!names.some((n) => n.startsWith('workspace') || n.startsWith('uploads')), names.join(','));
+  assert.ok(!names.includes('skills/hello/.docker/config.json'), '스킬 안의 숨은 폴더는 기본 백업에서 빠진다');
+  assert.ok(names.includes('skills/.pending/p1/SKILL.md'), '제안 대기 스킬은 들어간다');
+
+  const full = createBackup(db, { actor: 'user:test', withSecrets: true });
+  const fullNames = tarList(full.path);
+  for (const p of ['workspace/.docker/config.json', 'workspace/notes.md', 'uploads/s1/a.txt', 'skills/hello/.docker/config.json']) assert.ok(fullNames.includes(p), p);
+
+  // 비밀값 없는 백업으로 복원해도 지금 사용자 폴더와 스킬 안 숨은 폴더는 그대로 남는다.
+  writeFileSync(join(db.home, 'workspace', 'later.md'), 'later\n');
+  db = restoreBackup(db, plain.path, { actor: 'user:test', yes: true }).db;
+  assert.ok(existsSync(join(db.home, 'workspace', 'later.md')));
+  assert.ok(existsSync(join(db.home, 'workspace', '.docker', 'config.json')));
+  assert.ok(existsSync(join(db.home, 'skills', 'hello', '.docker', 'config.json')));
+  db.close();
+});
+
+test('복원: 덮어쓸 폴더에 심볼릭 링크가 있으면 복원 전 백업에 담을 수 없어 거절하고 아무것도 바꾸지 않는다', () => {
+  for (const where of [['skills', 'hello'], ['workspace']]) {
+    let db = home();
+    mkdirSync(join(db.home, 'workspace'), { recursive: true });
+    writeFileSync(join(db.home, 'workspace', 'notes.md'), 'hi\n');
+    const b = createBackup(db, { actor: 'user:test', withSecrets: true });
+    const link = join(db.home, ...where, 'mylink');
+    symlinkSync(tmp('bklinktarget'), link);
+    db.run("UPDATE meta SET value = 'after' WHERE key = 'mark'");
+    const n = listBackups(db).length;
+    assert.throws(() => restoreBackup(db, b.path, { actor: 'user:test', yes: true }), (e: any) => e.code === 'restore_conflict' && e.message.includes([...where, 'mylink'].join('/')));
+    assert.ok(lstatSync(link).isSymbolicLink(), '링크는 그대로');
+    assert.equal(mark(db), 'after');
+    assert.equal(listBackups(db).length, n, '거절이면 복원 전 백업도 만들지 않는다');
+    // 링크를 치우면 복원된다.
+    rmSync(link);
+    db = restoreBackup(db, b.path, { actor: 'user:test', yes: true }).db;
+    assert.equal(mark(db), 'before');
+    db.close();
+  }
 });
 
 test('복원: DB 구조 버전이 지금 코드보다 새로운 백업은 거절', () => {
@@ -288,13 +341,14 @@ test('사건 기록: 백업 사건이 남고(누가 · 파일 이름 · 비밀�
   db.close();
 });
 
-test('백업: 데이터 홈 안의 심볼릭 링크는 따라가지도 넣지도 않고(건너뜀 기록), 그 백업은 복원된다', () => {
+test('백업: 데이터 홈 안의 심볼릭 링크는 따라가지도 넣지도 않고(건너뜀 기록), 링크를 치우면 그 백업은 복원된다', () => {
   let db = home();
   symlinkSync('/etc/hosts', join(db.home, 'skills', 'hello', 'linked'));
   const b = createBackup(db, { actor: 'user:test' });
   assert.ok(!tarList(b.path).some((n) => n.endsWith('linked')));
   const m = JSON.parse(readFileSync(join(extract(b.path), BACKUP_MANIFEST), 'utf8'));
   assert.deepEqual(m.skipped, ['skills/hello/linked']);
+  rmSync(join(db.home, 'skills', 'hello', 'linked'));
   db = restoreBackup(db, b.path, { actor: 'user:test', yes: true }).db;
   assert.equal(readFileSync(join(db.home, 'skills', 'hello', 'SKILL.md'), 'utf8'), '# hello\n');
   db.close();
