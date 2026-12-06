@@ -251,6 +251,27 @@ test('자격 파일: 이름으로 알 수 없는 자격(서비스 계정 · 개�
   db.close();
 });
 
+test('자격 파일: 스킬 정의(SKILL.md)도 내용을 보고, 자격의 흔적이 있으면 기본 백업에서 빼고 secrets_excluded에 경로를 남기며 withSecrets면 넣는다', () => {
+  const db = home();
+  mkdirSync(join(db.home, 'skills', 'my-skill'), { recursive: true });
+  writeFileSync(join(db.home, 'skills', 'my-skill', 'SKILL.md'), '# my skill\n\nAPI_KEY="sk-ant-madeup0123456789abcdefghijklmnop"\n');
+  writeFileSync(join(db.home, 'skills', 'my-skill', 'notes.md'), 'BEGIN 없는 평범한 글\n');
+  const p = 'skills/my-skill/SKILL.md';
+
+  const plain = createBackup(db, { actor: 'user:test' });
+  const names = tarList(plain.path);
+  assert.ok(!names.includes(p), '자격이 든 SKILL.md는 기본 백업에 없어야 한다');
+  assert.ok(names.includes('skills/my-skill/notes.md'));
+  assert.ok(names.includes('skills/hello/SKILL.md'), '자격이 없는 SKILL.md는 넣는다');
+  const m = JSON.parse(readFileSync(join(extract(plain.path), BACKUP_MANIFEST), 'utf8'));
+  assert.ok(m.secrets_excluded.includes(p), JSON.stringify(m.secrets_excluded));
+  assert.ok(!JSON.stringify(m).includes('sk-ant-madeup'), '설명 파일에 비밀값 내용은 없다');
+
+  const full = createBackup(db, { actor: 'user:test', withSecrets: true });
+  assert.ok(tarList(full.path).includes(p), 'withSecrets 백업에는 들어간다');
+  db.close();
+});
+
 test('자격 파일: 백업 때 일반 파일이던 같은 경로에 지금 자격이 들었으면 비밀값 없는 복원이 지금 파일을 둔다(복원본이 덮어쓰지 않는다)', () => {
   let db = home();
   mkdirSync(join(db.home, 'skills', 'my-skill'), { recursive: true });

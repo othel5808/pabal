@@ -12,6 +12,9 @@
 // 덮어쓸 지금 폴더에 심볼릭 링크 · 특수 파일이 있으면 복원 전 백업에 담을 수 없으므로 아무것도 바꾸지 않고 거절한다.
 // 백업에 없는 항목(비밀값을 빼고 만든 백업의 access-token · workspace/ · uploads/ 등)은 지금 것을 그대로 둔다. 비밀값을 빼고 만든
 // 백업이면 skills/ 안의 지금 자격 파일도 그대로 둔다(복원본에 옮겨 넣는다). 비밀값이 든 백업이면 복원 전 백업에도 비밀값을 넣는다(덮어쓸 지금 비밀값을 남기려고).
+//
+// 비밀값 검사의 범위: 이름 · 숨은 폴더 · 내용(개인 키 블록 · 토큰 모양 등)으로 보는 검사는 폴더 항목(skills/) 안의 파일에만 하는
+// 최선의 노력이다(SKILL.md도 예외 없이). DB(iris.db) 안의 글(대화 · 작업 본문 등)은 검사 대상이 아니다 — DB는 통째로 들어간다.
 import { spawnSync } from 'node:child_process';
 import { chmodSync, closeSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -83,9 +86,11 @@ const CREDENTIAL_CONTENT: readonly RegExp[] = [
 /** 내용을 볼 때 읽는 앞부분의 크기. */
 const CONTENT_SCAN_BYTES = 4 * 1024 * 1024;
 
-/** 파일 내용에 자격의 흔적이 있는지. 스킬 정의(SKILL.md)는 예시 키를 적을 수 있고 빼면 스킬이 깨지므로 내용으로 보지 않는다. */
+/**
+ * 파일 내용에 자격의 흔적이 있는지. 스킬 정의(SKILL.md)도 예외 없이 본다 — 예시 키 때문에 잘못 걸려 빠질 수 있지만,
+ * 빠진 경로는 설명 파일의 secrets_excluded에 남으므로 사용자가 withSecrets로 다시 만들 수 있다.
+ */
 export function hasCredentialContent(abs: string): boolean {
-  if (basename(abs) === 'SKILL.md') return false;
   const fd = openSync(abs, 'r');
   try {
     const buf = Buffer.alloc(Math.min(statSync(abs).size, CONTENT_SCAN_BYTES));
