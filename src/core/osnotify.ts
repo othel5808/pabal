@@ -51,7 +51,15 @@ export function noticeFor(db: Db, ev: Row, mode: OsNotifyMode): Notice | null {
   if (ev.type === 'turn.done' || ev.type === 'turn.failed') {
     const s = ev.data?.session_id ? db.get('SELECT title, kind, parent_id FROM sessions WHERE id = ?', ev.data.session_id) : null;
     if (!s || s.kind !== 'chat' || s.parent_id || ev.data?.stop === 'cancelled') return null;
+    // 지속 목표가 켜진 대화의 응답 완료는 따로 알리지 않는다 — 목표가 멈출 때(goal.stopped) 한 번 알린다.
+    if (ev.type === 'turn.done' && ev.data?.goal === true) return null;
     return { title: ev.type === 'turn.failed' ? 'Iris — 대화 실패' : 'Iris — 응답 완료', body: s.title };
+  }
+  // 지속 목표가 멈춤(끝남 · 물어야 함 · 상한 · 되풀이 등, src/core/goal.ts). 사용자가 직접 멈춘 것은 알리지 않는다.
+  if (ev.type === 'goal.stopped' && ev.data?.code !== 'cancelled') {
+    const s = ev.data?.session_id ? db.get('SELECT title, kind, parent_id FROM sessions WHERE id = ?', ev.data.session_id) : null;
+    if (!s || s.kind !== 'chat' || s.parent_id) return null;
+    return { title: ev.data?.code === 'done' ? 'Iris — 목표 끝남' : 'Iris — 목표 멈춤', body: `${s.title}: ${String(ev.data?.reason ?? '')}` };
   }
   // 확인이 필요해진 작업은 확인 요청 알림이 따로 나간다. 여기서는 끝난 것만 알린다.
   if (ev.type === 'task.status' && ev.data?.to?.status === 'done' && ev.data?.from?.status !== 'done') {

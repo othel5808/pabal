@@ -7,6 +7,7 @@ import { getSettings } from './settings.ts';
 import { CHAT_RUNNERS, resolveRef } from './config.ts';
 import { rmSync } from 'node:fs';
 import { deleteCheckpoints } from './checkpoints.ts';
+import { pauseGoalOnStop } from './goal.ts';
 import { MAX_FILES_PER_TURN, MAX_IMAGES_PER_TURN, findMediaRefs, kindOf, mediaKindOf, uploadsDir, type Attachment, type MediaRef } from './attachments.ts';
 
 export type SessionKind = 'chat' | 'task' | 'review' | 'sub';
@@ -232,6 +233,8 @@ export function cancelTurns(db: Db, sessionId: string, actor: string): number {
     const s = getSession(db, sessionId);
     emit(db, { type: 'turn.cancelled', actor, project_id: s.project_id, task_id: s.task_id, message: `세션 멈춤: ${s.title}`, data: { session_id: sessionId } });
   }
+  // 지속 목표(core/goal.ts)의 자동 이어 가기도 멈춘다 — 도는 요청이 없어도(판정 중 · 쉬는 중) 멈춤은 멈춤이다.
+  pauseGoalOnStop(db, sessionId, actor);
   // 계정을 기다리던 요청은 실행기가 잡고 있지 않아, 멈춘 뒤 상태를 돌려놓을 곳이 여기뿐이다.
   db.run("UPDATE sessions SET status = 'idle', status_reason = '' WHERE id = ? AND status = 'waiting_account' AND NOT EXISTS (SELECT 1 FROM turns WHERE session_id = ? AND status IN ('queued','running','waiting'))", sessionId, sessionId);
   return n;

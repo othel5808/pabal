@@ -298,6 +298,9 @@ export function draftInput(text: string, d: Draft, ctx: DraftContext, hasFiles =
     }
     case 'yolo':
       return draftYolo(d, cmd.value ?? !d.yolo, v.mode);
+    case 'goal':
+      // 지속 목표의 웹 처리는 다음 단계(지속 목표 3/3)가 붙인다. 그 전에는 메시지로 보내지 않고 안내만 한다.
+      return {kind: 'error', message: '지속 목표(/goal)는 아직 웹 입력칸에서 쓸 수 없습니다.'};
     case 'rollback':
     case 'undo':
     case 'retry':

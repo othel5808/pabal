@@ -22,6 +22,11 @@ export type ChatCommand =
   | { type: 'undo' }
   /** 마지막 사용자 메시지를 다시 보내기(앞 주고받기는 그대로 남는다). */
   | { type: 'retry' }
+  /**
+   * 이 대화의 지속 목표(src/core/goal.ts). show: 지금 목표와 진행 보기 · off: 끄기 · set: 세우기(있으면 바꾸기, max를 주면 상한도) ·
+   * max: 상한만 바꾸기. 상한은 GOAL_MAX_MIN ~ GOAL_MAX_LIMIT, 기본 GOAL_DEFAULT_MAX.
+   */
+  | { type: 'goal'; action: 'show' | 'off' | 'set' | 'max'; text: string | null; max: number | null }
   /** 부르는 쪽이 따로 다루는 낱말(CLI의 /file · /image · /compact · /exit). */
   | { type: 'local'; name: string; arg: string }
   | { type: 'unknown'; name: string; message: string }
@@ -40,12 +45,22 @@ export const COMMAND_HELP: [string, string][] = [
   ['/rollback <번호> [파일]', '그 스냅숏으로 작업 폴더 되돌리기(바뀔 파일을 보이고 확인 뒤. 파일을 주면 그 하나만). 되돌리기 직전 상태도 스냅숏으로 남는다'],
   ['/undo', '마지막 주고받기를 대화 기록에서 빼기(확인 뒤). 파일은 되돌리지 않는다 — 파일은 /rollback'],
   ['/retry', '마지막 사용자 메시지를 다시 보내기(앞 주고받기는 남는다)'],
+  ['/goal', '이 대화의 지속 목표와 진행(이어 간 횟수 / 상한, 마지막 판정, 쓴 토큰)'],
+  ['/goal <글>', '지속 목표 세우기(있으면 바꾸기). 답이 끝날 때마다 끝났는지 판정하고, 안 끝났으면 남은 일을 붙여 스스로 이어 보낸다'],
+  ['/goal --max <N> [글]', '자동으로 이어 갈 상한 바꾸기(1 ~ 100, 기본 20). 글을 주면 목표도 함께 세운다'],
+  ['/goal off', '지속 목표 끄기(자동 이어 가기를 하지 않는다)'],
   ['/continue project <번호 · 이름 | ->', '다른 프로젝트의 새 대화로 이어 가기(발췌를 들고 감)'],
   ['/continue profile <번호 · 이름>', '다른 프로필의 새 대화로 이어 가기'],
   ['/help', '명령 목록'],
 ];
 
-const KNOWN = new Set(['project', 'profile', 'mode', 'continue', 'help', 'model', 'yolo', 'rollback', 'undo', 'retry']);
+const KNOWN = new Set(['project', 'profile', 'mode', 'continue', 'help', 'model', 'yolo', 'rollback', 'undo', 'retry', 'goal']);
+
+/** 지속 목표의 자동 이어 가기 상한: 기본과 고를 수 있는 범위(정수). */
+export const GOAL_DEFAULT_MAX = 20;
+export const GOAL_MAX_MIN = 1;
+export const GOAL_MAX_LIMIT = 100;
+export const GOAL_MAX_MESSAGE = `상한은 ${GOAL_MAX_MIN} ~ ${GOAL_MAX_LIMIT}의 정수여야 합니다. 쓰는 법: /goal --max <N> [글]`;
 
 /** 앞뒤 따옴표 하나씩을 뗀다("내 프로젝트"). */
 const unquote = (s: string): string => s.trim().replace(/^(["'])(.*)\1$/, '$2').trim();
@@ -88,6 +103,16 @@ export function parseCommand(line: string, local: readonly string[] = []): ChatC
     case 'retry':
       if (rest) return { type: 'error', message: `쓰는 법: /${name} (뒤에 아무것도 붙이지 않습니다)` };
       return { type: name };
+    case 'goal': {
+      if (!rest) return { type: 'goal', action: 'show', text: null, max: null };
+      if (rest === 'off') return { type: 'goal', action: 'off', text: null, max: null };
+      const g = /^--max(?:\s+(\S+))?(?:\s+([\s\S]*))?$/.exec(rest);
+      if (!g) return { type: 'goal', action: 'set', text: rest, max: null };
+      const n = g[1] ?? '';
+      if (!/^\d+$/.test(n) || Number(n) < GOAL_MAX_MIN || Number(n) > GOAL_MAX_LIMIT) return { type: 'error', message: GOAL_MAX_MESSAGE };
+      const text = (g[2] ?? '').trim();
+      return text ? { type: 'goal', action: 'set', text, max: Number(n) } : { type: 'goal', action: 'max', text: null, max: Number(n) };
+    }
     case 'continue': {
       const c = /^(project|profile)\s+([\s\S]+)$/.exec(rest);
       if (!c) return { type: 'error', message: '쓰는 법: /continue project <번호 · 이름 | -> 또는 /continue profile <번호 · 이름>' };

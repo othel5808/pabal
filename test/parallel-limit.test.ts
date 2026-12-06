@@ -37,10 +37,12 @@ test('⑥ 기본값 0: 새 DB · 칸이 없던 옛 DB의 프로젝트 · 설정 
     assert.equal(getSettings(w.db).repo_parallel, 0);
     w.db.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('settings', ?)", JSON.stringify({ max_parallel: 2 }));
     assert.equal(getSettings(w.db).repo_parallel, 0);
-    // 옛 DB: 마지막 마이그레이션(프로젝트 동시 수 칸)을 되돌려 놓고 다시 연다.
+    // 옛 DB: 프로젝트 동시 수 칸의 마이그레이션과 그 뒤의 것(지속 목표 표 · turns.goal)을 되돌려 놓고 다시 연다.
     const v = w.db.get<{ v: number }>('SELECT max(v) AS v FROM schema_version')!.v;
+    w.db.raw.exec('DROP TABLE session_goals');
+    w.db.raw.exec('ALTER TABLE turns DROP COLUMN goal');
     w.db.raw.exec('ALTER TABLE projects DROP COLUMN parallel');
-    w.db.run('DELETE FROM schema_version WHERE v = ?', v);
+    w.db.run('DELETE FROM schema_version WHERE v >= ?', v - 1);
     w.db.close();
     const db = openDb(home);
     try {

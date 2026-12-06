@@ -12,9 +12,11 @@ import { claimTurn, finishTurn, getSession, setSessionStatus } from '../core/ses
 import { settleHandoff, sweepHandoffs } from '../core/handoff.ts';
 import { applyNextModeUp } from '../core/turn-boundary.ts';
 import { settleMail } from '../gateway/mailbox.ts';
+import { getSettings } from '../core/settings.ts';
+import { claimGoalJudging, goalTurnEnded, goalTurnFailed, judgeGoal, ownsGoalJudging, releaseGoalClaims, type GoalJudgeCall } from '../core/goal.ts';
 import { providerFor } from './providers/index.ts';
 import { checkBudget, recordModelCall } from '../core/usage.ts';
-import { ProviderError, type ModelRequest } from './types.ts';
+import { ProviderError, textOf, type ModelRequest } from './types.ts';
 import { runTurn, type ApprovalChoice, type LoopEvent, type ModelCall, type TurnResult } from './loop.ts';
 import { CliWait, isCliChat, runCliTurn } from './cli-turn.ts';
 import type { Tool } from './tools.ts';
@@ -68,7 +70,7 @@ export function routedCall(db: Db, profileId: string, ctx: { session_id: string;
       } catch (e) {
         if ((e as Error).name !== 'AbortError') recordModelCall(db, { ...rec, duration_ms: now() - t0, ok: false, error_class: e instanceof ProviderError ? e.cls : 'error' });
         if (!(e instanceof ProviderError)) throw e;
-        const who = `세션 ${ctx.session_id}${purpose === 'compact' ? ' 요약 호출' : purpose === 'reflect' ? ' 회고 호출' : purpose === 'search' ? ' 검색 호출' : ''}`;
+        const who = `세션 ${ctx.session_id}${purpose === 'compact' ? ' 요약 호출' : purpose === 'reflect' ? ' 회고 호출' : purpose === 'search' ? ' 검색 호출' : (purpose as string) === 'goal' ? ' 목표 판정 호출' : ''}`;
         if (e.cls === 'rate_limit') markLimited(db, account, req.model, e.message, e.releaseAt, who);
         else if (e.cls === 'auth') markAuthBlocked(db, account, e.message, who);
         else if ((e.cls === 'overloaded' || e.cls === 'network') && transient < backoff.length) {
@@ -79,6 +81,28 @@ export function routedCall(db: Db, profileId: string, ctx: { session_id: string;
         leave();
       }
     }
+  };
+}
+
+/**
+ * 지속 목표의 판정 호출(core/goal.ts): 도구 없는 짧은 호출 한 번. 계정 고르기 · 한도 · 사용량 기록은 routedCall 그대로(purpose 'goal', 이 대화의 id로).
+ * native 대화면 그 대화의 프로필 · 모델로 부른다. CLI 실행기 대화(claude · codex · agy)는 실행기를 도구 없이 한 번 부르는 길이 없으므로
+ * 설정의 도우미 프로필(assistant_profile, native)로 부른다. 없으면 판정하지 못했다고 던진다(목표는 멈춘다).
+ */
+export function goalJudgeFor(db: Db, s: Row, backoff = BACKOFF): GoalJudgeCall {
+  return async ({ system, user, signal }) => {
+    let profile = inflateProfile(db.get('SELECT * FROM profiles WHERE id = ?', s.profile_id)!);
+    let model = s.model ?? profile.model;
+    if (isCliChat(profile.runner)) {
+      const id = getSettings(db).assistant_profile;
+      const p = id ? db.get('SELECT * FROM profiles WHERE id = ?', id) : undefined;
+      if (!p || p.runner !== 'native' || !p.model) throw new Error(`${profile.runner} 실행기 대화의 목표 판정에는 설정의 도우미 프로필(native 실행기, 모델 있음)이 필요합니다 — 정해져 있지 않아 판정하지 못했습니다.`);
+      profile = inflateProfile(p);
+      model = p.model;
+    }
+    const call = routedCall(db, profile.id, { session_id: s.id, project_id: s.project_id, task_id: s.task_id }, backoff) as unknown as (req: ModelRequest, purpose: string) => ReturnType<ModelCall>;
+    const { res } = await call({ model, system, messages: [{ role: 'user', content: [{ type: 'text', text: user }] }], tools: [], maxTokens: 400, effort: 'low', signal }, 'goal');
+    return textOf(res.content);
   };
 }
 
@@ -117,12 +141,16 @@ export interface RunnerOptions {
   backoff?: number[];
   /** 내줄 도구(시험용). 없으면 기본 도구 전체. */
   tools?: Tool[];
+  /** 지속 목표의 판정 호출(시험용). 없으면 goalJudgeFor. */
+  goalJudge?: (sessionId: string) => GoalJudgeCall;
 }
 
 export class SessionRunner {
   db: Db;
   opts: RunnerOptions;
   active = new Map<string, AbortController>();
+  /** 지금 이 실행기가 돌리는 목표 판정(대화 id → 끊기). */
+  judging = new Map<string, AbortController>();
   private promises = new Set<Promise<void>>();
 
   constructor(db: Db, opts: RunnerOptions) {
@@ -137,10 +165,19 @@ export class SessionRunner {
       setSessionStatus(this.db, t.session_id, 'idle', '하네스 재시작으로 끊김 — 이어서 실행 대기');
       emit(this.db, { type: 'turn.recovered', actor: 'engine', message: '끊긴 요청을 다시 큐에 넣음', data: { session_id: t.session_id, turn_id: t.id } });
     }
+    // 판정 중에 끊긴 지속 목표는 집은 것을 놓는다 — 다음 tick이 다시 집어 판정한다(core/goal.ts).
+    releaseGoalClaims(this.db);
   }
 
   tick(): void {
     try { sweepHandoffs(this.db); } catch {}
+    // 끝났는데 판정 전인 지속 목표(재시작 뒤 · 다른 실행기가 놓은 것)를 집어 판정한다.
+    try {
+      for (const sid of claimGoalJudging(this.db, this.opts.owner)) {
+        const p: Promise<void> = this.judge(sid).finally(() => this.promises.delete(p));
+        this.promises.add(p);
+      }
+    } catch {}
     // 밖에서 멈춘 턴은 실행을 중단한다. DB가 정본이다.
     for (const [turnId, ac] of this.active) {
       const st = this.db.get<{ status: string }>('SELECT status FROM turns WHERE id = ?', turnId)?.status;
@@ -176,8 +213,32 @@ export class SessionRunner {
     }
   }
 
-  /** 턴 하나를 끝까지 돌린다. 이미 다른 곳에서 집었으면 아무것도 하지 않는다. */
+  /**
+   * 턴 하나를 끝까지 돌린다. 이미 다른 곳에서 집었으면 아무것도 하지 않는다.
+   * 지속 목표가 켜진 대화면 턴이 끝난 뒤 판정까지 한다(안 끝났으면 다음 요청이 큐에 들어간 채 돌아온다).
+   */
   async run(turn: Row): Promise<TurnResult | null> {
+    const r = await this.runTurnOnce(turn);
+    if (!this.judging.has(turn.session_id) && ownsGoalJudging(this.db, turn.session_id, this.opts.owner)) await this.judge(turn.session_id);
+    return r;
+  }
+
+  /** 집은 목표 판정 하나를 돌린다. 여기서 난 오류는 턴의 결과를 바꾸지 않게 삼키고 기록만 남긴다. */
+  private async judge(sessionId: string): Promise<void> {
+    if (this.judging.has(sessionId)) return;
+    const ac = new AbortController();
+    this.judging.set(sessionId, ac);
+    try {
+      const call = this.opts.goalJudge ? this.opts.goalJudge(sessionId) : goalJudgeFor(this.db, getSession(this.db, sessionId), this.opts.backoff);
+      await judgeGoal(this.db, sessionId, this.opts.owner, call, ac.signal);
+    } catch (e) {
+      emit(this.db, { type: 'goal.judge_failed', actor: 'engine', message: `목표 판정 처리 실패: ${(e as Error).message.slice(0, 200)}`, data: { session_id: sessionId } });
+    } finally {
+      this.judging.delete(sessionId);
+    }
+  }
+
+  private async runTurnOnce(turn: Row): Promise<TurnResult | null> {
     // 도는 중에 걸어 둔 승인 방식은 턴을 집기 직전에 옮긴다 — 기다리던 턴이 새 값으로 돈다(하위 대화의 턴이면 위쪽 대화에도).
     applyNextModeUp(this.db, turn.session_id);
     if (!claimTurn(this.db, turn.id, this.opts.owner)) return null;
@@ -206,10 +267,14 @@ export class SessionRunner {
         s.id, resumed ? null : turn.input, attachments,
       );
       const cancelled = r.stop === 'cancelled';
-      if (this.db.get<{ status: string }>('SELECT status FROM turns WHERE id = ?', turn.id)?.status === 'running') finishTurn(this.db, turn.id, cancelled ? 'cancelled' : 'done', { stop_reason: r.stop });
+      // 턴 끝과 지속 목표의 판정 대기 표시는 한 트랜잭션에서 — 그 사이에 끊겨도 재시작 뒤 판정이 빠지지 않는다.
+      const goal = this.db.tx(() => {
+        if (this.db.get<{ status: string }>('SELECT status FROM turns WHERE id = ?', turn.id)?.status === 'running') finishTurn(this.db, turn.id, cancelled ? 'cancelled' : 'done', { stop_reason: r.stop });
+        return goalTurnEnded(this.db, turn, r.stop, this.opts.owner);
+      });
       // 다른 대화가 넘긴 일이었으면 마지막 답을 보고로 돌려준다. 우편함 편지였으면 답장으로 보낸다.
       this.settle(turn.id, cancelled ? 'cancelled' : 'done', r.text ?? '', null);
-      emit(this.db, { type: 'turn.done', actor: 'engine', project_id: s.project_id, task_id: s.task_id, message: cancelled ? '요청 멈춤' : `응답 완료${r.stop !== 'end_turn' ? ` (${r.stop})` : ''}`, data: { session_id: s.id, turn_id: turn.id, stop: r.stop } });
+      emit(this.db, { type: 'turn.done', actor: 'engine', project_id: s.project_id, task_id: s.task_id, message: cancelled ? '요청 멈춤' : `응답 완료${r.stop !== 'end_turn' ? ` (${r.stop})` : ''}`, data: { session_id: s.id, turn_id: turn.id, stop: r.stop, ...(goal ? { goal: true } : {}) } });
       return r;
     } catch (e) {
       if (e instanceof WaitAccount || e instanceof CliWait) {
@@ -222,6 +287,7 @@ export class SessionRunner {
       }
       const msg = e instanceof Error ? e.message : String(e);
       finishTurn(this.db, turn.id, 'failed', { error: msg });
+      try { goalTurnFailed(this.db, turn, msg); } catch {}
       this.settle(turn.id, 'failed', '', msg);
       setSessionStatus(this.db, s.id, 'error', msg.slice(0, 500));
       emit(this.db, { type: 'turn.failed', actor: 'engine', project_id: s.project_id, task_id: s.task_id, message: `요청 실패: ${msg.slice(0, 200)}`, data: { session_id: s.id, turn_id: turn.id } });
@@ -248,12 +314,14 @@ export class SessionRunner {
 
   async stop(): Promise<void> {
     for (const ac of this.active.values()) ac.abort();
+    // 판정 중이던 목표는 집은 것을 놓고 끝낸다 — 다음에 뜬 실행기가 이어서 판정한다.
+    for (const ac of this.judging.values()) ac.abort();
     await Promise.allSettled([...this.promises]);
     // 종료로 끊긴 턴은 취소가 아니라 다시 큐로 돌린다.
     this.db.run("UPDATE turns SET status = 'queued', owner = NULL, ended_at = NULL, stop_reason = NULL WHERE owner = ? AND status = 'cancelled' AND stop_reason = 'cancelled'", this.opts.owner);
   }
 
   idle(): boolean {
-    return this.active.size === 0 && this.db.get<{ n: number }>("SELECT count(*) AS n FROM turns WHERE status = 'queued'")!.n === 0;
+    return this.active.size === 0 && this.judging.size === 0 && this.db.get<{ n: number }>("SELECT count(*) AS n FROM turns WHERE status = 'queued'")!.n === 0;
   }
 }
