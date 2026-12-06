@@ -14,6 +14,8 @@ import { getSkillRecord } from '../src/core/skill-records.ts';
 import { CURATOR_ACTOR, DAY_MS, lastCurateRun } from '../src/core/skill-curator.ts';
 import { createTask } from '../src/core/tasks.ts';
 import { curateTickDecision } from '../src/engine/engine.ts';
+import { createSession, enqueueTurn } from '../src/core/sessions.ts';
+import { addProfile } from '../src/core/config.ts';
 
 const BIN = join(import.meta.dirname, '..', 'bin', 'iris.mjs');
 function cli(home: string, args: string[], env: Record<string, string> = {}) {
@@ -279,6 +281,34 @@ test('엔진의 주기 실행: 처음 켠 때는 주기 하나를 기다리고, 
     updateSettings(w.db, { skill_curate: false }, 'user:test');
     e.curateTick(t0 + 30 * DAY_MS);
     assert.equal(lastCurateRun(w.db)!.at, r.at, '끄면 돌지 않는다');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('엔진의 주기 실행: 기다리는(queued) 대화 턴만 있으면 돌고, 실제로 도는(running) 턴이 있으면 미룬다', () => {
+  const w = world();
+  try {
+    const t0 = Date.now();
+    agentSkill(w, 'old-one', 40);
+    const e = w.engine;
+    e.curateTick(t0);
+    const prof = addProfile(w.db, { name: 'chat', runner: 'claude', permission_mode: 'auto' }, 'test');
+    const s = createSession(w.db, { profile: prof.id, project: w.project.id }, 'user:test');
+    const turn = enqueueTurn(w.db, s.id, '계정을 기다리는 요청', 'user:test');
+    w.db.run("UPDATE turns SET status = 'running' WHERE id = ?", turn.id);
+    e.curateTick(t0 + 7 * DAY_MS);
+    assert.equal(lastCurateRun(w.db), null, '도는 대화 턴이 있으면 미룬다');
+    // 실행기가 잡고 있는 턴도 센다.
+    w.db.run("UPDATE turns SET status = 'queued' WHERE id = ?", turn.id);
+    e.sessions.active.set('fake', new AbortController());
+    e.curateTick(t0 + 7 * DAY_MS);
+    assert.equal(lastCurateRun(w.db), null, '실행기가 잡고 있는 턴이 있으면 미룬다');
+    e.sessions.active.delete('fake');
+    // 계정 · 실행 조건을 기다리며 queued로 선 턴만 남으면 돈다.
+    e.curateTick(t0 + 7 * DAY_MS);
+    assert.ok(lastCurateRun(w.db), '기다리는 턴만 있으면 돈다');
+    assert.equal(getSkillRecord(w.db, 'old-one')!.stage, 'archived');
   } finally {
     w.cleanup();
   }

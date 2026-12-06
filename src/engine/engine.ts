@@ -1645,10 +1645,13 @@ export class Engine {
     }
   }
 
-  /** 돌고 있는 실행이 있는가(큐 작업 · 감독 · 대화 턴). 주기 정리는 이때 미룬다. */
+  /**
+   * 돌고 있는 실행이 있는가(큐 작업 · 감독 · 대화 턴). 주기 정리는 이때 미룬다.
+   * 계정 · 실행 조건을 기다리며 queued로 선 턴은 도는 실행이 아니다 — 그것만 있으면 정리한다(sessions.idle()은 queued도 세므로 쓰지 않는다).
+   */
   private curateBusy(): boolean {
-    if (this.active.size || this.supervising.size || !this.sessions.idle()) return true;
-    return Boolean(this.db.get("SELECT 1 FROM tasks WHERE status = 'running' UNION ALL SELECT 1 FROM runs WHERE status = 'running' LIMIT 1"));
+    if (this.active.size || this.supervising.size || this.sessions.running()) return true;
+    return Boolean(this.db.get("SELECT 1 FROM tasks WHERE status = 'running' UNION ALL SELECT 1 FROM runs WHERE status = 'running' UNION ALL SELECT 1 FROM turns WHERE status = 'running' LIMIT 1"));
   }
 
   /**

@@ -354,6 +354,11 @@ export class SessionRunner {
     this.db.run("UPDATE turns SET status = 'queued', owner = NULL, ended_at = NULL, stop_reason = NULL WHERE owner = ? AND status = 'cancelled' AND stop_reason = 'cancelled'", this.opts.owner);
   }
 
+  /** 이 실행기가 지금 실제로 돌리는 것(대화 턴 · 목표 판정)이 있는가. 계정 · 실행 조건을 기다리는 queued 턴은 세지 않는다. */
+  running(): boolean {
+    return this.active.size > 0 || this.judging.size > 0;
+  }
+
   idle(): boolean {
     return this.active.size === 0 && this.judging.size === 0 && this.db.get<{ n: number }>("SELECT count(*) AS n FROM turns WHERE status = 'queued'")!.n === 0;
   }
