@@ -27,6 +27,7 @@ import {CopyMenu, CopyableProse} from '../copy';
 import {actorText, decisionView, eventActorText} from '../actors';
 import {AuthorBadge, HandledBlock, InboxActions, MyTurnBlock, Prose, Resolved, useTurn} from '../components/MyTurn';
 import {commentBlockView, hasPendingDecision, isAgentCreated, newTaskSubtitle, plannedSummaryLine, queueSummaryText, showsRunCounts, splitQueueTasks} from '../plannedTasks.ts';
+import {attemptKindsText} from '../../../src/core/attempt-kinds.ts';
 
 const stripFake = (s: string) => (s ?? '').replace(/<fake>[\s\S]*?<\/fake>/g, '(fake 실행기 대본)').trim();
 
@@ -422,7 +423,7 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
       <MetadataList columns={2}>
         <MetadataListItem label="프로젝트">{task.project.name}</MetadataListItem>
         <MetadataListItem label="작업자">{`${task.profile?.name ?? '-'} (${task.profile?.runner ?? '-'})`}</MetadataListItem>
-        {showsRunCounts(task) && <MetadataListItem label="시도 · 리뷰 회차">{`${task.attempt} · ${task.review_round}`}</MetadataListItem>}
+        {showsRunCounts(task) && <MetadataListItem label="시도 · 리뷰 회차">{`${task.attempt}${attemptKindsText(task.flags) ? ` (${attemptKindsText(task.flags)})` : ''} · ${task.review_round}`}</MetadataListItem>}
         <MetadataListItem label="만든 이">{actorText(task.created_by)}</MetadataListItem>
         {task.branch && (
           <MetadataListItem label="브랜치">

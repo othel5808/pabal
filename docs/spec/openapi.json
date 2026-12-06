@@ -1549,6 +1549,9 @@
                     "mail_recent_count": 500,
                     "stale_inbox_min": 30,
                     "verify_parallel": 1,
+                    "verify_retry_max": 1,
+                    "review_parse_retries": 1,
+                    "verify_timeout_ask_at": 2,
                     "morning_brief": false,
                     "morning_brief_time": "08:00",
                     "morning_brief_until": "12:00",
@@ -1661,6 +1664,9 @@
                   "mail_recent_count": 500,
                   "stale_inbox_min": 30,
                   "verify_parallel": 1,
+                  "verify_retry_max": 1,
+                  "review_parse_retries": 1,
+                  "verify_timeout_ask_at": 2,
                   "morning_brief": false,
                   "morning_brief_time": "08:00",
                   "morning_brief_until": "12:00",
@@ -19066,6 +19072,21 @@
             "type": "integer",
             "description": "동시 검증 수(1~16)",
             "default": 1
+          },
+          "verify_retry_max": {
+            "type": "integer",
+            "description": "흔들림 의심 검증을 같은 커밋에서 그 명령만 다시 돌리는 횟수(0~5, 0은 다시 돌리지 않음)",
+            "default": 1
+          },
+          "review_parse_retries": {
+            "type": "integer",
+            "description": "리뷰 판정을 못 얻었을 때 묻기 전에 리뷰를 다시 돌리는 횟수(0~5)",
+            "default": 1
+          },
+          "verify_timeout_ask_at": {
+            "type": "integer",
+            "description": "시간 초과뿐인 검증 실패가 같은 커밋에서 이 횟수째면 확인 요청(verify_timeout, 1~10)",
+            "default": 2
           },
           "morning_brief": {
             "type": "boolean",

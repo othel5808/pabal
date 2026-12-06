@@ -4681,6 +4681,13 @@
           "description": "OS 알림: off · inbox(확인이 필요할 때만) · all(확인 필요 + 끝났을 때)."
         },
         {
+          "name": "review-parse-retries",
+          "type": "number",
+          "value": "N",
+          "default": 1,
+          "description": "리뷰 판정을 못 얻었을 때 묻기 전에 리뷰를 다시 돌리는 횟수(0 ~ 5). 1이면 두 번째 실패에서 묻는다."
+        },
+        {
           "name": "search",
           "type": "string",
           "value": "auto|off",
@@ -4712,6 +4719,20 @@
           "value": "N",
           "default": 1,
           "description": "같은 저장소(프로젝트 경로)에서 동시에 돌릴 검증 단계 수(1이면 차례로). 작업 · 검토 단계는 같이 돈다."
+        },
+        {
+          "name": "verify-retry-max",
+          "type": "number",
+          "value": "N",
+          "default": 1,
+          "description": "흔들림 의심 검증을 같은 커밋에서 그 명령만 다시 돌리는 횟수(0 ~ 5). 0이면 다시 돌리지 않는다."
+        },
+        {
+          "name": "verify-timeout-ask-at",
+          "type": "number",
+          "value": "N",
+          "default": 2,
+          "description": "시간 초과뿐인 검증 실패가 같은 커밋에서 N번째(1 ~ 10)면 검증만 다시 하지 않고 확인 요청(verify_timeout)을 만든다."
         }
       ],
       "json": true,

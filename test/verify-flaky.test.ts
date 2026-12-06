@@ -12,6 +12,7 @@ import { listEvents } from '../src/core/events.ts';
 import { recordFlaky, flakyStats, parseTestFailures, failureHeadline, isTimeoutOnlyFailure } from '../src/core/flaky.ts';
 import { userDecisions, decisionsSection, DECISIONS_LIMIT } from '../src/core/decisions.ts';
 import { buildReviewPrompt } from '../src/engine/prompt.ts';
+import { verifyRetriesUsed, bumpVerifyRetry, VERIFY_RETRY_KEEP } from '../src/engine/engine.ts';
 
 /**
  * 검증 명령 대역. 시작 · 끝을 로그 파일에 적고, 같은 저장소 잠금(mkdir)이 이미 있으면 "겹침"을 적는다.
@@ -319,6 +320,7 @@ test('verify_timeout에서 "작업자에게 돌려보내기"를 고르면 작업
     const mid = getTask(w.db, task.id);
     assert.equal(mid.stage, 'work');
     assert.equal(mid.attempt, 1);
+    assert.deepEqual(mid.flags.attempt_kinds, { verify_failed: 1 }, '종류별로는 검증 실패');
     assert.match(mid.feedback, /^시스템이 돌린 검증 명령이 실패했습니다\.[\s\S]*test timed out/, '시도 실패 때와 같은 피드백');
     await w.engine.drain();
     const t = getTask(w.db, task.id);
@@ -519,4 +521,121 @@ test('결정이 없으면 절이 없고, 길이 상한을 넘으면 오래된 �
   } finally {
     w.cleanup();
   }
+});
+
+// 전역 설정 verify_retry_max(흔들림 의심 검증을 같은 커밋에서 그 명령만 다시 돌리는 횟수) · verify_timeout_ask_at(시간 초과뿐인 실패가 몇 번째에 묻는지).
+const retries = (w: any, id: string) => listEvents(w.db, { task_id: id, limit: 500 }).filter((e: any) => e.type === 'verify.retry');
+
+test('verify_retry_max 0이면 흔들림 의심(시간 초과)이어도 그 명령을 다시 돌리지 않는다', async () => {
+  const p = planProbe('TP', 'P');
+  const w = world({ verify: [p.cmd] });
+  try {
+    updateSettings(w.db, { verify_retry_max: 0 }, 'test');
+    const { task } = createTask(w.db, { project: 'demo', title: 't', body: fake({ work: [{ write: { 'a.txt': '1' } }] }) }, 'test');
+    await w.engine.drain();
+    assert.equal(getTask(w.db, task.id).status, 'done');
+    assert.equal(retries(w, task.id).length, 0, '다시 돌리지 않았다');
+    assert.deepEqual(p.calls(), ['task T', 'base P', 'task P'], '바로 기준을 보고 시간 초과뿐인 실패로 검증만 다시 했다');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('verify_retry_max 2면 같은 커밋에서 두 번까지 다시 돌리고, 세 번째는 돌리지 않는다', async () => {
+  const p = planProbe('TTP', 'P');
+  const w = world({ verify: [p.cmd] });
+  try {
+    updateSettings(w.db, { verify_retry_max: 2 }, 'test');
+    const { task } = createTask(w.db, { project: 'demo', title: 't', body: fake({ work: [{ write: { 'a.txt': '1' } }] }) }, 'test');
+    await w.engine.drain();
+    const t = getTask(w.db, task.id);
+    assert.equal(t.status, 'done');
+    assert.equal(t.attempt, 0);
+    assert.deepEqual(p.calls(), ['task T', 'task T', 'task P'], '두 번 다시 돌려 통과');
+    assert.equal(retries(w, task.id).length, 2);
+    assert.equal(t.flags.verify_retries[t.head_sha], 2, '커밋별 표에 2');
+  } finally {
+    w.cleanup();
+  }
+  // 같은 커밋에서 두 번을 다 쓰면 다음 검증(시간 초과뿐 → 검증만 다시)에서는 더 다시 돌리지 않는다.
+  const q = planProbe('TTTTTT', 'P');
+  const w2 = world({ verify: [q.cmd] });
+  try {
+    updateSettings(w2.db, { verify_retry_max: 2 }, 'test');
+    const { task } = createTask(w2.db, { project: 'demo', title: 't', body: fake({ work: [{ write: { 'a.txt': '1' } }] }) }, 'test');
+    await w2.engine.drain();
+    assert.equal(retries(w2, task.id).length, 2, '커밋당 두 번까지만');
+    assert.deepEqual(q.calls().slice(0, 5), ['task T', 'task T', 'task T', 'base P', 'task T']);
+  } finally {
+    w2.cleanup();
+  }
+});
+
+test('옛 flags(verify_retry_sha만 있음)는 그 커밋에서 다시 돌리기를 한 번 쓴 것으로 읽는다', async () => {
+  // 1회 통과(반영 승인 대기) → flags를 옛 모양으로 → 작업자가 아무것도 바꾸지 않고 다시 → 같은 커밋에서 시간 초과.
+  const p = planProbe('PTP', 'P');
+  const w = world({ verify: [p.cmd], merge_policy: 'approval' });
+  try {
+    const { task } = createTask(w.db, { project: 'demo', title: 't', body: fake({ work: [{ write: { 'a.txt': '1' } }, {}] }) }, 'test');
+    await w.engine.drain();
+    const [item] = listInbox(w.db);
+    assert.equal(item.kind, 'merge_approval');
+    const t0 = getTask(w.db, task.id);
+    const old = { ...t0.flags, verify_retry_sha: t0.head_sha };
+    delete old.verify_retry_count;
+    w.db.run('UPDATE tasks SET flags = ? WHERE id = ?', JSON.stringify(old), task.id);
+    resolveInbox(w.db, item.id, 'rework', undefined, 'user:test');
+    await w.engine.drain();
+    assert.equal(retries(w, task.id).length, 0, '기본 1번을 이미 쓴 것으로 읽어 다시 돌리지 않았다');
+    assert.deepEqual(p.calls(), ['task P', 'task T', 'base P', 'task P']);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('verify_timeout_ask_at 3이면 시간 초과뿐인 실패가 같은 커밋에서 세 번째일 때 묻는다', async () => {
+  const p = planProbe('TTTTTT', 'P');
+  const w = world({ verify: [p.cmd] });
+  try {
+    updateSettings(w.db, { verify_timeout_ask_at: 3 }, 'test');
+    const { task } = createTask(w.db, { project: 'demo', title: 't', body: fake({ work: [{ write: { 'a.txt': '1' } }] }) }, 'test');
+    await w.engine.drain();
+    const t = getTask(w.db, task.id);
+    assert.equal(t.status, 'needs_user');
+    assert.equal(t.flags.verify_timeout_count, 3);
+    const req = timeoutRequeues(w, task.id);
+    assert.equal(req.length, 2, '세 번째 전까지 두 번 검증만 다시');
+    assert.match(req[1].message, /2번째/);
+    const [item] = listInbox(w.db);
+    assert.equal(item.kind, 'verify_timeout');
+    assert.match(item.body, /같은 커밋에서 3번/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('다시 돌리기 횟수는 커밋별로 남는다: A에서 쓰고 B를 거쳐 A로 돌아와도 A의 횟수가 그대로다 · 옛 모양도 같은 뜻 · 표는 최근 것만', () => {
+  // 엔진 시험으로 브랜치를 A로 되돌리기 어렵다 — 엔진이 읽고 쓰는 함수(verifyRetriesUsed · bumpVerifyRetry)에 건다.
+  let f: any = {};
+  f = { ...f, ...bumpVerifyRetry(f, 'A') };
+  assert.equal(verifyRetriesUsed(f, 'A'), 1);
+  f = { ...f, ...bumpVerifyRetry(f, 'B') };
+  assert.equal(verifyRetriesUsed(f, 'B'), 1);
+  assert.equal(verifyRetriesUsed(f, 'A'), 1, 'B를 거쳐도 A의 횟수가 남는다');
+  f = { ...f, ...bumpVerifyRetry(f, 'A') };
+  assert.equal(verifyRetriesUsed(f, 'A'), 2);
+  assert.equal(verifyRetriesUsed(f, 'C'), 0);
+  // 옛 모양: sha만 → 한 번, sha + count → 그 수. 올리면 표로 옮기고 옛 칸은 지운다.
+  assert.equal(verifyRetriesUsed({ verify_retry_sha: 'A' }, 'A'), 1);
+  assert.equal(verifyRetriesUsed({ verify_retry_sha: 'A', verify_retry_count: 2 }, 'A'), 2);
+  assert.equal(verifyRetriesUsed({ verify_retry_sha: 'A' }, 'B'), 0);
+  const moved: any = { verify_retry_sha: 'A', ...bumpVerifyRetry({ verify_retry_sha: 'A' }, 'B') };
+  assert.equal(moved.verify_retry_sha, null);
+  assert.deepEqual(moved.verify_retries, { A: 1, B: 1 });
+  // 표는 최근 VERIFY_RETRY_KEEP개만 — 가장 오래 쓰지 않은 커밋부터 빠진다.
+  let g: any = {};
+  for (let i = 0; i <= VERIFY_RETRY_KEEP; i++) g = { ...g, ...bumpVerifyRetry(g, `c${i}`) };
+  assert.equal(Object.keys(g.verify_retries).length, VERIFY_RETRY_KEEP);
+  assert.equal(verifyRetriesUsed(g, 'c0'), 0);
+  assert.equal(verifyRetriesUsed(g, `c${VERIFY_RETRY_KEEP}`), 1);
 });

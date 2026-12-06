@@ -19,7 +19,8 @@ import { needsSupervision, saveAdvice, applySupervisorAdvice, parseAdvice, check
 import { notifiesNow, ownerCountLine, type InboxOwner } from '../core/inbox-owner.ts';
 import { fireDueSchedules } from '../core/schedules.ts';
 import { longRunNote, recordRateLimits } from '../core/usage.ts';
-import { getSettings, readEngineLock, writeEngineLock, appVersion, LOCK_STALE_MS } from '../core/settings.ts';
+import { getSettings, readEngineLock, writeEngineLock, appVersion, LOCK_STALE_MS, DEFAULT_VERIFY_TIMEOUT_ASK_AT } from '../core/settings.ts';
+import { bumpAttemptKind, attemptKindsText, type AttemptKind } from '../core/attempt-kinds.ts';
 import { newId } from '../core/util.ts';
 import { sh, pidAlive, type ExecResult as ShResult } from './exec.ts';
 import * as g from './git.ts';
@@ -58,10 +59,43 @@ const OPT_CANCEL: InboxOption = { id: 'cancel', label: '작업 취소', effect: 
 export const DECISION_MARK = '[정해야 함]';
 const OPT_REWORK: InboxOption = { id: 'rework', label: '다시 작업', effect: '작업자에게 다시 맡깁니다.' };
 /**
- * 같은 커밋에서 시간 초과로만 떨어진 검증이 이 횟수째가 되면 검증만 다시 하지 않고 확인 요청(verify_timeout)을 만든다.
- * 그 전에는 작업자에게 돌려보내지 않고 검증 단계 대기열로 되돌린다. 값 2는 지시서를 쓴 에이전트가 정한 값이다(사용자 결정 아님).
+ * 같은 커밋에서 시간 초과로만 떨어진 검증이 이 횟수째가 되면 검증만 다시 하지 않고 확인 요청(verify_timeout)을 만든다 — 그 기본값.
+ * 실제 값은 전역 설정 verify_timeout_ask_at이고 검증 단계가 돌 때 읽는다. 값 2는 지시서를 쓴 에이전트가 정한 값이다(사용자 결정 아님).
  */
-export const VERIFY_TIMEOUT_ASK_AT = 2;
+export const VERIFY_TIMEOUT_ASK_AT = DEFAULT_VERIFY_TIMEOUT_ASK_AT;
+
+/** 커밋별 다시 돌리기 횟수 표(flags.verify_retries)에 남기는 커밋 수 — 가장 최근에 쓴 것부터. 값은 지시서를 쓴 에이전트가 정한 값이다(사용자 결정 아님). */
+export const VERIFY_RETRY_KEEP = 20;
+
+/** 커밋 → 다시 돌린 횟수 표. 옛 모양(verify_retry_sha [+ verify_retry_count])도 같은 뜻으로 읽어 합친다 — count가 없으면 그 커밋에서 한 번. */
+function verifyRetryTable(flags: Row): Record<string, number> {
+  const table: Record<string, number> = {};
+  if (flags.verify_retry_sha) {
+    const c = flags.verify_retry_count;
+    table[String(flags.verify_retry_sha)] = c === undefined || c === null ? 1 : Number(c) || 0;
+  }
+  for (const [k, v] of Object.entries<unknown>(flags.verify_retries ?? {})) {
+    delete table[k];
+    table[k] = Number(v) || 0;
+  }
+  return table;
+}
+
+/** 이 커밋(key)에서 흔들린 검증을 다시 돌린 횟수. 다른 커밋을 거쳐 이 커밋으로 돌아와도 쓴 횟수가 남아 있다. */
+export function verifyRetriesUsed(flags: Row, key: string): number {
+  return verifyRetryTable(flags)[key] ?? 0;
+}
+
+/** 이 커밋의 횟수를 하나 올린 flags 조각. 옛 칸은 표로 옮기고 지운다. 표는 최근 VERIFY_RETRY_KEEP개 커밋만 남긴다. */
+export function bumpVerifyRetry(flags: Row, key: string): Row {
+  const table = verifyRetryTable(flags);
+  const used = (table[key] ?? 0) + 1;
+  delete table[key];
+  table[key] = used;
+  const keys = Object.keys(table);
+  for (const k of keys.slice(0, Math.max(0, keys.length - VERIFY_RETRY_KEEP))) delete table[k];
+  return { verify_retries: table, verify_retry_sha: null, verify_retry_count: null };
+}
 // 선택지 설명 끝의 메모 안내("메모는 작업자에게 결정으로 전달됩니다" / "메모는 기록에만 남습니다")는 askUser가 처리 코드와 같은 판단으로 붙인다.
 
 
@@ -441,10 +475,17 @@ export class Engine {
   }
 
   /** 시도 실패: 상한 안이면 피드백을 붙여 다시 작업, 넘으면 사용자 결정으로 넘긴다. 자동 완료는 없다. */
-  private failAttempt(t: Row, project: Row, reason: string, feedback: string): void {
+  private failAttempt(t: Row, project: Row, kind: AttemptKind, reason: string, feedback: string): void {
     const attempt = t.attempt + 1;
+    // 시도 상한과 판정은 attempt 하나로 한다. 종류별 셈(attempt_kinds)은 보이기만 한다.
+    // 셈은 DB의 지금 flags에서 올린다(엔진이 들고 있는 t.flags가 그사이 다른 쓰기보다 낡았어도 덮어쓰지 않게).
+    const kinds = { attempt_kinds: bumpAttemptKind(getTask(this.db, t.id).flags, kind) };
     if (attempt >= project.max_attempts) {
-      setTaskFields(this.db, t.id, { attempt, feedback });
+      this.db.tx(() => {
+        t.flags = { ...getTask(this.db, t.id).flags, ...kinds };
+        setTaskFields(this.db, t.id, { attempt, feedback, flags: JSON.stringify(t.flags) });
+      });
+      const byKind = attemptKindsText(t.flags);
       const options = [{ id: 'retry', label: '다시 시도', effect: `시도 횟수를 0으로 되돌리고 다시 맡깁니다(최대 ${project.max_attempts}번).` }, OPT_CANCEL];
       this.ask(t, project, {
         kind: 'attempts_exhausted', title: `${attempt}번 시도했지만 통과하지 못함`, reason: `시도 상한(${project.max_attempts}) 도달: ${reason}`,
@@ -452,12 +493,12 @@ export class Engine {
           ask: '다시 맡길지 작업을 취소할지 정해 주세요',
           before: `작업자에게 ${attempt}번 맡겼지만 통과하지 못했습니다(시도 상한 ${project.max_attempts}번).`,
           problem: `마지막 실패는 "${reason}"입니다(원문은 아래). 자동으로 끝내지 않고 결정을 기다립니다.`,
-          detail: `마지막 실패:\n\n${feedback}`,
+          detail: `${byKind ? `시도 ${attempt}번의 실패 종류별: ${byKind}\n\n` : ''}마지막 실패:\n\n${feedback}`,
         }, options),
         options,
       });
     } else {
-      this.to(t, 'queued', 'work', `${reason} → 다시 작업 (${attempt + 1}/${project.max_attempts}번째 시도)`, { attempt, feedback });
+      this.to(t, 'queued', 'work', `${reason} → 다시 작업 (${attempt + 1}/${project.max_attempts}번째 시도)`, { attempt, feedback }, kinds);
     }
   }
 
@@ -793,8 +834,8 @@ export class Engine {
     if (comments.length) this.db.run(`UPDATE comments SET consumed_at = ? WHERE id IN (${comments.map(() => '?').join(',')})`, now(), ...comments.map((c) => c.id));
     if (!res.ok) {
       if (project.kind === 'git') g.commitAll(cwd, `iris: ${t.title} (${t.id}, 실패한 시도의 중간 상태)`);
-      if (res.failureClass === 'step_limit') this.failAttempt(t, project, `걸음 상한(${project.max_steps}) 초과`, stepLimitFeedback(project.max_steps));
-      else this.failAttempt(t, project, `작업자 실행 실패(${res.failureClass})`, `작업자 실행이 실패했습니다: ${res.failureDetail ?? ''}`);
+      if (res.failureClass === 'step_limit') this.failAttempt(t, project, 'step_limit', `걸음 상한(${project.max_steps}) 초과`, stepLimitFeedback(project.max_steps));
+      else this.failAttempt(t, project, 'worker_failed', `작업자 실행 실패(${res.failureClass})`, `작업자 실행이 실패했습니다: ${res.failureDetail ?? ''}`);
       return;
     }
     const set: Row = { result: res.finalText.slice(0, 20_000), feedback: null };
@@ -833,7 +874,7 @@ export class Engine {
           const conflicts = g.git(cwd, ['diff', '--name-only', '--diff-filter=U']).out;
           g.git(cwd, ['rebase', '--abort']);
           addEvidence(this.db, { task_id: t.id, project_id: project.id, kind: 'rebase', command: `git rebase ${project.base_branch}`, cwd, revision: head, exit_code: r.code, passed: false, note: `충돌: ${conflicts || r.err.slice(0, 300)}` });
-          this.failAttempt(t, project, '기준 브랜치와 충돌', `최신 ${project.base_branch} 위로 올리다가 충돌이 났습니다. \`git rebase ${project.base_branch}\`를 직접 실행해 충돌을 풀어라.\n충돌 파일:\n${conflicts || r.err}`);
+          this.failAttempt(t, project, 'base_conflict', '기준 브랜치와 충돌', `최신 ${project.base_branch} 위로 올리다가 충돌이 났습니다. \`git rebase ${project.base_branch}\`를 직접 실행해 충돌을 풀어라.\n충돌 파일:\n${conflicts || r.err}`);
           return;
         }
         head = g.revParse(cwd, 'HEAD')!;
@@ -855,7 +896,7 @@ export class Engine {
       }
       const files = g.changedFiles(cwd, baseTip, head);
       if (!files.length) {
-        if (t.kind === 'change') this.failAttempt(t, project, '변경 사항 없음', '작업을 마쳤다고 했지만 기준 브랜치와 달라진 파일이 없습니다. 요청한 변경을 실제로 만들어라.');
+        if (t.kind === 'change') this.failAttempt(t, project, 'no_change', '변경 사항 없음', '작업을 마쳤다고 했지만 기준 브랜치와 달라진 파일이 없습니다. 요청한 변경을 실제로 만들어라.');
         else this.to(t, 'queued', 'merge', '변경 없음(보고 작업) → 마무리');
         return;
       }
@@ -908,8 +949,9 @@ export class Engine {
     const env = workerEnv(this.home, isGit ? project.path : null);
     const dir = join(this.home, 'evidence', t.id);
     let n = this.db.get<{ n: number }>('SELECT count(*) AS n FROM evidence WHERE task_id = ?', t.id)!.n;
-    // 흔들린 검증을 다시 돌리는 것은 작업당 · 커밋당 한 번이다(통과할 때까지 되풀이하지 않는다).
+    // 흔들린 검증을 다시 돌리는 것은 작업당 · 커밋당 설정 verify_retry_max번까지다(통과할 때까지 되풀이하지 않는다). 두 설정은 이 단계가 돌 때 읽는다.
     const retryKey = head ?? '-';
+    const { verify_retry_max: retryMax, verify_timeout_ask_at: askAt } = getSettings(this.db);
     for (const cmd of briefsOnly ? [] : verify) {
       const run = async (note?: (r: ShResult, passed: boolean) => string | null) => {
         const outPath = join(dir, `${++n}.log`);
@@ -928,29 +970,40 @@ export class Engine {
       if (!cur) return;
       if (cur.passed) continue;
       let base: Row | null | undefined;
-      if (t.flags.verify_retry_sha !== retryKey) {
+      if (verifyRetriesUsed(t.flags, retryKey) < retryMax) {
         // 부하로 흔들린 실패인지 본다: 같은 커밋이 이 명령을 통과한 적이 있거나, 제한 시간 초과이거나,
-        // 기준 브랜치에서도 실패하는데 그 기준 커밋이 이 명령을 통과한 기록이 있으면 사람에게 묻기 전에 그 명령만 한 번 다시 돌린다.
+        // 기준 브랜치에서도 실패하는데 그 기준 커밋이 이 명령을 통과한 기록이 있으면 사람에게 묻기 전에 그 명령만 다시 돌린다(설정 verify_retry_max번까지).
         let why = this.flakyReason(t, project, cmd, head, cur.r.timedOut, cur.failures);
         if (!why && isGit) {
           base = await this.baseline(project, baseTip!, cmd, signal);
           if (signal.aborted) return;
           if (base && !base.passed && this.passedOn(project, baseTip!, cmd)) why = `기준에서도 실패했지만 기준 커밋 ${baseTip!.slice(0, 8)}이(가) 이 명령을 통과한 기록이 있음`;
         }
-        if (why) {
-          t.flags = { ...t.flags, verify_retry_sha: retryKey };
-          setTaskFields(this.db, t.id, { flags: JSON.stringify(t.flags) });
-          const first = cur.failures;
-          const names = first.slice(0, FLAKY_NAMES_MAX).map((f) => f.name);
-          emit(this.db, { type: 'verify.retry', actor: 'engine', task_id: t.id, project_id: project.id, message: `검증 \`${cmd}\` 실패 → 흔들림 의심(${why}) · 그 명령만 한 번 다시 돌림`, data: { command: cmd, revision: head, why } });
-          const again = await run((_r, ok) => ok ? `첫 번째 실패 → 다시 돌려 통과 (${why})${names.length ? ` · 첫 번째에 떨어진 시험: ${names.join(', ')}` : ''}` : `다시 돌려도 실패 (${why})`);
+        const first = cur.failures;
+        const names = first.slice(0, FLAKY_NAMES_MAX).map((f) => f.name);
+        let passedAgain = false;
+        // 이 커밋에서 쓸 수 있는 만큼 그 명령만 다시 돌린다. 통과하면 멈춘다.
+        while (why && verifyRetriesUsed(t.flags, retryKey) < retryMax) {
+          // DB의 지금 flags에서 올린다(엔진이 들고 있는 t.flags가 낡았어도 다른 쓰기를 덮지 않게).
+          const used = this.db.tx(() => {
+            const fresh = getTask(this.db, t.id).flags;
+            t.flags = { ...fresh, ...bumpVerifyRetry(fresh, retryKey) };
+            setTaskFields(this.db, t.id, { flags: JSON.stringify(t.flags) });
+            return verifyRetriesUsed(t.flags, retryKey);
+          });
+          const nth = retryMax > 1 ? ` (이 커밋에서 ${used}/${retryMax}번째)` : '';
+          emit(this.db, { type: 'verify.retry', actor: 'engine', task_id: t.id, project_id: project.id, message: `검증 \`${cmd}\` 실패 → 흔들림 의심(${why}) · 그 명령만 한 번 다시 돌림${nth}`, data: { command: cmd, revision: head, why, count: used, max: retryMax } });
+          const reason = why;
+          const again = await run((_r, ok) => ok ? `첫 번째 실패 → 다시 돌려 통과 (${reason})${names.length ? ` · 첫 번째에 떨어진 시험: ${names.join(', ')}` : ''}` : `다시 돌려도 실패 (${reason})${nth}`);
           if (!again) return;
           if (again.passed) {
             recordFlaky(this.db, { task_id: t.id, project_id: project.id, command: cmd, revision: head, why, failures: first });
-            continue;
+            passedAgain = true;
+            break;
           }
           cur = again;
         }
+        if (passedAgain) continue;
       }
       const r = cur.r;
       if (isGit) {
@@ -992,8 +1045,8 @@ export class Engine {
         const count = (t.flags.verify_timeout_sha === retryKey ? Number(t.flags.verify_timeout_count) || 0 : 0) + 1;
         const flags = { verify_timeout_sha: retryKey, verify_timeout_count: count };
         const kindKo = r.timedOut ? '명령이 제한 시간을 넘음' : '떨어진 시험이 모두 시간 초과';
-        if (count < VERIFY_TIMEOUT_ASK_AT) {
-          addEvidence(this.db, { task_id: t.id, project_id: project.id, kind: 'note', command: cmd, cwd, revision: head, passed: false, note: `시간 초과뿐인 실패(${kindKo}) — 작업자에게 돌려보내지 않고 검증만 다시 (같은 커밋에서 ${count}번째, ${VERIFY_TIMEOUT_ASK_AT}번째에 확인 요청)` });
+        if (count < askAt) {
+          addEvidence(this.db, { task_id: t.id, project_id: project.id, kind: 'note', command: cmd, cwd, revision: head, passed: false, note: `시간 초과뿐인 실패(${kindKo}) — 작업자에게 돌려보내지 않고 검증만 다시 (같은 커밋에서 ${count}번째, ${askAt}번째에 확인 요청)` });
           emit(this.db, { type: 'verify.timeout_requeue', actor: 'engine', task_id: t.id, project_id: project.id, message: `검증 \`${cmd}\` 시간 초과로만 실패(${kindKo}) → 검증만 다시 (${count}번째)`, data: { command: cmd, revision: head, count } });
           // 검증 차례를 맨 뒤로 다시 선다(verify_since) — 같은 저장소의 다른 검증이 끝난 뒤에 돈다.
           this.to(t, 'queued', 'verify', `검증 \`${cmd}\`가 시간 초과로만 실패 → 시도 횟수를 쓰지 않고 검증만 다시 (${count}번째)`, { verify_since: now() }, flags);
@@ -1018,7 +1071,7 @@ export class Engine {
         });
         return;
       }
-      this.failAttempt(t, project, `검증 실패: ${cmd}`, feedback);
+      this.failAttempt(t, project, 'verify_failed', `검증 실패: ${cmd}`, feedback);
       return;
     }
     if (!briefsOnly && !verify.length) {
@@ -1156,7 +1209,8 @@ export class Engine {
     if (!verdict) {
       const fails = (t.flags.review_parse_failures ?? 0) + 1;
       const why = out.res.ok ? '리뷰어 출력에서 판정(JSON)을 읽을 수 없음' : `리뷰어 실행 실패: ${out.res.failureDetail ?? ''}`;
-      if (fails >= 2) {
+      // 묻기 전에 리뷰를 다시 돌리는 횟수(전역 설정, 이 단계가 돌 때 읽는다). 1이면 두 번째 실패에서 묻는다.
+      if (fails > getSettings(this.db).review_parse_retries) {
         setTaskFields(this.db, t.id, { flags: JSON.stringify({ ...t.flags, review_parse_failures: fails }) });
         const options = [{ id: 'retry', label: '리뷰 다시', effect: '리뷰를 다시 실행합니다.' }, { id: 'skip', label: '리뷰 없이 진행', effect: '독립 리뷰를 건너뛴 것으로 기록하고 반영 단계로 갑니다.' }, OPT_CANCEL];
         this.ask(t, project, {

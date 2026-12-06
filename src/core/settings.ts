@@ -46,6 +46,12 @@ export interface Settings {
   stale_inbox_min: number;
   /** 같은 저장소(프로젝트 경로)에서 동시에 돌릴 검증 단계 수. 작업 · 검토 단계는 이 값과 상관없이 같이 돈다. */
   verify_parallel: number;
+  /** 흔들림 의심(같은 커밋이 통과한 적 있음 · 시간 초과 등) 검증을 같은 커밋에서 그 명령만 다시 돌리는 횟수(0 ~ 5). 0이면 다시 돌리지 않는다. 기본 1. */
+  verify_retry_max: number;
+  /** 리뷰 판정을 못 얻었을 때 묻기 전에 리뷰를 다시 돌리는 횟수(0 ~ 5). 1이면 두 번째 실패에서 묻는다(review_unparsable). 기본 1. */
+  review_parse_retries: number;
+  /** 시간 초과뿐인 검증 실패가 같은 커밋에서 이 횟수째가 되면 검증만 다시 하지 않고 묻는다(verify_timeout, 1 ~ 10). 기본 2. */
+  verify_timeout_ask_at: number;
   /** 아침 요약(src/connect/brief.ts): 정해진 시각에 오늘의 일정 · 할 일 · 새 메일을 한 번 알린다. 기본 꺼짐. */
   morning_brief: boolean;
   /** 아침 요약을 보낼 지역 시각(HH:MM). */
@@ -72,8 +78,15 @@ export interface Settings {
   yolo: { since: string; until: string | null } | null;
 }
 
+/** 아래 셋의 기본값은 이 설정이 생기기 전 코드에 박혀 있던 값이다(기본값에서 동작이 바뀌지 않게). 범위는 지시서를 쓴 에이전트가 정한 값이다(사용자 결정 아님). */
+export const DEFAULT_VERIFY_RETRY_MAX = 1;
+export const DEFAULT_REVIEW_PARSE_RETRIES = 1;
+export const DEFAULT_VERIFY_TIMEOUT_ASK_AT = 2;
+/** 정수 설정의 범위 [최소, 최대]. */
+const INT_RANGE = { verify_retry_max: [0, 5], review_parse_retries: [0, 5], verify_timeout_ask_at: [1, 10] } as const;
+
 export const LEARNING_MODES = ['auto', 'propose', 'off'] as const;
-const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, guard_min_tasks: 2, inbox_owner: {}, yolo: null };
+const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, verify_retry_max: DEFAULT_VERIFY_RETRY_MAX, review_parse_retries: DEFAULT_REVIEW_PARSE_RETRIES, verify_timeout_ask_at: DEFAULT_VERIFY_TIMEOUT_ASK_AT, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, guard_min_tasks: 2, inbox_owner: {}, yolo: null };
 
 export function getSettings(db: Db): Settings {
   const row = db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'settings'");
@@ -98,6 +111,15 @@ export function updateSettings(db: Db, patch: Partial<Settings>, actor: string):
     if (patch[k] === undefined) continue;
     const n = Number(patch[k]);
     if (!Number.isInteger(n) || n < 1 || n > (MAX[k] ?? 1440)) throw new IrisError('bad_value', `${k} 값이 올바르지 않습니다: ${patch[k]}`);
+    next[k] = n;
+  }
+  for (const k of Object.keys(INT_RANGE) as (keyof typeof INT_RANGE)[]) {
+    if (patch[k] === undefined) continue;
+    const [lo, hi] = INT_RANGE[k];
+    const raw: unknown = patch[k];
+    // null · 빈 글 · 참거짓이 Number()로 0 · 1이 되어 지나가지 않게 숫자와 숫자 글만 받는다.
+    const n = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN;
+    if (!Number.isInteger(n) || n < lo || n > hi) throw new IrisError('bad_value', `${k} 값은 ${lo}~${hi} 사이의 정수여야 합니다: ${patch[k]}`);
     next[k] = n;
   }
   if (patch.stale_inbox_min !== undefined) {

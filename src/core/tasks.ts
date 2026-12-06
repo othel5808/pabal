@@ -11,6 +11,7 @@ import { reviewDecisionsInfo, noteAuthor, agentNoteChunk, inboxResolver, checkRe
 import { flakyStats } from './flaky.ts';
 import { longRunNote } from './usage.ts';
 import { getSettings } from './settings.ts';
+import { bumpAttemptKind } from './attempt-kinds.ts';
 import { assertMayResolve, assertMayCloseTaskAsks, inboxOwner, type OwnerOverride } from './inbox-owner.ts';
 
 export const STATUSES = ['planned', 'queued', 'running', 'waiting', 'needs_user', 'done', 'cancelled'] as const;
@@ -386,7 +387,9 @@ export function transition(db: Db, taskId: string, tr: Transition): boolean {
     if (tr.from && !tr.from.includes(t.status)) return false;
     const stage = tr.stage ?? t.stage;
     const cols: Row = { ...(tr.set ?? {}), status: tr.status, stage, status_reason: tr.reason, updated_at: now() };
-    if (tr.flags) cols.flags = JSON.stringify({ ...t.flags, ...tr.flags });
+    // 시도 횟수를 0으로 되돌리는 길(확인함의 "다시 시도" · "다시 작업", 작업 다시 실행 등)은 모두 여기를 지난다 — 종류별 셈도 함께 0으로.
+    const resetKinds = tr.set?.attempt === 0 && t.flags?.attempt_kinds ? { attempt_kinds: null } : null;
+    if (tr.flags || resetKinds) cols.flags = JSON.stringify({ ...t.flags, ...(tr.flags ?? {}), ...(resetKinds ?? {}) });
     if (tr.status === 'done' || tr.status === 'cancelled') cols.finished_at = now();
     else cols.finished_at = null;
     if (tr.status !== 'waiting') cols.wait_until = cols.wait_until ?? null;
@@ -963,7 +966,7 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     } else if (item.kind === 'verify_timeout' && choice === 'fix') {
       // 엔진이 물을 때 적어 둔 실패 피드백(시도 실패 때와 같은 글)을 붙여 작업자에게 되돌리고, 시도 실패로 센다.
       // 시간 초과 횟수는 커밋마다 센다 — 작업자가 새 커밋을 만들면 엔진이 0부터 센다.
-      go('work', { set: { attempt: t.attempt + 1 } });
+      go('work', { set: { attempt: t.attempt + 1 }, flags: { attempt_kinds: bumpAttemptKind(t.flags, 'verify_failed') } });
       text = `작업을 작업자에게 되돌림 — 시도 실패로 셈(${t.attempt + 1}번째)`;
     } else if (item.kind === 'review_limit' && choice === 'approve') {
       go('merge', { flags: { review_overridden: true, ...(t.flags.review_decision ? { review_decision: null } : {}) } });
