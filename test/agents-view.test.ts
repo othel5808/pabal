@@ -9,6 +9,7 @@ import { listInbox, resolveInbox, getTask } from '../src/core/tasks.ts';
 import { SessionRunner } from '../src/agent/runner.ts';
 import { setFakeScript } from '../src/agent/providers/index.ts';
 import { startProc, stopProc } from '../src/agent/procs.ts';
+import { setScheduleEnabled } from '../src/core/schedules.ts';
 import { listSessionAgents, sessionAgentLines, AGENTS_NONE } from '../src/core/agents-view.ts';
 
 function harness() {
@@ -69,6 +70,15 @@ test('하위 대화: 끝난 것과 도는 것, 손자까지 상태 · 시작 · 
     assert.equal(items[1]!.lastActivityAt, null, '기록이 없으면 null');
     assert.equal(items[0]!.startedAt, h.db.get('SELECT created_at FROM sessions WHERE id = ?', done.id)!.created_at);
     assert.equal(items[0]!.title, '↳ 조사');
+
+    // 마지막 메시지 뒤에 그 하위 대화의 사건(끝남 알림 · 요약)이 생기면 그 시각이 마지막 활동이다
+    const ev = (type: string, data: Row, ts: number) => h.db.run(
+      "INSERT INTO events (ts, type, actor, message, data) VALUES (?,?,'engine','t',?)", ts, type, JSON.stringify(data));
+    ev('session.sub_done', { session_id: s.id, child_id: done.id, status: '끝남' }, msgAt + 5000);
+    ev('session.compacted', { session_id: running.id }, msgAt + 7000);
+    const later = listSessionAgents(h.db, s.id);
+    assert.equal(later[0]!.lastActivityAt, msgAt + 5000, '메시지 뒤의 끝남 사건 시각');
+    assert.equal(later[1]!.lastActivityAt, msgAt + 7000, '메시지가 없어도 사건이 있으면 그 시각');
 
     const lines = sessionAgentLines(items);
     assert.equal(lines.length, 3);
@@ -137,6 +147,15 @@ test('대화가 제안 → 승인으로 올린 큐 작업 · 예약이 목록에
     assert.ok(sched, '승인되어 만들어진 예약이 보인다');
     assert.equal(sched.title, 'daily-check');
     assert.equal(sched.status, 'enabled');
+    const schedEventsMax = () => h.db.get("SELECT max(ts) AS t FROM events WHERE json_extract(data, '$.schedule_id') = ?", sched.id)!.t;
+    assert.ok(sched.lastActivityAt, '실행 전이어도 승인 기록이 마지막 활동');
+    assert.equal(sched.lastActivityAt, schedEventsMax());
+    setScheduleEnabled(h.db, sched.id, false, 'user:test');
+    h.db.run("UPDATE events SET ts = ts + 60000 WHERE type = 'schedule.updated' AND json_extract(data, '$.schedule_id') = ?", sched.id);
+    const toggled = listSessionAgents(h.db, s.id).find((i) => i.id === sched.id)!;
+    assert.equal(toggled.status, 'disabled');
+    assert.equal(toggled.lastActivityAt, schedEventsMax(), '바꾼 기록이 마지막 활동');
+    assert.ok(toggled.lastActivityAt! > sched.lastActivityAt!);
     assert.deepEqual(items.filter((i) => i.kind === 'task_proposal').map((i) => [i.title, i.status]).sort(), [['거절될 제안', 'rejected'], ['대기 중인 제안', 'pending']]);
     assert.equal(items.filter((i) => i.kind === 'schedule_proposal').length, 0, '승인된 제안은 만들어진 예약으로만 보인다');
     assert.ok(!items.some((i) => /남의/.test(i.title) || i.title === 'other-sched'), '다른 대화의 것은 섞이지 않는다');

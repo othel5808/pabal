@@ -46,6 +46,12 @@ function sessionTree(db: Db, sessionId: string): TreeNode[] {
   return out;
 }
 
+/** 있는 시각 가운데 가장 늦은 것. 하나도 없으면 null. */
+const latest = (...ts: (number | null | undefined)[]): number | null => {
+  const xs = ts.filter((t): t is number => typeof t === 'number');
+  return xs.length ? Math.max(...xs) : null;
+};
+
 const marks = (n: number) => Array(n).fill('?').join(',');
 
 export function listSessionAgents(db: Db, sessionId: string): SessionAgentItem[] {
@@ -57,7 +63,13 @@ export function listSessionAgents(db: Db, sessionId: string): SessionAgentItem[]
   // 하위 대화 · 위임 · 검토
   for (const node of tree.slice(1)) {
     const s = db.get('SELECT id, title, kind, status, parent_id, created_at FROM sessions WHERE id = ?', node.id)!;
-    const last = db.get<{ t: number | null }>('SELECT max(created_at) AS t FROM messages WHERE session_id = ?', node.id)?.t ?? null;
+    // 마지막 활동: 메시지와 그 대화의 사건(끝남 알림 · 요약 · 다시 하기 등) 가운데 가장 늦은 것. 만든 사건은 시작이므로 뺀다.
+    const last = latest(
+      db.get<{ t: number | null }>('SELECT max(created_at) AS t FROM messages WHERE session_id = ?', node.id)?.t,
+      db.get<{ t: number | null }>(
+        `SELECT max(ts) AS t FROM events WHERE type <> 'session.created'
+         AND (json_extract(data, '$.session_id') = ?1 OR json_extract(data, '$.child_id') = ?1)`, node.id)?.t,
+    );
     items.push({ kind: s.kind === 'review' ? 'review' : 'sub', id: s.id, title: s.title, status: s.status, startedAt: s.created_at, lastActivityAt: last, sessionId: s.parent_id, depth: node.depth });
   }
 
@@ -79,7 +91,12 @@ export function listSessionAgents(db: Db, sessionId: string): SessionAgentItem[]
      GROUP BY json_extract(data, '$.schedule_id') ORDER BY min(id)`, ...ids);
   for (const e of schedEvents) {
     const s = db.get('SELECT id, name, enabled, created_at, last_run_at FROM schedules WHERE id = ?', e.schedule_id);
-    items.push({ kind: 'schedule', id: String(e.schedule_id), title: s?.name ?? '', status: s ? (s.enabled ? 'enabled' : 'disabled') : 'deleted', startedAt: s?.created_at ?? e.ts, lastActivityAt: s?.last_run_at ?? null, sessionId: String(e.sid), depth: 0 });
+    // 마지막 활동: 마지막 실행과 그 예약의 사건(승인 · 켜고 끄기 · 실행 실패 · 지움) 가운데 가장 늦은 것.
+    const last = latest(
+      s?.last_run_at,
+      db.get<{ t: number | null }>("SELECT max(ts) AS t FROM events WHERE type LIKE 'schedule.%' AND json_extract(data, '$.schedule_id') = ?", e.schedule_id)?.t,
+    );
+    items.push({ kind: 'schedule', id: String(e.schedule_id), title: s?.name ?? '', status: s ? (s.enabled ? 'enabled' : 'disabled') : 'deleted', startedAt: s?.created_at ?? e.ts, lastActivityAt: last, sessionId: String(e.sid), depth: 0 });
   }
 
   // 아직 승인을 기다리거나 거절된 제안(승인된 것은 위의 작업 · 예약으로 보인다)
