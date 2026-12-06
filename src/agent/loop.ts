@@ -19,7 +19,8 @@ import { sh } from '../engine/exec.ts';
 import { workerEnv } from '../engine/guard.ts';
 import { parseVerdict } from '../engine/prompt.ts';
 import { ProviderError, isToolUse, textOf, type Block, type ModelRequest, type ModelResponse, type Msg, type ToolResultBlock, type ToolUseBlock } from './types.ts';
-import { insideHome, validateInput, type Tool, type ToolContext } from './tools.ts';
+import { changesWorkspace, insideHome, validateInput, type Tool, type ToolContext } from './tools.ts';
+import { checkpointsWanted, ensureTurnCheckpoint, noteCheckpointFailure, runningTurnId } from '../core/checkpoints.ts';
 import { generateMedia } from './media.ts';
 import { ALL_TOOLS } from './toolset.ts';
 import { effectiveMode, effectiveYolo, planModeOf, requestHandoff, runningOrigin } from '../core/handoff.ts';
@@ -232,6 +233,22 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
   // 도구가 모델에게 보여 주려고 붙인 이미지. 그 도구들의 결과 메시지 뒤에 함께 실린다.
   let attached: ImageRef[] = [];
 
+  // 되돌리기 스냅숏(src/core/checkpoints.ts): 작업 폴더를 바꾸는 도구를 이 요청에서 처음 쓰기 직전에 한 번 남긴다.
+  // 남겨야 하는데 못 남기면 그 호출은 실행하지 않는다(변경 전 스냅숏 없이 파일이 바뀌지 않게) — 요청은 이어지고, 다음 쓰기에서 다시 시도한다.
+  // 요청 id(turn)가 있으면 같은 요청에서는 한 번만(하위 에이전트 · 재시작 뒤 이어 가기 포함 — 맨 위 대화에 모은다).
+  let checkpointed = false;
+  const checkpointBefore = (s: Row): boolean => {
+    if (checkpointed || !checkpointsWanted(db, s)) return true;
+    try {
+      ensureTurnCheckpoint(db, s, runningTurnId(db, s), turnState(getSession(db, sessionId)).input || input || '');
+      checkpointed = true;
+      return true;
+    } catch (e) {
+      noteCheckpointFailure(db, s, e, '쓰기 도구를 막음');
+      return false;
+    }
+  };
+
   // ── 도구 한 개 실행(승인 포함) ──
   const runTool = async (use: ToolUseBlock, resumed: boolean): Promise<ToolResultBlock> => {
     const started = now();
@@ -377,6 +394,11 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
       return fail(`실행하지 않았습니다: ${d.reason}`, 'denied');
     }
     noteDecision(db, sessionId, false);
+    if (changesWorkspace(cls.kind) && !checkpointBefore(s)) {
+      const why = '실행하지 않았습니다: 되돌리기용 스냅숏을 남기지 못해 이 쓰기를 막았습니다. 읽기와 답변은 계속할 수 있습니다 — 쓰기가 꼭 필요하면 사용자에게 알리세요.';
+      deps.onEvent?.({ type: 'tool_end', id: use.id, name: use.name, summary: cls.summary, is_error: true, result: why });
+      return fail(why);
+    }
     deps.onEvent?.({ type: 'tool_start', id: use.id, name: use.name, summary: cls.summary });
     // 시작 알림을 받은 쪽(예: 작업 실행의 걸음 상한)이 끊었으면 이 호출은 실행하지 않는다. 취소된 뒤 파일이 바뀌지 않게 실행 직전에 한 번 더 본다.
     check();

@@ -15,6 +15,15 @@ import { saveImageFile, toImageRef, type ImageRef } from '../core/attachments.ts
 /** 동작 종류: read(읽기) < write(작업 폴더 안 쓰기) < exec(임의 실행) < network(외부 읽기) < destructive(되돌리기 어려움) / external(외부에 쓰기·공개) */
 export type ActionKind = 'read' | 'write' | 'exec' | 'network' | 'destructive' | 'external';
 
+/**
+ * 이 동작 종류가 작업 폴더를 바꿀 수 있는가 — 되돌리기 스냅숏(src/core/checkpoints.ts)을 그 앞에 남길지를 여기 한곳에서 가른다.
+ * 읽기 · 외부 읽기만 빼고 모두(쓰기 · 임의 실행 · 되돌리기 어려운 동작 · 외부 동작 — 셸 명령은 classifyCommand가 읽기 전용이 아니라고 본 것).
+ * 새 쓰기 도구도 classify가 write · exec 등을 돌려주면 따로 손대지 않아도 이 판정에 든다.
+ */
+export function changesWorkspace(kind: ActionKind): boolean {
+  return kind !== 'read' && kind !== 'network';
+}
+
 export interface ToolContext {
   cwd: string;
   home: string;

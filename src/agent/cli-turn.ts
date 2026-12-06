@@ -12,6 +12,7 @@
 //            하네스 도구도 대화마다 붙는다(CLI의 전역 설정은 건드리지 않는다).
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { planModeOf } from '../core/handoff.ts';
+import { checkpointsWanted, ensureTurnCheckpoint, noteCheckpointFailure, runningTurnId } from '../core/checkpoints.ts';
 import { getSettings } from '../core/settings.ts';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -140,6 +141,12 @@ export function yoloRunnerNote(db: Db, session: Row): string {
   const judge = '또 Iris의 판정을 거치지 않아 데이터 홈 읽기 · 키체인 접근에 Iris의 거부 판정이 걸리지 않고 Codex 샌드박스 규칙에만 맡겨진다(yolo와 상관없이 같다).';
   if (cliPermission(db, session).codexSandbox === 'read-only') return `Codex 실행기는 승인을 Iris에 물어 오는 통로가 없어 yolo여도 지금 승인 방식의 읽기 전용 샌드박스 그대로다 — 명령은 돌지만 파일 쓰기와 네트워크는 막힌다. 쓰게 하려면 승인 방식을 수정 자동 · 자동으로 바꾼다.\n${judge}`;
   return `Codex 실행기는 승인을 Iris에 물어 오는 통로가 없어 yolo가 바꾸는 것이 없다 — 작업 폴더 밖 쓰기와 네트워크는 Codex 샌드박스가 막고, 작업 폴더 안 보호 경로(.env 등)는 묻지 않고 샌드박스 규칙대로 된다.\n${judge}`;
+}
+
+/** 이 실행기가 지금 권한으로 작업 폴더를 바꿀 수 있는가(스냅숏을 남길지). Claude · Antigravity는 계획 모드가 아니면, Codex는 읽기 전용 샌드박스가 아니면. */
+export function cliCanWrite(db: Db, session: Row, runner: string): boolean {
+  const p = cliPermission(db, session);
+  return runner === 'codex' ? p.codexSandbox !== 'read-only' : p.acpMode !== 'plan';
 }
 
 /** @internal 시험에서 인자를 직접 보려고 내보낸다. */
@@ -525,6 +532,17 @@ export async function runCliTurn(db: Db, sessionId: string, input: string | null
     const last = activeMessages(db, sessionId).filter((m) => m.role === 'user' && (m.content as Row[]).some((b) => b.type === 'text')).at(-1);
     prompt = `[Iris 하네스] 앞선 요청을 처리하던 중 하네스가 재시작돼 끊겼다. 지금 상태를 확인하고 이어서 끝내라.\n\n${String(((last?.content ?? []) as Row[])[0]?.text ?? '')}`;
     if (carried) prompt = `${carried}\n\n${prompt}`;
+  }
+  // 되돌리기 스냅숏(src/core/checkpoints.ts): 실행기는 도구 호출을 낱낱이 막을 수 없으므로 요청을 시작할 때(실행기를 부르기 직전) 한 번 남긴다.
+  // 남겨야 하는데 못 남기면 실행기를 부르지 않고 이 요청을 오류로 끝낸다. 읽기만 하는 권한(계획 방식 · Codex 읽기 전용 샌드박스)이면 남기지 않는다.
+  // 같은 요청을 이어 갈 때(계정 대기 · 재시작)는 그 요청의 스냅숏을 다시 쓴다(ensureTurnCheckpoint가 요청 id로 가른다).
+  if (cliCanWrite(db, session, runner) && checkpointsWanted(db, session)) {
+    try {
+      ensureTurnCheckpoint(db, session, runningTurnId(db, session), input ?? turnState(getSession(db, sessionId)).input ?? '');
+    } catch (e) {
+      noteCheckpointFailure(db, session, e, `${runner} 실행기를 부르지 않음`);
+      throw new Error(`되돌리기용 스냅숏을 남기지 못해 ${runner} 실행기를 부르지 않았습니다 — 이 요청은 파일을 바꾸지 않았습니다. 활동 기록(checkpoint.failed)에서 까닭을 보고 다시 보내세요.`);
+    }
   }
   setSessionStatus(db, sessionId, 'running', `${runner} CLI가 응답을 만드는 중`);
 

@@ -6,6 +6,7 @@ import { inflateInbox } from './tasks.ts';
 import { getSettings } from './settings.ts';
 import { CHAT_RUNNERS, resolveRef } from './config.ts';
 import { rmSync } from 'node:fs';
+import { deleteCheckpoints } from './checkpoints.ts';
 import { MAX_FILES_PER_TURN, MAX_IMAGES_PER_TURN, findMediaRefs, kindOf, mediaKindOf, uploadsDir, type Attachment, type MediaRef } from './attachments.ts';
 
 export type SessionKind = 'chat' | 'task' | 'review' | 'sub';
@@ -94,7 +95,7 @@ export interface DeleteResult { ok: true; open_inbox: number; todos_unlinked: nu
  * 지우는 것(한 트랜잭션, 검사도 그 안): 대화와 하위 대화의 행, 메시지 · 턴 · 도구 기록 · 교훈 적용 기록 · 메신저 채널 연결 · 넘긴 일(외래 키로 함께),
  * 확인함 항목(처리 여부와 무관 — 지운 미처리 수를 돌려준다). 할 일은 남기고 대화 연결만 푼다.
  * 남기는 것: 활동 기록(events) · 호출 기록(model_calls) · 작업 일지 · 교훈 · 증거 · 프로젝트와 그 폴더.
- * 첨부 폴더(앱 홈/uploads/<대화>)는 트랜잭션 뒤에 지운다. 실패해도 삭제는 성공이고 기록 한 줄을 남긴다.
+ * 첨부 폴더(앱 홈/uploads/<대화>)와 되돌리기 스냅숏(앱 홈/checkpoints/<대화>)은 트랜잭션 뒤에 지운다. 실패해도 삭제는 성공이고 기록 한 줄을 남긴다.
  */
 export function deleteSession(db: Db, id: string, actor: string): DeleteResult {
   const s = getSession(db, id);
@@ -134,11 +135,13 @@ export function deleteSession(db: Db, id: string, actor: string): DeleteResult {
   for (const sid of ids) {
     try {
       rmSync(uploadsDir(db.home, sid), { recursive: true, force: true });
+      // 되돌리기 스냅숏(앱 홈/checkpoints/<대화>)도 함께 지운다(src/core/checkpoints.ts).
+      deleteCheckpoints(db.home, sid);
     } catch (e) {
       left.push(`${sid}: ${(e as NodeJS.ErrnoException).code ?? 'error'}`);
     }
   }
-  if (left.length) emit(db, { type: 'session.files_left', actor, project_id: s.project_id, message: `지운 대화의 첨부 파일을 지우지 못함(${left.length}곳) — 앱 홈의 uploads 폴더에 남아 있습니다`, data: { session_id: id, failed: left } });
+  if (left.length) emit(db, { type: 'session.files_left', actor, project_id: s.project_id, message: `지운 대화의 첨부 파일 · 스냅숏을 지우지 못함(${left.length}곳) — 앱 홈의 uploads · checkpoints 폴더에 남아 있습니다`, data: { session_id: id, failed: left } });
   return r;
 }
 
