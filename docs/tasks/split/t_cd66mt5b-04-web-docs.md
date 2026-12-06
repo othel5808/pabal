@@ -45,7 +45,7 @@ touches: src/server/server.ts, web/src/**, test/context-web*.test.ts, README.md,
 1. **서버 API**: 대화 하나의 창 사용 내역(1단계 함수)과 `/agents` 목록(2단계 함수)을 읽는 GET 두 개(또는 하나). 읽기만 — 설정을 바꾸는 길은 없다. 비밀값이 응답에 섞이지 않게.
 2. **웹 입력칸**: `/context` · `/agents`를 치면 대화 화면에 결과를 보인다(`web/src/chatGoal.ts`가 `/goal`을 다루는 방식을 따른다). 모델에게 보내지 않는다.
 3. **경고 한 줄**: 1단계의 경고 사건을 대화 화면에 한 줄로(모델에게 가는 글에는 넣지 않음, 같은 단계 한 번).
-4. **설정 줄**: `web/src/settingLine.ts`의 설정 줄에 창 사용률(예: "창 42%")을 작게 — 값을 아는 대화만. 모르면 아무것도 붙이지 않는다.
+4. **설정 줄**: `web/src/settingLine.ts`의 설정 줄에 창 사용률(예: "창 42%")을 작게 — 1단계 결과가 `known: true`인 대화만(native든 CLI 실행기든 실행기 종류로 가르지 않는다). `known: false`면 아무것도 붙이지 않는다. 웹의 `/context` 결과도 같다 — 값이 있는 CLI 실행기 대화의 값을 숨기지 않는다.
 5. **문서**: README의 기능 · 명령 표, `docs/hermes-compare.md`의 2절 `/context` · `/agents` 줄, 3.13 컨텍스트 압박 경고 줄, 3.14 줄(상태 표시줄은 만들지 않았음을 "다른 점"에), 요약 표의 수. 파생 문서(`docs/handoff/` · `docs/spec/openapi.json` 등)는 저장소의 방법과 시험이 요구하는 만큼만. `docs/working-rules.md` · `docs/tasks/_common.md`는 건드리지 않는다.
 6. `astryx doctor` 통과. 좁은 화면에서 깨지지 않게. 날것의 `<div>` · 직접 쓴 색 · px 값을 새로 들이지 않는다.
 
@@ -56,7 +56,7 @@ touches: src/server/server.ts, web/src/**, test/context-web*.test.ts, README.md,
 1 ~ 3단계가 만든 모듈과 보고, `src/server/server.ts`(목표 API를 더한 방식), `web/src/chatGoal.ts` · `web/src/pages/Chat.tsx` · `web/src/settingLine.ts`, `test/goal-web.test.ts`, 지속 목표 3/3 커밋이 README · `docs/hermes-compare.md` · `docs/handoff/index.html` · `docs/spec/openapi.json`을 고친 방식.
 
 ## 테스트
-- `test/context-web.test.ts`: API가 native 대화의 퍼센트와 CLI 실행기 대화의 "알 수 없음"을 돌려줌; `/agents` API 목록; 웹 쪽 순수 함수(입력칸 명령 해석 · 설정 줄 글) 시험; 문서 동기화 시험이 있으면 통과.
+- `test/context-web.test.ts`: API가 native 대화의 퍼센트, 값이 있는 CLI 실행기 대화의 값 · 출처, 값이 없는 CLI 실행기 대화의 "알 수 없음"을 돌려줌; `/agents` API 목록(이 대화의 제안으로 만든 작업 · 예약 포함); 웹 쪽 순수 함수(입력칸 명령 해석 · 설정 줄 글) 시험; 문서 동기화 시험이 있으면 통과.
 
 ## 공통
 - 이 단계는 앞 단계들이 반영된 브랜치 위에서 시작한다. **앞 단계가 만든 코드를 먼저 읽고 그 위에 만든다.** 이 지시서의 이름 · 구조가 실제 코드와 다르면 코드를 따르고 다르게 한 것을 보고에 적는다. 필요한 앞 단계의 결과가 없으면 지어내어 메우지 말고 멈추고 보고한다.

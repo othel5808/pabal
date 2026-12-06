@@ -44,22 +44,25 @@ touches: src/core/context-usage.ts, src/core/chat-commands.ts, src/agent/loop.ts
 ## 이 단계가 맡는 범위
 1. **창 사용 내역 함수**(새 모듈, 예: `src/core/context-usage.ts`): 대화 하나를 받아 `{ window, used, percent, compactAt, known, source, parts }`를 돌려준다.
    - `window`: 프로필의 `context_window`(없으면 `src/agent/loop.ts`와 같은 기본값 — 그 값을 한 곳에서 가져오게 하고 숫자를 두 번 적지 않는다).
-   - `used`: native 실행기는 `state.last_input_tokens`(공급자가 알려 준 실제 값)를 쓴다. CLI 실행기(claude · codex · agy)는 `src/agent/cli-turn.ts`가 받는 사용량에서 마지막 요청의 입력 토큰을 알 수 있으면 대화 상태에 남겨(지금 남지 않으면 최소한으로 더한다) 그것을 쓰고, 없으면 `known: false`.
+   - `used`의 뜻을 하나로 정한다: **"지금 이 대화가 창에 채운 양" = 마지막 모델 요청의 입력(input + cacheRead + cacheWrite) + 그 요청의 답(output)**. 다음 요청은 적어도 이만큼을 싣는다. 이것은 `loop.ts`가 자동 요약을 정할 때 견주는 값과 같은 양이어야 한다(경고 · 퍼센트 · 문턱이 같은 잣대를 쓰게).
+     - 주의(지금 코드의 사실): `loop.ts`의 `state.last_input_tokens`는 이름과 달리 **출력 토큰까지 더한 값**이다(`res.usage.input + cacheRead + cacheWrite + output`). 이것을 "입력 토큰"이나 "공급자가 알려 준 입력 값"이라고 적지 않는다.
+     - 그래서 마지막 요청의 입력과 답을 따로 대화 상태에 남긴다(예: `last_prompt_tokens` · `last_output_tokens`, 같은 자리에서 같은 `res.usage`로). `parts`가 아니라 결과에 `{ prompt, output }`로 함께 돌려주고, 줄 만들기 함수는 "쓴 양 N (마지막 요청 입력 P + 그 답 O)"처럼 두 값을 이름대로 보인다. 기존 `last_input_tokens`의 이름 · 값 · 자동 요약 동작은 바꾸지 않는다(요약 문턱을 바꾸지 않는다). 새 값이 아직 없는 옛 대화는 `last_input_tokens`를 합계로만 쓰고 나눠 보이지 않는다("입력 · 답 나눔은 다음 답부터").
+   - CLI 실행기(claude · codex · agy)는 `src/agent/cli-turn.ts`가 받는 사용량 가운데 **마지막 요청 하나의 크기**를 알 수 있는 실행기만 같은 뜻으로 대화 상태에 남겨 쓰고(`known: true`, `source`에 실행기 이름), 알 수 없으면 `known: false`. 지금 코드는 한 차례 안의 여러 요청 사용량을 더하는 곳이 있다(claude의 `resultSeen` 뒤 합산, codex의 차례 합계 등) — **차례 전체의 합계는 창에 찬 양이 아니므로 `used`로 쓰지 않는다.** 실행기마다 무엇이 마지막 요청 하나의 값인지 조사해 정하고, 정한 것과 까닭을 보고에 적는다. 하나도 못 정하면 CLI 실행기는 모두 `known: false`로 두고 그렇게 보고한다(어림 값을 사실처럼 채우지 않는다).
    - `compactAt`: native는 `loop.ts`의 자동 요약 문턱(창의 75%). 그 0.75도 상수로 빼 loop와 이 함수가 같이 쓴다. CLI 실행기는 Iris가 문턱을 모르므로 null(경고도 내지 않는다 — 아래 3).
    - `parts`: 범주별 어림(시스템 프롬프트 · 도구 정의 · 기억과 스킬 · 대화 글 · 도구 결과 · 붙인 파일). native만 Iris가 가진 글로 어림한다(글자 수 기반 어림이면 `estimated: true`로 표시). CLI 실행기는 범주를 모르면 빈 목록 + "알 수 없음". 어림과 실제 값을 섞어 하나의 숫자로 보이지 않는다.
    - 돌려줄 글 모양(CLI · 웹이 같이 쓸 한글 줄 만들기 함수)도 여기 두되 Node 모듈을 가져오지 않는 순수 함수로(웹이 가져다 쓸 수 있게 — `src/core/chat-commands.ts`처럼).
 2. **명령 해석**: `src/core/chat-commands.ts`의 `ChatCommand`에 `{ type: 'context' }`(`/context`, `/context all`은 범주를 다 펼침 — 필요 없으면 하나로) · `{ type: 'agents' }`를 더하고 `COMMAND_HELP`에 한 줄씩.
-3. **한도 근처 경고**: native 대화에서 답이 끝나 `last_input_tokens`가 갱신될 때 자동 요약 문턱의 60% · 85%를 처음 넘으면 사건 하나(예: `session.context_warn`, data에 `session_id` · 단계 · 퍼센트)를 낸다. 같은 단계는 한 번만 — 단계를 대화 상태에 적고, 요약(compact)으로 사용량이 줄면 단계를 0으로 되돌린다. 이 글은 모델에게 가는 메시지 · 시스템 프롬프트에 넣지 않는다(시험으로 확인).
+3. **한도 근처 경고**: native 대화에서 답이 끝나 사용량(위 `used`)이 갱신될 때 자동 요약 문턱의 60% · 85%를 처음 넘으면 사건 하나(예: `session.context_warn`, data에 `session_id` · 단계 · 퍼센트)를 낸다. 같은 단계는 한 번만 — 단계를 대화 상태에 적고, 요약(compact)으로 사용량이 줄면 단계를 0으로 되돌린다. 이 글은 모델에게 가는 메시지 · 시스템 프롬프트에 넣지 않는다(시험으로 확인).
 
 ## 하지 않을 것
-- `iris chat` 출력(2단계), `/agents` 목록 모으기(3단계), 서버 API · 웹 · 문서(4단계).
+- `/agents` 목록 모으기(2단계), `iris chat` 출력(3단계), 서버 API · 웹 · 문서(4단계).
 - 요약 문턱 · 보존 개수 설정을 더하지 않는다. 에이전트 도구로 이 값들을 바꾸는 길을 만들지 않는다.
 
 ## 먼저 읽을 것
 `src/agent/loop.ts`(창 기본값, 75% 문턱, `compact`, `last_input_tokens` 갱신), `src/agent/cli-turn.ts`(CLI 실행기 사용량), `src/agent/runner.ts`, `src/core/chat-commands.ts`, `src/core/goal.ts`의 사건 · 상태 쓰는 방식.
 
 ## 테스트
-- `test/context-usage.test.ts`: native 대화(가짜 공급자)에서 used · percent · compactAt 값; CLI 실행기 대화에 값이 없으면 `known: false`와 "알 수 없음" 줄; 60% → 85% 경고가 한 번씩만 나오고 compact 뒤 다시 나올 수 있음; 경고 글이 모델 요청에 들어가지 않음.
+- `test/context-usage.test.ts`: native 대화(가짜 공급자가 input · cacheRead · cacheWrite · output을 서로 다른 0 아닌 값으로 돌려줌)에서 used = 넷의 합, prompt = 앞 셋의 합, output = 답 값으로 따로 나오고 줄에도 이름대로 보임(출력이 입력으로 적히지 않음), percent · compactAt 값; CLI 실행기 대화에 마지막 요청 값이 있으면 `known: true`와 그 값 · 출처, 없으면 `known: false`와 "알 수 없음" 줄; 한 차례에 요청이 여럿인 CLI 사용량의 합계가 `used`로 쓰이지 않음; 60% → 85% 경고가 한 번씩만 나오고 compact 뒤 다시 나올 수 있음; 경고 글이 모델 요청에 들어가지 않음.
 - `parseCommand('/context')` · `('/agents')` 해석 시험.
 
 ## 공통

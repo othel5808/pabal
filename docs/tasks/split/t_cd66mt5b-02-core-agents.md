@@ -1,5 +1,5 @@
 # [상태 보기 2/4] 코어 — /agents에 보일 목록 모으기(하위 대화 · 위임 · 올린 큐 작업 · 예약 · 백그라운드 실행)
-touches: src/core/agents-view.ts, test/agents-view*.test.ts
+touches: src/core/agents-view.ts, src/core/effects.ts, test/agents-view*.test.ts
 
 원래 작업 t_cd66mt5b(대화의 상태 보기)를 나눈 둘째 단계다. 1단계가 `/agents` 명령 해석을 더했다. 이 단계는 그 명령이 보일 내용을 모으는 코어 함수를 만든다.
 
@@ -44,7 +44,11 @@ touches: src/core/agents-view.ts, test/agents-view*.test.ts
 ## 이 단계가 맡는 범위
 1. 새 모듈(예: `src/core/agents-view.ts`)에 `listSessionAgents(db, sessionId)` 같은 함수: 이 대화에서 나온 것을 모아 `{ kind, id, title, status, startedAt, lastActivityAt }[]`로 돌려준다.
    - 하위 대화 · 위임: `sessions.parent_id`가 이 대화인 것(그 아래 손자까지 갈지는 조사해 정하고 보고에 적는다).
-   - 대화에서 올린 큐 작업 · 예약: 지금 코드가 작업 · 예약에 만든 대화를 남기는 곳이 있으면 그것을 쓴다. 없으면 새 열을 더하지 말고 "알 수 없어 빼었다"를 보고에 적는다(마이그레이션이 꼭 필요하다고 판단하면 맨 끝에 더하되 까닭을 적는다).
+   - 대화에서 올린 큐 작업 · 예약: **반드시 목록에 넣는다(빼는 길은 없다).** 지금 코드에서 대화 에이전트는 작업 · 예약을 직접 만들지 않고 제안을 올리며(`src/agent/harness-ops.ts` — 확인함 항목 `task_proposal` · `schedule_proposal`, `inbox.session_id`에 이 대화), 사용자가 승인하면 `src/core/effects.ts`가 만들고 사건 `task.proposed_approved`(`task_id`, `data.session_id`) · `schedule.proposed_approved`(`data.schedule_id` · `data.session_id`)를 남긴다. 이 연결을 쓴다:
+     - 승인되어 만들어진 작업 · 예약: 위 사건에서 이 대화의 것을 찾아 작업 · 예약 표의 지금 상태와 함께 보인다(작업이 지워졌으면 "지워짐").
+     - 아직 승인을 기다리거나 거절된 제안: 확인함 항목으로 "제안 — 승인 기다림" · "거절됨"으로 보인다(대화가 올린 것이므로 빠뜨리지 않는다).
+     - 본문 꼬리의 "(대화 …에서 제안됨)" 글을 파싱해 잇지 않는다(글은 바뀔 수 있다).
+     - 조사해 보니 위 연결이 남지 않는 생성 길(대화에서 작업 · 예약이 만들어지는데 대화 id가 어디에도 남지 않는 길)이 있으면, 그 길에서 만들 때 대화 id를 남기도록 최소로 고친다 — 먼저 있는 사건의 `data`에 `session_id`를 더하는 것을 고르고, 그것으로 안 될 때만 마이그레이션을 맨 끝에 더한다. 어느 쪽이든 까닭을 보고에 적는다. 연결이 없다고 목록에서 빼지 않는다. 이 길이 생기기 전에 만들어져 연결을 찾을 수 없는 옛 항목만 빠질 수 있고, 그것은 보고에 "옛 항목은 연결 기록이 없어 안 보임"으로 적는다.
    - 도는 중인 백그라운드 실행: `src/agent/procs.ts` · `src/agent/inflight.ts` 등 지금 있는 기록에서 이 대화의 것.
    - 마지막 활동은 있는 기록(메시지 · 사건 시각)에서. 없으면 null.
 2. 한글 줄 만들기 함수(없으면 "이 대화에서 도는 것이 없습니다" 한 줄). 3 · 4단계가 같이 쓴다.
@@ -54,10 +58,10 @@ touches: src/core/agents-view.ts, test/agents-view*.test.ts
 - `iris chat` 출력(3단계), 서버 · 웹 · 문서(4단계). 이 목록에서 멈추기 · 지우기 같은 조작은 만들지 않는다(보기만).
 
 ## 먼저 읽을 것
-1단계가 만든 모듈과 보고, `src/core/db.ts`(sessions · tasks · 예약 표), `src/agent/procs.ts`, `src/agent/inflight.ts`, 하위 대화 · 위임을 만드는 도구(`src/agent/harness-tools.ts` 등).
+1단계가 만든 모듈과 보고, `src/core/db.ts`(sessions · tasks · 예약 · inbox · events 표), `src/agent/harness-ops.ts`(작업 · 일정 제안), `src/core/effects.ts`(승인 시 작업 · 예약 만들기와 사건), `src/agent/procs.ts`, `src/agent/inflight.ts`, 하위 대화 · 위임을 만드는 도구(`src/agent/harness-tools.ts` 등).
 
 ## 테스트
-- `test/agents-view.test.ts`: 임시 DB에 하위 대화 둘(하나 끝남, 하나 도는 중), 큐 작업 하나를 만들고 목록 · 상태 · 시각; 아무것도 없을 때 한 줄; 다른 대화의 것이 섞이지 않음.
+- `test/agents-view.test.ts`: 임시 DB에 하위 대화 둘(하나 끝남, 하나 도는 중)을 만들고 목록 · 상태 · 시각; **실제 제안 → 승인 경로로**(대화 도구로 작업 제안 · 일정 제안을 올리고, 확인함 승인 처리로 만든다 — 표에 바로 넣지 않는다) 만든 큐 작업 하나 · 예약 하나가 이 대화의 `/agents` 목록에 나옴; 승인 전 제안도 "승인 기다림"으로 나옴; 아무것도 없을 때 한 줄; 다른 대화가 올린 작업 · 예약 · 하위 대화가 섞이지 않음.
 
 ## 공통
 - 이 단계는 앞 단계들이 반영된 브랜치 위에서 시작한다. **앞 단계가 만든 코드를 먼저 읽고 그 위에 만든다.** 이 지시서의 이름 · 구조가 실제 코드와 다르면 코드를 따르고 다르게 한 것을 보고에 적는다. 필요한 앞 단계의 결과가 없으면 지어내어 메우지 말고 멈추고 보고한다.
