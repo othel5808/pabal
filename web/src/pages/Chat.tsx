@@ -39,6 +39,7 @@ import {settingLine} from '../settingLine';
 import {PROCESS_NOTE} from '../chatSettings';
 import {NO_PROFILE_TEXT, changeDraft, checkModel, chooseDraftModel, createBody, createFailure, draftInput, draftYolo, draftView, newDraft, retryTarget, settleDraft, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
 import {CHAT_YOLO_DESCRIPTION, CHAT_YOLO_TITLE, chatYoloConfirmView, yoloNotesPath} from '../chatYolo';
+import {GOAL_OFF_NOTE, goalBannerView, goalRecordView, goalRequest, goalResultText, goalResumeText, goalTurnView, type GoalResponse, type GoalView} from '../chatGoal';
 import {checkpointNotes, restoredUndos, retryResultText, undoneLineText, type CheckpointList} from '../chatRollback';
 import {RestoreDialog, RollbackListDialog, UndoDialog} from '../components/ChatRollback';
 import {RELAY_HEADS, splitUserText} from '../../../src/core/transcript-export.ts';
@@ -456,6 +457,9 @@ export function Transcript({detail, live, liveTool, checkpoints, restored}: {det
         </VStack>
       );
     }
+    // 지속 목표의 기록(세움 · 판정 · 멈춤 등, src/core/goal.ts record): 하네스 줄을 무엇인지 알아볼 수 있게 이름표를 붙여 한 줄로.
+    const goalRec = goalRecordView(m, blocks.filter(b => b.type === 'text').map(b => String(b.text ?? '')).join('\n'));
+    if (goalRec) return <GoalLine key={m.id} view={goalRec} />;
     if (m.role === 'user') {
       // 하네스가 이 요청에 붙인 안내(맞는 스킬·관련 교훈)는 사용자의 말과 따로 보여 준다.
       const {text, hint} = userText(blocks, {first: m.id === firstUserId, carry: detail.state?.carry});
@@ -495,6 +499,24 @@ export function Transcript({detail, live, liveTool, checkpoints, restored}: {det
           <Text key={m.id} type="supporting" color="secondary">
             {`하네스 알림 — 일이 커져 나눠 맡기도록 알림(${m.meta.split_nudge}걸음)`}
           </Text>
+        );
+      // 목표가 넣은 요청(시작 · 이어 가기): 사용자의 말이 아님을 밝히고 한 줄로. 전문은 접어 둔다.
+      const goalTurn = goalTurnView(text);
+      if (goalTurn)
+        return (
+          <VStack key={m.id} gap={1}>
+            <GoalLine view={goalTurn} />
+            <Collapsible
+              defaultIsOpen={false}
+              chevronPosition="start"
+              trigger={
+                <Text type="supporting" color="secondary">
+                  하네스가 보낸 글 보기
+                </Text>
+              }>
+              <Prose text={text} />
+            </Collapsible>
+          </VStack>
         );
       if (text.startsWith('[하네스]'))
         return (
@@ -847,6 +869,72 @@ function ChatYoloConfirm({profile, mode, onConfirm, onClose}: {profile: string |
   );
 }
 
+/** 기록 속 지속 목표 한 줄: 이름표(판정 · 멈춤 · 하네스가 넣은 요청)와 글. */
+function GoalLine({view}: {view: {badge: string; variant: 'info' | 'success' | 'warning' | 'error' | 'neutral' | 'purple'; text: string}}) {
+  return (
+    <HStack gap={2} vAlign="center" wrap="wrap">
+      <Badge variant={view.variant} label={view.badge} />
+      <StackItem size="fill">
+        <Text type="supporting" color="secondary">
+          {view.text}
+        </Text>
+      </StackItem>
+    </HStack>
+  );
+}
+
+/** 결과 줄(설정 줄 아래). /goal 보기처럼 여러 줄인 글은 줄마다 나눠 보인다. */
+export function NoticeText({text}: {text: string}) {
+  const lines = text.split('\n');
+  if (lines.length === 1)
+    return (
+      <Text type="supporting" color="secondary">
+        {text}
+      </Text>
+    );
+  return (
+    <VStack gap={0.5}>
+      {lines.map((l, i) => (
+        <Text key={i} type="supporting" color="secondary">
+          {l}
+        </Text>
+      ))}
+    </VStack>
+  );
+}
+
+/**
+ * 지속 목표가 켜져 있거나 멈춰 있는 동안 대화 화면 위쪽 표시(web/src/chatGoal.ts goalBannerView): 목표 글 · 이어 간 횟수 / 상한 · 마지막 판정 · 쓴 토큰,
+ * 멈췄으면 까닭과 "다시 이어 가기". 끄기는 묻지 않는다(기록은 남고 /goal <글>로 다시 세운다).
+ */
+function GoalBanner({sid, goal, runner, onResult, onChanged}: {sid: string; goal: GoalView | null | undefined; runner: string | null | undefined; onResult: (text: string, isError?: boolean) => void; onChanged: () => void}) {
+  const v = goalBannerView(goal, runner);
+  if (!v) return null;
+  const post = async (path: string, done: (r: GoalResponse) => string) => {
+    try {
+      const r = await api<GoalResponse>('POST', `/api/sessions/${encodeURIComponent(sid)}/goal/${path}`, {});
+      onResult(done(r));
+    } catch (e) {
+      onResult((e as Error).message, true);
+    }
+    onChanged();
+  };
+  return (
+    <Banner
+      status={v.status}
+      container="section"
+      title={v.title}
+      description={v.lines.join(' · ')}
+      endContent={
+        <HStack gap={1} wrap="wrap">
+          {v.canResume && <Button size="sm" variant="secondary" label="다시 이어 가기" tooltip="같은 목표로 다시 켭니다(이어 간 횟수는 0부터)" clickAction={() => post('resume', goalResumeText)} />}
+          <Button size="sm" variant="secondary" label="끄기" tooltip={GOAL_OFF_NOTE} clickAction={() => post('off', r => goalResultText({type: 'goal', action: 'off', text: null, max: null}, r))} />
+        </HStack>
+      }
+    />
+  );
+}
+
 /** 대화 yolo가 켜져 있는 동안 대화 화면 위쪽 표시 — 모든 화면 위쪽의 큐 YOLO 표시(App.tsx YoloBanner)와 같은 모양 · 같은 말에 "대화"를 붙인다. 끄기는 묻지 않는다. */
 function ChatYoloBanner({detail, onOff}: {detail?: string; onOff: () => unknown}) {
   return <Banner status="error" container="section" title={CHAT_YOLO_TITLE} description={detail ? `${CHAT_YOLO_DESCRIPTION} ${detail}` : CHAT_YOLO_DESCRIPTION} endContent={<Button size="sm" variant="secondary" label="끄기" clickAction={async () => {
@@ -1127,6 +1215,21 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
       }
       return detail.reload();
     }
+    if (act.kind === 'goal') {
+      // 지속 목표: 서버에 보내고 iris chat과 같은 결과 줄을 보인다(web/src/chatGoal.ts). 세우기 · 끄기 · 상한은 같은 출처에서만 받는다(서버 originRequired).
+      setError(null);
+      setNotice(null);
+      const req = goalRequest(id, act.command);
+      try {
+        const r = await api<GoalResponse>(req.method, req.path, req.body);
+        setDraft('');
+        onResult(goalResultText(act.command, r));
+      } catch (e) {
+        keep();
+        onResult((e as Error).message, true);
+      }
+      return detail.reload();
+    }
     if (act.kind === 'patch' && act.confirm === 'yolo') {
       // 켜기는 확인 대화상자를 거친 뒤 보낸다(입력칸에 확인 없이 켜는 길을 두지 않는다).
       setDraft('');
@@ -1186,6 +1289,7 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
         <LayoutHeader hasDivider padding={3}>
           <VStack gap={0.5}>
             {Boolean(settings?.yolo) && <ChatYoloBanner onOff={() => setYolo(false)} />}
+            <GoalBanner sid={id} goal={d.goal as GoalView | null | undefined} runner={d.profile?.runner} onResult={onResult} onChanged={detail.reload} />
             {yoloAsk && settings && <ChatYoloConfirm profile={settings.profile?.id} mode={settings.permission_mode} onConfirm={() => setYolo(true)} onClose={() => setYoloAsk(false)} />}
             {rollbackList && (
               <RollbackListDialog
@@ -1262,11 +1366,7 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
             {over === 'files' && <Banner status="info" title="여기에 놓으면 이 대화에 붙입니다" description="이미지 · 오디오 · 영상 · 문서를 받습니다." />}
             {over === 'item' && <Banner status="info" title="여기에 놓으면 이 대화와 나란히 대화 보드에 올립니다" description="프로젝트를 놓으면 그 프로젝트에서 새 대화를 만들어 나란히 올립니다." />}
             <SessionSettingsRow d={d} projects={projects.data ?? []} profiles={profiles.data ?? []} onChanged={detail.reload} onResult={onResult} onNew={() => onNew(null)} onAskYolo={() => setYoloAsk(true)} />
-            {notice && (
-              <Text type="supporting" color="secondary">
-                {notice}
-              </Text>
-            )}
+            {notice && <NoticeText text={notice} />}
             <ChatComposer
               value={draft}
               onChange={setDraft}
@@ -1492,7 +1592,9 @@ export function DraftConversation({project, pane}: {project: string | null; pane
       return setDraft(act.draft, act.message);
     }
     const msg = act.kind === 'send' ? act.text : '';
-    if (!msg.trim() && filesRef.current.length === 0) return;
+    // /goal <글>: 첫 메시지 대신 목표를 세운다(대화를 만든 뒤 POST …/goal — 서버가 시작 요청을 넣는다).
+    const goal = act.kind === 'goal' ? act : null;
+    if (!goal && !msg.trim() && filesRef.current.length === 0) return;
     setSending(true);
     setError(null);
     setNotice(null);
@@ -1513,9 +1615,12 @@ export function DraftConversation({project, pane}: {project: string | null; pane
         }
         created.current = {id, body};
       }
-      const up: Uploaded[] = [];
-      for (const f of filesRef.current) up.push(await uploadFile(id, f));
-      await api('POST', `/api/sessions/${id}/messages`, {text: msg, files: up.map(f => ({file: f.file, name: f.name}))});
+      if (goal) await api('POST', `/api/sessions/${id}/goal`, {text: goal.text, ...(goal.max !== null ? {max: goal.max} : {})});
+      else {
+        const up: Uploaded[] = [];
+        for (const f of filesRef.current) up.push(await uploadFile(id, f));
+        await api('POST', `/api/sessions/${id}/messages`, {text: msg, files: up.map(f => ({file: f.file, name: f.name}))});
+      }
       if (pane) pane.onCreated(id);
       else if (alive.current) go(`chat/${id}`);
     } catch (e) {

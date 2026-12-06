@@ -20,7 +20,8 @@ import { routedCall } from '../agent/runner.ts';
 import { yoloRunnerNote } from '../agent/cli-turn.ts';
 import { checkpointRunnerNote, checkpointsWanted, listCheckpoints, previewRestore, restoreCheckpoint, type Checkpoint, type RestoreEntry } from '../core/checkpoints.ts';
 import { RESTORE_BUSY_MESSAGE, assertIdle, previewUndo, retryLastMessage, undoLastExchange } from '../core/session-undo.ts';
-import { GOAL_VERDICT_LABEL, assertChat, goalOff, goalState, setGoal, setGoalMax, yieldGoalTurns, type GoalView } from '../core/goal.ts';
+import { GOAL_NO_SESSION_TEXT, GOAL_NONE_TEXT, GOAL_OFF_NONE_TEXT, goalMaxText, goalOffText, goalSetText, goalShowText, goalTokensText } from '../core/goal-text.ts';
+import { assertChat, goalOff, goalState, setGoal, setGoalMax, yieldGoalTurns, type GoalView } from '../core/goal.ts';
 
 const tty = process.stdout.isTTY && !process.env.NO_COLOR;
 const c = (code: string, s: string) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
@@ -800,35 +801,13 @@ export function chatCommand(db: Db, sessionId: string, cmd: ChatCommand, yoloAct
 
 // ───────────────────────── 지속 목표(/goal) ─────────────────────────
 
-/** 목표를 세운 뒤 쓴 토큰. 사용량을 알려 주지 않는 실행기(CLI 실행기)면 그렇다고 적는다. */
-export function goalTokensText(g: GoalView, cliRunner: string | null): string {
-  if (!g.calls) return cliRunner ? `읽지 못함 — ${cliRunner} 실행기는 사용량을 알려 주지 않습니다` : '0';
-  const n = g.tokens.toLocaleString('en-US');
-  return g.tokens_known ? `${n} (모델 호출 ${g.calls}번)` : `${n} 이상 — 사용량을 알려 주지 않는 실행기 호출이 섞여 읽을 수 있었던 것만 셌습니다`;
-}
+// 보이는 글은 웹과 같이 쓴다(src/core/goal-text.ts).
+export { goalShowText, goalTokensText };
 
 const runnerOf = (db: Db, s: Row): string | null => {
   const r = db.get<{ runner: string }>('SELECT runner FROM profiles WHERE id = ?', s.profile_id)?.runner ?? 'native';
   return r === 'native' ? null : r;
 };
-
-/** /goal(값 없음): 목표 글 · 상태 · 이어 간 횟수 / 상한 · 마지막 판정과 까닭 · 쓴 토큰 · 바꾸는 법. */
-export function goalShowText(g: GoalView, cliRunner: string | null): string {
-  const status =
-    g.status === 'on' ? `켜짐${g.waiting ? ` — 판정이 계정을 기다림: ${g.waiting}` : g.pending ? ' — 판정 기다리는 중' : ''}`
-    : g.status === 'paused' ? `멈춤 — ${g.stop_reason ?? '까닭 없음'}`
-    : '꺼짐';
-  const last = g.last_verdict === null ? '아직 없음'
-    : `${g.last_verdict === 'unreadable' ? '읽지 못함' : GOAL_VERDICT_LABEL[g.last_verdict]} — ${g.last_reason ?? ''}${g.last_remaining ? ` (남은 일: ${g.last_remaining})` : ''}`;
-  return [
-    `지속 목표: ${g.text}`,
-    `상태: ${status}`,
-    `자동 이어 가기: ${g.used} / ${g.max}번`,
-    `마지막 판정: ${last}`,
-    `쓴 토큰: ${goalTokensText(g, cliRunner)} — 목표를 세운 뒤 이 대화의 모델 호출(판정 포함)`,
-    g.status === 'on' ? '바꾸기: /goal <글> · 상한: /goal --max <N> · 끄기: /goal off' : '다시 켜기: /goal <글> · 상한: /goal --max <N>',
-  ].join('\n');
-}
 
 /** /goal 명령 하나(대화가 있을 때). 하위 · 검토 · 작업 대화면 코어의 거절 문구가 그대로 오류로 간다. */
 function goalCommand(db: Db, sessionId: string, cmd: Extract<ChatCommand, { type: 'goal' }>, actor: string): { text: string; error?: boolean } {
@@ -836,21 +815,21 @@ function goalCommand(db: Db, sessionId: string, cmd: Extract<ChatCommand, { type
   if (cmd.action === 'show') {
     assertChat(s);
     const g = goalState(db, sessionId);
-    return { text: g ? goalShowText(g, runnerOf(db, s)) : '이 대화에 목표가 없습니다. 세우기: /goal <글> (상한을 함께: /goal --max <N> <글>)' };
+    return { text: g ? goalShowText(g, runnerOf(db, s)) : GOAL_NONE_TEXT };
   }
   if (cmd.action === 'off') {
     const running = db.get("SELECT 1 FROM turns WHERE session_id = ? AND goal = 1 AND status = 'running'", sessionId);
     const g = goalOff(db, sessionId, actor);
-    if (!g) return { text: '이 대화에 목표가 없습니다.' };
-    return { text: `지속 목표 끔 — 자동으로 이어 가지 않습니다.${running ? ' 지금 도는 자동 요청은 끝까지 돕니다(바로 멈추려면 Ctrl+C).' : ''}` };
+    if (!g) return { text: GOAL_OFF_NONE_TEXT };
+    return { text: goalOffText(Boolean(running), 'Ctrl+C') };
   }
   if (cmd.action === 'max') {
     const before = goalState(db, sessionId)?.max;
     const g = setGoalMax(db, sessionId, cmd.max!, actor);
-    return { text: before === g.max ? `상한: 이미 ${g.max}번` : `지속 목표의 자동 이어 가기 상한 ${before} → ${g.max}번 (이어 간 횟수 ${g.used})` };
+    return { text: goalMaxText(before, g) };
   }
   const r = setGoal(db, sessionId, cmd.text!, actor, cmd.max !== null ? { max: cmd.max } : {});
-  return { text: `지속 목표 세움(자동 이어 가기 상한 ${r.goal.max}번): ${clipLine(r.goal.text, 120)}\n${r.turn ? '지금 시작합니다 — 답이 끝날 때마다 판정하고, 안 끝났으면 스스로 이어 보냅니다. 멈춤: Ctrl+C · 끄기: /goal off' : '지금 도는 요청이 끝나면 판정합니다.'}` };
+  return { text: goalSetText(r.goal, Boolean(r.turn), 'Ctrl+C') };
 }
 
 // ───────────────────────── 첫 메시지 전의 초안 ─────────────────────────
@@ -939,7 +918,7 @@ export function draftCommand(db: Db, d: ChatDraft, cmd: ChatCommand, yoloActor =
         return { text: '아직 대화를 만들지 않았습니다. 첫 메시지 전에는 /project · /profile로 바로 바꿉니다.', draft: d, error: true };
       case 'goal':
         // /goal <글>은 부르는 쪽(chatCmd)이 대화를 만든 뒤 chatCommand로 넘긴다. 보기 · 끄기 · 상한은 대화가 있어야 한다.
-        return { text: '아직 대화가 없습니다. /goal <글>로 목표를 세우면 대화를 만들고 바로 시작합니다.', draft: d, error: cmd.action !== 'show' };
+        return { text: GOAL_NO_SESSION_TEXT, draft: d, error: cmd.action !== 'show' };
       default: {
         // /help · 모르는 명령은 대화와 상관없다.
         const r = chatCommand(db, '', cmd);

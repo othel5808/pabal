@@ -39,6 +39,8 @@ import { listModelGroups, type ModelDeps } from '../core/models.ts';
 import { sessionHandoffs } from '../core/handoff.ts';
 import { applyNextMode } from '../core/turn-boundary.ts';
 import { NO_PROFILE_MESSAGE, YOLO_FROM_PLAN_NOTE, assertSessionYoloActor, changeSessionSettings, checkModelName, continueSession, defaultChatProfile, setSessionYolo, settingsState } from '../core/session-settings.ts';
+import { assertChat as assertGoalChat, goalOff, goalState, resumeGoal, setGoal, setGoalMax } from '../core/goal.ts';
+import { GOAL_MAX_LIMIT, GOAL_MAX_MESSAGE, GOAL_MAX_MIN } from '../core/chat-commands.ts';
 import { yoloRunnerNote } from '../agent/cli-turn.ts';
 import { checkpointRunnerNote, checkpointsWanted, listCheckpoints, previewRestore, restoreCheckpoint } from '../core/checkpoints.ts';
 import { RESTORE_BUSY_MESSAGE, assertIdle, previewUndo, retryLastMessage, undoLastExchange } from '../core/session-undo.ts';
@@ -368,7 +370,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     // 화면이 다시 읽을 때도 턴 경계다: 도는 동안 걸어 둔 승인 방식이 남아 있으면 옮긴다.
     applyNextMode(db, params[0]!);
     const d = ss.sessionDetail(db, params[0]!);
-    return { ...d, next_mode: d.state?.next_mode ?? null, handoffs: sessionHandoffs(db, params[0]!), settings: settingsState(db, params[0]!), account: sessionAccount(db, params[0]!) };
+    return { ...d, next_mode: d.state?.next_mode ?? null, handoffs: sessionHandoffs(db, params[0]!), settings: settingsState(db, params[0]!), account: sessionAccount(db, params[0]!), goal: goalState(db, d.id) };
   });
   route('POST', '/api/sessions/:id/messages', ({ params, body }) => {
     const s = ss.getSession(db, params[0]!);
@@ -450,6 +452,36 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     return undoLastExchange(db, params[0]!, ACTOR, { message_id: body.message_id, messages: body.messages });
   });
   route('POST', '/api/sessions/:id/retry', ({ params }) => retryLastMessage(db, params[0]!, ACTOR));
+  // ── 지속 목표(/goal, src/core/goal.ts): 읽기 · 세우기 · 상한 · 끄기 · 다시 켜기 ──
+  // 쓰기는 웹 화면(같은 출처)에서 온 요청만 받는다(originRequired). 처리자는 웹의 사용자 — 에이전트 도구 · 하네스에는 이 길이 없다.
+  // 보이는 글은 화면이 만든다(web/src/chatGoal.ts — iris chat과 같은 src/core/goal-text.ts).
+  route('GET', '/api/sessions/:id/goal', ({ params }) => {
+    const s = ss.getSession(db, params[0]!);
+    assertGoalChat(s);
+    return { goal: goalState(db, s.id), runner: sessionRunner(s) };
+  });
+  route('POST', '/api/sessions/:id/goal', ({ params, body }) => {
+    const s = ss.getSession(db, params[0]!);
+    if (body.text !== undefined && typeof body.text !== 'string') throw new IrisError('bad_value', 'text는 목표 글이어야 합니다.');
+    if (body.max !== undefined && (typeof body.max !== 'number' || !Number.isInteger(body.max) || body.max < GOAL_MAX_MIN || body.max > GOAL_MAX_LIMIT)) throw new IrisError('bad_value', GOAL_MAX_MESSAGE);
+    if (body.text === undefined) {
+      if (body.max === undefined) throw new IrisError('bad_value', 'text(목표 글)나 max(자동 이어 가기 상한)가 필요합니다.');
+      const before = goalState(db, s.id)?.max;
+      return { goal: setGoalMax(db, s.id, body.max as number, ACTOR), before };
+    }
+    const r = setGoal(db, s.id, body.text as string, ACTOR, body.max !== undefined ? { max: body.max as number } : {});
+    return { goal: r.goal, started: Boolean(r.turn) };
+  });
+  route('POST', '/api/sessions/:id/goal/off', ({ params }) => {
+    const s = ss.getSession(db, params[0]!);
+    const running = Boolean(db.get("SELECT 1 FROM turns WHERE session_id = ? AND goal = 1 AND status = 'running'", s.id));
+    const goal = goalOff(db, s.id, ACTOR);
+    return { goal, running: goal ? running : false };
+  });
+  route('POST', '/api/sessions/:id/goal/resume', ({ params }) => {
+    const r = resumeGoal(db, ss.getSession(db, params[0]!).id, ACTOR);
+    return { goal: r.goal, started: Boolean(r.turn) };
+  });
   // 대화 삭제(R18-2): 끝나지 않은 요청이 있으면 409. 지운 미처리 확인 요청 수 · 연결을 푼 할 일 수를 돌려준다.
   route('DELETE', '/api/sessions/:id', ({ params }) => ss.deleteSession(db, params[0]!, ACTOR));
   // ── 스킬 ──
@@ -675,7 +707,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
    */
   function originRequired(req: IncomingMessage, path: string): boolean {
     return (req.method === 'POST' && path === '/api/sessions') || (req.method === 'PATCH' && /^\/api\/sessions\/[^/]+$/.test(path))
-      || (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/(continue|undo|retry|checkpoints\/[^/]+\/restore)$/.test(path));
+      || (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/(continue|undo|retry|checkpoints\/[^/]+\/restore|goal|goal\/off|goal\/resume)$/.test(path));
   }
 
   /** 브라우저의 다른 사이트가 이 서버로 요청을 보내지 못하게 한다(Host·Origin 확인). */
@@ -728,7 +760,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
         const open = findDirect(false, req.method, path);
         if (open) return void (await open.d.h({ req, res, url, params: open.params }));
         if (!authorized(req)) return send(res, 401, { error: { code: 'unauthorized', message: '접근 토큰이 필요합니다.' } });
-        if (originRequired(req, path) && !req.headers.origin) return send(res, 403, { error: { code: 'origin_required', message: '대화를 만들거나 설정을 바꾸거나 되돌리는(복원 · undo · retry) 요청은 웹 화면에서만 받습니다(Origin 없음). 터미널에서는 iris chat의 /mode · /model · /project · /profile · /continue를 쓰세요.' } });
+        if (originRequired(req, path) && !req.headers.origin) return send(res, 403, { error: { code: 'origin_required', message: '대화를 만들거나 설정을 바꾸거나 되돌리거나(복원 · undo · retry) 지속 목표를 바꾸는 요청은 웹 화면에서만 받습니다(Origin 없음). 터미널에서는 iris chat의 /mode · /model · /project · /profile · /continue · /goal을 쓰세요.' } });
         const hit = findDirect(true, req.method, path);
         if (hit) return void (await hit.d.h({ req, res, url, params: hit.params }));
         if (req.method !== 'GET' && req.method !== 'DELETE' && !(req.headers['content-type'] ?? '').includes('application/json'))

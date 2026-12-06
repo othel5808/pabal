@@ -17,6 +17,7 @@ import { emit } from './events.ts';
 import { addMessage, enqueueTurn, getSession, setSessionStatus } from './sessions.ts';
 import { lastAnswer } from './handoff.ts';
 import { GOAL_DEFAULT_MAX, GOAL_MAX_LIMIT, GOAL_MAX_MESSAGE, GOAL_MAX_MIN } from './chat-commands.ts';
+import { GOAL_VERDICT_LABEL } from './goal-text.ts';
 
 export { GOAL_DEFAULT_MAX, GOAL_MAX_LIMIT, GOAL_MAX_MIN };
 
@@ -34,7 +35,8 @@ export type GoalVerdict = 'done' | 'not_done' | 'ask';
 /** 멈춘 까닭: 끝남 · 물어야 함 · 상한 · 같은 남은 일 되풀이 · 판정을 읽지 못함 · 사용자가 멈춤 · 요청 실패 · 판정하지 않는 끝(거부 등) · 판정 호출 실패. */
 export type GoalStopCode = 'done' | 'ask' | 'limit' | 'stuck' | 'unreadable' | 'cancelled' | 'failed' | 'stopped' | 'judge_failed';
 
-export const GOAL_VERDICT_LABEL: Record<GoalVerdict, string> = { done: '끝남', not_done: '안 끝남', ask: '물어야 함' };
+// 판정 이름표는 웹도 쓰므로 Node 모듈 없는 goal-text.ts에 둔다.
+export { GOAL_VERDICT_LABEL };
 const VERDICT_OF: Record<string, GoalVerdict> = { 끝남: 'done', '안 끝남': 'not_done', '물어야 함': 'ask' };
 
 /** 화면 · CLI가 그대로 보여 주는 목표 상태. */

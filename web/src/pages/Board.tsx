@@ -23,8 +23,9 @@ import {BOARD_MAX, api, boardPath, forgetSession, go, hasFiles, hasItem, lastBoa
 import {afterDelete} from '../sessionList';
 import {closeFinishedDraftPane, draftPaneOpener} from '../chatDraft';
 import {boardInputAction, retryResultText} from '../chatRollback';
+import {goalRequest, goalResultText, type GoalResponse} from '../chatGoal';
 import {RestoreDialog, RollbackListDialog, UndoDialog} from '../components/ChatRollback';
-import {DraftConversation, STATUS, SessionBody, SessionList, clearBoardDraft, isBusy, peekBoardDraft, switchView, TranscriptViewMenu, useNarrow, useWindowDrop} from './Chat';
+import {DraftConversation, NoticeText, STATUS, SessionBody, SessionList, clearBoardDraft, isBusy, peekBoardDraft, switchView, TranscriptViewMenu, useNarrow, useWindowDrop} from './Chat';
 
 interface PaneProps {
   id: string;
@@ -120,6 +121,21 @@ function Pane({id, live, draft, onDraft, focusTick, isMaximized, canMaximize, on
     setError(null);
     setNotice(null);
     if (act.kind === 'error') return setError(act.message);
+    if (act.kind === 'goal') {
+      // 지속 목표: 대화 화면의 입력칸과 같은 요청 · 같은 결과 줄(web/src/chatGoal.ts).
+      const req = goalRequest(id, act.command);
+      setSending(true);
+      try {
+        const r = await api<GoalResponse>(req.method, req.path, req.body);
+        onDraft('');
+        setNotice(goalResultText(act.command, r));
+      } catch (e) {
+        setError((e as Error).message);
+      } finally {
+        setSending(false);
+      }
+      return s.reload();
+    }
     if (act.kind === 'history') {
       const c = act.command;
       if (c.type === 'rollback') {
@@ -234,11 +250,7 @@ function Pane({id, live, draft, onDraft, focusTick, isMaximized, canMaximize, on
                 onClose={() => setUndoAsk(false)}
               />
             )}
-            {notice && (
-              <Text type="supporting" color="secondary">
-                {notice}
-              </Text>
-            )}
+            {notice && <NoticeText text={notice} />}
             <ChatComposer
               value={draft}
               onChange={onDraft}

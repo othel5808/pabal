@@ -5952,7 +5952,8 @@
                     "limits": {
                       "kind": "unknown"
                     }
-                  }
+                  },
+                  "goal": null
                 }
               }
             }
@@ -17750,6 +17751,425 @@
         "description": "마지막 사용자 메시지를 낸 요청의 입력 · 첨부를 그대로 새 요청으로 큐에 넣는다. 기존 주고받기는 그대로 둔다(빼려면 undo). 본문은 보지 않지만 JSON 요청이어야 한다. 사건 `turn.queued` · `session.retried`.",
         "x-iris-no-body": true
       }
+    },
+    "/api/sessions/{id}/goal": {
+      "get": {
+        "operationId": "getSessionGoal",
+        "tags": [
+          "대화"
+        ],
+        "summary": "대화의 지속 목표 상태",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "description": "웹 입력칸의 `/goal`(보기)이 부른다. `runner`는 이 대화 프로필의 실행기 — native가 아니면 화면이 \"사용량을 알려 주지 않음\"을 보인다.",
+        "responses": {
+          "200": {
+            "description": "목표 상태(없으면 goal null)와 실행기",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "goal",
+                    "runner"
+                  ],
+                  "properties": {
+                    "goal": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/GoalView"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "runner": {
+                      "type": "string",
+                      "description": "이 대화 프로필의 실행기(native · claude · codex · agy)"
+                    }
+                  }
+                },
+                "example": {
+                  "goal": {
+                    "session_id": "s_abcd1234",
+                    "text": "시험이 모두 통과할 때까지 고치기",
+                    "status": "on",
+                    "max": 20,
+                    "used": 2,
+                    "last_verdict": "not_done",
+                    "last_reason": "시험 하나가 아직 실패",
+                    "last_remaining": "b.test 고치기",
+                    "same_count": 1,
+                    "stop_code": null,
+                    "stop_reason": null,
+                    "pending": false,
+                    "waiting": null,
+                    "waiting_until": null,
+                    "set_by": "user:web",
+                    "started_at": 1767000000000,
+                    "updated_at": 1767000300000,
+                    "tokens": 48210,
+                    "calls": 6,
+                    "tokens_known": true
+                  },
+                  "runner": "native"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "`not_found` — 대화가 없다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`not_chat` — 사용자와 하는 대화가 아니다(하위 · 검토 · 작업 대화)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "setSessionGoal",
+        "tags": [
+          "대화"
+        ],
+        "summary": "지속 목표 세우기 · 상한 바꾸기(웹 화면에서만 — Origin 필요)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "description": "`text`를 주면 목표를 세운다(있으면 바꾼다 — 이어 간 횟수 · 판정 기록을 비우고 켠다, `max`를 함께 주면 상한도). 쉬던 대화면 시작 요청을 넣는다(`started`). `text` 없이 `max`만 주면 상한만 바꾼다(목표가 없으면 409 `no_goal`). 처리자는 웹의 사용자 `user:web`. 대화 기록(kind `goal`) · 사건 `goal.changed`. 에이전트 도구 · 하네스에는 이 길이 없다.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string",
+                    "description": "목표 글(1 ~ 2000자)"
+                  },
+                  "max": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "description": "자동 이어 가기 상한(기본 20)"
+                  }
+                }
+              },
+              "example": {
+                "text": "시험이 모두 통과할 때까지 고치기",
+                "max": 10
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "바꾼 뒤 상태",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoalResult"
+                },
+                "example": {
+                  "goal": {
+                    "session_id": "s_abcd1234",
+                    "text": "시험이 모두 통과할 때까지 고치기",
+                    "status": "on",
+                    "max": 10,
+                    "used": 0,
+                    "last_verdict": null,
+                    "last_reason": null,
+                    "last_remaining": null,
+                    "same_count": 0,
+                    "stop_code": null,
+                    "stop_reason": null,
+                    "pending": false,
+                    "waiting": null,
+                    "waiting_until": null,
+                    "set_by": "user:web",
+                    "started_at": 1767000000000,
+                    "updated_at": 1767000300000,
+                    "tokens": 0,
+                    "calls": 0,
+                    "tokens_known": true
+                  },
+                  "started": true
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`bad_value` — text · max가 둘 다 없다, 목표 글이 비었거나 너무 길다, 상한이 1 ~ 100의 정수가 아니다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "`origin_required` — 웹 화면(같은 출처)에서 온 요청이 아니다(Origin 없음)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found` — 대화가 없다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`not_chat` — 사용자와 하는 대화가 아니다(하위 · 검토 · 작업 대화) · `no_goal` — 상한만 바꾸려는데 목표가 없다(꺼짐 포함)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/goal/off": {
+      "post": {
+        "operationId": "offSessionGoal",
+        "tags": [
+          "대화"
+        ],
+        "summary": "지속 목표 끄기(웹 화면에서만 — Origin 필요)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-iris-no-body": true,
+        "description": "목표를 끈다(기록은 남는다). 큐에서 아직 시작하지 않은 목표의 자동 요청은 뺀다. 이미 도는 자동 요청은 끊지 않는다(`running` — 바로 멈추려면 `POST /api/sessions/{id}/stop`). 목표가 없으면 `goal` null. 처리자는 `user:web`. 본문은 보지 않지만 JSON 요청이어야 한다.",
+        "responses": {
+          "200": {
+            "description": "끈 뒤 상태",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoalResult"
+                },
+                "example": {
+                  "goal": {
+                    "session_id": "s_abcd1234",
+                    "text": "시험이 모두 통과할 때까지 고치기",
+                    "status": "off",
+                    "max": 20,
+                    "used": 2,
+                    "last_verdict": "not_done",
+                    "last_reason": "시험 하나가 아직 실패",
+                    "last_remaining": "b.test 고치기",
+                    "same_count": 1,
+                    "stop_code": null,
+                    "stop_reason": null,
+                    "pending": false,
+                    "waiting": null,
+                    "waiting_until": null,
+                    "set_by": "user:web",
+                    "started_at": 1767000000000,
+                    "updated_at": 1767000300000,
+                    "tokens": 48210,
+                    "calls": 6,
+                    "tokens_known": true
+                  },
+                  "running": false
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "`origin_required` — 웹 화면(같은 출처)에서 온 요청이 아니다(Origin 없음)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found` — 대화가 없다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`not_chat` — 사용자와 하는 대화가 아니다(하위 · 검토 · 작업 대화)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/goal/resume": {
+      "post": {
+        "operationId": "resumeSessionGoal",
+        "tags": [
+          "대화"
+        ],
+        "summary": "멈춘 지속 목표를 같은 글로 다시 켜기(웹 화면에서만 — Origin 필요)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-iris-no-body": true,
+        "description": "멈춘(또는 끈) 목표를 같은 글로 다시 켠다 — 이어 간 횟수 · 되풀이 수는 0부터. 쉬던 대화면 시작 요청을 넣는다. 대화 화면 위쪽 표시의 \"다시 이어 가기\" 단추가 부른다. 처리자는 `user:web`. 본문은 보지 않지만 JSON 요청이어야 한다.",
+        "responses": {
+          "200": {
+            "description": "다시 켠 뒤 상태",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoalResult"
+                },
+                "example": {
+                  "goal": {
+                    "session_id": "s_abcd1234",
+                    "text": "시험이 모두 통과할 때까지 고치기",
+                    "status": "on",
+                    "max": 20,
+                    "used": 0,
+                    "last_verdict": null,
+                    "last_reason": null,
+                    "last_remaining": null,
+                    "same_count": 0,
+                    "stop_code": null,
+                    "stop_reason": null,
+                    "pending": false,
+                    "waiting": null,
+                    "waiting_until": null,
+                    "set_by": "user:web",
+                    "started_at": 1767000000000,
+                    "updated_at": 1767000300000,
+                    "tokens": 0,
+                    "calls": 0,
+                    "tokens_known": true
+                  },
+                  "started": true
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "`origin_required` — 웹 화면(같은 출처)에서 온 요청이 아니다(Origin 없음)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found` — 대화가 없다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`not_chat` — 사용자와 하는 대화가 아니다(하위 · 검토 · 작업 대화) · `no_goal` — 목표를 세운 적이 없다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -17778,7 +18198,7 @@
         }
       },
       "Forbidden": {
-        "description": "`bad_host` — 허용되지 않은 Host, `cross_site` — 다른 사이트의 Origin, `origin_required` — Origin이 필요한 경로(대화 만들기 · 설정 바꾸기 · 이어 가기)에 Origin이 없다.",
+        "description": "`bad_host` — 허용되지 않은 Host, `cross_site` — 다른 사이트의 Origin, `origin_required` — Origin이 필요한 경로(대화 만들기 · 설정 바꾸기 · 이어 가기 · 되돌리기 · 지속 목표 바꾸기)에 Origin이 없다.",
         "content": {
           "application/json": {
             "schema": {
@@ -22001,7 +22421,7 @@
       },
       "SessionDetail": {
         "type": "object",
-        "description": "대화 상세: 대화 행(`system`은 빼고) + 프로필 · 프로젝트 요약, 전체 메시지, 턴, 하위 대화, 대기 중인 확인 요청, 넘긴 일, 설정 상태, 계정.",
+        "description": "대화 상세: 대화 행(`system`은 빼고) + 프로필 · 프로젝트 요약, 전체 메시지, 턴, 하위 대화, 대기 중인 확인 요청, 넘긴 일, 설정 상태, 계정, 지속 목표.",
         "required": [
           "id",
           "title",
@@ -22032,7 +22452,8 @@
           "next_mode",
           "handoffs",
           "settings",
-          "account"
+          "account",
+          "goal"
         ],
         "properties": {
           "id": {
@@ -22226,6 +22647,17 @@
               }
             ],
             "description": "이 대화의 계정(정할 수 없으면 null)"
+          },
+          "goal": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GoalView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "지속 목표(`/goal`) 상태. 세운 적이 없으면 null"
           }
         }
       },
@@ -29389,6 +29821,200 @@
           "from_turn": {
             "type": "string",
             "description": "다시 보낸 앞 요청 id"
+          }
+        }
+      },
+      "GoalView": {
+        "type": "object",
+        "description": "대화의 지속 목표 상태(`src/core/goal.ts` `goalState`). 세운 적이 없으면 응답의 `goal`이 null이다.",
+        "required": [
+          "session_id",
+          "text",
+          "status",
+          "max",
+          "used",
+          "last_verdict",
+          "last_reason",
+          "last_remaining",
+          "same_count",
+          "stop_code",
+          "stop_reason",
+          "pending",
+          "waiting",
+          "waiting_until",
+          "set_by",
+          "started_at",
+          "updated_at",
+          "tokens",
+          "calls",
+          "tokens_known"
+        ],
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "대화 ID"
+          },
+          "text": {
+            "type": "string",
+            "description": "목표 글(2000자까지)"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "on",
+              "paused",
+              "off"
+            ],
+            "description": "켜짐 · 멈춤(끝남 · 물어야 함 · 상한 · 나아가지 못함 · 사용자가 멈춤 등) · 꺼짐"
+          },
+          "max": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "자동 이어 가기 상한(기본 20)"
+          },
+          "used": {
+            "type": "integer",
+            "description": "자동으로 이어 간 횟수(시작 요청은 세지 않는다)"
+          },
+          "last_verdict": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "done",
+              "not_done",
+              "ask",
+              "unreadable",
+              null
+            ],
+            "description": "마지막으로 반영한 판정: 끝남 · 안 끝남 · 물어야 함 · 판정 출력을 읽지 못함"
+          },
+          "last_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "마지막 판정의 까닭 한 줄"
+          },
+          "last_remaining": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "마지막 판정의 남은 일 한 줄(안 끝남일 때)"
+          },
+          "same_count": {
+            "type": "integer",
+            "description": "같은 남은 일이 내리 나온 수(3이면 멈춘다)"
+          },
+          "stop_code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "done",
+              "ask",
+              "limit",
+              "stuck",
+              "unreadable",
+              "cancelled",
+              "failed",
+              "stopped",
+              "judge_failed",
+              null
+            ],
+            "description": "멈춘 까닭의 코드"
+          },
+          "stop_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "멈춘 까닭(사람이 읽는 글)"
+          },
+          "pending": {
+            "type": "boolean",
+            "description": "끝난 요청의 판정을 기다리는 중인가"
+          },
+          "waiting": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "판정 호출이 계정을 기다리면 그 까닭"
+          },
+          "waiting_until": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "계정이 풀릴 예정 시각(ms)"
+          },
+          "set_by": {
+            "type": "string",
+            "enum": [
+              "user:cli",
+              "user:web"
+            ],
+            "description": "세운 쪽(터미널 · 웹의 사용자)"
+          },
+          "started_at": {
+            "type": "integer",
+            "description": "세운(다시 켠) 시각(ms)"
+          },
+          "updated_at": {
+            "type": "integer",
+            "description": "바뀐 시각(ms)"
+          },
+          "tokens": {
+            "type": "integer",
+            "description": "세운 뒤 이 대화의 모델 호출(판정 포함)이 쓴 토큰 합(입력 + 출력 + 캐시)"
+          },
+          "calls": {
+            "type": "integer",
+            "description": "세운 뒤 이 대화의 모델 호출 수(사용량 기록 기준 — CLI 실행기 요청은 기록되지 않을 수 있다)"
+          },
+          "tokens_known": {
+            "type": "boolean",
+            "description": "false면 사용량을 알려 주지 않은 호출이 섞여 tokens는 읽을 수 있었던 것만의 합"
+          }
+        }
+      },
+      "GoalResult": {
+        "type": "object",
+        "description": "지속 목표 바꾸기의 결과. 보이는 글은 화면이 만든다(`web/src/chatGoal.ts` — iris chat과 같은 `src/core/goal-text.ts`).",
+        "required": [
+          "goal"
+        ],
+        "properties": {
+          "goal": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GoalView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "바꾼 뒤 상태(끄기에서 목표가 없었으면 null)"
+          },
+          "started": {
+            "type": "boolean",
+            "description": "세우기 · 다시 켜기: 쉬던 대화라 시작 요청을 넣었나(아니면 도는 요청이 끝날 때 판정)"
+          },
+          "before": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "상한만 바꾸기: 바꾸기 전 상한"
+          },
+          "running": {
+            "type": "boolean",
+            "description": "끄기: 끌 때 목표의 자동 요청이 돌고 있었나(그것은 끝까지 돈다 — 바로 멈추려면 /stop)"
           }
         }
       }

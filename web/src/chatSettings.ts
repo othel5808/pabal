@@ -6,6 +6,7 @@ import {COMMAND_HELP, parseCommand} from '../../src/core/chat-commands.ts';
 import {MODE_SHORT, nextModeText} from './settingLine.ts';
 import {onOffText, yoloResultText} from './chatYolo.ts';
 import {historyBusyText} from './chatRollback.ts';
+import type {GoalCommand} from './chatGoal.ts';
 
 type Ref = {id: string; name: string; [k: string]: unknown};
 export type ProjectRef = Ref & {path?: string};
@@ -180,6 +181,8 @@ export type InputAction =
   | {kind: 'continue'; body: ContinueBody}
   /** 되돌리기(/rollback · /undo · /retry): 화면이 목록 · 미리 보기 · 확인 대화상자를 연다(web/src/chatRollback.ts). */
   | {kind: 'history'; command: {type: 'rollback'; n: number | null; file: string | null} | {type: 'undo'} | {type: 'retry'}}
+  /** 지속 목표(/goal · /goal <글> · /goal off · /goal --max N): 화면이 서버에 보낸다(web/src/chatGoal.ts). */
+  | {kind: 'goal'; command: GoalCommand}
   | {kind: 'info'; message: string}
   | {kind: 'error'; message: string};
 
@@ -283,8 +286,8 @@ export function inputAction(text: string, ctx: InputContext): InputAction {
       return on ? {kind: 'patch', body: {yolo: true}, confirm: 'yolo'} : {kind: 'patch', body: {yolo: false}};
     }
     case 'goal':
-      // 지속 목표의 웹 처리는 다음 단계(지속 목표 3/3)가 붙인다. 그 전에는 메시지로 보내지 않고 안내만 한다.
-      return {kind: 'error', message: '지속 목표(/goal)는 아직 웹 입력칸에서 쓸 수 없습니다.'};
+      // 지속 목표: 화면이 서버에 보내고(web/src/chatGoal.ts goalRequest) 결과를 한 줄로 보인다. 도는 중에도 받는다 — 도는 요청이 끝나면 판정한다(코어).
+      return {kind: 'goal', command: cmd};
     case 'rollback':
     case 'undo':
     case 'retry': {

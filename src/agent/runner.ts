@@ -261,6 +261,8 @@ export class SessionRunner {
       for (let i = 0; !ac.signal.aborted && ownsGoalJudging(this.db, sessionId, this.opts.owner); i++) {
         if (i >= 50) { releaseGoalJudging(this.db, sessionId, this.opts.owner); break; }
         await judgeGoal(this.db, sessionId, this.opts.owner, call, ac.signal);
+        // 판정 · 멈춤은 메시지 저장 이벤트가 없다 — 열린 대화 화면이 다시 읽게 기존 실시간 길로 한 번 알린다(보여 주기용, 저장은 DB).
+        sessionBus.emit(sessionId, { type: 'goal' });
       }
     } catch (e) {
       emit(this.db, { type: 'goal.judge_failed', actor: 'engine', message: `목표 판정 처리 실패: ${(e as Error).message.slice(0, 200)}`, data: { session_id: sessionId } });

@@ -5,6 +5,7 @@
 import {COMMAND_HELP, parseCommand} from '../../src/core/chat-commands.ts';
 import {MODE_SHORT} from './settingLine.ts';
 import {CHAT_YOLO_TITLE, onOffText, yoloOffText} from './chatYolo.ts';
+import {GOAL_NO_SESSION_TEXT} from '../../src/core/goal-text.ts';
 import {NO_PROJECT, PROFILE_MODEL, PROFILE_MODEL_OPTION, chatProfiles, modeLabel, modelFieldLabel, modelInfoText, modelResultText, profileLabel, profileModelBase, projectLabel, type ProfileRef, type ProjectRef} from './chatSettings.ts';
 
 /** 초안이 들고 있는 값. null은 "고르지 않음" — 서버 기본값을 쓴다. */
@@ -205,8 +206,8 @@ export function createFailure(e: {code?: string; message?: string} | null | unde
   return {kind: 'error', message: e?.message ?? '대화를 만들지 못했습니다.'};
 }
 
-/** draft의 confirm: 'yolo'면 바꾸기 전에 켜기 확인 대화상자를 거친다(대화 yolo 켜기). */
-export type DraftAction = {kind: 'none'} | {kind: 'send'; text: string} | {kind: 'draft'; draft: Draft; message: string; confirm?: 'yolo'} | {kind: 'info'; message: string} | {kind: 'error'; message: string};
+/** draft의 confirm: 'yolo'면 바꾸기 전에 켜기 확인 대화상자를 거친다(대화 yolo 켜기). goal: 대화를 만든 뒤 지속 목표를 세운다(/goal <글>). */
+export type DraftAction = {kind: 'none'} | {kind: 'send'; text: string} | {kind: 'goal'; text: string; max: number | null} | {kind: 'draft'; draft: Draft; message: string; confirm?: 'yolo'} | {kind: 'info'; message: string} | {kind: 'error'; message: string};
 
 /** 번호면 목록의 그 항목, 아니면 이름 · id로 찾는다. */
 function find<T extends {id: string; name: string}>(list: T[], value: string): T | undefined {
@@ -298,9 +299,13 @@ export function draftInput(text: string, d: Draft, ctx: DraftContext, hasFiles =
     }
     case 'yolo':
       return draftYolo(d, cmd.value ?? !d.yolo, v.mode);
-    case 'goal':
-      // 지속 목표의 웹 처리는 다음 단계(지속 목표 3/3)가 붙인다. 그 전에는 메시지로 보내지 않고 안내만 한다.
-      return {kind: 'error', message: '지속 목표(/goal)는 아직 웹 입력칸에서 쓸 수 없습니다.'};
+    case 'goal': {
+      // /goal <글>은 첫 메시지처럼 대화를 만든 뒤 목표를 세운다(iris chat과 같다). 보기 · 끄기 · 상한은 대화가 있어야 한다.
+      if (cmd.action !== 'set') return cmd.action === 'show' ? {kind: 'info', message: GOAL_NO_SESSION_TEXT} : {kind: 'error', message: GOAL_NO_SESSION_TEXT};
+      if (hasFiles) return {kind: 'error', message: '/goal에는 파일을 붙여 보내지 않습니다. 파일을 빼고 목표를 세운 뒤, 파일은 메시지로 붙이세요.'};
+      const blocked = sendBlocked(d, v.ready);
+      return blocked ? {kind: 'error', message: blocked} : {kind: 'goal', text: cmd.text!, max: cmd.max};
+    }
     case 'rollback':
     case 'undo':
     case 'retry':
