@@ -33,8 +33,8 @@
 
 | 영역 | Hermes 항목 | 있음 | 일부 | 없음 | 해당 없음 | 확인하지 못함 | 그 가운데 Hermes 쪽 미확인 |
 |---|---|---|---|---|---|---|---|
-| 1. CLI 명령 | 76 | 1 | 27 | 46 | 2 | 0 | 26 |
-| 2. 슬래시 명령 | 98 | 4 | 44 | 45 | 5 | 0 | 16 |
+| 1. CLI 명령 | 76 | 1 | 30 | 43 | 2 | 0 | 26 |
+| 2. 슬래시 명령 | 98 | 4 | 46 | 43 | 5 | 0 | 16 |
 | 3.1 대화 · 실행 방식 | 25 | 0 | 17 | 8 | 0 | 0 | 8 |
 | 3.2 승인 · 보안 | 24 | 1 | 15 | 7 | 1 | 0 | 5 |
 | 3.3 기억 · 학습 | 8 | 0 | 6 | 2 | 0 | 0 | 1 |
@@ -50,10 +50,10 @@
 | 3.13 프로필 · 설정 | 40 | 0 | 20 | 17 | 2 | 1 | 9 |
 | 3.14 화면(TUI · 웹 · 대시보드 · 데스크톱) | 22 | 0 | 14 | 8 | 0 | 0 | 7 |
 | 3.15 연동(MCP · ACP · IDE · API 서버) | 45 | 2 | 13 | 27 | 2 | 1 | 6 |
-| 3.16 운영(로그 · 백업 · 업데이트 · 진단) | 10 | 0 | 2 | 7 | 0 | 1 | 4 |
+| 3.16 운영(로그 · 백업 · 업데이트 · 진단) | 10 | 0 | 4 | 5 | 0 | 1 | 4 |
 | 3.17 그 밖(플러그인 · 훅 · 배치 실행 · Tool Gateway) | 19 | 0 | 3 | 15 | 1 | 0 | 7 |
 | 3.18 없어졌거나 옮겨진 것(글머리표) | 66 | 3 | 7 | 23 | 33 | 0 | 9 |
-| **합계** | **708** | **15** | **272** | **348** | **53** | **20** | **185** |
+| **합계** | **708** | **15** | **279** | **341** | **53** | **20** | **185** |
 | Hermes 쪽 미확인 항목(따로) | 13 | 0 | 1 | 2 | 0 | 10 | 13 |
 
 ### Hermes에 있고 Iris에 없는 것 가운데 큰 것
@@ -124,8 +124,8 @@ Hermes는 `hermes <명령>`, Iris는 `iris <명령>`이다. 목록의 1절(소�
 | `hermes dump` | 지원 요청용 설정 요약(평문) | — | 없음 | |
 | `hermes prompt-size` | 시스템 프롬프트 + 도구 스키마의 바이트 내역 | — | 없음 | `iris task logs <id> --prompt`는 작업자에게 간 지시문을 보일 뿐 크기 내역이 아니다 |
 | `hermes debug` | 디버그 보고 올리기 | — | 없음 | |
-| `hermes backup` | Hermes 홈을 zip으로 백업 | — | 없음 | |
-| `hermes import` | 백업 zip 복원 | — | 없음 | |
+| `hermes backup` | Hermes 홈을 zip으로 백업 | `iris backup [create] [--out <파일>] [--with-secrets]`, `iris backup list` | 일부 | zip이 아니라 tar.gz 한 파일(본인만 읽음)이고 홈 전체가 아니다: DB(`VACUUM INTO` — 서버가 도는 중에도 한 시점)와 스킬만 넣고, 접근 토큰 · 프로젝트 없는 대화의 작업 폴더 · 첨부 · 스킬 안의 자격 파일은 `--with-secrets`일 때만, 큐 작업 폴더 · 로그 · 검증 출력 · 대화 스냅숏은 넣지 않는다. 키체인의 비밀값은 어느 경우에도 넣지 않는다. 기본 위치(데이터 홈의 `backups/`)의 보관 수는 `iris settings --backup-keep N`(기본 10, 사용자만) |
+| `hermes import` | 백업 zip 복원 | `iris restore <파일> [--yes]` | 일부 | `iris backup`이 만든 파일만 받는다. 서버가 꺼져 있을 때만 되고, 덮어쓰기 전에 지금 상태를 먼저 백업하며, 백업의 DB 구조 버전이 지금 코드보다 새로우면 거절한다. 백업에 없는 항목(비밀값을 빼고 만든 백업의 접근 토큰 등)은 지금 것을 둔다. 사용자만(에이전트 이름표면 거절) |
 | `hermes snapshot` | 상태 스냅샷 목록 등 | — | 없음 | Hermes 쪽 미확인(참조 문서에 한 줄뿐) |
 | `hermes checkpoints` | `/rollback`이 쓰는 그림자 저장소 점검 · 정리 | `iris checkpoints [list] \| show <대화> \| prune [<대화> \| --all] --yes` | 있음 | 그림자 저장소는 대화마다 따로다(`<데이터 홈>/checkpoints/<대화 id>/`). 목록은 대화별 개수 · 크기 · 합계, 정리는 사용자만 |
 | `hermes logs` | 로그 보기 · 따라가기 · 걸러 내기 | `iris events [--task <id>] [--limit N] [-f]`, `iris task logs <id> [--run <run id>] [-f] [--raw] [--prompt]` | 일부 | Iris는 활동 기록과 작업별 실행 기록이다. 수준 · 기간 · 구성 요소로 거르는 옵션이 없다 |
@@ -160,11 +160,11 @@ Hermes는 `hermes <명령>`, Iris는 `iris <명령>`이다. 목록의 1절(소�
 | `hermes vault` | 자격 증명 볼트(로그인 · 카드 · 주소) 관리 | — | 없음 | Hermes 쪽 미확인(금고 키 보관 세부). Iris 키체인 보관은 연결 계정 비밀값만이다 |
 | `hermes completion` | 셸 자동 완성 스크립트 출력 | — | 없음 | |
 | `hermes pm` | 고정된 도구 · Python 의존성 환경 관리 | — | 없음 | |
-| `hermes update` | 최신 안정판(또는 고른 채널)으로 업데이트 | — | 없음 | Hermes 쪽 미확인(updating.md 세부) |
+| `hermes update` | 최신 안정판(또는 고른 채널)으로 업데이트 | `iris update --from <브랜치> --check`, `iris update --from <브랜치> --apply [--yes] [--repo <폴더>]` | 일부 | Hermes 쪽 미확인(updating.md 세부). 원격에서 받지 않고 이 컴퓨터의 브랜치를 빨리감기 병합한다(채널 없음). `--check`는 커밋 수 · DB 구조 버전 · 도는 실행 · 재시작할 수 있는지만 보이고, `--apply`는 백업 → 병합 → 웹 빌드 → 상주 실행 재시작 → `iris doctor`, 중간에 실패하면 병합 전 커밋으로 되돌린다(DB는 되돌리지 않는다). 의존성 설치 · 설정 이전 · 영수증이 없다. 사용자만 |
 | `hermes uninstall` | Hermes 제거 | — | 없음 | `iris service uninstall`은 자동 시작만 지운다 |
 | 플러그인이 더하는 명령 | 플러그인 설치 시 생기는 명령(`hermes honcho` 등) | — | 없음 | Hermes 쪽 미확인(이름만 모음). Iris에는 플러그인 체계가 없다 |
 
-목록 76줄 · 표 76줄 · 있음 1 / 일부 27 / 없음 46 / 해당 없음 2 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 26
+목록 76줄 · 표 76줄 · 있음 1 / 일부 30 / 없음 43 / 해당 없음 2 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 26
 
 ## 2. 슬래시 명령
 
@@ -186,7 +186,7 @@ Hermes는 세션 안에서 치는 `/명령`이다. Iris에서 대화 안의 명�
 | `/compress [here [N] \| focus topic]` | 수동 컨텍스트 압축 | `/compact` (`iris chat`만) | 일부 | native 실행기만 Iris가 줄인다(claude · codex · agy는 그 CLI가 스스로). `here N` · `focus`가 없고 웹 입력칸에는 없다 |
 | `/rollback [number]` | 파일 시스템 체크포인트 목록 · 복원 | `/rollback [번호 [파일]]` (`iris chat` · 웹 입력칸) | 있음 | 번호를 주면 바뀔 파일 · 손으로 고친 것으로 보이는 파일을 먼저 보이고 확인 뒤 되돌린다. 되돌리기 직전 상태도 스냅숏으로 남긴다. 스냅숏의 단위는 3.2 "체크포인트 · 되돌리기" |
 | `/diff [staged\|all\|session] [--stat] [path…]` | 작업 폴더의 git 변경 보기 | `iris task diff <id>` | 일부 | 슬래시가 아니라 CLI이고 큐 작업의 변경만 본다. 대화의 변경은 없다 |
-| `/backup [snapshot\|export\|import]` | 상태 스냅샷과 프로필 보관 파일 | — | 없음 | |
+| `/backup [snapshot\|export\|import]` | 상태 스냅샷과 프로필 보관 파일 | `iris backup [create] [--out <파일>] [--with-secrets]`, `iris backup list`, `iris restore <파일> [--yes]` | 일부 | 슬래시가 아니라 CLI다. 프로필 하나만 내보내기 · 가져오기가 없고 데이터 홈 단위다(1절 `hermes backup` · `hermes import`) |
 | `/stop` | 진행 중인 턴을 끊고 백그라운드 프로세스 · 하위 에이전트 종료 | `iris chat`에서 Ctrl+C, 웹 입력칸의 멈춤 단추, Discord `!stop`, `iris session stop <id>` | 일부 | 슬래시가 아니다. 그 대화의 `process` 도구로 띄운 프로세스까지 끝내는지는 확인하지 못했다 |
 | `/pause [reason \| off]` | 전역 비상 정지(세션 안 형태) | — | 없음 | |
 | `/discard [admission_id]` | 게이트웨이 재시작으로 잃은 턴을 버려 대기 중인 프롬프트가 진행되게 함 | — | 없음 | |
@@ -250,7 +250,7 @@ Hermes는 세션 안에서 치는 `/명령`이다. Iris에서 대화 안의 명�
 | `/billing [topup\|upgrade]` | Nous 잔액 · 요금제 | — | 해당 없음 | Nous 요금제(Hermes 쪽 서비스)와 잇지 않는다 |
 | `/login` | Nous 계정 로그인 | — | 해당 없음 | Nous 계정(Hermes 쪽 서비스)과 잇지 않는다 |
 | `/insights [days]` | 사용 분석(기본 최근 30일) | `iris usage [--days 30] ...`, 웹 "기능 사용" 화면 | 일부 | Hermes 쪽 미확인(일부 문서에서 언급뿐). 슬래시가 아니라 CLI · 웹 |
-| `/update` | Hermes 업데이트 | — | 없음 | |
+| `/update` | Hermes 업데이트 | `iris update --from <브랜치> --check`, `iris update --from <브랜치> --apply [--yes] [--repo <폴더>]` | 일부 | 슬래시가 아니라 CLI다 — 사람이 부르는 명령이라 대화 · 메신저 안에서는 부르지 못한다(1절 `hermes update`) |
 | `/platforms [list\|pause <name>\|resume <name>]` | 메신저 어댑터 상태, 재연결 멈춤 · 재개 | `iris discord ... on \| off \| status`, 웹 "Discord" 화면 | 일부 | 플랫폼은 Discord 하나. 슬래시가 아니라 CLI · 웹 |
 | `/paste` | 클립보드 이미지 첨부 | 웹 입력칸에 붙여 넣기 | 일부 | 웹만(붙여 넣은 파일을 첨부한다). `iris chat`에는 없다 |
 | `/copy [number]` | 마지막(또는 N번째 전) 답을 클립보드로 | 웹 "답 복사" | 일부 | 웹만, 답마다 단추다 |
@@ -273,7 +273,7 @@ Hermes는 세션 안에서 치는 `/명령`이다. Iris에서 대화 안의 명�
 | `/deny` | 대기 중인 위험 명령 거부 | "확인함" 화면의 거부, `iris inbox resolve <id> deny [--note <메모>]` | 일부 | 거부는 같다. 슬래시가 아니라 확인함 · CLI에서 한다 |
 | `/restart` | 진행 중인 실행을 비운 뒤 게이트웨이 재시작 | — | 없음 | |
 
-목록 98줄 · 표 98줄 · 있음 4 / 일부 44 / 없음 45 / 해당 없음 5 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 16
+목록 98줄 · 표 98줄 · 있음 4 / 일부 46 / 없음 43 / 해당 없음 5 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 16
 
 ## 3. 기능
 
@@ -375,7 +375,7 @@ Iris 대화의 되돌리기 안전망(`src/core/checkpoints.ts`)이다. 대화 �
 
 목록 5줄 · 표 5줄 · 있음 0 / 일부 2 / 없음 3 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 3
 
-3.2 전체: 목록 24줄 · 표 24줄 · 있음 0 / 일부 12 / 없음 10 / 해당 없음 2 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 5
+3.2 전체: 목록 24줄 · 표 24줄 · 있음 1 / 일부 15 / 없음 7 / 해당 없음 1 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 5
 
 ### 3.3 기억 · 학습
 
@@ -1051,18 +1051,18 @@ Iris는 MCP 클라이언트다: 사용자가 더한 외부 도구 서버(표준 
 |---|---|---|---|---|
 | 설치 | 데스크톱 패키지 또는 명령줄 소스 설치, 설치 방식이 업데이트 주체를 정함, 공식 출처 목록 | `package.json`의 `bin`(`iris` → `bin/iris.mjs`), `iris init` | 일부 | Hermes 쪽 미확인(switching-to-source.md는 도입부만). 명령 이름과 데이터 홈 만들기만 있다. 설치 스크립트 · 데스크톱 패키지가 없다 |
 | 플랫폼 지원 등급 | Tier 1(macOS · Windows · Linux/WSL2 · Docker), Tier 2(Nix · Termux), 미지원 경로 | — | 확인하지 못함 | Hermes 쪽 미확인(nix-setup.md는 제목만). 자동 시작 · 큐 작업 샌드박스는 macOS만이고(`iris service install` 도움말, `src/engine/sandbox.ts`) 다른 OS의 지원 범위는 코드로 가리지 못했다 |
-| 업데이트 (`hermes update`) | 최신 정식판으로, 스냅숏 · 검증 · 되돌리기 · 의존성 · 설정 이전 · 재시작, 미리 보기 · 영수증 · 백업 | — | 없음 | Hermes 쪽 미확인(updating.md 세부). 1절 `hermes update`와 같다. 웹 "시스템" 화면은 실행 중인 버전을 보일 뿐이다 |
+| 업데이트 (`hermes update`) | 최신 정식판으로, 스냅숏 · 검증 · 되돌리기 · 의존성 · 설정 이전 · 재시작, 미리 보기 · 영수증 · 백업 | `iris update --from <브랜치> --check`, `iris update --from <브랜치> --apply [--yes] [--repo <폴더>]` | 일부 | Hermes 쪽 미확인(updating.md 세부). 1절 `hermes update`와 같다: 미리 보기 · 백업 · 재시작 · 진단 · 실패하면 코드 되돌리기는 있고, 의존성 설치 · 설정 이전 · 영수증 · 채널은 없다. 재시작은 macOS 상주 실행(`iris service install`)이 있어야 하고, 없으면 반영을 거절한다. 웹 "시스템" 화면은 실행 중인 버전을 보일 뿐이다 |
 | 제거 (`hermes uninstall`) | 설정 · 데이터 남기기 · 함께 지우기, 안전 확인 | — | 없음 | 1절 `hermes uninstall`과 같다(`iris service uninstall`은 자동 시작만 지운다) |
-| 백업 · Hermes Cloud로 옮기기 | 홈 전체를 zip으로, Cloud 에이전트로 옮기기 | — | 없음 | 1절 `hermes backup`과 같다 |
+| 백업 · Hermes Cloud로 옮기기 | 홈 전체를 zip으로, Cloud 에이전트로 옮기기 | `iris backup [create] [--out <파일>] [--with-secrets]`, `iris backup list`, `iris restore <파일> [--yes]` | 일부 | 1절 `hermes backup` · `hermes import`와 같다. 클라우드로 옮기기는 없다 |
 | 세션 저장소 복구 | 여러 프로세스가 쓰는 `state.db`의 옛 로그 문제 복구 절차, 정리 명령 | — | 없음 | 저장소 복구 · 정리 명령이 없다 |
 | 다른 에이전트에서 가져오기 (`hermes import-agent`) | OpenClaw · Claude Code · Codex CLI 등의 기억 · MCP · 스킬 · 허용 목록을 가져옴, 플러그인으로 | — | 없음 | 1절 `hermes import-agent`와 같다. 가장 가까운 것은 Hermes 형식 스킬을 받는 `iris skill install <식별자>`(`hermes/<이름>`)다 |
 | 패키지 관리 (`hermes pm`) | 도구 바이너리 · Python 의존성을 고정 버전 · 해시로 관리 | — | 없음 | 1절 `hermes pm`과 같다 |
 | 진단 (`hermes doctor`) | 설치 출처, 관리 범위, 원격 설정, DB 잡은 프로세스, 공급망 권고 | `iris doctor`, `iris doctor --live [--prompt]` | 일부 | Hermes 쪽 미확인(`doctor` 플래그 목록). 1절 `hermes doctor`와 같다: 실행 환경을 점검하고 `--live`로 계정마다 CLI 로그인을 확인한다. 고쳐 주는 옵션이 없다 |
 | 에이전트 품질 진단 안내 | "덜 똑똑해졌다" 증상별 확인 순서(모델 · 컨텍스트 · 기억 · 스킬 · 압축) | — | 없음 | 증상별 안내 문서가 없다. 안내가 쓰는 확인 가운데 모델(`/model`) · 사용량(`iris account usage`)은 따로 있다 |
 
-목록 10줄 · 표 10줄 · 있음 0 / 일부 2 / 없음 7 / 해당 없음 0 / 확인하지 못함 1 · 그 가운데 Hermes 쪽 미확인 4
+목록 10줄 · 표 10줄 · 있음 0 / 일부 4 / 없음 5 / 해당 없음 0 / 확인하지 못함 1 · 그 가운데 Hermes 쪽 미확인 4
 
-3.16 전체: 목록 10줄 · 표 10줄 · 있음 0 / 일부 2 / 없음 7 / 해당 없음 0 / 확인하지 못함 1 · 그 가운데 Hermes 쪽 미확인 4
+3.16 전체: 목록 10줄 · 표 10줄 · 있음 0 / 일부 4 / 없음 5 / 해당 없음 0 / 확인하지 못함 1 · 그 가운데 Hermes 쪽 미확인 4
 
 ### 3.17 그 밖(플러그인 · 훅 · 배치 실행 · Tool Gateway)
 

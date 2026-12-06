@@ -1533,7 +1533,7 @@ iris inbox ; iris inbox resolve <확인함 ID> <선택지> [--note "메모"]
 
 정본은 `docs/hermes-compare.md`다(인수인계 페이지 `docs/handoff/index.html`의 "Hermes와 비교" 탭에도 같은 내용). Hermes Agent v0.23.6의 명령 · 기능 목록(`docs/tasks/hermes-inventory-v0.23.6.md`)의 줄마다 Iris 대응과 표시(`있음` · `일부` · `없음` · `해당 없음` · 확인하지 못함)를 적었다. 긴 표 · "Hermes 쪽 미확인 항목" · "Iris에만 있는 것"은 정본에만 있다. 아래는 정본의 요약 표다.
 
-**이 기준(`913153e`)에서 낡은 것**: 정본은 커밋 `0ae48c4`(2026-12-05 19:56)에서 마무리됐고, 그 뒤 반영된 큐 yolo(`iris yolo`, 작업 t_c0kvdvvr · t_ve6wj0rg)와 대화 yolo(`iris chat --yolo` · 대화 중 `/yolo` · 웹 설정 줄 YOLO, 작업 t_pfvmscpx · t_as33v9zv)가 정본에 없다. 그래서 정본의 `hermes`(전역 옵션 `--yolo`) · 슬래시 `/yolo` · 3.2의 "YOLO 모드" · 3.14의 데스크톱 "YOLO 토글" 줄은 Iris 대응을 `/mode auto`로 적고 있다 — 지금은 대화 yolo가 더 가까운 대응이다(외부 동작 · 보호 경로는 yolo에서도 묻는다, 5.2절). 정본 · 아래 집계는 고치지 않았다(이 작업의 범위 밖).
+**이 기준(`913153e`)에서 낡은 것**: 정본은 커밋 `0ae48c4`(2026-12-05 19:56)에서 마무리됐고, 그 뒤 반영된 큐 yolo(`iris yolo`, 작업 t_c0kvdvvr · t_ve6wj0rg)와 대화 yolo(`iris chat --yolo` · 대화 중 `/yolo` · 웹 설정 줄 YOLO, 작업 t_pfvmscpx · t_as33v9zv)가 정본에 없다. 그래서 정본의 `hermes`(전역 옵션 `--yolo`) · 슬래시 `/yolo` · 3.2의 "YOLO 모드" · 3.14의 데스크톱 "YOLO 토글" 줄은 Iris 대응을 `/mode auto`로 적고 있다 — 지금은 대화 yolo가 더 가까운 대응이다(외부 동작 · 보호 경로는 yolo에서도 묻는다, 5.2절). 정본 · 아래 집계는 고치지 않았다(이 작업의 범위 밖). **2026-12-06 덧붙임**: 그 뒤 대화 되돌리기(`/rollback` · `/undo` · `/retry`, `iris checkpoints`)와 운영 명령(`iris backup` · `iris restore` · `iris update`)이 정본의 해당 줄 · 요약 표에 반영돼 지금 정본의 합계는 있음 15 · 일부 279 · 없음 341 · 해당 없음 53이다. 아래 표는 `913153e` 기준 그대로다 — 지금 셈은 정본의 요약 표를 본다.
 
 | 영역 | Hermes 항목 | 있음 | 일부 | 없음 | 해당 없음 | 확인하지 못함 | 그 가운데 Hermes 쪽 미확인 |
 |---|---|---|---|---|---|---|---|
