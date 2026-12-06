@@ -30,6 +30,10 @@
       "description": "큐 yolo 모드(에이전트가 승인 없이 처리) 상태 · 켜고 끄기"
     },
     {
+      "name": "큐 멈춤",
+      "description": "큐 멈춤 · 재개(멈춘 동안 엔진이 큐 작업의 새 단계를 시작하지 않는다)"
+    },
+    {
       "name": "실시간(SSE)",
       "description": "실시간 알림 통로(text/event-stream)와 이벤트 기록"
     },
@@ -1505,6 +1509,9 @@
                     },
                     "yolo": {
                       "$ref": "#/components/schemas/YoloState"
+                    },
+                    "queue": {
+                      "$ref": "#/components/schemas/QueueState"
                     }
                   },
                   "required": [
@@ -1514,7 +1521,8 @@
                     "summary",
                     "last_event_id",
                     "auth",
-                    "yolo"
+                    "yolo",
+                    "queue"
                   ]
                 },
                 "example": {
@@ -1563,7 +1571,8 @@
                     "split_nudge_steps": 40,
                     "guard_min_tasks": 2,
                     "inbox_owner": {},
-                    "yolo": null
+                    "yolo": null,
+                    "queue_pause": null
                   },
                   "summary": {
                     "tasks": {
@@ -1601,6 +1610,14 @@
                     "on": false,
                     "since": null,
                     "until": null
+                  },
+                  "queue": {
+                    "paused": false,
+                    "since": null,
+                    "actor": null,
+                    "actor_label": null,
+                    "reason": null,
+                    "running": 1
                   }
                 }
               }
@@ -1844,6 +1861,139 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/queue": {
+      "get": {
+        "operationId": "getQueue",
+        "tags": [
+          "큐 멈춤"
+        ],
+        "summary": "큐 멈춤 상태",
+        "description": "멈춤 여부 · 누가 언제 왜 멈췄는지 · 돌고 있는 실행 수. 같은 값이 `/api/state`의 `queue`에도 온다.",
+        "responses": {
+          "200": {
+            "description": "성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueState"
+                },
+                "example": {
+                  "paused": false,
+                  "since": null,
+                  "actor": null,
+                  "actor_label": null,
+                  "reason": null,
+                  "running": 1
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/queue/pause": {
+      "post": {
+        "operationId": "pauseQueue",
+        "tags": [
+          "큐 멈춤"
+        ],
+        "summary": "큐를 멈춘다",
+        "description": "엔진이 큐 작업의 새 단계(작업 · 검증 · 리뷰 · 반영)를 시작하지 않는다. 돌고 있는 실행은 끝까지 가고 다음 단계 앞에서 대기열에 선다. 대화는 그대로 돈다. 처리자는 웹의 사용자. 이미 멈춰 있으면 바꾸지 않는다(처음 멈춘 처리자 · 사유를 덮지 않고 사건도 남기지 않는다). 사건 `queue.paused`.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "멈춘 사유(500자까지, 비우면 없음)",
+                    "maxLength": 500
+                  }
+                }
+              },
+              "example": {
+                "reason": "배포 확인 중"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "바뀐 뒤의 상태",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueState"
+                },
+                "example": {
+                  "paused": true,
+                  "since": "2026-12-06T00:00:00.000Z",
+                  "actor": "user:web",
+                  "actor_label": "사용자(웹)",
+                  "reason": "배포 확인 중",
+                  "running": 1
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`bad_value` — `reason`이 글이 아니다, 또는 500자를 넘는다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/queue/resume": {
+      "post": {
+        "operationId": "resumeQueue",
+        "tags": [
+          "큐 멈춤"
+        ],
+        "summary": "큐를 다시 돌린다",
+        "description": "멈춤을 풀어 대기열의 작업이 다시 시작되게 한다. 본문은 받지 않는다(보내도 읽지 않는다). 처리자는 웹의 사용자. 멈춰 있지 않으면 아무것도 하지 않는다. 사건 `queue.resumed`.",
+        "x-iris-no-body": true,
+        "responses": {
+          "200": {
+            "description": "바뀐 뒤의 상태",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueState"
+                },
+                "example": {
+                  "paused": false,
+                  "since": null,
+                  "actor": null,
+                  "actor_label": null,
+                  "reason": null,
+                  "running": 1
                 }
               }
             }
@@ -19166,6 +19316,30 @@
               }
             },
             "description": "큐 yolo 저장 값(읽기 전용 — 바꾸려면 `POST /api/yolo`)"
+          },
+          "queue_pause": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "since": {
+                "type": "string",
+                "description": "멈춘 시각(ISO)"
+              },
+              "actor": {
+                "type": "string",
+                "description": "멈춘 처리자 이름표"
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "멈춘 사유"
+              }
+            },
+            "description": "큐 멈춤 저장 값(읽기 전용 — 바꾸려면 `POST /api/queue/pause` · `POST /api/queue/resume`). null이면 돎"
           }
         }
       },
@@ -19279,6 +19453,55 @@
               "supervisor_gaps"
             ]
           }
+        ]
+      },
+      "QueueState": {
+        "type": "object",
+        "properties": {
+          "paused": {
+            "type": "boolean",
+            "description": "지금 멈춰 있는지"
+          },
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "멈춘 시각(ISO 8601, 돌고 있으면 null)"
+          },
+          "actor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "멈춘 처리자 이름표(user:web · user:cli · ext-agent:cli 등, 돌고 있으면 null)"
+          },
+          "actor_label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "사람이 읽는 처리자(사용자(웹) · 에이전트 등)"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "멈춘 사유(없으면 null)"
+          },
+          "running": {
+            "type": "integer",
+            "description": "지금 돌고 있는 큐 작업 실행 수 — 멈춘 뒤에도 끝까지 간다"
+          }
+        },
+        "required": [
+          "paused",
+          "since",
+          "actor",
+          "actor_label",
+          "reason",
+          "running"
         ]
       },
       "Event": {

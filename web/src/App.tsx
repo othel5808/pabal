@@ -41,6 +41,7 @@ import {SETTINGS_GROUPS, closeTarget, resolveSettings, settingsLabel, settingsPa
 import {legacyRedirect, myTurnCount, tasksNavBadges} from './myTurn';
 import {useNarrow} from './ui';
 import {yoloActive, yoloRemainingText} from './yolo';
+import {queuePauseText, queuePaused, type QueueView} from './queuePause';
 
 const SETTINGS_ICONS: Record<string, typeof QueueListIcon> = {
   accounts: KeyIcon, profiles: UserGroupIcon, skills: PuzzlePieceIcon, mcp: WrenchScrewdriverIcon, lessons: AcademicCapIcon,
@@ -171,6 +172,29 @@ function YoloBanner({until, onOff}: {until: string | null; onOff: () => void}) {
   );
 }
 
+/** 큐가 멈춰 있는 동안의 위쪽 표시(yolo 표시 옆). 재개는 묻지 않고 바로 한다 — 멈춤은 권한을 줄이는 쪽이라 되돌리기도 가볍다. */
+function QueuePauseBanner({queue, onResume}: {queue: QueueView; onResume: () => void}) {
+  const [error, setError] = useState<string | null>(null);
+  const resume = async () => {
+    setError(null);
+    try {
+      await api('POST', '/api/queue/resume');
+      onResume();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  return (
+    <Banner
+      status="warning"
+      container="section"
+      title="큐 멈춤 — 새 작업 단계를 시작하지 않습니다"
+      description={error ?? `${queuePauseText(queue, Date.now())}. 대화는 그대로 돕니다.`}
+      endContent={<Button size="sm" variant="secondary" label="재개" clickAction={resume} />}
+    />
+  );
+}
+
 /** 사이드바 아래쪽의 엔진 상태 · 버전. 사이드바를 접으면 상태 점만 남는다(글은 점의 이름표로 읽힌다). */
 function NavFooter({collapsed, engineOn, running, text, version}: {collapsed: boolean; engineOn: boolean; running: boolean; text: string; version: string}) {
   const isNarrow = useNarrow();
@@ -296,16 +320,20 @@ export function App() {
       <Banner status="error" container="section" title="서버에 연결할 수 없습니다" description={state.error} />
     ) : null;
   const yoloBanner = yolo ? <YoloBanner until={yolo.until} onOff={state.reload} /> : null;
+  // 큐가 멈춰 있으면 yolo 표시 옆(아래)에 멈춤 표시와 "재개" 단추.
+  const queueBanner = queuePaused(s?.queue) ? <QueuePauseBanner queue={s!.queue} onResume={state.reload} /> : null;
+  const banners = [yoloBanner, queueBanner, engineBanner].filter(Boolean);
   return (
     <AppShell
       contentPadding={0}
       banner={
-        yoloBanner && engineBanner ? (
+        banners.length > 1 ? (
           <VStack gap={0}>
             {yoloBanner}
+            {queueBanner}
             {engineBanner}
           </VStack>
-        ) : (yoloBanner ?? engineBanner ?? undefined)
+        ) : (banners[0] ?? undefined)
       }
       sideNav={
         <SideNav
@@ -327,7 +355,7 @@ export function App() {
       {page === 'chat' && <ChatPage sessionId={pageRoute[1] ?? null} />}
       {page === 'board' && <BoardPage spec={pageRoute[1] ?? null} />}
       {page === 'todos' && <TodosPage />}
-      {page === 'tasks' && <TasksPage taskId={pageRoute[1] ?? null} summary={summary} />}
+      {page === 'tasks' && <TasksPage taskId={pageRoute[1] ?? null} summary={summary} queue={s?.queue ?? null} onQueueChange={state.reload} />}
       {page === 'calendar' && <CalendarPage route={pageRoute} />}
       {page === 'mail' && <MailPage key={pageRoute[1] ?? ''} mailId={pageRoute[1] ?? null} />}
       {item && (

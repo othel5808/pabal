@@ -240,6 +240,14 @@ function depView(db: Db, d: Row, selfChainParent: string | null): DepView {
   return { ...base, ...prog, state: 'waiting', note: `앞 작업 ${r}의 묶음(${p.done}/${p.total})을 기다림` };
 }
 
+/**
+ * 작업 하나를 "앞 작업"으로 기다린다면 어떻게 보이는가(`--after <id>`와 같은 판정 — --then-briefs · 나누기를 건 작업은 이어 올린 묶음까지).
+ * iris wait --until done이 쓴다(src/core/wait.ts).
+ */
+export function chainView(db: Db, taskId: string): DepView {
+  return depView(db, { after_id: taskId, chain: 0, waived_at: null }, null);
+}
+
 export function depsOf(db: Db, taskId: string): DepView[] {
   const self = chainParentOf(db, taskId);
   return db.all('SELECT * FROM task_deps WHERE task_id = ? ORDER BY created_at, after_id', taskId).map((d) => depView(db, d, self));

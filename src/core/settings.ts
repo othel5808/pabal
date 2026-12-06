@@ -76,6 +76,8 @@ export interface Settings {
   inbox_owner: Record<string, OwnerOverride>;
   /** yolo 모드(src/core/yolo.ts): null이면 꺼짐(기본). 켜짐은 { since: ISO, until: ISO | null } — until이 null이면 끌 때까지, 지났으면 꺼진 것으로 읽는다. 사용자만 바꾼다. */
   yolo: { since: string; until: string | null } | null;
+  /** 큐 멈춤(src/core/queue-pause.ts): null이면 돎(기본). 멈춤은 { since: ISO, actor: 처리자 이름표, reason: 사유 | null } — 엔진이 새 단계를 시작하지 않는다. 사용자 · 에이전트 모두 바꾼다(권한을 줄이는 쪽). */
+  queue_pause: { since: string; actor: string; reason: string | null } | null;
 }
 
 /** 아래 셋의 기본값은 이 설정이 생기기 전 코드에 박혀 있던 값이다(기본값에서 동작이 바뀌지 않게). 범위는 지시서를 쓴 에이전트가 정한 값이다(사용자 결정 아님). */
@@ -86,7 +88,7 @@ export const DEFAULT_VERIFY_TIMEOUT_ASK_AT = 2;
 const INT_RANGE = { verify_retry_max: [0, 5], review_parse_retries: [0, 5], verify_timeout_ask_at: [1, 10] } as const;
 
 export const LEARNING_MODES = ['auto', 'propose', 'off'] as const;
-const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, verify_retry_max: DEFAULT_VERIFY_RETRY_MAX, review_parse_retries: DEFAULT_REVIEW_PARSE_RETRIES, verify_timeout_ask_at: DEFAULT_VERIFY_TIMEOUT_ASK_AT, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, guard_min_tasks: 2, inbox_owner: {}, yolo: null };
+const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, verify_retry_max: DEFAULT_VERIFY_RETRY_MAX, review_parse_retries: DEFAULT_REVIEW_PARSE_RETRIES, verify_timeout_ask_at: DEFAULT_VERIFY_TIMEOUT_ASK_AT, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, guard_min_tasks: 2, inbox_owner: {}, yolo: null, queue_pause: null };
 
 export function getSettings(db: Db): Settings {
   const row = db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'settings'");
@@ -102,6 +104,10 @@ export function updateSettings(db: Db, patch: Partial<Settings>, actor: string):
     assertUserSetsYolo(actor);
     checkYolo(patch.yolo);
     throw new IrisError('bad_value', 'yolo는 설정으로 직접 바꾸지 않습니다 — 켜고 끄기는 iris yolo on [--min N] | off 로 하세요.');
+  }
+  if (patch.queue_pause !== undefined) {
+    // 멈추고 재개하기는 pauseQueue · resumeQueue(src/core/queue-pause.ts) 한곳으로만 — 여기로 바꾸면 사건(queue.paused · queue.resumed)이 빠진다.
+    throw new IrisError('bad_value', 'queue_pause는 설정으로 직접 바꾸지 않습니다 — iris queue pause [--reason <글>] | resume 으로 하세요.');
   }
   const before = getSettings(db);
   const next = { ...before };
@@ -239,6 +245,11 @@ function checkInboxOwner(v: unknown): Record<string, OwnerOverride> {
 /** yolo 값을 그대로 쓴다 — setYolo · checkYoloExpiry(src/core/yolo.ts)만 부른다(처리자 검사 · 사건은 그쪽이 맡는다). */
 export function writeYoloSetting(db: Db, v: Settings['yolo']): void {
   db.run("INSERT INTO meta (key, value) VALUES ('settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", JSON.stringify({ ...getSettings(db), yolo: checkYolo(v) }));
+}
+
+/** 큐 멈춤 값을 그대로 쓴다 — pauseQueue · resumeQueue(src/core/queue-pause.ts)만 부른다(사건은 그쪽이 맡는다). */
+export function writeQueuePauseSetting(db: Db, v: Settings['queue_pause']): void {
+  db.run("INSERT INTO meta (key, value) VALUES ('settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", JSON.stringify({ ...getSettings(db), queue_pause: v }));
 }
 
 /** yolo 값 검사: null(꺼짐) 또는 { since: ISO, until: ISO | null }. */

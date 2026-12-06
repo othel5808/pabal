@@ -13,6 +13,8 @@ import { attemptKindsText } from '../core/attempt-kinds.ts';
 import { setTaskAfter } from '../core/order.ts';
 import { resolveAsAdvised, CLASS_KO, yoloSupervisorGaps } from '../core/supervise.ts';
 import { setYolo, yoloState, yoloHeadLine, yoloUntilText, yoloUnlockedKinds } from '../core/yolo.ts';
+import { pauseQueue, queueHeadLine, queueState, resumeQueue } from '../core/queue-pause.ts';
+import { needsEngine, parseWaitUntil, resolveWaitScope, waitReason, waitSnapshot, waitingEntered, WAIT_POLL_MS, WAIT_REASON_KO, WAIT_TIMEOUT_EXIT, type WaitSnapshot } from '../core/wait.ts';
 import { AGENT_NOTE_ACTOR, inAgentShell, checkRelayedWords, inboxResolver } from '../core/decisions.ts';
 import * as sch from '../core/schedules.ts';
 import { listEvents } from '../core/events.ts';
@@ -369,6 +371,13 @@ ${bold('작업')}
   iris task say <id> "<추가 지시>" [--as user|agent] | cancel <id> [--reason <사유>] [--yes] [--as user|agent] | retry <id> [--note <지시>] [--as user|agent]
     task cancel: 실행 중인 작업은 --yes가 있어야 취소한다(없으면 무엇이 도는지 — 단계 · 실행 시작 뒤 몇 분 · 도구 호출 수 · 작업자 — 를 보이고 오류 needs_confirm). 대기열 · 예정 · 확인 필요 작업은 묻지 않는다
   iris task after <id> <앞 작업>[,<앞 작업>…] | after <id> --clear [--as user|agent]     아직 시작하지 않은 작업의 앞 작업 바꾸기(--then-briefs를 건 작업은 + 없이도 그것이 이어 올린 것까지, <id>+는 예전 표기)
+  iris wait [--task <id>[,<id>…]] [--project <p>] [--until inbox,idle,done,change] [--timeout <분>] [--json]
+                                    상태가 바뀔 때까지 기다린다(서버 없이 DB를 2초마다 읽음). 조건 하나라도 참이면 끝(기본 inbox,idle):
+                                    inbox 작업에 묶인 확인 요청 · idle 대기열 · 실행 · 계정 대기 0(큐가 멈췄고 실행 0이면 paused) · done --task 작업이 모두 끝남(조각까지) · change 상태 · 단계가 바뀜.
+                                    끝난 사유와 작업 · 확인 요청 요약을 찍는다(--json: {reason, tasks, inbox}). --timeout이 지나면 끝남 코드 124
+  iris queue pause [--reason <글>] [--as user|agent] | resume [--as user|agent] | status
+                                    큐 멈춤: 엔진이 새 단계(작업 · 검증 · 리뷰 · 반영)를 시작하지 않는다. 돌던 실행은 끝까지 가고 다음 단계 앞에서 대기열에 선다.
+                                    대화는 그대로 돈다. 서버를 다시 띄워도 유지. 사용자 · 에이전트 모두 할 수 있고 사건(queue.paused · queue.resumed)에 처리자가 남는다
   iris task advice [--project <p>] [--all] | advice done|drop|open <권고 id> [--note <메모>]     반영된 작업의 리뷰 권고(다음 작업 지시에 참고로 실림)
 
 ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
@@ -755,6 +764,7 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
   if (!sub || sub === 'list') {
     const rows = tk.listTasks(db, { project: str(a, 'project'), status: str(a, 'status'), open: !a.flags.all && !str(a, 'status'), limit: num(a, 'limit') });
     return out(a, rows, () => {
+      queueHead(db);
       table(['ID', '상태', '프로젝트', '작업자', '제목', '순서', '사유', '갱신'], rows.map((t) => [t.id, statusText(t), t.project_name, t.profile_name, clip(t.title, 34), clip(orderCell(t), 48), clip(t.status === 'planned' ? plannedReason(t) : t.status === 'running' && t.run_activity ? `지금: ${t.run_activity} (${t.run_steps ?? 0}번째 도구 · ${ago(t.run_activity_at ?? t.updated_at)})` : t.status_reason, 60), fmtTime(t.updated_at).slice(5, 16)]));
       if (!a.flags.all && !str(a, 'status')) console.log(dim('끝난 작업까지 보려면 --all'));
     });
@@ -1221,11 +1231,89 @@ function yoloCmd(db: Db, a: Args): void {
   });
 }
 
+/** status · doctor · task list 맨 위 한 줄: 큐가 멈춰 있으면 "큐 멈춤 — <누가> <언제> <사유>". 돌고 있으면 아무것도 찍지 않는다. */
+function queueHead(db: Db): void {
+  const line = queueHeadLine(db);
+  if (line) console.log(c('43;30', line));
+}
+
+/** iris queue pause [--reason <글>] | resume | status. 처리자는 noteActor — 사용자 · 에이전트 모두 된다(멈춤은 권한을 줄이는 쪽). */
+function queueCmd(db: Db, a: Args): void {
+  const sub = a._[1] ?? 'status';
+  if (sub === 'status') {
+    const q = queueState(db);
+    return out(a, q, () => console.log(queueHeadLine(db) ?? `큐 돎 — 돌고 있는 실행 ${q.running}개. 멈추기: iris queue pause [--reason <글>]`));
+  }
+  if (sub === 'pause') {
+    const r = pauseQueue(db, { actor: noteActor(a), reason: str(a, 'reason') });
+    return out(a, r, () => {
+      if (!r.changed) console.log(c('33', '큐는 이미 멈춰 있습니다(처음 멈춘 처리자 · 사유를 그대로 둡니다).'));
+      console.log(c('43;30', queueHeadLine(db)!));
+      console.log(r.running ? `돌고 있는 실행 ${r.running}개는 끝까지 가고, 끝난 뒤 다음 단계로 넘어가지 않고 대기열에 섭니다.` : '새 단계(작업 · 검증 · 리뷰 · 반영)를 시작하지 않습니다. 대화는 그대로 돕니다.');
+    });
+  }
+  if (sub === 'resume') {
+    const r = resumeQueue(db, { actor: noteActor(a) });
+    return out(a, r, () => console.log(r.changed ? '큐 재개 — 대기열의 작업이 다시 시작됩니다.' : '큐는 멈춰 있지 않습니다.'));
+  }
+  throw new IrisError('bad_args', `iris queue pause [--reason <글>] | resume | status — 모르는 하위 명령: ${sub}`);
+}
+
+/**
+ * iris wait [--task <id>[,<id>…]] [--project <p>] [--until inbox,idle,done,change] [--timeout <분>] [--json]
+ * DB를 WAIT_POLL_MS마다 다시 읽어 판정(src/core/wait.ts)에 넘긴다. 서버 없이도 돈다. 조건이 참이 되면 0, --timeout이 지나면 124.
+ */
+async function waitCmd(db: Db, a: Args): Promise<void> {
+  const conds = parseWaitUntil(str(a, 'until'));
+  const raw = a.flags.timeout;
+  let timeoutMin: number | null = null;
+  if (raw !== undefined) {
+    const n = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN;
+    if (!Number.isFinite(n) || n <= 0) throw new IrisError('bad_args', `--timeout 은 0보다 큰 분(소수도 됨)이어야 합니다: ${typeof raw === 'string' ? JSON.stringify(raw) : '값 없음'}`);
+    timeoutMin = n;
+  }
+  const scope = resolveWaitScope(db, { tasks: str(a, 'task') ? [str(a, 'task')!] : [], project: str(a, 'project'), conds });
+  const end = timeoutMin === null ? Infinity : Date.now() + timeoutMin * 60_000;
+  const start = waitSnapshot(db, scope);
+  let prev = start;
+  let warned = false;
+  const report = (reason: string, snap: WaitSnapshot, head: string) =>
+    out(a, { reason, tasks: snap.tasks, inbox: snap.inbox }, () => {
+      console.log(head);
+      const q = queueHeadLine(db);
+      if (q) console.log(c('43;30', q));
+      console.log(bold(`작업 ${snap.tasks.length}개`));
+      for (const t of snap.tasks) console.log(`  ${t.id}  ${statusText(t)}  ${clip(t.title, 40)}  ${dim(`${t.project} · ${clip(t.status_reason, 60)}`)}`);
+      if (!snap.tasks.length) console.log(dim('  (열린 작업 없음)'));
+      console.log(bold(`대기 중 확인 요청 ${snap.inbox.length}건`));
+      for (const i of snap.inbox) console.log(`  ${i.id}  ${clip(i.title, 50)}  ${dim(`작업 ${i.task_id} · ${i.owner === 'user' ? '사용자 몫' : '에이전트 몫'}`)}`);
+    });
+  for (;;) {
+    const cur = waitSnapshot(db, scope);
+    const reason = waitReason(start, cur, conds);
+    if (reason) return report(reason, cur, `끝남: ${WAIT_REASON_KO[reason]} (${reason})`);
+    if (!warned && needsEngine(conds) && !engineStatus(db).running) {
+      console.error(c('33', '주의: 엔진이 꺼져 있어 작업이 진행되지 않습니다(`iris serve`). 그래도 계속 기다립니다.'));
+      warned = true;
+    }
+    for (const t of waitingEntered(prev, cur)) console.error(dim(`계정 한도 대기: ${t.id} ${clip(t.title, 40)} — ${t.wait_until ? `${fmtTime(t.wait_until).slice(5, 16)}쯤 풀릴 예정` : '풀릴 시각 모름'}. Iris가 스스로 이어 가므로 계속 기다립니다.`));
+    prev = cur;
+    const left = end - Date.now();
+    if (left <= 0) {
+      report('timeout', cur, c('33', `시간이 지남: ${timeoutMin}분 동안 조건(${conds.join(',')})이 참이 되지 않았습니다.`));
+      process.exitCode = WAIT_TIMEOUT_EXIT;
+      return;
+    }
+    await new Promise((r) => setTimeout(r, Math.min(WAIT_POLL_MS, left)));
+  }
+}
+
 function statusCmd(db: Db, a: Args): void {
   const state = { version: appVersion(), home: db.home, engine: engineStatus(db), settings: getSettings(db), summary: tk.summary(db) };
   out(a, state, () => {
     const s = state.summary;
     yoloHead(db);
+    queueHead(db);
     console.log(`${bold('iris')} ${state.version}   홈: ${state.home}`);
     console.log(`엔진: ${state.engine.running ? c('32', `실행 중 (pid ${state.engine.pid}, 버전 ${state.engine.version}, 동시 ${state.settings.max_parallel}개)`) : c('33', '꺼짐 — `iris serve` 로 시작')}`);
     console.log(`작업: ${c('34', `실행 ${s.tasks.running}`)} · 대기열 ${s.tasks.queued} · 예정 ${s.tasks.planned}${s.planned_needs_decision ? c('35', `(결정 필요 ${s.planned_needs_decision})`) : ''} · ${c('33', `계정 대기 ${s.tasks.waiting}`)} · ${c('35', `확인 필요 ${s.tasks.needs_user}`)} · ${c('32', `완료 ${s.tasks.done}`)} · 취소 ${s.tasks.cancelled}`);
@@ -1271,7 +1359,10 @@ async function doctorLive(db: Db, a: Args): Promise<void> {
 }
 
 async function doctorCmd(db: Db, a: Args): Promise<void> {
-  if (!a.flags.json) yoloHead(db);
+  if (!a.flags.json) {
+    yoloHead(db);
+    queueHead(db);
+  }
   if (a.flags.live) return doctorLive(db, a);
   const checks: { name: string; ok: boolean; detail: string }[] = [];
   const ver = (cmd: string, args: string[]) => {
@@ -1500,6 +1591,8 @@ export async function main(argv: string[]): Promise<void> {
       else if (cmd === 'task' || cmd === 'tasks') await taskCmd(db, a);
       else if (cmd === 'inbox') await inboxCmd(db, a);
       else if (cmd === 'yolo') yoloCmd(db, a);
+      else if (cmd === 'queue') queueCmd(db, a);
+      else if (cmd === 'wait') await waitCmd(db, a);
       else if (cmd === 'todo' || cmd === 'todos') todoCmd(db, cli(a));
       else if (cmd === 'connect') await connectCmd(db, cli(a));
       else if (cmd === 'calendar' || cmd === 'calendars') await calendarCmd(db, cli(a));

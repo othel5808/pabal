@@ -28,6 +28,7 @@ import {actorText, decisionView, eventActorText} from '../actors';
 import {AuthorBadge, HandledBlock, InboxActions, MyTurnBlock, Prose, Resolved, useTurn} from '../components/MyTurn';
 import {commentBlockView, hasPendingDecision, isAgentCreated, newTaskSubtitle, plannedSummaryLine, queueSummaryText, showsRunCounts, splitQueueTasks} from '../plannedTasks.ts';
 import {attemptKindsText} from '../../../src/core/attempt-kinds.ts';
+import {queuePaused, type QueueView} from '../queuePause';
 
 const stripFake = (s: string) => (s ?? '').replace(/<fake>[\s\S]*?<\/fake>/g, '(fake 실행기 대본)').trim();
 
@@ -831,7 +832,31 @@ const TASK_VIEWS = [
   {value: 'all', label: '전체'},
 ];
 
-export function TasksPage({taskId, summary}: {taskId: string | null; summary: Row | undefined}) {
+/** 작업 화면 위쪽의 큐 멈춤 · 재개 단추. 멈춰 있으면 "큐 재개", 돌고 있으면 "큐 멈춤"(사유 없이 — 사유는 CLI iris queue pause --reason). */
+function QueuePauseButton({queue, onChange}: {queue: QueueView | null; onChange: () => void}) {
+  const [error, setError] = useState<string | null>(null);
+  if (!queue) return null;
+  const paused = queuePaused(queue);
+  const toggle = async () => {
+    setError(null);
+    try {
+      await api('POST', paused ? '/api/queue/resume' : '/api/queue/pause', paused ? undefined : {});
+      onChange();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  return (
+    <Button
+      label={paused ? '큐 재개' : '큐 멈춤'}
+      variant="secondary"
+      clickAction={toggle}
+      tooltip={error ?? (paused ? '대기열의 작업이 다시 시작됩니다' : '새 작업 단계를 시작하지 않습니다(돌던 실행은 끝까지 가고, 대화는 그대로)')}
+    />
+  );
+}
+
+export function TasksPage({taskId, summary, queue = null, onQueueChange = () => {}}: {taskId: string | null; summary: Row | undefined; queue?: QueueView | null; onQueueChange?: () => void}) {
   const isNarrow = useNarrow();
   const [view, setView] = useState('open');
   const [project, setProject] = useState<string | null>(null);
@@ -1000,6 +1025,7 @@ export function TasksPage({taskId, summary}: {taskId: string | null; summary: Ro
                 ))}
               </SegmentedControl>
             )}
+            <QueuePauseButton queue={queue} onChange={onQueueChange} />
             <Button label="새 작업" variant="primary" onClick={() => setNew(true)} />
           </>
         }>

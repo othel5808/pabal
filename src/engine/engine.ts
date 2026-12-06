@@ -20,6 +20,7 @@ import { notifiesNow, ownerCountLine, type InboxOwner } from '../core/inbox-owne
 import { fireDueSchedules } from '../core/schedules.ts';
 import { longRunNote, recordRateLimits } from '../core/usage.ts';
 import { getSettings, readEngineLock, writeEngineLock, appVersion, LOCK_STALE_MS, DEFAULT_VERIFY_TIMEOUT_ASK_AT } from '../core/settings.ts';
+import { isQueuePaused, markPausedQueued } from '../core/queue-pause.ts';
 import { bumpAttemptKind, attemptKindsText, type AttemptKind } from '../core/attempt-kinds.ts';
 import { newId } from '../core/util.ts';
 import { sh, pidAlive, type ExecResult as ShResult } from './exec.ts';
@@ -183,6 +184,8 @@ export class Engine {
    */
   private busy(): boolean {
     if (this.db.get("SELECT 1 FROM tasks WHERE status = 'running' OR (status = 'done' AND chain_state = 'pending') LIMIT 1")) return true;
+    // 큐가 멈춰 있으면 대기열 작업은 잡지 않으므로 할 일로 치지 않는다(drain이 멈춘 큐에서 끝나도록).
+    if (isQueuePaused(this.db)) return false;
     for (const r of this.db.all("SELECT id FROM tasks WHERE status = 'queued'")) {
       const st = orderState(this.db, r.id);
       if (!st.blocked || st.cancelled.length) return true;
@@ -258,7 +261,10 @@ export class Engine {
       this.yoloTick();
 
       let slots = getSettings(this.db).max_parallel - this.active.size;
-      if (slots > 0 && !this.stopping) {
+      // 큐 멈춤(src/core/queue-pause.ts): 새 단계를 시작하지 않는다. 돌고 있는 실행은 그대로 끝까지 가고, 대화 턴(아래)은 그대로 돈다.
+      const paused = isQueuePaused(this.db);
+      if (paused) markPausedQueued(this.db);
+      if (slots > 0 && !this.stopping && !paused) {
         for (const row of this.db.all("SELECT id FROM tasks WHERE status = 'queued' ORDER BY priority DESC, created_at ASC")) {
           if (slots <= 0) break;
           if (this.active.has(row.id)) continue;
@@ -359,8 +365,12 @@ export class Engine {
   private claim(id: string): boolean {
     // 감독이 아직 이 작업의 폴더에서 돌고 있으면(사용자가 먼저 골라 취소 중이어도) 끝나 정리될 때까지 기다린다 — 정리가 새 작업자의 변경을 지우지 않게.
     if (this.supervisedTasks.has(id)) return false;
-    const t = getTask(this.db, id);
-    return transition(this.db, id, { status: 'running', reason: `${STAGE_LABEL[t.stage as Stage]} 단계 시작`, actor: 'engine', from: ['queued'] });
+    // 큐 멈춤 확인과 선점을 한 쓰기 트랜잭션에서 한다 — 틱이 "돎"을 읽은 뒤 다른 프로세스의 iris queue pause가 끝나도 새 단계를 시작하지 않는다.
+    return this.db.tx(() => {
+      if (isQueuePaused(this.db)) return false;
+      const t = getTask(this.db, id);
+      return transition(this.db, id, { status: 'running', reason: `${STAGE_LABEL[t.stage as Stage]} 단계 시작`, actor: 'engine', from: ['queued'] });
+    });
   }
 
   /** 한도 해제 시각이 지난 계정은 "시험" 상태가 된다. 시험 호출은 한 번에 하나만 나간다(H-11). */
@@ -446,6 +456,11 @@ export class Engine {
         return;
       }
       if (after.status !== 'queued' || this.stopping || ac.signal.aborted) return;
+      // 큐가 멈췄으면 다음 단계로 넘어가지 않고 대기열에 선다(재개하면 틱이 다시 집는다). 사유 글에만 멈춤을 붙인다 — 상태 값은 그대로.
+      if (isQueuePaused(this.db)) {
+        markPausedQueued(this.db);
+        return;
+      }
       // 같은 저장소의 다른 검증이 돌고 있으면 슬롯을 놓고 대기열에서 차례를 기다린다(틱이 다시 집는다).
       if (this.verifyWait(id)) return;
       if (!this.claim(id)) return;

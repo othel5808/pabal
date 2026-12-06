@@ -263,6 +263,8 @@ const REJECTED_RUNS: Record<string, string[]> = {
   'inbox dismiss': ['inbox', 'dismiss', 'i_x'],
   'yolo on': ['yolo', 'on'],
   'yolo off': ['yolo', 'off'],
+  'queue pause': ['queue', 'pause'],
+  'queue resume': ['queue', 'resume'],
   'mailbox trust': ['mailbox', 'trust', 'm_x'],
   'mailbox ack': ['mailbox', 'ack', 'm_x'],
   'mailbox forward': ['mailbox', 'forward', 'm_x'],

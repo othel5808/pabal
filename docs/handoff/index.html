@@ -2109,7 +2109,7 @@ iris inbox ; iris inbox resolve &lt;확인함 ID&gt; &lt;선택지&gt; [--note &
 <h1>명세 — API · CLI</h1>
 <p class="meta">이 탭은 <code>docs/spec/openapi.json</code> · <code>docs/spec/cli.json</code>에서 만들어 낸다(<code>scripts/spec-page.ts</code>). 여기를 손으로 고치지 말고 명세 파일을 고친 뒤 <code>npm run spec:page</code>를 돌린다. 어긋나면 <code>test/spec-page.test.ts</code>가 떨어진다. 코드가 정본이고 명세는 그 사본이다.</p>
 <ul><li><a href="#spec-api">API</a> — <a href="#spec-auth">인증</a> · <a href="#spec-common-errors">공통 오류</a> · <a href="#spec-paths">경로</a> · <a href="#spec-schemas">스키마</a></li><li><a href="#spec-cli">CLI</a> — <a href="#spec-cli-actor">이름표</a> · <a href="#spec-cli-global">모든 명령의 옵션</a> · <a href="#spec-cli-exit">끝남 코드</a> · <a href="#spec-cmds">명령</a></li></ul>
-<h2 id="spec-api">API <span class="meta">(Iris 서버 API 0.0.1 · OpenAPI 3.1.0 · 경로 114개 · 동작 148개)</span></h2>
+<h2 id="spec-api">API <span class="meta">(Iris 서버 API 0.0.1 · OpenAPI 3.1.0 · 경로 117개 · 동작 151개)</span></h2>
 <p>Iris 서버(<code>iris serve</code>, <code>src/server/server.ts</code> <code>createApp</code>)의 HTTP API. 코드가 정본이고 이 파일은 그 사본이다.<br>경로 목록(방법 + 경로)은 시험(<code>test/spec-openapi.test.ts</code>)이 서버의 등록부(<code>createApp(…).routes()</code>)와 양쪽으로 맞춰 본다. 요청 · 응답 필드는 손으로 맞춘 것이다.</p>
 <p>공통:</p>
 <ul><li>요청 본문은 JSON(<code>content-type: application/json</code>)이다. GET · DELETE가 아닌 요청이 JSON이 아니면 415 <code>bad_content_type</code>(파일 올리기는 예외). 본문은 2,000,000바이트까지(대화 메시지는 30,000,000), 넘으면 413 <code>too_large</code>. 객체가 아닌 JSON은 <code>{}</code>로 읽는다.</li><li>처리 함수가 아무것도 돌려주지 않으면 <code>{&quot;ok&quot;: true}</code>.</li><li>오류는 늘 <code>{&quot;error&quot;: {&quot;code&quot;, &quot;message&quot;}}</code>(스키마 <code>Error</code>). 상태 코드는 오류를 던진 곳이 정한다(<code>IrisError(code, message, status)</code>, 정하지 않으면 400). 코드 → 상태를 한곳에서 대응하는 함수는 없다 — 동작마다 적었다. <code>IrisError</code>가 아닌 예외는 500 <code>internal</code>.</li><li>웹의 처리자 이름표는 늘 사용자(<code>user:web</code>)다. 그래서 에이전트 이름표에만 나는 오류(<code>forbidden</code> · <code>user_owned</code> 403)는 이 API에서 나지 않는다.</li><li>시각은 따로 적지 않으면 1970년부터의 밀리초(정수)다.</li><li>모든 요청에 먼저 걸리는 검사: Host(루프백에 열렸는데 Host가 루프백이 아니면 403 <code>bad_host</code>) → Origin(다른 사이트면 403 <code>cross_site</code>) → 토큰(401 <code>unauthorized</code>) → 일부 경로의 Origin 필수(403 <code>origin_required</code>).</li></ul>
@@ -2149,7 +2149,7 @@ iris inbox ; iris inbox resolve &lt;확인함 ID&gt; &lt;선택지&gt; [--note &
 <p>경로 변수 · 쿼리 · 본문 없음.</p>
 <h4>응답</h4>
 <h5><code>200</code> 성공</h5><p class="meta">내용 형식 <code>application/json</code></p>
-<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>version</code></td><td>string</td><td>필수</td><td>실행 중 버전(패키지 판+커밋)</td></tr><tr><td><code>home</code></td><td>string</td><td></td><td>데이터 홈 경로</td></tr><tr><td><code>engine</code></td><td>object</td><td>필수</td><td></td></tr><tr><td><code>engine.running</code></td><td>boolean</td><td></td><td>엔진이 도는지(심장 박동 15초 안 + 프로세스 살아 있음)</td></tr><tr><td><code>engine.pid</code></td><td>integer | null</td><td></td><td></td></tr><tr><td><code>engine.started_at</code></td><td>integer | null</td><td></td><td>(밀리초 시각)</td></tr><tr><td><code>engine.heartbeat</code></td><td>integer | null</td><td></td><td>마지막 심장 박동(밀리초 시각)</td></tr><tr><td><code>engine.active</code></td><td>array&lt;string&gt;</td><td></td><td>도는 작업 ID</td></tr><tr><td><code>engine.version</code></td><td>string | null</td><td></td><td>엔진 버전</td></tr><tr><td><code>settings</code></td><td><a href="#spec-schema-Settings">Settings</a></td><td>필수</td><td></td></tr><tr><td><code>summary</code></td><td>object</td><td>필수</td><td></td></tr><tr><td><code>summary.tasks</code></td><td>object</td><td></td><td>상태별 작업 수</td></tr><tr><td><code>summary.tasks.planned</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>summary.tasks.queued</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>summary.tasks.running</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>summary.tasks.waiting</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>summary.tasks.needs_user</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>summary.tasks.done</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>summary.tasks.cancelled</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>summary.planned_needs_decision</code></td><td>integer</td><td></td><td>결정을 기다리는 예정 작업</td></tr><tr><td><code>summary.inbox_pending</code></td><td>integer</td><td></td><td>사용자 몫 대기 요청</td></tr><tr><td><code>summary.inbox_agent</code></td><td>integer</td><td></td><td>에이전트 몫 대기 요청</td></tr><tr><td><code>summary.inbox_notice</code></td><td>integer</td><td></td><td>대기 알림</td></tr><tr><td><code>summary.decisions_waiting</code></td><td>object</td><td></td><td></td></tr><tr><td><code>summary.decisions_waiting.count</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>summary.decisions_waiting.oldest_min</code></td><td>integer | null</td><td></td><td>가장 오래 선 분</td></tr><tr><td><code>summary.accounts_blocked</code></td><td>integer</td><td></td><td>막힌 계정 수</td></tr><tr><td><code>summary.account_wait</code></td><td>object</td><td></td><td></td></tr><tr><td><code>summary.account_wait.tasks</code></td><td>integer</td><td></td><td>계정을 기다리는 작업</td></tr><tr><td><code>summary.account_wait.release_at</code></td><td>integer | null</td><td></td><td>풀릴 시각(밀리초 시각)</td></tr><tr><td><code>summary.account_wait.probing</code></td><td>boolean</td><td></td><td></td></tr><tr><td><code>summary.projects</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>summary.profiles</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>summary.accounts</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>summary.todos_open</code></td><td>integer</td><td></td><td>열린 할 일</td></tr><tr><td><code>summary.todos_overdue</code></td><td>integer</td><td></td><td>기한 지난 할 일</td></tr><tr><td><code>last_event_id</code></td><td>integer</td><td>필수</td><td>마지막 사건 번호(없으면 0) — <code>/api/stream?after=</code>에 쓴다</td></tr><tr><td><code>auth</code></td><td>boolean</td><td>필수</td><td>토큰으로 열렸는지</td></tr><tr><td><code>yolo</code></td><td><a href="#spec-schema-YoloState">YoloState</a></td><td>필수</td><td></td></tr></tbody></table></div>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>version</code></td><td>string</td><td>필수</td><td>실행 중 버전(패키지 판+커밋)</td></tr><tr><td><code>home</code></td><td>string</td><td></td><td>데이터 홈 경로</td></tr><tr><td><code>engine</code></td><td>object</td><td>필수</td><td></td></tr><tr><td><code>engine.running</code></td><td>boolean</td><td></td><td>엔진이 도는지(심장 박동 15초 안 + 프로세스 살아 있음)</td></tr><tr><td><code>engine.pid</code></td><td>integer | null</td><td></td><td></td></tr><tr><td><code>engine.started_at</code></td><td>integer | null</td><td></td><td>(밀리초 시각)</td></tr><tr><td><code>engine.heartbeat</code></td><td>integer | null</td><td></td><td>마지막 심장 박동(밀리초 시각)</td></tr><tr><td><code>engine.active</code></td><td>array&lt;string&gt;</td><td></td><td>도는 작업 ID</td></tr><tr><td><code>engine.version</code></td><td>string | null</td><td></td><td>엔진 버전</td></tr><tr><td><code>settings</code></td><td><a href="#spec-schema-Settings">Settings</a></td><td>필수</td><td></td></tr><tr><td><code>summary</code></td><td>object</td><td>필수</td><td></td></tr><tr><td><code>summary.tasks</code></td><td>object</td><td></td><td>상태별 작업 수</td></tr><tr><td><code>summary.tasks.planned</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>summary.tasks.queued</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>summary.tasks.running</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>summary.tasks.waiting</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>summary.tasks.needs_user</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>summary.tasks.done</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>summary.tasks.cancelled</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>summary.planned_needs_decision</code></td><td>integer</td><td></td><td>결정을 기다리는 예정 작업</td></tr><tr><td><code>summary.inbox_pending</code></td><td>integer</td><td></td><td>사용자 몫 대기 요청</td></tr><tr><td><code>summary.inbox_agent</code></td><td>integer</td><td></td><td>에이전트 몫 대기 요청</td></tr><tr><td><code>summary.inbox_notice</code></td><td>integer</td><td></td><td>대기 알림</td></tr><tr><td><code>summary.decisions_waiting</code></td><td>object</td><td></td><td></td></tr><tr><td><code>summary.decisions_waiting.count</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>summary.decisions_waiting.oldest_min</code></td><td>integer | null</td><td></td><td>가장 오래 선 분</td></tr><tr><td><code>summary.accounts_blocked</code></td><td>integer</td><td></td><td>막힌 계정 수</td></tr><tr><td><code>summary.account_wait</code></td><td>object</td><td></td><td></td></tr><tr><td><code>summary.account_wait.tasks</code></td><td>integer</td><td></td><td>계정을 기다리는 작업</td></tr><tr><td><code>summary.account_wait.release_at</code></td><td>integer | null</td><td></td><td>풀릴 시각(밀리초 시각)</td></tr><tr><td><code>summary.account_wait.probing</code></td><td>boolean</td><td></td><td></td></tr><tr><td><code>summary.projects</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>summary.profiles</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>summary.accounts</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>summary.todos_open</code></td><td>integer</td><td></td><td>열린 할 일</td></tr><tr><td><code>summary.todos_overdue</code></td><td>integer</td><td></td><td>기한 지난 할 일</td></tr><tr><td><code>last_event_id</code></td><td>integer</td><td>필수</td><td>마지막 사건 번호(없으면 0) — <code>/api/stream?after=</code>에 쓴다</td></tr><tr><td><code>auth</code></td><td>boolean</td><td>필수</td><td>토큰으로 열렸는지</td></tr><tr><td><code>yolo</code></td><td><a href="#spec-schema-YoloState">YoloState</a></td><td>필수</td><td></td></tr><tr><td><code>queue</code></td><td><a href="#spec-schema-QueueState">QueueState</a></td><td>필수</td><td></td></tr></tbody></table></div>
 <h5>보기</h5><pre><code>{
   &quot;version&quot;: &quot;0.0.1+a1b2c3d&quot;,
   &quot;home&quot;: &quot;/home/me/.iris&quot;,
@@ -2196,7 +2196,8 @@ iris inbox ; iris inbox resolve &lt;확인함 ID&gt; &lt;선택지&gt; [--note &
     &quot;split_nudge_steps&quot;: 40,
     &quot;guard_min_tasks&quot;: 2,
     &quot;inbox_owner&quot;: {},
-    &quot;yolo&quot;: null
+    &quot;yolo&quot;: null,
+    &quot;queue_pause&quot;: null
   },
   &quot;summary&quot;: {
     &quot;tasks&quot;: {
@@ -2234,6 +2235,14 @@ iris inbox ; iris inbox resolve &lt;확인함 ID&gt; &lt;선택지&gt; [--note &
     &quot;on&quot;: false,
     &quot;since&quot;: null,
     &quot;until&quot;: null
+  },
+  &quot;queue&quot;: {
+    &quot;paused&quot;: false,
+    &quot;since&quot;: null,
+    &quot;actor&quot;: null,
+    &quot;actor_label&quot;: null,
+    &quot;reason&quot;: null,
+    &quot;running&quot;: 1
   }
 }</code></pre>
 <h4>오류</h4>
@@ -2391,7 +2400,71 @@ iris inbox ; iris inbox resolve &lt;확인함 ID&gt; &lt;선택지&gt; [--note &
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_value</code> — <code>on</code>이 true · false가 아니다, 또는 <code>min</code>이 양의 정수가 아니다(글 <code>&quot;30&quot;</code> · 0도 거절)</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr></tbody></table></div>
 </div></details>
 </details>
-<details class="sp-fold" id="spec-tag-3"><summary><strong>실시간(SSE)</strong> <span class="meta">4개 · 실시간 알림 통로(text/event-stream)와 이벤트 기록</span></summary>
+<details class="sp-fold" id="spec-tag-3"><summary><strong>큐 멈춤</strong> <span class="meta">3개 · 큐 멈춤 · 재개(멈춘 동안 엔진이 큐 작업의 새 단계를 시작하지 않는다)</span></summary>
+<details class="sp-op" id="spec-op-getQueue"><summary><span class="sp-method">GET</span> <code>/api/queue</code> <span class="sp-sum">큐 멈춤 상태</span></summary>
+<div class="sp-op-body">
+<p>멈춤 여부 · 누가 언제 왜 멈췄는지 · 돌고 있는 실행 수. 같은 값이 <code>/api/state</code>의 <code>queue</code>에도 온다.</p>
+<h4>요청</h4>
+<p>경로 변수 · 쿼리 · 본문 없음.</p>
+<h4>응답</h4>
+<h5><code>200</code> 성공</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>스키마 <a href="#spec-schema-QueueState">QueueState</a></p>
+<h5>보기</h5><pre><code>{
+  &quot;paused&quot;: false,
+  &quot;since&quot;: null,
+  &quot;actor&quot;: null,
+  &quot;actor_label&quot;: null,
+  &quot;reason&quot;: null,
+  &quot;running&quot;: 1
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-pauseQueue"><summary><span class="sp-method">POST</span> <code>/api/queue/pause</code> <span class="sp-sum">큐를 멈춘다</span></summary>
+<div class="sp-op-body">
+<p>엔진이 큐 작업의 새 단계(작업 · 검증 · 리뷰 · 반영)를 시작하지 않는다. 돌고 있는 실행은 끝까지 가고 다음 단계 앞에서 대기열에 선다. 대화는 그대로 돈다. 처리자는 웹의 사용자. 이미 멈춰 있으면 바꾸지 않는다(처음 멈춘 처리자 · 사유를 덮지 않고 사건도 남기지 않는다). 사건 <code>queue.paused</code>.</p>
+<h4>요청</h4>
+<p>본문(선택)</p>
+<p class="meta">내용 형식 <code>application/json</code></p>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>reason</code></td><td>string | null</td><td></td><td>멈춘 사유(500자까지, 비우면 없음)</td></tr></tbody></table></div>
+<h5>보기</h5><pre><code>{
+  &quot;reason&quot;: &quot;배포 확인 중&quot;
+}</code></pre>
+<h4>응답</h4>
+<h5><code>200</code> 바뀐 뒤의 상태</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>스키마 <a href="#spec-schema-QueueState">QueueState</a></p>
+<h5>보기</h5><pre><code>{
+  &quot;paused&quot;: true,
+  &quot;since&quot;: &quot;2026-12-06T00:00:00.000Z&quot;,
+  &quot;actor&quot;: &quot;user:web&quot;,
+  &quot;actor_label&quot;: &quot;사용자(웹)&quot;,
+  &quot;reason&quot;: &quot;배포 확인 중&quot;,
+  &quot;running&quot;: 1
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_value</code> — <code>reason</code>이 글이 아니다, 또는 500자를 넘는다</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-resumeQueue"><summary><span class="sp-method">POST</span> <code>/api/queue/resume</code> <span class="sp-sum">큐를 다시 돌린다</span></summary>
+<div class="sp-op-body">
+<p>멈춤을 풀어 대기열의 작업이 다시 시작되게 한다. 본문은 받지 않는다(보내도 읽지 않는다). 처리자는 웹의 사용자. 멈춰 있지 않으면 아무것도 하지 않는다. 사건 <code>queue.resumed</code>.</p>
+<h4>요청</h4>
+<p>본문을 읽지 않는다.</p>
+<h4>응답</h4>
+<h5><code>200</code> 바뀐 뒤의 상태</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>스키마 <a href="#spec-schema-QueueState">QueueState</a></p>
+<h5>보기</h5><pre><code>{
+  &quot;paused&quot;: false,
+  &quot;since&quot;: null,
+  &quot;actor&quot;: null,
+  &quot;actor_label&quot;: null,
+  &quot;reason&quot;: null,
+  &quot;running&quot;: 1
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr></tbody></table></div>
+</div></details>
+</details>
+<details class="sp-fold" id="spec-tag-4"><summary><strong>실시간(SSE)</strong> <span class="meta">4개 · 실시간 알림 통로(text/event-stream)와 이벤트 기록</span></summary>
 <details class="sp-op" id="spec-op-streamEvents"><summary><span class="sp-method">GET</span> <code>/api/stream</code> <span class="sp-sum">이벤트 기록을 실시간으로 흘려보낸다(SSE)</span></summary>
 <div class="sp-op-body">
 <p>SSE(<code>text/event-stream</code>). 연결하면 먼저 <code>retry: 2000</code>을 보내고, 쉬는 동안 <code>: ping</code> 주석으로 연결을 살린다. 받기만 한다. 사건 기록(events)을 0.7초마다 읽어 새 사건을 <code>id: &lt;번호&gt;</code> + <code>data: &lt;Event JSON&gt;</code>으로 보낸다(한 번에 500개까지). 시작점은 <code>Last-Event-ID</code> 머리, 없으면 <code>?after=</code>, 없으면 지금의 마지막 번호. 도는 실행의 진행이 바뀌면(약 2.8초마다 보고, 그 사이 사건이 없을 때) id 없이 <code>data: {&quot;type&quot;:&quot;run.progress&quot;}</code>를 보낸다 — 이것은 기록에 없다. 다른 프로세스(CLI)가 쓴 변경도 보인다. 코드는 경로만 보고 방법은 보지 않는다(GET 말고도 받는다).</p>
@@ -2480,7 +2553,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr></tbody></table></div>
 </div></details>
 </details>
-<details class="sp-fold" id="spec-tag-4"><summary><strong>AI 계정</strong> <span class="meta">9개 · 모델을 부르는 AI 계정 · 사용량 · 한도</span></summary>
+<details class="sp-fold" id="spec-tag-5"><summary><strong>AI 계정</strong> <span class="meta">9개 · 모델을 부르는 AI 계정 · 사용량 · 한도</span></summary>
 <details class="sp-op" id="spec-op-listAccounts"><summary><span class="sp-method">GET</span> <code>/api/accounts</code> <span class="sp-sum">AI 계정 목록</span></summary>
 <div class="sp-op-body">
 <p>모든 계정(만든 순). 행마다 지금 막힘(<code>states</code>)과 이 계정을 쓰는 프로필(<code>used_by</code>)을 덧붙인다. 비밀값은 없다 — native 계정의 키는 <code>key_env</code>에 환경 변수 이름만 있다.</p>
@@ -2884,7 +2957,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>unsupported_runner</code> — agy 계정이 아니다(Claude · Codex 계정의 한도는 실행 뒤에만 읽힌다)</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 계정이 없다</td></tr></tbody></table></div>
 </div></details>
 </details>
-<details class="sp-fold" id="spec-tag-5"><summary><strong>모델 목록</strong> <span class="meta">1개 · 실행기 · 계정별로 고를 수 있는 모델</span></summary>
+<details class="sp-fold" id="spec-tag-6"><summary><strong>모델 목록</strong> <span class="meta">1개 · 실행기 · 계정별로 고를 수 있는 모델</span></summary>
 <details class="sp-op" id="spec-op-listModels"><summary><span class="sp-method">GET</span> <code>/api/models</code> <span class="sp-sum">실행기 · 계정별 쓸 수 있는 모델</span></summary>
 <div class="sp-op-body">
 <p>실행기 · 계정별 쓸 수 있는 모델. 실행기를 주지 않으면 대화에 쓰는 실행기 전부(native · claude · codex · agy, 계정을 주면 그 계정의 실행기). native · codex는 계정마다 묶음을 나누고(계정 없는 native는 묶음을 만들지 않는다, codex는 CLI 기본 로그인으로 하나), claude · agy는 실행기당 하나. 조회가 안 되면 기본 목록 + 이미 쓴 모델과 까닭을 준다(<code>live: false</code>) — 조회 실패로 오류를 내지 않는다. native · agy 조회 결과는 1시간 캐시한다. 목록에 없는 이름도 프로필 · 대화에 쓸 수 있다.</p>
@@ -2921,7 +2994,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_runner</code> — 실행기가 목록에 없다<br><code>incompatible</code> — <code>runner</code>와 계정의 실행기가 다르다</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 계정이 없다</td></tr></tbody></table></div>
 </div></details>
 </details>
-<details class="sp-fold" id="spec-tag-6"><summary><strong>프로필 · 프로젝트</strong> <span class="meta">8개 · 작업자 프로필과 프로젝트 구성</span></summary>
+<details class="sp-fold" id="spec-tag-7"><summary><strong>프로필 · 프로젝트</strong> <span class="meta">8개 · 작업자 프로필과 프로젝트 구성</span></summary>
 <details class="sp-op" id="spec-op-listProfiles"><summary><span class="sp-method">GET</span> <code>/api/profiles</code> <span class="sp-sum">프로필 목록</span></summary>
 <div class="sp-op-body">
 <p>모든 프로필(만든 순).</p>
@@ -3206,7 +3279,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>immutable</code> — <code>path</code>가 저장된 것과 다르다<br><code>bad_name</code> — 이름이 비었거나 내부 ID처럼 보인다<br><code>bad_project</code> — 기준 브랜치가 없다 · git이 아닌데 규칙 파일 · 공통 지시문 · <code>split: auto</code><br><code>bad_value</code> — 반영 방식 · 웹훅(http(s) 아님) · 정수 범위 · 글 목록 · 감독 자동 · split 값 · 경로<br><code>not_independent</code> — 검토자 · 감독이 기본 작업자와 같다, 또는 감독이 이 프로젝트의 열린 작업의 작업자다</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 프로젝트 · 프로필이 없다</td></tr><tr><td><code>409</code></td><td><code>duplicate</code> — 같은 이름이 있다</td></tr></tbody></table></div>
 </div></details>
 </details>
-<details class="sp-fold" id="spec-tag-7"><summary><strong>작업</strong> <span class="meta">13개 · 큐 작업 · 실행 기록 · 증거</span></summary>
+<details class="sp-fold" id="spec-tag-8"><summary><strong>작업</strong> <span class="meta">13개 · 큐 작업 · 실행 기록 · 증거</span></summary>
 <details class="sp-op" id="spec-op-listTasks"><summary><span class="sp-method">GET</span> <code>/api/tasks</code> <span class="sp-sum">작업 목록</span></summary>
 <div class="sp-op-body">
 <p>새것부터.</p>
@@ -3858,7 +3931,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 증거가 없다</td></tr></tbody></table></div>
 </div></details>
 </details>
-<details class="sp-fold" id="spec-tag-8"><summary><strong>확인함</strong> <span class="meta">3개 · 사용자 · 에이전트에게 묻는 요청과 알림</span></summary>
+<details class="sp-fold" id="spec-tag-9"><summary><strong>확인함</strong> <span class="meta">3개 · 사용자 · 에이전트에게 묻는 요청과 알림</span></summary>
 <details class="sp-op" id="spec-op-listInbox"><summary><span class="sp-method">GET</span> <code>/api/inbox</code> <span class="sp-sum">확인함 목록</span></summary>
 <div class="sp-op-body">
 <p>확인함 목록, 새것부터(200개까지, <code>recent</code>는 처리 시각 순 20개까지). 항목마다 몫(<code>owner</code>) · 처리자(<code>resolver</code> · <code>resolver_label</code>) · yolo 표시(<code>resolved_yolo</code>).</p>
@@ -4175,7 +4248,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 요청이 없다</td></tr><tr><td><code>409</code></td><td><code>bad_state</code> — 아직 처리되지 않았다</td></tr></tbody></table></div>
 </div></details>
 </details>
-<details class="sp-fold" id="spec-tag-9"><summary><strong>학습</strong> <span class="meta">5개 · 교훈(작업에서 배운 것)</span></summary>
+<details class="sp-fold" id="spec-tag-10"><summary><strong>학습</strong> <span class="meta">5개 · 교훈(작업에서 배운 것)</span></summary>
 <details class="sp-op" id="spec-op-getLessonHistory"><summary><span class="sp-method">GET</span> <code>/api/lessons/{id}</code> <span class="sp-sum">교훈 이력</span></summary>
 <div class="sp-op-body">
 <p>교훈 하나의 이력: 변경 기록(오래된 것부터), 쓰임(새것부터 50개), 나온 작업. 교훈이 있는지 보지 않는다 — 없는 ID면 빈 목록들.</p>
@@ -4343,7 +4416,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_scope</code> — 범위가 네 값 중 하나가 아니다<br><code>bad_lesson</code> — 본문이 비었다 · 범위에 필요한 프로필 · 프로젝트가 없다</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 프로필 · 프로젝트가 없다</td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr><tr><td><code>500</code></td><td><code>internal</code> — <code>text</code>가 글이 아니다(검사 없이 <code>trim</code>을 부른다)</td></tr></tbody></table></div>
 </div></details>
 </details>
-<details class="sp-fold" id="spec-tag-10"><summary><strong>예약 실행 · 기록</strong> <span class="meta">6개 · 예약 실행 · 일지 · 기능 사용</span></summary>
+<details class="sp-fold" id="spec-tag-11"><summary><strong>예약 실행 · 기록</strong> <span class="meta">6개 · 예약 실행 · 일지 · 기능 사용</span></summary>
 <details class="sp-op" id="spec-op-getUsage"><summary><span class="sp-method">GET</span> <code>/api/usage</code> <span class="sp-sum">기능 사용 보고</span></summary>
 <div class="sp-op-body">
 <p>기능 사용 보고(도구 호출을 기능으로 묶어 센다).</p>
@@ -4508,7 +4581,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 예약이 없다</td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr></tbody></table></div>
 </div></details>
 </details>
-<details class="sp-fold" id="spec-tag-11"><summary><strong>할 일</strong> <span class="meta">5개 · 사용자의 할 일 목록</span></summary>
+<details class="sp-fold" id="spec-tag-12"><summary><strong>할 일</strong> <span class="meta">5개 · 사용자의 할 일 목록</span></summary>
 <details class="sp-op" id="spec-op-listTodos"><summary><span class="sp-method">GET</span> <code>/api/todos</code> <span class="sp-sum">할 일 목록</span></summary>
 <div class="sp-op-body">
 <p>사용자의 할 일 목록(적어 두기만 하는 목록 — 실행되는 작업 큐와 다르다). 기한이 가까운 순(같은 날은 시각 있는 것 먼저), 기한 없는 것은 뒤(적은 순). 최대 1000개. 바꾸는 것이 없다.</p>
@@ -4681,7 +4754,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_status</code> — status가 open · done · dropped가 아니다(할 일이 있는지보다 먼저 본다)</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 할 일이 없다</td></tr><tr><td><code>409</code></td><td><code>no_change</code> — 이미 그 상태다<br><code>bad_status</code> — 버린 할 일을 바로 끝냄으로 바꾸려 했다(먼저 다시 연다)</td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr></tbody></table></div>
 </div></details>
 </details>
-<details class="sp-fold" id="spec-tag-12"><summary><strong>대화</strong> <span class="meta">15개 · 대화 세션 · 턴 · 첨부 · 대화 보드</span></summary>
+<details class="sp-fold" id="spec-tag-13"><summary><strong>대화</strong> <span class="meta">15개 · 대화 세션 · 턴 · 첨부 · 대화 보드</span></summary>
 <details class="sp-op" id="spec-op-uploadSessionFile"><summary><span class="sp-method">POST</span> <code>/api/sessions/{id}/uploads</code> <span class="sp-sum">대화에 붙일 파일을 올린다(본문은 파일 그대로)</span></summary>
 <div class="sp-op-body">
 <p>대화에 붙일 파일을 올린다. 본문은 파일 바이트 그대로다(JSON으로 싸지 않는다). Content-Type은 보지 않는다(415 검사 · JSON 2MB 제한보다 앞에서 받는다 — 무엇이든 된다). 종류는 파일 머리로 판정하고(이름의 확장자는 같은 머리를 쓰는 형식을 가를 때만), 판정하지 못하면(실행 파일 · 압축 파일 등) 받지 않는다. 같은 내용은 한 번만 저장된다(이름은 sha256 앞 16자). 올린 뒤 <code>POST /api/sessions/{id}/messages</code>의 <code>files[].file</code>로 가리킨다. Origin은 요구하지 않는다.</p>
@@ -5756,7 +5829,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_json</code> — 본문이 JSON이 아니다</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>bad_host</code> — 허용되지 않은 Host, <code>cross_site</code> — 다른 사이트의 Origin, <code>origin_required</code> — Origin이 필요한 경로(대화 만들기 · 설정 바꾸기 · 이어 가기)에 Origin이 없다. <span class="meta">(공통 Forbidden)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 대화 · 프로젝트 · 프로필이 없다</td></tr><tr><td><code>409</code></td><td><code>not_chat</code> — 사용자 대화가 아니다<br><code>no_profile</code> — 대화에 쓸 수 없는 실행기의 프로필</td></tr><tr><td><code>413</code></td><td><code>too_large</code> — 요청 본문이 너무 크다. <span class="meta">(공통 TooLarge)</span></td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr></tbody></table></div>
 </div></details>
 </details>
-<details class="sp-fold" id="spec-tag-13"><summary><strong>스킬</strong> <span class="meta">8개 · 스킬 목록 · 장터</span></summary>
+<details class="sp-fold" id="spec-tag-14"><summary><strong>스킬</strong> <span class="meta">8개 · 스킬 목록 · 장터</span></summary>
 <details class="sp-op" id="spec-op-listSkills"><summary><span class="sp-method">GET</span> <code>/api/skills</code> <span class="sp-sum">스킬 목록</span></summary>
 <div class="sp-op-body">
 <p>설치된 스킬 전체(전역 + <code>project</code>를 주면 그 프로젝트의 스킬, 이름이 같으면 프로젝트 것이 이긴다). 다른 OS용 스킬도 넣는다. 분류 → 이름 차례. 쓰임 수(<code>loads</code> · <code>last_used</code>)와 마켓 설치 기록(<code>market</code>)을 붙인다.</p>
@@ -5994,7 +6067,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 그런 전역 스킬이 없다</td></tr></tbody></table></div>
 </div></details>
 </details>
-<details class="sp-fold" id="spec-tag-14"><summary><strong>외부 도구 · 미디어</strong> <span class="meta">7개 · MCP 서버 · 로컬 미디어 생성</span></summary>
+<details class="sp-fold" id="spec-tag-15"><summary><strong>외부 도구 · 미디어</strong> <span class="meta">7개 · MCP 서버 · 로컬 미디어 생성</span></summary>
 <details class="sp-op" id="spec-op-listMcp"><summary><span class="sp-method">GET</span> <code>/api/mcp</code> <span class="sp-sum">MCP 서버 목록과 미리 묶음</span></summary>
 <div class="sp-op-body">
 <p>도구 서버 목록(만든 차례)과 지금 상태, 그리고 이름만으로 추가할 수 있는 묶음(preset). 연결을 새로 시도하지 않는다.</p>
@@ -6209,7 +6282,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr></tbody></table></div>
 </div></details>
 </details>
-<details class="sp-fold" id="spec-tag-15"><summary><strong>Discord · 우편함</strong> <span class="meta">12개 · Discord 연결 · AI 비서 우편함</span></summary>
+<details class="sp-fold" id="spec-tag-16"><summary><strong>Discord · 우편함</strong> <span class="meta">12개 · Discord 연결 · AI 비서 우편함</span></summary>
 <details class="sp-op" id="spec-op-getDiscord"><summary><span class="sp-method">GET</span> <code>/api/discord</code> <span class="sp-sum">Discord 설정과 연결 상태</span></summary>
 <div class="sp-op-body">
 <p>저장된 Discord 설정에 <code>token_present</code>(토큰 환경 변수가 있는지)와 <code>connection</code>(봇 연결 상태)을 붙여 돌려준다. 봇 토큰 값은 DB에 저장하지 않고 응답에도 싣지 않는다 — 변수 이름(<code>token_env</code>)과 있는지 여부만. 설정이 없으면 기본값(꺼짐, <code>DISCORD_BOT_TOKEN</code>, 빈 목록)이다. 연결은 서버가 뜰 때 만들어지므로 설정을 바꾼 뒤에는 서버를 다시 띄워야 <code>connection</code>에 반영된다.</p>
@@ -6632,7 +6705,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 그 ID의 편지가 없다</td></tr><tr><td><code>409</code></td><td><code>no_mailbox</code> — 우편함이 연결돼 있지 않다(설정 <code>mailbox_repo</code> 없음)<br><code>bad_state</code> — 이미 보냈거나(<code>sent</code>) 버렸거나(<code>rejected</code>) 승인 대기(<code>pending</code>)다</td></tr><tr><td><code>500</code></td><td><code>internal</code> — <code>IrisError</code>가 아닌 예외. message에 예외 글이 실린다. <span class="meta">(공통 Internal)</span></td></tr></tbody></table></div>
 </div></details>
 </details>
-<details class="sp-fold" id="spec-tag-16"><summary><strong>연결 계정 · OAuth</strong> <span class="meta">22개 · 캘린더 · 메일 서버 계정과 로그인</span></summary>
+<details class="sp-fold" id="spec-tag-17"><summary><strong>연결 계정 · OAuth</strong> <span class="meta">22개 · 캘린더 · 메일 서버 계정과 로그인</span></summary>
 <details class="sp-op" id="spec-op-listConnections"><summary><span class="sp-method">GET</span> <code>/api/connections</code> <span class="sp-sum">연결 계정 목록</span></summary>
 <div class="sp-op-body">
 <p>연결 계정 전부를 이름순(대소문자 무시, 같으면 만든 순)으로 돌려준다. 비밀값은 응답에 없다 — 보관소에 있는지만 <code>has_secret</code>. 바깥에 접속하지 않는다.</p>
@@ -7703,7 +7776,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 연결 계정이 없다</td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr></tbody></table></div>
 </div></details>
 </details>
-<details class="sp-fold" id="spec-tag-17"><summary><strong>캘린더</strong> <span class="meta">7개 · 캘린더 · 일정</span></summary>
+<details class="sp-fold" id="spec-tag-18"><summary><strong>캘린더</strong> <span class="meta">7개 · 캘린더 · 일정</span></summary>
 <details class="sp-op" id="spec-op-listCalendars"><summary><span class="sp-method">GET</span> <code>/api/calendars</code> <span class="sp-sum">캘린더 목록</span></summary>
 <div class="sp-op-body">
 <p>동기화로 가져온 캘린더(꺼 둔 것 포함), 계정 이름 · 캘린더 이름 순. 바꾸는 것이 없고 바깥에 접속하지 않는다.</p>
@@ -7959,7 +8032,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_event</code> — 제목 · 시각 · 시간대 · 장소 · 설명이 틀렸다, 시간대만 주었다, 종일 ↔ 시각을 바꾸며 시작을 주지 않았다</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>read_only</code> — 읽기 전용 캘린더의 일정<br><code>has_attendees</code> — 참석자가 있는 일정이거나 참석자를 고치려 했다<br><code>not_organizer</code> — 다른 사람이 주최한 일정<br><code>recurring_time</code> — 되풀이 일정의 시각을 바꾸려 했다</td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 일정이 없다(다른 곳에서 지워졌을 수 있다)</td></tr><tr><td><code>409</code></td><td><code>disabled</code> — 연결 계정을 꺼 두었다<br><code>conflict</code> — 서버에서 먼저 바뀌었다(판 표식이 어긋남 — 지금 동기화한 뒤 다시)<br><code>calendar_auth</code> — 캘린더 서버가 로그인을 받지 않았다<br><code>calendar_rejected</code> — 캘린더 서버가 거절했다</td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr><tr><td><code>500</code></td><td><code>not_found</code> — 고친 일정을 다시 읽지 못했다</td></tr><tr><td><code>502</code></td><td><code>calendar_error</code> — 캘린더 서버 오류(그 밖)</td></tr><tr><td><code>503</code></td><td><code>calendar_unavailable</code> — 캘린더 서버에 닿지 못했다(일시적 오류)</td></tr></tbody></table></div>
 </div></details>
 </details>
-<details class="sp-fold" id="spec-tag-18"><summary><strong>메일</strong> <span class="meta">17개 · 메일(IMAP 사본) · 초안 · 보내기</span></summary>
+<details class="sp-fold" id="spec-tag-19"><summary><strong>메일</strong> <span class="meta">17개 · 메일(IMAP 사본) · 초안 · 보내기</span></summary>
 <details class="sp-op" id="spec-op-listMail"><summary><span class="sp-method">GET</span> <code>/api/mail</code> <span class="sp-sum">메일 목록</span></summary>
 <div class="sp-op-body">
 <p>Iris에 둔 메일 사본에서 여러 연결 계정의 메일을 한 목록으로(보낸 때 최신 순, 같으면 ID 역순) 돌려준다. 본문은 없고 미리보기만, 열린 할 일 제안을 붙인다. 메일 서버에 접속하지 않는다.</p>
@@ -8759,7 +8832,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 메일이 없다 · 이 메일의 첨부 목록에 그 부분이 없다 · 서버에 그 메일 · 첨부가 없다(지워졌을 수 있음)</td></tr><tr><td><code>409</code></td><td><code>disabled</code> — 꺼 둔 연결 계정 · <code>mail_rejected</code> — 메일 서버가 거절했다(첨부가 25MB를 넘을 때 포함)</td></tr><tr><td><code>502</code></td><td><code>mail_auth</code> — 메일 서버 로그인 실패 · <code>mail_transient</code> — 메일 서버에 닿지 못함(일시적) · <code>mail_other</code> — 그 밖의 메일 서버 오류</td></tr></tbody></table></div>
 </div></details>
 </details>
-<details class="sp-fold" id="spec-tag-19"><summary><strong>오늘</strong> <span class="meta">1개 · 오늘 요약</span></summary>
+<details class="sp-fold" id="spec-tag-20"><summary><strong>오늘</strong> <span class="meta">1개 · 오늘 요약</span></summary>
 <details class="sp-op" id="spec-op-getToday"><summary><span class="sp-method">GET</span> <code>/api/today</code> <span class="sp-sum">오늘 요약</span></summary>
 <div class="sp-op-body">
 <p>오늘 요약: 지금 만든 요약 + 오늘 보낸 요약(있으면). 아무것도 보내지 않는다.</p>
@@ -8829,7 +8902,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr></tbody></table></div>
 </div></details>
 </details>
-<h3 id="spec-schemas">스키마 <span class="meta">(136개)</span></h3>
+<h3 id="spec-schemas">스키마 <span class="meta">(137개)</span></h3>
 <details class="sp-op" id="spec-schema-Error"><summary><code>Error</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
 
 <div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>error</code></td><td>object</td><td>필수</td><td></td></tr><tr><td><code>error.code</code></td><td>string</td><td>필수</td><td><code>IrisError</code> 코드(기계가 가르는 값)</td></tr><tr><td><code>error.message</code></td><td>string</td><td>필수</td><td>사람이 읽는 글(한국어)</td></tr></tbody></table></div>
@@ -8899,7 +8972,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 </div></details>
 <details class="sp-op" id="spec-schema-Settings"><summary><code>Settings</code> <span class="sp-sum">설정 전체(<code>src/core/settings.ts</code>).</span></summary><div class="sp-op-body">
 
-<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>max_parallel</code></td><td>integer</td><td></td><td>동시 작업 수(1~16)<br>기본값 <code>3</code></td></tr><tr><td><code>limit_wait_min</code></td><td>integer</td><td></td><td>한도 풀림 시각을 모를 때 기다릴 분(1~1440)<br>기본값 <code>15</code></td></tr><tr><td><code>learning</code></td><td>string<br>값: <code>&quot;auto&quot;</code> · <code>&quot;propose&quot;</code> · <code>&quot;off&quot;</code></td><td></td><td>학습</td></tr><tr><td><code>search</code></td><td>string<br>값: <code>&quot;auto&quot;</code> · <code>&quot;off&quot;</code></td><td></td><td>검색</td></tr><tr><td><code>searxng_url</code></td><td>string | null</td><td></td><td>검색 서버 주소(http(s))</td></tr><tr><td><code>os_notify</code></td><td>string<br>값: <code>&quot;off&quot;</code> · <code>&quot;inbox&quot;</code> · <code>&quot;all&quot;</code></td><td></td><td>OS 알림</td></tr><tr><td><code>media_url</code></td><td>string | null</td><td></td><td>로컬 미디어 서버(루프백 http(s)만)</td></tr><tr><td><code>mailbox_repo</code></td><td>string | null</td><td></td><td>우편함 저장소(절대 경로, .git 있어야, 데이터 홈 밖)</td></tr><tr><td><code>mailbox_auto</code></td><td>boolean</td><td></td><td>우편함 자동</td></tr><tr><td><code>mailbox_roster</code></td><td>boolean</td><td></td><td>명부</td></tr><tr><td><code>mailbox_send</code></td><td>string<br>값: <code>&quot;ask&quot;</code> · <code>&quot;auto&quot;</code></td><td></td><td>편지 보내기</td></tr><tr><td><code>calendar_sync_min</code></td><td>integer</td><td></td><td>캘린더 동기화 간격(분, 1~1440)<br>기본값 <code>10</code></td></tr><tr><td><code>calendar_default</code></td><td>string | null</td><td></td><td>기본 캘린더 ID(읽기 전용 안 됨)</td></tr><tr><td><code>mail_sync_min</code></td><td>integer</td><td></td><td>메일 동기화 간격(분, 1~1440)<br>기본값 <code>10</code></td></tr><tr><td><code>mail_recent_days</code></td><td>integer</td><td></td><td>가져올 최근 날 수(1~3650)<br>기본값 <code>30</code></td></tr><tr><td><code>mail_recent_count</code></td><td>integer</td><td></td><td>가져올 최근 메일 수(1~5000)<br>기본값 <code>500</code></td></tr><tr><td><code>stale_inbox_min</code></td><td>integer</td><td></td><td>오래 선 요청 알림(분, 0은 끔, 0~1440)<br>기본값 <code>30</code></td></tr><tr><td><code>verify_parallel</code></td><td>integer</td><td></td><td>동시 검증 수(1~16)<br>기본값 <code>1</code></td></tr><tr><td><code>verify_retry_max</code></td><td>integer</td><td></td><td>흔들림 의심 검증을 같은 커밋에서 그 명령만 다시 돌리는 횟수(0~5, 0은 다시 돌리지 않음)<br>기본값 <code>1</code></td></tr><tr><td><code>review_parse_retries</code></td><td>integer</td><td></td><td>리뷰 판정을 못 얻었을 때 묻기 전에 리뷰를 다시 돌리는 횟수(0~5)<br>기본값 <code>1</code></td></tr><tr><td><code>verify_timeout_ask_at</code></td><td>integer</td><td></td><td>시간 초과뿐인 검증 실패가 같은 커밋에서 이 횟수째면 확인 요청(verify_timeout, 1~10)<br>기본값 <code>2</code></td></tr><tr><td><code>morning_brief</code></td><td>boolean</td><td></td><td>아침 요약</td></tr><tr><td><code>morning_brief_time</code></td><td>string</td><td></td><td>보낼 시각 HH:MM<br>기본값 <code>&quot;08:00&quot;</code></td></tr><tr><td><code>morning_brief_until</code></td><td>string</td><td></td><td>이때까지만 HH:MM(보낼 시각보다 뒤)<br>기본값 <code>&quot;12:00&quot;</code></td></tr><tr><td><code>morning_brief_agent</code></td><td>boolean</td><td></td><td>요약을 에이전트가 다듬음</td></tr><tr><td><code>calendar_conflicts</code></td><td>boolean</td><td></td><td>겹치는 일정 표시</td></tr><tr><td><code>mail_todo_suggest</code></td><td>boolean</td><td></td><td>메일에서 할 일 제안</td></tr><tr><td><code>mail_todo_agent</code></td><td>boolean</td><td></td><td>제안을 에이전트가</td></tr><tr><td><code>assistant_profile</code></td><td>string | null</td><td></td><td>비서 프로필(native만)</td></tr><tr><td><code>split_nudge_steps</code></td><td>integer</td><td></td><td>나누기 권고 걸음(0은 끔, 0~1000)<br>기본값 <code>40</code></td></tr><tr><td><code>guard_min_tasks</code></td><td>integer</td><td></td><td>교훈 가드 최소 작업 수(1~100)<br>기본값 <code>2</code></td></tr><tr><td><code>inbox_owner</code></td><td>object</td><td></td><td>확인함 종류별 몫 바꾸기(바꿀 수 있는 종류만)</td></tr><tr><td><code>yolo</code></td><td>object | null</td><td></td><td>큐 yolo 저장 값(읽기 전용 — 바꾸려면 <code>POST /api/yolo</code>)</td></tr><tr><td><code>yolo.since</code></td><td>string</td><td></td><td>켠 시각(ISO)</td></tr><tr><td><code>yolo.until</code></td><td>string | null</td><td></td><td>꺼질 시각(ISO)</td></tr></tbody></table></div>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>max_parallel</code></td><td>integer</td><td></td><td>동시 작업 수(1~16)<br>기본값 <code>3</code></td></tr><tr><td><code>limit_wait_min</code></td><td>integer</td><td></td><td>한도 풀림 시각을 모를 때 기다릴 분(1~1440)<br>기본값 <code>15</code></td></tr><tr><td><code>learning</code></td><td>string<br>값: <code>&quot;auto&quot;</code> · <code>&quot;propose&quot;</code> · <code>&quot;off&quot;</code></td><td></td><td>학습</td></tr><tr><td><code>search</code></td><td>string<br>값: <code>&quot;auto&quot;</code> · <code>&quot;off&quot;</code></td><td></td><td>검색</td></tr><tr><td><code>searxng_url</code></td><td>string | null</td><td></td><td>검색 서버 주소(http(s))</td></tr><tr><td><code>os_notify</code></td><td>string<br>값: <code>&quot;off&quot;</code> · <code>&quot;inbox&quot;</code> · <code>&quot;all&quot;</code></td><td></td><td>OS 알림</td></tr><tr><td><code>media_url</code></td><td>string | null</td><td></td><td>로컬 미디어 서버(루프백 http(s)만)</td></tr><tr><td><code>mailbox_repo</code></td><td>string | null</td><td></td><td>우편함 저장소(절대 경로, .git 있어야, 데이터 홈 밖)</td></tr><tr><td><code>mailbox_auto</code></td><td>boolean</td><td></td><td>우편함 자동</td></tr><tr><td><code>mailbox_roster</code></td><td>boolean</td><td></td><td>명부</td></tr><tr><td><code>mailbox_send</code></td><td>string<br>값: <code>&quot;ask&quot;</code> · <code>&quot;auto&quot;</code></td><td></td><td>편지 보내기</td></tr><tr><td><code>calendar_sync_min</code></td><td>integer</td><td></td><td>캘린더 동기화 간격(분, 1~1440)<br>기본값 <code>10</code></td></tr><tr><td><code>calendar_default</code></td><td>string | null</td><td></td><td>기본 캘린더 ID(읽기 전용 안 됨)</td></tr><tr><td><code>mail_sync_min</code></td><td>integer</td><td></td><td>메일 동기화 간격(분, 1~1440)<br>기본값 <code>10</code></td></tr><tr><td><code>mail_recent_days</code></td><td>integer</td><td></td><td>가져올 최근 날 수(1~3650)<br>기본값 <code>30</code></td></tr><tr><td><code>mail_recent_count</code></td><td>integer</td><td></td><td>가져올 최근 메일 수(1~5000)<br>기본값 <code>500</code></td></tr><tr><td><code>stale_inbox_min</code></td><td>integer</td><td></td><td>오래 선 요청 알림(분, 0은 끔, 0~1440)<br>기본값 <code>30</code></td></tr><tr><td><code>verify_parallel</code></td><td>integer</td><td></td><td>동시 검증 수(1~16)<br>기본값 <code>1</code></td></tr><tr><td><code>verify_retry_max</code></td><td>integer</td><td></td><td>흔들림 의심 검증을 같은 커밋에서 그 명령만 다시 돌리는 횟수(0~5, 0은 다시 돌리지 않음)<br>기본값 <code>1</code></td></tr><tr><td><code>review_parse_retries</code></td><td>integer</td><td></td><td>리뷰 판정을 못 얻었을 때 묻기 전에 리뷰를 다시 돌리는 횟수(0~5)<br>기본값 <code>1</code></td></tr><tr><td><code>verify_timeout_ask_at</code></td><td>integer</td><td></td><td>시간 초과뿐인 검증 실패가 같은 커밋에서 이 횟수째면 확인 요청(verify_timeout, 1~10)<br>기본값 <code>2</code></td></tr><tr><td><code>morning_brief</code></td><td>boolean</td><td></td><td>아침 요약</td></tr><tr><td><code>morning_brief_time</code></td><td>string</td><td></td><td>보낼 시각 HH:MM<br>기본값 <code>&quot;08:00&quot;</code></td></tr><tr><td><code>morning_brief_until</code></td><td>string</td><td></td><td>이때까지만 HH:MM(보낼 시각보다 뒤)<br>기본값 <code>&quot;12:00&quot;</code></td></tr><tr><td><code>morning_brief_agent</code></td><td>boolean</td><td></td><td>요약을 에이전트가 다듬음</td></tr><tr><td><code>calendar_conflicts</code></td><td>boolean</td><td></td><td>겹치는 일정 표시</td></tr><tr><td><code>mail_todo_suggest</code></td><td>boolean</td><td></td><td>메일에서 할 일 제안</td></tr><tr><td><code>mail_todo_agent</code></td><td>boolean</td><td></td><td>제안을 에이전트가</td></tr><tr><td><code>assistant_profile</code></td><td>string | null</td><td></td><td>비서 프로필(native만)</td></tr><tr><td><code>split_nudge_steps</code></td><td>integer</td><td></td><td>나누기 권고 걸음(0은 끔, 0~1000)<br>기본값 <code>40</code></td></tr><tr><td><code>guard_min_tasks</code></td><td>integer</td><td></td><td>교훈 가드 최소 작업 수(1~100)<br>기본값 <code>2</code></td></tr><tr><td><code>inbox_owner</code></td><td>object</td><td></td><td>확인함 종류별 몫 바꾸기(바꿀 수 있는 종류만)</td></tr><tr><td><code>yolo</code></td><td>object | null</td><td></td><td>큐 yolo 저장 값(읽기 전용 — 바꾸려면 <code>POST /api/yolo</code>)</td></tr><tr><td><code>yolo.since</code></td><td>string</td><td></td><td>켠 시각(ISO)</td></tr><tr><td><code>yolo.until</code></td><td>string | null</td><td></td><td>꺼질 시각(ISO)</td></tr><tr><td><code>queue_pause</code></td><td>object | null</td><td></td><td>큐 멈춤 저장 값(읽기 전용 — 바꾸려면 <code>POST /api/queue/pause</code> · <code>POST /api/queue/resume</code>). null이면 돎</td></tr><tr><td><code>queue_pause.since</code></td><td>string</td><td></td><td>멈춘 시각(ISO)</td></tr><tr><td><code>queue_pause.actor</code></td><td>string</td><td></td><td>멈춘 처리자 이름표</td></tr><tr><td><code>queue_pause.reason</code></td><td>string | null</td><td></td><td>멈춘 사유</td></tr></tbody></table></div>
 </div></details>
 <details class="sp-op" id="spec-schema-YoloState"><summary><code>YoloState</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
 
@@ -8909,6 +8982,10 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 
 <p class="meta"><a href="#spec-schema-YoloState">YoloState</a>의 필드에 아래 것을 합쳐 편 표</p>
 <div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>on</code></td><td>boolean</td><td>필수</td><td>지금 켜져 있는지(꺼질 시각이 지났으면 false)</td></tr><tr><td><code>since</code></td><td>string | null</td><td>필수</td><td>켠 시각(ISO 8601)</td></tr><tr><td><code>until</code></td><td>string | null</td><td>필수</td><td>스스로 꺼질 시각(ISO 8601, null이면 끌 때까지)</td></tr><tr><td><code>unlocked</code></td><td>array&lt;object&gt;</td><td>필수</td><td>yolo가 풀어 에이전트가 처리할 수 있게 되는 사용자 몫 종류</td></tr><tr><td><code>unlocked[].kind</code></td><td>string</td><td></td><td>확인함 종류</td></tr><tr><td><code>unlocked[].reason</code></td><td>string</td><td></td><td>까닭</td></tr><tr><td><code>exempt</code></td><td>array&lt;object&gt;</td><td>필수</td><td>yolo여도 그대로 사용자에게 남는 종류(밖으로 나가는 것 · 사용자가 직접 해야 끝나는 것 · 풀리지 않는 것)</td></tr><tr><td><code>exempt[].label</code></td><td>string</td><td></td><td>묶음 이름</td></tr><tr><td><code>exempt[].kinds</code></td><td>array&lt;string&gt;</td><td></td><td>종류</td></tr><tr><td><code>supervisor_gaps</code></td><td>array&lt;object&gt;</td><td>필수</td><td>감독이 처리하지 못하는 프로젝트</td></tr><tr><td><code>supervisor_gaps[].project_id</code></td><td>string</td><td></td><td></td></tr><tr><td><code>supervisor_gaps[].project</code></td><td>string</td><td></td><td>프로젝트 이름</td></tr><tr><td><code>supervisor_gaps[].reason</code></td><td>string<br>값: <code>&quot;no_supervisor&quot;</code> · <code>&quot;max_zero&quot;</code></td><td></td><td></td></tr><tr><td><code>supervisor_gaps[].label</code></td><td>string</td><td></td><td></td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-schema-QueueState"><summary><code>QueueState</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
+
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>paused</code></td><td>boolean</td><td>필수</td><td>지금 멈춰 있는지</td></tr><tr><td><code>since</code></td><td>string | null</td><td>필수</td><td>멈춘 시각(ISO 8601, 돌고 있으면 null)</td></tr><tr><td><code>actor</code></td><td>string | null</td><td>필수</td><td>멈춘 처리자 이름표(user:web · user:cli · ext-agent:cli 등, 돌고 있으면 null)</td></tr><tr><td><code>actor_label</code></td><td>string | null</td><td>필수</td><td>사람이 읽는 처리자(사용자(웹) · 에이전트 등)</td></tr><tr><td><code>reason</code></td><td>string | null</td><td>필수</td><td>멈춘 사유(없으면 null)</td></tr><tr><td><code>running</code></td><td>integer</td><td>필수</td><td>지금 돌고 있는 큐 작업 실행 수 — 멈춘 뒤에도 끝까지 간다</td></tr></tbody></table></div>
 </div></details>
 <details class="sp-op" id="spec-schema-Event"><summary><code>Event</code> <span class="sp-sum">사건 한 줄(events 테이블).</span></summary><div class="sp-op-body">
 
@@ -9410,11 +9487,11 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 
 <div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>account</code></td><td>string</td><td></td><td>보낼 연결 계정(ID 또는 이름). 고칠 때 null · 빈 글은 무시</td></tr><tr><td><code>to</code></td><td>string | array&lt;string | object&gt;</td><td></td><td>받는이. &quot;이름 &lt;주소&gt;, 주소&quot; 꼴 글, 또는 글 · {name, address}(email도 받는다) 목록. 줄바꿈 · 잘못된 주소는 bad_address. 같은 주소는 한 번만</td></tr><tr><td><code>cc</code></td><td>string | array&lt;string | object&gt;</td><td></td><td>참조(받는이와 같은 꼴)</td></tr><tr><td><code>bcc</code></td><td>string | array&lt;string | object&gt;</td><td></td><td>숨은 참조(받는이와 같은 꼴)</td></tr><tr><td><code>subject</code></td><td>string</td><td></td><td>제목(한 줄, 500자까지)</td></tr><tr><td><code>body</code></td><td>string</td><td></td><td>본문(글, 200,000자까지)</td></tr></tbody></table></div>
 </div></details>
-<h2 id="spec-cli">CLI <span class="meta">(iris 0.0.1 · 명령 32개 · 하위 명령 129개)</span></h2>
+<h2 id="spec-cli">CLI <span class="meta">(iris 0.0.1 · 명령 34개 · 하위 명령 132개)</span></h2>
 <p>Iris 명령줄. 읽기 · 쓰기는 데이터 홈의 저장소(DB)에 직접 하고, 실행은 엔진(iris serve)이 맡는다. 옵션은 --이름 값 또는 --이름=값으로 준다(값 없는 옵션은 type bool). 같은 옵션을 여러 번 줄 수 있는 것은 type list, 그 밖의 옵션을 여러 번 주면 마지막 값이 남는다. -- 뒤는 모두 위치 인자다. 명령줄은 모르는 옵션을 거절하지 않고 무시한다(이 명세에 없는 옵션은 아무 일도 하지 않는다).</p>
 <h3 id="spec-cli-conventions">적는 법</h3>
 <div class="table"><table><thead><tr><th>이름</th><th>뜻</th></tr></thead><tbody><tr><td><code>types.bool</code></td><td>값 없이 준다(--json). --이름=값으로 주면 그 글자가 값이 된다.</td></tr><tr><td><code>types.list</code></td><td>여러 번 줄 수 있다(--verify a --verify b).</td></tr><tr><td><code>types.string</code></td><td>값 하나.</td></tr><tr><td><code>types.number</code></td><td>값 하나, 숫자로 읽는다.</td></tr><tr><td><code>text_file</code></td><td>값이 @로 시작하면 그 파일의 내용을 읽는 옵션이 있다(description에 &quot;@파일&quot;로 적었다).</td></tr><tr><td><code>clear</code></td><td>&quot;none&quot;이나 빈 글(&quot;&quot;)을 주면 값을 비우는 옵션이 있다(description에 적었다).</td></tr><tr><td><code>hidden</code></td><td>hidden: true는 도움말(iris help)에 --이름 글자로 나오지 않는 옵션 · 명령이다.</td></tr><tr><td><code>rejected</code></td><td>rejected가 있는 옵션은 코드가 읽기는 하지만 주면 늘 오류로 거절하는 것이다(까닭을 적었다). --on-behalf는 rejected 대신 handling으로 적는다.</td></tr><tr><td><code>handling</code></td><td>handling은 --on-behalf에만 붙는다. accepted: 받는다. rejected: 코드가 읽지만 주면 오류(bad_args)로 거절한다. conditional: 다른 옵션과 함께일 때만 읽어 그때 거절하고, 아니면 무시된다. 어느 쪽인지는 handling_rule에 적었다. 명세에 없는 명령에 주면 읽지 않아 무시된다(actor_rules).</td></tr><tr><td><code>json</code></td><td>json: true면 --json을 주었을 때 결과를 JSON으로 낸다(사람이 읽는 출력 대신).</td></tr><tr><td><code>actor</code></td><td>actor — 이 명령이 기록에 남기는 처리자 이름표. note: --as user|agent · IRIS_ACTOR · 에이전트 CLI 안(환경 변수)을 본다(아래 actor_rules). user: 늘 사용자(user:cli). none: 기록을 남기지 않는 읽기 명령이거나 처리자가 없다.</td></tr></tbody></table></div>
-<h3 id="spec-cli-actor">이름표(<code>--as</code> · <code>--on-behalf</code>)</h3><ul><li>순서: --as &lt;user|agent&gt; &gt; --on-behalf(iris inbox resolve에서만 — 에이전트) &gt; 환경 변수 IRIS_ACTOR &gt; 에이전트 CLI(Claude Code · Codex · agy) 안이면 agent &gt; user.</li><li>user면 user:cli, agent면 ext-agent:cli로 남는다. agent로 남긴 글 · 처리는 작업자 · 검토자에게 &quot;사용자 결정&quot;이 아니라 &quot;에이전트 의견&quot;으로 실린다.</li><li>--as · IRIS_ACTOR에 user · agent가 아닌 값(빈 글 포함)을 주면 오류(bad_args). operator는 agent로 이름이 바뀌었다는 안내가 붙는다.</li><li>--on-behalf &quot;&lt;사용자 말 원문&gt;&quot;은 iris inbox resolve에서만 받는다(옵션의 handling: accepted — 2000자까지, 원문이 함께 남는다, --as user와 함께면 오류). 처리자 이름표를 읽는 명령 · 하위 명령(task add · edit · ready · say · done · cancel · after · retry, inbox dismiss, yolo on · off, mailbox trust · ack · forward)에 주면 오류 bad_args(handling: rejected). chat은 --yolo · /yolo 때, settings는 --inbox-owner 때만 이름표를 읽어 그때만 오류다(handling: conditional). 그 밖의 명령은 이 옵션을 읽지 않는다 — 명령줄은 모르는 옵션도 받으므로 오류 없이 무시된다(명세에 적지 않는다).</li><li>사용자 몫(내가 정할 것)인 확인 요청은 사용자(--as user)나 --on-behalf로만 처리된다. 에이전트 이름표로 처리하면 오류 user_owned.</li><li>yolo 켜고 끄기(iris yolo on · off)와 대화의 --yolo는 사용자만 — 에이전트 이름표로 부르면 거절된다.</li><li>신원 확인이 아니라 호출한 쪽이 준 이름표 · 환경을 믿는다.</li></ul>
+<h3 id="spec-cli-actor">이름표(<code>--as</code> · <code>--on-behalf</code>)</h3><ul><li>순서: --as &lt;user|agent&gt; &gt; --on-behalf(iris inbox resolve에서만 — 에이전트) &gt; 환경 변수 IRIS_ACTOR &gt; 에이전트 CLI(Claude Code · Codex · agy) 안이면 agent &gt; user.</li><li>user면 user:cli, agent면 ext-agent:cli로 남는다. agent로 남긴 글 · 처리는 작업자 · 검토자에게 &quot;사용자 결정&quot;이 아니라 &quot;에이전트 의견&quot;으로 실린다.</li><li>--as · IRIS_ACTOR에 user · agent가 아닌 값(빈 글 포함)을 주면 오류(bad_args). operator는 agent로 이름이 바뀌었다는 안내가 붙는다.</li><li>--on-behalf &quot;&lt;사용자 말 원문&gt;&quot;은 iris inbox resolve에서만 받는다(옵션의 handling: accepted — 2000자까지, 원문이 함께 남는다, --as user와 함께면 오류). 처리자 이름표를 읽는 명령 · 하위 명령(task add · edit · ready · say · done · cancel · after · retry, inbox dismiss, yolo on · off, queue pause · resume, mailbox trust · ack · forward)에 주면 오류 bad_args(handling: rejected). chat은 --yolo · /yolo 때, settings는 --inbox-owner 때만 이름표를 읽어 그때만 오류다(handling: conditional). 그 밖의 명령은 이 옵션을 읽지 않는다 — 명령줄은 모르는 옵션도 받으므로 오류 없이 무시된다(명세에 적지 않는다).</li><li>사용자 몫(내가 정할 것)인 확인 요청은 사용자(--as user)나 --on-behalf로만 처리된다. 에이전트 이름표로 처리하면 오류 user_owned.</li><li>yolo 켜고 끄기(iris yolo on · off)와 대화의 --yolo는 사용자만 — 에이전트 이름표로 부르면 거절된다.</li><li>큐 멈춤 · 재개(iris queue pause · resume)는 사용자 · 에이전트 모두 할 수 있다(권한을 줄이는 쪽이다). 누가 했는지는 사건 queue.paused · queue.resumed의 처리자로 남는다.</li><li>신원 확인이 아니라 호출한 쪽이 준 이름표 · 환경을 믿는다.</li></ul>
 <h3 id="spec-cli-env">환경 변수</h3>
 <div class="table"><table><thead><tr><th>이름</th><th>뜻</th></tr></thead><tbody><tr><td><code>IRIS_HOME</code></td><td>데이터 홈(기본 ~/.iris). --home이 먼저다.</td></tr><tr><td><code>IRIS_ACTOR</code></td><td>user 또는 agent. actor가 note인 명령의 처리자(--as가 먼저다).</td></tr><tr><td><code>IRIS_PORT</code></td><td>iris serve의 포트(--port가 먼저, 기본 4747).</td></tr><tr><td><code>IRIS_TOKEN</code></td><td>iris serve의 접근 토큰(--token이 먼저). 루프백이 아닌 주소로 열 때 없으면 데이터 홈의 access-token 파일을 쓴다.</td></tr><tr><td><code>NO_COLOR</code></td><td>있으면 색을 쓰지 않는다(터미널이 아니어도 색을 쓰지 않는다).</td></tr></tbody></table></div>
 <h3 id="spec-cli-global">모든 명령의 옵션</h3>
@@ -9721,6 +9798,15 @@ iris task add --project &lt;프로젝트&gt; &quot;&lt;제목&gt;&quot; --planne
 <h5>보기</h5><pre><code>iris task retry t_abc123 --note &quot;시험 시간 초과만 다시&quot;</code></pre>
 </div></details>
 </div></details>
+<details class="sp-op" id="spec-cmd-wait"><summary><code>iris wait</code> <span class="sp-sum">상태가 바뀔 때까지 기다린다. 서버 없이 DB를 2초마다 읽는다. 조건 하나라도 참이면 끝나고, 끝난 사유와 작업 · 대기 중 확인 요청 요약을 찍는다. 엔진이 꺼져 있고 조건에 inbox가 없으면 표준 오류에 경고를 한 번 찍고 계속 기다린다. 기다리는 동안 계정 한도 대기에 든 작업은 표준 오류에 한 줄 알린다(끝나는 조건은 아니다).</span></summary><div class="sp-op-body">
+<h5>쓰는 법</h5><pre><code>iris wait [--task &lt;id&gt;[,&lt;id&gt;…]] [--project &lt;p&gt;] [--until inbox,idle,done,change] [--timeout &lt;분&gt;] [--json]</code></pre>
+<h4>옵션</h4>
+<div class="table"><table><thead><tr><th>옵션</th><th>값의 형</th><th>기본값</th><th>뜻</th></tr></thead><tbody><tr><td><code>--task</code></td><td>string<br><code>&lt;id&gt;[,&lt;id&gt;…]</code></td><td></td><td>범위: 이 작업들과 그것이 이어 올린 조각(쉼표로 여럿). 없는 작업이면 오류 not_found.</td></tr><tr><td><code>--project</code></td><td>string<br><code>&lt;p&gt;</code></td><td></td><td>범위: 이 프로젝트의 작업. --task · --project 둘 다 없으면 전체.</td></tr><tr><td><code>--until</code></td><td>string<br><code>inbox,idle,done,change</code></td><td><code>inbox,idle</code></td><td>끝나는 조건(쉼표로 여럿, 하나라도 참이면 끝). inbox: 범위 안 작업에 묶인 대기 중 확인 요청(대화에서 나온 요청 · 알림은 세지 않음). idle: 범위 안 대기열 · 실행 중 · 계정 대기 0(예정 · 확인 필요는 세지 않음) — 큐가 멈췄고 실행 0이면 사유 paused. done: --task 작업이 모두 완료 · 취소(나뉜 작업은 조각까지, --after와 같은 판정 — --task가 없으면 오류). change: 범위 안 작업의 상태 · 단계가 시작 때와 달라짐.</td></tr><tr><td><code>--timeout</code></td><td>number<br><code>&lt;분&gt;</code></td><td></td><td>이만큼 지나면 끝남 코드 124로 끝난다(0보다 큰 수, 소수도 됨). 없으면 끝없이 기다린다.</td></tr></tbody></table></div>
+<ul><li>이름표(<code>--as</code>): 없음 — 처리자를 기록하지 않는다. <code>--on-behalf</code>: 읽지 않는다(주어도 무시)</li><li><code>--json</code>: 결과를 JSON으로 낸다</li></ul>
+<h4>끝남 코드</h4>
+<div class="table"><table><thead><tr><th>코드</th><th>때</th></tr></thead><tbody><tr><td><code>0</code></td><td>조건이 참이 되어 끝남(시작할 때 이미 참이면 바로). --json: {reason: inbox|idle|paused|done|change, tasks, inbox}</td></tr><tr><td><code>124</code></td><td>--timeout이 지남(메시지 · 지금 상태 요약을 찍는다. --json이면 reason: timeout)</td></tr></tbody></table></div>
+<h5>보기</h5><pre><code>iris wait --task t_abc123 --until done,inbox --timeout 60</code></pre>
+</div></details>
 <details class="sp-op" id="spec-cmd-inbox"><summary><code>iris inbox</code> <span class="sp-sum">확인함: 사용자가 결정할 일이 모이는 곳.</span></summary><div class="sp-op-body">
 <p>하위 명령을 주지 않으면 <code>list</code>.</p>
 <details class="sp-op" id="spec-cmd-inbox-list"><summary><code>iris inbox list</code> <span class="sp-sum">확인함: 대기 중인 요청(내가 정할 것 · 에이전트가 처리할 수 있는 것 · 알림)과 방금 처리한 것.</span></summary><div class="sp-op-body">
@@ -9781,6 +9867,28 @@ iris inbox resolve &lt;id&gt; --as-advised [--note &lt;고친 메모&gt;] [--as 
 <div class="table"><table><thead><tr><th>옵션</th><th>값의 형</th><th>기본값</th><th>뜻</th></tr></thead><tbody><tr><td><code>--as</code></td><td>string<br><code>user|agent</code></td><td></td><td>처리자 이름표. agent면 거절된다(yolo는 사용자만).</td></tr><tr><td><code>--min</code></td><td>number<br><code>N</code></td><td></td><td>N분 뒤 스스로 꺼짐(양의 정수). 주지 않으면 끌 때까지. 다시 켜면 시간을 새로 정한다.</td></tr><tr><td><code>--on-behalf</code></td><td>string<br><code>&lt;사용자 말&gt;</code></td><td></td><td>받지 않는다 — 주면 오류(bad_args).<br><code>--on-behalf</code> 다루기: <code>rejected</code> — 오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다.</td></tr></tbody></table></div>
 <ul><li>이름표(<code>--as</code>): 먹는다 — <code>--as user|agent</code> · <code>IRIS_ACTOR</code> · 에이전트 CLI 안인지를 본다. <code>--on-behalf</code>: <code>rejected</code>(옵션 표)</li><li><code>--json</code>: 결과를 JSON으로 낸다</li></ul>
 <h5>보기</h5><pre><code>iris yolo on --min 60</code></pre>
+</div></details>
+</div></details>
+<details class="sp-op" id="spec-cmd-queue"><summary><code>iris queue</code> <span class="sp-sum">큐 멈춤 · 재개: 멈춘 동안 엔진이 큐 작업의 새 단계(작업 · 검증 · 리뷰 · 반영)를 시작하지 않는다. 돌던 실행은 끝까지 가고 다음 단계 앞에서 대기열에 선다(사유 글에 &quot;큐 멈춤&quot;). 대화 · 멈춤 감독은 그대로 돈다. 설정(DB)에 남아 서버를 다시 띄워도 유지된다.</span></summary><div class="sp-op-body">
+<p>하위 명령을 주지 않으면 <code>status</code>.</p>
+<details class="sp-op" id="spec-cmd-queue-status"><summary><code>iris queue status</code> <span class="sp-sum">멈춤 여부 · 누가 언제 왜 멈췄는지 · 돌고 있는 실행 수.</span></summary><div class="sp-op-body">
+<h5>쓰는 법</h5><pre><code>iris queue [status]</code></pre>
+<ul><li>이름표(<code>--as</code>): 없음 — 처리자를 기록하지 않는다. <code>--on-behalf</code>: 읽지 않는다(주어도 무시)</li><li><code>--json</code>: 결과를 JSON으로 낸다</li></ul>
+<h5>보기</h5><pre><code>iris queue status --json</code></pre>
+</div></details>
+<details class="sp-op" id="spec-cmd-queue-pause"><summary><code>iris queue pause</code> <span class="sp-sum">큐를 멈춘다. 이미 멈춰 있으면 바꾸지 않는다(처음 멈춘 처리자 · 사유를 덮지 않고 사건도 남기지 않는다). 사건 queue.paused.</span></summary><div class="sp-op-body">
+<h5>쓰는 법</h5><pre><code>iris queue pause [--reason &lt;글&gt;] [--as user|agent]</code></pre>
+<h4>옵션</h4>
+<div class="table"><table><thead><tr><th>옵션</th><th>값의 형</th><th>기본값</th><th>뜻</th></tr></thead><tbody><tr><td><code>--as</code></td><td>string<br><code>user|agent</code></td><td></td><td>처리자 이름표(사건에 남는다). 사용자 · 에이전트 모두 된다.</td></tr><tr><td><code>--reason</code></td><td>string<br><code>&lt;글&gt;</code></td><td></td><td>멈춘 사유(500자까지). status · doctor · task list 머리 줄과 웹 위쪽 표시에 보인다.</td></tr><tr><td><code>--on-behalf</code></td><td>string<br><code>&lt;사용자 말&gt;</code></td><td></td><td>받지 않는다 — 주면 오류(bad_args).<br><code>--on-behalf</code> 다루기: <code>rejected</code> — 오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다.</td></tr></tbody></table></div>
+<ul><li>이름표(<code>--as</code>): 먹는다 — <code>--as user|agent</code> · <code>IRIS_ACTOR</code> · 에이전트 CLI 안인지를 본다. <code>--on-behalf</code>: <code>rejected</code>(옵션 표)</li><li><code>--json</code>: 결과를 JSON으로 낸다</li></ul>
+<h5>보기</h5><pre><code>iris queue pause --reason &quot;배포 확인 중&quot;</code></pre>
+</div></details>
+<details class="sp-op" id="spec-cmd-queue-resume"><summary><code>iris queue resume</code> <span class="sp-sum">큐를 다시 돌린다. 멈춰 있지 않으면 아무것도 하지 않는다. 사건 queue.resumed.</span></summary><div class="sp-op-body">
+<h5>쓰는 법</h5><pre><code>iris queue resume [--as user|agent]</code></pre>
+<h4>옵션</h4>
+<div class="table"><table><thead><tr><th>옵션</th><th>값의 형</th><th>기본값</th><th>뜻</th></tr></thead><tbody><tr><td><code>--as</code></td><td>string<br><code>user|agent</code></td><td></td><td>처리자 이름표(사건에 남는다). 사용자 · 에이전트 모두 된다.</td></tr><tr><td><code>--on-behalf</code></td><td>string<br><code>&lt;사용자 말&gt;</code></td><td></td><td>받지 않는다 — 주면 오류(bad_args).<br><code>--on-behalf</code> 다루기: <code>rejected</code> — 오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다.</td></tr></tbody></table></div>
+<ul><li>이름표(<code>--as</code>): 먹는다 — <code>--as user|agent</code> · <code>IRIS_ACTOR</code> · 에이전트 CLI 안인지를 본다. <code>--on-behalf</code>: <code>rejected</code>(옵션 표)</li><li><code>--json</code>: 결과를 JSON으로 낸다</li></ul>
+<h5>보기</h5><pre><code>iris queue resume</code></pre>
 </div></details>
 </div></details>
 <details class="sp-op" id="spec-cmd-todo"><summary><code>iris todo</code> <span class="meta">(= todos)</span> <span class="sp-sum">내가 직접 할 일(적기만 하고 실행되지 않는다).</span></summary><div class="sp-op-body">
