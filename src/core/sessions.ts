@@ -58,7 +58,9 @@ export function createSession(db: Db, input: SessionInput, actor: string): Row {
   return getSession(db, id);
 }
 
-export function listSessions(db: Db, opts: { kind?: string; limit?: number } = {}): Row[] {
+/** 대화 목록. id를 주면 그 대화만 고른다(웹 화면의 알림이 최근 목록 밖으로 밀린 대화를 찾을 때 — web/src/webNotify.ts sessionLookupPath). */
+export function listSessions(db: Db, opts: { kind?: string; limit?: number; id?: string } = {}): Row[] {
+  const where = [...(opts.kind ? ['s.kind = ?'] : []), ...(opts.id ? ['s.id = ?'] : [])];
   return db
     .all(
       `SELECT s.id, s.title, s.kind, s.status, s.status_reason, s.permission_mode, s.yolo, s.model, s.cwd, s.project_id, s.profile_id, s.task_id, s.parent_id,
@@ -66,8 +68,8 @@ export function listSessions(db: Db, opts: { kind?: string; limit?: number } = {
               (SELECT count(*) FROM inbox i WHERE i.session_id = s.id AND i.status = 'pending') AS pending_inbox,
               (SELECT count(*) FROM todos t WHERE t.session_id = s.id) AS todos
        FROM sessions s LEFT JOIN projects p ON p.id = s.project_id JOIN profiles pr ON pr.id = s.profile_id
-       ${opts.kind ? 'WHERE s.kind = ?' : ''} ORDER BY s.updated_at DESC LIMIT ?`,
-      ...(opts.kind ? [opts.kind] : []), opts.limit ?? 100,
+       ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY s.updated_at DESC LIMIT ?`,
+      ...(opts.kind ? [opts.kind] : []), ...(opts.id ? [opts.id] : []), opts.limit ?? 100,
     );
 }
 

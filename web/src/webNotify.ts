@@ -68,8 +68,8 @@ export function inboxNotice(item: Item): WebNotice {
 /**
  * 새로 생긴 요청만 골라 한 번씩 알린다.
  * 처음 읽은 목록(화면을 열기 전부터 있던 것)은 본 것으로만 두고 띄우지 않는다. 알리지 않는 것(에이전트 몫 · 꺼진 동안 온 것)도 본 것으로 둔다 — 나중에 몰아서 뜨지 않게.
- * 다만 실시간 이벤트(inbox.added)로 화면을 연 뒤에 생겼다고 안 요청(noteAdded)은 첫 읽기에 들어 있었어도 새 요청이다 —
- * 첫 읽기가 끝나기 전에 생긴 요청을 놓치지 않게. 실시간 흐름은 연결한 뒤의 이벤트만 보내므로 그 전부터 있던 요청은 여기 들지 않는다.
+ * 다만 화면을 연 뒤에 생겼다고 사건(inbox.added)으로 안 요청(noteAdded)은 첫 읽기에 들어 있었어도 새 요청이다 —
+ * 첫 읽기가 끝나기 전 · 실시간 연결이 서기 전에 생긴 요청을 놓치지 않게. 화면을 연 뒤의 사건만 넘기는 것은 WebNotifyFeed가 한다.
  */
 export class NoticeTracker {
   /** 알렸거나 알리지 않기로 정한 것. */
@@ -198,4 +198,158 @@ export function browserNotifyState(env: {secure: boolean; supported: boolean; pe
   if (!env.supported) return {usable: false, permission, reason: '이 브라우저는 알림을 지원하지 않습니다. 화면 안 알림과 탭 제목 수는 그대로 옵니다.'};
   if (permission === 'denied') return {usable: false, permission, reason: '이 브라우저에서 알림이 막혀 있습니다. 주소창의 사이트 설정에서 알림을 허용하면 됩니다.'};
   return {usable: permission === 'granted', permission, reason: null};
+}
+
+// ── 화면을 연 뒤의 사건을 빠짐없이 한 번씩 ──
+
+/** "모두"에서 대화를 찾는 길: 최근 대화 목록이 아니라 그 대화 번호로 고른다 — 오래 돌아 목록 밖으로 밀린 대화도 찾는다. */
+export const sessionLookupPath = (id: string): string => `/api/sessions?id=${encodeURIComponent(id)}`;
+
+/** WebNotifyFeed가 쓰는 읽기 · 띄우기. 화면에서는 이미 있는 읽기 길(대기 목록 · 사건 기록 · 작업 · 대화)을 넘긴다. */
+export interface FeedIO {
+  level(): WebNotifyLevel;
+  announce(n: WebNotice): void;
+  /** 대기 중인 확인 요청 목록(작업 화면의 "내 차례"가 쓰는 것). */
+  pending(): Promise<Item[]>;
+  /** after 뒤의 사건을 오래된 것부터 한 쪽. 빈 쪽이면 끝. */
+  eventsAfter(after: number): Promise<Item[]>;
+  /** "모두"의 대상(대화 · 작업)을 읽는다. */
+  lookup(target: AllLevelTarget): Promise<Item | null | undefined>;
+}
+
+/**
+ * 화면을 연 때(그때의 마지막 사건 번호 — start)부터의 사건을 빠짐없이 한 번씩 다룬다.
+ * 실시간 흐름은 연결이 선 때부터의 사건만 보내므로, 연결이 설 때마다(opened) 마지막으로 다룬 사건 뒤를 기록에서 한 번 따라 읽는다 —
+ * 화면을 연 뒤 연결이 서기 전에 생겨 첫 대기 목록에 든 요청도, 연결이 끊긴 동안의 일도 새 것으로 안다.
+ * 첫 대기 목록은 따라 읽기보다 먼저 읽는다: 목록에 든 요청의 사건은 그 뒤의 따라 읽기에 반드시 들어 있다.
+ * 따라 읽는 동안 온 실시간 사건은 모아 두었다가 뒤에 다룬다. 사건 번호가 늘 때만 다루므로 겹쳐 와도 한 번이다.
+ */
+export class WebNotifyFeed {
+  readonly tracker = new NoticeTracker();
+  private seen: number | null = null;
+  private synced = false;
+  private busy = false;
+  private again = false;
+  private wantSync = false;
+  private buffer: Item[] = [];
+  private needList = false;
+  private listing = false;
+  private jobs = new Set<Promise<unknown>>();
+
+  private io: FeedIO;
+
+  constructor(io: FeedIO) {
+    this.io = io;
+  }
+
+  /** 화면을 연 때의 마지막 사건 번호. 처음 한 번만 받는다. */
+  start(cursor: number): void {
+    if (this.seen !== null || !Number.isFinite(cursor)) return;
+    this.seen = cursor;
+    if (this.wantSync) void this.track(this.sync());
+  }
+
+  /** 실시간 연결이 섰다(처음 · 다시). 끝나면 풀리는 약속을 돌려준다. */
+  opened(): Promise<unknown> {
+    this.wantSync = true;
+    return this.track(this.sync());
+  }
+
+  /** 실시간 사건 하나. */
+  onEvent(ev: Item): void {
+    if (this.seen === null || this.busy || !this.synced) {
+      this.buffer.push(ev);
+      // 모아 둔 것은 따라 읽기와 겹친다 — 넘치면 오래된 것을 버려도 기록에서 다시 읽는다.
+      if (this.buffer.length > 500) this.buffer.shift();
+      // 첫 따라 읽기가 실패했으면 사건이 올 때 다시 해 본다.
+      if (this.seen !== null && !this.busy && this.wantSync) void this.track(this.sync());
+      return;
+    }
+    this.handle(ev);
+    void this.track(this.flushList());
+  }
+
+  /** 하던 읽기 · 띄우기가 다 끝날 때까지(시험용). */
+  async settled(): Promise<void> {
+    while (this.jobs.size) await Promise.all([...this.jobs]);
+  }
+
+  private track<T>(p: Promise<T>): Promise<T> {
+    this.jobs.add(p);
+    void p.finally(() => this.jobs.delete(p)).catch(() => {});
+    return p;
+  }
+
+  private async sync(): Promise<void> {
+    if (this.seen === null) return;
+    if (this.busy) {
+      this.again = true;
+      return;
+    }
+    this.busy = true;
+    try {
+      let items: Item[] | null = null;
+      if (!this.tracker.primed) {
+        this.needList = false;
+        items = await this.io.pending();
+      }
+      for (;;) {
+        const page = (await this.io.eventsAfter(this.seen!)).filter(e => Number(e.id) > this.seen!);
+        if (!page.length) break;
+        page.forEach(e => this.handle(e));
+      }
+      this.synced = true;
+      const buf = this.buffer;
+      this.buffer = [];
+      buf.forEach(e => this.handle(e));
+      if (items) this.tracker.take(items, this.io.level()).forEach(n => this.io.announce(n));
+    } catch {
+      /* 읽지 못하면 다음 연결 · 사건에서 다시 한다 */
+    } finally {
+      this.busy = false;
+    }
+    if (this.again) {
+      this.again = false;
+      return this.sync();
+    }
+    return this.flushList();
+  }
+
+  /** 사건 하나: 화면을 연 뒤의 것(번호가 다룬 것보다 큰 것)만, 한 번. */
+  private handle(ev: Item): void {
+    const id = Number(ev.id);
+    if (!(id > this.seen!)) return;
+    this.seen = id;
+    const type = String(ev.type ?? '');
+    if (type === 'inbox.added' && ev.data?.inbox_id) this.tracker.noteAdded(String(ev.data.inbox_id));
+    if (type.startsWith('inbox.')) this.needList = true;
+    const target = allLevelTarget(ev, this.io.level());
+    if (!target || !this.tracker.once(target.key)) return;
+    void this.track(
+      this.io.lookup(target).then(
+        row => {
+          const n = allLevelNotice(ev, target, row);
+          if (n) this.io.announce(n);
+        },
+        () => {},
+      ),
+    );
+  }
+
+  /** 확인 요청 사건이 있었으면 대기 목록을 다시 읽는다. 읽는 중이면 끝난 뒤 한 번 더(몰려 와도 많아야 두 번). */
+  private async flushList(): Promise<void> {
+    if (!this.needList || !this.tracker.primed || this.listing) return;
+    this.listing = true;
+    try {
+      while (this.needList) {
+        this.needList = false;
+        const items = await this.io.pending();
+        this.tracker.take(items, this.io.level()).forEach(n => this.io.announce(n));
+      }
+    } catch {
+      /* 다음 사건에서 다시 읽는다 */
+    } finally {
+      this.listing = false;
+    }
+  }
 }

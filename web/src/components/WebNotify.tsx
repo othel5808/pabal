@@ -1,18 +1,19 @@
 // 웹 화면의 알림(작업 t_s9vbtfyk): 어느 화면에 있든 내 차례가 새로 생기면 화면 한쪽에 잠깐 뜨는 한 줄 · 탭 제목 앞의 수 · (안전한 주소에서 허락했으면, 탭이 뒤에 있을 때) 브라우저 알림.
 // 고르는 규칙 · 한 번만 알리기 · 제목 수는 webNotify.ts(순수 함수). 여기서는 읽고 그린다.
-// 새로 읽는 길은 없다: 대기 중인 요청 목록(작업 화면의 "내 차례"가 쓰는 /api/inbox?status=pending)을 처음 한 번과 확인 요청 이벤트(inbox.*)가 올 때만 읽는다.
-// "끝난 일도"(모두)일 때만, 알릴 이벤트가 오면 그 작업(/api/tasks/:id) · 대화 목록(/api/sessions?kind=chat — 대화 화면이 쓰는 목록)을 한 번 읽어 제목을 얻는다.
+// 새로 두드리는 주기는 없다: 대기 중인 요청 목록(작업 화면의 "내 차례"가 쓰는 /api/inbox?status=pending)은 처음 한 번과 확인 요청 이벤트(inbox.*)가 올 때만,
+// 사건 기록(/api/events)은 실시간 연결이 설 때만(처음 · 다시) 화면을 연 뒤 · 마지막으로 다룬 사건 뒤를 한 번 따라 읽는다(webNotify.ts WebNotifyFeed).
+// "끝난 일도"(모두)일 때만, 알릴 이벤트가 오면 그 작업(/api/tasks/:id) · 그 대화(/api/sessions?id= — 대화 목록을 번호로 고른 것)를 한 번 읽어 제목을 얻는다.
 import {useEffect, useRef, useState, useSyncExternalStore} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Button} from '@astryxdesign/core/Button';
 import {HStack, VStack} from '@astryxdesign/core/Stack';
 import {Text} from '@astryxdesign/core/Text';
 import {useToast} from '@astryxdesign/core/Toast';
-import {api, onLiveEvent, type Row} from '../api';
+import {api, liveStore, onLiveEvent, onLiveOpen, type Row} from '../api';
 import {Block, Pick} from '../ui';
 import {inboxPath} from '../yolo';
 import {
-  NoticeTracker, WEB_NOTIFY_KEY, WEB_NOTIFY_LEVELS, allLevelNotice, allLevelTarget, browserNotifyState, focusInbox, parseLevel, readLevel, tabTitle, titleCount, type NotifyPermission, type WebNotice, type WebNotifyLevel,
+  WebNotifyFeed, WEB_NOTIFY_KEY, WEB_NOTIFY_LEVELS, browserNotifyState, sessionLookupPath, focusInbox, parseLevel, readLevel, tabTitle, titleCount, type NotifyPermission, type WebNotice, type WebNotifyLevel,
 } from '../webNotify';
 
 // ── 이 브라우저에 저장한 단계 ──
@@ -82,13 +83,25 @@ function NoticeBody({n}: {n: WebNotice}) {
 
 /**
  * App 맨 위에서 한 번 부른다. summary는 /api/state의 summary(이미 이벤트마다 다시 읽는 것) — 탭 제목 수를 여기서 읽는다.
+ * lastEventId는 같은 /api/state의 마지막 사건 번호 — 처음 받은 값을 "화면을 연 때"로 삼는다(그 뒤의 사건만 알린다).
  */
-export function useWebNotify(summary: Row | undefined, enabled = true): void {
+export function useWebNotify(summary: Row | undefined, lastEventId: unknown, enabled = true): void {
   const lvl = useLevel();
   const levelRef = useRef(lvl);
   levelRef.current = lvl;
   const showToast = useToast();
-  const tracker = useRef(new NoticeTracker());
+  const announceRef = useRef<(n: WebNotice) => void>(() => {});
+  const feed = useRef<WebNotifyFeed | null>(null);
+  feed.current ??= new WebNotifyFeed({
+    level: () => levelRef.current,
+    announce: n => announceRef.current(n),
+    pending: () => api<Row[]>('GET', inboxPath('pending')),
+    eventsAfter: after => api<Row[]>('GET', `/api/events?after=${after}&order=asc&limit=500`),
+    lookup: t =>
+      t.kind === 'task'
+        ? api<Row>('GET', `/api/tasks/${encodeURIComponent(t.id)}`)
+        : api<Row[]>('GET', sessionLookupPath(t.id)).then(rows => rows.find(r => r.id === t.id)),
+  });
 
   // 탭 제목 앞의 수: 내가 정할 것만. 0이면 없앤다.
   const count = titleCount(summary);
@@ -97,11 +110,13 @@ export function useWebNotify(summary: Row | undefined, enabled = true): void {
   }, [count]);
 
   useEffect(() => {
+    if (enabled && typeof lastEventId === 'number') feed.current!.start(lastEventId);
+  }, [enabled, lastEventId]);
+
+  useEffect(() => {
     if (!enabled) return;
-    let alive = true;
-    let seq = 0;
-    let soon: ReturnType<typeof setTimeout> | null = null;
-    const announce = (n: WebNotice) => {
+    const f = feed.current!;
+    announceRef.current = n => {
       if (levelRef.current === 'off') return;
       showToast({
         body: <NoticeBody n={n} />,
@@ -112,49 +127,13 @@ export function useWebNotify(summary: Row | undefined, enabled = true): void {
       });
       if (document.hidden) showBrowserNotice(n);
     };
-    const load = () => {
-      const mine = ++seq;
-      api<Row[]>('GET', inboxPath('pending')).then(
-        items => {
-          if (!alive || mine !== seq) return;
-          tracker.current.take(items, levelRef.current).forEach(announce);
-        },
-        () => {
-          /* 읽지 못하면 다음 이벤트에서 다시 읽는다(첫 읽기가 실패했으면 그다음 읽은 것을 기준으로 삼는다) */
-        },
-      );
-    };
-    load();
-    const off = onLiveEvent(ev => {
-      const type = String(ev.type ?? '');
-      if (/^inbox\./.test(type)) {
-        // 화면을 연 뒤에 생겼다고 안 요청: 첫 읽기가 끝나기 전에 생겨 그 결과에 들어 있어도 새 요청으로 알린다.
-        if (type === 'inbox.added' && ev.data?.inbox_id) tracker.current.noteAdded(String(ev.data.inbox_id));
-        // 몰려 오는 이벤트는 한 번 읽기로 모은다.
-        if (soon) return;
-        soon = setTimeout(() => {
-          soon = null;
-          load();
-        }, 250);
-        return;
-      }
-      const target = allLevelTarget(ev, levelRef.current);
-      if (!target || !tracker.current.once(target.key)) return;
-      const path = target.kind === 'task' ? `/api/tasks/${encodeURIComponent(target.id)}` : '/api/sessions?kind=chat&limit=50';
-      api<Row | Row[]>('GET', path).then(
-        d => {
-          if (!alive) return;
-          const row = Array.isArray(d) ? d.find(r => r.id === target.id) : d;
-          const n = allLevelNotice(ev, target, row);
-          if (n) announce(n);
-        },
-        () => {},
-      );
-    });
+    const offEvent = onLiveEvent(ev => f.onEvent(ev));
+    const offOpen = onLiveOpen(() => void f.opened());
+    if (liveStore.get() === 'live') void f.opened();
     return () => {
-      alive = false;
-      off();
-      if (soon) clearTimeout(soon);
+      offEvent();
+      offOpen();
+      announceRef.current = () => {};
     };
   }, [showToast, enabled]);
 }

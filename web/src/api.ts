@@ -71,12 +71,23 @@ export function onLiveEvent(f: (ev: Row) => void): () => void {
   return () => liveListeners.delete(f);
 }
 
+/** 실시간 연결이 설 때마다(처음 · 끊겼다 다시) 부를 쪽. 웹 화면의 알림이 끊긴 동안의 사건을 기록에서 따라 읽는 데 쓴다. */
+const liveOpenListeners = new Set<() => void>();
+
+export function onLiveOpen(f: () => void): () => void {
+  liveOpenListeners.add(f);
+  return () => liveOpenListeners.delete(f);
+}
+
 let timer: ReturnType<typeof setTimeout> | null = null;
 
 export function connectLive(): void {
   if (source) return;
   source = new EventSource('/api/stream');
-  source.onopen = () => liveStore.set('live');
+  source.onopen = () => {
+    liveStore.set('live');
+    liveOpenListeners.forEach(f => f());
+  };
   source.onerror = () => liveStore.set('offline');
   source.onmessage = e => {
     // 어느 대화의 일인지 알면 그 대화만 다시 읽게 알린다(보드의 창들이 남의 일로 다시 읽지 않도록).

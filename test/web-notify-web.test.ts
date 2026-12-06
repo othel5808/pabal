@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  NoticeTracker, WEB_NOTIFY_DEFAULT, WEB_NOTIFY_KEY, WEB_NOTIFY_LEVELS, allLevelNotice, allLevelTarget, browserNotifyState, clearInboxFocus, focusInbox, focusedInbox, inboxNotice, subscribeInboxFocus, inboxNotifiable, parseLevel, readLevel, tabTitle, titleCount,
+  NoticeTracker, WebNotifyFeed, sessionLookupPath, WEB_NOTIFY_DEFAULT, WEB_NOTIFY_KEY, WEB_NOTIFY_LEVELS, allLevelNotice, allLevelTarget, browserNotifyState, clearInboxFocus, focusInbox, focusedInbox, inboxNotice, subscribeInboxFocus, inboxNotifiable, parseLevel, readLevel, tabTitle, titleCount,
 } from '../web/src/webNotify.ts';
 
 const item = (id: string, owner: string, extra: Record<string, unknown> = {}) => ({ id, owner, status: 'pending', title: `요청 ${id}`, created_at: 1, ...extra });
@@ -163,4 +163,122 @@ test('알림을 누르면 그 요청을 가리킨다: 고른 요청 id를 화면
   focusInbox('i10');
   assert.equal(calls, 2, '뗀 뒤에는 부르지 않는다');
   clearInboxFocus();
+});
+
+// ── 2회차 검토 뒤(작업 t_s9vbtfyk): 첫 목록 · 실시간 연결 사이의 틈, "모두"의 대화 찾기 ──
+
+type Ev = Record<string, any>;
+/** 가짜 서버: 사건 기록과 대기 목록을 들고, 읽기를 손으로 풀어 줄 수 있다(시간을 기다리지 않는다). */
+function fakeServer(level: 'off' | 'inbox' | 'all' = 'inbox') {
+  const events: Ev[] = [];
+  const pending: Ev[] = [];
+  const sessions: Record<string, Ev> = {};
+  const announced: string[] = [];
+  const lookups: string[] = [];
+  let hold: (() => void) | null = null;
+  let holdNext = false;
+  const add = (ev: Ev) => {
+    const e = { id: events.length + 1, ...ev };
+    events.push(e);
+    return e;
+  };
+  const io = {
+    level: () => level,
+    announce: (n: { key: string }) => announced.push(n.key),
+    pending: async () => {
+      const snap = pending.map(x => ({ ...x }));
+      if (holdNext) {
+        holdNext = false;
+        await new Promise<void>(r => (hold = r));
+      }
+      return snap;
+    },
+    eventsAfter: async (after: number) => events.filter(e => e.id > after).slice(0, 2),
+    lookup: async (t: { kind: string; id: string }) => {
+      lookups.push(`${t.kind}:${t.id}`);
+      return t.kind === 'session' ? sessions[t.id] ?? null : null;
+    },
+  };
+  return {
+    io, events, pending, sessions, announced, lookups, add,
+    newRequest(id: string, owner = 'user') {
+      pending.push(item(id, owner));
+      return add({ type: 'inbox.added', data: { inbox_id: id } });
+    },
+    holdNextList() { holdNext = true; },
+    release() { const h = hold; hold = null; h?.(); },
+  };
+}
+
+test('화면을 연 뒤 · 실시간 연결이 서기 전에 생겨 첫 목록에 든 요청도 한 번 알린다(연결이 선 뒤 화면을 연 때부터의 사건을 따라 읽는다)', async () => {
+  const s = fakeServer();
+  s.newRequest('old');
+  const feed = new WebNotifyFeed(s.io);
+  feed.start(s.events.length); // 화면을 연 때의 마지막 사건 번호
+  s.newRequest('gap'); // 실시간 연결이 서기 전에 생김 — 실시간으로는 오지 않는다
+  s.newRequest('gap2');
+  s.newRequest('gap3'); // 따라 읽기가 여러 쪽에 걸쳐도
+  await feed.opened();
+  assert.deepEqual(s.announced, ['inbox:gap', 'inbox:gap2', 'inbox:gap3'], '화면을 열기 전부터 있던 요청은 띄우지 않는다');
+  // 같은 사건이 실시간으로 다시 와도 한 번만.
+  feed.onEvent(s.events[1]!);
+  await feed.settled();
+  assert.deepEqual(s.announced, ['inbox:gap', 'inbox:gap2', 'inbox:gap3']);
+  // 실시간으로 온 새 요청.
+  feed.onEvent(s.newRequest('live'));
+  await feed.settled();
+  assert.deepEqual(s.announced, ['inbox:gap', 'inbox:gap2', 'inbox:gap3', 'inbox:live']);
+});
+
+test('연결이 서기 전 · 화면을 연 때가 정해지기 전에 온 실시간 사건은 기다렸다가 화면을 연 뒤의 것만 다룬다', async () => {
+  const s = fakeServer();
+  const before = s.newRequest('old');
+  const feed = new WebNotifyFeed(s.io);
+  feed.onEvent(before); // 화면을 연 때보다 앞선 사건
+  feed.start(s.events.length);
+  await feed.opened();
+  assert.deepEqual(s.announced, []);
+});
+
+test('첫 목록을 읽는 동안 생긴 요청: 목록에 없고 사건으로만 알면 목록을 다시 읽어 한 번 알린다. 그동안 실시간으로 온 사건도 겹치지 않는다', async () => {
+  const s = fakeServer();
+  s.newRequest('old');
+  const feed = new WebNotifyFeed(s.io);
+  feed.start(s.events.length);
+  s.holdNextList();
+  const done = feed.opened();
+  await Promise.resolve();
+  const ev = s.newRequest('during'); // 첫 목록을 읽은 뒤에 생김
+  feed.onEvent(ev); // 실시간으로도 온다
+  s.release();
+  await done;
+  await feed.settled();
+  assert.deepEqual(s.announced, ['inbox:during']);
+});
+
+test('실시간 연결이 끊겼다 다시 서면 끊긴 동안의 사건을 따라 읽는다', async () => {
+  const s = fakeServer();
+  const feed = new WebNotifyFeed(s.io);
+  feed.start(0);
+  await feed.opened();
+  s.newRequest('while-offline');
+  await feed.opened();
+  assert.deepEqual(s.announced, ['inbox:while-offline']);
+});
+
+test('"모두": 대화는 최근 목록이 아니라 그 대화 번호로 찾는다 — 오래 돈 대화가 목록 밖으로 밀려도 알린다. 같은 사건은 한 번', async () => {
+  const s = fakeServer('all');
+  s.sessions.s_long = { id: 's_long', title: '오래 걸린 대화', kind: 'chat', parent_id: null, project_name: '알파' };
+  const feed = new WebNotifyFeed(s.io);
+  feed.start(0);
+  const ev = s.add({ type: 'turn.done', data: { session_id: 's_long', turn_id: 'tu1', stop: 'end_turn' } }); // 연결 전에 끝남
+  const goal = s.add({ type: 'goal.stopped', data: { session_id: 's_long', code: 'limit' } });
+  await feed.opened();
+  feed.onEvent(ev);
+  feed.onEvent(goal);
+  await feed.settled();
+  assert.deepEqual(s.announced, ['turn:tu1', `goal:${goal.id}`]);
+  assert.deepEqual(s.lookups, ['session:s_long', 'session:s_long']);
+  assert.equal(sessionLookupPath('s_long'), '/api/sessions?id=s_long');
+  assert.equal(sessionLookupPath('a/b'), '/api/sessions?id=a%2Fb');
 });

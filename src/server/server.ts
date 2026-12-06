@@ -365,7 +365,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   });
 
   // ── 대화 세션 ──
-  route('GET', '/api/sessions', ({ query }) => ss.listSessions(db, { kind: query.get('kind') ?? undefined, limit: Number(query.get('limit') ?? 100) }));
+  route('GET', '/api/sessions', ({ query }) => ss.listSessions(db, { kind: query.get('kind') ?? undefined, id: query.get('id') ?? undefined, limit: Number(query.get('limit') ?? 100) }));
   // profile을 생략하면 기본 프로필(defaultChatProfile)로 만들고 승인 방식은(주지 않았으면) 그 프로필 것. 고를 프로필이 없으면 409 no_profile.
   route('POST', '/api/sessions', ({ body }) => {
     const project = body.project || null;
