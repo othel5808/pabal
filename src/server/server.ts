@@ -276,7 +276,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('POST', '/api/tasks/:id/ready', ({ params, body }) => (tk.readyTask(db, params[0]!, body as tk.ReadyInput, ACTOR), tk.getTask(db, params[0]!)));
   // 예정 작업을 완료로 닫기(엔진 밖에서 끝낸 일). 결과 메모는 선택.
   route('POST', '/api/tasks/:id/done', ({ params, body }) => tk.finishPlannedTask(db, params[0]!, body.note === undefined || body.note === null ? undefined : String(body.note), ACTOR));
-  route('POST', '/api/tasks/:id/cancel', ({ params, body }) => (tk.cancelTask(db, params[0]!, body.reason ?? '', ACTOR), tk.getTask(db, params[0]!)));
+  route('POST', '/api/tasks/:id/cancel', ({ params, body }) => (tk.cancelTask(db, params[0]!, body.reason ?? '', ACTOR, { confirmed: body.confirm === true, howToConfirm: '실행 중인 작업을 취소하려면 본문에 confirm: true를 주세요.' }), tk.getTask(db, params[0]!)));
   route('POST', '/api/tasks/:id/retry', ({ params, body }) => (tk.retryTask(db, params[0]!, body.note, ACTOR), tk.getTask(db, params[0]!)));
   route('POST', '/api/tasks/:id/after', ({ params, body }) => (setTaskAfter(db, params[0]!, body.after ?? null, ACTOR), tk.taskDetail(db, params[0]!)));
   route('POST', '/api/tasks/:id/comments', ({ params, body }) => tk.addComment(db, params[0]!, body.body, ACTOR));

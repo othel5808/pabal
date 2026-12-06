@@ -249,7 +249,7 @@ test('겹침: 걸음 상한으로 끊는 사이 사용자가 작업을 취소하
     async run(req: RunRequest): Promise<RunResult> {
       for (let i = 0; i < 10 && !req.signal.aborted; i++) req.onProgress?.({ activity: `도구 ${i + 1}`, step: true, reply: true });
       // 상한으로 끊기는 중에 사용자가 취소한다. 엔진 틱이 바깥 신호를 끊을 때까지 프로세스가 늦게 죽는 것처럼 기다린다.
-      cancelTask(w.db, taskId, '시험 취소', 'user:test');
+      cancelTask(w.db, taskId, '시험 취소', 'user:test', { confirmed: true }); // 실행 중 — 확인을 받은 취소
       await sleep(150);
       return { ok: false, exitCode: null, finalText: '', failureClass: 'cancelled', failureDetail: '취소됨' };
     },

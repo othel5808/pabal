@@ -448,6 +448,7 @@ export function taskDetail(db: Db, id: string): Row {
   const t = getTask(db, id);
   const project = db.get('SELECT id, name, kind, base_branch, merge_policy, verify, protected FROM projects WHERE id = ?', t.project_id)!;
   const accounts = new Map(db.all('SELECT id, name FROM accounts').map((a) => [a.id, a.name]));
+  const profiles = new Map(db.all('SELECT id, name FROM profiles').map((p) => [p.id, p.name]));
   const own = getSettings(db).inbox_owner;
   const inbox = db.all('SELECT * FROM inbox WHERE task_id = ? ORDER BY created_at', id).map((i) => viewInbox(db, inflateInbox(i, own)));
   // 작업자가 한 실행에서 전체 시험을 두 번 이상 돌렸다는 알림(engine noteFullTestRepeat) — 실행마다 한 줄.
@@ -466,6 +467,7 @@ export function taskDetail(db: Db, id: string): Row {
       account_requested_name: accounts.get(r.account_requested) ?? null,
       account_used_name: accounts.get(r.account_used) ?? null,
       long_note: longRunNote(r),
+      profile_name: profiles.get(r.profile_id) ?? null,
     })),
     evidence: db.all('SELECT * FROM evidence WHERE task_id = ? ORDER BY created_at', id),
     findings: db.all('SELECT * FROM findings WHERE task_id = ? ORDER BY round, created_at', id),
@@ -519,12 +521,34 @@ function markYolo(db: Db, ids: string[]): void {
   for (const id of ids) db.run('UPDATE inbox SET resolved_yolo = 1 WHERE id = ?', id);
 }
 
-export function cancelTask(db: Db, taskId: string, reason: string, actor: string): void {
+const CANCEL_STAGE_KO: Record<string, string> = { work: '작업', verify: '검증', review: '리뷰', merge: '반영' };
+
+/** 실행 중인 작업이 지금 무엇을 하는지 한 줄(취소 확인에 보인다): 단계 · 실행이 시작된 지 몇 분 · 도구 호출 수 · 작업자 프로필. */
+export function runningCancelText(db: Db, taskId: string): string {
   const t = getTask(db, taskId);
-  if (t.status === 'done' || t.status === 'cancelled') throw new IrisError('task_closed', `이미 끝난 작업입니다(${t.status}).`, 409);
-  // 대기 요청을 함께 닫는다 — 사용자 몫이 걸려 있으면 사용자만 취소한다(에이전트 이름표로는 거절).
-  const yolo = assertMayCloseTaskAsks(db, taskId, actor, '취소');
+  const run = db.get("SELECT r.started_at, r.steps, p.name AS profile FROM runs r LEFT JOIN profiles p ON p.id = r.profile_id WHERE r.task_id = ? AND r.status = 'running' ORDER BY r.started_at DESC LIMIT 1", taskId);
+  const since = run?.started_at ?? t.updated_at;
+  const minutes = Math.max(0, Math.floor((Date.now() - since) / 60_000));
+  const parts = [`${CANCEL_STAGE_KO[t.stage] ?? t.stage} 단계`, `${run ? '실행이 시작된 지' : '이 단계에 들어온 지'} ${minutes}분`];
+  if (run) parts.push(`도구 호출 ${run.steps ?? 0}번`, `작업자 ${run.profile ?? '알 수 없음'}`);
+  return `${t.title} (${t.id}) — ${parts.join(' · ')}`;
+}
+
+/**
+ * 작업을 취소한다. 실행 중(running)인 작업은 호출자가 사용자 확인을 받았을 때(`confirmed`)만 취소한다 — 아니면 needs_confirm(409).
+ * 확인을 받는 쪽은 부르는 길이 맡는다(CLI --yes, HTTP 본문 confirm: true, 웹 확인 대화상자). `howToConfirm`은 거절 글 끝에 붙일 그 길의 안내.
+ * 엔진 안의 취소(확인함의 "작업 취소" 선택지, 앞 작업이 취소된 뒤의 "이 작업도 취소")는 이 함수를 거치지 않는다 — 사용자가 고르는 단계가 이미 있다.
+ */
+export function cancelTask(db: Db, taskId: string, reason: string, actor: string, opts: { confirmed?: boolean; howToConfirm?: string } = {}): void {
+  // 상태 확인과 취소를 한 트랜잭션(BEGIN IMMEDIATE — 다른 쓰기가 끼어들지 못한다)에서 한다.
+  // 밖에서 읽고 안에서 취소하면, 그 사이 엔진(다른 프로세스)이 대기열 작업을 실행 중으로 바꿔 확인 없이 실행 중인 작업이 취소될 수 있다.
   db.tx(() => {
+    const t = getTask(db, taskId);
+    if (t.status === 'done' || t.status === 'cancelled') throw new IrisError('task_closed', `이미 끝난 작업입니다(${t.status}).`, 409);
+    // 대기 요청을 함께 닫는다 — 사용자 몫이 걸려 있으면 사용자만 취소한다(에이전트 이름표로는 거절). 확인을 받았어도 이 거절은 그대로다.
+    const yolo = assertMayCloseTaskAsks(db, taskId, actor, '취소');
+    if (t.status === 'running' && opts.confirmed !== true)
+      throw new IrisError('needs_confirm', `실행 중인 작업입니다: ${runningCancelText(db, taskId)}. 취소하면 그때까지의 작업자 실행이 버려집니다 — 확인 없이 취소하지 않았습니다.${opts.howToConfirm ? ` ${opts.howToConfirm}` : ''}`, 409);
     transition(db, taskId, { status: 'cancelled', reason: reason || (yolo.length ? `${inboxResolver(actor, null, true)!.label}가 취소함` : inboxResolver(actor, null)?.resolver === 'agent' ? '에이전트가 취소함' : '사용자가 취소함'), actor });
     db.run("UPDATE inbox SET status='resolved', resolution='task_cancelled', resolved_by=?, resolved_at=? WHERE task_id=? AND status='pending'", actor, now(), taskId);
     markYolo(db, yolo);

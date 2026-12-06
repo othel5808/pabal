@@ -1644,8 +1644,8 @@
         },
         {
           "name": "cancel",
-          "summary": "작업을 취소한다. 사용자 몫 요청이 걸린 작업은 에이전트 이름표로 취소하지 못한다.",
-          "usage": "iris task cancel <id> [--reason <사유>] [--as user|agent]",
+          "summary": "작업을 취소한다. 실행 중인 작업은 --yes가 있어야 취소한다(없으면 무엇이 도는지 보이고 오류 needs_confirm). 사용자 몫 요청이 걸린 작업은 에이전트 이름표로 취소하지 못한다.",
+          "usage": "iris task cancel <id> [--reason <사유>] [--yes] [--as user|agent]",
           "positionals": [
             {
               "name": "id",
@@ -1673,11 +1673,16 @@
               "type": "string",
               "value": "<사유>",
               "description": "취소 사유."
+            },
+            {
+              "name": "yes",
+              "type": "bool",
+              "description": "실행 중(running)인 작업을 취소한다는 확인. 없으면 실행 중인 작업은 취소하지 않고 단계 · 실행이 시작된 지 몇 분 · 도구 호출 수 · 작업자 프로필을 보인 뒤 오류(needs_confirm)로 끝난다. 대기열 · 예정 · 확인 필요 작업에는 필요 없다. 대화형 물음은 없다."
             }
           ],
           "json": true,
           "actor": "note",
-          "example": "iris task cancel t_abc123 --reason \"필요 없어짐\""
+          "example": "iris task cancel t_abc123 --reason \"필요 없어짐\" --yes"
         },
         {
           "name": "after",

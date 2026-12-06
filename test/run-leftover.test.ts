@@ -280,7 +280,7 @@ test('실행이 취소로 끊겨도 남은 프로세스를 끈다', async () => 
     engine.start();
     const file = join(dir, `${task.id}.pid`);
     await until(() => pidsIn(file).length > 0, '작업자가 프로세스를 띄움');
-    cancelTask(w.db, task.id, '그만', 'user:test');
+    cancelTask(w.db, task.id, '그만', 'user:test', { confirmed: true }); // 실행 중 — 확인을 받은 취소(웹 대화상자 · CLI --yes)
     await until(() => leftoverEvents(w, task.id).length > 0, '남은 프로세스 이벤트');
     const [pid] = pidsIn(file);
     await until(() => !pidAlive(pid!), '남은 프로세스가 꺼짐');

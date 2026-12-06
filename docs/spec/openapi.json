@@ -4382,7 +4382,7 @@
           "작업"
         ],
         "summary": "작업을 취소한다",
-        "description": "작업을 취소한다. 그 작업의 대기 요청은 `resolution: task_cancelled`로 닫힌다.",
+        "description": "작업을 취소한다. 그 작업의 대기 요청은 `resolution: task_cancelled`로 닫힌다. 실행 중(`running`)인 작업은 본문에 `confirm: true`가 있어야 취소한다 — 없으면 409 `needs_confirm`(메시지에 단계 · 실행이 시작된 지 몇 분 · 도구 호출 수 · 작업자 프로필). 대기열 · 예정 · 확인 필요 작업은 `confirm` 없이 취소한다.",
         "parameters": [
           {
             "name": "id",
@@ -4404,11 +4404,16 @@
                   "reason": {
                     "type": "string",
                     "description": "까닭(상태의 까닭이 된다)"
+                  },
+                  "confirm": {
+                    "type": "boolean",
+                    "description": "실행 중인 작업을 취소한다는 확인. `true`일 때만 확인으로 본다. 실행 중이 아닌 작업에는 필요 없다"
                   }
                 }
               },
               "example": {
-                "reason": "필요 없어짐"
+                "reason": "필요 없어짐",
+                "confirm": true
               }
             }
           }
@@ -4476,7 +4481,7 @@
             }
           },
           "409": {
-            "description": "`task_closed` — 이미 끝났다(완료 · 취소)",
+            "description": "`task_closed` — 이미 끝났다(완료 · 취소). `needs_confirm` — 실행 중인 작업인데 `confirm: true`가 없다(작업 · 실행 기록은 그대로)",
             "content": {
               "application/json": {
                 "schema": {
@@ -17887,6 +17892,13 @@
                             "null"
                           ],
                           "description": "오래 걸림 알림"
+                        },
+                        "profile_name": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "그 실행의 작업자 프로필 이름(웹의 취소 확인에 보인다)"
                         }
                       }
                     }

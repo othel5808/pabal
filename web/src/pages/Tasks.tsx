@@ -191,6 +191,13 @@ function ago(ms: number): string {
   return s < 90 ? `${s}초 전` : s < 5400 ? `${Math.round(s / 60)}분 전` : `${(s / 3600).toFixed(1)}시간 전`;
 }
 
+/** 취소 확인에 보일 한 줄: 단계 · 실행이 시작된 지 몇 분 · 도구 호출 수 · 작업자(CLI의 거절 글과 같은 내용). */
+function runningLine(task: Row, run: Row): string {
+  const parts = [`${STAGE[task.stage] ?? task.stage} 단계`];
+  if (run.started_at) parts.push(`실행이 시작된 지 ${Math.max(0, Math.floor((Date.now() - run.started_at) / 60000))}분`, `도구 호출 ${run.steps ?? 0}번`, `작업자 ${run.profile_name ?? '알 수 없음'}`);
+  return parts.join(' · ');
+}
+
 /** 실행 중인 실행이 지금 무엇을 하는지 한 줄. */
 function liveLine(activity: string | null | undefined, at: number | null | undefined, steps: number | null | undefined): string {
   return `지금: ${activity ?? '아직 출력 없음'} · 도구 호출 ${steps ?? 0}번${at ? ` · 마지막 활동 ${ago(at)}` : ''}`;
@@ -670,6 +677,8 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
   const reviewDecisionWaiting = pending.some((i: Row) => (i.options ?? []).some((o: Row) => o.id === 'another_round' && o.note_required));
   const answered = task?.inbox.filter((i: Row) => i.status !== 'pending') ?? [];
   const open = task && task.status !== 'done' && task.status !== 'cancelled';
+  // 실행 중인 작업이면 취소 확인에 무엇이 도는지 보인다(실행 기록이 아직 없으면 단계만).
+  const runningNow: Row | null = task?.status === 'running' ? (task.runs.filter((r: Row) => r.status === 'running').at(-1) ?? {}) : null;
   return (
     <Drawer isOpen={Boolean(taskId)} onOpenChange={o => !o && onClose()} label="작업 상세" width={860}>
       <Layout
@@ -769,14 +778,19 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
         }
       />
       <FormDialog
-        title="작업을 취소할까요?"
-        subtitle="실행 중인 프로세스를 멈추고 작업 폴더와 브랜치를 지웁니다. 기준 브랜치에는 아무것도 반영되지 않습니다."
+        title={runningNow ? '실행 중인 작업을 취소할까요?' : '작업을 취소할까요?'}
+        subtitle={
+          runningNow
+            ? `지금 도는 것: ${runningLine(task!, runningNow)}. 취소하면 그때까지의 작업자 실행이 버려지고 작업 폴더와 브랜치를 지웁니다.`
+            : '실행 중인 프로세스를 멈추고 작업 폴더와 브랜치를 지웁니다. 기준 브랜치에는 아무것도 반영되지 않습니다.'
+        }
         isOpen={confirm === 'cancel'}
         onClose={() => setConfirm(null)}
         submitLabel="취소하기"
         isDestructive
         onSubmit={async () => {
-          await api('POST', `/api/tasks/${taskId}/cancel`, {reason});
+          // 실행 중인 작업은 이 대화상자에서 무엇이 도는지 보고 확인했다는 뜻으로 confirm: true를 보낸다(없으면 서버가 409로 거절한다).
+          await api('POST', `/api/tasks/${taskId}/cancel`, {reason, ...(runningNow ? {confirm: true} : {})});
           setReason('');
           detail.reload();
         }}>

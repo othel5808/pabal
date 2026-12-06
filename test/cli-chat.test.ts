@@ -667,7 +667,7 @@ test('시험 상태 계정에 큐 작업과 대화 턴이 함께 기다리면, �
     assert.equal(stateOf(), 'ok');
     await until(() => turnStatus(t1.id) === 'done');
     assert.equal(h.db.get('SELECT status FROM tasks WHERE id = ?', k1)!.status, 'running');
-    cancelTask(h.db, k1, '시험 끝', 'test');
+    cancelTask(h.db, k1, '시험 끝', 'test', { confirmed: true });
 
     // 2) 대화 턴이 시험 중(응답 전)일 때 큐 작업이 깨어나도 같이 나가지 않는다.
     const answer = JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5', content: [{ type: 'text', text: '보고 있습니다.' }] } });

@@ -543,7 +543,7 @@ test('실행 중인 작업을 밖에서 취소하면 프로세스를 멈추고 �
     const { task } = createTask(w.db, { project: 'demo', title: 't', body: fake({ work: [{ write: { 'a.txt': '1' }, sleep: 5000 }] }) }, 'test');
     await w.engine.tick();
     assert.equal(getTask(w.db, task.id).status, 'running');
-    cancelTask(w.db, task.id, '그만', 'user:test');
+    cancelTask(w.db, task.id, '그만', 'user:test', { confirmed: true }); // 실행 중 — 확인을 받은 취소(웹 대화상자 · CLI --yes)
     await w.engine.drain(3000);
     await w.engine.tick();
     const t = getTask(w.db, task.id);
