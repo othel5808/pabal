@@ -6,10 +6,13 @@
 //   - 목표가 넣은 요청(turns.goal = 1)은 사용자 요청과 같은 승인 방식 · yolo로 돈다 — 출처(origin)를 달지 않아 core/handoff.ts의 낮추기에 걸리지 않는다.
 //   - 판정은 도구 없는 짧은 호출 한 번이다. 출력 형식이 어긋나면 자동으로 이어 가지 않고 멈춘다.
 //   - 끝났는데 판정 전인 턴은 DB(pending_turn_id)에 남아, 실행기가 다시 떠도 이어서 판정한다. 판정 결과는 집은 실행기(judge_owner)가 그 턴에 대해 한 번만 반영한다.
+//   - 사용자 요청이 먼저다: 판정이 도는 사이 뒤에 온 요청이 있으면 그 판정은 기록만 하고 반영하지 않는다(그 요청이 끝나면 다시 판정).
+//     자동 요청이 큐에 있는데 사용자 요청이 들어오면 자동 요청은 돌기 전에 뺀다(yieldGoalTurns).
+//   - 판정 호출이 계정 한도에 걸리면 멈추지 않고 턴의 계정 대기와 같이 기다린다 — 계정이 풀리면 실행기가 다시 집는다.
 import type { Db, Row } from './db.ts';
 import { IrisError, now } from './util.ts';
 import { emit } from './events.ts';
-import { addMessage, enqueueTurn, getSession } from './sessions.ts';
+import { addMessage, enqueueTurn, getSession, setSessionStatus } from './sessions.ts';
 import { lastAnswer } from './handoff.ts';
 import { GOAL_DEFAULT_MAX, GOAL_MAX_LIMIT, GOAL_MAX_MESSAGE, GOAL_MAX_MIN } from './chat-commands.ts';
 
@@ -48,6 +51,9 @@ export interface GoalView {
   stop_reason: string | null;
   /** 끝난 턴의 판정을 기다리는 중인가. */
   pending: boolean;
+  /** 판정 호출이 계정을 기다리는 중이면 그 까닭(대화의 계정 대기 글과 같다)과 풀릴 예정 시각. */
+  waiting: string | null;
+  waiting_until: number | null;
   set_by: string;
   started_at: number;
   updated_at: number;
@@ -89,6 +95,7 @@ export function goalState(db: Db, sessionId: string): GoalView | null {
     session_id: g.session_id, text: g.text, status: g.status, max: g.max_turns, used: g.used,
     last_verdict: g.last_verdict ?? null, last_reason: g.last_reason ?? null, last_remaining: g.last_remaining ?? null, same_count: g.same_count,
     stop_code: g.stop_code ?? null, stop_reason: g.stop_reason ?? null, pending: Boolean(g.pending_turn_id),
+    waiting: g.pending_turn_id ? g.judge_wait_reason ?? null : null, waiting_until: g.pending_turn_id ? g.judge_wait_until ?? null : null,
     set_by: g.set_by, started_at: g.started_at, updated_at: g.updated_at,
     tokens: u.tokens ?? 0, calls: u.calls, tokens_known: !u.blind,
   };
@@ -155,10 +162,11 @@ export function setGoal(db: Db, sessionId: string, text: string, actor: string, 
     db.run(
       `INSERT INTO session_goals (session_id, text, status, max_turns, used, same_count, set_by, started_at, updated_at) VALUES (?,?, 'on', ?, 0, 0, ?, ?, ?)
        ON CONFLICT(session_id) DO UPDATE SET text = excluded.text, status = 'on', max_turns = excluded.max_turns, used = 0, same_count = 0,
-         last_verdict = NULL, last_reason = NULL, last_remaining = NULL, stop_code = NULL, stop_reason = NULL, pending_turn_id = NULL, judge_owner = NULL,
+         last_verdict = NULL, last_reason = NULL, last_remaining = NULL, stop_code = NULL, stop_reason = NULL, pending_turn_id = NULL, judge_owner = NULL, judge_wait_until = NULL, judge_wait_reason = NULL,
          set_by = excluded.set_by, started_at = excluded.started_at, updated_at = excluded.updated_at`,
       sessionId, goal, m, actor, t, t,
     );
+    clearJudgeWait(db, sessionId);
     record(db, sessionId, `지속 목표 ${cur ? '바꿈' : '세움'}(자동 이어 가기 상한 ${m}번): ${oneLine(goal, 300)}`, { action: cur ? 'replace' : 'set', actor, max: m, text: goal });
     changed(db, s, actor, cur ? '바꿈' : '세움', { action: cur ? 'replace' : 'set', max: m });
     const turn = sessionBusy(db, sessionId) ? null : enqueueGoalTurn(db, sessionId, startText(goal), goal);
@@ -193,7 +201,8 @@ export function goalOff(db: Db, sessionId: string, actor: string): GoalView | nu
     const cur = row(db, sessionId);
     if (!cur) return null;
     if (cur.status !== 'off') {
-      db.run("UPDATE session_goals SET status = 'off', stop_code = NULL, stop_reason = NULL, pending_turn_id = NULL, judge_owner = NULL, updated_at = ? WHERE session_id = ?", now(), sessionId);
+      db.run("UPDATE session_goals SET status = 'off', stop_code = NULL, stop_reason = NULL, pending_turn_id = NULL, judge_owner = NULL, judge_wait_until = NULL, judge_wait_reason = NULL, updated_at = ? WHERE session_id = ?", now(), sessionId);
+      clearJudgeWait(db, sessionId);
       record(db, sessionId, '지속 목표 끔', { action: 'off', actor });
       changed(db, s, actor, '끔', { action: 'off' });
     }
@@ -214,8 +223,14 @@ export function resumeGoal(db: Db, sessionId: string, actor: string): GoalStart 
 
 // ───────────────────────── 실행기 쪽: 턴이 끝났을 때 · 판정 ─────────────────────────
 
+/** 판정이 계정을 기다리느라 걸어 둔 대화의 "계정 대기" 표시를 거둔다(기다리는 요청이 따로 있으면 그대로 둔다 — cancelTurns와 같은 조건). */
+function clearJudgeWait(db: Db, sessionId: string): void {
+  db.run("UPDATE sessions SET status = 'idle', status_reason = '' WHERE id = ? AND status = 'waiting_account' AND NOT EXISTS (SELECT 1 FROM turns WHERE session_id = ? AND status IN ('queued','running','waiting'))", sessionId, sessionId);
+}
+
 function pause(db: Db, sessionId: string, code: GoalStopCode, reason: string, actor = 'engine'): void {
-  db.run("UPDATE session_goals SET status = 'paused', stop_code = ?, stop_reason = ?, pending_turn_id = NULL, judge_owner = NULL, updated_at = ? WHERE session_id = ?", code, reason, now(), sessionId);
+  db.run("UPDATE session_goals SET status = 'paused', stop_code = ?, stop_reason = ?, pending_turn_id = NULL, judge_owner = NULL, judge_wait_until = NULL, judge_wait_reason = NULL, updated_at = ? WHERE session_id = ?", code, reason, now(), sessionId);
+  clearJudgeWait(db, sessionId);
   const s = getSession(db, sessionId);
   const g = row(db, sessionId)!;
   record(db, sessionId, `지속 목표 멈춤 — ${reason} (자동 이어 가기 ${g.used}/${g.max_turns})`, { action: 'stop', code, reason, actor, used: g.used, max: g.max_turns });
@@ -233,7 +248,7 @@ export function goalTurnEnded(db: Db, turn: Row, stop: string, owner: string): b
   const g = row(db, turn.session_id);
   if (!g || g.status !== 'on' || stop === 'cancelled') return false;
   if (stop === 'end_turn' || stop === 'budget') {
-    db.run('UPDATE session_goals SET pending_turn_id = ?, judge_owner = ?, updated_at = ? WHERE session_id = ?', turn.id, owner, now(), turn.session_id);
+    db.run('UPDATE session_goals SET pending_turn_id = ?, judge_owner = ?, judge_wait_until = NULL, judge_wait_reason = NULL, updated_at = ? WHERE session_id = ?', turn.id, owner, now(), turn.session_id);
   } else {
     pause(db, turn.session_id, 'stopped', `요청이 ${STOP_LABEL[stop] ?? stop}(으)로 끝나 판정하지 않음`);
   }
@@ -252,15 +267,61 @@ export function pauseGoalOnStop(db: Db, sessionId: string, actor: string): void 
   pause(db, sessionId, 'cancelled', '사용자가 멈춤', actor);
 }
 
-/** 판정 대기인데 아무도 집지 않은 목표를 owner가 집는다(재시작 뒤 · 다른 실행기가 남긴 것). 집은 대화 id들. */
-export function claimGoalJudging(db: Db, owner: string): string[] {
+/** 판정 호출이 계정을 기다려야 할 때(계정 한도 · 막힘) 던진다. 실패가 아니다 — 목표는 켜진 채 판정 대기로 남는다. */
+export class GoalJudgeWait extends Error {
+  until: number | null;
+  constructor(reason: string, until: number | null) {
+    super(reason);
+    this.until = until;
+  }
+}
+
+/** 계정을 기다리는 판정을 다시 해도 되는지(실행기가 계정 상태로 본다). 아직이면 까닭과 풀릴 예정 시각. */
+export type GoalJudgeReady = (sessionId: string) => true | { reason: string; until: number | null };
+
+/**
+ * 판정 대기인데 아무도 집지 않은 목표를 owner가 집는다(재시작 뒤 · 다른 실행기가 남긴 것 · 계정을 기다리던 것). 집은 대화 id들.
+ * 계정을 기다리던 판정은 ready가 풀렸다고 할 때만 집는다(턴의 계정 대기를 깨우는 것과 같은 판단).
+ */
+export function claimGoalJudging(db: Db, owner: string, ready?: GoalJudgeReady): string[] {
   // 판정 대기 중에 목표가 꺼지거나 멈췄으면 대기를 지운다.
-  db.run("UPDATE session_goals SET pending_turn_id = NULL, judge_owner = NULL WHERE pending_turn_id IS NOT NULL AND status != 'on'");
+  db.run("UPDATE session_goals SET pending_turn_id = NULL, judge_owner = NULL, judge_wait_until = NULL, judge_wait_reason = NULL WHERE pending_turn_id IS NOT NULL AND status != 'on'");
   const out: string[] = [];
-  for (const g of db.all("SELECT session_id FROM session_goals WHERE pending_turn_id IS NOT NULL AND judge_owner IS NULL AND status = 'on'")) {
-    if (db.run("UPDATE session_goals SET judge_owner = ? WHERE session_id = ? AND pending_turn_id IS NOT NULL AND judge_owner IS NULL AND status = 'on'", owner, g.session_id).changes === 1) out.push(String(g.session_id));
+  for (const g of db.all("SELECT session_id, judge_wait_reason, judge_wait_until FROM session_goals WHERE pending_turn_id IS NOT NULL AND judge_owner IS NULL AND status = 'on'")) {
+    if (g.judge_wait_reason !== null && ready) {
+      const r = ready(String(g.session_id));
+      if (r !== true) {
+        if (r.until !== g.judge_wait_until) db.run('UPDATE session_goals SET judge_wait_until = ? WHERE session_id = ?', r.until, g.session_id);
+        continue;
+      }
+    }
+    if (db.run("UPDATE session_goals SET judge_owner = ?, judge_wait_until = NULL, judge_wait_reason = NULL WHERE session_id = ? AND pending_turn_id IS NOT NULL AND judge_owner IS NULL AND status = 'on'", owner, g.session_id).changes === 1) out.push(String(g.session_id));
   }
   return out;
+}
+
+/**
+ * 사용자 요청이 먼저다: 아직 돌지 않은 목표 요청이 큐에 있는데 같은 대화에 다른 요청(사용자 메시지 등)이 기다리면 목표 요청을 뺀다.
+ * 뺀 요청은 이어 간 횟수에서도 돌려놓는다. 다른 요청이 끝나면 그 답으로 다시 판정한다. 실행기가 턴을 고르기 전에(tick) 부른다. 뺀 수.
+ */
+export function yieldGoalTurns(db: Db): number {
+  const rows = db.all(
+    `SELECT t.id, t.session_id FROM turns t WHERE t.goal = 1 AND t.status = 'queued' AND t.started_at IS NULL
+       AND EXISTS (SELECT 1 FROM turns u WHERE u.session_id = t.session_id AND u.goal = 0 AND u.status IN ('queued','waiting'))`,
+  );
+  let n = 0;
+  for (const t of rows) {
+    db.tx(() => {
+      if (db.run("UPDATE turns SET status = 'cancelled', stop_reason = 'superseded', ended_at = ? WHERE id = ? AND status = 'queued' AND started_at IS NULL", now(), t.id).changes !== 1) return;
+      n++;
+      const g = row(db, t.session_id);
+      if (g && g.used > 0) db.run('UPDATE session_goals SET used = used - 1, updated_at = ? WHERE session_id = ?', now(), t.session_id);
+      const s = getSession(db, t.session_id);
+      record(db, t.session_id, '사용자 요청이 들어와 목표의 자동 이어 가기 요청을 뺌 — 그 요청이 끝나면 다시 판정', { action: 'yield', turn_id: t.id });
+      emit(db, { type: 'goal.yielded', actor: 'engine', project_id: s.project_id, task_id: s.task_id, message: `${s.title}: 사용자 요청이 먼저 — 목표의 자동 요청을 뺌`, data: { session_id: t.session_id, turn_id: t.id } });
+    });
+  }
+  return n;
 }
 
 /** 재시작 복구: 집혀 있던 판정을 모두 놓는다(다음 tick이 다시 집는다). 실행 중이던 턴을 큐로 돌리는 것과 같다. */
@@ -313,12 +374,14 @@ function judgePrompt(g: Row, answer: string, stop: string | null): string {
   ].filter(Boolean).join('\n\n');
 }
 
-export type JudgeOutcome = 'continued' | 'deferred' | 'stopped' | 'skipped' | 'released';
+export type JudgeOutcome = 'continued' | 'deferred' | 'stopped' | 'skipped' | 'released' | 'waiting';
 
 /**
  * owner가 집은 판정 하나를 돌린다. 결과 반영은 한 트랜잭션에서, 아직 그 턴 · 그 owner의 판정일 때만 한다(두 번 들어가지 않는다).
- * 안 끝남이면: 같은 남은 일 세 번째면 멈춤, 상한이면 멈춤, 이 대화에 끝나지 않은 요청(사용자 메시지 등)이 있으면 넣지 않고 그 요청 뒤에 다시 판정,
- * 아니면 남은 일을 붙인 요청을 넣는다. signal로 끊기면(실행기 종료) 집은 것을 놓아 다음에 다시 판정한다.
+ * - 판정이 도는 사이 뒤의 요청이 끝나 판정 대기가 그 요청으로 바뀌었거나, 뒤의 요청이 아직 기다리거나 돌고 있으면:
+ *   이 판정은 기록만 하고 반영하지 않는다(멈추지도 이어 넣지도 않는다). 뒤의 요청이 끝나면 그 답으로 다시 판정한다.
+ * - 안 끝남이면: 같은 남은 일 세 번째면 멈춤, 상한이면 멈춤, 아니면 남은 일을 붙인 요청을 넣는다.
+ * - 판정 호출이 계정을 기다려야 하면(GoalJudgeWait) 집은 것을 놓고 계정 대기로 둔다. signal로 끊기면(실행기 종료) 집은 것을 놓아 다음에 다시 판정한다.
  */
 export async function judgeGoal(db: Db, sessionId: string, owner: string, call: GoalJudgeCall, signal: AbortSignal): Promise<JudgeOutcome> {
   const g0 = row(db, sessionId);
@@ -328,6 +391,7 @@ export async function judgeGoal(db: Db, sessionId: string, owner: string, call: 
   const answer = (turn ? lastAnswer(db, turn) : null) ?? '(답 없음)';
   let raw: string | null = null;
   let error: string | null = null;
+  let wait: GoalJudgeWait | null = null;
   try {
     raw = await call({ system: GOAL_JUDGE_SYSTEM, user: judgePrompt(g0, answer, turn?.stop_reason ?? null), signal });
   } catch (e) {
@@ -335,16 +399,33 @@ export async function judgeGoal(db: Db, sessionId: string, owner: string, call: 
       db.run('UPDATE session_goals SET judge_owner = NULL WHERE session_id = ? AND judge_owner = ? AND pending_turn_id = ?', sessionId, owner, turnId);
       return 'released';
     }
-    error = e instanceof Error ? e.message : String(e);
+    if (e instanceof GoalJudgeWait) wait = e;
+    else error = e instanceof Error ? e.message : String(e);
   }
   return db.tx((): JudgeOutcome => {
     const g = row(db, sessionId);
-    if (!g || g.pending_turn_id !== turnId || g.judge_owner !== owner) return 'skipped';
-    if (g.status !== 'on') {
-      db.run('UPDATE session_goals SET pending_turn_id = NULL, judge_owner = NULL WHERE session_id = ?', sessionId);
+    if (!g || g.status !== 'on' || !g.pending_turn_id) {
+      if (g?.pending_turn_id) db.run('UPDATE session_goals SET pending_turn_id = NULL, judge_owner = NULL WHERE session_id = ?', sessionId);
       return 'skipped';
     }
+    // 판정이 도는 사이 뒤의 요청이 끝나 판정 대기가 그 요청으로 바뀌었다 — 그 요청의 판정이 정본이다.
+    const superseded = g.pending_turn_id !== turnId;
+    if (!superseded && g.judge_owner !== owner) return 'skipped';
+    if (wait) {
+      if (superseded) return 'deferred';
+      db.run('UPDATE session_goals SET judge_owner = NULL, judge_wait_until = ?, judge_wait_reason = ?, updated_at = ? WHERE session_id = ?', wait.until, oneLine(wait.message, 300), now(), sessionId);
+      const s = getSession(db, sessionId);
+      if (s.status === 'idle' || s.status === 'error') setSessionStatus(db, sessionId, 'waiting_account', `목표 판정: ${oneLine(wait.message, 300)}`);
+      emit(db, { type: 'goal.waiting', actor: 'engine', project_id: s.project_id, task_id: s.task_id, message: `${s.title}: 목표 판정이 계정을 기다림 — ${oneLine(wait.message, 160)}`, data: { session_id: sessionId, turn_id: turnId, until: wait.until } });
+      return 'waiting';
+    }
+    // 뒤의 요청(사용자 메시지 등)이 기다리거나 돌고 있다 — 그 요청이 먼저이고, 끝나면 그 답으로 다시 판정한다.
+    const later = superseded || sessionBusy(db, sessionId);
     if (error !== null) {
+      if (later) {
+        if (!superseded) db.run('UPDATE session_goals SET pending_turn_id = NULL, judge_owner = NULL WHERE session_id = ?', sessionId);
+        return 'deferred';
+      }
       pause(db, sessionId, 'judge_failed', `판정 호출 실패: ${oneLine(error, 160)}`);
       return 'stopped';
     }
@@ -352,20 +433,21 @@ export async function judgeGoal(db: Db, sessionId: string, owner: string, call: 
     const s = getSession(db, sessionId);
     const sameCount = v?.verdict === 'not_done' ? (same(v.remaining, g.last_remaining) ? g.same_count + 1 : 1) : 0;
     db.run(
-      'UPDATE session_goals SET last_verdict = ?, last_reason = ?, last_remaining = ?, same_count = ?, pending_turn_id = NULL, judge_owner = NULL, updated_at = ? WHERE session_id = ?',
+      `UPDATE session_goals SET last_verdict = ?, last_reason = ?, last_remaining = ?, same_count = ?${superseded ? '' : ', pending_turn_id = NULL, judge_owner = NULL'}, updated_at = ? WHERE session_id = ?`,
       v?.verdict ?? 'unreadable', v ? v.reason : oneLine(raw ?? '', 200) || '(빈 출력)', v?.remaining ?? null, sameCount, now(), sessionId,
     );
+    clearJudgeWait(db, sessionId);
     const label = v ? GOAL_VERDICT_LABEL[v.verdict] : '읽지 못함';
-    const line = v ? `목표 판정: ${label} — ${v.reason}${v.remaining ? ` (남은 일: ${v.remaining})` : ''}` : `목표 판정을 읽지 못함 — 판정 출력: ${oneLine(raw ?? '', 200) || '(빈 출력)'}`;
-    record(db, sessionId, line, { action: 'judged', verdict: v?.verdict ?? 'unreadable', reason: v?.reason ?? null, remaining: v?.remaining ?? null, turn_id: turnId });
-    emit(db, { type: 'goal.judged', actor: 'engine', project_id: s.project_id, task_id: s.task_id, message: `${s.title}: ${line}`, data: { session_id: sessionId, turn_id: turnId, verdict: v?.verdict ?? 'unreadable', reason: v?.reason ?? null, remaining: v?.remaining ?? null } });
+    const tail = later ? ' — 뒤에 온 요청이 있어 반영하지 않음(그 요청이 끝나면 다시 판정)' : '';
+    const line = (v ? `목표 판정: ${label} — ${v.reason}${v.remaining ? ` (남은 일: ${v.remaining})` : ''}` : `목표 판정을 읽지 못함 — 판정 출력: ${oneLine(raw ?? '', 200) || '(빈 출력)'}`) + tail;
+    record(db, sessionId, line, { action: 'judged', verdict: v?.verdict ?? 'unreadable', reason: v?.reason ?? null, remaining: v?.remaining ?? null, turn_id: turnId, applied: !later });
+    emit(db, { type: 'goal.judged', actor: 'engine', project_id: s.project_id, task_id: s.task_id, message: `${s.title}: ${line}`, data: { session_id: sessionId, turn_id: turnId, verdict: v?.verdict ?? 'unreadable', reason: v?.reason ?? null, remaining: v?.remaining ?? null, applied: !later } });
+    if (later) return 'deferred';
     if (!v) return (pause(db, sessionId, 'unreadable', '판정 출력을 읽지 못함 — 자동으로 이어 가지 않음'), 'stopped');
     if (v.verdict === 'done') return (pause(db, sessionId, 'done', `목표를 이룸: ${v.reason}`), 'stopped');
     if (v.verdict === 'ask') return (pause(db, sessionId, 'ask', `사용자에게 물어야 함: ${v.reason}`), 'stopped');
     if (sameCount >= GOAL_SAME_LIMIT) return (pause(db, sessionId, 'stuck', `같은 남은 일이 ${sameCount}번 내리 나와 나아가지 못함: ${v.remaining}`), 'stopped');
     if (g.used >= g.max_turns) return (pause(db, sessionId, 'limit', `자동 이어 가기 상한(${g.max_turns}번)에 닿음`), 'stopped');
-    // 사용자가 보낸 요청(또는 다른 요청)이 기다리고 있으면 그것이 먼저다 — 그 요청이 끝나면 다시 판정한다.
-    if (sessionBusy(db, sessionId)) return 'deferred';
     const used = g.used + 1;
     db.run('UPDATE session_goals SET used = ? WHERE session_id = ?', used, sessionId);
     enqueueGoalTurn(db, sessionId, continueText(g.text, v.remaining!, used, g.max_turns), g.text);

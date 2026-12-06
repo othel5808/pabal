@@ -1104,6 +1104,7 @@ const MIGRATIONS: string[] = [
   //  status: on | paused | off. stop_code: done | ask | limit | stuck | unreadable | cancelled | failed | stopped | judge_failed(멈춘 까닭, 켜짐이면 NULL).
   //  used: 판정 뒤 스스로 넣은 요청 수(시작 턴은 세지 않는다). same_count: 같은 "남은 일"이 내리 나온 수.
   //  pending_turn_id: 끝났는데 아직 판정 · 이어 넣기 전인 턴 — 재시작 뒤 이어서 판정한다. judge_owner: 그 판정을 집은 실행기(한 턴에 판정 하나).
+  //  judge_wait_reason · judge_wait_until: 판정 호출이 계정 한도 등으로 기다리는 중(턴의 계정 대기와 같다 — 계정이 풀리면 실행기가 다시 집는다).
   //  started_at: 목표를 세운(다시 시작한) 때 — 쓴 토큰은 이 뒤의 이 대화 호출 기록(model_calls)으로 센다.
   //  turns.goal: 목표가 넣은 요청이면 1. 출처(origin)와 따로 둔다 — 사용자 요청과 같은 승인 방식 · yolo로 돈다(core/handoff.ts의 낮추기에 걸리지 않는다).
   `
@@ -1121,6 +1122,8 @@ const MIGRATIONS: string[] = [
     stop_reason TEXT,
     pending_turn_id TEXT,
     judge_owner TEXT,
+    judge_wait_until INTEGER,
+    judge_wait_reason TEXT,
     set_by TEXT NOT NULL,
     started_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL

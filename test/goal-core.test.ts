@@ -379,3 +379,155 @@ test('CLI 실행기 대화의 판정: 도우미 프로필(native)이 있으면 �
     h.cleanup();
   }
 });
+
+/** 상태가 될 때까지 기다린다(고정된 기다림으로 순서를 맞추지 않는다). */
+async function until(cond: () => boolean, what: string): Promise<void> {
+  for (let i = 0; i < 4000; i++) {
+    if (cond()) return;
+    await new Promise((res) => setTimeout(res, 5));
+  }
+  assert.fail(`기다렸지만 되지 않음: ${what}`);
+}
+
+test('판정 중에 사용자 턴이 들어와 있으면: 그 판정(끝남이라도)은 기록만 하고 목표를 멈추지 않으며, 사용자 턴이 끝난 뒤 다시 판정한다', async () => {
+  const h = setup();
+  try {
+    const s = h.chat();
+    setFakeScript(h.acc.id, [{ text: 'a' }, { text: '사용자 요청 처리함' }]);
+    let user: Row | null = null;
+    const answers = [verdict('끝남', '예전 답으로는 끝남'), verdict('안 끝남', '사용자 요청 뒤 남음', '일 2')];
+    const r = new SessionRunner(h.db, { owner: 'test', backoff: [], goalJudge: () => async () => {
+      if (!user) user = enqueueTurn(h.db, s.id, '이것도 해 줘', 'user:web');
+      return answers.shift()!.text;
+    } });
+    const { turn } = setGoal(h.db, s.id, '일', 'user:web');
+    await r.run(turn!);
+    let g = goalState(h.db, s.id)!;
+    assert.equal(g.status, 'on', '뒤에 온 사용자 요청이 있으니 예전 답의 판정으로 멈추지 않는다');
+    assert.equal(g.last_verdict, 'done', '판정은 남는다');
+    assert.ok(goalRecords(h, s.id).some((m) => m.meta.verdict === 'done'));
+    assert.equal(queued(h, s.id).length, 1);
+    assert.equal(queued(h, s.id)[0]!.id, user!.id);
+    await r.run(queued(h, s.id)[0]!);
+    g = goalState(h.db, s.id)!;
+    assert.equal(g.status, 'on');
+    assert.equal(g.last_remaining, '일 2');
+    assert.equal(g.used, 1);
+    assert.equal(queued(h, s.id)[0]!.goal, 1);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('판정이 도는 동안 사용자 턴이 끝나면: 앞 판정은 보존(기록)하고 반영하지 않으며, 사용자 턴의 판정을 이어서 한 번 한다', async () => {
+  const h = setup();
+  try {
+    const s = h.chat();
+    setFakeScript(h.acc.id, [{ text: 'a' }, { text: '사용자 요청 처리함' }]);
+    let calls = 0;
+    let r!: SessionRunner;
+    r = new SessionRunner(h.db, { owner: 'test', backoff: [], goalJudge: () => async () => {
+      calls++;
+      if (calls === 1) {
+        // 판정 호출이 도는 사이에 사용자 턴이 들어와 끝까지 돈다.
+        const u = enqueueTurn(h.db, s.id, '이것부터 해 줘', 'user:web');
+        await r.run(u);
+        return verdict('끝남', '예전 답 기준').text;
+      }
+      return verdict('안 끝남', '사용자 요청 뒤 남음', '일 2').text;
+    } });
+    const { turn } = setGoal(h.db, s.id, '일', 'user:web');
+    await r.run(turn!);
+    const g = goalState(h.db, s.id)!;
+    assert.equal(calls, 2, '사용자 턴의 판정이 빠지지 않고 한 번 더 돈다');
+    assert.equal(g.pending, false, '판정 대기가 남지 않는다');
+    assert.equal(g.status, 'on');
+    assert.equal(g.last_remaining, '일 2');
+    assert.equal(g.used, 1);
+    assert.equal(queued(h, s.id).length, 1);
+    assert.equal(queued(h, s.id)[0]!.goal, 1);
+    assert.equal(events(h, 'goal.judged').length, 2, '앞 판정도 기록된다');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('자동 턴이 큐에 있는데 사용자가 메시지를 보내면 사용자 요청이 먼저다: 자동 턴은 빼고, 사용자 턴 뒤에 다시 판정한다', async () => {
+  const h = setup();
+  try {
+    const s = h.chat();
+    setFakeScript(h.acc.id, [{ text: 'a' }, { text: '사용자 요청 처리함' }, { text: '이후' }]);
+    const answers = [verdict('안 끝남', '남음', '일 1'), verdict('안 끝남', '남음', '일 2')];
+    const r = new SessionRunner(h.db, { owner: 'test', backoff: [], goalJudge: () => async () => answers.shift()!.text });
+    const { turn } = setGoal(h.db, s.id, '일', 'user:web');
+    await r.run(turn!);
+    const auto = queued(h, s.id)[0]!;
+    assert.equal(auto.goal, 1);
+    assert.equal(goalState(h.db, s.id)!.used, 1);
+    const user = enqueueTurn(h.db, s.id, '잠깐, 이것부터', 'user:web');
+    r.tick();
+    await until(() => h.db.get('SELECT status FROM turns WHERE id = ?', user.id)!.status === 'done' && r.active.size === 0 && r.judging.size === 0, '사용자 턴과 판정이 끝남');
+    const a = h.db.get('SELECT * FROM turns WHERE id = ?', auto.id)!;
+    assert.equal(a.status, 'cancelled', '먼저 넣었던 자동 턴은 돌지 않는다');
+    assert.equal(a.started_at, null);
+    const g = goalState(h.db, s.id)!;
+    assert.equal(g.status, 'on');
+    assert.equal(g.last_remaining, '일 2');
+    assert.equal(g.used, 1, '돌지 않은 자동 턴은 세지 않는다');
+    const q = queued(h, s.id);
+    assert.equal(q.length, 1);
+    assert.equal(q[0]!.goal, 1);
+    assert.match(q[0]!.input, /일 2/);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('판정 호출이 계정 한도에 걸리면 목표를 멈추지 않고 계정 대기로 두었다가, 계정이 풀리면 판정을 이어 한다', async () => {
+  const h = setup();
+  try {
+    const s = h.chat();
+    setFakeScript(h.acc.id, [{ text: 'a' }, { error: 'rate_limit', reset: 3_600_000 }, verdict('안 끝남', '남음', '일 1')]);
+    const r = new SessionRunner(h.db, { owner: 'test', backoff: [] });
+    const { turn } = setGoal(h.db, s.id, '일', 'user:web');
+    await r.run(turn!);
+    let g = goalState(h.db, s.id)!;
+    assert.equal(g.status, 'on', '한도는 실패가 아니다');
+    assert.equal(g.stop_code, null);
+    assert.equal(g.pending, true, '판정은 아직 남아 있다');
+    assert.ok(g.waiting, '계정 대기 까닭이 보인다');
+    assert.equal(getSession(h.db, s.id).status, 'waiting_account');
+    assert.equal(events(h, 'goal.stopped').length, 0);
+    r.tick();
+    assert.equal(r.judging.size, 0, '계정이 막혀 있는 동안은 판정을 깨우지 않는다');
+    h.db.run('DELETE FROM account_states');
+    r.tick();
+    await until(() => !goalState(h.db, s.id)!.pending && r.judging.size === 0, '판정이 이어서 끝남');
+    g = goalState(h.db, s.id)!;
+    assert.equal(g.status, 'on');
+    assert.equal(g.waiting, null);
+    assert.equal(g.last_remaining, '일 1');
+    assert.equal(g.used, 1);
+    assert.equal(queued(h, s.id).length, 1);
+    assert.notEqual(getSession(h.db, s.id).status, 'waiting_account');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('목표가 켜진 턴이 실패하면 알림은 기존 실패 알림 한 번뿐이다', async () => {
+  const h = setup();
+  try {
+    const s = h.chat();
+    setFakeScript(h.acc.id, [{ error: 'bad_request' }]);
+    setGoal(h.db, s.id, '일', 'user:web');
+    await runQueued(h, s.id);
+    assert.equal(goalState(h.db, s.id)!.stop_code, 'failed');
+    const all = listEvents(h.db, { limit: 500 }).filter((e) => e.data?.session_id === s.id);
+    const notices = all.map((e) => noticeFor(h.db, e, 'all')).filter(Boolean);
+    assert.equal(notices.length, 1, JSON.stringify(notices));
+    assert.match(notices[0]!.title, /실패/);
+  } finally {
+    h.cleanup();
+  }
+});

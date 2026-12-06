@@ -13,7 +13,7 @@ import { settleHandoff, sweepHandoffs } from '../core/handoff.ts';
 import { applyNextModeUp } from '../core/turn-boundary.ts';
 import { settleMail } from '../gateway/mailbox.ts';
 import { getSettings } from '../core/settings.ts';
-import { claimGoalJudging, goalTurnEnded, goalTurnFailed, judgeGoal, ownsGoalJudging, releaseGoalClaims, type GoalJudgeCall } from '../core/goal.ts';
+import { GoalJudgeWait, claimGoalJudging, goalTurnEnded, goalTurnFailed, judgeGoal, ownsGoalJudging, releaseGoalClaims, yieldGoalTurns, type GoalJudgeCall, type GoalJudgeReady } from '../core/goal.ts';
 import { providerFor } from './providers/index.ts';
 import { checkBudget, recordModelCall } from '../core/usage.ts';
 import { ProviderError, textOf, type ModelRequest } from './types.ts';
@@ -85,24 +85,46 @@ export function routedCall(db: Db, profileId: string, ctx: { session_id: string;
 }
 
 /**
+ * 지속 목표의 판정에 쓸 프로필 · 모델. native 대화면 그 대화의 프로필 · 모델이다. CLI 실행기 대화(claude · codex · agy)는 실행기를 도구 없이
+ * 한 번 부르는 길이 없으므로 설정의 도우미 프로필(assistant_profile, native)이다. 없으면 판정하지 못했다고 던진다(목표는 멈춘다).
+ */
+function goalJudgeRoute(db: Db, s: Row): { profile: ReturnType<typeof inflateProfile>; model: string } {
+  const profile = inflateProfile(db.get('SELECT * FROM profiles WHERE id = ?', s.profile_id)!);
+  if (!isCliChat(profile.runner)) return { profile, model: s.model ?? profile.model };
+  const id = getSettings(db).assistant_profile;
+  const p = id ? db.get('SELECT * FROM profiles WHERE id = ?', id) : undefined;
+  if (!p || p.runner !== 'native' || !p.model) throw new Error(`${profile.runner} 실행기 대화의 목표 판정에는 설정의 도우미 프로필(native 실행기, 모델 있음)이 필요합니다 — 정해져 있지 않아 판정하지 못했습니다.`);
+  return { profile: inflateProfile(p), model: p.model };
+}
+
+/**
  * 지속 목표의 판정 호출(core/goal.ts): 도구 없는 짧은 호출 한 번. 계정 고르기 · 한도 · 사용량 기록은 routedCall 그대로(purpose 'goal', 이 대화의 id로).
- * native 대화면 그 대화의 프로필 · 모델로 부른다. CLI 실행기 대화(claude · codex · agy)는 실행기를 도구 없이 한 번 부르는 길이 없으므로
- * 설정의 도우미 프로필(assistant_profile, native)로 부른다. 없으면 판정하지 못했다고 던진다(목표는 멈춘다).
+ * 쓸 계정이 없으면(한도 · 막힘) 실패가 아니라 기다림(GoalJudgeWait)이다 — 턴의 계정 대기와 같다.
  */
 export function goalJudgeFor(db: Db, s: Row, backoff = BACKOFF): GoalJudgeCall {
   return async ({ system, user, signal }) => {
-    let profile = inflateProfile(db.get('SELECT * FROM profiles WHERE id = ?', s.profile_id)!);
-    let model = s.model ?? profile.model;
-    if (isCliChat(profile.runner)) {
-      const id = getSettings(db).assistant_profile;
-      const p = id ? db.get('SELECT * FROM profiles WHERE id = ?', id) : undefined;
-      if (!p || p.runner !== 'native' || !p.model) throw new Error(`${profile.runner} 실행기 대화의 목표 판정에는 설정의 도우미 프로필(native 실행기, 모델 있음)이 필요합니다 — 정해져 있지 않아 판정하지 못했습니다.`);
-      profile = inflateProfile(p);
-      model = p.model;
-    }
+    const { profile, model } = goalJudgeRoute(db, s);
     const call = routedCall(db, profile.id, { session_id: s.id, project_id: s.project_id, task_id: s.task_id }, backoff) as unknown as (req: ModelRequest, purpose: string) => ReturnType<ModelCall>;
-    const { res } = await call({ model, system, messages: [{ role: 'user', content: [{ type: 'text', text: user }] }], tools: [], maxTokens: 400, effort: 'low', signal }, 'goal');
-    return textOf(res.content);
+    try {
+      const { res } = await call({ model, system, messages: [{ role: 'user', content: [{ type: 'text', text: user }] }], tools: [], maxTokens: 400, effort: 'low', signal }, 'goal');
+      return textOf(res.content);
+    } catch (e) {
+      if (e instanceof WaitAccount) throw new GoalJudgeWait(e.message, e.until);
+      throw e;
+    }
+  };
+}
+
+/** 계정을 기다리던 판정을 다시 해도 되는지 — 턴의 계정 대기를 깨울 때와 같이 계정이 실제로 풀렸는지로 본다. */
+function goalJudgeReady(db: Db): GoalJudgeReady {
+  return (sessionId) => {
+    try {
+      const { profile, model } = goalJudgeRoute(db, getSession(db, sessionId));
+      const route = pickAccount(db, profile, model, new Set(), busyFor(sessionId));
+      return 'wait' in route ? { reason: waitText(route.wait), until: route.wait.until } : true;
+    } catch {
+      return true; // 판정 길을 못 찾으면 판정을 돌려 그 까닭으로 멈추게 한다.
+    }
   };
 }
 
@@ -173,11 +195,13 @@ export class SessionRunner {
     try { sweepHandoffs(this.db); } catch {}
     // 끝났는데 판정 전인 지속 목표(재시작 뒤 · 다른 실행기가 놓은 것)를 집어 판정한다.
     try {
-      for (const sid of claimGoalJudging(this.db, this.opts.owner)) {
+      for (const sid of claimGoalJudging(this.db, this.opts.owner, goalJudgeReady(this.db))) {
         const p: Promise<void> = this.judge(sid).finally(() => this.promises.delete(p));
         this.promises.add(p);
       }
     } catch {}
+    // 사용자 요청이 먼저다: 아직 돌지 않은 목표의 자동 요청은 같은 대화에 기다리는 요청이 있으면 뺀다(그 요청이 끝나면 다시 판정).
+    try { yieldGoalTurns(this.db); } catch {}
     // 밖에서 멈춘 턴은 실행을 중단한다. DB가 정본이다.
     for (const [turnId, ac] of this.active) {
       const st = this.db.get<{ status: string }>('SELECT status FROM turns WHERE id = ?', turnId)?.status;
@@ -223,14 +247,20 @@ export class SessionRunner {
     return r;
   }
 
-  /** 집은 목표 판정 하나를 돌린다. 여기서 난 오류는 턴의 결과를 바꾸지 않게 삼키고 기록만 남긴다. */
+  /**
+   * 집은 목표 판정을 돌린다. 대화마다 하나씩만 돈다 — 도는 사이 같은 대화의 다른 요청이 끝나 판정 대기가 다시 이 실행기에 오면
+   * (run이 판정을 건너뛰었으므로) 여기서 이어서 판정한다. 여기서 난 오류는 턴의 결과를 바꾸지 않게 삼키고 기록만 남긴다.
+   */
   private async judge(sessionId: string): Promise<void> {
     if (this.judging.has(sessionId)) return;
     const ac = new AbortController();
     this.judging.set(sessionId, ac);
     try {
       const call = this.opts.goalJudge ? this.opts.goalJudge(sessionId) : goalJudgeFor(this.db, getSession(this.db, sessionId), this.opts.backoff);
-      await judgeGoal(this.db, sessionId, this.opts.owner, call, ac.signal);
+      // 한 번 판정할 때마다 대기는 비거나 뒤의 요청 것으로 바뀐다. 끝없이 돌지 않게 횟수를 둔다(남으면 다음 tick이 집는다).
+      for (let i = 0; i < 10 && !ac.signal.aborted && ownsGoalJudging(this.db, sessionId, this.opts.owner); i++) {
+        await judgeGoal(this.db, sessionId, this.opts.owner, call, ac.signal);
+      }
     } catch (e) {
       emit(this.db, { type: 'goal.judge_failed', actor: 'engine', message: `목표 판정 처리 실패: ${(e as Error).message.slice(0, 200)}`, data: { session_id: sessionId } });
     } finally {
