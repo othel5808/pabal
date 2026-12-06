@@ -125,7 +125,7 @@ Hermes는 `hermes <명령>`, Iris는 `iris <명령>`이다. 목록의 1절(소�
 | `hermes prompt-size` | 시스템 프롬프트 + 도구 스키마의 바이트 내역 | — | 없음 | `iris task logs <id> --prompt`는 작업자에게 간 지시문을 보일 뿐 크기 내역이 아니다 |
 | `hermes debug` | 디버그 보고 올리기 | — | 없음 | |
 | `hermes backup` | Hermes 홈을 zip으로 백업 | `iris backup [create] [--out <파일>] [--with-secrets]`, `iris backup list` | 일부 | zip이 아니라 tar.gz 한 파일(본인만 읽음)이고 홈 전체가 아니다: DB(`VACUUM INTO` — 서버가 도는 중에도 한 시점)와 스킬만 넣고, 접근 토큰 · 프로젝트 없는 대화의 작업 폴더 · 첨부 · 스킬 안의 자격 파일은 `--with-secrets`일 때만, 큐 작업 폴더 · 로그 · 검증 출력 · 대화 스냅숏은 넣지 않는다. 키체인의 비밀값은 어느 경우에도 넣지 않는다. 기본 위치(데이터 홈의 `backups/`)의 보관 수는 `iris settings --backup-keep N`(기본 10, 사용자만) |
-| `hermes import` | 백업 zip 복원 | `iris restore <파일> [--yes]` | 일부 | `iris backup`이 만든 파일만 받는다. 서버가 꺼져 있을 때만 되고, 덮어쓰기 전에 지금 상태를 먼저 백업하며, 백업의 DB 구조 버전이 지금 코드보다 새로우면 거절한다. 백업에 없는 항목(비밀값을 빼고 만든 백업의 접근 토큰 등)은 지금 것을 둔다. 사용자만(에이전트 이름표면 거절) |
+| `hermes import` | 백업 zip 복원 | `iris restore <파일> [--yes]` | 일부 | `iris backup`이 만든 파일만 받는다. 서버가 꺼져 있을 때만 되고, 덮어쓰기 전에 지금 상태를 먼저 백업하며, 백업의 DB 구조 버전이 지금 코드보다 새로우면 거절한다. 백업에 든 맨 위 항목(DB · `skills/` 폴더 등)은 통째로 바꾸므로 지금 `skills/` 안에만 있는 파일은 지워진다(비밀값을 빼고 만든 백업이면 그 안의 자격 파일만 지금 것을 옮겨 남긴다). 백업에 아예 없는 맨 위 항목(비밀값을 빼고 만든 백업의 접근 토큰 · `workspace/` · `uploads/`)만 지금 것을 그대로 둔다. 사용자만(에이전트 이름표면 거절) |
 | `hermes snapshot` | 상태 스냅샷 목록 등 | — | 없음 | Hermes 쪽 미확인(참조 문서에 한 줄뿐) |
 | `hermes checkpoints` | `/rollback`이 쓰는 그림자 저장소 점검 · 정리 | `iris checkpoints [list] \| show <대화> \| prune [<대화> \| --all] --yes` | 있음 | 그림자 저장소는 대화마다 따로다(`<데이터 홈>/checkpoints/<대화 id>/`). 목록은 대화별 개수 · 크기 · 합계, 정리는 사용자만 |
 | `hermes logs` | 로그 보기 · 따라가기 · 걸러 내기 | `iris events [--task <id>] [--limit N] [-f]`, `iris task logs <id> [--run <run id>] [-f] [--raw] [--prompt]` | 일부 | Iris는 활동 기록과 작업별 실행 기록이다. 수준 · 기간 · 구성 요소로 거르는 옵션이 없다 |
@@ -160,7 +160,7 @@ Hermes는 `hermes <명령>`, Iris는 `iris <명령>`이다. 목록의 1절(소�
 | `hermes vault` | 자격 증명 볼트(로그인 · 카드 · 주소) 관리 | — | 없음 | Hermes 쪽 미확인(금고 키 보관 세부). Iris 키체인 보관은 연결 계정 비밀값만이다 |
 | `hermes completion` | 셸 자동 완성 스크립트 출력 | — | 없음 | |
 | `hermes pm` | 고정된 도구 · Python 의존성 환경 관리 | — | 없음 | |
-| `hermes update` | 최신 안정판(또는 고른 채널)으로 업데이트 | `iris update --from <브랜치> --check`, `iris update --from <브랜치> --apply [--yes] [--repo <폴더>]` | 일부 | Hermes 쪽 미확인(updating.md 세부). 원격에서 받지 않고 이 컴퓨터의 브랜치를 빨리감기 병합한다(채널 없음). `--check`는 커밋 수 · DB 구조 버전 · 도는 실행 · 재시작할 수 있는지만 보이고, `--apply`는 백업 → 병합 → 웹 빌드 → 상주 실행 재시작 → `iris doctor`, 중간에 실패하면 병합 전 커밋으로 되돌린다(DB는 되돌리지 않는다). 의존성 설치 · 설정 이전 · 영수증이 없다. 사용자만 |
+| `hermes update` | 최신 안정판(또는 고른 채널)으로 업데이트 | `iris update --from <브랜치> --check`, `iris update --from <브랜치> --apply [--yes] [--repo <폴더>]` | 일부 | Hermes 쪽 미확인(updating.md 세부). 원격에서 받지 않고 이 컴퓨터의 브랜치를 빨리감기 병합한다(채널 없음). `--check`는 커밋 수 · DB 구조 버전 · 도는 실행 · 재시작할 수 있는지만 보이고, `--apply`는 백업 → 병합 → 웹 빌드 → 상주 실행 재시작 → `iris doctor`, 병합 뒤 걸음이 실패하면 HEAD가 아직 그 병합 결과이고 작업 폴더가 깨끗할 때만 병합 전 커밋으로 되돌린다 — 아니면 되돌리지 않고 손으로 하라고 알리며, 되돌리기 · 다시 빌드 · 다시 재시작도 실패할 수 있다(그때는 실패한 것을 알린다). DB는 되돌리지 않는다. 의존성 설치 · 설정 이전 · 영수증이 없다. 사용자만 |
 | `hermes uninstall` | Hermes 제거 | — | 없음 | `iris service uninstall`은 자동 시작만 지운다 |
 | 플러그인이 더하는 명령 | 플러그인 설치 시 생기는 명령(`hermes honcho` 등) | — | 없음 | Hermes 쪽 미확인(이름만 모음). Iris에는 플러그인 체계가 없다 |
 
@@ -1051,7 +1051,7 @@ Iris는 MCP 클라이언트다: 사용자가 더한 외부 도구 서버(표준 
 |---|---|---|---|---|
 | 설치 | 데스크톱 패키지 또는 명령줄 소스 설치, 설치 방식이 업데이트 주체를 정함, 공식 출처 목록 | `package.json`의 `bin`(`iris` → `bin/iris.mjs`), `iris init` | 일부 | Hermes 쪽 미확인(switching-to-source.md는 도입부만). 명령 이름과 데이터 홈 만들기만 있다. 설치 스크립트 · 데스크톱 패키지가 없다 |
 | 플랫폼 지원 등급 | Tier 1(macOS · Windows · Linux/WSL2 · Docker), Tier 2(Nix · Termux), 미지원 경로 | — | 확인하지 못함 | Hermes 쪽 미확인(nix-setup.md는 제목만). 자동 시작 · 큐 작업 샌드박스는 macOS만이고(`iris service install` 도움말, `src/engine/sandbox.ts`) 다른 OS의 지원 범위는 코드로 가리지 못했다 |
-| 업데이트 (`hermes update`) | 최신 정식판으로, 스냅숏 · 검증 · 되돌리기 · 의존성 · 설정 이전 · 재시작, 미리 보기 · 영수증 · 백업 | `iris update --from <브랜치> --check`, `iris update --from <브랜치> --apply [--yes] [--repo <폴더>]` | 일부 | Hermes 쪽 미확인(updating.md 세부). 1절 `hermes update`와 같다: 미리 보기 · 백업 · 재시작 · 진단 · 실패하면 코드 되돌리기는 있고, 의존성 설치 · 설정 이전 · 영수증 · 채널은 없다. 재시작은 macOS 상주 실행(`iris service install`)이 있어야 하고, 없으면 반영을 거절한다. 웹 "시스템" 화면은 실행 중인 버전을 보일 뿐이다 |
+| 업데이트 (`hermes update`) | 최신 정식판으로, 스냅숏 · 검증 · 되돌리기 · 의존성 · 설정 이전 · 재시작, 미리 보기 · 영수증 · 백업 | `iris update --from <브랜치> --check`, `iris update --from <브랜치> --apply [--yes] [--repo <폴더>]` | 일부 | Hermes 쪽 미확인(updating.md 세부). 1절 `hermes update`와 같다: 미리 보기 · 백업 · 재시작 · 진단 · 실패하면 코드 되돌리기(조건이 맞을 때만 — 1절)는 있고, 의존성 설치 · 설정 이전 · 영수증 · 채널은 없다. 재시작은 macOS 상주 실행(`iris service install`)이 있어야 하고, 없으면 반영을 거절한다. 웹 "시스템" 화면은 실행 중인 버전을 보일 뿐이다 |
 | 제거 (`hermes uninstall`) | 설정 · 데이터 남기기 · 함께 지우기, 안전 확인 | — | 없음 | 1절 `hermes uninstall`과 같다(`iris service uninstall`은 자동 시작만 지운다) |
 | 백업 · Hermes Cloud로 옮기기 | 홈 전체를 zip으로, Cloud 에이전트로 옮기기 | `iris backup [create] [--out <파일>] [--with-secrets]`, `iris backup list`, `iris restore <파일> [--yes]` | 일부 | 1절 `hermes backup` · `hermes import`와 같다. 클라우드로 옮기기는 없다 |
 | 세션 저장소 복구 | 여러 프로세스가 쓰는 `state.db`의 옛 로그 문제 복구 절차, 정리 명령 | — | 없음 | 저장소 복구 · 정리 명령이 없다 |
