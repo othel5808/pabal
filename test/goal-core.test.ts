@@ -225,7 +225,8 @@ test('사용자 메시지가 큐에 있으면 자동 턴을 넣지 않고, 그 �
     assert.equal(g.used, 0, '이어 넣지 않았으니 세지 않는다');
     assert.equal(g.status, 'on', '목표는 유지');
     assert.equal(g.pending, false);
-    assert.equal(g.last_remaining, '일 1');
+    assert.equal(g.last_remaining, null, '반영하지 않은 판정은 남은 일을 바꾸지 않는다');
+    assert.ok(goalRecords(h, s.id).some((m) => m.meta.action === 'judged' && m.meta.remaining === '일 1' && m.meta.applied === false), '판정은 기록에 남는다');
     await r.run(queued(h, s.id)[0]!);
     g = goalState(h.db, s.id)!;
     assert.equal(g.used, 1);
@@ -318,7 +319,8 @@ test('재시작: 판정 대기 상태에서 새 runner가 판정을 한 번만 �
     const { turn } = setGoal(h.db, s.id, '일', 'user:web');
     // 턴은 끝났고 판정 도중에 프로세스가 죽은 상태를 DB에 만든다(죽은 실행기가 판정을 집은 채로 남음).
     h.db.run("UPDATE turns SET status = 'done', started_at = 1, ended_at = 2, stop_reason = 'end_turn' WHERE id = ?", turn!.id);
-    h.db.run("UPDATE session_goals SET pending_turn_id = ?, judge_owner = 'dead-process' WHERE session_id = ?", turn!.id, s.id);
+    h.db.run('UPDATE turns SET goal_pending = 1 WHERE id = ?', turn!.id);
+    h.db.run("UPDATE session_goals SET judge_owner = 'dead-process' WHERE session_id = ?", s.id);
     const fake2 = setFakeScript(h.acc.id, [verdict('안 끝남', '남음', '일 1'), verdict('안 끝남', '남음', '두 번째 판정이면 안 됨')]);
 
     const r2 = new SessionRunner(h.db, { owner: 'fresh', backoff: [] });
@@ -404,7 +406,7 @@ test('판정 중에 사용자 턴이 들어와 있으면: 그 판정(끝남이�
     await r.run(turn!);
     let g = goalState(h.db, s.id)!;
     assert.equal(g.status, 'on', '뒤에 온 사용자 요청이 있으니 예전 답의 판정으로 멈추지 않는다');
-    assert.equal(g.last_verdict, 'done', '판정은 남는다');
+    assert.equal(g.last_verdict, null, '반영하지 않은 판정은 목표 상태를 바꾸지 않는다');
     assert.ok(goalRecords(h, s.id).some((m) => m.meta.verdict === 'done'));
     assert.equal(queued(h, s.id).length, 1);
     assert.equal(queued(h, s.id)[0]!.id, user!.id);
@@ -527,6 +529,81 @@ test('목표가 켜진 턴이 실패하면 알림은 기존 실패 알림 한 �
     const notices = all.map((e) => noticeFor(h.db, e, 'all')).filter(Boolean);
     assert.equal(notices.length, 1, JSON.stringify(notices));
     assert.match(notices[0]!.title, /실패/);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('판정 하나가 도는 동안 사용자 턴 두 개가 차례로 끝나면: 끝난 턴마다 판정 대기가 남아 차례로 판정하고, 마지막 턴의 판정만 반영한다', async () => {
+  const h = setup();
+  try {
+    const s = h.chat();
+    setFakeScript(h.acc.id, [{ text: 'a' }, { text: '첫 사용자 요청 처리함' }, { text: '둘째 사용자 요청 처리함' }]);
+    const users: Row[] = [];
+    let calls = 0;
+    let r!: SessionRunner;
+    r = new SessionRunner(h.db, { owner: 'test', backoff: [], goalJudge: () => async () => {
+      calls++;
+      if (calls === 1) {
+        for (const text of ['이것부터', '이것도']) {
+          const u = enqueueTurn(h.db, s.id, text, 'user:web');
+          users.push(u);
+          await r.run(u);
+        }
+        return verdict('끝남', '시작 턴 기준').text;
+      }
+      if (calls === 2) return verdict('물어야 함', '첫 사용자 턴 기준').text;
+      return verdict('안 끝남', '둘째 사용자 턴 뒤 남음', '일 3').text;
+    } });
+    const { turn } = setGoal(h.db, s.id, '일', 'user:web');
+    await r.run(turn!);
+    assert.equal(calls, 3, '끝난 턴마다 판정이 한 번씩 돈다');
+    const judged = events(h, 'goal.judged');
+    assert.deepEqual(judged.map((e) => e.data.turn_id), [turn!.id, users[0]!.id, users[1]!.id], '끝난 차례대로 판정');
+    assert.deepEqual(judged.map((e) => e.data.applied), [false, false, true], '뒤에 끝난 턴이 있으면 반영하지 않는다');
+    assert.deepEqual(goalRecords(h, s.id).filter((m) => m.meta.action === 'judged').map((m) => m.meta.turn_id), [turn!.id, users[0]!.id, users[1]!.id]);
+    const g = goalState(h.db, s.id)!;
+    assert.equal(g.pending, false);
+    assert.equal(g.status, 'on', '반영하지 않은 끝남 · 물어야 함으로 멈추지 않는다');
+    assert.equal(g.last_verdict, 'not_done');
+    assert.equal(g.last_remaining, '일 3');
+    assert.equal(g.same_count, 1);
+    assert.equal(g.used, 1);
+    assert.equal(queued(h, s.id).length, 1);
+    assert.equal(queued(h, s.id)[0]!.goal, 1);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('반영하지 않은 판정은 같은 남은 일 되풀이 수에 넣지 않는다', async () => {
+  const h = setup();
+  try {
+    const s = h.chat();
+    setFakeScript(h.acc.id, [{ text: 'a' }, { text: 'b' }, { text: '사용자 요청 처리함' }]);
+    let calls = 0;
+    let r!: SessionRunner;
+    r = new SessionRunner(h.db, { owner: 'test', backoff: [], goalJudge: () => async () => {
+      calls++;
+      if (calls === 2) {
+        // 자동 턴의 판정이 도는 사이 사용자 턴이 끝까지 돈다 — 이 판정은 반영되지 않는다.
+        const u = enqueueTurn(h.db, s.id, '이것부터', 'user:web');
+        await r.run(u);
+      }
+      return verdict('안 끝남', '남음', '같은 일').text;
+    } });
+    const { turn } = setGoal(h.db, s.id, '일', 'user:web');
+    await r.run(turn!);
+    assert.equal(goalState(h.db, s.id)!.same_count, 1);
+    await r.run(queued(h, s.id)[0]!);
+    assert.equal(calls, 3);
+    const judged = events(h, 'goal.judged');
+    assert.deepEqual(judged.map((e) => e.data.applied), [true, false, true]);
+    const g = goalState(h.db, s.id)!;
+    assert.equal(g.status, 'on', '반영된 같은 판정은 두 번뿐이라 멈추지 않는다');
+    assert.equal(g.stop_code, null);
+    assert.equal(g.same_count, 2);
+    assert.equal(g.used, 2);
   } finally {
     h.cleanup();
   }

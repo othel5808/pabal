@@ -13,7 +13,7 @@ import { settleHandoff, sweepHandoffs } from '../core/handoff.ts';
 import { applyNextModeUp } from '../core/turn-boundary.ts';
 import { settleMail } from '../gateway/mailbox.ts';
 import { getSettings } from '../core/settings.ts';
-import { GoalJudgeWait, claimGoalJudging, goalTurnEnded, goalTurnFailed, judgeGoal, ownsGoalJudging, releaseGoalClaims, yieldGoalTurns, type GoalJudgeCall, type GoalJudgeReady } from '../core/goal.ts';
+import { GoalJudgeWait, claimGoalJudging, goalTurnEnded, goalTurnFailed, judgeGoal, ownsGoalJudging, releaseGoalClaims, releaseGoalJudging, yieldGoalTurns, type GoalJudgeCall, type GoalJudgeReady } from '../core/goal.ts';
 import { providerFor } from './providers/index.ts';
 import { checkBudget, recordModelCall } from '../core/usage.ts';
 import { ProviderError, textOf, type ModelRequest } from './types.ts';
@@ -257,8 +257,9 @@ export class SessionRunner {
     this.judging.set(sessionId, ac);
     try {
       const call = this.opts.goalJudge ? this.opts.goalJudge(sessionId) : goalJudgeFor(this.db, getSession(this.db, sessionId), this.opts.backoff);
-      // 한 번 판정할 때마다 대기는 비거나 뒤의 요청 것으로 바뀐다. 끝없이 돌지 않게 횟수를 둔다(남으면 다음 tick이 집는다).
-      for (let i = 0; i < 10 && !ac.signal.aborted && ownsGoalJudging(this.db, sessionId, this.opts.owner); i++) {
+      // 판정 대기는 끝난 턴마다 남는다 — 끝난 차례로 하나씩 판정한다. 끝없이 돌지 않게 횟수를 두고, 남으면 놓아 다음 tick이 다시 집는다.
+      for (let i = 0; !ac.signal.aborted && ownsGoalJudging(this.db, sessionId, this.opts.owner); i++) {
+        if (i >= 50) { releaseGoalJudging(this.db, sessionId, this.opts.owner); break; }
         await judgeGoal(this.db, sessionId, this.opts.owner, call, ac.signal);
       }
     } catch (e) {

@@ -36,9 +36,10 @@ test('마이그레이션: 칸이 없던 옛 DB의 프로젝트도 기본 걸음 
   const w = world();
   const home = w.db.home;
   try {
-    // 옛 DB를 흉내 낸다: 걸음 상한 칸의 마이그레이션과 그 뒤의 것(프로젝트 동시 수 칸, 지속 목표 표 · turns.goal)을 되돌려 놓고 다시 연다.
+    // 옛 DB를 흉내 낸다: 걸음 상한 칸의 마이그레이션과 그 뒤의 것(프로젝트 동시 수 칸, 지속 목표 표 · turns.goal · goal_pending)을 되돌려 놓고 다시 연다.
     const v = w.db.get<{ v: number }>('SELECT max(v) AS v FROM schema_version')!.v;
     w.db.raw.exec('DROP TABLE session_goals');
+    w.db.raw.exec('ALTER TABLE turns DROP COLUMN goal_pending');
     w.db.raw.exec('ALTER TABLE turns DROP COLUMN goal');
     w.db.raw.exec('ALTER TABLE projects DROP COLUMN parallel');
     w.db.raw.exec('ALTER TABLE projects DROP COLUMN max_steps');
