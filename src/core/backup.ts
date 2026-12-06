@@ -403,6 +403,24 @@ function carrySecrets(cur: string, staged: string, rel: string, kept: string[]):
   kept.push(rel);
 }
 
+/** 푼 백업 안의 비밀 항목(rel 경로) — 비밀 맨 위 항목(접근 토큰 · workspace · uploads)과 폴더 항목 안의 자격 파일. 만들 때 빼는 기준과 같다. */
+function findSecrets(stage: string): string[] {
+  const out: string[] = [];
+  const walk = (p: string, rel: string): void => {
+    const st = lstatSync(p);
+    if (st.isDirectory()) {
+      for (const n of readdirSync(p)) walk(join(p, n), `${rel}/${n}`);
+    } else if (st.isFile() && isSecretFile(p, rel)) out.push(rel);
+  };
+  for (const it of BACKUP_ITEMS) {
+    const p = join(stage, it.name);
+    if (!existsSync(p)) continue;
+    if (it.secret) out.push(it.name);
+    else if (it.kind === 'dir') walk(p, it.name);
+  }
+  return out;
+}
+
 /** 지금 폴더 안의 일반 파일 · 폴더가 아닌 것(심볼릭 링크 · 특수 파일)의 rel 경로를 모은다. 링크는 따라가지 않는다. */
 function findOdd(p: string, rel: string, out: string[]): void {
   const st = lstatSync(p);
@@ -465,6 +483,14 @@ export function restoreBackup(db: Db, file: string, opts: RestoreOptions = {}): 
     const manifest = existsSync(mpath) ? parseJson<unknown>(readFileSync(mpath, 'utf8'), null) : null;
     if (!validManifest(manifest)) return refuse(new IrisError('backup_invalid', `Iris 백업 파일이 아닙니다(설명 파일 ${BACKUP_MANIFEST}이 없거나 올바르지 않습니다): ${src}`));
     if (manifest.format_version > FORMAT_VERSION) return refuse(new IrisError('backup_too_new', `더 새로운 형식(${manifest.format_version})의 백업이라 이 코드로는 복원하지 않습니다. 코드를 먼저 올리세요.`));
+    // 설명 파일이 "비밀값 없음"이면 실제로도 비밀 항목이 없어야 한다. 있으면 복원 전 백업(비밀값 없이 만든다)이 담지 못한 지금 비밀값을
+    // 복원본이 덮어쓰게 되므로, 아무것도 바꾸기 전에 거절한다.
+    if (!manifest.with_secrets) {
+      const found = findSecrets(stage);
+      if (found.length) {
+        return refuse(new IrisError('backup_invalid', `설명 파일은 비밀값이 없다고 하지만 백업에 비밀 항목이 들어 있어 복원하지 않습니다: ${found.slice(0, 10).join(', ')}${found.length > 10 ? ` 외 ${found.length - 10}개` : ''}. Iris가 만든 백업이 아니거나 바뀐 파일입니다.`));
+      }
+    }
 
     const stagedDb = join(stage, 'iris.db');
     if (!existsSync(stagedDb)) return refuse(new IrisError('backup_invalid', '백업에 DB(iris.db)가 없습니다.'));

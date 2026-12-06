@@ -381,6 +381,31 @@ test('복원: DB 구조 버전이 지금 코드보다 새로운 백업은 거절
   db.close();
 });
 
+test('복원: 설명 파일은 비밀값 없음인데 실제로 비밀 항목이 든 백업은 덮어쓰기 전에 거절하고 지금 비밀값 · 데이터를 그대로 둔다', () => {
+  const db = home();
+  const secretBk = createBackup(db, { actor: 'user:test', withSecrets: true, out: join(tmp('bkf'), 'sec.tar.gz') });
+  const base = extract(secretBk.path);
+  const m = JSON.parse(readFileSync(join(base, BACKUP_MANIFEST), 'utf8'));
+  const cases: [string, (d: string) => void][] = [
+    ['access-token', (d) => writeFileSync(join(d, 'access-token'), 'tok-old-from-backup-000000\n')],
+    ['workspace', (d) => { mkdirSync(join(d, 'workspace'), { recursive: true }); writeFileSync(join(d, 'workspace', 'a.txt'), 'x'); }],
+    ['skills 자격 파일', (d) => writeFileSync(join(d, 'skills', 'hello', '.env'), 'API_KEY=made-up\n')],
+  ];
+  for (const [label, add] of cases) {
+    const d = extract(secretBk.path);
+    rmSync(join(d, 'access-token'), { force: true });
+    add(d);
+    writeFileSync(join(d, BACKUP_MANIFEST), JSON.stringify({ ...m, with_secrets: false }));
+    const f = pack(d, join(tmp('bkf'), 'lying.tar.gz'), readdirSync(d));
+    const before = readdirSync(backupDir(db.home)).length;
+    assert.throws(() => restoreBackup(db, f, { actor: 'user:test', yes: true }), (e: any) => e.code === 'backup_invalid', label);
+    assert.equal(readFileSync(join(db.home, 'access-token'), 'utf8').trim(), TOKEN, label);
+    assert.equal(readdirSync(backupDir(db.home)).length, before, `${label}: 거절이면 복원 전 백업도 만들지 않는다`);
+    assert.equal(mark(db), 'before', label);
+  }
+  db.close();
+});
+
 test('복원: 데이터 홈 밖을 가리키는 항목(.. · 절대 경로 · 심볼릭 링크)이나 설명 파일이 없는 파일은 거절', () => {
   const db = home();
   const b = createBackup(db, { actor: 'user:test' });
