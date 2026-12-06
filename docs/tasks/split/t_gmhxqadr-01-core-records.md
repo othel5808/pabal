@@ -70,10 +70,13 @@ touches: src/core/db.ts, src/core/skill-records.ts, src/core/effects.ts, src/cor
 3. **이미 있는 스킬.** 마이그레이션(또는 첫 읽기) 때 채운다: 마켓 증거가 있으면 `market`, 나머지는 **모두 `unknown`**. 예전 사건 `skill.saved`는 이름과 폴더만 담고 내용 지문이 없어 지금 폴더의 파일이 그때 저장된 것인지 확인할 수 없으므로 `agent`의 근거로 쓰지 않는다(승인 요청의 내용도 이름만 담는다 — `src/agent/loop.ts` 304줄). 결과적으로 이 기능이 들어오기 전에 에이전트가 만든 스킬은 자동 정리 대상이 아니다 — 이 판단과 까닭을 보고 첫머리에 적는다(뒤 단계의 문서에도 실린다). 기존 `tool_calls`의 `load_skill` 기록으로 `last_used_at` · `use_count`를 채운다(쓰임 수는 출처와 상관없이 채운다).
 4. **쓰임 기록 — 대화 · 큐 작업 모두.** 본문이 실제로 모델에게 간 곳마다 한 함수(예: `noteSkillUsed(db, name, at)`)를 부른다. 읽기가 실패한 호출은 세지 않는다. 한 대화 턴 · 한 실행 안에서 같은 스킬을 여러 번 읽어도 한 번으로 셀지 정해 적는다(한 번을 권한다). 새 통로를 열지 않고 **Iris가 이미 받는 출력만** 읽는다(W-03).
    - native 대화: `load_skill` 성공, 하네스가 본문을 붙이는 길.
-   - CLI 실행기 대화(`src/agent/cli-turn.ts`, ACP는 `src/agent/cli-approve.ts`): 실행기의 도구 호출이 `<홈>/skills/<이름>/SKILL.md`(또는 그 폴더의 딸린 파일)를 읽고 성공했으면 그 스킬의 쓰임으로 센다 — Claude Code `Read`의 `file_path`, 셸 명령(Claude Code `Bash`, Codex `command_execution`, ACP 셸)의 명령 글에 그 경로가 든 경우. 성공은 짝이 되는 `tool_result`가 오류가 아님 · Codex는 끝난 항목의 종료 코드 0으로 본다. 경로는 홈 경로를 정규화해(실제 경로 · `~`) 맞추고, 스킬 이름은 `listSkills`에 지금 있는 전역 스킬만 받는다.
+   - CLI 실행기 대화(`src/agent/cli-turn.ts`, ACP는 `src/agent/cli-approve.ts`): 실행기의 도구 호출이 `<홈>/skills/<이름>/SKILL.md`(또는 그 폴더의 딸린 파일)를 **읽었다고 확인되고** 성공했으면 그 스킬의 쓰임으로 센다. 성공은 짝이 되는 `tool_result`가 오류가 아님 · Codex는 끝난 항목의 종료 코드 0으로 본다. 경로는 홈 경로를 정규화해(실제 경로 · `~`) 맞추고, 스킬 이름은 `listSkills`에 지금 있는 전역 스킬만 받는다. "읽었다고 확인됨"은 아래 둘뿐이다:
+     - **파일 읽기 도구**: Claude Code `Read`(ACP의 읽기 종류 도구 포함)의 `file_path`가 그 경로.
+     - **셸 명령**(Claude Code `Bash`, Codex `command_execution`, ACP 셸): 명령 글에 경로가 **들어 있기만 해서는 세지 않는다**(`echo <경로>`, `ls <경로>`, `test -f <경로>`는 성공해도 본문을 읽지 않는다). 명령을 `&&` · `||` · `;`로 나눈 한 토막이 **본문을 출력하는 읽기 명령**(`cat` · `head` · `tail` · `sed -n …p` · `nl` · `less` · `more` · `bat` — 이 목록만)이고, 그 인자 가운데 하나가 **글자 그대로의 스킬 파일 경로**(따옴표를 벗긴 절대 경로, 또는 `~/` · `$HOME/` · `${HOME}/`로 시작하는 경로 — 이 셋 말고는 변수 풀이를 하지 않는다)이며, 그 토막의 출력이 `>` · `>>` · `|`로 다른 곳에 가지 않을 때만 센다. Codex처럼 `bash -lc '…'` · `zsh -lc '…'`로 감싼 명령은 안쪽 글을 꺼내 같은 규칙으로 본다. 판정 함수는 하나(예: `skillReadsFromCommand(cmd, home)`)로 두고 CLI 대화 · 큐 작업자 · ACP가 함께 쓴다.
+   - **요구 조정(확인할 수 없는 읽기는 세지 않는다).** 원래 요구는 "스킬 본문이 실제로 불려 쓰인 때와 횟수"다. 셸이 경로를 변수 · 명령 치환 · 글로브로 만들어 읽는 경우(`D=~/.iris/skills/x; cat "$D/SKILL.md"`, `cat $(ls …)`, `cat ~/.iris/skills/*/SKILL.md`), 파이프로 넘긴 경우(`cat <경로> | head`), 위 목록 밖의 명령(`grep` · `awk` · `python` 등)은 Iris가 실제로 읽혔는지 또는 무엇이 읽혔는지 확인할 수 없으므로 **세지 않는다**(지어내어 세면 쓰이지 않은 스킬이 쓰는 중으로 남는다). 그래서 이 기록은 "실제 쓰임 전부"가 아니라 "Iris가 확인한 쓰임"이고, 그런 길로만 쓰인 스킬은 덜 세어져 묵힘 · 보관으로 갈 수 있다. 이 조정을 보고 첫머리에 "지시서와 다르게 한 것"으로 적는다(4단계 문서의 "기록되지 않는 곳"에도 실린다).
    - 큐 작업자(`src/engine/engine.ts`): 실행이 끝날 때 실행 로그를 읽어(`noteFullTestRepeat`가 로그를 읽는 자리와 같은 방식, 같은 로그 해석) 위와 같은 규칙으로 스킬 파일 읽기를 찾아 센다. 해석 함수는 `src/core/skill-records.ts`에 두고(예: `skillReadsFromLog(text, home)` · `skillReadFromTool(tool, input, home)`) CLI 대화와 함께 쓴다. 실패해도 실행을 멈추지 않는다(`noteFullTestRepeat`처럼 감싼다). native 작업자는 `load_skill`로 이미 잡히니 두 번 세지 않게 한다.
    - 매칭 안내(파일 위치를 알려 준 것)만으로는 세지 않는다(본문이 읽혔는지 모른다).
-   - 그래도 잡히지 않는 길(예: 셸 스크립트가 경로를 변수로 만들어 읽는 경우, 출력 꼴이 위와 다른 실행기)은 보고에 "기록되지 않는 곳"으로 적는다. 그런 길로만 쓰인 스킬은 묵힐 수 있다 — 묵힘은 표시뿐이고 보관은 지우지 않으므로 되살릴 수 있다는 것도 함께 적는다.
+   - 그래도 잡히지 않는 길(위 요구 조정에 든 셸 꼴, 출력 꼴이 위와 다른 실행기)은 보고에 "기록되지 않는 곳"으로 적는다. 그런 길로만 쓰인 스킬은 묵힐 수 있다 — 묵힘은 표시뿐이고 보관은 지우지 않으므로 되살릴 수 있다는 것도 함께 적는다.
    - 프로젝트 스킬(`<프로젝트>/.iris/skills`)은 출처 · 쓰임 기록 대상이 아니다(전역 `<홈>/skills`만).
 5. 기존 `skillUsage`와 그것을 쓰는 화면 · 명령(`src/cli/extra.ts`, `src/server/server.ts`)의 결과는 바꾸지 않는다.
 
@@ -92,5 +95,10 @@ touches: src/core/db.ts, src/core/skill-records.ts, src/core/effects.ts, src/cor
   - 옛 DB(새 표 없음 + `skill.saved` 사건 + `load_skill` 호출 기록)를 올렸을 때 `skill.saved`에 이름이 있는 스킬도 `unknown`, 마켓 증거가 있으면 `market`, 쓰임 수가 맞게 채워지고 옛 데이터가 그대로 읽힘.
   - 이름 재사용: 에이전트 스킬 승인 → 폴더를 손으로 지우고 같은 이름으로 사용자 스킬을 넣음 → 출처 판정이 `unknown`. 같은 이름으로 마켓 설치가 들어옴 → `market`. 기록은 agent인데 `SKILL.md`가 바뀜 → `unknown`. 에이전트가 같은 이름을 다시 승인받음 → 다시 `agent`.
   - 쓰임(대화): native `load_skill` 성공 · 실패에서 성공만 늘어남. CLI 실행기 대화의 가짜 출력(Claude Code `Read` 성공 · 오류 결과, Codex `command_execution` 종료 코드 0 · 1)으로 성공만 늘어남 — 기존 CLI 턴 시험의 가짜 실행기 방식을 따른다. 매칭 안내만 한 턴은 늘지 않음.
+  - 셸 판정 — 양쪽을 다 시험한다(판정 함수 단위 시험 + CLI 대화 · 큐 작업 로그 시험에 각 한 건 이상):
+    - **센다**: `cat <경로>`, `sed -n '1,80p' <경로>`, `head -n 50 ~/…/SKILL.md`, `cat "$HOME/…/SKILL.md"`, `cd /tmp && cat <경로>`, Codex 꼴 `bash -lc 'cat <경로>'`(종료 코드 0).
+    - **세지 않는다(성공해도)**: `echo <경로>`, `printf '%s' <경로>`, `ls <경로>`, `test -f <경로>`, `cat <경로> > /tmp/x`, `cat <경로> | head`, `grep foo <경로>`.
+    - **세지 않는다(확인할 수 없는 경로 — 요구 조정)**: `D=<스킬 폴더>; cat "$D/SKILL.md"`, `cat $(echo <경로>)`, `cat <홈>/skills/*/SKILL.md`. 이 시험은 "실제로 읽혔어도 세지 않는다"는 정한 동작을 굳히는 것임을 시험 이름에 드러낸다.
+    - 읽기 명령이라도 실패(종료 코드 1 · 오류 결과)면 세지 않는다.
   - 쓰임(큐 작업): 가짜 작업자가 남긴 실행 로그(Claude Code · Codex 꼴)에 스킬 파일 읽기가 있으면 실행 끝에 쓰임이 늘어남 — 기존 엔진 시험의 가짜 작업자 방식을 따른다. 프로젝트 스킬 경로 · 없는 스킬 이름은 세지 않음.
 - 임시 홈만 쓴다. 운영 `~/.iris`의 스킬을 쓰지 않는다.
