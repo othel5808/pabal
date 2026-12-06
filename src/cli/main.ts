@@ -45,7 +45,8 @@ import { defaultSecretStore } from '../connect/secrets.ts';
 import { startMailbox } from '../gateway/mailbox.ts';
 import { startOsNotifier } from '../core/osnotify.ts';
 import { closeMcp } from '../agent/mcp.ts';
-import { accountUsage, COST_NOTE } from '../core/usage.ts';
+import { accountUsage, COST_NOTE, parseSince } from '../core/usage.ts';
+import { blockerLine, fmtDuration, stalledGroups, taskTimes, STOOD_KEYS, TIME_LABEL, type StalledGroup } from '../core/blockers.ts';
 import { refreshAgyLimits } from '../engine/runners/agy.ts';
 import { serveApprove } from '../agent/cli-approve.ts';
 import { YOLO_ALLOWS_DATA_HOME } from '../agent/permissions.ts';
@@ -229,7 +230,7 @@ ${bold('시작하기')}
   iris init                         데이터 홈을 만들고 다음 할 일을 안내
   iris demo                         임시 저장소와 가짜 작업자로 전체 흐름을 바로 체험
   iris serve [--port 4747]          웹 화면 + 엔진 실행 (작업은 엔진이 돌 때만 진행)
-  iris status                       엔진·큐·확인함 요약
+  iris status                       엔진·큐·확인함 요약 · "서 있는 것"(진행되지 않는 작업을 뿌리 원인별로 묶음, 사용자 몫 요청이 맨 위)
   iris doctor                       실행 환경 점검
   iris doctor --live [--prompt]     계정마다 큐 작업자가 받는 환경 그대로 CLI 로그인 확인(모델 호출 없음). --prompt: 확인 명령이 없는 CLI(agy)에 짧은 요청 1건(사용량 듦)
 
@@ -368,6 +369,8 @@ ${bold('작업')}
   iris task done <id> [--note <결과>|@파일] [--as user|agent]     예정 작업을 완료로 닫기(엔진 밖에서 끝낸 일 — 검증 · 반영 없음). 답을 기다리는 결정이 있으면 거절
   iris task list [--project <p>] [--status <s>] [--all]
   iris task show <id> | diff <id> | logs <id> [--run <run id>] [-f] [--raw] [--prompt]
+                                    task show: 끝나지 않은 작업이면 "지금 서 있는 까닭"(앞 작업을 따라 내려간 맨 끝 원인과 그 길) · "시간"(상태별 누적, 큰 것부터)
+  iris task times [--project <p>] [--since 7d|<시각>] [--json]   그 기간에 끝난 작업들의 상태별 시간 합계 · 비율과 가장 오래 선 작업 다섯
   iris task say <id> "<추가 지시>" [--as user|agent] | cancel <id> [--reason <사유>] [--yes] [--as user|agent] | retry <id> [--note <지시>] [--as user|agent]
     task cancel: 실행 중인 작업은 --yes가 있어야 취소한다(없으면 무엇이 도는지 — 단계 · 실행 시작 뒤 몇 분 · 도구 호출 수 · 작업자 — 를 보이고 오류 needs_confirm). 대기열 · 예정 · 확인 필요 작업은 묻지 않는다
   iris task after <id> <앞 작업>[,<앞 작업>…] | after <id> --clear [--as user|agent]     아직 시작하지 않은 작업의 앞 작업 바꾸기(--then-briefs를 건 작업은 + 없이도 그것이 이어 올린 것까지, <id>+는 예전 표기)
@@ -625,6 +628,12 @@ function showTask(d: Row): void {
   if (d.branch) console.log(`브랜치: ${d.branch}  기준: ${d.project.base_branch}  head: ${d.head_sha?.slice(0, 8) ?? '-'}  반영: ${d.merged_sha ? c('32', d.merged_sha.slice(0, 8)) : '-'}`);
   if (d.wait_until) console.log(`자동 재개: ${fmtTime(d.wait_until)}`);
   printOrder(d);
+  // 끝나지 않은 작업이면 항상 보인다. 자기 실행이 돌고 있는 것은 서 있는 것이 아니므로 "지금 상태"로 적는다.
+  if (d.blocker) {
+    const selfRun = d.blocker.kind === 'running' && d.blocker.task_id === d.id;
+    console.log(selfRun ? `지금 상태: ${blockerLine(d.blocker)}` : c('33', `지금 서 있는 까닭: ${blockerLine(d.blocker)}`));
+  }
+  if (d.times) console.log(`시간: ${d.times.text}`);
   if (d.plan_note) console.log(`\n${dim('── 메모')}\n${d.plan_note}`);
   const answered = d.status === 'planned' ? d.inbox.filter((i: Row) => i.kind === 'plan_decision' && i.status === 'resolved' && i.resolution === 'answer') : [];
   if (answered.length) {
@@ -809,6 +818,7 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
       console.log(dim(`\n같은 프로젝트의 다음 작업 지시에 최근 ${tk.ADVISORY_LIMIT}건까지 참고로 실립니다. 표시: iris task advice done|drop <id> [--note <메모>]`));
     });
   }
+  if (sub === 'times') return taskTimesCmd(db, a);
   if (!ref) throw new IrisError('bad_args', '작업 ID를 주세요.');
   if (sub === 'show') {
     const d = tk.taskDetail(db, ref);
@@ -906,6 +916,23 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
     return out(a, tk.getTask(db, ref), () => console.log('작업을 다시 큐에 넣었습니다.'));
   }
   throw new IrisError('bad_args', `모르는 명령: task ${sub}`);
+}
+
+/** iris task times [--project <p>] [--since 7d]: 그 기간에 끝난 작업들의 상태별 시간 합계 · 비율과 가장 오래 선 작업. */
+function taskTimesCmd(db: Db, a: Args): void {
+  const project = str(a, 'project');
+  const since = parseSince(str(a, 'since') ?? '7d');
+  const r = taskTimes(db, { since, project_id: project ? cfg.resolveRef(db, 'projects', project, '프로젝트').id : null });
+  out(a, r, () => {
+    console.log(`${fmtTime(r.since).slice(0, 16)} 이후 끝난 작업 ${r.tasks}개${r.tasks ? `(완료 ${r.done} · 취소 ${r.cancelled}) · 모두 ${fmtDuration(r.total_ms)}` : ""}`);
+    if (!r.tasks) return;
+    table(['상태', '합계', '비율'], r.by.map((b) => [b.label, fmtDuration(b.ms), `${Math.round(b.ratio * 1000) / 10}%`]));
+    if (r.longest.length) {
+      console.log(`\n${bold('가장 오래 선 작업')} ${dim(`(선 시간 = ${STOOD_KEYS.map((k) => TIME_LABEL[k]).join(' · ')})`)}`);
+      table(['ID', '제목', '선 시간', '모두', '가장 긴 칸'], r.longest.map((x) => [x.id, clip(x.title, 34), fmtDuration(x.stood_ms), fmtDuration(x.total_ms), x.top ? `${x.top.label} ${fmtDuration(x.top.ms)}` : '-']));
+    }
+    if (r.by.some((b) => b.key === 'unknown')) console.log(dim('기록 없음: 상태 전이 기록이 빈 구간(옛 작업 등) — 추측해 채우지 않음'));
+  });
 }
 
 /** 확인함 요청의 몫을 사람이 읽는 말로(iris inbox). */
@@ -1309,7 +1336,7 @@ async function waitCmd(db: Db, a: Args): Promise<void> {
 }
 
 function statusCmd(db: Db, a: Args): void {
-  const state = { version: appVersion(), home: db.home, engine: engineStatus(db), settings: getSettings(db), summary: tk.summary(db) };
+  const state = { version: appVersion(), home: db.home, engine: engineStatus(db), settings: getSettings(db), summary: tk.summary(db), stalled: stalledGroups(db) };
   out(a, state, () => {
     const s = state.summary;
     yoloHead(db);
@@ -1322,8 +1349,25 @@ function statusCmd(db: Db, a: Args): void {
     if (waiting) console.log(c('35', waiting));
     const wait = tk.accountWaitText(s.account_wait);
     if (wait) console.log(c('33', wait));
+    printStalled(state.stalled);
     console.log(dim(`프로젝트 ${s.projects} · 프로필 ${s.profiles} · 계정 ${s.accounts}`));
   });
+}
+
+/** 한 묶음에 보일 서 있는 작업 id 수. 넘으면 "외 N개". 에이전트가 정한 값. */
+const STALLED_IDS_SHOWN = 8;
+
+/** iris status의 "서 있는 것": 진행되지 않는 작업을 뿌리 원인별로(사용자 몫 요청이 맨 위). */
+function printStalled(groups: StalledGroup[]): void {
+  if (!groups.length) return;
+  console.log(bold('서 있는 것') + dim(' (뿌리 원인별 — 앞 작업을 따라 내려간 맨 끝 원인)'));
+  for (const g of groups) {
+    const b = g.blocker;
+    const color = b.inbox?.owner === 'user' ? '35' : b.inbox ? '33' : b.kind === 'running' || b.kind === 'queued' ? '2' : '33';
+    const ids = g.tasks.slice(0, STALLED_IDS_SHOWN).join(', ') + (g.tasks.length > STALLED_IDS_SHOWN ? ` 외 ${g.tasks.length - STALLED_IDS_SHOWN}개` : '');
+    console.log(`  ${c(color, `${b.task_id} ${clip(b.task_title ?? '', 24)}: ${b.text}`)}`);
+    console.log(dim(`    → 이 때문에 서 있는 작업 ${g.tasks.length}개: ${ids}`));
+  }
 }
 
 const LIVE_LABEL: Record<string, [string, string]> = {

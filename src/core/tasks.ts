@@ -6,6 +6,7 @@ import { resolveRef, clearAccountState } from './config.ts';
 import { applyInboxEffect } from './effects.ts';
 import { viewInbox, workerChangeable, makesTask, rerunStage } from './inbox-view.ts';
 import { parseAfter, insertDeps, checkThenBriefs, briefTitle, withOrder, orderDetail, waiveCancelledDeps, resolveChainEmpty, type ThenBriefs } from './order.ts';
+import { rootBlocker, taskTimeline, withBlockers } from './blockers.ts';
 import { checkRepoPath } from '../engine/rules.ts';
 import { reviewDecisionsInfo, noteAuthor, agentNoteChunk, inboxResolver, checkRelayedWords, quoted, DECISION_HEAD, AGENT_NOTE_HEAD, RELAYED_DECISION_HEAD, AGENT_NOTE_ACTOR } from './decisions.ts';
 import { flakyStats } from './flaky.ts';
@@ -444,7 +445,8 @@ export function listTasks(db: Db, f: TaskFilter = {}): Row[] {
      ORDER BY t.created_at DESC LIMIT ?`,
     ...params, Math.min(f.limit ?? 300, 2000),
   );
-  return withOrder(db, rows.map(inflateTask));
+  // 뿌리 원인(blocker)은 목록 전체에 대해 한 번 읽어 계산한다(작업마다 조회하지 않는다).
+  return withBlockers(db, withOrder(db, rows.map(inflateTask)));
 }
 
 export function taskDetail(db: Db, id: string): Row {
@@ -490,6 +492,9 @@ export function taskDetail(db: Db, id: string): Row {
     pending_inbox: inbox.filter((i: Row) => i.status === 'pending').length,
     events: db.all('SELECT * FROM events WHERE task_id = ? ORDER BY id', id).map((e) => ({ ...e, data: parseJson(e.data, {}) })),
     ...orderDetail(db, t),
+    // 지금 서 있는 까닭(끝난 작업은 null)과 상태별 누적 시간 — 사건 기록에서 계산한다(src/core/blockers.ts).
+    blocker: rootBlocker(db, id),
+    times: taskTimeline(db, id),
   };
 }
 

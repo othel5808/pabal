@@ -29,6 +29,7 @@ import {AuthorBadge, HandledBlock, InboxActions, MyTurnBlock, Prose, Resolved, u
 import {commentBlockView, hasPendingDecision, isAgentCreated, newTaskSubtitle, plannedSummaryLine, queueSummaryText, showsRunCounts, splitQueueTasks} from '../plannedTasks.ts';
 import {attemptKindsText} from '../../../src/core/attempt-kinds.ts';
 import {queuePaused, type QueueView} from '../queuePause';
+import {blockerView} from '../blocker';
 
 const stripFake = (s: string) => (s ?? '').replace(/<fake>[\s\S]*?<\/fake>/g, '(fake 실행기 대본)').trim();
 
@@ -321,11 +322,23 @@ function DiffTab({task}: {task: Row}) {
 const DEP_STATE: Record<string, string> = {done: '반영됨', waiting: '기다림', needs_user: '결정 대기', cancelled: '취소됨', waived: '넘어감'};
 const depRef = (d: Row) => `${d.id}${d.chain ? '+' : ''}`;
 
-/** 목록의 순서 칸: 앞 → 뒤 모양과 묶음 진행. */
+/** 서 있는 까닭 한 줄: 다른 작업(앞 작업 · 조각) 때문에 서 있으면 맨 끝 원인과 그 작업으로 가는 링크(확인 요청이면 "확인 요청 보기"). */
+function BlockerLine({task: t, detail = false}: {task: Row; detail?: boolean}) {
+  const v = blockerView(t as {status: string; blocker?: never}, {detail});
+  if (!v) return null;
+  return (
+    <Text type="supporting" color={v.userTurn ? 'accent' : 'secondary'} maxLines={detail ? undefined : 2}>
+      {`${v.text} · `}
+      <Link href={v.href}>{v.linkLabel}</Link>
+    </Text>
+  );
+}
+
+/** 목록의 순서 칸: 앞 → 뒤 모양과 묶음 진행, 그리고 서 있는 까닭. */
 function OrderCell({task: t}: {task: Row}) {
   const ci = t.chain_info as Row | null;
   const after = (t.after ?? []) as Row[];
-  if (!ci && !after.length) return <Text color="secondary">-</Text>;
+  if (!ci && !after.length) return blockerView(t as {status: string}) ? <BlockerLine task={t} /> : <Text color="secondary">-</Text>;
   return (
     <VStack gap={0.5}>
       {ci?.role === 'child' && <Text type="supporting" maxLines={1}>{`묶음 ${ci.parent_id} · ${ci.seq}/${ci.total}번째`}</Text>}
@@ -342,6 +355,7 @@ function OrderCell({task: t}: {task: Row}) {
           {t.order_text}
         </Text>
       )}
+      <BlockerLine task={t} />
     </VStack>
   );
 }
@@ -438,6 +452,15 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
           <Time ms={task.created_at} />
         </MetadataListItem>
         {task.wait_until && <MetadataListItem label="자동 재개">{fmtClock(task.wait_until)}</MetadataListItem>}
+        {blockerView(task as {status: string}, {detail: true}) && (
+          <MetadataListItem label={blockerView(task as {status: string}, {detail: true})!.label}>
+            <BlockerLine task={task} detail />
+          </MetadataListItem>
+        )}
+        {task.times && task.times.by.length > 0 && (
+          // 상태별 누적(큰 것부터). "기록 없음"은 상태 전이 기록이 빈 구간이다(추측해 채우지 않음).
+          <MetadataListItem label="시간">{task.times.text}</MetadataListItem>
+        )}
         {task.review_decisions && (task.review_decisions.loaded !== null || task.review_decisions.next > 0) && (
           <MetadataListItem label="검토자에게 실린 결정">
             {`${task.review_decisions.loaded !== null ? `마지막 검토 ${task.review_decisions.loaded}건` : '아직 검토 전'} · 다음 검토 ${task.review_decisions.next}건${task.review_decisions.dropped ? ` (앞선 ${task.review_decisions.dropped}건은 길이 때문에 빠짐)` : ''}`}
