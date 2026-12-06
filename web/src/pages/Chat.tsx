@@ -39,7 +39,7 @@ import {settingLine} from '../settingLine';
 import {PROCESS_NOTE} from '../chatSettings';
 import {NO_PROFILE_TEXT, changeDraft, checkModel, chooseDraftModel, createBody, createFailure, draftInput, draftYolo, draftView, newDraft, retryTarget, settleDraft, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
 import {CHAT_YOLO_DESCRIPTION, CHAT_YOLO_TITLE, chatYoloConfirmView, yoloNotesPath} from '../chatYolo';
-import {agentsResultText, contextResultText, contextSettingText, contextWarnText, statusRequestPath, type AgentsResponse, type ContextBrief, type ContextResponse, type ContextWarn} from '../chatContext';
+import {agentsResultText, contextResultText, contextSettingText, contextWarnNotes, statusRequestPath, type AgentsResponse, type ContextBrief, type ContextResponse, type ContextWarn} from '../chatContext';
 import {GOAL_OFF_NOTE, goalBannerView, goalRecordView, goalRequest, goalResultText, goalResumeText, goalTurnView, type GoalResponse, type GoalView} from '../chatGoal';
 import {checkpointNotes, restoredUndos, retryResultText, undoneLineText, type CheckpointList} from '../chatRollback';
 import {RestoreDialog, RollbackListDialog, UndoDialog} from '../components/ChatRollback';
@@ -417,8 +417,8 @@ export function Transcript({detail, live, liveTool, checkpoints, restored}: {det
   const firstUserId = messages.find(m => m.role === 'user' && (m.kind ?? 'normal') === 'normal' && (m.content as Row[]).some(b => b.type === 'text'))?.id;
   const cli = Boolean(detail.profile?.runner && detail.profile.runner !== 'native');
   const items = useMemo(
-    () => buildTranscriptItems(messages, results, {carry: detail.state?.carry, sessionStatus: detail.status, notes: checkpointNotes(checkpoints, restored), undoneText: n => undoneLineText(n, cli)}),
-    [messages, results, detail.state?.carry, detail.status, checkpoints, restored, cli],
+    () => buildTranscriptItems(messages, results, {carry: detail.state?.carry, sessionStatus: detail.status, notes: [...checkpointNotes(checkpoints, restored), ...contextWarnNotes(detail.context_warns as ContextWarn[] | undefined)], undoneText: n => undoneLineText(n, cli)}),
+    [messages, results, detail.state?.carry, detail.status, checkpoints, restored, cli, detail.context_warns],
   );
   const exchanges = useMemo(() => groupExchanges(items), [items]);
   const showLiveTool = !!liveTool && !messages.some(m => (m.content as Row[]).some(b => b.type === 'tool_use' && b.id === liveTool.id));
@@ -1392,12 +1392,6 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
             {over === 'files' && <Banner status="info" title="여기에 놓으면 이 대화에 붙입니다" description="이미지 · 오디오 · 영상 · 문서를 받습니다." />}
             {over === 'item' && <Banner status="info" title="여기에 놓으면 이 대화와 나란히 대화 보드에 올립니다" description="프로젝트를 놓으면 그 프로젝트에서 새 대화를 만들어 나란히 올립니다." />}
             <SessionSettingsRow d={d} projects={projects.data ?? []} profiles={profiles.data ?? []} onChanged={detail.reload} onResult={onResult} onNew={() => onNew(null)} onAskYolo={() => setYoloAsk(true)} />
-            {contextWarnText(d.context_warn as ContextWarn | null | undefined) && (
-              // 한도 근처 경고 한 줄(코어가 단계마다 한 번 남긴 사건). 요약하면 사라진다. 모델에게 가는 글에는 넣지 않는다.
-              <Text type="supporting" color="secondary" wordBreak="break-word">
-                {contextWarnText(d.context_warn as ContextWarn | null | undefined)}
-              </Text>
-            )}
             {notice && <NoticeText text={notice} />}
             <ChatComposer
               value={draft}

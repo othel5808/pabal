@@ -375,20 +375,18 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     const u = contextUsage({ runner: String(p?.runner ?? 'native'), contextWindow: p?.context_window ?? null, state: d.state ?? {} });
     return { known: u.known, percent: u.percent, used: u.used, window: u.window, source: u.source };
   };
-  // 한도 근처 경고 한 줄: 코어가 단계마다 한 번 남긴 사건(session.context_warn) 가운데 지금 단계(state.context_warn)의 것. 요약 뒤(0)면 null.
-  const contextWarn = (d: Row) => {
-    const stage = Number(d.state?.context_warn ?? 0);
-    if (!stage) return null;
-    const e = db.get(
-      "SELECT ts, message FROM events WHERE type = 'session.context_warn' AND json_extract(data, '$.session_id') = ? AND json_extract(data, '$.stage') = ? ORDER BY id DESC LIMIT 1",
-      d.id, stage);
-    return e ? { stage, message: String(e.message), at: Number(e.ts) } : null;
-  };
+  // 한도 근처 경고: 코어가 단계마다 한 번 남긴 사건(session.context_warn)을 모두(난 차례로). 화면은 난 시각에 기록 사이에 한 줄씩 끼운다 —
+  // 한 응답에서 두 단계를 함께 넘어도, 화면이 읽기 전에 요약돼도 놓치지 않는다. 대화 하나의 경고는 요약마다 많아야 둘이다.
+  const contextWarns = (sid: string) =>
+    db.all(
+      "SELECT id, ts, message, json_extract(data, '$.stage') AS stage FROM events WHERE type = 'session.context_warn' AND json_extract(data, '$.session_id') = ? ORDER BY id",
+      sid,
+    ).map((e) => ({ id: Number(e.id), stage: Number(e.stage), message: String(e.message), at: Number(e.ts) }));
   route('GET', '/api/sessions/:id', ({ params }) => {
     // 화면이 다시 읽을 때도 턴 경계다: 도는 동안 걸어 둔 승인 방식이 남아 있으면 옮긴다.
     applyNextMode(db, params[0]!);
     const d = ss.sessionDetail(db, params[0]!);
-    return { ...d, next_mode: d.state?.next_mode ?? null, handoffs: sessionHandoffs(db, params[0]!), settings: settingsState(db, params[0]!), account: sessionAccount(db, params[0]!), goal: goalState(db, d.id), context: contextBrief(d), context_warn: contextWarn(d) };
+    return { ...d, next_mode: d.state?.next_mode ?? null, handoffs: sessionHandoffs(db, params[0]!), settings: settingsState(db, params[0]!), account: sessionAccount(db, params[0]!), goal: goalState(db, d.id), context: contextBrief(d), context_warns: contextWarns(d.id) };
   });
   route('POST', '/api/sessions/:id/messages', ({ params, body }) => {
     const s = ss.getSession(db, params[0]!);

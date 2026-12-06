@@ -15,7 +15,7 @@ import { SessionRunner } from '../src/agent/runner.ts';
 import { setFakeScript } from '../src/agent/providers/index.ts';
 import { inputAction, type SettingsState } from '../web/src/chatSettings.ts';
 import { boardInputAction } from '../web/src/chatRollback.ts';
-import { agentsResultText, contextResultText, contextSettingText, contextWarnText, statusRequestPath } from '../web/src/chatContext.ts';
+import { agentsResultText, contextResultText, contextSettingText, contextWarnNotes, statusRequestPath } from '../web/src/chatContext.ts';
 
 function setup() {
   const w = world({ verify: [] });
@@ -79,7 +79,7 @@ test('API: native 대화 — 창 크기 · 쓴 양 · 퍼센트 · 범주별 어
     const d = (await a.call('GET', `/api/sessions/${s.id}`)).json;
     assert.deepEqual(d.context, { known: true, percent: 32, used: 32_000, window: 100_000, source: 'native' });
     assert.equal(contextSettingText(d.context), '창 32%');
-    assert.equal(d.context_warn, null);
+    assert.deepEqual(d.context_warns, []);
   } finally {
     await a.close();
     h.cleanup();
@@ -160,36 +160,65 @@ test('API: /agents — 대화의 제안으로 만든 작업 · 예약이 상태�
   }
 });
 
-test('API: 한도 근처 경고 — 대화 상세에 지금 단계의 경고 한 줄, 다음 요청의 모델 글에는 없다, 요약 뒤에는 사라진다', async () => {
+test('API: 한도 근처 경고 — 대화 상세에 단계마다 한 줄씩(한 응답에서 함께 넘어도 둘 다), 요약 뒤에도 기록에 남는다, 모델 글에는 없다', async () => {
   const h = setup();
   const a = await withApp(h.db);
   try {
-    // 창 100,000 → 문턱 75,000. 60% = 45,000. 첫 답에서 50,000으로 넘는다.
+    // 창 100,000 → 문턱 75,000. 60% = 45,000 · 85% = 63,750. 첫 답에서 70,000으로 두 단계를 함께 넘는다.
     const fake = h.script([
-      { text: '첫 답', input_tokens: 49_000, output_tokens: 1_000 },
-      { text: '둘째 답', input_tokens: 49_500, output_tokens: 1_000 },
+      { text: '첫 답', input_tokens: 69_000, output_tokens: 1_000 },
+      { text: '둘째 답', input_tokens: 69_500, output_tokens: 1_000 },
     ]);
     const s = h.session(h.agent.id);
+    let d = (await a.call('GET', `/api/sessions/${s.id}`)).json;
+    assert.deepEqual(d.context_warns, []);
+    assert.deepEqual(contextWarnNotes(d.context_warns), []);
+
     enqueueTurn(h.db, s.id, '하나', 'user:test');
     await h.settle();
-    const d = (await a.call('GET', `/api/sessions/${s.id}`)).json;
-    assert.equal(d.context_warn.stage, 60);
-    assert.equal(d.context_warn.message, warnLine(60, 50));
-    assert.equal(typeof d.context_warn.at, 'number');
-    assert.equal(contextWarnText(d.context_warn), `⚠ ${warnLine(60, 50)}`);
-    assert.equal(contextWarnText(null), null);
+    d = (await a.call('GET', `/api/sessions/${s.id}`)).json;
+    assert.deepEqual(d.context_warns.map((w: Row) => w.stage), [60, 85], '함께 넘은 단계도 하나씩 보인다');
+    assert.deepEqual(d.context_warns.map((w: Row) => w.message), [warnLine(60, 70), warnLine(85, 70)]);
+    assert.ok(d.context_warns.every((w: Row) => typeof w.at === 'number' && typeof w.id === 'number'));
+    const notes = contextWarnNotes(d.context_warns);
+    assert.deepEqual(notes.map((n) => n.text), [`⚠ ${warnLine(60, 70)}`, `⚠ ${warnLine(85, 70)}`]);
+    assert.equal(new Set(notes.map((n) => n.key)).size, 2, '줄마다 다른 key');
+    assert.ok(notes.every((n) => n.at === d.context_warns[0].at && !n.turn_id), '경고가 난 시각에 기록 사이에 끼운다');
 
     enqueueTurn(h.db, s.id, '둘', 'user:test');
     await h.settle();
     const sent = JSON.stringify(fake.seen.at(-1));
     assert.ok(!sent.includes('자동 요약 문턱'), '경고는 모델에게 가는 글에 넣지 않는다');
-    const again = (await a.call('GET', `/api/sessions/${s.id}`)).json;
-    assert.equal(again.context_warn.stage, 60, '같은 단계는 한 줄 그대로');
-    assert.equal(h.db.get<{ n: number }>("SELECT count(*) AS n FROM events WHERE type = 'session.context_warn'")!.n, 1);
+    d = (await a.call('GET', `/api/sessions/${s.id}`)).json;
+    assert.equal(d.context_warns.length, 2, '같은 단계는 다시 내지 않는다');
 
-    // 요약(코어가 context_warn을 0으로 되돌린다) 뒤에는 보이지 않는다.
+    // 화면이 다시 읽기 전에 요약돼도(코어가 context_warn을 0으로 되돌린다) 이미 난 경고는 기록에 남는다.
     patchSession(h.db, s.id, { state: { ...getSession(h.db, s.id).state, context_warn: 0 } });
-    assert.equal((await a.call('GET', `/api/sessions/${s.id}`)).json.context_warn, null);
+    d = (await a.call('GET', `/api/sessions/${s.id}`)).json;
+    assert.deepEqual(d.context_warns.map((w: Row) => w.stage), [60, 85]);
+    // 다른 대화의 경고는 섞이지 않는다.
+    assert.deepEqual((await a.call('GET', `/api/sessions/${h.session(h.agent.id).id}`)).json.context_warns, []);
+  } finally {
+    await a.close();
+    h.cleanup();
+  }
+});
+
+test('API: /agents — 백그라운드 실행 명령의 비밀값은 목록 · 줄 어디에도 그대로 나가지 않는다', async () => {
+  const h = setup();
+  const a = await withApp(h.db);
+  try {
+    const s = h.session(h.agent.id);
+    const key = 'sk-ant-' + 'a'.repeat(40);
+    h.db.run("INSERT INTO procs (id, session_id, command, cwd, status, log_path, started_at) VALUES ('pr_1', ?, ?, '/w', 'running', '/w/pr_1.log', ?)", s.id, `API_KEY=${key} TOKEN=hunter2secret ./serve.sh`, Date.now());
+    const r = await a.call('GET', `/api/sessions/${s.id}/agents`);
+    assert.equal(r.status, 200);
+    const body = JSON.stringify(r.json);
+    assert.ok(!body.includes(key) && !body.includes('hunter2secret'), body);
+    assert.equal(r.json.items[0].kind, 'proc');
+    assert.match(r.json.items[0].title, /«가림»/);
+    assert.match(r.json.items[0].title, /serve\.sh/);
+    assert.ok(!agentsResultText(r.json).includes(key));
   } finally {
     await a.close();
     h.cleanup();

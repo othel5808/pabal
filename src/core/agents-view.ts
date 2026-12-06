@@ -4,10 +4,10 @@
 //   사건 task.proposed_approved(task_id, data.session_id) · schedule.proposed_approved(data.schedule_id · data.session_id)를 남긴다.
 //   승인된 것은 그 사건으로 찾아 작업 · 예약 표의 지금 상태를, 승인 전 · 거절된 제안은 확인함 항목으로 보인다.
 //   본문 꼬리의 "(대화 …에서 제안됨)" 글은 보지 않는다.
-// - 도는 백그라운드 실행: procs 표의 status = 'running'.
+// - 도는 백그라운드 실행: procs 표의 status = 'running'. 명령 글의 비밀값은 가린다(redactSecrets).
 // 웹 입력칸과 iris chat이 같이 쓴다(줄 만들기는 sessionAgentLines).
 import type { Db } from './db.ts';
-import { fmtTime } from './util.ts';
+import { fmtTime, redactSecrets } from './util.ts';
 import { TASK_STATUS_KO } from './tasks.ts';
 
 export type SessionAgentKind = 'sub' | 'review' | 'task' | 'schedule' | 'task_proposal' | 'schedule_proposal' | 'proc';
@@ -111,9 +111,9 @@ export function listSessionAgents(db: Db, sessionId: string): SessionAgentItem[]
     items.push({ kind: p.kind, id: p.id, title, status: p.status === 'pending' ? 'pending' : 'rejected', startedAt: p.created_at, lastActivityAt: p.resolved_at ?? p.created_at, sessionId: p.session_id, depth: 0 });
   }
 
-  // 도는 백그라운드 실행
+  // 도는 백그라운드 실행. 명령 글에 든 비밀값(API_KEY=… · 접두어 붙은 키)은 가려서 싣는다 — 웹 API 응답 · iris chat 줄에 그대로 나가지 않게.
   for (const r of db.all(`SELECT id, session_id, command, status, started_at FROM procs WHERE status = 'running' AND session_id IN (${q}) ORDER BY started_at, rowid`, ...ids)) {
-    items.push({ kind: 'proc', id: r.id, title: String(r.command), status: r.status, startedAt: r.started_at, lastActivityAt: null, sessionId: r.session_id, depth: 0 });
+    items.push({ kind: 'proc', id: r.id, title: redactSecrets(String(r.command)).text, status: r.status, startedAt: r.started_at, lastActivityAt: null, sessionId: r.session_id, depth: 0 });
   }
   return items;
 }

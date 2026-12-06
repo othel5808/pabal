@@ -5961,7 +5961,7 @@
                     "window": 200000,
                     "source": "native"
                   },
-                  "context_warn": null
+                  "context_warns": []
                 }
               }
             }
@@ -22667,7 +22667,7 @@
           "account",
           "goal",
           "context",
-          "context_warn"
+          "context_warns"
         ],
         "properties": {
           "id": {
@@ -22907,39 +22907,40 @@
               }
             }
           },
-          "context_warn": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "type": "object",
-                "required": [
-                  "stage",
-                  "message",
-                  "at"
-                ],
-                "properties": {
-                  "stage": {
-                    "type": "integer",
-                    "enum": [
-                      60,
-                      85
-                    ],
-                    "description": "자동 요약 문턱의 몇 %"
-                  },
-                  "message": {
-                    "type": "string",
-                    "description": "경고 한 줄(화면용 — 모델에게 가는 글에는 넣지 않는다)"
-                  },
-                  "at": {
-                    "type": "integer",
-                    "description": "사건 시각"
-                  }
+          "context_warns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "stage",
+                "message",
+                "at"
+              ],
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "description": "사건 번호(events.id)"
+                },
+                "stage": {
+                  "type": "integer",
+                  "enum": [
+                    60,
+                    85
+                  ],
+                  "description": "자동 요약 문턱의 몇 %"
+                },
+                "message": {
+                  "type": "string",
+                  "description": "경고 한 줄(화면용 — 모델에게 가는 글에는 넣지 않는다)"
+                },
+                "at": {
+                  "type": "integer",
+                  "description": "사건 시각"
                 }
               }
-            ],
-            "description": "한도 근처 경고: 지금 단계(`state.context_warn`)의 사건 `session.context_warn`. 단계에 닿지 않았거나 요약 뒤면 null"
+            },
+            "description": "한도 근처 경고: 이 대화에서 난 사건 `session.context_warn` 전부(난 차례로). 코어가 단계마다 한 번씩 내며 한 응답에서 두 단계를 함께 넘으면 둘 다 있다. 요약 뒤에도 남는다 — 웹은 난 시각에 대화 기록 사이에 한 줄씩 끼운다. 없으면 빈 목록"
           }
         }
       },

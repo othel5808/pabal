@@ -1,6 +1,7 @@
 // 대화의 상태 보기 4/4 웹: 입력칸 /context · /agents의 요청과 결과 글, 설정 줄의 창 사용률, 한도 근처 경고 한 줄. 화면 없이 시험한다(test/context-web.test.ts).
 // 계산 · 줄 만들기의 정본은 코어(src/core/context-usage.ts · src/core/agents-view.ts)이고, 글은 iris chat과 같다. 읽기만 한다 — 바꾸는 길은 없다.
 import {contextLines, type ContextUsage} from '../../src/core/context-usage.ts';
+import type {TranscriptNote} from './chatRollback.ts';
 
 export type StatusCommand = {type: 'context'} | {type: 'agents'};
 
@@ -34,12 +35,17 @@ export function contextSettingText(c: ContextBrief | null | undefined): string |
   return `창 ${Math.round(c.percent)}%`;
 }
 
-/** 대화 상세의 context_warn: 지금 단계의 경고(코어가 단계마다 한 번 남긴 사건 session.context_warn). 요약 뒤에는 null. */
+/** 대화 상세의 context_warns: 이 대화에서 난 한도 근처 경고 사건(session.context_warn) — 코어가 단계마다 한 번씩 낸다. */
 export interface ContextWarn {
+  id: number;
   stage: number;
   message: string;
   at: number;
 }
 
-/** 경고 한 줄(화면용 — 모델에게 가는 글에는 넣지 않는다). */
-export const contextWarnText = (w: ContextWarn | null | undefined): string | null => (w ? `⚠ ${w.message}` : null);
+/**
+ * 경고를 대화 기록 사이에 끼울 줄로(난 시각에 한 줄씩). 화면용 — 모델에게 가는 글에는 넣지 않는다.
+ * 한 응답에서 60% · 85%를 함께 넘으면 두 줄, 화면이 다시 읽기 전에 요약돼도 기록에 남는다.
+ */
+export const contextWarnNotes = (ws: ContextWarn[] | null | undefined): TranscriptNote[] =>
+  (ws ?? []).map(w => ({key: `warn:${w.id}`, at: w.at, text: `⚠ ${w.message}`, turn_id: null}));
