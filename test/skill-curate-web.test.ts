@@ -238,7 +238,10 @@ test('명세(docs/spec/openapi.json)의 Skill · SkillCuratorStatus · ArchivedS
 test('화면 글(web/src/skillCurate.ts): 출처 · 마지막으로 쓰인 때 · 설정 한 줄 · 마지막 실행 · 결과 머리', () => {
   const trust = { builtin: '공식' };
   assert.equal(skillSourceText({ scope: 'global', origin: 'agent', stage: 'stale', market: null }, trust), '에이전트가 만듦');
-  assert.equal(skillSourceText({ scope: 'global', origin: 'unknown', stage: null, market: null }, trust), '직접 만듦');
+  // unknown은 손으로 넣은 것과 이 기능 전에 에이전트가 만든 것을 가릴 수 없다 — "직접 만듦"이라 단정하지 않는다.
+  assert.equal(skillSourceText({ scope: 'global', origin: 'unknown', stage: null, market: null }, trust), '출처 확인 못 함 · 정리 대상 아님');
+  assert.equal(skillSourceText({ scope: 'global', origin: null, stage: null, market: null }, trust), '출처 확인 못 함 · 정리 대상 아님');
+  assert.equal(skillSourceText({ scope: 'global', origin: 'market', stage: null, market: null }, trust), '마켓 · 정리 대상 아님');
   assert.equal(skillSourceText({ scope: 'project', origin: null, stage: null, market: null }, trust), '프로젝트');
   assert.equal(skillSourceText({ scope: 'global', origin: 'market', stage: null, market: { source: 'official', trust_level: 'builtin' } }, trust), 'official · 공식');
   assert.equal(isCurated({ scope: 'global', origin: 'unknown', stage: null }), false);

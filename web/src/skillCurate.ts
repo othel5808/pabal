@@ -8,11 +8,15 @@ export const STAGE_LABEL: Record<string, string> = {active: '쓰는 중', stale:
 /** 정리 대상(에이전트가 만든 전역 스킬)인가. 서버가 stage를 붙인 것만 대상이다. */
 export const isCurated = (s: Row): boolean => s.scope === 'global' && s.origin === 'agent' && typeof s.stage === 'string';
 
-/** 출처 칸의 글. 마켓 → "출처 · 신뢰", 프로젝트 → "프로젝트", 에이전트가 만든 것 → "에이전트가 만듦", 그 밖 → "직접 만듦". */
+/** 출처 칸의 글. 마켓 → "출처 · 신뢰", 프로젝트 → "프로젝트", 에이전트가 만든 것 → "에이전트가 만듦",
+ *  그 밖(origin unknown) → "출처 확인 못 함" — 손으로 넣은 스킬과 이 기능 전에 에이전트가 만든 스킬(예전 기록에 지문이 없다)을
+ *  가릴 수 없으므로 "직접 만듦"이라 단정하지 않는다. 둘 다 정리 대상이 아니다. */
 export function skillSourceText(s: Row, trust: Record<string, string>): string {
   if (s.market) return `${s.market.source} · ${trust[s.market.trust_level] ?? s.market.trust_level}`;
   if (s.scope === 'project') return '프로젝트';
-  return isCurated(s) ? '에이전트가 만듦' : '직접 만듦';
+  if (isCurated(s)) return '에이전트가 만듦';
+  if (s.origin === 'market') return '마켓 · 정리 대상 아님';
+  return '출처 확인 못 함 · 정리 대상 아님';
 }
 
 /** 마지막으로 쓰인 때: load_skill 기록(last_used)과 정리 기록(last_used_at — CLI 실행기 · 큐 작업자의 SKILL.md 읽기 포함) 가운데 늦은 것. */
