@@ -43,6 +43,8 @@ function typing(db: Db, o: Omit<ChatOptions, 'io'> = {}) {
   const done = chatCmd(db, { ...o, io: { input, output } });
   return {
     out: () => out,
+    /** 프롬프트를 기다리지 않고 그대로 친다. */
+    raw: (text: string) => { input.write(text); },
     /** 화면에 re가 나올 때까지(from 뒤에서) 기다린다. */
     see: (re: RegExp, from = 0) => until(() => re.test(out.slice(from))),
     line: async (text: string) => {
@@ -235,6 +237,59 @@ test('뒤에서 도는 자동 요청이 승인을 물으면 입력 물음을 거
     const s = lastChat(h.db);
     assert.equal(goalTurns(h.db, s.id).length, 2);
     assert.equal(goalState(h.db, s.id)!.stop_code, 'done');
+    await t.exit();
+  } finally { h.cleanup(); }
+});
+
+test('자동 요청의 판정 중 사용자가 메시지를 보내 실행기가 그 메시지를 먼저 돌려도, 그 뒤 생긴 자동 요청은 입력을 더 치지 않아도 돈다', async () => {
+  const h = setup();
+  try {
+    let reached!: () => void;
+    const judging = new Promise<void>((res) => (reached = res));
+    let open!: () => void;
+    const gate = new Promise<void>((res) => (open = res));
+    setFakeScript(h.acc.id, [
+      { text: '시작함' }, { ...verdict('안 끝남', '남음', '일 1'), wait: () => (reached(), gate) },
+      { text: '사용자 답' }, verdict('안 끝남', '또 남음', '일 2'),
+      { text: '자동 답' }, verdict('끝남', '다 됨'),
+    ]);
+    const t = typing(h.db);
+    await t.line('/goal 일');
+    await judging;
+    // 판정이 붙잡힌 동안 사용자가 메시지를 보낸다 — 실행기(tick)가 그 메시지를 먼저 돌린다.
+    const from = t.out().length;
+    await t.raw('먼저 이것\n');
+    await t.see(/사용자 답/, from);
+    open();
+    // 더 치지 않아도: 사용자 메시지의 답으로 다시 판정 → 자동 요청이 돌고 → 끝남으로 멈춤.
+    await t.see(/지속 목표 멈춤 — 목표를 이룸: 다 됨/, from);
+    const s = lastChat(h.db);
+    assert.match(t.out().slice(from), /자동 답/);
+    assert.equal(goalTurns(h.db, s.id).filter((x) => x.status === 'done').length, 2, '시작 요청 + 사용자 메시지 뒤의 자동 요청');
+    assert.equal(goalState(h.db, s.id)!.stop_code, 'done');
+    await t.exit();
+  } finally { h.cleanup(); }
+});
+
+test('자동 요청이 승인을 묻는 중 멈추면(Ctrl+C와 같은 cancelTurns) 승인 물음을 거두고, 답을 치지 않아도 요청이 끝나 목표가 멈춘다', async () => {
+  const h = setup();
+  try {
+    h.db.run("UPDATE profiles SET permission_mode = 'ask' WHERE id = ?", h.agent.id);
+    setFakeScript(h.acc.id, [
+      { text: '시작함' }, verdict('안 끝남', '파일이 없음', '파일 만들기'),
+      { text: '파일을 만들겠습니다.', tools: [{ name: 'write_file', input: { path: 'goal-note.txt', content: 'hi' } }] }, { text: '쓰이면 안 됨' }, verdict('끝남', '쓰이면 안 됨'),
+    ]);
+    const t = typing(h.db);
+    await t.line('/goal 파일 만들기');
+    await t.see(/승인 필요/);
+    const from = t.out().length;
+    cancelTurns(h.db, lastChat(h.db).id, 'user:cli');
+    await t.see(/지속 목표 멈춤 — 사용자가 멈춤/, from);
+    await t.see(/› /, from);
+    const s = lastChat(h.db);
+    assert.equal(goalState(h.db, s.id)!.stop_code, 'cancelled');
+    assert.ok(goalTurns(h.db, s.id).every((x) => x.status !== 'running' && x.status !== 'queued'));
+    assert.doesNotMatch(t.out(), /쓰이면 안 됨/);
     await t.exit();
   } finally { h.cleanup(); }
 });

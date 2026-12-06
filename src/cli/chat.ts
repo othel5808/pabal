@@ -124,19 +124,38 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   // 입력 물음은 승인 답이 끝난 뒤(asking) 다시 띄운다.
   let promptAc: AbortController | null = null;
   let asking: Promise<void> | null = null;
+  // 승인 물음을 거두는 손잡이: 멈춤(Ctrl+C · 다른 곳의 iris session stop)으로 그 대화에 도는 요청이 없어지면 답을 기다리지 않고 거부로 끝낸다.
+  let approveAc: AbortController | null = null;
   const approve = rl
-    ? async (_sid: string, req: { tool: string; summary: string; reason: string; detail?: string }): Promise<ApprovalChoice> => {
+    ? async (sid: string, req: { tool: string; summary: string; reason: string; detail?: string }): Promise<ApprovalChoice> => {
         promptAc?.abort();
         let answered!: () => void;
         asking = new Promise<void>((res) => (answered = res));
+        const ac = new AbortController();
+        approveAc = ac;
+        // DB가 정본이다: 요청이 멈췄으면(도는 요청이 없음) 물음을 거둔다.
+        const watch = setInterval(() => {
+          if (!db.get("SELECT 1 FROM turns WHERE session_id = ? AND status = 'running'", sid)) ac.abort();
+        }, 200);
         try {
           endLine();
           say(c('33', `\n승인 필요 — ${req.reason}`));
           say(`  ${req.summary}`);
           // 일정 쓰기처럼 무엇이 어떻게 바뀌고 누구에게 알림이 가는지 자세한 내용이 있으면 함께 보인다.
           if (req.detail) say(req.detail.split('\n').map((l) => `  ${l}`).join('\n'));
-          return approvalAnswer(req.tool, await rl.question(dim(approvalPrompt(req.tool))));
+          try {
+            return approvalAnswer(req.tool, await rl.question(dim(approvalPrompt(req.tool)), { signal: ac.signal }));
+          } catch (e) {
+            if (!ac.signal.aborted) throw e;
+            // 멈춘 요청의 루프를 지금 끊는다(다음 모델 호출로 넘어가지 않게) — tick이 DB에서 멈춘 턴을 보고 끊는다.
+            runner.tick();
+            out.write('\n');
+            say(dim('  (멈춤 — 승인 물음을 거두고 거부로 처리했습니다)'));
+            return 'deny';
+          }
         } finally {
+          clearInterval(watch);
+          if (approveAc === ac) approveAc = null;
           asking = null;
           answered();
         }
@@ -168,7 +187,13 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
 
   // Ctrl+C: 요청이 돌고 있으면 그 요청만 멈추고, 입력 대기 중이면 대화를 닫는다.
   let stopCurrent: (() => void) | null = null;
-  rl?.on('SIGINT', () => (stopCurrent ? stopCurrent() : rl.close()));
+  rl?.on('SIGINT', () => {
+    // 승인 물음 중이면 그 물음도 거둔다(답을 치지 않아도 멈춘 요청이 끝난다).
+    if (stopCurrent) {
+      stopCurrent();
+      approveAc?.abort();
+    } else rl.close();
+  });
   rl?.on('close', () => {
     stopAuto();
     say(dim(session ? `\n세션 ${session.id} — 이어 가려면: iris chat --resume ${session.id}` : '\n메시지를 보내지 않아 대화를 만들지 않았습니다.'));
@@ -219,8 +244,10 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   // ── 지속 목표(/goal): 목표가 넣은 요청은 이 프로세스가 살아 있는 동안 입력 대기와 따로(뒤에서) 돌린다. ──
   /** 화면에 이미 보인 목표 기록(대화 기록의 kind 'goal')의 마지막 id. 이 창에서 친 /goal의 기록은 명령 결과로 보였으니 건너뛴다. */
   let goalSeen = 0;
+  let waitShown: string | null = null;
   const goalMark = (sid: string) => {
     goalSeen = db.get<{ n: number }>("SELECT coalesce(max(id), 0) AS n FROM messages WHERE session_id = ? AND kind = 'goal'", sid)!.n;
+    waitShown = null;
   };
   /** 새 목표 기록(판정 · 멈춤 · 자동 요청 뺌 · 다른 곳에서 바꿈)을 한 줄씩 보인다. 판정이 계정을 기다리면 그것도. */
   const goalNews = (sid: string) => {
@@ -238,6 +265,10 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
       else say(dim(`  ◎ ${text}`));
     }
     const g = goalState(db, sid);
+    // 계정 대기 알림은 바뀔 때 한 번만(뒤에서 자주 들여다봐도 같은 줄을 되풀이하지 않는다).
+    const waiting = g?.status === 'on' ? g.waiting : null;
+    if (waiting === waitShown) return;
+    waitShown = waiting;
     if (g?.status === 'on' && g.waiting) say(c('33', `  ◎ 목표 판정이 계정을 기다립니다 — ${g.waiting}\n  계정이 풀리면 \`iris serve\`가 이어서 판정합니다(이 창은 입력을 받습니다).`));
   };
   let auto: Promise<void> | null = null;
@@ -307,7 +338,19 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
       showCheckpoint();
     }, 400);
     try {
-      const r = await runner.run(turn);
+      let r = await runner.run(turn);
+      // 이 창의 실행기가 이미 집어 돌리고 있으면(자동 요청이 도는 사이 tick이 이 메시지를 먼저 집었다) 끝날 때까지 기다리고 결과를 DB에서 읽는다.
+      if (!r && db.get("SELECT 1 FROM turns WHERE id = ? AND status = 'running' AND owner = ?", turn.id, runner.opts.owner)) {
+        await new Promise<void>((res) => {
+          const w = setInterval(() => {
+            if (db.get("SELECT 1 FROM turns WHERE id = ? AND status = 'running'", turn.id)) return;
+            clearInterval(w);
+            res();
+          }, 100);
+        });
+        const t = db.get('SELECT status, stop_reason FROM turns WHERE id = ?', turn.id)!;
+        if (t.status === 'done' || t.status === 'cancelled') r = { stop: (t.status === 'cancelled' ? 'cancelled' : t.stop_reason ?? 'end_turn') } as NonNullable<typeof r>;
+      }
       showCheckpoint();
       endLine();
       if (!r) {
@@ -360,6 +403,14 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
     const g = goalState(db, session.id);
     if (g && g.status !== 'off' && (() => { try { assertChat(session!); return true; } catch { return false; } })()) say(dim(`지속 목표 ${g.status === 'on' ? '켜짐' : `멈춤(${g.stop_reason ?? ''})`}: ${clipLine(g.text, 80)} — 자동 이어 가기 ${g.used}/${g.max} · 보기: /goal`));
   }
+  // 입력을 기다리는 동안에도 목표를 지켜본다: 이 창의 실행기가 뒤에서 돌린 요청(자동 요청이 도는 사이 먼저 집힌 사용자 메시지 등)의
+  // 판정 뒤에 넣어진 자동 요청을 입력을 더 치지 않아도 돌리고, 그 사이 생긴 판정 · 멈춤 기록을 보인다. 앞에서 요청을 돌리는 중이면 그쪽이 맡는다.
+  const goalWatch = setInterval(() => {
+    if (!session || auto || stopCurrent || asking) return;
+    goalNews(String(session.id));
+    pumpGoal();
+  }, 300);
+  rl.once('close', () => clearInterval(goalWatch));
   // 입력이 닫히면(Ctrl+D) 기다리던 물음이 끝나지 않으므로 닫힘과 겨룬다.
   const closed = new Promise<null>((res) => rl.once('close', () => res(null)));
   /** 되돌리기 확인(y/N). 빈 답 · 그 밖의 답 · 입력이 닫힘은 아니오. */
@@ -533,6 +584,7 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
       say(c('31', (e as Error).message));
     }
   }
+  clearInterval(goalWatch);
   if (auto) {
     say(dim('목표의 자동 요청을 멈추고 끝냅니다(목표는 멈춤으로 남습니다).'));
     stopAuto();
