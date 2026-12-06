@@ -51,7 +51,7 @@ function fakeProvider(account: Row): Provider {
         content,
         stopReason: step.stop ?? (step.tools?.length ? 'tool_use' : 'end_turn'),
         model: req.model,
-        usage: { input: inputTokens, output: 10, cacheRead: 0, cacheWrite: 0 },
+        usage: { input: inputTokens, output: step.output_tokens ?? 10, cacheRead: step.cache_read ?? 0, cacheWrite: step.cache_write ?? 0 },
       };
     },
   };

@@ -296,6 +296,10 @@ export function inputAction(text: string, ctx: InputContext): InputAction {
       if (refused) return {kind: 'error', message: refused};
       return {kind: 'history', command: cmd};
     }
+    case 'context':
+    case 'agents':
+      // 화면 표시는 뒤 단계(상태 보기 4/4)에서 붙인다. 그때까지 메시지로 보내지 않고 알린다.
+      return {kind: 'info', message: `/${cmd.type}는 아직 이 화면에서 보이지 않습니다.`};
     case 'unknown':
     case 'error':
       return {kind: 'error', message: cmd.message};

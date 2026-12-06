@@ -309,6 +309,8 @@ export function draftInput(text: string, d: Draft, ctx: DraftContext, hasFiles =
     case 'rollback':
     case 'undo':
     case 'retry':
+    case 'context':
+    case 'agents':
       return {kind: 'error', message: `아직 대화가 없습니다 — /${cmd.type}는 첫 메시지를 보낸 뒤에 씁니다.`};
     case 'unknown':
     case 'error':

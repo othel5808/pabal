@@ -27,6 +27,10 @@ export type ChatCommand =
    * max: 상한만 바꾸기. 상한은 GOAL_MAX_MIN ~ GOAL_MAX_LIMIT, 기본 GOAL_DEFAULT_MAX.
    */
   | { type: 'goal'; action: 'show' | 'off' | 'set' | 'max'; text: string | null; max: number | null }
+  /** 이 대화의 창 사용 내역(src/core/context-usage.ts): 창 크기, 쓴 양과 퍼센트, 자동 요약 문턱, 범주별 어림(늘 다 보인다). */
+  | { type: 'context' }
+  /** 이 대화가 만든 하위 대화 · 위임, 올린 큐 작업 · 예약, 도는 중인 백그라운드 실행. */
+  | { type: 'agents' }
   /** 부르는 쪽이 따로 다루는 낱말(CLI의 /file · /image · /compact · /exit). */
   | { type: 'local'; name: string; arg: string }
   | { type: 'unknown'; name: string; message: string }
@@ -49,12 +53,14 @@ export const COMMAND_HELP: [string, string][] = [
   ['/goal <글>', '지속 목표 세우기(있으면 바꾸기). 답이 끝날 때마다 끝났는지 판정하고, 안 끝났으면 남은 일을 붙여 스스로 이어 보낸다'],
   ['/goal --max <N> [글]', '자동으로 이어 갈 상한 바꾸기(1 ~ 100, 기본 20). 글을 주면 목표도 함께 세운다'],
   ['/goal off', '지속 목표 끄기(자동 이어 가기를 하지 않는다)'],
+  ['/context', '이 대화의 창 사용 내역(창 크기 · 쓴 양과 퍼센트 · 자동 요약 문턱 · 범주별 어림). CLI 실행기가 알려 주지 않으면 "알 수 없음"'],
+  ['/agents', '이 대화에서 도는 것(하위 대화 · 위임, 올린 큐 작업 · 예약, 백그라운드 실행)과 상태 · 시작 · 마지막 활동'],
   ['/continue project <번호 · 이름 | ->', '다른 프로젝트의 새 대화로 이어 가기(발췌를 들고 감)'],
   ['/continue profile <번호 · 이름>', '다른 프로필의 새 대화로 이어 가기'],
   ['/help', '명령 목록'],
 ];
 
-const KNOWN = new Set(['project', 'profile', 'mode', 'continue', 'help', 'model', 'yolo', 'rollback', 'undo', 'retry', 'goal']);
+const KNOWN = new Set(['project', 'profile', 'mode', 'continue', 'help', 'model', 'yolo', 'rollback', 'undo', 'retry', 'goal', 'context', 'agents']);
 
 /** 지속 목표의 자동 이어 가기 상한: 기본과 고를 수 있는 범위(정수). */
 export const GOAL_DEFAULT_MAX = 20;
@@ -101,6 +107,8 @@ export function parseCommand(line: string, local: readonly string[] = []): ChatC
     }
     case 'undo':
     case 'retry':
+    case 'context':
+    case 'agents':
       if (rest) return { type: 'error', message: `쓰는 법: /${name} (뒤에 아무것도 붙이지 않습니다)` };
       return { type: name };
     case 'goal': {

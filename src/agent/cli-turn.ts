@@ -201,6 +201,12 @@ interface CliRun {
   text: string;
   cliSession: string | null;
   usage: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  /**
+   * 마지막 모델 요청 하나의 입력(input + cacheRead + cacheWrite)과 그 답(창 사용 내역 — src/core/context-usage.ts).
+   * 알 수 있는 실행기만 채운다: claude는 이 대화의 assistant 줄마다 실린 요청별 사용량(하위 에이전트 줄은 뺀다).
+   * codex(turn.completed)와 agy(session/prompt 응답)는 차례 전체의 합계만 알려 줘 채우지 않는다.
+   */
+  last: { prompt: number; output: number } | null;
   model: string | null;
   costUsd: number | null;
   cancelled: boolean;
@@ -220,7 +226,7 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
   if (account?.config_dir && runner !== 'agy') env[runner === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME'] = account.config_dir;
   const logPath = join(db.home, 'logs', `session-${session.id}.log`);
   const lastMsg = join(db.home, 'logs', `session-${session.id}.last.txt`);
-  const out: CliRun = { ok: false, text: '', cliSession: resume, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, model: session.model ?? null, costUsd: null, cancelled: false, failure: null };
+  const out: CliRun = { ok: false, text: '', cliSession: resume, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, model: session.model ?? null, costUsd: null, cancelled: false, failure: null, last: null };
   const errors: string[] = [];
   const rateLimits = runner === 'codex' ? rateLimitCollector(codexRateLimits) : rateLimitCollector();
   const startedAt = Date.now();
@@ -279,6 +285,11 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
         else if (b.type === 'tool_use') onEvent?.({ type: 'tool_start', id: b.id, name: b.name, summary: `${b.name} ${JSON.stringify(b.input ?? {}).slice(0, 160)}` });
       }
       save('assistant', blocks as Block[]);
+      // 창 사용 내역: 이 대화(하위 에이전트가 아닌) 요청의 사용량. 한 요청의 블록이 여러 줄로 오면 뒤 줄이 앞 줄을 덮는다.
+      const mu = ev.message?.usage;
+      if (mu && ev.message?.model !== '<synthetic>' && !ev.parent_tool_use_id) {
+        out.last = { prompt: Number(mu.input_tokens ?? 0) + Number(mu.cache_read_input_tokens ?? 0) + Number(mu.cache_creation_input_tokens ?? 0), output: Number(mu.output_tokens ?? 0) };
+      }
       if (ev.message?.model !== '<synthetic>') splitNudge(blocks.filter((b) => b.type === 'tool_use').length);
       if (ev.message?.model) out.model = ev.message.model;
     } else if (ev.type === 'user') {
@@ -570,6 +581,11 @@ export async function runCliTurn(db: Db, sessionId: string, input: string | null
     if (r.cliSession) {
       const st = getSession(db, sessionId);
       patchSession(db, sessionId, { state: { ...st.state, cli_session: { runner, id: r.cliSession } }, input_tokens: st.input_tokens + r.usage.input + r.usage.cacheRead + r.usage.cacheWrite, output_tokens: st.output_tokens + r.usage.output });
+    }
+    // 창 사용 내역: 마지막 요청 하나의 값을 알면 남기고, 모르는 채로 답을 받았으면 지운다(옛 값을 지금 값처럼 보이지 않게).
+    if (r.last || r.ok) {
+      const st = getSession(db, sessionId);
+      patchSession(db, sessionId, { state: { ...st.state, context_source: r.last ? runner : null, last_prompt_tokens: r.last?.prompt ?? null, last_output_tokens: r.last?.output ?? null } });
     }
     // CLI가 알려 준 한도 사용률: 계정이 있을 때만 남긴다(계정 없이 돈 대화는 어느 계정인지 모른다). 보여 주기용 — 한도 판단에는 쓰지 않는다.
     recordRateLimits(db, account?.id, r.rateLimits);

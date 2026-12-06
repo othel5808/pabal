@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import type { Db, Row } from '../core/db.ts';
 import { now, sha256, tail } from '../core/util.ts';
 import { emit } from '../core/events.ts';
+import { COMPACT_RATIO, DEFAULT_CONTEXT_WINDOW, compactThreshold, contextUsage, estimateParts, warnLine, warnStage, type ContextUsage } from '../core/context-usage.ts';
 import { takeCarry } from '../core/session-settings.ts';
 import { activeMessages, addMessage, getSession, patchSession, setSessionStatus, createSession, takeSteer } from '../core/sessions.ts';
 import { addEvidence, addInbox } from '../core/tasks.ts';
@@ -190,7 +191,7 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
     if (MAIL_WRITE_TOOLS.has(n) && sessionReadMail(db, sessionId)) return false;
     return true;
   });
-  const window = profile.context_window ?? 200_000;
+  const window = profile.context_window ?? DEFAULT_CONTEXT_WINDOW;
   const model = session.model ?? profile.model;
   const specs = tools.map((t) => t.spec);
   // 모델에 내줄 도구 목록은 호출마다 다시 본다: 턴 도중에 메일을 읽었으면 그다음 호출부터 보내기 · 지우기 도구를 빼야 한다.
@@ -451,7 +452,7 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
   const callModel = async (withTools: boolean): Promise<ModelResponse> => {
     for (let attempt = 0; ; attempt++) {
       const s = getSession(db, sessionId);
-      if ((s.state.last_input_tokens ?? 0) > window * 0.75 && attempt === 0) await compact(deps, sessionId, model, `컨텍스트 ${s.state.last_input_tokens}토큰 (창 ${window}의 75% 초과)`);
+      if ((s.state.last_input_tokens ?? 0) > compactThreshold(window) && attempt === 0) await compact(deps, sessionId, model, `컨텍스트 ${s.state.last_input_tokens}토큰 (창 ${window}의 ${COMPACT_RATIO * 100}% 초과)`);
       const req: ModelRequest = {
         model, system: getSession(db, sessionId).system, messages: toMsgs(activeMessages(db, sessionId)), tools: withTools ? specsNow() : [], maxTokens: MAX_TOKENS,
         effort: profile.effort ?? null, signal: deps.signal, onText: (delta) => deps.onEvent?.({ type: 'text', delta }),
@@ -464,12 +465,23 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
         // 잘리거나 거절된 응답의 호출은 실행하지 않으니 세지 않는다.
         const counted = withTools && res.stopReason !== 'max_tokens' && res.stopReason !== 'refusal' ? res.content.filter(isToolUse).length : 0;
         const turn = counted ? { ...turnState(st), steps: (turnState(st).steps ?? 0) + counted } : st.state.turn;
+        // 창 사용량(src/core/context-usage.ts): 마지막 요청의 입력과 그 답. last_input_tokens는 옛 이름 그대로 둘의 합계다(자동 요약이 견주는 값).
+        const prompt = res.usage.input + res.usage.cacheRead + res.usage.cacheWrite;
+        const used = prompt + res.usage.output;
+        // 한도 근처 경고: 자동 요약 문턱의 60% · 85%를 처음 넘으면 한 번씩. 화면용 사건이다 — 모델에게 가는 글에는 넣지 않는다.
+        const prevWarn = Number(st.state.context_warn ?? 0);
+        const stage = session.kind === 'chat' ? warnStage(used, compactThreshold(window)) : 0;
+        const warn = stage > prevWarn ? stage : 0;
         db.tx(() => {
           addMessage(db, sessionId, 'assistant', res.content, { meta: { model: res.model, usage: res.usage, account_requested: requested?.id ?? null, account_used: account?.id ?? null, stop: res.stopReason } });
           patchSession(db, sessionId, {
             input_tokens: st.input_tokens + res.usage.input + res.usage.cacheRead + res.usage.cacheWrite, output_tokens: st.output_tokens + res.usage.output,
-            state: { ...st.state, ...(turn ? { turn } : {}), last_input_tokens: res.usage.input + res.usage.cacheRead + res.usage.cacheWrite + res.usage.output },
+            state: { ...st.state, ...(turn ? { turn } : {}), last_input_tokens: used, last_prompt_tokens: prompt, last_output_tokens: res.usage.output, ...(warn ? { context_warn: warn } : {}) },
           });
+          if (warn) {
+            const percent = Math.round((used / window) * 1000) / 10;
+            emit(db, { type: 'session.context_warn', actor: 'engine', project_id: st.project_id, task_id: st.task_id, message: warnLine(warn, percent), data: { session_id: sessionId, stage: warn, percent, used, window } });
+          }
         });
         for (const n of res.notes ?? []) emit(db, { type: 'model.note', actor: 'engine', project_id: st.project_id, task_id: st.task_id, message: n, data: { session_id: sessionId } });
         deps.onEvent?.({ type: 'assistant', content: res.content });
@@ -881,7 +893,7 @@ export async function compact(deps: LoopDeps, sessionId: string, model: string, 
   if (rows.length < 2) return;
   const s = getSession(db, sessionId);
   const profile = db.get('SELECT * FROM profiles WHERE id = ?', s.profile_id)!;
-  const window = profile.context_window ?? 200_000;
+  const window = profile.context_window ?? DEFAULT_CONTEXT_WINDOW;
   deps.onEvent?.({ type: 'status', text: '대화가 길어져 요약하는 중…' });
   const prompt = `아래는 지금까지의 작업 기록이다. 다음 항목으로 요약하라.\n\n1. 사용자의 요청과 그동안 받은 지시·교정(원문에 가깝게)\n2. 끝낸 일(바꾼 파일과 무엇을 바꿨는지)\n3. 검증 결과(실행한 명령과 실제 결과 — 통과/실패, 중요한 출력)\n4. 알아낸 사실(파일 위치, 구조, 제약)\n5. 지금 하던 일과 다음에 할 일(바로 실행할 수 있게 구체적으로)\n6. 결과가 확실하지 않은 동작\n\n<기록>\n${render(rows, Math.floor(window * 1.5))}\n</기록>`;
   const { res } = await deps.call({ model, system: COMPACT_SYSTEM, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }], tools: [], maxTokens: 8000, effort: 'low', signal: deps.signal }, 'compact');
@@ -901,7 +913,19 @@ export async function compact(deps: LoopDeps, sessionId: string, model: string, 
     // 할 일 목록도 요약과 무관하게 그대로 다시 붙인다.
     const todo = ((s.state.todo ?? []) as TodoItem[]).map((i) => `- [${i.status}] ${i.text}`).join('\n');
     addMessage(db, sessionId, 'user', [{ type: 'text', text: `[하네스] 대화가 길어져 앞부분을 요약으로 바꿨다. 원문은 기록에 남아 있다(recall로 찾을 수 있다).\n\n${summary}${todo ? `\n\n할 일 목록:\n${todo}` : ''}${skills.length ? `\n\n불러 둔 스킬:\n${skills.join('\n')}` : ''}\n\n위 요약의 "다음에 할 일"부터 이어서 진행하라.` }], { kind: 'summary', meta: { replaced: rows.length, why } });
-    patchSession(db, sessionId, { state: { ...getSession(db, sessionId).state, last_input_tokens: 0, compactions: (s.state.compactions ?? 0) + 1 } });
+    patchSession(db, sessionId, { state: { ...getSession(db, sessionId).state, last_input_tokens: 0, last_prompt_tokens: null, last_output_tokens: null, context_warn: 0, compactions: (s.state.compactions ?? 0) + 1 } });
     emit(db, { type: 'session.compacted', actor: 'engine', project_id: s.project_id, task_id: s.task_id, message: `대화 요약: 메시지 ${rows.length}개 → 요약 1개 (${why})`, data: { session_id: sessionId } });
   });
+}
+
+/**
+ * 대화 하나의 창 사용 내역(/context). native는 범주별 어림까지 붙인다(도구 정의는 내장 도구 전체로 어림 — 대화마다 빠지는 도구가 있어 실제보다 클 수 있다).
+ * CLI 실행기(claude · codex · agy)는 그 실행기가 남긴 마지막 요청 값만 쓴다(src/agent/cli-turn.ts).
+ */
+export function sessionContextUsage(db: Db, sessionId: string): ContextUsage {
+  const s = getSession(db, sessionId);
+  const profile = db.get('SELECT runner, context_window FROM profiles WHERE id = ?', s.profile_id);
+  const runner = String(profile?.runner ?? 'native');
+  const parts = runner === 'native' ? estimateParts({ system: String(s.system ?? ''), toolSpecs: ALL_TOOLS.map((t) => t.spec), messages: activeMessages(db, sessionId) as { role: string; content: unknown }[] }) : [];
+  return contextUsage({ runner, contextWindow: profile?.context_window ?? null, state: s.state ?? {}, parts });
 }
