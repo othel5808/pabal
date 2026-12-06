@@ -4,10 +4,10 @@
 //   사건 task.proposed_approved(task_id, data.session_id) · schedule.proposed_approved(data.schedule_id · data.session_id)를 남긴다.
 //   승인된 것은 그 사건으로 찾아 작업 · 예약 표의 지금 상태를, 승인 전 · 거절된 제안은 확인함 항목으로 보인다.
 //   본문 꼬리의 "(대화 …에서 제안됨)" 글은 보지 않는다.
-// - 도는 백그라운드 실행: procs 표의 status = 'running'. 명령 글의 비밀값은 가린다(redactSecrets).
+// - 도는 백그라운드 실행: procs 표의 status = 'running'. 명령 글은 싣지 않고 프로그램 이름만 보인다(procTitle) — 인자에 든 비밀값을 무늬로 다 가릴 수 없다.
 // 웹 입력칸과 iris chat이 같이 쓴다(줄 만들기는 sessionAgentLines).
 import type { Db } from './db.ts';
-import { fmtTime, redactSecrets } from './util.ts';
+import { fmtTime, SECRET_RE } from './util.ts';
 import { TASK_STATUS_KO } from './tasks.ts';
 
 export type SessionAgentKind = 'sub' | 'review' | 'task' | 'schedule' | 'task_proposal' | 'schedule_proposal' | 'proc';
@@ -53,6 +53,22 @@ const latest = (...ts: (number | null | undefined)[]): number | null => {
 };
 
 const marks = (n: number) => Array(n).fill('?').join(',');
+
+/**
+ * 백그라운드 실행의 보이는 이름: 명령의 프로그램 이름(앞의 `이름=값` 환경 변수 · `env`는 건너뛰고, 경로는 뺀 끝 이름)만.
+ * 인자가 있으면 뒤에 " …"를 붙인다. 인자 · 환경 변수 값에는 비밀값이 무늬 없이 들 수 있어(`--password x`, 머리글, 주소 속 비밀번호) 싣지 않는다.
+ * 프로그램 이름 자체가 비밀값처럼 보이면 «가림».
+ */
+export function procTitle(command: string): string {
+  const tokens = command.trim().split(/\s+/).filter(Boolean);
+  let i = 0;
+  while (i < tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]!) || tokens[i] === 'env')) i++;
+  if (i >= tokens.length) return tokens.length ? '«가림»' : '';
+  const raw = tokens[i]!.replace(/^['"]+|['"]+$/g, '');
+  let name = raw.slice(raw.lastIndexOf('/') + 1) || raw;
+  if (name.length > 40 || SECRET_RE.test(name) || /[=:@]/.test(name)) name = '«가림»';
+  return i < tokens.length - 1 ? `${name} …` : name;
+}
 
 export function listSessionAgents(db: Db, sessionId: string): SessionAgentItem[] {
   const tree = sessionTree(db, sessionId);
@@ -111,9 +127,9 @@ export function listSessionAgents(db: Db, sessionId: string): SessionAgentItem[]
     items.push({ kind: p.kind, id: p.id, title, status: p.status === 'pending' ? 'pending' : 'rejected', startedAt: p.created_at, lastActivityAt: p.resolved_at ?? p.created_at, sessionId: p.session_id, depth: 0 });
   }
 
-  // 도는 백그라운드 실행. 명령 글에 든 비밀값(API_KEY=… · 접두어 붙은 키)은 가려서 싣는다 — 웹 API 응답 · iris chat 줄에 그대로 나가지 않게.
+  // 도는 백그라운드 실행. 웹 API 응답 · iris chat 줄에는 명령 글 대신 프로그램 이름만 싣는다(procTitle).
   for (const r of db.all(`SELECT id, session_id, command, status, started_at FROM procs WHERE status = 'running' AND session_id IN (${q}) ORDER BY started_at, rowid`, ...ids)) {
-    items.push({ kind: 'proc', id: r.id, title: redactSecrets(String(r.command)).text, status: r.status, startedAt: r.started_at, lastActivityAt: null, sessionId: r.session_id, depth: 0 });
+    items.push({ kind: 'proc', id: r.id, title: procTitle(String(r.command)), status: r.status, startedAt: r.started_at, lastActivityAt: null, sessionId: r.session_id, depth: 0 });
   }
   return items;
 }

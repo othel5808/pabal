@@ -210,15 +210,20 @@ test('API: /agents — 백그라운드 실행 명령의 비밀값은 목록 · �
   try {
     const s = h.session(h.agent.id);
     const key = 'sk-ant-' + 'a'.repeat(40);
-    h.db.run("INSERT INTO procs (id, session_id, command, cwd, status, log_path, started_at) VALUES ('pr_1', ?, ?, '/w', 'running', '/w/pr_1.log', ?)", s.id, `API_KEY=${key} TOKEN=hunter2secret ./serve.sh`, Date.now());
+    // 무늬로 가리기에 걸리지 않는 꼴(이름 없는 인자 · 머리글 · 주소 안의 비밀번호)도 넣는다 — 명령 글은 프로그램 이름만 나간다.
+    const secrets = [key, 'hunter2secret', 'plainpw77', 'bearerXYZ123', 'urlpass99'];
+    const cmd = `API_KEY=${key} TOKEN=hunter2secret ./bin/serve.sh --password plainpw77 -H "Authorization: Bearer bearerXYZ123" postgres://u:urlpass99@db`;
+    h.db.run("INSERT INTO procs (id, session_id, command, cwd, status, log_path, started_at) VALUES ('pr_1', ?, ?, '/w', 'running', '/w/pr_1.log', ?)", s.id, cmd, Date.now());
+    h.db.run("INSERT INTO procs (id, session_id, command, cwd, status, log_path, started_at) VALUES ('pr_2', ?, ?, '/w', 'running', '/w/pr_2.log', ?)", s.id, `${key} --serve`, Date.now() + 1);
     const r = await a.call('GET', `/api/sessions/${s.id}/agents`);
     assert.equal(r.status, 200);
     const body = JSON.stringify(r.json);
-    assert.ok(!body.includes(key) && !body.includes('hunter2secret'), body);
+    for (const v of secrets) assert.ok(!body.includes(v), `${v}: ${body}`);
     assert.equal(r.json.items[0].kind, 'proc');
-    assert.match(r.json.items[0].title, /«가림»/);
-    assert.match(r.json.items[0].title, /serve\.sh/);
-    assert.ok(!agentsResultText(r.json).includes(key));
+    assert.equal(r.json.items[0].title, 'serve.sh …');
+    assert.equal(r.json.items[1].title, '«가림» …');
+    const text = agentsResultText(r.json);
+    for (const v of secrets) assert.ok(!text.includes(v), text);
   } finally {
     await a.close();
     h.cleanup();

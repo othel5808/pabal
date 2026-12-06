@@ -192,7 +192,7 @@ test('도는 백그라운드 실행이 보이고, 멈추면 빠진다', () => {
     const id2 = /id: (\S+)/.exec(r2)![1]!;
     try {
       const items = listSessionAgents(h.db, s.id);
-      assert.deepEqual(items.map((i) => [i.kind, i.id, i.status, i.title]), [['proc', id, 'running', 'sleep 30']]);
+      assert.deepEqual(items.map((i) => [i.kind, i.id, i.status, i.title]), [['proc', id, 'running', 'sleep …']]);
       assert.match(sessionAgentLines(items)[0]!, /백그라운드 실행/);
     } finally {
       stopProc(h.db, id);
