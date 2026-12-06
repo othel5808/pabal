@@ -49,7 +49,7 @@ touches: src/cli/main.ts, src/cli/more.ts, src/cli/ops.ts, test/cli-ops*.test.ts
 1. `iris backup [--out <파일>] [--with-secrets]` — 만든 파일 경로 · 크기 · 비밀값 포함 여부를 보인다. `--with-secrets`면 "비밀값이 들어 있으니 옮길 때 조심" 한 줄.
 2. `iris backup list` — 목록(시각 · 크기 · 구조 버전 · 비밀값 · 까닭). `--json` 등 기존 출력 방식(`x.out`)을 따른다.
 3. `iris restore <파일> [--yes]` — 무엇이 덮어써지는지 보이고, 터미널이면 묻고 아니면 `--yes`가 없을 때 거절. 서버가 켜져 있으면 코어의 거절 메시지(끄는 법)를 그대로.
-4. `iris update --from <브랜치> --check | --apply [--yes]` — check는 코어 결과를 읽기 쉽게, apply는 확인을 받고 걸음마다 진행을 한 줄씩 찍고 실패하면 실패 걸음 · 되돌린 커밋 · 백업 경로 · 다음에 할 일.
+4. `iris update --from <브랜치> --check | --apply [--yes]` — check는 코어 결과를 읽기 쉽게, apply는 확인을 받고 걸음마다 진행을 한 줄씩 찍고 실패하면 실패 걸음 · 되돌린 커밋 · 백업 경로 · 다음에 할 일. 서비스가 설치되지 않아 재시작할 수 없으면(2단계 코어가 거절) check는 그 사실을, apply는 거절 까닭과 "`iris service install`로 설치하거나 손으로 반영"을 알리고 0이 아닌 종료 코드로 끝난다 — 재시작을 건너뛰는 옵션은 두지 않는다.
 5. 보관 한도 설정: 1단계가 만든 설정 키를 `iris settings`의 옵션(예 `--backup-keep N`)으로. 사용자 CLI에서만 — 에이전트 이름표(`--as agent` · 에이전트 CLI 안)로 부르면 update · restore · 한도 바꾸기는 기존 yolo처럼 거절할지 코드의 기존 방식을 보고 맞춘다(사람이 부르는 명령).
 6. `src/cli/main.ts`의 도움말 목록에 위 명령을 더한다. 명령 본체는 `main.ts`가 이미 크면 새 파일(예 `src/cli/ops.ts`)에 둔다.
 
@@ -60,7 +60,7 @@ touches: src/cli/main.ts, src/cli/more.ts, src/cli/ops.ts, test/cli-ops*.test.ts
 1 · 2단계의 코어 모듈, `src/cli/main.ts`(명령 나누기 · 도움말 · `x.out` · yolo 명령의 에이전트 거절 방식), `src/cli/more.ts`(`iris service`).
 
 ## 테스트 (`test/cli-ops.test.ts` 등, 기존 CLI 시험 방식을 따른다)
-임시 `IRIS_HOME`으로 CLI를 불러: backup이 파일을 만들고 list에 보임 / restore가 `--yes` 없이 비터미널이면 거절 / update --check가 임시 저장소에서 커밋 수를 보임 / --apply는 가짜 걸음으로(코어가 주입을 받는 방식이 CLI까지 이어지지 않으면 CLI 시험은 check · 거절 경로만 하고 보고에 적는다) / 에이전트 이름표 거절.
+임시 `IRIS_HOME`으로 CLI를 불러: backup이 파일을 만들고 list에 보임 / restore가 `--yes` 없이 비터미널이면 거절 / update --check가 임시 저장소에서 커밋 수를 보임 / 서비스가 설치되지 않은 임시 환경에서 update --apply가 성공으로 끝나지 않고 거절 까닭을 알리며 0이 아닌 종료 코드(HEAD 그대로) / --apply는 가짜 걸음으로(코어가 주입을 받는 방식이 CLI까지 이어지지 않으면 CLI 시험은 check · 거절 경로만 하고 보고에 적는다) / 에이전트 이름표 거절.
 
 ## 손으로 써 보기
 임시 `IRIS_HOME`, 4747이 아닌 포트로 `iris serve`를 띄운 채 `iris backup` · `iris restore`(거절 확인) → 서버 끄고 restore. 임시 저장소로 `iris update --check`. 실제 서비스 재시작은 하지 않는다. 써 본 범위와 못 써 본 범위를 보고에 적는다.
