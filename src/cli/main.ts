@@ -17,7 +17,9 @@ import { pauseQueue, queueHeadLine, queueState, resumeQueue } from '../core/queu
 import { needsEngine, parseWaitUntil, resolveWaitScope, waitReason, waitSnapshot, waitingEntered, WAIT_POLL_MS, WAIT_REASON_KO, WAIT_TIMEOUT_EXIT, type WaitSnapshot } from '../core/wait.ts';
 import { AGENT_NOTE_ACTOR, inAgentShell, checkRelayedWords, inboxResolver } from '../core/decisions.ts';
 import * as sch from '../core/schedules.ts';
-import { listEvents } from '../core/events.ts';
+import { emit, listEvents } from '../core/events.ts';
+import { checkpointUsage, deleteCheckpoints, listCheckpoints, pruneCheckpoints } from '../core/checkpoints.ts';
+import { fmtBytes } from '../core/attachments.ts';
 import { getSettings, updateSettings, engineStatus, appVersion } from '../core/settings.ts';
 import { OVERRIDABLE_KINDS, YOLO_EXEMPT_GROUPS } from '../core/inbox-owner.ts';
 import { Engine } from '../engine/engine.ts';
@@ -241,6 +243,9 @@ ${bold('대화')} (하네스 본체로 직접 일하기)
     iris yolo는 큐의 확인함, 대화의 yolo는 iris chat --yolo · /yolo — 따로 켠다
   iris chat --image <이미지 파일>... "이 화면에서 뭐가 잘못됐어?"     이미지를 붙여 보내기(대화 중에는 /image <파일>)
   iris chat --file <파일>... "이 녹음 내용 정리해 줘"               오디오 · 영상 · 문서 붙이기(대화 중에는 /file <파일>). 모델에는 파일 위치가 전달된다
+    대화 중 /rollback [<번호> [파일]] · /undo · /retry: 작업 폴더를 스냅숏 때로 되돌리기(바뀔 파일을 보이고 y/N) · 마지막 주고받기를 기록에서 빼기(파일은 그대로) · 마지막 메시지 다시 보내기
+  iris checkpoints [list] | show <세션 id>   되돌리기 스냅숏: 대화별 개수 · 크기 · 합계 / 한 대화의 목록
+  iris checkpoints prune [<세션 id> | --all] --yes   정리: 대화 하나 · 모두의 스냅숏을 지움. 대화 없이 주면 지워진 대화의 남은 폴더를 치우고 한도를 적용. 사용자만(--as agent는 거절)
   iris session list [--all] | show <id> | stop <id> | rm <id>
   iris session export <id> [--format md|html] [--from <메시지 번호>] [--to <메시지 번호>] [--out <파일>]   대화를 .md · .html로(번호는 show의 #)
 
@@ -285,6 +290,9 @@ ${bold('구성')}
                 [--calendar-conflicts on|off]   동기화 뒤 앞으로 7일의 새 일정 충돌 알림 · 일정 화면 표시(기본 켜짐)
                 [--mail-todo-suggest on|off] [--mail-todo-agent on|off]   새 메일에 "할 일로" 제안(규칙, 기본 켜짐) · 규칙 대신 도우미가 판단(기본 꺼짐)
                 [--assistant-profile <프로필>|none]   다듬기 · 판단을 돌릴 프로필(native 실행기). 없으면 에이전트 기능은 규칙으로 대신한다
+                [--checkpoints on|off]   대화의 되돌리기 스냅숏(기본 꺼짐 — yolo인 대화는 이 값과 상관없이 남김). 에이전트가 작업 폴더를 바꾸기 전에 요청마다 한 번
+                [--checkpoint-max-count N] [--checkpoint-max-mb N] [--checkpoint-file-mb N]   한도: 대화마다 개수(기본 50) · 모든 대화 합친 크기(기본 1000MB) · 이보다 큰 파일은 건너뜀(기본 20MB).
+                                        스냅숏 설정은 사용자만 바꾼다(에이전트 CLI 안에서는 --as user)
 
 ${bold('스킬')} (Hermes 스킬 마켓과 같은 형식)
   iris skill list | show <이름> | audit
@@ -1268,6 +1276,76 @@ function yoloCmd(db: Db, a: Args): void {
   });
 }
 
+/** 되돌리기 스냅숏 설정 한 줄(iris checkpoints · iris settings). */
+function checkpointSettingsLine(db: Db): string {
+  const s = getSettings(db);
+  return `되돌리기 스냅숏 ${s.checkpoints ? '켜짐' : '꺼짐(yolo인 대화는 설정과 상관없이 남김)'} — 대화마다 ${s.checkpoint_max_count}개 · 전체 ${s.checkpoint_max_mb}MB · 파일 하나 ${s.checkpoint_file_mb}MB까지`;
+}
+
+/**
+ * iris checkpoints [list] | show <대화> | prune [<대화> | --all] --yes — 대화의 되돌리기 스냅숏(src/core/checkpoints.ts) 보기 · 정리.
+ * 정리는 사용자만(처리자 noteActor — 에이전트 이름표면 거절): 지우면 그 시점으로 되돌릴 수 없어, 에이전트가 안전망을 스스로 걷지 못하게.
+ * 되돌리기 자체는 iris chat의 /rollback(대화 안 — 미리 보기 · 확인)으로 한다. 켜고 끄기 · 한도는 iris settings --checkpoints ….
+ */
+function checkpointsCmd(db: Db, a: Args): void {
+  const [sub, ref] = a._.slice(1);
+  const st = getSettings(db);
+  const settings = { checkpoints: st.checkpoints, checkpoint_max_count: st.checkpoint_max_count, checkpoint_max_mb: st.checkpoint_max_mb, checkpoint_file_mb: st.checkpoint_file_mb };
+  const title = (id: string): string => db.get<{ title: string }>('SELECT title FROM sessions WHERE id = ?', id)?.title ?? '(지워진 대화)';
+  if (!sub || sub === 'list') {
+    const items = checkpointUsage(db).sort((x, y) => (y.last_ts ?? 0) - (x.last_ts ?? 0));
+    const total_bytes = items.reduce((n, u) => n + u.bytes, 0);
+    return out(a, { items, total_bytes, settings }, () => {
+      console.log(checkpointSettingsLine(db));
+      if (!st.checkpoints) console.log(dim('켜기: iris settings --checkpoints on   한도: --checkpoint-max-count N · --checkpoint-max-mb N · --checkpoint-file-mb N'));
+      if (!items.length) return console.log('\n남아 있는 스냅숏이 없습니다.');
+      console.log();
+      table(['대화', '제목', '개수', '크기', '마지막'], items.map((u) => [u.session_id, clip(title(u.session_id), 30), `${u.count}개`, fmtBytes(u.bytes), u.orphan ? c('33', '대화가 지워짐') : fmtTime(u.last_ts)]));
+      console.log(`합계 ${fmtBytes(total_bytes)} (전체 상한 ${st.checkpoint_max_mb}MB — 넘으면 오래된 것부터 지운다)`);
+      console.log(dim('한 대화의 목록: iris checkpoints show <대화> · 정리: iris checkpoints prune [<대화> | --all] --yes · 되돌리기: iris chat --resume <대화> 에서 /rollback'));
+    });
+  }
+  if (sub === 'show') {
+    if (!ref) throw new IrisError('bad_args', '대화 id를 주세요: iris checkpoints show <대화>');
+    const exists = db.get('SELECT 1 FROM sessions WHERE id = ?', ref);
+    const items = listCheckpoints(db, ref);
+    if (!exists && !items.length) throw new IrisError('not_found', `대화를 찾을 수 없습니다: ${ref}`, 404);
+    return out(a, { session_id: ref, items }, () => {
+      if (!items.length) return console.log(`이 대화에는 스냅숏이 없습니다. ${checkpointSettingsLine(db)}`);
+      table(['번호', '시각', '무엇', '바뀐 파일', '건너뛴 큰 파일'], items.map((cp) => [`#${cp.n}`, fmtTime(cp.ts), cp.reason === 'restore' ? cp.label : `요청 앞${cp.turn_id ? `(${cp.turn_id})` : ''}`, `${cp.changed}개`, cp.skipped.length ? `${cp.skipped.length}개` : '-']));
+      console.log(dim(`작업 폴더 ${items.at(-1)!.cwd} · 되돌리기: iris chat --resume ${ref} 에서 /rollback <번호> [파일]`));
+    });
+  }
+  if (sub === 'prune') {
+    const actor = noteActor(a);
+    if (actor !== ACTOR) throw new IrisError('forbidden', `스냅숏 정리는 사용자만 합니다(처리자: ${actor}) — 지우면 그 시점으로 되돌릴 수 없습니다. 사용자에게 부탁하세요.`, 403);
+    const all = a.flags.all === true;
+    const yes = a.flags.yes === true;
+    if (all && ref) throw new IrisError('bad_args', '대화 하나(iris checkpoints prune <대화>)와 --all은 함께 주지 않습니다.');
+    const usage = checkpointUsage(db);
+    if (all || ref) {
+      const targets = all ? usage : usage.filter((u) => u.session_id === ref);
+      if (!targets.length) throw new IrisError('not_found', all ? '남아 있는 스냅숏이 없습니다.' : `이 대화에는 스냅숏이 없습니다: ${ref}`, 404);
+      const count = targets.reduce((n, u) => n + u.count, 0);
+      const bytes = targets.reduce((n, u) => n + u.bytes, 0);
+      const what = all ? `모든 대화(${targets.length}개)` : `대화 ${ref}`;
+      if (!yes) throw new IrisError('needs_confirm', `${what}의 스냅숏 ${count}개(${fmtBytes(bytes)})를 지웁니다 — 지우면 그 시점으로 되돌릴 수 없습니다. 확인 없이 지우지 않았습니다. 지우려면 --yes를 붙이세요: iris checkpoints prune ${all ? '--all' : ref} --yes`, 409);
+      for (const u of targets) {
+        deleteCheckpoints(db.home, u.session_id);
+        const pid = db.get<{ project_id: string | null }>('SELECT project_id FROM sessions WHERE id = ?', u.session_id)?.project_id ?? null;
+        emit(db, { type: 'checkpoint.pruned', actor, project_id: pid, message: `스냅숏 ${u.count}개를 모두 지움(사용자 정리 — iris checkpoints prune)`, data: { session_id: u.session_id, removed: 'all', count: u.count, bytes: u.bytes } });
+      }
+      return out(a, { removed_sessions: targets.map((u) => u.session_id), count, bytes }, () => console.log(`${what}의 스냅숏 ${count}개(${fmtBytes(bytes)})를 지웠습니다.`));
+    }
+    const orphans = usage.filter((u) => u.orphan).length;
+    if (!yes) throw new IrisError('needs_confirm', `대화가 지워진 남은 폴더 ${orphans}개를 치우고, 한도(대화마다 ${st.checkpoint_max_count}개 · 전체 ${st.checkpoint_max_mb}MB)를 넘는 오래된 스냅숏을 지웁니다(대화마다 가장 최근 하나는 남긴다). 확인 없이 하지 않았습니다. 하려면: iris checkpoints prune --yes  (대화 하나를 모두: iris checkpoints prune <대화> --yes · 모두: --all --yes)`, 409);
+    const r = pruneCheckpoints(db);
+    const n = Object.values(r.removed).reduce((k, ns) => k + ns.length, 0);
+    return out(a, r, () => console.log(`남은 폴더 ${r.removed_sessions.length}개를 치우고 한도를 넘은 스냅숏 ${n}개를 지웠습니다.`));
+  }
+  throw new IrisError('bad_args', `iris checkpoints [list] | show <대화> | prune [<대화> | --all] --yes — 모르는 하위 명령: ${sub}`);
+}
+
 /** status · doctor · task list 맨 위 한 줄: 큐가 멈춰 있으면 "큐 멈춤 — <누가> <언제> <사유>". 돌고 있으면 아무것도 찍지 않는다. */
 function queueHead(db: Db): void {
   const line = queueHeadLine(db);
@@ -1658,6 +1736,7 @@ export async function main(argv: string[]): Promise<void> {
       else if (cmd === 'task' || cmd === 'tasks') await taskCmd(db, a);
       else if (cmd === 'inbox') await inboxCmd(db, a);
       else if (cmd === 'yolo') yoloCmd(db, a);
+      else if (cmd === 'checkpoints' || cmd === 'checkpoint') checkpointsCmd(db, a);
       else if (cmd === 'queue') queueCmd(db, a);
       else if (cmd === 'wait') await waitCmd(db, a);
       else if (cmd === 'todo' || cmd === 'todos') todoCmd(db, cli(a));
@@ -1698,8 +1777,11 @@ export async function main(argv: string[]): Promise<void> {
         const io = str(a, 'inbox-owner');
         const su = str(a, 'searxng-url');
         const mu = str(a, 'media-url');
-        const s = updateSettings(db, { max_parallel: num(a, 'max-parallel'), verify_parallel: num(a, 'verify-parallel'), repo_parallel: num(a, 'repo-parallel'), verify_retry_max: num(a, 'verify-retry-max'), review_parse_retries: num(a, 'review-parse-retries'), verify_timeout_ask_at: num(a, 'verify-timeout-ask-at'), limit_wait_min: num(a, 'limit-wait-min'), learning: str(a, 'learning') as any, search: str(a, 'search') as any, searxng_url: su === undefined ? undefined : su === 'none' ? null : su, os_notify: str(a, 'os-notify') as any, media_url: mu === undefined ? undefined : mu === 'none' ? null : mu, calendar_sync_min: num(a, 'calendar-sync-min'), mail_sync_min: num(a, 'mail-sync-min'), mail_recent_days: num(a, 'mail-recent-days'), mail_recent_count: num(a, 'mail-recent-count'), stale_inbox_min: num(a, 'stale-inbox-min'), morning_brief: onOff(str(a, 'morning-brief'), 'morning-brief'), morning_brief_time: str(a, 'morning-brief-time'), morning_brief_until: str(a, 'morning-brief-until'), morning_brief_agent: onOff(str(a, 'morning-brief-agent'), 'morning-brief-agent'), calendar_conflicts: onOff(str(a, 'calendar-conflicts'), 'calendar-conflicts'), mail_todo_suggest: onOff(str(a, 'mail-todo-suggest'), 'mail-todo-suggest'), mail_todo_agent: onOff(str(a, 'mail-todo-agent'), 'mail-todo-agent'), assistant_profile: str(a, 'assistant-profile') === undefined ? undefined : str(a, 'assistant-profile') === 'none' ? null : str(a, 'assistant-profile'), split_nudge_steps: num(a, 'split-nudge-steps'), guard_min_tasks: num(a, 'guard-min-tasks'), inbox_owner: io === undefined ? undefined : inboxOwnerPatch(getSettings(db).inbox_owner, io) }, io === undefined ? ACTOR : noteActor(a));
-        out(a, s, () => console.log(`동시 실행 ${s.max_parallel}개 · 같은 저장소의 검증 동시 ${s.verify_parallel}개 · 같은 저장소의 작업 동시 ${s.repo_parallel ? `${s.repo_parallel}개` : '상한 없음'} · 흔들린 검증 다시 돌리기 커밋당 ${s.verify_retry_max}번 · 시간 초과뿐인 검증 실패는 ${s.verify_timeout_ask_at}번째에 물음 · 리뷰 판정 못 얻으면 ${s.review_parse_retries}번 다시 돌린 뒤 물음 · 한도 해제 시각을 모를 때 대기 ${s.limit_wait_min}분 · 회고 학습 ${s.learning} · 웹 검색 ${s.search === 'off' ? '끔' : s.searxng_url ? `검색 서버 ${s.searxng_url}` : '계정 공급자의 내장 검색(Anthropic 계정일 때만)'} · OS 알림 ${s.os_notify === 'off' ? '끔' : s.os_notify === 'inbox' ? '확인이 필요할 때만' : '확인 필요 + 끝났을 때'} · 미디어 생성 ${s.media_url ? `켬(${s.media_url})` : '끔'} · 캘린더 동기화 ${s.calendar_sync_min}분마다 · 메일 동기화 ${s.mail_sync_min}분마다(처음에는 최근 ${s.mail_recent_days}일 · ${s.mail_recent_count}통까지) · 오래 선 결정 알림 ${s.stale_inbox_min ? `${s.stale_inbox_min}분` : '끔'} · 아침 요약 ${s.morning_brief ? `${s.morning_brief_time}(늦으면 ${s.morning_brief_until}까지)${s.morning_brief_agent ? ' · 도우미가 다듬음' : ''}` : '끔'} · 일정 충돌 알림 ${s.calendar_conflicts ? '켬' : '끔'} · 메일 할 일 제안 ${s.mail_todo_suggest ? (s.mail_todo_agent ? '켬(도우미 판단)' : '켬(규칙)') : '끔'} · 도우미 프로필 ${s.assistant_profile ?? '없음'} · 나누기 알림 ${s.split_nudge_steps ? `${s.split_nudge_steps}걸음` : '끔'} · 가드 후보는 ${s.guard_min_tasks}개 작업 · 대화부터 · 확인함 몫 덮어쓰기 ${Object.entries(s.inbox_owner).map(([k, v]) => `${k}=${v}`).join(',') || '없음(기본 표대로)'}`));
+        // 스냅숏 설정 · 확인함 몫은 사용자만 바꾼다 — 그 옵션이 있을 때만 이름표를 읽는다(에이전트 이름표면 updateSettings가 거절).
+        const cp = { checkpoints: onOff(str(a, 'checkpoints'), 'checkpoints'), checkpoint_max_count: num(a, 'checkpoint-max-count'), checkpoint_max_mb: num(a, 'checkpoint-max-mb'), checkpoint_file_mb: num(a, 'checkpoint-file-mb') };
+        const userOnly = io !== undefined || Object.values(cp).some((v) => v !== undefined);
+        const s = updateSettings(db, { max_parallel: num(a, 'max-parallel'), verify_parallel: num(a, 'verify-parallel'), repo_parallel: num(a, 'repo-parallel'), verify_retry_max: num(a, 'verify-retry-max'), review_parse_retries: num(a, 'review-parse-retries'), verify_timeout_ask_at: num(a, 'verify-timeout-ask-at'), limit_wait_min: num(a, 'limit-wait-min'), learning: str(a, 'learning') as any, search: str(a, 'search') as any, searxng_url: su === undefined ? undefined : su === 'none' ? null : su, os_notify: str(a, 'os-notify') as any, media_url: mu === undefined ? undefined : mu === 'none' ? null : mu, calendar_sync_min: num(a, 'calendar-sync-min'), mail_sync_min: num(a, 'mail-sync-min'), mail_recent_days: num(a, 'mail-recent-days'), mail_recent_count: num(a, 'mail-recent-count'), stale_inbox_min: num(a, 'stale-inbox-min'), morning_brief: onOff(str(a, 'morning-brief'), 'morning-brief'), morning_brief_time: str(a, 'morning-brief-time'), morning_brief_until: str(a, 'morning-brief-until'), morning_brief_agent: onOff(str(a, 'morning-brief-agent'), 'morning-brief-agent'), calendar_conflicts: onOff(str(a, 'calendar-conflicts'), 'calendar-conflicts'), mail_todo_suggest: onOff(str(a, 'mail-todo-suggest'), 'mail-todo-suggest'), mail_todo_agent: onOff(str(a, 'mail-todo-agent'), 'mail-todo-agent'), assistant_profile: str(a, 'assistant-profile') === undefined ? undefined : str(a, 'assistant-profile') === 'none' ? null : str(a, 'assistant-profile'), split_nudge_steps: num(a, 'split-nudge-steps'), guard_min_tasks: num(a, 'guard-min-tasks'), inbox_owner: io === undefined ? undefined : inboxOwnerPatch(getSettings(db).inbox_owner, io), ...cp }, userOnly ? noteActor(a) : ACTOR);
+        out(a, s, () => console.log(`동시 실행 ${s.max_parallel}개 · 같은 저장소의 검증 동시 ${s.verify_parallel}개 · 같은 저장소의 작업 동시 ${s.repo_parallel ? `${s.repo_parallel}개` : '상한 없음'} · 흔들린 검증 다시 돌리기 커밋당 ${s.verify_retry_max}번 · 시간 초과뿐인 검증 실패는 ${s.verify_timeout_ask_at}번째에 물음 · 리뷰 판정 못 얻으면 ${s.review_parse_retries}번 다시 돌린 뒤 물음 · 한도 해제 시각을 모를 때 대기 ${s.limit_wait_min}분 · 회고 학습 ${s.learning} · 웹 검색 ${s.search === 'off' ? '끔' : s.searxng_url ? `검색 서버 ${s.searxng_url}` : '계정 공급자의 내장 검색(Anthropic 계정일 때만)'} · OS 알림 ${s.os_notify === 'off' ? '끔' : s.os_notify === 'inbox' ? '확인이 필요할 때만' : '확인 필요 + 끝났을 때'} · 미디어 생성 ${s.media_url ? `켬(${s.media_url})` : '끔'} · 캘린더 동기화 ${s.calendar_sync_min}분마다 · 메일 동기화 ${s.mail_sync_min}분마다(처음에는 최근 ${s.mail_recent_days}일 · ${s.mail_recent_count}통까지) · 오래 선 결정 알림 ${s.stale_inbox_min ? `${s.stale_inbox_min}분` : '끔'} · 아침 요약 ${s.morning_brief ? `${s.morning_brief_time}(늦으면 ${s.morning_brief_until}까지)${s.morning_brief_agent ? ' · 도우미가 다듬음' : ''}` : '끔'} · 일정 충돌 알림 ${s.calendar_conflicts ? '켬' : '끔'} · 메일 할 일 제안 ${s.mail_todo_suggest ? (s.mail_todo_agent ? '켬(도우미 판단)' : '켬(규칙)') : '끔'} · 도우미 프로필 ${s.assistant_profile ?? '없음'} · 나누기 알림 ${s.split_nudge_steps ? `${s.split_nudge_steps}걸음` : '끔'} · 가드 후보는 ${s.guard_min_tasks}개 작업 · 대화부터 · 확인함 몫 덮어쓰기 ${Object.entries(s.inbox_owner).map(([k, v]) => `${k}=${v}`).join(',') || '없음(기본 표대로)'} · ${checkpointSettingsLine(db)}`));
       } else throw new IrisError('bad_args', `모르는 명령: ${cmd}. iris help 를 보세요.`);
     } finally {
       try {

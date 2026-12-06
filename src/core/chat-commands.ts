@@ -16,6 +16,12 @@ export type ChatCommand =
   | { type: 'model'; value: string | null }
   /** 대화의 yolo. value가 null이면 지금 값을 뒤집는다(켜고 끄기 바꾸기), true · false는 /yolo on · off. */
   | { type: 'yolo'; value: boolean | null }
+  /** 되돌리기 스냅숏. n이 null이면 목록, 번호를 주면 그 스냅숏으로 되돌리기(미리 보기 → 확인 → 복원). file은 그 파일 하나만. */
+  | { type: 'rollback'; n: number | null; file: string | null }
+  /** 마지막 주고받기 한 쌍을 대화 기록에서 빼기(확인을 받는다 — 파일은 되돌리지 않는다). */
+  | { type: 'undo' }
+  /** 마지막 사용자 메시지를 다시 보내기(앞 주고받기는 그대로 남는다). */
+  | { type: 'retry' }
   /** 부르는 쪽이 따로 다루는 낱말(CLI의 /file · /image · /compact · /exit). */
   | { type: 'local'; name: string; arg: string }
   | { type: 'unknown'; name: string; message: string }
@@ -30,12 +36,16 @@ export const COMMAND_HELP: [string, string][] = [
   ['/model <이름 | ->', '모델 바꾸기(첫 메시지 뒤에도). "-"는 프로필 기본'],
   ['/mode <plan|ask|edit|auto>', '승인 방식 바꾸기(도는 중이면 다음 턴부터)'],
   ['/yolo [on|off]', '이 대화의 yolo 켜고 끄기(도구 승인 물음을 건너뜀 — 외부 동작 · 보호 경로는 그대로 묻는다). 큐의 iris yolo와 따로'],
+  ['/rollback', '되돌리기 스냅숏 목록(시각 · 어느 요청 앞인지 · 바뀐 파일 수)'],
+  ['/rollback <번호> [파일]', '그 스냅숏으로 작업 폴더 되돌리기(바뀔 파일을 보이고 확인 뒤. 파일을 주면 그 하나만). 되돌리기 직전 상태도 스냅숏으로 남는다'],
+  ['/undo', '마지막 주고받기를 대화 기록에서 빼기(확인 뒤). 파일은 되돌리지 않는다 — 파일은 /rollback'],
+  ['/retry', '마지막 사용자 메시지를 다시 보내기(앞 주고받기는 남는다)'],
   ['/continue project <번호 · 이름 | ->', '다른 프로젝트의 새 대화로 이어 가기(발췌를 들고 감)'],
   ['/continue profile <번호 · 이름>', '다른 프로필의 새 대화로 이어 가기'],
   ['/help', '명령 목록'],
 ];
 
-const KNOWN = new Set(['project', 'profile', 'mode', 'continue', 'help', 'model', 'yolo']);
+const KNOWN = new Set(['project', 'profile', 'mode', 'continue', 'help', 'model', 'yolo', 'rollback', 'undo', 'retry']);
 
 /** 앞뒤 따옴표 하나씩을 뗀다("내 프로젝트"). */
 const unquote = (s: string): string => s.trim().replace(/^(["'])(.*)\1$/, '$2').trim();
@@ -68,6 +78,16 @@ export function parseCommand(line: string, local: readonly string[] = []): ChatC
       if (rest !== 'on' && rest !== 'off') return { type: 'error', message: '쓰는 법: /yolo (켜고 끄기 바꾸기) · /yolo on · /yolo off' };
       return { type: 'yolo', value: rest === 'on' };
     }
+    case 'rollback': {
+      if (!rest) return { type: 'rollback', n: null, file: null };
+      const r = /^#?(\d+)(?:\s+([\s\S]+))?$/.exec(rest);
+      if (!r || Number(r[1]) < 1) return { type: 'error', message: '쓰는 법: /rollback (스냅숏 목록) · /rollback <번호> [파일]' };
+      return { type: 'rollback', n: Number(r[1]), file: r[2] ? unquote(r[2]) || null : null };
+    }
+    case 'undo':
+    case 'retry':
+      if (rest) return { type: 'error', message: `쓰는 법: /${name} (뒤에 아무것도 붙이지 않습니다)` };
+      return { type: name };
     case 'continue': {
       const c = /^(project|profile)\s+([\s\S]+)$/.exec(rest);
       if (!c) return { type: 'error', message: '쓰는 법: /continue project <번호 · 이름 | -> 또는 /continue profile <번호 · 이름>' };

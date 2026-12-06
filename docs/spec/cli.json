@@ -22,9 +22,10 @@
     "순서: --as <user|agent> > --on-behalf(iris inbox resolve에서만 — 에이전트) > 환경 변수 IRIS_ACTOR > 에이전트 CLI(Claude Code · Codex · agy) 안이면 agent > user.",
     "user면 user:cli, agent면 ext-agent:cli로 남는다. agent로 남긴 글 · 처리는 작업자 · 검토자에게 \"사용자 결정\"이 아니라 \"에이전트 의견\"으로 실린다.",
     "--as · IRIS_ACTOR에 user · agent가 아닌 값(빈 글 포함)을 주면 오류(bad_args). operator는 agent로 이름이 바뀌었다는 안내가 붙는다.",
-    "--on-behalf \"<사용자 말 원문>\"은 iris inbox resolve에서만 받는다(옵션의 handling: accepted — 2000자까지, 원문이 함께 남는다, --as user와 함께면 오류). 처리자 이름표를 읽는 명령 · 하위 명령(task add · edit · ready · say · done · cancel · after · retry, inbox dismiss, yolo on · off, queue pause · resume, mailbox trust · ack · forward)에 주면 오류 bad_args(handling: rejected). chat은 --yolo · /yolo 때, settings는 --inbox-owner 때만 이름표를 읽어 그때만 오류다(handling: conditional). 그 밖의 명령은 이 옵션을 읽지 않는다 — 명령줄은 모르는 옵션도 받으므로 오류 없이 무시된다(명세에 적지 않는다).",
+    "--on-behalf \"<사용자 말 원문>\"은 iris inbox resolve에서만 받는다(옵션의 handling: accepted — 2000자까지, 원문이 함께 남는다, --as user와 함께면 오류). 처리자 이름표를 읽는 명령 · 하위 명령(task add · edit · ready · say · done · cancel · after · retry, inbox dismiss, yolo on · off, queue pause · resume, mailbox trust · ack · forward, checkpoints prune)에 주면 오류 bad_args(handling: rejected). chat은 --yolo · /yolo 때, settings는 --inbox-owner · 스냅숏 설정(--checkpoints · --checkpoint-*) 때만 이름표를 읽어 그때만 오류다(handling: conditional). 그 밖의 명령은 이 옵션을 읽지 않는다 — 명령줄은 모르는 옵션도 받으므로 오류 없이 무시된다(명세에 적지 않는다).",
     "사용자 몫(내가 정할 것)인 확인 요청은 사용자(--as user)나 --on-behalf로만 처리된다. 에이전트 이름표로 처리하면 오류 user_owned.",
     "yolo 켜고 끄기(iris yolo on · off)와 대화의 --yolo는 사용자만 — 에이전트 이름표로 부르면 거절된다.",
+    "되돌리기 스냅숏 설정(iris settings --checkpoints · --checkpoint-*)과 스냅숏 정리(iris checkpoints prune)는 사용자만 — 에이전트 이름표로 부르면 거절된다(오류 forbidden).",
     "큐 멈춤 · 재개(iris queue pause · resume)는 사용자 · 에이전트 모두 할 수 있다(권한을 줄이는 쪽이다). 누가 했는지는 사건 queue.paused · queue.resumed의 처리자로 남는다.",
     "신원 확인이 아니라 호출한 쪽이 준 이름표 · 환경을 믿는다."
   ],
@@ -3381,6 +3382,88 @@
       ]
     },
     {
+      "name": "checkpoints",
+      "aliases": [
+        "checkpoint"
+      ],
+      "summary": "대화의 되돌리기 스냅숏(대화 에이전트가 작업 폴더를 바꾸기 전에 남긴 것) 보기 · 정리. 되돌리기 자체는 iris chat의 /rollback으로 한다. 켜고 끄기 · 한도는 iris settings --checkpoints ….",
+      "default_sub": "list",
+      "subcommands": [
+        {
+          "name": "list",
+          "summary": "대화별 스냅숏 개수 · 크기 · 마지막 시각, 합계, 지금 설정(켜짐 · 꺼짐 · 한도). 대화가 지워졌는데 남은 폴더도 보인다.",
+          "usage": "iris checkpoints [list]",
+          "json": true,
+          "actor": "none",
+          "example": "iris checkpoints"
+        },
+        {
+          "name": "show",
+          "summary": "한 대화의 스냅숏 목록(번호 · 시각 · 어느 요청 앞인지 또는 복원 직전 · 바뀐 파일 수 · 건너뛴 큰 파일 수).",
+          "usage": "iris checkpoints show <세션 id>",
+          "positionals": [
+            {
+              "name": "세션 id",
+              "required": true,
+              "description": "대화 세션 id."
+            }
+          ],
+          "json": true,
+          "actor": "none",
+          "example": "iris checkpoints show s_abc123"
+        },
+        {
+          "name": "prune",
+          "summary": "스냅숏 정리. 대화 하나 · --all이면 그 스냅숏을 모두 지우고, 대화 없이 주면 대화가 지워진 남은 폴더를 치우고 한도(개수 · 전체 크기)를 넘는 오래된 것을 지운다(대화마다 가장 최근 하나는 남긴다). --yes 없이는 무엇을 지울지만 알리고 끝남 코드 1. 사용자만.",
+          "usage": "iris checkpoints prune [<세션 id> | --all] --yes",
+          "positionals": [
+            {
+              "name": "세션 id",
+              "required": false,
+              "description": "이 대화의 스냅숏을 모두 지운다. --all과 함께 주지 않는다."
+            }
+          ],
+          "options": [
+            {
+              "name": "all",
+              "type": "bool",
+              "description": "모든 대화의 스냅숏을 지운다."
+            },
+            {
+              "name": "as",
+              "type": "string",
+              "value": "user|agent",
+              "description": "처리자 이름표. agent면 거절된다(정리는 사용자만 — 지우면 그 시점으로 되돌릴 수 없다)."
+            },
+            {
+              "name": "on-behalf",
+              "type": "string",
+              "value": "<사용자 말>",
+              "description": "받지 않는다 — 주면 오류(bad_args).",
+              "handling": "rejected",
+              "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
+            },
+            {
+              "name": "yes",
+              "type": "bool",
+              "description": "확인. 없으면 지우지 않고 무엇을 지울지(개수 · 크기)와 이 옵션을 알린다(오류 needs_confirm)."
+            }
+          ],
+          "exclusive": [
+            {
+              "options": [
+                "all"
+              ],
+              "rule": "<세션 id>와 --all은 함께 주지 않는다(bad_args)."
+            }
+          ],
+          "json": true,
+          "actor": "note",
+          "example": "iris checkpoints prune s_abc123 --yes"
+        }
+      ]
+    },
+    {
       "name": "lesson",
       "aliases": [
         "lessons"
@@ -4716,7 +4799,7 @@
           "name": "as",
           "type": "string",
           "value": "user|agent",
-          "description": "--inbox-owner를 바꿀 때의 처리자 이름표. --inbox-owner가 없으면 읽지 않는다(처리자는 늘 사용자)."
+          "description": "--inbox-owner · 스냅숏 설정(--checkpoints · --checkpoint-*)을 바꿀 때의 처리자 이름표. 그 옵션이 없으면 읽지 않는다(처리자는 늘 사용자)."
         },
         {
           "name": "assistant-profile",
@@ -4737,6 +4820,34 @@
           "value": "N",
           "default": 10,
           "description": "캘린더 동기화 간격(분)."
+        },
+        {
+          "name": "checkpoint-file-mb",
+          "type": "number",
+          "value": "N",
+          "default": 20,
+          "description": "이보다 큰 파일(MB, 1 ~ 1000)은 스냅숏에 넣지 않고 건너뛴다(복원도 손대지 않는다). 사용자만."
+        },
+        {
+          "name": "checkpoint-max-count",
+          "type": "number",
+          "value": "N",
+          "default": 50,
+          "description": "대화마다 남길 스냅숏 수(1 ~ 1000). 넘으면 오래된 것부터 지운다. 사용자만."
+        },
+        {
+          "name": "checkpoint-max-mb",
+          "type": "number",
+          "value": "N",
+          "default": 1000,
+          "description": "모든 대화의 스냅숏을 합친 크기 상한(MB, 1 ~ 100000). 넘으면 모든 대화를 통틀어 오래된 것부터 지운다. 사용자만."
+        },
+        {
+          "name": "checkpoints",
+          "type": "string",
+          "value": "on|off",
+          "default": "off",
+          "description": "대화의 되돌리기 스냅숏: 켜면 대화 에이전트가 작업 폴더를 바꾸기 전에 요청마다 한 번 남긴다. yolo인 대화는 이 값과 상관없이 남긴다. 사용자만 바꾼다 — 이 옵션을 주면 처리자가 actor_rules를 따르고, 에이전트 이름표면 거절된다."
         },
         {
           "name": "guard-min-tasks",
@@ -4841,7 +4952,7 @@
           "value": "<사용자 말>",
           "description": "받지 않는다 — --inbox-owner와 함께면 오류, 아니면 무시된다.",
           "handling": "conditional",
-          "handling_rule": "--inbox-owner와 함께 주면(처리자 이름표를 읽을 때) 오류(bad_args). --inbox-owner가 없으면 읽지 않아 아무 일도 없다."
+          "handling_rule": "--inbox-owner나 스냅숏 설정(--checkpoints · --checkpoint-*)과 함께 주면(처리자 이름표를 읽을 때) 오류(bad_args). 그 옵션이 없으면 읽지 않아 아무 일도 없다."
         },
         {
           "name": "os-notify",

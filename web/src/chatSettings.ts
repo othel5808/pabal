@@ -277,6 +277,11 @@ export function inputAction(text: string, ctx: InputContext): InputAction {
       if (on === cur) return {kind: 'info', message: `대화 YOLO: 이미 ${onOffText(cur)}`};
       return on ? {kind: 'patch', body: {yolo: true}, confirm: 'yolo'} : {kind: 'patch', body: {yolo: false}};
     }
+    case 'rollback':
+    case 'undo':
+    case 'retry':
+      // 웹 입력칸의 되돌리기(목록 · 미리 보기 · 확인)는 다음 단계(되돌리기 4/4)의 몫이다. 그때까지는 터미널로 안내한다.
+      return {kind: 'error', message: `/${cmd.type}는 아직 웹 입력칸에서 받지 않습니다 — 터미널의 iris chat --resume <대화 id>에서 쓰세요.`};
     case 'unknown':
     case 'error':
       return {kind: 'error', message: cmd.message};

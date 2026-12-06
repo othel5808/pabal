@@ -3,7 +3,7 @@ import { createInterface } from 'node:readline/promises';
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import type { Db, Row } from '../core/db.ts';
-import { IrisError } from '../core/util.ts';
+import { IrisError, fmtTime } from '../core/util.ts';
 import { CHAT_RUNNERS, CHAT_RUNNERS_SQL, PERMISSION_MODES, resolveRef } from '../core/config.ts';
 import { cancelTurns, createSession, deleteSession, enqueueTurn, getSession, allMessages } from '../core/sessions.ts';
 import { applyNextMode } from '../core/turn-boundary.ts';
@@ -18,6 +18,8 @@ import { compact, type ApprovalChoice } from '../agent/loop.ts';
 import { textOf, type Block } from '../agent/types.ts';
 import { routedCall } from '../agent/runner.ts';
 import { yoloRunnerNote } from '../agent/cli-turn.ts';
+import { checkpointRunnerNote, checkpointsWanted, listCheckpoints, previewRestore, restoreCheckpoint, type Checkpoint, type RestoreEntry } from '../core/checkpoints.ts';
+import { RESTORE_BUSY_MESSAGE, assertIdle, previewUndo, retryLastMessage, undoLastExchange } from '../core/session-undo.ts';
 
 const tty = process.stdout.isTTY && !process.env.NO_COLOR;
 const c = (code: string, s: string) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
@@ -187,6 +189,28 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
     const sid = ensureSession().id;
     const turn = enqueueTurn(db, sid, text, 'user:cli', pendingImages);
     pendingImages = [];
+    await runTurn(turn);
+  };
+
+  // 실행기의 스냅숏 다른 점(checkpointRunnerNote)은 이 창에서 스냅숏 줄을 처음 보일 때 한 번만 덧붙인다.
+  let cpRunnerNoted = false;
+  /** 큐에 넣은 요청 하나를 이 창에서 돌리고 결과를 보인다(보내기 · /retry가 같이 쓴다). */
+  const runTurn = async (turn: Row): Promise<void> => {
+    const sid = String(turn.session_id);
+    // 이 요청 앞에 스냅숏을 남겼으면 한 줄(도는 동안 틱마다 보고, 끝난 뒤 한 번 더 본다).
+    let cpShown = false;
+    const showCheckpoint = () => {
+      if (cpShown) return;
+      const cp = listCheckpoints(db, sid).find((x) => x.reason === 'turn' && x.turn_id === turn.id);
+      if (!cp) return;
+      cpShown = true;
+      endLine();
+      say(dim(checkpointLine(cp)));
+      if (cliRunner && !cpRunnerNoted) {
+        cpRunnerNoted = true;
+        say(dim(checkpointRunnerNote(cliRunner)));
+      }
+    };
     let abort = false;
     const onSigint = () => {
       abort = true;
@@ -196,9 +220,13 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
     };
     stopCurrent = onSigint;
     process.on('SIGINT', onSigint);
-    const watch = setInterval(() => runner.tick(), 400);
+    const watch = setInterval(() => {
+      runner.tick();
+      showCheckpoint();
+    }, 400);
     try {
       const r = await runner.run(turn);
+      showCheckpoint();
       endLine();
       if (!r) {
         const t = db.get('SELECT status, error FROM turns WHERE id = ?', turn.id)!;
@@ -232,7 +260,7 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
 
   const head = view();
   say(`${c('1', 'iris chat')}  ${profile.name} · ${head.model ?? `${cliRunner ?? 'native'} 기본 모델`}  ${dim(head.id ? `세션 ${head.id}` : '새 대화 — 첫 메시지를 보내면 만듭니다')}`);
-  say(dim(`작업 폴더 ${head.cwd}\n승인 방식: ${MODE_LABEL[head.mode]}   /project · /profile · /model · /mode · /yolo · /continue · /file <파일> · /compact · /help · /exit`));
+  say(dim(`작업 폴더 ${head.cwd}\n승인 방식: ${MODE_LABEL[head.mode]}   /project · /profile · /model · /mode · /yolo · /rollback · /undo · /retry · /continue · /file <파일> · /compact · /help · /exit`));
   if (head.yolo) say(c('41;97', CHAT_YOLO_HEAD));
   const runnerNote = () => {
     if (cliRunner === 'agy') say(dim('이 대화는 Antigravity CLI(agy)가 루프와 도구를 돌립니다(Google 구독 로그인 사용). 승인이 필요한 동작은 건별로 Iris에 물어 오므로 승인 방식(계획 · 묻기 · 수정 자동 · 자동)이 그대로 적용되고, 하네스 도구(할 일 목록 · 일 넘기기 등)도 붙습니다.'));
@@ -243,6 +271,42 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   if (prior) say(dim(lastAnswerLine(prior.content as Block[])));
   // 입력이 닫히면(Ctrl+D) 기다리던 물음이 끝나지 않으므로 닫힘과 겨룬다.
   const closed = new Promise<null>((res) => rl.once('close', () => res(null)));
+  /** 되돌리기 확인(y/N). 빈 답 · 그 밖의 답 · 입력이 닫힘은 아니오. */
+  const confirm = async (q: string): Promise<boolean> => {
+    const got = await Promise.race([rl.question(c('33', `${q} [y/N] › `)), closed]);
+    return got !== null && /^(y|yes|ㅛ)$/i.test(got.trim());
+  };
+  /** /rollback · /undo · /retry — 대화가 있어야 하고, 도는 중이면 코어가 거절한다(409 busy). */
+  const historyCommand = async (sid: string, cmd: Extract<ChatCommand, { type: 'rollback' | 'undo' | 'retry' }>): Promise<void> => {
+    if (cmd.type === 'retry') {
+      const r = retryLastMessage(db, sid, 'user:cli');
+      say(dim(`마지막 사용자 메시지를 다시 보냅니다(앞 주고받기는 기록에 남습니다): ${clipLine(String(r.turn.input), 80)}`));
+      await runTurn(r.turn);
+      return;
+    }
+    if (cmd.type === 'undo') {
+      assertIdle(db, sid);
+      const p = previewUndo(db, sid);
+      say(`대화 기록에서 뺄 마지막 주고받기: 메시지 ${p.messages}개 — 요청 "${clipLine(p.text, 120)}"`);
+      say(dim(p.files_note));
+      if (p.runner_note) say(dim(p.runner_note));
+      if (!(await confirm('뺄까요?'))) return say(dim('빼지 않았습니다.'));
+      const r = undoLastExchange(db, sid, 'user:cli', { message_id: p.message_id, messages: p.messages });
+      return say(`뺐습니다 — 메시지 ${r.removed}개. 파일은 그대로입니다(작업 폴더를 되돌리려면 /rollback).`);
+    }
+    if (cmd.n === null) return say(rollbackList(db, getSession(db, sid), cliRunner));
+    assertIdle(db, sid, RESTORE_BUSY_MESSAGE);
+    const where = `#${cmd.n}${cmd.file ? `의 ${cmd.file}` : ''}`;
+    const pv = previewRestore(db, sid, cmd.n, { file: cmd.file });
+    const skippedNote = pv.skipped.length ? dim(`\n크기 상한을 넘어 스냅숏에 없는 파일 ${pv.skipped.length}개는 손대지 않습니다: ${pv.skipped.slice(0, 5).join(', ')}${pv.skipped.length > 5 ? ' …' : ''}`) : '';
+    if (!pv.files.length) return say(`바뀔 파일이 없습니다 — 작업 폴더가 이미 스냅숏 ${where}과 같습니다.${skippedNote}`);
+    say(restorePreviewText(where, pv.cwd, pv.files) + skippedNote);
+    if (!(await confirm('되돌릴까요?'))) return say(dim('되돌리지 않았습니다.'));
+    // 확인을 기다리는 사이 다른 곳에서 요청이 시작됐을 수 있다.
+    assertIdle(db, sid, RESTORE_BUSY_MESSAGE);
+    const r = restoreCheckpoint(db, sid, cmd.n, { file: cmd.file, actor: 'user:cli' });
+    say(`스냅숏 ${cmd.file ? `#${cmd.n}의 ${cmd.file}` : `#${cmd.n}`}로 되돌림 — 파일 ${r.files.length}개 · 되돌리기를 되돌리려면 /rollback ${r.undo}`);
+  };
   for (;;) {
     let line: string;
     try {
@@ -294,6 +358,19 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
       say(dim('대화를 요약으로 줄였습니다(원문은 기록에 남아 있습니다).'));
       continue;
     }
+    if (cmd.type === 'rollback' || cmd.type === 'undo' || cmd.type === 'retry') {
+      if (!session) {
+        say(dim('아직 대화가 없습니다. 첫 메시지를 보내면 대화를 만듭니다.'));
+        continue;
+      }
+      try {
+        await historyCommand(session.id, cmd);
+      } catch (e) {
+        endLine();
+        say(c('31', (e as Error).message));
+      }
+      continue;
+    }
     if (cmd.type !== 'text') {
       const before = profile.runner;
       if (!session) {
@@ -330,6 +407,51 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   }
   closeMcp(db.home);
   rl.close();
+}
+
+/** 한 줄로 줄이고 길면 자른다(요청 글을 목록 · 확인 물음에 보일 때). */
+function clipLine(text: string, max: number): string {
+  const t = [...text.replace(/\s+/g, ' ').trim()];
+  return t.length > max ? `${t.slice(0, max).join('')}…` : t.join('');
+}
+
+/** 요청 앞에 스냅숏을 남겼다는 한 줄. */
+export function checkpointLine(cp: Checkpoint): string {
+  return `  ⎌ 스냅숏 #${cp.n} 남김 — 이 요청 앞 · 바뀐 파일 ${cp.changed}개${cp.skipped.length ? ` · 큰 파일 ${cp.skipped.length}개 건너뜀` : ''} · 되돌리려면 /rollback ${cp.n}`;
+}
+
+/** /rollback(인자 없음): 이 대화의 스냅숏 목록 — 시각 · 어느 요청 앞인지(요청 글) · 바뀐 파일 수. 꺼져 있으면 켜는 법, CLI 실행기면 다른 점. */
+export function rollbackList(db: Db, session: Row, cliRunner: string | null): string {
+  const items = listCheckpoints(db, session.id);
+  const wanted = checkpointsWanted(db, session);
+  const off = '되돌리기 스냅숏이 꺼져 있습니다 — 켜기: iris settings --checkpoints on (yolo인 대화는 설정과 상관없이 남깁니다).';
+  const lines: string[] = [];
+  if (!items.length) lines.push(`이 대화에는 스냅숏이 없습니다. ${wanted ? '에이전트가 작업 폴더를 바꾸는 요청을 하면 그 앞에 남깁니다.' : off}`);
+  else {
+    lines.push(`스냅숏 ${items.length}개 (작업 폴더 ${items.at(-1)!.cwd}):`);
+    for (const cp of items) {
+      const input = cp.turn_id ? db.get<{ input: string }>('SELECT input FROM turns WHERE id = ?', cp.turn_id)?.input : undefined;
+      const what = cp.reason === 'restore' ? cp.label : `요청 앞${input !== undefined ? ` — "${clipLine(input, 40)}"` : cp.turn_id ? `(${cp.turn_id})` : ''}`;
+      lines.push(`  #${String(cp.n).padEnd(3)} ${fmtTime(cp.ts).slice(5, 16)}  ${what}  · 바뀐 파일 ${cp.changed}개${cp.skipped.length ? ` · 큰 파일 ${cp.skipped.length}개 건너뜀` : ''}`);
+    }
+    if (!wanted) lines.push(off);
+    lines.push('되돌리려면: /rollback <번호> [파일] — 바뀔 파일을 먼저 보이고 묻습니다. 되돌리기 직전 상태도 스냅숏으로 남습니다.');
+  }
+  if (cliRunner) lines.push(checkpointRunnerNote(cliRunner));
+  return lines.join('\n');
+}
+
+const RESTORE_ACTION: Record<RestoreEntry['action'], string> = { modify: '되돌림 ', create: '다시 만듦', delete: '지움   ' };
+
+/** /rollback <번호>의 미리 보기: 바뀔 파일과 손으로 고친 것으로 보이는 파일. */
+export function restorePreviewText(where: string, cwd: string, files: RestoreEntry[]): string {
+  const hand = files.filter((f) => f.hand_edited).length;
+  return [
+    `스냅숏 ${where}로 되돌리면 바뀌는 파일 ${files.length}개 (작업 폴더 ${cwd}):`,
+    ...files.slice(0, 50).map((f) => `  ${RESTORE_ACTION[f.action]}  ${f.path}${f.hand_edited ? '  ← 손으로 고침(마지막 요청 뒤)' : ''}`),
+    ...(files.length > 50 ? [`  … 그 밖에 ${files.length - 50}개`] : []),
+    ...(hand ? [`마지막 요청 뒤 손으로 고친 것으로 보이는 파일 ${hand}개는 되돌리면 그 손질이 사라집니다(되돌리기 직전 상태가 스냅숏으로 남아 다시 꺼낼 수 있습니다).`] : []),
+  ].join('\n');
 }
 
 /** 승인 방식을 바꾼 결과를 한 줄로. 도는 중이면(다른 곳의 엔진이 이 대화의 턴을 돌리는 중) 다음 턴부터 적용된다. */

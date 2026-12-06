@@ -268,6 +268,7 @@ const REJECTED_RUNS: Record<string, string[]> = {
   'mailbox trust': ['mailbox', 'trust', 'm_x'],
   'mailbox ack': ['mailbox', 'ack', 'm_x'],
   'mailbox forward': ['mailbox', 'forward', 'm_x'],
+  'checkpoints prune': ['checkpoints', 'prune', 's_x', '--yes'],
 };
 
 test('실제 명령: handling rejected는 bad_args로 거절, conditional은 조건일 때만 거절, 명세에 없는 명령은 무시한다', () => {
