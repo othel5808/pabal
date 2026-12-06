@@ -220,10 +220,40 @@ test('API: /agents — 백그라운드 실행 명령의 비밀값은 목록 · �
     const body = JSON.stringify(r.json);
     for (const v of secrets) assert.ok(!body.includes(v), `${v}: ${body}`);
     assert.equal(r.json.items[0].kind, 'proc');
-    assert.equal(r.json.items[0].title, 'serve.sh …');
+    // 따옴표가 든 명령은 프로그램 이름도 싣지 않는다(빈칸으로 자르면 따옴표 속 값이 이름으로 집힐 수 있다).
+    assert.equal(r.json.items[0].title, '«가림» …');
     assert.equal(r.json.items[1].title, '«가림» …');
     const text = agentsResultText(r.json);
     for (const v of secrets) assert.ok(!text.includes(v), text);
+  } finally {
+    await a.close();
+    h.cleanup();
+  }
+});
+
+test('API: /agents — 따옴표 · env 선택지가 든 명령은 값의 조각이 이름으로 집히지 않는다', async () => {
+  const h = setup();
+  const a = await withApp(h.db);
+  try {
+    const s = h.session(h.agent.id);
+    const cases: [string, string, string[]][] = [
+      ['TOKEN="Bearer zzSECRETzz" curl https://x', '«가림» …', ['zzSECRETzz', 'Bearer']],
+      ["PASS='my pass word' node srv.js", '«가림» …', ['pass', 'word']],
+      ['env -i TOKEN=abc node s.js', '«가림» …', ['-i', 'abc']],
+      ['"/path with space/prog" --key zz9secret', '«가림» …', ['space', 'prog', 'zz9secret']],
+      ['API_KEY=k9secretval ./bin/serve.sh --password plainpw77', 'serve.sh …', ['k9secretval', 'plainpw77']],
+    ];
+    cases.forEach(([cmd], i) => h.db.run("INSERT INTO procs (id, session_id, command, cwd, status, log_path, started_at) VALUES (?, ?, ?, '/w', 'running', '/w/p.log', ?)", `pr_${i}`, s.id, cmd, 1000 + i));
+    const r = await a.call('GET', `/api/sessions/${s.id}/agents`);
+    assert.equal(r.status, 200);
+    const body = JSON.stringify(r.json);
+    const text = agentsResultText(r.json);
+    const procs = r.json.items.filter((x: Row) => x.kind === 'proc');
+    assert.deepEqual(procs.map((x: Row) => x.title), cases.map((c) => c[1]));
+    for (const [, , frags] of cases) for (const v of frags) {
+      assert.ok(!body.includes(v), `${v}: ${body}`);
+      assert.ok(!text.includes(v), `${v}: ${text}`);
+    }
   } finally {
     await a.close();
     h.cleanup();

@@ -57,17 +57,23 @@ const marks = (n: number) => Array(n).fill('?').join(',');
 /**
  * 백그라운드 실행의 보이는 이름: 명령의 프로그램 이름(앞의 `이름=값` 환경 변수 · `env`는 건너뛰고, 경로는 뺀 끝 이름)만.
  * 인자가 있으면 뒤에 " …"를 붙인다. 인자 · 환경 변수 값에는 비밀값이 무늬 없이 들 수 있어(`--password x`, 머리글, 주소 속 비밀번호) 싣지 않는다.
- * 프로그램 이름 자체가 비밀값처럼 보이면 «가림».
+ * 이름은 확실히 안전하게 읽힐 때만 싣는다 — 명령에 따옴표 · 역슬래시 · $ · 백틱 · 셸 연산자가 있거나(빈칸 자르기가 셸과 달라진다),
+ * 건너뛴 뒤의 첫 낱말이 '-'로 시작하거나, 이름이 짧은 [A-Za-z0-9._+-] 글이 아니거나, 비밀값처럼 보이면 «가림».
  */
 export function procTitle(command: string): string {
   const tokens = command.trim().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return '';
   let i = 0;
   while (i < tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]!) || tokens[i] === 'env')) i++;
-  if (i >= tokens.length) return tokens.length ? '«가림»' : '';
-  const raw = tokens[i]!.replace(/^['"]+|['"]+$/g, '');
-  let name = raw.slice(raw.lastIndexOf('/') + 1) || raw;
-  if (name.length > 40 || SECRET_RE.test(name) || /[=:@]/.test(name)) name = '«가림»';
-  return i < tokens.length - 1 ? `${name} …` : name;
+  const more = i < tokens.length - 1 ? ' …' : '';
+  const hidden = `«가림»${tokens.length > 1 ? ' …' : ''}`;
+  if (i >= tokens.length) return '«가림»';
+  if (/['"\\$`;&|()<>]/.test(command)) return hidden;
+  const raw = tokens[i]!;
+  if (raw.startsWith('-')) return hidden;
+  const name = raw.slice(raw.lastIndexOf('/') + 1);
+  if (!/^[A-Za-z0-9._+-]{1,40}$/.test(name) || SECRET_RE.test(name)) return hidden;
+  return name + more;
 }
 
 export function listSessionAgents(db: Db, sessionId: string): SessionAgentItem[] {
