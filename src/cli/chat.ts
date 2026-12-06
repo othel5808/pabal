@@ -20,6 +20,7 @@ import { routedCall } from '../agent/runner.ts';
 import { yoloRunnerNote } from '../agent/cli-turn.ts';
 import { checkpointRunnerNote, checkpointsWanted, listCheckpoints, previewRestore, restoreCheckpoint, type Checkpoint, type RestoreEntry } from '../core/checkpoints.ts';
 import { RESTORE_BUSY_MESSAGE, assertIdle, previewUndo, retryLastMessage, undoLastExchange } from '../core/session-undo.ts';
+import { GOAL_VERDICT_LABEL, assertChat, goalOff, goalState, setGoal, setGoalMax, yieldGoalTurns, type GoalView } from '../core/goal.ts';
 
 const tty = process.stdout.isTTY && !process.env.NO_COLOR;
 const c = (code: string, s: string) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
@@ -119,14 +120,26 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
     streaming = false;
   };
 
+  // 입력 줄은 하나다: 목표의 자동 요청이 입력 대기 중에 승인을 물으면 입력 물음을 거두고(promptAc) 승인을 먼저 묻는다.
+  // 입력 물음은 승인 답이 끝난 뒤(asking) 다시 띄운다.
+  let promptAc: AbortController | null = null;
+  let asking: Promise<void> | null = null;
   const approve = rl
     ? async (_sid: string, req: { tool: string; summary: string; reason: string; detail?: string }): Promise<ApprovalChoice> => {
-        endLine();
-        say(c('33', `\n승인 필요 — ${req.reason}`));
-        say(`  ${req.summary}`);
-        // 일정 쓰기처럼 무엇이 어떻게 바뀌고 누구에게 알림이 가는지 자세한 내용이 있으면 함께 보인다.
-        if (req.detail) say(req.detail.split('\n').map((l) => `  ${l}`).join('\n'));
-        return approvalAnswer(req.tool, await rl.question(dim(approvalPrompt(req.tool))));
+        promptAc?.abort();
+        let answered!: () => void;
+        asking = new Promise<void>((res) => (answered = res));
+        try {
+          endLine();
+          say(c('33', `\n승인 필요 — ${req.reason}`));
+          say(`  ${req.summary}`);
+          // 일정 쓰기처럼 무엇이 어떻게 바뀌고 누구에게 알림이 가는지 자세한 내용이 있으면 함께 보인다.
+          if (req.detail) say(req.detail.split('\n').map((l) => `  ${l}`).join('\n'));
+          return approvalAnswer(req.tool, await rl.question(dim(approvalPrompt(req.tool))));
+        } finally {
+          asking = null;
+          answered();
+        }
       }
     : undefined;
 
@@ -135,6 +148,8 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
     approve,
     onEvent: (_sid, ev) => {
       if (ev.type === 'text') {
+        // 뒤에서 도는 목표 요청의 글이 입력 프롬프트 뒤에 붙지 않게 줄을 바꾼다.
+        if (prompting && !streaming) out.write('\n');
         out.write(ev.delta);
         streaming = true;
       } else if (ev.type === 'tool_start') {
@@ -155,6 +170,7 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   let stopCurrent: (() => void) | null = null;
   rl?.on('SIGINT', () => (stopCurrent ? stopCurrent() : rl.close()));
   rl?.on('close', () => {
+    stopAuto();
     say(dim(session ? `\n세션 ${session.id} — 이어 가려면: iris chat --resume ${session.id}` : '\n메시지를 보내지 않아 대화를 만들지 않았습니다.'));
     // 시험용 입출력이면 프로세스를 끝내지 않는다(돌던 루프가 입력이 닫힌 것을 보고 빠져나온다).
     if (!o.io) process.exit(0);
@@ -189,7 +205,73 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
     const sid = ensureSession().id;
     const turn = enqueueTurn(db, sid, text, 'user:cli', pendingImages);
     pendingImages = [];
+    if (auto) {
+      // 사용자 메시지가 먼저다: 기다리던 목표의 자동 요청은 빼고(core/goal.ts), 도는 자동 요청이 끝나면 이 메시지를 돌린다.
+      // 도는 요청이 이 메시지를 진행 중 피드백으로 받아 가면(takeSteer) 따로 돌지 않는다.
+      yieldGoalTurns(db);
+      endLine();
+      say(dim('목표의 자동 요청이 도는 중입니다 — 그 요청이 끝나면 이 메시지를 먼저 처리합니다(바로 멈추려면 Ctrl+C).'));
+      await auto;
+    }
     await runTurn(turn);
+  };
+
+  // ── 지속 목표(/goal): 목표가 넣은 요청은 이 프로세스가 살아 있는 동안 입력 대기와 따로(뒤에서) 돌린다. ──
+  /** 화면에 이미 보인 목표 기록(대화 기록의 kind 'goal')의 마지막 id. 이 창에서 친 /goal의 기록은 명령 결과로 보였으니 건너뛴다. */
+  let goalSeen = 0;
+  const goalMark = (sid: string) => {
+    goalSeen = db.get<{ n: number }>("SELECT coalesce(max(id), 0) AS n FROM messages WHERE session_id = ? AND kind = 'goal'", sid)!.n;
+  };
+  /** 새 목표 기록(판정 · 멈춤 · 자동 요청 뺌 · 다른 곳에서 바꿈)을 한 줄씩 보인다. 판정이 계정을 기다리면 그것도. */
+  const goalNews = (sid: string) => {
+    const rows = db.all("SELECT id, content, meta FROM messages WHERE session_id = ? AND kind = 'goal' AND id > ? ORDER BY id", sid, goalSeen);
+    for (const m of rows) {
+      goalSeen = Math.max(goalSeen, Number(m.id));
+      const meta = parseJsonSafe(m.meta);
+      const text = textOf(parseJsonSafe(m.content) as Block[]).replace(/^\[하네스\]\s*/, '');
+      endLine();
+      if (meta.action === 'stop') {
+        const g = goalState(db, sid);
+        say(c(meta.code === 'done' ? '32' : '33', `  ◎ ${text}`) + (g ? dim(` · 쓴 토큰 ${goalTokensText(g, cliRunner)}`) : ''));
+        say(dim(meta.code === 'done' ? '  목표 보기: /goal' : '  다시 이어 가려면: /goal <글> · 목표 보기: /goal'));
+      } else if (meta.action === 'judged') say(`  ◎ ${text}`);
+      else say(dim(`  ◎ ${text}`));
+    }
+    const g = goalState(db, sid);
+    if (g?.status === 'on' && g.waiting) say(c('33', `  ◎ 목표 판정이 계정을 기다립니다 — ${g.waiting}\n  계정이 풀리면 \`iris serve\`가 이어서 판정합니다(이 창은 입력을 받습니다).`));
+  };
+  let auto: Promise<void> | null = null;
+  let prompting = false;
+  const nextGoalTurn = (sid: string): Row | undefined => db.get("SELECT * FROM turns WHERE session_id = ? AND goal = 1 AND status = 'queued' ORDER BY created_at, rowid LIMIT 1", sid);
+  /** 목표가 넣은 요청이 큐에 있으면 뒤에서 차례로 돌린다(이미 돌고 있으면 그것). 돌 것이 없으면 null. */
+  const pumpGoal = (): Promise<void> | null => {
+    if (auto || !session) return auto;
+    const sid = String(session.id);
+    if (!nextGoalTurn(sid)) return null;
+    auto = (async () => {
+      const seen = new Set<string>();
+      for (let t = nextGoalTurn(sid); t && !seen.has(String(t.id)); t = nextGoalTurn(sid)) {
+        seen.add(String(t.id));
+        if (prompting) out.write('\n');
+        say(c('36', goalTurnLine(String(t.input))));
+        try {
+          await runTurn(t);
+        } catch (e) {
+          endLine();
+          say(c('31', (e as Error).message));
+          break;
+        }
+      }
+    })().finally(() => {
+      auto = null;
+      // 입력 물음이 떠 있으면 프롬프트를 다시 그린다(친 글은 그대로).
+      if (prompting) rl?.prompt(true);
+    });
+    return auto;
+  };
+  /** 끝낼 때 돌던 목표의 자동 요청을 멈춘다(멈춤과 같다 — 목표도 멈춤으로 남는다). */
+  const stopAuto = () => {
+    if (auto && session) cancelTurns(db, session.id, 'user:cli');
   };
 
   // 실행기의 스냅숏 다른 점(checkpointRunnerNote)은 이 창에서 스냅숏 줄을 처음 보일 때 한 번만 덧붙인다.
@@ -238,6 +320,8 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
       else if (r.stop === 'denied') say(c('33', '(승인되지 않은 동작이 이어져 멈췄습니다. 어떻게 할지 알려 주세요.)'));
       else if (r.stop === 'refusal') say(c('33', '(모델이 이 요청을 거절했습니다.)'));
       else if (r.stop === 'max_tokens') say(c('33', '(출력 한도에서 응답이 잘렸습니다.)'));
+      if (!r && db.get("SELECT 1 FROM turns WHERE id = ? AND stop_reason = 'merged'", turn.id)) say(dim('(도는 요청에 진행 중 피드백으로 합쳐 전달했습니다)'));
+      goalNews(sid);
     } finally {
       clearInterval(watch);
       stopCurrent = null;
@@ -252,6 +336,8 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
     const word = o.message === undefined ? pipedCommand(text) : null;
     if (word !== null) throw new IrisError('bad_args', `표준 입력(파이프)으로 받은 글은 메시지 하나로 그대로 보냅니다. 첫 줄 "/${word.slice(0, 40)}"이 명령이라 보내지 않았습니다 — /명령은 터미널에서 iris chat을 열고 치거나 --project · --profile · --mode 옵션을 쓰세요.`);
     await send(text);
+    // 목표가 켜진 대화면 이 프로세스가 살아 있는 동안 자동 이어 가기를 돌린다.
+    for (let p = pumpGoal(); p; p = pumpGoal()) await p;
     closeMcp(db.home);
     if (session!.yolo) console.error(c('41;97', CHAT_YOLO_HEAD));
     console.error(dim(`세션 ${session!.id} — 이어 가려면: iris chat --resume ${session!.id}`));
@@ -260,7 +346,7 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
 
   const head = view();
   say(`${c('1', 'iris chat')}  ${profile.name} · ${head.model ?? `${cliRunner ?? 'native'} 기본 모델`}  ${dim(head.id ? `세션 ${head.id}` : '새 대화 — 첫 메시지를 보내면 만듭니다')}`);
-  say(dim(`작업 폴더 ${head.cwd}\n승인 방식: ${MODE_LABEL[head.mode]}   /project · /profile · /model · /mode · /yolo · /rollback · /undo · /retry · /continue · /file <파일> · /compact · /help · /exit`));
+  say(dim(`작업 폴더 ${head.cwd}\n승인 방식: ${MODE_LABEL[head.mode]}   /project · /profile · /model · /mode · /yolo · /goal · /rollback · /undo · /retry · /continue · /file <파일> · /compact · /help · /exit`));
   if (head.yolo) say(c('41;97', CHAT_YOLO_HEAD));
   const runnerNote = () => {
     if (cliRunner === 'agy') say(dim('이 대화는 Antigravity CLI(agy)가 루프와 도구를 돌립니다(Google 구독 로그인 사용). 승인이 필요한 동작은 건별로 Iris에 물어 오므로 승인 방식(계획 · 묻기 · 수정 자동 · 자동)이 그대로 적용되고, 하네스 도구(할 일 목록 · 일 넘기기 등)도 붙습니다.'));
@@ -269,6 +355,11 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   runnerNote();
   const prior = session ? allMessages(db, session.id).filter((m) => m.active && m.role === 'assistant').at(-1) : undefined;
   if (prior) say(dim(lastAnswerLine(prior.content as Block[])));
+  if (session) {
+    goalMark(session.id);
+    const g = goalState(db, session.id);
+    if (g && g.status !== 'off' && (() => { try { assertChat(session!); return true; } catch { return false; } })()) say(dim(`지속 목표 ${g.status === 'on' ? '켜짐' : `멈춤(${g.stop_reason ?? ''})`}: ${clipLine(g.text, 80)} — 자동 이어 가기 ${g.used}/${g.max} · 보기: /goal`));
+  }
   // 입력이 닫히면(Ctrl+D) 기다리던 물음이 끝나지 않으므로 닫힘과 겨룬다.
   const closed = new Promise<null>((res) => rl.once('close', () => res(null)));
   /** 되돌리기 확인(y/N). 빈 답 · 그 밖의 답 · 입력이 닫힘은 아니오. */
@@ -319,14 +410,25 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   };
   for (;;) {
     let line: string;
+    // 목표가 넣은 요청이 기다리면 뒤에서 돌린다 — 그동안에도 입력을 받는다.
+    pumpGoal();
+    if (asking) await asking;
+    const ac = new AbortController();
+    promptAc = ac;
+    prompting = true;
     try {
       // 상태 줄: yolo인 동안 프롬프트 앞에 YOLO(다른 곳에서 켜고 껐거나 다음 턴부터 걸어 둔 것이 옮겨졌을 수 있어 매번 다시 읽는다).
       refresh();
-      const got = await Promise.race([rl.question(view().yolo ? `\n${c('41;97', 'YOLO')} ${c('36', '› ')}` : c('36', '\n› ')), closed]);
+      const got = await Promise.race([rl.question(view().yolo ? `\n${c('41;97', 'YOLO')} ${c('36', '› ')}` : c('36', '\n› '), { signal: ac.signal }), closed]);
       if (got === null) break;
       line = got.trim();
     } catch {
+      // 뒤에서 도는 목표 요청이 승인을 물으려고 입력 물음을 거뒀다 — 승인 답 뒤 다시 띄운다.
+      if (ac.signal.aborted) continue;
       break;
+    } finally {
+      prompting = false;
+      promptAc = null;
     }
     if (!line) continue;
     const cmd = parseCommand(line, LOCAL_COMMANDS);
@@ -352,6 +454,10 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
           say(c('31', (e as Error).message));
         }
       }
+      continue;
+    }
+    if (auto && ((cmd.type === 'local' && cmd.name === 'compact') || cmd.type === 'rollback' || cmd.type === 'undo' || cmd.type === 'retry' || cmd.type === 'continue')) {
+      say(c('33', '목표의 자동 요청이 도는 중입니다 — 끝난 뒤나 Ctrl+C로 멈춘 뒤 다시 하세요.'));
       continue;
     }
     if (cmd.type === 'local' && cmd.name === 'compact') {
@@ -381,6 +487,15 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
       }
       continue;
     }
+    if (cmd.type === 'goal' && cmd.action === 'set' && !session) {
+      // 첫 메시지 전에 세우면 대화를 만들고 그 글로 바로 시작한다(코어: 쉬는 대화면 시작 요청을 넣는다).
+      try {
+        goalMark(ensureSession().id);
+      } catch (e) {
+        say(c('31', (e as Error).message));
+        continue;
+      }
+    }
     if (cmd.type !== 'text') {
       const before = profile.runner;
       if (!session) {
@@ -395,11 +510,14 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
       }
       const r = chatCommand(db, session.id, cmd, cmd.type === 'yolo' ? yoloActor() : undefined);
       say(r.error ? c('31', r.text) : r.text);
+      // 이 창에서 바꾼 목표의 기록은 방금 보였다.
+      if (cmd.type === 'goal') goalMark(session.id);
       if (r.session && r.session.id !== session.id) {
         // 이어 가기: 붙여 둔 파일은 옛 대화의 첨부라 새 대화로 가져가지 않는다.
         if (pendingImages.length) say(dim(`붙여 둔 파일 ${pendingImages.length}개는 옛 대화에 남겨 두었습니다. 새 대화에 다시 /file 로 붙이세요.`));
         pendingImages = [];
         session = r.session;
+        goalMark(r.session.id);
       }
       refresh();
       const v = view();
@@ -415,8 +533,31 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
       say(c('31', (e as Error).message));
     }
   }
+  if (auto) {
+    say(dim('목표의 자동 요청을 멈추고 끝냅니다(목표는 멈춤으로 남습니다).'));
+    stopAuto();
+    await auto;
+  }
   closeMcp(db.home);
   rl.close();
+}
+
+/** 목표가 넣은 요청을 돌리기 전 한 줄: 시작 요청이면 시작, 이어 가기면 횟수 / 상한과 남은 일(요청 글에서 읽는다 — core/goal.ts continueText). */
+export function goalTurnLine(input: string): string {
+  const n = /자동 이어 가기 (\d+)\/(\d+)/.exec(input);
+  const rest = /남은 일\(판정\): (.*)/.exec(input)?.[1];
+  if (n) return `  ↻ 목표 자동 이어 가기 ${n[1]}/${n[2]}${rest ? ` — 남은 일: ${clipLine(rest, 120)}` : ''}`;
+  const goal = /^목표: (.*)$/m.exec(input)?.[1];
+  return `  ↻ 지속 목표 시작${goal ? ` — ${clipLine(goal, 120)}` : ''}`;
+}
+
+function parseJsonSafe(v: unknown): Row {
+  if (v && typeof v === 'object') return v as Row;
+  try {
+    return JSON.parse(String(v ?? '')) ?? {};
+  } catch {
+    return {};
+  }
 }
 
 /** 한 줄로 줄이고 길면 자른다(요청 글을 목록 · 확인 물음에 보일 때). */
@@ -589,6 +730,8 @@ export function chatCommand(db: Db, sessionId: string, cmd: ChatCommand, yoloAct
         if (!r.changes.length) return { text: '프로필: 그대로입니다' };
         return { text: `프로필 → ${list.find((p) => p.id === r.session.profile_id)?.name} · 승인 방식 ${MODE_LABEL[r.session.permission_mode]}` };
       }
+      case 'goal':
+        return goalCommand(db, sessionId, cmd, actor);
       case 'continue': {
         const list = cmd.field === 'project' ? listProjects(db) : listChatProfiles(db);
         const n = continueSession(db, sessionId, { [cmd.field]: pick(list, cmd.value) }, actor);
@@ -601,6 +744,61 @@ export function chatCommand(db: Db, sessionId: string, cmd: ChatCommand, yoloAct
   } catch (e) {
     return { text: (e as Error).message, error: true };
   }
+}
+
+// ───────────────────────── 지속 목표(/goal) ─────────────────────────
+
+/** 목표를 세운 뒤 쓴 토큰. 사용량을 알려 주지 않는 실행기(CLI 실행기)면 그렇다고 적는다. */
+export function goalTokensText(g: GoalView, cliRunner: string | null): string {
+  if (!g.calls) return cliRunner ? `읽지 못함 — ${cliRunner} 실행기는 사용량을 알려 주지 않습니다` : '0';
+  const n = g.tokens.toLocaleString('en-US');
+  return g.tokens_known ? `${n} (모델 호출 ${g.calls}번)` : `${n} 이상 — 사용량을 알려 주지 않는 실행기 호출이 섞여 읽을 수 있었던 것만 셌습니다`;
+}
+
+const runnerOf = (db: Db, s: Row): string | null => {
+  const r = db.get<{ runner: string }>('SELECT runner FROM profiles WHERE id = ?', s.profile_id)?.runner ?? 'native';
+  return r === 'native' ? null : r;
+};
+
+/** /goal(값 없음): 목표 글 · 상태 · 이어 간 횟수 / 상한 · 마지막 판정과 까닭 · 쓴 토큰 · 바꾸는 법. */
+export function goalShowText(g: GoalView, cliRunner: string | null): string {
+  const status =
+    g.status === 'on' ? `켜짐${g.waiting ? ` — 판정이 계정을 기다림: ${g.waiting}` : g.pending ? ' — 판정 기다리는 중' : ''}`
+    : g.status === 'paused' ? `멈춤 — ${g.stop_reason ?? '까닭 없음'}`
+    : '꺼짐';
+  const last = g.last_verdict === null ? '아직 없음'
+    : `${g.last_verdict === 'unreadable' ? '읽지 못함' : GOAL_VERDICT_LABEL[g.last_verdict]} — ${g.last_reason ?? ''}${g.last_remaining ? ` (남은 일: ${g.last_remaining})` : ''}`;
+  return [
+    `지속 목표: ${g.text}`,
+    `상태: ${status}`,
+    `자동 이어 가기: ${g.used} / ${g.max}번`,
+    `마지막 판정: ${last}`,
+    `쓴 토큰: ${goalTokensText(g, cliRunner)} — 목표를 세운 뒤 이 대화의 모델 호출(판정 포함)`,
+    g.status === 'on' ? '바꾸기: /goal <글> · 상한: /goal --max <N> · 끄기: /goal off' : '다시 켜기: /goal <글> · 상한: /goal --max <N>',
+  ].join('\n');
+}
+
+/** /goal 명령 하나(대화가 있을 때). 하위 · 검토 · 작업 대화면 코어의 거절 문구가 그대로 오류로 간다. */
+function goalCommand(db: Db, sessionId: string, cmd: Extract<ChatCommand, { type: 'goal' }>, actor: string): { text: string; error?: boolean } {
+  const s = getSession(db, sessionId);
+  if (cmd.action === 'show') {
+    assertChat(s);
+    const g = goalState(db, sessionId);
+    return { text: g ? goalShowText(g, runnerOf(db, s)) : '이 대화에 목표가 없습니다. 세우기: /goal <글> (상한을 함께: /goal --max <N> <글>)' };
+  }
+  if (cmd.action === 'off') {
+    const running = db.get("SELECT 1 FROM turns WHERE session_id = ? AND goal = 1 AND status = 'running'", sessionId);
+    const g = goalOff(db, sessionId, actor);
+    if (!g) return { text: '이 대화에 목표가 없습니다.' };
+    return { text: `지속 목표 끔 — 자동으로 이어 가지 않습니다.${running ? ' 지금 도는 자동 요청은 끝까지 돕니다(바로 멈추려면 Ctrl+C).' : ''}` };
+  }
+  if (cmd.action === 'max') {
+    const before = goalState(db, sessionId)?.max;
+    const g = setGoalMax(db, sessionId, cmd.max!, actor);
+    return { text: before === g.max ? `상한: 이미 ${g.max}번` : `지속 목표의 자동 이어 가기 상한 ${before} → ${g.max}번 (이어 간 횟수 ${g.used})` };
+  }
+  const r = setGoal(db, sessionId, cmd.text!, actor, cmd.max !== null ? { max: cmd.max } : {});
+  return { text: `지속 목표 세움(자동 이어 가기 상한 ${r.goal.max}번): ${clipLine(r.goal.text, 120)}\n${r.turn ? '지금 시작합니다 — 답이 끝날 때마다 판정하고, 안 끝났으면 스스로 이어 보냅니다. 멈춤: Ctrl+C · 끄기: /goal off' : '지금 도는 요청이 끝나면 판정합니다.'}` };
 }
 
 // ───────────────────────── 첫 메시지 전의 초안 ─────────────────────────
@@ -687,6 +885,9 @@ export function draftCommand(db: Db, d: ChatDraft, cmd: ChatCommand, yoloActor =
       }
       case 'continue':
         return { text: '아직 대화를 만들지 않았습니다. 첫 메시지 전에는 /project · /profile로 바로 바꿉니다.', draft: d, error: true };
+      case 'goal':
+        // /goal <글>은 부르는 쪽(chatCmd)이 대화를 만든 뒤 chatCommand로 넘긴다. 보기 · 끄기 · 상한은 대화가 있어야 한다.
+        return { text: '아직 대화가 없습니다. /goal <글>로 목표를 세우면 대화를 만들고 바로 시작합니다.', draft: d, error: cmd.action !== 'show' };
       default: {
         // /help · 모르는 명령은 대화와 상관없다.
         const r = chatCommand(db, '', cmd);

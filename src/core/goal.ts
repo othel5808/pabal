@@ -70,7 +70,8 @@ function assertActor(actor: string): void {
   if (!GOAL_ACTORS.includes(actor)) throw new IrisError('forbidden', '지속 목표는 사용자가 터미널(iris chat)이나 웹 화면에서 직접 세우고 바꿉니다. 에이전트 · 메신저 · 우편함으로는 바꿀 수 없습니다.', 403);
 }
 
-function assertChat(s: Row): void {
+/** 목표를 세울 수 있는 대화인가(사용자와 하는 대화). 아니면 거절 — iris chat의 /goal 보기도 같은 문구를 쓴다. */
+export function assertChat(s: Row): void {
   if (s.kind !== 'chat' || s.parent_id || s.task_id) throw new IrisError('not_chat', '지속 목표는 사용자와 하는 대화에서만 세울 수 있습니다(하위 · 검토 · 작업 대화는 안 됨).', 409);
 }
 
