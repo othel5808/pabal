@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  INBOX_PAGE, NoticeTracker, WebNotifyFeed, pendingPagePath, sessionLookupPath, WEB_NOTIFY_DEFAULT, WEB_NOTIFY_KEY, WEB_NOTIFY_LEVELS, allLevelNotice, allLevelTarget, browserNotifyState, clearInboxFocus, focusInbox, focusedInbox, inboxNotice, subscribeInboxFocus, inboxNotifiable, parseLevel, readLevel, tabTitle, titleCount,
+  INBOX_PAGE, NoticeTracker, WebNotifyFeed, pendingPagePath, sessionLookupPath, WEB_NOTIFY_DEFAULT, WEB_NOTIFY_KEY, WEB_NOTIFY_LEVELS, allLevelNotice, allLevelTarget, browserNotifyState, clearInboxFocus, focusInbox, focusedInbox, inboxNotice, subscribeInboxFocus, inboxNotifiable, parseLevel, focusLookupPath, needsFocusLookup, mergeFocused, readLevel, tabTitle, titleCount,
 } from '../web/src/webNotify.ts';
 
 const item = (id: string, owner: string, extra: Record<string, unknown> = {}) => ({ id, owner, status: 'pending', title: `요청 ${id}`, created_at: 1, ...extra });
@@ -437,4 +437,22 @@ test('"내 차례만"으로 끊겼다 다시 선 뒤 "끝난 일도"로 바꿔�
   feed.onEvent(ev);
   await feed.settled();
   assert.deepEqual(s.announced, ['turn:new']);
+});
+
+test('알림을 누른 요청이 작업 화면의 대기 목록(첫 200건) 밖에 있으면 그 요청 하나만 따로 읽어 카드로 붙인다', () => {
+  const loaded = Array.from({ length: INBOX_PAGE }, (_, i) => item(`n${i}`, 'user', { created_at: 1000 + i }));
+  // 목록 안에 있으면 따로 읽지 않는다.
+  assert.equal(needsFocusLookup('n5', loaded), false);
+  assert.equal(needsFocusLookup(null, loaded), false);
+  // 목록 밖이면 그 요청 하나만 읽는다(대기 중인 것만).
+  assert.equal(needsFocusLookup('old1', loaded), true);
+  assert.equal(focusLookupPath('old 1'), '/api/inbox?status=pending&id=old%201');
+  // 읽어 온 것을 붙인다. 이미 목록에 있는 것 · 대기가 아닌 것은 붙이지 않는다.
+  const extra = [item('old1', 'user', { created_at: 5 }), item('n5', 'user'), item('gone', 'user', { status: 'resolved' })];
+  const merged = mergeFocused(loaded, extra);
+  assert.equal(merged.length, INBOX_PAGE + 1);
+  assert.equal(merged.filter(i => i.id === 'n5').length, 1);
+  assert.ok(merged.some(i => i.id === 'old1'));
+  assert.ok(!merged.some(i => i.id === 'gone'));
+  assert.equal(mergeFocused(loaded, []), loaded, '붙일 것이 없으면 그대로');
 });

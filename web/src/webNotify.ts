@@ -198,6 +198,22 @@ export function subscribeInboxFocus(f: () => void): () => void {
   };
 }
 
+// 작업 화면의 대기 목록은 첫 쪽(새것부터 200건)만 읽는다. 알림을 누른 요청이 그 밖에 있으면 그 요청 하나만 따로 읽어 카드로 붙인다(components/MyTurn.tsx useTurn).
+
+/** 그 요청 하나를 읽는 길(대기 중인 것만 — 이미 처리됐으면 빈 목록). */
+export const focusLookupPath = (id: string): string => `/api/inbox?status=pending&id=${encodeURIComponent(id)}`;
+
+/** 고른 요청이 읽어 둔 목록에 없어 따로 읽어야 하는지. */
+export function needsFocusLookup(focus: string | null, loaded: Item[]): boolean {
+  return focus !== null && !loaded.some(i => String(i.id) === focus);
+}
+
+/** 따로 읽어 온 요청을 목록에 붙인다. 이미 목록에 있는 것 · 대기가 아닌 것은 빼고, 붙일 것이 없으면 목록을 그대로 돌려준다. */
+export function mergeFocused<T extends Item>(loaded: T[], extra: T[]): T[] {
+  const add = extra.filter(e => e.status === 'pending' && !loaded.some(i => i.id === e.id));
+  return add.length ? [...loaded, ...add] : loaded;
+}
+
 export type NotifyPermission = 'default' | 'granted' | 'denied';
 
 /** 브라우저 알림을 지금 쓸 수 있는지와, 안 되면 까닭 한 줄. */

@@ -11108,6 +11108,17 @@
                 "i_example1"
               ]
             }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "description": "그 요청 하나만(상태 조건은 그대로 — `status=pending`이면 이미 처리된 요청은 빈 목록). 웹 화면의 알림을 누른 요청이 작업 화면의 첫 쪽 밖에 있을 때 그것만 읽는다",
+            "schema": {
+              "type": "string",
+              "examples": [
+                "i_example1"
+              ]
+            }
           }
         ],
         "responses": {

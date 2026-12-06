@@ -633,6 +633,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
 
   // ── 확인함 ──
   // limit(1~200, 기본 200) · before + before_id(그 요청보다 앞에 만든 것 — 다음 쪽): 웹 화면의 알림이 한 쪽보다 많은 새 요청을 나눠 읽는다.
+  // id: 그 요청 하나만 — 알림을 누른 요청이 작업 화면의 첫 쪽 밖에 있을 때.
   route('GET', '/api/inbox', ({ query }) => {
     const lim = Number(query.get('limit'));
     const bc = Number(query.get('before'));
@@ -641,6 +642,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
       status: query.get('status') ?? 'pending', yolo: query.get('yolo') === '1',
       limit: Number.isInteger(lim) && lim > 0 ? Math.min(lim, 200) : undefined,
       before: query.has('before') && Number.isFinite(bc) && bid ? { created_at: bc, id: bid } : undefined,
+      id: query.get('id') || undefined,
     });
   });
   // profile · model(선택): 작업자를 바꿔 다시 맡기기. 주지 않으면 지금 그대로 돈다.

@@ -23,7 +23,7 @@ import {resolverView} from '../actors';
 import {inboxPath, isYoloResolved} from '../yolo';
 import {HANDLED_VIEWS, myTurnGroups, myTurnTaskIds, type MyTurnGroups} from '../myTurn';
 import {showsRunCounts} from '../plannedTasks.ts';
-import {clearInboxFocus, focusedInbox, subscribeInboxFocus} from '../webNotify';
+import {clearInboxFocus, focusLookupPath, focusedInbox, mergeFocused, needsFocusLookup, subscribeInboxFocus} from '../webNotify';
 
 /** 웹 화면의 알림을 눌러 고른 요청 id(components/WebNotify.tsx openNotice). */
 const useFocusedInbox = () => useSyncExternalStore(subscribeInboxFocus, focusedInbox);
@@ -559,7 +559,39 @@ export function useTurn(): TurnState {
   const inbox = useData<Row[]>(inboxPath('pending'));
   // "방금 처리한 것": 최근 24시간 · 치우지 않은 것(서버가 고른다). 작업이 진행되면 다시 읽어 지금 상태가 따라 바뀐다.
   const recent = useData<Row[]>(inboxPath('recent'));
-  const loaded = inbox.data ?? [];
+  // 알림을 눌러 고른 요청이 대기 목록(첫 200건) 밖에 있으면 그 요청 하나만 따로 읽어 붙인다(그래야 카드가 그려지고 그리로 내려간다).
+  // 붙인 것은 대기 목록을 다시 읽을 때마다 같이 다시 읽어 처리된 것은 뺀다. 이미 처리돼 없으면 고른 것을 지운다.
+  const focus = useFocusedInbox();
+  const [extras, setExtras] = useState<Row[]>([]);
+  const firstPage = inbox.data;
+  const readFor = useRef<Row[] | undefined>(undefined);
+  useEffect(() => {
+    if (!firstPage) return;
+    // 고른 것이 지워지기만 했으면(카드로 내려간 뒤) 다시 읽지 않는다.
+    if (focus === null && readFor.current === firstPage) return;
+    readFor.current = firstPage;
+    const want = new Set(extras.map(e => String(e.id)));
+    const lookFocus = needsFocusLookup(focus, firstPage);
+    if (focus && lookFocus) want.add(focus);
+    // 첫 쪽에 들어온 것은 따로 읽지 않는다.
+    firstPage.forEach(i => want.delete(String(i.id)));
+    if (!want.size) {
+      if (extras.length) setExtras([]);
+      return;
+    }
+    let live = true;
+    void Promise.all([...want].map(id => api<Row[]>('GET', focusLookupPath(id)).catch(() => [] as Row[]))).then(found => {
+      if (!live) return;
+      const rows = found.flat();
+      setExtras(rows);
+      if (focus && lookFocus && !rows.some(r => r.id === focus)) clearInboxFocus();
+    });
+    return () => {
+      live = false;
+    };
+    // extras는 일부러 뺀다: 다시 읽은 결과로 또 읽지 않게(첫 쪽이 바뀌거나 새로 고를 때만).
+  }, [firstPage, focus]);
+  const loaded = mergeFocused(firstPage ?? [], extras);
   const recentRows = recent.data ?? [];
   const groups = myTurnGroups(loaded, fresh);
   const shown = new Set([...groups.turn, ...groups.notices].map(i => i.id));
