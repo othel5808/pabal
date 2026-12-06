@@ -39,7 +39,7 @@ import {settingLine} from '../settingLine';
 import {PROCESS_NOTE} from '../chatSettings';
 import {NO_PROFILE_TEXT, changeDraft, checkModel, chooseDraftModel, createBody, createFailure, draftInput, draftYolo, draftView, newDraft, retryTarget, settleDraft, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
 import {CHAT_YOLO_DESCRIPTION, CHAT_YOLO_TITLE, chatYoloConfirmView, yoloNotesPath} from '../chatYolo';
-import {checkpointNotes, retryResultText, undoneLineText, type CheckpointList} from '../chatRollback';
+import {checkpointNotes, restoredUndos, retryResultText, undoneLineText, type CheckpointList} from '../chatRollback';
 import {RestoreDialog, RollbackListDialog, UndoDialog} from '../components/ChatRollback';
 import {RELAY_HEADS, splitUserText} from '../../../src/core/transcript-export.ts';
 import {bashNeedsBody, buildTranscriptItems, groupExchanges, shortFileName, thinkingPreview, toolCallHead, type ActivityStatus, type ItemSender, type TranscriptItem, type TranscriptTurn} from '../transcriptGroups';
@@ -401,7 +401,7 @@ export const TODO: Record<string, string> = {pending: '남음', doing: '하는 �
 /** 도는 중인 도구(대화 스트림의 tool_start). DB에 아직 저장되지 않은 호출(agy 등)을 한 줄로 보인다. */
 export type LiveTool = {id: string; summary: string};
 
-export function Transcript({detail, live, liveTool, checkpoints}: {detail: Row; live: string; liveTool?: LiveTool | null; /** 이 대화의 스냅숏(GET …/checkpoints) — 남김 · 되돌림을 기록 사이에 한 줄로 보인다. 없으면(보드) 보이지 않는다. */ checkpoints?: CheckpointList}) {
+export function Transcript({detail, live, liveTool, checkpoints, restored}: {detail: Row; live: string; liveTool?: LiveTool | null; /** 이 대화의 스냅숏(GET …/checkpoints) — 남김 · 되돌림을 기록 사이에 한 줄로 보인다. 없으면(보드) 보이지 않는다. */ checkpoints?: CheckpointList; /** 실제로 되돌린 복원 직전 스냅숏 번호(사건 기록의 checkpoint.restored — chatRollback.ts restoredUndos). 없는 번호는 되돌림으로 보이지 않는다. */ restored?: ReadonlySet<number>}) {
   // 보기 방식을 바꾸면 key가 바뀌어 접기들이 새 기본 상태로 다시 그려진다(그 뒤엔 하나씩 열고 닫을 수 있다).
   const view = useTranscriptView();
   const rules = transcriptViewRules(view);
@@ -415,8 +415,8 @@ export function Transcript({detail, live, liveTool, checkpoints}: {detail: Row; 
   const firstUserId = messages.find(m => m.role === 'user' && (m.kind ?? 'normal') === 'normal' && (m.content as Row[]).some(b => b.type === 'text'))?.id;
   const cli = Boolean(detail.profile?.runner && detail.profile.runner !== 'native');
   const items = useMemo(
-    () => buildTranscriptItems(messages, results, {carry: detail.state?.carry, sessionStatus: detail.status, notes: checkpointNotes(checkpoints), undoneText: n => undoneLineText(n, cli)}),
-    [messages, results, detail.state?.carry, detail.status, checkpoints, cli],
+    () => buildTranscriptItems(messages, results, {carry: detail.state?.carry, sessionStatus: detail.status, notes: checkpointNotes(checkpoints, restored), undoneText: n => undoneLineText(n, cli)}),
+    [messages, results, detail.state?.carry, detail.status, checkpoints, restored, cli],
   );
   const exchanges = useMemo(() => groupExchanges(items), [items]);
   const showLiveTool = !!liveTool && !messages.some(m => (m.content as Row[]).some(b => b.type === 'tool_use' && b.id === liveTool.id));
@@ -659,12 +659,12 @@ export function useWindowDrop(accept: (e: DragEvent) => string | null, onDrop: (
 }
 
 /** 대화 본문: 기록 · 하위 에이전트 · 진행 단계 · 검증 · 걸려 있는 확인 요청 · 상태. 한 대화 보기와 보드의 창이 같이 쓴다. */
-export function SessionBody({d, live, liveTool, onChanged, checkpoints}: {d: Row; live: string; liveTool?: LiveTool | null; onChanged: () => void; checkpoints?: CheckpointList}) {
+export function SessionBody({d, live, liveTool, onChanged, checkpoints, restored}: {d: Row; live: string; liveTool?: LiveTool | null; onChanged: () => void; checkpoints?: CheckpointList; restored?: ReadonlySet<number>}) {
   const todo = (d.state?.todo ?? []) as Row[];
   return (
     <VStack gap={4}>
       {d.messages.length === 0 && !live && <EmptyState title="무엇을 할까요?" description={`${d.cwd} 에서 파일을 읽고 고치고 명령을 실행합니다.`} isCompact />}
-      <Transcript detail={d} live={live} liveTool={liveTool} checkpoints={checkpoints} />
+      <Transcript detail={d} live={live} liveTool={liveTool} checkpoints={checkpoints} restored={restored} />
       {d.children.length > 0 && (
         <Text type="supporting" color="secondary">
           하위·검토 에이전트: {d.children.map((c: Row) => `${c.title} (${STATUS[c.status]?.label ?? c.status})`).join(' · ')}
@@ -975,6 +975,10 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
   const [undoAsk, setUndoAsk] = useState(false);
   // 스냅숏 목록 — 기록 사이의 한 줄(남김 · 되돌림)에 쓴다. 메시지 · 상태가 바뀌면 다시 읽는다.
   const checkpoints = useData<CheckpointList>(`/api/sessions/${id}/checkpoints`);
+  // 되돌렸다는 줄의 근거: 사건 기록의 checkpoint.restored(복원 직전 스냅숏만 남고 멈춘 복원은 되돌림으로 보이지 않게). 복원 직전 스냅숏이 있을 때만 읽는다.
+  const hasRestore = Boolean(checkpoints.data?.items.some(c => c.reason === 'restore'));
+  const events = useData<Row[]>(hasRestore ? '/api/events?limit=1000' : null);
+  const restored = useMemo(() => restoredUndos(events.data, id), [events.data, id]);
   const [exporting, setExporting] = useState(false);
   const [files, setFilesState] = useState<Uploaded[]>([]);
   const [uploading, setUploading] = useState(0);
@@ -1018,6 +1022,7 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
   }, [count, live]);
   useEffect(() => {
     checkpoints.reload();
+    events.reload();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [count, d?.status]);
 
@@ -1201,6 +1206,7 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
                 onDone={text => {
                   onResult(text);
                   checkpoints.reload();
+                  events.reload();
                 }}
                 onClose={() => setRestoreAsk(null)}
               />
@@ -1245,7 +1251,7 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
       content={
         <LayoutContent padding={4} ref={content}>
           <VStack gap={4}>
-            <SessionBody d={d} live={live} liveTool={liveTool} onChanged={detail.reload} checkpoints={checkpoints.data} />
+            <SessionBody d={d} live={live} liveTool={liveTool} onChanged={detail.reload} checkpoints={checkpoints.data} restored={restored} />
             <HStack ref={bottom} />
           </VStack>
         </LayoutContent>

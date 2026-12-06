@@ -14,7 +14,7 @@ import { HISTORY_BUSY_MESSAGE as CORE_HISTORY_BUSY, RESTORE_BUSY_MESSAGE as CORE
 import { createApp } from '../src/server/server.ts';
 import { getSettings, updateSettings } from '../src/core/settings.ts';
 import {
-  CHECKPOINTS_OFF_TEXT, HISTORY_BUSY_MESSAGE, RESTORE_BUSY_MESSAGE, checkpointLineText, checkpointNotes, checkpointRow, restorePreviewView, restoreResultText,
+  CHECKPOINTS_OFF_TEXT, HISTORY_BUSY_MESSAGE, boardInputAction, restoredUndos, RESTORE_BUSY_MESSAGE, checkpointLineText, checkpointNotes, checkpointRow, restorePreviewView, restoreResultText,
   rollbackListText, undoConfirmText, undoneLineText, undoResultText, checkpointSettingsText, type CheckpointItem, type CheckpointList,
 } from '../web/src/chatRollback.ts';
 import { inputAction, type SettingsState } from '../web/src/chatSettings.ts';
@@ -96,10 +96,49 @@ test('/undo 확인 글: 무엇이 빠지는지 · 파일은 되돌리지 않는�
 
 test('대화 화면 한 줄: 요청 앞 스냅숏 = 남김, 복원 직전 스냅숏 = 되돌림. CLI 실행기 차이는 첫 줄 뒤에 한 번', () => {
   assert.equal(checkpointLineText(cp({ n: 1 })), '⎌ 스냅숏 #1 남김 — 이 요청 앞 · 바뀐 파일 2개 · 되돌리려면 /rollback 1');
-  assert.equal(checkpointLineText(cp({ n: 4, reason: 'restore', label: '#2 src/a.txt 복원 직전' })), '⎌ 스냅숏 #2의 src/a.txt로 되돌림 — 되돌리기 직전 상태를 #4로 남김 · 되돌리기를 되돌리려면 /rollback 4');
+  assert.equal(checkpointLineText(cp({ n: 4, reason: 'restore', label: '#2 src/a.txt 복원 직전' }), true), '⎌ 스냅숏 #2의 src/a.txt로 되돌림 — 되돌리기 직전 상태를 #4로 남김 · 되돌리기를 되돌리려면 /rollback 4');
   const list: CheckpointList = { items: [cp({ n: 2, ts: 20 }), cp({ n: 1, ts: 10 })], enabled: true, runner_note: '실행기 차이' };
   assert.deepEqual(checkpointNotes(list).map((n) => n.key), ['cp:1', 'cp:runner', 'cp:2']);
   assert.deepEqual(checkpointNotes(undefined), []);
+});
+
+test('대화 화면 한 줄: 되돌림 성공은 실제 복원 사건(checkpoint.restored)이 있을 때만 — stale로 멈춘 복원 직전 스냅숏은 성공으로 보이지 않는다', () => {
+  const pre = cp({ n: 4, reason: 'restore', label: '#2 복원 직전' });
+  // 사건이 없으면(stale로 멈춤 · 아직 못 읽음) 되돌렸다고 말하지 않는다.
+  const halted = checkpointLineText(pre, false);
+  assert.doesNotMatch(halted, /로 되돌림/);
+  assert.match(halted, /#4/);
+  assert.match(halted, /기록이 없습니다/);
+  assert.equal(checkpointLineText(pre), halted);
+  // 사건은 이 대화의 checkpoint.restored만, 그 data.undo(복원 직전 스냅숏 번호)로 맞춘다.
+  const events: Row[] = [
+    { type: 'checkpoint.restored', data: { session_id: 's1', n: 2, undo: 4 } },
+    { type: 'checkpoint.restored', data: { session_id: 's2', n: 1, undo: 6 } },
+    { type: 'checkpoint.created', data: { session_id: 's1', n: 7 } },
+  ];
+  assert.deepEqual([...restoredUndos(events, 's1')], [4]);
+  assert.deepEqual([...restoredUndos(undefined, 's1')], []);
+  const list: CheckpointList = { items: [pre, cp({ n: 6, reason: 'restore', label: '#5 복원 직전', ts: 30 })], enabled: true, runner_note: '' };
+  const notes = checkpointNotes(list, restoredUndos(events, 's1'));
+  assert.match(notes.find((x) => x.key === 'cp:4')!.text, /스냅숏 #2로 되돌림/);
+  assert.doesNotMatch(notes.find((x) => x.key === 'cp:6')!.text, /로 되돌림/);
+});
+
+test('보드 입력칸: /rollback · /undo · /retry는 메시지로 보내지 않고 명령으로, 도는 중이면 거절, 다른 글은 그대로 보낸다', () => {
+  assert.deepEqual(boardInputAction('/rollback', false), { kind: 'history', command: { type: 'rollback', n: null, file: null } });
+  assert.deepEqual(boardInputAction('/rollback 3 a.txt', false), { kind: 'history', command: { type: 'rollback', n: 3, file: 'a.txt' } });
+  assert.deepEqual(boardInputAction('/undo', false), { kind: 'history', command: { type: 'undo' } });
+  assert.deepEqual(boardInputAction('/retry', false), { kind: 'history', command: { type: 'retry' } });
+  assert.deepEqual(boardInputAction('/undo', true), { kind: 'error', message: HISTORY_BUSY_MESSAGE });
+  assert.deepEqual(boardInputAction('/rollback 2', true), { kind: 'error', message: RESTORE_BUSY_MESSAGE });
+  // 목록은 도는 중에도 본다.
+  assert.equal(boardInputAction('/rollback', true).kind, 'history');
+  assert.equal(boardInputAction('/rollback x', false).kind, 'error');
+  assert.equal(boardInputAction('/undo now', false).kind, 'error');
+  assert.deepEqual(boardInputAction('//undo', false), { kind: 'send', text: '/undo' });
+  assert.deepEqual(boardInputAction('고쳐 줘', false), { kind: 'send', text: '고쳐 줘' });
+  // 보드가 다루지 않는 다른 명령은 예전처럼 그대로 보낸다(이 단계 범위 밖).
+  assert.deepEqual(boardInputAction('/mode plan', false), { kind: 'send', text: '/mode plan' });
 });
 
 test('기록: 스냅숏 줄은 시각에 맞춰 메시지 사이에, undo로 뺀 메시지는 한 번 뺀 묶음마다 한 줄 — 묶음 가운데 시각의 줄은 묶음 뒤로', () => {
@@ -175,12 +214,23 @@ test('서버 응답 그대로: 목록 → 미리 보기 → 확인한 대상으�
     assert.equal(readFileSync(join(s.cwd, 'a.txt'), 'utf8'), 'orig\n');
     assert.equal(restoreResultText(1, null, r.json), '스냅숏 #1로 되돌림 — 파일 1개 · 되돌리기를 되돌리려면 /rollback 2');
     const after = (await call('GET', `/api/sessions/${s.id}/checkpoints`)).json as CheckpointList;
-    assert.deepEqual(checkpointNotes(after).map((n) => n.text), [checkpointLineText(after.items[0]!), '⎌ 스냅숏 #1로 되돌림 — 되돌리기 직전 상태를 #2로 남김 · 되돌리기를 되돌리려면 /rollback 2']);
+    // 되돌렸다는 줄은 화면이 읽는 사건 기록(GET /api/events)의 checkpoint.restored로만 보인다.
+    const events = (await call('GET', '/api/events?limit=1000')).json as Row[];
+    const restored = restoredUndos(events, s.id);
+    assert.deepEqual([...restored], [2]);
+    assert.deepEqual(checkpointNotes(after, restored).map((n) => n.text), [checkpointLineText(after.items[0]!), '⎌ 스냅숏 #1로 되돌림 — 되돌리기 직전 상태를 #2로 남김 · 되돌리기를 되돌리려면 /rollback 2']);
     // 확인한 뒤 바뀌었으면 서버가 멈춘다(화면은 새 미리 보기로 다시 묻는다).
     writeFileSync(join(s.cwd, 'a.txt'), 'hand\n');
     const stale = await call('POST', `/api/sessions/${s.id}/checkpoints/1/restore`, { check: pv.check });
     assert.equal(stale.status, 409);
     assert.equal(stale.json.error.code, 'stale');
+    // 복원 직전 스냅숏을 남긴 뒤 멈춘 경우(코어의 둘째 확인)와 같은 모양: 복원 직전 스냅숏만 있고 사건은 없다 — 되돌렸다고 보이지 않는다.
+    takeCheckpoint(w.db, s.id, { reason: 'restore', turn_id: null, label: '#1 복원 직전', prune: false });
+    const halted = (await call('GET', `/api/sessions/${s.id}/checkpoints`)).json as CheckpointList;
+    const restored2 = restoredUndos((await call('GET', '/api/events?limit=1000')).json as Row[], s.id);
+    const lines = checkpointNotes(halted, restored2).map((n) => n.text);
+    assert.equal(lines.filter((x) => /로 되돌림/.test(x)).length, 1, '실제로 되돌린 #2만 되돌림으로');
+    assert.match(lines.at(-1)!, /^⎌ 복원 직전 스냅숏 #3 남김 — 스냅숏 #1로 되돌렸다는 기록이 없습니다/);
 
     const up = (await call('GET', `/api/sessions/${s.id}/undo`)).json;
     assert.match(undoConfirmText(up), /메시지 2개 — 요청 "파일을 고쳐 줘"/);

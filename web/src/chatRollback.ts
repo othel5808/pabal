@@ -2,6 +2,8 @@
 // 화면 없이 시험한다(test/checkpoints-web.test.ts). 판정의 정본은 서버(src/core/checkpoints.ts · src/core/session-undo.ts)이고,
 // 여기는 서버 응답(GET /api/sessions/:id/checkpoints · 미리 보기 · 복원 · undo · retry)을 글로 옮기기만 한다. 말은 iris chat(src/cli/chat.ts)과 맞춘다.
 
+import {parseCommand} from '../../src/core/chat-commands.ts';
+
 /** 서버의 스냅숏 한 개(src/core/checkpoints.ts Checkpoint 중 화면이 쓰는 것). */
 export interface CheckpointItem {
   n: number;
@@ -124,11 +126,28 @@ function restoredFrom(label: string): string | null {
   return m ? restoreWhere(Number(m[1]), m[2] ?? null) : null;
 }
 
-/** 대화 화면의 스냅숏 한 줄. 요청 앞 스냅숏 = 남겼을 때, 복원 직전 스냅숏 = 되돌렸을 때(복원은 늘 그 스냅숏을 먼저 남긴다). */
-export function checkpointLineText(cp: CheckpointItem): string {
+/**
+ * 이 대화에서 실제로 되돌린 복원 직전 스냅숏 번호들 — 사건 기록의 checkpoint.restored(src/core/checkpoints.ts restoreCheckpoint)의 data.undo.
+ * 복원 직전 스냅숏은 확인 뒤 작업 폴더가 바뀌어(stale) 복원이 멈춰도 남으므로, 되돌렸다는 말은 이 사건으로만 한다.
+ */
+export function restoredUndos(events: {type?: unknown; data?: unknown}[] | undefined, sid: string): Set<number> {
+  const out = new Set<number>();
+  for (const e of events ?? []) {
+    const d = e.data as {session_id?: unknown; undo?: unknown} | undefined;
+    if (e.type === 'checkpoint.restored' && d?.session_id === sid && typeof d.undo === 'number') out.add(d.undo);
+  }
+  return out;
+}
+
+/**
+ * 대화 화면의 스냅숏 한 줄. 요청 앞 스냅숏 = 남겼을 때. 복원 직전 스냅숏은 restored(그 번호의 checkpoint.restored 사건이 있음)일 때만 되돌렸다고 말하고,
+ * 아니면 스냅숏만 남았다고 말한다(stale로 멈췄거나 사건을 아직 · 더는 읽지 못함).
+ */
+export function checkpointLineText(cp: CheckpointItem, restored = false): string {
   if (cp.reason === 'restore') {
     const from = restoredFrom(cp.label);
-    return `⎌ ${from ? `스냅숏 ${from}로 되돌림` : cp.label} — 되돌리기 직전 상태를 #${cp.n}로 남김 · 되돌리기를 되돌리려면 /rollback ${cp.n}`;
+    if (restored) return `⎌ ${from ? `스냅숏 ${from}로 되돌림` : cp.label} — 되돌리기 직전 상태를 #${cp.n}로 남김 · 되돌리기를 되돌리려면 /rollback ${cp.n}`;
+    return `⎌ 복원 직전 스냅숏 #${cp.n} 남김 — ${from ? `스냅숏 ${from}로 ` : ''}되돌렸다는 기록이 없습니다(확인 사이 작업 폴더가 바뀌어 멈췄을 수 있습니다) · 이때 상태로 가려면 /rollback ${cp.n}`;
   }
   return `⎌ 스냅숏 #${cp.n} 남김 — 이 요청 앞 · 바뀐 파일 ${cp.changed}개${cp.skipped.length ? ` · 큰 파일 ${cp.skipped.length}개 건너뜀` : ''} · 되돌리려면 /rollback ${cp.n}`;
 }
@@ -141,12 +160,13 @@ export interface TranscriptNote {
   /** 요청 앞 스냅숏이면 그 요청 id — 기록은 그 요청 글 바로 뒤(답 앞)에 둔다(transcriptGroups.ts). */
   turn_id?: string | null;
 }
-export function checkpointNotes(list: CheckpointList | undefined): TranscriptNote[] {
+/** restored: restoredUndos의 값(없으면 복원 직전 스냅숏을 되돌림으로 보이지 않는다). */
+export function checkpointNotes(list: CheckpointList | undefined, restored?: ReadonlySet<number>): TranscriptNote[] {
   if (!list) return [];
   const out: TranscriptNote[] = [];
   for (const cp of [...list.items].sort((a, b) => a.ts - b.ts || a.n - b.n)) {
     const turn_id = cp.reason === 'turn' ? cp.turn_id : null;
-    out.push({key: `cp:${cp.n}`, at: cp.ts, text: checkpointLineText(cp), turn_id});
+    out.push({key: `cp:${cp.n}`, at: cp.ts, text: checkpointLineText(cp, restored?.has(cp.n) ?? false), turn_id});
     if (out.length === 1 && list.runner_note) out.push({key: 'cp:runner', at: cp.ts, text: list.runner_note, turn_id});
   }
   return out;
@@ -174,4 +194,18 @@ export function checkpointSettingsText(s: {checkpoint_max_count?: number; checkp
     `한도: 대화마다 ${count}개, 모든 대화를 합쳐 ${mb}MB — 넘으면 오래된 것부터 지웁니다. ${file}MB가 넘는 파일과 .gitignore에 걸린 파일은 넣지 않습니다. 대화를 지우면 그 스냅숏도 지웁니다.`,
     '한도 바꾸기 · 크기 보기 · 정리는 터미널의 iris settings --checkpoint-max-count · --checkpoint-max-mb · --checkpoint-file-mb와 iris checkpoints로 합니다.',
   ].join(' ');
+}
+
+/** 보드 창 입력칸이 할 일. 보드는 /rollback · /undo · /retry만 명령으로 다루고(메시지로 보내지 않는다), 다른 글은 예전처럼 보낸다. */
+export type BoardInputAction =
+  | {kind: 'send'; text: string}
+  | {kind: 'error'; message: string}
+  | {kind: 'history'; command: {type: 'rollback'; n: number | null; file: string | null} | {type: 'undo'} | {type: 'retry'}};
+export function boardInputAction(raw: string, busy: boolean): BoardInputAction {
+  const cmd = parseCommand(raw);
+  if (cmd.type === 'text') return {kind: 'send', text: cmd.text};
+  if (cmd.type === 'error' && /^\/(rollback|undo|retry)(\s|$)/.test(raw)) return {kind: 'error', message: cmd.message};
+  if (cmd.type !== 'rollback' && cmd.type !== 'undo' && cmd.type !== 'retry') return {kind: 'send', text: raw};
+  const refused = historyBusyText(cmd, busy);
+  return refused ? {kind: 'error', message: refused} : {kind: 'history', command: cmd};
 }

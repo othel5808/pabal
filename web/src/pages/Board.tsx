@@ -22,6 +22,8 @@ import {ArrowTopRightOnSquareIcon, ArrowsPointingInIcon, ArrowsPointingOutIcon, 
 import {BOARD_MAX, api, boardPath, forgetSession, go, hasFiles, hasItem, lastBoard, notifySession, parseBoard, readItem, rememberBoard, replaceRoute, useData, useSession, type Row} from '../api';
 import {afterDelete} from '../sessionList';
 import {closeFinishedDraftPane, draftPaneOpener} from '../chatDraft';
+import {boardInputAction, retryResultText} from '../chatRollback';
+import {RestoreDialog, RollbackListDialog, UndoDialog} from '../components/ChatRollback';
 import {DraftConversation, STATUS, SessionBody, SessionList, clearBoardDraft, isBusy, peekBoardDraft, switchView, TranscriptViewMenu, useNarrow, useWindowDrop} from './Chat';
 
 interface PaneProps {
@@ -48,6 +50,11 @@ function Pane({id, live, draft, onDraft, focusTick, isMaximized, canMaximize, on
   const stick = useRef(true);
   const [error, setError] = useState<string | null>(null);
   const [isSending, setSending] = useState(false);
+  // 입력칸 /rollback · /undo · /retry의 결과 한 줄과 대화상자(한 대화 보기와 같은 대화상자 — 확인 없이 바꾸지 않는다).
+  const [notice, setNotice] = useState<string | null>(null);
+  const [rollbackList, setRollbackList] = useState(false);
+  const [restoreAsk, setRestoreAsk] = useState<{n: number; file: string | null} | null>(null);
+  const [undoAsk, setUndoAsk] = useState(false);
   const isReady = Boolean(d);
 
   // 새로 올렸거나 이미 있는 창을 다시 올리려 했을 때: 그 창을 보이게 하고 입력에 커서를 둔다.
@@ -106,10 +113,38 @@ function Pane({id, live, draft, onDraft, focusTick, isMaximized, canMaximize, on
 
   const st = STATUS[d.status] ?? STATUS.idle!;
   const busy = isBusy(d);
-  const send = async (text: string) => {
-    if (!text.trim() || isSending) return;
-    setSending(true);
+  const send = async (raw: string) => {
+    if (!raw.trim() || isSending) return;
+    // 되돌리기 명령은 메시지로 보내지 않는다(web/src/chatRollback.ts boardInputAction). 다른 글은 예전처럼 그대로 보낸다.
+    const act = boardInputAction(raw, busy);
     setError(null);
+    setNotice(null);
+    if (act.kind === 'error') return setError(act.message);
+    if (act.kind === 'history') {
+      const c = act.command;
+      if (c.type === 'rollback') {
+        onDraft('');
+        return c.n === null ? setRollbackList(true) : setRestoreAsk({n: c.n, file: c.file});
+      }
+      if (c.type === 'undo') {
+        onDraft('');
+        return setUndoAsk(true);
+      }
+      setSending(true);
+      try {
+        const r = await api<{turn: Row}>('POST', `/api/sessions/${id}/retry`, {});
+        onDraft('');
+        stick.current = true;
+        setNotice(retryResultText(String(r.turn.input ?? '')));
+      } catch (e) {
+        setError((e as Error).message);
+      } finally {
+        setSending(false);
+      }
+      return s.reload();
+    }
+    const text = act.text;
+    setSending(true);
     try {
       await api('POST', `/api/sessions/${id}/messages`, {text});
       onDraft('');
@@ -159,20 +194,66 @@ function Pane({id, live, draft, onDraft, focusTick, isMaximized, canMaximize, on
       }
       footer={
         <LayoutFooter>
-          <ChatComposer
-            value={draft}
-            onChange={onDraft}
-            onSubmit={send}
-            density="compact"
-            elevation="none"
-            placeholder={busy ? '지금 요청이 끝나면 이어서 처리합니다…' : '이어서 시킬 일'}
-            isStopShown={busy}
-            onStop={async () => {
-              await api('POST', `/api/sessions/${id}/stop`, {});
-              s.reload();
-            }}
-            status={error ? {type: 'error', message: error} : undefined}
-          />
+          <VStack gap={2}>
+            {rollbackList && (
+              <RollbackListDialog
+                sid={id}
+                turns={(d.turns ?? []) as Row[]}
+                onPick={n => {
+                  setRollbackList(false);
+                  setRestoreAsk({n, file: null});
+                }}
+                onClose={() => setRollbackList(false)}
+              />
+            )}
+            {restoreAsk && (
+              <RestoreDialog
+                sid={id}
+                n={restoreAsk.n}
+                file={restoreAsk.file}
+                onDone={text => {
+                  setError(null);
+                  setNotice(text);
+                  s.reload();
+                }}
+                onClose={() => setRestoreAsk(null)}
+              />
+            )}
+            {undoAsk && (
+              <UndoDialog
+                sid={id}
+                onDone={text => {
+                  setError(null);
+                  setNotice(text);
+                  s.reload();
+                }}
+                onError={text => {
+                  setNotice(null);
+                  setError(text);
+                }}
+                onClose={() => setUndoAsk(false)}
+              />
+            )}
+            {notice && (
+              <Text type="supporting" color="secondary">
+                {notice}
+              </Text>
+            )}
+            <ChatComposer
+              value={draft}
+              onChange={onDraft}
+              onSubmit={send}
+              density="compact"
+              elevation="none"
+              placeholder={busy ? '지금 요청이 끝나면 이어서 처리합니다…' : '이어서 시킬 일'}
+              isStopShown={busy}
+              onStop={async () => {
+                await api('POST', `/api/sessions/${id}/stop`, {});
+                s.reload();
+              }}
+              status={error ? {type: 'error', message: error} : undefined}
+            />
+          </VStack>
         </LayoutFooter>
       }
     />,
