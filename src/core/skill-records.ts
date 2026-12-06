@@ -4,7 +4,7 @@
 //  - 이름만으로 정하지 않는다. 승인 때 옮겨 놓은 SKILL.md의 내용 지문(sha256)을 남기고, 판정(skillOrigin)은 지금 파일의 지문이 같을 때만 agent로 본다.
 //  - 이 기능 전에 있던 스킬은 모두 unknown(마켓 증거가 있으면 market)이다. 예전 사건 skill.saved에는 지문이 없어 지금 파일이 그때 것인지 확인할 수 없다.
 //  - 사람이 손으로 넣은 스킬은 가릴 기록이 없어 unknown이다('user'라는 값은 두지 않는다).
-// 쓰임: 본문이 실제로 모델에게 간 것을 Iris가 확인한 때만 센다(noteSkillUsed). 같은 범위(한 대화 턴 · 한 큐 실행) 안의 되풀이는 한 번으로 센다.
+// 쓰임: 본문이 실제로 모델에게 간 것을 Iris가 확인한 때만 센다(noteSkillUsed). 같은 범위(한 대화 턴 · 한 큐 실행) 안의 되풀이는 범위마다 한 번으로 센다(skill_use_scopes).
 //  - native: load_skill 성공 · 요약 뒤 하네스가 다시 붙인 본문.
 //  - CLI 실행기 대화 · 큐 작업자: 실행기가 이미 내 주는 도구 호출 · 결과(대화 기록 · 실행 로그)에서 스킬 파일 읽기를 찾는다(새 통로 없음).
 //    파일 읽기 도구(Claude Code Read · ACP 읽기)의 경로, 또는 셸 명령에서 본문을 출력하는 읽기 명령이 글자 그대로의 스킬 파일 경로를 읽은 것만.
@@ -28,7 +28,6 @@ export interface SkillRecord {
   content_hash: string | null;
   last_used_at: number | null;
   use_count: number;
-  last_use_scope: string | null;
   pinned: number;
   stage: string;
   stage_at: number | null;
@@ -111,6 +110,7 @@ export function noteMarketSkill(db: Db, name: string, at = now()): void {
 /** 스킬을 지웠으면(iris skill rm · 웹의 지우기) 기록도 지운다. */
 export function forgetSkillRecord(db: Db, name: string): void {
   db.run('DELETE FROM skill_records WHERE name = ?', name);
+  db.run('DELETE FROM skill_use_scopes WHERE name = ?', name);
 }
 
 /**
@@ -136,22 +136,22 @@ export function listSkillRecords(db: Db): SkillRecord[] {
 }
 
 /**
- * 스킬 본문이 모델에게 간 것을 하나 센다. scope(한 대화 턴 · 한 큐 실행)가 마지막으로 센 것과 같으면 세지 않는다.
+ * 스킬 본문이 모델에게 간 것을 하나 센다. scope(한 대화 턴 · 한 큐 실행)마다 같은 스킬은 한 번만 센다 —
+ * 이미 센 (스킬, 범위)는 skill_use_scopes에 남겨 두므로 다른 범위의 쓰임이 사이에 끼어도 다시 세지 않는다. scope가 없으면 매번 센다.
  * 기록이 없던 이름이면 줄을 만든다(출처는 마켓 증거로만 — 아니면 unknown). 센 것이면 true.
  */
 export function noteSkillUsed(db: Db, name: string, opts: { at?: number; scope?: string | null } = {}): boolean {
   const at = opts.at ?? now();
   const scope = opts.scope ?? null;
   return db.tx(() => {
-    const rec = getSkillRecord(db, name);
-    if (rec && scope && rec.last_use_scope === scope) return false;
-    if (!rec) {
+    if (scope && db.run('INSERT OR IGNORE INTO skill_use_scopes (name, scope, at) VALUES (?, ?, ?)', name, scope, at).changes === 0) return false;
+    if (!getSkillRecord(db, name)) {
       const s = globalSkill(db.home, name);
       const origin = s && marketEvidence(db.home, s) ? 'market' : 'unknown';
-      db.run('INSERT INTO skill_records (name, origin, created_at, last_used_at, use_count, last_use_scope, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?)', name, origin, at, at, scope, at);
+      db.run('INSERT INTO skill_records (name, origin, created_at, last_used_at, use_count, updated_at) VALUES (?, ?, ?, ?, 1, ?)', name, origin, at, at, at);
       return true;
     }
-    db.run('UPDATE skill_records SET use_count = use_count + 1, last_used_at = max(coalesce(last_used_at, 0), ?), last_use_scope = ?, updated_at = ? WHERE name = ?', at, scope, at, name);
+    db.run('UPDATE skill_records SET use_count = use_count + 1, last_used_at = max(coalesce(last_used_at, 0), ?), updated_at = ? WHERE name = ?', at, at, name);
     return true;
   });
 }
@@ -224,7 +224,7 @@ function lex(cmd: string, userHome: string): Tok[] | null {
       end();
       if (cmd[i + 1] === c) { out.push({ op: c + c }); i += 2; continue; }
       if (c === '&' && cmd[i + 1] === '>') { out.push({ op: '>', fd: '&' }); i += 2; if (cmd[i] === '>') i++; continue; }
-      out.push({ op: c === '|' ? '|' : ';' });
+      out.push({ op: c }); // '|' 파이프, '&' 뒤로 돌림
       i++;
       continue;
     }
@@ -290,22 +290,33 @@ function lex(cmd: string, userHome: string): Tok[] | null {
 const READERS = new Set(['cat', 'head', 'tail', 'sed', 'nl', 'less', 'more', 'bat']);
 const SHELLS = /^(?:\S*\/)?(?:ba|z)?sh$/;
 
+/** 토막을 나누는 연산자. */
+const SEPS = new Set(['&&', '||', ';', '&']);
+
 function readsInTokens(toks: Tok[], dirs: { dir: string; name: string }[], userHome: string, depth: number): string[] {
   const out: string[] = [];
-  // &&, ||, ; 로 나눈 토막마다 본다.
-  const segs: Tok[][] = [[]];
+  // &&, ||, ;, & 로 나눈 토막마다 본다. before = 토막 앞의 연산자.
+  const segs: { toks: Tok[]; before: string | null }[] = [{ toks: [], before: null }];
   for (const t of toks) {
-    if ('op' in t && (t.op === '&&' || t.op === '||' || t.op === ';')) segs.push([]);
-    else segs.at(-1)!.push(t);
+    if ('op' in t && SEPS.has(t.op)) segs.push({ toks: [], before: t.op });
+    else segs.at(-1)!.toks.push(t);
   }
-  for (const seg of segs) {
+  // 끝의 빈 토막(맨 끝의 ; · 줄바꿈)은 버린다. 끝이 &(뒤로 돌림)면 마지막 토막이 비어 아무것도 확인되지 않는다.
+  while (segs.length > 1 && !segs.at(-1)!.toks.length && segs.at(-1)!.before === ';') segs.pop();
+  // 우리가 아는 것은 명령 전체가 성공했다는 것(종료 코드 0 · 오류 아닌 결과)뿐이다. 그것이 이 토막의 실행 · 성공을 뜻할 때만 센다:
+  // 뒤의 연산자가 모두 &&이고(그 사이에 ; · & · || 가 있으면 전체 종료 코드는 이 토막과 상관없다),
+  // 바로 앞이 ||가 아닐 때(앞이 ||면 앞 토막이 성공해 이 토막은 건너뛰었을 수 있다). 예: false && cat <경로> || true 는 세지 않는다.
+  const confirmed = (k: number): boolean => segs[k]!.before !== '||' && segs.slice(k + 1).every((x) => x.before === '&&');
+  for (let k = 0; k < segs.length; k++) {
+    if (!confirmed(k)) continue;
+    const seg = segs[k]!.toks;
     // 파이프 · 표준 출력 돌리기가 있으면 본문이 모델에게 가지 않을 수 있다.
     if (seg.some((t) => 'op' in t && (t.op === '|' || (t.op === '>' && t.fd !== '2')))) continue;
     // 돌리기의 대상 낱말(2>/dev/null, < 파일)은 인자가 아니다.
     const words: Word[] = [];
-    for (let k = 0; k < seg.length; k++) {
-      const t = seg[k]!;
-      if ('op' in t) { if (seg[k + 1] && 'w' in seg[k + 1]!) k++; continue; }
+    for (let j = 0; j < seg.length; j++) {
+      const t = seg[j]!;
+      if ('op' in t) { if (seg[j + 1] && 'w' in seg[j + 1]!) j++; continue; }
       words.push(t.w);
     }
     let a = 0;
@@ -341,6 +352,7 @@ const uniq = (xs: string[]): string[] => [...new Set(xs)];
  * 셸 명령 하나가 읽은 스킬들(지금 있는 전역 스킬만). home = Iris 데이터 홈, userHome = ~ · $HOME을 풀 사용자 홈.
  * 세는 것: && · || · ; 로 나눈 한 토막이 읽기 명령(cat · head · tail · sed -n …p · nl · less · more · bat)이고, 인자 하나가
  * 글자 그대로의 스킬 파일 경로이며, 그 토막의 출력이 > · >> · | 로 다른 곳에 가지 않을 때. bash -lc '…'는 안쪽을 본다.
+ * 부른 쪽은 명령 전체가 성공했을 때만 이 결과를 쓴다. 그래서 전체 성공이 그 토막의 실행 · 성공을 뜻하는 자리(뒤가 모두 && · 바로 앞이 ||가 아님)의 토막만 센다.
  */
 export function skillReadsFromCommand(cmd: string, home: string, userHome: string = homedir()): string[] {
   const toks = lex(cmd, userHome);
@@ -355,7 +367,8 @@ export function skillReadFromTool(tool: string, input: Row, home: string, userHo
     const name = p ? skillOfPath(p.startsWith('~/') ? join(userHome, p.slice(2)) : p, skillDirs(home)) : null;
     return name ? [name] : [];
   }
-  if (tool === 'Bash' || tool === 'bash') return typeof input?.command === 'string' ? skillReadsFromCommand(input.command, home, userHome) : [];
+  // 뒤로 돌린 셸(run_in_background)은 결과가 본문 없이 곧바로 돌아온다 — 읽혔는지 확인할 수 없다.
+  if (tool === 'Bash' || tool === 'bash') return typeof input?.command === 'string' && !input.run_in_background ? skillReadsFromCommand(input.command, home, userHome) : [];
   return [];
 }
 

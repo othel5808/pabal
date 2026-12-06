@@ -108,7 +108,7 @@ test('옛 DB를 올리면: skill.saved 사건에 이름이 있어도 unknown, �
   let db = openDb(home);
   const top = db.get<{ v: number }>('SELECT max(v) AS v FROM schema_version')!.v;
   // 이 기능 전의 DB: 새 표가 없고 버전이 하나 낮다.
-  db.raw.exec('DROP TABLE skill_records');
+  db.raw.exec('DROP TABLE skill_records; DROP TABLE skill_use_scopes');
   db.run('DELETE FROM schema_version WHERE v = ?', top);
   putSkill(home, 'old-agent');
   const mk = putSkill(home, 'old-market');
@@ -120,6 +120,9 @@ test('옛 DB를 올리면: skill.saved 사건에 이름이 있어도 unknown, �
   ins('old-agent', 'ok', 3000);
   ins('old-agent', 'error', 4000);
   ins('old-market', 'ok', 2000);
+  // 프로젝트가 있는 대화의 load_skill은 그때 같은 이름의 프로젝트 스킬을 읽었을 수 있다 — 전역 쓰임으로 확인되지 않아 채우지 않는다.
+  db.run("INSERT INTO tool_calls (session_id, project_id, tool, kind, outcome, detail, created_at) VALUES ('s_proj', 'p_old', 'load_skill', 'read', 'ok', 'old-agent', 5000)");
+  db.run("INSERT INTO tool_calls (session_id, project_id, tool, kind, outcome, detail, created_at) VALUES ('s_proj', 'p_old', 'load_skill', 'read', 'ok', 'proj-only', 6000)");
   db.close();
 
   db = openDb(home);
@@ -128,12 +131,13 @@ test('옛 DB를 올리면: skill.saved 사건에 이름이 있어도 unknown, �
     const recs = Object.fromEntries(listSkillRecords(db).map((r) => [r.name, r]));
     assert.equal(recs['old-agent'].origin, 'unknown', '예전 skill.saved는 내용 지문이 없어 agent의 근거로 쓰지 않는다');
     assert.equal(recs['old-market'].origin, 'market');
-    assert.deepEqual([recs['old-agent'].use_count, recs['old-agent'].last_used_at], [2, 3000], '성공한 load_skill만');
+    assert.deepEqual([recs['old-agent'].use_count, recs['old-agent'].last_used_at], [2, 3000], '성공한 load_skill만 · 프로젝트 대화의 기록은 빼고');
+    assert.equal(recs['proj-only'], undefined, '프로젝트 대화에서만 불린 이름은 기록을 만들지 않는다');
     assert.deepEqual([recs['old-market'].use_count, recs['old-market'].last_used_at], [1, 2000]);
     assert.equal(skillOrigin(db, 'old-agent'), 'unknown');
     assert.equal(skillOrigin(db, 'old-market'), 'market');
     // 기존 집계(skillUsage)와 옛 사건은 그대로다.
-    assert.deepEqual(skillUsage(db).get('old-agent'), { loads: 2, last: 3000 });
+    assert.deepEqual(skillUsage(db).get('old-agent'), { loads: 3, last: 5000 });
     assert.equal(db.get<{ n: number }>("SELECT count(*) AS n FROM events WHERE type = 'skill.saved'")!.n, 1);
   } finally {
     db.close();
@@ -150,6 +154,13 @@ test('쓰임: 같은 범위(한 턴 · 한 실행) 안에서는 한 번만 센�
     noteSkillUsed(db, 'alpha', { at: 30, scope: 'run:b' });
     const r = getSkillRecord(db, 'alpha')!;
     assert.deepEqual([r.use_count, r.last_used_at], [2, 30]);
+    // 범위가 섞여 와도(턴 A → 턴 B → 턴 A) 범위마다 한 번.
+    putSkill(home, 'beta');
+    noteSkillUsed(db, 'beta', { at: 10, scope: 'turn:A' });
+    noteSkillUsed(db, 'beta', { at: 20, scope: 'turn:B' });
+    noteSkillUsed(db, 'beta', { at: 30, scope: 'turn:A' });
+    noteSkillUsed(db, 'beta', { at: 40, scope: 'turn:B' });
+    assert.equal(getSkillRecord(db, 'beta')!.use_count, 2);
   } finally {
     db.close();
   }
@@ -175,6 +186,8 @@ test('셸 판정 — 센다: 본문을 출력하는 읽기 명령이 글자 그�
   assert.deepEqual(reads('cat "$HOME/.iris/skills/alpha/SKILL.md"'), ['alpha']);
   assert.deepEqual(reads('tail ${HOME}/.iris/skills/devops/beta/SKILL.md'), ['beta'], '분류 폴더 안의 스킬');
   assert.deepEqual(reads(`cd /tmp && cat ${file}`), ['alpha']);
+  assert.deepEqual(reads(`true; cat ${file}`), ['alpha'], '마지막 토막');
+  assert.deepEqual(reads(`cat ${file} && echo done`), ['alpha'], '뒤가 && 뿐이면 전체 성공이 읽기의 성공이다');
   assert.deepEqual(reads(`bash -lc 'cat ${file}'`), ['alpha'], 'Codex 꼴 감싼 명령');
   assert.deepEqual(reads(`/bin/zsh -lc "nl ${file} 2>/dev/null"`), ['alpha'], '오류 출력만 돌린 것은 센다');
   assert.deepEqual(reads(`cat ${join(home, 'skills', 'alpha', 'references', 'x.md')}`), ['alpha'], '스킬 폴더의 딸린 파일 — 읽기가 성공했는지는 결과(종료 코드 · 오류 결과)로 따로 본다');
@@ -183,6 +196,16 @@ test('셸 판정 — 센다: 본문을 출력하는 읽기 명령이 글자 그�
 test('셸 판정 — 세지 않는다(성공해도): 경로가 들어 있기만 한 명령, 출력을 돌린 것, 목록 밖 명령', () => {
   const { file, reads } = shellWorld();
   for (const cmd of [`echo ${file}`, `printf '%s' ${file}`, `ls ${file}`, `test -f ${file}`, `cat ${file} > /tmp/x`, `cat ${file} >> /tmp/x`, `cat ${file} | head`, `grep foo ${file}`, `sed 's/a/b/' ${file}`]) {
+    assert.deepEqual(reads(cmd), [], cmd);
+  }
+});
+
+test('셸 판정 — 세지 않는다(전체 성공으로 읽기 토막의 실행 · 성공을 확인할 수 없음)', () => {
+  const { file, reads } = shellWorld();
+  for (const cmd of [
+    `false && cat ${file} || true`, `cat ${file} || true`, `cat ${file}; true`, `cat ${file} & wait`, `false || cat ${file}`,
+    `cat ${file} || echo 없음 && true`, `bash -lc 'false && cat ${file} || true'`, `bash -lc 'cat ${file}' || true`,
+  ]) {
     assert.deepEqual(reads(cmd), [], cmd);
   }
 });
@@ -212,6 +235,7 @@ test('도구 판정: Read의 file_path, Bash의 command(같은 셸 규칙)', () 
   assert.deepEqual(skillReadFromTool('Bash', { command: `cat ${file}` }, home, user), ['alpha']);
   assert.deepEqual(skillReadFromTool('Bash', { command: `echo ${file}` }, home, user), []);
   assert.deepEqual(skillReadFromTool('Write', { file_path: file }, home, user), [], '쓰기는 읽기가 아니다');
+  assert.deepEqual(skillReadFromTool('Bash', { command: `cat ${file}`, run_in_background: true }, home, user), [], '뒤로 돌린 셸은 결과에 본문이 없다');
 });
 
 test('로그 판정: Claude Code는 짝이 되는 결과가 오류가 아닐 때, Codex는 종료 코드 0일 때만. 한 로그 안에서는 한 번', () => {

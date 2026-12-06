@@ -39,7 +39,7 @@ test('⑥ 기본값 0: 새 DB · 칸이 없던 옛 DB의 프로젝트 · 설정 
     assert.equal(getSettings(w.db).repo_parallel, 0);
     // 옛 DB: 프로젝트 동시 수 칸의 마이그레이션과 그 뒤의 것(지속 목표 표 · turns.goal · goal_pending, 스킬 기록 표)을 되돌려 놓고 다시 연다.
     const v = w.db.get<{ v: number }>('SELECT max(v) AS v FROM schema_version')!.v;
-    w.db.raw.exec('DROP TABLE skill_records');
+    w.db.raw.exec('DROP TABLE skill_records; DROP TABLE skill_use_scopes');
     w.db.raw.exec('DROP TABLE session_goals');
     w.db.raw.exec('ALTER TABLE turns DROP COLUMN goal_pending');
     w.db.raw.exec('ALTER TABLE turns DROP COLUMN goal');
