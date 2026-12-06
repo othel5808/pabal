@@ -20,6 +20,7 @@ import {api, useData, type Row} from '../api';
 import {Block, FormDialog, Mono, Page, SCOPE, Time, fmtClock, Pick, narrowColumns, useNarrow} from '../ui';
 import {parseYoloMin, yoloActive, yoloConfirmText, yoloRemainingText, type YoloInfo} from '../yolo';
 import {checkpointSettingsText} from '../chatRollback';
+import {WebNotifySettings} from '../components/WebNotify';
 import {denyGapNotice, urlBlockText, type DenyInfo} from '../denyRules';
 
 // ───────────────────────── 학습 ─────────────────────────
@@ -672,6 +673,7 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
           </HStack>
         </VStack>
       </Block>
+      <WebNotifySettings />
       <YoloSettings reload={reload} />
       <DenySettings />
       <CheckpointSettings settings={state.settings} reload={reload} />

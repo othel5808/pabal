@@ -62,6 +62,15 @@ const accountTickStore = createStore(0);
 export const liveStore = createStore<'connecting' | 'live' | 'offline'>('connecting');
 
 let source: EventSource | null = null;
+/** 실시간 이벤트를 그대로 받아 보는 쪽(웹 화면의 알림 — components/WebNotify.tsx). 이미 오는 흐름을 나눠 받을 뿐 서버를 더 두드리지 않는다. */
+const liveListeners = new Set<(ev: Row) => void>();
+
+/** 실시간 이벤트 하나하나를 받는다. 돌려주는 함수로 뗀다. */
+export function onLiveEvent(f: (ev: Row) => void): () => void {
+  liveListeners.add(f);
+  return () => liveListeners.delete(f);
+}
+
 let timer: ReturnType<typeof setTimeout> | null = null;
 
 export function connectLive(): void {
@@ -77,6 +86,7 @@ export function connectLive(): void {
       if (typeof sid === 'string') notifySession(sid);
       else if (/^(inbox|session)\./.test(String(ev?.type))) notifySession(null);
       if (/^account\./.test(String(ev?.type))) accountTickStore.set(accountTickStore.get() + 1);
+      if (ev && typeof ev === 'object') liveListeners.forEach(f => f(ev));
     } catch {
       // 모르는 모양의 이벤트는 전체 갱신에만 쓴다
     }

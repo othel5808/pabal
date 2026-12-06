@@ -37,6 +37,7 @@ import {BoardPage} from './pages/Board';
 import {MailboxPage} from './pages/Mailbox';
 import {MailPage} from './pages/Mail';
 import {SidebarAccounts} from './components/SidebarAccounts';
+import {useWebNotify} from './components/WebNotify';
 import {SETTINGS_GROUPS, closeTarget, resolveSettings, settingsLabel, settingsPath, type SettingsMark} from './settingsNav';
 import {legacyRedirect, myTurnCount, tasksNavBadges} from './myTurn';
 import {useNarrow} from './ui';
@@ -259,6 +260,8 @@ export function App() {
   const live = useLive();
   const state = useData<Row>(authRequired ? null : '/api/state');
   useEffect(connectLive, []);
+  // 웹 화면의 알림: 어느 화면에 있든 새 내 차례를 한 줄 · 탭 제목 수 · (될 때만) 브라우저 알림으로(components/WebNotify.tsx).
+  useWebNotify(state.data?.summary, !authRequired);
   useEffect(() => {
     // 옛 주소(항목 이름만 있는 주소)는 새 주소로 고쳐 쓴다(기록을 늘리지 않는다).
     if (redirect) replaceRoute(redirect);
