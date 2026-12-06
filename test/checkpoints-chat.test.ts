@@ -50,12 +50,16 @@ test('하네스 대화(yolo): 쓰기 도구를 처음 쓰기 직전에 요청마
       { text: '끝' },
     ]);
     const s = createSession(h.db, { profile: h.prof.id, project: 'demo', permission_mode: 'auto', yolo: true }, 'user:cli');
-    const turn = enqueueTurn(h.db, s.id, '파일을 고쳐줘', 'user:cli');
+    const turn = enqueueTurn(h.db, s.id, '파일을 고쳐줘 SECRET_TOKEN=abc123', 'user:cli');
     await h.settle();
     const cps = listCheckpoints(h.db, s.id);
     assert.equal(cps.length, 1, '한 요청에 한 번');
     assert.equal(cps[0]!.turn_id, turn.id);
-    assert.equal(cps[0]!.label, '파일을 고쳐줘');
+    assert.equal(cps[0]!.label, '요청 앞', '꼬리표에 요청 본문을 싣지 않는다');
+    assert.ok(!readFileSync(join(h.db.home, 'checkpoints', s.id, 'meta.json'), 'utf8').includes('abc123'), '스냅숏 목록에 요청 본문(비밀값)이 없다');
+    const msgs = listEvents(h.db).filter((e) => e.type.startsWith('checkpoint.'));
+    assert.ok(msgs.every((e) => !e.message.includes('abc123') && !JSON.stringify(e.data).includes('abc123')), '사건 기록에 요청 본문(비밀값)이 없다');
+    assert.ok(msgs[0]!.message.includes(turn.id), '어느 요청인지는 요청 id로');
     assert.equal(readFileSync(join(h.repo, 'b.txt'), 'utf8'), 'b\n', '쓰기 도구는 실행됐다');
     const pv = previewRestore(h.db, s.id, 1);
     assert.deepEqual(Object.fromEntries(pv.files.map((f) => [f.path, f.action])), { 'a.txt': 'modify', 'b.txt': 'delete' }, '스냅숏은 첫 쓰기 전 상태');
@@ -120,6 +124,37 @@ test('하네스 대화: 남겨야 하는데 못 남기면 그 쓰기를 실행�
     await h.settle();
     assert.equal(readFileSync(join(h.repo, 'a.txt'), 'utf8'), 'ok\n');
     assert.equal(listCheckpoints(h.db, s.id).length, 1);
+  } finally {
+    h.stop();
+  }
+});
+
+test('하네스 대화: 읽기로 분류되는 셸 명령도 파일을 쓸 수 있으므로 스냅숏 검사를 거친다(못 남기면 막고 · 남기면 그 앞에 남긴다)', async () => {
+  const h = nativeWorld();
+  try {
+    writeFileSync(join(h.repo, 'in.txt'), 'b\na\n');
+    updateSettings(h.db, { checkpoints: true }, 'user:test');
+    blockShadow(h.db.home);
+    // sort -o · uniq 입력 출력: 승인 분류(classifyCommand)는 읽기로 보지만 파일을 쓴다
+    setFakeScript(h.account.id, [
+      { tools: [{ name: 'bash', input: { command: 'sort -o a.txt in.txt' } }] },
+      { tools: [{ name: 'bash', input: { command: 'uniq in.txt a.txt' } }] },
+      { text: '못 했습니다' },
+    ]);
+    const s = createSession(h.db, { profile: h.prof.id, project: 'demo', permission_mode: 'auto' }, 'user:cli');
+    enqueueTurn(h.db, s.id, '정렬해줘', 'user:cli');
+    await h.settle();
+    assert.equal(readFileSync(join(h.repo, 'a.txt'), 'utf8'), 'orig\n', '셸 명령이 실행되지 않아 파일은 그대로');
+    assert.deepEqual(toolResults(h.db, s.id).map((r) => Boolean(r.is_error)), [true, true]);
+    assert.equal(listEvents(h.db).filter((e) => e.type === 'checkpoint.failed').length, 2);
+
+    rmSync(join(h.db.home, 'checkpoints'));
+    setFakeScript(h.account.id, [{ tools: [{ name: 'bash', input: { command: 'sort -o a.txt in.txt' } }] }, { text: '끝' }]);
+    enqueueTurn(h.db, s.id, '다시', 'user:cli');
+    await h.settle();
+    assert.equal(readFileSync(join(h.repo, 'a.txt'), 'utf8'), 'a\nb\n');
+    assert.equal(listCheckpoints(h.db, s.id).length, 1, '쓰기 전에 남겼다');
+    assert.deepEqual(previewRestore(h.db, s.id, 1).files.map((f) => [f.path, f.action]), [['a.txt', 'modify']]);
   } finally {
     h.stop();
   }

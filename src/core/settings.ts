@@ -84,7 +84,7 @@ export interface Settings {
   checkpoints: boolean;
   /** 대화마다 남겨 둘 스냅숏 개수(1 ~ 1000). 넘으면 오래된 것부터 지운다. 기본 50. */
   checkpoint_max_count: number;
-  /** 대화마다 스냅숏 전체 크기 상한(MB, 1 ~ 100000). 넘으면 오래된 것부터 지운다. 기본 500. */
+  /** 모든 대화의 스냅숏을 합친 전체 크기 상한(MB, 1 ~ 100000). 넘으면 모든 대화를 통틀어 오래된 것부터 지운다. 기본 1000. */
   checkpoint_max_mb: number;
   /** 스냅숏에 넣을 파일 하나의 크기 상한(MB, 1 ~ 1000). 넘는 파일은 건너뛰고 기록한다. 기본 20. */
   checkpoint_file_mb: number;
@@ -100,7 +100,7 @@ const INT_RANGE = { verify_retry_max: [0, 5], review_parse_retries: [0, 5], veri
 const CHECKPOINT_KEYS = ['checkpoints', 'checkpoint_max_count', 'checkpoint_max_mb', 'checkpoint_file_mb'] as const;
 
 export const LEARNING_MODES = ['auto', 'propose', 'off'] as const;
-const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, repo_parallel: 0, verify_retry_max: DEFAULT_VERIFY_RETRY_MAX, review_parse_retries: DEFAULT_REVIEW_PARSE_RETRIES, verify_timeout_ask_at: DEFAULT_VERIFY_TIMEOUT_ASK_AT, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, guard_min_tasks: 2, inbox_owner: {}, yolo: null, queue_pause: null, checkpoints: false, checkpoint_max_count: 50, checkpoint_max_mb: 500, checkpoint_file_mb: 20 };
+const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, repo_parallel: 0, verify_retry_max: DEFAULT_VERIFY_RETRY_MAX, review_parse_retries: DEFAULT_REVIEW_PARSE_RETRIES, verify_timeout_ask_at: DEFAULT_VERIFY_TIMEOUT_ASK_AT, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, guard_min_tasks: 2, inbox_owner: {}, yolo: null, queue_pause: null, checkpoints: false, checkpoint_max_count: 50, checkpoint_max_mb: 1000, checkpoint_file_mb: 20 };
 
 export function getSettings(db: Db): Settings {
   const row = db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'settings'");

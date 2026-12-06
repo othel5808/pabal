@@ -16,12 +16,13 @@ import { saveImageFile, toImageRef, type ImageRef } from '../core/attachments.ts
 export type ActionKind = 'read' | 'write' | 'exec' | 'network' | 'destructive' | 'external';
 
 /**
- * 이 동작 종류가 작업 폴더를 바꿀 수 있는가 — 되돌리기 스냅숏(src/core/checkpoints.ts)을 그 앞에 남길지를 여기 한곳에서 가른다.
- * 읽기 · 외부 읽기만 빼고 모두(쓰기 · 임의 실행 · 되돌리기 어려운 동작 · 외부 동작 — 셸 명령은 classifyCommand가 읽기 전용이 아니라고 본 것).
- * 새 쓰기 도구도 classify가 write · exec 등을 돌려주면 따로 손대지 않아도 이 판정에 든다.
+ * 이 호출이 작업 폴더를 바꿀 수 있는가 — 되돌리기 스냅숏(src/core/checkpoints.ts)을 그 앞에 남길지를 여기 한곳에서 가른다.
+ * 셸 명령(shell: bash · process start)은 분류와 상관없이 늘 바꿀 수 있다고 본다 — classifyCommand의 "읽기"는 승인을 줄이려는 글자 모양 판정이라
+ * `sort -o`, `uniq 입력 출력`, `env rm …`, `git diff --output=…`처럼 읽기 명령의 옵션 · 인자로 쓰는 경우를 다 가리지 못한다(스냅숏의 보장이 거기 기대면 안 된다).
+ * 그 밖의 도구는 읽기 · 외부 읽기만 빼고 모두(쓰기 · 임의 실행 · 되돌리기 어려운 동작 · 외부 동작). 새 쓰기 도구도 classify가 write · exec 등을 돌려주면 따로 손대지 않아도 이 판정에 든다.
  */
-export function changesWorkspace(kind: ActionKind): boolean {
-  return kind !== 'read' && kind !== 'network';
+export function changesWorkspace(cls: { kind: ActionKind; shell?: boolean }): boolean {
+  return Boolean(cls.shell) || (cls.kind !== 'read' && cls.kind !== 'network');
 }
 
 export interface ToolContext {
@@ -74,7 +75,8 @@ export interface Tool {
   spec: ToolSpec;
   /** 이 호출이 어떤 종류의 동작인지, 그리고 작업 폴더 밖 경로를 건드리는지. */
   /** home: 셸 명령의 쓰기 대상이 하네스 데이터 홈이면 그 경로(decide의 touchesHome으로 넘긴다 — 셸에는 outside가 없다). */
-  classify(input: Row, ctx: ToolContext): { kind: ActionKind; outside?: string; summary: string; guarded?: string; blocked?: string; home?: string };
+  /** shell: 셸 명령을 돌리는 호출(되돌리기 스냅숏은 분류와 상관없이 그 앞에 남긴다 — changesWorkspace). */
+  classify(input: Row, ctx: ToolContext): { kind: ActionKind; outside?: string; summary: string; guarded?: string; blocked?: string; home?: string; shell?: boolean };
   run(input: Row, ctx: ToolContext): Promise<string>;
 }
 
@@ -565,7 +567,7 @@ const bash: Tool = {
     input_schema: { type: 'object', properties: { command: { type: 'string' }, timeout_sec: { type: 'integer' } }, required: ['command'] },
   },
   classify(input, ctx) {
-    return { ...classifyShell(str(input.command), ctx), summary: `$ ${str(input.command).replace(/\s+/g, ' ').slice(0, 200)}` };
+    return { ...classifyShell(str(input.command), ctx), shell: true, summary: `$ ${str(input.command).replace(/\s+/g, ' ').slice(0, 200)}` };
   },
   async run(input, ctx) {
     const timeoutMs = Math.min(Math.max(Number(input.timeout_sec) || 120, 1), 600) * 1000;

@@ -538,7 +538,7 @@ export async function runCliTurn(db: Db, sessionId: string, input: string | null
   // 같은 요청을 이어 갈 때(계정 대기 · 재시작)는 그 요청의 스냅숏을 다시 쓴다(ensureTurnCheckpoint가 요청 id로 가른다).
   if (cliCanWrite(db, session, runner) && checkpointsWanted(db, session)) {
     try {
-      ensureTurnCheckpoint(db, session, runningTurnId(db, session), input ?? turnState(getSession(db, sessionId)).input ?? '');
+      ensureTurnCheckpoint(db, session, runningTurnId(db, session));
     } catch (e) {
       noteCheckpointFailure(db, session, e, `${runner} 실행기를 부르지 않음`);
       throw new Error(`되돌리기용 스냅숏을 남기지 못해 ${runner} 실행기를 부르지 않았습니다 — 이 요청은 파일을 바꾸지 않았습니다. 활동 기록(checkpoint.failed)에서 까닭을 보고 다시 보내세요.`);

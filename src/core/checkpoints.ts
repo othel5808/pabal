@@ -21,8 +21,13 @@
 // 손으로 고친 파일: 이 대화의 마지막으로 끝난 요청의 끝 시각(없으면 그 스냅숏 시각) 뒤에 수정 시각이 바뀐 파일.
 //   에이전트는 요청 안에서만 파일을 바꾸므로 그 뒤의 변경은 사람(또는 다른 프로그램)의 것으로 본다. 파일 시각을 보므로 추정이다
 //   (에이전트가 띄운 백그라운드 프로세스가 요청 뒤에 쓴 파일도 손 편집으로 보인다).
+//   지금 없는 파일(복원이 다시 만들 것)은 파일 시각이 없으므로, 그 자리에서 가장 가까운 남아 있는 폴더의 시각을 본다 — 폴더 안에서 파일을 지우면
+//   그 폴더의 시각이 바뀐다. 같은 폴더의 다른 파일을 만들거나 지워도 바뀌므로 넉넉하게(손 편집이 아닌데 손 편집으로) 잡힐 수 있다.
 //
-// 한도: 대화마다 개수(checkpoint_max_count, 기본 50) · 전체 크기(checkpoint_max_mb, 기본 500MB). 넘으면 오래된 것부터 지운다(가장 최근 하나는 남긴다).
+// 한도: 대화마다 개수(checkpoint_max_count, 기본 50), 모든 대화를 합친 전체 크기(checkpoint_max_mb, 기본 1000MB).
+//   넘으면 오래된 것부터 지운다 — 크기는 모든 대화의 스냅숏을 시각순으로 견줘 가장 오래된 것부터(다른 대화의 것도 지울 수 있다).
+//   지금 남긴 대화의 가장 최근 하나는 남긴다.
+// 꼬리표 · 사건 글에는 요청 본문을 싣지 않는다(본문에 비밀값이 있을 수 있다) — 요청 id만 쓴다.
 // 켜짐: settings.checkpoints(기본 꺼짐). 대화가 yolo면 설정과 상관없이 남긴다. 큐 작업 세션은 대상이 아니다(작업마다 따로 된 작업 폴더에서 돈다).
 // 이 모듈은 이 컴퓨터 안의 데이터 홈에만 쓴다. 스냅숏을 밖으로 보내거나 사용자 저장소에 커밋 · 태그 · stash를 만들지 않는다.
 import { spawnSync } from 'node:child_process';
@@ -42,7 +47,7 @@ export interface Checkpoint {
   reason: 'turn' | 'restore';
   /** 어느 요청 앞인지(요청 id). 직접 부른 시험 · 복원 직전 스냅숏은 null. */
   turn_id: string | null;
-  /** 사람이 읽는 꼬리표(요청 글 앞부분 또는 "#3 복원 직전"). */
+  /** 사람이 읽는 꼬리표("요청 앞" 또는 "#3 복원 직전"). 요청 본문은 싣지 않는다(비밀값이 있을 수 있다 — 어느 요청인지는 turn_id로). */
   label: string;
   /** 스냅숏을 뜬 작업 폴더. 복원은 이 폴더에 한다. */
   cwd: string;
@@ -62,7 +67,8 @@ export interface RestoreEntry {
   path: string;
   /** 복원이 그 파일에 할 일: modify(덮어씀) | create(다시 만듦) | delete(지움). */
   action: 'modify' | 'create' | 'delete';
-  /** 마지막 요청이 끝난 뒤 사람이 손으로 고친 것으로 보이는 파일(복원하면 그 손질이 사라진다 — 복원 직전 스냅숏에는 남는다). */
+  /** 마지막 요청이 끝난 뒤 사람이 손으로 고친(지운 것 포함) 것으로 보이는 파일(복원하면 그 손질이 사라진다 — 복원 직전 스냅숏에는 남는다).
+   *  지금 없는 파일(action create)은 남은 폴더의 시각으로 가른 추정이다 — 위 머리글. */
   hand_edited: boolean;
 }
 
@@ -198,7 +204,7 @@ export function takeCheckpoint(db: Db, sessionId: string, o: { reason: Checkpoin
   writeMeta(dir, { next: n + 1, items: [...meta.items, cp] });
   emit(db, {
     type: 'checkpoint.created', actor: 'engine', project_id: s.project_id,
-    message: `스냅숏 #${n} 남김 — ${o.reason === 'restore' ? '복원 직전' : `요청 앞: ${cp.label || '(글 없음)'}`} · 바뀐 파일 ${changed}개${skipped.length ? ` · 큰 파일 ${skipped.length}개 건너뜀` : ''}`,
+    message: `스냅숏 #${n} 남김 — ${o.reason === 'restore' ? cp.label : `요청 앞${o.turn_id ? `(${o.turn_id})` : ''}`} · 바뀐 파일 ${changed}개${skipped.length ? ` · 큰 파일 ${skipped.length}개 건너뜀` : ''}`,
     data: { session_id: sessionId, n, turn_id: o.turn_id, reason: o.reason, files, changed, skipped: skipped.slice(0, 50) },
   });
   if (o.prune !== false) enforceLimits(db, sessionId);
@@ -209,14 +215,14 @@ export function takeCheckpoint(db: Db, sessionId: string, o: { reason: Checkpoin
  * 요청 하나에 한 번: 이 요청(turn id)의 스냅숏이 이미 있으면 그것을, 없으면 새로 남긴다. 스냅숏은 맨 위 대화(checkpointOwner)에 모은다.
  * 요청 id가 없으면(직접 돌린 시험) 늘 새로 남긴다 — 그때의 "한 번만"은 부르는 쪽이 지킨다.
  */
-export function ensureTurnCheckpoint(db: Db, session: Row, turnId: string | null, label: string): Checkpoint {
+export function ensureTurnCheckpoint(db: Db, session: Row, turnId: string | null): Checkpoint {
   const owner = checkpointOwner(db, session);
   if (!owner) throw new CheckpointError('스냅숏을 남길 대화가 아닙니다');
   if (turnId) {
     const had = listCheckpoints(db, owner.id).find((c) => c.reason === 'turn' && c.turn_id === turnId);
     if (had) return had;
   }
-  return takeCheckpoint(db, owner.id, { reason: 'turn', turn_id: turnId, label, cwd: String(session.cwd) });
+  return takeCheckpoint(db, owner.id, { reason: 'turn', turn_id: turnId, label: '요청 앞', cwd: String(session.cwd) });
 }
 
 /** 그 대화(맨 위 대화 기준)의 지금 돌고 있는 요청 id. 없으면 null. */
@@ -276,6 +282,20 @@ function currentTree(db: Db, gitDir: string, cwd: string): { tree: string; skipp
   return { tree: git(gitDir, cwd, ['write-tree']).trim(), skipped };
 }
 
+/** 지금 없는 파일 자리에서 가장 가까운 남아 있는 폴더(작업 폴더까지)의 수정 시각 — 그 안에서 무엇이 지워지거나 생기면 바뀐다. */
+function nearestDirMtime(cwd: string, rel: string): number {
+  const root = resolve(cwd);
+  let d = resolve(dirname(join(cwd, rel)));
+  for (;;) {
+    try {
+      const st = lstatSync(d);
+      if (st.isDirectory()) return st.mtimeMs;
+    } catch {}
+    if (d === root || !d.startsWith(root + sep)) return lstatSync(root).mtimeMs;
+    d = dirname(d);
+  }
+}
+
 /** 스냅숏(from)과 지금 트리(to)를 견줘 복원이 할 일. 어느 쪽이든 큰 파일로 건너뛴 것은 손대지 않는다(skipped로). */
 function plan(gitDir: string, cwd: string, cp: Checkpoint, to: string, skippedNow: Set<string>, file: string | null, since: number): { files: RestoreEntry[]; skipped: string[] } {
   const out = nul(git(gitDir, cwd, ['diff-tree', '-r', '-z', '--name-status', '--no-renames', cp.sha, to, ...(file ? ['--', file] : [])]));
@@ -292,11 +312,9 @@ function plan(gitDir: string, cwd: string, cp: Checkpoint, to: string, skippedNo
     // diff-tree 방향: 스냅숏 → 지금. A(지금만 있음) → 복원은 지운다 · D(스냅숏에만 있음) → 다시 만든다 · 그 밖(M · T) → 덮어쓴다.
     const action: RestoreEntry['action'] = status === 'A' ? 'delete' : status === 'D' ? 'create' : 'modify';
     let hand = false;
-    if (action !== 'create') {
-      try {
-        hand = lstatSync(join(cwd, path)).mtimeMs > since;
-      } catch {}
-    }
+    try {
+      hand = (action === 'create' ? nearestDirMtime(cwd, path) : lstatSync(join(cwd, path)).mtimeMs) > since;
+    } catch {}
     files.push({ path, action, hand_edited: hand });
   }
   for (const p of skippedNow) if (!skipped.includes(p) && (!file || p === file) && !cpSkipped.has(p)) skipped.push(p);
@@ -388,41 +406,82 @@ function dropRefs(gitDir: string, cwd: string, items: Checkpoint[]): void {
   git(gitDir, cwd, ['gc', '--prune=now', '--quiet']);
 }
 
-/**
- * 한도 적용: 개수 · 전체 크기를 넘으면 오래된 것부터 지운다. 가장 최근 하나와 keep에 든 번호는 남긴다.
- * 지운 것이 있으면 checkpoint.pruned 사건. 돌려주는 값은 지운 번호.
- */
-export function enforceLimits(db: Db, sessionId: string, keep: number[] = []): number[] {
+/** 그 대화의 스냅숏 몇 개를 지운다(참조 삭제 + gc, 목록 갱신, checkpoint.pruned 사건). */
+function dropCheckpoints(db: Db, sessionId: string, ns: number[]): void {
+  if (!ns.length) return;
   const dir = checkpointDir(db.home, sessionId);
   const meta = readMeta(dir);
-  if (!meta.items.length) return [];
-  const st = getSettings(db);
-  const gitDir = join(dir, 'git');
+  const drop = meta.items.filter((c) => ns.includes(c.n));
+  if (!drop.length) return;
   const cwd = meta.items.at(-1)!.cwd;
-  const workTree = existsSync(cwd) ? cwd : dir;
-  const protectedN = new Set([meta.items.at(-1)!.n, ...keep]);
-  const removed: number[] = [];
-  let items = meta.items;
-  const removable = () => items.filter((c) => !protectedN.has(c.n));
-  // 개수
-  while (items.length > st.checkpoint_max_count && removable().length) {
-    const drop = removable()[0]!;
-    removed.push(drop.n);
-    items = items.filter((c) => c !== drop);
-  }
-  if (removed.length) dropRefs(gitDir, workTree, meta.items.filter((c) => removed.includes(c.n)));
-  // 크기: 넘으면 오래된 것을 하나씩 지우고 다시 잰다.
-  while (dirBytes(dir) > st.checkpoint_max_mb * MB && removable().length) {
-    const drop = removable()[0]!;
-    removed.push(drop.n);
-    items = items.filter((c) => c !== drop);
-    dropRefs(gitDir, workTree, [drop]);
-  }
-  if (!removed.length) return [];
-  writeMeta(dir, { next: meta.next, items });
+  dropRefs(join(dir, 'git'), existsSync(cwd) ? cwd : dir, drop);
+  writeMeta(dir, { next: meta.next, items: meta.items.filter((c) => !ns.includes(c.n)) });
   const s = db.get('SELECT project_id FROM sessions WHERE id = ?', sessionId);
+  const removed = drop.map((c) => c.n);
   emit(db, { type: 'checkpoint.pruned', actor: 'engine', project_id: s?.project_id ?? null, message: `스냅숏 ${removed.length}개를 한도로 지움(#${removed.join(', #')})`, data: { session_id: sessionId, removed } });
+}
+
+/** 스냅숏이 있는 대화 id들(폴더 이름). */
+function checkpointSessions(home: string): string[] {
+  const root = join(home, 'checkpoints');
+  try {
+    return readdirSync(root).filter((id) => /^[A-Za-z0-9_-]+$/.test(id) && statSync(join(root, id)).isDirectory());
+  } catch {
+    return [];
+  }
+}
+
+/** 대화 하나의 개수 한도: 넘으면 오래된 것부터 지운다(가장 최근 하나와 keep은 남긴다). 지운 번호를 돌려준다. */
+function enforceCount(db: Db, sessionId: string, keep: number[]): number[] {
+  const items = readMeta(checkpointDir(db.home, sessionId)).items;
+  if (!items.length) return [];
+  const max = getSettings(db).checkpoint_max_count;
+  const protectedN = new Set([items.at(-1)!.n, ...keep]);
+  const removable = items.filter((c) => !protectedN.has(c.n));
+  const over = Math.min(items.length - max, removable.length);
+  if (over <= 0) return [];
+  const drop = removable.slice(0, over).map((c) => c.n);
+  dropCheckpoints(db, sessionId, drop);
+  return drop;
+}
+
+/**
+ * 전체 크기 한도: 모든 대화의 스냅숏 폴더를 합친 크기가 checkpoint_max_mb를 넘으면, 모든 대화를 통틀어 가장 오래된(시각순) 스냅숏부터 하나씩 지우고 다시 잰다.
+ * protect: 지우지 않을 번호(대화 id → 번호들). 지운 것을 대화별로 돌려준다.
+ */
+function enforceTotal(db: Db, protect: Map<string, Set<number>>): Record<string, number[]> {
+  const limit = getSettings(db).checkpoint_max_mb * MB;
+  const ids = checkpointSessions(db.home);
+  const bytes = new Map(ids.map((id) => [id, dirBytes(checkpointDir(db.home, id))]));
+  const total = () => [...bytes.values()].reduce((a, b) => a + b, 0);
+  const removed: Record<string, number[]> = {};
+  while (total() > limit) {
+    let oldest: { id: string; cp: Checkpoint } | null = null;
+    for (const id of ids) {
+      const keep = protect.get(id);
+      for (const cp of readMeta(checkpointDir(db.home, id)).items) {
+        if (keep?.has(cp.n)) continue;
+        if (!oldest || cp.ts < oldest.cp.ts) oldest = { id, cp };
+        break; // 대화 안에서는 목록이 시각순이라 맨 앞(지울 수 있는 것)만 보면 된다
+      }
+    }
+    if (!oldest) break;
+    dropCheckpoints(db, oldest.id, [oldest.cp.n]);
+    (removed[oldest.id] ??= []).push(oldest.cp.n);
+    bytes.set(oldest.id, dirBytes(checkpointDir(db.home, oldest.id)));
+  }
   return removed;
+}
+
+/**
+ * 한도 적용: 이 대화의 개수 한도, 그리고 모든 대화를 합친 전체 크기 한도. 넘으면 오래된 것부터 지운다.
+ * 이 대화의 가장 최근 하나와 keep에 든 번호는 남긴다. 지운 것마다 checkpoint.pruned 사건(그 대화 id로). 돌려주는 값은 이 대화에서 지운 번호.
+ */
+export function enforceLimits(db: Db, sessionId: string, keep: number[] = []): number[] {
+  const removed = enforceCount(db, sessionId, keep);
+  const last = readMeta(checkpointDir(db.home, sessionId)).items.at(-1);
+  const total = enforceTotal(db, new Map([[sessionId, new Set([...(last ? [last.n] : []), ...keep])]]));
+  return [...removed, ...(total[sessionId] ?? [])];
 }
 
 /** 그 대화의 스냅숏을 모두 지운다(대화 삭제에서 부른다). 없으면 아무것도 하지 않는다. */
@@ -441,10 +500,11 @@ export function checkpointUsage(db: Db): { session_id: string; count: number; by
   });
 }
 
-/** 정리: 대화가 지워진 남은 폴더를 치우고, 남은 대화마다 한도를 적용한다(sessionId를 주면 그 대화만). */
+/** 정리: 대화가 지워진 남은 폴더를 치우고, 남은 대화마다 개수 한도를, 그다음 전체 크기 한도를 적용한다(sessionId를 주면 개수 · 남은 폴더는 그 대화만, 크기는 늘 전체). */
 export function pruneCheckpoints(db: Db, sessionId?: string): { removed_sessions: string[]; removed: Record<string, number[]> } {
   const removed_sessions: string[] = [];
   const removed: Record<string, number[]> = {};
+  const protect = new Map<string, Set<number>>();
   for (const u of checkpointUsage(db)) {
     if (sessionId && u.session_id !== sessionId) continue;
     if (u.orphan) {
@@ -452,9 +512,15 @@ export function pruneCheckpoints(db: Db, sessionId?: string): { removed_sessions
       removed_sessions.push(u.session_id);
       continue;
     }
-    const r = enforceLimits(db, u.session_id);
+    const r = enforceCount(db, u.session_id, []);
     if (r.length) removed[u.session_id] = r;
   }
+  // 크기를 줄일 때도 대화마다 가장 최근 하나는 남긴다(정리 명령이 어느 대화의 되돌리기를 통째로 없애지 않게).
+  for (const id of checkpointSessions(db.home)) {
+    const last = readMeta(checkpointDir(db.home, id)).items.at(-1);
+    if (last) protect.set(id, new Set([last.n]));
+  }
+  for (const [id, ns] of Object.entries(enforceTotal(db, protect))) removed[id] = [...(removed[id] ?? []), ...ns];
   return { removed_sessions, removed };
 }
 

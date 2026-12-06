@@ -146,6 +146,30 @@ test('스냅숏 뒤 사람이 손으로 고친 파일을 미리 보기에 드러
   }
 });
 
+test('요청이 끝난 뒤 사람이 지운 파일도 미리 보기에 손 편집으로 드러낸다(남은 폴더 시각으로 가름)', () => {
+  const w = chatWorld({ 'a.txt': '1\n' });
+  try {
+    mkdirSync(join(w.repo, 'sub', 'deep'), { recursive: true });
+    mkdirSync(join(w.repo, 'keep'));
+    for (const f of ['sub/b.txt', 'sub/deep/c.txt', 'keep/d.txt']) writeFileSync(join(w.repo, f), '1\n');
+    takeCheckpoint(w.db, w.s.id, { reason: 'turn', turn_id: null, label: 'a' });
+    rmSync(join(w.repo, 'sub', 'b.txt'));
+    rmSync(join(w.repo, 'sub', 'deep'), { recursive: true });
+    rmSync(join(w.repo, 'keep', 'd.txt'));
+    const since = 1_700_000_000_000;
+    utimesSync(join(w.repo, 'keep'), new Date(since - 60_000), new Date(since - 60_000)); // 요청이 끝나기 전에 지움(에이전트)
+    utimesSync(join(w.repo, 'sub'), new Date(since + 60_000), new Date(since + 60_000)); // 끝난 뒤에 지움(사람)
+    const pv = previewRestore(w.db, w.s.id, 1, { since });
+    assert.deepEqual(pv.files.map((f) => [f.path, f.action, f.hand_edited]), [
+      ['keep/d.txt', 'create', false],
+      ['sub/b.txt', 'create', true],
+      ['sub/deep/c.txt', 'create', true],
+    ]);
+  } finally {
+    w.cleanup();
+  }
+});
+
 test('.gitignore는 따르고 · .git은 늘 빼고 · 상한을 넘는 큰 파일은 건너뛰고 기록한다(복원이 큰 파일을 지우지 않는다)', () => {
   const w = chatWorld({ '.gitignore': 'secret.env\nbuild/\n', 'a.txt': 'a\n' });
   try {
@@ -215,6 +239,37 @@ test('한도: 개수를 넘으면 오래된 것부터 지우고 사건을 남긴
   }
 });
 
+test('한도: 전체 크기는 모든 대화를 합쳐 재고, 넘으면 대화를 가리지 않고 가장 오래된 스냅숏부터 지운다', () => {
+  const w = chatWorld({ 'a.txt': '0\n' });
+  try {
+    const other = createSession(w.db, { profile: w.prof.id, project: 'demo' }, 'user:test');
+    // 대화마다는 한도(1MB) 아래지만 합치면 넘는다
+    writeFileSync(join(w.repo, 'noise.bin'), randomBytes(400_000));
+    takeCheckpoint(w.db, other.id, { reason: 'turn', turn_id: 'o1', label: 'o1' });
+    writeFileSync(join(w.repo, 'noise.bin'), randomBytes(400_000));
+    takeCheckpoint(w.db, other.id, { reason: 'turn', turn_id: 'o2', label: 'o2' });
+    updateSettings(w.db, { checkpoint_max_mb: 1 }, 'user:test');
+    writeFileSync(join(w.repo, 'noise.bin'), randomBytes(400_000));
+    takeCheckpoint(w.db, w.s.id, { reason: 'turn', turn_id: 's1', label: 's1' });
+    assert.deepEqual(listCheckpoints(w.db, other.id).map((c) => c.turn_id), ['o2'], '다른 대화의 가장 오래된 것부터 지웠다');
+    assert.deepEqual(listCheckpoints(w.db, w.s.id).map((c) => c.turn_id), ['s1']);
+    const pruned = listEvents(w.db).filter((e) => e.type === 'checkpoint.pruned');
+    assert.equal(pruned.at(-1)!.data.session_id, other.id, '지운 대화의 id로 사건을 남긴다');
+    const total = checkpointUsage(w.db).reduce((a, u) => a + u.bytes, 0);
+    assert.ok(total <= 1024 * 1024, `합계가 한도 아래(${total})`);
+
+    // 정리 명령도 합계로 재고, 대화마다 가장 최근 하나는 남긴다
+    writeFileSync(join(w.repo, 'noise.bin'), randomBytes(700_000));
+    takeCheckpoint(w.db, other.id, { reason: 'turn', turn_id: 'o3', label: 'o3', prune: false });
+    const r = pruneCheckpoints(w.db);
+    assert.deepEqual(r.removed[other.id], [2]);
+    assert.deepEqual(listCheckpoints(w.db, other.id).map((c) => c.turn_id), ['o3']);
+    assert.deepEqual(listCheckpoints(w.db, w.s.id).map((c) => c.turn_id), ['s1']);
+  } finally {
+    w.cleanup();
+  }
+});
+
 test('대화를 지우면 그 스냅숏도 지운다', () => {
   const w = chatWorld();
   try {
@@ -250,10 +305,10 @@ test('켜짐 판정: 설정 꺼짐(기본)이면 남기지 않고 · yolo 대화
 test('같은 요청(turn id)에는 한 번만 남긴다', () => {
   const w = chatWorld();
   try {
-    const a = ensureTurnCheckpoint(w.db, w.s, 'tu_1', 'q');
-    const b = ensureTurnCheckpoint(w.db, w.s, 'tu_1', 'q');
+    const a = ensureTurnCheckpoint(w.db, w.s, 'tu_1');
+    const b = ensureTurnCheckpoint(w.db, w.s, 'tu_1');
     assert.equal(a.n, b.n);
-    ensureTurnCheckpoint(w.db, w.s, 'tu_2', 'q2');
+    ensureTurnCheckpoint(w.db, w.s, 'tu_2');
     assert.equal(listCheckpoints(w.db, w.s.id).length, 2);
   } finally {
     w.cleanup();
@@ -268,14 +323,15 @@ test('설정: 켜고 끄기 · 한도는 사용자만 바꾼다(에이전트 이
     assert.throws(() => updateSettings(w.db, { checkpoint_max_count: 0 }, 'user:test'), /checkpoint_max_count/);
     assert.throws(() => updateSettings(w.db, { checkpoints: 'yes' as unknown as boolean }, 'user:test'), /checkpoints/);
     const st = getSettings(w.db);
-    assert.deepEqual([st.checkpoint_max_count, st.checkpoint_max_mb, st.checkpoint_file_mb], [50, 500, 20]);
+    assert.deepEqual([st.checkpoint_max_count, st.checkpoint_max_mb, st.checkpoint_file_mb], [50, 1000, 20]);
   } finally {
     w.cleanup();
   }
 });
 
 test('작업 폴더를 바꾸는 도구의 가름 · CLI 실행기별 안내', () => {
-  assert.deepEqual(['read', 'write', 'exec', 'network', 'destructive', 'external'].map((k) => changesWorkspace(k as never)), [false, true, true, false, true, true]);
+  assert.deepEqual(['read', 'write', 'exec', 'network', 'destructive', 'external'].map((k) => changesWorkspace({ kind: k as never })), [false, true, true, false, true, true]);
+  assert.equal(changesWorkspace({ kind: 'read', shell: true }), true, '셸 명령은 읽기로 분류돼도 바꿀 수 있다고 본다');
   for (const r of ['claude', 'codex', 'agy']) assert.match(checkpointRunnerNote(r), /요청을 시작할 때/);
   assert.equal(checkpointRunnerNote('native'), '');
 });

@@ -234,7 +234,7 @@ const processTool: Tool = {
     const a = str(input.action);
     if (a === 'start') {
       const c = classifyShell(str(input.command), ctx);
-      return { ...c, kind: c.kind === 'read' ? 'exec' : c.kind, summary: `백그라운드 실행 $ ${str(input.command).replace(/\s+/g, ' ').slice(0, 160)}` };
+      return { ...c, kind: c.kind === 'read' ? 'exec' : c.kind, shell: true, summary: `백그라운드 실행 $ ${str(input.command).replace(/\s+/g, ' ').slice(0, 160)}` };
     }
     if (a === 'stop') return { kind: 'exec', summary: `백그라운드 중지 ${str(input.id)}` };
     return { kind: 'read', summary: `백그라운드 상태 ${str(input.id) || '(목록)'}` };

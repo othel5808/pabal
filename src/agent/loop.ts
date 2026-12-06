@@ -240,7 +240,7 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
   const checkpointBefore = (s: Row): boolean => {
     if (checkpointed || !checkpointsWanted(db, s)) return true;
     try {
-      ensureTurnCheckpoint(db, s, runningTurnId(db, s), turnState(getSession(db, sessionId)).input || input || '');
+      ensureTurnCheckpoint(db, s, runningTurnId(db, s));
       checkpointed = true;
       return true;
     } catch (e) {
@@ -394,7 +394,7 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
       return fail(`실행하지 않았습니다: ${d.reason}`, 'denied');
     }
     noteDecision(db, sessionId, false);
-    if (changesWorkspace(cls.kind) && !checkpointBefore(s)) {
+    if (changesWorkspace(cls) && !checkpointBefore(s)) {
       const why = '실행하지 않았습니다: 되돌리기용 스냅숏을 남기지 못해 이 쓰기를 막았습니다. 읽기와 답변은 계속할 수 있습니다 — 쓰기가 꼭 필요하면 사용자에게 알리세요.';
       deps.onEvent?.({ type: 'tool_end', id: use.id, name: use.name, summary: cls.summary, is_error: true, result: why });
       return fail(why);
