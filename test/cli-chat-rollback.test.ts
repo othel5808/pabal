@@ -10,7 +10,7 @@ import type { Db, Row } from '../src/core/db.ts';
 import { addAccount, addProfile } from '../src/core/config.ts';
 import { allMessages, createSession, getSession } from '../src/core/sessions.ts';
 import { listEvents } from '../src/core/events.ts';
-import { listCheckpoints, checkpointRunnerNote } from '../src/core/checkpoints.ts';
+import { listCheckpoints, checkpointRunnerNote, previewRestore, restoreCheckpoint } from '../src/core/checkpoints.ts';
 import { UNDO_FILES_NOTE } from '../src/core/session-undo.ts';
 import { setFakeScript } from '../src/agent/providers/index.ts';
 import { chatCmd, type ChatOptions } from '../src/cli/chat.ts';
@@ -235,5 +235,72 @@ test('iris chat: 요청이 도는 중이면 /undo · /retry · /rollback <번호
     assert.equal(readFileSync(join(h.repo, 'a.txt'), 'utf8'), 'agent\n');
     assert.equal(getSession(h.db, s.id).id, s.id);
     await t.exit();
+  } finally { h.cleanup(); }
+});
+
+test('iris chat /rollback <번호>: 바뀔 파일이 많아도 확인 전에 모든 복원 대상과 손 편집 표시를 보인다(자르지 않는다)', async () => {
+  const h = setup();
+  try {
+    const { t } = await chatWithOneWrite(h);
+    const later = Date.now() / 1000 + 120;
+    for (let i = 0; i < 60; i++) {
+      const f = join(h.repo, `many-${String(i).padStart(2, '0')}.txt`);
+      writeFileSync(f, `${i}\n`);
+      if (i === 59) utimesSync(f, later, later);
+    }
+    const shown = await t.line('/rollback 1');
+    for (let i = 0; i < 60; i++) assert.ok(shown.includes(`many-${String(i).padStart(2, '0')}.txt`), `${i}번째 파일이 보여야 한다`);
+    assert.match(shown, /many-59\.txt {2}← 손으로 고침/, '목록 끝의 손 편집 표시도 보인다');
+    assert.doesNotMatch(shown, /그 밖에/);
+    assert.match(shown, /바뀌는 파일 61개/);
+    await t.line('n');
+    await t.exit();
+  } finally { h.cleanup(); }
+});
+
+test('iris chat /rollback <번호>: 미리 보기 뒤 확인 전에 작업 폴더가 바뀌면 복원하지 않고 새 미리 보기로 다시 묻는다', async () => {
+  const h = setup();
+  try {
+    const { s, t } = await chatWithOneWrite(h);
+    let shown = await t.line('/rollback 1');
+    assert.match(shown, /a\.txt/);
+    assert.doesNotMatch(shown, /late\.txt/);
+    // 확인을 기다리는 사이 사람이 파일을 고치고 새 파일을 만든다(보이지 않은 변경).
+    writeFileSync(join(h.repo, 'a.txt'), 'changed while asking\n');
+    writeFileSync(join(h.repo, 'late.txt'), 'late\n');
+    shown = await t.line('y');
+    assert.match(shown, /바뀌었습니다/, `멈췄다는 알림: ${shown}`);
+    assert.match(shown, /late\.txt/, '새 미리 보기에 새 변경이 보인다');
+    assert.match(shown, /\[y\/N\]/, '다시 묻는다');
+    assert.equal(readFileSync(join(h.repo, 'a.txt'), 'utf8'), 'changed while asking\n', '아직 되돌리지 않았다');
+    assert.ok(existsSync(join(h.repo, 'late.txt')));
+    assert.equal(listEvents(h.db).filter((e) => e.type === 'checkpoint.restored').length, 0);
+    assert.equal(listCheckpoints(h.db, s.id).filter((c) => c.reason === 'restore').length, 0, '복원 직전 스냅숏도 남기지 않았다');
+    shown = await t.line('y');
+    assert.match(shown, /#1로 되돌림/);
+    assert.equal(readFileSync(join(h.repo, 'a.txt'), 'utf8'), 'orig\n');
+    assert.ok(!existsSync(join(h.repo, 'late.txt')));
+    await t.exit();
+  } finally { h.cleanup(); }
+});
+
+test('코어 restoreCheckpoint: 미리 보기의 check가 지금과 다르면 409 stale로 아무것도 바꾸지 않는다(파일 하나 복원도)', async () => {
+  const h = setup();
+  try {
+    const { s, t } = await chatWithOneWrite(h);
+    await t.exit();
+    const pv = previewRestore(h.db, s.id, 1);
+    const one = previewRestore(h.db, s.id, 1, { file: 'a.txt' });
+    writeFileSync(join(h.repo, 'a.txt'), 'edited after preview\n');
+    for (const [p, file] of [[pv, null], [one, 'a.txt']] as const) {
+      assert.throws(() => restoreCheckpoint(h.db, s.id, 1, { file, actor: 'user:test', check: p.check }), (e: Error & { code?: string; status?: number }) => e.code === 'stale' && e.status === 409);
+    }
+    assert.equal(readFileSync(join(h.repo, 'a.txt'), 'utf8'), 'edited after preview\n');
+    assert.equal(listCheckpoints(h.db, s.id).filter((c) => c.reason === 'restore').length, 0);
+    // 다른 파일만 바뀌면 파일 하나 복원의 check는 그대로다.
+    const again = previewRestore(h.db, s.id, 1, { file: 'a.txt' });
+    writeFileSync(join(h.repo, 'unrelated.txt'), 'x\n');
+    restoreCheckpoint(h.db, s.id, 1, { file: 'a.txt', actor: 'user:test', check: again.check });
+    assert.equal(readFileSync(join(h.repo, 'a.txt'), 'utf8'), 'orig\n');
   } finally { h.cleanup(); }
 });

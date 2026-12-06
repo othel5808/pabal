@@ -437,9 +437,10 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     const s = ss.getSession(db, params[0]!);
     const n = checkpointNo(params[1]!);
     if (body.file !== undefined && body.file !== null && typeof body.file !== 'string') throw new IrisError('bad_value', 'file은 작업 폴더 기준 경로(글)여야 합니다.');
+    if (body.check !== undefined && typeof body.check !== 'string') throw new IrisError('bad_value', 'check는 미리 보기가 돌려준 값(글)이어야 합니다.');
     assertIdle(db, s.id, RESTORE_BUSY_MESSAGE);
-    // 복원 사건(checkpoint.restored)은 코어가 남긴다.
-    return { ...restoreCheckpoint(db, s.id, n, { file: body.file || null, actor: ACTOR }), runner_note: checkpointRunnerNote(sessionRunner(s)) };
+    // 복원 사건(checkpoint.restored)은 코어가 남긴다. check(미리 보기의 값)를 주면 그사이 대상이 바뀌었을 때 409 stale.
+    return { ...restoreCheckpoint(db, s.id, n, { file: body.file || null, actor: ACTOR, check: body.check }), runner_note: checkpointRunnerNote(sessionRunner(s)) };
   });
   route('GET', '/api/sessions/:id/undo', ({ params }) => previewUndo(db, params[0]!));
   // 실행에는 미리 보기에서 확인한 대상(message_id, 고를 수 있게 messages)을 함께 보낸다. 그 사이 대상이 바뀌었으면 코어가 409 stale.

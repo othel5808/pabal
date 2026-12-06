@@ -297,15 +297,25 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
     if (cmd.n === null) return say(rollbackList(db, getSession(db, sid), cliRunner));
     assertIdle(db, sid, RESTORE_BUSY_MESSAGE);
     const where = `#${cmd.n}${cmd.file ? `의 ${cmd.file}` : ''}`;
-    const pv = previewRestore(db, sid, cmd.n, { file: cmd.file });
-    const skippedNote = pv.skipped.length ? dim(`\n크기 상한을 넘어 스냅숏에 없는 파일 ${pv.skipped.length}개는 손대지 않습니다: ${pv.skipped.slice(0, 5).join(', ')}${pv.skipped.length > 5 ? ' …' : ''}`) : '';
-    if (!pv.files.length) return say(`바뀔 파일이 없습니다 — 작업 폴더가 이미 스냅숏 ${where}과 같습니다.${skippedNote}`);
-    say(restorePreviewText(where, pv.cwd, pv.files) + skippedNote);
-    if (!(await confirm('되돌릴까요?'))) return say(dim('되돌리지 않았습니다.'));
-    // 확인을 기다리는 사이 다른 곳에서 요청이 시작됐을 수 있다.
-    assertIdle(db, sid, RESTORE_BUSY_MESSAGE);
-    const r = restoreCheckpoint(db, sid, cmd.n, { file: cmd.file, actor: 'user:cli' });
-    say(`스냅숏 ${cmd.file ? `#${cmd.n}의 ${cmd.file}` : `#${cmd.n}`}로 되돌림 — 파일 ${r.files.length}개 · 되돌리기를 되돌리려면 /rollback ${r.undo}`);
+    // 확인한 대상만 되돌린다: 확인을 기다리는 사이 작업 폴더가 바뀌면 코어가 409 stale로 멈추고, 새 미리 보기를 보여 다시 묻는다.
+    for (;;) {
+      const pv = previewRestore(db, sid, cmd.n, { file: cmd.file });
+      const skippedNote = pv.skipped.length ? dim(`\n크기 상한을 넘어 스냅숏에 없는 파일 ${pv.skipped.length}개는 손대지 않습니다: ${pv.skipped.slice(0, 5).join(', ')}${pv.skipped.length > 5 ? ' …' : ''}`) : '';
+      if (!pv.files.length) return say(`바뀔 파일이 없습니다 — 작업 폴더가 이미 스냅숏 ${where}과 같습니다.${skippedNote}`);
+      say(restorePreviewText(where, pv.cwd, pv.files) + skippedNote);
+      if (!(await confirm('되돌릴까요?'))) return say(dim('되돌리지 않았습니다.'));
+      // 확인을 기다리는 사이 다른 곳에서 요청이 시작됐을 수 있다.
+      assertIdle(db, sid, RESTORE_BUSY_MESSAGE);
+      let r;
+      try {
+        r = restoreCheckpoint(db, sid, cmd.n, { file: cmd.file, actor: 'user:cli', check: pv.check });
+      } catch (e) {
+        if ((e as { code?: string }).code !== 'stale') throw e;
+        say(c('33', '확인을 기다리는 사이 작업 폴더가 바뀌었습니다 — 되돌리지 않았습니다. 지금 상태로 다시 보입니다.'));
+        continue;
+      }
+      return say(`스냅숏 ${cmd.file ? `#${cmd.n}의 ${cmd.file}` : `#${cmd.n}`}로 되돌림 — 파일 ${r.files.length}개 · 되돌리기를 되돌리려면 /rollback ${r.undo}`);
+    }
   };
   for (;;) {
     let line: string;
@@ -443,13 +453,12 @@ export function rollbackList(db: Db, session: Row, cliRunner: string | null): st
 
 const RESTORE_ACTION: Record<RestoreEntry['action'], string> = { modify: '되돌림 ', create: '다시 만듦', delete: '지움   ' };
 
-/** /rollback <번호>의 미리 보기: 바뀔 파일과 손으로 고친 것으로 보이는 파일. */
+/** /rollback <번호>의 미리 보기: 바뀔 파일과 손으로 고친 것으로 보이는 파일. 확인 전에 실제 복원 대상을 모두 보이도록 자르지 않는다. */
 export function restorePreviewText(where: string, cwd: string, files: RestoreEntry[]): string {
   const hand = files.filter((f) => f.hand_edited).length;
   return [
     `스냅숏 ${where}로 되돌리면 바뀌는 파일 ${files.length}개 (작업 폴더 ${cwd}):`,
-    ...files.slice(0, 50).map((f) => `  ${RESTORE_ACTION[f.action]}  ${f.path}${f.hand_edited ? '  ← 손으로 고침(마지막 요청 뒤)' : ''}`),
-    ...(files.length > 50 ? [`  … 그 밖에 ${files.length - 50}개`] : []),
+    ...files.map((f) => `  ${RESTORE_ACTION[f.action]}  ${f.path}${f.hand_edited ? '  ← 손으로 고침(마지막 요청 뒤)' : ''}`),
     ...(hand ? [`마지막 요청 뒤 손으로 고친 것으로 보이는 파일 ${hand}개는 되돌리면 그 손질이 사라집니다(되돌리기 직전 상태가 스냅숏으로 남아 다시 꺼낼 수 있습니다).`] : []),
   ].join('\n');
 }

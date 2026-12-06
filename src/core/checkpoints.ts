@@ -31,6 +31,7 @@
 // 켜짐: settings.checkpoints(기본 꺼짐). 대화가 yolo면 설정과 상관없이 남긴다. 큐 작업 세션은 대상이 아니다(작업마다 따로 된 작업 폴더에서 돈다).
 // 이 모듈은 이 컴퓨터 안의 데이터 홈에만 쓴다. 스냅숏을 밖으로 보내거나 사용자 저장소에 커밋 · 태그 · stash를 만들지 않는다.
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { Db, Row } from './db.ts';
@@ -72,7 +73,8 @@ export interface RestoreEntry {
   hand_edited: boolean;
 }
 
-export interface RestorePreview { n: number; cwd: string; file: string | null; since: number; files: RestoreEntry[]; skipped: string[] }
+/** check: 미리 보기 때의 복원 대상(바뀔 파일 · 손 편집 표시 · 지금 내용)을 줄인 값. 복원에 넘기면 그사이 대상이 바뀌었을 때 409 stale로 멈춘다. */
+export interface RestorePreview { n: number; cwd: string; file: string | null; since: number; files: RestoreEntry[]; skipped: string[]; check: string }
 
 const MB = 1024 * 1024;
 /** 늘 빼는 것(위 머리글). */
@@ -332,8 +334,19 @@ export function previewRestore(db: Db, sessionId: string, n: number, o: { file?:
   const since = o.since ?? lastTurnEnd(db, sessionId) ?? cp.ts;
   const cur = currentTree(db, gitDir, cp.cwd);
   const p = plan(gitDir, cp.cwd, cp, cur.tree, cur.skipped, file, since);
-  return { n, cwd: cp.cwd, file, since, files: p.files, skipped: p.skipped };
+  return { n, cwd: cp.cwd, file, since, files: p.files, skipped: p.skipped, check: planCheck(gitDir, cp.cwd, cur.tree, file, p) };
 }
+
+/**
+ * 복원 대상을 줄인 값: 바뀔 파일 목록(할 일 · 손 편집 표시) · 건너뛸 파일 + 지금 내용(전체면 트리, 파일 하나면 그 파일의 항목).
+ * 목록이 같아도 목록 안 파일의 내용이 바뀌면 달라진다 — 확인한 것과 다른 내용을 덮어쓰지 않게.
+ */
+function planCheck(gitDir: string, cwd: string, to: string, file: string | null, p: { files: RestoreEntry[]; skipped: string[] }): string {
+  const cur = file ? git(gitDir, cwd, ['ls-tree', '-z', to, '--', file]) : git(gitDir, cwd, ['rev-parse', `${to}^{tree}`]).trim();
+  return createHash('sha256').update(JSON.stringify([cur, p.files, p.skipped])).digest('hex');
+}
+
+const STALE_MESSAGE = '미리 보기 뒤 작업 폴더가 바뀌었습니다 — 되돌리지 않았습니다. 미리 보기를 다시 보고 확인해 주세요.';
 
 /** 지운 파일 위로 비게 된 폴더를 작업 폴더 직전까지 치운다. */
 function pruneEmptyDirs(cwd: string, rel: string): void {
@@ -354,13 +367,22 @@ function pruneEmptyDirs(cwd: string, rel: string): void {
  * 스냅숏 #n으로 되돌린다(file을 주면 그 파일 하나만). 먼저 지금 상태를 스냅숏(reason restore)으로 남긴다 — 그 번호(undo)로 되돌리기를 되돌린다.
  * 그 스냅숏을 남기지 못하면 아무것도 바꾸지 않고 오류. 무시 파일 · 큰 파일은 손대지 않는다.
  * 돌고 있는 요청이 없는지는 부르는 쪽(API · CLI)이 확인한다.
+ * check(미리 보기의 값)를 주면 지금 대상이 미리 보기와 다를 때 아무것도 바꾸지 않고(복원 직전 스냅숏도 남기지 않고) 409 stale.
  */
-export function restoreCheckpoint(db: Db, sessionId: string, n: number, o: { file?: string | null; actor: string }): { n: number; undo: number; files: RestoreEntry[]; skipped: string[] } {
+export function restoreCheckpoint(db: Db, sessionId: string, n: number, o: { file?: string | null; actor: string; check?: string }): { n: number; undo: number; files: RestoreEntry[]; skipped: string[] } {
   const cp = find(db, sessionId, n);
   const file = o.file ? relFile(cp.cwd, o.file) : null;
-  const pre = takeCheckpoint(db, sessionId, { reason: 'restore', turn_id: null, label: `#${n}${file ? ` ${file}` : ''} 복원 직전`, cwd: cp.cwd, prune: false });
   const gitDir = join(checkpointDir(db.home, sessionId), 'git');
-  const p = plan(gitDir, cp.cwd, cp, pre.sha, new Set(pre.skipped), file, lastTurnEnd(db, sessionId) ?? cp.ts);
+  const since = lastTurnEnd(db, sessionId) ?? cp.ts;
+  if (o.check !== undefined) {
+    ensureRepo(checkpointDir(db.home, sessionId), cp.cwd);
+    const cur = currentTree(db, gitDir, cp.cwd);
+    if (planCheck(gitDir, cp.cwd, cur.tree, file, plan(gitDir, cp.cwd, cp, cur.tree, cur.skipped, file, since)) !== o.check) throw new IrisError('stale', STALE_MESSAGE, 409);
+  }
+  const pre = takeCheckpoint(db, sessionId, { reason: 'restore', turn_id: null, label: `#${n}${file ? ` ${file}` : ''} 복원 직전`, cwd: cp.cwd, prune: false });
+  const p = plan(gitDir, cp.cwd, cp, pre.sha, new Set(pre.skipped), file, since);
+  // 위 확인과 복원 직전 스냅숏 사이에 바뀌었으면(드묾) 여기서도 멈춘다 — 남은 스냅숏은 그때의 작업 폴더 모습이다.
+  if (o.check !== undefined && planCheck(gitDir, cp.cwd, pre.sha, file, p) !== o.check) throw new IrisError('stale', STALE_MESSAGE, 409);
   const back = p.files.filter((f) => f.action !== 'delete').map((f) => f.path);
   if (back.length) git(gitDir, cp.cwd, ['checkout', cp.sha, '--pathspec-from-file=-', '--pathspec-file-nul'], `${back.join('\0')}\0`);
   for (const f of p.files.filter((x) => x.action === 'delete')) {
