@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  NoticeTracker, WebNotifyFeed, sessionLookupPath, WEB_NOTIFY_DEFAULT, WEB_NOTIFY_KEY, WEB_NOTIFY_LEVELS, allLevelNotice, allLevelTarget, browserNotifyState, clearInboxFocus, focusInbox, focusedInbox, inboxNotice, subscribeInboxFocus, inboxNotifiable, parseLevel, readLevel, tabTitle, titleCount,
+  INBOX_PAGE, NoticeTracker, WebNotifyFeed, pendingPagePath, sessionLookupPath, WEB_NOTIFY_DEFAULT, WEB_NOTIFY_KEY, WEB_NOTIFY_LEVELS, allLevelNotice, allLevelTarget, browserNotifyState, clearInboxFocus, focusInbox, focusedInbox, inboxNotice, subscribeInboxFocus, inboxNotifiable, parseLevel, readLevel, tabTitle, titleCount,
 } from '../web/src/webNotify.ts';
 
 const item = (id: string, owner: string, extra: Record<string, unknown> = {}) => ({ id, owner, status: 'pending', title: `요청 ${id}`, created_at: 1, ...extra });
@@ -197,35 +197,53 @@ function fakeServer(level: 'off' | 'inbox' | 'all' = 'inbox') {
   let hold: (() => void) | null = null;
   let holdNext = false;
   let failLists = 0;
+  let failPagesAfterFirst = 0;
+  const pageCalls: (string | null)[] = [];
+  let eventReads = 0;
+  let lvl = level;
   const add = (ev: Ev) => {
     const e = { id: events.length + 1, ...ev };
     events.push(e);
     return e;
   };
   const io = {
-    level: () => level,
+    level: () => lvl,
     now: () => clientNow,
     announce: (n: { key: string }) => announced.push(n.key),
-    pending: async () => {
+    pending: async (before?: { created_at: number; id: string }) => {
+      pageCalls.push(before ? before.id : null);
       if (failLists > 0) {
         failLists--;
         throw new Error('읽기 실패');
       }
-      const snap = pending.map(x => ({ ...x }));
+      if (before && failPagesAfterFirst > 0) {
+        failPagesAfterFirst--;
+        throw new Error('다음 쪽 읽기 실패');
+      }
+      // 서버처럼: 새것부터(만든 때 · id 내림차순), before 뒤의 것, 한 쪽 INBOX_PAGE건.
+      const sorted = [...pending].sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+      const after = before ? sorted.filter(x => x.created_at < before.created_at || (x.created_at === before.created_at && x.id < before.id)) : sorted;
+      const snap = after.slice(0, INBOX_PAGE).map(x => ({ ...x }));
       if (holdNext) {
         holdNext = false;
         await new Promise<void>(r => (hold = r));
       }
       return snap;
     },
-    eventsAfter: async (after: number) => events.filter(e => e.id > after).slice(0, 2),
+    eventsAfter: async (after: number) => {
+      eventReads++;
+      return events.filter(e => e.id > after).slice(0, 2);
+    },
     lookup: async (t: { kind: string; id: string }) => {
       lookups.push(`${t.kind}:${t.id}`);
       return t.kind === 'session' ? sessions[t.id] ?? null : null;
     },
   };
   return {
-    io, events, pending, sessions, announced, lookups, add,
+    io, events, pending, sessions, announced, lookups, add, pageCalls,
+    eventReads: () => eventReads,
+    setLevel(v: 'off' | 'inbox' | 'all') { lvl = v; },
+    failNextPagesAfterFirst(n: number) { failPagesAfterFirst = n; },
     /** 시간이 흐른다(서버 · 브라우저 같이). */
     tick(ms: number) { serverNow += ms; clientNow += ms; },
     serverNow: () => serverNow,
@@ -325,4 +343,98 @@ test('"모두": 대화는 최근 목록이 아니라 그 대화 번호로 찾는
   assert.deepEqual(s.lookups, ['session:s_long', 'session:s_long']);
   assert.equal(sessionLookupPath('s_long'), '/api/sessions?id=s_long');
   assert.equal(sessionLookupPath('a/b'), '/api/sessions?id=a%2Fb');
+});
+
+// ── 3회차 검토 뒤(작업 t_s9vbtfyk): 200건 넘는 새 요청, 사건 기록은 "끝난 일도"에서만 ──
+
+test('끊긴 동안 새 요청이 한 쪽(200건)보다 많이 생겨도 여러 쪽을 읽어 모두 한 번씩 알린다. 둘째 쪽이 실패해도 다음 사건에서 다시 읽어 남은 것만 한 번', async () => {
+  const s = fakeServer();
+  for (let i = 0; i < 5; i++) s.newRequest(`old${i}`);
+  s.tick(100);
+  const feed = new WebNotifyFeed(s.io);
+  feed.serverTime(s.serverNow());
+  feed.start(s.events.length);
+  await feed.opened();
+  const n = INBOX_PAGE + 50;
+  const want: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const id = `n${String(i).padStart(4, '0')}`;
+    s.newRequest(id);
+    want.push(`inbox:${id}`);
+  }
+  s.failNextPagesAfterFirst(1);
+  await feed.opened(); // 다시 연결: 첫 쪽은 읽고 둘째 쪽에서 실패
+  assert.equal(s.announced.length, INBOX_PAGE, '첫 쪽의 것만 먼저');
+  feed.onEvent({ id: 99_999, type: 'task.status', data: {} }); // 다음 사건에서 다시 읽는다
+  await feed.settled();
+  assert.deepEqual([...s.announced].sort(), want.sort(), '모두, 한 번씩');
+  assert.equal(new Set(s.announced).size, s.announced.length);
+});
+
+test('다음 쪽은 새 요청이 한 쪽을 넘을 때만 읽는다 — 화면을 열기 전부터 있던 요청이 많아도 한 쪽에서 멈춘다', async () => {
+  const s = fakeServer();
+  for (let i = 0; i < INBOX_PAGE + 100; i++) s.newRequest(`old${String(i).padStart(4, '0')}`);
+  s.tick(100);
+  const feed = new WebNotifyFeed(s.io);
+  feed.serverTime(s.serverNow());
+  s.newRequest('fresh');
+  await feed.refresh();
+  assert.deepEqual(s.announced, ['inbox:fresh']);
+  assert.equal(s.pageCalls.length, 1, '한 쪽만 읽었다');
+  assert.equal(pendingPagePath(), `/api/inbox?status=pending&limit=${INBOX_PAGE}`);
+  assert.equal(pendingPagePath({ created_at: 5, id: 'i/1' }), `/api/inbox?status=pending&limit=${INBOX_PAGE}&before=5&before_id=i%2F1`);
+});
+
+test('서버 시각을 알기 전에 첫 쪽이 꽉 차 있으면 서버 시각을 안 뒤 다시 읽어 넘친 새 요청도 알린다', async () => {
+  const s = fakeServer();
+  s.newRequest('old');
+  s.tick(100);
+  const feed = new WebNotifyFeed(s.io);
+  for (let i = 0; i < INBOX_PAGE + 3; i++) s.newRequest(`g${String(i).padStart(4, '0')}`);
+  await feed.refresh(); // 서버 시각 전: 첫 쪽만 들고 있는다
+  assert.equal(s.pageCalls.length, 1);
+  s.tick(10);
+  feed.serverTime(s.serverNow());
+  await feed.settled();
+  assert.equal(s.announced.length, INBOX_PAGE + 3);
+  assert.ok(!s.announced.includes('inbox:old'));
+});
+
+test('"내 차례만" · "끄기"에서는 처음 연결 · 다시 연결 때 사건 기록을 읽지 않는다. "끝난 일도"에서만 따라 읽는다', async () => {
+  for (const level of ['inbox', 'off'] as const) {
+    const s = fakeServer(level);
+    const feed = new WebNotifyFeed(s.io);
+    feed.serverTime(s.serverNow());
+    feed.start(0);
+    await feed.opened();
+    s.add({ type: 'task.status', task_id: 't1', data: { from: { status: 'running' }, to: { status: 'done' } } });
+    await feed.opened();
+    feed.onEvent({ id: 50, type: 'task.status', data: {} });
+    await feed.settled();
+    assert.equal(s.eventReads(), 0, level);
+  }
+  const s = fakeServer('all');
+  const feed = new WebNotifyFeed(s.io);
+  feed.serverTime(s.serverNow());
+  feed.start(0);
+  await feed.opened();
+  assert.ok(s.eventReads() > 0, '"끝난 일도"는 따라 읽는다');
+});
+
+test('"내 차례만"으로 끊겼다 다시 선 뒤 "끝난 일도"로 바꿔도, 그 사이 끝난 일을 뒤늦게 몰아서 띄우지 않는다(다음 상태 응답의 마지막 사건 번호부터)', async () => {
+  const s = fakeServer('inbox');
+  s.sessions.s1 = { id: 's1', title: '대화', kind: 'chat', parent_id: null, project_name: '알파' };
+  const feed = new WebNotifyFeed(s.io);
+  feed.serverTime(s.serverNow());
+  feed.start(0);
+  await feed.opened();
+  s.add({ type: 'turn.done', data: { session_id: 's1', turn_id: 'old', stop: 'end_turn' } }); // 끊긴 동안, "내 차례만"일 때
+  await feed.opened(); // 다시 연결 — 사건 기록을 읽지 않는다
+  feed.cursor(s.events.length); // 다음 /api/state 응답의 마지막 사건 번호
+  s.setLevel('all');
+  const ev = s.add({ type: 'turn.done', data: { session_id: 's1', turn_id: 'new', stop: 'end_turn' } });
+  await feed.opened();
+  feed.onEvent(ev);
+  await feed.settled();
+  assert.deepEqual(s.announced, ['turn:new']);
 });

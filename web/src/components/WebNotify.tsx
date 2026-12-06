@@ -1,8 +1,9 @@
 // 웹 화면의 알림(작업 t_s9vbtfyk): 어느 화면에 있든 내 차례가 새로 생기면 화면 한쪽에 잠깐 뜨는 한 줄 · 탭 제목 앞의 수 · (안전한 주소에서 허락했으면, 탭이 뒤에 있을 때) 브라우저 알림.
 // 고르는 규칙 · 한 번만 알리기 · 제목 수는 webNotify.ts(순수 함수). 여기서는 읽고 그린다.
 // 새로 두드리는 주기는 없다: 대기 중인 요청 목록(작업 화면의 "내 차례"가 쓰는 /api/inbox?status=pending)은 처음 한 번, 확인 요청 이벤트(inbox.*)가 올 때, 실시간 연결이 설 때만 읽는다.
+// 목록은 한 쪽(200건)씩 — 다음 쪽은 화면을 연 뒤 만든 새 요청이 한 쪽을 넘을 때만 읽는다.
 // 새 요청인지는 요청을 만든 때로 가른다 — 화면을 연 때는 /api/state의 서버 시각(server_time) − 화면을 연 뒤 지난 시간(webNotify.ts NoticeTracker).
-// 사건 기록(/api/events)은 "끝난 일도"의 알림을 위해 실시간 연결이 설 때만(처음 · 다시) 마지막으로 다룬 사건 뒤를 한 번 따라 읽는다(webNotify.ts WebNotifyFeed).
+// 사건 기록(/api/events)은 "끝난 일도"일 때만, 실시간 연결이 설 때(처음 · 다시) 마지막으로 다룬 사건 뒤를 한 번 따라 읽는다(webNotify.ts WebNotifyFeed). "내 차례만" · "끄기"에서는 읽지 않는다.
 // "끝난 일도"(모두)일 때만, 알릴 이벤트가 오면 그 작업(/api/tasks/:id) · 그 대화(/api/sessions?id= — 대화 목록을 번호로 고른 것)를 한 번 읽어 제목을 얻는다.
 import {useEffect, useRef, useState, useSyncExternalStore} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
@@ -12,9 +13,8 @@ import {Text} from '@astryxdesign/core/Text';
 import {useToast} from '@astryxdesign/core/Toast';
 import {api, liveStore, onLiveEvent, onLiveOpen, type Row} from '../api';
 import {Block, Pick} from '../ui';
-import {inboxPath} from '../yolo';
 import {
-  WebNotifyFeed, WEB_NOTIFY_KEY, WEB_NOTIFY_LEVELS, browserNotifyState, sessionLookupPath, focusInbox, parseLevel, readLevel, tabTitle, titleCount, type NotifyPermission, type WebNotice, type WebNotifyLevel,
+  WebNotifyFeed, WEB_NOTIFY_KEY, pendingPagePath, WEB_NOTIFY_LEVELS, browserNotifyState, sessionLookupPath, focusInbox, parseLevel, readLevel, tabTitle, titleCount, type NotifyPermission, type WebNotice, type WebNotifyLevel,
 } from '../webNotify';
 
 // ── 이 브라우저에 저장한 단계 ──
@@ -84,7 +84,7 @@ function NoticeBody({n}: {n: WebNotice}) {
 
 /**
  * App 맨 위에서 한 번 부른다. summary는 /api/state의 summary(이미 이벤트마다 다시 읽는 것) — 탭 제목 수를 여기서 읽는다.
- * lastEventId는 같은 /api/state의 마지막 사건 번호 — 처음 받은 값부터의 사건으로 "끝난 일도"를 알린다.
+ * lastEventId는 같은 /api/state의 마지막 사건 번호 — 처음 받은 값부터의 사건으로 "끝난 일도"를 알린다. 사건 기록을 읽지 않고 다시 연결된 뒤에는 끊긴 사이를 이 값으로 건너뛴다.
  * serverTime은 같은 /api/state의 서버 시각 — 처음 받은 값으로 화면을 연 때(서버 시각)를 정해, 그 뒤에 만든 요청만 새 요청으로 알린다.
  */
 export function useWebNotify(summary: Row | undefined, lastEventId: unknown, serverTime: unknown, enabled = true): void {
@@ -98,7 +98,7 @@ export function useWebNotify(summary: Row | undefined, lastEventId: unknown, ser
     level: () => levelRef.current,
     now: () => performance.now(),
     announce: n => announceRef.current(n),
-    pending: () => api<Row[]>('GET', inboxPath('pending')),
+    pending: before => api<Row[]>('GET', pendingPagePath(before)),
     eventsAfter: after => api<Row[]>('GET', `/api/events?after=${after}&order=asc&limit=500`),
     lookup: t =>
       t.kind === 'task'
@@ -113,7 +113,7 @@ export function useWebNotify(summary: Row | undefined, lastEventId: unknown, ser
   }, [count]);
 
   useEffect(() => {
-    if (enabled && typeof lastEventId === 'number') feed.current!.start(lastEventId);
+    if (enabled && typeof lastEventId === 'number') feed.current!.cursor(lastEventId);
   }, [enabled, lastEventId]);
 
   useEffect(() => {

@@ -88,7 +88,8 @@ export class NoticeTracker {
   clock(serverNow: number, elapsedSinceOpen: number, level: WebNotifyLevel): WebNotice[] {
     if (this.openedAt !== null || !Number.isFinite(serverNow)) return [];
     this.openedAt = serverNow - Math.max(0, Number.isFinite(elapsedSinceOpen) ? elapsedSinceOpen : 0);
-    const held = [...this.waiting.values()];
+    // 들고 있던 것은 오래된 것부터 띄운다.
+    const held = [...this.waiting.values()].sort((a, b) => (Number(a.created_at) || 0) - (Number(b.created_at) || 0));
     this.waiting.clear();
     return this.take(held, level);
   }
@@ -210,6 +211,13 @@ export function browserNotifyState(env: {secure: boolean; supported: boolean; pe
 
 // ── 화면을 연 뒤의 사건을 빠짐없이 한 번씩 ──
 
+/** 대기 목록 한 쪽의 크기(서버 /api/inbox의 limit 상한과 같다). */
+export const INBOX_PAGE = 200;
+
+/** 대기 목록 한 쪽을 읽는 길. before를 주면 그 요청보다 앞에 만든 것(다음 쪽). */
+export const pendingPagePath = (before?: {created_at: number; id: string}): string =>
+  `/api/inbox?status=pending&limit=${INBOX_PAGE}` + (before ? `&before=${encodeURIComponent(String(before.created_at))}&before_id=${encodeURIComponent(before.id)}` : '');
+
 /** "모두"에서 대화를 찾는 길: 최근 대화 목록이 아니라 그 대화 번호로 고른다 — 오래 돌아 목록 밖으로 밀린 대화도 찾는다. */
 export const sessionLookupPath = (id: string): string => `/api/sessions?id=${encodeURIComponent(id)}`;
 
@@ -219,9 +227,9 @@ export interface FeedIO {
   /** 이 브라우저의 단조 시계(ms) — 화면을 연 뒤 지난 시간을 잰다. */
   now(): number;
   announce(n: WebNotice): void;
-  /** 대기 중인 확인 요청 목록(작업 화면의 "내 차례"가 쓰는 것). */
-  pending(): Promise<Item[]>;
-  /** after 뒤의 사건을 오래된 것부터 한 쪽. 빈 쪽이면 끝("모두"의 대상을 끊긴 동안에도 빠짐없이 — 새 요청 판정에는 쓰지 않는다). */
+  /** 대기 중인 확인 요청 한 쪽(새것부터 INBOX_PAGE건). before를 주면 그 요청보다 앞에 만든 것. */
+  pending(before?: {created_at: number; id: string}): Promise<Item[]>;
+  /** after 뒤의 사건을 오래된 것부터 한 쪽. 빈 쪽이면 끝("모두"일 때만 읽는다 — 새 요청 판정에는 쓰지 않는다). */
   eventsAfter(after: number): Promise<Item[]>;
   /** "모두"의 대상(대화 · 작업)을 읽는다. */
   lookup(target: AllLevelTarget): Promise<Item | null | undefined>;
@@ -231,7 +239,10 @@ export interface FeedIO {
  * 웹 화면의 알림을 잇는다.
  * 확인 요청: 대기 목록을 처음 한 번 · 확인 요청 사건(inbox.*)이 올 때 · 실시간 연결이 설 때(처음 · 다시) · 실패한 읽기는 다음 사건에서 다시 읽고,
  * 새 요청인지는 NoticeTracker가 만든 때로만 가른다(어느 읽기에서 봤는지는 따지지 않는다).
- * "모두"의 다른 알림: 화면을 연 때(그때의 마지막 사건 번호 — start)부터의 사건을 빠짐없이 한 번씩 — 연결이 설 때마다 마지막으로 다룬 사건 뒤를 기록에서 따라 읽는다.
+ * 목록은 새것부터 한 쪽씩 읽는다. 다음 쪽은 한 쪽이 꽉 찼고 그 쪽의 가장 오래된 것도 화면을 연 뒤에 만든 것일 때만 읽는다(새 요청이 한 쪽보다 많을 때만).
+ * 어느 쪽에서 실패하면 처음부터 다시 읽는다 — 이미 정한 요청은 건너뛰므로 남은 것만 한 번씩 알린다.
+ * "모두"의 다른 알림: 화면을 연 때(그때의 마지막 사건 번호 — start)부터의 사건을 빠짐없이 한 번씩 — "모두"일 때만, 연결이 설 때마다 마지막으로 다룬 사건 뒤를 기록에서 따라 읽는다.
+ * "내 차례만" · "끄기"에서는 사건 기록을 읽지 않는다. 그동안 끊겼다 다시 서면 끊긴 사이는 다음 상태 응답의 마지막 사건 번호(cursor)로 건너뛴다 — 나중에 "모두"로 바꿔도 몰아서 뜨지 않게.
  * 따라 읽는 동안 온 실시간 사건은 모아 두었다가 뒤에 다룬다. 사건 번호가 늘 때만 다루므로 겹쳐 와도 한 번이다.
  */
 export class WebNotifyFeed {
@@ -245,6 +256,11 @@ export class WebNotifyFeed {
   private buffer: Item[] = [];
   private needList = true;
   private listing = false;
+  /** 서버 시각을 알기 전에 읽은 첫 쪽이 꽉 차 있었다 — 안 뒤에 다시 읽는다. */
+  private relistOnClock = false;
+  /** 사건 기록을 읽지 않고 연결이 다시 섰다 — 끊긴 사이를 다음 cursor로 건너뛴다. */
+  private gap = false;
+  private opens = 0;
   private jobs = new Set<Promise<unknown>>();
 
   private io: FeedIO;
@@ -256,7 +272,12 @@ export class WebNotifyFeed {
 
   /** 서버 시각(/api/state의 server_time)을 받았다. 처음 받은 것으로 화면을 연 때를 정하고, 들고 있던 요청을 가른다. */
   serverTime(serverNow: number): void {
+    if (this.tracker.openedAt !== null) return;
     this.tracker.clock(serverNow, this.io.now() - this.openedClient, this.io.level()).forEach(n => this.io.announce(n));
+    if (this.relistOnClock) {
+      this.relistOnClock = false;
+      void this.refresh();
+    }
   }
 
   /** 대기 목록을 (다시) 읽는다. */
@@ -272,9 +293,19 @@ export class WebNotifyFeed {
     if (this.wantSync) void this.track(this.sync());
   }
 
-  /** 실시간 연결이 섰다(처음 · 다시): 끊긴 동안 생긴 요청을 보게 목록을 다시 읽고, 사건을 따라 읽는다. 끝나면 풀리는 약속을 돌려준다. */
+  /** 상태 응답의 마지막 사건 번호가 바뀌었다: 처음이면 start, 사건 기록을 읽지 않고 다시 연결된 뒤면 끊긴 사이를 건너뛴다. */
+  cursor(id: number): void {
+    if (!Number.isFinite(id)) return;
+    if (this.seen === null) return this.start(id);
+    if (!this.gap) return;
+    this.gap = false;
+    if (id > this.seen) this.seen = id;
+  }
+
+  /** 실시간 연결이 섰다(처음 · 다시): 끊긴 동안 생긴 요청을 보게 목록을 다시 읽고, "모두"면 사건을 따라 읽는다. 끝나면 풀리는 약속을 돌려준다. */
   opened(): Promise<unknown> {
     this.wantSync = true;
+    if (this.opens++ > 0 && this.io.level() !== 'all') this.gap = true;
     return Promise.all([this.refresh(), this.track(this.sync())]);
   }
 
@@ -285,7 +316,7 @@ export class WebNotifyFeed {
       this.buffer.push(ev);
       // 모아 둔 것은 따라 읽기와 겹친다 — 넘치면 오래된 것을 버려도 기록에서 다시 읽는다.
       if (this.buffer.length > 500) this.buffer.shift();
-      // 첫 따라 읽기가 실패했으면 사건이 올 때 다시 해 본다.
+      // 첫 따라 읽기가 실패했으면 사건이 올 때 다시 해 본다("모두"일 때만 기록을 읽는다).
       if (this.seen !== null && !this.busy && this.wantSync) void this.track(this.sync());
     } else {
       this.handle(ev);
@@ -313,7 +344,9 @@ export class WebNotifyFeed {
     }
     this.busy = true;
     try {
-      for (;;) {
+      // "모두"가 아니면 기록을 읽지 않는다 — 알릴 사건이 없다. 모아 둔 실시간 사건만 다룬다(번호를 앞으로).
+      // 끊긴 사이를 건너뛰기 전(gap)에도 읽지 않는다 — 다음 연결에서 건너뛴 번호부터 읽는다.
+      while (this.io.level() === 'all' && !this.gap) {
         const page = (await this.io.eventsAfter(this.seen!)).filter(e => Number(e.id) > this.seen!);
         if (!page.length) break;
         page.forEach(e => this.handle(e));
@@ -360,8 +393,24 @@ export class WebNotifyFeed {
     try {
       while (this.needList) {
         this.needList = false;
-        const items = await this.io.pending();
-        this.tracker.take(items, this.io.level()).forEach(n => this.io.announce(n));
+        let before: {created_at: number; id: string} | undefined;
+        for (;;) {
+          const items = await this.io.pending(before);
+          // 목록은 새것부터 온다 — 띄우는 것은 오래된 것부터(가장 새 요청이 마지막에 뜨게).
+          this.tracker.take(items, this.io.level()).reverse().forEach(n => this.io.announce(n));
+          if (items.length < INBOX_PAGE) break;
+          const last = items[items.length - 1]!;
+          const created = Number(last.created_at);
+          const openedAt = this.tracker.openedAt;
+          // 화면을 연 때를 아직 모르면 더 읽지 않고, 안 뒤에 다시 읽는다(전부터 있던 요청이 많을 때 여러 쪽을 헛읽지 않게).
+          if (openedAt === null) {
+            this.relistOnClock = true;
+            break;
+          }
+          // 이 쪽의 가장 오래된 것이 화면을 열기 전 것이면 뒤의 쪽도 다 전 것이다.
+          if (!Number.isFinite(created) || created < openedAt) break;
+          before = {created_at: created, id: String(last.id)};
+        }
       }
     } catch {
       this.needList = true;

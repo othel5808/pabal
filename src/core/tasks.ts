@@ -779,18 +779,24 @@ export const RECENT_LIMIT = 20;
  * yolo: true면 yolo 모드로 풀려서 처리된 것(resolved_yolo)만.
  * 요청마다 머리(origin) · 선택지별 이어서 하는 쪽(next) · 지금 작업 상태(task_now)를 붙인다(inbox-view.ts).
  */
-export function listInbox(db: Db, opts: { status?: string; limit?: number; yolo?: boolean } = {}): Row[] {
+/**
+ * before: 다음 쪽 읽기 — 그 요청(만든 때 · id)보다 앞에 만든 것만(만든 때 순 목록에서만, "recent"에는 쓰지 않는다).
+ * 웹 화면의 알림이 끊긴 동안 한 쪽보다 많이 생긴 새 요청을 빠짐없이 읽을 때 쓴다(web/src/webNotify.ts pendingPagePath).
+ */
+export function listInbox(db: Db, opts: { status?: string; limit?: number; yolo?: boolean; before?: { created_at: number; id: string } } = {}): Row[] {
   const status = opts.status ?? 'pending';
   const recent = status === 'recent';
   const base = recent ? "i.status = 'resolved' AND i.dismissed_at IS NULL AND i.resolved_at >= ?" : status === 'all' ? '' : 'i.status = ?';
+  const before = !recent && opts.before ? opts.before : null;
   // yolo: yolo로 풀려서 처리된 것만.
-  const conds = [base, opts.yolo ? 'i.resolved_yolo = 1' : ''].filter(Boolean);
+  const conds = [base, opts.yolo ? 'i.resolved_yolo = 1' : '', before ? '(i.created_at < ? OR (i.created_at = ? AND i.id < ?))' : ''].filter(Boolean);
   const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
   const rows = db.all(
     `SELECT i.*, t.title AS task_title, p.name AS project_name, s.title AS session_title FROM inbox i
      LEFT JOIN tasks t ON t.id = i.task_id LEFT JOIN projects p ON p.id = i.project_id LEFT JOIN sessions s ON s.id = i.session_id
-     ${where} ORDER BY ${recent ? 'i.resolved_at' : 'i.created_at'} DESC LIMIT ?`,
-    ...(recent ? [now() - RECENT_MS] : status === 'all' ? [] : [status]), recent ? Math.min(opts.limit ?? RECENT_LIMIT, RECENT_LIMIT) : opts.limit ?? 200,
+     ${where} ORDER BY ${recent ? 'i.resolved_at DESC' : 'i.created_at DESC, i.id DESC'} LIMIT ?`,
+    ...(recent ? [now() - RECENT_MS] : status === 'all' ? [] : [status]), ...(before ? [before.created_at, before.created_at, before.id] : []),
+    recent ? Math.min(opts.limit ?? RECENT_LIMIT, RECENT_LIMIT) : opts.limit ?? 200,
   );
   const own = getSettings(db).inbox_owner;
   return rows.map((r) => withTaskNow(db, inflateInbox(r, own)));

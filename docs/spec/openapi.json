@@ -11048,7 +11048,7 @@
           "확인함"
         ],
         "summary": "확인함 목록",
-        "description": "확인함 목록, 새것부터(200개까지, `recent`는 처리 시각 순 20개까지). 항목마다 몫(`owner`) · 처리자(`resolver` · `resolver_label`) · yolo 표시(`resolved_yolo`).",
+        "description": "확인함 목록, 새것부터(200개까지 — `limit` · `before`로 나눠 읽는다, `recent`는 처리 시각 순 20개까지). 항목마다 몫(`owner`) · 처리자(`resolver` · `resolver_label`) · yolo 표시(`resolved_yolo`).",
         "parameters": [
           {
             "name": "status",
@@ -11073,6 +11073,39 @@
               "type": "string",
               "examples": [
                 "1"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "한 쪽에 몇 개까지(1~200, 기본 200). 범위 밖 · 정수가 아닌 값은 200으로 줄이거나 기본값. `recent`는 20개를 넘지 않는다",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "다음 쪽 읽기: 앞 쪽 마지막 항목의 `created_at`. `before_id`와 함께 주면 그 항목보다 앞에 만든 것만(만든 때가 같으면 id로 가른다). 웹 화면의 알림이 한 쪽보다 많은 새 요청을 나눠 읽는다. `recent`에는 쓰지 않는다",
+            "schema": {
+              "type": "integer",
+              "examples": [
+                1765090000000
+              ]
+            }
+          },
+          {
+            "name": "before_id",
+            "in": "query",
+            "description": "다음 쪽 읽기: 앞 쪽 마지막 항목의 `id`(`before`와 함께)",
+            "schema": {
+              "type": "string",
+              "examples": [
+                "i_example1"
               ]
             }
           }
