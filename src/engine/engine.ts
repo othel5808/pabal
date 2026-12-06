@@ -30,6 +30,7 @@ import * as g from './git.ts';
 import { ensureShims, workerEnv } from './guard.ts';
 import { countFullTests, repeatTestNote } from './fulltest.ts';
 import { noteSkillsUsed, skillReadsFromLog } from '../core/skill-records.ts';
+import { curate, lastCurateRun, CURATOR_ACTOR, DAY_MS } from '../core/skill-curator.ts';
 import { notify } from './notify.ts';
 import { askBody, askNotice } from './ask-body.ts';
 import { buildWorkPrompt, buildReviewPrompt, buildSupervisePrompt, parseVerdict } from './prompt.ts';
@@ -100,6 +101,24 @@ export function bumpVerifyRetry(flags: Row, key: string): Row {
   for (const k of keys.slice(0, Math.max(0, keys.length - VERIFY_RETRY_KEEP))) delete table[k];
   return { verify_retries: table, verify_retry_sha: null, verify_retry_count: null };
 }
+/** 스킬 자동 정리 주기의 기준 시각(돈 적이 없을 때 처음 켜진 것을 본 때)을 두는 meta 열쇠. */
+const CURATE_SINCE_KEY = 'skill_curate_since';
+/** 주기 정리가 실패하면 다시 해 볼 때까지 기다리는 시간. */
+const CURATE_RETRY_MS = 3_600_000;
+
+/**
+ * 스킬 자동 정리의 주기 실행 판정(순수 함수 — 시각은 인자로).
+ * off: 꺼짐 · anchor: 돈 적도 기준 시각도 없음(기준 시각만 남기고 주기 하나를 기다린다) · wait: 마지막으로 돈 때(없으면 기준 시각)부터 주기가 안 지남 ·
+ * busy: 돌 때지만 돌고 있는 실행이 있어 미룸 · run: 돈다.
+ */
+export function curateTickDecision(o: { enabled: boolean; lastAt: number | null; since: number | null; everyDays: number; busy: boolean; at: number }): 'off' | 'anchor' | 'wait' | 'busy' | 'run' {
+  if (!o.enabled) return 'off';
+  const from = o.lastAt ?? o.since;
+  if (from === null) return 'anchor';
+  if (o.at - from < o.everyDays * DAY_MS) return 'wait';
+  return o.busy ? 'busy' : 'run';
+}
+
 // 선택지 설명 끝의 메모 안내("메모는 작업자에게 결정으로 전달됩니다" / "메모는 기록에만 남습니다")는 askUser가 처리 코드와 같은 판단으로 붙인다.
 
 
@@ -122,6 +141,8 @@ export class Engine {
   private supervising = new Map<string, AbortController>();
   /** 감독 실행이 돌고 있는 작업 id → 그 수. 감독은 작업 폴더에서 돌고 끝나며 폴더를 감독 전으로 되돌리므로, 그동안 같은 작업의 작업자를 시작하지 않는다(claim). */
   private supervisedTasks = new Map<string, number>();
+  /** 주기 스킬 정리가 마지막으로 실패한 때(메모리 — 실패한 정리를 틱마다 되풀이하지 않게). */
+  private curateFailedAt: number | null = null;
   /** 대화 세션의 턴을 돌리는 실행기. 큐 작업과 같은 엔진 틱에서 움직인다. */
   sessions: SessionRunner;
 
@@ -262,6 +283,7 @@ export class Engine {
       this.superviseTick();
       this.staleTick();
       this.yoloTick();
+      this.curateTick();
 
       let slots = getSettings(this.db).max_parallel - this.active.size;
       // 큐 멈춤(src/core/queue-pause.ts): 새 단계를 시작하지 않는다. 돌고 있는 실행은 그대로 끝까지 가고, 대화 턴(아래)은 그대로 돈다.
@@ -1591,6 +1613,42 @@ export class Engine {
       if (!n) continue;
       for (const project of hooks.values()) void notify(this.db, project, null, `**[${n.title.replace(/^Iris — /, '')}]** ${n.body}`);
     }
+  }
+
+  /**
+   * 스킬 자동 정리의 주기 실행(src/core/skill-curator.ts의 curate를 auto로 — 처리자 CURATOR_ACTOR). 판정은 curateTickDecision.
+   * 처음(돈 적도, 기준 시각도 없을 때)은 기준 시각만 남기고 주기 하나를 기다린다 — 기본 켜짐이라 기존 스킬이 서버를 켜자마자 한꺼번에 보관되지 않게.
+   * 끄면 기준 시각을 지운다(다시 켜면 그때부터 주기 하나를 기다린다). 실패해도 엔진은 멈추지 않고 사건(skill.curate_failed)으로 남기며, 한 시간 뒤에 다시 해 본다.
+   */
+  curateTick(at: number = Date.now()): void {
+    try {
+      const s = getSettings(this.db);
+      const since = this.db.get<{ value: string }>("SELECT value FROM meta WHERE key = ?", CURATE_SINCE_KEY);
+      if (!s.skill_curate) {
+        if (since) this.db.run('DELETE FROM meta WHERE key = ?', CURATE_SINCE_KEY);
+        return;
+      }
+      if (this.curateFailedAt !== null && at - this.curateFailedAt < CURATE_RETRY_MS) return;
+      const decision = curateTickDecision({
+        enabled: true, lastAt: lastCurateRun(this.db)?.at ?? null, since: since ? Number(since.value) : null,
+        everyDays: s.skill_curate_every_days, busy: this.curateBusy(), at,
+      });
+      if (decision === 'anchor') this.db.run('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', CURATE_SINCE_KEY, String(at));
+      if (decision !== 'run') return;
+      curate(this.db, { auto: true, now: at });
+      this.curateFailedAt = null;
+    } catch (e) {
+      this.curateFailedAt = at;
+      try {
+        emit(this.db, { type: 'skill.curate_failed', actor: CURATOR_ACTOR, message: `스킬 자동 정리 실패: ${(e as Error).message} — 한 시간 뒤에 다시 해 봅니다`, data: { error: (e as Error).message } });
+      } catch {}
+    }
+  }
+
+  /** 돌고 있는 실행이 있는가(큐 작업 · 감독 · 대화 턴). 주기 정리는 이때 미룬다. */
+  private curateBusy(): boolean {
+    if (this.active.size || this.supervising.size || !this.sessions.idle()) return true;
+    return Boolean(this.db.get("SELECT 1 FROM tasks WHERE status = 'running' UNION ALL SELECT 1 FROM runs WHERE status = 'running' LIMIT 1"));
   }
 
   /**

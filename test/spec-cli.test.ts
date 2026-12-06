@@ -276,6 +276,11 @@ const REJECTED_RUNS: Record<string, string[]> = {
   'backup create': ['backup', 'create'],
   'restore': ['restore', 'x.tar.gz', '--yes'],
   'update': ['update', '--from', 'x', '--check'],
+  'skill curate': ['skill', 'curate', 'run', '--dry-run'],
+  'skill pin': ['skill', 'pin', 'x'],
+  'skill unpin': ['skill', 'unpin', 'x'],
+  'skill archive': ['skill', 'archive', 'x'],
+  'skill restore': ['skill', 'restore', 'x'],
 };
 
 test('실제 명령: handling rejected는 bad_args로 거절, conditional은 조건일 때만 거절, 명세에 없는 명령은 무시한다', () => {

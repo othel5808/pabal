@@ -3989,7 +3989,7 @@
       "subcommands": [
         {
           "name": "list",
-          "summary": "설치된 스킬(불린 횟수 · 마지막).",
+          "summary": "설치된 스킬(불린 횟수 · 자동 정리 단계 · 고정 · 마지막으로 쓰인 때). 보관된 스킬은 빠진다(iris skill archived).",
           "usage": "iris skill list [--project <p>]",
           "options": [
             {
@@ -4153,6 +4153,174 @@
           "json": true,
           "actor": "user",
           "example": "iris skill rm code-review"
+        },
+        {
+          "name": "curate",
+          "summary": "스킬 자동 정리: status(설정 · 마지막으로 돈 때 · 스킬마다 단계 · 고정 · 마지막으로 쓰인 때) · run(지금 한 번 돌기 — 에이전트가 만든 스킬만 묵힘 · 보관으로, 지우지 않음). run은 사용자만(--dry-run은 누구나).",
+          "usage": "iris skill curate [status | run [--dry-run]] [--as user|agent]",
+          "positionals": [
+            {
+              "name": "status|run",
+              "required": false,
+              "description": "기본 status"
+            }
+          ],
+          "options": [
+            {
+              "name": "as",
+              "type": "string",
+              "value": "user|agent",
+              "description": "처리자 이름표(user 또는 agent). 주지 않으면 IRIS_ACTOR → 에이전트 CLI 안이면 agent → user 순(actor_rules). agent면 거절된다(사용자만)."
+            },
+            {
+              "name": "dry-run",
+              "type": "bool",
+              "description": "run에서 옮기지 않고 무엇이 옮겨질지만 보인다(읽기만 — 에이전트 이름표여도 된다). 출력 첫 줄이 \"옮기지 않았습니다\"."
+            },
+            {
+              "name": "on-behalf",
+              "type": "string",
+              "value": "<사용자 말>",
+              "description": "받지 않는다 — 주면 오류(bad_args).",
+              "handling": "rejected",
+              "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
+            }
+          ],
+          "json": true,
+          "actor": "note",
+          "example": "iris skill curate run --dry-run"
+        },
+        {
+          "name": "archived",
+          "summary": "보관된 스킬 목록(보관한 날 · 마지막으로 쓰인 때 · 불린 횟수 · 자리).",
+          "usage": "iris skill archived",
+          "json": true,
+          "actor": "none",
+          "example": "iris skill archived"
+        },
+        {
+          "name": "pin",
+          "summary": "스킬을 고정한다 — 자동 정리가 옮기지 않는다. 사용자만.",
+          "usage": "iris skill pin <이름> [--as user|agent]",
+          "positionals": [
+            {
+              "name": "이름",
+              "required": true,
+              "description": "전역 스킬 이름"
+            }
+          ],
+          "options": [
+            {
+              "name": "as",
+              "type": "string",
+              "value": "user|agent",
+              "description": "처리자 이름표(user 또는 agent). 주지 않으면 IRIS_ACTOR → 에이전트 CLI 안이면 agent → user 순(actor_rules). agent면 거절된다(사용자만)."
+            },
+            {
+              "name": "on-behalf",
+              "type": "string",
+              "value": "<사용자 말>",
+              "description": "받지 않는다 — 주면 오류(bad_args).",
+              "handling": "rejected",
+              "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
+            }
+          ],
+          "json": true,
+          "actor": "note",
+          "example": "iris skill pin code-review"
+        },
+        {
+          "name": "unpin",
+          "summary": "스킬 고정을 푼다 — 그때부터 다시 센다. 사용자만.",
+          "usage": "iris skill unpin <이름> [--as user|agent]",
+          "positionals": [
+            {
+              "name": "이름",
+              "required": true,
+              "description": "전역 스킬 이름"
+            }
+          ],
+          "options": [
+            {
+              "name": "as",
+              "type": "string",
+              "value": "user|agent",
+              "description": "처리자 이름표(user 또는 agent). 주지 않으면 IRIS_ACTOR → 에이전트 CLI 안이면 agent → user 순(actor_rules). agent면 거절된다(사용자만)."
+            },
+            {
+              "name": "on-behalf",
+              "type": "string",
+              "value": "<사용자 말>",
+              "description": "받지 않는다 — 주면 오류(bad_args).",
+              "handling": "rejected",
+              "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
+            }
+          ],
+          "json": true,
+          "actor": "note",
+          "example": "iris skill unpin code-review"
+        },
+        {
+          "name": "archive",
+          "summary": "에이전트가 만든 스킬을 손으로 보관한다(지우지 않음 — 프롬프트의 스킬 목록에서 빠진다). 마켓 · 출처 모름 · 고정된 스킬은 거절. 사용자만.",
+          "usage": "iris skill archive <이름> [--as user|agent]",
+          "positionals": [
+            {
+              "name": "이름",
+              "required": true,
+              "description": "전역 스킬 이름"
+            }
+          ],
+          "options": [
+            {
+              "name": "as",
+              "type": "string",
+              "value": "user|agent",
+              "description": "처리자 이름표(user 또는 agent). 주지 않으면 IRIS_ACTOR → 에이전트 CLI 안이면 agent → user 순(actor_rules). agent면 거절된다(사용자만)."
+            },
+            {
+              "name": "on-behalf",
+              "type": "string",
+              "value": "<사용자 말>",
+              "description": "받지 않는다 — 주면 오류(bad_args).",
+              "handling": "rejected",
+              "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
+            }
+          ],
+          "json": true,
+          "actor": "note",
+          "example": "iris skill archive old-helper"
+        },
+        {
+          "name": "restore",
+          "summary": "보관된 스킬을 되살린다(쓰는 중으로, 그때부터 다시 센다). 사용자만.",
+          "usage": "iris skill restore <이름> [--as user|agent]",
+          "positionals": [
+            {
+              "name": "이름",
+              "required": true,
+              "description": "보관된 스킬 이름"
+            }
+          ],
+          "options": [
+            {
+              "name": "as",
+              "type": "string",
+              "value": "user|agent",
+              "description": "처리자 이름표(user 또는 agent). 주지 않으면 IRIS_ACTOR → 에이전트 CLI 안이면 agent → user 순(actor_rules). agent면 거절된다(사용자만)."
+            },
+            {
+              "name": "on-behalf",
+              "type": "string",
+              "value": "<사용자 말>",
+              "description": "받지 않는다 — 주면 오류(bad_args).",
+              "handling": "rejected",
+              "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
+            }
+          ],
+          "json": true,
+          "actor": "note",
+          "example": "iris skill restore old-helper"
         }
       ]
     },
@@ -5299,6 +5467,34 @@
           "type": "string",
           "value": "<주소>|none",
           "description": "검색 서버(SearXNG) 주소. 지우려면 none."
+        },
+        {
+          "name": "skill-archive-days",
+          "type": "number",
+          "value": "N",
+          "default": 30,
+          "description": "마지막으로 쓰인 뒤 N일이면 보관(2 ~ 3650, 묵힘 날수보다 커야 함). 사용자만 바꾼다 — 이 옵션을 주면 처리자가 actor_rules를 따르고, 에이전트 이름표면 거절된다."
+        },
+        {
+          "name": "skill-curate",
+          "type": "string",
+          "value": "on|off",
+          "default": "on",
+          "description": "스킬 자동 정리: 켜면 iris serve 안에서 주기마다(돌고 있는 실행이 없을 때) 에이전트가 만든 스킬을 쓰임에 따라 묵힘 · 보관으로 옮긴다(지우지 않음). 처음 켜진 서버는 주기 하나를 기다린 뒤 돈다. 사용자만 바꾼다 — 이 옵션을 주면 처리자가 actor_rules를 따르고, 에이전트 이름표면 거절된다."
+        },
+        {
+          "name": "skill-curate-every-days",
+          "type": "number",
+          "value": "N",
+          "default": 7,
+          "description": "iris serve 안의 자동 정리 주기(1 ~ 365일). 사용자만 바꾼다 — 이 옵션을 주면 처리자가 actor_rules를 따르고, 에이전트 이름표면 거절된다."
+        },
+        {
+          "name": "skill-stale-days",
+          "type": "number",
+          "value": "N",
+          "default": 14,
+          "description": "마지막으로 쓰인 뒤(쓰인 적 없으면 만든 뒤) N일이면 묵힘(1 ~ 3650, 보관 날수보다 작아야 함). 사용자만 바꾼다 — 이 옵션을 주면 처리자가 actor_rules를 따르고, 에이전트 이름표면 거절된다."
         },
         {
           "name": "split-nudge-steps",

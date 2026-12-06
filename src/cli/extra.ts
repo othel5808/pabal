@@ -12,6 +12,8 @@ import { listSkills, readSkill } from '../agent/skills.ts';
 import { FEATURE_OF } from '../agent/toolset.ts';
 import { auditSkills, inspectSkill, installSkill, readLock, removeSkill, searchHub, updateSkills } from '../skills/hub.ts';
 import { getDiscordConfig, setDiscordConfig } from '../gateway/discord.ts';
+import { archiveSkill, curate, curatorStatus, listArchivedSkills, pinSkill, restoreSkill, type CurateResult, type SkillStage } from '../core/skill-curator.ts';
+import { noteActor } from './main.ts';
 
 export interface Cli {
   a: { _: string[]; flags: Record<string, string | boolean | string[]> };
@@ -33,6 +35,28 @@ const onOff = (v: string | undefined, name: string): boolean | undefined => {
 };
 export { onOff };
 
+const STAGE_KO: Record<SkillStage, string> = { active: '쓰는 중', stale: '묵힘', archived: '보관' };
+const ymd = (t: number | null): string => (t === null ? '-' : new Date(t).toLocaleDateString('sv-SE'));
+
+/** iris skill curate run의 사람이 읽는 출력: 미리 보기면 첫 줄에 "옮기지 않았다". 옮긴 것마다 이름 · 새 단계 · 마지막으로 쓰인 날 · 지난 날수, 건너뛴 것 · 못 한 것과 까닭. */
+function printCurate(x: Cli, r: CurateResult): void {
+  if (r.dryRun) console.log(x.c('33', '미리 보기 — 옮기지 않았습니다. 실제로 옮기려면: iris skill curate run'));
+  else console.log(`스킬 정리를 돌았습니다: 옮김 ${r.moved.length} · 건너뜀 ${r.skipped.length} · 못 함 ${r.failed.length}`);
+  if (!r.moved.length) console.log(r.dryRun ? '옮길 스킬이 없습니다.' : '옮긴 스킬이 없습니다.');
+  else {
+    console.log(x.bold(r.dryRun ? '\n옮길 것' : '\n옮긴 것'));
+    x.table(['이름', '단계', '마지막으로 쓰임', '지난 날수', '까닭'], r.moved.map((m) => [m.name, `${STAGE_KO[m.from]} → ${STAGE_KO[m.to]}`, m.last_used_at === null ? `쓰인 적 없음(만든 날 ${ymd(m.created_at)})` : ymd(m.last_used_at), `${m.days}일`, m.reason]));
+  }
+  if (r.failed.length) {
+    console.log(x.bold('\n못 한 것'));
+    x.table(['이름', '까닭'], r.failed.map((f) => [f.name, x.c('31', f.reason)]));
+  }
+  if (r.skipped.length) {
+    console.log(x.bold('\n건너뛴 것'));
+    x.table(['이름', '까닭'], r.skipped.map((f) => [f.name, f.reason]));
+  }
+}
+
 const VERDICT_COLOR: Record<string, string> = { safe: '32', caution: '33', dangerous: '31' };
 const TRUST_KO: Record<string, string> = { builtin: '공식', trusted: '신뢰 저장소', community: '커뮤니티', local: '이 컴퓨터' };
 
@@ -43,12 +67,51 @@ export async function skillCmd(db: Db, x: Cli): Promise<void> {
     const project = flag(x, 'project') ? cfg.resolveRef(db, 'projects', flag(x, 'project')!, '프로젝트') : null;
     const usage = skillUsage(db);
     const lock = readLock(home);
-    const rows = listSkills(home, project?.path ?? null, { all: true }).map((s) => ({ ...s, loads: usage.get(s.name)?.loads ?? 0, last: usage.get(s.name)?.last ?? null, market: lock[s.name] ?? null }));
+    // 정리 단계 · 고정 · 마지막으로 쓰인 때(src/core/skill-curator.ts). 단계는 에이전트가 만든 전역 스킬만 — 그 밖은 null(표에서는 "—").
+    const cur = new Map(curatorStatus(db).skills.map((r) => [r.name, r]));
+    const rows = listSkills(home, project?.path ?? null, { all: true }).map((s) => {
+      const c = s.scope === 'global' ? cur.get(s.name) : undefined;
+      const last = Math.max(c?.last_used_at ?? 0, usage.get(s.name)?.last ?? 0) || null;
+      return { ...s, loads: usage.get(s.name)?.loads ?? 0, last, market: lock[s.name] ?? null, stage: c?.origin === 'agent' ? c.stage : null, pinned: Boolean(c?.pinned), last_used_at: c?.last_used_at ?? null };
+    });
     return x.out(rows, () => {
       if (!rows.length) return console.log('설치된 스킬이 없습니다. 찾아보기: iris skill search <낱말>   Hermes에 있는 것 가져오기: iris skill install hermes/<이름>');
-      x.table(['이름', '분류', '출처', '불린 횟수', '마지막', '설명'], rows.map((s) => [s.name, s.category || '-', s.market ? `${s.market.source}·${TRUST_KO[s.market.trust_level] ?? s.market.trust_level}` : s.scope === 'project' ? '프로젝트' : '직접 만듦', s.loads ? String(s.loads) : x.dim('0'), s.last ? fmtTime(s.last).slice(5, 16) : '-', x.clip(s.description, 50)]));
+      x.table(['이름', '분류', '출처', '단계', '고정', '불린 횟수', '마지막으로 쓰임', '설명'], rows.map((s) => [s.name, s.category || '-', s.market ? `${s.market.source}·${TRUST_KO[s.market.trust_level] ?? s.market.trust_level}` : s.scope === 'project' ? '프로젝트' : s.stage ? '에이전트' : '직접 만듦', s.stage ? (s.stage === 'stale' ? x.c('33', STAGE_KO.stale) : STAGE_KO[s.stage]) : '—', s.pinned ? '고정됨' : '-', s.loads ? String(s.loads) : x.dim('0'), s.last ? fmtTime(s.last).slice(5, 16) : '-', x.clip(s.description, 50)]));
       const unused = rows.filter((s) => !s.loads).length;
       if (unused) console.log(x.dim(`\n${rows.length}개 중 ${unused}개는 한 번도 불리지 않았습니다. 설명(description)이 "언제 쓰는지"를 말하지 않으면 에이전트가 고르지 못합니다.`));
+      console.log(x.dim('단계: 에이전트가 만든 스킬의 자동 정리 단계(쓰는 중 → 묵힘 → 보관). 보관된 것은 iris skill archived, 정리 상태는 iris skill curate status.'));
+    });
+  }
+  if (sub === 'curate') {
+    const what = ref ?? 'status';
+    if (what === 'status') {
+      const st = curatorStatus(db);
+      return x.out(st, () => {
+        const s = st.settings;
+        console.log(`스킬 자동 정리: ${s.enabled ? x.c('32', '켜짐') : x.dim('꺼짐')} · 묵힘 ${s.stale_days}일 · 보관 ${s.archive_days}일 · iris serve 안에서 ${s.every_days}일마다`);
+        const lr = st.last_run;
+        console.log(lr ? `마지막으로 돈 때: ${fmtTime(lr.at).slice(0, 16)}${lr.auto ? ' (자동)' : ` (${lr.actor})`} — 옮김 ${lr.moved.length} · 건너뜀 ${lr.skipped.length} · 못 함 ${lr.failed.length}` : '마지막으로 돈 때: 없음(서버가 켜진 뒤 주기 하나를 기다린 다음 처음 돕니다)');
+        if (st.skills.length) {
+          console.log();
+          x.table(['이름', '출처', '단계', '고정', '마지막으로 쓰임', '지난 날수'], st.skills.map((r) => [r.name, r.origin === 'agent' ? '에이전트' : r.origin === 'market' ? '마켓' : '출처 모름', r.origin === 'agent' ? STAGE_KO[r.stage] : '—', r.pinned ? '고정됨' : '-', ymd(r.last_used_at), r.days === null ? '-' : `${r.days}일`]));
+        } else console.log('전역 스킬이 없습니다.');
+        console.log(x.dim(`\n보관된 스킬 ${st.archived.length}개(iris skill archived). 미리 보기: iris skill curate run --dry-run   설정: iris settings --skill-curate on|off --skill-stale-days N --skill-archive-days N --skill-curate-every-days N`));
+      });
+    }
+    if (what === 'run') {
+      const dryRun = Boolean(x.a.flags['dry-run']);
+      // 처리자는 noteActor. 미리 보기는 읽기만이라 에이전트 이름표여도 되고, 실제 돌리기는 에이전트 이름표면 코어가 거절한다.
+      const r = curate(db, { dryRun, actor: noteActor(x.a) });
+      return x.out(r, () => printCurate(x, r));
+    }
+    throw new IrisError('bad_args', `모르는 명령: skill curate ${what}. status 또는 run [--dry-run]`);
+  }
+  if (sub === 'archived') {
+    const rows = listArchivedSkills(db);
+    return x.out(rows, () => {
+      if (!rows.length) return console.log('보관된 스킬이 없습니다.');
+      x.table(['이름', '분류', '보관한 날', '마지막으로 쓰임', '불린 횟수', '자리'], rows.map((r) => [r.name, r.category || '-', ymd(r.archived_at), ymd(r.last_used_at), String(r.use_count), x.dim(`skills/${r.dir}`)]));
+      console.log(x.dim('\n보관된 스킬은 프롬프트의 스킬 목록에 나오지 않습니다(지우지 않음). 되살리기: iris skill restore <이름>'));
     });
   }
   if (sub === 'search') {
@@ -107,6 +170,18 @@ export async function skillCmd(db: Db, x: Cli): Promise<void> {
       console.log(r.installed ? x.c('32', `\n${r.message}\n새로 시작하는 대화부터 스킬 목록에 나타납니다.`) : x.c('31', `\n설치하지 않았습니다: ${r.message}`));
       if (!r.installed) process.exitCode = 1;
     });
+  }
+  if (sub === 'pin' || sub === 'unpin') {
+    const rec = pinSkill(db, ref, sub === 'pin', noteActor(x.a));
+    return x.out(rec, () => console.log(sub === 'pin' ? `스킬을 고정했습니다: ${ref} — 자동 정리가 옮기지 않습니다.` : `스킬 고정을 풀었습니다: ${ref} — 오늘부터 다시 셉니다.`));
+  }
+  if (sub === 'archive') {
+    const rec = archiveSkill(db, ref, noteActor(x.a));
+    return x.out(rec, () => console.log(`스킬을 보관했습니다: ${ref} — 지우지 않았습니다. 되살리기: iris skill restore ${ref}`));
+  }
+  if (sub === 'restore') {
+    const rec = restoreSkill(db, ref, noteActor(x.a));
+    return x.out(rec, () => console.log(`스킬을 되살렸습니다: ${ref} — 쓰는 중으로 돌아왔고 오늘부터 다시 셉니다. 새로 시작하는 대화부터 목록에 나옵니다.`));
   }
   if (sub === 'rm' || sub === 'remove') {
     removeSkill(home, ref, x.actor, db);
