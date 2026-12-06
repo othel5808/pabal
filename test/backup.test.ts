@@ -485,6 +485,51 @@ test('사건 기록: 백업 사건이 남고(누가 · 파일 이름 · 비밀�
   db.close();
 });
 
+test('자격 파일: 따옴표 없는 짧은 값(password = hunter2, TOKEN=abc)도 기본 백업에서 빼고 withSecrets면 넣는다', () => {
+  const db = home();
+  mkdirSync(join(db.home, 'skills', 'example'), { recursive: true });
+  writeFileSync(join(db.home, 'skills', 'example', 'config.toml'), '[db]\nhost = "localhost"\npassword = hunter2\n');
+  writeFileSync(join(db.home, 'skills', 'example', 'run.env.txt'), 'export SERVICE_TOKEN=abc123\n');
+  writeFileSync(join(db.home, 'skills', 'example', 'app.yaml'), 'db:\n  user: me\n  db_password: s3cr3t\n');
+  writeFileSync(join(db.home, 'skills', 'example', 'plain.toml'), 'max_tokens = 100\npassword_hint = ""\ntoken:\n  - none\n');
+  const secretPaths = ['skills/example/config.toml', 'skills/example/run.env.txt', 'skills/example/app.yaml'];
+
+  const plain = createBackup(db, { actor: 'user:test' });
+  const names = tarList(plain.path);
+  for (const p of secretPaths) assert.ok(!names.includes(p), `${p} 는 기본 백업에 없어야 한다`);
+  assert.ok(names.includes('skills/example/plain.toml'), '값이 없는 키 · 비밀이 아닌 키만 든 파일은 넣는다');
+  const m = JSON.parse(readFileSync(join(extract(plain.path), BACKUP_MANIFEST), 'utf8'));
+  for (const p of secretPaths) assert.ok(m.secrets_excluded.includes(p), p);
+  assert.ok(!JSON.stringify(m).includes('hunter2'));
+  const full = createBackup(db, { actor: 'user:test', withSecrets: true });
+  for (const p of secretPaths) assert.ok(tarList(full.path).includes(p), `${p} 는 withSecrets 백업에 있어야 한다`);
+  db.close();
+});
+
+test('사건 기록: 없는 파일 복원 · 기본 백업 폴더 안의 out 같은 거절도 사건으로 남는다(누가 · 파일 이름 · 비밀값 포함 여부 · 결과)', () => {
+  const db = home();
+  const missing = join(tmp('bkmiss'), 'nope.tar.gz');
+  assert.throws(() => restoreBackup(db, missing, { actor: 'user:test', yes: true }), /없습니다/);
+  const r = listEvents(db, { limit: 1000 }).find((x) => x.type === 'backup.restore_refused');
+  assert.ok(r, '없는 파일 복원 거절 사건');
+  assert.equal(r.actor, 'user:test');
+  assert.equal(r.data.file, 'nope.tar.gz');
+  assert.equal(r.data.code, 'not_found');
+  assert.ok('with_secrets' in r.data);
+
+  assert.throws(() => createBackup(db, { actor: 'user:test', out: join(backupDir(db.home), 'x.tar.gz'), withSecrets: true }), /기본 백업 폴더/);
+  assert.throws(() => createBackup(db, { actor: 'user:test', out: join(tmp('bkmiss'), 'no-dir', 'y.tar.gz') }), /폴더가 없습니다/);
+  const f = listEvents(db, { limit: 1000 }).filter((x) => x.type === 'backup.failed');
+  const inDir = f.find((x) => x.data.code === 'out_in_backup_dir');
+  assert.ok(inDir, '기본 백업 폴더 안 out 거절 사건');
+  assert.equal(inDir.actor, 'user:test');
+  assert.equal(inDir.data.file, 'x.tar.gz');
+  assert.equal(inDir.data.with_secrets, true);
+  assert.ok(f.find((x) => x.data.code === 'not_found' && x.data.file === 'y.tar.gz'), '폴더 없는 out 거절 사건');
+  assert.ok(!JSON.stringify(listEvents(db, { limit: 1000 })).includes(TOKEN));
+  db.close();
+});
+
 test('백업: 데이터 홈 안의 심볼릭 링크는 따라가지도 넣지도 않고(건너뜀 기록), 링크를 치우면 그 백업은 복원된다', () => {
   let db = home();
   symlinkSync('/etc/hosts', join(db.home, 'skills', 'hello', 'linked'));

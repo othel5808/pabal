@@ -77,6 +77,9 @@ const CREDENTIAL_CONTENT: readonly RegExp[] = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
   /"type"\s*:\s*"(?:service_account|authorized_user)"/,
   /["']?(?:private_key|client_secret|refresh_token|access_token|api_?key|secret_?key|auth_?token|password)["']?\s*[:=]\s*["'][^"'\s]{8,}["']/i,
+  // 줄 첫머리의 설정 항목(toml · ini · yaml · .env 모양) — 따옴표 없고 짧은 값도(password = hunter2, export X_TOKEN=abc).
+  // 이름이 비밀 낱말로 끝나야 하고(max_tokens는 아님) 값이 비었거나 자리표시($ · < · {)면 치지 않는다.
+  /^[ \t]*(?:export[ \t]+)?["']?[\w.-]*(?:password|passwd|secret|token|api_?key|private_?key|access_?key)["']?[ \t]*[:=][ \t]*["']?(?![$<{])[^\s"'#,]+/im,
   /\baws_secret_access_key\s*=/i,
   /\bAKIA[0-9A-Z]{16}\b/,
   /\bgh[pousr]_[A-Za-z0-9]{30,}\b/,
@@ -248,11 +251,22 @@ export function createBackup(db: Db, opts: CreateBackupOptions = {}): BackupInfo
   ensureDir(dir);
   const createdAt = opts.at ?? now();
   const target = opts.out ? resolve(opts.out) : join(dir, `iris-backup-${stamp(createdAt)}-${Math.random().toString(36).slice(2, 8) || 'x'}.tar.gz`);
+  // 실패 사건: 누가 · 파일 이름 · 비밀값 포함 여부 · 결과(code). 오류 문장은 경로만 담고 비밀값 내용은 담지 않는다.
+  const failed = (e: unknown): void => {
+    emit(db, {
+      type: 'backup.failed', actor, message: `백업 실패: ${basename(target)} — ${(e as Error).message.slice(0, 300)}`,
+      data: { file: basename(target), out: opts.out ? target : null, with_secrets: !!opts.withSecrets, reason: opts.reason ?? null, code: (e as IrisError).code ?? 'error' },
+    });
+  };
+  const refuse = (e: IrisError): never => {
+    failed(e);
+    throw e;
+  };
   if (opts.out && insideDir(target, dir)) {
-    throw new IrisError('out_in_backup_dir', `기본 백업 폴더(${dir}) 안에는 out으로 만들 수 없습니다 — 그 폴더는 Iris가 보관 한도로 관리합니다. 기본 위치에 만들려면 out 없이, 따로 둘 파일은 다른 폴더에 주세요.`);
+    refuse(new IrisError('out_in_backup_dir', `기본 백업 폴더(${dir}) 안에는 out으로 만들 수 없습니다 — 그 폴더는 Iris가 보관 한도로 관리합니다. 기본 위치에 만들려면 out 없이, 따로 둘 파일은 다른 폴더에 주세요.`));
   }
-  if (existsSync(target)) throw new IrisError('exists', `이미 있는 파일입니다: ${target}. 다른 이름을 주세요(덮어쓰지 않습니다).`);
-  if (!existsSync(dirname(target))) throw new IrisError('not_found', `폴더가 없습니다: ${dirname(target)}`);
+  if (existsSync(target)) refuse(new IrisError('exists', `이미 있는 파일입니다: ${target}. 다른 이름을 주세요(덮어쓰지 않습니다).`));
+  if (!existsSync(dirname(target))) refuse(new IrisError('not_found', `폴더가 없습니다: ${dirname(target)}`));
 
   const stage = mkdtempSync(join(dir, '.stage-'));
   // 임시 파일은 이 실행만의 이름으로 'wx'(없을 때만 만듦)로 열고, 실패 처리에서는 이 실행이 만든 것만 지운다(같은 이름의 남의 파일을 지우지 않게).
@@ -307,7 +321,7 @@ export function createBackup(db: Db, opts: CreateBackupOptions = {}): BackupInfo
     return info;
   } catch (e) {
     if (madePart) rmSync(part, { force: true });
-    emit(db, { type: 'backup.failed', actor, message: `백업 실패: ${(e as Error).message.slice(0, 300)}`, data: { out: opts.out ? target : null, with_secrets: !!opts.withSecrets, reason: opts.reason ?? null } });
+    failed(e);
     throw e;
   } finally {
     rmSync(stage, { recursive: true, force: true });
@@ -468,11 +482,13 @@ export function restoreBackup(db: Db, file: string, opts: RestoreOptions = {}): 
   const actor = opts.actor ?? 'user:cli';
   const home = db.home;
   const src = resolve(file);
+  // 비밀값 포함 여부는 설명 파일을 읽은 뒤에야 안다 — 그 전의 거절은 null.
+  let withSecrets: boolean | null = null;
   const refuse = (e: IrisError): never => {
-    emit(db, { type: 'backup.restore_refused', actor, message: `복원 거절: ${basename(src)} — ${e.code}`, data: { file: basename(src), code: e.code } });
+    emit(db, { type: 'backup.restore_refused', actor, message: `복원 거절: ${basename(src)} — ${e.code}`, data: { file: basename(src), with_secrets: withSecrets, code: e.code } });
     throw e;
   };
-  if (!existsSync(src) || !statSync(src).isFile()) throw new IrisError('not_found', `백업 파일이 없습니다: ${src}`, 404);
+  if (!existsSync(src) || !statSync(src).isFile()) refuse(new IrisError('not_found', `백업 파일이 없습니다: ${src}`, 404));
   const eng = engineStatus(db);
   if (eng.running) refuse(new IrisError('engine_running', stopHint(db, eng.pid), 409));
   if (!opts.yes) refuse(new IrisError('confirm_required', `복원하면 지금 데이터 홈(${home})의 DB · 스킬(비밀값이 든 백업이면 작업 폴더 · 첨부 · 접근 토큰도)을 백업 시점으로 덮어씁니다(덮어쓰기 전에 지금 상태를 먼저 백업합니다). 확인(--yes)이 필요합니다.`));
@@ -505,6 +521,7 @@ export function restoreBackup(db: Db, file: string, opts: RestoreOptions = {}): 
     const mpath = join(stage, BACKUP_MANIFEST);
     const manifest = existsSync(mpath) ? parseJson<unknown>(readFileSync(mpath, 'utf8'), null) : null;
     if (!validManifest(manifest)) return refuse(new IrisError('backup_invalid', `Iris 백업 파일이 아닙니다(설명 파일 ${BACKUP_MANIFEST}이 없거나 올바르지 않습니다): ${src}`));
+    withSecrets = manifest.with_secrets;
     if (manifest.format_version > FORMAT_VERSION) return refuse(new IrisError('backup_too_new', `더 새로운 형식(${manifest.format_version})의 백업이라 이 코드로는 복원하지 않습니다. 코드를 먼저 올리세요.`));
     // 설명 파일이 "비밀값 없음"이면 실제로도 비밀 항목이 없어야 한다. 있으면 복원 전 백업(비밀값 없이 만든다)이 담지 못한 지금 비밀값을
     // 복원본이 덮어쓰게 되므로, 아무것도 바꾸기 전에 거절한다.
