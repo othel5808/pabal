@@ -5,10 +5,10 @@ import assert from 'node:assert/strict';
 import { world, type World } from './helpers.ts';
 import type { Row } from '../src/core/db.ts';
 import { addAccount, addProfile } from '../src/core/config.ts';
-import { allMessages, cancelTurns, createSession, enqueueTurn, getSession } from '../src/core/sessions.ts';
+import { addMessage, allMessages, cancelTurns, claimTurn, createSession, enqueueTurn, finishTurn, getSession } from '../src/core/sessions.ts';
 import { listEvents } from '../src/core/events.ts';
 import { effectiveMode, effectiveYolo } from '../src/core/handoff.ts';
-import { GOAL_TURN_ACTOR, goalOff, goalState, parseGoalVerdict, resumeGoal, setGoal, setGoalMax } from '../src/core/goal.ts';
+import { GOAL_TURN_ACTOR, goalOff, goalState, goalTurnEnded, parseGoalVerdict, resumeGoal, setGoal, setGoalMax } from '../src/core/goal.ts';
 import { recordModelCall } from '../src/core/usage.ts';
 import { noticeFor } from '../src/core/osnotify.ts';
 import { updateSettings } from '../src/core/settings.ts';
@@ -638,6 +638,76 @@ test('반영하지 않은 판정은 같은 남은 일 되풀이 수에 넣지 �
     assert.equal(g.stop_code, null);
     assert.equal(g.same_count, 2);
     assert.equal(g.used, 2);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('/goal off: 큐에서 아직 시작하지 않은 목표 턴은 빼고(돌지 않는다), 이미 도는 목표 턴과 사용자 턴은 건드리지 않는다', async () => {
+  const h = setup();
+  try {
+    const s = h.chat();
+    setFakeScript(h.acc.id, [{ text: 'a' }, verdict('안 끝남', '남음', '일 1')]);
+    setGoal(h.db, s.id, '일', 'user:web');
+    await runQueued(h, s.id);
+    const auto = queued(h, s.id)[0]!;
+    assert.equal(auto.goal, 1);
+    const user = enqueueTurn(h.db, s.id, '사용자 요청', 'user:web');
+    goalOff(h.db, s.id, 'user:web');
+    const a = h.db.get('SELECT * FROM turns WHERE id = ?', auto.id)!;
+    assert.equal(a.status, 'cancelled', '목표를 끄면 대기 중인 자동 턴은 돌지 않는다');
+    assert.equal(a.started_at, null);
+    assert.equal(h.db.get('SELECT status FROM turns WHERE id = ?', user.id)!.status, 'queued', '사용자 턴은 그대로');
+    assert.equal(goalState(h.db, s.id)!.status, 'off');
+    assert.ok(goalRecords(h, s.id).some((m) => m.meta.action === 'off' && m.meta.cancelled === 1));
+
+    // 이미 도는 목표 턴은 끄더라도 끊지 않는다(멈추려면 멈춤을 누른다) — 끝난 뒤 판정 · 이어 넣기는 하지 않는다.
+    const s2 = h.chat();
+    const { turn } = setGoal(h.db, s2.id, '일', 'user:web');
+    assert.ok(claimTurn(h.db, turn!.id, 'other'));
+    goalOff(h.db, s2.id, 'user:web');
+    assert.equal(h.db.get('SELECT status FROM turns WHERE id = ?', turn!.id)!.status, 'running', '도는 턴은 끊지 않는다');
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('첫 판정 중 사용자 턴이 시작되고, 그 뒤 판정 기록이 남은 다음 사용자 턴이 답하면: 사용자 턴의 판정에 그 답이 넘어간다(판정 기록은 턴 경계가 아니다)', async () => {
+  const h = setup();
+  try {
+    const s = h.chat();
+    setFakeScript(h.acc.id, [{ text: '시작 턴의 답' }]);
+    let user!: Row;
+    const prompts: string[] = [];
+    const r = new SessionRunner(h.db, { owner: 'test', backoff: [], goalJudge: () => async (req) => {
+      prompts.push(req.user);
+      if (prompts.length === 1) {
+        // 첫 판정이 도는 사이 사용자 턴이 시작돼 요청 글이 남는다(실행기가 하는 그대로: 집고 요청 글에 meta.turn_id).
+        user = enqueueTurn(h.db, s.id, '이것부터', 'user:web');
+        assert.ok(claimTurn(h.db, user.id, 'test'));
+        addMessage(h.db, s.id, 'user', [{ type: 'text', text: '이것부터' }], { meta: { turn_id: user.id } });
+        return verdict('안 끝남', '판정 1', '일 1').text;
+      }
+      return verdict('안 끝남', '판정 2', '일 2').text;
+    } });
+    const { turn } = setGoal(h.db, s.id, '일', 'user:web');
+    await r.run(turn!);
+    assert.equal(prompts.length, 1);
+    // 첫 판정 기록(meta.turn_id = 시작 턴)이 사용자 요청 글 뒤에 남았다. 이제 사용자 턴이 답하고 끝난다.
+    const rec = goalRecords(h, s.id).find((m) => m.meta.action === 'judged')!;
+    const req = allMessages(h.db, s.id).find((m) => m.meta.turn_id === user.id && m.kind !== 'goal')!;
+    assert.ok(rec.id > req.id, '판정 기록이 사용자 요청 글 뒤에 있다');
+    addMessage(h.db, s.id, 'assistant', [{ type: 'text', text: '사용자 턴의 답' }]);
+    h.db.tx(() => {
+      finishTurn(h.db, user.id, 'done', { stop_reason: 'end_turn' });
+      goalTurnEnded(h.db, h.db.get('SELECT * FROM turns WHERE id = ?', user.id)!, 'end_turn', 'test');
+    });
+    // 그 턴을 돌린 실행기가 턴 끝에 하는 그대로 판정한다(이미 끝난 턴이라 다시 돌지는 않는다).
+    await r.run(h.db.get('SELECT * FROM turns WHERE id = ?', user.id)!);
+    assert.equal(goalState(h.db, s.id)!.pending, false);
+    assert.equal(prompts.length, 2);
+    const answerOf = (p: string) => /<에이전트의 답>\n([\s\S]*?)\n<\/에이전트의 답>/.exec(p)?.[1];
+    assert.deepEqual(prompts.map(answerOf), ['시작 턴의 답', '사용자 턴의 답']);
   } finally {
     h.cleanup();
   }

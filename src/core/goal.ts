@@ -201,7 +201,10 @@ export function setGoalMax(db: Db, sessionId: string, max: number, actor: string
   });
 }
 
-/** 목표를 끈다(기록은 남긴다). 목표가 없으면 null. 이미 넣은 목표 요청은 그대로 둔다 — 멈추려면 멈춤을 누른다. */
+/**
+ * 목표를 끈다(기록은 남긴다). 목표가 없으면 null. 큐에서 아직 시작하지 않은 목표 요청은 뺀다(돌지 않는다).
+ * 이미 도는 목표 요청은 끊지 않는다 — 끊으려면 멈춤을 누른다. 그 요청이 끝나도 목표가 꺼져 있으니 판정 · 이어 넣기는 없다.
+ */
 export function goalOff(db: Db, sessionId: string, actor: string): GoalView | null {
   assertActor(actor);
   return db.tx(() => {
@@ -212,8 +215,9 @@ export function goalOff(db: Db, sessionId: string, actor: string): GoalView | nu
     if (cur.status !== 'off') {
       db.run("UPDATE session_goals SET status = 'off', stop_code = NULL, stop_reason = NULL, judge_owner = NULL, judge_wait_until = NULL, judge_wait_reason = NULL, updated_at = ? WHERE session_id = ?", now(), sessionId);
       clearPending(db, sessionId);
+      const cancelled = db.run("UPDATE turns SET status = 'cancelled', stop_reason = 'goal_off', ended_at = ? WHERE session_id = ? AND goal = 1 AND status = 'queued' AND started_at IS NULL", now(), sessionId).changes;
       clearJudgeWait(db, sessionId);
-      record(db, sessionId, '지속 목표 끔', { action: 'off', actor });
+      record(db, sessionId, `지속 목표 끔${cancelled ? ` — 기다리던 자동 이어 가기 요청 ${cancelled}개를 뺌` : ''}`, { action: 'off', actor, cancelled });
       changed(db, s, actor, '끔', { action: 'off' });
     }
     return goalState(db, sessionId);
@@ -394,14 +398,18 @@ function judgePrompt(g: Row, answer: string, stop: string | null): string {
   ].filter(Boolean).join('\n\n');
 }
 
+/** 실행기가 남긴 턴의 요청 글(사용자 쪽 글, meta.turn_id). 목표 기록(kind 'goal')도 meta.turn_id를 달지만 요청 글이 아니다. */
+const REQUEST_MSG = "role = 'user' AND kind != 'goal' AND json_extract(meta, '$.turn_id')";
+
 /**
- * 그 턴 안에서 에이전트가 쓴 마지막 답. 턴의 요청 글(meta.turn_id)부터 다음 턴의 요청 글 앞까지로 자른다 —
- * 판정이 도는 사이 뒤의 턴이 끝나도 그 턴의 답이 넘어가지 않는다. 요청 글을 찾지 못하면 시작 · 끝 시각으로 자른다.
+ * 그 턴 안에서 에이전트가 쓴 마지막 답. 턴의 요청 글부터 다음 턴의 요청 글 앞까지로 자른다 —
+ * 판정이 도는 사이 뒤의 턴이 끝나도 그 턴의 답이 넘어가지 않는다. 경계는 실제 요청 글뿐이다(사이에 남은 판정 기록은 경계가 아니다).
+ * 요청 글을 찾지 못하면 시작 · 끝 시각으로 자른다.
  */
 function turnAnswer(db: Db, turn: Row): string | null {
-  const start = db.get<{ id: number }>("SELECT id FROM messages WHERE session_id = ? AND json_extract(meta, '$.turn_id') = ? ORDER BY id LIMIT 1", turn.session_id, turn.id);
+  const start = db.get<{ id: number }>(`SELECT id FROM messages WHERE session_id = ? AND ${REQUEST_MSG} = ? ORDER BY id LIMIT 1`, turn.session_id, turn.id);
   if (!start) return lastAnswer(db, turn, { until: turn.ended_at ?? null });
-  const next = db.get<{ id: number }>("SELECT id FROM messages WHERE session_id = ? AND id > ? AND json_extract(meta, '$.turn_id') IS NOT NULL ORDER BY id LIMIT 1", turn.session_id, start.id);
+  const next = db.get<{ id: number }>(`SELECT id FROM messages WHERE session_id = ? AND id > ? AND ${REQUEST_MSG} IS NOT NULL ORDER BY id LIMIT 1`, turn.session_id, start.id);
   const rows = db.all("SELECT content FROM messages WHERE session_id = ? AND role = 'assistant' AND id > ? AND id < ? ORDER BY id DESC LIMIT 5", turn.session_id, start.id, next?.id ?? Number.MAX_SAFE_INTEGER);
   for (const m of rows) {
     const t = parseJson<Row[]>(m.content, []).filter((b) => b.type === 'text').map((b) => String(b.text ?? '')).join('\n').trim();
