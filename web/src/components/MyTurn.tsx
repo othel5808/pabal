@@ -1,6 +1,6 @@
 // 확인 요청을 그리고 처리하는 부품들과, 작업 화면 맨 위의 "내 차례" 칸 · 아래쪽의 "처리한 확인 요청" 칸.
 // 사용자가 답해야 진행되는 것이 한 곳(작업 화면)에 모인다. 응답이 없어도 만료되지 않는다. 셈 · 나눔은 myTurn.ts(순수 모듈)에 있다.
-import {useState, type ReactNode} from 'react';
+import {useEffect, useRef, useState, useSyncExternalStore, type ReactNode} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
@@ -23,6 +23,10 @@ import {resolverView} from '../actors';
 import {inboxPath, isYoloResolved} from '../yolo';
 import {HANDLED_VIEWS, myTurnGroups, myTurnTaskIds, type MyTurnGroups} from '../myTurn';
 import {showsRunCounts} from '../plannedTasks.ts';
+import {clearInboxFocus, focusedInbox, subscribeInboxFocus} from '../webNotify';
+
+/** 웹 화면의 알림을 눌러 고른 요청 id(components/WebNotify.tsx openNotice). */
+const useFocusedInbox = () => useSyncExternalStore(subscribeInboxFocus, focusedInbox);
 
 const KIND: Record<string, string> = {
   merge_approval: '반영 승인', attempts_exhausted: '시도 상한', protected_paths: '보호 경로', baseline_broken: '기준 실패', verify_timeout: '검증 시간 초과', review_limit: '리뷰 상한',
@@ -490,9 +494,20 @@ function OwnerLine({item}: {item: Row}) {
 
 function InboxCard({item, fresh, onDone, onDismiss}: {item: Row; fresh?: boolean; onDone?: (resolved: Row) => void; onDismiss?: () => void}) {
   const pending = item.status === 'pending';
+  // 웹 화면의 알림을 눌러 온 요청이면 그 카드로 내려가 표시한다. 한 번 내려가면 고른 것을 지운다(다시 들어와도 또 내려가지 않게) — 표시는 이 카드에 남는다.
+  const ref = useRef<HTMLDivElement>(null);
+  const focused = useFocusedInbox() === item.id;
+  const [lit, setLit] = useState(false);
+  useEffect(() => {
+    if (!focused) return;
+    setLit(true);
+    ref.current?.scrollIntoView({block: 'start', behavior: 'smooth'});
+    clearInboxFocus();
+  }, [focused]);
   return (
-    <Card>
+    <Card ref={ref} variant={lit ? 'purple' : undefined}>
       <VStack gap={3}>
+        {lit && pending && <Banner status="info" title="알림에서 연 요청입니다" />}
         {fresh && <Banner status="success" title="방금 처리했습니다" description={item.outcome ?? undefined} />}
         <VStack gap={1}>
           <HStack gap={2} vAlign="center" wrap="wrap">
@@ -592,6 +607,13 @@ function GroupHead({title, hint}: {title: string; hint: string}) {
  */
 export function MyTurnBlock({turn}: {turn: TurnState}) {
   const g = turn.groups;
+  // 알림을 눌러 고른 요청이 접힌 "알림" 칸에 있으면 칸을 연다(카드가 그려져야 그리로 내려간다).
+  const focus = useFocusedInbox();
+  const [noticesOpen, setNoticesOpen] = useState(false);
+  const focusInNotices = focus !== null && g.notices.some(i => i.id === focus);
+  useEffect(() => {
+    if (focusInNotices) setNoticesOpen(true);
+  }, [focusInNotices]);
   if (!g.turn.length && !g.notices.length && !turn.error) return null;
   return (
     <>
@@ -606,7 +628,7 @@ export function MyTurnBlock({turn}: {turn: TurnState}) {
         </VStack>
       )}
       {g.notices.length > 0 && (
-        <Collapsible defaultIsOpen={false} chevronPosition="start" trigger={<Text type="label">{`알림 ${g.noticesWaiting}`}</Text>}>
+        <Collapsible isOpen={noticesOpen} onOpenChange={setNoticesOpen} chevronPosition="start" trigger={<Text type="label">{`알림 ${g.noticesWaiting}`}</Text>}>
           <VStack gap={3}>
             <GroupHead title={`알림 (${g.noticesWaiting})`} hint="알리기만 하는 것입니다. 정할 것이 아니며 내 차례 숫자에 세지 않습니다." />
             {g.notices.map(turn.card)}

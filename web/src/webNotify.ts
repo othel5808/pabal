@@ -13,7 +13,7 @@ export const WEB_NOTIFY_DEFAULT: WebNotifyLevel = 'inbox';
 
 export const WEB_NOTIFY_LEVELS: {value: WebNotifyLevel; label: string; description?: string}[] = [
   {value: 'inbox', label: '내 차례만', description: '내가 정할 확인 요청(승인 · 질문)과 알림이 새로 생겼을 때. 에이전트가 처리할 수 있는 것은 알리지 않습니다'},
-  {value: 'all', label: '끝난 일도', description: '위에 더해 작업이 완료됐을 때도 알립니다'},
+  {value: 'all', label: '끝난 일도', description: '위에 더해 작업 완료, 대화의 응답 완료 · 실패, 지속 목표가 멈췄을 때도 알립니다(이 컴퓨터 알림의 "모두"와 같은 대상)'},
   {value: 'off', label: '끄기', description: '줄 · 브라우저 알림을 띄우지 않습니다(탭 제목 수는 그대로)'},
 ];
 
@@ -44,6 +44,8 @@ export interface WebNotice {
   from: string;
   /** 누르면 갈 곳. */
   href: string;
+  /** 확인 요청이면 그 id — 누르면 작업 화면의 그 요청 카드로 간다(focusInbox). */
+  inboxId?: string;
 }
 
 const clip = (s: unknown, max: number) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -58,26 +60,44 @@ export function originFrom(origin: Item | undefined): string {
   return parts.join(' · ');
 }
 
-/** 확인 요청의 알림 글: 제목과 나온 곳만. 누르면 작업 화면 맨 위 "내 차례"로 간다. */
+/** 확인 요청의 알림 글: 제목과 나온 곳만. 누르면 작업 화면 맨 위 "내 차례"의 그 요청 카드로 간다. */
 export function inboxNotice(item: Item): WebNotice {
-  return {key: `inbox:${item.id}`, title: clip(item.title, 120) || '확인 요청', from: originFrom(item.origin), href: '#/tasks'};
+  return {key: `inbox:${item.id}`, title: clip(item.title, 120) || '확인 요청', from: originFrom(item.origin), href: '#/tasks', inboxId: String(item.id)};
 }
 
 /**
  * 새로 생긴 요청만 골라 한 번씩 알린다.
  * 처음 읽은 목록(화면을 열기 전부터 있던 것)은 본 것으로만 두고 띄우지 않는다. 알리지 않는 것(에이전트 몫 · 꺼진 동안 온 것)도 본 것으로 둔다 — 나중에 몰아서 뜨지 않게.
+ * 다만 실시간 이벤트(inbox.added)로 화면을 연 뒤에 생겼다고 안 요청(noteAdded)은 첫 읽기에 들어 있었어도 새 요청이다 —
+ * 첫 읽기가 끝나기 전에 생긴 요청을 놓치지 않게. 실시간 흐름은 연결한 뒤의 이벤트만 보내므로 그 전부터 있던 요청은 여기 들지 않는다.
  */
 export class NoticeTracker {
-  private seen = new Set<string>();
+  /** 알렸거나 알리지 않기로 정한 것. */
+  private decided = new Set<string>();
+  /** 첫 읽기에 있었고 새로 생겼다는 표시(이벤트)를 아직 받지 못한 것. */
+  private before = new Set<string>();
+  /** 화면을 연 뒤에 생겼다고 이벤트로 안 것. */
+  private fresh = new Set<string>();
+  private keys = new Set<string>();
   primed = false;
+
+  /** 실시간 이벤트 inbox.added의 요청 id를 적는다. */
+  noteAdded(id: string): void {
+    this.fresh.add(String(id));
+  }
 
   take(items: Item[], level: WebNotifyLevel): WebNotice[] {
     const out: WebNotice[] = [];
     for (const i of items) {
-      const key = `inbox:${i.id}`;
-      if (this.seen.has(key)) continue;
-      this.seen.add(key);
-      if (this.primed && inboxNotifiable(i, level)) out.push(inboxNotice(i));
+      const id = String(i.id);
+      if (this.decided.has(id)) continue;
+      if (!this.fresh.has(id) && (this.before.has(id) || !this.primed)) {
+        this.before.add(id);
+        continue;
+      }
+      this.decided.add(id);
+      this.before.delete(id);
+      if (inboxNotifiable(i, level)) out.push(inboxNotice(i));
     }
     this.primed = true;
     return out;
@@ -85,8 +105,8 @@ export class NoticeTracker {
 
   /** 다른 종류(작업 완료 등)를 한 번만 띄우게 열쇠를 적는다. 처음 보는 열쇠면 true. */
   once(key: string): boolean {
-    if (this.seen.has(key)) return false;
-    this.seen.add(key);
+    if (this.keys.has(key)) return false;
+    this.keys.add(key);
     return true;
   }
 }
@@ -102,10 +122,71 @@ export function tabTitle(current: string, n: number): string {
   return n > 0 ? `(${n}) ${base}` : base;
 }
 
-/** "모두"일 때 알릴 작업 완료: 그 작업 id(제목은 화면이 읽는다). 아니면 null. */
-export function completionTaskId(ev: Item, level: WebNotifyLevel): string | null {
-  if (level !== 'all' || ev?.type !== 'task.status' || !ev.task_id) return null;
-  return ev.data?.to?.status === 'done' && ev.data?.from?.status !== 'done' ? String(ev.task_id) : null;
+/** "모두"에서 더 알릴 것이 가리키는 대상: 대화(종류 · 위 대화를 화면이 읽어 거른다) 또는 작업. key는 한 번만 띄우는 열쇠. */
+export interface AllLevelTarget {
+  kind: 'session' | 'task';
+  id: string;
+  key: string;
+}
+
+/**
+ * "모두"일 때 더 알릴 이벤트인지(이 컴퓨터 알림 src/core/osnotify.ts noticeFor의 "all" 대상과 같다):
+ * 대화의 응답 완료 · 실패(사용자가 멈춘 것 · 지속 목표가 켜진 대화의 응답 완료는 빼고), 지속 목표 멈춤(사용자가 멈춘 것 · 실패로 멈춘 것은 빼고), 작업 완료.
+ * 대화가 일반 대화(chat)이고 하위 대화가 아닌지는 대화를 읽어 allLevelNotice가 본다.
+ */
+export function allLevelTarget(ev: Item, level: WebNotifyLevel): AllLevelTarget | null {
+  if (level !== 'all' || !ev) return null;
+  const d = ev.data ?? {};
+  if (ev.type === 'turn.done' || ev.type === 'turn.failed') {
+    if (!d.session_id || d.stop === 'cancelled') return null;
+    if (ev.type === 'turn.done' && d.goal === true) return null;
+    return {kind: 'session', id: String(d.session_id), key: `turn:${d.turn_id ?? ev.id ?? ''}`};
+  }
+  if (ev.type === 'goal.stopped') {
+    if (!d.session_id || d.code === 'cancelled' || d.code === 'failed') return null;
+    return {kind: 'session', id: String(d.session_id), key: `goal:${ev.id ?? ''}`};
+  }
+  if (ev.type === 'task.status' && ev.task_id && d.to?.status === 'done' && d.from?.status !== 'done') {
+    return {kind: 'task', id: String(ev.task_id), key: `done:${ev.task_id}:${ev.id ?? ''}`};
+  }
+  return null;
+}
+
+/** 대상을 읽은 값(대화 목록의 한 줄 · 작업)으로 알림 글을 만든다. 제목과 나온 곳(프로젝트)만 — 오류 글 · 목표가 멈춘 까닭은 싣지 않는다. */
+export function allLevelNotice(ev: Item, target: AllLevelTarget, row: Item | undefined | null): WebNotice | null {
+  if (!row) return null;
+  if (target.kind === 'task') {
+    return {key: target.key, title: `작업 완료 — ${clip(row.title, 100) || target.id}`, from: clip(row.project?.name ?? row.project_name, 40), href: `#/tasks/${target.id}`};
+  }
+  if (row.kind !== 'chat' || row.parent_id) return null;
+  const head = ev.type === 'turn.failed' ? '대화 실패' : ev.type === 'turn.done' ? '응답 완료' : ev.data?.code === 'done' ? '목표 끝남' : '목표 멈춤';
+  return {key: target.key, title: `${head} — ${clip(row.title, 100) || '대화'}`, from: clip(row.project_name, 40), href: `#/chat/${target.id}`};
+}
+
+// ── 알림을 눌러 고른 요청 ──
+// 작업 화면의 "내 차례" 카드가 읽어 그 카드로 내려가 표시하고 지운다(components/MyTurn.tsx).
+
+let focused: string | null = null;
+const focusSubs = new Set<() => void>();
+
+export function focusInbox(id: string): void {
+  focused = id;
+  focusSubs.forEach(f => f());
+}
+
+export function clearInboxFocus(): void {
+  if (focused === null) return;
+  focused = null;
+  focusSubs.forEach(f => f());
+}
+
+export const focusedInbox = (): string | null => focused;
+
+export function subscribeInboxFocus(f: () => void): () => void {
+  focusSubs.add(f);
+  return () => {
+    focusSubs.delete(f);
+  };
 }
 
 export type NotifyPermission = 'default' | 'granted' | 'denied';

@@ -1,6 +1,7 @@
 // 웹 화면의 알림(작업 t_s9vbtfyk): 어느 화면에 있든 내 차례가 새로 생기면 화면 한쪽에 잠깐 뜨는 한 줄 · 탭 제목 앞의 수 · (안전한 주소에서 허락했으면, 탭이 뒤에 있을 때) 브라우저 알림.
 // 고르는 규칙 · 한 번만 알리기 · 제목 수는 webNotify.ts(순수 함수). 여기서는 읽고 그린다.
 // 새로 읽는 길은 없다: 대기 중인 요청 목록(작업 화면의 "내 차례"가 쓰는 /api/inbox?status=pending)을 처음 한 번과 확인 요청 이벤트(inbox.*)가 올 때만 읽는다.
+// "끝난 일도"(모두)일 때만, 알릴 이벤트가 오면 그 작업(/api/tasks/:id) · 대화 목록(/api/sessions?kind=chat — 대화 화면이 쓰는 목록)을 한 번 읽어 제목을 얻는다.
 import {useEffect, useRef, useState, useSyncExternalStore} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Button} from '@astryxdesign/core/Button';
@@ -11,7 +12,7 @@ import {api, onLiveEvent, type Row} from '../api';
 import {Block, Pick} from '../ui';
 import {inboxPath} from '../yolo';
 import {
-  NoticeTracker, WEB_NOTIFY_KEY, WEB_NOTIFY_LEVELS, browserNotifyState, completionTaskId, parseLevel, readLevel, tabTitle, titleCount, type NotifyPermission, type WebNotice, type WebNotifyLevel,
+  NoticeTracker, WEB_NOTIFY_KEY, WEB_NOTIFY_LEVELS, allLevelNotice, allLevelTarget, browserNotifyState, focusInbox, parseLevel, readLevel, tabTitle, titleCount, type NotifyPermission, type WebNotice, type WebNotifyLevel,
 } from '../webNotify';
 
 // ── 이 브라우저에 저장한 단계 ──
@@ -44,13 +45,19 @@ const hasNotification = () => typeof window !== 'undefined' && 'Notification' in
 const permissionNow = (): NotifyPermission => (hasNotification() ? (Notification.permission as NotifyPermission) : 'default');
 const browserState = () => browserNotifyState({secure: window.isSecureContext, supported: hasNotification(), permission: permissionNow()});
 
+/** 알림을 눌렀을 때: 확인 요청이면 그 카드를 고른 뒤 작업 화면으로 간다(카드가 그리로 내려가 표시한다). */
+export function openNotice(n: WebNotice): void {
+  if (n.inboxId) focusInbox(n.inboxId);
+  window.location.hash = n.href;
+}
+
 function showBrowserNotice(n: WebNotice): void {
   if (!browserState().usable) return;
   try {
     const shown = new Notification(n.title, {body: n.from || 'Iris', tag: n.key});
     shown.onclick = () => {
       window.focus();
-      window.location.hash = n.href;
+      openNotice(n);
       shown.close();
     };
   } catch {
@@ -101,7 +108,7 @@ export function useWebNotify(summary: Row | undefined, enabled = true): void {
         uniqueID: n.key,
         collisionBehavior: 'ignore',
         autoHideDuration: 8000,
-        endContent: <Button size="sm" variant="ghost" label="보기" clickAction={() => void (window.location.hash = n.href)} />,
+        endContent: <Button size="sm" variant="ghost" label="보기" clickAction={() => openNotice(n)} />,
       });
       if (document.hidden) showBrowserNotice(n);
     };
@@ -121,6 +128,8 @@ export function useWebNotify(summary: Row | undefined, enabled = true): void {
     const off = onLiveEvent(ev => {
       const type = String(ev.type ?? '');
       if (/^inbox\./.test(type)) {
+        // 화면을 연 뒤에 생겼다고 안 요청: 첫 읽기가 끝나기 전에 생겨 그 결과에 들어 있어도 새 요청으로 알린다.
+        if (type === 'inbox.added' && ev.data?.inbox_id) tracker.current.noteAdded(String(ev.data.inbox_id));
         // 몰려 오는 이벤트는 한 번 읽기로 모은다.
         if (soon) return;
         soon = setTimeout(() => {
@@ -129,13 +138,18 @@ export function useWebNotify(summary: Row | undefined, enabled = true): void {
         }, 250);
         return;
       }
-      const taskId = completionTaskId(ev, levelRef.current);
-      if (taskId && tracker.current.once(`done:${taskId}:${ev.id ?? ''}`)) {
-        api<Row>('GET', `/api/tasks/${encodeURIComponent(taskId)}`).then(
-          d => alive && announce({key: `done:${taskId}`, title: `작업 완료 — ${String(d?.title ?? taskId).slice(0, 100)}`, from: String(d?.project?.name ?? ''), href: `#/tasks/${taskId}`}),
-          () => {},
-        );
-      }
+      const target = allLevelTarget(ev, levelRef.current);
+      if (!target || !tracker.current.once(target.key)) return;
+      const path = target.kind === 'task' ? `/api/tasks/${encodeURIComponent(target.id)}` : '/api/sessions?kind=chat&limit=50';
+      api<Row | Row[]>('GET', path).then(
+        d => {
+          if (!alive) return;
+          const row = Array.isArray(d) ? d.find(r => r.id === target.id) : d;
+          const n = allLevelNotice(ev, target, row);
+          if (n) announce(n);
+        },
+        () => {},
+      );
     });
     return () => {
       alive = false;
@@ -173,7 +187,7 @@ export function WebNotifySettings() {
             )}
           </HStack>
           <Text type="supporting" color="secondary">
-            {state.reason ?? '허락하면 이 탭이 뒤에 있을 때 브라우저 알림도 띄웁니다(누르면 작업 화면의 내 차례로).'}
+            {state.reason ?? '허락하면 이 탭이 뒤에 있을 때 브라우저 알림도 띄웁니다(누르면 그 요청으로).'}
           </Text>
         </VStack>
         <HStack>
