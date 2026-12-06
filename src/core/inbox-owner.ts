@@ -50,6 +50,7 @@ export const INBOX_OWNERS: Record<string, { owner: InboxOwner; reason: string }>
   after_cancelled: A('앞 작업이 취소되어 시작 전 확인 대기'),
   chain_empty: A('지시문을 이어 올리지 못함'),
   flaky_test: A('흔들리는 시험을 고칠 작업을 만들지'),
+  verify_timeout: A('검증이 시간 초과로만 계속 떨어짐 — 검증만 다시 할지 에이전트가 판단할 수 있음'),
   merge_blocked: A('통합 브랜치에 반영하지 못함'),
   lesson_guard: A('교훈을 검증 가드로 만들지'),
   lesson_revert: A('교훈을 되돌릴지'),

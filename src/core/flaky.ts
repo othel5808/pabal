@@ -23,12 +23,12 @@ export const FAILURE_KIND_KO: Record<FailureKind, string> = { timeout: '시간 �
 
 /**
  * TAP 출력(node --test 등)의 `not ok` 줄에서 떨어진 시험을 읽는다. 하위 시험이 떨어져서 떨어진 묶음(subtestsFailed)은 빼고,
- * 바로 아래 YAML 블록의 failureType · error로 종류를 가른다. 같은 이름은 한 번만.
+ * 바로 아래 YAML 블록의 failureType · error로 종류를 가른다. 같은 이름은 한 번만 — 종류가 다르면 시간 초과가 아닌 쪽을 남긴다.
  */
 export function parseTestFailures(output: string): TestFailure[] {
   const lines = output.split('\n');
   const out: TestFailure[] = [];
-  const seen = new Set<string>();
+  const seen = new Map<string, number>();
   for (let i = 0; i < lines.length; i++) {
     const m = /^(\s*)not ok \d+ - (.+?)(?:\s+#\s+.*)?$/.exec(lines[i]!);
     if (!m) continue;
@@ -46,9 +46,15 @@ export function parseTestFailures(output: string): TestFailure[] {
     }
     if (type === 'subtestsFailed') continue;
     const name = m[2]!.trim();
-    if (seen.has(name)) continue;
-    seen.add(name);
     const kind: FailureKind = type === 'testTimeoutFailure' || /timed out/i.test(error) ? 'timeout' : type === 'testCodeFailure' || /assert|expected|==/i.test(error) ? 'assert' : 'other';
+    const at = seen.get(name);
+    if (at !== undefined) {
+      // 같은 이름이 또 나오면 줄은 하나로 두되, 시간 초과로 적힌 것은 뒤에 나온 다른 종류(단언 실패 등)로 바꾼다 —
+      // "시간 초과뿐"이라는 판정이 단언 실패를 가리지 않게.
+      if (out[at]!.kind === 'timeout' && kind !== 'timeout') out[at]!.kind = kind;
+      continue;
+    }
+    seen.set(name, out.length);
     out.push({ name, kind });
   }
   return out;
@@ -57,6 +63,15 @@ export function parseTestFailures(output: string): TestFailure[] {
 /** 이 실패가 "제한 시간 초과"인가: 명령 자체가 제한 시간을 넘었거나, 출력에서 읽은 떨어진 시험이 모두 시간 초과다. */
 export function isTimeoutFailure(timedOut: boolean, failures: TestFailure[]): boolean {
   return timedOut || (failures.length > 0 && failures.every((f) => f.kind === 'timeout'));
+}
+
+/**
+ * 이 실패가 "시간 초과뿐"인가 — 작업자가 고칠 것이 없다고 볼 수 있는 경우만 참이다.
+ * 떨어진 시험을 읽었으면 그것이 모두 시간 초과여야 한다(명령 전체가 제한 시간을 넘었어도 단언 실패가 하나라도 찍혔으면 거짓).
+ * 떨어진 시험을 읽지 못했으면 명령 전체가 제한 시간을 넘은 경우만 참이다.
+ */
+export function isTimeoutOnlyFailure(timedOut: boolean, failures: TestFailure[]): boolean {
+  return failures.length ? failures.every((f) => f.kind === 'timeout') : timedOut;
 }
 
 /** 확인 요청 · 메모의 맨 위에 둘 한 덩어리: 떨어진 시험 이름과 실패 종류. 시험 이름을 못 읽었으면 그 사실과 종료 상태. */

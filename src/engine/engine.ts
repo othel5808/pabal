@@ -44,7 +44,7 @@ import { recoverProcs, stopProcs } from '../agent/procs.ts';
 import { RUN_MARK, sweepMarks, sweepMarksSync, leftoverMessage } from './leftover.ts';
 import { addJournal, hasSignal, judgeTaskEnd, learnFromReview, noteRecurrence, recordTaskUses, selectTaskLessons, type Signals } from '../core/learning.ts';
 import { getSession } from '../core/sessions.ts';
-import { parseTestFailures, isTimeoutFailure, failureHeadline, recordFlaky, FLAKY_NAMES_MAX, type TestFailure } from '../core/flaky.ts';
+import { parseTestFailures, isTimeoutFailure, isTimeoutOnlyFailure, failureHeadline, recordFlaky, FLAKY_NAMES_MAX, type TestFailure } from '../core/flaky.ts';
 import { userDecisions, decisionsSection, agentNoteDecisions, agentNoteSection } from '../core/decisions.ts';
 import { promptInputPath, removePromptInput, writePromptRecord } from './promptlog.ts';
 
@@ -57,6 +57,11 @@ const OPT_CANCEL: InboxOption = { id: 'cancel', label: '작업 취소', effect: 
 /** 검토자가 "사람이 정할 일"로 표시한 막는 결함의 머리. */
 export const DECISION_MARK = '[정해야 함]';
 const OPT_REWORK: InboxOption = { id: 'rework', label: '다시 작업', effect: '작업자에게 다시 맡깁니다.' };
+/**
+ * 같은 커밋에서 시간 초과로만 떨어진 검증이 이 횟수째가 되면 검증만 다시 하지 않고 확인 요청(verify_timeout)을 만든다.
+ * 그 전에는 작업자에게 돌려보내지 않고 검증 단계 대기열로 되돌린다. 값 2는 지시서를 쓴 에이전트가 정한 값이다(사용자 결정 아님).
+ */
+export const VERIFY_TIMEOUT_ASK_AT = 2;
 // 선택지 설명 끝의 메모 안내("메모는 작업자에게 결정으로 전달됩니다" / "메모는 기록에만 남습니다")는 askUser가 처리 코드와 같은 판단으로 붙인다.
 
 
@@ -951,7 +956,41 @@ export class Engine {
           }
         }
       }
-      this.failAttempt(t, project, `검증 실패: ${cmd}`, `시스템이 돌린 검증 명령이 실패했습니다.\n명령: ${cmd}\n종료 코드: ${r.code}${r.timedOut ? ' (제한 시간 초과)' : ''}\n출력(끝부분):\n${tail(r.output, 4000)}`);
+      const feedback = `시스템이 돌린 검증 명령이 실패했습니다.\n명령: ${cmd}\n종료 코드: ${r.code}${r.timedOut ? ' (제한 시간 초과)' : ''}\n출력(끝부분):\n${tail(r.output, 4000)}`;
+      // 시간 초과뿐인 실패(기계가 바쁠 때 흔함)는 작업자가 고칠 것이 아니다 — 시도 횟수를 쓰지 않고 검증만 다시 한다.
+      // 명령 전체가 제한 시간을 넘었어도 단언 실패가 하나라도 찍혔으면 시간 초과뿐이 아니다(isTimeoutOnlyFailure) — 작업자에게 간다.
+      // 기준에서도 실패한 경우(이 작업이 고칠 대상으로 표시됨)는 작업자 몫이라 여기서 빼고 지금 길로 간다.
+      if (isTimeoutOnlyFailure(r.timedOut, cur.failures) && !(base && !base.passed)) {
+        const count = (t.flags.verify_timeout_sha === retryKey ? Number(t.flags.verify_timeout_count) || 0 : 0) + 1;
+        const flags = { verify_timeout_sha: retryKey, verify_timeout_count: count };
+        const kindKo = r.timedOut ? '명령이 제한 시간을 넘음' : '떨어진 시험이 모두 시간 초과';
+        if (count < VERIFY_TIMEOUT_ASK_AT) {
+          addEvidence(this.db, { task_id: t.id, project_id: project.id, kind: 'note', command: cmd, cwd, revision: head, passed: false, note: `시간 초과뿐인 실패(${kindKo}) — 작업자에게 돌려보내지 않고 검증만 다시 (같은 커밋에서 ${count}번째, ${VERIFY_TIMEOUT_ASK_AT}번째에 확인 요청)` });
+          emit(this.db, { type: 'verify.timeout_requeue', actor: 'engine', task_id: t.id, project_id: project.id, message: `검증 \`${cmd}\` 시간 초과로만 실패(${kindKo}) → 검증만 다시 (${count}번째)`, data: { command: cmd, revision: head, count } });
+          // 검증 차례를 맨 뒤로 다시 선다(verify_since) — 같은 저장소의 다른 검증이 끝난 뒤에 돈다.
+          this.to(t, 'queued', 'verify', `검증 \`${cmd}\`가 시간 초과로만 실패 → 시도 횟수를 쓰지 않고 검증만 다시 (${count}번째)`, { verify_since: now() }, flags);
+          return;
+        }
+        t.flags = { ...t.flags, ...flags };
+        setTaskFields(this.db, t.id, { flags: JSON.stringify(t.flags), feedback });
+        const options = [
+          { id: 'reverify', label: '검증만 다시', effect: '작업자를 다시 돌리지 않고 검증만 다시 합니다. 시간 초과 횟수는 0부터 다시 셉니다.' },
+          { id: 'fix', label: '작업자에게 돌려보내기', effect: '작업자의 변경이 멈춤을 만든 것으로 보고, 실패 내용을 붙여 작업자에게 다시 맡깁니다. 시도 횟수가 하나 오릅니다.' },
+          OPT_CANCEL,
+        ];
+        this.ask(t, project, {
+          kind: 'verify_timeout', title: '검증이 시간 초과로만 계속 떨어짐', reason: `검증 \`${cmd}\`가 같은 커밋에서 ${count}번 시간 초과로만 실패`,
+          body: askBody({
+            ask: '시간 초과로만 떨어지는 검증을 어떻게 할지 정해 주세요',
+            before: `작업자가 작업을 마쳐 검증 명령을 돌렸고, 시간 초과로만 떨어져 작업자에게 돌려보내지 않고 검증만 다시 했습니다(같은 커밋에서 ${count}번).`,
+            problem: `검증이 시간 초과로만 계속 떨어집니다(${kindKo}). 기계가 바빠서일 수도, 작업자의 변경이 멈춤을 만들었을 수도 있습니다.`,
+            detail: `${failureHeadline(cur.failures, r)}\n\n명령: ${cmd}\n출력(끝부분):\n${tail(r.output, 1500)}`,
+          }, options),
+          options,
+        });
+        return;
+      }
+      this.failAttempt(t, project, `검증 실패: ${cmd}`, feedback);
       return;
     }
     if (!briefsOnly && !verify.length) {

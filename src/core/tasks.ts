@@ -661,7 +661,7 @@ const NOTE_UNUSED = '메모는 쓰이지 않습니다(처리 기록에만 남습
 /** 선택지에 메모 안내가 적혀 있지 않을 때(예전 요청 포함) 실제 처리 코드가 메모를 어떻게 쓰는지에 맞춘 기본 안내. */
 export function optionNote(kind: string, id: string, taskBound: boolean): { note: string; note_required?: boolean } {
   const k = `${kind}:${id}`;
-  if (id === 'rework' || k === 'attempts_exhausted:retry' || k === 'baseline_broken:fix' || k === 'review_limit:another_round') return { note: NOTE_WORKER };
+  if (id === 'rework' || k === 'attempts_exhausted:retry' || k === 'baseline_broken:fix' || k === 'verify_timeout:fix' || k === 'review_limit:another_round') return { note: NOTE_WORKER };
   switch (k) {
     case 'lesson_guard:guard': return { note: GUARD_NOTE, note_required: true };
     case 'lesson_guard:guard_task': case 'flaky_test:fix_task': return { note: GUARD_TASK_NOTE };
@@ -933,6 +933,14 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
       // 작업자 실행 없이 검증 단계로 돌아간다. 기준이 앞서 갔으면 검증 단계가 작업 브랜치를 그 위로 다시 올린다.
       go('verify', { set: { feedback: null } });
       text = '작업자 실행 없이 검증 단계로 다시 보냄';
+    } else if (item.kind === 'verify_timeout' && choice === 'reverify') {
+      go('verify', { flags: { verify_timeout_count: 0 }, set: { feedback: null } });
+      text = '작업자 실행 없이 검증 단계로 다시 보냄 — 시간 초과 횟수 0부터';
+    } else if (item.kind === 'verify_timeout' && choice === 'fix') {
+      // 엔진이 물을 때 적어 둔 실패 피드백(시도 실패 때와 같은 글)을 붙여 작업자에게 되돌리고, 시도 실패로 센다.
+      // 시간 초과 횟수는 커밋마다 센다 — 작업자가 새 커밋을 만들면 엔진이 0부터 센다.
+      go('work', { set: { attempt: t.attempt + 1 } });
+      text = `작업을 작업자에게 되돌림 — 시도 실패로 셈(${t.attempt + 1}번째)`;
     } else if (item.kind === 'review_limit' && choice === 'approve') {
       go('merge', { flags: { review_overridden: true, ...(t.flags.review_decision ? { review_decision: null } : {}) } });
       text = '남은 결함을 받아들이고(리뷰를 넘겼다고 기록) 반영 단계로 보냄';

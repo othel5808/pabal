@@ -9,7 +9,7 @@ import { createTask, getTask, taskDetail, listInbox, resolveInbox, addComment, a
 import { addProfile, addProject, updateProject } from '../src/core/config.ts';
 import { updateSettings, getSettings } from '../src/core/settings.ts';
 import { listEvents } from '../src/core/events.ts';
-import { recordFlaky, flakyStats, parseTestFailures, failureHeadline } from '../src/core/flaky.ts';
+import { recordFlaky, flakyStats, parseTestFailures, failureHeadline, isTimeoutOnlyFailure } from '../src/core/flaky.ts';
 import { userDecisions, decisionsSection, DECISIONS_LIMIT } from '../src/core/decisions.ts';
 import { buildReviewPrompt } from '../src/engine/prompt.ts';
 
@@ -136,6 +136,8 @@ console.log('  ---');
 console.log(r === 'T' ? "  failureType: 'testTimeoutFailure'" : "  failureType: 'testCodeFailure'");
 console.log(r === 'T' ? "  error: 'test timed out after 60000ms'" : "  error: '1 == 2'");
 console.log('  ...');
+// M: 같은 출력에 시간 초과 하나와 단언 실패 하나가 섞인다.
+if (r === 'M') { console.log('not ok 2 - 틀린 값'); console.log('  ---'); console.log("  failureType: 'testCodeFailure'"); console.log("  error: '1 == 2'"); console.log('  ...'); }
 process.exit(1);
 `);
   return { cmd: `node ${JSON.stringify(script)}`, calls: () => (existsSync(join(dir, 'calls')) ? readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n') : []) };
@@ -252,6 +254,155 @@ test('기준 실패 확인 요청은 용건 · 짧은 보고 바로 아래(원�
     assert.match(blocks[0], /^기준 브랜치에서도 실패하는 검증을 어떻게 할지 정해 주세요 — /, '첫 줄은 용건');
     assert.match(blocks[1], /^앞서 한 일: [\s\S]*\n고르면:\n/);
     assert.match(blocks[2], /^떨어진 시험:\n- 흔들리는 시험 — 단언 실패$/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+// 시간 초과뿐인 검증 실패: 작업자에게 돌려보내지 않고 검증만 다시. planProbe의 차례 번호는 기준 브랜치 실행도 센다.
+const timeoutRequeues = (w: any, id: string) => listEvents(w.db, { task_id: id, limit: 500 }).filter((e: any) => e.type === 'verify.timeout_requeue');
+
+test('시간 초과뿐인 실패가 다시 돌려도 계속되면 시도 횟수를 쓰지 않고 검증만 다시 하고, 상한에 닿으면 verify_timeout을 묻는다', async () => {
+  // 0 작업 T → 1 다시 돌림 T → 2 기준 P → 검증만 다시(1번째) → 3 작업 T → 상한(2) → 확인 요청.
+  const p = planProbe('TTTT', 'P');
+  const w = world({ verify: [p.cmd] });
+  try {
+    const { task } = createTask(w.db, { project: 'demo', title: 't', body: fake({ work: [{ write: { 'a.txt': '1' } }] }) }, 'test');
+    await w.engine.drain();
+    const t = getTask(w.db, task.id);
+    assert.equal(t.attempt, 0, '작업자에게 되돌리지 않았다');
+    assert.equal(t.status, 'needs_user');
+    assert.deepEqual(p.calls(), ['task T', 'task T', 'base P', 'task T']);
+    const req = timeoutRequeues(w, task.id);
+    assert.equal(req.length, 1, '상한 전 한 번 검증 단계 대기열로 되돌렸다');
+    assert.match(req[0].message, /1번째/);
+    assert.ok(taskDetail(w.db, task.id).evidence.some((e: any) => e.kind === 'note' && /시간 초과/.test(e.note ?? '')), '증거 노트');
+    const [item] = listInbox(w.db);
+    assertAsk(item, 'verify_timeout');
+    assert.deepEqual(item.options.map((o: any) => o.id), ['reverify', 'fix', 'cancel']);
+    assert.match(item.body, /흔들리는 시험 — 시간 초과/, '떨어진 시험 이름');
+    assert.match(item.body, /test timed out/, '출력 끝부분');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('verify_timeout에서 "검증만 다시"를 고르면 작업자 없이 검증만 다시 돌고, 통과하면 다음 단계로 간다', async () => {
+  const p = planProbe('TTTTP', 'P');
+  const w = world({ verify: [p.cmd] });
+  try {
+    const { task } = createTask(w.db, { project: 'demo', title: 't', body: fake({ work: [{ write: { 'a.txt': '1' } }] }) }, 'test');
+    await w.engine.drain();
+    const [item] = listInbox(w.db);
+    assert.equal(item.kind, 'verify_timeout');
+    resolveInbox(w.db, item.id, 'reverify', undefined, 'user:test');
+    assert.equal(getTask(w.db, task.id).flags.verify_timeout_count, 0, '횟수를 0으로');
+    await w.engine.drain();
+    const t = getTask(w.db, task.id);
+    assert.equal(t.status, 'done');
+    assert.equal(t.attempt, 0);
+    assert.equal(p.calls().at(-1), 'task P');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('verify_timeout에서 "작업자에게 돌려보내기"를 고르면 작업자에게 돌아가고 시도 횟수가 오른다', async () => {
+  const p = planProbe('TTTTP', 'P');
+  const w = world({ verify: [p.cmd], max_attempts: 3 });
+  try {
+    const { task } = createTask(w.db, { project: 'demo', title: 't', body: fake({ work: [{ write: { 'a.txt': '1' } }, { write: { 'a.txt': '2' } }] }) }, 'test');
+    await w.engine.drain();
+    const [item] = listInbox(w.db);
+    assert.equal(item.kind, 'verify_timeout');
+    resolveInbox(w.db, item.id, 'fix', undefined, 'user:test');
+    const mid = getTask(w.db, task.id);
+    assert.equal(mid.stage, 'work');
+    assert.equal(mid.attempt, 1);
+    assert.match(mid.feedback, /^시스템이 돌린 검증 명령이 실패했습니다\.[\s\S]*test timed out/, '시도 실패 때와 같은 피드백');
+    await w.engine.drain();
+    const t = getTask(w.db, task.id);
+    assert.equal(t.status, 'done');
+    assert.equal(t.attempt, 1);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('단언 실패가 섞인 실패는 지금처럼 바로 작업자에게 돌아간다', async () => {
+  // 0 작업 T → 1 다시 돌림 F(단언) → 2 기준 P → 작업자에게 → 3 P.
+  const p = planProbe('TFPP', 'P');
+  const w = world({ verify: [p.cmd], max_attempts: 3 });
+  try {
+    const { task } = createTask(w.db, { project: 'demo', title: 't', body: fake({ work: [{ write: { 'a.txt': '1' } }, { write: { 'a.txt': '2' } }] }) }, 'test');
+    await w.engine.drain();
+    const t = getTask(w.db, task.id);
+    assert.equal(t.status, 'done');
+    assert.equal(t.attempt, 1);
+    assert.equal(timeoutRequeues(w, task.id).length, 0);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('같은 출력에 시간 초과와 단언 실패가 섞여 있으면 시간 초과뿐이 아니다 — 작업자에게 돌아간다', async () => {
+  // 0 작업 M(시간 초과 + 단언) → 흔들림 까닭이 없어 다시 돌리지 않음 → 1 기준 P → 작업자에게 → 2 P.
+  const p = planProbe('MP', 'P');
+  const w = world({ verify: [p.cmd], max_attempts: 3 });
+  try {
+    const { task } = createTask(w.db, { project: 'demo', title: 't', body: fake({ work: [{ write: { 'a.txt': '1' } }, { write: { 'a.txt': '2' } }] }) }, 'test');
+    await w.engine.drain();
+    const t = getTask(w.db, task.id);
+    assert.equal(t.status, 'done');
+    assert.equal(t.attempt, 1, '시도 실패로 세고 작업자에게 돌려보냈다');
+    assert.equal(timeoutRequeues(w, task.id).length, 0, '검증만 다시 하지 않았다');
+    assert.equal(listInbox(w.db).filter((i: any) => i.kind === 'verify_timeout').length, 0);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('같은 이름의 시험이 시간 초과와 단언 실패로 두 번 찍히면 한 줄로 두되 단언 실패로 읽는다(순서와 상관없이)', () => {
+  const block = (name: string, type: string, error: string) => [`not ok 1 - ${name}`, '  ---', `  failureType: '${type}'`, `  error: '${error}'`, '  ...'];
+  const to = block('같은 이름', 'testTimeoutFailure', 'test timed out after 60000ms');
+  const as = block('같은 이름', 'testCodeFailure', '1 == 2');
+  for (const lines of [[...to, ...as], [...as, ...to]]) {
+    const f = parseTestFailures(lines.join('\n'));
+    assert.deepEqual(f, [{ name: '같은 이름', kind: 'assert' }]);
+    assert.equal(isTimeoutOnlyFailure(false, f), false);
+  }
+  assert.deepEqual(parseTestFailures([...to, ...to].join('\n')), [{ name: '같은 이름', kind: 'timeout' }]);
+});
+
+// 명령 전체가 제한 시간을 넘었는데 단언 실패가 찍힌 경우는 엔진 시험으로 만들 수 없어(단계 제한 시간의 최소가 1분) 판정 함수로 확인한다.
+test('시간 초과뿐인지 가리기: 읽은 실패가 있으면 그것이 모두 시간 초과여야 하고, 없으면 명령 전체의 시간 초과만 본다', () => {
+  const to = { name: 'a', kind: 'timeout' as const };
+  const as = { name: 'b', kind: 'assert' as const };
+  assert.equal(isTimeoutOnlyFailure(true, []), true);
+  assert.equal(isTimeoutOnlyFailure(false, []), false);
+  assert.equal(isTimeoutOnlyFailure(false, [to]), true);
+  assert.equal(isTimeoutOnlyFailure(true, [to]), true);
+  assert.equal(isTimeoutOnlyFailure(true, [as]), false);
+  assert.equal(isTimeoutOnlyFailure(true, [to, as]), false);
+  assert.equal(isTimeoutOnlyFailure(false, [to, as]), false);
+});
+
+test('커밋이 바뀌면 시간 초과 횟수는 0부터 센다', async () => {
+  const p = planProbe('TTTTTTT', 'P');
+  const w = world({ verify: [p.cmd], max_attempts: 3 });
+  try {
+    const { task } = createTask(w.db, { project: 'demo', title: 't', body: fake({ work: [{ write: { 'a.txt': '1' } }, { write: { 'a.txt': '2' } }] }) }, 'test');
+    await w.engine.drain();
+    const [item] = listInbox(w.db);
+    const head1 = getTask(w.db, task.id).head_sha;
+    resolveInbox(w.db, item.id, 'fix', undefined, 'user:test');
+    await w.engine.drain();
+    const t = getTask(w.db, task.id);
+    assert.notEqual(t.head_sha, head1, '새 커밋');
+    assert.equal(t.status, 'needs_user');
+    assert.equal(timeoutRequeues(w, task.id).length, 2, '새 커밋에서도 바로 묻지 않고 한 번 되돌렸다');
+    assert.equal(listInbox(w.db).filter((i: any) => i.kind === 'verify_timeout').length, 1);
+    assert.equal(t.attempt, 1);
   } finally {
     w.cleanup();
   }

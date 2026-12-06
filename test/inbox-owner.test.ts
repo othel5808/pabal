@@ -22,7 +22,7 @@ const USER_KINDS = [
 ];
 const AGENT_KINDS = [
   'review_limit', 'review_unparsable', 'attempts_exhausted', 'baseline_broken', 'config_error', 'brief_missing', 'after_cancelled',
-  'chain_empty', 'flaky_test', 'merge_blocked', 'lesson_guard', 'lesson_revert', 'merge_approval',
+  'chain_empty', 'flaky_test', 'merge_blocked', 'lesson_guard', 'lesson_revert', 'merge_approval', 'verify_timeout',
 ];
 
 test('판정: 제안 표의 종류마다 기대한 몫과 까닭 한 줄', () => {

@@ -212,8 +212,8 @@ export function rerunStage(kind: string, choice: string, taskStage?: string): St
   if (choice === 'cancel') return 'cancel';
   if (choice === 'rework') return 'work';
   switch (`${kind}:${choice}`) {
-    case 'attempts_exhausted:retry': case 'baseline_broken:fix': case 'review_limit:another_round': case 'after_cancelled:start': case 'brief_missing:retry': return 'work';
-    case 'protected_paths:approve': case 'baseline_broken:override': case 'baseline_broken:reverify': return 'verify';
+    case 'attempts_exhausted:retry': case 'baseline_broken:fix': case 'verify_timeout:fix': case 'review_limit:another_round': case 'after_cancelled:start': case 'brief_missing:retry': return 'work';
+    case 'protected_paths:approve': case 'baseline_broken:override': case 'baseline_broken:reverify': case 'verify_timeout:reverify': return 'verify';
     case 'review_unparsable:retry': return 'review';
     case 'review_limit:approve': case 'review_unparsable:skip': case 'merge_approval:approve': case 'merge_blocked:retry': return 'merge';
     case 'config_error:retry': return (taskStage as Stage) ?? null;
