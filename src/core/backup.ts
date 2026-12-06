@@ -178,19 +178,27 @@ function tar(args: string[], opts: { cwd?: string; stdout?: number } = {}): stri
 /**
  * 일반 파일 · 폴더만 src → dst로 옮긴다(하드 링크, 안 되면 복사). 심볼릭 링크 · 특수 파일은 건너뛰고 rel 경로를 skipped에 넣는다.
  * secrets가 null이면 자격 파일도 넣고, 배열이면 자격 파일을 빼고 그 경로를 넣는다.
+ * seen: 이번 백업에서 이미 하드 링크로 옮긴 원본 inode. 같은 inode를 두 번째로 만나면(원본에 하드 링크가 있으면) 복사해,
+ * 묶는 폴더 안에서 두 파일이 inode를 나누지 않게 한다 — 나누면 tar가 하드 링크로 적고 복원 검사가 거절한다.
  */
-function mirror(src: string, dst: string, rel: string, skipped: string[], secrets: string[] | null): void {
+function mirror(src: string, dst: string, rel: string, skipped: string[], secrets: string[] | null, seen: Set<string>): void {
   const st = lstatSync(src);
   if (st.isDirectory()) {
     mkdirSync(dst, { recursive: true, mode: 0o700 });
-    for (const n of readdirSync(src)) mirror(join(src, n), join(dst, n), `${rel}/${n}`, skipped, secrets);
+    for (const n of readdirSync(src)) mirror(join(src, n), join(dst, n), `${rel}/${n}`, skipped, secrets, seen);
   } else if (st.isFile()) {
     if (secrets && isSecretFile(src, rel)) {
       secrets.push(rel);
       return;
     }
+    const ino = `${st.dev}:${st.ino}`;
+    if (seen.has(ino)) {
+      copyFileSync(src, dst);
+      return;
+    }
     try {
       linkSync(src, dst);
+      seen.add(ino);
     } catch {
       copyFileSync(src, dst);
     }
@@ -224,10 +232,13 @@ export function createBackup(db: Db, opts: CreateBackupOptions = {}): BackupInfo
   if (!existsSync(dirname(target))) throw new IrisError('not_found', `폴더가 없습니다: ${dirname(target)}`);
 
   const stage = mkdtempSync(join(dir, '.stage-'));
-  const part = `${target}.part`;
+  // 임시 파일은 이 실행만의 이름으로 'wx'(없을 때만 만듦)로 열고, 실패 처리에서는 이 실행이 만든 것만 지운다(같은 이름의 남의 파일을 지우지 않게).
+  const part = `${target}.${process.pid}-${Math.random().toString(36).slice(2, 10)}.part`;
+  let madePart = false;
   try {
     const items: string[] = [];
     const skipped: string[] = [];
+    const seen = new Set<string>();
     const secretsExcluded: string[] | null = opts.withSecrets ? null : [];
     for (const it of BACKUP_ITEMS) {
       if (it.secret && !opts.withSecrets) continue;
@@ -243,7 +254,7 @@ export function createBackup(db: Db, opts: CreateBackupOptions = {}): BackupInfo
         skipped.push(it.name);
         continue;
       }
-      mirror(src, join(stage, it.name), it.name, skipped, it.kind === 'dir' ? secretsExcluded : null);
+      mirror(src, join(stage, it.name), it.name, skipped, it.kind === 'dir' ? secretsExcluded : null, seen);
       items.push(it.name);
     }
     const manifest: Manifest = {
@@ -253,6 +264,7 @@ export function createBackup(db: Db, opts: CreateBackupOptions = {}): BackupInfo
     writeFileSync(join(stage, BACKUP_MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
     // 처음부터 0600으로 연 파일에 tar의 표준 출력을 받는다(권한이 넓은 순간이 없게).
     const fd = openSync(part, 'wx', 0o600);
+    madePart = true;
     try {
       tar(['-czf', '-', BACKUP_MANIFEST, ...items], { cwd: stage, stdout: fd });
     } finally {
@@ -260,6 +272,7 @@ export function createBackup(db: Db, opts: CreateBackupOptions = {}): BackupInfo
     }
     chmodSync(part, 0o600);
     renameSync(part, target);
+    madePart = false;
     const info: BackupInfo = { path: target, name: basename(target), size: statSync(target).size, ...pick(manifest) };
     emit(db, {
       type: 'backup.created', actor,
@@ -270,7 +283,7 @@ export function createBackup(db: Db, opts: CreateBackupOptions = {}): BackupInfo
     if (!opts.out) pruneBackups(db, { actor, keep: [target, ...(opts.keep ? [opts.keep] : [])] });
     return info;
   } catch (e) {
-    rmSync(part, { force: true });
+    if (madePart) rmSync(part, { force: true });
     emit(db, { type: 'backup.failed', actor, message: `백업 실패: ${(e as Error).message.slice(0, 300)}`, data: { out: opts.out ? target : null, with_secrets: !!opts.withSecrets, reason: opts.reason ?? null } });
     throw e;
   } finally {

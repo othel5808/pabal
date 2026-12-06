@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { basename, join } from 'node:path';
 import { tmp } from './helpers.ts';
@@ -442,4 +442,34 @@ test('백업: 데이터 홈 안의 심볼릭 링크는 따라가지도 넣지도
   db = restoreBackup(db, b.path, { actor: 'user:test', yes: true }).db;
   assert.equal(readFileSync(join(db.home, 'skills', 'hello', 'SKILL.md'), 'utf8'), '# hello\n');
   db.close();
+});
+
+test('백업: out 경로의 .part 파일이 이미 있어도 실패 처리에서 지우지 않는다(이 실행이 만든 임시 파일만 지움)', () => {
+  const db = home();
+  const dir = tmp('bkout');
+  const out = join(dir, 'mine.tar.gz');
+  const part = `${out}.part`;
+  writeFileSync(part, 'user data\n');
+  try {
+    createBackup(db, { actor: 'user:test', out });
+  } catch {
+    // 실패해도 된다 — 기존 파일만 남아 있으면 된다.
+  }
+  assert.equal(readFileSync(part, 'utf8'), 'user data\n');
+  assert.ok(readdirSync(dir).every((n) => n === 'mine.tar.gz' || n === 'mine.tar.gz.part'), readdirSync(dir).join(','));
+  db.close();
+});
+
+test('백업: skills/ 안에 같은 inode를 쓰는 파일 둘(하드 링크)이 있어도 만든 백업을 복원할 수 있다', () => {
+  const db = home();
+  const a = join(db.home, 'skills', 'hello', 'a.md');
+  writeFileSync(a, 'same\n');
+  linkSync(a, join(db.home, 'skills', 'hello', 'b.md'));
+  const b = createBackup(db, { actor: 'user:test' });
+  rmSync(join(db.home, 'skills', 'hello', 'b.md'));
+  writeFileSync(a, 'changed\n');
+  const r = restoreBackup(db, b.path, { yes: true, actor: 'user:test' });
+  assert.equal(readFileSync(join(r.db.home, 'skills', 'hello', 'a.md'), 'utf8'), 'same\n');
+  assert.equal(readFileSync(join(r.db.home, 'skills', 'hello', 'b.md'), 'utf8'), 'same\n');
+  r.db.close();
 });
