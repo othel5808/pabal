@@ -67,6 +67,8 @@ export type TranscriptItem =
   | { kind: 'assistant_tail'; key: string; at?: number; message: Row }
   | { kind: 'tool'; key: string; at?: number; use: Row; result: Row | undefined }
   | { kind: 'thinking'; key: string; at?: number; blocks: string[] }
+  /** 사람의 말도 에이전트의 답도 아닌 한 줄(스냅숏을 남김 · 되돌림, /undo로 뺀 주고받기). 메시지가 아니라 화면이 끼운 것이다. */
+  | { kind: 'note'; key: string; at?: number; text: string }
   | {
       kind: 'activity';
       key: string;
@@ -83,6 +85,13 @@ export type TranscriptItem =
 export interface TranscriptOpts {
   carry?: { from_session?: unknown } | null;
   sessionStatus?: string;
+  /**
+   * 메시지 사이에 끼울 줄(스냅숏 한 줄 — web/src/chatRollback.ts checkpointNotes). turn_id가 있고 그 요청의 사용자 글(meta.turn_id)이 기록에 있으면
+   * 그 글 바로 뒤(답 앞)에, 아니면 at보다 늦게 만든 첫 메시지 앞에 들어간다.
+   */
+  notes?: { key: string; at: number; text: string; turn_id?: string | null }[];
+  /** undo로 뺀 메시지 묶음을 대신할 한 줄(web/src/chatRollback.ts undoneLineText). 주지 않으면 기본 글. */
+  undoneText?: (count: number) => string;
 }
 
 const blocksOf = (m: Row): Row[] => (Array.isArray(m.content) ? (m.content as Row[]) : []);
@@ -162,9 +171,56 @@ export function buildTranscriptItems(messages: Row[], results: Map<string, Row>,
     if (buf.length === 0) bufAt = at;
     buf.push(e);
   };
+  const turnIds = new Set(messages.map((m) => m.meta?.turn_id).filter((x): x is string => typeof x === 'string'));
+  const anchored = new Map<string, { key: string; at: number; text: string }[]>();
+  for (const n of opts.notes ?? []) if (n.turn_id && turnIds.has(n.turn_id)) anchored.set(n.turn_id, [...(anchored.get(n.turn_id) ?? []), n]);
+  const notes = (opts.notes ?? []).filter((n) => !(n.turn_id && turnIds.has(n.turn_id))).sort((a, b) => a.at - b.at);
+  let ni = 0;
+  /** 그 요청 글 뒤에 붙는 줄. 같은 요청 id를 단 글이 여럿이어도(하네스 글) 한 번만. */
+  const afterRequest = (m: Row) => {
+    const id = m.meta?.turn_id;
+    const list = typeof id === 'string' ? anchored.get(id) : undefined;
+    if (!list) return;
+    anchored.delete(id);
+    flush();
+    for (const n of list) out.push({ kind: 'note', key: n.key, at: n.at, text: n.text });
+  };
+  const notesUntil = (at: number | undefined) => {
+    while (ni < notes.length && (at === undefined || notes[ni]!.at < at)) {
+      flush();
+      const n = notes[ni++]!;
+      out.push({ kind: 'note', key: n.key, at: n.at, text: n.text });
+    }
+  };
+  // undo로 뺀 주고받기(meta.undone — src/core/session-undo.ts)는 낱낱이 그리지 않고, 한 번 뺀 묶음(같은 undone.at)마다 한 줄로 바꾼다.
+  const undoneText = opts.undoneText ?? ((count: number) => `대화 기록에서 뺀 주고받기 — 메시지 ${count}개`);
+  let undone: { at: unknown; key: string; created?: number; count: number; requests: Row[] } | null = null;
+  const closeUndone = () => {
+    if (!undone) return;
+    out.push({ kind: 'note', key: undone.key, at: undone.created, text: undoneText(undone.count) });
+    // 뺀 요청 앞에 남긴 스냅숏 줄은 묶음 한 줄 뒤에(스냅숏은 그대로 있다).
+    const requests = undone.requests;
+    undone = null;
+    for (const m of requests) afterRequest(m);
+  };
   for (const m of messages) {
     const blocks = blocksOf(m);
     const at = typeof m.created_at === 'number' ? m.created_at : undefined;
+    if (m.meta?.undone) {
+      // 뺀 묶음 가운데 시각의 줄(그 요청 앞 스냅숏 등)은 묶음을 가르지 않고 묶음 한 줄 뒤에 둔다.
+      const u = m.meta.undone as Row;
+      if (undone && undone.at !== u.at) closeUndone();
+      if (!undone) {
+        if (at !== undefined) notesUntil(at);
+        flush();
+        undone = { at: u.at, key: `undone:${m.id}`, created: at, count: 0, requests: [] };
+      }
+      undone.count++;
+      if (m.role === 'user') undone.requests.push(m);
+      continue;
+    }
+    closeUndone();
+    if (at !== undefined) notesUntil(at);
     if (m.kind === 'setting' || m.kind === 'handover') {
       flush();
       out.push({ kind: 'message', key: String(m.id), at, message: m, sender: 'note' });
@@ -176,9 +232,13 @@ export function buildTranscriptItems(messages: Row[], results: Map<string, Row>,
       const hasImages = blocks.some((b) => b.type === 'image');
       const files = m.meta?.files as Row[] | undefined;
       // tool_result만 든 메시지는 화면에 그리지 않는다 — 묶음을 끊지 않는다.
-      if (!text && !hasImages && !files?.length) continue;
+      if (!text && !hasImages && !files?.length) {
+        afterRequest(m);
+        continue;
+      }
       flush();
       out.push({ kind: 'message', key: String(m.id), at, message: m, sender: userSender(m, text) });
+      afterRequest(m);
       continue;
     }
     if (m.role !== 'assistant') continue;
@@ -205,7 +265,11 @@ export function buildTranscriptItems(messages: Row[], results: Map<string, Row>,
       out.push({ kind: 'assistant_tail', key: `${m.id}:tail`, at, message: m });
     }
   }
+  closeUndone();
   flush();
+  notesUntil(undefined);
+  // 요청 글에 붙이지 못한 줄(그 글이 사용자 메시지가 아닌 경우)은 끝에.
+  for (const list of anchored.values()) for (const n of list) out.push({ kind: 'note', key: n.key, at: n.at, text: n.text });
   return out;
 }
 
@@ -241,7 +305,7 @@ export function groupExchanges(items: TranscriptItem[]): TranscriptExchange[] {
     else out[out.length - 1]!.turns.push(turn);
   };
   for (const item of items) {
-    const sender: ItemSender = item.kind === 'message' ? item.sender : 'agent';
+    const sender: ItemSender = item.kind === 'message' ? item.sender : item.kind === 'note' ? 'note' : 'agent';
     const turn = last();
     if (sender === 'user' || sender === 'relay') open(item, sender, true);
     else if (sender === 'agent') {

@@ -5,6 +5,7 @@
 import {COMMAND_HELP, parseCommand} from '../../src/core/chat-commands.ts';
 import {MODE_SHORT, nextModeText} from './settingLine.ts';
 import {onOffText, yoloResultText} from './chatYolo.ts';
+import {historyBusyText} from './chatRollback.ts';
 
 type Ref = {id: string; name: string; [k: string]: unknown};
 export type ProjectRef = Ref & {path?: string};
@@ -177,6 +178,8 @@ export type InputAction =
   /** confirm: 'yolo'면 보내기 전에 켜기 확인 대화상자를 거친다(대화 yolo 켜기). */
   | {kind: 'patch'; body: PatchBody; confirm?: 'yolo'}
   | {kind: 'continue'; body: ContinueBody}
+  /** 되돌리기(/rollback · /undo · /retry): 화면이 목록 · 미리 보기 · 확인 대화상자를 연다(web/src/chatRollback.ts). */
+  | {kind: 'history'; command: {type: 'rollback'; n: number | null; file: string | null} | {type: 'undo'} | {type: 'retry'}}
   | {kind: 'info'; message: string}
   | {kind: 'error'; message: string};
 
@@ -184,6 +187,8 @@ export interface InputContext {
   settings: SettingsState;
   projects: ProjectRef[];
   profiles: ProfileRef[];
+  /** 요청이 도는 중인가(대기 · 실행 · 승인 대기 — 화면의 isBusy). settings.busy와 함께 보고 /rollback <번호> · /undo · /retry를 보내기 전에 거절한다(서버도 409 busy로 거절한다). */
+  busy?: boolean;
 }
 
 /** 번호면 목록의 그 항목 id, 아니면 받은 그대로(이름 · id — 서버가 찾는다). "-"는 프로젝트 없음. */
@@ -279,9 +284,12 @@ export function inputAction(text: string, ctx: InputContext): InputAction {
     }
     case 'rollback':
     case 'undo':
-    case 'retry':
-      // 웹 입력칸의 되돌리기(목록 · 미리 보기 · 확인)는 다음 단계(되돌리기 4/4)의 몫이다. 그때까지는 터미널로 안내한다.
-      return {kind: 'error', message: `/${cmd.type}는 아직 웹 입력칸에서 받지 않습니다 — 터미널의 iris chat --resume <대화 id>에서 쓰세요.`};
+    case 'retry': {
+      // 바꾸는 것(복원 · undo · retry)은 도는 중이면 보내지 않는다. 목록은 도는 중에도 본다.
+      const refused = historyBusyText(cmd, Boolean(ctx.busy || s.busy));
+      if (refused) return {kind: 'error', message: refused};
+      return {kind: 'history', command: cmd};
+    }
     case 'unknown':
     case 'error':
       return {kind: 'error', message: cmd.message};

@@ -39,6 +39,8 @@ import {settingLine} from '../settingLine';
 import {PROCESS_NOTE} from '../chatSettings';
 import {NO_PROFILE_TEXT, changeDraft, checkModel, chooseDraftModel, createBody, createFailure, draftInput, draftYolo, draftView, newDraft, retryTarget, settleDraft, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
 import {CHAT_YOLO_DESCRIPTION, CHAT_YOLO_TITLE, chatYoloConfirmView, yoloNotesPath} from '../chatYolo';
+import {checkpointNotes, retryResultText, undoneLineText, type CheckpointList} from '../chatRollback';
+import {RestoreDialog, RollbackListDialog, UndoDialog} from '../components/ChatRollback';
 import {RELAY_HEADS, splitUserText} from '../../../src/core/transcript-export.ts';
 import {bashNeedsBody, buildTranscriptItems, groupExchanges, shortFileName, thinkingPreview, toolCallHead, type ActivityStatus, type ItemSender, type TranscriptItem, type TranscriptTurn} from '../transcriptGroups';
 import {TRANSCRIPT_VIEWS, TRANSCRIPT_VIEW_KEY, activityThinkingSummary, parseTranscriptView, readTranscriptView, transcriptViewRules, writeTranscriptView, type TranscriptView, type TranscriptViewRules} from '../transcriptView';
@@ -399,7 +401,7 @@ export const TODO: Record<string, string> = {pending: '남음', doing: '하는 �
 /** 도는 중인 도구(대화 스트림의 tool_start). DB에 아직 저장되지 않은 호출(agy 등)을 한 줄로 보인다. */
 export type LiveTool = {id: string; summary: string};
 
-export function Transcript({detail, live, liveTool}: {detail: Row; live: string; liveTool?: LiveTool | null}) {
+export function Transcript({detail, live, liveTool, checkpoints}: {detail: Row; live: string; liveTool?: LiveTool | null; /** 이 대화의 스냅숏(GET …/checkpoints) — 남김 · 되돌림을 기록 사이에 한 줄로 보인다. 없으면(보드) 보이지 않는다. */ checkpoints?: CheckpointList}) {
   // 보기 방식을 바꾸면 key가 바뀌어 접기들이 새 기본 상태로 다시 그려진다(그 뒤엔 하나씩 열고 닫을 수 있다).
   const view = useTranscriptView();
   const rules = transcriptViewRules(view);
@@ -411,7 +413,11 @@ export function Transcript({detail, live, liveTool}: {detail: Row; live: string;
   const messages = detail.messages as Row[];
   // 하네스는 이어 온 대화의 발췌를 첫 사용자 요청에만 붙인다 — 그 말풍선에서만 뗀다.
   const firstUserId = messages.find(m => m.role === 'user' && (m.kind ?? 'normal') === 'normal' && (m.content as Row[]).some(b => b.type === 'text'))?.id;
-  const items = useMemo(() => buildTranscriptItems(messages, results, {carry: detail.state?.carry, sessionStatus: detail.status}), [messages, results, detail.state?.carry, detail.status]);
+  const cli = Boolean(detail.profile?.runner && detail.profile.runner !== 'native');
+  const items = useMemo(
+    () => buildTranscriptItems(messages, results, {carry: detail.state?.carry, sessionStatus: detail.status, notes: checkpointNotes(checkpoints), undoneText: n => undoneLineText(n, cli)}),
+    [messages, results, detail.state?.carry, detail.status, checkpoints, cli],
+  );
   const exchanges = useMemo(() => groupExchanges(items), [items]);
   const showLiveTool = !!liveTool && !messages.some(m => (m.content as Row[]).some(b => b.type === 'tool_use' && b.id === liveTool.id));
   /** 사람 쪽 메시지 · 설정 기록 · 이어 온 대화 줄. */
@@ -533,7 +539,11 @@ export function Transcript({detail, live, liveTool}: {detail: Row; live: string;
     return null;
   };
   const renderItem = (item: TranscriptItem) =>
-    item.kind === 'message' ? (
+    item.kind === 'note' ? (
+      <Text key={item.key} type="supporting" color="secondary" display="block" wordBreak="break-word">
+        {item.text}
+      </Text>
+    ) : item.kind === 'message' ? (
       <React.Fragment key={item.key}>{renderMessage(item.message, item.sender)}</React.Fragment>
     ) : item.kind === 'text' ? (
       <VStack key={item.key} gap={2}>
@@ -649,12 +659,12 @@ export function useWindowDrop(accept: (e: DragEvent) => string | null, onDrop: (
 }
 
 /** 대화 본문: 기록 · 하위 에이전트 · 진행 단계 · 검증 · 걸려 있는 확인 요청 · 상태. 한 대화 보기와 보드의 창이 같이 쓴다. */
-export function SessionBody({d, live, liveTool, onChanged}: {d: Row; live: string; liveTool?: LiveTool | null; onChanged: () => void}) {
+export function SessionBody({d, live, liveTool, onChanged, checkpoints}: {d: Row; live: string; liveTool?: LiveTool | null; onChanged: () => void; checkpoints?: CheckpointList}) {
   const todo = (d.state?.todo ?? []) as Row[];
   return (
     <VStack gap={4}>
       {d.messages.length === 0 && !live && <EmptyState title="무엇을 할까요?" description={`${d.cwd} 에서 파일을 읽고 고치고 명령을 실행합니다.`} isCompact />}
-      <Transcript detail={d} live={live} liveTool={liveTool} />
+      <Transcript detail={d} live={live} liveTool={liveTool} checkpoints={checkpoints} />
       {d.children.length > 0 && (
         <Text type="supporting" color="secondary">
           하위·검토 에이전트: {d.children.map((c: Row) => `${c.title} (${STATUS[c.status]?.label ?? c.status})`).join(' · ')}
@@ -959,6 +969,12 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
   const [notice, setNotice] = useState<string | null>(null);
   // 대화 YOLO 켜기 확인 대화상자(설정 줄 스위치 · 입력칸 /yolo가 연다).
   const [yoloAsk, setYoloAsk] = useState(false);
+  // 되돌리기 대화상자(입력칸 /rollback · /undo가 연다): 스냅숏 목록, 한 스냅숏의 확인, undo의 확인.
+  const [rollbackList, setRollbackList] = useState(false);
+  const [restoreAsk, setRestoreAsk] = useState<{n: number; file: string | null} | null>(null);
+  const [undoAsk, setUndoAsk] = useState(false);
+  // 스냅숏 목록 — 기록 사이의 한 줄(남김 · 되돌림)에 쓴다. 메시지 · 상태가 바뀌면 다시 읽는다.
+  const checkpoints = useData<CheckpointList>(`/api/sessions/${id}/checkpoints`);
   const [exporting, setExporting] = useState(false);
   const [files, setFilesState] = useState<Uploaded[]>([]);
   const [uploading, setUploading] = useState(0);
@@ -1000,6 +1016,10 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
   useEffect(() => {
     bottom.current?.scrollIntoView({block: 'end'});
   }, [count, live]);
+  useEffect(() => {
+    checkpoints.reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [count, d?.status]);
 
   /** 파일을 이 대화의 첨부로 올린다. 종류(이미지 · 오디오 · 영상 · 문서)는 서버가 파일 머리로 판정하고, 모르는 형식은 거절한다. */
   const attach = async (picked: File[]) => {
@@ -1068,7 +1088,7 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
   };
   const send = async (raw: string) => {
     // 입력칸에 친 글만 /명령으로 해석한다(에이전트 글 · 기록 속 "/…"는 해석하지 않는다). 명령은 메시지로 보내지 않는다.
-    const act = settings ? inputAction(raw, {settings, projects: (projects.data ?? []) as ProjectRef[], profiles: (profiles.data ?? []) as ProfileRef[]}) : ({kind: 'send', text: raw} as const);
+    const act = settings ? inputAction(raw, {settings, projects: (projects.data ?? []) as ProjectRef[], profiles: (profiles.data ?? []) as ProfileRef[], busy}) : ({kind: 'send', text: raw} as const);
     // 입력칸은 보내면 글을 비운다. 보내지 않은 명령(모르는 명령 · 실패)은 고칠 수 있게 글을 되돌려 둔다.
     const keep = () => setTimeout(() => setDraft(raw), 0);
     if (act.kind === 'error') {
@@ -1078,6 +1098,29 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
     if (act.kind === 'info') {
       setDraft('');
       return onResult(act.message);
+    }
+    if (act.kind === 'history') {
+      // 되돌리기: 목록 · 확인 대화상자를 연다(확인 없이 바꾸지 않는다). /retry만 바로 보낸다 — 앞 주고받기는 화면에 그대로 남는다.
+      setError(null);
+      setNotice(null);
+      const c = act.command;
+      if (c.type === 'rollback') {
+        setDraft('');
+        return c.n === null ? setRollbackList(true) : setRestoreAsk({n: c.n, file: c.file});
+      }
+      if (c.type === 'undo') {
+        setDraft('');
+        return setUndoAsk(true);
+      }
+      try {
+        const r = await api<{turn: Row}>('POST', `/api/sessions/${id}/retry`, {});
+        setDraft('');
+        onResult(retryResultText(String(r.turn.input ?? '')));
+      } catch (e) {
+        keep();
+        onResult((e as Error).message, true);
+      }
+      return detail.reload();
     }
     if (act.kind === 'patch' && act.confirm === 'yolo') {
       // 켜기는 확인 대화상자를 거친 뒤 보낸다(입력칸에 확인 없이 켜는 길을 두지 않는다).
@@ -1139,6 +1182,40 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
           <VStack gap={0.5}>
             {Boolean(settings?.yolo) && <ChatYoloBanner onOff={() => setYolo(false)} />}
             {yoloAsk && settings && <ChatYoloConfirm profile={settings.profile?.id} mode={settings.permission_mode} onConfirm={() => setYolo(true)} onClose={() => setYoloAsk(false)} />}
+            {rollbackList && (
+              <RollbackListDialog
+                sid={id}
+                turns={d.turns as Row[]}
+                onPick={n => {
+                  setRollbackList(false);
+                  setRestoreAsk({n, file: null});
+                }}
+                onClose={() => setRollbackList(false)}
+              />
+            )}
+            {restoreAsk && (
+              <RestoreDialog
+                sid={id}
+                n={restoreAsk.n}
+                file={restoreAsk.file}
+                onDone={text => {
+                  onResult(text);
+                  checkpoints.reload();
+                }}
+                onClose={() => setRestoreAsk(null)}
+              />
+            )}
+            {undoAsk && (
+              <UndoDialog
+                sid={id}
+                onDone={text => {
+                  onResult(text);
+                  detail.reload();
+                }}
+                onError={text => onResult(text, true)}
+                onClose={() => setUndoAsk(false)}
+              />
+            )}
             <HStack gap={3} vAlign="center">
               <StackItem size="fill">
                 <VStack gap={0.5}>
@@ -1168,7 +1245,7 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
       content={
         <LayoutContent padding={4} ref={content}>
           <VStack gap={4}>
-            <SessionBody d={d} live={live} liveTool={liveTool} onChanged={detail.reload} />
+            <SessionBody d={d} live={live} liveTool={liveTool} onChanged={detail.reload} checkpoints={checkpoints.data} />
             <HStack ref={bottom} />
           </VStack>
         </LayoutContent>

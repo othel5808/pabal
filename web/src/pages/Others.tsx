@@ -19,6 +19,7 @@ import {TimeInput, type ISOTimeString} from '@astryxdesign/core/TimeInput';
 import {api, useData, type Row} from '../api';
 import {Block, FormDialog, Mono, Page, SCOPE, Time, fmtClock, Pick, narrowColumns, useNarrow} from '../ui';
 import {parseYoloMin, yoloActive, yoloConfirmText, yoloRemainingText, type YoloInfo} from '../yolo';
+import {checkpointSettingsText} from '../chatRollback';
 
 // ───────────────────────── 학습 ─────────────────────────
 
@@ -278,6 +279,40 @@ function PlannerSettings({settings, reload}: {settings: Row; reload: () => void}
         <HStack>
           <Button label="저장" variant="primary" isDisabled={!Object.keys(patch).length} clickAction={save} />
         </HStack>
+      </VStack>
+    </Block>
+  );
+}
+
+/**
+ * 대화 되돌리기 스냅숏 스위치(settings.checkpoints — 사용자만 바꾼다, 서버 src/core/settings.ts). 바꾸면 바로 저장한다.
+ * 설명 · 한도 글은 ../chatRollback.ts checkpointSettingsText. 한도 값은 터미널(iris settings --checkpoint-*)에서 바꾼다.
+ */
+function CheckpointSettings({settings, reload}: {settings: Row; reload: () => void}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const toggle = async (on: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api('PATCH', '/api/settings', {checkpoints: on});
+      reload();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+    setBusy(false);
+  };
+  return (
+    <Block title="대화 되돌리기 스냅숏" hint={checkpointSettingsText(settings)}>
+      <VStack gap={3}>
+        {error && <Banner status="error" title={error} isDismissable onDismiss={() => setError(null)} />}
+        <Switch
+          label="대화 되돌리기 스냅숏"
+          description={settings.checkpoints ? '켜짐 — 모든 대화가 작업 폴더를 바꾸기 전에 남깁니다.' : '꺼짐 — 대화 YOLO가 켜진 대화만 남깁니다.'}
+          value={Boolean(settings.checkpoints)}
+          isDisabled={busy}
+          onChange={x => void toggle(x)}
+        />
       </VStack>
     </Block>
   );
@@ -546,6 +581,7 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
         </VStack>
       </Block>
       <YoloSettings reload={reload} />
+      <CheckpointSettings settings={state.settings} reload={reload} />
       <PlannerSettings settings={state.settings} reload={reload} />
     </Page>
   );
