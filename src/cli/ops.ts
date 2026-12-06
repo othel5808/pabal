@@ -16,9 +16,9 @@ import { ACTOR, noteActor } from './main.ts';
 const flag = (x: Cli, k: string): string | undefined => (typeof x.a.flags[k] === 'string' ? (x.a.flags[k] as string) : undefined);
 const interactive = (): boolean => Boolean(process.stdin.isTTY && process.stdout.isTTY);
 
-/** 터미널에서 한 줄을 읽어 y면 true. 빈 답 · 그 밖의 답 · 입력이 닫힘은 아니오. */
+/** 터미널에서 한 줄을 읽어 y면 true. 빈 답 · 그 밖의 답 · 입력이 닫힘은 아니오. 물음은 오류 출력으로(--json의 표준 출력을 더럽히지 않게). */
 async function ask(q: string): Promise<boolean> {
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
   try {
     const line = await new Promise<string>((res) => {
       rl.question(`${q} [y/N] `, (l) => res(l));
@@ -27,6 +27,24 @@ async function ask(q: string): Promise<boolean> {
     return /^\s*(y|yes|예|네)\s*$/i.test(line);
   } finally {
     rl.close();
+  }
+}
+
+/** 시험용: 터미널인지 · 묻기를 바꿔 끼운다. CLI 실행에는 이 길이 없다. */
+export interface ConfirmInject {
+  interactive?: () => boolean;
+  ask?: (q: string) => Promise<boolean>;
+}
+
+/** 묻기 전에 보일 설명. --json이면 표준 출력(JSON)을 더럽히지 않게 오류 출력으로 보낸다. */
+function showBeforeAsk(x: Cli, fn: () => void): void {
+  if (!x.a.flags.json) return fn();
+  const orig = console.log;
+  console.log = console.error;
+  try {
+    fn();
+  } finally {
+    console.log = orig;
   }
 }
 
@@ -80,7 +98,9 @@ function restorePreview(x: Cli, db: Db, b: BackupInfo): void {
 }
 
 /** iris restore <파일> [--yes]. */
-export async function restoreCmd(db: Db, x: Cli): Promise<void> {
+export async function restoreCmd(db: Db, x: Cli, inject: ConfirmInject = {}): Promise<void> {
+  const isTty = inject.interactive ?? interactive;
+  const confirm = inject.ask ?? ask;
   const actor = noteActor(x.a);
   userOnly(actor, '복원은');
   const file = x.a._[1];
@@ -88,9 +108,11 @@ export async function restoreCmd(db: Db, x: Cli): Promise<void> {
   let yes = x.a.flags.yes === true;
   // 서버가 돌면 묻지 않고 코어가 거절하게 둔다(끄는 법 안내를 그대로). 미리 보기는 설명 파일을 읽을 수 있을 때만 — 못 읽으면 코어가 까닭을 알린다.
   const info = engineStatus(db).running ? null : readBackupInfo(file);
-  if (info && !x.a.flags.json) restorePreview(x, db, info);
-  if (info && !yes && interactive()) {
-    if (!(await ask('복원할까요?'))) {
+  const willAsk = Boolean(info) && !yes && isTty();
+  // 덮어쓸 것은 늘 보인다. --json이면 물을 때만(오류 출력으로) — 묻지 않는 --json 실행의 출력은 JSON 하나다.
+  if (info && (!x.a.flags.json || willAsk)) showBeforeAsk(x, () => restorePreview(x, db, info));
+  if (willAsk) {
+    if (!(await confirm('복원할까요?'))) {
       process.exitCode = 1;
       return x.out({ restored: false }, () => console.log('복원하지 않았습니다.'));
     }
@@ -133,7 +155,7 @@ function problemLines(x: Cli, k: UpdateCheck, head: string): void {
 
 const STEP_KO: Record<UpdateStep, string> = { merge: '병합', build: '웹 빌드', restart: '서버 재시작', doctor: '진단' };
 
-export interface UpdateInject {
+export interface UpdateInject extends ConfirmInject {
   /** 시험용: 바꿔 끼울 걸음 · 도는 실행 찾기. CLI 실행에는 이 길이 없다. */
   steps?: Partial<UpdateSteps>;
   busy?: (db: Db) => Busy;
@@ -161,12 +183,13 @@ export async function updateCmd(db: Db, x: Cli, inject: UpdateInject = {}): Prom
 
   userOnly(actor, '업데이트 반영(iris update --apply)은');
   const k = checkUpdate({ ...base, steps: inject.steps });
-  if (!x.a.flags.json) checkLines(x, k);
+  let yes = x.a.flags.yes === true;
   // 거절 조건이 있으면 묻지 않는다 — 코어가 거절을 사건으로 남기고 아무것도 바꾸지 않는다.
+  const willAsk = k.can_apply && !yes && (inject.interactive ?? interactive)();
+  if (!x.a.flags.json || willAsk) showBeforeAsk(x, () => checkLines(x, k));
   if (k.can_apply) {
-    let yes = x.a.flags.yes === true;
-    if (!yes && interactive()) {
-      if (!(await ask(`백업 → 병합 → 웹 빌드 → 서버 재시작 → 진단을 차례로 합니다(재시작하면 서버가 잠깐 끊깁니다). 할까요?`))) {
+    if (willAsk) {
+      if (!(await (inject.ask ?? ask)(`백업 → 병합 → 웹 빌드 → 서버 재시작 → 진단을 차례로 합니다(재시작하면 서버가 잠깐 끊깁니다). 할까요?`))) {
         process.exitCode = 1;
         return x.out({ applied: false }, () => console.log('반영하지 않았습니다.'));
       }

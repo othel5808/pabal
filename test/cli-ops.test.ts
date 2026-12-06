@@ -14,7 +14,7 @@ import { getSettings, updateSettings, writeEngineLock } from '../src/core/settin
 import { listEvents } from '../src/core/events.ts';
 import { listBackups } from '../src/core/backup.ts';
 import { now } from '../src/core/util.ts';
-import { updateCmd } from '../src/cli/ops.ts';
+import { restoreCmd, updateCmd } from '../src/cli/ops.ts';
 import type { Cli } from '../src/cli/extra.ts';
 import type { UpdateSteps } from '../src/core/update.ts';
 
@@ -363,6 +363,66 @@ test('updateCmd --apply --yes: 도는 실행이 있으면 거절 까닭을 보�
     assert.equal(r.exit, 1, r.text);
     assert.match(r.text, /도는 실행이 있습니다/);
     assert.equal(head(g.repo), g.base);
+  } finally {
+    h.db.close();
+  }
+});
+
+// ── 터미널에서 --json으로 불러도 묻기 전에 무엇을 하는지 보인다(JSON 출력을 더럽히지 않게 오류 출력으로).
+
+async function captureBoth(fn: (stderr: string[]) => Promise<void>): Promise<{ stdout: string[]; stderr: string[]; exit: number | undefined }> {
+  const [ol, oe] = [console.log, console.error];
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  console.log = (...a: unknown[]) => void stdout.push(a.join(' '));
+  console.error = (...a: unknown[]) => void stderr.push(a.join(' '));
+  const before = process.exitCode;
+  process.exitCode = undefined;
+  try {
+    await fn(stderr);
+    return { stdout, stderr, exit: process.exitCode as number | undefined };
+  } finally {
+    console.log = ol;
+    console.error = oe;
+    process.exitCode = before;
+  }
+}
+
+test('restoreCmd --json(터미널): 묻기 전에 덮어쓸 것을 보이고, 아니오면 바꾸지 않는다', async () => {
+  const h = home();
+  try {
+    assert.equal(iris(h.home, ['backup', '--as', 'user']).code, 0);
+    const b = listBackups(h.db)[0]!;
+    updateSettings(h.db, { max_parallel: 7 }, 'user:cli');
+    const { x, lines } = cliOf(['restore', b.path, '--json', '--as', 'user']);
+    let shown = '';
+    const r = await captureBoth((err) => restoreCmd(h.db, x, { interactive: () => true, ask: async () => ((shown = err.join('\n')), false) }));
+    assert.equal(r.exit, 1);
+    assert.match(shown, /덮어씁니다/, '묻기 전에 보여야 한다');
+    assert.match(shown, /iris\.db/);
+    assert.ok(shown.includes(b.path), shown);
+    assert.deepEqual(lines.map((l) => JSON.parse(l)), [{ restored: false }]);
+    assert.equal(r.stdout.join(''), '', 'JSON 출력(표준 출력)에는 미리 보기를 섞지 않는다');
+    assert.equal(getSettings(h.db).max_parallel, 7);
+  } finally {
+    h.db.close();
+  }
+});
+
+test('updateCmd --apply --json(터미널): 묻기 전에 무엇이 바뀌는지 보이고, 아니오면 바꾸지 않는다', async () => {
+  const h = home();
+  const g = repo();
+  try {
+    const calls: string[] = [];
+    const { x, lines } = cliOf(['update', '--from', 'next', '--apply', '--json', '--repo', g.repo, '--as', 'user']);
+    let shown = '';
+    const r = await captureBoth((err) => updateCmd(h.db, x, { steps: fakeSteps(calls), interactive: () => true, ask: async () => ((shown = err.join('\n')), false) }));
+    assert.equal(r.exit, 1);
+    assert.match(shown, /커밋 2개 앞섬/, '묻기 전에 보여야 한다');
+    assert.deepEqual(lines.map((l) => JSON.parse(l)), [{ applied: false }]);
+    assert.equal(r.stdout.join(''), '');
+    assert.equal(head(g.repo), g.base);
+    assert.deepEqual(calls, []);
   } finally {
     h.db.close();
   }
