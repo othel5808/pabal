@@ -1,0 +1,141 @@
+// /agents에 보일 목록: 이 대화(와 그 아래 하위 대화)에서 나온 것을 모은다. 보기만 한다 — 멈추기 · 지우기는 없다.
+// - 하위 대화 · 위임 · 검토: sessions.parent_id를 따라 손자까지(위임은 여러 겹으로 이어질 수 있다).
+// - 올린 큐 작업 · 예약: 대화 에이전트는 제안만 올리고(inbox.session_id), 사용자가 승인하면 effects.ts가 만들며
+//   사건 task.proposed_approved(task_id, data.session_id) · schedule.proposed_approved(data.schedule_id · data.session_id)를 남긴다.
+//   승인된 것은 그 사건으로 찾아 작업 · 예약 표의 지금 상태를, 승인 전 · 거절된 제안은 확인함 항목으로 보인다.
+//   본문 꼬리의 "(대화 …에서 제안됨)" 글은 보지 않는다.
+// - 도는 백그라운드 실행: procs 표의 status = 'running'.
+// 웹 입력칸과 iris chat이 같이 쓴다(줄 만들기는 sessionAgentLines).
+import type { Db } from './db.ts';
+import { fmtTime } from './util.ts';
+import { TASK_STATUS_KO } from './tasks.ts';
+
+export type SessionAgentKind = 'sub' | 'review' | 'task' | 'schedule' | 'task_proposal' | 'schedule_proposal' | 'proc';
+
+export interface SessionAgentItem {
+  kind: SessionAgentKind;
+  id: string;
+  title: string;
+  /**
+   * sub · review: 대화 상태(idle · running · waiting_approval · waiting_account · error).
+   * task: 작업 상태(tasks.status), 지워졌으면 deleted. schedule: enabled · disabled · deleted.
+   * task_proposal · schedule_proposal: pending(승인 기다림) · rejected(거절됨). proc: running.
+   */
+  status: string;
+  startedAt: number | null;
+  lastActivityAt: number | null;
+  /** 이 항목을 낸 대화(이 대화 또는 그 아래 하위 대화). */
+  sessionId: string;
+  /** 하위 대화의 깊이(1 = 바로 아래). 다른 종류는 0. */
+  depth: number;
+}
+
+export const AGENTS_NONE = '이 대화에서 도는 것이 없습니다';
+
+interface TreeNode { id: string; depth: number }
+
+/** 이 대화와 그 아래 하위 대화 전체(앞 순서: 부모 다음에 그 자식들, 같은 부모 아래는 만든 순). */
+function sessionTree(db: Db, sessionId: string): TreeNode[] {
+  const out: TreeNode[] = [];
+  const walk = (id: string, depth: number) => {
+    out.push({ id, depth });
+    if (depth > 50) return;
+    for (const c of db.all('SELECT id FROM sessions WHERE parent_id = ? ORDER BY created_at, rowid', id)) walk(String(c.id), depth + 1);
+  };
+  walk(sessionId, 0);
+  return out;
+}
+
+const marks = (n: number) => Array(n).fill('?').join(',');
+
+export function listSessionAgents(db: Db, sessionId: string): SessionAgentItem[] {
+  const tree = sessionTree(db, sessionId);
+  const ids = tree.map((t) => t.id);
+  const q = marks(ids.length);
+  const items: SessionAgentItem[] = [];
+
+  // 하위 대화 · 위임 · 검토
+  for (const node of tree.slice(1)) {
+    const s = db.get('SELECT id, title, kind, status, parent_id, created_at FROM sessions WHERE id = ?', node.id)!;
+    const last = db.get<{ t: number | null }>('SELECT max(created_at) AS t FROM messages WHERE session_id = ?', node.id)?.t ?? null;
+    items.push({ kind: s.kind === 'review' ? 'review' : 'sub', id: s.id, title: s.title, status: s.status, startedAt: s.created_at, lastActivityAt: last, sessionId: s.parent_id, depth: node.depth });
+  }
+
+  // 승인되어 만들어진 큐 작업
+  const taskEvents = db.all(
+    `SELECT task_id, json_extract(data, '$.session_id') AS sid, min(ts) AS ts FROM events
+     WHERE type = 'task.proposed_approved' AND task_id IS NOT NULL AND json_extract(data, '$.session_id') IN (${q})
+     GROUP BY task_id ORDER BY min(id)`, ...ids);
+  for (const e of taskEvents) {
+    const t = db.get('SELECT id, title, status, created_at FROM tasks WHERE id = ?', e.task_id);
+    const last = db.get<{ t: number | null }>('SELECT max(ts) AS t FROM events WHERE task_id = ?', e.task_id)?.t ?? null;
+    items.push({ kind: 'task', id: String(e.task_id), title: t?.title ?? '', status: t ? t.status : 'deleted', startedAt: t?.created_at ?? e.ts, lastActivityAt: last, sessionId: String(e.sid), depth: 0 });
+  }
+
+  // 승인되어 만들어진 예약
+  const schedEvents = db.all(
+    `SELECT json_extract(data, '$.schedule_id') AS schedule_id, json_extract(data, '$.session_id') AS sid, min(ts) AS ts FROM events
+     WHERE type = 'schedule.proposed_approved' AND json_extract(data, '$.schedule_id') IS NOT NULL AND json_extract(data, '$.session_id') IN (${q})
+     GROUP BY json_extract(data, '$.schedule_id') ORDER BY min(id)`, ...ids);
+  for (const e of schedEvents) {
+    const s = db.get('SELECT id, name, enabled, created_at, last_run_at FROM schedules WHERE id = ?', e.schedule_id);
+    items.push({ kind: 'schedule', id: String(e.schedule_id), title: s?.name ?? '', status: s ? (s.enabled ? 'enabled' : 'disabled') : 'deleted', startedAt: s?.created_at ?? e.ts, lastActivityAt: s?.last_run_at ?? null, sessionId: String(e.sid), depth: 0 });
+  }
+
+  // 아직 승인을 기다리거나 거절된 제안(승인된 것은 위의 작업 · 예약으로 보인다)
+  const props = db.all(
+    `SELECT id, kind, session_id, payload, title, status, resolution, created_at, resolved_at FROM inbox
+     WHERE kind IN ('task_proposal','schedule_proposal') AND session_id IN (${q}) AND (status = 'pending' OR resolution IS NOT 'approve')
+     ORDER BY created_at, rowid`, ...ids);
+  for (const p of props) {
+    let payload: Record<string, unknown> = {};
+    try { payload = JSON.parse(p.payload ?? '{}') ?? {}; } catch {}
+    const title = String((p.kind === 'schedule_proposal' ? payload.name : payload.title) ?? p.title);
+    items.push({ kind: p.kind, id: p.id, title, status: p.status === 'pending' ? 'pending' : 'rejected', startedAt: p.created_at, lastActivityAt: p.resolved_at ?? p.created_at, sessionId: p.session_id, depth: 0 });
+  }
+
+  // 도는 백그라운드 실행
+  for (const r of db.all(`SELECT id, session_id, command, status, started_at FROM procs WHERE status = 'running' AND session_id IN (${q}) ORDER BY started_at, rowid`, ...ids)) {
+    items.push({ kind: 'proc', id: r.id, title: String(r.command), status: r.status, startedAt: r.started_at, lastActivityAt: null, sessionId: r.session_id, depth: 0 });
+  }
+  return items;
+}
+
+const KIND_KO: Record<SessionAgentKind, string> = {
+  sub: '하위 대화', review: '검토 대화', task: '큐 작업', schedule: '예약', task_proposal: '작업 제안', schedule_proposal: '예약 제안', proc: '백그라운드 실행',
+};
+
+const SESSION_STATUS_KO: Record<string, string> = { idle: '끝남', running: '도는 중', waiting_approval: '승인 기다림', waiting_account: '계정 기다림', error: '실패' };
+
+/** 항목의 상태를 사람이 읽는 말로. */
+export function agentStatusKo(i: SessionAgentItem): string {
+  switch (i.kind) {
+    case 'sub':
+    case 'review':
+      return SESSION_STATUS_KO[i.status] ?? i.status;
+    case 'task':
+      return i.status === 'deleted' ? '지워짐' : TASK_STATUS_KO[i.status] ?? i.status;
+    case 'schedule':
+      return ({ enabled: '켜짐', disabled: '꺼짐', deleted: '지워짐' } as Record<string, string>)[i.status] ?? i.status;
+    case 'task_proposal':
+    case 'schedule_proposal':
+      return i.status === 'pending' ? '제안 — 승인 기다림' : '거절됨';
+    case 'proc':
+      return i.status === 'running' ? '도는 중' : i.status;
+  }
+}
+
+const clip = (s: string, n: number) => {
+  const one = s.replace(/\s+/g, ' ').trim();
+  return one.length > n ? `${one.slice(0, n - 1)}…` : one;
+};
+const hm = (ms: number | null) => (ms ? fmtTime(ms).slice(5, 16) : '-');
+
+/** 한 항목에 한 줄. 없으면 AGENTS_NONE 한 줄. 하위 대화는 깊이만큼 들여 쓴다. */
+export function sessionAgentLines(items: SessionAgentItem[]): string[] {
+  if (!items.length) return [AGENTS_NONE];
+  return items.map((i) => {
+    const indent = i.depth > 1 ? '  '.repeat(i.depth - 1) : '';
+    return `${indent}${KIND_KO[i.kind]} · ${agentStatusKo(i)} · ${clip(i.title, 60) || '(제목 없음)'} (${i.id}) · 시작 ${hm(i.startedAt)} · 마지막 활동 ${hm(i.lastActivityAt)}`;
+  });
+}
