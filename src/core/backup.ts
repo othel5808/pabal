@@ -1,0 +1,390 @@
+// 데이터 홈 백업 · 복원(운영 명령 1/4 코어). CLI(iris backup · restore)와 업데이트(iris update)가 이 함수들을 부른다.
+//
+// 형식: gzip으로 묶은 tar 한 파일(.tar.gz). 새 패키지 없이 이 컴퓨터의 `tar`(macOS bsdtar · 리눅스 GNU tar)를 spawnSync로 부른다 —
+// 두 tar가 같이 받는 옵션(-czf - · -tzf · -xzf · -C)만 쓴다. 안에는 설명 파일(BACKUP_MANIFEST)과 아래 BACKUP_ITEMS가 든다.
+//
+// 만들기: 먼저 백업 폴더 안의 임시 폴더에 그대로 묶을 모양을 만든다 — DB는 파일 복사가 아니라 `VACUUM INTO`로 뜨고(서버가 쓰는 중에도
+// 한 시점의 일관된 DB), 폴더 항목은 일반 파일 · 폴더만 하드 링크(안 되면 복사)로 옮긴다. 심볼릭 링크는 따라가지도 넣지도 않는다
+// (데이터 홈 밖의 파일이 백업에 끌려 들어가지 않게, 그리고 복원이 심볼릭 링크를 거절하므로). 건너뛴 것은 설명 파일의 skipped에 남는다.
+//
+// 복원: 엔진이 꺼져 있고 yes를 받았을 때만. 파일 이름 목록을 먼저 보고(.. · 절대 경로 · 모르는 항목 거절), 데이터 홈 안의 임시 폴더에
+// 풀어 심볼릭 링크 · 특수 파일 · 하드 링크를 거절한 뒤, DB 구조 버전을 지금 코드와 견주고, 지금 상태를 먼저 백업(before-restore)한 다음 바꾼다.
+// 백업에 없는 항목(비밀값을 빼고 만든 백업의 access-token 등)은 지금 것을 그대로 둔다.
+import { spawnSync } from 'node:child_process';
+import { chmodSync, closeSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { openDb, type Db } from './db.ts';
+import { emit } from './events.ts';
+import { appVersion, engineStatus, getSettings } from './settings.ts';
+import { IrisError, now, parseJson } from './util.ts';
+
+/** 백업 안의 설명 파일 이름. */
+export const BACKUP_MANIFEST = 'iris-backup.json';
+const FORMAT = 'iris-backup';
+const FORMAT_VERSION = 1;
+
+/**
+ * 백업에 넣는 것 — 이 목록에 없는 것은 넣지 않는다(빼는 목록이 아니라 넣는 목록).
+ * - iris.db: 작업 · 대화 · 설정 · 교훈(기억) · 사건이 모두 여기 있다.
+ * - skills/: 스킬(설치 기록 · 제안 대기 .pending 포함).
+ * - workspace/: 프로젝트 없는 대화의 작업 폴더 — 사용자가 만든 파일이라 다시 만들 수 없다.
+ * - uploads/: 대화에 올린 첨부 — 다시 만들 수 없다.
+ * - access-token: 웹 접근 토큰(비밀값). withSecrets일 때만.
+ * 넣지 않는 것과 까닭은 BACKUP_EXCLUDED. 키체인 안의 비밀값(연결 계정 비밀번호 · 토큰)은 어느 경우에도 읽지 않는다.
+ */
+export const BACKUP_ITEMS: readonly { name: string; kind: 'db' | 'dir' | 'file'; secret?: boolean }[] = [
+  { name: 'iris.db', kind: 'db' },
+  { name: 'skills', kind: 'dir' },
+  { name: 'workspace', kind: 'dir' },
+  { name: 'uploads', kind: 'dir' },
+  { name: 'access-token', kind: 'file', secret: true },
+];
+
+/** 넣지 않는 것과 까닭(보여 주기 · 문서용). */
+export const BACKUP_EXCLUDED: Readonly<Record<string, string>> = {
+  'worktrees/': '작업마다 만드는 git 작업 폴더 — 저장소에서 다시 만든다. 크다.',
+  'logs/': '실행 로그 — 크고, 요지는 DB(사건 · 실행 기록)에 있다.',
+  'evidence/': '검증 명령의 출력 — 크고, 판정은 DB에 있다.',
+  'checkpoints/': '대화 되돌리기 스냅숏 — 그 순간의 안전망이라 옮겨 둘 까닭이 적고 크다.',
+  'shims/': '실행 때마다 다시 만드는 대리 스크립트.',
+  'supervise/': '감독 실행의 임시 작업 폴더.',
+  'backups/': '백업 자신.',
+};
+
+export interface BackupInfo {
+  /** 파일 전체 경로. */
+  path: string;
+  name: string;
+  size: number;
+  created_at: number;
+  /** DB 구조 버전(schema_version의 최댓값). */
+  schema_version: number;
+  code_version: string;
+  with_secrets: boolean;
+  reason: string | null;
+  items: string[];
+}
+
+interface Manifest {
+  format: string;
+  format_version: number;
+  created_at: number;
+  schema_version: number;
+  code_version: string;
+  with_secrets: boolean;
+  reason: string | null;
+  items: string[];
+  skipped: string[];
+}
+
+const NAME_RE = /^iris-backup-\d{8}-\d{6}-[a-z0-9]+\.tar\.gz$/;
+
+/** 기본 위치: 데이터 홈 아래 backups/. */
+export function backupDir(home: string): string {
+  return join(home, 'backups');
+}
+
+function ensureDir(dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
+}
+
+function stamp(ms: number): string {
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+function schemaOf(db: Db): number {
+  return db.get<{ v: number | null }>('SELECT max(v) AS v FROM schema_version')?.v ?? 0;
+}
+
+function tar(args: string[], opts: { cwd?: string; stdout?: number } = {}): string {
+  const r = spawnSync('tar', args, { cwd: opts.cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', opts.stdout ?? 'pipe', 'pipe'] });
+  if (r.error) throw new IrisError('tar_failed', `tar를 실행하지 못했습니다: ${r.error.message}`, 500);
+  if (r.status !== 0) throw new IrisError('tar_failed', `tar가 실패했습니다: ${(r.stderr ?? '').trim().slice(0, 300)}`, 500);
+  return r.stdout ?? '';
+}
+
+/** 일반 파일 · 폴더만 src → dst로 옮긴다(하드 링크, 안 되면 복사). 심볼릭 링크 · 특수 파일은 건너뛰고 rel 경로를 skipped에 넣는다. */
+function mirror(src: string, dst: string, rel: string, skipped: string[]): void {
+  const st = lstatSync(src);
+  if (st.isDirectory()) {
+    mkdirSync(dst, { recursive: true, mode: 0o700 });
+    for (const n of readdirSync(src)) mirror(join(src, n), join(dst, n), `${rel}/${n}`, skipped);
+  } else if (st.isFile()) {
+    try {
+      linkSync(src, dst);
+    } catch {
+      copyFileSync(src, dst);
+    }
+  } else skipped.push(rel);
+}
+
+export interface CreateBackupOptions {
+  /** 기본 위치 대신 둘 파일 경로. 이렇게 만든 파일은 보관 한도로 지우지 않는다. 이미 있으면 거절. */
+  out?: string;
+  /** 비밀값 파일(access-token)도 넣는다. */
+  withSecrets?: boolean;
+  /** 왜 만들었는지(예: manual · before-restore · before-update). */
+  reason?: string | null;
+  /** 누가(사건 기록). 기본 user:cli. */
+  actor?: string;
+  /** 만든 시각(밀리초) — 시험이 보관 순서를 정할 때만 준다. */
+  at?: number;
+  /** 보관 한도로 지우지 않을 파일(복원 중인 원본). */
+  keep?: string;
+}
+
+/** 데이터 홈을 한 파일로 남긴다. 기본 위치에 만들었으면 보관 한도(backup_keep)를 넘는 오래된 백업을 지운다. */
+export function createBackup(db: Db, opts: CreateBackupOptions = {}): BackupInfo {
+  const home = db.home;
+  const actor = opts.actor ?? 'user:cli';
+  const dir = backupDir(home);
+  ensureDir(dir);
+  const createdAt = opts.at ?? now();
+  const target = opts.out ? resolve(opts.out) : join(dir, `iris-backup-${stamp(createdAt)}-${Math.random().toString(36).slice(2, 8) || 'x'}.tar.gz`);
+  if (existsSync(target)) throw new IrisError('exists', `이미 있는 파일입니다: ${target}. 다른 이름을 주세요(덮어쓰지 않습니다).`);
+  if (!existsSync(dirname(target))) throw new IrisError('not_found', `폴더가 없습니다: ${dirname(target)}`);
+
+  const stage = mkdtempSync(join(dir, '.stage-'));
+  const part = `${target}.part`;
+  try {
+    const items: string[] = [];
+    const skipped: string[] = [];
+    for (const it of BACKUP_ITEMS) {
+      if (it.secret && !opts.withSecrets) continue;
+      const src = join(home, it.name);
+      if (it.kind === 'db') {
+        db.raw.exec(`VACUUM INTO '${join(stage, it.name).replaceAll("'", "''")}'`);
+        items.push(it.name);
+        continue;
+      }
+      if (!existsSync(src)) continue;
+      const st = lstatSync(src);
+      if ((it.kind === 'dir' && !st.isDirectory()) || (it.kind === 'file' && !st.isFile())) {
+        skipped.push(it.name);
+        continue;
+      }
+      mirror(src, join(stage, it.name), it.name, skipped);
+      items.push(it.name);
+    }
+    const manifest: Manifest = {
+      format: FORMAT, format_version: FORMAT_VERSION, created_at: createdAt, schema_version: schemaOf(db), code_version: appVersion(),
+      with_secrets: !!opts.withSecrets, reason: opts.reason ?? null, items, skipped,
+    };
+    writeFileSync(join(stage, BACKUP_MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
+    // 처음부터 0600으로 연 파일에 tar의 표준 출력을 받는다(권한이 넓은 순간이 없게).
+    const fd = openSync(part, 'wx', 0o600);
+    try {
+      tar(['-czf', '-', BACKUP_MANIFEST, ...items], { cwd: stage, stdout: fd });
+    } finally {
+      closeSync(fd);
+    }
+    chmodSync(part, 0o600);
+    renameSync(part, target);
+    const info: BackupInfo = { path: target, name: basename(target), size: statSync(target).size, ...pick(manifest) };
+    emit(db, {
+      type: 'backup.created', actor,
+      message: `백업 만듦: ${info.name}${info.with_secrets ? ' (비밀값 포함)' : ''}${info.reason ? ` — ${info.reason}` : ''}`,
+      data: { file: info.name, out: opts.out ? target : null, with_secrets: info.with_secrets, reason: info.reason, size: info.size, schema_version: info.schema_version, items, skipped },
+    });
+    if (!opts.out) pruneBackups(db, { actor, keep: opts.keep });
+    return info;
+  } catch (e) {
+    rmSync(part, { force: true });
+    emit(db, { type: 'backup.failed', actor, message: `백업 실패: ${(e as Error).message.slice(0, 300)}`, data: { out: opts.out ? target : null, with_secrets: !!opts.withSecrets, reason: opts.reason ?? null } });
+    throw e;
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+}
+
+function pick(m: Manifest): Omit<BackupInfo, 'path' | 'name' | 'size'> {
+  return { created_at: m.created_at, schema_version: m.schema_version, code_version: m.code_version, with_secrets: m.with_secrets, reason: m.reason, items: m.items };
+}
+
+function validManifest(m: unknown): m is Manifest {
+  const o = m as Manifest;
+  return !!o && typeof o === 'object' && o.format === FORMAT && Number.isInteger(o.format_version) && typeof o.created_at === 'number'
+    && Number.isInteger(o.schema_version) && Array.isArray(o.items) && typeof o.with_secrets === 'boolean';
+}
+
+function readManifest(file: string): Manifest | null {
+  try {
+    const m = parseJson<unknown>(tar(['-xzOf', file, BACKUP_MANIFEST]), null);
+    return validManifest(m) ? m : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 기본 위치의 백업 목록, 새것부터. 설명 파일을 읽지 못하는 파일은 넣지 않는다. */
+export function listBackups(db: Db): BackupInfo[] {
+  const dir = backupDir(db.home);
+  if (!existsSync(dir)) return [];
+  const out: BackupInfo[] = [];
+  for (const name of readdirSync(dir)) {
+    if (!NAME_RE.test(name)) continue;
+    const path = join(dir, name);
+    const m = readManifest(path);
+    if (!m) continue;
+    out.push({ path, name, size: statSync(path).size, ...pick(m) });
+  }
+  return out.sort((a, b) => b.created_at - a.created_at || (a.name < b.name ? 1 : -1));
+}
+
+/** 보관 한도를 넘는 기본 위치의 백업을 오래된 것부터 지운다. 지운 파일 이름을 돌려준다. */
+export function pruneBackups(db: Db, opts: { actor?: string; keep?: string } = {}): string[] {
+  const limit = getSettings(db).backup_keep;
+  const keep = opts.keep ? resolve(opts.keep) : null;
+  const victims = listBackups(db).slice(limit).filter((b) => b.path !== keep);
+  for (const b of victims) rmSync(b.path, { force: true });
+  if (victims.length) {
+    emit(db, { type: 'backup.pruned', actor: opts.actor ?? 'user:cli', message: `보관 한도(${limit}개)를 넘은 백업 ${victims.length}개를 지움`, data: { files: victims.map((b) => b.name), keep: limit } });
+  }
+  return victims.map((b) => b.name);
+}
+
+export interface RestoreOptions {
+  /** 확인. 없으면 덮어쓰지 않는다(묻는 것은 CLI의 몫). */
+  yes?: boolean;
+  actor?: string;
+}
+
+export interface RestoreResult {
+  /** 복원한 데이터 홈을 새로 연 DB. 넘겨받은 db는 닫혔으니 이것을 쓴다. */
+  db: Db;
+  /** 덮어쓰기 전에 남긴 지금 상태의 백업. */
+  before: BackupInfo;
+  /** 바꾼 항목. */
+  restored: string[];
+  schema_from: number;
+  schema_to: number;
+}
+
+/** 이름 목록 검사: 절대 경로 · .. · 모르는 맨 위 항목을 거절한다. */
+function checkNames(names: string[], allowed: Set<string>): void {
+  for (const raw of names) {
+    const n = raw.replace(/^(\.\/)+/, '');
+    if (n === '' || n === '.') continue;
+    if (isAbsolute(n) || /^[A-Za-z]:/.test(n)) throw unsafe(`절대 경로 항목: ${raw}`);
+    const parts = n.split(/[\\/]/).filter(Boolean);
+    if (parts.includes('..')) throw unsafe(`데이터 홈 밖을 가리키는 항목: ${raw}`);
+    if (!allowed.has(parts[0]!)) throw unsafe(`백업에 들어갈 수 없는 항목: ${raw}`);
+  }
+}
+
+/** 푼 폴더 검사: 일반 파일 · 폴더만, 하드 링크 없음. */
+function checkTree(p: string, rel: string): void {
+  const st = lstatSync(p);
+  if (st.isSymbolicLink()) throw unsafe(`심볼릭 링크 항목: ${rel}`);
+  if (st.isDirectory()) {
+    for (const n of readdirSync(p)) checkTree(join(p, n), rel ? `${rel}/${n}` : n);
+    return;
+  }
+  if (!st.isFile()) throw unsafe(`일반 파일이 아닌 항목: ${rel}`);
+  if (st.nlink > 1) throw unsafe(`하드 링크 항목: ${rel}`);
+}
+
+function unsafe(why: string): IrisError {
+  return new IrisError('backup_unsafe', `복원하지 않습니다 — 백업 파일이 안전하지 않습니다(${why}).`);
+}
+
+function stopHint(db: Db, pid: number | null): string {
+  return `서버(엔진)가 돌고 있어 복원하지 않습니다${pid ? `(pid ${pid})` : ''}. 먼저 끄세요 — 상주 실행이면 \`iris service uninstall\`(복원 뒤 \`iris service install\`로 다시 켬), 직접 띄운 \`iris serve\`면 그 프로세스를 끄세요. 데이터 홈: ${db.home}`;
+}
+
+/**
+ * 백업 파일로 데이터 홈을 되돌린다. 넘겨받은 db는 닫히고, 결과의 db(새로 연 것)를 써야 한다.
+ * 거절(엔진이 돎 · yes 없음 · 안전하지 않은 파일 · 구조 버전이 더 새로움)이면 아무것도 바꾸지 않는다.
+ */
+export function restoreBackup(db: Db, file: string, opts: RestoreOptions = {}): RestoreResult {
+  const actor = opts.actor ?? 'user:cli';
+  const home = db.home;
+  const src = resolve(file);
+  const refuse = (e: IrisError): never => {
+    emit(db, { type: 'backup.restore_refused', actor, message: `복원 거절: ${basename(src)} — ${e.code}`, data: { file: basename(src), code: e.code } });
+    throw e;
+  };
+  if (!existsSync(src) || !statSync(src).isFile()) throw new IrisError('not_found', `백업 파일이 없습니다: ${src}`, 404);
+  const eng = engineStatus(db);
+  if (eng.running) refuse(new IrisError('engine_running', stopHint(db, eng.pid), 409));
+  if (!opts.yes) refuse(new IrisError('confirm_required', `복원하면 지금 데이터 홈(${home})의 DB · 스킬 · 작업 폴더 · 첨부를 백업 시점으로 덮어씁니다(덮어쓰기 전에 지금 상태를 먼저 백업합니다). 확인(--yes)이 필요합니다.`));
+
+  const allowed = new Set([BACKUP_MANIFEST, ...BACKUP_ITEMS.map((i) => i.name)]);
+  let names: string[];
+  try {
+    names = tar(['-tzf', src]).split('\n').filter(Boolean);
+  } catch {
+    return refuse(new IrisError('backup_invalid', `백업 파일을 읽지 못했습니다(tar.gz가 아니거나 깨졌습니다): ${src}`));
+  }
+  try {
+    checkNames(names, allowed);
+  } catch (e) {
+    return refuse(e as IrisError);
+  }
+
+  const stage = mkdtempSync(join(home, '.restore-'));
+  try {
+    try {
+      tar(['-xzf', src, '-C', stage]);
+    } catch {
+      return refuse(new IrisError('backup_invalid', `백업 파일을 풀지 못했습니다: ${src}`));
+    }
+    try {
+      checkTree(stage, '');
+    } catch (e) {
+      return refuse(e as IrisError);
+    }
+    const mpath = join(stage, BACKUP_MANIFEST);
+    const manifest = existsSync(mpath) ? parseJson<unknown>(readFileSync(mpath, 'utf8'), null) : null;
+    if (!validManifest(manifest)) return refuse(new IrisError('backup_invalid', `Iris 백업 파일이 아닙니다(설명 파일 ${BACKUP_MANIFEST}이 없거나 올바르지 않습니다): ${src}`));
+    if (manifest.format_version > FORMAT_VERSION) return refuse(new IrisError('backup_too_new', `더 새로운 형식(${manifest.format_version})의 백업이라 이 코드로는 복원하지 않습니다. 코드를 먼저 올리세요.`));
+
+    const stagedDb = join(stage, 'iris.db');
+    if (!existsSync(stagedDb)) return refuse(new IrisError('backup_invalid', '백업에 DB(iris.db)가 없습니다.'));
+    let backupSchema: number;
+    try {
+      const raw = new DatabaseSync(stagedDb, { readOnly: true });
+      try {
+        backupSchema = (raw.prepare('SELECT max(v) AS v FROM schema_version').get() as { v: number | null } | undefined)?.v ?? 0;
+      } finally {
+        raw.close();
+      }
+    } catch {
+      return refuse(new IrisError('backup_invalid', '백업 안의 DB를 열지 못했습니다.'));
+    }
+    const current = schemaOf(db);
+    const top = Math.max(backupSchema, manifest.schema_version);
+    if (top > current) return refuse(new IrisError('backup_too_new', `백업의 DB 구조 버전(${top})이 지금 코드(${current})보다 새로워 복원하지 않습니다. 코드를 먼저 올리세요.`));
+
+    const before = createBackup(db, { actor, reason: 'before-restore', keep: src });
+
+    const present = BACKUP_ITEMS.filter((i) => existsSync(join(stage, i.name)));
+    db.close();
+    try {
+      for (const it of present) {
+        const dst = join(home, it.name);
+        if (it.kind === 'db') {
+          for (const f of [dst, `${dst}-wal`, `${dst}-shm`]) rmSync(f, { force: true });
+        } else rmSync(dst, { recursive: true, force: true });
+        renameSync(join(stage, it.name), dst);
+        if (it.secret) chmodSync(dst, 0o600);
+      }
+    } catch (e) {
+      throw new IrisError('restore_failed', `복원 도중 실패했습니다: ${(e as Error).message.slice(0, 300)}. 복원 전 상태는 ${before.path}에 있습니다 — 그 파일로 다시 복원하세요.`, 500);
+    }
+    const next = openDb(home);
+    const restored = present.map((i) => i.name);
+    emit(next, {
+      type: 'backup.restored', actor,
+      message: `백업에서 복원: ${basename(src)}${manifest.with_secrets ? ' (비밀값 포함)' : ''} — 복원 전 상태는 ${before.name}`,
+      data: { file: basename(src), with_secrets: manifest.with_secrets, before_restore: before.name, restored, schema_from: top, schema_to: schemaOf(next), backup_created_at: manifest.created_at },
+    });
+    return { db: next, before, restored, schema_from: top, schema_to: schemaOf(next) };
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+}

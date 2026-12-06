@@ -88,6 +88,8 @@ export interface Settings {
   checkpoint_max_mb: number;
   /** 스냅숏에 넣을 파일 하나의 크기 상한(MB, 1 ~ 1000). 넘는 파일은 건너뛰고 기록한다. 기본 20. */
   checkpoint_file_mb: number;
+  /** 기본 위치(데이터 홈의 backups/)에 남겨 둘 백업 개수(1 ~ 1000, src/core/backup.ts). 넘으면 오래된 것부터 지운다. 기본 10. 사용자만 바꾼다. */
+  backup_keep: number;
 }
 
 /** 아래 셋의 기본값은 이 설정이 생기기 전 코드에 박혀 있던 값이다(기본값에서 동작이 바뀌지 않게). 범위는 지시서를 쓴 에이전트가 정한 값이다(사용자 결정 아님). */
@@ -95,12 +97,14 @@ export const DEFAULT_VERIFY_RETRY_MAX = 1;
 export const DEFAULT_REVIEW_PARSE_RETRIES = 1;
 export const DEFAULT_VERIFY_TIMEOUT_ASK_AT = 2;
 /** 정수 설정의 범위 [최소, 최대]. */
-const INT_RANGE = { verify_retry_max: [0, 5], review_parse_retries: [0, 5], verify_timeout_ask_at: [1, 10], repo_parallel: [0, 20], checkpoint_max_count: [1, 1000], checkpoint_max_mb: [1, 100000], checkpoint_file_mb: [1, 1000] } as const;
+const INT_RANGE = { verify_retry_max: [0, 5], review_parse_retries: [0, 5], verify_timeout_ask_at: [1, 10], repo_parallel: [0, 20], checkpoint_max_count: [1, 1000], checkpoint_max_mb: [1, 100000], checkpoint_file_mb: [1, 1000], backup_keep: [1, 1000] } as const;
 /** 되돌리기 스냅숏 설정 — 사용자만 바꾼다(에이전트가 스스로 안전망을 끄거나 넓히지 못하게). */
 const CHECKPOINT_KEYS = ['checkpoints', 'checkpoint_max_count', 'checkpoint_max_mb', 'checkpoint_file_mb'] as const;
+/** 백업 보관 개수의 기본값(src/core/backup.ts). 지시서를 쓴 에이전트가 정한 값이다(사용자 결정 아님). */
+export const DEFAULT_BACKUP_KEEP = 10;
 
 export const LEARNING_MODES = ['auto', 'propose', 'off'] as const;
-const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, repo_parallel: 0, verify_retry_max: DEFAULT_VERIFY_RETRY_MAX, review_parse_retries: DEFAULT_REVIEW_PARSE_RETRIES, verify_timeout_ask_at: DEFAULT_VERIFY_TIMEOUT_ASK_AT, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, guard_min_tasks: 2, inbox_owner: {}, yolo: null, queue_pause: null, checkpoints: false, checkpoint_max_count: 50, checkpoint_max_mb: 1000, checkpoint_file_mb: 20 };
+const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, repo_parallel: 0, verify_retry_max: DEFAULT_VERIFY_RETRY_MAX, review_parse_retries: DEFAULT_REVIEW_PARSE_RETRIES, verify_timeout_ask_at: DEFAULT_VERIFY_TIMEOUT_ASK_AT, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, guard_min_tasks: 2, inbox_owner: {}, yolo: null, queue_pause: null, checkpoints: false, checkpoint_max_count: 50, checkpoint_max_mb: 1000, checkpoint_file_mb: 20, backup_keep: DEFAULT_BACKUP_KEEP };
 
 export function getSettings(db: Db): Settings {
   const row = db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'settings'");
@@ -113,6 +117,9 @@ export function updateSettings(db: Db, patch: Partial<Settings>, actor: string):
   }
   if (CHECKPOINT_KEYS.some((k) => patch[k] !== undefined) && !byUser(actor)) {
     throw new IrisError('forbidden', `되돌리기 스냅숏 설정(checkpoints · checkpoint_*)은 사용자만 바꿉니다(처리자: ${actor}). 사용자에게 바꿔 달라고 하세요.`, 403);
+  }
+  if (patch.backup_keep !== undefined && !byUser(actor)) {
+    throw new IrisError('forbidden', `백업 보관 개수(backup_keep)는 사용자만 바꿉니다(처리자: ${actor}). 사용자에게 바꿔 달라고 하세요.`, 403);
   }
   if (patch.yolo !== undefined) {
     // 켜고 끄기는 setYolo(src/core/yolo.ts) 한곳으로만 — 여기로 바꾸면 yolo 사건과 알림이 빠진다(PATCH /api/settings도 여기를 지난다).

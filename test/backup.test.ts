@@ -1,0 +1,246 @@
+// 운영 명령 1/4 코어: 백업 만들기 · 목록 · 보관 한도, 복원.
+// 시간에 기대지 않는다 — 보관 한도의 "오래된 것"은 만든 시각(at)을 직접 넣어 정한다.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { basename, join } from 'node:path';
+import { tmp } from './helpers.ts';
+import { openDb, type Db } from '../src/core/db.ts';
+import { getSettings, updateSettings, writeEngineLock } from '../src/core/settings.ts';
+import { emit, listEvents } from '../src/core/events.ts';
+import { BACKUP_MANIFEST, backupDir, createBackup, listBackups, restoreBackup } from '../src/core/backup.ts';
+
+const TOKEN = 'tok-made-up-1234567890';
+
+function home(): Db {
+  const db = openDb(tmp('bk'));
+  mkdirSync(join(db.home, 'skills', 'hello'), { recursive: true });
+  writeFileSync(join(db.home, 'skills', 'hello', 'SKILL.md'), '# hello\n');
+  writeFileSync(join(db.home, 'access-token'), `${TOKEN}\n`, { mode: 0o600 });
+  writeFileSync(join(db.home, 'logs', 'big.log'), 'log\n');
+  db.run("INSERT INTO meta (key, value) VALUES ('mark', 'before')");
+  return db;
+}
+
+function tarList(file: string): string[] {
+  const r = spawnSync('tar', ['-tzf', file], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.split('\n').filter(Boolean).map((n) => n.replace(/^\.\//, '').replace(/\/$/, ''));
+}
+
+function extract(file: string): string {
+  const dir = tmp('bkx');
+  const r = spawnSync('tar', ['-xzf', file, '-C', dir], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return dir;
+}
+
+function pack(dir: string, out: string, names: string[], extra: string[] = []): string {
+  const r = spawnSync('tar', ['-czf', out, ...extra, '-C', dir, ...names], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return out;
+}
+
+const mark = (db: Db) => db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'mark'")?.value;
+
+test('백업: DB · 스킬이 들어가고 비밀값 · 로그는 빠진다, 파일 권한 0600 · 폴더 0700, 설명 파일', () => {
+  const db = home();
+  const b = createBackup(db, { actor: 'user:test' });
+  assert.equal(statSync(b.path).mode & 0o777, 0o600);
+  assert.equal(statSync(backupDir(db.home)).mode & 0o777, 0o700);
+  const names = tarList(b.path);
+  assert.ok(names.includes('iris.db'));
+  assert.ok(names.includes(BACKUP_MANIFEST));
+  assert.ok(names.includes('skills/hello/SKILL.md'));
+  assert.ok(!names.some((n) => n.startsWith('access-token')), names.join(','));
+  assert.ok(!names.some((n) => n.startsWith('logs') || n.startsWith('backups') || n.startsWith('worktrees')), names.join(','));
+  const m = JSON.parse(readFileSync(join(extract(b.path), BACKUP_MANIFEST), 'utf8'));
+  assert.equal(m.with_secrets, false);
+  assert.equal(m.schema_version, db.get<{ v: number }>('SELECT max(v) AS v FROM schema_version')!.v);
+  assert.equal(typeof m.code_version, 'string');
+  assert.equal(typeof m.created_at, 'number');
+  assert.ok(m.items.includes('iris.db') && m.items.includes('skills'));
+  assert.equal(b.with_secrets, false);
+  db.close();
+});
+
+test('withSecrets면 접근 토큰 파일이 들어간다', () => {
+  const db = home();
+  const b = createBackup(db, { actor: 'user:test', withSecrets: true });
+  const dir = extract(b.path);
+  assert.equal(readFileSync(join(dir, 'access-token'), 'utf8').trim(), TOKEN);
+  assert.equal(JSON.parse(readFileSync(join(dir, BACKUP_MANIFEST), 'utf8')).with_secrets, true);
+  db.close();
+});
+
+test('DB를 연 채로(쓰기 중인 WAL 포함) 백업해도 열 수 있는 DB가 나온다', () => {
+  const db = home();
+  db.run("INSERT INTO meta (key, value) VALUES ('wal-row', 'x')");
+  const b = createBackup(db, { actor: 'user:test' });
+  const raw = new DatabaseSync(join(extract(b.path), 'iris.db'), { readOnly: true });
+  assert.equal((raw.prepare("SELECT value FROM meta WHERE key = 'wal-row'").get() as any).value, 'x');
+  assert.equal((raw.prepare('PRAGMA integrity_check').get() as any).integrity_check, 'ok');
+  raw.close();
+  db.close();
+});
+
+test('보관 한도: 넘으면 오래된 것부터 지우고, --out으로 만든 파일은 남는다; 목록', () => {
+  const db = home();
+  updateSettings(db, { backup_keep: 2 } as any, 'user:test');
+  const outDir = tmp('bkout');
+  const out = createBackup(db, { actor: 'user:test', out: join(outDir, 'mine.tar.gz'), at: 1_000 });
+  const a = createBackup(db, { actor: 'user:test', at: 2_000 });
+  const b = createBackup(db, { actor: 'user:test', at: 3_000, reason: 'manual' });
+  const c = createBackup(db, { actor: 'user:test', at: 4_000 });
+  assert.ok(!existsSync(a.path), '가장 오래된 기본 위치 백업은 지워진다');
+  assert.ok(existsSync(b.path) && existsSync(c.path));
+  assert.ok(existsSync(out.path), '--out 파일은 지우지 않는다');
+  const list = listBackups(db);
+  assert.deepEqual(list.map((x) => x.name), [basename(c.path), basename(b.path)]);
+  assert.equal(list[1]!.reason, 'manual');
+  assert.equal(list[0]!.with_secrets, false);
+  assert.ok(list[0]!.size > 0);
+  assert.equal(typeof list[0]!.schema_version, 'number');
+  db.close();
+});
+
+test('보관 한도 설정은 사용자만 바꾼다, 기본 10', () => {
+  const db = home();
+  assert.equal(getSettings(db).backup_keep, 10);
+  assert.throws(() => updateSettings(db, { backup_keep: 3 } as any, 'agent:x'), /사용자만/);
+  assert.throws(() => updateSettings(db, { backup_keep: 3 } as any, 'worker:x'), /사용자만/);
+  assert.throws(() => updateSettings(db, { backup_keep: 0 } as any, 'user:test'), /backup_keep/);
+  assert.equal(updateSettings(db, { backup_keep: 3 } as any, 'user:test').backup_keep, 3);
+  db.close();
+});
+
+test('복원: yes 없으면 거절, 엔진이 돌면 거절(끄는 법 안내)', () => {
+  const db = home();
+  const b = createBackup(db, { actor: 'user:test' });
+  assert.throws(() => restoreBackup(db, b.path, { actor: 'user:test' }), (e: any) => e.code === 'confirm_required');
+  writeEngineLock(db, { owner: 'x', pid: process.pid, heartbeat: Date.now(), started_at: Date.now(), version: 't', active: [] });
+  assert.throws(() => restoreBackup(db, b.path, { actor: 'user:test', yes: true }), (e: any) => e.code === 'engine_running' && /iris service uninstall/.test(e.message));
+  writeEngineLock(db, null);
+  assert.equal(mark(db), 'before', '거절되면 아무것도 바꾸지 않는다');
+  db.close();
+});
+
+test('복원: 지금 상태를 먼저 백업하고, 데이터가 백업 시점으로 돌아오며, 복원 사건은 복원된 DB에 남는다', () => {
+  let db = home();
+  const b = createBackup(db, { actor: 'user:test' });
+  db.run("UPDATE meta SET value = 'after' WHERE key = 'mark'");
+  writeFileSync(join(db.home, 'skills', 'hello', 'SKILL.md'), '# changed\n');
+  mkdirSync(join(db.home, 'skills', 'newer'));
+  writeFileSync(join(db.home, 'access-token'), 'tok-other-made-up\n');
+  const before = listBackups(db).length;
+  const r = restoreBackup(db, b.path, { actor: 'user:test', yes: true });
+  db = r.db;
+  assert.equal(mark(db), 'before');
+  assert.equal(readFileSync(join(db.home, 'skills', 'hello', 'SKILL.md'), 'utf8'), '# hello\n');
+  assert.ok(!existsSync(join(db.home, 'skills', 'newer')));
+  assert.equal(readFileSync(join(db.home, 'access-token'), 'utf8').trim(), 'tok-other-made-up', '백업에 비밀값이 없으면 지금 비밀값 파일을 그대로 둔다');
+  const list = listBackups(db);
+  assert.equal(list.length, before + 1);
+  assert.equal(r.before.reason, 'before-restore');
+  assert.ok(existsSync(r.before.path));
+  // 복원 전 백업에는 바뀐 상태가 들어 있다.
+  const pre = new DatabaseSync(join(extract(r.before.path), 'iris.db'), { readOnly: true });
+  assert.equal((pre.prepare("SELECT value FROM meta WHERE key = 'mark'").get() as any).value, 'after');
+  pre.close();
+  const ev = listEvents(db, { newestFirst: true, limit: 50 });
+  const restored = ev.find((e) => e.type === 'backup.restored');
+  assert.ok(restored, ev.map((e) => e.type).join(','));
+  assert.equal(restored.data.file, basename(b.path));
+  assert.equal(restored.data.before_restore, basename(r.before.path));
+  assert.equal(restored.data.with_secrets, false);
+  db.close();
+});
+
+test('복원: 비밀값이 든 백업이면 접근 토큰도 돌아온다', () => {
+  let db = home();
+  const b = createBackup(db, { actor: 'user:test', withSecrets: true });
+  writeFileSync(join(db.home, 'access-token'), 'tok-other-made-up\n');
+  db = restoreBackup(db, b.path, { actor: 'user:test', yes: true }).db;
+  assert.equal(readFileSync(join(db.home, 'access-token'), 'utf8').trim(), TOKEN);
+  assert.equal(statSync(join(db.home, 'access-token')).mode & 0o777, 0o600);
+  db.close();
+});
+
+test('복원: DB 구조 버전이 지금 코드보다 새로운 백업은 거절', () => {
+  const db = home();
+  const b = createBackup(db, { actor: 'user:test' });
+  const dir = extract(b.path);
+  const raw = new DatabaseSync(join(dir, 'iris.db'));
+  raw.exec('INSERT INTO schema_version (v) VALUES (99999)');
+  raw.close();
+  const m = JSON.parse(readFileSync(join(dir, BACKUP_MANIFEST), 'utf8'));
+  writeFileSync(join(dir, BACKUP_MANIFEST), JSON.stringify({ ...m, schema_version: 99999 }));
+  const f = pack(dir, join(tmp('bkf'), 'newer.tar.gz'), readdirSync(dir));
+  assert.throws(() => restoreBackup(db, f, { actor: 'user:test', yes: true }), (e: any) => e.code === 'backup_too_new');
+  assert.equal(mark(db), 'before');
+  db.close();
+});
+
+test('복원: 데이터 홈 밖을 가리키는 항목(.. · 절대 경로 · 심볼릭 링크)이나 설명 파일이 없는 파일은 거절', () => {
+  const db = home();
+  const b = createBackup(db, { actor: 'user:test' });
+  const base = extract(b.path);
+  const files = readdirSync(base);
+
+  // 심볼릭 링크
+  const d1 = extract(b.path);
+  symlinkSync('/etc/hosts', join(d1, 'skills', 'evil'));
+  const f1 = pack(d1, join(tmp('bkf'), 'link.tar.gz'), files);
+  assert.throws(() => restoreBackup(db, f1, { actor: 'user:test', yes: true }), (e: any) => e.code === 'backup_unsafe');
+
+  // .. 경로
+  const outside = tmp('bkout');
+  writeFileSync(join(outside, 'evil.txt'), 'x');
+  const d2 = join(outside, 'inner');
+  mkdirSync(d2);
+  for (const n of files) spawnSync('cp', ['-R', join(base, n), d2]);
+  const f2 = pack(d2, join(tmp('bkf'), 'dotdot.tar.gz'), [...files, '../evil.txt'], ['-P']);
+  assert.ok(tarList(f2).some((n) => n.includes('..')), '시험 파일에 .. 항목이 들어가야 한다');
+  assert.throws(() => restoreBackup(db, f2, { actor: 'user:test', yes: true }), (e: any) => e.code === 'backup_unsafe');
+
+  // 절대 경로
+  const f3 = pack(base, join(tmp('bkf'), 'abs.tar.gz'), [...files, join(outside, 'evil.txt')], ['-P']);
+  assert.ok(tarList(f3).some((n) => n.startsWith('/')), '시험 파일에 절대 경로 항목이 들어가야 한다');
+  assert.throws(() => restoreBackup(db, f3, { actor: 'user:test', yes: true }), (e: any) => e.code === 'backup_unsafe');
+
+  // 설명 파일 없음
+  const f4 = pack(base, join(tmp('bkf'), 'nomanifest.tar.gz'), files.filter((n) => n !== BACKUP_MANIFEST));
+  assert.throws(() => restoreBackup(db, f4, { actor: 'user:test', yes: true }), (e: any) => e.code === 'backup_invalid');
+
+  assert.equal(mark(db), 'before');
+  assert.ok(!existsSync(join(db.home, 'evil.txt')));
+  db.close();
+});
+
+test('사건 기록: 백업 사건이 남고(누가 · 파일 이름 · 비밀값 포함 여부) 비밀값 내용은 사건에 없다', () => {
+  const db = home();
+  emit(db, { type: 'test.mark', actor: 'user:test', message: 'start' });
+  const b = createBackup(db, { actor: 'user:cli', withSecrets: true });
+  const ev = listEvents(db, { limit: 1000 });
+  const e = ev.find((x) => x.type === 'backup.created');
+  assert.ok(e);
+  assert.equal(e.actor, 'user:cli');
+  assert.equal(e.data.file, basename(b.path));
+  assert.equal(e.data.with_secrets, true);
+  assert.ok(!JSON.stringify(ev).includes(TOKEN));
+  db.close();
+});
+
+test('백업: 데이터 홈 안의 심볼릭 링크는 따라가지도 넣지도 않고(건너뜀 기록), 그 백업은 복원된다', () => {
+  let db = home();
+  symlinkSync('/etc/hosts', join(db.home, 'skills', 'hello', 'linked'));
+  const b = createBackup(db, { actor: 'user:test' });
+  assert.ok(!tarList(b.path).some((n) => n.endsWith('linked')));
+  const m = JSON.parse(readFileSync(join(extract(b.path), BACKUP_MANIFEST), 'utf8'));
+  assert.deepEqual(m.skipped, ['skills/hello/linked']);
+  db = restoreBackup(db, b.path, { actor: 'user:test', yes: true }).db;
+  assert.equal(readFileSync(join(db.home, 'skills', 'hello', 'SKILL.md'), 'utf8'), '# hello\n');
+  db.close();
+});
