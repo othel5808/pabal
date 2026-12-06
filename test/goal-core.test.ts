@@ -576,6 +576,40 @@ test('판정 하나가 도는 동안 사용자 턴 두 개가 차례로 끝나�
   }
 });
 
+test('첫 판정이 도는 동안 답이 다른 사용자 턴 두 개가 끝나면: 판정마다 제 턴의 답만 넘기고 기록도 제 턴으로 남는다', async () => {
+  const h = setup();
+  try {
+    const s = h.chat();
+    setFakeScript(h.acc.id, [{ text: '시작 턴의 답' }, { text: '첫 사용자 턴의 답' }, { text: '둘째 사용자 턴의 답' }]);
+    const users: Row[] = [];
+    const prompts: string[] = [];
+    let r!: SessionRunner;
+    r = new SessionRunner(h.db, { owner: 'test', backoff: [], goalJudge: () => async (req) => {
+      prompts.push(req.user);
+      if (prompts.length === 1) {
+        for (const text of ['이것부터', '이것도']) {
+          const u = enqueueTurn(h.db, s.id, text, 'user:web');
+          users.push(u);
+          await r.run(u);
+        }
+        return verdict('안 끝남', '판정 1', '일 1').text;
+      }
+      return prompts.length === 2 ? verdict('안 끝남', '판정 2', '일 2').text : verdict('안 끝남', '판정 3', '일 3').text;
+    } });
+    const { turn } = setGoal(h.db, s.id, '일', 'user:web');
+    await r.run(turn!);
+    assert.equal(prompts.length, 3);
+    const answerOf = (p: string) => /<에이전트의 답>\n([\s\S]*?)\n<\/에이전트의 답>/.exec(p)?.[1];
+    assert.deepEqual(prompts.map(answerOf), ['시작 턴의 답', '첫 사용자 턴의 답', '둘째 사용자 턴의 답'], '판정마다 제 턴에서 쓰인 답');
+    const judged = events(h, 'goal.judged');
+    assert.deepEqual(judged.map((e) => [e.data.turn_id, e.data.reason]), [[turn!.id, '판정 1'], [users[0]!.id, '판정 2'], [users[1]!.id, '판정 3']]);
+    const recs = goalRecords(h, s.id).filter((m) => m.meta.action === 'judged');
+    assert.deepEqual(recs.map((m) => [m.meta.turn_id, m.meta.reason]), [[turn!.id, '판정 1'], [users[0]!.id, '판정 2'], [users[1]!.id, '판정 3']]);
+  } finally {
+    h.cleanup();
+  }
+});
+
 test('반영하지 않은 판정은 같은 남은 일 되풀이 수에 넣지 않는다', async () => {
   const h = setup();
   try {

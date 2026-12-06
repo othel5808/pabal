@@ -147,8 +147,10 @@ export function settleHandoff(db: Db, turn: Row, r: { status: 'done' | 'failed' 
 }
 
 /** 끝난 턴의 마지막 답(그 턴이 시작된 뒤 에이전트가 쓴 마지막 글). 실행기가 뒷일을 하기 전에 끊겼을 때 쓴다. */
-export function lastAnswer(db: Db, turn: Row): string | null {
-  const last = db.all("SELECT content FROM messages WHERE session_id = ? AND role = 'assistant' AND created_at >= ? ORDER BY id DESC LIMIT 5", turn.session_id, turn.started_at ?? 0);
+export function lastAnswer(db: Db, turn: Row, opts: { until?: number | null } = {}): string | null {
+  const last = opts.until != null
+    ? db.all("SELECT content FROM messages WHERE session_id = ? AND role = 'assistant' AND created_at >= ? AND created_at <= ? ORDER BY id DESC LIMIT 5", turn.session_id, turn.started_at ?? 0, opts.until)
+    : db.all("SELECT content FROM messages WHERE session_id = ? AND role = 'assistant' AND created_at >= ? ORDER BY id DESC LIMIT 5", turn.session_id, turn.started_at ?? 0);
   for (const m of last) {
     const t = parseJson<Row[]>(m.content, []).filter((b) => b.type === 'text').map((b) => String(b.text ?? '')).join('\n').trim();
     if (t) return t;

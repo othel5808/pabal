@@ -12,7 +12,7 @@
 //     자동 요청이 큐에 있는데 사용자 요청이 들어오면 자동 요청은 돌기 전에 뺀다(yieldGoalTurns).
 //   - 판정 호출이 계정 한도에 걸리면 멈추지 않고 턴의 계정 대기와 같이 기다린다 — 계정이 풀리면 실행기가 다시 집는다.
 import type { Db, Row } from './db.ts';
-import { IrisError, now } from './util.ts';
+import { IrisError, now, parseJson } from './util.ts';
 import { emit } from './events.ts';
 import { addMessage, enqueueTurn, getSession, setSessionStatus } from './sessions.ts';
 import { lastAnswer } from './handoff.ts';
@@ -394,7 +394,23 @@ function judgePrompt(g: Row, answer: string, stop: string | null): string {
   ].filter(Boolean).join('\n\n');
 }
 
-export type JudgeOutcome = 'continued' | 'deferred' | 'stopped' | 'skipped' | 'released' | 'waiting';
+/**
+ * 그 턴 안에서 에이전트가 쓴 마지막 답. 턴의 요청 글(meta.turn_id)부터 다음 턴의 요청 글 앞까지로 자른다 —
+ * 판정이 도는 사이 뒤의 턴이 끝나도 그 턴의 답이 넘어가지 않는다. 요청 글을 찾지 못하면 시작 · 끝 시각으로 자른다.
+ */
+function turnAnswer(db: Db, turn: Row): string | null {
+  const start = db.get<{ id: number }>("SELECT id FROM messages WHERE session_id = ? AND json_extract(meta, '$.turn_id') = ? ORDER BY id LIMIT 1", turn.session_id, turn.id);
+  if (!start) return lastAnswer(db, turn, { until: turn.ended_at ?? null });
+  const next = db.get<{ id: number }>("SELECT id FROM messages WHERE session_id = ? AND id > ? AND json_extract(meta, '$.turn_id') IS NOT NULL ORDER BY id LIMIT 1", turn.session_id, start.id);
+  const rows = db.all("SELECT content FROM messages WHERE session_id = ? AND role = 'assistant' AND id > ? AND id < ? ORDER BY id DESC LIMIT 5", turn.session_id, start.id, next?.id ?? Number.MAX_SAFE_INTEGER);
+  for (const m of rows) {
+    const t = parseJson<Row[]>(m.content, []).filter((b) => b.type === 'text').map((b) => String(b.text ?? '')).join('\n').trim();
+    if (t) return t;
+  }
+  return null;
+}
+
+export type JudgeOutcome ='continued' | 'deferred' | 'stopped' | 'skipped' | 'released' | 'waiting';
 
 /**
  * owner가 집은 대화에서 판정을 기다리는 턴 가운데 가장 먼저 끝난 것 하나를 판정한다. 결과 반영은 한 트랜잭션에서,
@@ -411,7 +427,7 @@ export async function judgeGoal(db: Db, sessionId: string, owner: string, call: 
   const turn = pendingTurns(db, sessionId)[0];
   if (!g0 || g0.judge_owner !== owner || !turn) return 'skipped';
   const turnId = String(turn.id);
-  const answer = lastAnswer(db, turn) ?? '(답 없음)';
+  const answer = turnAnswer(db, turn) ?? '(답 없음)';
   let raw: string | null = null;
   let error: string | null = null;
   let wait: GoalJudgeWait | null = null;
