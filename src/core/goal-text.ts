@@ -12,9 +12,13 @@ export function goalClip(text: string, max: number): string {
   return t.length > max ? `${t.slice(0, max).join('')}…` : t.join('');
 }
 
-/** 목표를 세운 뒤 쓴 토큰. 사용량을 알려 주지 않는 실행기(CLI 실행기 — cliRunner에 이름)면 그렇다고 적는다. */
-export function goalTokensText(g: Pick<GoalView, 'calls' | 'tokens' | 'tokens_known'>, cliRunner: string | null): string {
-  if (!g.calls) return cliRunner ? `읽지 못함 — ${cliRunner} 실행기는 사용량을 알려 주지 않습니다` : '0';
+/** 목표를 세운 뒤 쓴 토큰. 사용량을 알려 주지 않는 실행기(CLI 실행기 — cliRunner에 이름)면 그렇다고 적는다.
+ *  CLI 실행기 대화에서 실행기 요청의 사용량이 하나도 읽히지 않았으면(판정 호출만 있거나 빈 사용량이 섞임) 판정 호출의 토큰을 전체처럼 보이지 않는다. */
+export function goalTokensText(g: Pick<GoalView, 'calls' | 'tokens' | 'tokens_known' | 'judge_tokens' | 'judge_calls'>, cliRunner: string | null): string {
+  if (cliRunner && (!g.tokens_known || g.calls - g.judge_calls === 0)) {
+    return `읽지 못함 — ${cliRunner} 실행기는 사용량을 알려 주지 않습니다${g.judge_calls ? ` (판정 호출 ${g.judge_calls}번의 ${g.judge_tokens.toLocaleString('en-US')}만 읽음)` : ''}`;
+  }
+  if (!g.calls) return '0';
   const n = g.tokens.toLocaleString('en-US');
   return g.tokens_known ? `${n} (모델 호출 ${g.calls}번)` : `${n} 이상 — 사용량을 알려 주지 않는 실행기 호출이 섞여 읽을 수 있었던 것만 셌습니다`;
 }

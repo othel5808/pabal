@@ -66,6 +66,9 @@ export interface GoalView {
   calls: number;
   /** 사용량을 알려 주지 않은 실행기의 호출이 섞였으면 false — tokens는 읽을 수 있었던 것만의 합이다. */
   tokens_known: boolean;
+  /** 그 가운데 판정 호출(purpose 'goal')만의 토큰 합과 횟수 — CLI 실행기 대화는 판정만 도우미(native)가 해서 이것만 읽힐 수 있다. */
+  judge_tokens: number;
+  judge_calls: number;
 }
 
 function assertActor(actor: string): void {
@@ -96,9 +99,11 @@ export function goalState(db: Db, sessionId: string): GoalView | null {
   const g = row(db, sessionId);
   if (!g) return null;
   const pending = hasPending(db, sessionId);
-  const u = db.get<{ tokens: number | null; calls: number; blind: number }>(
+  const u = db.get<{ tokens: number | null; calls: number; blind: number; judge_tokens: number | null; judge_calls: number | null }>(
     `SELECT sum(input + output + cache_read + cache_write) AS tokens, count(*) AS calls,
-            sum(CASE WHEN ok = 1 AND input + output + cache_read + cache_write = 0 THEN 1 ELSE 0 END) AS blind
+            sum(CASE WHEN ok = 1 AND input + output + cache_read + cache_write = 0 THEN 1 ELSE 0 END) AS blind,
+            sum(CASE WHEN purpose = 'goal' THEN input + output + cache_read + cache_write ELSE 0 END) AS judge_tokens,
+            sum(CASE WHEN purpose = 'goal' THEN 1 ELSE 0 END) AS judge_calls
      FROM model_calls WHERE session_id = ? AND created_at >= ?`,
     sessionId, g.started_at,
   )!;
@@ -109,6 +114,7 @@ export function goalState(db: Db, sessionId: string): GoalView | null {
     waiting: pending ? g.judge_wait_reason ?? null : null, waiting_until: pending ? g.judge_wait_until ?? null : null,
     set_by: g.set_by, started_at: g.started_at, updated_at: g.updated_at,
     tokens: u.tokens ?? 0, calls: u.calls, tokens_known: !u.blind,
+    judge_tokens: u.judge_tokens ?? 0, judge_calls: u.judge_calls ?? 0,
   };
 }
 

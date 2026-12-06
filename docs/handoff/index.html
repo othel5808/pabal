@@ -6089,7 +6089,9 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
     &quot;updated_at&quot;: 1767000300000,
     &quot;tokens&quot;: 48210,
     &quot;calls&quot;: 6,
-    &quot;tokens_known&quot;: true
+    &quot;tokens_known&quot;: true,
+    &quot;judge_tokens&quot;: 0,
+    &quot;judge_calls&quot;: 0
   },
   &quot;runner&quot;: &quot;native&quot;
 }</code></pre>
@@ -6132,7 +6134,9 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
     &quot;updated_at&quot;: 1767000300000,
     &quot;tokens&quot;: 0,
     &quot;calls&quot;: 0,
-    &quot;tokens_known&quot;: true
+    &quot;tokens_known&quot;: true,
+    &quot;judge_tokens&quot;: 0,
+    &quot;judge_calls&quot;: 0
   },
   &quot;started&quot;: true
 }</code></pre>
@@ -6169,7 +6173,9 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
     &quot;updated_at&quot;: 1767000300000,
     &quot;tokens&quot;: 48210,
     &quot;calls&quot;: 6,
-    &quot;tokens_known&quot;: true
+    &quot;tokens_known&quot;: true,
+    &quot;judge_tokens&quot;: 0,
+    &quot;judge_calls&quot;: 0
   },
   &quot;running&quot;: false
 }</code></pre>
@@ -6206,7 +6212,9 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
     &quot;updated_at&quot;: 1767000300000,
     &quot;tokens&quot;: 0,
     &quot;calls&quot;: 0,
-    &quot;tokens_known&quot;: true
+    &quot;tokens_known&quot;: true,
+    &quot;judge_tokens&quot;: 0,
+    &quot;judge_calls&quot;: 0
   },
   &quot;started&quot;: true
 }</code></pre>
@@ -9918,7 +9926,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 </div></details>
 <details class="sp-op" id="spec-schema-GoalView"><summary><code>GoalView</code> <span class="sp-sum">대화의 지속 목표 상태(<code>src/core/goal.ts</code> <code>goalState</code>). 세운 적이 없으면 응답의 <code>goal</code>이 null이다.</span></summary><div class="sp-op-body">
 
-<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>session_id</code></td><td>string</td><td>필수</td><td>대화 ID</td></tr><tr><td><code>text</code></td><td>string</td><td>필수</td><td>목표 글(2000자까지)</td></tr><tr><td><code>status</code></td><td>string<br>값: <code>&quot;on&quot;</code> · <code>&quot;paused&quot;</code> · <code>&quot;off&quot;</code></td><td>필수</td><td>켜짐 · 멈춤(끝남 · 물어야 함 · 상한 · 나아가지 못함 · 사용자가 멈춤 등) · 꺼짐</td></tr><tr><td><code>max</code></td><td>integer</td><td>필수</td><td>자동 이어 가기 상한(기본 20)</td></tr><tr><td><code>used</code></td><td>integer</td><td>필수</td><td>자동으로 이어 간 횟수(시작 요청은 세지 않는다)</td></tr><tr><td><code>last_verdict</code></td><td>string | null<br>값: <code>&quot;done&quot;</code> · <code>&quot;not_done&quot;</code> · <code>&quot;ask&quot;</code> · <code>&quot;unreadable&quot;</code> · <code>null</code></td><td>필수</td><td>마지막으로 반영한 판정: 끝남 · 안 끝남 · 물어야 함 · 판정 출력을 읽지 못함</td></tr><tr><td><code>last_reason</code></td><td>string | null</td><td>필수</td><td>마지막 판정의 까닭 한 줄</td></tr><tr><td><code>last_remaining</code></td><td>string | null</td><td>필수</td><td>마지막 판정의 남은 일 한 줄(안 끝남일 때)</td></tr><tr><td><code>same_count</code></td><td>integer</td><td>필수</td><td>같은 남은 일이 내리 나온 수(3이면 멈춘다)</td></tr><tr><td><code>stop_code</code></td><td>string | null<br>값: <code>&quot;done&quot;</code> · <code>&quot;ask&quot;</code> · <code>&quot;limit&quot;</code> · <code>&quot;stuck&quot;</code> · <code>&quot;unreadable&quot;</code> · <code>&quot;cancelled&quot;</code> · <code>&quot;failed&quot;</code> · <code>&quot;stopped&quot;</code> · <code>&quot;judge_failed&quot;</code> · <code>null</code></td><td>필수</td><td>멈춘 까닭의 코드</td></tr><tr><td><code>stop_reason</code></td><td>string | null</td><td>필수</td><td>멈춘 까닭(사람이 읽는 글)</td></tr><tr><td><code>pending</code></td><td>boolean</td><td>필수</td><td>끝난 요청의 판정을 기다리는 중인가</td></tr><tr><td><code>waiting</code></td><td>string | null</td><td>필수</td><td>판정 호출이 계정을 기다리면 그 까닭</td></tr><tr><td><code>waiting_until</code></td><td>integer | null</td><td>필수</td><td>계정이 풀릴 예정 시각(ms)</td></tr><tr><td><code>set_by</code></td><td>string<br>값: <code>&quot;user:cli&quot;</code> · <code>&quot;user:web&quot;</code></td><td>필수</td><td>세운 쪽(터미널 · 웹의 사용자)</td></tr><tr><td><code>started_at</code></td><td>integer</td><td>필수</td><td>세운(다시 켠) 시각(ms)</td></tr><tr><td><code>updated_at</code></td><td>integer</td><td>필수</td><td>바뀐 시각(ms)</td></tr><tr><td><code>tokens</code></td><td>integer</td><td>필수</td><td>세운 뒤 이 대화의 모델 호출(판정 포함)이 쓴 토큰 합(입력 + 출력 + 캐시)</td></tr><tr><td><code>calls</code></td><td>integer</td><td>필수</td><td>세운 뒤 이 대화의 모델 호출 수(사용량 기록 기준 — CLI 실행기 요청은 기록되지 않을 수 있다)</td></tr><tr><td><code>tokens_known</code></td><td>boolean</td><td>필수</td><td>false면 사용량을 알려 주지 않은 호출이 섞여 tokens는 읽을 수 있었던 것만의 합</td></tr></tbody></table></div>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>session_id</code></td><td>string</td><td>필수</td><td>대화 ID</td></tr><tr><td><code>text</code></td><td>string</td><td>필수</td><td>목표 글(2000자까지)</td></tr><tr><td><code>status</code></td><td>string<br>값: <code>&quot;on&quot;</code> · <code>&quot;paused&quot;</code> · <code>&quot;off&quot;</code></td><td>필수</td><td>켜짐 · 멈춤(끝남 · 물어야 함 · 상한 · 나아가지 못함 · 사용자가 멈춤 등) · 꺼짐</td></tr><tr><td><code>max</code></td><td>integer</td><td>필수</td><td>자동 이어 가기 상한(기본 20)</td></tr><tr><td><code>used</code></td><td>integer</td><td>필수</td><td>자동으로 이어 간 횟수(시작 요청은 세지 않는다)</td></tr><tr><td><code>last_verdict</code></td><td>string | null<br>값: <code>&quot;done&quot;</code> · <code>&quot;not_done&quot;</code> · <code>&quot;ask&quot;</code> · <code>&quot;unreadable&quot;</code> · <code>null</code></td><td>필수</td><td>마지막으로 반영한 판정: 끝남 · 안 끝남 · 물어야 함 · 판정 출력을 읽지 못함</td></tr><tr><td><code>last_reason</code></td><td>string | null</td><td>필수</td><td>마지막 판정의 까닭 한 줄</td></tr><tr><td><code>last_remaining</code></td><td>string | null</td><td>필수</td><td>마지막 판정의 남은 일 한 줄(안 끝남일 때)</td></tr><tr><td><code>same_count</code></td><td>integer</td><td>필수</td><td>같은 남은 일이 내리 나온 수(3이면 멈춘다)</td></tr><tr><td><code>stop_code</code></td><td>string | null<br>값: <code>&quot;done&quot;</code> · <code>&quot;ask&quot;</code> · <code>&quot;limit&quot;</code> · <code>&quot;stuck&quot;</code> · <code>&quot;unreadable&quot;</code> · <code>&quot;cancelled&quot;</code> · <code>&quot;failed&quot;</code> · <code>&quot;stopped&quot;</code> · <code>&quot;judge_failed&quot;</code> · <code>null</code></td><td>필수</td><td>멈춘 까닭의 코드</td></tr><tr><td><code>stop_reason</code></td><td>string | null</td><td>필수</td><td>멈춘 까닭(사람이 읽는 글)</td></tr><tr><td><code>pending</code></td><td>boolean</td><td>필수</td><td>끝난 요청의 판정을 기다리는 중인가</td></tr><tr><td><code>waiting</code></td><td>string | null</td><td>필수</td><td>판정 호출이 계정을 기다리면 그 까닭</td></tr><tr><td><code>waiting_until</code></td><td>integer | null</td><td>필수</td><td>계정이 풀릴 예정 시각(ms)</td></tr><tr><td><code>set_by</code></td><td>string<br>값: <code>&quot;user:cli&quot;</code> · <code>&quot;user:web&quot;</code></td><td>필수</td><td>세운 쪽(터미널 · 웹의 사용자)</td></tr><tr><td><code>started_at</code></td><td>integer</td><td>필수</td><td>세운(다시 켠) 시각(ms)</td></tr><tr><td><code>updated_at</code></td><td>integer</td><td>필수</td><td>바뀐 시각(ms)</td></tr><tr><td><code>tokens</code></td><td>integer</td><td>필수</td><td>세운 뒤 이 대화의 모델 호출(판정 포함)이 쓴 토큰 합(입력 + 출력 + 캐시)</td></tr><tr><td><code>calls</code></td><td>integer</td><td>필수</td><td>세운 뒤 이 대화의 모델 호출 수(사용량 기록 기준 — CLI 실행기 요청은 기록되지 않을 수 있다)</td></tr><tr><td><code>tokens_known</code></td><td>boolean</td><td>필수</td><td>false면 사용량을 알려 주지 않은 호출이 섞여 tokens는 읽을 수 있었던 것만의 합</td></tr><tr><td><code>judge_tokens</code></td><td>integer</td><td>필수</td><td>tokens 가운데 판정 호출만의 합. CLI 실행기 대화에서 실행기 요청의 사용량을 읽지 못했으면 화면 · /goal은 전체를 &quot;읽지 못함&quot;으로 보이고 이것만 따로 적는다</td></tr><tr><td><code>judge_calls</code></td><td>integer</td><td>필수</td><td>calls 가운데 판정 호출 수</td></tr></tbody></table></div>
 </div></details>
 <details class="sp-op" id="spec-schema-GoalResult"><summary><code>GoalResult</code> <span class="sp-sum">지속 목표 바꾸기의 결과. 보이는 글은 화면이 만든다(<code>web/src/chatGoal.ts</code> — iris chat과 같은 <code>src/core/goal-text.ts</code>).</span></summary><div class="sp-op-body">
 

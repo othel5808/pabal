@@ -149,6 +149,16 @@ test('서버: CLI 실행기 대화면 GET …/goal의 runner로 토큰을 못 �
     const r = (await a.call('GET', `/api/sessions/${s.id}/goal`)).json;
     assert.equal(r.runner, 'codex');
     assert.match(goalResultText({ type: 'goal', action: 'show', text: null, max: null }, r), /쓴 토큰: 읽지 못함 — codex 실행기는 사용량을 알려 주지 않습니다/);
+    // 도우미 프로필(native)의 판정이 한 번 성공해 판정 호출의 토큰만 남아도 전체 사용량처럼 보이지 않는다.
+    w.db.run("INSERT INTO model_calls (session_id, model, purpose, input, output, cache_read, cache_write, ok, created_at) VALUES (?, 'fake-1', 'goal', 30, 5, 0, 0, 1, ?)", s.id, Date.now() + 1);
+    const j = (await a.call('GET', `/api/sessions/${s.id}/goal`)).json;
+    assert.equal(j.goal.judge_calls, 1);
+    assert.equal(j.goal.judge_tokens, 35);
+    const shown = goalResultText({ type: 'goal', action: 'show', text: null, max: null }, j);
+    assert.match(shown, /쓴 토큰: 읽지 못함 — codex 실행기는 사용량을 알려 주지 않습니다 \(판정 호출 1번의 35만 읽음\)/);
+    assert.doesNotMatch(shown, /모델 호출 1번/);
+    const banner = (await a.call('GET', `/api/sessions/${s.id}`)).json;
+    assert.equal(goalBannerView(banner.goal, 'codex')!.lines[2], '쓴 토큰 읽지 못함 — codex 실행기는 사용량을 알려 주지 않습니다 (판정 호출 1번의 35만 읽음)');
   } finally {
     await a.close();
   }
@@ -214,7 +224,7 @@ test('웹 입력칸(초안): /goal <글>은 대화를 만들고 세우는 할 �
 function view(over: Partial<GoalView> = {}): GoalView {
   return {
     session_id: 's1', text: '시험 통과', status: 'on', max: 20, used: 0, last_verdict: null, last_reason: null, last_remaining: null, same_count: 0, stop_code: null, stop_reason: null,
-    pending: false, waiting: null, waiting_until: null, set_by: 'user:web', started_at: 1, updated_at: 1, tokens: 0, calls: 0, tokens_known: true, ...over,
+    pending: false, waiting: null, waiting_until: null, set_by: 'user:web', started_at: 1, updated_at: 1, tokens: 0, calls: 0, tokens_known: true, judge_tokens: 0, judge_calls: 0, ...over,
   };
 }
 
@@ -228,6 +238,10 @@ test('위쪽 표시: 켜짐(횟수 / 상한 · 판정 · 토큰) · 멈춤(까�
   assert.equal(on.canResume, false);
   const cli = goalBannerView(view(), 'claude')!;
   assert.equal(cli.lines[2], '쓴 토큰 읽지 못함 — claude 실행기는 사용량을 알려 주지 않습니다');
+  // CLI 실행기: 판정 호출만 있거나 실행기 요청의 사용량이 비었으면 전체를 읽지 못했다고, 실행기가 사용량을 알려 줬으면 그 합을.
+  assert.equal(goalBannerView(view({ tokens: 35, calls: 1, judge_tokens: 35, judge_calls: 1 }), 'claude')!.lines[2], '쓴 토큰 읽지 못함 — claude 실행기는 사용량을 알려 주지 않습니다 (판정 호출 1번의 35만 읽음)');
+  assert.equal(goalBannerView(view({ tokens: 35, calls: 2, tokens_known: false, judge_tokens: 35, judge_calls: 1 }), 'claude')!.lines[2], '쓴 토큰 읽지 못함 — claude 실행기는 사용량을 알려 주지 않습니다 (판정 호출 1번의 35만 읽음)');
+  assert.equal(goalBannerView(view({ tokens: 1035, calls: 2, judge_tokens: 35, judge_calls: 1 }), 'claude')!.lines[2], '쓴 토큰 1,035 (모델 호출 2번)');
   const stopped = goalBannerView(view({ status: 'paused', stop_code: 'stuck', stop_reason: '같은 남은 일이 3번 내리 나와 나아가지 못함: c 고치기', used: 4 }), 'native')!;
   assert.equal(stopped.status, 'warning');
   assert.equal(stopped.title, '지속 목표 멈춤 — 시험 통과');
