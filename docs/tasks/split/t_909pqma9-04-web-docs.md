@@ -48,7 +48,7 @@ touches: web/src/**, README.md, docs/hermes-compare.md, docs/handoff/index.html,
 사용자가 정한 것: "추천 다섯 개를 진행한다"까지다. 위 범위 · 기본값은 지시서를 쓴 쪽(에이전트)이 정한 것이다.
 
 ## 이 단계가 맡는 것
-1. **웹 입력칸**(`web/src/pages/Chat.tsx` 등): `/rollback`(목록), `/rollback <번호> [파일]`(바뀔 파일 · 손으로 고친 파일 표시를 대화상자로 보이고 확인 뒤 복원), `/undo`(확인 대화상자 — 파일은 되돌리지 않는다는 것과 /rollback 안내), `/retry`. 도는 중이면 거절 안내. 명령 해석은 3단계가 더한 `parseCommand`를 쓴다. 2단계의 API를 쓴다.
+1. **웹 입력칸**(`web/src/pages/Chat.tsx` 등): `/rollback`(목록), `/rollback <번호> [파일]`(바뀔 파일 · 손으로 고친 파일 표시를 대화상자로 보이고 확인 뒤 복원), `/undo`(확인 대화상자 — 파일은 되돌리지 않는다는 것과 /rollback 안내), `/retry`(2단계의 retry로 마지막 사용자 메시지를 다시 보낸다 — 기존 주고받기는 화면에 그대로 남긴다). 도는 중이면 거절 안내. 명령 해석은 3단계가 더한 `parseCommand`를 쓴다. 2단계의 API를 쓴다.
 2. **대화 화면 한 줄 표시**: 스냅숏을 남겼을 때 · 복원했을 때(1단계의 사건 기록). CLI 실행기 대화면 실행기 차이 안내.
 3. **설정 화면**: 스냅숏 켜고 끄기 스위치와 한 단락 설명(기본 꺼짐, yolo 대화는 늘 남김, 한도).
 4. **문서**: README의 기능 · 명령 표(확인한 것만), `docs/hermes-compare.md`의 3.2 체크포인트 세 줄 · 2절 `/rollback` · `/undo` · `/retry` 줄 · 1절 `hermes checkpoints` 줄의 표시와 "다른 점", 요약 표의 수(`/rewind`는 없음 그대로). 인수인계 페이지 · `docs/HANDOFF.md`는 저장소의 시험이 요구하는 만큼만 맞춘다. `docs/working-rules.md` · `docs/tasks/_common.md`는 건드리지 않는다. Hermes 쪽 사실은 두 문서에 적힌 것만 쓴다.
