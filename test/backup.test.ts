@@ -155,6 +155,11 @@ test('복원: 지금 상태를 먼저 백업하고, 데이터가 백업 시점�
   assert.equal(restored.data.file, basename(b.path));
   assert.equal(restored.data.before_restore, basename(r.before.path));
   assert.equal(restored.data.with_secrets, false);
+  // 복원 전 백업을 만든 사건도 복원된 DB에 남는다(교체된 DB에만 있으면 사라진다).
+  const pre2 = ev.find((e) => e.type === 'backup.created' && e.data.file === basename(r.before.path));
+  assert.ok(pre2, '복원 전 백업 생성 사건이 복원된 DB에 있어야 한다');
+  assert.equal(pre2.data.reason, 'before-restore');
+  assert.ok(pre2.id < restored.id, '복원 전 백업 사건이 복원 사건보다 앞선다');
   db.close();
 });
 
@@ -220,6 +225,29 @@ test('자격 파일: skills/ 안의 자격 파일은 기본으로 빠지고 with
   assert.ok(existsSync(join(db.home, 'skills', 'proj', '.ssh', 'id_ed25519')));
   assert.ok(existsSync(join(db.home, 'skills', 'hello', 'credentials.json')));
   assert.ok(existsSync(join(db.home, 'skills', 'proj', 'notes.md')));
+  db.close();
+});
+
+test('자격 파일: 이름으로 알 수 없는 자격(서비스 계정 · 개인 키 · 토큰이 든 파일)도 내용으로 보고 기본 백업에서 뺀다', () => {
+  let db = home();
+  mkdirSync(join(db.home, 'skills', 'my-skill'), { recursive: true });
+  writeFileSync(join(db.home, 'skills', 'my-skill', 'service-account.json'),
+    '{"type":"service_account","project_id":"made-up","private_key_id":"abc","private_key":"-----BEGIN PRIVATE KEY-----\\nMADEUP\\n-----END PRIVATE KEY-----\\n","client_email":"x@made-up.example"}\n');
+  writeFileSync(join(db.home, 'skills', 'my-skill', 'conf.json'), '{"api_key":"made-up-0123456789abcdef"}\n');
+  writeFileSync(join(db.home, 'skills', 'my-skill', 'deploy.txt'), 'key:\n-----BEGIN OPENSSH PRIVATE KEY-----\nmadeup\n-----END OPENSSH PRIVATE KEY-----\n');
+  writeFileSync(join(db.home, 'skills', 'my-skill', 'settings.json'), '{"color":"blue"}\n');
+  const secretPaths = ['skills/my-skill/service-account.json', 'skills/my-skill/conf.json', 'skills/my-skill/deploy.txt'];
+
+  const plain = createBackup(db, { actor: 'user:test' });
+  const names = tarList(plain.path);
+  for (const p of secretPaths) assert.ok(!names.includes(p), `${p} 는 기본 백업에 없어야 한다`);
+  assert.ok(names.includes('skills/my-skill/settings.json'), '자격이 없는 설정 파일은 넣는다');
+  assert.ok(names.includes('skills/hello/SKILL.md'));
+  const full = createBackup(db, { actor: 'user:test', withSecrets: true });
+  for (const p of secretPaths) assert.ok(tarList(full.path).includes(p), `${p} 는 withSecrets 백업에 있어야 한다`);
+
+  db = restoreBackup(db, plain.path, { actor: 'user:test', yes: true }).db;
+  for (const p of secretPaths) assert.ok(existsSync(join(db.home, p)), `비밀값 없는 복원은 ${p} 를 지우지 않는다`);
   db.close();
 });
 

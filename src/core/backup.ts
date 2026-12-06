@@ -13,7 +13,7 @@
 // 백업에 없는 항목(비밀값을 빼고 만든 백업의 access-token · workspace/ · uploads/ 등)은 지금 것을 그대로 둔다. 비밀값을 빼고 만든
 // 백업이면 skills/ 안의 지금 자격 파일도 그대로 둔다(복원본에 옮겨 넣는다). 비밀값이 든 백업이면 복원 전 백업에도 비밀값을 넣는다(덮어쓸 지금 비밀값을 남기려고).
 import { spawnSync } from 'node:child_process';
-import { chmodSync, closeSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { openDb, type Db } from './db.ts';
@@ -33,7 +33,7 @@ const FORMAT_VERSION = 1;
  * - workspace/: 프로젝트 없는 대화의 작업 폴더, uploads/: 대화에 올린 첨부 — 다시 만들 수 없지만 아무 파일이나 들 수 있어
  *   (예: workspace/.docker/config.json의 인증 정보) 이름으로 자격 파일을 다 가릴 수 없다. 그래서 통째로 withSecrets일 때만 넣는다.
  * - access-token: 웹 접근 토큰(비밀값). withSecrets일 때만.
- * - skills/ 안의 자격 파일(isSecretPath — 이름으로 본 자격 파일, 숨은 폴더 안의 파일)도 withSecrets일 때만.
+ * - skills/ 안의 자격 파일(isSecretFile — 이름으로 본 자격 파일, 숨은 폴더 안의 파일, 내용에 개인 키 · 토큰이 든 파일)도 withSecrets일 때만.
  * 넣지 않는 것과 까닭은 BACKUP_EXCLUDED. 키체인 안의 비밀값(연결 계정 비밀번호 · 토큰)은 어느 경우에도 읽지 않는다.
  */
 export const BACKUP_ITEMS: readonly { name: string; kind: 'db' | 'dir' | 'file'; secret?: boolean }[] = [
@@ -48,7 +48,7 @@ export const BACKUP_ITEMS: readonly { name: string; kind: 'db' | 'dir' | 'file';
  * 폴더 항목 안의 자격 파일 이름(isSecretPath가 쓴다). 기본 백업에서 빼고 withSecrets일 때만 넣는다.
  * 견본(.env.example 등)과 공개 키(.pub)는 비밀값이 아니라 넣는다.
  */
-const CREDENTIAL_FILE = /^(?:access-token|\.env(?:\..+)?|\.envrc|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.mcp\.json|\.claude\.json|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|credentials|.*credentials.*\.json|client_secret.*\.json|secrets?\.(?:json|ya?ml|toml)|token\.json|.*\.(?:pem|key|p12|pfx|keystore|jks))$/i;
+const CREDENTIAL_FILE = /^(?:access-token|\.env(?:\..+)?|\.envrc|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.mcp\.json|\.claude\.json|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|credentials|.*credentials.*\.json|client_secret.*\.json|service[-_]?account.*\.json|secrets?\.(?:json|ya?ml|toml)|token\.json|.*\.(?:pem|key|p12|pfx|keystore|jks))$/i;
 const CREDENTIAL_SAMPLE = /^\.env\.(?:example|sample|template|dist|defaults)$/i;
 
 /** 이름으로 본 자격 파일인지. */
@@ -64,6 +64,42 @@ export function isSecretPath(rel: string): boolean {
   const parts = rel.split('/');
   const dirs = parts.slice(1, -1).filter((d, i) => !(i === 0 && parts[0] === 'skills' && d === '.pending'));
   return isCredentialFile(parts[parts.length - 1]!) || dirs.some((d) => d.startsWith('.'));
+}
+
+/**
+ * 파일 내용에 든 자격의 흔적(이름으로 알 수 없는 자격 파일용). 개인 키 블록, 서비스 계정 JSON,
+ * 값이 든 키 · 토큰 항목, 잘 알려진 토큰 모양.
+ */
+const CREDENTIAL_CONTENT: readonly RegExp[] = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
+  /"type"\s*:\s*"(?:service_account|authorized_user)"/,
+  /["']?(?:private_key|client_secret|refresh_token|access_token|api_?key|secret_?key|auth_?token|password)["']?\s*[:=]\s*["'][^"'\s]{8,}["']/i,
+  /\baws_secret_access_key\s*=/i,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bgh[pousr]_[A-Za-z0-9]{30,}\b/,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
+  /\bsk-(?:ant-)?[A-Za-z0-9_-]{24,}/,
+];
+/** 내용을 볼 때 읽는 앞부분의 크기. */
+const CONTENT_SCAN_BYTES = 4 * 1024 * 1024;
+
+/** 파일 내용에 자격의 흔적이 있는지. 스킬 정의(SKILL.md)는 예시 키를 적을 수 있고 빼면 스킬이 깨지므로 내용으로 보지 않는다. */
+export function hasCredentialContent(abs: string): boolean {
+  if (basename(abs) === 'SKILL.md') return false;
+  const fd = openSync(abs, 'r');
+  try {
+    const buf = Buffer.alloc(Math.min(statSync(abs).size, CONTENT_SCAN_BYTES));
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    const text = buf.subarray(0, n).toString('latin1');
+    return CREDENTIAL_CONTENT.some((re) => re.test(text));
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** 폴더 항목 안의 파일을 비밀값으로 다루는지 — 경로(이름 · 숨은 폴더)나 내용으로. */
+export function isSecretFile(abs: string, rel: string): boolean {
+  return isSecretPath(rel) || hasCredentialContent(abs);
 }
 
 /** 넣지 않는 것과 까닭(보여 주기 · 문서용). */
@@ -144,7 +180,7 @@ function mirror(src: string, dst: string, rel: string, skipped: string[], secret
     mkdirSync(dst, { recursive: true, mode: 0o700 });
     for (const n of readdirSync(src)) mirror(join(src, n), join(dst, n), `${rel}/${n}`, skipped, secrets);
   } else if (st.isFile()) {
-    if (secrets && isSecretPath(rel)) {
+    if (secrets && isSecretFile(src, rel)) {
       secrets.push(rel);
       return;
     }
@@ -334,7 +370,7 @@ function carrySecrets(cur: string, staged: string, rel: string): void {
     for (const n of readdirSync(cur)) carrySecrets(join(cur, n), join(staged, n), `${rel}/${n}`);
     return;
   }
-  if (!st.isFile() || !isSecretPath(rel) || existsSync(staged)) return;
+  if (!st.isFile() || existsSync(staged) || !isSecretFile(cur, rel)) return;
   const parent = dirname(staged);
   mkdirSync(parent, { recursive: true, mode: 0o700 });
   copyFileSync(cur, staged);
@@ -439,6 +475,10 @@ export function restoreBackup(db: Db, file: string, opts: RestoreOptions = {}): 
     // 비밀값이 든 백업이면 복원이 지금 비밀값을 덮어쓰므로 복원 전 백업에도 비밀값을 넣는다.
     const before = createBackup(db, { actor, reason: 'before-restore', keep: src, at: opts.at, withSecrets: manifest.with_secrets });
 
+    // 복원 전 백업을 만든 사건은 곧 교체될 지금 DB에만 있다 — 복원된 DB에 옮겨 쓰려고 미리 읽어 둔다.
+    const beforeEvent = db.get<{ actor: string; message: string; data: string }>(
+      "SELECT actor, message, data FROM events WHERE type = 'backup.created' AND json_extract(data, '$.file') = ? ORDER BY id DESC LIMIT 1", before.name,
+    );
     db.close();
     try {
       for (const it of present) {
@@ -455,6 +495,9 @@ export function restoreBackup(db: Db, file: string, opts: RestoreOptions = {}): 
     }
     const next = openDb(home);
     const restored = present.map((i) => i.name);
+    if (beforeEvent) {
+      emit(next, { type: 'backup.created', actor: beforeEvent.actor, message: beforeEvent.message, data: { ...parseJson<Record<string, unknown>>(beforeEvent.data, {}), copied_from_replaced_db: true } });
+    }
     emit(next, {
       type: 'backup.restored', actor,
       message: `백업에서 복원: ${basename(src)}${manifest.with_secrets ? ' (비밀값 포함)' : ''} — 복원 전 상태는 ${before.name}`,
