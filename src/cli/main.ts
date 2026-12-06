@@ -46,7 +46,7 @@ import { startMailbox } from '../gateway/mailbox.ts';
 import { startOsNotifier } from '../core/osnotify.ts';
 import { closeMcp } from '../agent/mcp.ts';
 import { accountUsage, COST_NOTE, parseSince } from '../core/usage.ts';
-import { blockerLine, fmtDuration, stalledGroups, taskTimes, STOOD_KEYS, TIME_LABEL, type StalledGroup } from '../core/blockers.ts';
+import { blockerLine, fmtDuration, stalledGroups, taskTimes, GLOBAL_KINDS, STOOD_KEYS, TIME_LABEL, type StalledGroup } from '../core/blockers.ts';
 import { refreshAgyLimits } from '../engine/runners/agy.ts';
 import { serveApprove } from '../agent/cli-approve.ts';
 import { YOLO_ALLOWS_DATA_HOME } from '../agent/permissions.ts';
@@ -1388,7 +1388,7 @@ function printStalled(groups: StalledGroup[]): void {
     const b = g.blocker;
     const color = b.inbox?.owner === 'user' ? '35' : b.inbox ? '33' : b.kind === 'running' || b.kind === 'queued' ? '2' : '33';
     const ids = g.tasks.slice(0, STALLED_IDS_SHOWN).join(', ') + (g.tasks.length > STALLED_IDS_SHOWN ? ` 외 ${g.tasks.length - STALLED_IDS_SHOWN}개` : '');
-    console.log(`  ${c(color, `${b.task_id} ${clip(b.task_title ?? '', 24)}: ${b.text}`)}`);
+    console.log(`  ${c(color, GLOBAL_KINDS.has(b.kind) ? b.text : `${b.task_id} ${clip(b.task_title ?? '', 24)}: ${b.text}`)}`);
     console.log(dim(`    → 이 때문에 서 있는 작업 ${g.tasks.length}개: ${ids}`));
   }
 }

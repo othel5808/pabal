@@ -216,6 +216,29 @@ function seedEvents(w: World, id: string, o: { created: boolean; planned?: boole
 }
 const ms = (tl: { by: { key: string; ms: number }[] }, key: string) => tl.by.find((b) => b.key === key)?.ms ?? 0;
 
+test('서 있는 것: 큐 멈춤 · 엔진 꺼짐은 작업마다 따로가 아니라 한 묶음으로 보인다', () => {
+  const w = world();
+  try {
+    engineOn(w);
+    const a = task(w, 'a');
+    const b = task(w, 'b');
+    pauseQueue(w.db, { actor: 'ext-agent:cli', reason: '배포 확인' });
+    const groups = stalledGroups(w.db);
+    assert.equal(groups.length, 1, JSON.stringify(groups.map((g) => g.blocker.kind)));
+    assert.equal(groups[0]!.blocker.kind, 'queue_paused');
+    assert.deepEqual([...groups[0]!.tasks].sort(), [a.id, b.id].sort());
+    const out = cli(w.db.home, ['status']).stdout;
+    assert.match(out, /이 때문에 서 있는 작업 2개/);
+    assert.equal(out.split('\n').filter((l) => /^\s+큐 멈춤 — /.test(l)).length, 1, out);
+    // 엔진 꺼짐도 같다.
+    w.db.run("DELETE FROM meta WHERE key = 'engine_lock'");
+    const off = stalledGroups(w.db);
+    assert.equal(off.length, 1);
+    assert.equal(off[0]!.blocker.kind, 'engine_off');
+    assert.equal(off[0]!.tasks.length, 2);
+  } finally { w.cleanup(); }
+});
+
 test('⑥ 상태별 시간: 정해진 시각의 전이에서 구간 합이 맞고, 끝나지 않은 작업은 지금까지, 기록이 빈 구간은 "기록 없음"', () => {
   const w = world();
   try {

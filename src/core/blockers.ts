@@ -287,6 +287,9 @@ const STALLED = new Set(['queued', 'waiting', 'needs_user']);
  * iris status의 "서 있는 것": 진행되지 않는 작업을 뿌리 원인별로 묶는다. 사용자 몫 요청이 원인인 묶음이 맨 위, 그다음 에이전트 몫 요청,
  * 그 밖은 서 있는 작업이 많은 순. 순서는 에이전트가 정한 것.
  */
+/** 작업 하나가 아니라 큐 전체에 걸린 원인(서 있는 것 보기에서 한 묶음으로 보인다). */
+export const GLOBAL_KINDS: ReadonlySet<BlockerKind> = new Set<BlockerKind>(['queue_paused', 'engine_off']);
+
 export function stalledGroups(db: Db, ctx: BlockerContext = blockerContext(db)): StalledGroup[] {
   const groups = new Map<string, StalledGroup>();
   for (const t of ctx.tasks.values()) {
@@ -294,7 +297,8 @@ export function stalledGroups(db: Db, ctx: BlockerContext = blockerContext(db)):
     if (!STALLED.has(t.status) && !decide) continue;
     const b = rootBlocker(db, t.id, ctx);
     if (!b) continue;
-    const key = `${b.kind}:${b.task_id}:${b.inbox?.id ?? ''}`;
+    // 큐 멈춤 · 엔진 꺼짐은 어느 작업의 원인이 아니라 전체의 원인이다 — 작업마다 따로 묶지 않고 한 묶음으로 보인다.
+    const key = GLOBAL_KINDS.has(b.kind) ? b.kind : `${b.kind}:${b.task_id}:${b.inbox?.id ?? ''}`;
     const g = groups.get(key) ?? groups.set(key, { blocker: b, tasks: [] }).get(key)!;
     g.tasks.push(t.id);
   }
