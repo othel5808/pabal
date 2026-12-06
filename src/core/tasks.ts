@@ -8,6 +8,7 @@ import { viewInbox, workerChangeable, makesTask, rerunStage } from './inbox-view
 import { parseAfter, insertDeps, checkThenBriefs, briefTitle, withOrder, orderDetail, waiveCancelledDeps, resolveChainEmpty, type ThenBriefs } from './order.ts';
 import { rootBlocker, taskTimeline, withBlockers } from './blockers.ts';
 import { checkRepoPath } from '../engine/rules.ts';
+import { parseTouches, touchesIsNone } from './overlap.ts';
 import { reviewDecisionsInfo, noteAuthor, agentNoteChunk, inboxResolver, checkRelayedWords, quoted, DECISION_HEAD, AGENT_NOTE_HEAD, RELAYED_DECISION_HEAD, AGENT_NOTE_ACTOR } from './decisions.ts';
 import { flakyStats } from './flaky.ts';
 import { longRunNote } from './usage.ts';
@@ -71,6 +72,8 @@ export interface TaskInput {
   note?: string | null;
   /** 예정 작업에 묶어 확인함에 올릴 물음(plan_decision). 예정에서만. */
   needs_decision?: string | null;
+  /** 고칠 영역: 저장소 안 상대 경로 글롭(쉼표로 이은 글 또는 목록, 최대 20개 — src/core/overlap.ts). 겹치는 작업과 작업 단계를 같이 돌지 않는다. */
+  touches?: string | string[] | null;
 }
 
 /** 줄바꿈으로 볼 글자: \n · \r · 유니코드 줄 구분자(U+2028) · 문단 구분자(U+2029). 탭은 넣지 않는다. */
@@ -108,6 +111,8 @@ export function createTask(db: Db, input: TaskInput, actor: string): { task: Row
   if (kind !== 'change' && kind !== 'report') throw new IrisError('bad_task', '작업 종류는 change | report 중 하나여야 합니다.');
   if (kind === 'change' && project.kind !== 'git') throw new IrisError('bad_task', 'change 작업은 git 프로젝트에서만 만들 수 있습니다. --kind report 를 쓰세요.');
   const briefPath = checkRepoPath(input.brief ?? null, '작업 지시문');
+  const touches = parseTouches(input.touches);
+  if (touches && project.kind !== 'git') throw new IrisError('bad_task', '고칠 영역(--touches)은 git 프로젝트에서만 씁니다 — 같은 저장소의 작업끼리 견주기 때문입니다.');
   if (briefPath && input.body?.trim()) throw new IrisError('bad_task', '지시문 파일(--brief)과 본문(--body)은 함께 줄 수 없습니다 — 본문은 시작할 때 그 파일에서 읽습니다.');
   const briefProject = briefPath ? (input.brief_project ? resolveRef(db, 'projects', input.brief_project, '프로젝트') : project) : null;
   if (briefProject && briefProject.kind !== 'git') throw new IrisError('bad_task', '지시문 파일(--brief)은 git 프로젝트에서만 씁니다 — 기준 브랜치의 글을 읽기 때문입니다.');
@@ -135,6 +140,9 @@ export function createTask(db: Db, input: TaskInput, actor: string): { task: Row
   if (input.fixes_baseline) flags.baseline_expected = true;
   if (input.no_common) flags.no_common = true;
   if (titleAuto) flags.brief_title_auto = true;
+  if (touches) Object.assign(flags, touchesFlags(touches));
+  // "없음"(none)으로 정한 것도 사람의 지정이다 — 지시서의 touches: 줄을 싣지 않는다(order.ts loadBrief).
+  else if (input.touches === null || touchesIsNone(input.touches)) flags.touches_from = 'user'; // API의 touches: null도 지움 지정이다(주지 않음은 undefined)
   const question = input.planned && input.needs_decision ? input.needs_decision.trim() : null;
   if (input.planned) {
     flags.planned = true;
@@ -228,11 +236,15 @@ export function addPlanDecision(db: Db, task: Row, q: string, actor: string): st
 }
 
 /** 예정 작업의 제목 · 메모를 고치거나 결정 필요 물음을 붙인다. 대기 중 결정을 지우거나 푸는 길은 없다(확인함에서만). */
-export function editPlannedTask(db: Db, taskId: string, patch: { title?: string; note?: string | null; needs_decision?: string }, actor: string): { task: Row; inbox_id: string | null } {
+export function editPlannedTask(db: Db, taskId: string, patch: { title?: string; note?: string | null; needs_decision?: string; touches?: string | string[] | null }, actor: string): { task: Row; inbox_id: string | null } {
   return db.tx(() => {
     const t = getTask(db, taskId);
-    if (t.status !== 'planned') throw new IrisError('bad_state', `예정 상태의 작업만 고칠 수 있습니다(지금: ${statusKo(t.status)}).`, 409);
-    if (patch.title === undefined && patch.note === undefined && patch.needs_decision === undefined) throw new IrisError('bad_args', '바꿀 것이 없습니다(제목 · 메모 · 결정 필요 중 하나를 주세요).');
+    // 고칠 영역만 바꾸는 것은 끝나지 않은 작업이면 상태와 무관하게 된다(이미 시작한 작업은 다음 판정부터 — 지금 도는 실행을 끊지 않는다). 다른 칸은 예정 작업만.
+    const onlyTouches = patch.touches !== undefined && patch.title === undefined && patch.note === undefined && patch.needs_decision === undefined;
+    if (onlyTouches ? t.status === 'done' || t.status === 'cancelled' : t.status !== 'planned') {
+      throw new IrisError('bad_state', onlyTouches ? `끝난 작업의 고칠 영역은 바꾸지 않습니다(지금: ${statusKo(t.status)}).` : `예정 상태의 작업만 고칠 수 있습니다(지금: ${statusKo(t.status)}).`, 409);
+    }
+    if (patch.title === undefined && patch.note === undefined && patch.needs_decision === undefined && patch.touches === undefined) throw new IrisError('bad_args', '바꿀 것이 없습니다(제목 · 메모 · 결정 필요 · 고칠 영역 중 하나를 주세요).');
     const set: Row = {};
     const changed: string[] = [];
     if (patch.title !== undefined) {
@@ -249,6 +261,17 @@ export function editPlannedTask(db: Db, taskId: string, patch: { title?: string;
       set.flags = JSON.stringify(flags);
       changed.push(n ? '메모' : '메모 지움');
     }
+    if (patch.touches !== undefined) {
+      const tc = parseTouches(patch.touches);
+      if (tc && db.get('SELECT kind FROM projects WHERE id = ?', t.project_id)?.kind !== 'git') throw new IrisError('bad_task', '고칠 영역(--touches)은 git 프로젝트에서만 씁니다 — 같은 저장소의 작업끼리 견주기 때문입니다.');
+      delete flags.touches;
+      delete flags.touches_from;
+      if (tc) Object.assign(flags, touchesFlags(tc));
+      // 사람이 지운 것도 사람의 지정이다 — 아직 읽지 않은 지시서의 touches: 줄을 싣지 않는다.
+      else flags.touches_from = 'user';
+      set.flags = JSON.stringify(flags);
+      changed.push(tc ? `고칠 영역(${tc.join(', ')})` : '고칠 영역 지움');
+    }
     let inbox_id: string | null = null;
     if (patch.needs_decision !== undefined) {
       const q = patch.needs_decision.trim();
@@ -260,7 +283,7 @@ export function editPlannedTask(db: Db, taskId: string, patch: { title?: string;
     }
     setTaskFields(db, taskId, set);
     if (patch.needs_decision !== undefined) inbox_id = addPlanDecision(db, getTask(db, taskId), patch.needs_decision.trim(), actor);
-    emit(db, { type: 'task.edited', actor, task_id: taskId, project_id: t.project_id, message: `예정 작업 고침: ${changed.join(' · ')}`, data: { fields: changed, ...(inbox_id ? { inbox_id } : {}) } });
+    emit(db, { type: 'task.edited', actor, task_id: taskId, project_id: t.project_id, message: `${t.status === 'planned' ? '예정 작업' : '작업'} 고침: ${changed.join(' · ')}`, data: { fields: changed, ...(inbox_id ? { inbox_id } : {}) } });
     return { task: getTask(db, taskId), inbox_id };
   });
 }
@@ -301,6 +324,8 @@ export interface ReadyInput {
   fixes_baseline?: boolean;
   no_common?: boolean;
   no_split?: boolean;
+  /** 고칠 영역(TaskInput.touches와 같다). 주지 않으면 예정 작업에 있던 것 그대로, none이면 지움. */
+  touches?: string | string[] | null;
 }
 
 /** 예정 작업에 지시서(본문 또는 지시문 파일)를 붙여 대기열(queued)로 넘긴다. 대기 중 결정이 남아 있으면 거절한다. */
@@ -317,6 +342,8 @@ export function readyTask(db: Db, taskId: string, input: ReadyInput, actor: stri
     if (briefPath && body) throw new IrisError('bad_task', '지시문 파일(--brief)과 본문(--body)은 함께 줄 수 없습니다 — 본문은 시작할 때 그 파일에서 읽습니다.');
     if (briefPath && project.kind !== 'git') throw new IrisError('bad_task', '지시문 파일(--brief)은 git 프로젝트에서만 씁니다 — 기준 브랜치의 글을 읽기 때문입니다.');
     const set: Row = { body, brief_path: briefPath, brief_project_id: null };
+    const touches = input.touches === undefined ? undefined : parseTouches(input.touches);
+    if (touches && project.kind !== 'git') throw new IrisError('bad_task', '고칠 영역(--touches)은 git 프로젝트에서만 씁니다 — 같은 저장소의 작업끼리 견주기 때문입니다.');
     if (input.title !== undefined) {
       if (!input.title.trim()) throw new IrisError('bad_task', '작업 제목이 비어 있습니다.');
       assertOneLineTitle(input.title);
@@ -349,10 +376,16 @@ export function readyTask(db: Db, taskId: string, input: ReadyInput, actor: stri
     const flags: Row = { planned: false };
     if (input.fixes_baseline) flags.baseline_expected = true;
     if (input.no_common) flags.no_common = true;
+    if (touches !== undefined) Object.assign(flags, touches ? touchesFlags(touches) : { touches: null, touches_from: 'user' });
     const extra = [briefPath ? `지시문 ${briefPath}` : null, thenBriefs ? (thenBriefs.auto ? `크면 ${thenBriefs.glob}로 나눠 이어 올림` : `반영되면 ${thenBriefs.glob} 이어 올림`) : null].filter(Boolean).join(' · ');
     transition(db, taskId, { status: 'queued', stage: 'work', reason: `예정에서 대기열로 — ${actorLabel(actor)}가 넘김${extra ? ` · ${extra}` : ''}`, actor, from: ['planned'], set, flags });
     return getTask(db, taskId);
   });
+}
+
+/** 사람(--touches · API · 웹)이 준 고칠 영역을 flags에 싣는 꼴. 지시서의 touches: 줄보다 먼저다(order.ts loadBrief). */
+function touchesFlags(touches: string[]): Row {
+  return { touches, touches_from: 'user' };
 }
 
 /** 나누기(split=auto)로 작업자가 쓸 지시서의 글롭. 저장소 뿌리 기준. */
@@ -492,6 +525,9 @@ export function taskDetail(db: Db, id: string): Row {
     pending_inbox: inbox.filter((i: Row) => i.status === 'pending').length,
     events: db.all('SELECT * FROM events WHERE task_id = ? ORDER BY id', id).map((e) => ({ ...e, data: parseJson(e.data, {}) })),
     ...orderDetail(db, t),
+    // 고칠 영역(src/core/overlap.ts): 사람이 준 것(user) 또는 지시서의 touches: 줄(brief).
+    touches: Array.isArray(t.flags.touches) ? t.flags.touches : [],
+    touches_from: Array.isArray(t.flags.touches) ? (t.flags.touches_from ?? 'user') : null,
     // 지금 서 있는 까닭(끝난 작업은 null)과 상태별 누적 시간 — 사건 기록에서 계산한다(src/core/blockers.ts).
     blocker: rootBlocker(db, id),
     times: taskTimeline(db, id),

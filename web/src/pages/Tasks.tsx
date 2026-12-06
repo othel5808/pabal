@@ -47,6 +47,7 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
   const [thenMax, setThenMax] = useState<number>(8);
   const [noCommon, setNoCommon] = useState(false);
   const [noSplit, setNoSplit] = useState(false);
+  const [touches, setTouches] = useState('');
   const [planned, setPlanned] = useState(false);
   const [note, setNote] = useState('');
   const [question, setQuestion] = useState('');
@@ -63,6 +64,7 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
     setThenMax(8);
     setNoCommon(false);
     setNoSplit(false);
+    setTouches('');
     setPlanned(false);
     setNote('');
     setQuestion('');
@@ -87,6 +89,7 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
           project: project ?? '', title, body: brief.trim() ? undefined : body, profile: profile ?? undefined, fixes_baseline: fixes,
           after: after.trim() || undefined, brief: brief.trim() || undefined, no_common: noCommon || undefined,
           no_split: noSplit || undefined,
+          touches: touches.trim() || undefined,
           ...(thenBriefs.trim() ? {then_briefs: thenBriefs.trim(), then_max: thenMax} : {}),
         });
         if (r.duplicate) {
@@ -174,6 +177,7 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
                 description="이 작업이 반영되면 기준 브랜치에서 이 글롭에 맞는 파일을 이름순으로 찾아 앞뒤를 이어 작업으로 올립니다."
               />
               {thenBriefs.trim() && <NumberInput label="이어 올릴 최대 수" value={thenMax} onChange={setThenMax} description="1~20" />}
+              <TouchesInput value={touches} onChange={setTouches} />
             </>
           )}
           {selected?.common_brief && (
@@ -183,6 +187,20 @@ function NewTaskDialog({isOpen, onClose, defaultProject}: {isOpen: boolean; onCl
       </Collapsible>
       )}
     </FormDialog>
+  );
+}
+
+/** 고칠 영역 칸(새 작업 · 지시서 붙이기 · 고칠 영역 고치기가 같이 쓴다). 값은 서버가 검사한다(src/core/overlap.ts parseTouches). */
+function TouchesInput({value, onChange}: {value: string; onChange: (v: string) => void}) {
+  return (
+    <TextInput
+      label="고칠 영역"
+      isOptional
+      value={value}
+      onChange={onChange}
+      placeholder="src/core/order.ts, test/order*.test.ts"
+      description="저장소 안 상대 경로 글롭(쉼표로 여럿, 20개까지). 같은 저장소에서 영역이 겹치는 작업과는 작업 단계를 같이 돌지 않습니다 — 먼저 시작했거나 먼저 만든 쪽이 끝나기를 기다립니다. 지시문 파일 첫 20줄 안의 “touches:” 줄보다 먼저입니다."
+    />
   );
 }
 
@@ -452,6 +470,12 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
           <Time ms={task.created_at} />
         </MetadataListItem>
         {task.wait_until && <MetadataListItem label="자동 재개">{fmtClock(task.wait_until)}</MetadataListItem>}
+        {task.touches?.length > 0 && (
+          <MetadataListItem label="고칠 영역">
+            <Mono>{task.touches.join(', ')}</Mono>
+            {task.touches_from === 'brief' && <Text type="supporting" color="secondary">{' 지시서의 touches: 줄'}</Text>}
+          </MetadataListItem>
+        )}
         {blockerView(task as {status: string}, {detail: true}) && (
           <MetadataListItem label={blockerView(task as {status: string}, {detail: true})!.label}>
             <BlockerLine task={task} detail />
@@ -626,6 +650,7 @@ function HistoryTab({task}: {task: Row}) {
 function ReadyDialog({task, isOpen, onClose, onDone}: {task: Row; isOpen: boolean; onClose: () => void; onDone: () => void}) {
   const [body, setBody] = useState('');
   const [brief, setBrief] = useState('');
+  const [touches, setTouches] = useState<string>((task.touches ?? []).join(', '));
   const isGit = task.project?.kind === 'git';
   return (
     <FormDialog
@@ -636,7 +661,9 @@ function ReadyDialog({task, isOpen, onClose, onDone}: {task: Row; isOpen: boolea
       submitLabel="대기열로 넘기기"
       onClose={onClose}
       onSubmit={async () => {
-        await api('POST', `/api/tasks/${task.id}/ready`, brief.trim() ? {brief: brief.trim()} : {body});
+        // 고칠 영역: 비우면 지움(none), 예정 때 적은 것 그대로면 보내지 않는다.
+        const tc = touches.trim() === (task.touches ?? []).join(', ') ? {} : {touches: touches.trim() || 'none'};
+        await api('POST', `/api/tasks/${task.id}/ready`, {...(brief.trim() ? {brief: brief.trim()} : {body}), ...tc});
         setBody('');
         setBrief('');
         onDone();
@@ -652,6 +679,7 @@ function ReadyDialog({task, isOpen, onClose, onDone}: {task: Row; isOpen: boolea
           description="저장소 안 상대 경로. 적으면 요청 내용 대신 작업이 시작될 때 기준 브랜치의 이 파일을 읽습니다."
         />
       )}
+      {isGit && <TouchesInput value={touches} onChange={setTouches} />}
     </FormDialog>
   );
 }
@@ -688,10 +716,32 @@ function EditPlannedDialog({task, canAsk, isOpen, onClose, onDone}: {task: Row; 
   );
 }
 
+/** 끝나지 않은 작업의 고칠 영역 고치기(PATCH /api/tasks/:id {touches}). 비우면 지운다. 이미 시작한 작업은 다음 판정부터 쓰인다. */
+function EditTouchesDialog({task, isOpen, onClose, onDone}: {task: Row; isOpen: boolean; onClose: () => void; onDone: () => void}) {
+  const [touches, setTouches] = useState<string>((task.touches ?? []).join(', '));
+  return (
+    <FormDialog
+      title="고칠 영역 고치기"
+      subtitle="같은 저장소에서 영역이 겹치는 작업과는 작업 단계를 같이 돌지 않습니다. 지금 도는 실행은 끊지 않습니다."
+      isOpen={isOpen}
+      width={560}
+      onClose={() => {
+        setTouches((task.touches ?? []).join(', '));
+        onClose();
+      }}
+      onSubmit={async () => {
+        await api('PATCH', `/api/tasks/${task.id}`, {touches: touches.trim() || null});
+        onDone();
+      }}>
+      <TouchesInput value={touches} onChange={setTouches} />
+    </FormDialog>
+  );
+}
+
 function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => void}) {
   const detail = useData<Row>(taskId ? `/api/tasks/${taskId}` : null);
   const [tab, setTab] = useState('overview');
-  const [confirm, setConfirm] = useState<'cancel' | 'ready' | 'edit' | 'done' | null>(null);
+  const [confirm, setConfirm] = useState<'cancel' | 'ready' | 'edit' | 'done' | 'touches' | null>(null);
   const [reason, setReason] = useState('');
   const [result, setResult] = useState('');
   const task = detail.data;
@@ -796,6 +846,7 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
                     clickAction={async () => { await api('POST', `/api/tasks/${task.id}/retry`, {}); detail.reload(); }}
                   />
                 )}
+                {open && task.project?.kind === 'git' && <Button label="고칠 영역" variant="secondary" tooltip="이 작업이 고칠 파일 · 폴더 글롭. 겹치는 작업과 작업 단계를 같이 돌지 않습니다." onClick={() => setConfirm('touches')} />}
                 {open && <Button label="작업 취소" variant="destructive" onClick={() => setConfirm('cancel')} />}
               </HStack>
             </LayoutFooter>
@@ -834,6 +885,9 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
         }}>
         <TextInput label="결과 메모 (선택)" value={result} onChange={setResult} description="적으면 예정 메모가 이 글로 바뀝니다." />
       </FormDialog>
+      {task && open && (
+        <EditTouchesDialog key={`touches\n${(task.touches ?? []).join(',')}`} task={task} isOpen={confirm === 'touches'} onClose={() => setConfirm(null)} onDone={detail.reload} />
+      )}
       {task && isPlanned && (
         <>
           <ReadyDialog task={task} isOpen={confirm === 'ready'} onClose={() => setConfirm(null)} onDone={detail.reload} />

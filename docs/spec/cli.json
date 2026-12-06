@@ -161,7 +161,7 @@
     },
     {
       "name": "status",
-      "summary": "엔진 · 큐 · 확인함 요약, 그리고 \"서 있는 것\": 진행되지 않는 작업(대기열 · 계정 대기 · 확인 필요 · 결정을 기다리는 예정)을 앞 작업 · 조각을 따라 내려간 뿌리 원인별로 묶음(원인 한 줄 + 그 때문에 선 작업 수와 id). 사용자 몫 확인 요청이 원인인 묶음이 맨 위. 프로젝트 · 저장소 동시 수 상한에 닿아 기다리는 작업이 있으면 그 수를 한 줄로 보임. --json에는 stalled: [{blocker, tasks}], parallel_waiting(동시 수 상한에 닿아 기다리는 작업 수 — stalled 가운데 원인이 parallel_limit인 묶음 수).",
+      "summary": "엔진 · 큐 · 확인함 요약, 그리고 \"서 있는 것\": 진행되지 않는 작업(대기열 · 계정 대기 · 확인 필요 · 결정을 기다리는 예정)을 앞 작업 · 조각을 따라 내려간 뿌리 원인별로 묶음(원인 한 줄 + 그 때문에 선 작업 수와 id). 사용자 몫 확인 요청이 원인인 묶음이 맨 위. 프로젝트 · 저장소 동시 수 상한에 닿아 기다리는 작업이 있으면 그 수를 한 줄로 보임. --json에는 stalled: [{blocker, tasks}], parallel_waiting(동시 수 상한에 닿아 기다리는 작업 수 — stalled 가운데 원인이 parallel_limit인 묶음 수), overlap_waiting(고치는 파일이 겹치는 작업을 기다리는 작업 수 — 원인이 overlap인 묶음 수). 겹침 대기가 있으면 그 수를 한 줄로 보임.",
       "usage": "iris status [--json]",
       "json": true,
       "actor": "none",
@@ -1129,7 +1129,7 @@
         {
           "name": "add",
           "summary": "작업을 큐에 넣는다. --planned면 예정 작업(제목 · 메모만, 엔진은 돌리지 않음).",
-          "usage": "iris task add --project <프로젝트> \"<제목>\" [--body <글>|@파일 | --brief <파일>] [--profile <p>] [--kind change|report] [--key <멱등키>] [--model <m>] [--priority N] [--after <id>] [--then-briefs <glob> …] [--fixes-baseline] [--no-common] [--no-split] [--as user|agent]\niris task add --project <프로젝트> \"<제목>\" --planned [--note <글>|@파일] [--needs-decision \"<물음>\"] [--as user|agent]",
+          "usage": "iris task add --project <프로젝트> \"<제목>\" [--body <글>|@파일 | --brief <파일>] [--profile <p>] [--kind change|report] [--key <멱등키>] [--model <m>] [--priority N] [--after <id>] [--then-briefs <glob> …] [--fixes-baseline] [--no-common] [--no-split] [--touches <글롭>,…] [--as user|agent]\niris task add --project <프로젝트> \"<제목>\" --planned [--note <글>|@파일] [--needs-decision \"<물음>\"] [--touches <글롭>,…] [--as user|agent]",
           "positionals": [
             {
               "name": "제목",
@@ -1273,6 +1273,12 @@
               "type": "string",
               "value": "<글>",
               "description": "제목(위치 인자 대신)."
+            },
+            {
+              "name": "touches",
+              "type": "string",
+              "value": "<글롭>[,<글롭>…]|none",
+              "description": "고칠 영역: 저장소 안 상대 경로 글롭(쉼표로 여럿, 20개까지 · ../ · 절대 경로는 거절). 같은 저장소 · 기준 브랜치에서 영역이 겹치는 작업과는 작업 단계를 같이 돌지 않는다(이미 시작한 쪽 · 둘 다 시작 전이면 먼저 만든 쪽이 먼저). git 프로젝트에서만. --brief 지시서의 첫 20줄 안 `touches:` 줄보다 먼저다. --planned와도 쓴다."
             }
           ],
           "exclusive": [
@@ -1438,8 +1444,8 @@
         },
         {
           "name": "edit",
-          "summary": "예정 작업을 고친다(답을 기다리는 결정은 확인함에서만 푼다).",
-          "usage": "iris task edit <id> [--title <글>] [--note <글>|@파일|none] [--needs-decision \"<물음>\"] [--as user|agent]",
+          "summary": "예정 작업을 고친다(답을 기다리는 결정은 확인함에서만 푼다). --touches만 주면 끝나지 않은 작업 무엇이든 고칠 영역을 바꾼다.",
+          "usage": "iris task edit <id> [--title <글>] [--note <글>|@파일|none] [--needs-decision \"<물음>\"] [--touches <글롭>,…|none] [--as user|agent]",
           "positionals": [
             {
               "name": "id",
@@ -1479,6 +1485,12 @@
               "type": "string",
               "value": "<글>",
               "description": "새 제목."
+            },
+            {
+              "name": "touches",
+              "type": "string",
+              "value": "<글롭>[,<글롭>…]|none",
+              "description": "고칠 영역을 바꾼다(none: 지움). 이것만 주면 예정이 아니어도 끝나지 않은 작업이면 바꾼다 — 다른 옵션과 함께 주면 예정 작업만."
             }
           ],
           "json": true,
@@ -1488,7 +1500,7 @@
         {
           "name": "ready",
           "summary": "예정 작업에 지시서를 붙여 대기열로 넘긴다. 답을 기다리는 결정이 있으면 거절.",
-          "usage": "iris task ready <id> (--body <글>|@파일 | --brief <파일>) [--title <글>] [--profile <p>] [--model <m>] [--priority N] [--after <id>] [--then-briefs <glob> …] [--fixes-baseline] [--no-common] [--no-split] [--as user|agent]",
+          "usage": "iris task ready <id> (--body <글>|@파일 | --brief <파일>) [--title <글>] [--profile <p>] [--model <m>] [--priority N] [--after <id>] [--then-briefs <glob> …] [--fixes-baseline] [--no-common] [--no-split] [--touches <글롭>,…|none] [--as user|agent]",
           "positionals": [
             {
               "name": "id",
@@ -1591,6 +1603,12 @@
               "type": "string",
               "value": "<글>",
               "description": "제목을 바꾼다."
+            },
+            {
+              "name": "touches",
+              "type": "string",
+              "value": "<글롭>[,<글롭>…]|none",
+              "description": "고칠 영역(task add --touches와 같다). 주지 않으면 예정 작업에 있던 것 그대로, none이면 지움."
             }
           ],
           "exclusive": [

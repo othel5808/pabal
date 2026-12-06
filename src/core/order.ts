@@ -16,6 +16,7 @@ import { addInbox, createTask, getTask, SPLIT_DIR, type InboxOption, type InboxO
 import { askBody } from '../engine/ask-body.ts';
 import { checkRepoPath, listFromBase, readFromBase } from '../engine/rules.ts';
 import * as g from '../engine/git.ts';
+import { briefTouches } from './overlap.ts';
 
 export type SplitOutcome = 'split' | 'mixed' | 'direct';
 
@@ -321,11 +322,14 @@ export function loadBrief(db: Db, taskId: string, actor = 'engine'): { ok: true 
   if (!f.ok) return { ok: false, reason: f.reason };
   if (f.text.length > BRIEF_LIMIT) return { ok: false, reason: `${f.path}@${f.sha.slice(0, 7)}가 ${f.text.length.toLocaleString()}자로 상한(${BRIEF_LIMIT.toLocaleString()}자)을 넘음 — 잘라서 쓰지 않음` };
   const title = t.flags.brief_title_auto ? firstHeading(f.text) ?? t.title : t.title;
-  db.run('UPDATE tasks SET body = ?, title = ?, flags = ?, updated_at = ? WHERE id = ?', f.text, title, JSON.stringify({ ...t.flags, brief_sha: f.sha, brief_loaded_at: now() }), now(), t.id);
+  // 고칠 영역(src/core/overlap.ts): 지시서 맨 위쪽의 `touches:` 줄. 사람이 준 것(--touches — "없음"으로 정한 none도, flags.touches_from = 'user')이 있으면 그쪽이 먼저다. 값이 잘못됐으면 싣지 않고 사건 글에 까닭을 남긴다.
+  const bt = Array.isArray(t.flags.touches) || t.flags.touches_from === 'user' ? { touches: null } : briefTouches(f.text);
+  const touchFlags = bt.touches ? { touches: bt.touches, touches_from: 'brief' } : {};
+  db.run('UPDATE tasks SET body = ?, title = ?, flags = ?, updated_at = ? WHERE id = ?', f.text, title, JSON.stringify({ ...t.flags, ...touchFlags, brief_sha: f.sha, brief_loaded_at: now() }), now(), t.id);
   emit(db, {
     type: 'task.brief', actor, task_id: t.id, project_id: t.project_id,
-    message: `지시문 ${f.path}@${f.sha.slice(0, 7)}을(를) 본문으로 읽음 (${f.text.length.toLocaleString()}자${project.id !== t.project_id ? ` · 프로젝트 ${project.name}의 ${project.base_branch}` : ''})`,
-    data: { path: f.path, sha: f.sha, project_id: project.id },
+    message: `지시문 ${f.path}@${f.sha.slice(0, 7)}을(를) 본문으로 읽음 (${f.text.length.toLocaleString()}자${project.id !== t.project_id ? ` · 프로젝트 ${project.name}의 ${project.base_branch}` : ''})${bt.touches ? ` · 고칠 영역 ${bt.touches.join(', ')}` : ''}${'error' in bt && bt.error ? ` · touches: 줄을 쓰지 않음(${bt.error})` : ''}`,
+    data: { path: f.path, sha: f.sha, project_id: project.id, ...(bt.touches ? { touches: bt.touches } : {}) },
   });
   return { ok: true };
 }

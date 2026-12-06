@@ -1,7 +1,7 @@
 // 작업이 서 있는 뿌리 원인과 상태별 누적 시간(개선 후보 6). 읽기만 한다 — 작업 상태 · 엔진 동작을 바꾸지 않고 새 DB 칸도 없다.
 //
 // 뿌리 원인(rootBlocker): 끝나지 않은 작업에서 출발해 앞 작업(task_deps)과 묶음(--then-briefs · 나누기가 이어 올린 조각)을 따라 내려가,
-//   실제로 무엇인가를 기다리는 작업(확인 요청 · 계정 한도 · 검증 차례 · 동시 수 상한 · 실행 중 · 대기열 차례 · 예정 · 큐 멈춤 · 엔진 꺼짐)에 닿으면 멈춘다.
+//   실제로 무엇인가를 기다리는 작업(확인 요청 · 계정 한도 · 겹침 대기 · 검증 차례 · 동시 수 상한 · 실행 중 · 대기열 차례 · 예정 · 큐 멈춤 · 엔진 꺼짐)에 닿으면 멈춘다.
 //   앞 작업이 "끝났는가"의 판정은 order.ts의 depView와 같다(그 규칙을 메모리 위에서 다시 탄다 — 목록에서 작업마다 조회하지 않으려고).
 //   필요한 것(작업 · 앞 작업 줄 · 대기 요청 · 도는 실행 · 설정)을 blockerContext로 한 번에 읽고 그 위에서 모든 작업을 계산한다.
 // 상태별 시간(taskTimeline): 사건 기록의 task.created · task.status(data.from · data.to)를 이어 구간을 만든다.
@@ -14,6 +14,7 @@ import { queueState } from './queue-pause.ts';
 import { inboxOwner, type InboxOwner } from './inbox-owner.ts';
 import { followsChain } from './order.ts';
 import { limitConfig, limitWait, limitReason, type LimitConfig, type LimitWait } from './parallel-limit.ts';
+import { overlapContext, overlapWait, overlapReason, type OverlapContext, type OverlapWait } from './overlap.ts';
 
 // ───────────────────────── 뿌리 원인 ─────────────────────────
 
@@ -23,6 +24,7 @@ export type BlockerKind =
   | 'account_limit' // 계정 한도 · 인증 대기
   | 'verify_turn' // 같은 저장소의 다른 검증이 끝나기를 기다림
   | 'parallel_limit' // 프로젝트 동시 수 · 저장소 동시 수에 닿아 기다림(src/core/parallel-limit.ts)
+  | 'overlap' // 고칠 영역 · 바뀐 파일이 겹치는 다른 작업을 기다림(src/core/overlap.ts)
   | 'running' // 실행 중
   | 'queued' // 대기열에서 차례를 기다림
   | 'planned' // 예정 상태(결정 필요 여부)
@@ -58,6 +60,8 @@ export interface Blocker {
   ahead?: string[];
   /** 동시 수 상한: 어느 상한(project · repo)에 몇으로 닿았고 무엇이 채우고 있는지. */
   limit?: LimitWait;
+  /** 겹침 대기: 어느 작업과 무엇(영역 글롭 · 파일)이 겹치는지. */
+  overlap?: OverlapWait;
 }
 
 const STAGE_KO: Record<string, string> = { work: '작업', verify: '검증', review: '리뷰', merge: '반영' };
@@ -86,6 +90,8 @@ export interface BlockerContext {
   limits: LimitConfig | null;
   /** 동시 수에서 세는 것: 돌고 있는 작업(상한이 없으면 비움). */
   holders: TaskLite[];
+  /** 겹침 대기 판정에 쓰는 것(엔진과 같은 overlapWait를 부른다). */
+  overlap: OverlapContext;
   projectPath: Map<string, string>;
   accountOf: Map<string, string | null>;
 }
@@ -129,6 +135,7 @@ export function blockerContext(db: Db, at = now()): BlockerContext {
     verifyParallel: getSettings(db).verify_parallel,
     limits,
     holders: limits ? [...tasks.values()].filter((t) => t.status === 'running') : [],
+    overlap: overlapContext(db, at),
     projectPath: new Map(db.all('SELECT id, path FROM projects').map((p) => [p.id, p.path])),
     accountOf,
   };
@@ -144,17 +151,29 @@ function leaf(t: TaskLite, path: string[], kind: BlockerKind, text: string, extr
   return { kind, task_id: t.id, task_title: t.title, path, text, ...extra };
 }
 
-/** 대기열 작업이 앞 작업에 막히지 않았을 때: 엔진 꺼짐 > 큐 멈춤 > 검증 차례 > 동시 수 상한 > 대기열 차례(엔진 틱이 보는 순서와 같다). */
+/** 앞 작업에 막히지 않았는가(겹침 판정의 "먼저 만든 시작 전 작업"이 지금 시작할 수 있는지 — 엔진은 orderState로 같은 것을 본다). */
+function depsClear(ctx: BlockerContext, id: string): boolean {
+  const o = ctx.tasks.get(id);
+  if (!o) return false;
+  if (ctx.started.has(id)) return true;
+  return !(ctx.deps.get(id) ?? []).some((d) => depBlocker(ctx, o, d, [id], new Set([id])) !== null);
+}
+
+/** 대기열 작업이 앞 작업에 막히지 않았을 때: 엔진 꺼짐 > 큐 멈춤 > 겹침 대기 > 검증 차례 > 동시 수 상한 > 대기열 차례(엔진 틱이 보는 순서와 같다). */
 function queuedLeaf(ctx: BlockerContext, t: TaskLite, path: string[]): Blocker {
   if (!ctx.engineOn) return leaf(t, path, 'engine_off', '엔진이 꺼져 있음 — iris serve로 시작');
   if (ctx.queue.paused) return leaf(t, path, 'queue_paused', `큐 멈춤 — ${ctx.queue.actor_label ?? '?'}${ctx.queue.reason ? ` · ${ctx.queue.reason}` : ''} · 재개: iris queue resume`);
+  // 엔진 overlapWait와 같은 판정(작업 단계는 고칠 영역, 검증 단계는 바뀐 파일). 확인 필요로 오래 선 앞선 작업은 엔진처럼 건너뛴다.
+  const ow = overlapWait(ctx.overlap, t.id, (id) => depsClear(ctx, id)).wait;
+  if (ow) return leaf(t, path, 'overlap', overlapReason(ow), { overlap: ow });
   if (t.stage === 'verify') {
     // 엔진 verifyWait와 같은 규칙: 같은 저장소의 검증은 verify_parallel개까지, 먼저 검증 단계에 들어온 작업이 먼저.
     const path0 = ctx.projectPath.get(t.project_id);
     const since = (x: TaskLite) => x.verify_since ?? x.created_at;
     const others = [...ctx.tasks.values()].filter((o) => o.id !== t.id && o.stage === 'verify' && (o.status === 'running' || o.status === 'queued') && ctx.projectPath.get(o.project_id) === path0);
     const running = others.filter((o) => o.status === 'running');
-    const ahead = others.filter((o) => o.status === 'queued' && (since(o) < since(t) || (since(o) === since(t) && o.id < t.id))).sort((a, b) => since(a) - since(b));
+    // 같은 파일 겹침으로 기다리는 작업은 앞선 검증 차례로 세지 않는다(엔진 verifyWait와 같다).
+    const ahead = others.filter((o) => o.status === 'queued' && !parseJson<Row>(o.flags, {}).overlap_wait && (since(o) < since(t) || (since(o) === since(t) && o.id < t.id))).sort((a, b) => since(a) - since(b));
     if (running.length + ahead.length >= ctx.verifyParallel) {
       const ids = [...running, ...ahead].map((o) => o.id);
       return leaf(t, path, 'verify_turn', `검증 차례를 기다림 — 앞: ${ids.join(', ')}`, { ahead: ids });

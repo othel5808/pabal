@@ -361,12 +361,16 @@ ${bold('메일')} (연결 계정의 메일을 한 목록으로 — IMAP으로 �
   iris mail discard <초안 id> | copy <초안 id>   초안 버리기 · 같은 내용으로 새 초안(보냈는지 모를 때 확인한 뒤 새로 보내는 길)
 
 ${bold('작업')}
-  iris task add --project <프로젝트> "<제목>" [--body <글>|@파일] [--profile <프로필>] [--kind change|report] [--key <멱등키>] [--model <m>] [--priority N] [--fixes-baseline] [--no-split] [--as user|agent]
-  iris task add --project <프로젝트> "<제목>" --planned [--note <글>|@파일] [--needs-decision "<물음>"] [--as user|agent]
+  iris task add --project <프로젝트> "<제목>" [--body <글>|@파일] [--profile <프로필>] [--kind change|report] [--key <멱등키>] [--model <m>] [--priority N] [--fixes-baseline] [--no-split] [--touches '<글롭>[,<글롭>…]'] [--as user|agent]
+                                    --touches: 고칠 영역(저장소 안 상대 경로 글롭, 20개까지). 같은 저장소 · 기준 브랜치에서 영역이 겹치는 작업과는 작업 단계를 같이 돌지 않는다
+                                    (이미 시작한 쪽 · 둘 다 시작 전이면 먼저 만든 쪽이 먼저. 앞선 쪽이 확인 필요로 stale_inbox_min분(0이면 60분) 넘게 서면 기다리지 않음).
+                                    --brief 지시서는 첫 20줄 안의 "touches: <글롭>, <글롭>" 줄을 읽는다(--touches가 먼저)
+  iris task add --project <프로젝트> "<제목>" --planned [--note <글>|@파일] [--needs-decision "<물음>"] [--touches '<글롭>,…'] [--as user|agent]
                                     예정: 제목 · 메모만 올려 둔다(엔진은 돌리지 않음). 물음을 주면 확인함에 "결정 필요"(plan_decision)로 올린다
-  iris task edit <id> [--title <글>] [--note <글>|@파일|none] [--needs-decision "<물음>"] [--as user|agent]     예정 작업 고치기(답을 기다리는 결정은 확인함에서만 푼다)
+  iris task edit <id> [--title <글>] [--note <글>|@파일|none] [--needs-decision "<물음>"] [--touches '<글롭>,…'|none] [--as user|agent]
+                                    예정 작업 고치기(답을 기다리는 결정은 확인함에서만 푼다). --touches만 주면 끝나지 않은 작업 무엇이든 고칠 영역을 바꾼다(none: 지움)
   iris task ready <id> (--body <글>|@파일 | --brief <파일>) [--title <글>] [--profile <p>] [--model <m>] [--priority N] [--after <id>]
-                  [--then-briefs <glob>] [--then-project <p>] [--then-model <m>] [--then-max N] [--fixes-baseline] [--no-common] [--no-split] [--as user|agent]
+                  [--then-briefs <glob>] [--then-project <p>] [--then-model <m>] [--then-max N] [--fixes-baseline] [--no-common] [--no-split] [--touches '<글롭>,…'|none] [--as user|agent]
                                     지시서를 붙여 대기열로 넘긴다. 답을 기다리는 결정이 있으면 거절
   iris task done <id> [--note <결과>|@파일] [--as user|agent]     예정 작업을 완료로 닫기(엔진 밖에서 끝낸 일 — 검증 · 반영 없음). 답을 기다리는 결정이 있으면 거절
   iris task list [--project <p>] [--status <s>] [--all]
@@ -629,6 +633,7 @@ function showTask(d: Row): void {
   console.log(`프로젝트: ${d.project.name}   작업자: ${d.profile?.name}   종류: ${d.kind}${d.status === 'planned' ? '' : `   시도: ${d.attempt}${attemptKindsText(d.flags) ? ` (${attemptKindsText(d.flags)})` : ''}   리뷰 회차: ${d.review_round}`}`);
   if (d.branch) console.log(`브랜치: ${d.branch}  기준: ${d.project.base_branch}  head: ${d.head_sha?.slice(0, 8) ?? '-'}  반영: ${d.merged_sha ? c('32', d.merged_sha.slice(0, 8)) : '-'}`);
   if (d.wait_until) console.log(`자동 재개: ${fmtTime(d.wait_until)}`);
+  if (d.touches?.length) console.log(`고칠 영역: ${d.touches.join(', ')}${d.touches_from === 'brief' ? dim(' (지시서의 touches: 줄)') : ''}`);
   printOrder(d);
   // 끝나지 않은 작업이면 항상 보인다. 자기 실행이 돌고 있는 것은 서 있는 것이 아니므로 "지금 상태"로 적는다.
   if (d.blocker) {
@@ -761,7 +766,7 @@ function plannedAdd(db: Db, a: Args, title: string | undefined): void {
   const r = tk.createTask(db, {
     project: str(a, 'project') ?? '', title, body: readText(str(a, 'body')), brief: str(a, 'brief'), profile: str(a, 'profile'), kind: str(a, 'kind'), key: str(a, 'key'), model: str(a, 'model'), priority: num(a, 'priority'),
     force: Boolean(a.flags.force), after: str(a, 'after'), then_briefs: str(a, 'then-briefs'),
-    planned: true, note: note === undefined ? undefined : readText(note), needs_decision: str(a, 'needs-decision'),
+    planned: true, note: note === undefined ? undefined : readText(note), needs_decision: str(a, 'needs-decision'), touches: str(a, 'touches'),
   }, actor);
   return out(a, r, () => {
     if (r.duplicate) console.log(c('33', `같은 예정 작업이 이미 있습니다: ${r.task.id} (${STATUS_KO[r.task.status] ?? r.task.status}). 새로 만들지 않았습니다.`));
@@ -790,7 +795,7 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
       project: str(a, 'project') ?? '', title, body: readText(str(a, 'body')), profile: str(a, 'profile'), kind: str(a, 'kind'), key: str(a, 'key'), model: str(a, 'model'), priority: num(a, 'priority'),
       force: Boolean(a.flags.force), fixes_baseline: Boolean(a.flags['fixes-baseline']),
       after: str(a, 'after'), brief: str(a, 'brief'), then_briefs: str(a, 'then-briefs'), then_project: str(a, 'then-project'), then_model: str(a, 'then-model'), then_max: num(a, 'then-max'),
-      no_common: Boolean(a.flags['no-common']), no_split: Boolean(a.flags['no-split']),
+      no_common: Boolean(a.flags['no-common']), no_split: Boolean(a.flags['no-split']), touches: str(a, 'touches'),
     }, noteActor(a));
     return out(a, r, () => {
       if (r.duplicate) console.log(c('33', `같은 작업이 이미 있습니다: ${r.task.id} (${STATUS_KO[r.task.status]}). 새로 만들지 않았습니다. 그래도 만들려면 --force`));
@@ -799,6 +804,7 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
         const d = tk.taskDetail(db, r.task.id);
         if (d.after.length) console.log(`앞 작업: ${d.after.map((x: Row) => `${x.id}${x.chain ? '+' : ''}`).join(', ')} — 모두 반영되면 시작합니다.`);
         if (d.brief_path) console.log(`본문: 시작할 때 기준 브랜치의 ${d.brief_path}에서 읽습니다.`);
+        if (d.touches.length) console.log(`고칠 영역: ${d.touches.join(', ')} — 같은 저장소에서 영역이 겹치는 작업과는 작업 단계를 같이 돌지 않습니다.`);
         if (d.then_briefs?.auto) console.log(`나누기: 작업자가 먼저 크기를 가늠합니다. 크면 ${d.then_briefs.glob}로 지시서만 쓰고, 반영되면 그것들이 차례로 올라갑니다(끄려면 --no-split).`);
         else if (d.then_briefs) console.log(`반영되면 기준 브랜치에서 ${d.then_briefs.glob}에 맞는 지시문을 이름순으로 최대 ${d.then_briefs.max}개 이어 올립니다.`);
       }
@@ -869,11 +875,13 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
     const note = str(a, 'note');
     const patch = {
       title: str(a, 'title'), note: note === undefined ? undefined : note === '' || note === 'none' ? null : readText(note), needs_decision: str(a, 'needs-decision'),
+      touches: str(a, 'touches'),
     };
     const r = tk.editPlannedTask(db, ref, patch, actor);
-    const what = [patch.title !== undefined ? '제목' : null, patch.note !== undefined ? (patch.note?.trim() ? '메모' : '메모 지움') : null, patch.needs_decision !== undefined ? '결정 필요' : null].filter(Boolean).join(' · ');
+    const touches: string[] = Array.isArray(r.task.flags.touches) ? r.task.flags.touches : [];
+    const what = [patch.title !== undefined ? '제목' : null, patch.note !== undefined ? (patch.note?.trim() ? '메모' : '메모 지움') : null, patch.needs_decision !== undefined ? '결정 필요' : null, patch.touches !== undefined ? (touches.length ? `고칠 영역 ${touches.join(', ')}` : '고칠 영역 지움') : null].filter(Boolean).join(' · ');
     return out(a, r, () => {
-      console.log(`예정 작업을 고쳤습니다: ${r.task.id} — ${what}`);
+      console.log(`${r.task.status === 'planned' ? '예정 작업' : '작업'}을 고쳤습니다: ${r.task.id} — ${what}`);
       if (r.inbox_id) console.log(decisionLine(r.inbox_id));
     });
   }
@@ -883,7 +891,7 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
     const t = tk.readyTask(db, ref, {
       body: readText(str(a, 'body')), brief: str(a, 'brief'), title: str(a, 'title'), profile: str(a, 'profile'), model: str(a, 'model'), priority: num(a, 'priority'),
       after: str(a, 'after'), then_briefs: str(a, 'then-briefs'), then_project: str(a, 'then-project'), then_model: str(a, 'then-model'), then_max: num(a, 'then-max'),
-      fixes_baseline: Boolean(a.flags['fixes-baseline']), no_common: Boolean(a.flags['no-common']), no_split: Boolean(a.flags['no-split']),
+      fixes_baseline: Boolean(a.flags['fixes-baseline']), no_common: Boolean(a.flags['no-common']), no_split: Boolean(a.flags['no-split']), touches: str(a, 'touches'),
     }, actor);
     return out(a, t, () => {
       console.log(`대기열로 넘겼습니다: ${bold(t.id)} — ${t.title}`);
@@ -1341,7 +1349,9 @@ function statusCmd(db: Db, a: Args): void {
   const stalled = stalledGroups(db);
   // 동시 수 상한(프로젝트 · 저장소)에 닿아 기다리는 작업 수 — "서 있는 것"의 같은 계산에서 센다(두 숫자가 어긋나지 않게). 원인 작업 하나가 한 묶음이다.
   const parallelWaiting = stalled.filter((g) => g.blocker.kind === 'parallel_limit');
-  const state = { version: appVersion(), home: db.home, engine: engineStatus(db), settings: getSettings(db), summary: tk.summary(db), stalled, parallel_waiting: parallelWaiting.length };
+  // 고치는 파일이 겹치는 작업을 기다리는 작업 수(src/core/overlap.ts) — 같은 계산에서 센다.
+  const overlapWaiting = stalled.filter((g) => g.blocker.kind === 'overlap');
+  const state = { version: appVersion(), home: db.home, engine: engineStatus(db), settings: getSettings(db), summary: tk.summary(db), stalled, parallel_waiting: parallelWaiting.length, overlap_waiting: overlapWaiting.length };
   out(a, state, () => {
     const s = state.summary;
     yoloHead(db);
@@ -1357,6 +1367,10 @@ function statusCmd(db: Db, a: Args): void {
     if (parallelWaiting.length) {
       const by = (scope: string) => parallelWaiting.filter((g) => g.blocker.limit?.scope === scope).length;
       console.log(c('33', `동시 수 상한에 닿아 기다리는 작업 ${parallelWaiting.length}개(프로젝트 ${by('project')} · 저장소 ${by('repo')}) — 앞 작업이 끝나면 차례대로 돈다. 상한: iris project set <p> --parallel N · iris settings --repo-parallel N`));
+    }
+    if (overlapWaiting.length) {
+      const by = (kind: string) => overlapWaiting.filter((g) => g.blocker.overlap?.kind === kind).length;
+      console.log(c('33', `고치는 파일이 겹치는 작업을 기다리는 작업 ${overlapWaiting.length}개(영역 ${by('touches')} · 같은 파일 ${by('files')}) — 앞선 작업이 끝나거나 반영되면 돈다`));
     }
     printStalled(state.stalled);
     console.log(dim(`프로젝트 ${s.projects} · 프로필 ${s.profiles} · 계정 ${s.accounts}`));

@@ -277,10 +277,12 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('GET', '/api/tasks', ({ query }) => tk.listTasks(db, { status: query.get('status') ?? undefined, project: query.get('project') ?? undefined, open: query.get('open') === '1', limit: Number(query.get('limit') ?? 300) }));
   route('POST', '/api/tasks', ({ body }) => tk.createTask(db, body as tk.TaskInput, ACTOR));
   route('GET', '/api/tasks/:id', ({ params }) => tk.taskDetail(db, params[0]!));
-  // 예정(planned) 작업 고치기: 주어진 필드만 넘긴다(note: null은 메모 지움).
+  // 예정(planned) 작업 고치기: 주어진 필드만 넘긴다(note: null은 메모 지움). touches만 주면 끝나지 않은 작업의 고칠 영역.
   route('PATCH', '/api/tasks/:id', ({ params, body }) => {
-    const patch: { title?: string; note?: string | null; needs_decision?: string } = {};
+    const patch: { title?: string; note?: string | null; needs_decision?: string; touches?: string | string[] | null } = {};
     if (body.title !== undefined) patch.title = String(body.title);
+    // 고칠 영역만 주면 끝나지 않은 작업 무엇이든(예정이 아니어도) 바꾼다. null · 'none'이면 지움.
+    if (body.touches !== undefined) patch.touches = body.touches;
     if (body.note !== undefined) patch.note = body.note === null ? null : String(body.note);
     if (body.needs_decision !== undefined && body.needs_decision !== null) patch.needs_decision = String(body.needs_decision);
     return tk.editPlannedTask(db, params[0]!, patch, ACTOR);
