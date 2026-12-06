@@ -5,16 +5,18 @@
 // applyUpdate: 거절 조건(도는 실행 · 더러운 작업 폴더 · 빨리감기 불가 · 이미 최신 · 재시작할 수 없음)이 하나라도 있으면 아무것도 바꾸지 않는다.
 //   통과하면 백업(before-update) → `git merge --ff-only` → 웹 빌드 → 서비스 재시작 → 진단. 병합 뒤 걸음이 실패하면
 //   `git reset --hard <병합 전 커밋>`으로 되돌리고(빌드가 시작됐으면 다시 빌드, 재시작이 시작됐으면 다시 재시작) 실패 걸음 · 오류 · 백업 경로를 돌려준다.
+//   되돌리기는 HEAD가 아직 이 업데이트가 병합한 커밋이고 작업 폴더가 깨끗할 때만 한다(그 사이 생긴 다른 커밋 · 변경을 지우지 않는다).
+//   백업하는 사이 HEAD가 바뀌거나 작업 폴더가 더러워졌으면 병합도 되돌리기도 하지 않고 실패한다.
 //   DB는 자동으로 복원하지 않는다 — 새 코드가 이미 마이그레이션을 돌렸을 수 있고, 그 뒤에 쌓인 기록까지 지우게 되므로 사람이 정한다(`iris restore <백업>`).
-// 재시작할 수 없으면(서비스가 설치되지 않음 등) 업데이트는 성공이 아니다 — 건너뛰는 길은 없다.
+// 재시작할 수 없으면(서비스가 설치되지 않음 · 다른 데이터 홈이나 다른 저장소의 서비스 등) 업데이트는 성공이 아니다 — 건너뛰는 길은 없다.
 // 원격과 주고받지 않는다(fetch · pull · push 없음). 의존 패키지를 설치하지 않는다(바뀌면 check가 알린다).
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Db } from './db.ts';
-import { createBackup, type BackupInfo } from './backup.ts';
+import { createBackup, type BackupInfo, type CreateBackupOptions } from './backup.ts';
 import { emit } from './events.ts';
 import { engineStatus } from './settings.ts';
 import { IrisError } from './util.ts';
@@ -230,6 +232,8 @@ export interface UpdateOptions {
   steps?: Partial<UpdateSteps>;
   /** 도는 실행을 찾는 함수(시험용). 기본 findBusy. */
   busy?: (db: Db) => Busy;
+  /** 백업 함수(시험용 — 백업하는 사이 저장소가 바뀌는 경우를 만든다). 기본 createBackup. */
+  backup?: (db: Db, o: CreateBackupOptions) => BackupInfo;
   actor?: string;
 }
 
@@ -303,7 +307,7 @@ export async function applyUpdate(opts: UpdateOptions): Promise<UpdateResult> {
 
   let backup: BackupInfo;
   try {
-    backup = createBackup(db, { actor, reason: 'before-update' });
+    backup = (opts.backup ?? createBackup)(db, { actor, reason: 'before-update' });
   } catch (e) {
     const error = `백업을 만들지 못해 업데이트하지 않았습니다: ${errText(e)}`;
     emit(db, { type: 'update.failed', actor, message: `업데이트 실패(백업): ${opts.from}`, data: { from: opts.from, before: pre, step: 'backup', error, rolled_back: false } });
@@ -312,13 +316,25 @@ export async function applyUpdate(opts: UpdateOptions): Promise<UpdateResult> {
 
   let started: UpdateStep[] = [];
   const ctx = (): StepContext => ({ repo, db, head: revParse(repo, 'HEAD') ?? '' });
-  const fail = async (step: UpdateStep, e: unknown): Promise<UpdateResult> => {
+  /**
+   * 실패를 알린다. 되돌리기(`git reset --hard <병합 전>`)는 이 업데이트가 병합했고(merged) HEAD가 아직 그 병합 결과이며
+   * 작업 폴더가 깨끗할 때만 한다 — 그 사이 다른 사람 · 작업이 커밋하거나 추적 파일을 바꿨으면 그것을 지우지 않게 손대지 않는다.
+   */
+  const fail = async (step: UpdateStep, e: unknown, merged: boolean): Promise<UpdateResult> => {
     const error = errText(e);
     const rollbackErrors: string[] = [];
     let rolledBack = false;
-    const reset = git(repo, ['reset', '--hard', pre]);
-    if (!reset.ok) rollbackErrors.push(`git reset: ${reset.err.slice(0, 300)}`);
-    rolledBack = revParse(repo, 'HEAD') === pre;
+    let untouched = '';
+    if (merged) {
+      const now = revParse(repo, 'HEAD');
+      if (now !== target) untouched = `병합한 뒤 HEAD가 다른 커밋(${now?.slice(0, 7) ?? '알 수 없음'})으로 바뀌어`;
+      else if (isDirty(repo)) untouched = '병합한 뒤 작업 폴더에 커밋하지 않은 변경이 생겨';
+      else {
+        const reset = git(repo, ['reset', '--hard', pre]);
+        if (!reset.ok) rollbackErrors.push(`git reset: ${reset.err.slice(0, 300)}`);
+        rolledBack = revParse(repo, 'HEAD') === pre;
+      }
+    }
     if (rolledBack) {
       // 빌드가 시작됐으면 웹 결과물이 새 코드의 것일 수 있으니 옛 코드로 다시 빌드하고, 재시작이 시작됐으면 옛 코드로 다시 띄운다.
       if (started.includes('build')) {
@@ -336,41 +352,48 @@ export async function applyUpdate(opts: UpdateOptions): Promise<UpdateResult> {
         }
       }
     }
-    const hint = `${rolledBack ? `코드를 병합 전 커밋(${pre.slice(0, 7)})으로 되돌렸습니다.` : `코드를 되돌리지 못했습니다 — 손으로 \`git reset --hard ${pre}\`를 하세요(${repo}).`}`
-      + ` DB는 자동으로 되돌리지 않았습니다(새 코드가 마이그레이션을 이미 돌렸을 수 있습니다). 필요하면 서버를 끈 뒤 \`iris restore ${backup.path}\`.`
+    const code = !merged ? '코드는 바꾸지 않았습니다(병합하지 않음).'
+      : rolledBack ? `코드를 병합 전 커밋(${pre.slice(0, 7)})으로 되돌렸습니다.`
+        : untouched ? `${untouched} 코드를 되돌리지 않았습니다 — 확인한 뒤 필요하면 손으로 되돌리세요(병합 전 커밋 ${pre.slice(0, 7)}, ${repo}).`
+          : `코드를 되돌리지 못했습니다 — 손으로 \`git reset --hard ${pre}\`를 하세요(${repo}).`;
+    const hint = code
+      + (merged ? ` DB는 자동으로 되돌리지 않았습니다(새 코드가 마이그레이션을 이미 돌렸을 수 있습니다). 필요하면 서버를 끈 뒤 \`iris restore ${backup.path}\`.` : ` 업데이트 전 백업: ${backup.path}`)
       + (rollbackErrors.length ? ` 되돌리는 중 실패: ${rollbackErrors.join(' / ')}` : '');
     emit(db, {
-      type: 'update.failed', actor, message: `업데이트 실패(${step}): ${opts.from} — ${rolledBack ? '되돌림' : '되돌리지 못함'}`,
-      data: { from: opts.from, before: pre, target, step, error, rolled_back: rolledBack, rollback_errors: rollbackErrors, backup: backup.name },
+      type: 'update.failed', actor, message: `업데이트 실패(${step}): ${opts.from} — ${!merged ? '병합 안 함' : rolledBack ? '되돌림' : '되돌리지 않음'}`,
+      data: { from: opts.from, before: pre, target, step, error, merged, rolled_back: rolledBack, rollback_errors: rollbackErrors, backup: backup.name },
     });
     return { ...base, backup, before: pre, failed_step: step, error, rolled_back: rolledBack, rollback_errors: rollbackErrors, hint };
   };
 
-  // 병합: 미리 보기 뒤 HEAD가 바뀌었으면 하지 않는다.
-  if (revParse(repo, 'HEAD') !== pre) return fail('merge', new Error('미리 본 뒤 HEAD가 바뀌었습니다.'));
+  // 병합: 미리 본 뒤(백업하는 사이) HEAD가 바뀌었거나 작업 폴더가 더러워졌으면 병합하지도 되돌리지도 않는다.
+  const now = revParse(repo, 'HEAD');
+  if (now !== pre) return fail('merge', new Error(`미리 본 뒤 HEAD가 바뀌었습니다(${pre.slice(0, 7)} → ${now?.slice(0, 7) ?? '알 수 없음'}). 다시 미리 본 뒤 하세요.`), false);
+  if (isDirty(repo)) return fail('merge', new Error('미리 본 뒤 작업 폴더에 커밋하지 않은 변경이 생겼습니다. 정리한 뒤 다시 하세요.'), false);
   const merge = git(repo, ['merge', '--ff-only', target]);
-  if (!merge.ok || revParse(repo, 'HEAD') !== target) return fail('merge', new Error(`git merge --ff-only 실패: ${merge.err.slice(0, 300)}`));
+  const merged = revParse(repo, 'HEAD') === target;
+  if (!merge.ok || !merged) return fail('merge', new Error(`git merge --ff-only 실패: ${merge.err.slice(0, 300)}`), merged);
 
   started = ['build'];
   try {
     await steps.build(ctx());
   } catch (e) {
-    return fail('build', e);
+    return fail('build', e, true);
   }
   // 재시작은 도는 실행을 끊는다 — 빌드하는 사이에 새로 생겼으면 재시작하지 않고 되돌린다.
   const b = busyOf(db);
-  if (anyBusy(b)) return fail('restart', new Error(`재시작 직전에 도는 실행이 생겼습니다(${busyText(b)}). 끝난 뒤 다시 하세요.`));
+  if (anyBusy(b)) return fail('restart', new Error(`재시작 직전에 도는 실행이 생겼습니다(${busyText(b)}). 끝난 뒤 다시 하세요.`), true);
   started.push('restart');
   try {
     await steps.restart(ctx());
   } catch (e) {
-    return fail('restart', e);
+    return fail('restart', e, true);
   }
   started.push('doctor');
   try {
     await steps.doctor(ctx());
   } catch (e) {
-    return fail('doctor', e);
+    return fail('doctor', e, true);
   }
   const hint = check.packages_changed.length ? `패키지 목록이 바뀌었습니다(${check.packages_changed.join(', ')}) — iris update는 설치하지 않습니다. 필요하면 직접 설치한 뒤 다시 재시작하세요.` : null;
   emit(db, {
@@ -382,8 +405,6 @@ export async function applyUpdate(opts: UpdateOptions): Promise<UpdateResult> {
 
 // ───────────────────────── 기본 걸음 ─────────────────────────
 
-const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
-const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 function launchAgentsPlist(): string {
   return join(process.env.IRIS_LAUNCH_AGENTS ?? join(homedir(), 'Library', 'LaunchAgents'), `${IRIS_SERVICE_LABEL}.plist`);
@@ -397,15 +418,48 @@ function run(cmd: string, args: string[], cwd: string, what: string): string {
   return r.stdout ?? '';
 }
 
-/** 진단에서 반드시 통과해야 하는 항목(나머지는 실패해도 업데이트 탓이 아니므로 결과를 막지 않는다). */
-const REQUIRED_CHECKS = ['Node.js', 'git', '엔진', '웹 화면'];
+export interface DoctorCheck {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+
+/** `iris doctor --json` 결과에서 실패한 항목. 하나라도 있으면 진단 걸음의 실패다(골라 무시하지 않는다). */
+export function doctorFailures(checks: DoctorCheck[]): DoctorCheck[] {
+  return checks.filter((x) => !x.ok);
+}
+
+/**
+ * 상주 실행 설정(plist)이 이 데이터 홈 · 이 저장소의 `iris serve`를 띄우는지 본다.
+ * 다른 저장소의 서비스면 재시작해도 이 저장소에 병합한 코드가 반영되지 않으므로 재시작할 수 없다고 본다.
+ */
+export function checkServicePlist(text: string, o: { home: string; repo: string }): { ok: boolean; reason: string | null } {
+  const unxml = text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  // servicePlist가 적는 모양: exec '<node>' '<저장소>/bin/iris.mjs' serve --home '<홈>' …
+  const m = /'((?:[^']|'\\'')*)'\s+serve\s+--home\s+'((?:[^']|'\\'')*)'/.exec(unxml);
+  if (!m) return { ok: false, reason: '상주 실행 설정에서 실행하는 Iris 경로 · 데이터 홈을 읽지 못했습니다' };
+  const unq = (x: string) => x.replace(/'\\''/g, "'");
+  const bin = unq(m[1]!);
+  const home = unq(m[2]!);
+  const real = (p: string): string => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return p;
+    }
+  };
+  if (real(home) !== real(o.home)) return { ok: false, reason: `상주 실행이 다른 데이터 홈으로 설치돼 있습니다(설치된 것: ${home}, 이 데이터 홈: ${o.home})` };
+  const binRepo = real(dirname(dirname(bin)));
+  if (binRepo !== real(o.repo)) return { ok: false, reason: `상주 실행이 다른 저장소의 Iris를 띄웁니다(설치된 것: ${bin}, 반영할 저장소: ${o.repo}) — 재시작해도 이 저장소의 코드가 반영되지 않습니다` };
+  return { ok: true, reason: null };
+}
 const ENGINE_WAIT_MS = 60_000;
 
 /** 기본 걸음: npm run build:web · launchctl kickstart -k · 새 엔진이 뜰 때까지 기다린 뒤 iris doctor --json. */
 export function defaultSteps(): UpdateSteps {
   return {
     build: (c) => void run('npm', ['run', 'build:web'], c.repo, '웹 빌드(npm run build:web)'),
-    canRestart: ({ db }) => {
+    canRestart: ({ repo, db }) => {
       if (process.platform !== 'darwin') return { ok: false, reason: '상주 실행(launchd)은 macOS에서만 씁니다' };
       const path = launchAgentsPlist();
       if (!existsSync(path)) return { ok: false, reason: `상주 실행이 설치돼 있지 않습니다(${path} 없음)` };
@@ -415,7 +469,8 @@ export function defaultSteps(): UpdateSteps {
       } catch (e) {
         return { ok: false, reason: `상주 실행 설정을 읽지 못했습니다(${errText(e)})` };
       }
-      if (!text.includes(`--home ${xml(shq(db.home))}`)) return { ok: false, reason: `상주 실행이 다른 데이터 홈으로 설치돼 있습니다(이 데이터 홈: ${db.home})` };
+      const own = checkServicePlist(text, { home: db.home, repo });
+      if (!own.ok) return own;
       const r = spawnSync('launchctl', ['print', `${launchDomain()}/${IRIS_SERVICE_LABEL}`], { encoding: 'utf8' });
       if (r.status !== 0) return { ok: false, reason: '상주 실행 설정은 있지만 launchd에 등록돼 있지 않습니다' };
       return { ok: true, reason: null };
@@ -432,13 +487,14 @@ export function defaultSteps(): UpdateSteps {
         await new Promise((r) => setTimeout(r, 500));
       }
       const out = run(process.execPath, [join(c.repo, 'bin', 'iris.mjs'), 'doctor', '--json', '--home', c.db.home], c.repo, '진단(iris doctor)');
-      let checks: { name: string; ok: boolean; detail: string }[];
+      let checks: DoctorCheck[];
       try {
         checks = JSON.parse(out);
       } catch {
         throw new Error('진단(iris doctor) 결과를 읽지 못했습니다');
       }
-      const bad = checks.filter((x) => REQUIRED_CHECKS.includes(x.name) && !x.ok);
+      if (!Array.isArray(checks)) throw new Error('진단(iris doctor) 결과를 읽지 못했습니다');
+      const bad = doctorFailures(checks);
       if (bad.length) throw new Error(`진단 실패: ${bad.map((x) => `${x.name} — ${x.detail}`).join(' · ')}`);
     },
   };

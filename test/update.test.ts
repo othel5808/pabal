@@ -11,7 +11,9 @@ import { writeEngineLock } from '../src/core/settings.ts';
 import { listEvents } from '../src/core/events.ts';
 import { backupDir } from '../src/core/backup.ts';
 import { SERVICE_LABEL } from '../src/cli/more.ts';
-import { applyUpdate, checkUpdate, countMigrations, IRIS_SERVICE_LABEL, type UpdateSteps } from '../src/core/update.ts';
+import { applyUpdate, checkServicePlist, checkUpdate, countMigrations, defaultRepo, doctorFailures, IRIS_SERVICE_LABEL, type UpdateSteps } from '../src/core/update.ts';
+import { createBackup } from '../src/core/backup.ts';
+import { readFileSync } from 'node:fs';
 import { now } from '../src/core/util.ts';
 
 function dbTs(n: number): string {
@@ -312,4 +314,111 @@ test('기본 재시작 확인: 상주 실행 설정이 없거나 다른 데이�
     else process.env.IRIS_LAUNCH_AGENTS = old;
     db.close();
   }
+});
+
+test('서비스 설정 확인: 다른 저장소의 서비스면 같은 데이터 홈이어도 재시작할 수 없다, 이 저장소 · 이 데이터 홈이면 된다', async () => {
+  const { servicePlist } = await import('../src/cli/more.ts');
+  const home = tmp('uphome');
+  // servicePlist는 이 코드(지금 저장소)의 bin/iris.mjs를 적는다.
+  const plist = servicePlist({ home, logDir: home });
+  const mine = checkServicePlist(plist, { home, repo: defaultRepo() });
+  assert.equal(mine.ok, true, mine.reason ?? '');
+  const other = checkServicePlist(plist, { home, repo: tmp('otherrepo') });
+  assert.equal(other.ok, false);
+  assert.match(other.reason ?? '', /다른 저장소/);
+  const otherHome = checkServicePlist(plist, { home: tmp('otherhome'), repo: defaultRepo() });
+  assert.equal(otherHome.ok, false);
+  assert.match(otherHome.reason ?? '', /다른 데이터 홈/);
+  const broken = checkServicePlist('<plist></plist>', { home, repo: defaultRepo() });
+  assert.equal(broken.ok, false);
+});
+
+test('apply: 백업하는 사이 HEAD가 바뀌면 되돌리지 않고(reset 없이) 실패한다 — 다른 커밋 · 변경이 남는다', async () => {
+  const f = fixture();
+  let other = '';
+  const r = await applyUpdate({
+    repo: f.repo, from: 'next', db: f.db, steps: f.steps,
+    backup: (db, o) => {
+      const b = createBackup(db, o);
+      writeFileSync(join(f.repo, 'README.md'), 'someone else\n');
+      gitIn(f.repo, 'commit', '-q', '-am', 'other work');
+      other = head(f.repo);
+      writeFileSync(join(f.repo, 'README.md'), 'uncommitted\n');
+      return b;
+    },
+  });
+  assert.equal(r.ok, false);
+  assert.equal(r.failed_step, 'merge');
+  assert.equal(r.rolled_back, false);
+  assert.equal(head(f.repo), other);
+  assert.equal(readFileSync(join(f.repo, 'README.md'), 'utf8'), 'uncommitted\n');
+  assert.deepEqual(f.calls, []);
+  assert.ok(r.backup);
+});
+
+test('apply: 백업하는 사이 작업 폴더가 더러워지면 병합하지 않고 실패한다 — 변경이 남는다', async () => {
+  const f = fixture();
+  const r = await applyUpdate({
+    repo: f.repo, from: 'next', db: f.db, steps: f.steps,
+    backup: (db, o) => {
+      const b = createBackup(db, o);
+      writeFileSync(join(f.repo, 'README.md'), 'edited\n');
+      return b;
+    },
+  });
+  assert.equal(r.ok, false);
+  assert.equal(r.failed_step, 'merge');
+  assert.equal(r.rolled_back, false);
+  assert.equal(head(f.repo), f.base);
+  assert.equal(readFileSync(join(f.repo, 'README.md'), 'utf8'), 'edited\n');
+  assert.deepEqual(f.calls, []);
+});
+
+test('apply: 병합 뒤 걸음 중에 HEAD가 다른 커밋으로 바뀌었으면 되돌리지 않는다', async () => {
+  const f = fixture();
+  let other = '';
+  const r = await applyUpdate({
+    repo: f.repo, from: 'next', db: f.db,
+    steps: {
+      ...f.steps,
+      build: () => {
+        writeFileSync(join(f.repo, 'README.md'), 'someone else\n');
+        gitIn(f.repo, 'commit', '-q', '-am', 'other work');
+        other = head(f.repo);
+        throw new Error('빌드 깨짐');
+      },
+    },
+  });
+  assert.equal(r.ok, false);
+  assert.equal(r.failed_step, 'build');
+  assert.equal(r.rolled_back, false);
+  assert.equal(head(f.repo), other);
+  assert.match(r.hint ?? '', /되돌리지 않았습니다/);
+});
+
+test('apply: 병합 뒤 걸음 중에 추적 파일이 바뀌었으면 되돌리지 않는다(변경을 지우지 않음)', async () => {
+  const f = fixture();
+  const r = await applyUpdate({
+    repo: f.repo, from: 'next', db: f.db,
+    steps: {
+      ...f.steps,
+      build: () => {
+        writeFileSync(join(f.repo, 'README.md'), 'hand edit\n');
+        throw new Error('빌드 깨짐');
+      },
+    },
+  });
+  assert.equal(r.rolled_back, false);
+  assert.equal(head(f.repo), f.next);
+  assert.equal(readFileSync(join(f.repo, 'README.md'), 'utf8'), 'hand edit\n');
+});
+
+test('진단 판정: 어느 항목이든 실패면 진단 실패다', () => {
+  assert.deepEqual(doctorFailures([{ name: 'Node.js', ok: true, detail: '' }, { name: '웹 화면', ok: true, detail: '' }]), []);
+  const bad = doctorFailures([
+    { name: 'Node.js', ok: true, detail: '' },
+    { name: '프로젝트 a', ok: false, detail: '폴더 없음' },
+    { name: '흔들린 시험(7일)', ok: false, detail: 'x 5번' },
+  ]);
+  assert.deepEqual(bad.map((c) => c.name), ['프로젝트 a', '흔들린 시험(7일)']);
 });
