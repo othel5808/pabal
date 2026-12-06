@@ -52,6 +52,8 @@ export function parseFakeScript(body: string): { work: FakeStep[]; review: FakeS
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((res) => {
+    // 이미 끊긴 신호면 기다리지 않는다(abort 사건은 다시 오지 않는다).
+    if (signal.aborted) return res();
     const t = setTimeout(res, ms);
     signal.addEventListener('abort', () => { clearTimeout(t); res(); }, { once: true });
   });

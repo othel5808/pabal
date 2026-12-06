@@ -55,6 +55,12 @@ export function openDb(home?: string): Db {
   return new Db(resolveHome(home));
 }
 
+/**
+ * 프로젝트 걸음 상한(projects.max_steps)의 기본값. 지금까지 가장 긴 작업 실행(206걸음)보다 크게 잡은 값이다(지시서를 쓴 에이전트가 정한 값 — 사용자 결정이 아니다).
+ * 새 DB · 옛 DB(마이그레이션) · addProject가 모두 이 값을 쓴다. 바꾸면 이미 있는 프로젝트의 값은 그대로이고, 새로 만드는 DB의 열 기본값과 새 프로젝트에만 걸린다.
+ */
+export const DEFAULT_MAX_STEPS = 250;
+
 const MIGRATIONS: string[] = [
   `
   CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
@@ -1083,6 +1089,11 @@ const MIGRATIONS: string[] = [
   //  승인 방식(permission_mode)과 따로 둔다 — 끄면 켜기 전의 승인 방식 그대로다. 큐의 yolo(설정 yolo)와는 따로 켠다.
   `
   ALTER TABLE sessions ADD COLUMN yolo INTEGER NOT NULL DEFAULT 0;
+  `,
+  // projects.max_steps: 작업 단계(work) 실행 한 번의 걸음(도구 호출 수) 상한. 넘으면 엔진이 실행을 끊고 시도 하나를 쓴 실패로 다룬다.
+  //  0 = 상한 없음. 리뷰 · 감독 · 대화 실행에는 걸지 않는다. 이미 있는 프로젝트도 기본값을 받는다(값은 DEFAULT_MAX_STEPS).
+  `
+  ALTER TABLE projects ADD COLUMN max_steps INTEGER NOT NULL DEFAULT ${DEFAULT_MAX_STEPS};
   `,
 ];
 

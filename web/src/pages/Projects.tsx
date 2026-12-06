@@ -25,6 +25,8 @@ function ProjectDialog({project, profiles, onClose, onSaved}: {project: Row | nu
   const [maxAttempts, setMaxAttempts] = useState<number>(project?.max_attempts ?? 3);
   const [maxRounds, setMaxRounds] = useState<number>(project?.max_review_rounds ?? 3);
   const [timeout, setTimeoutMin] = useState<number>(project?.stage_timeout_min ?? 60);
+  // 새 프로젝트의 기본값은 서버(DEFAULT_MAX_STEPS)가 정한다 — 화면에서 고치지 않았으면 보내지 않는다.
+  const [maxSteps, setMaxSteps] = useState<number | null>(project ? project.max_steps ?? null : null);
   const [chatVerify, setChatVerify] = useState<boolean>(project ? Boolean(project.chat_verify) : true);
   const [webhook, setWebhook] = useState('');
   const [rulesFile, setRulesFile] = useState<string>(project?.rules_file ?? '');
@@ -45,6 +47,7 @@ function ProjectDialog({project, profiles, onClose, onSaved}: {project: Row | nu
         const body: Row = {
           name, verify: lines(verify), merge_policy: policy, default_profile: worker, reviewer_profile: reviewer, protected: lines(protectedPaths),
           max_attempts: maxAttempts, max_review_rounds: maxRounds, stage_timeout_min: timeout, ...(project ? {chat_verify: chatVerify} : {}),
+          ...(maxSteps != null ? {max_steps: maxSteps} : {}),
           supervisor_profile: supervisor, supervisor_auto: supAuto ?? 'off', supervisor_max: supMax,
         };
         if (base) body.base_branch = base;
@@ -109,10 +112,11 @@ function ProjectDialog({project, profiles, onClose, onSaved}: {project: Row | nu
           onChange={setSplit}
         />
       )}
-      <HStack gap={3}>
+      <HStack gap={3} wrap="wrap">
         <NumberInput label="최대 시도" value={maxAttempts} onChange={setMaxAttempts} description="넘으면 내 차례로" />
         <NumberInput label="최대 리뷰 회차" value={maxRounds} onChange={setMaxRounds} description="넘으면 내 차례로" />
         <NumberInput label="단계 제한 시간(분)" value={timeout} onChange={setTimeoutMin} />
+        <NumberInput label="걸음 상한" value={maxSteps} onChange={setMaxSteps} placeholder="기본 250" min={0} max={5000} isIntegerOnly description="작업 실행 한 번의 도구 호출 수. 넘으면 끊고 시도 하나를 씀 · 0이면 없음" />
       </HStack>
       <Pick
         label="멈춤 감독"

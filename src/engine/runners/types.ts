@@ -1,7 +1,8 @@
 import type { Row } from '../../core/db.ts';
 import type { RateLimitSeen } from '../tokens.ts';
 
-export type FailureClass = 'rate_limit' | 'auth' | 'timeout' | 'cancelled' | 'error';
+/** step_limit: 작업 단계 실행이 프로젝트의 걸음 상한(max_steps)을 넘어 엔진이 끊음 — 실행기가 아니라 엔진(runAgent)이 붙인다. 계정 문제가 아니다. */
+export type FailureClass = 'rate_limit' | 'auth' | 'timeout' | 'cancelled' | 'error' | 'step_limit';
 
 export interface RunRequest {
   mode: 'work' | 'review';

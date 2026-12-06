@@ -251,6 +251,7 @@ ${bold('구성')}
   iris model list [--runner <실행기>] [--account <계정>] [--refresh]   실행기 · 계정별 쓸 수 있는 모델(1시간 캐시, --refresh 로 다시 조회)
   iris project add --name <이름> --path <폴더> [--base <브랜치>] [--verify <명령>]... [--merge auto|approval|none]
                    [--profile <기본 작업자>] [--reviewer <리뷰어>] [--protect <glob>]... [--max-attempts N] [--max-review-rounds N] [--webhook <URL>] [--timeout-min N] [--chat-verify on|off]
+                   [--max-steps N]   작업 단계 실행 한 번의 걸음(도구 호출 수) 상한(0 ~ 5000, 기본 250, 0 = 상한 없음). 넘으면 실행을 끊고 시도 하나를 쓴다. 리뷰 · 감독 · 대화에는 걸지 않는다
                    [--hide <경로>]...   큐 작업의 작업자·리뷰어가 읽지 못하게 숨길 경로(macOS 샌드박스). "!경로"는 숨긴 폴더 안에서 열어 둘 곳. 비우려면 --hide ""
                    [--rules-file <경로>]   작업 기준 문서(저장소 뿌리 기준 상대 경로, git만). 기준 브랜치의 글을 작업 · 검토 지시문에 싣는다. 지우려면 none
                    [--supervisor <프로필>|none] [--supervisor-auto off|fix] [--supervisor-max N]   멈춤 감독: 작업에 묶인 확인 요청에 의견을 붙이는 프로필(작업자와 달라야 함).
@@ -562,7 +563,7 @@ async function modelCmd(db: Db, a: Args): Promise<void> {
 function projectInput(a: Args): cfg.ProjectInput {
   return {
     name: str(a, 'name'), path: str(a, 'path'), base_branch: str(a, 'base'), verify: list(a, 'verify'), merge_policy: str(a, 'merge'), default_profile: nullable(a, 'profile'), reviewer_profile: nullable(a, 'reviewer'),
-    protected: list(a, 'protect'), max_attempts: num(a, 'max-attempts'), max_review_rounds: num(a, 'max-review-rounds'), notify_webhook: nullable(a, 'webhook'), stage_timeout_min: num(a, 'timeout-min'),
+    protected: list(a, 'protect'), max_attempts: num(a, 'max-attempts'), max_review_rounds: num(a, 'max-review-rounds'), notify_webhook: nullable(a, 'webhook'), stage_timeout_min: num(a, 'timeout-min'), max_steps: num(a, 'max-steps'),
     chat_verify: onOff(str(a, 'chat-verify'), 'chat-verify'), hide_paths: list(a, 'hide'), rules_file: nullable(a, 'rules-file'), common_brief: nullable(a, 'common-brief'),
     supervisor_profile: nullable(a, 'supervisor'), supervisor_auto: str(a, 'supervisor-auto'), supervisor_max: num(a, 'supervisor-max'),
     split: str(a, 'split'),
@@ -575,8 +576,8 @@ function projectCmd(db: Db, a: Args): void {
     const rows = cfg.listProjects(db);
     const prof = new Map(cfg.listProfiles(db).map((x) => [x.id, x.name]));
     return out(a, rows, () =>
-      table(['ID', '이름', '종류', '기준', '반영', '작업자', '리뷰어', '검증 명령', '경로'], rows.map((r) => [
-        r.id, r.name, r.kind, r.base_branch ?? '-', r.merge_policy, prof.get(r.default_profile_id) ?? '-', prof.get(r.reviewer_profile_id) ?? '-', r.verify.length ? clip(r.verify.join(' && '), 30) : c('33', '없음'), clip(r.path, 40),
+      table(['ID', '이름', '종류', '기준', '반영', '작업자', '리뷰어', '검증 명령', '걸음 상한', '경로'], rows.map((r) => [
+        r.id, r.name, r.kind, r.base_branch ?? '-', r.merge_policy, prof.get(r.default_profile_id) ?? '-', prof.get(r.reviewer_profile_id) ?? '-', r.verify.length ? clip(r.verify.join(' && '), 30) : c('33', '없음'), r.max_steps ? String(r.max_steps) : '없음', clip(r.path, 40),
       ])));
   }
   if (sub === 'add') {
@@ -655,6 +656,7 @@ function showTask(d: Row): void {
       r.steps ? String(r.steps) : '-', r.cost_usd != null ? `$${r.cost_usd.toFixed(2)}` : '-', tok(r.tokens_in), tok(r.tokens_cache_write), tok(r.tokens_cache_read), tok(r.tokens_out),
     ]));
     console.log(dim(`걸음: 도구 호출 수. 환산 비용: ${COST_NOTE}. 토큰은 실행기가 알려 준 실행만 보인다.`));
+    for (const r of d.runs) if (r.failure_class === 'step_limit') console.log(c('33', `  ${r.id}: ${r.summary ?? '걸음 상한 초과로 끊음'}`));
     for (const r of d.runs) if (r.long_note) console.log(c('33', `  ${r.id}: ${r.long_note}`));
     for (const r of d.runs) if (r.full_test_note) console.log(c('33', `  ${r.id}: ${r.full_test_note}`));
   }

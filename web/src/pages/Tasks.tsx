@@ -254,7 +254,7 @@ function RunsTab({task}: {task: Row}) {
     {key: 'stage', header: '단계', width: pixel(70), renderCell: r => `${STAGE[r.stage] ?? r.stage} ${r.attempt}`},
     {
       key: 'status', header: '상태', width: pixel(130),
-      renderCell: r => <Badge variant={r.status === 'ok' ? 'success' : r.status === 'running' ? 'info' : r.status === 'interrupted' ? 'warning' : 'error'} label={r.status === 'ok' ? '성공' : r.status === 'running' ? '실행 중' : r.status === 'interrupted' ? '끊김' : `실패${r.failure_class ? ` · ${r.failure_class}` : ''}`} />,
+      renderCell: r => <Badge variant={r.status === 'ok' ? 'success' : r.status === 'running' ? 'info' : r.status === 'interrupted' ? 'warning' : 'error'} label={r.status === 'ok' ? '성공' : r.status === 'running' ? '실행 중' : r.status === 'interrupted' ? '끊김' : `실패${r.failure_class === 'step_limit' ? ' · 걸음 상한' : r.failure_class ? ` · ${r.failure_class}` : ''}`} />,
     },
     {
       key: 'account_used', header: '계정 (요청 → 실제)',

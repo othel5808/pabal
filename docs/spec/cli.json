@@ -809,6 +809,13 @@
               "description": "리뷰 회차 상한."
             },
             {
+              "name": "max-steps",
+              "type": "number",
+              "value": "N",
+              "default": 250,
+              "description": "작업 단계 실행 한 번의 걸음(도구 호출 수) 상한. 0 ~ 5000, 0 = 상한 없음. 넘으면 실행을 끊고 시도 하나를 쓴다. 리뷰 · 감독 · 대화에는 걸지 않는다."
+            },
+            {
               "name": "merge",
               "type": "string",
               "value": "auto|approval|none",
@@ -947,6 +954,12 @@
               "type": "number",
               "value": "N",
               "description": "리뷰 회차 상한."
+            },
+            {
+              "name": "max-steps",
+              "type": "number",
+              "value": "N",
+              "description": "작업 단계 실행 한 번의 걸음(도구 호출 수) 상한. 0 ~ 5000, 0 = 상한 없음. 넘으면 실행을 끊고 시도 하나를 쓴다. 리뷰 · 감독 · 대화에는 걸지 않는다."
             },
             {
               "name": "merge",

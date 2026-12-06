@@ -624,6 +624,11 @@ export class Engine {
     // 해제 시각이 지나 "시험"으로 나간 실행이면, 모델의 첫 응답이 오는 즉시 계정을 풀어 기다리던 작업이 다음 틱에 이어지게 한다.
     const probing = isProbing(this.db, got.account?.id);
     let replied = false;
+    // 걸음 상한: 작업 단계 실행에만 건다(리뷰 · 감독 · 대화는 아니다). 넘으면 이 실행만의 신호로 끊는다 — 실행기는 취소 · 제한 시간과 같은 길(프로세스 묶음 종료)로 멈춘다.
+    const stepLimit = mode === 'work' && project.max_steps > 0 ? Number(project.max_steps) : 0;
+    const cut = new AbortController();
+    let stepLimitHit = false;
+    const runSignal = stepLimit ? AbortSignal.any([signal, cut.signal]) : signal;
     const prog = this.runProgress(runId, () => {
       if (replied) return;
       replied = true;
@@ -632,7 +637,15 @@ export class Engine {
           if (probeAnswered(this.db, got.account, `작업 ${t.id}`)) this.probeYield.delete(got.account.id);
         } catch {}
       }
-    });
+    }, stepLimit ? {
+      max: stepLimit,
+      onExceed: () => {
+        // 사용자 취소 · 엔진 종료로 이미 끊기는 중이면 그쪽을 따른다.
+        if (stepLimitHit || signal.aborted) return;
+        stepLimitHit = true;
+        cut.abort();
+      },
+    } : undefined);
     let res: RunResult;
     try {
       if (sandboxError) throw new Error(sandboxError);
@@ -640,7 +653,7 @@ export class Engine {
       onStart?.(runId);
       writePromptRecord(logPath, prompt);
       res = await runner.run({
-        mode, cwd, prompt, model, account: got.account, profile, task: t, logPath, signal, seq, sandbox,
+        mode, cwd, prompt, model, account: got.account, profile, task: t, logPath, signal: runSignal, seq, sandbox,
         onProgress: prog.onProgress,
         env: workerEnv(this.home, project.kind === 'git' ? project.path : null, { [RUN_MARK]: runId }),
         timeoutMs: project.stage_timeout_min * 60_000,
@@ -651,6 +664,10 @@ export class Engine {
     }
     await this.sweepLeftovers(runId, { task_id: t.id, project_id: t.project_id, run_id: runId });
     prog.finish();
+    // 걸음 상한으로 끊었으면 실행기가 낸 분류(취소 · 한도 · 인증 등 — 끊긴 출력에서 읽은 것)를 쓰지 않는다. 계정 문제로 치지 않게 한다.
+    // 끊는 사이 사용자 취소 · 엔진 종료가 겹쳤으면 그쪽(cancelled · interrupted)을 따른다.
+    const stepLimited = stepLimitHit && !signal.aborted;
+    if (stepLimited) res = { ...res, ok: false, failureClass: 'step_limit', failureDetail: stepLimitDetail(stepLimit), releaseAt: null };
     const interrupted = res.failureClass === 'cancelled' && this.stopping;
     finishRun(this.db, runId, {
       model: res.model ?? prog.model(),
@@ -658,6 +675,10 @@ export class Engine {
       exit_code: res.exitCode, failure_class: res.failureClass ?? null, summary: (res.ok ? res.finalText : res.failureDetail ?? '').slice(0, 2000), cost_usd: res.costUsd ?? null, usage: res.usage ?? null,
     });
     recordRateLimits(this.db, got.account?.id, res.rateLimits);
+    if (stepLimited) {
+      const steps = this.db.get<{ steps: number }>('SELECT steps FROM runs WHERE id = ?', runId)?.steps ?? null;
+      emit(this.db, { type: 'run.step_limit', actor: 'engine', task_id: t.id, project_id: t.project_id, message: `작업자 실행을 끊음: ${stepLimitDetail(stepLimit)}`, data: { run_id: runId, max_steps: stepLimit, steps } });
+    }
     this.noteLongRun(t, runId);
     if (mode === 'work') this.noteFullTestRepeat(t, project, runId, logPath);
     if (res.ok) clearProbes(this.db, got.account, `작업 ${t.id}`);
@@ -678,8 +699,8 @@ export class Engine {
    * 실행 중에 무엇을 하는지(활동 · 걸음 수 · 모델) runs에 남긴다. 줄마다 쓰면 잦으니 1초에 한 번으로 모으고, 조용해지기 전 마지막 것은 늦게라도 쓴다.
    * 작업자 · 리뷰어 · 감독 실행이 같이 쓴다. finish()는 실행이 끝난 뒤 finishRun 전에 부른다.
    */
-  private runProgress(runId: string, onReply?: () => void): { onProgress: NonNullable<RunRequest['onProgress']>; finish: () => void; model: () => string | null } {
-    const prog = { activity: null as string | null, at: now(), steps: 0, model: null as string | null, wrote: 0, timer: null as ReturnType<typeof setTimeout> | null };
+  private runProgress(runId: string, onReply?: () => void, limit?: { max: number; onExceed: () => void }): { onProgress: NonNullable<RunRequest['onProgress']>; finish: () => void; model: () => string | null } {
+    const prog = { activity: null as string | null, at: now(), steps: 0, model: null as string | null, wrote: 0, timer: null as ReturnType<typeof setTimeout> | null, done: false };
     const write = () => {
       try {
         noteRunProgress(this.db, runId, { activity: prog.activity, activity_at: prog.at, steps: prog.steps, model: prog.model });
@@ -693,9 +714,14 @@ export class Engine {
     };
     return {
       onProgress: (p) => {
+        // 실행이 끝난 뒤(finish) 늦게 온 알림은 버린다 — 끝난 실행의 기록을 고치거나 상한 처리를 다시 부르지 않게.
+        if (prog.done) return;
         if (p.reply) onReply?.();
         if (p.model) prog.model = p.model;
-        if (p.step) prog.steps++;
+        if (p.step) {
+          prog.steps++;
+          if (limit && prog.steps > limit.max) limit.onExceed();
+        }
         if (p.activity) prog.activity = p.activity.slice(0, 200);
         prog.at = now();
         const wait = 1000 - (prog.at - prog.wrote);
@@ -703,6 +729,7 @@ export class Engine {
         else if (!prog.timer) (prog.timer = setTimeout(flush, wait)).unref();
       },
       finish: () => {
+        prog.done = true;
         if (prog.timer) clearTimeout(prog.timer);
         prog.timer = null;
         if (prog.wrote || prog.steps || prog.activity) write();
@@ -766,7 +793,8 @@ export class Engine {
     if (comments.length) this.db.run(`UPDATE comments SET consumed_at = ? WHERE id IN (${comments.map(() => '?').join(',')})`, now(), ...comments.map((c) => c.id));
     if (!res.ok) {
       if (project.kind === 'git') g.commitAll(cwd, `iris: ${t.title} (${t.id}, 실패한 시도의 중간 상태)`);
-      this.failAttempt(t, project, `작업자 실행 실패(${res.failureClass})`, `작업자 실행이 실패했습니다: ${res.failureDetail ?? ''}`);
+      if (res.failureClass === 'step_limit') this.failAttempt(t, project, `걸음 상한(${project.max_steps}) 초과`, stepLimitFeedback(project.max_steps));
+      else this.failAttempt(t, project, `작업자 실행 실패(${res.failureClass})`, `작업자 실행이 실패했습니다: ${res.failureDetail ?? ''}`);
       return;
     }
     const set: Row = { result: res.finalText.slice(0, 20_000), feedback: null };
@@ -1555,4 +1583,15 @@ function fullOutput(path: string, fallback: string): string {
   } catch {
     return fallback;
   }
+}
+
+/** 걸음 상한으로 끊은 실행의 요약(runs.summary · 사건 글). "걸음 상한(N)"으로 시작한다 — iris task show가 이 줄을 그대로 보인다. */
+export function stepLimitDetail(max: number): string {
+  return `걸음 상한(${max}) 초과: 도구 호출이 ${max}번을 넘어 실행을 끊었습니다.`;
+}
+
+/** 걸음 상한으로 끊긴 뒤 작업자에게 가는 피드백. */
+export function stepLimitFeedback(max: number): string {
+  return `걸음 상한 ${max}에 닿아 실행을 끊었다(도구 호출 ${max}번). 지금까지의 변경은 작업 브랜치에 남아 있다(중간 상태로 커밋됨). `
+    + '처음부터 다시 하지 말고 남은 일만 마무리하라. 일이 크면 범위를 줄여 끝낼 수 있는 만큼만 끝내고 남은 것을 보고에 적어라.';
 }

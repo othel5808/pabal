@@ -378,6 +378,8 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
     }
     noteDecision(db, sessionId, false);
     deps.onEvent?.({ type: 'tool_start', id: use.id, name: use.name, summary: cls.summary });
+    // 시작 알림을 받은 쪽(예: 작업 실행의 걸음 상한)이 끊었으면 이 호출은 실행하지 않는다. 취소된 뒤 파일이 바뀌지 않게 실행 직전에 한 번 더 본다.
+    check();
     if (cls.kind !== 'read') emit(db, { type: 'tool.started', actor: `agent:${profile.name}`, project_id: s.project_id, task_id: s.task_id, message: cls.summary, data: { session_id: s.id, tool_use_id: use.id, kind: cls.kind } });
     try {
       const out = await tool.run(use.input, ctx);
