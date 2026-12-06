@@ -20,6 +20,7 @@ import { listSessionAgents, sessionAgentLines } from '../core/agents-view.ts';
 import { textOf, type Block } from '../agent/types.ts';
 import { routedCall } from '../agent/runner.ts';
 import { yoloRunnerNote } from '../agent/cli-turn.ts';
+import { denyHitFromText, denyRulesNotice } from '../core/deny-rules.ts';
 import { checkpointRunnerNote, checkpointsWanted, listCheckpoints, previewRestore, restoreCheckpoint, type Checkpoint, type RestoreEntry } from '../core/checkpoints.ts';
 import { RESTORE_BUSY_MESSAGE, assertIdle, previewUndo, retryLastMessage, undoLastExchange } from '../core/session-undo.ts';
 import { GOAL_NO_SESSION_TEXT, GOAL_NONE_TEXT, GOAL_OFF_NONE_TEXT, goalMaxText, goalOffText, goalSetText, goalShowText, goalTokensText } from '../core/goal-text.ts';
@@ -179,8 +180,7 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
         say(dim(`  ⏺ ${ev.summary}`));
       } else if (ev.type === 'tool_end') {
         endLine();
-        const first = ev.result.split('\n').filter(Boolean).slice(0, ev.is_error ? 3 : 1).join(' ⏎ ').slice(0, 160);
-        say(dim(`  ${ev.is_error ? c('31', '✗') : '✓'} ${first}`));
+        say(dim(`  ${toolEndLine(ev)}`));
       } else if (ev.type === 'status') {
         endLine();
         say(dim(`  … ${ev.text}`));
@@ -397,6 +397,9 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   if (!rl) {
     const text = o.message ?? (await new Promise<string>((res) => { let b = ''; process.stdin.on('data', (d) => (b += d)); process.stdin.on('end', () => res(b)); }));
     if (!text.trim() && !pendingCount()) throw new IrisError('bad_args', '메시지가 비어 있습니다.');
+    // 막는 규칙이 이 실행기에 닿지 않으면 한 줄(답과 섞이지 않게 표준 오류로).
+    const denyNote = denyRulesNotice(db, String(profile.runner ?? 'native'));
+    if (denyNote) console.error(c('33', denyNote));
     // 파이프 글은 메시지 하나로 그대로 보낸다. 첫 줄이 /명령이면 실행기가 자기 명령으로 읽지 않게 보내지 않고 멈춘다(대화도 만들지 않는다).
     const word = o.message === undefined ? pipedCommand(text) : null;
     if (word !== null) throw new IrisError('bad_args', `표준 입력(파이프)으로 받은 글은 메시지 하나로 그대로 보냅니다. 첫 줄 "/${word.slice(0, 40)}"이 명령이라 보내지 않았습니다 — /명령은 터미널에서 iris chat을 열고 치거나 --project · --profile · --mode 옵션을 쓰세요.`);
@@ -416,6 +419,9 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
   const runnerNote = () => {
     if (cliRunner === 'agy') say(dim('이 대화는 Antigravity CLI(agy)가 루프와 도구를 돌립니다(Google 구독 로그인 사용). 승인이 필요한 동작은 건별로 Iris에 물어 오므로 승인 방식(계획 · 묻기 · 수정 자동 · 자동)이 그대로 적용되고, 하네스 도구(할 일 목록 · 일 넘기기 등)도 붙습니다.'));
     else if (cliRunner) say(dim(cliRunner === 'claude' ? '이 대화는 claude CLI가 루프와 도구를 돌립니다(구독 로그인 사용). 승인이 필요한 도구 호출은 Iris 확인함으로 옵니다 — 답하려면 다른 터미널에서 `iris inbox`, 또는 웹·Discord.' : '이 대화는 codex CLI가 루프와 도구를 돌립니다(구독 로그인 사용). Codex에는 승인을 넘겨받는 통로가 없어 승인 방식이 샌드박스로 번역됩니다: plan·ask → 읽기만, edit·auto → 작업 폴더 안 쓰기·실행.'));
+    // 막는 규칙(iris deny)이 있는데 이 실행기에 닿지 않으면 한 줄.
+    const deny = denyRulesNotice(db, String(profile.runner ?? 'native'));
+    if (deny) say(c('33', deny));
   };
   runnerNote();
   const prior = session ? allMessages(db, session.id).filter((m) => m.active && m.role === 'assistant').at(-1) : undefined;
@@ -618,6 +624,17 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
 }
 
 /** 목표가 넣은 요청을 돌리기 전 한 줄: 시작 요청이면 시작, 이어 가기면 횟수 / 상한과 남은 일(요청 글에서 읽는다 — core/goal.ts continueText). */
+/**
+ * 도구 결과 한 줄(첫 줄, 오류는 세 줄까지 · 160자). 막는 규칙에 걸린 거부면 잘라 내지 않고 걸린 규칙 번호 · 패턴을 보인다
+ * (native는 거부 글 그대로, CLI 실행기는 "실행하지 않았습니다: " 뒤에 실려 돌아온다 — 둘 다 명령 원문은 없다).
+ */
+export function toolEndLine(ev: { is_error: boolean; result: string }): string {
+  const hit = ev.is_error ? denyHitFromText(ev.result) : null;
+  if (hit) return `${c('31', '✗')} 막는 규칙 ${hit.n}번("${hit.pattern}")에 걸려 실행하지 않았습니다(승인 방식 · yolo와 상관없이 막음 · 규칙 보기: iris deny list)`;
+  const first = ev.result.split('\n').filter(Boolean).slice(0, ev.is_error ? 3 : 1).join(' ⏎ ').slice(0, 160);
+  return `${ev.is_error ? c('31', '✗') : '✓'} ${first}`;
+}
+
 export function goalTurnLine(input: string): string {
   const n = /자동 이어 가기 (\d+)\/(\d+)/.exec(input);
   const rest = /남은 일\(판정\): (.*)/.exec(input)?.[1];

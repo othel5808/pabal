@@ -18,6 +18,7 @@ import { needsEngine, parseWaitUntil, resolveWaitScope, waitReason, waitSnapshot
 import { AGENT_NOTE_ACTOR, inAgentShell, checkRelayedWords, inboxResolver } from '../core/decisions.ts';
 import * as sch from '../core/schedules.ts';
 import { emit, listEvents } from '../core/events.ts';
+import { addDenyRule, addDenySite, denyGapRunners, denyGapText, listDenyRules, listDenySites, removeDenyRule, removeDenySite } from '../core/deny-rules.ts';
 import { checkpointUsage, deleteCheckpoints, listCheckpoints, pruneCheckpoints } from '../core/checkpoints.ts';
 import { fmtBytes } from '../core/attachments.ts';
 import { getSettings, updateSettings, engineStatus, appVersion, DEFAULT_BACKUP_KEEP } from '../core/settings.ts';
@@ -425,6 +426,14 @@ ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
     에이전트 · 감독이 사용자 말 없이 처리한다(기록에는 "(yolo)" — 사용자 결정으로 싣지 않는다). 밖으로 나가는 것 · 직접 로그인 · 대화에서 나온 요청은 그대로 묻는다.
     --min N: N분 뒤 스스로 꺼짐(주지 않으면 끌 때까지, 다시 켜면 시간을 새로 정함). 켜고 끄는 것은 사용자만(--as agent · 에이전트 CLI 안에서는 거절). 켜져 있으면 status · doctor · inbox 맨 위에 한 줄.
     iris yolo는 큐의 확인함, 대화의 yolo는 iris chat --yolo · /yolo — 따로 켠다
+
+${bold('막는 규칙')} (승인 방식 · yolo · 큐 작업과 상관없이 막는다. 바꾸기는 사용자만 — --as agent · 에이전트 CLI 안에서는 거절, 보기는 누구나)
+  iris deny [list]                  명령 패턴 목록(번호 · 패턴) · 규칙이 닿지 않는 실행기 한 줄
+  iris deny add '<패턴>'            셸 명령 패턴을 더함(* 아무 글자 · ? 한 글자, 대소문자 가림). 이어 쓴 명령(&& ; | 등)은 조각마다 맞춤
+  iris deny rm <번호>               패턴을 뺌(뒤 번호는 하나씩 당겨짐)
+  iris deny site [list] | add <도메인> | rm <번호>   차단 사이트: 대화 도구(web_fetch 등)가 그 도메인과 하위 도메인에 접속하지 않음
+  iris deny private [on|off]        사설망 · 루프백 주소 접속 막기(기본 on = 막음, off = 풂 — 로컬 개발 서버 읽기 등). 메타데이터 · 링크 로컬은 늘 막음
+    닿지 않는 곳: 셸 명령을 Iris에 묻지 않는 실행기(대화의 Codex, 큐 작업의 native 밖 실행기). 그런 대화를 iris chat으로 열면 한 줄 알리고, 규칙이 있으면 iris status에도 한 줄
 
 ${bold('그 밖')}
   iris lesson list [--all] | show <id> | approve <id> | retire <id> | restore <id> | rm <id>
@@ -1288,6 +1297,78 @@ function yoloCmd(db: Db, a: Args): void {
   });
 }
 
+/** 막는 규칙의 요약(iris status · iris deny list --json): 규칙 · 차단 사이트 수, 사설망 막기, 규칙이 닿지 않는 실행기. */
+function denySummary(db: Db): { rules: number; sites: number; block_private: boolean; gaps: { chat: string[]; queue: string[] } } {
+  const st = getSettings(db);
+  return { rules: st.deny_commands.length, sites: st.deny_sites.length, block_private: !st.url_allow_private, gaps: denyGapRunners(db) };
+}
+
+/** iris deny rm · deny site rm의 번호: 1 이상의 정수 글자만. 그 밖은 코어가 "없는 번호"로 거절하게 NaN. */
+const denyNumber = (v: string | undefined): number => (v !== undefined && /^\d+$/.test(v) ? Number(v) : Number.NaN);
+
+/**
+ * iris deny [list] | add <패턴> | rm <번호> | site [list] | add <도메인> | rm <번호> | private [on|off] — 무조건 막는 규칙(src/core/deny-rules.ts · url-guard.ts).
+ * 바꾸기는 처리자 noteActor로 — 에이전트 이름표면 코어(assertUserSetsDenyRules · updateSettings)가 거절한다. 보기는 누구나.
+ */
+function denyCmd(db: Db, a: Args): void {
+  const [sub, arg, ...rest] = a._.slice(1);
+  if (!sub || sub === 'list') {
+    const rules = listDenyRules(db).map((pattern, i) => ({ n: i + 1, pattern }));
+    const gaps = denyGapRunners(db);
+    return out(a, { rules, gaps }, () => {
+      if (!rules.length) console.log('막는 규칙 없음 — 더하기: iris deny add \'<패턴>\'');
+      else table(['번호', '패턴'], rules.map((r) => [String(r.n), r.pattern]));
+      console.log(c('33', denyGapText(gaps)));
+    });
+  }
+  if (sub === 'add') {
+    const actor = noteActor(a);
+    const hit = addDenyRule(db, [arg, ...rest].filter((v) => v !== undefined).join(' '), actor);
+    return out(a, hit, () => console.log(`막는 규칙을 더했습니다(${hit.n}번): ${hit.pattern}`));
+  }
+  if (sub === 'rm') {
+    const actor = noteActor(a);
+    if (arg === undefined) throw new IrisError('bad_args', '뺄 규칙 번호를 주세요: iris deny rm <번호> (목록: iris deny list)');
+    const hit = removeDenyRule(db, denyNumber(arg), actor);
+    return out(a, hit, () => console.log(`막는 규칙을 뺐습니다(${hit.n}번): ${hit.pattern}`));
+  }
+  if (sub === 'site') {
+    const act = arg ?? 'list';
+    if (act === 'list') {
+      const sites = listDenySites(db).map((site, i) => ({ n: i + 1, site }));
+      return out(a, { sites }, () => {
+        if (!sites.length) console.log('차단 사이트 없음 — 더하기: iris deny site add <도메인>');
+        else table(['번호', '도메인'], sites.map((x) => [String(x.n), x.site]));
+      });
+    }
+    if (act === 'add') {
+      const actor = noteActor(a);
+      const hit = addDenySite(db, rest.join(' '), actor);
+      return out(a, hit, () => console.log(`차단 사이트를 더했습니다(${hit.n}번): ${hit.site} — 하위 도메인도 막힙니다`));
+    }
+    if (act === 'rm') {
+      const actor = noteActor(a);
+      if (rest[0] === undefined) throw new IrisError('bad_args', '뺄 차단 사이트 번호를 주세요: iris deny site rm <번호> (목록: iris deny site)');
+      const hit = removeDenySite(db, denyNumber(rest[0]), actor);
+      return out(a, hit, () => console.log(`차단 사이트를 뺐습니다(${hit.n}번): ${hit.site}`));
+    }
+    throw new IrisError('bad_args', `iris deny site [list] | add <도메인> | rm <번호> — 모르는 하위 명령: ${act}`);
+  }
+  if (sub === 'private') {
+    const line = (block: boolean) => (block
+      ? '사설망 · 루프백 막음(기본) — 대화 도구가 사설망 · 루프백 주소에 접속하지 않습니다. 풀기: iris deny private off'
+      : '사설망 · 루프백 풀림 — 대화 도구가 사설망 · 루프백 주소(로컬 개발 서버 등)에 접속할 수 있습니다. 메타데이터 · 링크 로컬 주소는 그대로 막습니다. 다시 막기: iris deny private on');
+    if (arg === undefined) {
+      const block = !getSettings(db).url_allow_private;
+      return out(a, { block_private: block }, () => console.log(line(block)));
+    }
+    if (arg !== 'on' && arg !== 'off') throw new IrisError('bad_args', `iris deny private [on | off] — on은 막기, off는 풀기입니다(받은 값: ${arg})`);
+    const s = updateSettings(db, { url_allow_private: arg === 'off' }, noteActor(a));
+    return out(a, { block_private: !s.url_allow_private }, () => console.log(line(!s.url_allow_private)));
+  }
+  throw new IrisError('bad_args', `iris deny [list] | add '<패턴>' | rm <번호> | site … | private [on|off] — 모르는 하위 명령: ${sub}`);
+}
+
 /** 되돌리기 스냅숏 설정 한 줄(iris checkpoints · iris settings). */
 function checkpointSettingsLine(db: Db): string {
   const s = getSettings(db);
@@ -1441,7 +1522,7 @@ function statusCmd(db: Db, a: Args): void {
   const parallelWaiting = stalled.filter((g) => g.blocker.kind === 'parallel_limit');
   // 고치는 파일이 겹치는 작업을 기다리는 작업 수(src/core/overlap.ts) — 같은 계산에서 센다.
   const overlapWaiting = stalled.filter((g) => g.blocker.kind === 'overlap');
-  const state = { version: appVersion(), home: db.home, engine: engineStatus(db), settings: getSettings(db), summary: tk.summary(db), stalled, parallel_waiting: parallelWaiting.length, overlap_waiting: overlapWaiting.length };
+  const state = { version: appVersion(), home: db.home, engine: engineStatus(db), settings: getSettings(db), summary: tk.summary(db), stalled, parallel_waiting: parallelWaiting.length, overlap_waiting: overlapWaiting.length, deny: denySummary(db) };
   out(a, state, () => {
     const s = state.summary;
     yoloHead(db);
@@ -1463,6 +1544,7 @@ function statusCmd(db: Db, a: Args): void {
       console.log(c('33', `고치는 파일이 겹치는 작업을 기다리는 작업 ${overlapWaiting.length}개(영역 ${by('touches')} · 같은 파일 ${by('files')}) — 앞선 작업이 끝나거나 반영되면 돈다`));
     }
     printStalled(state.stalled);
+    if (state.deny.rules || state.deny.sites) console.log(c('33', `막는 규칙 ${state.deny.rules}개 · 차단 사이트 ${state.deny.sites}개 — ${denyGapText(state.deny.gaps)}`));
     console.log(dim(`프로젝트 ${s.projects} · 프로필 ${s.profiles} · 계정 ${s.accounts}`));
   });
 }
@@ -1748,6 +1830,7 @@ export async function main(argv: string[]): Promise<void> {
       else if (cmd === 'task' || cmd === 'tasks') await taskCmd(db, a);
       else if (cmd === 'inbox') await inboxCmd(db, a);
       else if (cmd === 'yolo') yoloCmd(db, a);
+      else if (cmd === 'deny') denyCmd(db, a);
       else if (cmd === 'checkpoints' || cmd === 'checkpoint') checkpointsCmd(db, a);
       else if (cmd === 'queue') queueCmd(db, a);
       else if (cmd === 'wait') await waitCmd(db, a);

@@ -221,3 +221,42 @@ export function denyRulesGapFor(db: Db, profile: string, where: 'chat' | 'queue'
   const p = db.get<{ runner: string }>('SELECT runner FROM profiles WHERE id = ? OR name = ?', profile, profile);
   return denyRulesGap(String(p?.runner ?? ''), where);
 }
+
+/**
+ * 대화를 열 때(iris chat) 알리는 한 줄: 막는 규칙이 하나라도 있고 이 실행기에 닿지 않을 때만. 그 밖에는 null.
+ * (막는 규칙 3/4 CLI)
+ */
+export function denyRulesNotice(db: Db, runner: string): string | null {
+  const n = listDenyRules(db).length;
+  if (!n) return null;
+  const gap = denyRulesGap(runner, 'chat');
+  return gap ? `막는 규칙 ${n}개가 있지만 이 대화에는 적용되지 않습니다 — ${gap}` : null;
+}
+
+const CHAT_CAPABLE = new Set(['native', 'claude', 'codex', 'agy']);
+
+/** 지금 프로필이 쓰는 실행기 가운데 규칙이 닿지 않는 것(대화 · 큐 작업, 이름순). iris deny list · iris status가 한 줄로 알린다. */
+export function denyGapRunners(db: Db): { chat: string[]; queue: string[] } {
+  const runners = db.all<{ runner: string }>('SELECT DISTINCT runner FROM profiles').map((r) => String(r.runner)).sort();
+  return {
+    chat: runners.filter((r) => CHAT_CAPABLE.has(r) && denyRulesGap(r, 'chat') !== null),
+    queue: runners.filter((r) => denyRulesGap(r, 'queue') !== null),
+  };
+}
+
+/** denyGapRunners를 사람이 읽는 한 줄로. 닿지 않는 것이 없으면 그렇게. */
+export function denyGapText(g: { chat: string[]; queue: string[] }): string {
+  const parts = [g.chat.length ? `대화 ${g.chat.join(', ')}` : '', g.queue.length ? `큐 작업 ${g.queue.join(', ')}` : ''].filter(Boolean);
+  return parts.length
+    ? `규칙이 닿지 않는 실행기(지금 프로필 기준): ${parts.join(' · ')} — 셸 명령을 Iris에 묻지 않아 이 규칙으로 막지 못합니다(큐 작업은 native만 적용).`
+    : '규칙이 닿지 않는 실행기: 없음(지금 프로필 기준 — 대화의 Codex, 큐 작업의 native 밖 실행기에는 적용되지 않습니다).';
+}
+
+/**
+ * 거부 글(denyRuleReason — native는 그대로, CLI 실행기는 "실행하지 않았습니다: " 뒤에 실려 돌아온다)에서 걸린 규칙을 읽는다. 없으면 null.
+ * iris chat이 도구 결과 줄을 잘라 보일 때 규칙 번호 · 패턴이 잘리지 않게 쓴다.
+ */
+export function denyHitFromText(text: string): DenyHit | null {
+  const m = /사용자가 정한 막는 규칙 (\d+)번\("([\s\S]*)"\)에 걸려 실행하지 않았습니다/.exec(text);
+  return m ? { n: Number(m[1]), pattern: m[2]! } : null;
+}
