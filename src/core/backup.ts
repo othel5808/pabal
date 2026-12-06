@@ -334,6 +334,8 @@ export interface RestoreResult {
   before: BackupInfo;
   /** 바꾼 항목. */
   restored: string[];
+  /** 비밀값 없는 복원에서 복원본 대신 지금 것을 둔 자격 파일(데이터 홈 기준 경로). */
+  kept_secrets: string[];
   schema_from: number;
   schema_to: number;
 }
@@ -362,19 +364,25 @@ function checkTree(p: string, rel: string): void {
   if (st.nlink > 1) throw unsafe(`하드 링크 항목: ${rel}`);
 }
 
-/** 지금 데이터 홈의 폴더 항목 안 자격 파일 가운데 푼 쪽에 없는 것을 푼 쪽으로 복사한다(비밀값 없는 복원이 지우지 않게). */
-function carrySecrets(cur: string, staged: string, rel: string): void {
+/**
+ * 지금 데이터 홈의 폴더 항목 안 자격 파일을 푼 쪽으로 복사한다(비밀값 없는 복원이 지우지 않게). 옮긴 rel 경로를 kept에 넣는다.
+ * 푼 쪽에 같은 경로가 있어도(백업 때는 일반 파일이었다가 지금 자격이 든 파일) 지금 파일을 쓴다 — 복원 전 백업은 자격 파일을 빼므로
+ * 복원본이 덮어쓰면 그 파일은 어디에도 남지 않는다. 같은 경로가 폴더면 복사가 실패해 복원 전체를 거절한다.
+ */
+function carrySecrets(cur: string, staged: string, rel: string, kept: string[]): void {
   if (!existsSync(cur)) return;
   const st = lstatSync(cur);
   if (st.isDirectory()) {
-    for (const n of readdirSync(cur)) carrySecrets(join(cur, n), join(staged, n), `${rel}/${n}`);
+    for (const n of readdirSync(cur)) carrySecrets(join(cur, n), join(staged, n), `${rel}/${n}`, kept);
     return;
   }
-  if (!st.isFile() || existsSync(staged) || !isSecretFile(cur, rel)) return;
+  if (!st.isFile() || !isSecretFile(cur, rel)) return;
   const parent = dirname(staged);
   mkdirSync(parent, { recursive: true, mode: 0o700 });
+  if (existsSync(staged)) rmSync(staged); // 폴더면 여기서 실패 → 거절.
   copyFileSync(cur, staged);
   chmodSync(staged, st.mode & 0o777);
+  kept.push(rel);
 }
 
 /** 지금 폴더 안의 일반 파일 · 폴더가 아닌 것(심볼릭 링크 · 특수 파일)의 rel 경로를 모은다. 링크는 따라가지 않는다. */
@@ -465,9 +473,10 @@ export function restoreBackup(db: Db, file: string, opts: RestoreOptions = {}): 
       return refuse(new IrisError('restore_conflict', `덮어쓸 폴더에 백업에 담을 수 없는 항목(심볼릭 링크 · 특수 파일)이 있어 복원하지 않습니다: ${odd.slice(0, 10).join(', ')}${odd.length > 10 ? ` 외 ${odd.length - 10}개` : ''}. 데이터 홈 밖으로 옮기거나 지운 뒤 다시 복원하세요.`));
     }
     // 비밀값 없는 백업: 폴더 항목 안의 지금 자격 파일을 푼 쪽으로 옮겨 둔다(덮어쓰기 전에 — 못 옮기면 아무것도 바꾸지 않고 거절).
+    const keptSecrets: string[] = [];
     if (!manifest.with_secrets) {
       try {
-        for (const it of present) if (it.kind === 'dir') carrySecrets(join(home, it.name), join(stage, it.name), it.name);
+        for (const it of present) if (it.kind === 'dir') carrySecrets(join(home, it.name), join(stage, it.name), it.name, keptSecrets);
       } catch (e) {
         return refuse(new IrisError('restore_conflict', `지금 자격 파일을 복원본으로 옮기지 못해 복원하지 않습니다(${(e as Error).message.slice(0, 200)}). 비밀값을 넣은 백업으로 복원하거나 그 파일을 먼저 옮기세요.`));
       }
@@ -501,9 +510,9 @@ export function restoreBackup(db: Db, file: string, opts: RestoreOptions = {}): 
     emit(next, {
       type: 'backup.restored', actor,
       message: `백업에서 복원: ${basename(src)}${manifest.with_secrets ? ' (비밀값 포함)' : ''} — 복원 전 상태는 ${before.name}`,
-      data: { file: basename(src), with_secrets: manifest.with_secrets, before_restore: before.name, restored, schema_from: top, schema_to: schemaOf(next), backup_created_at: manifest.created_at },
+      data: { file: basename(src), with_secrets: manifest.with_secrets, before_restore: before.name, restored, kept_secrets: keptSecrets, schema_from: top, schema_to: schemaOf(next), backup_created_at: manifest.created_at },
     });
-    return { db: next, before, restored, schema_from: top, schema_to: schemaOf(next) };
+    return { db: next, before, restored, kept_secrets: keptSecrets, schema_from: top, schema_to: schemaOf(next) };
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }

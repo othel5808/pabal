@@ -251,6 +251,25 @@ test('자격 파일: 이름으로 알 수 없는 자격(서비스 계정 · 개�
   db.close();
 });
 
+test('자격 파일: 백업 때 일반 파일이던 같은 경로에 지금 자격이 들었으면 비밀값 없는 복원이 지금 파일을 둔다(복원본이 덮어쓰지 않는다)', () => {
+  let db = home();
+  mkdirSync(join(db.home, 'skills', 'my-skill'), { recursive: true });
+  const conf = join(db.home, 'skills', 'my-skill', 'conf.json');
+  writeFileSync(conf, '{"color":"blue"}\n');
+  const plain = createBackup(db, { actor: 'user:test' });
+  assert.ok(tarList(plain.path).includes('skills/my-skill/conf.json'), '백업 때는 일반 설정 파일이라 들어간다');
+
+  writeFileSync(conf, '{"color":"blue","api_key":"made-up-0123456789abcdef"}\n');
+  const r = restoreBackup(db, plain.path, { actor: 'user:test', yes: true });
+  db = r.db;
+  assert.equal(readFileSync(conf, 'utf8'), '{"color":"blue","api_key":"made-up-0123456789abcdef"}\n', '지금 자격 파일이 남는다');
+  const ev = listEvents(db, { limit: 50 }).find((e) => e.type === 'backup.restored');
+  assert.ok(ev, '복원 사건');
+  assert.deepEqual((ev.data as { kept_secrets?: string[] }).kept_secrets, ['skills/my-skill/conf.json']);
+  assert.ok(!JSON.stringify(listEvents(db, { limit: 200 })).includes('made-up-0123456789abcdef'), '사건에 비밀값 내용이 없다');
+  db.close();
+});
+
 test('사용자 폴더(workspace/ · uploads/)는 안의 자격 파일을 이름으로 다 가릴 수 없어 기본 백업에서 통째로 빠지고 withSecrets면 들어간다', () => {
   let db = home();
   mkdirSync(join(db.home, 'workspace', '.docker'), { recursive: true });
