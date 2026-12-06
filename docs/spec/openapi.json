@@ -1720,6 +1720,16 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "`origin_required` — `url_allow_private`(사설망 · 루프백 풀기)를 Origin 머리 없이 바꾸려 했다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 주소 차단을 풀지 못하게). 터미널에서는 `iris deny private on | off`. 다른 칸은 Origin 없이도 바뀐다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }

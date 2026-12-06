@@ -229,7 +229,11 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     // 위쪽 큐 멈춤 표시가 읽는다(src/core/queue-pause.ts).
     queue: queueState(db),
   }));
-  route('PATCH', '/api/settings', ({ body }) => updateSettings(db, body, ACTOR));
+  route('PATCH', '/api/settings', ({ body, req }) => {
+    // 사설망 · 루프백 풀기는 막는 규칙이다 — /api/deny/private처럼 웹 화면(Origin 있음)에서만 받는다. 에이전트 셸의 단순한 curl로 주소 차단을 풀지 못하게.
+    if (body.url_allow_private !== undefined && !req.headers.origin) throw new IrisError('origin_required', '사설망 · 루프백 접속 풀기(url_allow_private)는 웹 화면에서만 바꿉니다(Origin 없음). 터미널에서는 iris deny private on | off 를 쓰세요.', 403);
+    return updateSettings(db, body, ACTOR);
+  });
 
   // ── yolo 모드(src/core/yolo.ts) ── 상태와 켤 때 보일 풀리는 것 · 그대로인 것 · 감독이 처리하지 못하는 프로젝트. 켜고 끄는 처리자는 웹의 사용자(ACTOR).
   const yoloInfo = () => ({ ...yoloState(db), unlocked: yoloUnlockedKinds(db), exempt: YOLO_EXEMPT_GROUPS, supervisor_gaps: yoloSupervisorGaps(db) });

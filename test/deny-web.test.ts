@@ -161,6 +161,22 @@ test('PATCH /api/settings로는 명령 규칙 · 차단 사이트를 바꾸지 �
   } finally { w.cleanup(); }
 });
 
+test('PATCH /api/settings의 url_allow_private도 Origin 없는 요청(에이전트 셸의 curl)은 403 origin_required — 웹(Origin 있음)은 그대로 된다', async () => {
+  const w = world();
+  try {
+    await withApp(w, async (call) => {
+      const r = await call('PATCH', '/api/settings', { url_allow_private: true }, { origin: false });
+      assert.equal(r.status, 403);
+      assert.equal(r.json.error.code, 'origin_required');
+      assert.equal(getSettings(w.db).url_allow_private, false, '사설망 막기가 그대로다');
+      // 다른 설정은 지금처럼 Origin 없이도 바뀐다(이 검사는 url_allow_private에만).
+      assert.equal((await call('PATCH', '/api/settings', { max_parallel: 2 }, { origin: false })).status, 200);
+      assert.equal((await call('PATCH', '/api/settings', { url_allow_private: true })).status, 200);
+      assert.equal(getSettings(w.db).url_allow_private, true);
+    });
+  } finally { w.cleanup(); }
+});
+
 test('GET /api/deny: 규칙이 닿지 않는 실행기(대화의 Codex)를 지금 프로필에서 찾아 알린다', async () => {
   const w = world();
   try {
