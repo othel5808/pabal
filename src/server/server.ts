@@ -7,6 +7,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Db, Row } from '../core/db.ts';
 import { readableLog } from '../engine/logview.ts';
 import { IrisError } from '../core/util.ts';
+import { addDenyRule, addDenySite, denyGapRunners, denyGapText, listDenyRules, listDenySites, removeDenyRule, removeDenySite } from '../core/deny-rules.ts';
 import { listEvents, lastEventId } from '../core/events.ts';
 import * as cfg from '../core/config.ts';
 import * as tk from '../core/tasks.ts';
@@ -248,6 +249,34 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     // min: 양의 정수(분) 또는 비움(null · 없음 — 끌 때까지). 끌 때는 보지 않는다. 숫자가 아닌 값은 setYolo가 거절한다.
     setYolo(db, { on: body.on, min: body.on ? (body.min ?? null) : null, actor: ACTOR });
     return yoloInfo();
+  });
+
+  // ── 무조건 막는 규칙(src/core/deny-rules.ts · url-guard.ts) ── 명령 규칙 · 차단 사이트 · 사설망 막기. 바꾸는 처리자는 웹의 사용자(ACTOR).
+  // 바꾸기는 코어 함수(addDenyRule · removeDenyRule · addDenySite · removeDenySite · updateSettings)만 부른다 — 처리자 검사 · 값 검사 · 사건은 그쪽이 맡는다.
+  // 바꾼 뒤에는 화면이 다시 읽지 않아도 되게 전체를 돌려준다.
+  const denyInfo = () => {
+    const gaps = denyGapRunners(db);
+    return {
+      rules: listDenyRules(db).map((pattern, i) => ({ n: i + 1, pattern })),
+      sites: listDenySites(db).map((site, i) => ({ n: i + 1, site })),
+      block_private: !getSettings(db).url_allow_private,
+      gaps,
+      gap_text: denyGapText(gaps),
+    };
+  };
+  /** 경로의 번호: 1 이상의 정수 글자만. 그 밖은 코어가 "없는 번호"로 거절하게 NaN. */
+  const denyNo = (v: string | undefined): number => (v !== undefined && /^\d+$/.test(v) ? Number(v) : Number.NaN);
+  /** 본문의 글 칸: 글이 아니면 빈 글로 넘겨 코어가 "비어 있음"으로 거절하게 한다. */
+  const denyText = (v: unknown): string => (typeof v === 'string' ? v : '');
+  route('GET', '/api/deny', denyInfo);
+  route('POST', '/api/deny/rules', ({ body }) => (addDenyRule(db, denyText(body.pattern), ACTOR), denyInfo()));
+  route('DELETE', '/api/deny/rules/:n', ({ params }) => (removeDenyRule(db, denyNo(params[0]), ACTOR), denyInfo()));
+  route('POST', '/api/deny/sites', ({ body }) => (addDenySite(db, denyText(body.site), ACTOR), denyInfo()));
+  route('DELETE', '/api/deny/sites/:n', ({ params }) => (removeDenySite(db, denyNo(params[0]), ACTOR), denyInfo()));
+  route('POST', '/api/deny/private', ({ body }) => {
+    if (typeof body.block !== 'boolean') throw new IrisError('bad_value', 'block 은 true(막기) 또는 false(풀기) 여야 합니다.');
+    updateSettings(db, { url_allow_private: !body.block }, ACTOR);
+    return denyInfo();
   });
 
   // ── 계정 ──
@@ -731,7 +760,9 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
    */
   function originRequired(req: IncomingMessage, path: string): boolean {
     return (req.method === 'POST' && path === '/api/sessions') || (req.method === 'PATCH' && /^\/api\/sessions\/[^/]+$/.test(path))
-      || (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/(continue|undo|retry|checkpoints\/[^/]+\/restore|goal|goal\/off|goal\/resume)$/.test(path));
+      || (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/(continue|undo|retry|checkpoints\/[^/]+\/restore|goal|goal\/off|goal\/resume)$/.test(path))
+      // 막는 규칙 바꾸기(더하기 · 빼기 · 사설망 풀기): 에이전트 셸의 단순한 curl로 규칙을 걷지 못하게. 터미널에서는 iris deny(사용자 이름표만).
+      || ((req.method === 'POST' || req.method === 'DELETE') && /^\/api\/deny\//.test(path));
   }
 
   /** 브라우저의 다른 사이트가 이 서버로 요청을 보내지 못하게 한다(Host·Origin 확인). */
@@ -784,7 +815,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
         const open = findDirect(false, req.method, path);
         if (open) return void (await open.d.h({ req, res, url, params: open.params }));
         if (!authorized(req)) return send(res, 401, { error: { code: 'unauthorized', message: '접근 토큰이 필요합니다.' } });
-        if (originRequired(req, path) && !req.headers.origin) return send(res, 403, { error: { code: 'origin_required', message: '대화를 만들거나 설정을 바꾸거나 되돌리거나(복원 · undo · retry) 지속 목표를 바꾸는 요청은 웹 화면에서만 받습니다(Origin 없음). 터미널에서는 iris chat의 /mode · /model · /project · /profile · /continue · /goal을 쓰세요.' } });
+        if (originRequired(req, path) && !req.headers.origin) return send(res, 403, { error: { code: 'origin_required', message: '대화를 만들거나 설정을 바꾸거나 되돌리거나(복원 · undo · retry) 지속 목표 · 막는 규칙을 바꾸는 요청은 웹 화면에서만 받습니다(Origin 없음). 터미널에서는 iris chat의 /mode · /model · /project · /profile · /continue · /goal, 막는 규칙은 iris deny를 쓰세요.' } });
         const hit = findDirect(true, req.method, path);
         if (hit) return void (await hit.d.h({ req, res, url, params: hit.params }));
         if (req.method !== 'GET' && req.method !== 'DELETE' && !(req.headers['content-type'] ?? '').includes('application/json'))

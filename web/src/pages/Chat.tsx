@@ -38,6 +38,7 @@ import {afterDelete, filterSessions, noMatchText, shownTitle} from '../sessionLi
 import {settingLine} from '../settingLine';
 import {PROCESS_NOTE} from '../chatSettings';
 import {NO_PROFILE_TEXT, changeDraft, checkModel, chooseDraftModel, createBody, createFailure, draftInput, draftYolo, draftView, newDraft, retryTarget, settleDraft, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
+import {denyHitInResult} from '../denyRules';
 import {CHAT_YOLO_DESCRIPTION, CHAT_YOLO_TITLE, chatYoloConfirmView, yoloNotesPath} from '../chatYolo';
 import {agentsResultText, contextResultText, contextSettingText, contextWarnNotes, statusRequestPath, type AgentsResponse, type ContextBrief, type ContextResponse, type ContextWarn} from '../chatContext';
 import {GOAL_OFF_NOTE, goalBannerView, goalRecordView, goalRequest, goalResultText, goalResumeText, goalTurnView, type GoalResponse, type GoalView} from '../chatGoal';
@@ -138,13 +139,16 @@ function TriggerLine({children}: {children: React.ReactNode}) {
 function ToolCall({use, result, open = false}: {use: Row; result: Row | undefined; open?: boolean}) {
   const input = use.input ?? {};
   const bash = use.name === 'bash' || use.name === 'Bash';
+  // 막는 규칙으로 거부된 호출은 접힌 줄에서도 걸린 규칙이 보이게 한다(거부 글 전문은 펼친 결과에 그대로).
+  const denied = denyHitInResult(result);
   return (
     <Collapsible
       defaultIsOpen={open}
       chevronPosition="start"
       trigger={
         <TriggerLine>
-          <StatusDot variant={!result ? 'accent' : result.is_error ? 'error' : 'success'} label={!result ? '실행 중' : result.is_error ? '실패' : '완료'} isPulsing={!result} />
+          <StatusDot variant={!result ? 'accent' : result.is_error ? 'error' : 'success'} label={!result ? '실행 중' : denied ? '거부' : result.is_error ? '실패' : '완료'} isPulsing={!result} />
+          {denied && <Badge variant="error" label={`막는 규칙 ${denied.n}번`} />}
           <Text type="code" maxLines={1}>
             {toolCallHead(use)}
           </Text>

@@ -20,6 +20,7 @@ import {api, useData, type Row} from '../api';
 import {Block, FormDialog, Mono, Page, SCOPE, Time, fmtClock, Pick, narrowColumns, useNarrow} from '../ui';
 import {parseYoloMin, yoloActive, yoloConfirmText, yoloRemainingText, type YoloInfo} from '../yolo';
 import {checkpointSettingsText} from '../chatRollback';
+import {denyGapNotice, urlBlockText, type DenyInfo} from '../denyRules';
 
 // ───────────────────────── 학습 ─────────────────────────
 
@@ -406,6 +407,97 @@ function YoloSettings({reload}: {reload: () => void}) {
   );
 }
 
+/**
+ * 무조건 막는 규칙(src/core/deny-rules.ts · url-guard.ts — 바꾸는 처리자는 웹의 사용자). 명령 규칙 · 차단 사이트 목록과 더하기 · 빼기,
+ * 사설망 · 루프백 막기 스위치. 바꾸면 서버가 바뀐 뒤 전체를 돌려주므로 그 값으로 다시 그린다. 글은 ../denyRules.ts.
+ */
+function DenySettings() {
+  const info = useData<DenyInfo>('/api/deny');
+  const [pattern, setPattern] = useState('');
+  const [site, setSite] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const d = info.data;
+  const send = async (method: string, path: string, body?: Row): Promise<boolean> => {
+    setBusy(true);
+    setError(null);
+    let ok = false;
+    try {
+      await api(method, path, body);
+      info.reload();
+      ok = true;
+    } catch (e) {
+      setError((e as Error).message);
+    }
+    setBusy(false);
+    return ok;
+  };
+  const gap = denyGapNotice(d);
+  return (
+    <Block
+      title="막는 규칙"
+      hint="승인 방식 · YOLO · 큐 작업과 상관없이 실행하지 않게 못 박아 두는 규칙입니다. 걸린 호출은 대화에 “막는 규칙 n번”으로 보이고 활동 기록에 남습니다. 에이전트는 이 규칙을 바꿀 수 없습니다 — 여기와 터미널(iris deny)에서 사용자만 바꿉니다.">
+      <VStack gap={4}>
+        {error && <Banner status="error" title={error} isDismissable onDismiss={() => setError(null)} />}
+        {!d ? (
+          <Text color="secondary">{info.error ?? '읽는 중…'}</Text>
+        ) : (
+          <>
+            <VStack gap={2}>
+              <Text weight="semibold">명령 규칙</Text>
+              <Text type="supporting" color="secondary">
+                셸 명령이 글롭 패턴(* 아무 글자, ? 한 글자)에 맞으면 거부합니다. 명령 전체와, &amp;&amp; ; | 등으로 이어 쓴 조각마다 맞춥니다. 글자 모양으로 보는 장치라 변수로 만든 이름 · 스크립트 파일 · 다른 언어로 돌린 명령은 막지 못합니다.
+              </Text>
+              {d.rules.length ? (
+                d.rules.map(r => (
+                  <HStack key={`${r.n}:${r.pattern}`} gap={2} vAlign="center" wrap="wrap">
+                    <Badge variant="neutral" label={`${r.n}번`} />
+                    <Mono>{r.pattern}</Mono>
+                    <Button size="sm" variant="secondary" label="빼기" isDisabled={busy} clickAction={() => void send('DELETE', `/api/deny/rules/${r.n}`)} />
+                  </HStack>
+                ))
+              ) : (
+                <Text type="supporting" color="secondary">명령 규칙 없음</Text>
+              )}
+              <HStack gap={2} vAlign="end" wrap="wrap">
+                <TextInput label="더할 패턴" value={pattern} onChange={setPattern} placeholder="예: rm -rf *" />
+                <Button label="더하기" variant="secondary" isDisabled={busy || !pattern.trim()} clickAction={async () => { if (await send('POST', '/api/deny/rules', {pattern})) setPattern(''); }} />
+              </HStack>
+              {gap && <Banner status="warning" title={gap} />}
+            </VStack>
+            <VStack gap={2}>
+              <Text weight="semibold">차단 사이트</Text>
+              <Text type="supporting" color="secondary">적은 도메인과 그 하위 도메인으로는 대화 도구(web_fetch 등)가 접속하지 않습니다. 주소째 적어도 도메인만 남깁니다.</Text>
+              {d.sites.length ? (
+                d.sites.map(x => (
+                  <HStack key={`${x.n}:${x.site}`} gap={2} vAlign="center" wrap="wrap">
+                    <Badge variant="neutral" label={`${x.n}번`} />
+                    <Mono>{x.site}</Mono>
+                    <Button size="sm" variant="secondary" label="빼기" isDisabled={busy} clickAction={() => void send('DELETE', `/api/deny/sites/${x.n}`)} />
+                  </HStack>
+                ))
+              ) : (
+                <Text type="supporting" color="secondary">차단 사이트 없음</Text>
+              )}
+              <HStack gap={2} vAlign="end" wrap="wrap">
+                <TextInput label="더할 도메인" value={site} onChange={setSite} placeholder="예: example.com" />
+                <Button label="더하기" variant="secondary" isDisabled={busy || !site.trim()} clickAction={async () => { if (await send('POST', '/api/deny/sites', {site})) setSite(''); }} />
+              </HStack>
+            </VStack>
+            <Switch
+              label="사설망 · 루프백 주소 막기"
+              description={urlBlockText(d.block_private)}
+              value={d.block_private}
+              isDisabled={busy}
+              onChange={x => void send('POST', '/api/deny/private', {block: x})}
+            />
+          </>
+        )}
+      </VStack>
+    </Block>
+  );
+}
+
 export function SystemPage({state, reload}: {state: Row | undefined; reload: () => void}) {
   const [parallel, setParallel] = useState<number | null>(null);
   const [wait, setWait] = useState<number | null>(null);
@@ -581,6 +673,7 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
         </VStack>
       </Block>
       <YoloSettings reload={reload} />
+      <DenySettings />
       <CheckpointSettings settings={state.settings} reload={reload} />
       <PlannerSettings settings={state.settings} reload={reload} />
     </Page>

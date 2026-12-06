@@ -34,6 +34,10 @@
       "description": "큐 멈춤 · 재개(멈춘 동안 엔진이 큐 작업의 새 단계를 시작하지 않는다)"
     },
     {
+      "name": "막는 규칙",
+      "description": "무조건 막는 규칙 — 명령 규칙(글롭) · 차단 사이트 · 사설망 · 루프백 막기. 바꾸기는 웹의 사용자만"
+    },
+    {
       "name": "실시간(SSE)",
       "description": "실시간 알림 통로(text/event-stream)와 이벤트 기록"
     },
@@ -2002,6 +2006,497 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/deny": {
+      "get": {
+        "operationId": "getDeny",
+        "tags": [
+          "막는 규칙"
+        ],
+        "summary": "막는 규칙 보기",
+        "description": "명령 규칙 · 차단 사이트 · 사설망 막기와, 지금 프로필 가운데 명령 규칙이 닿지 않는 실행기(대화의 Codex, 큐 작업의 native 밖 실행기).",
+        "responses": {
+          "200": {
+            "description": "지금 규칙",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DenyInfo"
+                },
+                "example": {
+                  "rules": [
+                    {
+                      "n": 1,
+                      "pattern": "rm -rf *"
+                    }
+                  ],
+                  "sites": [
+                    {
+                      "n": 1,
+                      "site": "example.com"
+                    }
+                  ],
+                  "block_private": true,
+                  "gaps": {
+                    "chat": [
+                      "codex"
+                    ],
+                    "queue": [
+                      "claude",
+                      "codex"
+                    ]
+                  },
+                  "gap_text": "규칙이 닿지 않는 실행기(지금 프로필 기준): 대화 codex · 큐 작업 claude, codex — 셸 명령을 Iris에 묻지 않아 이 규칙으로 막지 못합니다(큐 작업은 native만 적용)."
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/deny/rules": {
+      "post": {
+        "operationId": "addDenyRule",
+        "tags": [
+          "막는 규칙"
+        ],
+        "summary": "명령 규칙을 더한다",
+        "description": "앞뒤 · 연속 공백을 정리해 맨 뒤에 더한다. 처리자는 웹의 사용자. 사건 `deny.rule_added`. 에이전트 이름표로는 더할 수 없다(CLI에서 403 `forbidden` — 웹에서는 나지 않는다).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "pattern"
+                ],
+                "properties": {
+                  "pattern": {
+                    "type": "string",
+                    "maxLength": 500,
+                    "description": "글롭 패턴 한 줄(* 아무 글자, ? 한 글자, 대소문자 가림). 명령 전체와 이어 쓴 명령의 조각마다 맞춘다"
+                  }
+                }
+              },
+              "example": {
+                "pattern": "rm -rf *"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "바뀐 뒤의 전체",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DenyInfo"
+                },
+                "example": {
+                  "rules": [
+                    {
+                      "n": 1,
+                      "pattern": "rm -rf *"
+                    }
+                  ],
+                  "sites": [
+                    {
+                      "n": 1,
+                      "site": "example.com"
+                    }
+                  ],
+                  "block_private": true,
+                  "gaps": {
+                    "chat": [
+                      "codex"
+                    ],
+                    "queue": [
+                      "claude",
+                      "codex"
+                    ]
+                  },
+                  "gap_text": "규칙이 닿지 않는 실행기(지금 프로필 기준): 대화 codex · 큐 작업 claude, codex — 셸 명령을 Iris에 묻지 않아 이 규칙으로 막지 못합니다(큐 작업은 native만 적용)."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`bad_value` — 비었다 · 글이 아니다 · 줄바꿈이 있다 · 500자를 넘는다 · 이미 있다 · 200개를 넘는다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "`origin_required` — Origin 머리가 없다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 규칙을 걷지 못하게). 터미널에서는 `iris deny`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/deny/rules/{n}": {
+      "delete": {
+        "operationId": "removeDenyRule",
+        "tags": [
+          "막는 규칙"
+        ],
+        "summary": "명령 규칙을 뺀다",
+        "description": "번호로 뺀다. 뒤 규칙들의 번호는 하나씩 당겨진다. 처리자는 웹의 사용자. 사건 `deny.rule_removed`.",
+        "parameters": [
+          {
+            "name": "n",
+            "in": "path",
+            "required": true,
+            "description": "규칙 번호(1부터, GET /api/deny의 n)",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "바뀐 뒤의 전체",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DenyInfo"
+                },
+                "example": {
+                  "rules": [
+                    {
+                      "n": 1,
+                      "pattern": "rm -rf *"
+                    }
+                  ],
+                  "sites": [
+                    {
+                      "n": 1,
+                      "site": "example.com"
+                    }
+                  ],
+                  "block_private": true,
+                  "gaps": {
+                    "chat": [
+                      "codex"
+                    ],
+                    "queue": [
+                      "claude",
+                      "codex"
+                    ]
+                  },
+                  "gap_text": "규칙이 닿지 않는 실행기(지금 프로필 기준): 대화 codex · 큐 작업 claude, codex — 셸 명령을 Iris에 묻지 않아 이 규칙으로 막지 못합니다(큐 작업은 native만 적용)."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`bad_value` — 없는 번호(숫자가 아니거나 범위 밖)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "`origin_required` — Origin 머리가 없다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 규칙을 걷지 못하게). 터미널에서는 `iris deny`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/deny/sites": {
+      "post": {
+        "operationId": "addDenySite",
+        "tags": [
+          "막는 규칙"
+        ],
+        "summary": "차단 사이트를 더한다",
+        "description": "주소째 적어도 호스트만 남기고 소문자 · 퓨니코드로 정리해 맨 뒤에 더한다. 그 도메인과 하위 도메인이 막힌다. 처리자는 웹의 사용자. 사건 `deny.site_added`.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "site"
+                ],
+                "properties": {
+                  "site": {
+                    "type": "string",
+                    "description": "도메인(example.com) 또는 주소"
+                  }
+                }
+              },
+              "example": {
+                "site": "example.com"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "바뀐 뒤의 전체",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DenyInfo"
+                },
+                "example": {
+                  "rules": [
+                    {
+                      "n": 1,
+                      "pattern": "rm -rf *"
+                    }
+                  ],
+                  "sites": [
+                    {
+                      "n": 1,
+                      "site": "example.com"
+                    }
+                  ],
+                  "block_private": true,
+                  "gaps": {
+                    "chat": [
+                      "codex"
+                    ],
+                    "queue": [
+                      "claude",
+                      "codex"
+                    ]
+                  },
+                  "gap_text": "규칙이 닿지 않는 실행기(지금 프로필 기준): 대화 codex · 큐 작업 claude, codex — 셸 명령을 Iris에 묻지 않아 이 규칙으로 막지 못합니다(큐 작업은 native만 적용)."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`bad_value` — 도메인으로 읽을 수 없다 · 이미 있다 · 500개를 넘는다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "`origin_required` — Origin 머리가 없다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 규칙을 걷지 못하게). 터미널에서는 `iris deny`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/deny/sites/{n}": {
+      "delete": {
+        "operationId": "removeDenySite",
+        "tags": [
+          "막는 규칙"
+        ],
+        "summary": "차단 사이트를 뺀다",
+        "description": "번호로 뺀다. 뒤 번호들은 하나씩 당겨진다. 처리자는 웹의 사용자. 사건 `deny.site_removed`.",
+        "parameters": [
+          {
+            "name": "n",
+            "in": "path",
+            "required": true,
+            "description": "차단 사이트 번호(1부터, GET /api/deny의 n)",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "바뀐 뒤의 전체",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DenyInfo"
+                },
+                "example": {
+                  "rules": [
+                    {
+                      "n": 1,
+                      "pattern": "rm -rf *"
+                    }
+                  ],
+                  "sites": [
+                    {
+                      "n": 1,
+                      "site": "example.com"
+                    }
+                  ],
+                  "block_private": true,
+                  "gaps": {
+                    "chat": [
+                      "codex"
+                    ],
+                    "queue": [
+                      "claude",
+                      "codex"
+                    ]
+                  },
+                  "gap_text": "규칙이 닿지 않는 실행기(지금 프로필 기준): 대화 codex · 큐 작업 claude, codex — 셸 명령을 Iris에 묻지 않아 이 규칙으로 막지 못합니다(큐 작업은 native만 적용)."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`bad_value` — 없는 번호(숫자가 아니거나 범위 밖)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "`origin_required` — Origin 머리가 없다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 규칙을 걷지 못하게). 터미널에서는 `iris deny`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/deny/private": {
+      "post": {
+        "operationId": "setDenyPrivate",
+        "tags": [
+          "막는 규칙"
+        ],
+        "summary": "사설망 · 루프백 막기를 바꾼다",
+        "description": "설정 `url_allow_private`를 바꾼다(`PATCH /api/settings`와 같은 함수). 처리자는 웹의 사용자. 메타데이터 · 링크 로컬 주소는 이 값과 상관없이 늘 막는다.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "block"
+                ],
+                "properties": {
+                  "block": {
+                    "type": "boolean",
+                    "description": "막기 true · 풀기 false"
+                  }
+                }
+              },
+              "example": {
+                "block": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "바뀐 뒤의 전체",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DenyInfo"
+                },
+                "example": {
+                  "rules": [
+                    {
+                      "n": 1,
+                      "pattern": "rm -rf *"
+                    }
+                  ],
+                  "sites": [
+                    {
+                      "n": 1,
+                      "site": "example.com"
+                    }
+                  ],
+                  "block_private": true,
+                  "gaps": {
+                    "chat": [
+                      "codex"
+                    ],
+                    "queue": [
+                      "claude",
+                      "codex"
+                    ]
+                  },
+                  "gap_text": "규칙이 닿지 않는 실행기(지금 프로필 기준): 대화 codex · 큐 작업 claude, codex — 셸 명령을 Iris에 묻지 않아 이 규칙으로 막지 못합니다(큐 작업은 native만 적용)."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`bad_value` — `block`이 true · false가 아니다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "`origin_required` — Origin 머리가 없다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 규칙을 걷지 못하게). 터미널에서는 `iris deny`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -30477,6 +30972,96 @@
           "depth": {
             "type": "integer",
             "description": "하위 대화의 깊이(1 = 바로 아래). 다른 종류는 0"
+          }
+        }
+      },
+      "DenyInfo": {
+        "type": "object",
+        "required": [
+          "rules",
+          "sites",
+          "block_private",
+          "gaps",
+          "gap_text"
+        ],
+        "properties": {
+          "rules": {
+            "type": "array",
+            "description": "명령 규칙(번호 차례). 맞는 셸 명령은 승인 방식 · yolo와 상관없이 거부한다",
+            "items": {
+              "type": "object",
+              "required": [
+                "n",
+                "pattern"
+              ],
+              "properties": {
+                "n": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "번호(1부터)"
+                },
+                "pattern": {
+                  "type": "string",
+                  "description": "글롭 패턴(* 아무 글자, ? 한 글자)"
+                }
+              }
+            }
+          },
+          "sites": {
+            "type": "array",
+            "description": "차단 사이트(번호 차례). 그 도메인과 하위 도메인으로는 주소 도구가 접속하지 않는다",
+            "items": {
+              "type": "object",
+              "required": [
+                "n",
+                "site"
+              ],
+              "properties": {
+                "n": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "번호(1부터)"
+                },
+                "site": {
+                  "type": "string",
+                  "description": "정리된 도메인(소문자 · 퓨니코드)"
+                }
+              }
+            }
+          },
+          "block_private": {
+            "type": "boolean",
+            "description": "사설망 · 루프백 주소를 막는가(기본 true, 설정 url_allow_private의 반대). 메타데이터 · 링크 로컬은 이 값과 상관없이 늘 막는다"
+          },
+          "gaps": {
+            "type": "object",
+            "required": [
+              "chat",
+              "queue"
+            ],
+            "description": "지금 프로필이 쓰는 실행기 가운데 명령 규칙이 닿지 않는 것(이름순)",
+            "properties": {
+              "chat": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "description": "실행기"
+                },
+                "description": "대화(예: codex)"
+              },
+              "queue": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "description": "실행기"
+                },
+                "description": "큐 작업(native 밖의 실행기)"
+              }
+            }
+          },
+          "gap_text": {
+            "type": "string",
+            "description": "gaps를 사람이 읽는 한 줄"
           }
         }
       }
