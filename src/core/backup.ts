@@ -9,7 +9,8 @@
 //
 // 복원: 엔진이 꺼져 있고 yes를 받았을 때만. 파일 이름 목록을 먼저 보고(.. · 절대 경로 · 모르는 항목 거절), 데이터 홈 안의 임시 폴더에
 // 풀어 심볼릭 링크 · 특수 파일 · 하드 링크를 거절한 뒤, DB 구조 버전을 지금 코드와 견주고, 지금 상태를 먼저 백업(before-restore)한 다음 바꾼다.
-// 백업에 없는 항목(비밀값을 빼고 만든 백업의 access-token 등)은 지금 것을 그대로 둔다.
+// 백업에 없는 항목(비밀값을 빼고 만든 백업의 access-token 등)은 지금 것을 그대로 둔다. 비밀값을 빼고 만든 백업이면 폴더 항목 안의
+// 지금 자격 파일도 그대로 둔다(복원본에 옮겨 넣는다). 비밀값이 든 백업이면 복원 전 백업에도 비밀값을 넣는다(덮어쓸 지금 비밀값을 남기려고).
 import { spawnSync } from 'node:child_process';
 import { chmodSync, closeSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -30,7 +31,7 @@ const FORMAT_VERSION = 1;
  * - skills/: 스킬(설치 기록 · 제안 대기 .pending 포함).
  * - workspace/: 프로젝트 없는 대화의 작업 폴더 — 사용자가 만든 파일이라 다시 만들 수 없다.
  * - uploads/: 대화에 올린 첨부 — 다시 만들 수 없다.
- * - access-token: 웹 접근 토큰(비밀값). withSecrets일 때만.
+ * - access-token: 웹 접근 토큰(비밀값). withSecrets일 때만. 폴더 안의 자격 파일(.env · 개인 키 등, isCredentialFile)도 withSecrets일 때만.
  * 넣지 않는 것과 까닭은 BACKUP_EXCLUDED. 키체인 안의 비밀값(연결 계정 비밀번호 · 토큰)은 어느 경우에도 읽지 않는다.
  */
 export const BACKUP_ITEMS: readonly { name: string; kind: 'db' | 'dir' | 'file'; secret?: boolean }[] = [
@@ -40,6 +41,18 @@ export const BACKUP_ITEMS: readonly { name: string; kind: 'db' | 'dir' | 'file';
   { name: 'uploads', kind: 'dir' },
   { name: 'access-token', kind: 'file', secret: true },
 ];
+
+/**
+ * 폴더 항목(skills/ · workspace/ · uploads/) 안의 자격 파일 — 이름으로 가린다. 기본 백업에서 빼고 withSecrets일 때만 넣는다.
+ * 견본(.env.example 등)과 공개 키(.pub)는 비밀값이 아니라 넣는다.
+ */
+const CREDENTIAL_FILE = /^(?:access-token|\.env(?:\..+)?|\.envrc|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.mcp\.json|\.claude\.json|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|credentials|.*credentials.*\.json|client_secret.*\.json|secrets?\.(?:json|ya?ml|toml)|token\.json|.*\.(?:pem|key|p12|pfx|keystore|jks))$/i;
+const CREDENTIAL_SAMPLE = /^\.env\.(?:example|sample|template|dist|defaults)$/i;
+
+/** 이름으로 본 자격 파일인지. */
+export function isCredentialFile(name: string): boolean {
+  return CREDENTIAL_FILE.test(name) && !CREDENTIAL_SAMPLE.test(name);
+}
 
 /** 넣지 않는 것과 까닭(보여 주기 · 문서용). */
 export const BACKUP_EXCLUDED: Readonly<Record<string, string>> = {
@@ -76,6 +89,8 @@ interface Manifest {
   reason: string | null;
   items: string[];
   skipped: string[];
+  /** 비밀값을 빼고 만들 때 뺀 폴더 안 자격 파일의 경로(내용은 넣지 않는다). */
+  secrets_excluded?: string[];
 }
 
 const NAME_RE = /^iris-backup-\d{8}-\d{6}-[a-z0-9]+\.tar\.gz$/;
@@ -107,13 +122,20 @@ function tar(args: string[], opts: { cwd?: string; stdout?: number } = {}): stri
   return r.stdout ?? '';
 }
 
-/** 일반 파일 · 폴더만 src → dst로 옮긴다(하드 링크, 안 되면 복사). 심볼릭 링크 · 특수 파일은 건너뛰고 rel 경로를 skipped에 넣는다. */
-function mirror(src: string, dst: string, rel: string, skipped: string[]): void {
+/**
+ * 일반 파일 · 폴더만 src → dst로 옮긴다(하드 링크, 안 되면 복사). 심볼릭 링크 · 특수 파일은 건너뛰고 rel 경로를 skipped에 넣는다.
+ * secrets가 null이면 자격 파일도 넣고, 배열이면 자격 파일을 빼고 그 경로를 넣는다.
+ */
+function mirror(src: string, dst: string, rel: string, skipped: string[], secrets: string[] | null): void {
   const st = lstatSync(src);
   if (st.isDirectory()) {
     mkdirSync(dst, { recursive: true, mode: 0o700 });
-    for (const n of readdirSync(src)) mirror(join(src, n), join(dst, n), `${rel}/${n}`, skipped);
+    for (const n of readdirSync(src)) mirror(join(src, n), join(dst, n), `${rel}/${n}`, skipped, secrets);
   } else if (st.isFile()) {
+    if (secrets && isCredentialFile(basename(src))) {
+      secrets.push(rel);
+      return;
+    }
     try {
       linkSync(src, dst);
     } catch {
@@ -153,6 +175,7 @@ export function createBackup(db: Db, opts: CreateBackupOptions = {}): BackupInfo
   try {
     const items: string[] = [];
     const skipped: string[] = [];
+    const secretsExcluded: string[] | null = opts.withSecrets ? null : [];
     for (const it of BACKUP_ITEMS) {
       if (it.secret && !opts.withSecrets) continue;
       const src = join(home, it.name);
@@ -167,12 +190,12 @@ export function createBackup(db: Db, opts: CreateBackupOptions = {}): BackupInfo
         skipped.push(it.name);
         continue;
       }
-      mirror(src, join(stage, it.name), it.name, skipped);
+      mirror(src, join(stage, it.name), it.name, skipped, it.kind === 'dir' ? secretsExcluded : null);
       items.push(it.name);
     }
     const manifest: Manifest = {
       format: FORMAT, format_version: FORMAT_VERSION, created_at: createdAt, schema_version: schemaOf(db), code_version: appVersion(),
-      with_secrets: !!opts.withSecrets, reason: opts.reason ?? null, items, skipped,
+      with_secrets: !!opts.withSecrets, reason: opts.reason ?? null, items, skipped, ...(secretsExcluded ? { secrets_excluded: secretsExcluded } : {}),
     };
     writeFileSync(join(stage, BACKUP_MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
     // 처음부터 0600으로 연 파일에 tar의 표준 출력을 받는다(권한이 넓은 순간이 없게).
@@ -190,7 +213,8 @@ export function createBackup(db: Db, opts: CreateBackupOptions = {}): BackupInfo
       message: `백업 만듦: ${info.name}${info.with_secrets ? ' (비밀값 포함)' : ''}${info.reason ? ` — ${info.reason}` : ''}`,
       data: { file: info.name, out: opts.out ? target : null, with_secrets: info.with_secrets, reason: info.reason, size: info.size, schema_version: info.schema_version, items, skipped },
     });
-    if (!opts.out) pruneBackups(db, { actor, keep: opts.keep });
+    // 방금 만든 것과 opts.keep(복원 중인 원본)은 시각이 같아 정렬이 어떻게 되든 지우지 않는다.
+    if (!opts.out) pruneBackups(db, { actor, keep: [target, ...(opts.keep ? [opts.keep] : [])] });
     return info;
   } catch (e) {
     rmSync(part, { force: true });
@@ -236,10 +260,10 @@ export function listBackups(db: Db): BackupInfo[] {
 }
 
 /** 보관 한도를 넘는 기본 위치의 백업을 오래된 것부터 지운다. 지운 파일 이름을 돌려준다. */
-export function pruneBackups(db: Db, opts: { actor?: string; keep?: string } = {}): string[] {
+export function pruneBackups(db: Db, opts: { actor?: string; keep?: string[] } = {}): string[] {
   const limit = getSettings(db).backup_keep;
-  const keep = opts.keep ? resolve(opts.keep) : null;
-  const victims = listBackups(db).slice(limit).filter((b) => b.path !== keep);
+  const keep = new Set((opts.keep ?? []).map((p) => resolve(p)));
+  const victims = listBackups(db).slice(limit).filter((b) => !keep.has(b.path));
   for (const b of victims) rmSync(b.path, { force: true });
   if (victims.length) {
     emit(db, { type: 'backup.pruned', actor: opts.actor ?? 'user:cli', message: `보관 한도(${limit}개)를 넘은 백업 ${victims.length}개를 지움`, data: { files: victims.map((b) => b.name), keep: limit } });
@@ -251,6 +275,8 @@ export interface RestoreOptions {
   /** 확인. 없으면 덮어쓰지 않는다(묻는 것은 CLI의 몫). */
   yes?: boolean;
   actor?: string;
+  /** 복원 전 백업의 만든 시각(밀리초) — 시험이 보관 순서를 정할 때만 준다. */
+  at?: number;
 }
 
 export interface RestoreResult {
@@ -286,6 +312,21 @@ function checkTree(p: string, rel: string): void {
   }
   if (!st.isFile()) throw unsafe(`일반 파일이 아닌 항목: ${rel}`);
   if (st.nlink > 1) throw unsafe(`하드 링크 항목: ${rel}`);
+}
+
+/** 지금 데이터 홈의 폴더 항목 안 자격 파일 가운데 푼 쪽에 없는 것을 푼 쪽으로 복사한다(비밀값 없는 복원이 지우지 않게). */
+function carrySecrets(cur: string, staged: string): void {
+  if (!existsSync(cur)) return;
+  const st = lstatSync(cur);
+  if (st.isDirectory()) {
+    for (const n of readdirSync(cur)) carrySecrets(join(cur, n), join(staged, n));
+    return;
+  }
+  if (!st.isFile() || !isCredentialFile(basename(cur)) || existsSync(staged)) return;
+  const parent = dirname(staged);
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  copyFileSync(cur, staged);
+  chmodSync(staged, st.mode & 0o777);
 }
 
 function unsafe(why: string): IrisError {
@@ -360,9 +401,18 @@ export function restoreBackup(db: Db, file: string, opts: RestoreOptions = {}): 
     const top = Math.max(backupSchema, manifest.schema_version);
     if (top > current) return refuse(new IrisError('backup_too_new', `백업의 DB 구조 버전(${top})이 지금 코드(${current})보다 새로워 복원하지 않습니다. 코드를 먼저 올리세요.`));
 
-    const before = createBackup(db, { actor, reason: 'before-restore', keep: src });
-
     const present = BACKUP_ITEMS.filter((i) => existsSync(join(stage, i.name)));
+    // 비밀값 없는 백업: 폴더 항목 안의 지금 자격 파일을 푼 쪽으로 옮겨 둔다(덮어쓰기 전에 — 못 옮기면 아무것도 바꾸지 않고 거절).
+    if (!manifest.with_secrets) {
+      try {
+        for (const it of present) if (it.kind === 'dir') carrySecrets(join(home, it.name), join(stage, it.name));
+      } catch (e) {
+        return refuse(new IrisError('restore_conflict', `지금 자격 파일을 복원본으로 옮기지 못해 복원하지 않습니다(${(e as Error).message.slice(0, 200)}). 비밀값을 넣은 백업으로 복원하거나 그 파일을 먼저 옮기세요.`));
+      }
+    }
+    // 비밀값이 든 백업이면 복원이 지금 비밀값을 덮어쓰므로 복원 전 백업에도 비밀값을 넣는다.
+    const before = createBackup(db, { actor, reason: 'before-restore', keep: src, at: opts.at, withSecrets: manifest.with_secrets });
+
     db.close();
     try {
       for (const it of present) {

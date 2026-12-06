@@ -168,6 +168,61 @@ test('복원: 비밀값이 든 백업이면 접근 토큰도 돌아온다', () =
   db.close();
 });
 
+test('복원: 비밀값이 든 백업을 복원하면 덮어쓸 지금 비밀값이 복원 전 백업에 남는다', () => {
+  let db = home();
+  const b = createBackup(db, { actor: 'user:test', withSecrets: true });
+  writeFileSync(join(db.home, 'access-token'), 'tok-current-made-up\n');
+  const r = restoreBackup(db, b.path, { actor: 'user:test', yes: true });
+  db = r.db;
+  assert.equal(readFileSync(join(db.home, 'access-token'), 'utf8').trim(), TOKEN);
+  assert.equal(r.before.with_secrets, true);
+  assert.equal(readFileSync(join(extract(r.before.path), 'access-token'), 'utf8').trim(), 'tok-current-made-up');
+  db.close();
+});
+
+test('복원: backup_keep=1이고 원본 · 복원 전 백업의 시각이 같아도 둘 다 복원 뒤까지 남는다', () => {
+  for (let i = 0; i < 8; i++) {
+    let db = home();
+    updateSettings(db, { backup_keep: 1 } as any, 'user:test');
+    const b = createBackup(db, { actor: 'user:test', at: 5_000 });
+    const r = restoreBackup(db, b.path, { actor: 'user:test', yes: true, at: 5_000 });
+    db = r.db;
+    assert.ok(existsSync(b.path), '복원 원본이 남는다');
+    assert.ok(existsSync(r.before.path), '복원 전 백업이 남는다');
+    db.close();
+  }
+});
+
+test('자격 파일: workspace/ · skills/ 안의 자격 파일은 기본으로 빠지고 withSecrets면 들어가며, 비밀값 없는 복원은 지금 자격 파일을 지우지 않는다', () => {
+  let db = home();
+  mkdirSync(join(db.home, 'workspace', 'proj', '.ssh'), { recursive: true });
+  writeFileSync(join(db.home, 'workspace', 'proj', '.env'), 'API_KEY=made-up\n');
+  writeFileSync(join(db.home, 'workspace', 'proj', '.ssh', 'id_ed25519'), 'made-up-key\n');
+  writeFileSync(join(db.home, 'workspace', 'proj', 'server.pem'), 'made-up-pem\n');
+  writeFileSync(join(db.home, 'workspace', 'proj', '.env.example'), 'API_KEY=\n');
+  writeFileSync(join(db.home, 'workspace', 'proj', 'notes.md'), 'hi\n');
+  writeFileSync(join(db.home, 'skills', 'hello', 'credentials.json'), '{"k":"made-up"}\n');
+  const secretPaths = ['workspace/proj/.env', 'workspace/proj/.ssh/id_ed25519', 'workspace/proj/server.pem', 'skills/hello/credentials.json'];
+
+  const plain = createBackup(db, { actor: 'user:test' });
+  const names = tarList(plain.path);
+  for (const p of secretPaths) assert.ok(!names.includes(p), `${p} 는 기본 백업에 없어야 한다`);
+  assert.ok(names.includes('workspace/proj/notes.md'));
+  assert.ok(names.includes('workspace/proj/.env.example'), '견본 .env는 비밀값이 아니다');
+
+  const full = createBackup(db, { actor: 'user:test', withSecrets: true });
+  const fullNames = tarList(full.path);
+  for (const p of secretPaths) assert.ok(fullNames.includes(p), `${p} 는 withSecrets 백업에 있어야 한다`);
+
+  writeFileSync(join(db.home, 'workspace', 'proj', '.env'), 'API_KEY=newer-made-up\n');
+  db = restoreBackup(db, plain.path, { actor: 'user:test', yes: true }).db;
+  assert.equal(readFileSync(join(db.home, 'workspace', 'proj', '.env'), 'utf8'), 'API_KEY=newer-made-up\n', '비밀값 없는 복원은 지금 자격 파일을 둔다');
+  assert.ok(existsSync(join(db.home, 'workspace', 'proj', '.ssh', 'id_ed25519')));
+  assert.ok(existsSync(join(db.home, 'skills', 'hello', 'credentials.json')));
+  assert.ok(existsSync(join(db.home, 'workspace', 'proj', 'notes.md')));
+  db.close();
+});
+
 test('복원: DB 구조 버전이 지금 코드보다 새로운 백업은 거절', () => {
   const db = home();
   const b = createBackup(db, { actor: 'user:test' });
