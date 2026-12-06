@@ -347,6 +347,14 @@ function readManifest(file: string): Manifest | null {
   }
 }
 
+/** 백업 파일 하나의 설명(복원 전 미리 보기용 — 바꾸지 않는다). 파일이 없거나 설명 파일을 읽지 못하면 null. */
+export function readBackupInfo(file: string): BackupInfo | null {
+  const path = resolve(file);
+  if (!existsSync(path) || !statSync(path).isFile()) return null;
+  const m = readManifest(path);
+  return m ? { path, name: basename(path), size: statSync(path).size, ...pick(m) } : null;
+}
+
 /** 기본 위치의 백업 목록, 새것부터. 설명 파일을 읽지 못하는 파일은 넣지 않는다. */
 export function listBackups(db: Db): BackupInfo[] {
   const dir = backupDir(db.home);

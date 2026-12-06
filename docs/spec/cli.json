@@ -22,10 +22,11 @@
     "순서: --as <user|agent> > --on-behalf(iris inbox resolve에서만 — 에이전트) > 환경 변수 IRIS_ACTOR > 에이전트 CLI(Claude Code · Codex · agy) 안이면 agent > user.",
     "user면 user:cli, agent면 ext-agent:cli로 남는다. agent로 남긴 글 · 처리는 작업자 · 검토자에게 \"사용자 결정\"이 아니라 \"에이전트 의견\"으로 실린다.",
     "--as · IRIS_ACTOR에 user · agent가 아닌 값(빈 글 포함)을 주면 오류(bad_args). operator는 agent로 이름이 바뀌었다는 안내가 붙는다.",
-    "--on-behalf \"<사용자 말 원문>\"은 iris inbox resolve에서만 받는다(옵션의 handling: accepted — 2000자까지, 원문이 함께 남는다, --as user와 함께면 오류). 처리자 이름표를 읽는 명령 · 하위 명령(task add · edit · ready · say · done · cancel · after · retry, inbox dismiss, yolo on · off, queue pause · resume, mailbox trust · ack · forward, checkpoints prune)에 주면 오류 bad_args(handling: rejected). chat은 --yolo · /yolo 때, settings는 --inbox-owner · 스냅숏 설정(--checkpoints · --checkpoint-*) 때만 이름표를 읽어 그때만 오류다(handling: conditional). 그 밖의 명령은 이 옵션을 읽지 않는다 — 명령줄은 모르는 옵션도 받으므로 오류 없이 무시된다(명세에 적지 않는다).",
+    "--on-behalf \"<사용자 말 원문>\"은 iris inbox resolve에서만 받는다(옵션의 handling: accepted — 2000자까지, 원문이 함께 남는다, --as user와 함께면 오류). 처리자 이름표를 읽는 명령 · 하위 명령(task add · edit · ready · say · done · cancel · after · retry, inbox dismiss, yolo on · off, queue pause · resume, mailbox trust · ack · forward, checkpoints prune, backup create, restore, update)에 주면 오류 bad_args(handling: rejected). chat은 --yolo · /yolo 때, settings는 --inbox-owner · 스냅숏 설정(--checkpoints · --checkpoint-*) · --backup-keep 때만 이름표를 읽어 그때만 오류다(handling: conditional). 그 밖의 명령은 이 옵션을 읽지 않는다 — 명령줄은 모르는 옵션도 받으므로 오류 없이 무시된다(명세에 적지 않는다).",
     "사용자 몫(내가 정할 것)인 확인 요청은 사용자(--as user)나 --on-behalf로만 처리된다. 에이전트 이름표로 처리하면 오류 user_owned.",
     "yolo 켜고 끄기(iris yolo on · off)와 대화의 --yolo는 사용자만 — 에이전트 이름표로 부르면 거절된다.",
     "되돌리기 스냅숏 설정(iris settings --checkpoints · --checkpoint-*)과 스냅숏 정리(iris checkpoints prune)는 사용자만 — 에이전트 이름표로 부르면 거절된다(오류 forbidden).",
+    "운영 명령 가운데 복원(iris restore) · 업데이트 반영(iris update --apply) · 백업 보관 개수(iris settings --backup-keep)는 사용자만 — 에이전트 이름표로 부르면 거절된다(오류 forbidden). 백업 만들기 · 목록 · 업데이트 미리 보기(--check)는 누구나.",
     "큐 멈춤 · 재개(iris queue pause · resume)는 사용자 · 에이전트 모두 할 수 있다(권한을 줄이는 쪽이다). 누가 했는지는 사건 queue.paused · queue.resumed의 처리자로 남는다.",
     "신원 확인이 아니라 호출한 쪽이 준 이름표 · 환경을 믿는다."
   ],
@@ -3265,6 +3266,168 @@
       ]
     },
     {
+      "name": "backup",
+      "aliases": [
+        "backups"
+      ],
+      "summary": "데이터 홈 백업(운영 명령 — 사람이 부르는 명령). 만들기 · 목록. 복원은 iris restore, 보관 한도는 iris settings --backup-keep.",
+      "default_sub": "create",
+      "subcommands": [
+        {
+          "name": "create",
+          "summary": "데이터 홈(DB · 스킬)을 서버가 도는 중에도 한 파일(.tar.gz, 본인만 읽음)로 남기고 경로 · 크기 · 비밀값 포함 여부를 보인다. DB는 VACUUM INTO로 뜬다. 기본 위치는 데이터 홈의 backups/ — 보관 한도를 넘으면 오래된 것부터 지운다. 에이전트 이름표로도 만들 수 있다(사건에 그 이름표가 남는다).",
+          "usage": "iris backup [create] [--out <파일>] [--with-secrets] [--as user|agent]",
+          "options": [
+            {
+              "name": "as",
+              "type": "string",
+              "value": "user|agent",
+              "description": "처리자 이름표(사건 backup.created에 남는다). 주지 않으면 IRIS_ACTOR → 에이전트 CLI 안이면 agent → user 순(actor_rules)."
+            },
+            {
+              "name": "on-behalf",
+              "type": "string",
+              "value": "<사용자 말>",
+              "description": "받지 않는다 — 주면 오류(bad_args).",
+              "handling": "rejected",
+              "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
+            },
+            {
+              "name": "out",
+              "type": "string",
+              "value": "<파일>",
+              "description": "기본 위치 대신 만들 파일. 이미 있거나 기본 백업 폴더 안이면 거절. 이렇게 만든 파일은 목록 · 보관 한도에 들지 않는다."
+            },
+            {
+              "name": "with-secrets",
+              "type": "bool",
+              "description": "비밀값과 비밀값이 들 수 있는 것(접근 토큰 · 작업 폴더 · 첨부 · 스킬 안 자격 파일)도 넣는다. 주면 \"비밀값이 들어 있으니 옮길 때 조심\" 한 줄을 보인다."
+            }
+          ],
+          "json": true,
+          "actor": "note",
+          "example": "iris backup"
+        },
+        {
+          "name": "list",
+          "summary": "기본 위치의 백업 목록(새것부터): 시각 · 크기 · DB 구조 버전 · 비밀값 · 까닭, 그리고 보관 한도. --json은 {dir, keep, items}.",
+          "usage": "iris backup list",
+          "json": true,
+          "actor": "none",
+          "example": "iris backup list --json"
+        }
+      ]
+    },
+    {
+      "name": "restore",
+      "summary": "백업 파일로 데이터 홈을 되돌린다. 서버(엔진)가 꺼져 있을 때만 — 켜져 있으면 끄는 법을 알리고 거절한다. 무엇을 덮어쓰는지 보이고, 터미널이면 묻고 아니면 --yes가 없을 때 거절한다(끝남 코드 1). 덮어쓰기 전에 지금 상태를 먼저 백업하고, 백업의 DB 구조 버전이 지금 코드보다 새로우면 거절한다. 사용자만.",
+      "usage": "iris restore <파일> [--yes]",
+      "positionals": [
+        {
+          "name": "파일",
+          "required": true,
+          "description": "백업 파일(iris backup list의 경로 또는 --out으로 만든 파일)."
+        }
+      ],
+      "options": [
+        {
+          "name": "as",
+          "type": "string",
+          "value": "user|agent",
+          "description": "처리자 이름표. agent면 거절된다(복원은 사용자만 — 사람이 부르는 명령)."
+        },
+        {
+          "name": "on-behalf",
+          "type": "string",
+          "value": "<사용자 말>",
+          "description": "받지 않는다 — 주면 오류(bad_args).",
+          "handling": "rejected",
+          "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
+        },
+        {
+          "name": "yes",
+          "type": "bool",
+          "description": "확인. 터미널이 아니면 이것이 있어야 복원한다."
+        }
+      ],
+      "json": true,
+      "actor": "note",
+      "exit_codes": [
+        {
+          "code": 1,
+          "when": "서버가 켜져 있음 · 확인 없음 · 안전하지 않거나 더 새로운 백업 · 터미널에서 아니오"
+        }
+      ],
+      "example": "iris restore ~/.iris/backups/iris-backup-20261206-101500-ab12cd.tar.gz --yes"
+    },
+    {
+      "name": "update",
+      "summary": "이 컴퓨터의 브랜치를 운영 저장소에 반영한다(사람이 부르는 명령 — 큐 엔진 · 대화 에이전트는 부르지 않는다). --check: 앞선 커밋 수 · 제목, 빨리감기 가능, DB 구조 버전 변화, 패키지 목록 바뀜, 작업 폴더, 도는 실행, 서버를 재시작할 수 있는지(바꾸지 않음). --apply: 거절 조건(도는 실행 · 커밋하지 않은 변경 · 빨리감기 안 됨 · 이미 같음 · 상주 실행이 없어 재시작할 수 없음)이 없으면 확인을 받고 백업 → 빨리감기 병합 → 웹 빌드 → 서버 재시작 → iris doctor를 차례로 하며 걸음마다 한 줄씩 진행을 보인다. 병합 뒤 걸음이 실패하면 병합 전 커밋으로 되돌리고 실패 걸음 · 백업 경로 · 다음에 할 일을 알린다. DB는 자동으로 복원하지 않는다. 원격과 주고받지 않는다.",
+      "usage": "iris update --from <브랜치> --check | --apply [--yes] [--repo <폴더>]",
+      "options": [
+        {
+          "name": "apply",
+          "type": "bool",
+          "description": "반영한다. 사용자만(에이전트 이름표면 거절). 재시작을 건너뛰는 길은 없다 — 상주 실행이 없으면 거절하고 iris service install · 손으로 반영을 알린다."
+        },
+        {
+          "name": "as",
+          "type": "string",
+          "value": "user|agent",
+          "description": "처리자 이름표. --apply는 agent면 거절된다. --check는 누구나."
+        },
+        {
+          "name": "check",
+          "type": "bool",
+          "description": "무엇이 바뀌는지만 보인다(바꾸지 않음, 끝남 코드 0)."
+        },
+        {
+          "name": "from",
+          "type": "string",
+          "value": "<브랜치>",
+          "description": "반영할 이 컴퓨터의 브랜치 · 커밋."
+        },
+        {
+          "name": "on-behalf",
+          "type": "string",
+          "value": "<사용자 말>",
+          "description": "받지 않는다 — 주면 오류(bad_args).",
+          "handling": "rejected",
+          "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
+        },
+        {
+          "name": "repo",
+          "type": "string",
+          "value": "<폴더>",
+          "default": "지금 돌고 있는 Iris 코드의 저장소",
+          "description": "반영할 저장소."
+        },
+        {
+          "name": "yes",
+          "type": "bool",
+          "description": "--apply의 확인. 터미널이 아니면 이것이 있어야 반영한다."
+        }
+      ],
+      "exclusive": [
+        {
+          "options": [
+            "check",
+            "apply"
+          ],
+          "rule": "--check와 --apply 가운데 하나만 준다(bad_args)."
+        }
+      ],
+      "json": true,
+      "actor": "note",
+      "exit_codes": [
+        {
+          "code": 1,
+          "when": "--apply가 거절됐거나(아무것도 바꾸지 않음) 중간 걸음이 실패함 · 확인 없음"
+        }
+      ],
+      "example": "iris update --from planner-next --check"
+    },
+    {
       "name": "session",
       "aliases": [
         "sessions"
@@ -4799,13 +4962,20 @@
           "name": "as",
           "type": "string",
           "value": "user|agent",
-          "description": "--inbox-owner · 스냅숏 설정(--checkpoints · --checkpoint-*)을 바꿀 때의 처리자 이름표. 그 옵션이 없으면 읽지 않는다(처리자는 늘 사용자)."
+          "description": "--inbox-owner · 스냅숏 설정(--checkpoints · --checkpoint-*) · --backup-keep을 바꿀 때의 처리자 이름표. 그 옵션이 없으면 읽지 않는다(처리자는 늘 사용자)."
         },
         {
           "name": "assistant-profile",
           "type": "string",
           "value": "<프로필>|none",
           "description": "다듬기 · 판단을 돌릴 프로필(native 실행기). 지우려면 none — 없으면 에이전트 기능은 규칙으로 대신한다."
+        },
+        {
+          "name": "backup-keep",
+          "type": "number",
+          "value": "N",
+          "default": 10,
+          "description": "기본 백업 폴더에 남길 백업 수(1 ~ 1000). 넘으면 오래된 것부터 지운다(--out으로 만든 파일은 세지 않는다). 사용자만 바꾼다 — 이 옵션을 주면 처리자가 actor_rules를 따르고, 에이전트 이름표면 거절된다."
         },
         {
           "name": "calendar-conflicts",
@@ -4952,7 +5122,7 @@
           "value": "<사용자 말>",
           "description": "받지 않는다 — --inbox-owner와 함께면 오류, 아니면 무시된다.",
           "handling": "conditional",
-          "handling_rule": "--inbox-owner나 스냅숏 설정(--checkpoints · --checkpoint-*)과 함께 주면(처리자 이름표를 읽을 때) 오류(bad_args). 그 옵션이 없으면 읽지 않아 아무 일도 없다."
+          "handling_rule": "--inbox-owner나 스냅숏 설정(--checkpoints · --checkpoint-*) · --backup-keep과 함께 주면(처리자 이름표를 읽을 때) 오류(bad_args). 그 옵션이 없으면 읽지 않아 아무 일도 없다."
         },
         {
           "name": "os-notify",
