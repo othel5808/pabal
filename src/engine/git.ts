@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 export interface GitResult {
   ok: boolean;
@@ -149,6 +150,22 @@ export function checkedOutAt(repo: string, branch: string): string | null {
 export function remotes(repo: string): string[] {
   const r = git(repo, ['remote']);
   return r.ok && r.out ? r.out.split('\n') : [];
+}
+
+/**
+ * 저장소의 정체 — git 공용 폴더(`--git-common-dir`)의 실제 경로. 같은 저장소를 다른 표기로 가리켜도 같은 값이다:
+ * 심볼릭 링크 · 끝 슬래시 · 상대 경로 · 하위 폴더 · 같은 저장소의 다른 worktree(기준 ref를 같이 쓴다),
+ * 대소문자를 가리지 않는 파일 시스템에서 대소문자만 다른 표기(`realpathSync.native`가 디스크의 표기로 바꾼다).
+ * git 저장소가 아니면 그 경로의 실제 경로.
+ */
+export function repoIdentity(path: string): string {
+  const r = git(resolve(path), ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  const dir = r.ok && r.out ? r.out : resolve(path);
+  try {
+    return realpathSync.native(dir);
+  } catch {
+    return resolve(dir);
+  }
 }
 
 /**

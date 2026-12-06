@@ -1327,21 +1327,7 @@ export class Engine {
     const head = g.revParse(cwd, 'HEAD')!;
     if (!g.changedFiles(cwd, baseTip, head).length) return finish('완료 — 파일 변경 없음(작업자 보고만 기록)');
     if (project.merge_policy === 'none') return finish(`검증 완료. 머지 정책이 none이라 브랜치 ${t.branch}에 남김 (${head.slice(0, 8)})`);
-    if (!g.isAncestor(cwd, baseTip, head) || head !== t.head_sha) {
-      // 사용자가 승인한 커밋이면 그 커밋별 패치 지문을 들고 간다. 다시 올린 뒤에도 같으면 리뷰 · 승인을 다시 묻지 않는다.
-      // 승인을 이어받아 다시 올린 커밋(approval_carried_sha)도 승인한 것과 내용이 같다고 확인된 커밋이므로 똑같이 들고 간다
-      // — 다시 검증한 뒤 반영 전에 기준이 또 앞서 가는 경우(승인 대기 여럿을 연달아 승인할 때).
-      const approved = project.merge_policy === 'approval' && head === t.head_sha
-        && (t.flags.merge_approved_sha === head || t.flags.approval_carried_sha === head);
-      const from = approved ? g.mergeBase(cwd, baseTip, head) : null;
-      const ids = from ? g.patchIds(cwd, from, head) : null;
-      if (ids?.length) {
-        this.to(t, 'queued', 'verify', `승인한 ${head.slice(0, 8)} 뒤 기준 ${base}가 앞서 감 → 새 기준 위로 다시 올려 검증(변경 내용이 같으면 다시 묻지 않음)`, undefined, { approved_patches: ids, approved_from: head });
-      } else {
-        this.to(t, 'queued', 'verify', `기준 ${base}가 그 사이에 바뀜 → 최신 기준에 맞춰 다시 검증`);
-      }
-      return;
-    }
+    if (this.requeueIfBaseMoved(t, project, cwd, baseTip, head)) return;
     if (project.merge_policy === 'approval' && t.flags.merge_approved_sha !== head && t.flags.approval_carried_sha !== head) {
       const ev = this.db.all("SELECT * FROM evidence WHERE task_id = ? AND revision = ? AND kind IN ('verify','review','note')", t.id, head);
       const options = [{ id: 'approve', label: '반영 승인', effect: `이 커밋(${head.slice(0, 8)})을 ${base}에 빨리감기로 반영합니다. 그 사이 기준이 바뀌면 다시 검증합니다.` }, OPT_REWORK, OPT_CANCEL];
@@ -1357,8 +1343,15 @@ export class Engine {
       });
       return;
     }
-    await this.serial(`merge:${project.id}`, async () => {
-      const r = g.fastForward(project.path, base, head, baseTip);
+    // 반영 차례는 저장소 · 기준 브랜치마다다(mergeLane). 같은 저장소를 쓰는 다른 프로젝트의 반영과도 하나씩 한다.
+    await this.serial(this.mergeLane(project), async () => {
+      // 잠금을 기다리는 사이 바뀐 것을 잠금 안에서 다시 읽는다: 작업 상태(취소 등)와 기준 끝.
+      const cur = getTask(this.db, t.id);
+      if (cur.status !== 'running') return;
+      const tip = g.revParse(project.path, `refs/heads/${base}`);
+      if (!tip) throw new Error(`기준 브랜치 ${base}를 찾을 수 없습니다(${project.path}).`);
+      if (tip !== baseTip && this.requeueIfBaseMoved(cur, project, cwd, tip, head, `같은 저장소의 다른 반영을 기다린 뒤 기준 ${base}가 앞서 감(${baseTip.slice(0, 8)} → ${tip.slice(0, 8)})`)) return;
+      const r = g.fastForward(project.path, base, head, tip);
       if (!r.ok || !g.isAncestor(project.path, head, `refs/heads/${base}`)) {
         addEvidence(this.db, { task_id: t.id, project_id: project.id, kind: 'merge', command: `git merge --ff-only (${base} ← ${t.branch})`, cwd: project.path, revision: head, exit_code: r.code, passed: false, note: r.err.slice(0, 500) });
         const options = [{ id: 'retry', label: '다시 시도', effect: '반영을 다시 시도합니다.' }, OPT_CANCEL];
@@ -1374,10 +1367,44 @@ export class Engine {
         });
         return;
       }
-      addEvidence(this.db, { task_id: t.id, project_id: project.id, kind: 'merge', command: `git merge --ff-only (${base} ← ${t.branch})`, cwd: project.path, revision: head, exit_code: 0, passed: true, note: `${base}: ${baseTip.slice(0, 8)} → ${head.slice(0, 8)}` });
+      addEvidence(this.db, { task_id: t.id, project_id: project.id, kind: 'merge', command: `git merge --ff-only (${base} ← ${t.branch})`, cwd: project.path, revision: head, exit_code: 0, passed: true, note: `${base}: ${tip.slice(0, 8)} → ${head.slice(0, 8)}` });
       // done은 기준 브랜치에 실제로 들어갔다는 뜻이다(P-01).
       finish(`${base}에 반영됨 (${head.slice(0, 8)})`, { merged_sha: head });
     });
+  }
+
+  /**
+   * 반영 차례 열쇠: 저장소의 정체(git 공용 폴더의 실제 경로 — g.repoIdentity) + 기준 브랜치.
+   * 같은 저장소 · 같은 기준 브랜치를 쓰는 프로젝트끼리는 반영을 하나씩 하고, 기준 브랜치가 다르면 서로 기다리지 않는다.
+   * 이 차례는 이 엔진 프로세스 안의 것이다(엔진은 DB의 엔진 잠금으로 하나만 돈다).
+   */
+  private mergeLane(project: Row): string {
+    return `merge:${g.repoIdentity(project.path)}\0${project.base_branch}`;
+  }
+
+  /**
+   * 기준이 앞서 갔으면(head가 기준 끝의 자손이 아니거나, 검증한 커밋이 아니면) 빨리감기를 하지 않고 검증 단계로 되돌려
+   * 새 기준 위로 다시 올리게 한다. 반영 단계의 잠금 밖 판정과 잠금 안 재확인이 같이 쓴다. 되돌렸으면 true.
+   * why: 잠금 안에서 다시 읽고 판정한 경우의 사유(예: "같은 저장소의 다른 반영을 기다린 뒤 기준 main가 앞서 감(… → …)").
+   */
+  private requeueIfBaseMoved(t: Row, project: Row, cwd: string, baseTip: string, head: string, why?: string): boolean {
+    if (g.isAncestor(cwd, baseTip, head) && head === t.head_sha) return false;
+    const base = project.base_branch as string;
+    // 사용자가 승인한 커밋이면 그 커밋별 패치 지문을 들고 간다. 다시 올린 뒤에도 같으면 리뷰 · 승인을 다시 묻지 않는다.
+    // 승인을 이어받아 다시 올린 커밋(approval_carried_sha)도 승인한 것과 내용이 같다고 확인된 커밋이므로 똑같이 들고 간다
+    // — 다시 검증한 뒤 반영 전에 기준이 또 앞서 가는 경우(승인 대기 여럿을 연달아 승인할 때 · 같은 저장소의 다른 프로젝트가 먼저 반영할 때).
+    const approved = project.merge_policy === 'approval' && head === t.head_sha
+      && (t.flags.merge_approved_sha === head || t.flags.approval_carried_sha === head);
+    const from = approved ? g.mergeBase(cwd, baseTip, head) : null;
+    const ids = from ? g.patchIds(cwd, from, head) : null;
+    if (ids?.length) {
+      this.to(t, 'queued', 'verify', why
+        ? `${why} → 승인한 ${head.slice(0, 8)}을 새 기준 위로 다시 올려 다시 검증(변경 내용이 같으면 다시 묻지 않음)`
+        : `승인한 ${head.slice(0, 8)} 뒤 기준 ${base}가 앞서 감 → 새 기준 위로 다시 올려 검증(변경 내용이 같으면 다시 묻지 않음)`, undefined, { approved_patches: ids, approved_from: head });
+    } else {
+      this.to(t, 'queued', 'verify', why ? `${why} → 최신 기준에 맞춰 다시 검증` : `기준 ${base}가 그 사이에 바뀜 → 최신 기준에 맞춰 다시 검증`);
+    }
+    return true;
   }
 
   // ───────────────────────── 멈춤 감독 ─────────────────────────
