@@ -6,7 +6,7 @@ import type { Db, Row } from '../core/db.ts';
 import { now, parseJson } from '../core/util.ts';
 import { emit } from '../core/events.ts';
 import { sniffImage } from '../core/attachments.ts';
-import { UrlDeniedError } from '../core/url-guard.ts';
+import { guardedFetcher, recordDenyUrl, UrlDeniedError } from '../core/url-guard.ts';
 
 export const IMAGE_SIZES = ['512x512', '768x768', '1024x1024', '1024x768', '768x1024'] as const;
 export const MUSIC_SECONDS = { min: 10, max: 120, default: 30 };
@@ -55,6 +55,20 @@ export async function mediaStatus(base: string, fetcher: typeof fetch = fetch): 
     // 주소 차단으로 거부된 것은 그대로 올린다(대화 루프가 사건을 남긴다).
     if (e instanceof UrlDeniedError) throw e;
     return { ok: false, error: `생성 서버에 닿지 못했습니다(${base}): ${(e as Error).message}`, image: [], music: [] };
+  }
+}
+
+/**
+ * 화면(GET /api/media)이 보는 생성 서버 상태. 대화 도구와 같은 주소 차단(설정에 적은 호스트만 사설망 · 루프백 허용,
+ * 메타데이터 · 링크 로컬 · 차단 사이트는 거부)을 거치고, 거부되면 사건(deny.url, 도구 이름 media_status)을 남긴 뒤 오류로 돌려준다.
+ */
+export async function mediaServerStatus(db: Db, base: string): Promise<MediaStatus> {
+  try {
+    return await mediaStatus(base, guardedFetcher(db, { trustedUrl: base, setting: 'media_url' }));
+  } catch (e) {
+    if (!(e instanceof UrlDeniedError)) throw e;
+    recordDenyUrl(db, { tool: 'media_status', hit: e.hit });
+    return { ok: false, error: e.message, image: [], music: [] };
   }
 }
 

@@ -58,7 +58,7 @@ import { getDiscordConfig, setDiscordConfig } from '../gateway/discord.ts';
 import { ackLetter, forwardLetter, mailboxLetter, mailboxView, pullMailbox, retryOutbox, sendOwnerLetter, setupMailbox, trustMailbox } from '../gateway/mailbox.ts';
 import { rmSync } from 'node:fs';
 import { MCP_PRESETS, addMcpServer, mcpHub, removeMcpServer, setMcpEnabled } from '../agent/mcp.ts';
-import { clearMediaLock, mediaStatus, readMediaLock } from '../agent/media.ts';
+import { clearMediaLock, mediaServerStatus, readMediaLock } from '../agent/media.ts';
 import { MAX_FILE_BYTES, MAX_FILES_PER_TURN, MAX_IMAGES_PER_TURN, adoptUpload, describeUpload, insideUploads, insideWorkspace, saveImage, toFileMeta, uploadsDir } from '../core/attachments.ts';
 import { basename } from 'node:path';
 
@@ -543,7 +543,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   // ── 로컬 미디어 생성 ──
   route('GET', '/api/media', async () => {
     const url = getSettings(db).media_url;
-    return { url, lock: readMediaLock(db), ...(url ? await mediaStatus(url) : { ok: false, error: null, image: [], music: [] }) };
+    return { url, lock: readMediaLock(db), ...(url ? await mediaServerStatus(db, url) : { ok: false, error: null, image: [], music: [] }) };
   });
   route('POST', '/api/media/unlock', () => (clearMediaLock(db, ACTOR), { ok: true }));
 

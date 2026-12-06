@@ -246,3 +246,48 @@ test('MCP HTTP: 사용자가 적은 127.0.0.1 서버로는 지금처럼 연결�
     h.cleanup();
   }
 });
+
+test('GET /api/media(생성 서버 상태): 설정에 적은 127.0.0.1 서버는 지금처럼 조회하고, 그 이름이 메타데이터 · 링크 로컬로 풀리거나 차단 사이트면 접속하지 않고 사건을 남긴다', async () => {
+  const h = harness();
+  const hits: string[] = [];
+  const srv = await serve((req, res) => {
+    hits.push(req.url!);
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: [{ id: 'img', loaded: true, capabilities: ['image'] }] }));
+  });
+  const { createApp } = await import('../src/server/server.ts');
+  const { join } = await import('node:path');
+  const app = createApp(h.db, { port: 0, webDir: join(h.db.home, 'no-web') });
+  try {
+    const { port } = await app.listen();
+    const get = async () => (await (await fetch(`http://127.0.0.1:${port}/api/media`)).json()) as Row;
+
+    updateSettings(h.db, { media_url: `http://127.0.0.1:${srv.port}` }, 't');
+    const ok = await get();
+    assert.equal(ok.ok, true, '설정에 적은 루프백 서버는 풀어 주는 설정 없이도 조회된다');
+    assert.deepEqual((ok.image as Row[]).map((m) => m.id), ['img']);
+    assert.equal(hits.length, 1);
+
+    // 생성 서버 주소는 이 컴퓨터 이름만 받으므로(설정 검사), localhost가 무엇으로 풀리는지를 바꿔 본다.
+    updateSettings(h.db, { media_url: `http://localhost:${srv.port}` }, 't');
+    urlGuardHooks.lookup = fixed({ localhost: [META] });
+    const meta = await get();
+    assert.equal(meta.ok, false);
+    assert.match(String(meta.error), /localhost[\s\S]*메타데이터/);
+
+    urlGuardHooks.lookup = fixed({ localhost: ['169.254.7.7'] });
+    assert.equal((await get()).ok, false);
+
+    urlGuardHooks.lookup = fixed({ localhost: ['127.0.0.1'] });
+    addDenySite(h.db, 'localhost', 'user:cli');
+    assert.equal((await get()).ok, false);
+
+    assert.equal(hits.length, 1, '거부된 주소로는 접속하지 않는다');
+    assert.deepEqual(denyEvents(h).map((e) => [e.data.tool, e.data.rule, e.data.host]), [
+      ['media_status', 'metadata', 'localhost'], ['media_status', 'link_local', 'localhost'], ['media_status', 'site', 'localhost'],
+    ]);
+  } finally {
+    await app.close();
+    await srv.close();
+    h.cleanup();
+  }
+});
