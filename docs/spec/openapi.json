@@ -5953,7 +5953,15 @@
                       "kind": "unknown"
                     }
                   },
-                  "goal": null
+                  "goal": null,
+                  "context": {
+                    "known": true,
+                    "percent": 0,
+                    "used": 0,
+                    "window": 200000,
+                    "source": "native"
+                  },
+                  "context_warn": null
                 }
               }
             }
@@ -18178,6 +18186,202 @@
           }
         }
       }
+    },
+    "/api/sessions/{id}/context": {
+      "get": {
+        "operationId": "getSessionContext",
+        "tags": [
+          "대화"
+        ],
+        "summary": "대화의 창 사용 내역(/context)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "description": "웹 입력칸 · 보드 창의 `/context`가 부른다. 읽기만 한다. 보이는 글은 화면이 iris chat과 같은 `contextLines`로 만든다(`web/src/chatContext.ts`). native는 범주별 어림까지, CLI 실행기는 그 실행기가 마지막 요청의 크기를 알려 줬을 때만 `known: true`.",
+        "responses": {
+          "200": {
+            "description": "창 사용 내역",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "context"
+                  ],
+                  "properties": {
+                    "context": {
+                      "$ref": "#/components/schemas/ContextUsage"
+                    }
+                  }
+                },
+                "example": {
+                  "context": {
+                    "window": 200000,
+                    "used": 84200,
+                    "percent": 42.1,
+                    "compactAt": 150000,
+                    "known": true,
+                    "source": "native",
+                    "prompt": 82000,
+                    "output": 2200,
+                    "parts": [
+                      {
+                        "key": "system",
+                        "label": "시스템 프롬프트",
+                        "tokens": 3100,
+                        "estimated": true
+                      },
+                      {
+                        "key": "tools",
+                        "label": "도구 정의",
+                        "tokens": 9800,
+                        "estimated": true
+                      },
+                      {
+                        "key": "memory",
+                        "label": "기억과 스킬",
+                        "tokens": 1200,
+                        "estimated": true
+                      },
+                      {
+                        "key": "conversation",
+                        "label": "대화 글",
+                        "tokens": 21000,
+                        "estimated": true
+                      },
+                      {
+                        "key": "tool_results",
+                        "label": "도구 결과",
+                        "tokens": 46000,
+                        "estimated": true
+                      },
+                      {
+                        "key": "files",
+                        "label": "붙인 파일",
+                        "tokens": 0,
+                        "estimated": true
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "`not_found` — 대화가 없다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/agents": {
+      "get": {
+        "operationId": "getSessionAgents",
+        "tags": [
+          "대화"
+        ],
+        "summary": "이 대화에서 도는 것(/agents)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "description": "웹 입력칸 · 보드 창의 `/agents`가 부른다. 읽기만 한다 — 멈추기 · 지우기는 없다. 이 대화(와 그 아래 하위 대화)의 하위 대화 · 위임 · 검토 대화, 제안이 승인되어 만들어진 큐 작업 · 예약, 승인 전 · 거절된 제안, 도는 백그라운드 실행. `lines`는 iris chat과 같은 한 줄씩(없으면 \"이 대화에서 도는 것이 없습니다\" 한 줄).",
+        "responses": {
+          "200": {
+            "description": "항목과 한 줄씩의 글",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "lines"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/SessionAgentItem"
+                      }
+                    },
+                    "lines": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "example": {
+                  "items": [
+                    {
+                      "kind": "sub",
+                      "id": "s_efgh5678",
+                      "title": "↳ 조사",
+                      "status": "running",
+                      "startedAt": 1767000000000,
+                      "lastActivityAt": 1767000120000,
+                      "sessionId": "s_abcd1234",
+                      "depth": 1
+                    },
+                    {
+                      "kind": "task",
+                      "id": "t_abcd1234",
+                      "title": "로그인 문구 정리",
+                      "status": "queued",
+                      "startedAt": 1767000200000,
+                      "lastActivityAt": 1767000200000,
+                      "sessionId": "s_abcd1234",
+                      "depth": 0
+                    }
+                  ],
+                  "lines": [
+                    "하위 대화 · 도는 중 · ↳ 조사 (s_efgh5678) · 시작 12-29 18:20 · 마지막 활동 12-29 18:22",
+                    "큐 작업 · 대기 · 로그인 문구 정리 (t_abcd1234) · 시작 12-29 18:23 · 마지막 활동 12-29 18:23"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "`not_found` — 대화가 없다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -22461,7 +22665,9 @@
           "handoffs",
           "settings",
           "account",
-          "goal"
+          "goal",
+          "context",
+          "context_warn"
         ],
         "properties": {
           "id": {
@@ -22666,6 +22872,74 @@
               }
             ],
             "description": "지속 목표(`/goal`) 상태. 세운 적이 없으면 null"
+          },
+          "context": {
+            "type": "object",
+            "required": [
+              "known",
+              "percent",
+              "used",
+              "window",
+              "source"
+            ],
+            "description": "설정 줄의 창 사용률(범주별 어림 없이 숫자만). 값을 모르면 `known: false`",
+            "properties": {
+              "known": {
+                "type": "boolean"
+              },
+              "percent": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "used": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "window": {
+                "type": "integer"
+              },
+              "source": {
+                "type": "string"
+              }
+            }
+          },
+          "context_warn": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "stage",
+                  "message",
+                  "at"
+                ],
+                "properties": {
+                  "stage": {
+                    "type": "integer",
+                    "enum": [
+                      60,
+                      85
+                    ],
+                    "description": "자동 요약 문턱의 몇 %"
+                  },
+                  "message": {
+                    "type": "string",
+                    "description": "경고 한 줄(화면용 — 모델에게 가는 글에는 넣지 않는다)"
+                  },
+                  "at": {
+                    "type": "integer",
+                    "description": "사건 시각"
+                  }
+                }
+              }
+            ],
+            "description": "한도 근처 경고: 지금 단계(`state.context_warn`)의 사건 `session.context_warn`. 단계에 닿지 않았거나 요약 뒤면 null"
           }
         }
       },
@@ -30033,6 +30307,175 @@
           "running": {
             "type": "boolean",
             "description": "끄기: 끌 때 목표의 자동 요청이 돌고 있었나(그것은 끝까지 돈다 — 바로 멈추려면 /stop)"
+          }
+        }
+      },
+      "ContextPart": {
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "tokens",
+          "estimated"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "enum": [
+              "system",
+              "tools",
+              "memory",
+              "conversation",
+              "tool_results",
+              "files"
+            ],
+            "description": "범주"
+          },
+          "label": {
+            "type": "string",
+            "description": "범주의 한글 이름(시스템 프롬프트 · 도구 정의 · 기억과 스킬 · 대화 글 · 도구 결과 · 붙인 파일)"
+          },
+          "tokens": {
+            "type": "integer",
+            "description": "어림한 토큰 수"
+          },
+          "estimated": {
+            "type": "boolean",
+            "description": "글자 수로 어림한 값이면 true(지금은 늘 true)"
+          }
+        }
+      },
+      "ContextUsage": {
+        "type": "object",
+        "required": [
+          "window",
+          "used",
+          "percent",
+          "compactAt",
+          "known",
+          "source",
+          "prompt",
+          "output",
+          "parts"
+        ],
+        "description": "대화 하나의 창 사용 내역(`src/core/context-usage.ts` `contextUsage`). 쓴 양 = 마지막 모델 요청의 입력 + 그 답.",
+        "properties": {
+          "window": {
+            "type": "integer",
+            "description": "컨텍스트 창 크기(프로필의 값, 없으면 200,000)"
+          },
+          "used": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "쓴 양. 알 수 없으면 null"
+          },
+          "percent": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "창 대비 퍼센트(소수 한 자리). 알 수 없으면 null"
+          },
+          "compactAt": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "자동 요약 문턱(창의 75%). Iris가 문턱을 모르는 CLI 실행기(claude · codex · agy)는 null"
+          },
+          "known": {
+            "type": "boolean",
+            "description": "쓴 양을 아는가. CLI 실행기는 그 실행기가 마지막 요청의 크기를 알려 줬을 때만 true"
+          },
+          "source": {
+            "type": "string",
+            "description": "값을 낸 쪽: `native`(Iris가 공급자 응답에서 셈) 또는 CLI 실행기 이름"
+          },
+          "prompt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "마지막 요청의 입력(캐시 포함). 모르면 null"
+          },
+          "output": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "그 요청의 답. 모르면 null"
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContextPart"
+            },
+            "description": "범주별 어림(native만, CLI 실행기는 빈 목록)"
+          }
+        }
+      },
+      "SessionAgentItem": {
+        "type": "object",
+        "required": [
+          "kind",
+          "id",
+          "title",
+          "status",
+          "startedAt",
+          "lastActivityAt",
+          "sessionId",
+          "depth"
+        ],
+        "description": "`/agents`의 한 항목(`src/core/agents-view.ts` `listSessionAgents`).",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "sub",
+              "review",
+              "task",
+              "schedule",
+              "task_proposal",
+              "schedule_proposal",
+              "proc"
+            ],
+            "description": "하위 대화 · 검토 대화 · 큐 작업 · 예약 · 작업 제안 · 예약 제안 · 백그라운드 실행"
+          },
+          "id": {
+            "type": "string",
+            "description": "대화 · 작업 · 예약 · 확인 요청 · 실행의 ID"
+          },
+          "title": {
+            "type": "string",
+            "description": "제목(실행은 명령)"
+          },
+          "status": {
+            "type": "string",
+            "description": "sub · review: 대화 상태, task: 작업 상태(지워졌으면 deleted), schedule: enabled · disabled · deleted, 제안: pending · rejected, proc: running"
+          },
+          "startedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "시작(만든) 시각"
+          },
+          "lastActivityAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "마지막 활동 시각. 모르면 null"
+          },
+          "sessionId": {
+            "type": "string",
+            "description": "이 항목을 낸 대화(이 대화 또는 그 아래 하위 대화)"
+          },
+          "depth": {
+            "type": "integer",
+            "description": "하위 대화의 깊이(1 = 바로 아래). 다른 종류는 0"
           }
         }
       }

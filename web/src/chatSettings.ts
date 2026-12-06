@@ -7,6 +7,7 @@ import {MODE_SHORT, nextModeText} from './settingLine.ts';
 import {onOffText, yoloResultText} from './chatYolo.ts';
 import {historyBusyText} from './chatRollback.ts';
 import type {GoalCommand} from './chatGoal.ts';
+import type {StatusCommand} from './chatContext.ts';
 
 type Ref = {id: string; name: string; [k: string]: unknown};
 export type ProjectRef = Ref & {path?: string};
@@ -183,6 +184,8 @@ export type InputAction =
   | {kind: 'history'; command: {type: 'rollback'; n: number | null; file: string | null} | {type: 'undo'} | {type: 'retry'}}
   /** 지속 목표(/goal · /goal <글> · /goal off · /goal --max N): 화면이 서버에 보낸다(web/src/chatGoal.ts). */
   | {kind: 'goal'; command: GoalCommand}
+  /** 상태 보기(/context · /agents): 화면이 서버에서 읽어 결과 줄로 보인다(web/src/chatContext.ts). 모델에게 보내지 않는다. */
+  | {kind: 'status'; command: StatusCommand}
   | {kind: 'info'; message: string}
   | {kind: 'error'; message: string};
 
@@ -298,8 +301,8 @@ export function inputAction(text: string, ctx: InputContext): InputAction {
     }
     case 'context':
     case 'agents':
-      // 화면 표시는 뒤 단계(상태 보기 4/4)에서 붙인다. 그때까지 메시지로 보내지 않고 알린다.
-      return {kind: 'info', message: `/${cmd.type}는 아직 이 화면에서 보이지 않습니다.`};
+      // 상태 보기: 읽기만 하므로 도는 중에도 받는다.
+      return {kind: 'status', command: {type: cmd.type}};
     case 'unknown':
     case 'error':
       return {kind: 'error', message: cmd.message};

@@ -196,16 +196,19 @@ export function checkpointSettingsText(s: {checkpoint_max_count?: number; checkp
   ].join(' ');
 }
 
-/** 보드 창 입력칸이 할 일. 보드는 /rollback · /undo · /retry · /goal만 명령으로 다루고(메시지로 보내지 않는다), 다른 글은 예전처럼 보낸다. */
+/** 보드 창 입력칸이 할 일. 보드는 /rollback · /undo · /retry · /goal · /context · /agents만 명령으로 다루고(메시지로 보내지 않는다), 다른 글은 예전처럼 보낸다. */
 export type BoardInputAction =
   | {kind: 'send'; text: string}
   | {kind: 'error'; message: string}
   | {kind: 'goal'; command: Extract<ChatCommand, {type: 'goal'}>}
+  | {kind: 'status'; command: {type: 'context'} | {type: 'agents'}}
   | {kind: 'history'; command: {type: 'rollback'; n: number | null; file: string | null} | {type: 'undo'} | {type: 'retry'}};
 export function boardInputAction(raw: string, busy: boolean): BoardInputAction {
   const cmd = parseCommand(raw);
   if (cmd.type === 'text') return {kind: 'send', text: cmd.text};
-  if (cmd.type === 'error' && /^\/(rollback|undo|retry|goal)(\s|$)/.test(raw)) return {kind: 'error', message: cmd.message};
+  if (cmd.type === 'error' && /^\/(rollback|undo|retry|goal|context|agents)(\s|$)/.test(raw)) return {kind: 'error', message: cmd.message};
+  // 상태 보기는 읽기만 한다(web/src/chatContext.ts) — 도는 중에도 받는다.
+  if (cmd.type === 'context' || cmd.type === 'agents') return {kind: 'status', command: {type: cmd.type}};
   // 지속 목표는 대화 화면의 입력칸과 같이 서버에 보낸다(web/src/chatGoal.ts).
   if (cmd.type === 'goal') return {kind: 'goal', command: cmd};
   if (cmd.type !== 'rollback' && cmd.type !== 'undo' && cmd.type !== 'retry') return {kind: 'send', text: raw};

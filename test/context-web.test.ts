@@ -1,0 +1,228 @@
+// 상태 보기 4/4(웹 · 서버 API): 창 사용 내역 · /agents 목록 API, 대화 상세의 창 사용률 · 경고 한 줄, 웹 입력칸 /context · /agents.
+// 임시 홈 · 가짜 모델 · 0번 포트의 서버만 쓴다. 시간을 기다리지 않고 상태가 될 때까지 기다린다.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { world } from './helpers.ts';
+import type { Db, Row } from '../src/core/db.ts';
+import { addAccount, addProfile } from '../src/core/config.ts';
+import { createSession, enqueueTurn, getSession, patchSession } from '../src/core/sessions.ts';
+import { listInbox, resolveInbox } from '../src/core/tasks.ts';
+import { AGENTS_NONE, listSessionAgents, sessionAgentLines } from '../src/core/agents-view.ts';
+import { contextLines, warnLine } from '../src/core/context-usage.ts';
+import { createApp } from '../src/server/server.ts';
+import { SessionRunner } from '../src/agent/runner.ts';
+import { setFakeScript } from '../src/agent/providers/index.ts';
+import { inputAction, type SettingsState } from '../web/src/chatSettings.ts';
+import { boardInputAction } from '../web/src/chatRollback.ts';
+import { agentsResultText, contextResultText, contextSettingText, contextWarnText, statusRequestPath } from '../web/src/chatContext.ts';
+
+function setup() {
+  const w = world({ verify: [] });
+  const { account } = addAccount(w.db, { name: 'model', runner: 'native', provider: 'fake' }, 't');
+  const agent = addProfile(w.db, { name: 'agent', runner: 'native', account: account.id, model: 'fake-1', permission_mode: 'auto', context_window: 100_000 }, 't');
+  const { account: cx } = addAccount(w.db, { name: 'cx', runner: 'codex' }, 't');
+  const codex = addProfile(w.db, { name: 'cx-agent', runner: 'codex', account: cx.id, permission_mode: 'ask' }, 't');
+  const runner = new SessionRunner(w.db, { owner: 'test', backoff: [1, 1, 1] });
+  const until = async (cond: () => boolean, ms = 8000) => {
+    const end = Date.now() + ms;
+    while (!cond()) {
+      if (Date.now() > end) throw new Error('조건이 충족되지 않음(시간 초과)');
+      runner.tick();
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  };
+  const settle = () => until(() => runner.active.size === 0 && w.db.get<{ n: number }>("SELECT count(*) AS n FROM turns WHERE status IN ('queued','running')")!.n === 0);
+  return {
+    ...w, account, agent, codex, settle,
+    script: (steps: Row[]) => setFakeScript(account.id, steps) as { seen: Row[] },
+    session: (profile: string) => createSession(w.db, { profile, project: 'demo' }, 'user:test'),
+    cleanup: () => { for (const ac of runner.active.values()) ac.abort(); w.cleanup(); },
+  };
+}
+
+async function withApp(db: Db) {
+  const app = createApp(db, { port: 0, webDir: join(db.home, 'no-web') });
+  const { port } = await app.listen();
+  const base = `http://127.0.0.1:${port}`;
+  const call = async (method: string, path: string) => {
+    const res = await fetch(base + path, { method, headers: { origin: base } });
+    return { status: res.status, json: (await res.json()) as any };
+  };
+  return { call, close: () => app.close() };
+}
+
+const CONTEXT_KEYS = ['compactAt', 'known', 'output', 'parts', 'percent', 'prompt', 'source', 'used', 'window'];
+
+test('API: native 대화 — 창 크기 · 쓴 양 · 퍼센트 · 범주별 어림, 대화 상세에 창 사용률', async () => {
+  const h = setup();
+  const a = await withApp(h.db);
+  try {
+    const s = h.session(h.agent.id);
+    patchSession(h.db, s.id, { state: { ...getSession(h.db, s.id).state, last_input_tokens: 32_000, last_prompt_tokens: 30_000, last_output_tokens: 2_000 } });
+    const r = await a.call('GET', `/api/sessions/${s.id}/context`);
+    assert.equal(r.status, 200);
+    const c = r.json.context;
+    assert.deepEqual(Object.keys(c).sort(), CONTEXT_KEYS, '창 사용 내역 밖의 것을 싣지 않는다');
+    assert.equal(c.known, true);
+    assert.equal(c.source, 'native');
+    assert.equal(c.window, 100_000);
+    assert.equal(c.used, 32_000);
+    assert.equal(c.percent, 32);
+    assert.equal(c.compactAt, 75_000);
+    assert.equal(c.parts.length, 6);
+    assert.ok(c.parts.every((p: Row) => p.estimated === true));
+    // 웹 /context 결과 글은 iris chat과 같은 줄(코어 contextLines)이다.
+    assert.equal(contextResultText(r.json), contextLines(c).join('\n'));
+    assert.match(contextResultText(r.json), /창 100,000토큰 중 32,000 사용 \(32%\)/);
+
+    const d = (await a.call('GET', `/api/sessions/${s.id}`)).json;
+    assert.deepEqual(d.context, { known: true, percent: 32, used: 32_000, window: 100_000, source: 'native' });
+    assert.equal(contextSettingText(d.context), '창 32%');
+    assert.equal(d.context_warn, null);
+  } finally {
+    await a.close();
+    h.cleanup();
+  }
+});
+
+test('API: CLI 실행기 대화 — 실행기가 알려 준 값은 출처와 함께 보이고, 없으면 "알 수 없음"(설정 줄에 아무것도 붙이지 않는다)', async () => {
+  const h = setup();
+  const a = await withApp(h.db);
+  try {
+    const unknown = h.session(h.codex.id);
+    let r = await a.call('GET', `/api/sessions/${unknown.id}/context`);
+    assert.equal(r.status, 200);
+    assert.equal(r.json.context.known, false);
+    assert.equal(r.json.context.used, null);
+    assert.equal(r.json.context.percent, null);
+    assert.equal(r.json.context.source, 'codex');
+    assert.match(contextResultText(r.json), /창 사용량: 알 수 없음/);
+    let d = (await a.call('GET', `/api/sessions/${unknown.id}`)).json;
+    assert.equal(d.context.known, false);
+    assert.equal(contextSettingText(d.context), null);
+
+    const known = h.session(h.codex.id);
+    patchSession(h.db, known.id, { state: { ...getSession(h.db, known.id).state, context_source: 'codex', last_prompt_tokens: 50_000, last_output_tokens: 1_000 } });
+    r = await a.call('GET', `/api/sessions/${known.id}/context`);
+    assert.equal(r.json.context.known, true);
+    assert.equal(r.json.context.source, 'codex');
+    assert.equal(r.json.context.used, 51_000);
+    assert.equal(r.json.context.percent, 25.5);
+    assert.equal(r.json.context.compactAt, null);
+    assert.match(contextResultText(r.json), /codex가 알려 준 값/);
+    d = (await a.call('GET', `/api/sessions/${known.id}`)).json;
+    assert.equal(d.context.known, true);
+    assert.equal(contextSettingText(d.context), '창 26%', '실행기 종류로 가르지 않고 값이 있으면 보인다');
+
+    assert.equal((await a.call('GET', '/api/sessions/s_nope/context')).status, 404);
+  } finally {
+    await a.close();
+    h.cleanup();
+  }
+});
+
+test('API: /agents — 대화의 제안으로 만든 작업 · 예약이 상태와 함께, 없으면 한 줄', async () => {
+  const h = setup();
+  const a = await withApp(h.db);
+  try {
+    h.script([
+      { tools: [
+        { name: 'propose_task', input: { title: '로그인 문구 정리', body: '오류 문구를 통일한다. 끝난 기준: npm test 통과.' } },
+        { name: 'propose_schedule', input: { name: 'daily-check', cron: '0 9 * * *', title: '아침 점검', body: '의존성을 점검한다.' } },
+      ] },
+      { text: '제안했습니다.' },
+    ]);
+    const empty = h.session(h.agent.id);
+    let r = await a.call('GET', `/api/sessions/${empty.id}/agents`);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.json, { items: [], lines: [AGENTS_NONE] });
+    assert.equal(agentsResultText(r.json), AGENTS_NONE);
+
+    const s = h.session(h.agent.id);
+    enqueueTurn(h.db, s.id, '올려 줘', 'user:test');
+    await h.settle();
+    const inbox = listInbox(h.db);
+    resolveInbox(h.db, inbox.find((i) => i.title.includes('로그인 문구 정리'))!.id, 'approve', undefined, 'user:test');
+    resolveInbox(h.db, inbox.find((i) => i.title.includes('daily-check'))!.id, 'approve', undefined, 'user:test');
+
+    r = await a.call('GET', `/api/sessions/${s.id}/agents`);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.json.items.map((i: Row) => [i.kind, i.title]).sort(), [['schedule', 'daily-check'], ['task', '로그인 문구 정리']]);
+    assert.ok(r.json.items.every((i: Row) => typeof i.startedAt === 'number' && 'lastActivityAt' in i && typeof i.status === 'string'));
+    // 줄은 iris chat과 같은 것(코어 sessionAgentLines).
+    assert.deepEqual(r.json.lines, sessionAgentLines(listSessionAgents(h.db, s.id)));
+    assert.equal(agentsResultText(r.json), r.json.lines.join('\n'));
+    assert.equal((await a.call('GET', '/api/sessions/s_nope/agents')).status, 404);
+  } finally {
+    await a.close();
+    h.cleanup();
+  }
+});
+
+test('API: 한도 근처 경고 — 대화 상세에 지금 단계의 경고 한 줄, 다음 요청의 모델 글에는 없다, 요약 뒤에는 사라진다', async () => {
+  const h = setup();
+  const a = await withApp(h.db);
+  try {
+    // 창 100,000 → 문턱 75,000. 60% = 45,000. 첫 답에서 50,000으로 넘는다.
+    const fake = h.script([
+      { text: '첫 답', input_tokens: 49_000, output_tokens: 1_000 },
+      { text: '둘째 답', input_tokens: 49_500, output_tokens: 1_000 },
+    ]);
+    const s = h.session(h.agent.id);
+    enqueueTurn(h.db, s.id, '하나', 'user:test');
+    await h.settle();
+    const d = (await a.call('GET', `/api/sessions/${s.id}`)).json;
+    assert.equal(d.context_warn.stage, 60);
+    assert.equal(d.context_warn.message, warnLine(60, 50));
+    assert.equal(typeof d.context_warn.at, 'number');
+    assert.equal(contextWarnText(d.context_warn), `⚠ ${warnLine(60, 50)}`);
+    assert.equal(contextWarnText(null), null);
+
+    enqueueTurn(h.db, s.id, '둘', 'user:test');
+    await h.settle();
+    const sent = JSON.stringify(fake.seen.at(-1));
+    assert.ok(!sent.includes('자동 요약 문턱'), '경고는 모델에게 가는 글에 넣지 않는다');
+    const again = (await a.call('GET', `/api/sessions/${s.id}`)).json;
+    assert.equal(again.context_warn.stage, 60, '같은 단계는 한 줄 그대로');
+    assert.equal(h.db.get<{ n: number }>("SELECT count(*) AS n FROM events WHERE type = 'session.context_warn'")!.n, 1);
+
+    // 요약(코어가 context_warn을 0으로 되돌린다) 뒤에는 보이지 않는다.
+    patchSession(h.db, s.id, { state: { ...getSession(h.db, s.id).state, context_warn: 0 } });
+    assert.equal((await a.call('GET', `/api/sessions/${s.id}`)).json.context_warn, null);
+  } finally {
+    await a.close();
+    h.cleanup();
+  }
+});
+
+// ───────────────────────── 웹 입력칸 · 설정 줄 ─────────────────────────
+
+const settings = (over: Partial<SettingsState> = {}): SettingsState => ({
+  session_id: 's1', kind: 'chat', project: null, cwd: '/w', profile: { id: 'p1', name: 'agent', runner: 'native' }, model: null, permission_mode: 'ask', next_mode: null,
+  started: true, busy: false, blocked: { project: null, profile: null, permission_mode: null }, ...over,
+});
+
+test('웹 입력칸: /context · /agents는 보내지 않고 화면이 읽는다(도는 중에도), 뒤에 글을 붙이면 CLI와 같은 오류', () => {
+  const ctx = { settings: settings(), projects: [], profiles: [] };
+  assert.deepEqual(inputAction('/context', ctx), { kind: 'status', command: { type: 'context' } });
+  assert.deepEqual(inputAction('/agents', ctx), { kind: 'status', command: { type: 'agents' } });
+  assert.deepEqual(inputAction('/context', { ...ctx, busy: true }), { kind: 'status', command: { type: 'context' } });
+  assert.deepEqual(inputAction('/agents all', ctx), { kind: 'error', message: '쓰는 법: /agents (뒤에 아무것도 붙이지 않습니다)' });
+  // 보드 창도 메시지로 보내지 않는다.
+  assert.deepEqual(boardInputAction('/context', false), { kind: 'status', command: { type: 'context' } });
+  assert.deepEqual(boardInputAction('/agents', true), { kind: 'status', command: { type: 'agents' } });
+  assert.deepEqual(boardInputAction('/context x', false), { kind: 'error', message: '쓰는 법: /context (뒤에 아무것도 붙이지 않습니다)' });
+  assert.deepEqual(boardInputAction('//context', false), { kind: 'send', text: '/context' });
+  assert.equal(statusRequestPath('s 1', { type: 'context' }), '/api/sessions/s%201/context');
+  assert.equal(statusRequestPath('s1', { type: 'agents' }), '/api/sessions/s1/agents');
+});
+
+test('설정 줄의 창 사용률: 값을 아는 대화만, 반올림한 정수 퍼센트', () => {
+  assert.equal(contextSettingText({ known: true, percent: 42.4 }), '창 42%');
+  assert.equal(contextSettingText({ known: true, percent: 0 }), '창 0%');
+  assert.equal(contextSettingText({ known: false, percent: null }), null);
+  assert.equal(contextSettingText({ known: true, percent: null }), null);
+  assert.equal(contextSettingText(null), null);
+  assert.equal(contextSettingText(undefined), null);
+});

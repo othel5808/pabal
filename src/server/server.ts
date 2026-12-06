@@ -45,6 +45,9 @@ import { yoloRunnerNote } from '../agent/cli-turn.ts';
 import { checkpointRunnerNote, checkpointsWanted, listCheckpoints, previewRestore, restoreCheckpoint } from '../core/checkpoints.ts';
 import { RESTORE_BUSY_MESSAGE, assertIdle, previewUndo, retryLastMessage, undoLastExchange } from '../core/session-undo.ts';
 import { sessionBus } from '../agent/runner.ts';
+import { sessionContextUsage } from '../agent/loop.ts';
+import { contextUsage } from '../core/context-usage.ts';
+import { listSessionAgents, sessionAgentLines } from '../core/agents-view.ts';
 import { listSkills, readSkill } from '../agent/skills.ts';
 import { FEATURE_OF } from '../agent/toolset.ts';
 import { refreshAgyLimits } from '../engine/runners/agy.ts';
@@ -366,11 +369,26 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   });
   // 대화 보드: 주소에 적힌 세션들의 요약. 어떤 세션을 올렸는지는 서버에 저장하지 않는다(주소가 정본).
   route('GET', '/api/board', ({ query }) => ({ max: ss.BOARD_MAX, panes: ss.boardPanes(db, (query.get('ids') ?? '').split(',').map((x) => x.trim()).filter(Boolean)) }));
+  // 대화 상세의 창 사용률(설정 줄): 범주별 어림 없이 숫자만. 값을 모르면 known false(화면은 아무것도 붙이지 않는다).
+  const contextBrief = (d: Row) => {
+    const p = db.get('SELECT runner, context_window FROM profiles WHERE id = ?', d.profile_id);
+    const u = contextUsage({ runner: String(p?.runner ?? 'native'), contextWindow: p?.context_window ?? null, state: d.state ?? {} });
+    return { known: u.known, percent: u.percent, used: u.used, window: u.window, source: u.source };
+  };
+  // 한도 근처 경고 한 줄: 코어가 단계마다 한 번 남긴 사건(session.context_warn) 가운데 지금 단계(state.context_warn)의 것. 요약 뒤(0)면 null.
+  const contextWarn = (d: Row) => {
+    const stage = Number(d.state?.context_warn ?? 0);
+    if (!stage) return null;
+    const e = db.get(
+      "SELECT ts, message FROM events WHERE type = 'session.context_warn' AND json_extract(data, '$.session_id') = ? AND json_extract(data, '$.stage') = ? ORDER BY id DESC LIMIT 1",
+      d.id, stage);
+    return e ? { stage, message: String(e.message), at: Number(e.ts) } : null;
+  };
   route('GET', '/api/sessions/:id', ({ params }) => {
     // 화면이 다시 읽을 때도 턴 경계다: 도는 동안 걸어 둔 승인 방식이 남아 있으면 옮긴다.
     applyNextMode(db, params[0]!);
     const d = ss.sessionDetail(db, params[0]!);
-    return { ...d, next_mode: d.state?.next_mode ?? null, handoffs: sessionHandoffs(db, params[0]!), settings: settingsState(db, params[0]!), account: sessionAccount(db, params[0]!), goal: goalState(db, d.id) };
+    return { ...d, next_mode: d.state?.next_mode ?? null, handoffs: sessionHandoffs(db, params[0]!), settings: settingsState(db, params[0]!), account: sessionAccount(db, params[0]!), goal: goalState(db, d.id), context: contextBrief(d), context_warn: contextWarn(d) };
   });
   route('POST', '/api/sessions/:id/messages', ({ params, body }) => {
     const s = ss.getSession(db, params[0]!);
@@ -481,6 +499,14 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('POST', '/api/sessions/:id/goal/resume', ({ params }) => {
     const r = resumeGoal(db, ss.getSession(db, params[0]!).id, ACTOR);
     return { goal: r.goal, started: Boolean(r.turn) };
+  });
+  // ── 상태 보기(/context · /agents): 읽기만 한다 — 바꾸는 길은 없다. 보이는 글은 iris chat과 같은 코어 함수로 만든다(web/src/chatContext.ts). ──
+  // 창 사용 내역: 창 크기 · 쓴 양 · 퍼센트 · 자동 요약 문턱 · 범주별 어림(native만). CLI 실행기가 값을 알려 주지 않았으면 known false.
+  route('GET', '/api/sessions/:id/context', ({ params }) => ({ context: sessionContextUsage(db, ss.getSession(db, params[0]!).id) }));
+  // 이 대화(와 그 아래 하위 대화)가 만든 하위 대화 · 위임, 제안으로 만든 큐 작업 · 예약(과 승인 전 · 거절된 제안), 도는 백그라운드 실행.
+  route('GET', '/api/sessions/:id/agents', ({ params }) => {
+    const items = listSessionAgents(db, ss.getSession(db, params[0]!).id);
+    return { items, lines: sessionAgentLines(items) };
   });
   // 대화 삭제(R18-2): 끝나지 않은 요청이 있으면 409. 지운 미처리 확인 요청 수 · 연결을 푼 할 일 수를 돌려준다.
   route('DELETE', '/api/sessions/:id', ({ params }) => ss.deleteSession(db, params[0]!, ACTOR));

@@ -24,6 +24,7 @@ import {afterDelete} from '../sessionList';
 import {closeFinishedDraftPane, draftPaneOpener} from '../chatDraft';
 import {boardInputAction, retryResultText} from '../chatRollback';
 import {goalRequest, goalResultText, type GoalResponse} from '../chatGoal';
+import {agentsResultText, contextResultText, statusRequestPath, type AgentsResponse, type ContextResponse} from '../chatContext';
 import {RestoreDialog, RollbackListDialog, UndoDialog} from '../components/ChatRollback';
 import {DraftConversation, NoticeText, STATUS, SessionBody, SessionList, clearBoardDraft, isBusy, peekBoardDraft, switchView, TranscriptViewMenu, useNarrow, useWindowDrop} from './Chat';
 
@@ -135,6 +136,21 @@ function Pane({id, live, draft, onDraft, focusTick, isMaximized, canMaximize, on
         setSending(false);
       }
       return s.reload();
+    }
+    if (act.kind === 'status') {
+      // 상태 보기(/context · /agents): 대화 화면의 입력칸과 같은 요청 · 같은 결과 줄(web/src/chatContext.ts). 읽기만 한다.
+      setSending(true);
+      try {
+        const path = statusRequestPath(id, act.command);
+        const text = act.command.type === 'context' ? contextResultText(await api<ContextResponse>('GET', path)) : agentsResultText(await api<AgentsResponse>('GET', path));
+        onDraft('');
+        setNotice(text);
+      } catch (e) {
+        setError((e as Error).message);
+      } finally {
+        setSending(false);
+      }
+      return;
     }
     if (act.kind === 'history') {
       const c = act.command;

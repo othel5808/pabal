@@ -39,6 +39,7 @@ import {settingLine} from '../settingLine';
 import {PROCESS_NOTE} from '../chatSettings';
 import {NO_PROFILE_TEXT, changeDraft, checkModel, chooseDraftModel, createBody, createFailure, draftInput, draftYolo, draftView, newDraft, retryTarget, settleDraft, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
 import {CHAT_YOLO_DESCRIPTION, CHAT_YOLO_TITLE, chatYoloConfirmView, yoloNotesPath} from '../chatYolo';
+import {agentsResultText, contextResultText, contextSettingText, contextWarnText, statusRequestPath, type AgentsResponse, type ContextBrief, type ContextResponse, type ContextWarn} from '../chatContext';
 import {GOAL_OFF_NOTE, goalBannerView, goalRecordView, goalRequest, goalResultText, goalResumeText, goalTurnView, type GoalResponse, type GoalView} from '../chatGoal';
 import {checkpointNotes, restoredUndos, retryResultText, undoneLineText, type CheckpointList} from '../chatRollback';
 import {RestoreDialog, RollbackListDialog, UndoDialog} from '../components/ChatRollback';
@@ -987,6 +988,7 @@ export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, 
     }
   };
   const mode = MODES[v.mode.value];
+  const ctxText = contextSettingText(d.context as ContextBrief | null | undefined);
   return (
     <VStack gap={1}>
       <SettingRow>
@@ -1027,6 +1029,15 @@ export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, 
         {onAskYolo && (
           // 스위치는 바라는 값(걸어 둔 바꾸기가 있으면 그것)을 보인다. 지금 값은 위쪽 표시가 보인다.
           <YoloField on={v.yolo.next ? !v.yolo.on : v.yolo.on} next={v.yolo.next} reason={v.yolo.blocked} onChange={x => (x ? onAskYolo() : void patch({yolo: false}))} />
+        )}
+        {ctxText && (
+          // 창 사용률: 값을 아는 대화만(실행기 종류로 가르지 않는다). 자세히는 입력칸의 /context.
+          <HStack gap={1} vAlign="center">
+            <Text type="supporting" color="secondary" textWrap="nowrap">
+              {ctxText}
+            </Text>
+            <InfoTip label="창 사용률 설명" content="이 대화가 컨텍스트 창을 얼마나 채웠는지(마지막 모델 요청의 입력과 그 답). 범주별 내역은 입력칸에 /context를 치면 보입니다." />
+          </HStack>
         )}
       </SettingRow>
       {v.notes.map(note => (
@@ -1230,6 +1241,21 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
       }
       return detail.reload();
     }
+    if (act.kind === 'status') {
+      // 상태 보기(/context · /agents): 읽기만 하고 결과 줄로 보인다(web/src/chatContext.ts). 모델에게 보내지 않는다.
+      setError(null);
+      setNotice(null);
+      try {
+        const path = statusRequestPath(id, act.command);
+        const text = act.command.type === 'context' ? contextResultText(await api<ContextResponse>('GET', path)) : agentsResultText(await api<AgentsResponse>('GET', path));
+        setDraft('');
+        onResult(text);
+      } catch (e) {
+        keep();
+        onResult((e as Error).message, true);
+      }
+      return;
+    }
     if (act.kind === 'patch' && act.confirm === 'yolo') {
       // 켜기는 확인 대화상자를 거친 뒤 보낸다(입력칸에 확인 없이 켜는 길을 두지 않는다).
       setDraft('');
@@ -1366,6 +1392,12 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
             {over === 'files' && <Banner status="info" title="여기에 놓으면 이 대화에 붙입니다" description="이미지 · 오디오 · 영상 · 문서를 받습니다." />}
             {over === 'item' && <Banner status="info" title="여기에 놓으면 이 대화와 나란히 대화 보드에 올립니다" description="프로젝트를 놓으면 그 프로젝트에서 새 대화를 만들어 나란히 올립니다." />}
             <SessionSettingsRow d={d} projects={projects.data ?? []} profiles={profiles.data ?? []} onChanged={detail.reload} onResult={onResult} onNew={() => onNew(null)} onAskYolo={() => setYoloAsk(true)} />
+            {contextWarnText(d.context_warn as ContextWarn | null | undefined) && (
+              // 한도 근처 경고 한 줄(코어가 단계마다 한 번 남긴 사건). 요약하면 사라진다. 모델에게 가는 글에는 넣지 않는다.
+              <Text type="supporting" color="secondary" wordBreak="break-word">
+                {contextWarnText(d.context_warn as ContextWarn | null | undefined)}
+              </Text>
+            )}
             {notice && <NoticeText text={notice} />}
             <ChatComposer
               value={draft}

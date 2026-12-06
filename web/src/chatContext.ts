@@ -1,0 +1,45 @@
+// 대화의 상태 보기 4/4 웹: 입력칸 /context · /agents의 요청과 결과 글, 설정 줄의 창 사용률, 한도 근처 경고 한 줄. 화면 없이 시험한다(test/context-web.test.ts).
+// 계산 · 줄 만들기의 정본은 코어(src/core/context-usage.ts · src/core/agents-view.ts)이고, 글은 iris chat과 같다. 읽기만 한다 — 바꾸는 길은 없다.
+import {contextLines, type ContextUsage} from '../../src/core/context-usage.ts';
+
+export type StatusCommand = {type: 'context'} | {type: 'agents'};
+
+/** 입력칸 /context · /agents → 읽을 주소(GET). */
+export const statusRequestPath = (sid: string, cmd: StatusCommand): string => `/api/sessions/${encodeURIComponent(sid)}/${cmd.type}`;
+
+/** GET /api/sessions/:id/context 의 응답. */
+export interface ContextResponse {
+  context: ContextUsage;
+}
+/** GET /api/sessions/:id/agents 의 응답(줄은 서버가 iris chat과 같은 코어 함수로 만든다). */
+export interface AgentsResponse {
+  items: unknown[];
+  lines: string[];
+}
+
+/** /context 결과(여러 줄 — iris chat과 같은 글). */
+export const contextResultText = (res: ContextResponse): string => contextLines(res.context).join('\n');
+/** /agents 결과(여러 줄, 없으면 한 줄). */
+export const agentsResultText = (res: AgentsResponse): string => res.lines.join('\n');
+
+/** 대화 상세(GET /api/sessions/:id)의 context: 설정 줄에 쓸 만큼만. */
+export interface ContextBrief {
+  known: boolean;
+  percent: number | null;
+}
+
+/** 설정 줄의 창 사용률("창 42%"). 값을 아는 대화만 — 실행기 종류로 가르지 않는다. 모르면 null(아무것도 붙이지 않는다). */
+export function contextSettingText(c: ContextBrief | null | undefined): string | null {
+  if (!c?.known || c.percent == null) return null;
+  return `창 ${Math.round(c.percent)}%`;
+}
+
+/** 대화 상세의 context_warn: 지금 단계의 경고(코어가 단계마다 한 번 남긴 사건 session.context_warn). 요약 뒤에는 null. */
+export interface ContextWarn {
+  stage: number;
+  message: string;
+  at: number;
+}
+
+/** 경고 한 줄(화면용 — 모델에게 가는 글에는 넣지 않는다). */
+export const contextWarnText = (w: ContextWarn | null | undefined): string | null => (w ? `⚠ ${w.message}` : null);
