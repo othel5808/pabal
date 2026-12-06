@@ -1,4 +1,4 @@
-# [들어오는 웹훅 4/4] 웹 "설정" 화면 · 관리 API · README · Hermes 비교 문서
+# [들어오는 웹훅 4/4] 웹 "설정" 보기 화면 · 보기 API · README · Hermes 비교 문서
 touches: src/server/server.ts, web/src/**, test/inbound-webhooks-web*.test.ts, test/server*.test.ts, docs/spec/openapi.json, README.md, docs/hermes-compare.md, docs/handoff/**, docs/HANDOFF.md
 
 원래 작업 t_1s04j3fr(들어오는 웹훅)를 나눈 넷째(마지막) 단계다. **1 ~ 3단계가 만든 코어 모듈 · 받는 경로 · `iris webhook` CLI를 먼저 읽고 그 위에 만든다.** 없으면 멈추고 보고한다.
@@ -56,29 +56,33 @@ touches: src/server/server.ts, web/src/**, test/inbound-webhooks-web*.test.ts, t
 - **틀의 꼴.** 제목 · 본문 틀에 `{{event}}`, `{{delivery}}`, `{{webhook}}`, `{{payload.<점으로 이은 경로>}}`(예: `{{payload.pull_request.title}}`)를 쓴다. 끼워 넣는 값은 한 줄로 만들고(줄바꿈 · 제어 문자를 공백으로) 200자에서 자르며, 없는 경로는 빈 글자가 된다. 제목은 지금의 한 줄 제목 검사(`assertOneLineTitle`)를 통과해야 한다. 받은 내용 전체는 본문 맨 아래 "밖에서 온 자료" 구획에 따로 싣고(크면 앞부분만), 틀 쪽 글과 섞지 않는다.
 - **이벤트 종류.** 범용은 `X-Iris-Event` 머리글, GitHub는 `X-GitHub-Event`, GitLab은 `X-Gitlab-Event`. 배달 번호는 범용 `X-Iris-Delivery`, GitHub `X-GitHub-Delivery`, GitLab `X-Gitlab-Event-UUID`(없으면 본문의 해시).
 - **범용 서명.** 머리글 `X-Iris-Timestamp: <유닉스 초>`, `X-Iris-Signature: sha256=<hex>`, 서명 대상은 `<timestamp>.<본문 바이트>`, HMAC-SHA256(비밀값). 시각이 ±300초를 넘으면 거절.
-- **작업 만들기.** 예약 실행과 같이 `createTask`로 만들고, 배정은 프로젝트의 기본 프로필을 쓴다(받는 곳마다 프로필을 묶지 않는다 — "하지 않을 것"). 만든 쪽 이름표는 `webhook:<이름>`(예약 실행의 `schedule:<이름>`과 같은 꼴), 중복 막기 키는 `webhook:<id>:<배달 번호>`.
+- **작업 만들기.** 예약 실행과 같이 `createTask`로 만들고, 배정은 프로젝트의 기본 프로필을 쓴다(받는 곳마다 프로필을 묶지 않는다 — "하지 않을 것"). 만든 쪽 이름표는 `webhook:<이름>`(예약 실행의 `schedule:<이름>`과 같은 꼴), 중복 막기 키는 **배달 기록 줄의 id**로 `webhook:<배달 기록 id>`다(받는 곳 id · 배달 번호만으로 키를 만들지 않는다 — `tasks.idem_key`는 영구히 고유라서 그렇게 하면 중복 기간이 지나도 같은 배달 번호로 다시는 작업이 생기지 않는다). 중복 판정의 기준은 배달 기록 표 하나다: 한 트랜잭션 안에서 (1) 그 받는 곳의 기간이 지난 배달 기록을 지우고, (2) 같은 배달 번호의 줄이 남아 있으면 중복, (3) 없으면 새 id로 줄을 넣고 그 id로 만든 키로 `createTask`를 부른다. 기간이 지나면 줄이 지워지고 다음 배달은 새 id · 새 키를 받으므로 새 작업이 생긴다.
+- **관리는 CLI에서만, 웹은 보기만.** 받는 곳을 만들기 · 고치기 · 켜고 끄기 · 지우기 · 비밀값 다시 만들기(rotate) · 시험 보내기는 `iris webhook …`(사용자 이름표)에서만 한다. 서버에는 이 쓰기 API를 **만들지 않는다** — `GET /api/webhooks`(비밀값 없는 목록 · 수)만 둔다. 까닭: 루프백에서는 접근 토큰이 없을 수 있고, 있어도 같은 컴퓨터의 에이전트 셸이 토큰과 같은 Host의 `Origin`을 지어 붙일 수 있어 "Origin이 있으면 웹 화면"이라는 지금 장치로는 에이전트의 만들기를 막지 못한다(1회차 검토 지적). 이를 막을 새 장치(일회용 확인 코드 등)를 더하지 않고 길 자체를 없앤다(W-06). 원래 요청의 "웹 '설정' 화면"은 보기 화면(목록 · 받은 수 · 거절한 수 · 쓸 CLI 명령)으로 둔다 — 이 범위는 지시서를 쓴 쪽이 정한 것이었으므로 줄여도 사용자 결정과 부딪히지 않으며, 마지막 보고 첫머리에 그렇게 적는다. CLI의 사용자 이름표는 환경 변수로 가르는 지금 방식(`iris yolo`와 같다)이며 같은 컴퓨터 사용자 권한의 프로세스를 완전히 가르지는 못한다 — 알려진 한계로 README에 적는다.
 - **한도 값.** 설정 `webhook_max_body_bytes`(기본 1048576), `webhook_rate_per_min`(기본 30), `webhook_dedupe_min`(기본 60). 분당 횟수는 서버 메모리에서 센다(다시 띄우면 처음부터 — 단순하게). 중복은 DB(배달 번호 기록)로 본다.
 
 
 ## 이 단계가 맡는 범위
-1. **관리 API(웹의 사용자만).** `GET /api/webhooks`(비밀값 없이), `POST /api/webhooks`(응답에만 비밀값 한 번), `PATCH /api/webhooks/:name`(켜고 끄기 · 틀 · 이벤트), `DELETE /api/webhooks/:name`, `POST /api/webhooks/:name/rotate`(응답에만 새 값 한 번), `POST /api/webhooks/:name/test`(CLI와 같은 코어 함수). 모두 접근 토큰 검사 안이다. 지금 `PATCH /api/settings`의 사설망 풀기 · `/api/deny/private`처럼 **웹 화면(Origin 있음)에서 온 요청만** 받아, 에이전트 셸의 단순한 `curl`로 받는 곳을 만들지 못하게 한다(같은 방식 그대로 — 새 장치를 만들지 않는다). `GET`은 비밀값이 없으니 그 제한 밖이어도 된다.
-2. **웹 화면.** `web/src/settingsNav.ts`의 "연결" 묶음에 "들어오는 웹훅"을 더하고, 지금 "예약 실행" 화면의 짜임과 컴포넌트를 그대로 따라 만든다: 목록(이름 · 프로젝트 · 방식 · 켜짐 · 마지막으로 받은 때 · 받은 수 · 거절한 수 · 비밀값 없음 표시), 만들기 대화상자(이름 · 프로젝트 · 방식 · 제목 틀 · 본문 틀 · 이벤트), 만든 뒤 비밀값을 한 번 보이는 상자(복사 단추, 닫으면 다시 볼 수 없다는 말), 켜고 끄기, rotate(확인 한 번), 지우기(확인 한 번), 시험 보내기. 화면에 "밖에서 닿게 하는 방법(터널 등)은 사용자가 고른다 · 받는 주소는 이 서버의 `/hooks/in/<이름>`" 한 단락. 날것의 `<div>` · 직접 쓴 색 · px 값을 들이지 않고, 좁은 화면에서도 깨지지 않게 한다. 순수 로직은 `web/src/` 아래 작은 파일로 빼서 시험한다(지금 `skillCurate.ts` · `settingsNav.ts`처럼).
-3. **README.** 기능 표 · 명령 표에 들어오는 웹훅과 `iris webhook …`을 더한다. 확인한 것만: 세 서명 방식, 한도 기본값, 받은 내용을 자료로 갈라 싣는 것, 비밀값은 한 번만 보이고 키체인에 있으며 `iris backup`(`--with-secrets`여도)에 들지 않아 되살린 뒤 `rotate`가 필요하다는 것, 인터넷에서 닿게 하는 방법은 사용자가 고른다는 것, 프로젝트의 `--webhook <URL>`은 밖으로 알리는 쪽이라는 것.
+1. **보기 API 하나만.** `GET /api/webhooks`(비밀값 없이 — 이름 · 프로젝트 · 방식 · 켜짐 · 이벤트 · 마지막으로 받은 때 · 받은 수 · 거절한 수 · `has_secret`)를 접근 토큰 검사 안에 더한다. **POST · PATCH · DELETE · rotate · test API는 만들지 않는다**(공통 기본값 "관리는 CLI에서만" — Origin 검사로 여는 방식도 쓰지 않는다). 2단계의 "쓰기 길이 없음" 시험이 이 단계 뒤에도 통과해야 한다.
+2. **웹 화면(보기만).** `web/src/settingsNav.ts`의 "연결" 묶음에 "들어오는 웹훅"을 더하고, 지금 "예약 실행" 화면의 목록 짜임과 컴포넌트를 그대로 따라 목록(이름 · 프로젝트 · 방식 · 켜짐 · 이벤트 · 마지막으로 받은 때 · 받은 수 · 거절한 수 · 비밀값 없음 표시)을 보인다. 만들기 · 켜고 끄기 · rotate · 지우기 · 시험 보내기 단추는 두지 않고, 대신 쓸 명령(`iris webhook add · on · off · rotate · rm · test`)을 짧게 보인다. 화면에 한 단락: "받는 곳은 터미널의 `iris webhook`에서만 만들고 바꾼다(같은 컴퓨터의 에이전트가 웹 API로 밖에서 일을 시키는 문을 열지 못하게) · 받는 주소는 이 서버의 `/hooks/in/<이름>` · 밖에서 닿게 하는 방법(터널 등)은 사용자가 고른다". 받는 곳이 없으면 빈 화면에 같은 안내. 날것의 `<div>` · 직접 쓴 색 · px 값을 들이지 않고, 좁은 화면에서도 깨지지 않게 한다. 순수 로직(목록 줄 만들기 등)은 `web/src/` 아래 작은 파일로 빼서 시험한다(지금 `skillCurate.ts` · `settingsNav.ts`처럼).
+3. **README.** 기능 표 · 명령 표에 들어오는 웹훅과 `iris webhook …`을 더한다. 확인한 것만: 세 서명 방식, 한도 기본값, 받은 내용을 자료로 갈라 싣는 것, 비밀값은 한 번만 보이고 키체인에 있으며 `iris backup`(`--with-secrets`여도)에 들지 않아 되살린 뒤 `rotate`가 필요하다는 것, 인터넷에서 닿게 하는 방법은 사용자가 고른다는 것, 관리(만들기 · 바꾸기 · 지우기 · rotate)는 CLI에서만이고 웹은 보기만이라는 것과 그 까닭, CLI의 사용자 이름표는 환경 표시로 가르는 방식이라 같은 컴퓨터 사용자 권한의 프로세스를 완전히 가르지 못한다는 알려진 한계(`iris yolo`와 같다), 프로젝트의 `--webhook <URL>`은 밖으로 알리는 쪽이라는 것.
 4. **`docs/hermes-compare.md`.** 요약의 "들어오는 웹훅 · 외부 트리거" 줄, 명령 표의 `hermes webhook` 줄, 3.9 "웹훅 · 외부 트리거" 표 15줄을 코드에 맞게 다시 판정한다(만든 것은 `있음` · `일부`, 원래 요청의 "하지 않을 것"은 `없음`으로 두고 "다른 점"에 그렇게 적는다). 요약 표의 수를 맞춘다. 예약 실행 줄의 "웹훅으로 돌리기가 없다"처럼 다른 표에서 이 기능을 "없다"고 적은 곳이 있으면 맞춘다. Hermes 쪽 사실은 이 문서와 `docs/tasks/hermes-inventory-v0.23.6.md`에 적힌 것만 쓴다.
-5. **파생 문서.** 인수인계 페이지(`docs/handoff/`)의 탭 · `docs/HANDOFF.md`가 비교 문서 · README를 옮겨 둔 것이면 저장소의 방법과 시험(예: `test/handoff-*.test.ts`, `test/spec-page.test.ts`)이 요구하는 만큼만 맞춘다. `docs/spec/openapi.json`에 관리 API를 더한다(시험이 요구하는 만큼). `docs/working-rules.md` · `docs/tasks/_common.md`는 건드리지 않는다.
+5. **파생 문서.** 인수인계 페이지(`docs/handoff/`)의 탭 · `docs/HANDOFF.md`가 비교 문서 · README를 옮겨 둔 것이면 저장소의 방법과 시험(예: `test/handoff-*.test.ts`, `test/spec-page.test.ts`)이 요구하는 만큼만 맞춘다. `docs/spec/openapi.json`에 `GET /api/webhooks`와 받는 경로만 더한다(시험이 요구하는 만큼 — 쓰기 API는 없으므로 적지 않는다). `docs/working-rules.md` · `docs/tasks/_common.md`는 건드리지 않는다.
 
 ## 하지 않을 것
 - 코어 · 받는 경로 · CLI의 동작 바꾸기(결함을 찾으면 고치되 보고에 적는다).
+- 웹이나 서버 API로 받는 곳을 만들기 · 고치기 · 켜고 끄기 · 지우기 · rotate · 시험 보내기(Origin 검사 · 일회용 확인 코드 같은 장치를 더해 여는 것도 하지 않는다).
 - 원래 요청의 "하지 않을 것" 전부. 대화 도구 · 스킬로 받는 곳을 만드는 길.
 
 ## 먼저 읽을 것
-- `src/core/inbound-webhooks.ts`, `src/server/server.ts`의 `/api/schedules` 경로와 Origin으로 가르는 경로(`/api/deny/private`, `PATCH /api/settings`), `web/src/settingsNav.ts`, 예약 실행 화면과 스킬 화면(`web/src/skillCurate.ts`를 쓰는 곳), `web/src/api.ts`, README의 기능 · 명령 표, `docs/hermes-compare.md`의 해당 줄.
+- `src/core/inbound-webhooks.ts`의 `listInboundWebhooks`, `src/server/server.ts`의 `/api/schedules` 경로, 2단계의 "쓰기 길이 없음" 시험, `web/src/settingsNav.ts`, 예약 실행 화면과 스킬 화면(`web/src/skillCurate.ts`를 쓰는 곳), `web/src/api.ts`, README의 기능 · 명령 표, `docs/hermes-compare.md`의 해당 줄.
 
 ## 테스트
-- 관리 API: 웹 Origin 없이 `POST /api/webhooks` → 거절, 있으면 만들어지고 응답에만 비밀값, `GET`에는 없음. rotate · 지우기 · 켜고 끄기 · test.
+- 보기 API: CLI 코어 함수로 만든 받는 곳이 `GET /api/webhooks`에 수와 함께 나오고, 응답 바이트에 비밀값이 없다.
+- 쓰기 길이 없음: 접근 토큰 + 같은 Host의 `Origin`을 붙인 `POST /api/webhooks` · `PATCH` · `DELETE /api/webhooks/<이름>` · `POST …/rotate` · `POST …/test` → 404, 표 · 보관소가 그대로(2단계 시험이 이미 있으면 그것이 통과하는지 본다).
+- 웹 화면에 만들기 · 지우기 · rotate 단추가 없고 CLI 명령 안내가 있다(순수 로직 시험 또는 화면 구성 시험으로).
 - 웹의 순수 로직 시험(설정 항목 목록, 목록 줄 만들기 등).
 - `npm run typecheck`, `npm test`, `npm run build:web`, `astryx doctor` 통과. 390폭 · 1280폭 화면을 직접 보지 못했으면 그렇다고 보고에 적는다.
-- 마지막 단계이므로 보고 첫머리에 지시서와 다르게 한 것 · 정한 기본값(공통 기본값 포함)과 까닭, 원래 요청의 "하지 않을 것"(Hermes에 있으나 뺀 것)을 그대로 적고, 1 ~ 4단계 전체에서 임시 데이터 홈으로 써 본 범위와 못 써 본 범위를 모아 적는다.
+- 마지막 단계이므로 보고 첫머리에 지시서와 다르게 한 것(특히 원래 요청 1번 · 8번의 "웹 '설정' 화면에서 관리"를 보기만으로 줄인 것과 그 까닭 — 1회차 검토 지적) · 정한 기본값(공통 기본값 포함)과 까닭, 원래 요청의 "하지 않을 것"(Hermes에 있으나 뺀 것)을 그대로 적고, 1 ~ 4단계 전체에서 임시 데이터 홈으로 써 본 범위와 못 써 본 범위를 모아 적는다.
 
 
 ## 모든 단계 공통
