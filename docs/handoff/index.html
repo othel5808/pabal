@@ -2119,7 +2119,7 @@ iris inbox ; iris inbox resolve &lt;확인함 ID&gt; &lt;선택지&gt; [--note &
 <h1>명세 — API · CLI</h1>
 <p class="meta">이 탭은 <code>docs/spec/openapi.json</code> · <code>docs/spec/cli.json</code>에서 만들어 낸다(<code>scripts/spec-page.ts</code>). 여기를 손으로 고치지 말고 명세 파일을 고친 뒤 <code>npm run spec:page</code>를 돌린다. 어긋나면 <code>test/spec-page.test.ts</code>가 떨어진다. 코드가 정본이고 명세는 그 사본이다.</p>
 <ul><li><a href="#spec-api">API</a> — <a href="#spec-auth">인증</a> · <a href="#spec-common-errors">공통 오류</a> · <a href="#spec-paths">경로</a> · <a href="#spec-schemas">스키마</a></li><li><a href="#spec-cli">CLI</a> — <a href="#spec-cli-actor">이름표</a> · <a href="#spec-cli-global">모든 명령의 옵션</a> · <a href="#spec-cli-exit">끝남 코드</a> · <a href="#spec-cmds">명령</a></li></ul>
-<h2 id="spec-api">API <span class="meta">(Iris 서버 API 0.0.1 · OpenAPI 3.1.0 · 경로 117개 · 동작 151개)</span></h2>
+<h2 id="spec-api">API <span class="meta">(Iris 서버 API 0.0.1 · OpenAPI 3.1.0 · 경로 122개 · 동작 157개)</span></h2>
 <p>Iris 서버(<code>iris serve</code>, <code>src/server/server.ts</code> <code>createApp</code>)의 HTTP API. 코드가 정본이고 이 파일은 그 사본이다.<br>경로 목록(방법 + 경로)은 시험(<code>test/spec-openapi.test.ts</code>)이 서버의 등록부(<code>createApp(…).routes()</code>)와 양쪽으로 맞춰 본다. 요청 · 응답 필드는 손으로 맞춘 것이다.</p>
 <p>공통:</p>
 <ul><li>요청 본문은 JSON(<code>content-type: application/json</code>)이다. GET · DELETE가 아닌 요청이 JSON이 아니면 415 <code>bad_content_type</code>(파일 올리기는 예외). 본문은 2,000,000바이트까지(대화 메시지는 30,000,000), 넘으면 413 <code>too_large</code>. 객체가 아닌 JSON은 <code>{}</code>로 읽는다.</li><li>처리 함수가 아무것도 돌려주지 않으면 <code>{&quot;ok&quot;: true}</code>.</li><li>오류는 늘 <code>{&quot;error&quot;: {&quot;code&quot;, &quot;message&quot;}}</code>(스키마 <code>Error</code>). 상태 코드는 오류를 던진 곳이 정한다(<code>IrisError(code, message, status)</code>, 정하지 않으면 400). 코드 → 상태를 한곳에서 대응하는 함수는 없다 — 동작마다 적었다. <code>IrisError</code>가 아닌 예외는 500 <code>internal</code>.</li><li>웹의 처리자 이름표는 늘 사용자(<code>user:web</code>)다. 그래서 에이전트 이름표에만 나는 오류(<code>forbidden</code> · <code>user_owned</code> 403)는 이 API에서 나지 않는다.</li><li>시각은 따로 적지 않으면 1970년부터의 밀리초(정수)다.</li><li>모든 요청에 먼저 걸리는 검사: Host(루프백에 열렸는데 Host가 루프백이 아니면 403 <code>bad_host</code>) → Origin(다른 사이트면 403 <code>cross_site</code>) → 토큰(401 <code>unauthorized</code>) → 일부 경로의 Origin 필수(403 <code>origin_required</code>).</li></ul>
@@ -4815,7 +4815,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_status</code> — status가 open · done · dropped가 아니다(할 일이 있는지보다 먼저 본다)</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 할 일이 없다</td></tr><tr><td><code>409</code></td><td><code>no_change</code> — 이미 그 상태다<br><code>bad_status</code> — 버린 할 일을 바로 끝냄으로 바꾸려 했다(먼저 다시 연다)</td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr></tbody></table></div>
 </div></details>
 </details>
-<details class="sp-fold" id="spec-tag-13"><summary><strong>대화</strong> <span class="meta">15개 · 대화 세션 · 턴 · 첨부 · 대화 보드</span></summary>
+<details class="sp-fold" id="spec-tag-13"><summary><strong>대화</strong> <span class="meta">21개 · 대화 세션 · 턴 · 첨부 · 대화 보드</span></summary>
 <details class="sp-op" id="spec-op-uploadSessionFile"><summary><span class="sp-method">POST</span> <code>/api/sessions/{id}/uploads</code> <span class="sp-sum">대화에 붙일 파일을 올린다(본문은 파일 그대로)</span></summary>
 <div class="sp-op-body">
 <p>대화에 붙일 파일을 올린다. 본문은 파일 바이트 그대로다(JSON으로 싸지 않는다). Content-Type은 보지 않는다(415 검사 · JSON 2MB 제한보다 앞에서 받는다 — 무엇이든 된다). 종류는 파일 머리로 판정하고(이름의 확장자는 같은 머리를 쓰는 형식을 가를 때만), 판정하지 못하면(실행 파일 · 압축 파일 등) 받지 않는다. 같은 내용은 한 번만 저장된다(이름은 sha256 앞 16자). 올린 뒤 <code>POST /api/sessions/{id}/messages</code>의 <code>files[].file</code>로 가리킨다. Origin은 요구하지 않는다.</p>
@@ -5888,6 +5888,170 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 }</code></pre>
 <h4>오류</h4>
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_json</code> — 본문이 JSON이 아니다</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>bad_host</code> — 허용되지 않은 Host, <code>cross_site</code> — 다른 사이트의 Origin, <code>origin_required</code> — Origin이 필요한 경로(대화 만들기 · 설정 바꾸기 · 이어 가기)에 Origin이 없다. <span class="meta">(공통 Forbidden)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 대화 · 프로젝트 · 프로필이 없다</td></tr><tr><td><code>409</code></td><td><code>not_chat</code> — 사용자 대화가 아니다<br><code>no_profile</code> — 대화에 쓸 수 없는 실행기의 프로필</td></tr><tr><td><code>413</code></td><td><code>too_large</code> — 요청 본문이 너무 크다. <span class="meta">(공통 TooLarge)</span></td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-listSessionCheckpoints"><summary><span class="sp-method">GET</span> <code>/api/sessions/{id}/checkpoints</code> <span class="sp-sum">대화의 되돌리기 스냅숏 목록</span></summary>
+<div class="sp-op-body">
+<p>대화(맨 위 대화)에 모인 스냅숏을 오래된 것부터 돌려준다. 바뀐 파일 수 · 어느 요청 앞인지(turn_id) · 꼬리표. CLI 실행기 대화면 runner_note에 다른 점을 싣는다.</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)</td></tr></tbody></table></div>
+<h4>응답</h4>
+<h5><code>200</code> 스냅숏 목록</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>스키마 <a href="#spec-schema-CheckpointList">CheckpointList</a></p>
+<h5>보기</h5><pre><code>{
+  &quot;items&quot;: [
+    {
+      &quot;n&quot;: 1,
+      &quot;ts&quot;: 1764979200000,
+      &quot;reason&quot;: &quot;turn&quot;,
+      &quot;turn_id&quot;: &quot;turn_abcd1234&quot;,
+      &quot;label&quot;: &quot;요청 앞&quot;,
+      &quot;cwd&quot;: &quot;/home/me/src/demo&quot;,
+      &quot;sha&quot;: &quot;3f2a9c1&quot;,
+      &quot;files&quot;: 12,
+      &quot;changed&quot;: 12,
+      &quot;skipped&quot;: []
+    }
+  ],
+  &quot;enabled&quot;: true,
+  &quot;runner_note&quot;: &quot;&quot;
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 대화가 없다</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-previewSessionCheckpoint"><summary><span class="sp-method">GET</span> <code>/api/sessions/{id}/checkpoints/{n}</code> <span class="sp-sum">스냅숏으로 되돌리면 바뀔 파일(미리 보기)</span></summary>
+<div class="sp-op-body">
+<p>아무것도 바꾸지 않는다. 복원이 덮어쓸 · 다시 만들 · 지울 파일과, 마지막 요청이 끝난 뒤 사람이 손으로 고친 것으로 보이는 파일(hand_edited)을 보인다. 화면은 이것을 보이고 확인을 받은 뒤 restore를 부른다.</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)</td></tr><tr><td><code>n</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>대화 안의 스냅숏 번호(1부터, 지워져도 다시 쓰지 않는다)</td></tr><tr><td><code>file</code></td><td>쿼리</td><td>string</td><td></td><td>파일 하나만 볼 때 그 파일(작업 폴더 기준 경로). 작업 폴더 밖이면 400</td></tr></tbody></table></div>
+<h4>응답</h4>
+<h5><code>200</code> 바뀔 파일과 손 편집 표시</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>스키마 <a href="#spec-schema-CheckpointPreview">CheckpointPreview</a></p>
+<h5>보기</h5><pre><code>{
+  &quot;n&quot;: 1,
+  &quot;cwd&quot;: &quot;/home/me/src/demo&quot;,
+  &quot;file&quot;: null,
+  &quot;since&quot;: 1764979300000,
+  &quot;files&quot;: [
+    {
+      &quot;path&quot;: &quot;README.md&quot;,
+      &quot;action&quot;: &quot;modify&quot;,
+      &quot;hand_edited&quot;: false
+    },
+    {
+      &quot;path&quot;: &quot;notes.txt&quot;,
+      &quot;action&quot;: &quot;delete&quot;,
+      &quot;hand_edited&quot;: true
+    }
+  ],
+  &quot;skipped&quot;: [],
+  &quot;runner_note&quot;: &quot;&quot;
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_value</code> — 번호가 숫자가 아니거나 고른 파일이 작업 폴더 밖이다</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 대화나 그 번호의 스냅숏이 없다</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-restoreSessionCheckpoint"><summary><span class="sp-method">POST</span> <code>/api/sessions/{id}/checkpoints/{n}/restore</code> <span class="sp-sum">스냅숏으로 되돌린다(웹 화면에서만 — Origin 필요)</span></summary>
+<div class="sp-op-body">
+<p>먼저 지금 상태를 스냅숏(reason restore)으로 남기고 되돌린다 — 응답의 undo 번호로 복원하면 되돌리기를 되돌린다. 무시 파일 · 큰 파일은 손대지 않는다. 사건 <code>checkpoint.created</code> · <code>checkpoint.restored</code>.</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)</td></tr><tr><td><code>n</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>대화 안의 스냅숏 번호(1부터, 지워져도 다시 쓰지 않는다)</td></tr></tbody></table></div>
+<p>본문(선택)</p>
+<p class="meta">내용 형식 <code>application/json</code></p>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>file</code></td><td>string | null</td><td></td><td>파일 하나만 되돌릴 때 그 파일(작업 폴더 기준 경로). 없으면 전체</td></tr></tbody></table></div>
+<h5>보기</h5><pre><code>{
+  &quot;file&quot;: &quot;README.md&quot;
+}</code></pre>
+<h4>응답</h4>
+<h5><code>200</code> 되돌린 결과</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>스키마 <a href="#spec-schema-CheckpointRestored">CheckpointRestored</a></p>
+<h5>보기</h5><pre><code>{
+  &quot;n&quot;: 1,
+  &quot;undo&quot;: 4,
+  &quot;files&quot;: [
+    {
+      &quot;path&quot;: &quot;README.md&quot;,
+      &quot;action&quot;: &quot;modify&quot;,
+      &quot;hand_edited&quot;: false
+    },
+    {
+      &quot;path&quot;: &quot;notes.txt&quot;,
+      &quot;action&quot;: &quot;delete&quot;,
+      &quot;hand_edited&quot;: true
+    }
+  ],
+  &quot;skipped&quot;: [],
+  &quot;runner_note&quot;: &quot;&quot;
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_value</code> — 번호가 숫자가 아니거나, file이 글이 아니거나 작업 폴더 밖이다</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>origin_required</code> — 웹 화면(같은 출처)에서 온 요청이 아니다(Origin 없음)</td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 대화나 그 번호의 스냅숏이 없다</td></tr><tr><td><code>409</code></td><td><code>busy</code> — 요청이 도는 중(대기 · 실행 · 계정 대기)이거나 승인을 기다리는 중이다</td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr><tr><td><code>500</code></td><td><code>checkpoint_failed</code> — 복원 직전 스냅숏을 남기지 못했다(아무것도 바꾸지 않았다)</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-previewSessionUndo"><summary><span class="sp-method">GET</span> <code>/api/sessions/{id}/undo</code> <span class="sp-sum">마지막 주고받기 빼기(미리 보기)</span></summary>
+<div class="sp-op-body">
+<p>아무것도 바꾸지 않는다. 마지막 사용자 요청 글과 그 뒤의 답 · 도구 메시지 수, 파일은 되돌리지 않는다는 안내, CLI 실행기 대화의 다른 점을 보인다.</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)</td></tr></tbody></table></div>
+<h4>응답</h4>
+<h5><code>200</code> 빠질 주고받기</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>스키마 <a href="#spec-schema-UndoPreview">UndoPreview</a></p>
+<h5>보기</h5><pre><code>{
+  &quot;message_id&quot;: 42,
+  &quot;messages&quot;: 4,
+  &quot;text&quot;: &quot;README를 요약해 줘&quot;,
+  &quot;turn_id&quot;: &quot;turn_abcd1234&quot;,
+  &quot;files_note&quot;: &quot;대화 기록에서만 뺍니다 — 파일은 되돌리지 않습니다. 작업 폴더를 되돌리려면 /rollback(스냅숏 목록)을 쓰세요.&quot;,
+  &quot;runner_note&quot;: &quot;&quot;
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 대화가 없다</td></tr><tr><td><code>409</code></td><td><code>nothing_to_undo</code> — 뺄 주고받기가 없다(사용자 메시지가 없거나 요약 앞)</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-undoSessionExchange"><summary><span class="sp-method">POST</span> <code>/api/sessions/{id}/undo</code> <span class="sp-sum">마지막 주고받기를 대화에서 뺀다(웹 화면에서만 — Origin 필요)</span></summary>
+<div class="sp-op-body">
+<p>지우지 않고 비활성으로 돌려 모델에게 가지 않게 하고 meta.undone을 붙인다(기록에는 남는다). 파일은 되돌리지 않는다. 본문은 보지 않지만 JSON 요청이어야 한다. 사건 <code>session.undone</code>(요청 본문 없이).</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)</td></tr></tbody></table></div>
+<p>본문을 읽지 않는다.</p>
+<h4>응답</h4>
+<h5><code>200</code> 뺀 결과</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>스키마 <a href="#spec-schema-UndoResult">UndoResult</a></p>
+<h5>보기</h5><pre><code>{
+  &quot;message_id&quot;: 42,
+  &quot;removed&quot;: 4,
+  &quot;turn_id&quot;: &quot;turn_abcd1234&quot;,
+  &quot;files_note&quot;: &quot;대화 기록에서만 뺍니다 — 파일은 되돌리지 않습니다. 작업 폴더를 되돌리려면 /rollback(스냅숏 목록)을 쓰세요.&quot;,
+  &quot;runner_note&quot;: &quot;&quot;
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>origin_required</code> — 웹 화면(같은 출처)에서 온 요청이 아니다(Origin 없음)</td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 대화가 없다</td></tr><tr><td><code>409</code></td><td><code>busy</code> — 요청이 도는 중(대기 · 실행 · 계정 대기)이거나 승인을 기다리는 중이다 · <code>nothing_to_undo</code> — 뺄 주고받기가 없다</td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-retrySessionMessage"><summary><span class="sp-method">POST</span> <code>/api/sessions/{id}/retry</code> <span class="sp-sum">마지막 사용자 메시지를 다시 보낸다(웹 화면에서만 — Origin 필요)</span></summary>
+<div class="sp-op-body">
+<p>마지막 사용자 메시지를 낸 요청의 입력 · 첨부를 그대로 새 요청으로 큐에 넣는다. 기존 주고받기는 그대로 둔다(빼려면 undo). 본문은 보지 않지만 JSON 요청이어야 한다. 사건 <code>turn.queued</code> · <code>session.retried</code>.</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)</td></tr></tbody></table></div>
+<p>본문을 읽지 않는다.</p>
+<h4>응답</h4>
+<h5><code>200</code> 새 요청</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>스키마 <a href="#spec-schema-RetryResult">RetryResult</a></p>
+<h5>보기</h5><pre><code>{
+  &quot;turn&quot;: {
+    &quot;id&quot;: &quot;turn_efgh5678&quot;,
+    &quot;session_id&quot;: &quot;s_abcd1234&quot;,
+    &quot;status&quot;: &quot;queued&quot;,
+    &quot;input&quot;: &quot;README를 요약해 줘&quot;,
+    &quot;stop_reason&quot;: null,
+    &quot;error&quot;: null,
+    &quot;wait_until&quot;: null,
+    &quot;owner&quot;: null,
+    &quot;created_by&quot;: &quot;user:web&quot;,
+    &quot;created_at&quot;: 1764979400000,
+    &quot;started_at&quot;: null,
+    &quot;ended_at&quot;: null,
+    &quot;attachments&quot;: &quot;[]&quot;,
+    &quot;origin&quot;: null
+  },
+  &quot;from_turn&quot;: &quot;turn_abcd1234&quot;
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_turn</code> — 붙였던 파일이 없어졌다</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>origin_required</code> — 웹 화면(같은 출처)에서 온 요청이 아니다(Origin 없음)</td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 대화가 없다</td></tr><tr><td><code>409</code></td><td><code>busy</code> — 요청이 도는 중(대기 · 실행 · 계정 대기)이거나 승인을 기다리는 중이다 · <code>nothing_to_retry</code> — 다시 보낼 사용자 메시지가 없거나 다른 곳에서 온 요청이다</td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr></tbody></table></div>
 </div></details>
 </details>
 <details class="sp-fold" id="spec-tag-14"><summary><strong>스킬</strong> <span class="meta">8개 · 스킬 목록 · 장터</span></summary>
@@ -8963,7 +9127,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr></tbody></table></div>
 </div></details>
 </details>
-<h3 id="spec-schemas">스키마 <span class="meta">(140개)</span></h3>
+<h3 id="spec-schemas">스키마 <span class="meta">(148개)</span></h3>
 <details class="sp-op" id="spec-schema-Error"><summary><code>Error</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
 
 <div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>error</code></td><td>object</td><td>필수</td><td></td></tr><tr><td><code>error.code</code></td><td>string</td><td>필수</td><td><code>IrisError</code> 코드(기계가 가르는 값)</td></tr><tr><td><code>error.message</code></td><td>string</td><td>필수</td><td>사람이 읽는 글(한국어)</td></tr></tbody></table></div>
@@ -9559,6 +9723,38 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <details class="sp-op" id="spec-schema-MailDraftInput"><summary><code>MailDraftInput</code> <span class="sp-sum">초안 칸. 준 칸만 쓴다.</span></summary><div class="sp-op-body">
 
 <div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>account</code></td><td>string</td><td></td><td>보낼 연결 계정(ID 또는 이름). 고칠 때 null · 빈 글은 무시</td></tr><tr><td><code>to</code></td><td>string | array&lt;string | object&gt;</td><td></td><td>받는이. &quot;이름 &lt;주소&gt;, 주소&quot; 꼴 글, 또는 글 · {name, address}(email도 받는다) 목록. 줄바꿈 · 잘못된 주소는 bad_address. 같은 주소는 한 번만</td></tr><tr><td><code>cc</code></td><td>string | array&lt;string | object&gt;</td><td></td><td>참조(받는이와 같은 꼴)</td></tr><tr><td><code>bcc</code></td><td>string | array&lt;string | object&gt;</td><td></td><td>숨은 참조(받는이와 같은 꼴)</td></tr><tr><td><code>subject</code></td><td>string</td><td></td><td>제목(한 줄, 500자까지)</td></tr><tr><td><code>body</code></td><td>string</td><td></td><td>본문(글, 200,000자까지)</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-schema-Checkpoint"><summary><code>Checkpoint</code> <span class="sp-sum">되돌리기 스냅숏 하나(src/core/checkpoints.ts Checkpoint). 요청 본문은 싣지 않는다 — 어느 요청인지는 turn_id로.</span></summary><div class="sp-op-body">
+
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>n</code></td><td>integer</td><td>필수</td><td>대화 안의 번호</td></tr><tr><td><code>ts</code></td><td>integer</td><td>필수</td><td>남긴 시각(ms)</td></tr><tr><td><code>reason</code></td><td>string<br>값: <code>&quot;turn&quot;</code> · <code>&quot;restore&quot;</code></td><td>필수</td><td>turn: 요청 앞 · restore: 복원 직전(되돌리기를 되돌릴 때 쓴다)</td></tr><tr><td><code>turn_id</code></td><td>string | null</td><td>필수</td><td>어느 요청 앞인지(요청 id)</td></tr><tr><td><code>label</code></td><td>string</td><td>필수</td><td>사람이 읽는 꼬리표(&quot;요청 앞&quot; · &quot;#3 복원 직전&quot;)</td></tr><tr><td><code>cwd</code></td><td>string</td><td>필수</td><td>스냅숏을 뜬 작업 폴더(복원은 이 폴더에 한다)</td></tr><tr><td><code>sha</code></td><td>string</td><td>필수</td><td>그림자 저장소의 커밋</td></tr><tr><td><code>files</code></td><td>integer</td><td>필수</td><td>담긴 파일 수</td></tr><tr><td><code>changed</code></td><td>integer</td><td>필수</td><td>앞 스냅숏과 견줘 바뀐 파일 수</td></tr><tr><td><code>skipped</code></td><td>array&lt;string&gt;</td><td>필수</td><td>크기 상한을 넘어 건너뛴 파일</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-schema-CheckpointRestoreEntry"><summary><code>CheckpointRestoreEntry</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
+
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>path</code></td><td>string</td><td>필수</td><td>작업 폴더 기준 경로</td></tr><tr><td><code>action</code></td><td>string<br>값: <code>&quot;modify&quot;</code> · <code>&quot;create&quot;</code> · <code>&quot;delete&quot;</code></td><td>필수</td><td>복원이 할 일: 덮어씀 · 다시 만듦 · 지움</td></tr><tr><td><code>hand_edited</code></td><td>boolean</td><td>필수</td><td>마지막 요청이 끝난 뒤 사람이 손으로 고친(지운 것 포함) 것으로 보이는 파일(파일 시각으로 가른 추정)</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-schema-CheckpointList"><summary><code>CheckpointList</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
+
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>items</code></td><td>array&lt;<a href="#spec-schema-Checkpoint">Checkpoint</a>&gt;</td><td>필수</td><td>오래된 것부터</td></tr><tr><td><code>enabled</code></td><td>boolean</td><td>필수</td><td>이 대화의 쓰기 앞에 스냅숏을 남기는가(설정 checkpoints가 켜졌거나 대화가 yolo)</td></tr><tr><td><code>runner_note</code></td><td>string</td><td>필수</td><td>CLI 실행기 대화에서 스냅숏이 하네스 본체와 다른 점(하네스 본체는 빈 글)</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-schema-CheckpointPreview"><summary><code>CheckpointPreview</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
+
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>n</code></td><td>integer</td><td>필수</td><td></td></tr><tr><td><code>cwd</code></td><td>string</td><td>필수</td><td></td></tr><tr><td><code>file</code></td><td>string | null</td><td>필수</td><td>파일 하나만 볼 때 그 파일</td></tr><tr><td><code>since</code></td><td>integer</td><td>필수</td><td>손 편집을 가른 기준 시각(ms) — 마지막으로 끝난 요청의 끝(없으면 스냅숏 시각)</td></tr><tr><td><code>files</code></td><td>array&lt;<a href="#spec-schema-CheckpointRestoreEntry">CheckpointRestoreEntry</a>&gt;</td><td>필수</td><td></td></tr><tr><td><code>skipped</code></td><td>array&lt;string&gt;</td><td>필수</td><td>큰 파일이라 손대지 않는 것</td></tr><tr><td><code>runner_note</code></td><td>string</td><td>필수</td><td>CLI 실행기 대화에서 스냅숏이 하네스 본체와 다른 점(하네스 본체는 빈 글)</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-schema-CheckpointRestored"><summary><code>CheckpointRestored</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
+
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>n</code></td><td>integer</td><td>필수</td><td></td></tr><tr><td><code>undo</code></td><td>integer</td><td>필수</td><td>복원 직전에 남긴 스냅숏 번호 — 그 번호로 복원하면 되돌리기를 되돌린다</td></tr><tr><td><code>files</code></td><td>array&lt;<a href="#spec-schema-CheckpointRestoreEntry">CheckpointRestoreEntry</a>&gt;</td><td>필수</td><td></td></tr><tr><td><code>skipped</code></td><td>array&lt;string&gt;</td><td>필수</td><td></td></tr><tr><td><code>runner_note</code></td><td>string</td><td>필수</td><td>CLI 실행기 대화에서 스냅숏이 하네스 본체와 다른 점(하네스 본체는 빈 글)</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-schema-UndoPreview"><summary><code>UndoPreview</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
+
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>message_id</code></td><td>integer</td><td>필수</td><td>뺄 주고받기의 첫 메시지(사용자 요청 글) id</td></tr><tr><td><code>messages</code></td><td>integer</td><td>필수</td><td>뺄 메시지 수(요청 글 포함)</td></tr><tr><td><code>text</code></td><td>string</td><td>필수</td><td>사용자가 쓴 요청 글</td></tr><tr><td><code>turn_id</code></td><td>string | null</td><td>필수</td><td>그 글을 낸 요청 id(찾지 못하면 null)</td></tr><tr><td><code>files_note</code></td><td>string</td><td>필수</td><td>파일은 되돌리지 않는다는 안내와 /rollback</td></tr><tr><td><code>runner_note</code></td><td>string</td><td>필수</td><td>CLI 실행기 대화에서 undo가 다른 점(실행기 쪽 대화에 남는다). 하네스 본체는 빈 글</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-schema-UndoResult"><summary><code>UndoResult</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
+
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>message_id</code></td><td>integer</td><td>필수</td><td></td></tr><tr><td><code>removed</code></td><td>integer</td><td>필수</td><td>뺀 메시지 수</td></tr><tr><td><code>turn_id</code></td><td>string | null</td><td>필수</td><td></td></tr><tr><td><code>files_note</code></td><td>string</td><td>필수</td><td>파일은 되돌리지 않는다는 안내와 /rollback</td></tr><tr><td><code>runner_note</code></td><td>string</td><td>필수</td><td>CLI 실행기 대화에서 undo가 다른 점(실행기 쪽 대화에 남는다). 하네스 본체는 빈 글</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-schema-RetryResult"><summary><code>RetryResult</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
+
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>turn</code></td><td><a href="#spec-schema-SessionTurn">SessionTurn</a></td><td>필수</td><td></td></tr><tr><td><code>from_turn</code></td><td>string</td><td>필수</td><td>다시 보낸 앞 요청 id</td></tr></tbody></table></div>
 </div></details>
 <h2 id="spec-cli">CLI <span class="meta">(iris 0.0.1 · 명령 34개 · 하위 명령 133개)</span></h2>
 <p>Iris 명령줄. 읽기 · 쓰기는 데이터 홈의 저장소(DB)에 직접 하고, 실행은 엔진(iris serve)이 맡는다. 옵션은 --이름 값 또는 --이름=값으로 준다(값 없는 옵션은 type bool). 같은 옵션을 여러 번 줄 수 있는 것은 type list, 그 밖의 옵션을 여러 번 주면 마지막 값이 남는다. -- 뒤는 모두 위치 인자다. 명령줄은 모르는 옵션을 거절하지 않고 무시한다(이 명세에 없는 옵션은 아무 일도 하지 않는다).</p>

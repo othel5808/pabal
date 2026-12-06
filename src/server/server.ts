@@ -40,6 +40,8 @@ import { sessionHandoffs } from '../core/handoff.ts';
 import { applyNextMode } from '../core/turn-boundary.ts';
 import { NO_PROFILE_MESSAGE, YOLO_FROM_PLAN_NOTE, assertSessionYoloActor, changeSessionSettings, checkModelName, continueSession, defaultChatProfile, setSessionYolo, settingsState } from '../core/session-settings.ts';
 import { yoloRunnerNote } from '../agent/cli-turn.ts';
+import { checkpointRunnerNote, checkpointsWanted, listCheckpoints, previewRestore, restoreCheckpoint } from '../core/checkpoints.ts';
+import { RESTORE_BUSY_MESSAGE, assertIdle, previewUndo, retryLastMessage, undoLastExchange } from '../core/session-undo.ts';
 import { sessionBus } from '../agent/runner.ts';
 import { listSkills, readSkill } from '../agent/skills.ts';
 import { FEATURE_OF } from '../agent/toolset.ts';
@@ -415,6 +417,33 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     const n = continueSession(db, params[0]!, { project: body.project === undefined ? undefined : body.project === null ? null : String(body.project), profile: typeof body.profile === 'string' && body.profile ? body.profile : undefined }, ACTOR);
     return { ...n, settings: settingsState(db, n.id) };
   });
+  // ── 되돌리기(작업 t_909pqma9 2/4): 스냅숏 목록 · 미리 보기 · 복원, 대화 기록 undo(미리 보기 · 실행) · retry ──
+  // 쓰기(복원 · undo · retry)는 웹 화면(같은 출처)에서 온 요청만 받는다(originRequired). 에이전트 도구 · 하네스에는 이 길이 없다.
+  // 미리 보기(GET)와 실행(POST)을 나눠, 화면이 바뀔 것을 먼저 보이고 확인을 받은 뒤 실행한다.
+  const checkpointNo = (v: string) => {
+    if (!/^\d+$/.test(v)) throw new IrisError('bad_value', `스냅숏 번호는 숫자여야 합니다: ${v}`);
+    return Number(v);
+  };
+  const sessionRunner = (s: Row) => db.get<{ runner: string }>('SELECT runner FROM profiles WHERE id = ?', s.profile_id)?.runner ?? 'native';
+  route('GET', '/api/sessions/:id/checkpoints', ({ params }) => {
+    const s = ss.getSession(db, params[0]!);
+    return { items: listCheckpoints(db, s.id), enabled: checkpointsWanted(db, s), runner_note: checkpointRunnerNote(sessionRunner(s)) };
+  });
+  route('GET', '/api/sessions/:id/checkpoints/:n', ({ params, query }) => {
+    const s = ss.getSession(db, params[0]!);
+    return { ...previewRestore(db, s.id, checkpointNo(params[1]!), { file: query.get('file') || null }), runner_note: checkpointRunnerNote(sessionRunner(s)) };
+  });
+  route('POST', '/api/sessions/:id/checkpoints/:n/restore', ({ params, body }) => {
+    const s = ss.getSession(db, params[0]!);
+    const n = checkpointNo(params[1]!);
+    if (body.file !== undefined && body.file !== null && typeof body.file !== 'string') throw new IrisError('bad_value', 'file은 작업 폴더 기준 경로(글)여야 합니다.');
+    assertIdle(db, s.id, RESTORE_BUSY_MESSAGE);
+    // 복원 사건(checkpoint.restored)은 코어가 남긴다.
+    return { ...restoreCheckpoint(db, s.id, n, { file: body.file || null, actor: ACTOR }), runner_note: checkpointRunnerNote(sessionRunner(s)) };
+  });
+  route('GET', '/api/sessions/:id/undo', ({ params }) => previewUndo(db, params[0]!));
+  route('POST', '/api/sessions/:id/undo', ({ params }) => undoLastExchange(db, params[0]!, ACTOR));
+  route('POST', '/api/sessions/:id/retry', ({ params }) => retryLastMessage(db, params[0]!, ACTOR));
   // 대화 삭제(R18-2): 끝나지 않은 요청이 있으면 409. 지운 미처리 확인 요청 수 · 연결을 푼 할 일 수를 돌려준다.
   route('DELETE', '/api/sessions/:id', ({ params }) => ss.deleteSession(db, params[0]!, ACTOR));
   // ── 스킬 ──
@@ -639,7 +668,8 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
    * 에이전트 셸의 단순한 curl · fetch를 막으려는 것이다. Origin을 지어 붙인 요청은 지나간다 — 알려진 한계(docs/chat-settings-plan.md 7절 ⓐ).
    */
   function originRequired(req: IncomingMessage, path: string): boolean {
-    return (req.method === 'POST' && path === '/api/sessions') || (req.method === 'PATCH' && /^\/api\/sessions\/[^/]+$/.test(path)) || (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/continue$/.test(path));
+    return (req.method === 'POST' && path === '/api/sessions') || (req.method === 'PATCH' && /^\/api\/sessions\/[^/]+$/.test(path))
+      || (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/(continue|undo|retry|checkpoints\/[^/]+\/restore)$/.test(path));
   }
 
   /** 브라우저의 다른 사이트가 이 서버로 요청을 보내지 못하게 한다(Host·Origin 확인). */
@@ -692,7 +722,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
         const open = findDirect(false, req.method, path);
         if (open) return void (await open.d.h({ req, res, url, params: open.params }));
         if (!authorized(req)) return send(res, 401, { error: { code: 'unauthorized', message: '접근 토큰이 필요합니다.' } });
-        if (originRequired(req, path) && !req.headers.origin) return send(res, 403, { error: { code: 'origin_required', message: '대화를 만들거나 설정을 바꾸는 요청은 웹 화면에서만 받습니다(Origin 없음). 터미널에서는 iris chat의 /mode · /model · /project · /profile · /continue를 쓰세요.' } });
+        if (originRequired(req, path) && !req.headers.origin) return send(res, 403, { error: { code: 'origin_required', message: '대화를 만들거나 설정을 바꾸거나 되돌리는(복원 · undo · retry) 요청은 웹 화면에서만 받습니다(Origin 없음). 터미널에서는 iris chat의 /mode · /model · /project · /profile · /continue를 쓰세요.' } });
         const hit = findDirect(true, req.method, path);
         if (hit) return void (await hit.d.h({ req, res, url, params: hit.params }));
         if (req.method !== 'GET' && req.method !== 'DELETE' && !(req.headers['content-type'] ?? '').includes('application/json'))

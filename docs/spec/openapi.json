@@ -17176,6 +17176,542 @@
           }
         }
       }
+    },
+    "/api/sessions/{id}/checkpoints": {
+      "get": {
+        "operationId": "listSessionCheckpoints",
+        "tags": [
+          "대화"
+        ],
+        "summary": "대화의 되돌리기 스냅숏 목록",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "스냅숏 목록",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckpointList"
+                },
+                "example": {
+                  "items": [
+                    {
+                      "n": 1,
+                      "ts": 1764979200000,
+                      "reason": "turn",
+                      "turn_id": "turn_abcd1234",
+                      "label": "요청 앞",
+                      "cwd": "/home/me/src/demo",
+                      "sha": "3f2a9c1",
+                      "files": 12,
+                      "changed": 12,
+                      "skipped": []
+                    }
+                  ],
+                  "enabled": true,
+                  "runner_note": ""
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "`not_found` — 대화가 없다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "대화(맨 위 대화)에 모인 스냅숏을 오래된 것부터 돌려준다. 바뀐 파일 수 · 어느 요청 앞인지(turn_id) · 꼬리표. CLI 실행기 대화면 runner_note에 다른 점을 싣는다."
+      }
+    },
+    "/api/sessions/{id}/checkpoints/{n}": {
+      "get": {
+        "operationId": "previewSessionCheckpoint",
+        "tags": [
+          "대화"
+        ],
+        "summary": "스냅숏으로 되돌리면 바뀔 파일(미리 보기)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "required": true,
+            "description": "대화 안의 스냅숏 번호(1부터, 지워져도 다시 쓰지 않는다)",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$"
+            }
+          },
+          {
+            "name": "file",
+            "in": "query",
+            "required": false,
+            "description": "파일 하나만 볼 때 그 파일(작업 폴더 기준 경로). 작업 폴더 밖이면 400",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "바뀔 파일과 손 편집 표시",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckpointPreview"
+                },
+                "example": {
+                  "n": 1,
+                  "cwd": "/home/me/src/demo",
+                  "file": null,
+                  "since": 1764979300000,
+                  "files": [
+                    {
+                      "path": "README.md",
+                      "action": "modify",
+                      "hand_edited": false
+                    },
+                    {
+                      "path": "notes.txt",
+                      "action": "delete",
+                      "hand_edited": true
+                    }
+                  ],
+                  "skipped": [],
+                  "runner_note": ""
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`bad_value` — 번호가 숫자가 아니거나 고른 파일이 작업 폴더 밖이다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "`not_found` — 대화나 그 번호의 스냅숏이 없다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "아무것도 바꾸지 않는다. 복원이 덮어쓸 · 다시 만들 · 지울 파일과, 마지막 요청이 끝난 뒤 사람이 손으로 고친 것으로 보이는 파일(hand_edited)을 보인다. 화면은 이것을 보이고 확인을 받은 뒤 restore를 부른다."
+      }
+    },
+    "/api/sessions/{id}/checkpoints/{n}/restore": {
+      "post": {
+        "operationId": "restoreSessionCheckpoint",
+        "tags": [
+          "대화"
+        ],
+        "summary": "스냅숏으로 되돌린다(웹 화면에서만 — Origin 필요)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "required": true,
+            "description": "대화 안의 스냅숏 번호(1부터, 지워져도 다시 쓰지 않는다)",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "파일 하나만 되돌릴 때 그 파일(작업 폴더 기준 경로). 없으면 전체"
+                  }
+                }
+              },
+              "example": {
+                "file": "README.md"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "되돌린 결과",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckpointRestored"
+                },
+                "example": {
+                  "n": 1,
+                  "undo": 4,
+                  "files": [
+                    {
+                      "path": "README.md",
+                      "action": "modify",
+                      "hand_edited": false
+                    },
+                    {
+                      "path": "notes.txt",
+                      "action": "delete",
+                      "hand_edited": true
+                    }
+                  ],
+                  "skipped": [],
+                  "runner_note": ""
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`bad_value` — 번호가 숫자가 아니거나, file이 글이 아니거나 작업 폴더 밖이다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "`origin_required` — 웹 화면(같은 출처)에서 온 요청이 아니다(Origin 없음)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found` — 대화나 그 번호의 스냅숏이 없다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`busy` — 요청이 도는 중(대기 · 실행 · 계정 대기)이거나 승인을 기다리는 중이다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "500": {
+            "description": "`checkpoint_failed` — 복원 직전 스냅숏을 남기지 못했다(아무것도 바꾸지 않았다)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "먼저 지금 상태를 스냅숏(reason restore)으로 남기고 되돌린다 — 응답의 undo 번호로 복원하면 되돌리기를 되돌린다. 무시 파일 · 큰 파일은 손대지 않는다. 사건 `checkpoint.created` · `checkpoint.restored`."
+      }
+    },
+    "/api/sessions/{id}/undo": {
+      "get": {
+        "operationId": "previewSessionUndo",
+        "tags": [
+          "대화"
+        ],
+        "summary": "마지막 주고받기 빼기(미리 보기)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "빠질 주고받기",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UndoPreview"
+                },
+                "example": {
+                  "message_id": 42,
+                  "messages": 4,
+                  "text": "README를 요약해 줘",
+                  "turn_id": "turn_abcd1234",
+                  "files_note": "대화 기록에서만 뺍니다 — 파일은 되돌리지 않습니다. 작업 폴더를 되돌리려면 /rollback(스냅숏 목록)을 쓰세요.",
+                  "runner_note": ""
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "`not_found` — 대화가 없다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`nothing_to_undo` — 뺄 주고받기가 없다(사용자 메시지가 없거나 요약 앞)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "description": "아무것도 바꾸지 않는다. 마지막 사용자 요청 글과 그 뒤의 답 · 도구 메시지 수, 파일은 되돌리지 않는다는 안내, CLI 실행기 대화의 다른 점을 보인다."
+      },
+      "post": {
+        "operationId": "undoSessionExchange",
+        "tags": [
+          "대화"
+        ],
+        "summary": "마지막 주고받기를 대화에서 뺀다(웹 화면에서만 — Origin 필요)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "뺀 결과",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UndoResult"
+                },
+                "example": {
+                  "message_id": 42,
+                  "removed": 4,
+                  "turn_id": "turn_abcd1234",
+                  "files_note": "대화 기록에서만 뺍니다 — 파일은 되돌리지 않습니다. 작업 폴더를 되돌리려면 /rollback(스냅숏 목록)을 쓰세요.",
+                  "runner_note": ""
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "`origin_required` — 웹 화면(같은 출처)에서 온 요청이 아니다(Origin 없음)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found` — 대화가 없다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`busy` — 요청이 도는 중(대기 · 실행 · 계정 대기)이거나 승인을 기다리는 중이다 · `nothing_to_undo` — 뺄 주고받기가 없다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          }
+        },
+        "description": "지우지 않고 비활성으로 돌려 모델에게 가지 않게 하고 meta.undone을 붙인다(기록에는 남는다). 파일은 되돌리지 않는다. 본문은 보지 않지만 JSON 요청이어야 한다. 사건 `session.undone`(요청 본문 없이).",
+        "x-iris-no-body": true
+      }
+    },
+    "/api/sessions/{id}/retry": {
+      "post": {
+        "operationId": "retrySessionMessage",
+        "tags": [
+          "대화"
+        ],
+        "summary": "마지막 사용자 메시지를 다시 보낸다(웹 화면에서만 — Origin 필요)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "새 요청",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetryResult"
+                },
+                "example": {
+                  "turn": {
+                    "id": "turn_efgh5678",
+                    "session_id": "s_abcd1234",
+                    "status": "queued",
+                    "input": "README를 요약해 줘",
+                    "stop_reason": null,
+                    "error": null,
+                    "wait_until": null,
+                    "owner": null,
+                    "created_by": "user:web",
+                    "created_at": 1764979400000,
+                    "started_at": null,
+                    "ended_at": null,
+                    "attachments": "[]",
+                    "origin": null
+                  },
+                  "from_turn": "turn_abcd1234"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`bad_turn` — 붙였던 파일이 없어졌다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "`origin_required` — 웹 화면(같은 출처)에서 온 요청이 아니다(Origin 없음)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found` — 대화가 없다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`busy` — 요청이 도는 중(대기 · 실행 · 계정 대기)이거나 승인을 기다리는 중이다 · `nothing_to_retry` — 다시 보낼 사용자 메시지가 없거나 다른 곳에서 온 요청이다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          }
+        },
+        "description": "마지막 사용자 메시지를 낸 요청의 입력 · 첨부를 그대로 새 요청으로 큐에 넣는다. 기존 주고받기는 그대로 둔다(빼려면 undo). 본문은 보지 않지만 JSON 요청이어야 한다. 사건 `turn.queued` · `session.retried`.",
+        "x-iris-no-body": true
+      }
     }
   },
   "components": {
@@ -28523,6 +29059,298 @@
           "body": {
             "type": "string",
             "description": "본문(글, 200,000자까지)"
+          }
+        }
+      },
+      "Checkpoint": {
+        "type": "object",
+        "description": "되돌리기 스냅숏 하나(src/core/checkpoints.ts Checkpoint). 요청 본문은 싣지 않는다 — 어느 요청인지는 turn_id로.",
+        "required": [
+          "n",
+          "ts",
+          "reason",
+          "turn_id",
+          "label",
+          "cwd",
+          "sha",
+          "files",
+          "changed",
+          "skipped"
+        ],
+        "properties": {
+          "n": {
+            "type": "integer",
+            "description": "대화 안의 번호"
+          },
+          "ts": {
+            "type": "integer",
+            "description": "남긴 시각(ms)"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "turn",
+              "restore"
+            ],
+            "description": "turn: 요청 앞 · restore: 복원 직전(되돌리기를 되돌릴 때 쓴다)"
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "어느 요청 앞인지(요청 id)"
+          },
+          "label": {
+            "type": "string",
+            "description": "사람이 읽는 꼬리표(\"요청 앞\" · \"#3 복원 직전\")"
+          },
+          "cwd": {
+            "type": "string",
+            "description": "스냅숏을 뜬 작업 폴더(복원은 이 폴더에 한다)"
+          },
+          "sha": {
+            "type": "string",
+            "description": "그림자 저장소의 커밋"
+          },
+          "files": {
+            "type": "integer",
+            "description": "담긴 파일 수"
+          },
+          "changed": {
+            "type": "integer",
+            "description": "앞 스냅숏과 견줘 바뀐 파일 수"
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "크기 상한을 넘어 건너뛴 파일"
+          }
+        }
+      },
+      "CheckpointRestoreEntry": {
+        "type": "object",
+        "required": [
+          "path",
+          "action",
+          "hand_edited"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "작업 폴더 기준 경로"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "modify",
+              "create",
+              "delete"
+            ],
+            "description": "복원이 할 일: 덮어씀 · 다시 만듦 · 지움"
+          },
+          "hand_edited": {
+            "type": "boolean",
+            "description": "마지막 요청이 끝난 뒤 사람이 손으로 고친(지운 것 포함) 것으로 보이는 파일(파일 시각으로 가른 추정)"
+          }
+        }
+      },
+      "CheckpointList": {
+        "type": "object",
+        "required": [
+          "items",
+          "enabled",
+          "runner_note"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Checkpoint"
+            },
+            "description": "오래된 것부터"
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "이 대화의 쓰기 앞에 스냅숏을 남기는가(설정 checkpoints가 켜졌거나 대화가 yolo)"
+          },
+          "runner_note": {
+            "type": "string",
+            "description": "CLI 실행기 대화에서 스냅숏이 하네스 본체와 다른 점(하네스 본체는 빈 글)"
+          }
+        }
+      },
+      "CheckpointPreview": {
+        "type": "object",
+        "required": [
+          "n",
+          "cwd",
+          "file",
+          "since",
+          "files",
+          "skipped",
+          "runner_note"
+        ],
+        "properties": {
+          "n": {
+            "type": "integer"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "file": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "파일 하나만 볼 때 그 파일"
+          },
+          "since": {
+            "type": "integer",
+            "description": "손 편집을 가른 기준 시각(ms) — 마지막으로 끝난 요청의 끝(없으면 스냅숏 시각)"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CheckpointRestoreEntry"
+            }
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "큰 파일이라 손대지 않는 것"
+          },
+          "runner_note": {
+            "type": "string",
+            "description": "CLI 실행기 대화에서 스냅숏이 하네스 본체와 다른 점(하네스 본체는 빈 글)"
+          }
+        }
+      },
+      "CheckpointRestored": {
+        "type": "object",
+        "required": [
+          "n",
+          "undo",
+          "files",
+          "skipped",
+          "runner_note"
+        ],
+        "properties": {
+          "n": {
+            "type": "integer"
+          },
+          "undo": {
+            "type": "integer",
+            "description": "복원 직전에 남긴 스냅숏 번호 — 그 번호로 복원하면 되돌리기를 되돌린다"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CheckpointRestoreEntry"
+            }
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "runner_note": {
+            "type": "string",
+            "description": "CLI 실행기 대화에서 스냅숏이 하네스 본체와 다른 점(하네스 본체는 빈 글)"
+          }
+        }
+      },
+      "UndoPreview": {
+        "type": "object",
+        "required": [
+          "message_id",
+          "messages",
+          "text",
+          "turn_id",
+          "files_note",
+          "runner_note"
+        ],
+        "properties": {
+          "message_id": {
+            "type": "integer",
+            "description": "뺄 주고받기의 첫 메시지(사용자 요청 글) id"
+          },
+          "messages": {
+            "type": "integer",
+            "description": "뺄 메시지 수(요청 글 포함)"
+          },
+          "text": {
+            "type": "string",
+            "description": "사용자가 쓴 요청 글"
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "그 글을 낸 요청 id(찾지 못하면 null)"
+          },
+          "files_note": {
+            "type": "string",
+            "description": "파일은 되돌리지 않는다는 안내와 /rollback"
+          },
+          "runner_note": {
+            "type": "string",
+            "description": "CLI 실행기 대화에서 undo가 다른 점(실행기 쪽 대화에 남는다). 하네스 본체는 빈 글"
+          }
+        }
+      },
+      "UndoResult": {
+        "type": "object",
+        "required": [
+          "message_id",
+          "removed",
+          "turn_id",
+          "files_note",
+          "runner_note"
+        ],
+        "properties": {
+          "message_id": {
+            "type": "integer"
+          },
+          "removed": {
+            "type": "integer",
+            "description": "뺀 메시지 수"
+          },
+          "turn_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "files_note": {
+            "type": "string",
+            "description": "파일은 되돌리지 않는다는 안내와 /rollback"
+          },
+          "runner_note": {
+            "type": "string",
+            "description": "CLI 실행기 대화에서 undo가 다른 점(실행기 쪽 대화에 남는다). 하네스 본체는 빈 글"
+          }
+        }
+      },
+      "RetryResult": {
+        "type": "object",
+        "required": [
+          "turn",
+          "from_turn"
+        ],
+        "properties": {
+          "turn": {
+            "$ref": "#/components/schemas/SessionTurn"
+          },
+          "from_turn": {
+            "type": "string",
+            "description": "다시 보낸 앞 요청 id"
           }
         }
       }

@@ -294,7 +294,8 @@ export function boardPanes(db: Db, ids: string[]): Row[] {
     const row = db.get('SELECT * FROM sessions WHERE id = ?', id);
     if (!row) return { id, missing: true };
     const s = inflateSession(row);
-    const recent = db.all('SELECT id, role, content, created_at FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT 40', id);
+    // undo로 뺀 주고받기(meta.undone, src/core/session-undo.ts)는 마지막 요청 · 답으로 보이지 않는다.
+    const recent = db.all("SELECT id, role, content, created_at FROM messages WHERE session_id = ? AND json_extract(meta, '$.undone') IS NULL ORDER BY id DESC LIMIT 40", id);
     const answer = recent.find((m) => m.role === 'assistant' && text(m).trim());
     // 하네스가 붙인 안내와 환경 설명은 빼고, 사람이 쓴 말만 보여 준다.
     const request = recent.map((m) => (m.role === 'user' ? text(m).replace(/^<환경>[\s\S]*?<\/환경>\s*/, '').replace(/\s*<하네스 안내>[\s\S]*?<\/하네스 안내>\s*/, '').trim() : '')).find((t) => t && !t.startsWith('[하네스]'));
