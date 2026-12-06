@@ -7,7 +7,7 @@ import { dirname, join, normalize, relative, sep } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { inflateRawSync } from 'node:zlib';
 import { IrisError } from '../core/util.ts';
-import { listSkills, parseFrontmatter } from '../agent/skills.ts';
+import { archivedSkillExists, listSkills, parseFrontmatter } from '../agent/skills.ts';
 import { installAllowed, scanSkill, LIMITS, type ScanResult, type Trust } from './guard.ts';
 import type { Db } from '../core/db.ts';
 import { forgetSkillRecord, noteMarketSkill } from '../core/skill-records.ts';
@@ -404,6 +404,9 @@ export async function installSkill(home: string, identifier: string, o: HubOptio
     if (!ins.allowed.ok) {
       audit(home, 'BLOCKED', ins.name, `${tag} ${ins.identifier}`);
       return { installed: false, name: ins.name, path: null, inspection: summary, message: ins.allowed.reason };
+    }
+    if (archivedSkillExists(home, ins.name)) {
+      throw new IrisError('conflict', `같은 이름의 스킬이 보관돼 있습니다(${ins.name}, 스킬 자동 정리). 보관된 것을 덮거나 두 벌이 생기지 않게 설치하지 않습니다 — 보관된 것을 되살려 지운 뒤 설치하세요.`, 409);
     }
     const lock = readLock(home);
     const existing = listSkills(home, null, { all: true }).find((s) => s.name === ins.name);

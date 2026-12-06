@@ -101,27 +101,48 @@ function readOne(file: string, fallbackName: string, scope: 'global' | 'project'
 
 const PLATFORM = process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux';
 
+/** 한 뿌리 폴더 아래의 스킬들(<뿌리>/[<분류>/]<이름>/SKILL.md). 점으로 시작하는 폴더(.pending · .hub · .archive …)는 건너뛴다. */
+function scanRoot(root: string, scope: 'global' | 'project', all: boolean, into: Map<string, Skill>): void {
+  const walk = (dir: string, depth: number, category: string) => {
+    if (!existsSync(dir)) return;
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (!e.isDirectory() || e.name.startsWith('.')) continue;
+      const sub = join(dir, e.name);
+      const file = join(sub, 'SKILL.md');
+      if (existsSync(file)) {
+        const s = readOne(file, e.name, scope, category);
+        // 이 컴퓨터에서 쓸 수 없는 스킬(platforms)은 목록에 넣지 않는다. 프로젝트 스킬이 같은 이름의 전역 스킬보다 우선한다.
+        if (s && (all || !s.platforms.length || s.platforms.includes(PLATFORM))) into.set(s.name, s);
+      } else if (depth < 2) walk(sub, depth + 1, e.name);
+    }
+  };
+  walk(root, 0, '');
+}
+
 export function listSkills(home: string, projectPath: string | null, opts: { all?: boolean } = {}): Skill[] {
   const out = new Map<string, Skill>();
-  const scan = (root: string, scope: 'global' | 'project') => {
-    const walk = (dir: string, depth: number, category: string) => {
-      if (!existsSync(dir)) return;
-      for (const e of readdirSync(dir, { withFileTypes: true })) {
-        if (!e.isDirectory() || e.name.startsWith('.')) continue;
-        const sub = join(dir, e.name);
-        const file = join(sub, 'SKILL.md');
-        if (existsSync(file)) {
-          const s = readOne(file, e.name, scope, category);
-          // 이 컴퓨터에서 쓸 수 없는 스킬(platforms)은 목록에 넣지 않는다. 프로젝트 스킬이 같은 이름의 전역 스킬보다 우선한다.
-          if (s && (opts.all || !s.platforms.length || s.platforms.includes(PLATFORM))) out.set(s.name, s);
-        } else if (depth < 2) walk(sub, depth + 1, e.name);
-      }
-    };
-    walk(root, 0, '');
-  };
-  scan(join(home, 'skills'), 'global');
-  if (projectPath) scan(join(projectPath, '.iris', 'skills'), 'project');
+  scanRoot(join(home, 'skills'), 'global', Boolean(opts.all), out);
+  if (projectPath) scanRoot(join(projectPath, '.iris', 'skills'), 'project', Boolean(opts.all), out);
   return [...out.values()].sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
+}
+
+// ───────────────────────── 보관된 스킬(스킬 자동 정리, src/core/skill-curator.ts) ─────────────────────────
+
+/** 보관된 전역 스킬을 두는 곳. 점 폴더라 listSkills가 건너뛴다 — 프롬프트의 스킬 목록 · load_skill에 나오지 않는다. 안의 짜임은 <홈>/skills와 같다(분류 폴더 그대로). */
+export function archiveRoot(home: string): string {
+  return join(home, 'skills', '.archive');
+}
+
+/** 보관된 스킬들(이름 순). 짜임은 listSkills와 같다(scope는 global). */
+export function listArchivedSkillDirs(home: string): Skill[] {
+  const out = new Map<string, Skill>();
+  scanRoot(archiveRoot(home), 'global', true, out);
+  return [...out.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** 같은 이름의 스킬이 보관돼 있는가. 있으면 같은 이름으로 새 스킬을 들이지 않는다(승인 · 마켓 설치) — 되살리기와 두 벌이 생기지 않게. */
+export function archivedSkillExists(home: string, name: string): boolean {
+  return listArchivedSkillDirs(home).some((s) => s.name === name);
 }
 
 /** Hermes용으로 쓰인 스킬은 Hermes 도구 이름을 부른다. Iris의 같은 도구를 알려 준다. */
@@ -188,6 +209,7 @@ export function writePendingSkill(home: string, name: string, description: strin
   if (!description.trim()) throw new Error('description이 비어 있습니다. 언제 이 스킬을 불러야 하는지 한 줄로 적으세요.');
   if (body.trim().length < 40) throw new Error('본문이 너무 짧습니다. 단계·명령·확인 방법을 적으세요.');
   if (body.length > 100_000) throw new Error('본문이 너무 깁니다(10만 자 상한).');
+  if (archivedSkillExists(home, name)) throw new Error(`같은 이름의 스킬이 보관돼 있습니다: ${name}. 다른 이름을 쓰세요(보관된 스킬은 사용자만 되살립니다).`);
   const dir = pendingDir(home, name);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: ${description.replace(/\s+/g, ' ').trim()}\n---\n\n${body.trim()}\n`);
@@ -197,6 +219,7 @@ export function writePendingSkill(home: string, name: string, description: strin
 export function approvePendingSkill(home: string, name: string): string {
   const from = pendingDir(home, name);
   if (!existsSync(join(from, 'SKILL.md'))) throw new Error(`승인 대기 중인 스킬이 없습니다: ${name}`);
+  if (archivedSkillExists(home, name)) throw new Error(`같은 이름의 스킬이 보관돼 있습니다: ${name}. 보관된 것을 먼저 되살리거나, 이 제안을 버리세요.`);
   const to = join(home, 'skills', name);
   const existing = listSkills(home, null, { all: true }).find((s) => s.name === name && s.scope === 'global');
   const target = existing?.dir ?? to;

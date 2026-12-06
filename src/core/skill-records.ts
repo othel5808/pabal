@@ -9,14 +9,14 @@
 //  - CLI 실행기 대화 · 큐 작업자: 실행기가 이미 내 주는 도구 호출 · 결과(대화 기록 · 실행 로그)에서 스킬 파일 읽기를 찾는다(새 통로 없음).
 //    파일 읽기 도구(Claude Code Read · ACP 읽기)의 경로, 또는 셸 명령에서 본문을 출력하는 읽기 명령이 글자 그대로의 스킬 파일 경로를 읽은 것만.
 //    변수 · 명령 치환 · 글로브로 만든 경로, 파이프 · 출력 돌리기, 목록 밖 명령은 실제로 읽혔는지 확인할 수 없어 세지 않는다("Iris가 확인한 쓰임").
-// stage · stage_at · pinned · archived_dir 칸은 정리 판정(2단계)이 쓴다. 여기서는 만들기만 한다.
+// stage · stage_at · pinned · archived_dir 칸은 정리 판정(src/core/skill-curator.ts)이 쓴다. 여기서는 묵힘이 다시 쓰이면 쓰는 중으로 돌리는 것만 한다(noteSkillUsed).
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { Db, Row } from './db.ts';
 import { now } from './util.ts';
-import { listSkills, type Skill } from '../agent/skills.ts';
+import { archivedSkillExists, listSkills, type Skill } from '../agent/skills.ts';
 import { readLock } from '../skills/hub.ts';
 
 export type SkillOrigin = 'agent' | 'market' | 'unknown';
@@ -107,8 +107,9 @@ export function noteMarketSkill(db: Db, name: string, at = now()): void {
   );
 }
 
-/** 스킬을 지웠으면(iris skill rm · 웹의 지우기) 기록도 지운다. */
+/** 스킬을 지웠으면(iris skill rm · 웹의 지우기) 기록도 지운다. 같은 이름의 스킬이 보관돼 있으면 그 기록이므로 남긴다(스킬 자동 정리). */
 export function forgetSkillRecord(db: Db, name: string): void {
+  if (archivedSkillExists(db.home, name)) return;
   db.run('DELETE FROM skill_records WHERE name = ?', name);
   db.run('DELETE FROM skill_use_scopes WHERE name = ?', name);
 }
@@ -151,7 +152,13 @@ export function noteSkillUsed(db: Db, name: string, opts: { at?: number; scope?:
       db.run('INSERT INTO skill_records (name, origin, created_at, last_used_at, use_count, updated_at) VALUES (?, ?, ?, ?, 1, ?)', name, origin, at, at, at);
       return true;
     }
-    db.run('UPDATE skill_records SET use_count = use_count + 1, last_used_at = max(coalesce(last_used_at, 0), ?), updated_at = ? WHERE name = ?', at, at, name);
+    // 묵힘(stale)인 스킬이 다시 쓰이면 쓰는 중으로 돌린다(스킬 자동 정리). 보관된 스킬은 목록에 없어 여기로 오지 않는다 — 되살리기로만 돌아온다.
+    db.run(
+      `UPDATE skill_records SET use_count = use_count + 1, last_used_at = max(coalesce(last_used_at, 0), ?), updated_at = ?,
+         stage_at = CASE WHEN stage = 'stale' THEN ? ELSE stage_at END, stage = CASE WHEN stage = 'stale' THEN 'active' ELSE stage END
+       WHERE name = ?`,
+      at, at, at, name,
+    );
     return true;
   });
 }
