@@ -14,7 +14,9 @@ import { closeMcp } from '../agent/mcp.ts';
 import { ensureShims } from '../engine/guard.ts';
 import { SessionRunner } from '../agent/runner.ts';
 import { MODE_LABEL } from '../agent/permissions.ts';
-import { compact, type ApprovalChoice } from '../agent/loop.ts';
+import { compact, sessionContextUsage, type ApprovalChoice } from '../agent/loop.ts';
+import { contextLines } from '../core/context-usage.ts';
+import { listSessionAgents, sessionAgentLines } from '../core/agents-view.ts';
 import { textOf, type Block } from '../agent/types.ts';
 import { routedCall } from '../agent/runner.ts';
 import { yoloRunnerNote } from '../agent/cli-turn.ts';
@@ -306,6 +308,17 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
     if (auto && session) cancelTurns(db, session.id, 'user:cli');
   };
 
+  // ── 한도 근처 경고: 코어가 대화마다 단계별로 한 번 남기는 사건(session.context_warn)을 답이 끝난 뒤 한 줄로 보인다. ──
+  // 이 창을 연 뒤에 생긴 것만 보인다(이어 연 대화의 옛 경고는 되풀이하지 않는다). 모델에게 가는 글에는 넣지 않는다.
+  let warnSeen = db.get<{ n: number }>("SELECT coalesce(max(id), 0) AS n FROM events WHERE type = 'session.context_warn'")!.n;
+  const contextWarnNews = (sid: string) => {
+    for (const e of db.all("SELECT id, message FROM events WHERE type = 'session.context_warn' AND id > ? AND json_extract(data, '$.session_id') = ? ORDER BY id", warnSeen, sid)) {
+      warnSeen = Math.max(warnSeen, Number(e.id));
+      endLine();
+      say(c('33', `  ⚠ ${e.message}`));
+    }
+  };
+
   // 실행기의 스냅숏 다른 점(checkpointRunnerNote)은 이 창에서 스냅숏 줄을 처음 보일 때 한 번만 덧붙인다.
   let cpRunnerNoted = false;
   /** 큐에 넣은 요청 하나를 이 창에서 돌리고 결과를 보인다(보내기 · /retry가 같이 쓴다). */
@@ -365,6 +378,7 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
       else if (r.stop === 'refusal') say(c('33', '(모델이 이 요청을 거절했습니다.)'));
       else if (r.stop === 'max_tokens') say(c('33', '(출력 한도에서 응답이 잘렸습니다.)'));
       if (!r && db.get("SELECT 1 FROM turns WHERE id = ? AND stop_reason = 'merged'", turn.id)) say(dim('(도는 요청에 진행 중 피드백으로 합쳐 전달했습니다)'));
+      contextWarnNews(sid);
       goalNews(sid);
     } finally {
       clearInterval(watch);
@@ -390,7 +404,7 @@ export async function chatCmd(db: Db, o: ChatOptions): Promise<void> {
 
   const head = view();
   say(`${c('1', 'iris chat')}  ${profile.name} · ${head.model ?? `${cliRunner ?? 'native'} 기본 모델`}  ${dim(head.id ? `세션 ${head.id}` : '새 대화 — 첫 메시지를 보내면 만듭니다')}`);
-  say(dim(`작업 폴더 ${head.cwd}\n승인 방식: ${MODE_LABEL[head.mode]}   /project · /profile · /model · /mode · /yolo · /goal · /rollback · /undo · /retry · /continue · /file <파일> · /compact · /help · /exit`));
+  say(dim(`작업 폴더 ${head.cwd}\n승인 방식: ${MODE_LABEL[head.mode]}   /project · /profile · /model · /mode · /yolo · /goal · /context · /agents · /rollback · /undo · /retry · /continue · /file <파일> · /compact · /help · /exit`));
   if (head.yolo) say(c('41;97', CHAT_YOLO_HEAD));
   const runnerNote = () => {
     if (cliRunner === 'agy') say(dim('이 대화는 Antigravity CLI(agy)가 루프와 도구를 돌립니다(Google 구독 로그인 사용). 승인이 필요한 동작은 건별로 Iris에 물어 오므로 승인 방식(계획 · 묻기 · 수정 자동 · 자동)이 그대로 적용되고, 하네스 도구(할 일 목록 · 일 넘기기 등)도 붙습니다.'));
@@ -785,6 +799,11 @@ export function chatCommand(db: Db, sessionId: string, cmd: ChatCommand, yoloAct
       }
       case 'goal':
         return goalCommand(db, sessionId, cmd, actor);
+      case 'context':
+        // 줄 만들기는 코어(src/core/context-usage.ts)에 맡긴다 — 실행기 이름으로 가르지 않고 그 결과의 known대로 보인다.
+        return { text: contextLines(sessionContextUsage(db, sessionId)).join('\n') };
+      case 'agents':
+        return { text: sessionAgentLines(listSessionAgents(db, sessionId)).join('\n') };
       case 'continue': {
         const list = cmd.field === 'project' ? listProjects(db) : listChatProfiles(db);
         const n = continueSession(db, sessionId, { [cmd.field]: pick(list, cmd.value) }, actor);
@@ -919,6 +938,9 @@ export function draftCommand(db: Db, d: ChatDraft, cmd: ChatCommand, yoloActor =
       case 'goal':
         // /goal <글>은 부르는 쪽(chatCmd)이 대화를 만든 뒤 chatCommand로 넘긴다. 보기 · 끄기 · 상한은 대화가 있어야 한다.
         return { text: GOAL_NO_SESSION_TEXT, draft: d, error: cmd.action !== 'show' };
+      case 'context':
+      case 'agents':
+        return { text: CONTEXT_NO_SESSION_TEXT, draft: d };
       default: {
         // /help · 모르는 명령은 대화와 상관없다.
         const r = chatCommand(db, '', cmd);
@@ -929,6 +951,9 @@ export function draftCommand(db: Db, d: ChatDraft, cmd: ChatCommand, yoloActor =
     return { text: (e as Error).message, draft: d, error: true };
   }
 }
+
+/** 첫 메시지 전의 /context · /agents: 대화가 없어 볼 것이 없다(한 줄). */
+export const CONTEXT_NO_SESSION_TEXT = '아직 대화가 없습니다 — 첫 메시지를 보내면 대화를 만듭니다.';
 
 /** 초안을 yolo로 켤 때 덧붙일 줄: 계획 방식이면 그 알림, CLI 실행기면 다른 점(빈 줄은 뺀다). /yolo와 --yolo가 같이 쓴다. */
 export function draftYoloNotes(db: Db, d: ChatDraft): string[] {
