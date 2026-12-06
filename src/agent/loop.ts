@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import type { Db, Row } from '../core/db.ts';
 import { now, sha256, tail } from '../core/util.ts';
 import { emit } from '../core/events.ts';
-import { COMPACT_RATIO, DEFAULT_CONTEXT_WINDOW, compactThreshold, contextUsage, estimateParts, warnLine, warnStage, type ContextUsage } from '../core/context-usage.ts';
+import { COMPACT_RATIO, DEFAULT_CONTEXT_WINDOW, compactThreshold, contextUsage, estimateParts, warnLine, warnStage, WARN_STAGES, type ContextUsage } from '../core/context-usage.ts';
 import { takeCarry } from '../core/session-settings.ts';
 import { activeMessages, addMessage, getSession, patchSession, setSessionStatus, createSession, takeSteer } from '../core/sessions.ts';
 import { addEvidence, addInbox } from '../core/tasks.ts';
@@ -472,15 +472,17 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
         const prevWarn = Number(st.state.context_warn ?? 0);
         const stage = session.kind === 'chat' ? warnStage(used, compactThreshold(window)) : 0;
         const warn = stage > prevWarn ? stage : 0;
+        // 한 응답에서 여러 단계를 함께 넘으면(예: 0 → 85%) 아직 내지 않은 단계마다 사건을 하나씩 낸다.
+        const crossed = warn ? WARN_STAGES.filter((s) => s > prevWarn && s <= warn) : [];
         db.tx(() => {
           addMessage(db, sessionId, 'assistant', res.content, { meta: { model: res.model, usage: res.usage, account_requested: requested?.id ?? null, account_used: account?.id ?? null, stop: res.stopReason } });
           patchSession(db, sessionId, {
             input_tokens: st.input_tokens + res.usage.input + res.usage.cacheRead + res.usage.cacheWrite, output_tokens: st.output_tokens + res.usage.output,
             state: { ...st.state, ...(turn ? { turn } : {}), last_input_tokens: used, last_prompt_tokens: prompt, last_output_tokens: res.usage.output, ...(warn ? { context_warn: warn } : {}) },
           });
-          if (warn) {
-            const percent = Math.round((used / window) * 1000) / 10;
-            emit(db, { type: 'session.context_warn', actor: 'engine', project_id: st.project_id, task_id: st.task_id, message: warnLine(warn, percent), data: { session_id: sessionId, stage: warn, percent, used, window } });
+          const percent = Math.round((used / window) * 1000) / 10;
+          for (const w of crossed) {
+            emit(db, { type: 'session.context_warn', actor: 'engine', project_id: st.project_id, task_id: st.task_id, message: warnLine(w, percent), data: { session_id: sessionId, stage: w, percent, used, window } });
           }
         });
         for (const n of res.notes ?? []) emit(db, { type: 'model.note', actor: 'engine', project_id: st.project_id, task_id: st.task_id, message: n, data: { session_id: sessionId } });

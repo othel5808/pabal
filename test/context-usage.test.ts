@@ -119,6 +119,26 @@ test('native 대화: 공급자의 input · cacheRead · cacheWrite · output이 
   }
 });
 
+test('한도 근처 경고: 한 응답에서 85%로 바로 넘으면 60% · 85% 사건이 각각 한 번씩 나온다', async () => {
+  // 창 10,000 → 문턱 7,500. 85% = 6,375. 경고 없는 대화에서 첫 응답이 바로 6,500.
+  const tool = { tools: [{ name: 'bash', input: { command: 'echo hi' } }] };
+  const h = harness([
+    { ...tool, input_tokens: 6500, output_tokens: 10 }, // 60% · 85%를 함께 넘음
+    { ...tool, input_tokens: 6600, output_tokens: 10 }, // 같은 단계 — 다시 내지 않는다
+    { text: '끝.', input_tokens: 6700, output_tokens: 10 },
+  ], { context_window: 10_000 });
+  try {
+    const s = createSession(h.db, { profile: h.prof.id, project: 'demo' }, 'user:test');
+    enqueueTurn(h.db, s.id, '해 줘', 'user:test');
+    await h.settle();
+    const warns = listEvents(h.db, { limit: 500 }).filter((e) => e.type === 'session.context_warn');
+    assert.deepEqual(warns.map((e) => e.data.stage).sort((a, b) => Number(a) - Number(b)), [60, 85]);
+    assert.equal(getSession(h.db, s.id).state.context_warn, 85);
+  } finally {
+    h.cleanup();
+  }
+});
+
 test('한도 근처 경고: 60% → 85%가 한 번씩만 나오고, 요약 뒤 다시 나올 수 있다. 경고 글은 모델 요청에 들어가지 않는다', async () => {
   // 창 10,000 → 자동 요약 문턱 7,500. 60% = 4,500, 85% = 6,375.
   const tool = { tools: [{ name: 'bash', input: { command: 'echo hi' } }] };
