@@ -16,6 +16,7 @@ import { getSession, patchSession, setSessionStatus } from '../core/sessions.ts'
 import { addInbox } from '../core/tasks.ts';
 import { recordToolCall } from '../core/usage.ts';
 import { appVersion } from '../core/settings.ts';
+import { denyRuleFor, recordDenyCommand } from '../core/deny-rules.ts';
 import { allowKey, breakerText, breakerTripped, decide, noteDecision } from './permissions.ts';
 import { classifyShell, insideHome, guardedPath, resolvePath, type ActionKind } from './tools.ts';
 import { ALL_TOOLS } from './toolset.ts';
@@ -38,7 +39,11 @@ const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead', 'TodoW
 const NET_TOOLS = new Set(['WebFetch', 'WebSearch']);
 
 /** Claude Code의 도구 호출을 Iris의 동작 종류로 옮긴다. 모르는 도구는 "실행"으로 본다(조심스러운 쪽). */
-export interface CliToolClass { kind: ActionKind; outside?: string; summary: string; guarded?: string; blocked?: string; /** 셸 명령의 쓰기 대상이 데이터 홈이면 그 경로(tools.ts classifyShell). */ home?: string }
+export interface CliToolClass {
+  kind: ActionKind; outside?: string; summary: string; guarded?: string; blocked?: string;
+  /** 셸 명령의 쓰기 대상이 데이터 홈이면 그 경로(tools.ts classifyShell). */ home?: string;
+  /** 셸 명령 원문(classifyShell — Claude Bash · ACP 실행). 막는 규칙과 맞추는 데만 쓴다. */ command?: string;
+}
 
 /** home: 하네스 데이터 홈(셸 명령의 쓰기 대상을 데이터 홈과 견준다). 주지 않으면 그 판정만 뺀다. */
 export function classifyCliTool(tool: string, input: Row, cwd: string, home?: string): CliToolClass {
@@ -100,7 +105,9 @@ export async function decideCliTool(db: Db, sessionId: string, tool: string, inp
   // 큰 입력은 되돌려 보내지 않는다(되돌려 보낸 값이 한도를 넘으면 CLI가 결과를 버린다).
   const allow = (): CliDecision => (JSON.stringify(input).length < 20_000 ? { behavior: 'allow', updatedInput: input } : { behavior: 'allow' });
   const record = (outcome: 'ok' | 'denied') => recordToolCall(db, { session_id: sessionId, project_id: s.project_id, profile_id: s.profile_id, tool: `cli:${tool}`, kind: cls.kind, outcome, duration_ms: now() - started });
-  const d = decide({ mode: effectiveMode(db, s), yolo: effectiveYolo(db, s), unattended: Boolean(s.unattended), tool, kind: cls.kind, outside: cls.outside, touchesHome: Boolean(cls.home || (cls.outside && insideHome({ home: db.home, cwd: s.cwd }, cls.outside))), allow: s.state.allow ?? [], exact, guarded: cls.guarded, blocked: cls.blocked });
+  // 셸 호출(Claude Bash · ACP 실행)이면 사용자가 정한 막는 규칙과 맞춘다 — 걸리면 decide가 맨 앞에서 거부한다.
+  const denyRule = cls.command !== undefined ? denyRuleFor(db, cls.command) ?? undefined : undefined;
+  const d = decide({ mode: effectiveMode(db, s), yolo: effectiveYolo(db, s), unattended: Boolean(s.unattended), tool, kind: cls.kind, outside: cls.outside, touchesHome: Boolean(cls.home || (cls.outside && insideHome({ home: db.home, cwd: s.cwd }, cls.outside))), allow: s.state.allow ?? [], exact, guarded: cls.guarded, blocked: cls.blocked, denyRule });
   if (d.action === 'allow') {
     record('ok');
     noteDecision(db, sessionId, false);
@@ -113,6 +120,12 @@ export async function decideCliTool(db: Db, sessionId: string, tool: string, inp
     if (n.tripped) emit(db, { type: 'tool.breaker', actor: 'engine', project_id: s.project_id, message: `거부가 이어져 도구 쓰기를 멈춤 (연속 ${n.streak} · 합계 ${n.total})`, data: { session_id: sessionId } });
     return { behavior: 'deny', message: n.tripped ? `${message}\n\n[Iris 하네스] ${breakerText(n.streak, n.total)}` : message };
   };
+  if (d.action === 'deny' && denyRule) {
+    // 막는 규칙으로 거부: 사건은 deny.command 하나만 — tool.denied는 요약(명령 원문)을 실어서 남기지 않는다.
+    const runner = String(db.get<{ runner: string }>('SELECT runner FROM profiles WHERE id = ?', s.profile_id)?.runner ?? '');
+    recordDenyCommand(db, { session_id: sessionId, project_id: s.project_id, task_id: s.task_id, runner, tool, hit: denyRule });
+    return refuse(`실행하지 않았습니다: ${d.reason}`);
+  }
   if (d.action === 'deny') {
     emit(db, { type: 'tool.denied', actor: 'engine', project_id: s.project_id, message: `도구 거부: ${cls.summary} — ${d.reason}`, data: { session_id: sessionId, tool } });
     return refuse(`실행하지 않았습니다: ${d.reason}`);

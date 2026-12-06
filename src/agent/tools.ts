@@ -76,7 +76,8 @@ export interface Tool {
   /** 이 호출이 어떤 종류의 동작인지, 그리고 작업 폴더 밖 경로를 건드리는지. */
   /** home: 셸 명령의 쓰기 대상이 하네스 데이터 홈이면 그 경로(decide의 touchesHome으로 넘긴다 — 셸에는 outside가 없다). */
   /** shell: 셸 명령을 돌리는 호출(되돌리기 스냅숏은 분류와 상관없이 그 앞에 남긴다 — changesWorkspace). */
-  classify(input: Row, ctx: ToolContext): { kind: ActionKind; outside?: string; summary: string; guarded?: string; blocked?: string; home?: string; shell?: boolean };
+  /** command: 셸 명령 원문(classifyShell이 채운다). 막는 규칙(src/core/deny-rules.ts)과 맞추는 데만 쓴다 — 사건 · 거부 글에 싣지 않는다. */
+  classify(input: Row, ctx: ToolContext): { kind: ActionKind; outside?: string; summary: string; guarded?: string; blocked?: string; home?: string; shell?: boolean; command?: string };
   run(input: Row, ctx: ToolContext): Promise<string>;
 }
 
@@ -231,7 +232,7 @@ export function shellWriteTargets(command: string): string[] {
  * 셸 명령 하나의 분류: 동작 종류, 보호 경로(글자 모양 + 쓰기 대상의 실제 경로), 막는 명령, 데이터 홈 쓰기.
  * 하네스 본체의 bash · process와 CLI 실행기의 Bash · ACP 실행이 같이 쓴다.
  */
-export function classifyShell(command: string, ctx: { cwd: string; home?: string }): { kind: ActionKind; guarded?: string; blocked?: string; home?: string } {
+export function classifyShell(command: string, ctx: { cwd: string; home?: string }): { kind: ActionKind; guarded?: string; blocked?: string; home?: string; command: string } {
   let guarded = commandGuard(command) ?? undefined;
   let home: string | undefined;
   for (const t of shellWriteTargets(command)) {
@@ -239,7 +240,8 @@ export function classifyShell(command: string, ctx: { cwd: string; home?: string
     if (!home && ctx.home && insideHome({ cwd: ctx.cwd, home: ctx.home }, r.abs)) home = r.abs;
     if (!guarded) guarded = guardedPath(ctx.cwd, r.abs, r.outside) ?? undefined;
   }
-  return { kind: classifyCommand(command), guarded, blocked: shellBlocked(command) ?? undefined, home };
+  // command: 막는 규칙과 맞추려고 원문을 함께 돌려준다(loop.ts · cli-approve.ts가 denyRuleFor에 넣는다).
+  return { kind: classifyCommand(command), guarded, blocked: shellBlocked(command) ?? undefined, home, command };
 }
 
 // ───────────────────────── 키체인 읽기 차단 ─────────────────────────

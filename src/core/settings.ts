@@ -90,6 +90,8 @@ export interface Settings {
   checkpoint_file_mb: number;
   /** 기본 위치(데이터 홈의 backups/)에 남겨 둘 백업 개수(1 ~ 1000, src/core/backup.ts). 넘으면 오래된 것부터 지운다. 기본 10. 사용자만 바꾼다. */
   backup_keep: number;
+  /** 무조건 막는 명령 규칙(src/core/deny-rules.ts): 글롭 패턴 목록. 맞는 셸 명령은 승인 방식 · yolo와 상관없이 거부한다. 기본 []. 사용자만 바꾸고, 바꾸기는 deny-rules.ts의 함수로만 한다. */
+  deny_commands: string[];
 }
 
 /** 아래 셋의 기본값은 이 설정이 생기기 전 코드에 박혀 있던 값이다(기본값에서 동작이 바뀌지 않게). 범위는 지시서를 쓴 에이전트가 정한 값이다(사용자 결정 아님). */
@@ -104,7 +106,7 @@ const CHECKPOINT_KEYS = ['checkpoints', 'checkpoint_max_count', 'checkpoint_max_
 export const DEFAULT_BACKUP_KEEP = 10;
 
 export const LEARNING_MODES = ['auto', 'propose', 'off'] as const;
-const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, repo_parallel: 0, verify_retry_max: DEFAULT_VERIFY_RETRY_MAX, review_parse_retries: DEFAULT_REVIEW_PARSE_RETRIES, verify_timeout_ask_at: DEFAULT_VERIFY_TIMEOUT_ASK_AT, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, guard_min_tasks: 2, inbox_owner: {}, yolo: null, queue_pause: null, checkpoints: false, checkpoint_max_count: 50, checkpoint_max_mb: 1000, checkpoint_file_mb: 20, backup_keep: DEFAULT_BACKUP_KEEP };
+const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, repo_parallel: 0, verify_retry_max: DEFAULT_VERIFY_RETRY_MAX, review_parse_retries: DEFAULT_REVIEW_PARSE_RETRIES, verify_timeout_ask_at: DEFAULT_VERIFY_TIMEOUT_ASK_AT, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, guard_min_tasks: 2, inbox_owner: {}, yolo: null, queue_pause: null, checkpoints: false, checkpoint_max_count: 50, checkpoint_max_mb: 1000, checkpoint_file_mb: 20, backup_keep: DEFAULT_BACKUP_KEEP, deny_commands: [] };
 
 export function getSettings(db: Db): Settings {
   const row = db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'settings'");
@@ -126,6 +128,11 @@ export function updateSettings(db: Db, patch: Partial<Settings>, actor: string):
     assertUserSetsYolo(actor);
     checkYolo(patch.yolo);
     throw new IrisError('bad_value', 'yolo는 설정으로 직접 바꾸지 않습니다 — 켜고 끄기는 iris yolo on [--min N] | off 로 하세요.');
+  }
+  if (patch.deny_commands !== undefined) {
+    // 더하고 빼기는 addDenyRule · removeDenyRule(src/core/deny-rules.ts) 한곳으로만 — 여기로 바꾸면 사건(deny.rule_added · deny.rule_removed)이 빠진다.
+    if (!byUser(actor)) throw new IrisError('forbidden', `막는 규칙(deny_commands)은 사용자만 더하고 뺍니다(처리자: ${actor || '(없음)'}). 에이전트는 스스로 규칙을 바꿀 수 없습니다 — 필요하면 사용자에게 말하세요.`, 403);
+    throw new IrisError('bad_value', 'deny_commands는 설정으로 직접 바꾸지 않습니다 — iris deny add <패턴> | rm <번호> 로 하세요.');
   }
   if (patch.queue_pause !== undefined) {
     // 멈추고 재개하기는 pauseQueue · resumeQueue(src/core/queue-pause.ts) 한곳으로만 — 여기로 바꾸면 사건(queue.paused · queue.resumed)이 빠진다.
@@ -267,6 +274,11 @@ function checkInboxOwner(v: unknown): Record<string, OwnerOverride> {
 /** yolo 값을 그대로 쓴다 — setYolo · checkYoloExpiry(src/core/yolo.ts)만 부른다(처리자 검사 · 사건은 그쪽이 맡는다). */
 export function writeYoloSetting(db: Db, v: Settings['yolo']): void {
   db.run("INSERT INTO meta (key, value) VALUES ('settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", JSON.stringify({ ...getSettings(db), yolo: checkYolo(v) }));
+}
+
+/** 막는 규칙 목록을 그대로 쓴다 — addDenyRule · removeDenyRule(src/core/deny-rules.ts)만 부른다(처리자 검사 · 사건은 그쪽이 맡는다). */
+export function writeDenyCommandsSetting(db: Db, v: string[]): void {
+  db.run("INSERT INTO meta (key, value) VALUES ('settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", JSON.stringify({ ...getSettings(db), deny_commands: v }));
 }
 
 /** 큐 멈춤 값을 그대로 쓴다 — pauseQueue · resumeQueue(src/core/queue-pause.ts)만 부른다(사건은 그쪽이 맡는다). */

@@ -14,6 +14,7 @@ import { takeCarry } from '../core/session-settings.ts';
 import { activeMessages, addMessage, getSession, patchSession, setSessionStatus, createSession, takeSteer } from '../core/sessions.ts';
 import { addEvidence, addInbox } from '../core/tasks.ts';
 import { getSettings } from '../core/settings.ts';
+import { denyRuleFor, recordDenyCommand } from '../core/deny-rules.ts';
 import { recordHarness, recordToolCall } from '../core/usage.ts';
 import { addJournal, appliedLessons, applyReflection, hasSignal, looksLikeCorrection, noteRecurrence, parseReflection, recordApplied, reflectPrompt, REFLECT_SYSTEM, type Signals } from '../core/learning.ts';
 import { sh } from '../engine/exec.ts';
@@ -371,7 +372,9 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
     // 이 대화에 붙인 파일은 데이터 홈 안에 있지만 읽게 둔다(사용자가 보라고 준 파일이다).
     if (cls.kind === 'read' && cls.outside && insideUploads(db.home, s.id, cls.outside)) cls.outside = undefined;
     const exact = `${use.name}:${JSON.stringify(use.input)}`;
-    let d = decide({ mode: effectiveMode(db, s), yolo: effectiveYolo(db, s), unattended: Boolean(s.unattended), tool: use.name, kind: cls.kind, outside: cls.outside, touchesHome: Boolean(cls.home || (cls.outside && insideHome(ctx, cls.outside))), allow: s.state.allow ?? [], exact, guarded: cls.guarded, blocked: cls.blocked });
+    // 셸 도구(bash · process 시작)면 사용자가 정한 막는 규칙과 맞춘다 — 걸리면 decide가 맨 앞에서 거부한다(승인 방식 · yolo · unattended와 상관없이).
+    const denyRule = cls.command !== undefined ? denyRuleFor(db, cls.command) ?? undefined : undefined;
+    let d = decide({ mode: effectiveMode(db, s), yolo: effectiveYolo(db, s), unattended: Boolean(s.unattended), tool: use.name, kind: cls.kind, outside: cls.outside, touchesHome: Boolean(cls.home || (cls.outside && insideHome(ctx, cls.outside))), allow: s.state.allow ?? [], exact, guarded: cls.guarded, blocked: cls.blocked, denyRule });
     // 거부가 이어져 차단기가 올라간 뒤에는 이 요청에서 더 묻지 않는다.
     if (d.action === 'ask' && breakerTripped(db, sessionId)) d = { action: 'deny', reason: `${d.reason} — 앞선 거부가 이어져 이번 요청에서는 더 묻지 않습니다.` };
     if (d.action === 'ask') {
@@ -391,7 +394,9 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
       }
     }
     if (d.action === 'deny') {
-      emit(db, { type: 'tool.denied', actor: 'engine', project_id: s.project_id, task_id: s.task_id, message: `도구 거부: ${cls.summary} — ${d.reason}`, data: { session_id: s.id, tool: use.name } });
+      // 막는 규칙으로 거부: 사건은 deny.command 하나만 — tool.denied는 요약(명령 원문)을 실어서 남기지 않는다.
+      if (denyRule) recordDenyCommand(db, { session_id: s.id, project_id: s.project_id, task_id: s.task_id, runner: String(profile.runner ?? 'native'), tool: use.name, hit: denyRule });
+      else emit(db, { type: 'tool.denied', actor: 'engine', project_id: s.project_id, task_id: s.task_id, message: `도구 거부: ${cls.summary} — ${d.reason}`, data: { session_id: s.id, tool: use.name } });
       deps.onEvent?.({ type: 'tool_end', id: use.id, name: use.name, summary: cls.summary, is_error: true, result: d.reason });
       noteDecision(db, sessionId, true);
       return fail(`실행하지 않았습니다: ${d.reason}`, 'denied');
