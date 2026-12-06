@@ -447,7 +447,8 @@ export function restoreBackup(db: Db, file: string, opts: RestoreOptions = {}): 
           for (const f of [dst, `${dst}-wal`, `${dst}-shm`]) rmSync(f, { force: true });
         } else rmSync(dst, { recursive: true, force: true });
         renameSync(join(stage, it.name), dst);
-        if (it.secret) chmodSync(dst, 0o600);
+        // 비밀값 파일(접근 토큰)은 본인만 읽게. 폴더(workspace · uploads)는 소유자가 열 수 있게 0700, 안의 파일 권한은 백업에 담긴 그대로.
+        if (it.secret) chmodSync(dst, it.kind === 'dir' ? 0o700 : 0o600);
       }
     } catch (e) {
       throw new IrisError('restore_failed', `복원 도중 실패했습니다: ${(e as Error).message.slice(0, 300)}. 복원 전 상태는 ${before.path}에 있습니다 — 그 파일로 다시 복원하세요.`, 500);

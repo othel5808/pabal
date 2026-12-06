@@ -254,6 +254,28 @@ test('사용자 폴더(workspace/ · uploads/)는 안의 자격 파일을 이름
   db.close();
 });
 
+test('복원: 비밀값이 든 백업의 workspace/ · uploads/ 폴더는 복원 뒤에도 열 수 있고 안의 파일을 읽을 수 있다', () => {
+  let db = home();
+  mkdirSync(join(db.home, 'workspace', 'proj', 'src'), { recursive: true });
+  writeFileSync(join(db.home, 'workspace', 'proj', 'src', 'a.ts'), 'export const a = 1;\n', { mode: 0o644 });
+  mkdirSync(join(db.home, 'uploads', 's1'), { recursive: true });
+  writeFileSync(join(db.home, 'uploads', 's1', 'b.txt'), 'up\n', { mode: 0o644 });
+  const b = createBackup(db, { actor: 'user:test', withSecrets: true });
+  rmSync(join(db.home, 'workspace'), { recursive: true, force: true });
+  rmSync(join(db.home, 'uploads'), { recursive: true, force: true });
+  db = restoreBackup(db, b.path, { actor: 'user:test', yes: true }).db;
+  for (const d of ['workspace', 'uploads']) {
+    const st = statSync(join(db.home, d));
+    assert.ok(st.isDirectory());
+    assert.equal(st.mode & 0o700, 0o700, `${d}/ 는 소유자가 열 수 있어야 한다`);
+  }
+  assert.equal(readFileSync(join(db.home, 'workspace', 'proj', 'src', 'a.ts'), 'utf8'), 'export const a = 1;\n');
+  assert.equal(readFileSync(join(db.home, 'uploads', 's1', 'b.txt'), 'utf8'), 'up\n');
+  assert.equal(statSync(join(db.home, 'workspace', 'proj', 'src', 'a.ts')).mode & 0o777, 0o644, '안의 파일 권한은 백업에 담긴 그대로');
+  assert.equal(statSync(join(db.home, 'access-token')).mode & 0o777, 0o600, '접근 토큰 파일은 0600');
+  db.close();
+});
+
 test('복원: 덮어쓸 폴더에 심볼릭 링크가 있으면 복원 전 백업에 담을 수 없어 거절하고 아무것도 바꾸지 않는다', () => {
   for (const where of [['skills', 'hello'], ['workspace']]) {
     let db = home();
