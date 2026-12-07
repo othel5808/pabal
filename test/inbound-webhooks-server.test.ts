@@ -293,3 +293,25 @@ test('짧은 접근 토큰 · 꼴이 다른 Authorization이어도 맞는 서명
     await s.close();
   }
 });
+
+test('이벤트 거르기는 원래 이벤트로 판정한다 — 접근 토큰이 이벤트 이름에 들어 있어도 고른 이벤트면 작업이 생기고, 실리는 값은 가려진다', async () => {
+  const s = await withHookApp('a'); // 한 글자 지어낸 접근 토큰 — 'release' 안에 들어 있다
+  try {
+    const { secret } = addInboundWebhook(s.w.db, s.secrets, { name: 'rel', project: 'demo', scheme: 'generic', title_tpl: '받음 {{event}}', body_tpl: '이벤트 {{event}}', events: ['release'] }, 'user:cli');
+    const ok = await s.raw('POST', '/hooks/in/rel', PAYLOAD, generic(secret, PAYLOAD, T0, { 'x-iris-event': 'release', 'x-iris-delivery': 'd-rel-1' }));
+    assert.equal(ok.status, 201, ok.text);
+    assert.equal(ok.json.code, 'created');
+    const t = s.w.db.get('SELECT title, body FROM tasks WHERE id = ?', ok.json.task_id)!;
+    assert.ok(!String(t.title).includes('release'), '가려야 할 이벤트 값이 제목에 실림');
+    assert.ok(String(t.title).includes('(가림)'));
+    // 고르지 않은 이벤트는 그대로 거른다.
+    const other = await s.raw('POST', '/hooks/in/rel', PAYLOAD, generic(secret, PAYLOAD, T0, { 'x-iris-event': 'push', 'x-iris-delivery': 'd-rel-2' }));
+    assert.equal(other.status, 202);
+    assert.equal(other.json.code, 'event_ignored');
+    assert.equal(s.taskCount(), 1);
+    const ev = JSON.stringify(s.w.db.all("SELECT message, data FROM events WHERE type IN ('webhook.received', 'webhook.rejected')"));
+    assert.ok(!ev.includes('release'), '가려야 할 이벤트 값이 사건에 실림');
+  } finally {
+    await s.close();
+  }
+});

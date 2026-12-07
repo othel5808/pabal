@@ -395,7 +395,8 @@ export function receiveInboundWebhook(db: Db, secrets: SecretStore, req: { name:
   if (!secret) return reject('no_secret', { status: 401, code: 'bad_signature' }, '서명을 확인할 수 없습니다.');
   if (!verify(scheme, secret, req.headers, raw, at)) return reject('signature', { status: 401, code: 'bad_signature' }, '서명을 확인할 수 없습니다.');
   const events = parseJson<string[] | null>(w.events, null);
-  if (events?.length && !events.includes(event)) return reject('event', { status: 202, code: 'event_ignored' }, '받았지만 이 받는 곳이 다루지 않는 이벤트라 작업을 만들지 않았습니다.');
+  // 거르기는 원래 머리글 값으로 판정한다(가린 값으로 보면 토큰이 이름에 섞였다는 까닭만으로 고른 이벤트를 놓친다). 실리는 값은 가린 event 그대로.
+  if (events?.length && !events.includes(rawEvent.trim())) return reject('event', { status: 202, code: 'event_ignored' }, '받았지만 이 받는 곳이 다루지 않는 이벤트라 작업을 만들지 않았습니다.');
   // 배달 번호가 없거나 가려졌으면 본문의 해시로 대신한다.
   const delivery = safeHeaderValue(req.headers, HEADERS[scheme].delivery, secret, req.redact) || `sha256-${createHash('sha256').update(raw).digest('hex').slice(0, 32)}`;
 
