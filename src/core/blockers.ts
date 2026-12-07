@@ -349,6 +349,16 @@ export function blockerLine(b: Blocker): string {
   return `${b.path.length > 1 || b.kind === 'cycle' ? `${b.task_id} ` : ''}${b.text}${via}`;
 }
 
+/**
+ * 목록 표(iris task list)의 사유 칸에 덧붙일 까닭: 까닭을 찾다 오류가 난 작업만 그 글을 돌려준다(다른 까닭은 순서 칸 · 상세에서 본다).
+ * 원래 사유가 있으면 뒤에 잇는다. 오류가 아니면 null — 원래 사유 칸 그대로.
+ */
+export function blockerListCell(t: Row): string | null {
+  const b = t.blocker as Blocker | null | undefined;
+  if (!b || b.kind !== 'error' || t.status === 'done' || t.status === 'cancelled') return null;
+  return `${b.text}${t.status_reason ? ` · ${t.status_reason}` : ''}`;
+}
+
 // ───────────────────────── 상태별 누적 시간 ─────────────────────────
 
 export type TimeKey = 'planned' | 'start_wait' | 'work' | 'verify_wait' | 'verify' | 'review' | 'merge' | 'decision' | 'account_wait' | 'unknown';

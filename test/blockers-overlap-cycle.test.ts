@@ -11,7 +11,7 @@ import type { Row } from '../src/core/db.ts';
 import { createTask, listTasks, taskDetail } from '../src/core/tasks.ts';
 import { orderState } from '../src/core/order.ts';
 import { overlapContext, overlapWait } from '../src/core/overlap.ts';
-import { blockerContext, rootBlocker, stalledGroups } from '../src/core/blockers.ts';
+import { blockerContext, blockerListCell, rootBlocker, stalledGroups } from '../src/core/blockers.ts';
 import { createApp } from '../src/server/server.ts';
 import { blockerView } from '../web/src/blocker.ts';
 
@@ -145,6 +145,11 @@ test('④ 까닭 계산이 오류로 떨어져도 그 작업만 "까닭을 찾�
     // 웹 목록 줄에도 보인다.
     const v = blockerView({ status: 'queued', blocker: stalledGroups(w.db, boom()).find((g) => g.tasks.includes(x.id))!.blocker });
     assert.ok(v && /오류/.test(v.text));
+    // iris task list 일반 표의 사유 칸에도 보인다 — 오류가 아닌 행은 원래 사유 그대로(null이면 원래 칸).
+    const rows = listTasks(w.db, {}).map((r) => (r.id === x.id ? { ...r, blocker: rootBlocker(w.db, x.id, boom()) } : r));
+    assert.match(blockerListCell(rows.find((r) => r.id === x.id)!)!, /까닭을 찾지 못함\(오류\) — Error: 일부러 낸 오류/);
+    assert.equal(blockerListCell(rows.find((r) => r.id === y.id)!), null);
+    assert.equal(blockerListCell({ status: 'done', blocker: null }), null);
   } finally { w.cleanup(); }
 });
 
