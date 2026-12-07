@@ -612,6 +612,24 @@ export const irisTheme = {
             "--size-element-sm": "44px",
             "--size-element-md": "44px",
             "--size-element-lg": "44px"
+          },
+          "components": {
+            "segmented-control-item": {
+              "size:sm": {
+                "height": "var(--size-element-sm)"
+              },
+              "size:md": {
+                "height": "var(--size-element-md)"
+              },
+              "size:lg": {
+                "height": "var(--size-element-lg)"
+              }
+            },
+            "top-nav-item": {
+              "base": {
+                "minHeight": "var(--size-element-md)"
+              }
+            }
           }
         }
       }

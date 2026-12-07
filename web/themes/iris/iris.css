@@ -849,6 +849,22 @@
     --size-element-md: 44px;
     --size-element-lg: 44px;
   }
+
+    .astryx-segmented-control-item[data-size="sm"] {
+    height: var(--size-element-sm);
+  }
+
+    .astryx-segmented-control-item[data-size="md"] {
+    height: var(--size-element-md);
+  }
+
+    .astryx-segmented-control-item[data-size="lg"] {
+    height: var(--size-element-lg);
+  }
+
+    .astryx-top-nav-item {
+    min-height: var(--size-element-md);
+  }
   }
 }
 }
