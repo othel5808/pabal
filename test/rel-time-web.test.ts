@@ -2,7 +2,7 @@
 // 시각은 모두 인자로 준다 — 지금 시계에 기대지 않는다. 날짜는 실행 환경의 시간대와 무관하도록 지역 시각으로 만든다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { relTime } from '../web/src/relTime.ts';
+import { relTime, relTimeRefreshMs } from '../web/src/relTime.ts';
 import { childAgentStatus } from '../web/src/chatContext.ts';
 
 const SEC = 1000;
@@ -65,4 +65,15 @@ test('하위 에이전트의 "마지막 진전" 글은 relTime과 같은 글이�
     assert.equal(childAgentStatus({ status: 'running', last_progress_at: last }, '도는 중', now), `도는 중 · 마지막 진전 ${relTime(last, now)}`);
     assert.equal(childAgentStatus({ status: 'error', stop: 'stall', last_progress_at: last }, '실패', now), `진전 없음으로 멈춤 · 마지막 진전 ${relTime(last, now)}`);
   }
+});
+
+test('다시 그리는 간격: 1분 안쪽 1초 · 1시간 안쪽 30초 · 하루 안쪽 1분 · 그 밖 5분(Astryx Timestamp와 같음)', () => {
+  assert.equal(relTimeRefreshMs(now, now), SEC);
+  assert.equal(relTimeRefreshMs(now - 59 * SEC, now), SEC);
+  assert.equal(relTimeRefreshMs(now - 60 * SEC, now), 30 * SEC);
+  assert.equal(relTimeRefreshMs(now - 59 * MIN, now), 30 * SEC);
+  assert.equal(relTimeRefreshMs(now - HOUR, now), MIN);
+  assert.equal(relTimeRefreshMs(now - 23 * HOUR, now), MIN);
+  assert.equal(relTimeRefreshMs(now - 24 * HOUR, now), 5 * MIN);
+  assert.equal(relTimeRefreshMs(now + 30 * SEC, now), SEC); // 미래 시각(시계 차이)도 곧 "방금"에서 벗어나도록 자주
 });

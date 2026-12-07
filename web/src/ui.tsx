@@ -1,5 +1,5 @@
 // 여러 화면이 함께 쓰는 부품과 표기.
-import {Children, isValidElement, useState, type ComponentProps, type ReactNode} from 'react';
+import {Children, isValidElement, useEffect, useState, type ComponentProps, type ReactNode} from 'react';
 import {useAppShellMobile} from '@astryxdesign/core/AppShell';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
@@ -17,7 +17,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {Tooltip} from '@astryxdesign/core/Tooltip';
 import type {Row} from './api';
 import {codeFontOk} from './codeFont.ts';
-import {relTime} from './relTime.ts';
+import {relTime, relTimeRefreshMs} from './relTime.ts';
 import {TASK_STAGE, TASK_STATUS, taskStatusView, type BadgeVariant} from './plannedTasks.ts';
 import {STAGE_ORDER, stageBar, type StageTone} from './stageBar.ts';
 
@@ -42,13 +42,23 @@ export function StatusBadge({task}: {task: Row}) {
   return <Badge variant={s.variant} label={s.label} />;
 }
 
-/** 지난 시각: 글은 relTime("방금" · "1분 전" · "어제" · "12. 05.") 한 곳에서, 마우스를 올리면 정확한 시각. */
+/** 지난 시각: 글은 relTime("방금" · "1분 전" · "어제" · "12. 05.") 한 곳에서, 마우스를 올리면 정확한 시각.
+ *  화면이 다시 그려지지 않아도 시간이 흐르면 글이 바뀌도록 relTimeRefreshMs 간격으로 지금 시각을 다시 읽는다. */
 export function Time({ms}: {ms: number | null | undefined}) {
+  const [now, setNow] = useState(() => Date.now());
+  const live = typeof ms === 'number' && ms > 0;
+  const interval = live ? relTimeRefreshMs(ms, now) : 0;
+  useEffect(() => {
+    if (!interval) return;
+    setNow(Date.now()); // ms가 바뀌었거나 간격이 바뀌면 바로 맞춘 뒤 그 간격으로
+    const timer = setInterval(() => setNow(Date.now()), interval);
+    return () => clearInterval(timer);
+  }, [ms, interval]);
   if (!ms) return <Text color="secondary">-</Text>;
   const full = new Date(ms).toLocaleString('ko-KR', {dateStyle: 'long', timeStyle: 'medium'});
   return (
     <Tooltip content={full}>
-      <Text type="supporting" color="secondary">{relTime(ms, Date.now())}</Text>
+      <Text type="supporting" color="secondary">{relTime(ms, Math.max(now, Date.now()))}</Text>
     </Tooltip>
   );
 }

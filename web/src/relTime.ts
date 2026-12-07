@@ -20,3 +20,15 @@ export function relTime(ms: number | null | undefined, now: number): string {
   const md = `${String(d.getMonth() + 1).padStart(2, '0')}. ${String(d.getDate()).padStart(2, '0')}.`;
   return d.getFullYear() === today.getFullYear() ? md : `${d.getFullYear()}. ${md}`;
 }
+
+/**
+ * 지난 시간 글을 다시 그릴 간격(ms). 글이 바뀌는 단위에 맞춘다 — 1분 안쪽은 초 단위라 1초,
+ * 1시간 안쪽은 30초, 하루 안쪽은 1분, 그 밖은 5분(앞서 쓰던 Astryx Timestamp의 자동 갱신과 같은 간격).
+ */
+export function relTimeRefreshMs(ms: number, now: number): number {
+  const s = Math.abs(now - ms) / 1000;
+  if (s < 60) return 1000;
+  if (s < 3600) return 30_000;
+  if (s < 86400) return 60_000;
+  return 300_000;
+}
