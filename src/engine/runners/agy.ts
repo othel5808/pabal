@@ -43,7 +43,7 @@ const ABORTED: AgyProbeResult = { status: 'error', reason: 'aborted', message: '
 
 /**
  * agy 계정의 한도 관측(실행 뒤 자동 조회). 꺼져 있거나 쿨다운 안이면 [], 동시에 부르면 진행 중인 조회 하나를 함께 쓴다.
- * 실패(0이 아닌 종료 · 시간 초과 · 중단 · 실행 실패)는 조용히 [] — 실행을 실패시키지 않고 계정 상태를 바꾸지 않는다.
+ * 0이 아닌 종료 · 읽을 것 없는 출력은 한 번 더 읽는다. 그래도 실패하거나 시간 초과 · 중단 · 실행 실패면 조용히 [] — 실행을 실패시키지 않고 계정 상태를 바꾸지 않는다.
  * 작업 폴더를 건드리지 않게 임시 폴더에서 부른다(작업 샌드박스는 쓰지 않는다).
  * signal은 부른 쪽 하나의 기다림만 끊는다(취소되면 곧바로 []) — 함께 쓰는 조회 자체는 다른 실행을 위해 제한 시간까지 둔다.
  */
@@ -54,7 +54,7 @@ export function probeAgyUsage(env: NodeJS.ProcessEnv, opts?: ProbeOpts): Promise
 /** probeAgyUsage와 같되 조회 결과(ok · cooldown · error)를 그대로 준다. 꺼져 있거나 부른 쪽이 취소했으면 null. */
 export function probeAgyUsageResult(env: NodeJS.ProcessEnv, opts?: ProbeOpts): Promise<AgyProbeResult | null> {
   if (!agyUsageProbe.enabled || opts?.signal?.aborted) return Promise.resolve(null);
-  return untilAborted<AgyProbeResult | null>(runSharedProbe(env, opts), null, opts?.signal);
+  return untilAborted<AgyProbeResult | null>(runSharedProbe(env, opts, true), null, opts?.signal);
 }
 
 /**
@@ -76,7 +76,7 @@ function untilAborted<T>(p: Promise<T>, onAborted: T, signal?: AbortSignal): Pro
 }
 
 /** 자동 조회와 수동 새로고침이 함께 쓰는 `agy -p "/usage"` 한 번. 오류 글에는 CLI 출력 원문을 싣지 않는다(고정 문구와 종료 코드만). */
-function runSharedProbe(env: NodeJS.ProcessEnv, opts?: ProbeOpts): Promise<AgyProbeResult> {
+function runSharedProbe(env: NodeJS.ProcessEnv, opts?: ProbeOpts, retry = false): Promise<AgyProbeResult> {
   if (inflight) return inflight;
   if (!opts?.force && lastProbeAt && Date.now() - lastProbeAt < agyUsageProbe.minIntervalMs) {
     const retryAfterSec = Math.max(1, Math.ceil((agyUsageProbe.minIntervalMs - (Date.now() - lastProbeAt)) / 1000));
@@ -85,7 +85,10 @@ function runSharedProbe(env: NodeJS.ProcessEnv, opts?: ProbeOpts): Promise<AgyPr
   const startedAt = Date.now();
   lastProbeAt = startedAt;
   const fail = (reason: AgyProbeErrorReason, message: string): AgyProbeResult => ({ status: 'error', reason, message, limits: [] });
-  const p = (async (): Promise<AgyProbeResult> => {
+  // 실행 뒤 자동 조회(retry)는 0이 아닌 종료 · 읽을 것 없는 출력이면 한 번만 곧바로 다시 읽는다(같은 명령, 모델 호출 없음) —
+  // 실행이 끝난 뒤 한 번뿐인 기회라 잠깐의 실패 하나로 관측이 통째로 비지 않게. 사용자가 시킨 새로고침은 다시 누를 수 있어 한 번만 읽는다.
+  // 실행 실패 · 시간 초과 · 중단은 다시 읽지 않는다(되풀이해도 같거나 기다림만 길어진다).
+  const once = async (): Promise<AgyProbeResult> => {
     try {
       const r = await exec({ cmd: 'agy', args: ['-p', '/usage'], cwd: opts?.cwd ?? tmpdir(), env, stdin: '', timeoutMs: agyUsageProbe.timeoutMs });
       if (r.spawnError) return fail('spawn', 'agy 명령을 실행하지 못했습니다. agy CLI가 설치돼 있고 PATH에 있는지 확인하세요.');
@@ -99,6 +102,10 @@ function runSharedProbe(env: NodeJS.ProcessEnv, opts?: ProbeOpts): Promise<AgyPr
     } catch {
       return fail('spawn', 'agy 한도 조회 중 오류가 발생했습니다.');
     }
+  };
+  const p = (async (): Promise<AgyProbeResult> => {
+    const first = await once();
+    return retry && first.status === 'error' && (first.reason === 'exit' || first.reason === 'empty') ? once() : first;
   })();
   inflight = p;
   void p.then((r) => {

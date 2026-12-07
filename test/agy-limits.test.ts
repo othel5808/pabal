@@ -89,6 +89,9 @@ const argv = process.argv.slice(2);
 fs.appendFileSync(path.join(d, 'agy.calls'), JSON.stringify(argv) + '\\n');
 if (argv[0] === '-p' && argv[1] === '/usage') {
   const done = () => {
+    // agy.usage.fail-first(종료 코드)가 있으면 첫 /usage만 출력 없이 그 코드로 끝난다 — 잠깐의 조회 실패(재시도 시험용).
+    const ff = path.join(d, 'agy.usage.fail-first'), seen = path.join(d, 'agy.usage.seen');
+    if (fs.existsSync(ff) && !fs.existsSync(seen)) { fs.writeFileSync(seen, ''); process.exit(Number(fs.readFileSync(ff, 'utf8'))); }
     const f = path.join(d, 'agy.usage');
     if (fs.existsSync(f)) process.stdout.write(fs.readFileSync(f, 'utf8'));
     const e = path.join(d, 'agy.usage.exit');
@@ -204,12 +207,12 @@ test('probeAgyUsage: 켜면 4개 관측을 돌려주고, 쿨다운 안의 재호
   });
 });
 
-test('probeAgyUsage: agy가 0이 아닌 코드로 끝나면 예외 없이 []', async () => {
+test('probeAgyUsage: agy가 0이 아닌 코드로 끝나면 한 번만 다시 읽고, 그래도 실패면 예외 없이 []', async () => {
   const { bin, calls } = stubBin(USAGE_TEXT, 1);
   await withProbe(async () => {
     assert.deepEqual(await probeAgyUsage({ ...process.env, PATH: `${bin}:${process.env.PATH}` }, { nowMs: NOW }), []);
   });
-  assert.equal(usageCalls(calls()), 1);
+  assert.equal(usageCalls(calls()), 2, '자동 조회는 실패 뒤 한 번 더(그 이상은 없음)');
 });
 
 // ───────────── 저장 · 조회 ─────────────
@@ -832,7 +835,7 @@ test('큐 실행(가짜 agy): 작업 단계가 끝난 뒤 /usage 자동 조회�
 test('큐 실행(가짜 agy): 실행 뒤 /usage 자동 조회가 실패하면 그 작업의 사건에 고정 문구로 남는다(CLI 출력은 싣지 않음 · 관측 없음)', async () => {
   const s = stubBin('비밀스러운 CLI 출력 sk-fake-123', 3);
   const { rows, events, taskId, accountId } = await withProbe(() => queueRun(s));
-  assert.equal(usageCalls(s.calls()), 1);
+  assert.equal(usageCalls(s.calls()), 2, '실패 뒤 한 번 더 읽고 그래도 실패');
   assert.deepEqual(rows, []);
   assert.equal(events.length, 1);
   const e = events[0]!;
@@ -900,4 +903,30 @@ test('큐 실행(가짜 agy): 계정 없이 돈 실행의 자동 조회가 실�
 
 test('agy 한도 자동 조회의 제한 시간은 30초 — 실제 agy 1.5.13의 /usage가 쉬는 컴퓨터에서도 6 ~ 7초 걸려 10초로는 바쁠 때 넘긴다(2026-12-07 실측)', () => {
   assert.ok(agyUsageProbe.timeoutMs >= 30_000);
+});
+
+test('큐 실행(가짜 agy): 실행 뒤 첫 /usage가 잠깐 실패해도(종료 코드 · 빈 출력) 한 번 더 읽어 그 계정에 관측이 남고 실패 사건은 없다', async () => {
+  for (const [usage, failExit] of [[USAGE_TEXT, '1'], [USAGE_TEXT, '0']] as const) {
+    const s = stubBin(usage);
+    // '1': 첫 조회가 종료 코드 1로 끝남 · '0': 첫 조회가 아무것도 내지 않고 0으로 끝남(해석할 것이 없음)
+    writeFileSync(join(s.bin, 'agy.usage.fail-first'), failExit);
+    const { rows, events, accountId } = await withProbe(() => queueRun(s));
+    assert.equal(usageCalls(s.calls()), 2, `첫 조회 실패(${failExit}) 뒤 한 번 더`);
+    assert.deepEqual(rows.map((r) => [r.account_id, r.window, r.utilization]), [
+      [accountId, 'claude_gpt:five_hour', 0],
+      [accountId, 'claude_gpt:seven_day', 0],
+      [accountId, 'gemini:five_hour', 0],
+      [accountId, 'gemini:seven_day', 0.51],
+    ]);
+    assert.deepEqual(events, [], '다시 읽어 성공하면 실패 사건이 없다');
+  }
+});
+
+test('큐 실행(가짜 agy): /usage가 두 번 모두 실패하면 지어내지 않고 실패 사건만 남긴다(다시 읽기는 한 번뿐)', async () => {
+  const s = stubBin('읽을 수 없는 출력', 0);
+  const { rows, events } = await withProbe(() => queueRun(s));
+  assert.equal(usageCalls(s.calls()), 2);
+  assert.deepEqual(rows, []);
+  assert.equal(events.length, 1);
+  assert.equal(JSON.parse(events[0]!.data).reason, 'empty');
 });
