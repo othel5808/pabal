@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -29,33 +29,52 @@ export function isDirty(cwd: string): boolean {
   return git(cwd, ['status', '--porcelain']).out !== '';
 }
 
+/** 작업 폴더 한때의 상태: 실제 색인(staged) 트리와 작업 폴더 내용(추적 안 된 파일 포함, 무시 파일 빼고) 트리. */
+export interface WorktreeSnapshot {
+  index: string;
+  tree: string;
+}
+
 /**
- * 작업 폴더의 지금 내용(커밋 안 된 수정 · 지움 · 추적 안 된 파일, 무시 파일은 빼고)을 트리 하나로 잡아 둔다.
- * 실제 색인(index)과 작업 폴더는 건드리지 않는다(임시 색인 파일에 담는다). 못 잡으면 null.
+ * 작업 폴더의 지금 상태를 색인 · 작업 폴더 따로 트리로 잡아 둔다. 실제 색인과 작업 폴더는 건드리지 않는다
+ * (색인은 사본으로, 작업 폴더는 임시 색인으로 잡는다). 못 잡으면(충돌 중인 색인 등) null.
  */
-export function snapshotTree(cwd: string): string | null {
+export function snapshotWorktree(cwd: string): WorktreeSnapshot | null {
   const dir = mkdtempSync(join(tmpdir(), 'iris-snap-'));
   try {
+    const idx = git(cwd, ['rev-parse', '--path-format=absolute', '--git-path', 'index']);
+    if (!idx.ok || !idx.out) return null;
+    const copy = join(dir, 'real-index');
+    if (existsSync(idx.out)) copyFileSync(idx.out, copy);
+    else if (!git(cwd, ['read-tree', 'HEAD'], { GIT_INDEX_FILE: copy }).ok) return null;
+    const index = git(cwd, ['write-tree'], { GIT_INDEX_FILE: copy });
+    if (!index.ok || !index.out) return null;
     const env = { GIT_INDEX_FILE: join(dir, 'index') };
     if (!git(cwd, ['read-tree', 'HEAD'], env).ok) return null;
     if (!git(cwd, ['add', '-A', '--', '.'], env).ok) return null;
-    const r = git(cwd, ['write-tree'], env);
-    return r.ok && r.out ? r.out : null;
+    const tree = git(cwd, ['write-tree'], env);
+    return tree.ok && tree.out ? { index: index.out, tree: tree.out } : null;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
+export function sameSnapshot(a: WorktreeSnapshot | null, b: WorktreeSnapshot | null): boolean {
+  return Boolean(a && b && a.index === b.index && a.tree === b.tree);
+}
+
 /**
- * 작업 폴더를 head 커밋 + snapshotTree가 잡은 내용으로 되돌린다. 그 뒤에 생긴 변경 · 추적 안 된 파일은 지우고,
- * 잡아 둔 커밋 안 된 변경은 커밋 안 된 채로(색인은 head와 같게) 남긴다. tree가 null이면 head로 깨끗이 되돌린다.
+ * 작업 폴더를 head 커밋 + snapshotWorktree가 잡은 상태로 되돌린다. 그 뒤에 생긴 변경 · 추적 안 된 파일은 지우고,
+ * 잡아 둔 작업 폴더 내용과 색인(staged)은 각각 그때대로 돌려놓는다. snap이 null이면 head로 깨끗이 되돌린다.
  */
-export function restoreWorktree(cwd: string, head: string, tree: string | null): void {
+export function restoreWorktree(cwd: string, head: string, snap: WorktreeSnapshot | null): void {
   git(cwd, ['reset', '-q', '--hard', head]);
   git(cwd, ['clean', '-fdq']);
-  if (!tree) return;
-  git(cwd, ['read-tree', '-u', '--reset', tree]);
-  git(cwd, ['reset', '-q']);
+  if (!snap) return;
+  // 작업 폴더를 그때 내용으로(색인도 잠시 그 내용이 된다), 그다음 색인만 그때 색인으로 — 작업 폴더는 건드리지 않는다.
+  git(cwd, ['read-tree', '-u', '--reset', snap.tree]);
+  git(cwd, ['read-tree', snap.index]);
+  git(cwd, ['update-index', '-q', '--refresh']);
 }
 
 export function mergeBase(cwd: string, a: string, b: string): string | null {

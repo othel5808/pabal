@@ -762,9 +762,9 @@ export class Engine {
     } : undefined);
     // 작업 실행이 시작될 때의 커밋. 확인함에서 다시 시도 · 취소를 고른 뒤 실행이 스스로 끝나면(superseded) 작업 폴더를 여기로 되돌린다.
     const startHead = mode === 'work' && project.kind === 'git' ? g.revParse(cwd, 'HEAD') : null;
-    // 시작 때 이미 커밋 안 된 변경 · 추적 안 된 파일(앞 시도가 남긴 것)이 있으면 그 내용도 잡아 둔다 — 되돌릴 때 버린 실행이 만든 것만 지우려고.
+    // 시작 때 이미 커밋 안 된 변경 · 추적 안 된 파일(앞 시도가 남긴 것)이 있으면 그 내용과 색인(staged)을 따로 잡아 둔다 — 되돌릴 때 버린 실행이 만든 것만 지우려고.
     const startDirty = startHead ? g.isDirty(cwd) : false;
-    const startTree = startDirty ? g.snapshotTree(cwd) : null;
+    const startTree = startDirty ? g.snapshotWorktree(cwd) : null;
     let res: RunResult;
     try {
       if (sandboxError) throw new Error(sandboxError);
@@ -805,7 +805,7 @@ export class Engine {
     // (같은 작업의 process 고리가 이어서 집거나, 그 고리가 끝나 active에서 빠진 뒤 틱이 집는다).
     // 시작 때 있던 커밋 안 된 변경 · 추적 안 된 파일은 남기고 이 실행이 만든 것만 지운다. 시작 때 내용을 못 잡았으면(드묾) 아무것도 지우지 않는다.
     if (superseded && startHead && (!startDirty || startTree) && existsSync(cwd)
-      && (g.revParse(cwd, 'HEAD') !== startHead || (startTree ? g.snapshotTree(cwd) !== startTree : g.isDirty(cwd)))) {
+      && (g.revParse(cwd, 'HEAD') !== startHead || (startTree ? !g.sameSnapshot(g.snapshotWorktree(cwd), startTree) : g.isDirty(cwd)))) {
       g.restoreWorktree(cwd, startHead, startTree);
       emit(this.db, { type: 'run.superseded_reverted', actor: 'engine', task_id: t.id, project_id: t.project_id, message: `버린 실행이 작업 폴더에 남긴 변경을 지움 → 실행 시작 때(${startHead.slice(0, 8)}${startTree ? ', 커밋 안 된 변경 포함' : ''})로 되돌림`, data: { run_id: runId, head: startHead, tree: startTree } });
     }

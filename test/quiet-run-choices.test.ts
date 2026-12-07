@@ -500,3 +500,47 @@ test('엔진: 검증에서 다시 시도를 고른 뒤 옛 검증 명령이 스�
     w.cleanup();
   }
 });
+
+test('작업 폴더 되돌리기: 시작 때의 색인(staged)과 작업 폴더 내용을 각각 보존하고, 그 뒤 생긴 것만 지운다', async () => {
+  const g = await import('../src/engine/git.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'iris-snap-test-'));
+  try {
+    gitIn(dir, 'init', '-q', '-b', 'main');
+    writeFileSync(join(dir, 'a.txt'), 'base\n');
+    writeFileSync(join(dir, 'b.txt'), 'base\n');
+    writeFileSync(join(dir, 'c.txt'), 'base\n');
+    gitIn(dir, 'add', '-A');
+    gitIn(dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'base');
+    const head = g.revParse(dir, 'HEAD')!;
+    // 색인에만 있는 변경: a는 staged 뒤 작업 폴더에서 다시 고침, s는 새 파일을 staged, c는 staged 지움.
+    writeFileSync(join(dir, 'a.txt'), 'staged\n');
+    writeFileSync(join(dir, 's.txt'), 'staged-new\n');
+    gitIn(dir, 'add', 'a.txt', 's.txt');
+    gitIn(dir, 'rm', '-q', 'c.txt');
+    writeFileSync(join(dir, 'a.txt'), 'worktree\n');
+    // 작업 폴더에만 있는 변경: b 수정, u 추적 안 됨.
+    writeFileSync(join(dir, 'b.txt'), 'unstaged\n');
+    writeFileSync(join(dir, 'u.txt'), 'untracked\n');
+    const before = { cached: gitIn(dir, 'diff', '--cached'), diff: gitIn(dir, 'diff'), status: gitIn(dir, 'status', '--porcelain') };
+    const snap = g.snapshotWorktree(dir);
+    assert.ok(snap, '시작 때 상태를 잡는다');
+    // 잡는 것은 실제 색인을 바꾸지 않는다.
+    assert.equal(gitIn(dir, 'diff', '--cached'), before.cached);
+    // 버릴 실행이 한 일: 덮어쓰고 · 새로 만들고 · staged하고 · 커밋까지.
+    writeFileSync(join(dir, 'a.txt'), 'run\n');
+    writeFileSync(join(dir, 'u.txt'), 'run\n');
+    writeFileSync(join(dir, 'r.txt'), 'run\n');
+    gitIn(dir, 'add', '-A');
+    gitIn(dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'run');
+    writeFileSync(join(dir, 'r2.txt'), 'run\n');
+    assert.ok(!g.sameSnapshot(g.snapshotWorktree(dir), snap));
+    g.restoreWorktree(dir, head, snap);
+    assert.equal(g.revParse(dir, 'HEAD'), head);
+    assert.equal(gitIn(dir, 'diff', '--cached'), before.cached, '시작 때 색인이 그대로');
+    assert.equal(gitIn(dir, 'diff'), before.diff, '시작 때 작업 폴더 변경이 그대로');
+    assert.equal(gitIn(dir, 'status', '--porcelain'), before.status);
+    assert.ok(g.sameSnapshot(g.snapshotWorktree(dir), snap), '되돌린 뒤 다시 잡으면 같다');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
