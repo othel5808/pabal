@@ -178,6 +178,25 @@ test('git 저장소: ASCII 밖 글자도 직접 훑기와 같은 대소문자 �
   }
 });
 
+test('git 저장소: 추적된 링크가 무시된 파일을 가리켜도 링크 대상의 글은 찾지 않는다 — git grep · 직접 견주기 모두', async () => {
+  const w = setup();
+  try {
+    const repo = repoIn(w.ws);
+    writeFileSync(join(repo, 'dist', 'hidden.js'), 'ÄBC secret\nneedlex hidden\n');
+    symlinkSync(join('dist', 'hidden.js'), join(repo, 'link.js'));
+    gitIn(repo, 'add', 'link.js');
+    gitIn(repo, 'commit', '-q', '-m', 'link');
+    symlinkSync(join('dist', 'hidden.js'), join(repo, 'untracked-link.js'));
+    for (const q of ['äbc', 'needlex', 'secret']) {
+      const r = await searchContent(w.db, 'workspace', 'proj', q);
+      assert.equal(r.git, true);
+      assert.deepEqual(paths(r), [], q);
+    }
+  } finally {
+    w.cleanup();
+  }
+});
+
 test('git 저장소에서도 큰 파일은 건너뛴다', async () => {
   const w = setup();
   try {

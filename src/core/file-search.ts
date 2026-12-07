@@ -186,6 +186,8 @@ async function gitListSearch(rootReal: string, dir: string, L: FileLimits, c: Co
     let target: string;
     let st;
     try {
+      // git grep처럼 링크는 대상을 따라 읽지 않는다 — 링크가 무시된 파일을 가리키면 그 글이 새어 나간다.
+      if (lstatSync(abs).isSymbolicLink()) continue;
       target = realpathSync(abs);
       if (!within(rootReal, target)) continue;
       st = statSync(target);
