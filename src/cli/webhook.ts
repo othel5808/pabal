@@ -112,12 +112,14 @@ export function webhookCmd(db: Db, x: Cli): void {
     // 비밀값이 없으면 지어낸 값으로 서명한다 — 받기 함수가 "비밀값 없음"으로 거절하고 거절 수에 센다(서버에 온 요청과 같게).
     const headers = signedHeaders(w.scheme as InboundScheme, secret ?? randomBytes(32).toString('hex'), body, event, delivery);
     const r = receiveInboundWebhook(db, store, { name: w.name, headers, rawBody: body });
-    const res = { ...r, webhook: w.name, event, delivery };
+    const realNote = '시험으로 만든 작업도 진짜 작업입니다 — 엔진이 돌면 실행됩니다. 필요 없으면 iris task cancel <id>';
+    // 작업이 생겼으면 --json 결과에도 진짜 작업이라는 표시와 안내를 싣는다.
+    const res = { ...r, webhook: w.name, event, delivery, ...(r.task_id ? { real_task: true, note: realNote } : {}) };
     if (r.status !== 201) process.exitCode = 1;
     return x.out(res, () => {
       if (r.task_id) {
         console.log(`작업을 만들었습니다: ${r.task_id} (이벤트 ${event} · 배달 ${delivery})`);
-        console.log(x.dim('시험으로 만든 작업도 진짜 작업입니다 — 엔진이 돌면 실행됩니다. 필요 없으면 iris task cancel <id>'));
+        console.log(x.dim(realNote));
         return;
       }
       const why = !w.enabled ? ' — 꺼져 있습니다(켜기: iris webhook on)' : !secret ? ' — 이 컴퓨터의 보관소에 비밀값이 없습니다(iris webhook rotate)' : '';

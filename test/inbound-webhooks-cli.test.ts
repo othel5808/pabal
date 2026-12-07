@@ -122,6 +122,9 @@ test('test: 작업이 생기고(진짜 작업이라고 알림), off 뒤 거절 �
     assert.equal(t2.code, 0, t2.out);
     const j2 = JSON.parse(t2.stdout);
     assert.equal(j2.status, 201);
+    // JSON 결과에도 "시험으로 만든 작업도 진짜 작업"임을 알린다(1회차 검토 지적).
+    assert.equal(j2.real_task, true);
+    assert.match(j2.note, /진짜 작업/);
     assert.equal(e.w.db.get('SELECT title FROM tasks WHERE id = ?', j2.task_id)!.title, 'PR: 파일에서 온 제목');
     // 받는 곳이 다루지 않는 이벤트면 작업 없이 까닭을 보인다(끝남 코드 1).
     const t3 = cli(e, ['webhook', 'test', 'gh', '--event', 'issues']);
