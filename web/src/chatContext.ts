@@ -2,6 +2,7 @@
 // 계산 · 줄 만들기의 정본은 코어(src/core/context-usage.ts · src/core/agents-view.ts)이고, 글은 iris chat과 같다. 읽기만 한다 — 바꾸는 길은 없다.
 import {assumedWindowNotice, contextLines, WINDOW_SOURCE_LABELS, WINDOW_SOURCES, windowSourceLine, type ContextUsage, type WindowSource} from '../../src/core/context-usage.ts';
 import type {TranscriptNote} from './chatRollback.ts';
+import {relTime} from './relTime.ts';
 
 export type StatusCommand = {type: 'context'} | {type: 'agents'};
 
@@ -78,6 +79,6 @@ export const contextWarnNotes = (ws: ContextWarn[] | null | undefined): Transcri
 /** 대화 상세의 children 한 줄 상태: 하위 에이전트 감시가 멈췄으면 그 까닭, 도는 중이거나 멈췄으면 마지막 진전 뒤 지난 시간(코어 /agents 줄과 같은 말). */
 export function childAgentStatus(c: {status: string; stop?: string | null; last_progress_at?: number | null}, label: string, at: number = Date.now()): string {
   const stopped = c.status !== 'running' && (c.stop === 'stall' || c.stop === 'max') ? (c.stop === 'stall' ? '진전 없음으로 멈춤' : '시간 상한으로 멈춤') : null;
-  const since = typeof c.last_progress_at === 'number' && (stopped || c.status === 'running') ? ` · 마지막 진전 ${Math.floor(Math.max(0, at - c.last_progress_at) / 60_000)}분 전` : '';
+  const since = typeof c.last_progress_at === 'number' && (stopped || c.status === 'running') ? ` · 마지막 진전 ${relTime(c.last_progress_at, at)}` : '';
   return `${stopped ?? label}${since}`;
 }

@@ -266,6 +266,6 @@ test('멈춤 신호를 듣는 공급자: 자식 루프가 끝난 뒤에도 멈�
 test('웹 하위 줄 상태: 도는 중이면 마지막 진전, 정상으로 끝난 것은 원래 이름표', () => {
   assert.equal(childAgentStatus({ status: 'running', last_progress_at: 0 }, '도는 중', 5 * MIN + 1), '도는 중 · 마지막 진전 5분 전');
   assert.equal(childAgentStatus({ status: 'idle', last_progress_at: 0 }, '쉬는 중', 5 * MIN), '쉬는 중');
-  assert.equal(childAgentStatus({ status: 'error', stop: 'max', last_progress_at: 0 }, '실패', 0), '시간 상한으로 멈춤 · 마지막 진전 0분 전');
+  assert.equal(childAgentStatus({ status: 'error', stop: 'max', last_progress_at: 0 }, '실패', 0), '시간 상한으로 멈춤 · 마지막 진전 방금');
   assert.equal(childAgentStatus({ status: 'idle' }, '쉬는 중'), '쉬는 중');
 });

@@ -14,10 +14,10 @@ import {Selector} from '@astryxdesign/core/Selector';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
 import type {TableColumn} from '@astryxdesign/core/Table';
 import {Text} from '@astryxdesign/core/Text';
-import {Timestamp} from '@astryxdesign/core/Timestamp';
 import {Tooltip} from '@astryxdesign/core/Tooltip';
 import type {Row} from './api';
 import {codeFontOk} from './codeFont.ts';
+import {relTime} from './relTime.ts';
 import {TASK_STAGE, TASK_STATUS, taskStatusView, type BadgeVariant} from './plannedTasks.ts';
 import {STAGE_ORDER, stageBar, type StageTone} from './stageBar.ts';
 
@@ -42,9 +42,15 @@ export function StatusBadge({task}: {task: Row}) {
   return <Badge variant={s.variant} label={s.label} />;
 }
 
+/** 지난 시각: 글은 relTime("방금" · "1분 전" · "어제" · "12. 05.") 한 곳에서, 마우스를 올리면 정확한 시각. */
 export function Time({ms}: {ms: number | null | undefined}) {
   if (!ms) return <Text color="secondary">-</Text>;
-  return <Timestamp value={new Date(ms).toISOString()} format="auto" />;
+  const full = new Date(ms).toLocaleString('ko-KR', {dateStyle: 'long', timeStyle: 'medium'});
+  return (
+    <Tooltip content={full}>
+      <Text type="supporting" color="secondary">{relTime(ms, Date.now())}</Text>
+    </Tooltip>
+  );
 }
 
 export function fmtClock(ms: number | null | undefined): string {

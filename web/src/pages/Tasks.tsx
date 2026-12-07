@@ -25,6 +25,7 @@ import {Tooltip} from '@astryxdesign/core/Tooltip';
 import {api, go, useData, type Row} from '../api';
 import {Block, COST_NOTE, FormDialog, Mono, Page, RowGroup, STAGE, STATUS, StageBar, StatusBadge, Time, fmtClock, fmtTokens, short, Pick, useNarrow} from '../ui';
 import {CopyMenu, CopyableProse} from '../copy';
+import {relTime} from '../relTime';
 import {actorText, decisionView, eventActorText} from '../actors';
 import {AuthorBadge, HandledBlock, InboxActions, MyTurnBlock, Prose, Resolved, useTurn} from '../components/MyTurn';
 import {commentBlockView, hasPendingDecision, isAgentCreated, newTaskSubtitle, plannedSummaryLine, queueSummaryText, runStartedAt, showsRunCounts, splitQueueTasks} from '../plannedTasks.ts';
@@ -209,12 +210,6 @@ function TouchesInput({value, onChange}: {value: string; onChange: (v: string) =
 
 // ───────────────────────── 작업 상세 ─────────────────────────
 
-/** "12초 전", "4분 전". */
-function ago(ms: number): string {
-  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
-  return s < 90 ? `${s}초 전` : s < 5400 ? `${Math.round(s / 60)}분 전` : `${(s / 3600).toFixed(1)}시간 전`;
-}
-
 /** 취소 확인에 보일 한 줄: 단계 · 실행이 시작된 지 몇 분 · 도구 호출 수 · 작업자(CLI의 거절 글과 같은 내용). */
 function runningLine(task: Row, run: Row): string {
   const parts = [`${STAGE[task.stage] ?? task.stage} 단계`];
@@ -224,7 +219,7 @@ function runningLine(task: Row, run: Row): string {
 
 /** 실행 중인 실행이 지금 무엇을 하는지 한 줄. */
 function liveLine(activity: string | null | undefined, at: number | null | undefined, steps: number | null | undefined): string {
-  return `지금: ${activity ?? '아직 출력 없음'} · 도구 호출 ${steps ?? 0}번${at ? ` · 마지막 활동 ${ago(at)}` : ''}`;
+  return `지금: ${activity ?? '아직 출력 없음'} · 도구 호출 ${steps ?? 0}번${at ? ` · 마지막 활동 ${relTime(at, Date.now())}` : ''}`;
 }
 
 function Output({path}: {path: string}) {
