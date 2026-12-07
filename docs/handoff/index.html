@@ -2119,7 +2119,7 @@ iris inbox ; iris inbox resolve &lt;확인함 ID&gt; &lt;선택지&gt; [--note &
 <h1>명세 — API · CLI</h1>
 <p class="meta">이 탭은 <code>docs/spec/openapi.json</code> · <code>docs/spec/cli.json</code>에서 만들어 낸다(<code>scripts/spec-page.ts</code>). 여기를 손으로 고치지 말고 명세 파일을 고친 뒤 <code>npm run spec:page</code>를 돌린다. 어긋나면 <code>test/spec-page.test.ts</code>가 떨어진다. 코드가 정본이고 명세는 그 사본이다.</p>
 <ul><li><a href="#spec-api">API</a> — <a href="#spec-auth">인증</a> · <a href="#spec-common-errors">공통 오류</a> · <a href="#spec-paths">경로</a> · <a href="#spec-schemas">스키마</a></li><li><a href="#spec-cli">CLI</a> — <a href="#spec-cli-actor">이름표</a> · <a href="#spec-cli-global">모든 명령의 옵션</a> · <a href="#spec-cli-exit">끝남 코드</a> · <a href="#spec-cmds">명령</a></li></ul>
-<h2 id="spec-api">API <span class="meta">(Iris 서버 API 0.0.1 · OpenAPI 3.1.0 · 경로 142개 · 동작 178개)</span></h2>
+<h2 id="spec-api">API <span class="meta">(Iris 서버 API 0.0.1 · OpenAPI 3.1.0 · 경로 147개 · 동작 183개)</span></h2>
 <p>Iris 서버(<code>iris serve</code>, <code>src/server/server.ts</code> <code>createApp</code>)의 HTTP API. 코드가 정본이고 이 파일은 그 사본이다.<br>경로 목록(방법 + 경로)은 시험(<code>test/spec-openapi.test.ts</code>)이 서버의 등록부(<code>createApp(…).routes()</code>)와 양쪽으로 맞춰 본다. 요청 · 응답 필드는 손으로 맞춘 것이다.</p>
 <p>공통:</p>
 <ul><li>요청 본문은 JSON(<code>content-type: application/json</code>)이다. GET · DELETE가 아닌 요청이 JSON이 아니면 415 <code>bad_content_type</code>(파일 올리기는 예외). 본문은 2,000,000바이트까지(대화 메시지는 30,000,000), 넘으면 413 <code>too_large</code>. 객체가 아닌 JSON은 <code>{}</code>로 읽는다.</li><li>처리 함수가 아무것도 돌려주지 않으면 <code>{&quot;ok&quot;: true}</code>.</li><li>오류는 늘 <code>{&quot;error&quot;: {&quot;code&quot;, &quot;message&quot;}}</code>(스키마 <code>Error</code>). 상태 코드는 오류를 던진 곳이 정한다(<code>IrisError(code, message, status)</code>, 정하지 않으면 400). 코드 → 상태를 한곳에서 대응하는 함수는 없다 — 동작마다 적었다. <code>IrisError</code>가 아닌 예외는 500 <code>internal</code>.</li><li>웹의 처리자 이름표는 늘 사용자(<code>user:web</code>)다. 그래서 에이전트 이름표에만 나는 오류(<code>forbidden</code> · <code>user_owned</code> 403)는 이 API에서 나지 않는다.</li><li>시각은 따로 적지 않으면 1970년부터의 밀리초(정수)다.</li><li>모든 요청에 먼저 걸리는 검사: Host(루프백에 열렸는데 Host가 루프백이 아니면 403 <code>bad_host</code>) → Origin(다른 사이트면 403 <code>cross_site</code>) → 토큰(401 <code>unauthorized</code>) → 일부 경로의 Origin 필수(403 <code>origin_required</code>).</li></ul>
@@ -9955,6 +9955,241 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 }</code></pre>
 <h4>오류</h4>
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>bad_signature</code> — 서명이 없거나 틀렸다(또는 이 컴퓨터의 보관소에 비밀값이 없다)</td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 그런 이름의 받는 곳이 없거나 꺼져 있다(받는 곳이 하나도 없으면 늘 404)</td></tr><tr><td><code>413</code></td><td><code>too_large</code> — 본문이 <code>webhook_max_body_bytes</code>를 넘었다(다 읽지 않고 거절하고 연결을 닫는다)</td></tr><tr><td><code>429</code></td><td><code>rate_limited</code> — 이 받는 곳의 분당 횟수를 넘었다</td></tr><tr><td><code>500</code></td><td><code>task_failed</code> — 작업을 만들지 못했다(예: 프로젝트의 기본 프로필이 없다)</td></tr></tbody></table></div>
+</div></details>
+</details>
+<details class="sp-fold" id="spec-tag-23"><summary><strong>파일 탐색기</strong> <span class="meta">5개 · 대화 화면의 파일 탐색기(읽기만). 기본 작업 폴더와 등록된 프로젝트 폴더(뿌리) 안만 뿌리 id + 상대 경로로 받는다. 쓰기 경로는 없다.</span></summary>
+<details class="sp-op" id="spec-op-listFileRoots"><summary><span class="sp-method">GET</span> <code>/api/files/roots</code> <span class="sp-sum">볼 수 있는 곳(뿌리) 목록과 대화의 폴더</span></summary>
+<div class="sp-op-body">
+<p>뿌리는 기본 작업 폴더와 등록된 프로젝트 폴더뿐이다. 데이터 홈의 다른 것(DB · 토큰 · 로그인 폴더 · 로그 · 백업 · worktrees)은 뿌리가 아니다. <code>session</code>을 주면 그 대화의 폴더(프로젝트 있는 대화 → 그 프로젝트, 없는 대화 → 기본 작업 폴더)를 함께 준다.</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>session</code></td><td>쿼리</td><td>string</td><td></td><td>대화 id(주면 그 대화의 폴더를 함께)</td></tr></tbody></table></div>
+<h4>응답</h4>
+<h5><code>200</code> 성공</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>roots</code></td><td>array&lt;object&gt;</td><td>필수</td><td></td></tr><tr><td><code>roots[].id</code></td><td>string</td><td>필수</td><td><code>workspace</code> 또는 <code>project:&lt;프로젝트 id&gt;</code></td></tr><tr><td><code>roots[].kind</code></td><td>string<br>값: <code>&quot;workspace&quot;</code> · <code>&quot;project&quot;</code></td><td>필수</td><td></td></tr><tr><td><code>roots[].name</code></td><td>string</td><td>필수</td><td></td></tr><tr><td><code>roots[].path</code></td><td>string</td><td>필수</td><td>보여 주기용 절대 경로(요청에는 쓰지 않는다)</td></tr><tr><td><code>roots[].project_id</code></td><td>string | null</td><td>필수</td><td></td></tr><tr><td><code>roots[].exists</code></td><td>boolean</td><td>필수</td><td></td></tr><tr><td><code>roots[].viewable</code></td><td>boolean</td><td>필수</td><td></td></tr><tr><td><code>roots[].reason</code></td><td>string | null</td><td>필수</td><td>볼 수 없는 까닭</td></tr><tr><td><code>session</code></td><td>object | null</td><td>필수</td><td></td></tr><tr><td><code>session.root_id</code></td><td>string</td><td>필수</td><td></td></tr><tr><td><code>session.rel</code></td><td>string</td><td>필수</td><td></td></tr><tr><td><code>session.matched</code></td><td>boolean</td><td>필수</td><td>false면 대화 폴더가 어느 뿌리에도 안 들어 기본 작업 폴더 맨 위로 둔 것</td></tr></tbody></table></div>
+<h5>보기</h5><pre><code>{
+  &quot;roots&quot;: [
+    {
+      &quot;id&quot;: &quot;workspace&quot;,
+      &quot;kind&quot;: &quot;workspace&quot;,
+      &quot;name&quot;: &quot;기본 작업 폴더&quot;,
+      &quot;path&quot;: &quot;/Users/me/.iris/workspace&quot;,
+      &quot;project_id&quot;: null,
+      &quot;exists&quot;: true,
+      &quot;viewable&quot;: true,
+      &quot;reason&quot;: null
+    },
+    {
+      &quot;id&quot;: &quot;project:p_demo&quot;,
+      &quot;kind&quot;: &quot;project&quot;,
+      &quot;name&quot;: &quot;demo&quot;,
+      &quot;path&quot;: &quot;/Users/me/code/demo&quot;,
+      &quot;project_id&quot;: &quot;p_demo&quot;,
+      &quot;exists&quot;: true,
+      &quot;viewable&quot;: true,
+      &quot;reason&quot;: null
+    }
+  ],
+  &quot;session&quot;: {
+    &quot;root_id&quot;: &quot;project:p_demo&quot;,
+    &quot;rel&quot;: &quot;&quot;,
+    &quot;matched&quot;: true
+  }
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 없는 대화</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-listFiles"><summary><span class="sp-method">GET</span> <code>/api/files/list</code> <span class="sp-sum">한 폴더의 파일 목록과 git 정보</span></summary>
+<div class="sp-op-body">
+<p>폴더를 펼칠 때 한 폴더씩 읽는다(펼치지 않은 node_modules · .git은 읽지 않는다). 폴더 먼저 · 이름순, 2,000개를 넘으면 앞부분만 + <code>truncated</code>. 뿌리 밖을 가리키는 링크는 따라가지 않고 <code>link_outside</code>로만 보인다. git 명령은 5초 제한, 실패하면 <code>git: null</code>.</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>root</code></td><td>쿼리</td><td>string</td><td>필수</td><td>뿌리 id: <code>workspace</code>(기본 작업 폴더) 또는 <code>project:&lt;프로젝트 id&gt;</code>. 절대 경로는 받지 않는다.</td></tr><tr><td><code>path</code></td><td>쿼리</td><td>string</td><td></td><td>뿌리 안의 상대 경로(<code>/</code>로 잇는다, 뿌리 자체는 빈 글자). 절대 경로 · <code>..</code> · 역슬래시 · NUL은 400, 링크를 푼 실제 경로가 뿌리 밖이면 403.</td></tr></tbody></table></div>
+<h4>응답</h4>
+<h5><code>200</code> 성공</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>root</code></td><td>object</td><td>필수</td><td></td></tr><tr><td><code>root.id</code></td><td>string</td><td>필수</td><td><code>workspace</code> 또는 <code>project:&lt;프로젝트 id&gt;</code></td></tr><tr><td><code>root.kind</code></td><td>string<br>값: <code>&quot;workspace&quot;</code> · <code>&quot;project&quot;</code></td><td>필수</td><td></td></tr><tr><td><code>root.name</code></td><td>string</td><td>필수</td><td></td></tr><tr><td><code>root.path</code></td><td>string</td><td>필수</td><td>보여 주기용 절대 경로(요청에는 쓰지 않는다)</td></tr><tr><td><code>root.project_id</code></td><td>string | null</td><td>필수</td><td></td></tr><tr><td><code>root.exists</code></td><td>boolean</td><td>필수</td><td></td></tr><tr><td><code>root.viewable</code></td><td>boolean</td><td>필수</td><td></td></tr><tr><td><code>root.reason</code></td><td>string | null</td><td>필수</td><td>볼 수 없는 까닭</td></tr><tr><td><code>path</code></td><td>string</td><td>필수</td><td></td></tr><tr><td><code>total</code></td><td>integer</td><td>필수</td><td>상한 전의 항목 수</td></tr><tr><td><code>truncated</code></td><td>boolean</td><td>필수</td><td></td></tr><tr><td><code>git</code></td><td>object | null</td><td>필수</td><td>git이 아니거나 읽지 못하면 null(&quot;git 아님&quot;)</td></tr><tr><td><code>git.top</code></td><td>string</td><td>필수</td><td>저장소 꼭대기의 뿌리 기준 경로(뿌리가 저장소 안쪽이면 빈 글자)</td></tr><tr><td><code>git.branch</code></td><td>string | null</td><td>필수</td><td></td></tr><tr><td><code>git.head</code></td><td>object | null</td><td>필수</td><td></td></tr><tr><td><code>git.head.hash</code></td><td>string</td><td></td><td></td></tr><tr><td><code>git.head.subject</code></td><td>string</td><td></td><td></td></tr><tr><td><code>git.ahead</code></td><td>integer | null</td><td>필수</td><td>push 전 커밋 수(상류가 없으면 null)</td></tr><tr><td><code>git.changes</code></td><td>array&lt;object&gt;</td><td>필수</td><td>커밋하지 않은 변경(무시된 파일은 빼고, 1,000개까지)</td></tr><tr><td><code>git.changes[].path</code></td><td>string</td><td>필수</td><td></td></tr><tr><td><code>git.changes[].status</code></td><td>string<br>값: <code>&quot;modified&quot;</code> · <code>&quot;added&quot;</code> · <code>&quot;deleted&quot;</code> · <code>&quot;untracked&quot;</code></td><td>필수</td><td></td></tr><tr><td><code>git.changes[].add</code></td><td>integer | null</td><td>필수</td><td></td></tr><tr><td><code>git.changes[].del</code></td><td>integer | null</td><td>필수</td><td></td></tr><tr><td><code>git.changes_truncated</code></td><td>boolean</td><td>필수</td><td></td></tr><tr><td><code>entries</code></td><td>array&lt;object&gt;</td><td>필수</td><td></td></tr><tr><td><code>entries[].name</code></td><td>string</td><td>필수</td><td></td></tr><tr><td><code>entries[].path</code></td><td>string</td><td>필수</td><td></td></tr><tr><td><code>entries[].kind</code></td><td>string<br>값: <code>&quot;file&quot;</code> · <code>&quot;dir&quot;</code> · <code>&quot;link_outside&quot;</code> · <code>&quot;link_broken&quot;</code></td><td>필수</td><td></td></tr><tr><td><code>entries[].link</code></td><td>boolean</td><td>필수</td><td>뿌리 안을 가리키는 링크</td></tr><tr><td><code>entries[].size</code></td><td>integer | null</td><td>필수</td><td></td></tr><tr><td><code>entries[].mtime</code></td><td>number | null</td><td>필수</td><td>고친 때(ms)</td></tr><tr><td><code>entries[].git</code></td><td>string | null<br>값: <code>&quot;modified&quot;</code> · <code>&quot;added&quot;</code> · <code>&quot;deleted&quot;</code> · <code>&quot;untracked&quot;</code> · <code>&quot;ignored&quot;</code> · <code>null</code></td><td>필수</td><td>git 상태(git이 아니거나 바뀌지 않았으면 null)</td></tr><tr><td><code>entries[].changed</code></td><td>integer</td><td>필수</td><td>폴더 아래 바뀐 파일 수</td></tr><tr><td><code>entries[].heavy</code></td><td>boolean</td><td>필수</td><td>펼치기 전에는 읽지 않는 큰 폴더(node_modules · .git 등)</td></tr><tr><td><code>entries[].project</code></td><td>object | null</td><td>필수</td><td>등록된 프로젝트의 폴더면 그 프로젝트</td></tr><tr><td><code>entries[].project.id</code></td><td>string</td><td></td><td></td></tr><tr><td><code>entries[].project.name</code></td><td>string</td><td></td><td></td></tr></tbody></table></div>
+<h5>보기</h5><pre><code>{
+  &quot;root&quot;: {
+    &quot;id&quot;: &quot;project:p_demo&quot;,
+    &quot;kind&quot;: &quot;project&quot;,
+    &quot;name&quot;: &quot;demo&quot;,
+    &quot;path&quot;: &quot;/Users/me/code/demo&quot;,
+    &quot;project_id&quot;: &quot;p_demo&quot;,
+    &quot;exists&quot;: true,
+    &quot;viewable&quot;: true,
+    &quot;reason&quot;: null
+  },
+  &quot;path&quot;: &quot;&quot;,
+  &quot;total&quot;: 2,
+  &quot;truncated&quot;: false,
+  &quot;entries&quot;: [
+    {
+      &quot;name&quot;: &quot;src&quot;,
+      &quot;path&quot;: &quot;src&quot;,
+      &quot;kind&quot;: &quot;dir&quot;,
+      &quot;link&quot;: false,
+      &quot;size&quot;: null,
+      &quot;mtime&quot;: 1765000000000,
+      &quot;git&quot;: null,
+      &quot;changed&quot;: 1,
+      &quot;heavy&quot;: false,
+      &quot;project&quot;: null
+    },
+    {
+      &quot;name&quot;: &quot;.env&quot;,
+      &quot;path&quot;: &quot;.env&quot;,
+      &quot;kind&quot;: &quot;file&quot;,
+      &quot;link&quot;: false,
+      &quot;size&quot;: 22,
+      &quot;mtime&quot;: 1765000000000,
+      &quot;git&quot;: &quot;ignored&quot;,
+      &quot;changed&quot;: 0,
+      &quot;heavy&quot;: false,
+      &quot;project&quot;: null
+    }
+  ],
+  &quot;git&quot;: {
+    &quot;top&quot;: &quot;&quot;,
+    &quot;branch&quot;: &quot;main&quot;,
+    &quot;head&quot;: {
+      &quot;hash&quot;: &quot;a1b2c3d&quot;,
+      &quot;subject&quot;: &quot;첫 커밋&quot;
+    },
+    &quot;ahead&quot;: 0,
+    &quot;changes&quot;: [
+      {
+        &quot;path&quot;: &quot;src/a.ts&quot;,
+        &quot;status&quot;: &quot;modified&quot;,
+        &quot;add&quot;: 1,
+        &quot;del&quot;: 1
+      }
+    ],
+    &quot;changes_truncated&quot;: false
+  }
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>files_bad_path</code> — 절대 경로 · <code>..</code> 등 받지 않는 경로 · <code>files_not_a_file</code> / <code>files_not_a_dir</code> — 종류가 맞지 않음</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>files_outside_root</code> — 링크를 푼 실제 경로가 뿌리 밖 · <code>files_root_unviewable</code> — 데이터 홈 자체 · 그 위 · 데이터 홈 안(기본 작업 폴더 밖)인 프로젝트</td></tr><tr><td><code>404</code></td><td><code>files_unknown_root</code> — 없는 뿌리 id · <code>files_root_missing</code> — 뿌리 폴더가 없음 · <code>files_not_found</code> — 없는 경로</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-getFileContent"><summary><span class="sp-method">GET</span> <code>/api/files/content</code> <span class="sp-sum">파일의 종류 · 크기 · git 상태와 글의 앞부분</span></summary>
+<div class="sp-op-body">
+<p>종류는 파일 머리로 판정한다(이름은 HTML · SVG · 마크다운을 가를 때만). 글(글 · 마크다운 · HTML · SVG)이면 앞부분 512KB까지 + <code>truncated</code>. <code>.env</code> 같은 비밀값 파일도 가리지 않는다(사용자 결정).</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>root</code></td><td>쿼리</td><td>string</td><td>필수</td><td>뿌리 id: <code>workspace</code>(기본 작업 폴더) 또는 <code>project:&lt;프로젝트 id&gt;</code>. 절대 경로는 받지 않는다.</td></tr><tr><td><code>path</code></td><td>쿼리</td><td>string</td><td>필수</td><td>뿌리 안의 상대 경로(<code>/</code>로 잇는다, 뿌리 자체는 빈 글자). 절대 경로 · <code>..</code> · 역슬래시 · NUL은 400, 링크를 푼 실제 경로가 뿌리 밖이면 403.</td></tr></tbody></table></div>
+<h4>응답</h4>
+<h5><code>200</code> 성공</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>root</code></td><td>object</td><td>필수</td><td></td></tr><tr><td><code>root.id</code></td><td>string</td><td>필수</td><td><code>workspace</code> 또는 <code>project:&lt;프로젝트 id&gt;</code></td></tr><tr><td><code>root.kind</code></td><td>string<br>값: <code>&quot;workspace&quot;</code> · <code>&quot;project&quot;</code></td><td>필수</td><td></td></tr><tr><td><code>root.name</code></td><td>string</td><td>필수</td><td></td></tr><tr><td><code>root.path</code></td><td>string</td><td>필수</td><td>보여 주기용 절대 경로(요청에는 쓰지 않는다)</td></tr><tr><td><code>root.project_id</code></td><td>string | null</td><td>필수</td><td></td></tr><tr><td><code>root.exists</code></td><td>boolean</td><td>필수</td><td></td></tr><tr><td><code>root.viewable</code></td><td>boolean</td><td>필수</td><td></td></tr><tr><td><code>root.reason</code></td><td>string | null</td><td>필수</td><td>볼 수 없는 까닭</td></tr><tr><td><code>path</code></td><td>string</td><td>필수</td><td></td></tr><tr><td><code>name</code></td><td>string</td><td>필수</td><td></td></tr><tr><td><code>size</code></td><td>integer</td><td>필수</td><td></td></tr><tr><td><code>mtime</code></td><td>number</td><td>필수</td><td></td></tr><tr><td><code>kind</code></td><td>string<br>값: <code>&quot;text&quot;</code> · <code>&quot;markdown&quot;</code> · <code>&quot;image&quot;</code> · <code>&quot;audio&quot;</code> · <code>&quot;video&quot;</code> · <code>&quot;pdf&quot;</code> · <code>&quot;html&quot;</code> · <code>&quot;svg&quot;</code> · <code>&quot;binary&quot;</code></td><td>필수</td><td></td></tr><tr><td><code>media_type</code></td><td>string</td><td>필수</td><td>안전한 종류(PDF · 그림 · 소리 · 영상)는 그대로, 나머지는 text/plain · application/octet-stream</td></tr><tr><td><code>text</code></td><td>string | null</td><td>필수</td><td></td></tr><tr><td><code>truncated</code></td><td>boolean</td><td>필수</td><td></td></tr><tr><td><code>git</code></td><td>string | null<br>값: <code>&quot;modified&quot;</code> · <code>&quot;added&quot;</code> · <code>&quot;deleted&quot;</code> · <code>&quot;untracked&quot;</code> · <code>&quot;ignored&quot;</code> · <code>null</code></td><td>필수</td><td>git 상태(git이 아니거나 바뀌지 않았으면 null)</td></tr></tbody></table></div>
+<h5>보기</h5><pre><code>{
+  &quot;root&quot;: {
+    &quot;id&quot;: &quot;project:p_demo&quot;,
+    &quot;kind&quot;: &quot;project&quot;,
+    &quot;name&quot;: &quot;demo&quot;,
+    &quot;path&quot;: &quot;/Users/me/code/demo&quot;,
+    &quot;project_id&quot;: &quot;p_demo&quot;,
+    &quot;exists&quot;: true,
+    &quot;viewable&quot;: true,
+    &quot;reason&quot;: null
+  },
+  &quot;path&quot;: &quot;README.md&quot;,
+  &quot;name&quot;: &quot;README.md&quot;,
+  &quot;size&quot;: 7,
+  &quot;mtime&quot;: 1765000000000,
+  &quot;kind&quot;: &quot;markdown&quot;,
+  &quot;media_type&quot;: &quot;text/plain; charset=utf-8&quot;,
+  &quot;text&quot;: &quot;# demo\n&quot;,
+  &quot;truncated&quot;: false,
+  &quot;git&quot;: null
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>files_bad_path</code> — 절대 경로 · <code>..</code> 등 받지 않는 경로 · <code>files_not_a_file</code> / <code>files_not_a_dir</code> — 종류가 맞지 않음</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>files_outside_root</code> — 링크를 푼 실제 경로가 뿌리 밖 · <code>files_root_unviewable</code> — 데이터 홈 자체 · 그 위 · 데이터 홈 안(기본 작업 폴더 밖)인 프로젝트</td></tr><tr><td><code>404</code></td><td><code>files_unknown_root</code> — 없는 뿌리 id · <code>files_root_missing</code> — 뿌리 폴더가 없음 · <code>files_not_found</code> — 없는 경로</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-getFileRaw"><summary><span class="sp-method">GET</span> <code>/api/files/raw</code> <span class="sp-sum">파일의 날것 바이트(미리 보기 · 내려받기)</span></summary>
+<div class="sp-op-body">
+<p>서버가 정한 안전한 종류(PDF · png · jpeg · gif · webp · 소리 · 영상, 머리로 판정)만 <code>inline</code>, 나머지는 <code>attachment</code>. HTML · SVG는 <code>text/plain; charset=utf-8</code> 내려받기, 그 밖은 <code>application/octet-stream</code> 내려받기라 화면에 그려지지 않는다. <code>download=1</code>이면 늘 <code>attachment</code>. 구간 요청(Range)을 받는다. 100MB를 넘으면 413. <code>&lt;img&gt;</code> · <code>&lt;iframe&gt;</code> · 새 탭은 토큰 머리글을 못 보내므로 로그인 쿠키로 받는다 — 주소에 토큰을 싣지 않는다.</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>root</code></td><td>쿼리</td><td>string</td><td>필수</td><td>뿌리 id: <code>workspace</code>(기본 작업 폴더) 또는 <code>project:&lt;프로젝트 id&gt;</code>. 절대 경로는 받지 않는다.</td></tr><tr><td><code>path</code></td><td>쿼리</td><td>string</td><td>필수</td><td>뿌리 안의 상대 경로(<code>/</code>로 잇는다, 뿌리 자체는 빈 글자). 절대 경로 · <code>..</code> · 역슬래시 · NUL은 400, 링크를 푼 실제 경로가 뿌리 밖이면 403.</td></tr><tr><td><code>download</code></td><td>쿼리</td><td>string<br>값: <code>&quot;1&quot;</code></td><td></td><td><code>1</code>이면 늘 내려받기(attachment)</td></tr></tbody></table></div>
+<h4>응답</h4>
+<h5><code>200</code> 파일 바이트. 머리: <code>Content-Type</code>(위 규칙), <code>Content-Length</code>, <code>Content-Disposition: inline|attachment; filename*=UTF-8&#39;&#39;&lt;이름&gt;</code>, <code>Cache-Control: private, no-cache</code>, <code>Accept-Ranges: bytes</code>, <code>X-Content-Type-Options: nosniff</code>, <code>Content-Security-Policy</code>(인라인은 <code>sandbox allow-scripts; default-src &#39;self&#39; &#39;unsafe-inline&#39; data: blob:</code>, 내려받기는 <code>default-src &#39;none&#39;; sandbox</code>).</h5><p class="meta">내용 형식 <code>application/pdf</code></p>
+<p>형: string (binary)</p>
+<h5>보기</h5><pre><code>&lt;파일 바이트&gt;</code></pre>
+<p class="meta">내용 형식 <code>image/png</code></p>
+<p>형: string (binary)</p>
+<h5>보기</h5><pre><code>&lt;파일 바이트&gt;</code></pre>
+<p class="meta">내용 형식 <code>image/jpeg</code></p>
+<p>형: string (binary)</p>
+<h5>보기</h5><pre><code>&lt;파일 바이트&gt;</code></pre>
+<p class="meta">내용 형식 <code>image/gif</code></p>
+<p>형: string (binary)</p>
+<h5>보기</h5><pre><code>&lt;파일 바이트&gt;</code></pre>
+<p class="meta">내용 형식 <code>image/webp</code></p>
+<p>형: string (binary)</p>
+<h5>보기</h5><pre><code>&lt;파일 바이트&gt;</code></pre>
+<p class="meta">내용 형식 <code>audio/mpeg</code></p>
+<p>형: string (binary)</p>
+<h5>보기</h5><pre><code>&lt;파일 바이트&gt;</code></pre>
+<p class="meta">내용 형식 <code>audio/wav</code></p>
+<p>형: string (binary)</p>
+<h5>보기</h5><pre><code>&lt;파일 바이트&gt;</code></pre>
+<p class="meta">내용 형식 <code>audio/ogg</code></p>
+<p>형: string (binary)</p>
+<h5>보기</h5><pre><code>&lt;파일 바이트&gt;</code></pre>
+<p class="meta">내용 형식 <code>audio/flac</code></p>
+<p>형: string (binary)</p>
+<h5>보기</h5><pre><code>&lt;파일 바이트&gt;</code></pre>
+<p class="meta">내용 형식 <code>audio/mp4</code></p>
+<p>형: string (binary)</p>
+<h5>보기</h5><pre><code>&lt;파일 바이트&gt;</code></pre>
+<p class="meta">내용 형식 <code>audio/webm</code></p>
+<p>형: string (binary)</p>
+<h5>보기</h5><pre><code>&lt;파일 바이트&gt;</code></pre>
+<p class="meta">내용 형식 <code>video/mp4</code></p>
+<p>형: string (binary)</p>
+<h5>보기</h5><pre><code>&lt;파일 바이트&gt;</code></pre>
+<p class="meta">내용 형식 <code>video/webm</code></p>
+<p>형: string (binary)</p>
+<h5>보기</h5><pre><code>&lt;파일 바이트&gt;</code></pre>
+<p class="meta">내용 형식 <code>video/ogg</code></p>
+<p>형: string (binary)</p>
+<h5>보기</h5><pre><code>&lt;파일 바이트&gt;</code></pre>
+<p class="meta">내용 형식 <code>video/quicktime</code></p>
+<p>형: string (binary)</p>
+<h5>보기</h5><pre><code>&lt;파일 바이트&gt;</code></pre>
+<p class="meta">내용 형식 <code>text/plain</code></p>
+<p>형: string (binary)</p>
+<h5>보기</h5><pre><code>&lt;파일 바이트&gt;</code></pre>
+<p class="meta">내용 형식 <code>application/octet-stream</code></p>
+<p>형: string (binary)</p>
+<h5>보기</h5><pre><code>&lt;파일 바이트&gt;</code></pre>
+<h5><code>206</code> 구간 바이트(<code>Content-Range</code>)</h5><p class="meta">내용 형식 <code>application/octet-stream</code></p>
+<p>형: string (binary)</p>
+<h5>보기</h5><pre><code>&lt;파일 바이트 일부&gt;</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>files_bad_path</code> — 절대 경로 · <code>..</code> 등 받지 않는 경로 · <code>files_not_a_file</code> / <code>files_not_a_dir</code> — 종류가 맞지 않음</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>files_outside_root</code> — 링크를 푼 실제 경로가 뿌리 밖 · <code>files_root_unviewable</code> — 데이터 홈 자체 · 그 위 · 데이터 홈 안(기본 작업 폴더 밖)인 프로젝트</td></tr><tr><td><code>404</code></td><td><code>files_unknown_root</code> — 없는 뿌리 id · <code>files_root_missing</code> — 뿌리 폴더가 없음 · <code>files_not_found</code> — 없는 경로</td></tr><tr><td><code>413</code></td><td><code>files_too_large</code> — 날것 크기 상한(100MB)을 넘음</td></tr><tr><td><code>416</code></td><td>맞지 않는 구간 요청(본문 없음)</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-getFileDiff"><summary><span class="sp-method">GET</span> <code>/api/files/diff</code> <span class="sp-sum">한 파일의 커밋하지 않은 변경(diff)</span></summary>
+<div class="sp-op-body">
+<p>git 저장소 안이면 HEAD와 견준 diff(미추적 파일은 전부 더한 것으로, 지운 추적 파일도). 512KB까지 + <code>truncated</code>. git이 아니면 <code>git: false</code>와 빈 diff.</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>root</code></td><td>쿼리</td><td>string</td><td>필수</td><td>뿌리 id: <code>workspace</code>(기본 작업 폴더) 또는 <code>project:&lt;프로젝트 id&gt;</code>. 절대 경로는 받지 않는다.</td></tr><tr><td><code>path</code></td><td>쿼리</td><td>string</td><td>필수</td><td>뿌리 안의 상대 경로(<code>/</code>로 잇는다, 뿌리 자체는 빈 글자). 절대 경로 · <code>..</code> · 역슬래시 · NUL은 400, 링크를 푼 실제 경로가 뿌리 밖이면 403.</td></tr></tbody></table></div>
+<h4>응답</h4>
+<h5><code>200</code> 성공</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>root</code></td><td>object</td><td>필수</td><td></td></tr><tr><td><code>root.id</code></td><td>string</td><td>필수</td><td><code>workspace</code> 또는 <code>project:&lt;프로젝트 id&gt;</code></td></tr><tr><td><code>root.kind</code></td><td>string<br>값: <code>&quot;workspace&quot;</code> · <code>&quot;project&quot;</code></td><td>필수</td><td></td></tr><tr><td><code>root.name</code></td><td>string</td><td>필수</td><td></td></tr><tr><td><code>root.path</code></td><td>string</td><td>필수</td><td>보여 주기용 절대 경로(요청에는 쓰지 않는다)</td></tr><tr><td><code>root.project_id</code></td><td>string | null</td><td>필수</td><td></td></tr><tr><td><code>root.exists</code></td><td>boolean</td><td>필수</td><td></td></tr><tr><td><code>root.viewable</code></td><td>boolean</td><td>필수</td><td></td></tr><tr><td><code>root.reason</code></td><td>string | null</td><td>필수</td><td>볼 수 없는 까닭</td></tr><tr><td><code>path</code></td><td>string</td><td>필수</td><td></td></tr><tr><td><code>git</code></td><td>boolean</td><td>필수</td><td></td></tr><tr><td><code>status</code></td><td>string | null<br>값: <code>&quot;modified&quot;</code> · <code>&quot;added&quot;</code> · <code>&quot;deleted&quot;</code> · <code>&quot;untracked&quot;</code> · <code>&quot;ignored&quot;</code> · <code>null</code></td><td>필수</td><td>git 상태(git이 아니거나 바뀌지 않았으면 null)</td></tr><tr><td><code>diff</code></td><td>string</td><td>필수</td><td></td></tr><tr><td><code>truncated</code></td><td>boolean</td><td>필수</td><td></td></tr></tbody></table></div>
+<h5>보기</h5><pre><code>{
+  &quot;root&quot;: {
+    &quot;id&quot;: &quot;project:p_demo&quot;,
+    &quot;kind&quot;: &quot;project&quot;,
+    &quot;name&quot;: &quot;demo&quot;,
+    &quot;path&quot;: &quot;/Users/me/code/demo&quot;,
+    &quot;project_id&quot;: &quot;p_demo&quot;,
+    &quot;exists&quot;: true,
+    &quot;viewable&quot;: true,
+    &quot;reason&quot;: null
+  },
+  &quot;path&quot;: &quot;src/a.ts&quot;,
+  &quot;git&quot;: true,
+  &quot;status&quot;: &quot;modified&quot;,
+  &quot;diff&quot;: &quot;diff --git a/src/a.ts b/src/a.ts\n…&quot;,
+  &quot;truncated&quot;: false
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>files_bad_path</code> — 절대 경로 · <code>..</code> 등 받지 않는 경로 · <code>files_not_a_file</code> / <code>files_not_a_dir</code> — 종류가 맞지 않음</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>files_outside_root</code> — 링크를 푼 실제 경로가 뿌리 밖 · <code>files_root_unviewable</code> — 데이터 홈 자체 · 그 위 · 데이터 홈 안(기본 작업 폴더 밖)인 프로젝트</td></tr><tr><td><code>404</code></td><td><code>files_unknown_root</code> — 없는 뿌리 id · <code>files_root_missing</code> — 뿌리 폴더가 없음 · <code>files_not_found</code> — 없는 경로</td></tr></tbody></table></div>
 </div></details>
 </details>
 <h3 id="spec-schemas">스키마 <span class="meta">(161개)</span></h3>

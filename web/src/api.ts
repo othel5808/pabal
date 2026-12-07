@@ -390,3 +390,105 @@ export function addToBoard(id: string, max = 9): string {
   const ids = lastBoard().filter(x => x !== id);
   return [...ids.slice(-(max - 1)), id].join(',');
 }
+
+// ── 대화 파일 탐색기(읽기만) ──
+// 서버(GET /api/files/…)의 응답 모양. 요청은 뿌리 id + 뿌리 안 상대 경로로만 한다(절대 경로를 보내지 않는다).
+// 날것 바이트는 주소만 만든다 — <img> · <iframe> · 새 탭은 로그인 쿠키로 열린다(대화 첨부 · 작업 폴더 파일과 같은 방식, 주소에 토큰을 싣지 않는다).
+
+export interface FileRoot {
+  /** `workspace` 또는 `project:<프로젝트 id>` */
+  id: string;
+  kind: 'workspace' | 'project';
+  name: string;
+  /** 보여 주기용 절대 경로(요청에는 쓰지 않는다) */
+  path: string;
+  project_id: string | null;
+  exists: boolean;
+  viewable: boolean;
+  reason: string | null;
+}
+export interface SessionFolder {
+  root_id: string;
+  rel: string;
+  /** false면 대화 폴더가 어느 뿌리에도 안 들어 기본 작업 폴더 맨 위로 둔 것 */
+  matched: boolean;
+}
+export interface FileRootsResponse {
+  roots: FileRoot[];
+  /** session을 주었을 때 그 대화의 폴더, 아니면 null */
+  session: SessionFolder | null;
+}
+export type FileGitStatus = 'modified' | 'added' | 'deleted' | 'untracked' | 'ignored';
+export interface FileGitChange {
+  path: string;
+  status: Exclude<FileGitStatus, 'ignored'>;
+  add: number | null;
+  del: number | null;
+}
+export interface FileGitInfo {
+  top: string;
+  branch: string | null;
+  head: {hash: string; subject: string} | null;
+  /** push 전 커밋 수(상류가 없으면 null) */
+  ahead: number | null;
+  changes: FileGitChange[];
+  changes_truncated: boolean;
+}
+export interface FileEntry {
+  name: string;
+  path: string;
+  kind: 'file' | 'dir' | 'link_outside' | 'link_broken';
+  link: boolean;
+  size: number | null;
+  mtime: number | null;
+  git: FileGitStatus | null;
+  changed: number;
+  heavy: boolean;
+  project: {id: string; name: string} | null;
+}
+export interface DirListing {
+  root: FileRoot;
+  path: string;
+  entries: FileEntry[];
+  total: number;
+  truncated: boolean;
+  /** null이면 "git 아님" */
+  git: FileGitInfo | null;
+}
+export type FileKind = 'text' | 'markdown' | 'image' | 'audio' | 'video' | 'pdf' | 'html' | 'svg' | 'binary';
+export interface FileContent {
+  root: FileRoot;
+  path: string;
+  name: string;
+  size: number;
+  mtime: number;
+  kind: FileKind;
+  media_type: string;
+  /** 글(글 · 마크다운 · HTML · SVG)이면 앞부분, 아니면 null */
+  text: string | null;
+  truncated: boolean;
+  git: FileGitStatus | null;
+}
+export interface FileDiff {
+  root: FileRoot;
+  path: string;
+  git: boolean;
+  status: FileGitStatus | null;
+  diff: string;
+  truncated: boolean;
+}
+
+const fileQuery = (root: string, path: string): string => `root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`;
+
+/** 뿌리 목록. 대화 id를 주면 그 대화의 폴더(뿌리 id · 상대 경로)도 함께. */
+export const fileRoots = (sessionId?: string | null): Promise<FileRootsResponse> =>
+  api<FileRootsResponse>('GET', `/api/files/roots${sessionId ? `?session=${encodeURIComponent(sessionId)}` : ''}`);
+/** 한 폴더의 목록(폴더를 펼칠 때 한 폴더씩) + git 정보. */
+export const fileList = (root: string, path = ''): Promise<DirListing> => api<DirListing>('GET', `/api/files/list?${fileQuery(root, path)}`);
+/** 파일의 종류 · 크기 · 고친 때 · git 상태 + 글이면 앞부분. */
+export const fileContent = (root: string, path: string): Promise<FileContent> => api<FileContent>('GET', `/api/files/content?${fileQuery(root, path)}`);
+/** 한 파일의 커밋하지 않은 변경. */
+export const fileDiff = (root: string, path: string): Promise<FileDiff> => api<FileDiff>('GET', `/api/files/diff?${fileQuery(root, path)}`);
+/** 날것 바이트의 주소(미리 보기 · 새 탭 · 내려받기). download면 늘 내려받기로. */
+export const fileRawUrl = (root: string, path: string, opts: {download?: boolean} = {}): string =>
+  `/api/files/raw?${fileQuery(root, path)}${opts.download ? '&download=1' : ''}`;

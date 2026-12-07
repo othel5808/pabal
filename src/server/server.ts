@@ -64,6 +64,7 @@ import { MCP_PRESETS, addMcpServer, mcpHub, removeMcpServer, setMcpEnabled } fro
 import { clearMediaLock, mediaServerStatus, readMediaLock } from '../agent/media.ts';
 import { MAX_FILE_BYTES, MAX_FILES_PER_TURN, MAX_IMAGES_PER_TURN, adoptUpload, describeUpload, insideUploads, insideWorkspace, saveImage, toFileMeta, uploadsDir } from '../core/attachments.ts';
 import { basename } from 'node:path';
+import { diffFile, listDir, listRoots, openRaw, readFile as readRootFile, sessionFolder, type FileLimits } from '../core/files.ts';
 
 export interface ServerOptions {
   host?: string;
@@ -79,6 +80,8 @@ export interface ServerOptions {
   modelDeps?: Partial<ModelDeps>;
   /** 시계(ms). 들어오는 웹훅의 시각 · 분당 횟수에 쓴다 — 시험에서 넣는다. 없으면 코어의 시계. */
   now?: () => number;
+  /** 파일 탐색기 API의 한도(시험에서 작은 값을 넣는다). 없으면 코어의 FILE_LIMITS. */
+  fileLimits?: Partial<FileLimits>;
 }
 
 const MIME: Record<string, string> = {
@@ -100,14 +103,16 @@ export const MEDIA_MIME: Record<string, string> = {
  * 사용자의 작업 폴더에서 온 HTML·SVG가 이 서버의 화면인 척 스크립트를 돌리지 못하게, 응답을 격리(sandbox)한다:
  * 스크립트는 돌 수 있지만 이 서버의 출처·쿠키를 갖지 못한다.
  */
-function sendFile(req: IncomingMessage, res: ServerResponse, file: string, name: string): void {
-  const type = MEDIA_MIME[extname(file).toLowerCase()];
+function sendFile(req: IncomingMessage, res: ServerResponse, file: string, name: string, as?: { type: string; attachment: boolean }): void {
+  const type = as?.type ?? MEDIA_MIME[extname(file).toLowerCase()];
   if (!type) throw new IrisError('not_found', '화면에서 열 수 없는 종류의 파일입니다.', 404);
   const size = statSync(file).size;
+  const attachment = as?.attachment ?? type === 'application/octet-stream';
   const head: Record<string, string | number> = {
     'content-type': type, 'cache-control': 'private, no-cache', 'x-content-type-options': 'nosniff', 'accept-ranges': 'bytes',
-    'content-security-policy': "sandbox allow-scripts; default-src 'self' 'unsafe-inline' data: blob:",
-    'content-disposition': `${type === 'application/octet-stream' ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(name)}`,
+    // 파일 탐색기의 내려받기(as.attachment)는 메일 첨부와 같은 가장 좁은 정책. 기존 첨부 · 작업 폴더 파일의 머리글은 그대로다.
+    'content-security-policy': as?.attachment ? "default-src 'none'; sandbox" : "sandbox allow-scripts; default-src 'self' 'unsafe-inline' data: blob:",
+    'content-disposition': `${attachment ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(name)}`,
   };
   const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? ''));
   if (range && size > 0 && (range[1] || range[2])) {
@@ -795,6 +800,28 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     return RAW;
   });
   route('GET', '/api/events', ({ query }) => listEvents(db, { after: query.has('after') ? Number(query.get('after')) : undefined, task_id: query.get('task') ?? undefined, limit: Number(query.get('limit') ?? 200), newestFirst: query.get('order') !== 'asc' }));
+
+  // ── 대화 파일 탐색기(읽기만) ──
+  // 뿌리(기본 작업 폴더 · 등록된 프로젝트 폴더) id + 뿌리 안 상대 경로로만 받는다. 경로 검사 · 한도 · 종류 판정은 코어(core/files.ts)가 한다.
+  // 쓰기 경로는 없다. .env 같은 비밀값 파일도 가리지 않는다(사용자 결정) — 지키는 것은 접근 토큰과 뿌리 제한이다.
+  const fileOpts = { limits: opts.fileLimits };
+  const rootQ = (query: URLSearchParams) => [query.get('root') ?? '', query.get('path') ?? ''] as const;
+  route('GET', '/api/files/roots', ({ query }) => {
+    const sid = query.get('session');
+    return { roots: listRoots(db), session: sid ? sessionFolder(db, sid) : null };
+  });
+  route('GET', '/api/files/list', ({ query }) => listDir(db, ...rootQ(query), fileOpts));
+  route('GET', '/api/files/content', ({ query }) => readRootFile(db, ...rootQ(query), fileOpts));
+  route('GET', '/api/files/diff', ({ query }) => diffFile(db, ...rootQ(query), fileOpts));
+  // 날것 바이트: 서버가 정한 안전한 종류(PDF · 그림 · 소리 · 영상)만 인라인, 나머지는 내려받기. HTML · SVG는 text/plain 내려받기라 그려지지 않는다.
+  // <img> · <iframe> · 새 탭은 토큰 머리글을 못 보내니 로그인 쿠키(iris_token)로 받는다 — 주소에 토큰을 싣지 않는다.
+  route('GET', '/api/files/raw', async ({ query, req, res }) => {
+    const f = await openRaw(db, ...rootQ(query), fileOpts);
+    const attachment = !f.inline || query.get('download') === '1';
+    const type = f.inline ? f.content_type : f.kind === 'html' || f.kind === 'svg' ? 'text/plain; charset=utf-8' : 'application/octet-stream';
+    sendFile(req, res, f.real, f.name, { type, attachment });
+    return RAW;
+  });
 
   function authorized(req: IncomingMessage): boolean {
     if (!token) return true;
