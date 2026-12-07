@@ -1196,6 +1196,15 @@ const MIGRATIONS: string[] = [
   ALTER TABLE inbound_webhooks ADD COLUMN updated_at INTEGER;
   ALTER TABLE inbound_webhooks ADD COLUMN updated_via TEXT;
   `,
+  // 예약 운영(src/core/schedules.ts): once — 한 번 발화하면 저절로 꺼진다(줄은 남는다). run_at — "--at <때>"로 준 한 번의 시각(그때 cron 칸은 빈 글일 수 있다).
+  //  fail_streak · auto_stopped_at · last_fail_reason — 연속 실패 수 · 자동으로 멈춘 시각 · 마지막 실패 까닭(세고 멈추는 쪽은 예약 운영 2단계가 쓴다).
+  `
+  ALTER TABLE schedules ADD COLUMN once INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE schedules ADD COLUMN run_at INTEGER;
+  ALTER TABLE schedules ADD COLUMN fail_streak INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE schedules ADD COLUMN auto_stopped_at INTEGER;
+  ALTER TABLE schedules ADD COLUMN last_fail_reason TEXT;
+  `,
 ];
 
 function migrate(db: Db): void {
