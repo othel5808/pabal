@@ -42,7 +42,7 @@ import {PROCESS_NOTE} from '../chatSettings';
 import {NO_PROFILE_TEXT, changeDraft, checkModel, chooseDraftModel, createBody, createFailure, draftInput, draftYolo, draftView, newDraft, retryTarget, settleDraft, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
 import {denyHitInResult} from '../denyRules';
 import {CHAT_YOLO_DESCRIPTION, CHAT_YOLO_TITLE, chatYoloConfirmView, yoloNotesPath} from '../chatYolo';
-import {agentsResultText, childAgentStatus, contextResultText, contextSettingText, contextWarnNotes, statusRequestPath, type AgentsResponse, type ContextBrief, type ContextResponse, type ContextWarn} from '../chatContext';
+import {agentsResultText, childAgentStatus, contextResultText, contextSettingText, contextSettingTip, contextWarnNotes, contextWindowText, statusRequestPath, type AgentsResponse, type ContextBrief, type ContextResponse, type ContextWarn} from '../chatContext';
 import {GOAL_OFF_NOTE, goalBannerView, goalRecordView, goalRequest, goalResultText, goalResumeText, goalTurnView, type GoalResponse, type GoalView} from '../chatGoal';
 import {checkpointNotes, restoredUndos, retryResultText, undoneLineText, type CheckpointList} from '../chatRollback';
 import {RestoreDialog, RollbackListDialog, UndoDialog} from '../components/ChatRollback';
@@ -999,7 +999,9 @@ export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, 
     }
   };
   const mode = MODES[v.mode.value];
-  const ctxText = contextSettingText(d.context as ContextBrief | null | undefined);
+  const ctxBrief = d.context as ContextBrief | null | undefined;
+  const ctxText = contextSettingText(ctxBrief);
+  const ctxWindow = contextWindowText(ctxBrief);
   return (
     <VStack gap={1}>
       <SettingRow>
@@ -1045,9 +1047,9 @@ export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, 
           // 창 사용률: 값을 아는 대화만(실행기 종류로 가르지 않는다). 자세히는 입력칸의 /context.
           <HStack gap={1} vAlign="center">
             <Text type="supporting" color="secondary" textWrap="nowrap">
-              {ctxText}
+              {ctxWindow ? `${ctxText} · ${ctxWindow}` : ctxText}
             </Text>
-            <InfoTip label="창 사용률 설명" content="이 대화가 컨텍스트 창을 얼마나 채웠는지(마지막 모델 요청의 입력과 그 답). 범주별 내역은 입력칸에 /context를 치면 보입니다." />
+            <InfoTip label="창 사용률 설명" content={contextSettingTip(ctxBrief)} />
           </HStack>
         )}
       </SettingRow>

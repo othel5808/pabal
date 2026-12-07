@@ -9,13 +9,13 @@ import { addAccount, addProfile } from '../src/core/config.ts';
 import { createSession, enqueueTurn, getSession, patchSession } from '../src/core/sessions.ts';
 import { listInbox, resolveInbox } from '../src/core/tasks.ts';
 import { AGENTS_NONE, listSessionAgents, sessionAgentLines } from '../src/core/agents-view.ts';
-import { contextLines, warnLine } from '../src/core/context-usage.ts';
+import { assumedWindowNotice, contextLines, warnLine } from '../src/core/context-usage.ts';
 import { createApp } from '../src/server/server.ts';
 import { SessionRunner } from '../src/agent/runner.ts';
 import { setFakeScript } from '../src/agent/providers/index.ts';
 import { inputAction, type SettingsState } from '../web/src/chatSettings.ts';
 import { boardInputAction } from '../web/src/chatRollback.ts';
-import { agentsResultText, contextResultText, contextSettingText, contextWarnNotes, statusRequestPath } from '../web/src/chatContext.ts';
+import { agentsResultText, contextResultText, contextSettingText, contextSettingTip, contextWarnNotes, contextWindowText, statusRequestPath } from '../web/src/chatContext.ts';
 
 function setup() {
   const w = world({ verify: [] });
@@ -289,4 +289,76 @@ test('설정 줄의 창 사용률: 값을 아는 대화만, 반올림한 정수 
   assert.equal(contextSettingText({ known: true, percent: null }), null);
   assert.equal(contextSettingText(null), null);
   assert.equal(contextSettingText(undefined), null);
+});
+
+// ── 창 크기 알아내기 3/3: 설정 줄에 창 크기와 그 출처, 가정이면 글로도 드러나고 자세히 보기에 가정 경고 글. ──
+
+test('설정 줄의 창 크기 · 출처: 출처 넷마다 다른 글, 가정은 글로 드러난다, 사용률을 모르면 아무것도 붙이지 않는다', () => {
+  const brief = (window: number, window_source: string) => ({ known: true, percent: 42.4, window, window_source });
+  const texts = (['profile', 'server', 'table', 'assumed'] as const).map((src) => contextWindowText(brief(200_000, src)));
+  assert.equal(new Set(texts).size, 4, '출처마다 글이 다르다');
+  assert.deepEqual(texts, ['200k 프로필 지정', '200k 서버에서 읽음', '200k 모델 표', '200k 가정']);
+  assert.equal(contextWindowText(brief(128_000, 'server')), '128k 서버에서 읽음');
+  assert.equal(contextWindowText(brief(1_000_000, 'table')), '1M 모델 표');
+  assert.equal(contextWindowText(brief(32_768, 'server')), '33k 서버에서 읽음');
+  // 창 사용률 글은 그대로다.
+  assert.equal(contextSettingText(brief(200_000, 'assumed')), '창 42%');
+  // 사용률을 모르는 대화 · 출처를 모르는 옛 응답에는 붙이지 않는다.
+  assert.equal(contextWindowText({ known: false, percent: null, window: 200_000, window_source: 'assumed' }), null);
+  assert.equal(contextWindowText({ known: true, percent: null, window: 200_000, window_source: 'assumed' }), null);
+  assert.equal(contextWindowText({ known: true, percent: 10 }), null);
+  assert.equal(contextWindowText({ known: true, percent: 10, window: 200_000, window_source: 'nope' }), null);
+  assert.equal(contextWindowText(null), null);
+  assert.equal(contextWindowText(undefined), null);
+});
+
+test('설정 줄 자세히 보기: 출처 한 줄, 가정이면 코어의 가정 경고 글을 그대로', () => {
+  const tip = (src: string) => contextSettingTip({ known: true, percent: 10, window: 200_000, window_source: src });
+  assert.match(tip('assumed'), /창 크기 출처: 가정/);
+  assert.ok(tip('assumed').includes(assumedWindowNotice(200_000)));
+  for (const src of ['profile', 'server', 'table']) {
+    assert.ok(!tip(src).includes(assumedWindowNotice(200_000)), `${src}에는 가정 경고가 없다`);
+  }
+  assert.match(tip('server'), /창 크기 출처: 서버에서 읽음/);
+  assert.match(tip('table'), /\/context/, '자세한 내역은 /context로 안내한다');
+  // 출처를 모르는 옛 응답은 출처 줄 없이 지금 설명만.
+  assert.ok(!contextSettingTip({ known: true, percent: 10 }).includes('출처'));
+});
+
+test('API: 창 크기를 가정한 대화 — 설정 줄에 "가정", 가정 경고는 기록 사이에 한 번만(차례가 거듭돼도)', async () => {
+  const h = setup();
+  const a = await withApp(h.db);
+  try {
+    // 창 크기를 정하지 않은 프로필 · 시험용 공급자(서버에서 읽지 않는다) · 모델 표에 없는 모델 → 가정.
+    const plain = addProfile(h.db, { name: 'plain', runner: 'native', account: h.account.id, model: 'fake-1', permission_mode: 'auto' }, 't');
+    h.script([
+      { text: '첫 답', input_tokens: 1_000, output_tokens: 100 },
+      { text: '둘째 답', input_tokens: 1_200, output_tokens: 100 },
+    ]);
+    const s = h.session(plain.id);
+    enqueueTurn(h.db, s.id, '하나', 'user:test');
+    await h.settle();
+    let d = (await a.call('GET', `/api/sessions/${s.id}`)).json;
+    assert.equal(d.context.window_source, 'assumed');
+    assert.equal(contextWindowText(d.context), '200k 가정');
+    assert.ok(contextSettingTip(d.context).includes(assumedWindowNotice(200_000)));
+    let notes = contextWarnNotes(d.context_warns);
+    assert.deepEqual(notes.map((n) => n.text), [`⚠ ${assumedWindowNotice(200_000)}`]);
+
+    enqueueTurn(h.db, s.id, '둘', 'user:test');
+    await h.settle();
+    d = (await a.call('GET', `/api/sessions/${s.id}`)).json;
+    notes = contextWarnNotes(d.context_warns);
+    assert.equal(notes.filter((n) => n.text.includes('가정함')).length, 1, '가정 경고는 그 대화에서 한 번만');
+
+    // 프로필에 창 크기를 정한 대화는 가정 경고가 없고 출처는 프로필 지정.
+    const s2 = h.session(h.agent.id);
+    patchSession(h.db, s2.id, { state: { ...getSession(h.db, s2.id).state, last_input_tokens: 10_000 } });
+    d = (await a.call('GET', `/api/sessions/${s2.id}`)).json;
+    assert.equal(contextWindowText(d.context), '100k 프로필 지정');
+    assert.deepEqual(contextWarnNotes(d.context_warns), []);
+  } finally {
+    await a.close();
+    h.cleanup();
+  }
 });
