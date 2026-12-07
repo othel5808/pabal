@@ -12,6 +12,7 @@ import { emit } from '../core/events.ts';
 import { COMPACT_RATIO, assumedWindowNotice, compactThreshold, contextUsage, estimateParts, warnLine, warnStage, WARN_STAGES, type ContextUsage } from '../core/context-usage.ts';
 import { cachedContextWindow, resolveContextWindow, type ResolvedWindow, type WindowDeps } from '../core/context-window.ts';
 import { takeCarry } from '../core/session-settings.ts';
+import { pickAccount } from '../core/routing.ts';
 import { activeMessages, addMessage, getSession, patchSession, setSessionStatus, createSession, takeSteer } from '../core/sessions.ts';
 import { addEvidence, addInbox } from '../core/tasks.ts';
 import { getSettings } from '../core/settings.ts';
@@ -212,7 +213,17 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
     // 가정이면 그 대화에서 한 번만 알린다. 한도 근처 경고와 같은 화면용 사건(session.context_warn, stage 0)이다 — 모델에게 가는 글에는 넣지 않는다.
     if (resolved.source === 'assumed' && session.kind === 'chat' && !getSession(db, sessionId).state.window_assumed_noted) noteAssumedWindow(db, sessionId, resolved);
   };
+  // 다음 모델 호출이 갈 계정을 미리 본다(routedCall과 같은 pickAccount — 읽기만, 사건 · 상태를 남기지 않는다). 그 계정의 창과 다르면 다시 정한다.
+  // 호출 전에 하는 자동 요약 판단이 기본 계정의 창이 아니라 실제로 갈 계정의 창을 따르게 한다. 기다려야 하면(쓸 계정 없음) 지금 값을 둔다.
+  const followNextAccount = async (): Promise<void> => {
+    const p = db.get('SELECT * FROM profiles WHERE id = ?', profile.id);
+    if (!p?.account_id) return;
+    const route = pickAccount(db, { ...p, fallback_account_ids: parseJson<string[]>(p.fallback_account_ids, []) }, model);
+    if ('wait' in route || !route.account || route.account.id === windowAccount?.id) return;
+    await useWindowOf(route.account);
+  };
   await useWindowOf(windowAccount);
+  await followNextAccount();
   session = getSession(db, sessionId);
   const specs = tools.map((t) => t.spec);
   // 모델에 내줄 도구 목록은 호출마다 다시 본다: 턴 도중에 메일을 읽었으면 그다음 호출부터 보내기 · 지우기 도구를 빼야 한다.
@@ -489,6 +500,7 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
   // ── 모델 호출(넘치면 압축 후 한 번 더) ──
   const callModel = async (withTools: boolean): Promise<ModelResponse> => {
     for (let attempt = 0; ; attempt++) {
+      await followNextAccount();
       const s = getSession(db, sessionId);
       if ((s.state.last_input_tokens ?? 0) > compactThreshold(window) && attempt === 0) await compact(deps, sessionId, model, `컨텍스트 ${s.state.last_input_tokens}토큰 (창 ${window}의 ${COMPACT_RATIO * 100}% 초과)`, window);
       const req: ModelRequest = {
@@ -530,6 +542,7 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
         return res;
       } catch (e) {
         if (e instanceof ProviderError && e.cls === 'overflow' && attempt === 0) {
+          await followNextAccount();
           await compact(deps, sessionId, model, '공급자가 컨텍스트 초과를 알림', window);
           continue;
         }

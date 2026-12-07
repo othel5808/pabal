@@ -134,8 +134,11 @@ test('루프: 모델 호출이 대체 계정으로 옮겨 가면 그 계정의 �
     const prof = addProfile(w.db, { name: 'agent', runner: 'native', account: a.id, fallback_accounts: [b.id], model: 'm1', permission_mode: 'auto' } as Row, 't');
     const s = createSession(w.db, { profile: prof.id, project: 'demo' }, 'user:test');
     const m = scripted([{ tool: true, input: 7_600 }, { text: '끝.' }]);
-    // 대체 계정(b)이 실제로 답한다.
-    const call: ModelCall = async (req, purpose) => ({ ...(await m.call(req, purpose)), account: b, requested: a });
+    // 대체 계정(b)이 실제로 답한다 — routedCall처럼 기본 계정(a)이 한도에 걸려 한도 대기로 올라간 뒤 옮겨 간다.
+    const call: ModelCall = async (req, purpose) => {
+      w.db.run("INSERT OR IGNORE INTO account_states (account_id, model, status, reason, set_by, measured_at, release_at) VALUES (?, '*', 'limited', '지어낸 한도', 'test', 1, NULL)", a.id);
+      return { ...(await m.call(req, purpose)), account: b, requested: a };
+    };
     const seen: string[] = [];
     const routes = { [`${BASE}/models/m1`]: { id: 'm1', context_length: 200_000 }, [`${BASE_B}/models/m1`]: { id: 'm1', context_length: 10_000 } };
     const r = await runTurn(deps(w.db, call, routes, seen), s.id, '해 줘');
@@ -147,6 +150,30 @@ test('루프: 모델 호출이 대체 계정으로 옮겨 가면 그 계정의 �
     const u = sessionContextUsage(w.db, s.id);
     assert.equal(u.window, 10_000, '/context도 마지막에 답한 계정의 창');
     assert.equal(u.window_source, 'server');
+  } finally { w.cleanup(); }
+});
+
+test('루프: 기본 계정이 막혀 다음 호출이 대체 계정으로 갈 때는 호출 전 자동 요약도 대체 계정의 창으로 판단한다', async () => {
+  const w = world({ verify: [] });
+  try {
+    const BASE_B = 'http://127.0.0.1:9/b/v1';
+    const { account: a } = addAccount(w.db, { name: 'main', runner: 'native', provider: 'openai', base_url: BASE }, 't');
+    const { account: b } = addAccount(w.db, { name: 'spare', runner: 'native', provider: 'openai', base_url: BASE_B }, 't');
+    const prof = addProfile(w.db, { name: 'agent', runner: 'native', account: a.id, fallback_accounts: [b.id], model: 'm1', permission_mode: 'auto' } as Row, 't');
+    const s = createSession(w.db, { profile: prof.id, project: 'demo' }, 'user:test');
+    const routes = { [`${BASE}/models/m1`]: { id: 'm1', context_length: 200_000 }, [`${BASE_B}/models/m1`]: { id: 'm1', context_length: 10_000 } };
+    // 첫 차례: 기본 계정(a, 창 200,000)이 8,000토큰으로 답한다 — a의 문턱 150,000 아래라 요약 없음.
+    const m1 = scripted([{ text: '첫 답.', input: 8_000 }]);
+    const callA: ModelCall = async (req, purpose) => ({ ...(await m1.call(req, purpose)), account: a, requested: a });
+    await runTurn(deps(w.db, callA, routes, []), s.id, '하나');
+    assert.deepEqual(m1.purposes, ['main']);
+    // a가 한도 대기에 들어가 다음 호출은 대체 계정(b, 창 10,000)으로 간다.
+    w.db.run("INSERT INTO account_states (account_id, model, status, reason, set_by, measured_at, release_at) VALUES (?, '*', 'limited', '지어낸 한도', 'test', 1, NULL)", a.id);
+    const m2 = scripted([{ text: '끝.', input: 100 }]);
+    const callB: ModelCall = async (req, purpose) => ({ ...(await m2.call(req, purpose)), account: b, requested: a });
+    const r = await runTurn(deps(w.db, callB, routes, []), s.id, '둘');
+    assert.equal(r.stop, 'end_turn');
+    assert.deepEqual(m2.purposes, ['compact', 'main'], '8,000 > b의 문턱 7,500 — b로 가는 첫 호출 전에 요약');
   } finally { w.cleanup(); }
 });
 
