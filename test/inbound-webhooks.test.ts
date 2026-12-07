@@ -265,6 +265,22 @@ test('중복: 앞 100자가 같고 뒤가 다른 배달 번호는 서로 다른 
   }
 });
 
+test('중복: 기간 안에 비밀값을 rotate해도 같은 배달 번호는 다시 작업을 만들지 않는다', () => {
+  const w = setup();
+  try {
+    const { secret } = addInboundWebhook(w.db, w.secrets, { name: 'gh', project: 'demo', scheme: 'github', title_tpl: 'PR' }, USER);
+    const body = '{"n":1}';
+    assert.equal(receiveInboundWebhook(w.db, w.secrets, { name: 'gh', headers: githubHeaders(secret, body, { 'x-github-delivery': 'd-rot' }), rawBody: body, now: T0 }).status, 201);
+    const { secret: fresh } = rotateInboundWebhookSecret(w.db, w.secrets, 'gh', USER);
+    assert.notEqual(fresh, secret);
+    const again = receiveInboundWebhook(w.db, w.secrets, { name: 'gh', headers: githubHeaders(fresh, body, { 'x-github-delivery': 'd-rot' }), rawBody: body, now: T0 + 1000 });
+    assert.equal(again.code, 'duplicate');
+    assert.equal(taskCount(w), 1);
+  } finally {
+    w.cleanup();
+  }
+});
+
 test('이벤트 목록 밖이면 202로 받되 작업을 만들지 않는다(까닭 event)', () => {
   const w = setup();
   try {

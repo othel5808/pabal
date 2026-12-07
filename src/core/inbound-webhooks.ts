@@ -398,12 +398,12 @@ export function receiveInboundWebhook(db: Db, secrets: SecretStore, req: { name:
   // 거르기는 원래 머리글 값으로 판정한다(가린 값으로 보면 토큰이 이름에 섞였다는 까닭만으로 고른 이벤트를 놓친다). 실리는 값은 가린 event 그대로.
   if (events?.length && !events.includes(rawEvent.trim())) return reject('event', { status: 202, code: 'event_ignored' }, '받았지만 이 받는 곳이 다루지 않는 이벤트라 작업을 만들지 않았습니다.');
   // 중복 판정은 원래 배달 번호(자르지 않은 전체)로 한다 — 가린 값 · 자른 값으로 보면 같은 번호가 다른 배달이 되거나
-  // 앞부분이 같은 다른 번호가 중복이 된다. DB에는 원래 값 대신 이 받는 곳의 비밀값으로 만든 HMAC만 둔다
-  // (비밀값을 모르면 거꾸로 풀거나 짐작해 맞춰 볼 수 없다). 배달 번호가 없으면 본문의 해시로 본다.
-  // 보이는 값(사건 · 작업)은 따로 거른다: 가려졌으면 '(가림)', 없으면 본문 해시.
+  // 앞부분이 같은 다른 번호가 중복이 된다. DB에는 원래 값 대신 (받는 곳 id + 배달 번호)의 SHA-256만 둔다.
+  // 비밀값으로 키를 만들지 않는다 — 기간 안에 rotate하면 같은 배달 번호가 다른 키가 되어 작업이 다시 생기므로.
+  // 배달 번호가 없으면 본문의 해시로 본다. 보이는 값(사건 · 작업)은 따로 거른다: 가려졌으면 '(가림)', 없으면 본문 해시.
   const rawDelivery = header(req.headers, HEADERS[scheme].delivery).trim();
   const bodyHash = `sha256-${createHash('sha256').update(raw).digest('hex').slice(0, 32)}`;
-  const dedupeKey = rawDelivery ? `hmac-${createHmac('sha256', secret).update('delivery\0').update(rawDelivery).digest('hex')}` : bodyHash;
+  const dedupeKey = rawDelivery ? `id-${createHash('sha256').update(`delivery\0${w.id}\0`).update(rawDelivery).digest('hex')}` : bodyHash;
   const delivery = safeHeaderValue(req.headers, HEADERS[scheme].delivery, secret, req.redact) || (rawDelivery ? REDACTED : bodyHash);
 
   let payload: unknown = null;
