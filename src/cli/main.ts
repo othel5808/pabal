@@ -475,14 +475,16 @@ function budgetInput(a: Args): cfg.AccountInput {
 
 const kTok = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 
-/** "알려 준 한도" 칸: native는 공급자 머리글(남은 요청 · 토큰), claude · codex · agy는 CLI 관측 창 사용률(agy는 묶음별), 관측 전이면 "관측 전". */
+/** "알려 준 한도" 칸: native는 공급자 머리글(남은 요청 · 토큰), claude · codex · agy는 CLI 관측 창 사용률(agy는 묶음별, 그 밖의 창은 이름으로), 관측 전이면 "관측 전". */
 function limitsText(r: Row): string {
   if (r.limits) return [r.limits.requests_remaining != null ? `요청 ${r.limits.requests_remaining}/${r.limits.requests_limit ?? '?'}` : '', r.limits.tokens_remaining != null ? `토큰 ${kTok(r.limits.tokens_remaining)}/${r.limits.tokens_limit != null ? kTok(r.limits.tokens_limit) : '?'}` : '', r.limits.tokens_reset ? `리셋 ${r.limits.tokens_reset}` : ''].filter(Boolean).join(' · ');
   const cl = r.cli_limits;
   if (!cl) return dim('알려 주지 않음');
   const win = (label: string, w: Row | null | undefined) => (w ? `${label} ${Math.round(w.utilization * 100)}%${w.status === 'allowed_warning' ? ' · 경고' : w.status === 'rejected' ? ' · 한도' : ''}` : '');
   const pair = (f: Row | null | undefined, s: Row | null | undefined) => [win('5시간', f), win('7일', s)].filter(Boolean).join(' · ');
-  const parts = [pair(cl.five_hour, cl.seven_day), ...(cl.groups ?? []).map((g: Row) => { const p = pair(g.five_hour, g.seven_day); return p ? `${g.label} ${p}` : ''; })].filter(Boolean);
+  // 그 밖의 창(CLI가 알려 준 모델별 주간 · 모르는 종류): 모델별 주간은 "<모델> 주간", 그 밖은 CLI가 준 이름 그대로.
+  const others = (cl.others ?? []).map((o: Row) => win(o.model ? `${o.model} 주간` : o.window, o)).join(' · ');
+  const parts = [pair(cl.five_hour, cl.seven_day), ...(cl.groups ?? []).map((g: Row) => { const p = pair(g.five_hour, g.seven_day); return p ? `${g.label} ${p}` : ''; }), others].filter(Boolean);
   return parts.length ? parts.join(' / ') : dim('관측 전');
 }
 

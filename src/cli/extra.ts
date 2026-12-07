@@ -226,7 +226,7 @@ function accountRunsCmd(db: Db, x: Cli): void {
       // 창의 퍼센트: CLI가 알려 준 관측(초기화 전)이 하나라도 있으면 관측만 보인다. 관측이 없을 때만 창 크기로 셈한 5시간 어림값 / 안내.
       const five = a.limits?.five_hour;
       const seven = a.limits?.seven_day;
-      const observed = !!(five || seven || a.limits?.groups?.length);
+      const observed = !!(five || seven || a.limits?.groups?.length || a.limits?.others?.length);
       if (five) console.log(`  ${observedLine('5시간 창', five)}`);
       else if (observed) { /* 관측만 보인다 */ }
       else if (a.window_pct != null) console.log(`  5시간 창 약 ${a.window_pct}% (어림값 — 최근 5시간 $${a.window_cost_usd.toFixed(2)} / 창 $${a.usage_window_usd})`);
@@ -236,6 +236,8 @@ function accountRunsCmd(db: Db, x: Cli): void {
         if (g.five_hour) console.log(`  ${observedLine(`${g.label} 5시간 창`, g.five_hour)}`);
         if (g.seven_day) console.log(`  ${observedLine(`${g.label} 7일 창`, g.seven_day)}`);
       }
+      // CLI가 알려 준 그 밖의 창: 모델별 주간은 "<모델> 주간 창", 그 밖은 CLI가 준 이름 그대로.
+      for (const o of a.limits?.others ?? []) console.log(`  ${observedLine(o.model ? `${o.model} 주간 창` : o.window, o)}`);
       if (a.tokens) console.log(`  토큰: 새 입력 ${fmtTokens(a.tokens.input)} · 캐시 쓰기 ${fmtTokens(a.tokens.cache_write)} · 캐시 읽기 ${fmtTokens(a.tokens.cache_read)} · 출력 ${fmtTokens(a.tokens.output)}`);
       else if (a.runs) console.log(x.dim('  토큰: 이 기간의 실행이 알려 주지 않음'));
       if (a.top.length) {

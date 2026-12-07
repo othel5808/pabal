@@ -233,18 +233,31 @@ const AGY_GROUPS = [
 ] as const;
 
 export interface CliLimitGroup { id: string; label: string; five_hour: Row | null; seven_day: Row | null }
-export interface CliLimits { five_hour: Row | null; seven_day: Row | null; groups?: CliLimitGroup[] }
+/** CLI가 알려 준 그 밖의 창 하나: window는 CLI가 준 이름 그대로, model은 모델별 주간 창(seven_day_<모델>)일 때 그 모델 이름. */
+export interface CliOtherWindow { window: string; model: string | null; utilization: number; resets_at: number | null; status: string | null; observed_at: number }
+export interface CliLimits { five_hour: Row | null; seven_day: Row | null; groups?: CliLimitGroup[]; others?: CliOtherWindow[] }
+
+/** 모델별 주간 창으로 보는 이름: `seven_day_<모델>`. 모델 이름은 Claude의 모델 이름만 — 그 밖(overage_included · oauth_apps 등)은 모델이 아니다. */
+const MODEL_WEEKLY = /^seven_day_(opus|sonnet|haiku|fable)$/;
+export const modelOfWindow = (window: string): string | null => MODEL_WEEKLY.exec(window)?.[1] ?? null;
 
 /**
  * 계정의 창별 관측. 초기화 시각이 지난 관측은 null(지금의 사용률이 아니다).
  * resets_at 0(agy가 1970-01-01로 알려 준 아직 쓰지 않은 창)은 지나지 않은 것으로 보고 resets_at: null로 돌려준다.
  * agy의 `묶음:창` 관측은 groups에 고정 순서(Gemini → Claude · GPT)로 모은다 — 관측이 하나도 없으면 groups 키를 싣지 않는다.
+ * CLI가 알려 준 그 밖의 창(`cli:<이름>` — 모델별 주간 · Iris가 모르는 종류)은 others에 창 이름 순으로 — 없으면 others 키를 싣지 않는다.
  */
 export function accountCliLimits(db: Db, accountId: string, nowMs = now()): CliLimits {
   const out: CliLimits = { five_hour: null, seven_day: null };
   const grouped = new Map<string, { five_hour: Row | null; seven_day: Row | null }>();
-  for (const r of db.all('SELECT window, utilization, resets_at, status, observed_at FROM account_cli_limits WHERE account_id = ? AND (resets_at > ? OR resets_at = 0)', accountId, nowMs)) {
+  const others: CliOtherWindow[] = [];
+  for (const r of db.all('SELECT window, utilization, resets_at, status, observed_at FROM account_cli_limits WHERE account_id = ? AND (resets_at > ? OR resets_at = 0) ORDER BY window', accountId, nowMs)) {
     const v = { utilization: r.utilization, resets_at: r.resets_at > 0 ? r.resets_at : null, status: r.status, observed_at: r.observed_at };
+    if (String(r.window).startsWith('cli:')) {
+      const name = String(r.window).slice(4);
+      if (name) others.push({ window: name, model: modelOfWindow(name), ...v });
+      continue;
+    }
     const [g, w] = String(r.window).includes(':') ? String(r.window).split(':', 2) : [null, String(r.window)];
     if (w !== 'five_hour' && w !== 'seven_day') continue;
     if (g === null) out[w] = v;
@@ -256,6 +269,7 @@ export function accountCliLimits(db: Db, accountId: string, nowMs = now()): CliL
   }
   const groups = AGY_GROUPS.filter((x) => grouped.has(x.id)).map((x) => ({ id: x.id, label: x.label, ...grouped.get(x.id)! }));
   if (groups.length) out.groups = groups;
+  if (others.length) out.others = others;
   return out;
 }
 
@@ -285,7 +299,7 @@ export function sessionAccount(db: Db, sessionId: string, nowMs = now()): Row | 
     const cli = accountCliLimits(db, a.id, nowMs);
     const want = cli.groups?.length && effectiveModel ? (/claude|gpt/i.test(effectiveModel) ? 'claude_gpt' : /gemini/i.test(effectiveModel) ? 'gemini' : null) : null;
     const activeGroup = want && cli.groups!.some((g) => g.id === want) ? want : null;
-    limits = cli.five_hour || cli.seven_day || cli.groups?.length ? { kind: 'observed', ...cli, ...(activeGroup ? { active_group: activeGroup } : {}) } : { kind: 'not_observed' };
+    limits = cli.five_hour || cli.seven_day || cli.groups?.length || cli.others?.length ? { kind: 'observed', ...cli, ...(activeGroup ? { active_group: activeGroup } : {}) } : { kind: 'not_observed' };
   } else if (a.runner === 'native') {
     const lim = db.get('SELECT data, measured_at FROM account_limits WHERE account_id = ? ORDER BY measured_at DESC LIMIT 1', a.id);
     if (lim) {
@@ -325,7 +339,7 @@ type Tokens = { input: number; cache_write: number; cache_read: number; output: 
  * 퍼센트는 usage_window_usd가 있을 때만, 최근 5시간의 환산 비용으로 셈한다. 그 창 안에 환산 비용을 알려 주지 않은 끝난 실행이 있으면
  * (Codex 같은) 퍼센트를 셈하지 않고 window_pct=null, window_cost_unknown_runs에 그 수를 둔다 — 모르는 비용을 0으로 보아 "약 0%"로 보이지 않는다.
  * 가장 많이 쓴 실행: 토큰 합 → 환산 비용 → 걸음 순. 걸음만 기록된 실행도 든다(모르는 값은 null).
- * limits: Claude CLI가 실행 중에 알려 준 창별 사용률(five_hour · seven_day). 초기화가 지난 관측은 null — 그때 5시간 창은 위의 어림값을 쓴다.
+ * limits: Claude CLI가 실행 중에 알려 준 창별 사용률(five_hour · seven_day · 그 밖의 창은 others). 초기화가 지난 관측은 null — 그때 5시간 창은 위의 어림값을 쓴다.
  */
 export function runUsageByAccount(db: Db, since: number, nowMs = now()): { since: number; window_ms: number; cost_note: string; accounts: Row[] } {
   const accounts = db.all('SELECT id, name, runner, usage_window_usd FROM accounts ORDER BY created_at').map((a) => {
@@ -358,9 +372,16 @@ export function runUsageByAccount(db: Db, since: number, nowMs = now()): { since
 
 /** 남은 양의 근거. null이면 Iris가 아는 한도 값이 없다(남은 양을 지어내지 않는다). */
 export type RemainingBasis = 'cli_observed' | 'agy_read' | 'window_estimate' | 'daily_tokens' | 'daily_budget';
-/** quota: 5시간 창(없으면 하루 예산) · weekly: 7일 창 · fable: Claude의 모델별 주간 한도. */
-export interface SummaryItem { key: 'quota' | 'weekly' | 'fable'; group: string | null; remaining_pct: number | null; basis: RemainingBasis | null; resets_at: number | null; observed_at: number | null }
-export interface AccountSummary { id: string; name: string; runner: string; unlimited: boolean; state: { status: string; model: string; release_at: number | null } | null; items: SummaryItem[] }
+/**
+ * quota: 5시간 창(없으면 하루 예산) · weekly: 7일 창 · fable: Claude의 모델별 주간 한도(모델마다 하나).
+ * fable 항목에만 model(opus 등) · window(CLI가 준 창 이름, 예: seven_day_opus)가 있고, 관측이 없으면 둘 다 null에 unknown_reason 'not_observed'
+ * (CLI가 알려 주지 않았거나 초기화가 지나 지금 쓸 관측이 없음 — 값을 지어내지 않는다).
+ */
+export interface SummaryItem { key: 'quota' | 'weekly' | 'fable'; group: string | null; remaining_pct: number | null; basis: RemainingBasis | null; resets_at: number | null; observed_at: number | null; model?: string | null; window?: string | null; unknown_reason?: 'not_observed' }
+/** CLI가 알려 준 그 밖의 창(모델별 주간이 아닌 것 — 예: seven_day_overage_included, Iris가 모르는 이름) 하나. window는 CLI가 준 이름 그대로. */
+export interface SummaryOther { window: string; remaining_pct: number; basis: 'cli_observed'; status: string | null; resets_at: number | null; observed_at: number }
+/** others: 그 밖의 창 관측이 있을 때만 싣는다. */
+export interface AccountSummary { id: string; name: string; runner: string; unlimited: boolean; state: { status: string; model: string; release_at: number | null } | null; items: SummaryItem[]; others?: SummaryOther[] }
 
 const LOCAL_URL = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i;
 const left = (usedPct: number): number => Math.max(0, Math.min(100, Math.round(100 - usedPct)));
@@ -370,7 +391,8 @@ const left = (usedPct: number): number => Math.max(0, Math.min(100, Math.round(1
  * 쓴 양(달러 · 토큰) · 사유 · 증거 글 · 계정의 내부 값(config_dir · key_env · identity · base_url)은 싣지 않는다.
  * 쿼터(quota): 창의 값(CLI 관측 — agy는 읽어 온 묶음별 한도 — 이 없으면 5시간 창 환산 usage_window_usd)과 하루 토큰 · 하루 예산 가운데
  * 가장 적게 남은 것과 그 근거. 아는 것이 없으면 null.
- * 주간(weekly)은 CLI 관측만. Fable(claude 계정의 모델별 주간 한도)은 Iris가 저장하는 값이 없어 늘 null이다.
+ * 주간(weekly)은 CLI 관측만. Fable(claude 계정의 모델별 주간 한도)은 CLI가 알려 준 seven_day_<모델> 창 — 모델마다 한 항목, 없으면 값 null인 한 항목.
+ * 그 밖의 창(CLI가 알려 준 모르는 종류)은 others에 창 이름 그대로.
  * unlimited: 이 컴퓨터에서 도는 모델 서버(base_url이 127.0.0.1 · localhost)이고 하루 예산 · 토큰 · 5시간 창 크기를 정하지 않은 계정 — 항목을 싣지 않는다.
  * state: limited · auth_blocked만(probe는 막힘이 아니다). 계정 전체('*')가 먼저, 다음은 무거운 것.
  */
@@ -410,8 +432,14 @@ export function accountSummary(db: Db, nowMs = now()): { accounts: AccountSummar
       }
       items.push(tightest(quota), observed('weekly', cli?.seven_day ?? null, basis));
     }
-    if (a.runner === 'claude') items.push(unknown('fable'));
-    return { ...base, unlimited: false, items };
+    const models = (cli?.others ?? []).filter((o) => o.model);
+    if (a.runner === 'claude' || models.length) {
+      if (models.length) for (const o of models) items.push({ ...observed('fable', o, 'cli_observed'), model: o.model, window: o.window });
+      else items.push({ ...unknown('fable'), model: null, window: null, unknown_reason: 'not_observed' });
+    }
+    const others: SummaryOther[] = (cli?.others ?? []).filter((o) => !o.model)
+      .map((o) => ({ window: o.window, remaining_pct: left(o.utilization * 100), basis: 'cli_observed', status: o.status, resets_at: o.resets_at, observed_at: o.observed_at }));
+    return { ...base, unlimited: false, items, ...(others.length ? { others } : {}) };
   });
   return { accounts };
 }

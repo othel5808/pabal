@@ -55,8 +55,11 @@ export function usageFromLog(text: string): RunUsage | null {
 export type BaseLimitWindow = 'five_hour' | 'seven_day';
 /** agy는 모델 묶음마다 창이 따로 있다. */
 export type AgyLimitGroup = 'gemini' | 'claude_gpt';
-/** Claude · Codex는 묶음 없는 두 창, agy는 `묶음:창`. */
-export type LimitWindow = BaseLimitWindow | `${AgyLimitGroup}:${BaseLimitWindow}`;
+/**
+ * Claude · Codex는 묶음 없는 두 창, agy는 `묶음:창`.
+ * Claude CLI가 그 밖의 창(모델별 주간 seven_day_opus 등, Iris가 모르는 이름)을 알려 주면 `cli:<CLI가 준 이름 그대로>`.
+ */
+export type LimitWindow = BaseLimitWindow | `${AgyLimitGroup}:${BaseLimitWindow}` | `cli:${string}`;
 const LIMIT_WINDOWS: readonly BaseLimitWindow[] = ['five_hour', 'seven_day'];
 
 /** 창 하나의 관측: 사용률(0~1) · 초기화 시각(ms) · 상태(allowed | allowed_warning | rejected 등, 모르면 null). */
@@ -74,10 +77,14 @@ export interface RateLimitSeen extends RateLimitObs {
 
 const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
+/** CLI가 준 창 이름으로 저장할 수 있는 꼴: 영문 · 숫자 · 밑줄 · 점 · 줄표, 64자까지. */
+const CLI_WINDOW_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
+
 /**
  * Claude Code의 `"type":"rate_limit_event"` 줄 하나 → 창별 관측. 정해진 자리만 읽고 나머지 칸(session_id · uuid 등)은 옮기지 않는다.
- * unifiedWindows가 있으면 그 안의 five_hour · seven_day만, 없으면 맨 위 rateLimitType의 한 창만. resetsAt은 초 단위 epoch다.
- * 꼴이 다르면 버린다 — 예외를 던지지 않는다(문자열이 오면 JSON으로 풀어 본다).
+ * unifiedWindows가 있으면 그 안의 창 전부, 없으면 맨 위 rateLimitType의 한 창. resetsAt은 초 단위 epoch다.
+ * five_hour · seven_day는 그 이름으로, 그 밖의 창(seven_day_opus · seven_day_overage_included 등 — Iris가 모르는 이름이라도)은 `cli:<이름>`으로.
+ * 창마다 utilization · resetsAt이 수가 아니거나 이름의 꼴이 다르면 그 창만 버린다 — 예외를 던지지 않는다(문자열이 오면 JSON으로 풀어 본다).
  */
 export function claudeRateLimits(ev: unknown): RateLimitObs[] {
   try {
@@ -85,17 +92,17 @@ export function claudeRateLimits(ev: unknown): RateLimitObs[] {
     if (e?.type !== 'rate_limit_event') return [];
     const info = e.rate_limit_info;
     if (!info || typeof info !== 'object') return [];
-    const one = (window: BaseLimitWindow, w: any): RateLimitObs | null => {
+    const one = (name: unknown, w: any): RateLimitObs | null => {
+      if (typeof name !== 'string' || !CLI_WINDOW_NAME.test(name)) return null;
       if (!w || typeof w !== 'object' || !num(w.utilization) || !num(w.resetsAt)) return null;
+      const window: LimitWindow = (LIMIT_WINDOWS as readonly string[]).includes(name) ? (name as BaseLimitWindow) : `cli:${name}`;
       return { window, utilization: w.utilization, resets_at: Math.round(w.resetsAt * 1000), status: typeof w.status === 'string' ? w.status.slice(0, 40) : null };
     };
     const uw = info.unifiedWindows;
-    if (uw && typeof uw === 'object') return LIMIT_WINDOWS.map((k) => one(k, uw[k])).filter((o): o is RateLimitObs => o !== null);
-    if (LIMIT_WINDOWS.includes(info.rateLimitType)) {
-      const o = one(info.rateLimitType, info);
-      return o ? [o] : [];
-    }
-    return [];
+    if (uw && typeof uw === 'object' && !Array.isArray(uw)) return Object.keys(uw).map((k) => one(k, uw[k])).filter((o): o is RateLimitObs => o !== null);
+    if (uw) return [];
+    const o = one(info.rateLimitType, info);
+    return o ? [o] : [];
   } catch {
     return [];
   }

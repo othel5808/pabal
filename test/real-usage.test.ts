@@ -37,10 +37,13 @@ test('읽기: unifiedWindows가 없으면 맨 위 rateLimitType · utilization�
     { window: 'five_hour', utilization: 0.4, resets_at: 1764830000_000, status: 'allowed' },
   ]);
   assert.deepEqual(claudeRateLimits({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', resetsAt: 1764830000, rateLimitType: 'five_hour' } }), [], '맨 위 utilization이 없으면 읽지 않는다');
-  assert.deepEqual(claudeRateLimits({ type: 'rate_limit_event', rate_limit_info: { resetsAt: 1764830000, rateLimitType: 'seven_day_opus', utilization: 0.4 } }), [], '모르는 창 이름');
+  // 5시간 · 7일 말고 다른 창 이름도 버리지 않고 `cli:<이름>`으로 읽는다(계정 사용량 1/4 — 예전에는 버렸다).
+  assert.deepEqual(claudeRateLimits({ type: 'rate_limit_event', rate_limit_info: { resetsAt: 1764830000, rateLimitType: 'seven_day_opus', utilization: 0.4 } }), [
+    { window: 'cli:seven_day_opus', utilization: 0.4, resets_at: 1764830000_000, status: null },
+  ], '다른 창 이름은 cli:<이름>');
 });
 
-test('읽기: 맨 위 utilization이 없어도 unifiedWindows에서 읽고, 모르는 창 · 모르는 칸은 무시한다', () => {
+test('읽기: 맨 위 utilization이 없어도 unifiedWindows에서 읽고, 다른 창은 cli:<이름>으로 · 모르는 칸은 무시한다', () => {
   const ev = {
     type: 'rate_limit_event',
     rate_limit_info: {
@@ -51,7 +54,10 @@ test('읽기: 맨 위 utilization이 없어도 unifiedWindows에서 읽고, 모�
       },
     },
   };
-  assert.deepEqual(claudeRateLimits(ev), [{ window: 'five_hour', utilization: 0.1, resets_at: 1764830000_000, status: 'allowed' }]);
+  assert.deepEqual(claudeRateLimits(ev), [
+    { window: 'five_hour', utilization: 0.1, resets_at: 1764830000_000, status: 'allowed' },
+    { window: 'cli:seven_day_overage_included', utilization: 0.9, resets_at: 1764900000_000, status: 'allowed' },
+  ]);
 });
 
 test('읽기: utilization이 글이거나 resetsAt이 없거나 JSON이 깨졌으면 빈 목록, 예외 없음', () => {
