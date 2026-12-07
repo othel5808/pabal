@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import type { DirListing, FileEntry, FileGitInfo, FileRoot, FileRootsResponse } from '../web/src/filesDto.ts';
 import {
   FILE_PANEL_DEFAULT_WIDTH, FILE_PANEL_KEY, buildTree, changedUnder, defaultWhere, filterTree, flatPaths, gitHeadText, matchFilter,
-  readPanelPrefs, whereFor, whereOptions, writePanelPrefs, type PanelNode,
+  readPanelPrefs, whereFor, whereOptions, writePanelPrefs, findTargets, FIND_MAX_DIRS, createLatest, countHits, type PanelNode,
 } from '../web/src/filePanel.ts';
 
 const ws: FileRoot = { id: 'workspace', kind: 'workspace', name: '기본 작업 폴더', path: '/tmp/example/home/workspace', project_id: null, exists: true, viewable: true, reason: null };
@@ -128,7 +128,9 @@ test('필터 "무시": 읽은 목록에서 무시된 항목(폴더는 통째로)
 test('경로로 찾기: 대소문자 없이 경로에 든 것, 걸린 것의 윗 폴더는 펼친다', () => {
   const l = gitListings();
   const t = filterTree(buildTree(l), { query: 'A.T', filter: 'all', git: l[''].git });
-  assert.deepEqual(flatPaths(t), ['src', 'src/a.ts']);
+  // 안 읽은 폴더(src/new · dist)는 속을 모르니 접힌 채 남는다(1회차 검토 지적 — 펼쳐서 찾을 수 있게)
+  assert.deepEqual(flatPaths(t), ['src', 'src/new', 'src/a.ts', 'dist']);
+  assert.equal(find(t, 'dist')!.children, null);
   assert.equal(find(t, 'src')!.expanded, true);
   // 폴더 이름이 걸리면 그 폴더는 아이째 남는다
   const d = filterTree(buildTree(l), { query: 'src', filter: 'all', git: l[''].git });
@@ -136,7 +138,10 @@ test('경로로 찾기: 대소문자 없이 경로에 든 것, 걸린 것의 윗
   // 필터와 함께
   const both = filterTree(buildTree(l), { query: 'x.ts', filter: 'changed', git: l[''].git });
   assert.deepEqual(flatPaths(both), ['src', 'src/new', 'src/new/x.ts']);
-  assert.deepEqual(filterTree(buildTree(l), { query: '없는이름', filter: 'all', git: l[''].git }), []);
+  // 걸린 것이 없으면 안 읽은 폴더만 남는다(속은 아직 모른다)
+  assert.deepEqual(flatPaths(filterTree(buildTree(l), { query: '없는이름', filter: 'all', git: l[''].git })), ['src', 'src/new', 'dist']);
+  assert.equal(countHits(filterTree(buildTree(l), { query: '없는이름', filter: 'all', git: l[''].git }), '없는이름'), 0);
+  assert.equal(countHits(t, 'A.T'), 1);
 });
 
 test('필터는 git이 아니면 쓰지 않는다(전체로 본다)', () => {
@@ -210,4 +215,44 @@ test('기억 값: 없음 · 깨짐 → 닫힘 · 기본 폭, 좋은 값은 그�
   const s = mem();
   writePanelPrefs({ open: true, width: 333 }, s);
   assert.deepEqual(readPanelPrefs(s), { open: true, width: 333 });
+});
+
+// ───────── 1회차 검토의 지적: 접힌(안 읽은) 폴더 속 찾기 · 늦게 온 뿌리 목록 응답 ─────────
+
+const wsListings = () => ({
+  '': listing(ws, '', [e('notes', 'dir'), e('node_modules', 'dir', { heavy: true }), e('shop', 'dir', { project: { id: 'prj_a', name: '가게' } }), e('a.txt', 'file')]),
+});
+
+test('경로로 찾기: 안 읽은 폴더는 이름이 안 걸려도 결과에 남는다(검색 중에도 펼쳐 읽을 수 있게)', () => {
+  const t = filterTree(buildTree(wsListings()), { query: 'report', filter: 'all', git: null });
+  assert.deepEqual(names(t), ['notes', 'node_modules', 'shop']);
+  assert.equal(find(t, 'notes')!.children, null, '안 읽은 채로 남아 펼치면 읽는다');
+  // 읽고 나면 걸린 파일만 남는다
+  const l = { ...wsListings(), notes: listing(ws, 'notes', [e('notes/report.pdf', 'file'), e('notes/x.txt', 'file')]) };
+  const r = filterTree(buildTree(l), { query: 'report', filter: 'all', git: null });
+  assert.deepEqual(flatPaths(find(r, 'notes')!.children!), ['notes/report.pdf']);
+  assert.equal(find(r, 'notes')!.expanded, true);
+  // 읽었는데 걸린 것이 없는 폴더는 빠진다
+  const none = { ...wsListings(), notes: listing(ws, 'notes', [e('notes/x.txt', 'file')]) };
+  assert.equal(find(filterTree(buildTree(none), { query: 'report', filter: 'all', git: null }), 'notes'), undefined);
+});
+
+test('경로로 찾기: 안 읽은 폴더를 차례로 읽을 목록 — 큰 폴더 · 읽기 실패 · 상한은 뺀다', () => {
+  const l = { ...wsListings(), notes: listing(ws, 'notes', [e('notes/sub', 'dir'), e('notes/out', 'link_outside')]) };
+  assert.deepEqual(findTargets(l), ['shop', 'notes/sub']);
+  assert.deepEqual(findTargets(l, { failed: ['shop'] }), ['notes/sub']);
+  assert.deepEqual(findTargets(l, { max: 3 }), ['shop'], '이미 읽은 폴더(뿌리 · notes)를 상한에 센다');
+  assert.deepEqual(findTargets(l, { max: 2 }), []);
+  assert.ok(FIND_MAX_DIRS > 0);
+});
+
+test('늦게 온 응답 버리기: 나중에 시작한 요청이 있으면 앞 요청은 지금 것이 아니다', () => {
+  const latest = createLatest();
+  const a = latest.begin();
+  assert.equal(latest.isCurrent(a), true);
+  const b = latest.begin();
+  assert.equal(latest.isCurrent(a), false);
+  assert.equal(latest.isCurrent(b), true);
+  latest.cancel();
+  assert.equal(latest.isCurrent(b), false);
 });

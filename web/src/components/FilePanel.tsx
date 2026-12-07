@@ -20,7 +20,7 @@ import {TextInput} from '@astryxdesign/core/TextInput';
 import {TreeList, type TreeListItemData} from '@astryxdesign/core/TreeList';
 import {ArrowPathIcon, DocumentIcon, FolderIcon, LinkIcon, XMarkIcon} from '@heroicons/react/24/outline';
 import {fileList, fileRoots, type DirListing, type FileRootsResponse} from '../api';
-import {FILE_FILTERS, STATUS_INFO, buildTree, filterTree, gitHeadText, whereFor, whereOptions, type FileFilter, type Listings, type PanelNode, type PickedFile} from '../filePanel';
+import {FILE_FILTERS, STATUS_INFO, buildTree, countHits, createLatest, filterTree, findTargets, gitHeadText, whereFor, whereOptions, type FileFilter, type Listings, type PanelNode, type PickedFile} from '../filePanel';
 
 export interface FilePanelProps {
   /** 이 대화. 바뀌면 "어디"가 그 대화의 폴더로 돌아간다. */
@@ -87,10 +87,16 @@ export function FilePanel({sessionId, projectId, reloadKey, onClose, picked, onP
   listingsRef.current = listings;
   const whereRef = useRef<string | null>(null);
   whereRef.current = where;
+  // 뿌리 목록 요청: 대화가 바뀌는 사이 앞 대화의 응답이 늦게 오면 버린다(지금 대화의 폴더를 덮지 않게).
+  const rootsReq = useRef(createLatest());
+  // 찾는 동안 저절로 읽은 폴더 — 다시 읽기 때 다시 읽지 않고 버린다(찾기가 이어지면 다시 읽는다).
+  const crawled = useRef(new Set<string>());
+  const [finding, setFinding] = useState(false);
 
   /** 한 뿌리를 처음부터(또는 읽어 둔 폴더들을 다시) 읽는다. */
   const readRoot = useCallback(async (root: string, paths: string[]) => {
     const g = ++gen.current;
+    crawled.current = new Set();
     setLoading(true);
     const want = ['', ...paths.filter(p => p !== '')];
     const got = await Promise.all(want.map(p => fileList(root, p).then(l => [p, l, null] as const, (e: Error) => [p, null, e.message] as const)));
@@ -111,13 +117,15 @@ export function FilePanel({sessionId, projectId, reloadKey, onClose, picked, onP
   /** 뿌리 목록을 읽고 "어디"를 정한 뒤 그 뿌리를 읽는다. reset이면 그 대화의 폴더로 돌아간다. */
   const refresh = useCallback(
     async (reset: boolean) => {
+      const ticket = rootsReq.current.begin();
       let resp: FileRootsResponse;
       try {
         resp = await fileRoots(sessionId);
       } catch (e) {
-        setRootError((e as Error).message);
+        if (rootsReq.current.isCurrent(ticket)) setRootError((e as Error).message);
         return;
       }
+      if (!rootsReq.current.isCurrent(ticket)) return;
       setRoots(resp);
       const next = whereFor(reset ? null : whereRef.current, resp, {reset});
       const same = next === whereRef.current;
@@ -128,7 +136,7 @@ export function FilePanel({sessionId, projectId, reloadKey, onClose, picked, onP
         setFilter('all');
       }
       setWhere(next);
-      void readRoot(next, same ? Object.keys(listingsRef.current) : []);
+      void readRoot(next, same ? Object.keys(listingsRef.current).filter(p => !crawled.current.has(p)) : []);
     },
     [sessionId, readRoot],
   );
@@ -150,6 +158,8 @@ export function FilePanel({sessionId, projectId, reloadKey, onClose, picked, onP
 
   const choose = (id: string) => {
     if (id === where) return;
+    // 고른 뒤에 도착한 (그 전에 시작한) 뿌리 목록 응답이 고른 것을 되돌리지 않게.
+    rootsReq.current.cancel();
     gen.current++;
     setWhere(id);
     setListings({});
@@ -181,6 +191,48 @@ export function FilePanel({sessionId, projectId, reloadKey, onClose, picked, onP
   const tree = useMemo(() => buildTree(listings, {expandTo: session && session.root_id === where ? session.rel : ''}), [listings, session, where]);
   const shown = useMemo(() => filterTree(tree, {query, filter, git}), [tree, query, filter, git]);
   const filtering = query.trim() !== '' || (git !== null && filter !== 'all');
+  // "바뀜 · 미추적"은 변경 목록 안에서 찾으니 폴더를 읽을 일이 없다.
+  const searching = query.trim() !== '' && !(git !== null && (filter === 'changed' || filter === 'untracked'));
+  const hits = useMemo(() => (searching ? countHits(shown, query) : 0), [searching, shown, query]);
+  const unreadLeft = useMemo(() => {
+    const has = (ns: PanelNode[]): boolean => ns.some(n => n.children === null || (n.children ? has(n.children) : false));
+    return searching && has(shown);
+  }, [searching, shown]);
+
+  // 경로로 찾는 동안 안 읽은 폴더를 차례로 읽는다(큰 폴더 · 상한 밖은 펼치면 읽는다). 한 번에 4개씩.
+  useEffect(() => {
+    const root = where;
+    if (!searching || !root || !top) return;
+    const g = gen.current;
+    let stop = false;
+    setFinding(true);
+    void (async () => {
+      let local: Listings = {...listingsRef.current};
+      const failed = new Set<string>(Object.keys(errors));
+      for (;;) {
+        const next = findTargets(local, {failed}).slice(0, 4);
+        if (next.length === 0) break;
+        const got = await Promise.all(next.map(p => fileList(root, p).then(l => [p, l] as const, () => [p, null] as const)));
+        if (stop || g !== gen.current || whereRef.current !== root) return;
+        const add: Listings = {};
+        for (const [p, l] of got) {
+          if (l) {
+            add[p] = l;
+            crawled.current.add(p);
+          } else failed.add(p); // 펼치면 다시 읽고 그때 까닭을 보인다
+        }
+        local = {...local, ...add};
+        setListings(cur => ({...add, ...cur}));
+      }
+      if (!stop) setFinding(false);
+    })();
+    return () => {
+      stop = true;
+      setFinding(false);
+    };
+    // 폴더를 하나 읽을 때마다 다시 돌지 않게 listings · errors는 넣지 않는다(뿌리를 다시 읽으면 top이 바뀌어 다시 돈다).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searching, where, top]);
 
   const toItems = (nodes: PanelNode[]): TreeListItemData[] =>
     nodes.map(n => {
@@ -263,8 +315,22 @@ export function FilePanel({sessionId, projectId, reloadKey, onClose, picked, onP
             </SegmentedControl>
           )}
           {query.trim() !== '' && (
+            <HStack gap={1} vAlign="center">
+              {finding && <Spinner size="sm" />}
+              <Text type="supporting" color="secondary">
+                {!searching
+                  ? '변경 목록 안에서 찾습니다.'
+                  : finding
+                    ? '폴더를 읽으며 찾는 중입니다.'
+                    : unreadLeft
+                      ? '큰 폴더(node_modules 등) · 읽지 못한 폴더는 접힌 채 남습니다 — 펼치면 그 안에서도 찾습니다.'
+                      : '모든 폴더에서 찾았습니다.'}
+              </Text>
+            </HStack>
+          )}
+          {searching && !finding && hits === 0 && shown.length > 0 && (
             <Text type="supporting" color="secondary">
-              {filter === 'changed' || filter === 'untracked' ? '변경 목록 안에서 찾습니다.' : '읽은 폴더 안에서 찾습니다 — 안 펼친 폴더 속은 펼치면 찾습니다.'}
+              읽은 폴더에서는 맞는 파일이 없습니다.
             </Text>
           )}
           {shown.length > 0 ? (

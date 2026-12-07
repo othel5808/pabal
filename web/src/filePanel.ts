@@ -146,16 +146,23 @@ function treeFromChanges(changes: FileGitChange[]): PanelNode[] {
   return root;
 }
 
-/** 조건에 맞는 노드를 남긴다: 맞은 노드는 아이째, 아이 가운데 맞은 것이 있는 폴더는 그것만 품고 펼친다. */
-function keep(nodes: PanelNode[], hit: (n: PanelNode) => boolean): PanelNode[] {
+/**
+ * 조건에 맞는 노드를 남긴다: 맞은 노드는 아이째, 아이 가운데 맞은 것이 있는 폴더는 그것만 품고 펼친다.
+ * keepUnread면 안 읽은 폴더(children null)는 속을 모르니 접힌 채 남긴다 — 펼치면 읽고 그때 다시 거른다.
+ */
+function keep(nodes: PanelNode[], hit: (n: PanelNode) => boolean, keepUnread = false): PanelNode[] {
   const out: PanelNode[] = [];
   for (const n of nodes) {
     if (hit(n)) {
       out.push(n);
       continue;
     }
+    if (n.children === null && keepUnread) {
+      out.push({...n, expanded: false});
+      continue;
+    }
     if (n.children) {
-      const sub = keep(n.children, hit);
+      const sub = keep(n.children, hit, keepUnread);
       if (sub.length) out.push({...n, children: sub, expanded: true});
     }
   }
@@ -172,7 +179,53 @@ export function filterTree(nodes: PanelNode[], opts: {query: string; filter: Fil
   if (f === 'changed' || f === 'untracked') base = treeFromChanges(opts.git!.changes.filter(c => matchFilter(c.status, f)));
   else if (f === 'ignored') base = keep(nodes, n => n.git === 'ignored');
   const q = opts.query.trim().toLowerCase();
-  return q ? keep(base, n => n.path.toLowerCase().includes(q)) : base;
+  return q ? keep(base, n => n.path.toLowerCase().includes(q), true) : base;
+}
+
+/** 거른 트리에서 경로에 query가 든 노드 수(안 읽어 접힌 채 남겨 둔 폴더는 걸린 것이 아니다). "맞는 것 없음" 판단에 쓴다. */
+export function countHits(nodes: PanelNode[], query: string): number {
+  const q = query.trim().toLowerCase();
+  let n = 0;
+  for (const x of nodes) {
+    if (q && x.path.toLowerCase().includes(q)) n++;
+    if (x.children) n += countHits(x.children, q);
+  }
+  return n;
+}
+
+/** 찾는 동안 저절로 읽는 폴더 수의 상한(뿌리 포함, 읽어 둔 폴더를 센다). 넘으면 남은 폴더는 펼쳐서 찾는다. */
+export const FIND_MAX_DIRS = 200;
+
+/**
+ * 경로로 찾는 동안 다음에 읽을 폴더들(읽은 목록 속 안 읽은 폴더, 얕은 것부터). 큰 폴더(node_modules 등) · 읽기 실패한 폴더는 뺀다.
+ * max(기본 FIND_MAX_DIRS)에서 이미 읽은 폴더 수를 뺀 만큼만 준다.
+ */
+export function findTargets(listings: Listings, opts: {failed?: Iterable<string>; max?: number} = {}): string[] {
+  const failed = new Set(opts.failed ?? []);
+  const read = Object.keys(listings).filter(k => listings[k]);
+  const room = (opts.max ?? FIND_MAX_DIRS) - read.length;
+  if (room <= 0) return [];
+  const out: string[] = [];
+  const depth = (p: string) => p.split('/').length;
+  for (const k of read.sort((a, b) => (a === '' ? 0 : depth(a)) - (b === '' ? 0 : depth(b)) || (a < b ? -1 : a > b ? 1 : 0))) {
+    for (const en of listings[k]!.entries) {
+      if (en.kind !== 'dir' || en.heavy || listings[en.path] || failed.has(en.path)) continue;
+      out.push(en.path);
+    }
+  }
+  return out.slice(0, room);
+}
+
+/** 늦게 온 응답 버리기: begin()으로 받은 표가 지금 것일 때만 응답을 쓴다. 나중 begin() · cancel()이 앞 표를 무르게 한다. */
+export function createLatest() {
+  let n = 0;
+  return {
+    begin: (): number => ++n,
+    isCurrent: (t: number): boolean => t === n,
+    cancel: (): void => {
+      n++;
+    },
+  };
 }
 
 /** 경로 한 줄 아래의 git 한 줄. */
