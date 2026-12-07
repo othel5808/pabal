@@ -1,5 +1,5 @@
 // 대화: 하네스 본체와 직접 일하는 창구. 요청은 서버의 큐에서 처리되므로 창을 닫아도 계속되고, 다른 기기에서 이어 볼 수 있다.
-import React, {useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
+import React, {Activity, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {AlertDialog} from '@astryxdesign/core/AlertDialog';
 import {AspectRatio} from '@astryxdesign/core/AspectRatio';
 import {Badge} from '@astryxdesign/core/Badge';
@@ -1141,7 +1141,15 @@ function useFilePanel(d: Row | undefined) {
     fillsScreen: layout.mode === 'narrow' && layout.content !== 'chat',
     /** 대화 자리에 대화 대신 둘 것(좁은 화면의 칸 · 보기, 가운데 폭의 보기). null이면 대화. */
     fill: (sessionId: string, projectId: string | null) =>
-      layout.content === 'panel' ? panelBody(sessionId, projectId) : layout.content === 'view' ? viewBody() : null,
+      layout.mode === 'narrow' && (layout.content === 'panel' || layout.panelHidden) ? (
+        // 좁은 화면: 보기가 화면을 채우는 동안 칸은 Activity로 숨긴 채 남긴다 — "← 목록"으로 돌아오면 고른 곳 · 펼친 폴더 · 찾기가 그대로.
+        <>
+          <Activity mode={layout.panelHidden ? 'hidden' : 'visible'}>{panelBody(sessionId, projectId)}</Activity>
+          {layout.content === 'view' && viewBody()}
+        </>
+      ) : layout.content === 'view' ? (
+        viewBody()
+      ) : null,
     end: (sessionId: string, projectId: string | null) =>
       layout.endPanel ? (
         <>

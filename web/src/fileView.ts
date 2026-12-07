@@ -18,6 +18,8 @@ export interface FileViewLayout {
   endPanel: boolean;
   /** 보기 위에 "← 목록"을 둘지(좁은 화면) */
   back: boolean;
+  /** 좁은 화면에서 보기가 화면을 채우는 동안 파일 칸을 숨긴 채 남겨 둘지 — "← 목록"으로 돌아오면 고른 곳 · 펼친 폴더 · 찾기가 그대로다 */
+  panelHidden: boolean;
 }
 
 /**
@@ -26,14 +28,14 @@ export interface FileViewLayout {
  */
 export function fileViewLayout(o: {narrow: boolean; panelOpen: boolean; fileOpen: boolean; layoutWidth: number | null; panelWidth: number; viewWidth: number}): FileViewLayout {
   if (o.narrow) {
-    if (!o.panelOpen) return {mode: 'narrow', content: 'chat', endView: false, endPanel: false, back: false};
-    return o.fileOpen ? {mode: 'narrow', content: 'view', endView: false, endPanel: false, back: true} : {mode: 'narrow', content: 'panel', endView: false, endPanel: false, back: false};
+    if (!o.panelOpen) return {mode: 'narrow', content: 'chat', endView: false, endPanel: false, back: false, panelHidden: false};
+    return o.fileOpen ? {mode: 'narrow', content: 'view', endView: false, endPanel: false, back: true, panelHidden: true} : {mode: 'narrow', content: 'panel', endView: false, endPanel: false, back: false, panelHidden: false};
   }
-  if (!o.panelOpen) return {mode: 'wide', content: 'chat', endView: false, endPanel: false, back: false};
-  if (!o.fileOpen) return {mode: 'wide', content: 'chat', endView: false, endPanel: true, back: false};
+  if (!o.panelOpen) return {mode: 'wide', content: 'chat', endView: false, endPanel: false, back: false, panelHidden: false};
+  if (!o.fileOpen) return {mode: 'wide', content: 'chat', endView: false, endPanel: true, back: false, panelHidden: false};
   const room = o.layoutWidth === null ? Infinity : o.layoutWidth - o.panelWidth - o.viewWidth;
-  if (room < CHAT_MIN_WIDTH) return {mode: 'medium', content: 'view', endView: false, endPanel: true, back: false};
-  return {mode: 'wide', content: 'chat', endView: true, endPanel: true, back: false};
+  if (room < CHAT_MIN_WIDTH) return {mode: 'medium', content: 'view', endView: false, endPanel: true, back: false, panelHidden: false};
+  return {mode: 'wide', content: 'chat', endView: true, endPanel: true, back: false, panelHidden: false};
 }
 
 // ───────── 보기 칸 폭 기억(이 브라우저) ─────────

@@ -20,7 +20,7 @@ import {TextInput} from '@astryxdesign/core/TextInput';
 import {TreeList, type TreeListItemData} from '@astryxdesign/core/TreeList';
 import {ArrowPathIcon, DocumentIcon, FolderIcon, LinkIcon, XMarkIcon} from '@heroicons/react/24/outline';
 import {fileList, fileRoots, type DirListing, type FileRootsResponse} from '../api';
-import {FILE_FILTERS, STATUS_INFO, buildTree, countHits, createRootsRequests, filterTree, findTargets, gitHeadText, whereFor, whereOptions, type FileFilter, type Listings, type PanelNode, type PickedFile} from '../filePanel';
+import {FILE_FILTERS, STATUS_INFO, buildTree, countHits, createFolderWatch, createRootsRequests, filterTree, findTargets, gitHeadText, whereFor, whereOptions, type FileFilter, type Listings, type PanelNode, type PickedFile} from '../filePanel';
 
 export interface FilePanelProps {
   /** 이 대화. 바뀌면 "어디"가 그 대화의 폴더로 돌아간다. */
@@ -144,17 +144,14 @@ export function FilePanel({sessionId, projectId, reloadKey, onClose, picked, onP
   );
 
   // 칸을 열 때 · 대화가 바뀔 때 · 대화의 프로젝트가 바뀔 때: 그 대화의 폴더로.
+  // 좁은 화면에서 숨겼다가 다시 보일 때(effect가 다시 돈다)는 바뀐 것이 없으니 고른 곳 · 펼친 폴더 · 찾기를 그대로 둔다.
+  const watch = useRef(createFolderWatch());
   useEffect(() => {
-    void refresh(true);
-  }, [refresh, projectId]);
+    if (watch.current.changed(sessionId, projectId)) void refresh(true);
+  }, [refresh, sessionId, projectId]);
   // 대화의 턴이 끝났을 때: 고른 곳은 그대로 두고 다시 읽는다.
-  const firstReload = useRef(true);
   useEffect(() => {
-    if (firstReload.current) {
-      firstReload.current = false;
-      return;
-    }
-    void refresh(false);
+    if (watch.current.reloaded(reloadKey)) void refresh(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reloadKey]);
 

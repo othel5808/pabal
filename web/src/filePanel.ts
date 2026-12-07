@@ -353,3 +353,27 @@ export interface PickedFile {
   /** 트리에서 누르면 내용, 변경 묶음에서 누르면 변경 */
   view: 'content' | 'diff';
 }
+
+/**
+ * 칸의 effect가 다시 돌 때 정말 바뀐 것이 있는지. 좁은 화면에서 보기가 화면을 채우는 동안 칸은 React Activity로 숨긴 채 남는데,
+ * 다시 보일 때 effect가 다시 돈다 — 그때 "어디"를 대화의 폴더로 되돌리거나 다시 읽지 않게 한다.
+ * changed: 대화 · 프로젝트가 앞서 본 것과 다를 때만(처음 포함) 참. reloaded: 다시 읽기 번호가 처음 본 것 이후로 바뀌었을 때만 참.
+ */
+export function createFolderWatch() {
+  let folder: string | null = null;
+  let reload: number | null = null;
+  return {
+    changed(sessionId: string, projectId: string | null): boolean {
+      const key = JSON.stringify([sessionId, projectId]);
+      if (key === folder) return false;
+      folder = key;
+      return true;
+    },
+    reloaded(key: number): boolean {
+      const first = reload === null;
+      const diff = reload !== key;
+      reload = key;
+      return !first && diff;
+    },
+  };
+}

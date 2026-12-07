@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import type { DirListing, FileEntry, FileGitInfo, FileRoot, FileRootsResponse } from '../web/src/filesDto.ts';
 import {
   FILE_PANEL_DEFAULT_WIDTH, FILE_PANEL_KEY, buildTree, changedUnder, defaultWhere, filterTree, flatPaths, gitHeadText, matchFilter,
-  readPanelPrefs, whereFor, whereOptions, writePanelPrefs, findTargets, FIND_MAX_DIRS, createLatest, createRootsRequests, countHits, type PanelNode,
+  readPanelPrefs, whereFor, whereOptions, writePanelPrefs, findTargets, FIND_MAX_DIRS, createLatest, createRootsRequests, countHits, createFolderWatch, type PanelNode,
 } from '../web/src/filePanel.ts';
 
 const ws: FileRoot = { id: 'workspace', kind: 'workspace', name: '기본 작업 폴더', path: '/tmp/example/home/workspace', project_id: null, exists: true, viewable: true, reason: null };
@@ -289,4 +289,19 @@ test('뿌리 목록 요청: 초기화 요청이 실패하면 다음 새로고침
   req.done(r1);
   assert.equal(r2.reset, true);
   assert.equal(req.begin(false).reset, true);
+});
+
+test('칸이 다시 보일 때(좁은 화면 "← 목록")는 "어디"를 되돌리지 않고, 대화 · 프로젝트가 바뀔 때만 대화의 폴더로', () => {
+  const w = createFolderWatch();
+  assert.equal(w.changed('s1', null), true, '처음 열 때');
+  assert.equal(w.changed('s1', null), false, '숨겼다 다시 보일 때');
+  assert.equal(w.changed('s1', 'p1'), true, '/project로 프로젝트가 바뀜');
+  assert.equal(w.changed('s1', 'p1'), false);
+  assert.equal(w.changed('s2', 'p1'), true, '대화가 바뀜');
+  assert.equal(w.changed('s2', null), true, '프로젝트를 뺌');
+  // 다시 읽기 번호도 같은 것이면 다시 읽지 않는다
+  assert.equal(w.reloaded(0), false, '처음 번호는 다시 읽기가 아니다');
+  assert.equal(w.reloaded(0), false, '숨겼다 다시 보일 때');
+  assert.equal(w.reloaded(1), true, '턴이 끝남');
+  assert.equal(w.reloaded(1), false);
 });

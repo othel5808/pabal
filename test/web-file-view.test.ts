@@ -21,18 +21,18 @@ const base = { layoutWidth: 1280, panelWidth: 300, viewWidth: FILE_VIEW_DEFAULT_
 test('넓은 화면: 파일 칸 닫힘이면 대화만, 칸만 열면 [대화 | 칸], 파일을 열면 [대화 | 보기 | 칸]', () => {
   for (const fileOpen of [false, true]) {
     const l = fileViewLayout({ ...base, narrow: false, panelOpen: false, fileOpen });
-    assert.deepEqual(l, { mode: 'wide', content: 'chat', endView: false, endPanel: false, back: false }, `파일 ${fileOpen}`);
+    assert.deepEqual(l, { mode: 'wide', content: 'chat', endView: false, endPanel: false, back: false, panelHidden: false }, `파일 ${fileOpen}`);
   }
-  assert.deepEqual(fileViewLayout({ ...base, narrow: false, panelOpen: true, fileOpen: false }), { mode: 'wide', content: 'chat', endView: false, endPanel: true, back: false });
-  assert.deepEqual(fileViewLayout({ ...base, narrow: false, panelOpen: true, fileOpen: true }), { mode: 'wide', content: 'chat', endView: true, endPanel: true, back: false });
+  assert.deepEqual(fileViewLayout({ ...base, narrow: false, panelOpen: true, fileOpen: false }), { mode: 'wide', content: 'chat', endView: false, endPanel: true, back: false, panelHidden: false });
+  assert.deepEqual(fileViewLayout({ ...base, narrow: false, panelOpen: true, fileOpen: true }), { mode: 'wide', content: 'chat', endView: true, endPanel: true, back: false, panelHidden: false });
 });
 
 test('가운데 폭: 보기를 붙이면 대화가 약 320폭 아래로 줄 때 보기 칸이 대화 자리를 덮는다', () => {
   // 1000 − 300 − 520 = 180 < 320
   const mid = { layoutWidth: 1000, panelWidth: 300, viewWidth: FILE_VIEW_DEFAULT_WIDTH };
-  assert.deepEqual(fileViewLayout({ ...mid, narrow: false, panelOpen: true, fileOpen: true }), { mode: 'medium', content: 'view', endView: false, endPanel: true, back: false });
+  assert.deepEqual(fileViewLayout({ ...mid, narrow: false, panelOpen: true, fileOpen: true }), { mode: 'medium', content: 'view', endView: false, endPanel: true, back: false, panelHidden: false });
   // 파일을 열지 않았으면 대화와 칸 그대로
-  assert.deepEqual(fileViewLayout({ ...mid, narrow: false, panelOpen: true, fileOpen: false }), { mode: 'wide', content: 'chat', endView: false, endPanel: true, back: false });
+  assert.deepEqual(fileViewLayout({ ...mid, narrow: false, panelOpen: true, fileOpen: false }), { mode: 'wide', content: 'chat', endView: false, endPanel: true, back: false, panelHidden: false });
   // 칸을 닫으면 대화만
   assert.equal(fileViewLayout({ ...mid, narrow: false, panelOpen: false, fileOpen: true }).content, 'chat');
   // 경계: 남는 폭이 딱 320이면 붙인다, 하나 모자라면 덮는다
@@ -46,10 +46,20 @@ test('폭을 아직 모르면(재기 전) 넓은 화면으로 둔다', () => {
 });
 
 test('좁은 화면: "파일"이면 칸이 화면을 채우고, 파일을 열면 보기가 채우며 "← 목록"이 보인다', () => {
-  assert.deepEqual(fileViewLayout({ ...base, layoutWidth: 390, narrow: true, panelOpen: false, fileOpen: false }), { mode: 'narrow', content: 'chat', endView: false, endPanel: false, back: false });
-  assert.deepEqual(fileViewLayout({ ...base, layoutWidth: 390, narrow: true, panelOpen: false, fileOpen: true }), { mode: 'narrow', content: 'chat', endView: false, endPanel: false, back: false });
-  assert.deepEqual(fileViewLayout({ ...base, layoutWidth: 390, narrow: true, panelOpen: true, fileOpen: false }), { mode: 'narrow', content: 'panel', endView: false, endPanel: false, back: false });
-  assert.deepEqual(fileViewLayout({ ...base, layoutWidth: 390, narrow: true, panelOpen: true, fileOpen: true }), { mode: 'narrow', content: 'view', endView: false, endPanel: false, back: true });
+  assert.deepEqual(fileViewLayout({ ...base, layoutWidth: 390, narrow: true, panelOpen: false, fileOpen: false }), { mode: 'narrow', content: 'chat', endView: false, endPanel: false, back: false, panelHidden: false });
+  assert.deepEqual(fileViewLayout({ ...base, layoutWidth: 390, narrow: true, panelOpen: false, fileOpen: true }), { mode: 'narrow', content: 'chat', endView: false, endPanel: false, back: false, panelHidden: false });
+  assert.deepEqual(fileViewLayout({ ...base, layoutWidth: 390, narrow: true, panelOpen: true, fileOpen: false }), { mode: 'narrow', content: 'panel', endView: false, endPanel: false, back: false, panelHidden: false });
+  assert.deepEqual(fileViewLayout({ ...base, layoutWidth: 390, narrow: true, panelOpen: true, fileOpen: true }), { mode: 'narrow', content: 'view', endView: false, endPanel: false, back: true, panelHidden: true });
+});
+
+test('좁은 화면에서 파일을 열어도 파일 칸은 숨긴 채 남는다("← 목록"으로 돌아오면 고른 곳 · 펼친 폴더 · 찾기가 그대로)', () => {
+  const narrow = { ...base, layoutWidth: 390, narrow: true };
+  // 보기가 화면을 채우는 동안만 칸을 숨겨 둔다 — 칸이 보이거나 칸이 닫혔으면 숨길 것이 없다
+  assert.equal(fileViewLayout({ ...narrow, panelOpen: true, fileOpen: true }).panelHidden, true);
+  assert.equal(fileViewLayout({ ...narrow, panelOpen: true, fileOpen: false }).panelHidden, false);
+  assert.equal(fileViewLayout({ ...narrow, panelOpen: false, fileOpen: true }).panelHidden, false);
+  // 넓은 · 가운데 폭은 칸이 end에 그대로 있으니 숨길 일이 없다
+  assert.equal(fileViewLayout({ ...base, layoutWidth: 1000, narrow: false, panelOpen: true, fileOpen: true }).panelHidden, false);
 });
 
 test('보기 칸 폭 기억: 없음 · 깨진 값 · 저장소 차단이면 기본 폭, 상한 · 하한으로 자른다', () => {
