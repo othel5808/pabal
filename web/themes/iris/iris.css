@@ -841,6 +841,16 @@
   }
   }
 }
+
+@media (width < 768px) {
+  @scope ([data-astryx-theme="iris"]) to ([data-astryx-theme]) {
+    :scope {
+    --size-element-sm: 44px;
+    --size-element-md: 44px;
+    --size-element-lg: 44px;
+  }
+  }
+}
 }
 
 @layer astryx-theme {

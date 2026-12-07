@@ -42,6 +42,7 @@ import {UsageBar} from './components/UsageBar';
 import {useWebNotify} from './components/WebNotify';
 import {SETTINGS_GROUPS, closeTarget, resolveSettings, settingsLabel, settingsPath, type SettingsMark} from './settingsNav';
 import {legacyRedirect, myTurnCount, tasksNavBadges} from './myTurn';
+import {phoneNavMarks, type PhoneNavMark} from './phoneNav';
 import {useNarrow} from './ui';
 import {yoloActive, yoloRemainingText} from './yolo';
 import {queuePauseText, queuePaused, type QueueView} from './queuePause';
@@ -253,7 +254,7 @@ const MUTED_BAR = {backgroundColor: 'var(--color-background-muted)'} as const;
 const NAV_ITEM_KEEP = {flexShrink: 0, whiteSpace: 'nowrap'} as const;
 
 function PhoneNav({items, selected, item, blocked, onPick, engineOn, running, engineText, version}: {
-  items: {id: string; label: string; end?: ReactNode}[];
+  items: {id: string; label: string; phone?: PhoneNavMark}[];
   selected: (id: string) => boolean;
   item: string | null;
   blocked: number;
@@ -278,7 +279,12 @@ function PhoneNav({items, selected, item, blocked, onPick, engineOn, running, en
                 <TopNavItem label={n.label} href={`#/${n.id}`} isSelected={selected(n.id)}>
                   <HStack gap={1} vAlign="center" wrap="nowrap">
                     {n.label}
-                    {n.end}
+                    {/* 왼쪽 메뉴의 이름 붙은 배지 대신 숫자 하나(phoneNav.ts) — 다섯 항목이 390폭 한 줄에 든다. 전체 글은 풍선말로. */}
+                    {n.phone && (
+                      <Tooltip content={n.phone.title}>
+                        <Badge label={n.phone.label} variant={n.phone.variant} />
+                      </Tooltip>
+                    )}
                   </HStack>
                 </TopNavItem>
               </StackItem>
@@ -378,10 +384,12 @@ export function App() {
   // 왼쪽 메뉴(넓은 화면)와 맨 위 가로 줄(휴대전화)이 같은 항목을 같은 순서로 쓴다. 순서는 시안 관제실을 따른다(작업이 맨 위).
   const todoBadge = summary?.todos_open ? <Badge label={summary.todos_overdue ? `${summary.todos_open} · 지남 ${summary.todos_overdue}` : String(summary.todos_open)} variant={summary.todos_overdue ? 'error' : 'neutral'} /> : undefined;
   const taskBadges = navBadges.length ? <HStack gap={1}>{navBadges.map(b => <Badge key={b.key} label={b.label} variant={b.variant} />)}</HStack> : undefined;
-  const navItems: {id: string; label: string; icon: typeof QueueListIcon; end?: ReactNode}[] = [
-    {id: 'tasks', label: '작업', icon: QueueListIcon, end: taskBadges},
+  // 휴대전화 맨 위 줄은 같은 배지를 숫자 하나로 줄여 싣는다(phone). 무엇의 수인지는 풍선말 · 작업 화면 머리 줄 · 할 일 화면에서 본다.
+  const phoneMarks = phoneNavMarks(summary);
+  const navItems: {id: string; label: string; icon: typeof QueueListIcon; end?: ReactNode; phone?: PhoneNavMark}[] = [
+    {id: 'tasks', label: '작업', icon: QueueListIcon, end: taskBadges, phone: phoneMarks.tasks},
     {id: 'chat', label: '대화', icon: ChatBubbleLeftRightIcon},
-    {id: 'todos', label: '할 일', icon: CheckCircleIcon, end: todoBadge},
+    {id: 'todos', label: '할 일', icon: CheckCircleIcon, end: todoBadge, phone: phoneMarks.todos},
     {id: 'calendar', label: '일정', icon: CalendarDaysIcon},
     {id: 'mail', label: '메일', icon: InboxStackIcon},
   ];
