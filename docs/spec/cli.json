@@ -5126,7 +5126,7 @@
       "subcommands": [
         {
           "name": "list",
-          "summary": "일정(주기 작업) 목록.",
+          "summary": "일정(주기 작업) 목록. 한 번만 · 상태(꺼짐 옆에 \"자동 멈춤\") · 마지막 결과(완료 · 실패 · 취소 · 확인 대기 · 진행 중 · 없음) · 연속 실패 수 · 다음 실행을 보인다. --json은 코어 줄 그대로(last_result · fail_streak · auto_stopped 등).",
           "usage": "iris schedule list",
           "json": true,
           "actor": "none",
@@ -5134,8 +5134,8 @@
         },
         {
           "name": "add",
-          "summary": "주기마다 작업을 만드는 일정을 더한다.",
-          "usage": "iris schedule add --name <이름> --project <p> --cron \"<분 시 일 월 요일>|@every 30m\" \"<작업 제목>\" [--body <글>] [--profile p]",
+          "summary": "주기마다 작업을 만드는 일정을 더한다. --once면 한 번 돌고 저절로 꺼진다(지우지 않는다). --at이면 그 시각에 한 번.",
+          "usage": "iris schedule add --name <이름> --project <p> --cron \"<분 시 일 월 요일>|@every 30m\" [--once | --at \"<때>\"] \"<작업 제목>\" [--body <글>] [--profile p]",
           "positionals": [
             {
               "name": "작업 제목",
@@ -5144,6 +5144,12 @@
             }
           ],
           "options": [
+            {
+              "name": "at",
+              "type": "string",
+              "value": "<때>",
+              "description": "한 번 돌릴 시각(현지 시간): \"2026-12-08 09:30\" 또는 \"오늘 · 내일 HH:MM\". 주면 --once로 본다. 지난 시각이면 거절."
+            },
             {
               "name": "body",
               "type": "string",
@@ -5154,13 +5160,18 @@
               "name": "cron",
               "type": "string",
               "value": "<분 시 일 월 요일>|@every 30m",
-              "description": "주기(필수): \"<분 시 일 월 요일>\" 또는 \"@every 30m\"."
+              "description": "주기: \"<분 시 일 월 요일>\" 또는 \"@every 30m\". --at을 주면 없어도 된다(주면 다시 켤 때 그 주기로 다음 시각을 잡는다)."
             },
             {
               "name": "name",
               "type": "string",
               "value": "<이름>",
               "description": "일정 이름(필수)."
+            },
+            {
+              "name": "once",
+              "type": "bool",
+              "description": "한 번 돌고 저절로 꺼진다(줄은 남는다)."
             },
             {
               "name": "profile",
@@ -5178,6 +5189,73 @@
           "json": true,
           "actor": "user",
           "example": "iris schedule add --name nightly --project myapp --cron \"0 3 * * *\" \"밤마다 의존성 점검\""
+        },
+        {
+          "name": "set",
+          "summary": "일정을 고친다 — 준 것만 바꾼다(빈 값은 그 값으로). 주기를 바꾸면 다음 실행 시각을 새 주기로 다시 잡는다. 더하기와 같은 검사를 지난다.",
+          "usage": "iris schedule set <일정> [--name <이름>] [--cron \"<주기>\"] [--project <p>] [--profile <p>] [--body <글>] [\"<작업 제목>\"]",
+          "positionals": [
+            {
+              "name": "일정",
+              "required": true,
+              "description": "이름 또는 ID"
+            },
+            {
+              "name": "작업 제목",
+              "required": false,
+              "description": "새 작업 제목"
+            }
+          ],
+          "options": [
+            {
+              "name": "body",
+              "type": "string",
+              "value": "<글>|@파일",
+              "description": "작업 본문. @파일이면 그 파일. \"\"이면 비운다."
+            },
+            {
+              "name": "cron",
+              "type": "string",
+              "value": "<분 시 일 월 요일>|@every 30m",
+              "description": "새 주기(비울 수 없다)."
+            },
+            {
+              "name": "name",
+              "type": "string",
+              "value": "<이름>",
+              "description": "새 이름."
+            },
+            {
+              "name": "profile",
+              "type": "string",
+              "value": "<프로필>",
+              "description": "작업자 프로필. \"\"이면 프로젝트 기본 작업자로."
+            },
+            {
+              "name": "project",
+              "type": "string",
+              "value": "<프로젝트>",
+              "description": "프로젝트."
+            }
+          ],
+          "json": true,
+          "actor": "user",
+          "example": "iris schedule set nightly --cron \"0 4 * * *\""
+        },
+        {
+          "name": "run",
+          "summary": "지금 실행 — 그 일정의 내용으로 큐 작업 하나를 지금 만들고 작업 ID를 보인다. 다음 실행 시각 · 주기 · 켜짐은 그대로, 꺼진 일정도 된다.",
+          "usage": "iris schedule run <일정>",
+          "positionals": [
+            {
+              "name": "일정",
+              "required": true,
+              "description": "이름 또는 ID"
+            }
+          ],
+          "json": true,
+          "actor": "user",
+          "example": "iris schedule run nightly"
         },
         {
           "name": "on",

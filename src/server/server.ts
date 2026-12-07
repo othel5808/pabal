@@ -692,8 +692,25 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('POST', '/api/lessons', ({ body }) => tk.addLesson(db, { ...(body as any), source: body.source || '사용자 입력' }, ACTOR) ?? { duplicate: true });
   route('DELETE', '/api/lessons/:id', ({ params }) => (tk.removeLesson(db, params[0]!, ACTOR), { ok: true }));
   route('GET', '/api/schedules', () => sch.listSchedules(db));
-  route('POST', '/api/schedules', ({ body }) => sch.addSchedule(db, body as any, ACTOR));
-  route('PATCH', '/api/schedules/:id', ({ params, body }) => (sch.setScheduleEnabled(db, params[0]!, Boolean(body.enabled), ACTOR), { ok: true }));
+  // at: 밀리초 시각 또는 "내일 09:30" 같은 글(CLI의 --at과 같은 해석).
+  route('POST', '/api/schedules', ({ body }) => sch.addSchedule(db, { ...(body as any), at: typeof body.at === 'string' ? sch.parseScheduleAt(body.at) : body.at }, ACTOR));
+  route('POST', '/api/schedules/:id/run', ({ params }) => sch.runScheduleNow(db, params[0]!, ACTOR));
+  // 고치기 칸(name · cron · project · profile · title · body)이 있으면 고치고, enabled가 있으면 그다음 켜고 끈다(새 주기로 켜지게). 한 트랜잭션 — 하나가 걸리면 둘 다 하지 않는다.
+  route('PATCH', '/api/schedules/:id', ({ params, body }) => {
+    const patch: sch.SchedulePatch = {};
+    for (const k of ['name', 'cron', 'project', 'profile', 'title', 'body'] as const) {
+      if (body[k] === undefined) continue;
+      if (typeof body[k] !== 'string' && !(k === 'profile' && body[k] === null)) throw new IrisError('bad_args', `${k}는 글이어야 합니다.`);
+      patch[k] = body[k];
+    }
+    return db.tx(() => {
+      // 이름을 바꿔도 켜고 끄기가 같은 예약을 찾게 ID로 잇는다.
+      const id = Object.keys(patch).length ? sch.updateSchedule(db, params[0]!, patch, ACTOR).id as string : params[0]!;
+      // enabled가 없고 고치기 칸도 없으면 지금처럼 끈다(Boolean(undefined)).
+      if (body.enabled !== undefined || !Object.keys(patch).length) sch.setScheduleEnabled(db, id, Boolean(body.enabled), ACTOR);
+      return { ok: true, schedule: sch.listSchedules(db).find((r) => r.id === id || r.name === id) ?? null };
+    });
+  });
   route('DELETE', '/api/schedules/:id', ({ params }) => (sch.removeSchedule(db, params[0]!, ACTOR), { ok: true }));
   // 사용자의 할 일(적어 두기만 하는 목록). 바뀌면 이벤트(todo.*)가 남아 실시간 알림(/api/stream)으로 화면에 전해진다.
   route('GET', '/api/todos', ({ query }) => {

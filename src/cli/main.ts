@@ -457,7 +457,7 @@ ${bold('그 밖')}
   iris lesson add --scope global|profile|project|project_profile [--profile p] [--project p] [--kind rule|pitfall|fact] [--expected "<기대 효과>"] "<내용>"
   iris usage [--days 30] [--project p] [--all]      하네스 기능이 실제로 얼마나 쓰였는지
   iris usage --accounts [--since 5h|24h|7d|<시각>]   계정별 작업 실행 사용량(기본 최근 5시간): 실행 수 · 환산 비용 · 토큰 넷 · 가장 많이 쓴 실행 3건
-  iris schedule list | add --name <이름> --project <p> --cron "<분 시 일 월 요일>|@every 30m" "<작업 제목>" [--body <글>] [--profile p] | on|off|rm <일정>
+  iris schedule list | add --name <이름> --project <p> --cron "<분 시 일 월 요일>|@every 30m" [--once | --at "<때>"] "<작업 제목>" [--body <글>] [--profile p] | set <일정> [--name …] [--cron …] [--project …] [--profile …] [--body …] ["<작업 제목>"] | run|on|off|rm <일정>
   iris webhook list                 들어오는 웹훅(밖의 서비스가 보낸 서명된 POST /hooks/in/<이름>로 큐 작업을 만드는 받는 곳): 방식 · 이벤트 · 마지막으로 받은 때 · 받은 수 · 거절한 수 · 비밀값 있음/없음 · 마지막으로 바꾼 때 · 길(웹 / 터미널). 웹 화면(설정 → 들어오는 웹훅)에서도 만들고 바꾼다
   iris webhook add <이름> --project <p> --scheme generic|github|gitlab --title "<제목 틀>" [--body "<본문 틀>"|@파일] [--event <종류>]...
                    틀 자리: {{event}} {{delivery}} {{webhook}} {{payload.<점으로 이은 경로>}}. 비밀값은 Iris가 만들어 이때 한 번만 보인다(잃으면 rotate)
@@ -1160,14 +1160,35 @@ function scheduleCmd(db: Db, a: Args): void {
   const [sub, ref] = a._.slice(1);
   if (!sub || sub === 'list') {
     const rows = sch.listSchedules(db);
-    return out(a, rows, () => table(['ID', '이름', '프로젝트', '주기', '상태', '다음 실행', '작업 제목'], rows.map((s) => [s.id, s.name, s.project_name, s.cron, s.enabled ? c('32', '켜짐') : dim('꺼짐'), fmtTime(s.next_run_at), clip(s.title, 40)])));
+    // 마지막 결과는 코어의 last_result 값을 글로(색은 덧붙이기만). 확인 대기는 실패가 아니다.
+    const LAST: Record<string, [string, string]> = { done: ['완료', '32'], failed: ['실패', '31'], cancelled: ['취소', '2'], needs_user: ['확인 대기', '35'], running: ['진행 중', '34'] };
+    const last = (r: string | null) => (r && LAST[r] ? c(LAST[r]![1], LAST[r]![0]) : dim('없음'));
+    const state = (s: Row) => (s.enabled ? c('32', '켜짐') : s.auto_stopped ? c('31', '꺼짐 · 자동 멈춤') : dim('꺼짐'));
+    return out(a, rows, () => table(['ID', '이름', '프로젝트', '주기', '한 번', '상태', '마지막 결과', '연속 실패', '다음 실행', '작업 제목'], rows.map((s) => [
+      s.id, s.name, s.project_name, s.cron || '-', s.once ? '한 번' : '', state(s), last(s.last_result), String(s.fail_streak ?? 0), fmtTime(s.next_run_at), clip(s.title, 40),
+    ])));
   }
   if (sub === 'add') {
     if (!ref) throw new IrisError('bad_args', '만들 작업의 제목을 주세요.');
-    const s = sch.addSchedule(db, { name: str(a, 'name') ?? '', project: str(a, 'project') ?? '', profile: str(a, 'profile'), title: ref, body: readText(str(a, 'body')), cron: str(a, 'cron') ?? '' }, ACTOR);
-    return out(a, s, () => console.log(`일정을 추가했습니다: ${s.name} — 다음 실행 ${fmtTime(s.next_run_at)}`));
+    const at = str(a, 'at');
+    const s = sch.addSchedule(db, { name: str(a, 'name') ?? '', project: str(a, 'project') ?? '', profile: str(a, 'profile'), title: ref, body: readText(str(a, 'body')), cron: str(a, 'cron') ?? '', once: Boolean(a.flags.once), at: at === undefined ? undefined : sch.parseScheduleAt(at) }, ACTOR);
+    return out(a, s, () => console.log(`일정을 추가했습니다: ${s.name}${s.once ? '(한 번만)' : ''} — 다음 실행 ${fmtTime(s.next_run_at)}`));
   }
   if (!ref) throw new IrisError('bad_args', '일정 이름이나 ID를 주세요.');
+  if (sub === 'run') {
+    const r = sch.runScheduleNow(db, ref, ACTOR);
+    return out(a, r, () => console.log(r.duplicate ? `이미 만든 작업이 있습니다: ${r.task.id}` : `작업을 만들었습니다: ${r.task.id} — ${r.task.title}`));
+  }
+  if (sub === 'set') {
+    // 준 플래그만 patch에 넣는다 — 빈 값("")은 그 값으로, 안 준 것은 그대로.
+    const patch: sch.SchedulePatch = {};
+    for (const k of ['name', 'cron', 'project', 'profile'] as const) if (str(a, k) !== undefined) patch[k] = str(a, k);
+    if (str(a, 'body') !== undefined) patch.body = readText(str(a, 'body'));
+    if (a._[3] !== undefined) patch.title = a._[3];
+    if (!Object.keys(patch).length) throw new IrisError('bad_args', '바꿀 것을 주세요: --name · --cron · --project · --profile · --body · "<작업 제목>"');
+    const s = sch.updateSchedule(db, ref, patch, ACTOR);
+    return out(a, s, () => console.log(`고쳤습니다: ${s.name} — 다음 실행 ${fmtTime(s.next_run_at)}`));
+  }
   if (sub === 'on' || sub === 'off') {
     sch.setScheduleEnabled(db, ref, sub === 'on', ACTOR);
     return out(a, { ok: true }, () => console.log(sub === 'on' ? '켰습니다.' : '껐습니다.'));

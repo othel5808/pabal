@@ -13200,7 +13200,11 @@
                         "type": "object",
                         "required": [
                           "project_name",
-                          "profile_name"
+                          "profile_name",
+                          "last_task_id",
+                          "last_task_status",
+                          "last_result",
+                          "auto_stopped"
                         ],
                         "properties": {
                           "project_name": {
@@ -13213,6 +13217,39 @@
                               "null"
                             ],
                             "description": "프로필 이름"
+                          },
+                          "last_task_id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "마지막으로 만든 작업 ID(없으면 null)"
+                          },
+                          "last_task_status": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "그 작업의 상태"
+                          },
+                          "last_result": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "enum": [
+                              "done",
+                              "failed",
+                              "cancelled",
+                              "needs_user",
+                              "running",
+                              null
+                            ],
+                            "description": "마지막 실행의 결과: 완료 · 실패(실패로 센 취소) · 취소(사용자 손 취소) · 확인 대기(실패 아님) · 진행 중. 없으면 null"
+                          },
+                          "auto_stopped": {
+                            "type": "boolean",
+                            "description": "연속 실패로 자동으로 멈췄는지"
                           }
                         }
                       }
@@ -13233,7 +13270,16 @@
                     "last_run_at": null,
                     "created_at": 1764979200000,
                     "project_name": "demo",
-                    "profile_name": null
+                    "profile_name": null,
+                    "once": 0,
+                    "run_at": null,
+                    "fail_streak": 0,
+                    "auto_stopped_at": null,
+                    "last_fail_reason": null,
+                    "last_task_id": null,
+                    "last_task_status": null,
+                    "last_result": null,
+                    "auto_stopped": false
                   }
                 ]
               }
@@ -13243,7 +13289,7 @@
             "$ref": "#/components/responses/Unauthorized"
           }
         },
-        "description": "예약 실행 전체(만든 차례). 프로젝트 · 프로필 이름을 붙인다."
+        "description": "예약 실행 전체(만든 차례). 프로젝트 · 프로필 이름과 마지막 실행의 결과 · 자동 멈춤 여부를 붙인다."
       },
       "post": {
         "operationId": "addSchedule",
@@ -13270,13 +13316,18 @@
                   "enabled": 1,
                   "next_run_at": 1764979200000,
                   "last_run_at": null,
-                  "created_at": 1764979200000
+                  "created_at": 1764979200000,
+                  "once": 0,
+                  "run_at": null,
+                  "fail_streak": 0,
+                  "auto_stopped_at": null,
+                  "last_fail_reason": null
                 }
               }
             }
           },
           "400": {
-            "description": "`bad_schedule` — 이름 · 제목이 비었다, 제목에 줄바꿈이 있다\n`no_assignee` — 프로필을 주지 않았고 프로젝트에 기본 작업자도 없다\n`bad_cron` — cron 식을 읽을 수 없다 · 범위를 벗어났다 · 1년 안에 실행 때가 없다",
+            "description": "`bad_schedule` — 이름 · 제목이 비었다, 제목에 줄바꿈이 있다\n`no_assignee` — 프로필을 주지 않았고 프로젝트에 기본 작업자도 없다\n`bad_cron` — cron 식을 읽을 수 없다 · 범위를 벗어났다 · 1년 안에 실행 때가 없다\n`bad_schedule` — `at`이 이미 지났다\n`bad_at` — `at` 글을 시각으로 읽을 수 없다",
             "content": {
               "application/json": {
                 "schema": {
@@ -13322,7 +13373,7 @@
             }
           }
         },
-        "description": "예약 실행을 더한다(켜진 채로, 다음 실행 때를 계산해 둔다). 사건 `schedule.added`.",
+        "description": "예약 실행을 더한다(켜진 채로, 다음 실행 때를 계산해 둔다). `once`면 한 번 돌고 꺼지고, `at`이면 그때 한 번. 사건 `schedule.added`.",
         "requestBody": {
           "required": true,
           "content": {
@@ -13332,8 +13383,7 @@
                 "required": [
                   "name",
                   "project",
-                  "title",
-                  "cron"
+                  "title"
                 ],
                 "properties": {
                   "name": {
@@ -13362,7 +13412,19 @@
                   },
                   "cron": {
                     "type": "string",
-                    "description": "5칸 cron 또는 `@every <수>m|h|d`"
+                    "description": "5칸 cron 또는 `@every <수>m|h|d`. `at`이 없으면 꼭 준다(없으면 `bad_cron`)"
+                  },
+                  "once": {
+                    "type": "boolean",
+                    "description": "한 번 돌고 저절로 꺼진다(지우지 않는다)",
+                    "default": false
+                  },
+                  "at": {
+                    "type": [
+                      "integer",
+                      "string"
+                    ],
+                    "description": "한 번 돌릴 때: 밀리초 시각 또는 \"2026-12-08 09:30\" · \"내일 09:30\" 같은 글(현지 시간, CLI의 `--at`과 같은 해석). 주면 한 번만으로 본다"
                   }
                 }
               },
@@ -13379,11 +13441,11 @@
     },
     "/api/schedules/{id}": {
       "patch": {
-        "operationId": "setScheduleEnabled",
+        "operationId": "updateSchedule",
         "tags": [
           "예약 실행 · 기록"
         ],
-        "summary": "예약 실행을 켜고 끈다",
+        "summary": "예약 실행을 고치거나 켜고 끈다",
         "parameters": [
           {
             "name": "id",
@@ -13397,14 +13459,69 @@
         ],
         "responses": {
           "200": {
-            "description": "성공",
+            "description": "성공. `schedule`은 고친 뒤의 예약(목록과 같은 꼴)",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Ok"
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "schedule"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "schedule": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/Schedule"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "고친 뒤의 예약(목록 줄과 같은 꼴)"
+                    }
+                  }
                 },
                 "example": {
-                  "ok": true
+                  "ok": true,
+                  "schedule": {
+                    "id": "sch_abcd1234",
+                    "name": "nightly-deps",
+                    "project_id": "proj_abcd1234",
+                    "profile_id": null,
+                    "title": "의존성 점검",
+                    "body": "",
+                    "cron": "0 4 * * *",
+                    "enabled": 1,
+                    "next_run_at": 1764982800000,
+                    "last_run_at": null,
+                    "created_at": 1764979200000,
+                    "once": 0,
+                    "run_at": null,
+                    "fail_streak": 0,
+                    "auto_stopped_at": null,
+                    "last_fail_reason": null,
+                    "project_name": "demo",
+                    "profile_name": null,
+                    "last_task_id": null,
+                    "last_task_status": null,
+                    "last_result": null,
+                    "auto_stopped": false
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`bad_args` — 고치기 칸이 글이 아니다\n`bad_schedule` — 이름 · 제목이 비었다, 제목에 줄바꿈이 있다, 주기 없이 시각이 지난 한 번만 예약을 켜려 했다\n`bad_cron` — 주기를 읽을 수 없다 · 비웠다\n`no_assignee` — 담당 프로필이 없다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -13422,29 +13539,74 @@
               }
             }
           },
+          "409": {
+            "description": "`duplicate` — 같은 이름의 예약이 있다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           }
         },
-        "description": "예약을 켜고 끈다(ID 또는 이름). 켜면 다음 실행 때를 지금부터 다시 계산하고, 끄면 지운다. `enabled`를 주지 않으면 끈다. 사건 `schedule.updated`.",
+        "description": "예약을 고치거나 켜고 끈다(ID 또는 이름). 고치기 칸(`name` · `cron` · `project` · `profile` · `title` · `body`)은 준 것만 바꾸고 더하기와 같은 검사를 지난다(주기를 바꾸고 켜져 있으면 다음 실행 때를 새 주기로 다시 잡는다, 사건 `schedule.updated`). `enabled`가 있으면 고친 다음 켜고 끈다 — 켜면 다음 실행 때를 지금부터 다시 계산하고 연속 실패 수를 0부터, 끄면 지운다. 한 트랜잭션이라 하나가 걸리면 아무것도 바뀌지 않는다. 고치기 칸도 `enabled`도 없으면 지금처럼 끈다.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": [
-                  "enabled"
-                ],
                 "properties": {
                   "enabled": {
                     "type": "boolean",
-                    "description": "켤지(참이 아니면 끈다)"
+                    "description": "켤지(참이 아니면 끈다). 주지 않으면 켜고 끄지 않는다(고치기 칸이 있을 때)"
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "새 이름"
+                  },
+                  "cron": {
+                    "type": "string",
+                    "description": "새 주기(비울 수 없다)"
+                  },
+                  "project": {
+                    "type": "string",
+                    "description": "프로젝트 ID 또는 이름"
+                  },
+                  "profile": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "담당 프로필 ID 또는 이름. null · 빈 글이면 프로젝트 기본 작업자"
+                  },
+                  "title": {
+                    "type": "string",
+                    "description": "만들 작업의 제목(한 줄)"
+                  },
+                  "body": {
+                    "type": "string",
+                    "description": "만들 작업의 본문"
                   }
                 }
               },
-              "example": {
-                "enabled": true
+              "examples": {
+                "toggle": {
+                  "summary": "켜고 끄기(웹 화면)",
+                  "value": {
+                    "enabled": true
+                  }
+                },
+                "edit": {
+                  "summary": "주기 고치기",
+                  "value": {
+                    "cron": "0 4 * * *"
+                  }
+                }
               }
             }
           }
@@ -13496,6 +13658,80 @@
           }
         },
         "description": "예약을 지운다(ID 또는 이름, 이미 만든 작업은 그대로). 사건 `schedule.removed`."
+      }
+    },
+    "/api/schedules/{id}/run": {
+      "post": {
+        "operationId": "runScheduleNow",
+        "tags": [
+          "예약 실행 · 기록"
+        ],
+        "summary": "예약 실행을 지금 한 번 돌린다",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "description": "그 예약의 내용으로 큐 작업 하나를 지금 만든다(ID 또는 이름). 다음 실행 때 · 주기 · 켜짐은 그대로, 꺼진 예약도 된다. 같은 밀리초에 두 번 부르면 같은 작업(`duplicate: true`). 사건 `schedule.run_now`. 본문은 읽지 않는다(`{}`를 보내면 된다).",
+        "x-iris-no-body": true,
+        "responses": {
+          "200": {
+            "description": "만든 작업",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "task",
+                    "duplicate"
+                  ],
+                  "properties": {
+                    "task": {
+                      "$ref": "#/components/schemas/Task"
+                    },
+                    "duplicate": {
+                      "type": "boolean",
+                      "description": "이미 있던 작업을 돌려줬는지"
+                    }
+                  }
+                },
+                "example": {
+                  "task": {
+                    "id": "t_abcd1234",
+                    "project_id": "proj_abcd1234",
+                    "title": "의존성 점검",
+                    "status": "queued",
+                    "stage": "work",
+                    "schedule_id": "sch_abcd1234"
+                  },
+                  "duplicate": false
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "`not_found` — 예약이 없다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          }
+        }
       }
     },
     "/api/todos": {
@@ -29452,7 +29688,7 @@
       },
       "Schedule": {
         "type": "object",
-        "description": "예약 실행(`schedules` 행 그대로). 때가 되면 작업을 큐에 넣는다.",
+        "description": "예약 실행(`schedules` 행 그대로). 때가 되면 작업을 큐에 넣는다. 한 번만(once) 예약은 한 번 돌면 저절로 꺼진다(줄은 남는다).",
         "required": [
           "id",
           "name",
@@ -29464,7 +29700,12 @@
           "enabled",
           "next_run_at",
           "last_run_at",
-          "created_at"
+          "created_at",
+          "once",
+          "run_at",
+          "fail_streak",
+          "auto_stopped_at",
+          "last_fail_reason"
         ],
         "properties": {
           "id": {
@@ -29496,7 +29737,7 @@
           },
           "cron": {
             "type": "string",
-            "description": "5칸 cron(분 시 일 월 요일, 이 컴퓨터의 현지 시간) 또는 `@every 30m|2h|1d`"
+            "description": "5칸 cron(분 시 일 월 요일, 이 컴퓨터의 현지 시간) 또는 `@every 30m|2h|1d`. `at`만 주고 더한 예약은 빈 글"
           },
           "enabled": {
             "type": "integer",
@@ -29523,6 +29764,39 @@
           "created_at": {
             "type": "integer",
             "description": "만든 때"
+          },
+          "once": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ],
+            "description": "한 번만이면 1 — 한 번 돌면 저절로 꺼진다"
+          },
+          "run_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "`at`으로 준 한 번 돌릴 때(없으면 null)"
+          },
+          "fail_streak": {
+            "type": "integer",
+            "description": "이 예약이 만든 작업의 연속 실패 수(완료되면 0, 사용자가 손으로 취소한 것은 세지 않는다)"
+          },
+          "auto_stopped_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "연속 실패로 자동으로 멈춘 때(다시 켜면 null)"
+          },
+          "last_fail_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "마지막 실패 까닭"
           }
         }
       },

@@ -2119,7 +2119,7 @@ iris inbox ; iris inbox resolve &lt;확인함 ID&gt; &lt;선택지&gt; [--note &
 <h1>명세 — API · CLI</h1>
 <p class="meta">이 탭은 <code>docs/spec/openapi.json</code> · <code>docs/spec/cli.json</code>에서 만들어 낸다(<code>scripts/spec-page.ts</code>). 여기를 손으로 고치지 말고 명세 파일을 고친 뒤 <code>npm run spec:page</code>를 돌린다. 어긋나면 <code>test/spec-page.test.ts</code>가 떨어진다. 코드가 정본이고 명세는 그 사본이다.</p>
 <ul><li><a href="#spec-api">API</a> — <a href="#spec-auth">인증</a> · <a href="#spec-common-errors">공통 오류</a> · <a href="#spec-paths">경로</a> · <a href="#spec-schemas">스키마</a></li><li><a href="#spec-cli">CLI</a> — <a href="#spec-cli-actor">이름표</a> · <a href="#spec-cli-global">모든 명령의 옵션</a> · <a href="#spec-cli-exit">끝남 코드</a> · <a href="#spec-cmds">명령</a></li></ul>
-<h2 id="spec-api">API <span class="meta">(Iris 서버 API 0.0.1 · OpenAPI 3.1.0 · 경로 153개 · 동작 191개)</span></h2>
+<h2 id="spec-api">API <span class="meta">(Iris 서버 API 0.0.1 · OpenAPI 3.1.0 · 경로 154개 · 동작 192개)</span></h2>
 <p>Iris 서버(<code>iris serve</code>, <code>src/server/server.ts</code> <code>createApp</code>)의 HTTP API. 코드가 정본이고 이 파일은 그 사본이다.<br>경로 목록(방법 + 경로)은 시험(<code>test/spec-openapi.test.ts</code>)이 서버의 등록부(<code>createApp(…).routes()</code>)와 양쪽으로 맞춰 본다. 요청 · 응답 필드는 손으로 맞춘 것이다.</p>
 <p>공통:</p>
 <ul><li>요청 본문은 JSON(<code>content-type: application/json</code>)이다. GET · DELETE가 아닌 요청이 JSON이 아니면 415 <code>bad_content_type</code>(파일 올리기는 예외). 본문은 2,000,000바이트까지(대화 메시지는 30,000,000), 넘으면 413 <code>too_large</code>. 객체가 아닌 JSON은 <code>{}</code>로 읽는다.</li><li>처리 함수가 아무것도 돌려주지 않으면 <code>{&quot;ok&quot;: true}</code>.</li><li>오류는 늘 <code>{&quot;error&quot;: {&quot;code&quot;, &quot;message&quot;}}</code>(스키마 <code>Error</code>). 상태 코드는 오류를 던진 곳이 정한다(<code>IrisError(code, message, status)</code>, 정하지 않으면 400). 코드 → 상태를 한곳에서 대응하는 함수는 없다 — 동작마다 적었다. <code>IrisError</code>가 아닌 예외는 500 <code>internal</code>.</li><li>웹의 처리자 이름표는 늘 사용자(<code>user:web</code>)다. 그래서 에이전트 이름표에만 나는 오류(<code>forbidden</code> · <code>user_owned</code> 403)는 이 API에서 나지 않는다.</li><li>시각은 따로 적지 않으면 1970년부터의 밀리초(정수)다.</li><li>모든 요청에 먼저 걸리는 검사: Host(루프백에 열렸는데 Host가 루프백이 아니면 403 <code>bad_host</code>) → Origin(다른 사이트면 403 <code>cross_site</code>) → 토큰(401 <code>unauthorized</code>) → 일부 경로의 Origin 필수(403 <code>origin_required</code>).</li></ul>
@@ -4736,7 +4736,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_scope</code> — 범위가 네 값 중 하나가 아니다<br><code>bad_lesson</code> — 본문이 비었다 · 범위에 필요한 프로필 · 프로젝트가 없다</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 프로필 · 프로젝트가 없다</td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr><tr><td><code>500</code></td><td><code>internal</code> — <code>text</code>가 글이 아니다(검사 없이 <code>trim</code>을 부른다)</td></tr></tbody></table></div>
 </div></details>
 </details>
-<details class="sp-fold" id="spec-tag-12"><summary><strong>예약 실행 · 기록</strong> <span class="meta">6개 · 예약 실행 · 일지 · 기능 사용</span></summary>
+<details class="sp-fold" id="spec-tag-12"><summary><strong>예약 실행 · 기록</strong> <span class="meta">7개 · 예약 실행 · 일지 · 기능 사용</span></summary>
 <details class="sp-op" id="spec-op-getUsage"><summary><span class="sp-method">GET</span> <code>/api/usage</code> <span class="sp-sum">기능 사용 보고</span></summary>
 <div class="sp-op-body">
 <p>기능 사용 보고(도구 호출을 기능으로 묶어 센다).</p>
@@ -4807,13 +4807,13 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 </div></details>
 <details class="sp-op" id="spec-op-listSchedules"><summary><span class="sp-method">GET</span> <code>/api/schedules</code> <span class="sp-sum">예약 실행 목록</span></summary>
 <div class="sp-op-body">
-<p>예약 실행 전체(만든 차례). 프로젝트 · 프로필 이름을 붙인다.</p>
+<p>예약 실행 전체(만든 차례). 프로젝트 · 프로필 이름과 마지막 실행의 결과 · 자동 멈춤 여부를 붙인다.</p>
 <h4>요청</h4>
 <p>경로 변수 · 쿼리 · 본문 없음.</p>
 <h4>응답</h4>
 <h5><code>200</code> 예약 목록</h5><p class="meta">내용 형식 <code>application/json</code></p>
 <p>형: array&lt;<a href="#spec-schema-Schedule">Schedule</a> &amp; object&gt;</p>
-<p>배열의 한 칸:</p><div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>string</td><td>필수</td><td>ID(<code>sch_…</code>)</td></tr><tr><td><code>name</code></td><td>string</td><td>필수</td><td>이름(겹치지 않는다)</td></tr><tr><td><code>project_id</code></td><td>string</td><td>필수</td><td>작업을 넣을 프로젝트</td></tr><tr><td><code>profile_id</code></td><td>string | null</td><td>필수</td><td>담당 프로필(null이면 프로젝트 기본 작업자)</td></tr><tr><td><code>title</code></td><td>string</td><td>필수</td><td>만들 작업의 제목(한 줄)</td></tr><tr><td><code>body</code></td><td>string</td><td>필수</td><td>만들 작업의 본문</td></tr><tr><td><code>cron</code></td><td>string</td><td>필수</td><td>5칸 cron(분 시 일 월 요일, 이 컴퓨터의 현지 시간) 또는 <code>@every 30m|2h|1d</code></td></tr><tr><td><code>enabled</code></td><td>integer<br>값: <code>0</code> · <code>1</code></td><td>필수</td><td>켜져 있으면 1, 꺼져 있으면 0</td></tr><tr><td><code>next_run_at</code></td><td>integer | null</td><td>필수</td><td>다음 실행 때(꺼지면 null)</td></tr><tr><td><code>last_run_at</code></td><td>integer | null</td><td>필수</td><td>마지막 실행 때</td></tr><tr><td><code>created_at</code></td><td>integer</td><td>필수</td><td>만든 때</td></tr><tr><td><code>project_name</code></td><td>string</td><td>필수</td><td>프로젝트 이름</td></tr><tr><td><code>profile_name</code></td><td>string | null</td><td>필수</td><td>프로필 이름</td></tr></tbody></table></div>
+<p>배열의 한 칸:</p><div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>string</td><td>필수</td><td>ID(<code>sch_…</code>)</td></tr><tr><td><code>name</code></td><td>string</td><td>필수</td><td>이름(겹치지 않는다)</td></tr><tr><td><code>project_id</code></td><td>string</td><td>필수</td><td>작업을 넣을 프로젝트</td></tr><tr><td><code>profile_id</code></td><td>string | null</td><td>필수</td><td>담당 프로필(null이면 프로젝트 기본 작업자)</td></tr><tr><td><code>title</code></td><td>string</td><td>필수</td><td>만들 작업의 제목(한 줄)</td></tr><tr><td><code>body</code></td><td>string</td><td>필수</td><td>만들 작업의 본문</td></tr><tr><td><code>cron</code></td><td>string</td><td>필수</td><td>5칸 cron(분 시 일 월 요일, 이 컴퓨터의 현지 시간) 또는 <code>@every 30m|2h|1d</code>. <code>at</code>만 주고 더한 예약은 빈 글</td></tr><tr><td><code>enabled</code></td><td>integer<br>값: <code>0</code> · <code>1</code></td><td>필수</td><td>켜져 있으면 1, 꺼져 있으면 0</td></tr><tr><td><code>next_run_at</code></td><td>integer | null</td><td>필수</td><td>다음 실행 때(꺼지면 null)</td></tr><tr><td><code>last_run_at</code></td><td>integer | null</td><td>필수</td><td>마지막 실행 때</td></tr><tr><td><code>created_at</code></td><td>integer</td><td>필수</td><td>만든 때</td></tr><tr><td><code>once</code></td><td>integer<br>값: <code>0</code> · <code>1</code></td><td>필수</td><td>한 번만이면 1 — 한 번 돌면 저절로 꺼진다</td></tr><tr><td><code>run_at</code></td><td>integer | null</td><td>필수</td><td><code>at</code>으로 준 한 번 돌릴 때(없으면 null)</td></tr><tr><td><code>fail_streak</code></td><td>integer</td><td>필수</td><td>이 예약이 만든 작업의 연속 실패 수(완료되면 0, 사용자가 손으로 취소한 것은 세지 않는다)</td></tr><tr><td><code>auto_stopped_at</code></td><td>integer | null</td><td>필수</td><td>연속 실패로 자동으로 멈춘 때(다시 켜면 null)</td></tr><tr><td><code>last_fail_reason</code></td><td>string | null</td><td>필수</td><td>마지막 실패 까닭</td></tr><tr><td><code>project_name</code></td><td>string</td><td>필수</td><td>프로젝트 이름</td></tr><tr><td><code>profile_name</code></td><td>string | null</td><td>필수</td><td>프로필 이름</td></tr><tr><td><code>last_task_id</code></td><td>string | null</td><td>필수</td><td>마지막으로 만든 작업 ID(없으면 null)</td></tr><tr><td><code>last_task_status</code></td><td>string | null</td><td>필수</td><td>그 작업의 상태</td></tr><tr><td><code>last_result</code></td><td>string | null<br>값: <code>&quot;done&quot;</code> · <code>&quot;failed&quot;</code> · <code>&quot;cancelled&quot;</code> · <code>&quot;needs_user&quot;</code> · <code>&quot;running&quot;</code> · <code>null</code></td><td>필수</td><td>마지막 실행의 결과: 완료 · 실패(실패로 센 취소) · 취소(사용자 손 취소) · 확인 대기(실패 아님) · 진행 중. 없으면 null</td></tr><tr><td><code>auto_stopped</code></td><td>boolean</td><td>필수</td><td>연속 실패로 자동으로 멈췄는지</td></tr></tbody></table></div>
 <h5>보기</h5><pre><code>[
   {
     &quot;id&quot;: &quot;sch_abcd1234&quot;,
@@ -4828,7 +4828,16 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
     &quot;last_run_at&quot;: null,
     &quot;created_at&quot;: 1764979200000,
     &quot;project_name&quot;: &quot;demo&quot;,
-    &quot;profile_name&quot;: null
+    &quot;profile_name&quot;: null,
+    &quot;once&quot;: 0,
+    &quot;run_at&quot;: null,
+    &quot;fail_streak&quot;: 0,
+    &quot;auto_stopped_at&quot;: null,
+    &quot;last_fail_reason&quot;: null,
+    &quot;last_task_id&quot;: null,
+    &quot;last_task_status&quot;: null,
+    &quot;last_result&quot;: null,
+    &quot;auto_stopped&quot;: false
   }
 ]</code></pre>
 <h4>오류</h4>
@@ -4836,11 +4845,11 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 </div></details>
 <details class="sp-op" id="spec-op-addSchedule"><summary><span class="sp-method">POST</span> <code>/api/schedules</code> <span class="sp-sum">예약 실행을 더한다</span></summary>
 <div class="sp-op-body">
-<p>예약 실행을 더한다(켜진 채로, 다음 실행 때를 계산해 둔다). 사건 <code>schedule.added</code>.</p>
+<p>예약 실행을 더한다(켜진 채로, 다음 실행 때를 계산해 둔다). <code>once</code>면 한 번 돌고 꺼지고, <code>at</code>이면 그때 한 번. 사건 <code>schedule.added</code>.</p>
 <h4>요청</h4>
 <p>본문(필수)</p>
 <p class="meta">내용 형식 <code>application/json</code></p>
-<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>name</code></td><td>string</td><td>필수</td><td>이름(앞뒤 공백을 뗀다)</td></tr><tr><td><code>project</code></td><td>string</td><td>필수</td><td>프로젝트 ID 또는 이름</td></tr><tr><td><code>profile</code></td><td>string | null</td><td></td><td>담당 프로필 ID 또는 이름(없으면 프로젝트 기본 작업자)</td></tr><tr><td><code>title</code></td><td>string</td><td>필수</td><td>만들 작업의 제목(한 줄)</td></tr><tr><td><code>body</code></td><td>string</td><td></td><td>만들 작업의 본문<br>기본값 <code>&quot;&quot;</code></td></tr><tr><td><code>cron</code></td><td>string</td><td>필수</td><td>5칸 cron 또는 <code>@every &lt;수&gt;m|h|d</code></td></tr></tbody></table></div>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>name</code></td><td>string</td><td>필수</td><td>이름(앞뒤 공백을 뗀다)</td></tr><tr><td><code>project</code></td><td>string</td><td>필수</td><td>프로젝트 ID 또는 이름</td></tr><tr><td><code>profile</code></td><td>string | null</td><td></td><td>담당 프로필 ID 또는 이름(없으면 프로젝트 기본 작업자)</td></tr><tr><td><code>title</code></td><td>string</td><td>필수</td><td>만들 작업의 제목(한 줄)</td></tr><tr><td><code>body</code></td><td>string</td><td></td><td>만들 작업의 본문<br>기본값 <code>&quot;&quot;</code></td></tr><tr><td><code>cron</code></td><td>string</td><td></td><td>5칸 cron 또는 <code>@every &lt;수&gt;m|h|d</code>. <code>at</code>이 없으면 꼭 준다(없으면 <code>bad_cron</code>)</td></tr><tr><td><code>once</code></td><td>boolean</td><td></td><td>한 번 돌고 저절로 꺼진다(지우지 않는다)<br>기본값 <code>false</code></td></tr><tr><td><code>at</code></td><td>integer | string</td><td></td><td>한 번 돌릴 때: 밀리초 시각 또는 &quot;2026-12-08 09:30&quot; · &quot;내일 09:30&quot; 같은 글(현지 시간, CLI의 <code>--at</code>과 같은 해석). 주면 한 번만으로 본다</td></tr></tbody></table></div>
 <h5>보기</h5><pre><code>{
   &quot;name&quot;: &quot;nightly-deps&quot;,
   &quot;project&quot;: &quot;demo&quot;,
@@ -4861,10 +4870,15 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
   &quot;enabled&quot;: 1,
   &quot;next_run_at&quot;: 1764979200000,
   &quot;last_run_at&quot;: null,
-  &quot;created_at&quot;: 1764979200000
+  &quot;created_at&quot;: 1764979200000,
+  &quot;once&quot;: 0,
+  &quot;run_at&quot;: null,
+  &quot;fail_streak&quot;: 0,
+  &quot;auto_stopped_at&quot;: null,
+  &quot;last_fail_reason&quot;: null
 }</code></pre>
 <h4>오류</h4>
-<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_schedule</code> — 이름 · 제목이 비었다, 제목에 줄바꿈이 있다<br><code>no_assignee</code> — 프로필을 주지 않았고 프로젝트에 기본 작업자도 없다<br><code>bad_cron</code> — cron 식을 읽을 수 없다 · 범위를 벗어났다 · 1년 안에 실행 때가 없다</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 프로젝트 · 프로필이 없다</td></tr><tr><td><code>409</code></td><td><code>duplicate</code> — 같은 이름의 예약이 있다</td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr><tr><td><code>500</code></td><td><code>internal</code> — <code>cron</code>(또는 <code>name</code> · <code>title</code>)이 없거나 글이 아니다(검사 없이 <code>trim</code>을 부른다)</td></tr></tbody></table></div>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_schedule</code> — 이름 · 제목이 비었다, 제목에 줄바꿈이 있다<br><code>no_assignee</code> — 프로필을 주지 않았고 프로젝트에 기본 작업자도 없다<br><code>bad_cron</code> — cron 식을 읽을 수 없다 · 범위를 벗어났다 · 1년 안에 실행 때가 없다<br><code>bad_schedule</code> — <code>at</code>이 이미 지났다<br><code>bad_at</code> — <code>at</code> 글을 시각으로 읽을 수 없다</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 프로젝트 · 프로필이 없다</td></tr><tr><td><code>409</code></td><td><code>duplicate</code> — 같은 이름의 예약이 있다</td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr><tr><td><code>500</code></td><td><code>internal</code> — <code>cron</code>(또는 <code>name</code> · <code>title</code>)이 없거나 글이 아니다(검사 없이 <code>trim</code>을 부른다)</td></tr></tbody></table></div>
 </div></details>
 <details class="sp-op" id="spec-op-removeSchedule"><summary><span class="sp-method">DELETE</span> <code>/api/schedules/{id}</code> <span class="sp-sum">예약 실행을 지운다</span></summary>
 <div class="sp-op-body">
@@ -4880,22 +4894,72 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <h4>오류</h4>
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 예약이 없다</td></tr></tbody></table></div>
 </div></details>
-<details class="sp-op" id="spec-op-setScheduleEnabled"><summary><span class="sp-method">PATCH</span> <code>/api/schedules/{id}</code> <span class="sp-sum">예약 실행을 켜고 끈다</span></summary>
+<details class="sp-op" id="spec-op-updateSchedule"><summary><span class="sp-method">PATCH</span> <code>/api/schedules/{id}</code> <span class="sp-sum">예약 실행을 고치거나 켜고 끈다</span></summary>
 <div class="sp-op-body">
-<p>예약을 켜고 끈다(ID 또는 이름). 켜면 다음 실행 때를 지금부터 다시 계산하고, 끄면 지운다. <code>enabled</code>를 주지 않으면 끈다. 사건 <code>schedule.updated</code>.</p>
+<p>예약을 고치거나 켜고 끈다(ID 또는 이름). 고치기 칸(<code>name</code> · <code>cron</code> · <code>project</code> · <code>profile</code> · <code>title</code> · <code>body</code>)은 준 것만 바꾸고 더하기와 같은 검사를 지난다(주기를 바꾸고 켜져 있으면 다음 실행 때를 새 주기로 다시 잡는다, 사건 <code>schedule.updated</code>). <code>enabled</code>가 있으면 고친 다음 켜고 끈다 — 켜면 다음 실행 때를 지금부터 다시 계산하고 연속 실패 수를 0부터, 끄면 지운다. 한 트랜잭션이라 하나가 걸리면 아무것도 바뀌지 않는다. 고치기 칸도 <code>enabled</code>도 없으면 지금처럼 끈다.</p>
 <h4>요청</h4>
 <div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)</td></tr></tbody></table></div>
 <p>본문(필수)</p>
 <p class="meta">내용 형식 <code>application/json</code></p>
-<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>enabled</code></td><td>boolean</td><td>필수</td><td>켤지(참이 아니면 끈다)</td></tr></tbody></table></div>
-<h5>보기</h5><pre><code>{
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>enabled</code></td><td>boolean</td><td></td><td>켤지(참이 아니면 끈다). 주지 않으면 켜고 끄지 않는다(고치기 칸이 있을 때)</td></tr><tr><td><code>name</code></td><td>string</td><td></td><td>새 이름</td></tr><tr><td><code>cron</code></td><td>string</td><td></td><td>새 주기(비울 수 없다)</td></tr><tr><td><code>project</code></td><td>string</td><td></td><td>프로젝트 ID 또는 이름</td></tr><tr><td><code>profile</code></td><td>string | null</td><td></td><td>담당 프로필 ID 또는 이름. null · 빈 글이면 프로젝트 기본 작업자</td></tr><tr><td><code>title</code></td><td>string</td><td></td><td>만들 작업의 제목(한 줄)</td></tr><tr><td><code>body</code></td><td>string</td><td></td><td>만들 작업의 본문</td></tr></tbody></table></div>
+<h5>보기: 켜고 끄기(웹 화면)</h5><pre><code>{
   &quot;enabled&quot;: true
 }</code></pre>
+<h5>보기: 주기 고치기</h5><pre><code>{
+  &quot;cron&quot;: &quot;0 4 * * *&quot;
+}</code></pre>
 <h4>응답</h4>
-<h5><code>200</code> 성공</h5><p class="meta">내용 형식 <code>application/json</code></p>
-<p>스키마 <a href="#spec-schema-Ok">Ok</a></p>
+<h5><code>200</code> 성공. <code>schedule</code>은 고친 뒤의 예약(목록과 같은 꼴)</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>ok</code></td><td><code>true</code></td><td>필수</td><td></td></tr><tr><td><code>schedule</code></td><td><a href="#spec-schema-Schedule">Schedule</a> | null</td><td>필수</td><td>고친 뒤의 예약(목록 줄과 같은 꼴)</td></tr></tbody></table></div>
 <h5>보기</h5><pre><code>{
-  &quot;ok&quot;: true
+  &quot;ok&quot;: true,
+  &quot;schedule&quot;: {
+    &quot;id&quot;: &quot;sch_abcd1234&quot;,
+    &quot;name&quot;: &quot;nightly-deps&quot;,
+    &quot;project_id&quot;: &quot;proj_abcd1234&quot;,
+    &quot;profile_id&quot;: null,
+    &quot;title&quot;: &quot;의존성 점검&quot;,
+    &quot;body&quot;: &quot;&quot;,
+    &quot;cron&quot;: &quot;0 4 * * *&quot;,
+    &quot;enabled&quot;: 1,
+    &quot;next_run_at&quot;: 1764982800000,
+    &quot;last_run_at&quot;: null,
+    &quot;created_at&quot;: 1764979200000,
+    &quot;once&quot;: 0,
+    &quot;run_at&quot;: null,
+    &quot;fail_streak&quot;: 0,
+    &quot;auto_stopped_at&quot;: null,
+    &quot;last_fail_reason&quot;: null,
+    &quot;project_name&quot;: &quot;demo&quot;,
+    &quot;profile_name&quot;: null,
+    &quot;last_task_id&quot;: null,
+    &quot;last_task_status&quot;: null,
+    &quot;last_result&quot;: null,
+    &quot;auto_stopped&quot;: false
+  }
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_args</code> — 고치기 칸이 글이 아니다<br><code>bad_schedule</code> — 이름 · 제목이 비었다, 제목에 줄바꿈이 있다, 주기 없이 시각이 지난 한 번만 예약을 켜려 했다<br><code>bad_cron</code> — 주기를 읽을 수 없다 · 비웠다<br><code>no_assignee</code> — 담당 프로필이 없다</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 예약이 없다</td></tr><tr><td><code>409</code></td><td><code>duplicate</code> — 같은 이름의 예약이 있다</td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-runScheduleNow"><summary><span class="sp-method">POST</span> <code>/api/schedules/{id}/run</code> <span class="sp-sum">예약 실행을 지금 한 번 돌린다</span></summary>
+<div class="sp-op-body">
+<p>그 예약의 내용으로 큐 작업 하나를 지금 만든다(ID 또는 이름). 다음 실행 때 · 주기 · 켜짐은 그대로, 꺼진 예약도 된다. 같은 밀리초에 두 번 부르면 같은 작업(<code>duplicate: true</code>). 사건 <code>schedule.run_now</code>. 본문은 읽지 않는다(<code>{}</code>를 보내면 된다).</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)</td></tr></tbody></table></div>
+<p>본문을 읽지 않는다.</p>
+<h4>응답</h4>
+<h5><code>200</code> 만든 작업</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>task</code></td><td><a href="#spec-schema-Task">Task</a></td><td>필수</td><td></td></tr><tr><td><code>duplicate</code></td><td>boolean</td><td>필수</td><td>이미 있던 작업을 돌려줬는지</td></tr></tbody></table></div>
+<h5>보기</h5><pre><code>{
+  &quot;task&quot;: {
+    &quot;id&quot;: &quot;t_abcd1234&quot;,
+    &quot;project_id&quot;: &quot;proj_abcd1234&quot;,
+    &quot;title&quot;: &quot;의존성 점검&quot;,
+    &quot;status&quot;: &quot;queued&quot;,
+    &quot;stage&quot;: &quot;work&quot;,
+    &quot;schedule_id&quot;: &quot;sch_abcd1234&quot;
+  },
+  &quot;duplicate&quot;: false
 }</code></pre>
 <h4>오류</h4>
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 예약이 없다</td></tr><tr><td><code>415</code></td><td><code>bad_content_type</code> — GET · DELETE가 아닌 요청이 application/json이 아니다. <span class="meta">(공통 UnsupportedMediaType)</span></td></tr></tbody></table></div>
@@ -10815,9 +10879,9 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <p class="meta"><a href="#spec-schema-Lesson">Lesson</a>의 필드에 아래 것을 합쳐 편 표</p>
 <div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>string</td><td>필수</td><td>ID(<code>les_…</code>)</td></tr><tr><td><code>scope</code></td><td>string<br>값: <code>&quot;global&quot;</code> · <code>&quot;profile&quot;</code> · <code>&quot;project&quot;</code> · <code>&quot;project_profile&quot;</code></td><td>필수</td><td>범위</td></tr><tr><td><code>profile_id</code></td><td>string | null</td><td>필수</td><td>프로필(<code>profile</code> · <code>project_profile</code> 범위)</td></tr><tr><td><code>project_id</code></td><td>string | null</td><td>필수</td><td>프로젝트(<code>project</code> · <code>project_profile</code> 범위)</td></tr><tr><td><code>text</code></td><td>string</td><td>필수</td><td>본문</td></tr><tr><td><code>source</code></td><td>string</td><td>필수</td><td>어디서 나왔나(사람이 적으면 기본 <code>사용자 입력</code>)</td></tr><tr><td><code>status</code></td><td>string</td><td>필수</td><td><code>active</code> 켜짐 · <code>proposed</code> 승인 대기 · <code>retired</code> 꺼짐(만들 때 준 값은 검사하지 않는다)</td></tr><tr><td><code>created_at</code></td><td>integer</td><td>필수</td><td>만든 때</td></tr><tr><td><code>kind</code></td><td>string<br>값: <code>&quot;rule&quot;</code> · <code>&quot;fact&quot;</code> · <code>&quot;pitfall&quot;</code></td><td>필수</td><td><code>rule</code> 규칙 · <code>fact</code> 사실 · <code>pitfall</code> 겪은 실패</td></tr><tr><td><code>cue</code></td><td>string</td><td>필수</td><td>언제 적용되는가(비면 본문으로 찾는다)</td></tr><tr><td><code>evidence</code></td><td>string</td><td>필수</td><td>근거</td></tr><tr><td><code>expected</code></td><td>string</td><td>필수</td><td>기대 효과(사후 판정의 기준)</td></tr><tr><td><code>origin_session_id</code></td><td>string | null</td><td>필수</td><td>나온 대화</td></tr><tr><td><code>origin_task_id</code></td><td>string | null</td><td>필수</td><td>나온 작업</td></tr><tr><td><code>revision</code></td><td>integer</td><td>필수</td><td>판(본문이 바뀔 때마다 1 오른다)</td></tr><tr><td><code>updated_at</code></td><td>integer | null</td><td>필수</td><td>고친 때</td></tr><tr><td><code>applied</code></td><td>integer</td><td>필수</td><td>실린 횟수</td></tr><tr><td><code>helped</code></td><td>integer</td><td>필수</td><td>판정 <code>helped</code> 수</td></tr><tr><td><code>hurt</code></td><td>integer</td><td>필수</td><td>판정 <code>hurt</code> 수</td></tr><tr><td><code>no_effect</code></td><td>integer</td><td>필수</td><td>판정 <code>no_effect</code> 수</td></tr><tr><td><code>confounded</code></td><td>integer</td><td>필수</td><td>판정 <code>confounded</code> 수</td></tr><tr><td><code>recurred</code></td><td>integer</td><td>필수</td><td>실렸는데도 같은 실패가 되풀이된 수</td></tr><tr><td><code>maybe_helped</code></td><td>integer</td><td>필수</td><td>판정 <code>maybe_helped</code>(약한 신호) 수</td></tr><tr><td><code>profile_name</code></td><td>string | null</td><td>필수</td><td>프로필 이름</td></tr><tr><td><code>project_name</code></td><td>string | null</td><td>필수</td><td>프로젝트 이름</td></tr><tr><td><code>guard_spread</code></td><td>integer</td><td>필수</td><td>실패가 걸친 서로 다른 작업 · 대화 수</td></tr><tr><td><code>guard_need</code></td><td>integer</td><td>필수</td><td>가드 후보로 올리는 데 필요한 수(설정 <code>guard_min_tasks</code>)</td></tr><tr><td><code>guard_waiting</code></td><td>boolean</td><td>필수</td><td>되풀이는 됐으나(2번 이상) 걸친 수가 모자라 아직 가드 후보가 아님(꺼진 것은 거짓)</td></tr></tbody></table></div>
 </div></details>
-<details class="sp-op" id="spec-schema-Schedule"><summary><code>Schedule</code> <span class="sp-sum">예약 실행(<code>schedules</code> 행 그대로). 때가 되면 작업을 큐에 넣는다.</span></summary><div class="sp-op-body">
+<details class="sp-op" id="spec-schema-Schedule"><summary><code>Schedule</code> <span class="sp-sum">예약 실행(<code>schedules</code> 행 그대로). 때가 되면 작업을 큐에 넣는다. 한 번만(once) 예약은 한 번 돌면 저절로 꺼진다(줄은 남는다).</span></summary><div class="sp-op-body">
 
-<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>string</td><td>필수</td><td>ID(<code>sch_…</code>)</td></tr><tr><td><code>name</code></td><td>string</td><td>필수</td><td>이름(겹치지 않는다)</td></tr><tr><td><code>project_id</code></td><td>string</td><td>필수</td><td>작업을 넣을 프로젝트</td></tr><tr><td><code>profile_id</code></td><td>string | null</td><td>필수</td><td>담당 프로필(null이면 프로젝트 기본 작업자)</td></tr><tr><td><code>title</code></td><td>string</td><td>필수</td><td>만들 작업의 제목(한 줄)</td></tr><tr><td><code>body</code></td><td>string</td><td>필수</td><td>만들 작업의 본문</td></tr><tr><td><code>cron</code></td><td>string</td><td>필수</td><td>5칸 cron(분 시 일 월 요일, 이 컴퓨터의 현지 시간) 또는 <code>@every 30m|2h|1d</code></td></tr><tr><td><code>enabled</code></td><td>integer<br>값: <code>0</code> · <code>1</code></td><td>필수</td><td>켜져 있으면 1, 꺼져 있으면 0</td></tr><tr><td><code>next_run_at</code></td><td>integer | null</td><td>필수</td><td>다음 실행 때(꺼지면 null)</td></tr><tr><td><code>last_run_at</code></td><td>integer | null</td><td>필수</td><td>마지막 실행 때</td></tr><tr><td><code>created_at</code></td><td>integer</td><td>필수</td><td>만든 때</td></tr></tbody></table></div>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>string</td><td>필수</td><td>ID(<code>sch_…</code>)</td></tr><tr><td><code>name</code></td><td>string</td><td>필수</td><td>이름(겹치지 않는다)</td></tr><tr><td><code>project_id</code></td><td>string</td><td>필수</td><td>작업을 넣을 프로젝트</td></tr><tr><td><code>profile_id</code></td><td>string | null</td><td>필수</td><td>담당 프로필(null이면 프로젝트 기본 작업자)</td></tr><tr><td><code>title</code></td><td>string</td><td>필수</td><td>만들 작업의 제목(한 줄)</td></tr><tr><td><code>body</code></td><td>string</td><td>필수</td><td>만들 작업의 본문</td></tr><tr><td><code>cron</code></td><td>string</td><td>필수</td><td>5칸 cron(분 시 일 월 요일, 이 컴퓨터의 현지 시간) 또는 <code>@every 30m|2h|1d</code>. <code>at</code>만 주고 더한 예약은 빈 글</td></tr><tr><td><code>enabled</code></td><td>integer<br>값: <code>0</code> · <code>1</code></td><td>필수</td><td>켜져 있으면 1, 꺼져 있으면 0</td></tr><tr><td><code>next_run_at</code></td><td>integer | null</td><td>필수</td><td>다음 실행 때(꺼지면 null)</td></tr><tr><td><code>last_run_at</code></td><td>integer | null</td><td>필수</td><td>마지막 실행 때</td></tr><tr><td><code>created_at</code></td><td>integer</td><td>필수</td><td>만든 때</td></tr><tr><td><code>once</code></td><td>integer<br>값: <code>0</code> · <code>1</code></td><td>필수</td><td>한 번만이면 1 — 한 번 돌면 저절로 꺼진다</td></tr><tr><td><code>run_at</code></td><td>integer | null</td><td>필수</td><td><code>at</code>으로 준 한 번 돌릴 때(없으면 null)</td></tr><tr><td><code>fail_streak</code></td><td>integer</td><td>필수</td><td>이 예약이 만든 작업의 연속 실패 수(완료되면 0, 사용자가 손으로 취소한 것은 세지 않는다)</td></tr><tr><td><code>auto_stopped_at</code></td><td>integer | null</td><td>필수</td><td>연속 실패로 자동으로 멈춘 때(다시 켜면 null)</td></tr><tr><td><code>last_fail_reason</code></td><td>string | null</td><td>필수</td><td>마지막 실패 까닭</td></tr></tbody></table></div>
 </div></details>
 <details class="sp-op" id="spec-schema-DiscordBinding"><summary><code>DiscordBinding</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
 
@@ -11120,7 +11184,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 
 <div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>string</td><td>필수</td><td>받는 곳 id(<code>whk_…</code>)</td></tr><tr><td><code>name</code></td><td>string</td><td>필수</td><td>이름 — 받는 주소 <code>/hooks/in/&lt;이름&gt;</code>에 들어간다</td></tr><tr><td><code>project_id</code></td><td>string</td><td>필수</td><td>작업을 만들 프로젝트 id</td></tr><tr><td><code>project_name</code></td><td>string</td><td>필수</td><td>프로젝트 이름</td></tr><tr><td><code>title_tpl</code></td><td>string</td><td>필수</td><td>작업 제목 틀</td></tr><tr><td><code>body_tpl</code></td><td>string</td><td>필수</td><td>작업 본문 틀(받은 내용은 본문 맨 아래 &quot;밖에서 온 자료&quot; 구획에 따로 실린다)</td></tr><tr><td><code>events</code></td><td>array&lt;string&gt; | null</td><td>필수</td><td>받을 이벤트 종류(null이면 모두)</td></tr><tr><td><code>scheme</code></td><td>string<br>값: <code>&quot;generic&quot;</code> · <code>&quot;github&quot;</code> · <code>&quot;gitlab&quot;</code></td><td>필수</td><td>서명 방식</td></tr><tr><td><code>enabled</code></td><td>boolean</td><td>필수</td><td>켜짐</td></tr><tr><td><code>created_at</code></td><td>integer</td><td>필수</td><td>만든 때(ms)</td></tr><tr><td><code>last_received_at</code></td><td>integer | null</td><td>필수</td><td>마지막으로 받은(작업을 만든) 때(ms)</td></tr><tr><td><code>received_count</code></td><td>integer</td><td>필수</td><td>받은 수</td></tr><tr><td><code>rejected_count</code></td><td>integer</td><td>필수</td><td>거절한 수(서명 · 한도 · 중복 · 이벤트 종류 · 꺼짐 · 비밀값 없음)</td></tr><tr><td><code>has_secret</code></td><td>boolean</td><td>필수</td><td>이 컴퓨터의 보관소에 비밀값이 있는지(값은 싣지 않는다)</td></tr><tr><td><code>updated_at</code></td><td>integer | null</td><td>필수</td><td>마지막으로 바꾼 때(ms — 만들기 · 고치기 · 켜고 끄기 · rotate). 이 칸이 생기기 전에 만든 받는 곳은 null</td></tr><tr><td><code>updated_via</code></td><td>string | null<br>값: <code>&quot;web&quot;</code> · <code>&quot;cli&quot;</code> · <code>null</code></td><td>필수</td><td>마지막으로 바꾼 길: <code>web</code>(웹 화면) | <code>cli</code>(터미널의 iris webhook). 모르면 null — 만든 적 없는 받는 곳을 알아보는 데 쓴다</td></tr></tbody></table></div>
 </div></details>
-<h2 id="spec-cli">CLI <span class="meta">(iris 0.0.1 · 명령 40개 · 하위 명령 156개)</span></h2>
+<h2 id="spec-cli">CLI <span class="meta">(iris 0.0.1 · 명령 40개 · 하위 명령 158개)</span></h2>
 <p>Iris 명령줄. 읽기 · 쓰기는 데이터 홈의 저장소(DB)에 직접 하고, 실행은 엔진(iris serve)이 맡는다. 옵션은 --이름 값 또는 --이름=값으로 준다(값 없는 옵션은 type bool). 같은 옵션을 여러 번 줄 수 있는 것은 type list, 그 밖의 옵션을 여러 번 주면 마지막 값이 남는다. -- 뒤는 모두 위치 인자다. 명령줄은 모르는 옵션을 거절하지 않고 무시한다(이 명세에 없는 옵션은 아무 일도 하지 않는다).</p>
 <h3 id="spec-cli-conventions">적는 법</h3>
 <div class="table"><table><thead><tr><th>이름</th><th>뜻</th></tr></thead><tbody><tr><td><code>types.bool</code></td><td>값 없이 준다(--json). --이름=값으로 주면 그 글자가 값이 된다.</td></tr><tr><td><code>types.list</code></td><td>여러 번 줄 수 있다(--verify a --verify b).</td></tr><tr><td><code>types.string</code></td><td>값 하나.</td></tr><tr><td><code>types.number</code></td><td>값 하나, 숫자로 읽는다.</td></tr><tr><td><code>text_file</code></td><td>값이 @로 시작하면 그 파일의 내용을 읽는 옵션이 있다(description에 &quot;@파일&quot;로 적었다).</td></tr><tr><td><code>clear</code></td><td>&quot;none&quot;이나 빈 글(&quot;&quot;)을 주면 값을 비우는 옵션이 있다(description에 적었다).</td></tr><tr><td><code>hidden</code></td><td>hidden: true는 도움말(iris help)에 --이름 글자로 나오지 않는 옵션 · 명령이다.</td></tr><tr><td><code>rejected</code></td><td>rejected가 있는 옵션은 코드가 읽기는 하지만 주면 늘 오류로 거절하는 것이다(까닭을 적었다). --on-behalf는 rejected 대신 handling으로 적는다.</td></tr><tr><td><code>handling</code></td><td>handling은 --on-behalf에만 붙는다. accepted: 받는다. rejected: 코드가 읽지만 주면 오류(bad_args)로 거절한다. conditional: 다른 옵션과 함께일 때만 읽어 그때 거절하고, 아니면 무시된다. 어느 쪽인지는 handling_rule에 적었다. 명세에 없는 명령에 주면 읽지 않아 무시된다(actor_rules).</td></tr><tr><td><code>json</code></td><td>json: true면 --json을 주었을 때 결과를 JSON으로 낸다(사람이 읽는 출력 대신).</td></tr><tr><td><code>actor</code></td><td>actor — 이 명령이 기록에 남기는 처리자 이름표. note: --as user|agent · IRIS_ACTOR · 에이전트 CLI 안(환경 변수)을 본다(아래 actor_rules). user: 늘 사용자(user:cli). none: 기록을 남기지 않는 읽기 명령이거나 처리자가 없다.</td></tr></tbody></table></div>
@@ -12419,19 +12483,35 @@ iris usage --accounts [--since 5h|24h|7d|&lt;시각&gt;]</code></pre>
 </div></details>
 <details class="sp-op" id="spec-cmd-schedule"><summary><code>iris schedule</code> <span class="meta">(= schedules)</span> <span class="sp-sum">일정(주기마다 작업 만들기).</span></summary><div class="sp-op-body">
 <p>하위 명령을 주지 않으면 <code>list</code>.</p>
-<details class="sp-op" id="spec-cmd-schedule-list"><summary><code>iris schedule list</code> <span class="sp-sum">일정(주기 작업) 목록.</span></summary><div class="sp-op-body">
+<details class="sp-op" id="spec-cmd-schedule-list"><summary><code>iris schedule list</code> <span class="sp-sum">일정(주기 작업) 목록. 한 번만 · 상태(꺼짐 옆에 &quot;자동 멈춤&quot;) · 마지막 결과(완료 · 실패 · 취소 · 확인 대기 · 진행 중 · 없음) · 연속 실패 수 · 다음 실행을 보인다. --json은 코어 줄 그대로(last_result · fail_streak · auto_stopped 등).</span></summary><div class="sp-op-body">
 <h5>쓰는 법</h5><pre><code>iris schedule list</code></pre>
 <ul><li>이름표(<code>--as</code>): 없음 — 처리자를 기록하지 않는다. <code>--on-behalf</code>: 읽지 않는다(주어도 무시)</li><li><code>--json</code>: 결과를 JSON으로 낸다</li></ul>
 <h5>보기</h5><pre><code>iris schedule list</code></pre>
 </div></details>
-<details class="sp-op" id="spec-cmd-schedule-add"><summary><code>iris schedule add</code> <span class="sp-sum">주기마다 작업을 만드는 일정을 더한다.</span></summary><div class="sp-op-body">
-<h5>쓰는 법</h5><pre><code>iris schedule add --name &lt;이름&gt; --project &lt;p&gt; --cron &quot;&lt;분 시 일 월 요일&gt;|@every 30m&quot; &quot;&lt;작업 제목&gt;&quot; [--body &lt;글&gt;] [--profile p]</code></pre>
+<details class="sp-op" id="spec-cmd-schedule-add"><summary><code>iris schedule add</code> <span class="sp-sum">주기마다 작업을 만드는 일정을 더한다. --once면 한 번 돌고 저절로 꺼진다(지우지 않는다). --at이면 그 시각에 한 번.</span></summary><div class="sp-op-body">
+<h5>쓰는 법</h5><pre><code>iris schedule add --name &lt;이름&gt; --project &lt;p&gt; --cron &quot;&lt;분 시 일 월 요일&gt;|@every 30m&quot; [--once | --at &quot;&lt;때&gt;&quot;] &quot;&lt;작업 제목&gt;&quot; [--body &lt;글&gt;] [--profile p]</code></pre>
 <h4>위치 인자</h4>
 <div class="table"><table><thead><tr><th>이름</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>작업 제목</code></td><td>필수</td><td></td></tr></tbody></table></div>
 <h4>옵션</h4>
-<div class="table"><table><thead><tr><th>옵션</th><th>값의 형</th><th>기본값</th><th>뜻</th></tr></thead><tbody><tr><td><code>--body</code></td><td>string<br><code>&lt;글&gt;|@파일</code></td><td></td><td>작업 본문. @파일이면 그 파일.</td></tr><tr><td><code>--cron</code></td><td>string<br><code>&lt;분 시 일 월 요일&gt;|@every 30m</code></td><td></td><td>주기(필수): &quot;&lt;분 시 일 월 요일&gt;&quot; 또는 &quot;@every 30m&quot;.</td></tr><tr><td><code>--name</code></td><td>string<br><code>&lt;이름&gt;</code></td><td></td><td>일정 이름(필수).</td></tr><tr><td><code>--profile</code></td><td>string<br><code>&lt;프로필&gt;</code></td><td></td><td>작업자 프로필.</td></tr><tr><td><code>--project</code></td><td>string<br><code>&lt;프로젝트&gt;</code></td><td></td><td>프로젝트(필수).</td></tr></tbody></table></div>
+<div class="table"><table><thead><tr><th>옵션</th><th>값의 형</th><th>기본값</th><th>뜻</th></tr></thead><tbody><tr><td><code>--at</code></td><td>string<br><code>&lt;때&gt;</code></td><td></td><td>한 번 돌릴 시각(현지 시간): &quot;2026-12-08 09:30&quot; 또는 &quot;오늘 · 내일 HH:MM&quot;. 주면 --once로 본다. 지난 시각이면 거절.</td></tr><tr><td><code>--body</code></td><td>string<br><code>&lt;글&gt;|@파일</code></td><td></td><td>작업 본문. @파일이면 그 파일.</td></tr><tr><td><code>--cron</code></td><td>string<br><code>&lt;분 시 일 월 요일&gt;|@every 30m</code></td><td></td><td>주기: &quot;&lt;분 시 일 월 요일&gt;&quot; 또는 &quot;@every 30m&quot;. --at을 주면 없어도 된다(주면 다시 켤 때 그 주기로 다음 시각을 잡는다).</td></tr><tr><td><code>--name</code></td><td>string<br><code>&lt;이름&gt;</code></td><td></td><td>일정 이름(필수).</td></tr><tr><td><code>--once</code></td><td>bool</td><td></td><td>한 번 돌고 저절로 꺼진다(줄은 남는다).</td></tr><tr><td><code>--profile</code></td><td>string<br><code>&lt;프로필&gt;</code></td><td></td><td>작업자 프로필.</td></tr><tr><td><code>--project</code></td><td>string<br><code>&lt;프로젝트&gt;</code></td><td></td><td>프로젝트(필수).</td></tr></tbody></table></div>
 <ul><li>이름표(<code>--as</code>): 먹지 않는다 — 늘 사용자(<code>user:cli</code>)로 남는다. <code>--on-behalf</code>: 읽지 않는다(주어도 무시)</li><li><code>--json</code>: 결과를 JSON으로 낸다</li></ul>
 <h5>보기</h5><pre><code>iris schedule add --name nightly --project myapp --cron &quot;0 3 * * *&quot; &quot;밤마다 의존성 점검&quot;</code></pre>
+</div></details>
+<details class="sp-op" id="spec-cmd-schedule-set"><summary><code>iris schedule set</code> <span class="sp-sum">일정을 고친다 — 준 것만 바꾼다(빈 값은 그 값으로). 주기를 바꾸면 다음 실행 시각을 새 주기로 다시 잡는다. 더하기와 같은 검사를 지난다.</span></summary><div class="sp-op-body">
+<h5>쓰는 법</h5><pre><code>iris schedule set &lt;일정&gt; [--name &lt;이름&gt;] [--cron &quot;&lt;주기&gt;&quot;] [--project &lt;p&gt;] [--profile &lt;p&gt;] [--body &lt;글&gt;] [&quot;&lt;작업 제목&gt;&quot;]</code></pre>
+<h4>위치 인자</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>일정</code></td><td>필수</td><td>이름 또는 ID</td></tr><tr><td><code>작업 제목</code></td><td></td><td>새 작업 제목</td></tr></tbody></table></div>
+<h4>옵션</h4>
+<div class="table"><table><thead><tr><th>옵션</th><th>값의 형</th><th>기본값</th><th>뜻</th></tr></thead><tbody><tr><td><code>--body</code></td><td>string<br><code>&lt;글&gt;|@파일</code></td><td></td><td>작업 본문. @파일이면 그 파일. &quot;&quot;이면 비운다.</td></tr><tr><td><code>--cron</code></td><td>string<br><code>&lt;분 시 일 월 요일&gt;|@every 30m</code></td><td></td><td>새 주기(비울 수 없다).</td></tr><tr><td><code>--name</code></td><td>string<br><code>&lt;이름&gt;</code></td><td></td><td>새 이름.</td></tr><tr><td><code>--profile</code></td><td>string<br><code>&lt;프로필&gt;</code></td><td></td><td>작업자 프로필. &quot;&quot;이면 프로젝트 기본 작업자로.</td></tr><tr><td><code>--project</code></td><td>string<br><code>&lt;프로젝트&gt;</code></td><td></td><td>프로젝트.</td></tr></tbody></table></div>
+<ul><li>이름표(<code>--as</code>): 먹지 않는다 — 늘 사용자(<code>user:cli</code>)로 남는다. <code>--on-behalf</code>: 읽지 않는다(주어도 무시)</li><li><code>--json</code>: 결과를 JSON으로 낸다</li></ul>
+<h5>보기</h5><pre><code>iris schedule set nightly --cron &quot;0 4 * * *&quot;</code></pre>
+</div></details>
+<details class="sp-op" id="spec-cmd-schedule-run"><summary><code>iris schedule run</code> <span class="sp-sum">지금 실행 — 그 일정의 내용으로 큐 작업 하나를 지금 만들고 작업 ID를 보인다. 다음 실행 시각 · 주기 · 켜짐은 그대로, 꺼진 일정도 된다.</span></summary><div class="sp-op-body">
+<h5>쓰는 법</h5><pre><code>iris schedule run &lt;일정&gt;</code></pre>
+<h4>위치 인자</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>일정</code></td><td>필수</td><td>이름 또는 ID</td></tr></tbody></table></div>
+<ul><li>이름표(<code>--as</code>): 먹지 않는다 — 늘 사용자(<code>user:cli</code>)로 남는다. <code>--on-behalf</code>: 읽지 않는다(주어도 무시)</li><li><code>--json</code>: 결과를 JSON으로 낸다</li></ul>
+<h5>보기</h5><pre><code>iris schedule run nightly</code></pre>
 </div></details>
 <details class="sp-op" id="spec-cmd-schedule-on"><summary><code>iris schedule on</code> <span class="sp-sum">일정을 켠다.</span></summary><div class="sp-op-body">
 <h5>쓰는 법</h5><pre><code>iris schedule on &lt;일정&gt;</code></pre>
