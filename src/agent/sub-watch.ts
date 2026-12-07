@@ -1,7 +1,7 @@
 // 하위 에이전트(delegate) 감시: 진전 없음 · 전체 시간 상한(설정 delegate_stall_min · delegate_max_min, 0이면 끔).
-// - 진전: 모델 응답 조각 · 모델 응답 · 도구 시작 · 도구 결과(손자 에이전트의 진전은 부모 쪽 감시에도 진전이다).
-// - 도구가 도는 동안 · 사용자 답(승인 · 질문)을 기다리는 동안은 진전 없음으로 보지 않는다 — 긴 명령은 그 도구의 제한 시간이,
-//   손자 에이전트는 그 자신의 감시가 맡는다. 전체 시간 상한은 그동안에도 센다.
+// - 진전: 모델 응답 조각 · 모델 응답 · 도구 호출 · 도구 결과(손자 에이전트의 진전은 부모 쪽 감시에도 진전이다).
+// - 도구가 결과를 돌려주지 않고 도는 동안에도 진전 없음 시계는 간다 — 도는 것 자체는 진전이 아니다.
+// - 사용자 답(승인 · 질문)을 기다리는 동안만 진전 없음으로 보지 않는다(공급자 멈춤이 아니다). 전체 시간 상한은 그동안에도 센다.
 // - 시각은 넣어 주는 값으로 본다(시험이 기다리지 않게). 실제 실행에서는 delegate가 띄운 타이머가 checkSubWatches를 부른다.
 import type { Settings } from '../core/settings.ts';
 
@@ -20,7 +20,6 @@ export class SubWatch {
   readonly limits: SubWatchLimits;
   readonly startedAt: number;
   lastProgressAt: number;
-  private inflight = 0;
 
   constructor(limits: SubWatchLimits, at: number) {
     this.limits = limits;
@@ -33,19 +32,17 @@ export class SubWatch {
   }
 
   toolStart(at: number): void {
-    this.inflight++;
     this.progress(at);
   }
 
   toolEnd(at: number): void {
-    this.inflight = Math.max(0, this.inflight - 1);
     this.progress(at);
   }
 
   /** 지금(at) 멈춰야 하면 그 까닭. waiting: 사용자 답을 기다리는 중 — 그동안은 진전 없음 시계를 감아 둔다. */
   due(at: number, waiting = false): SubStop | null {
     if (this.limits.maxMs > 0 && at - this.startedAt >= this.limits.maxMs) return 'max';
-    if (waiting || this.inflight > 0) {
+    if (waiting) {
       this.progress(at);
       return null;
     }

@@ -39,13 +39,20 @@ test('감시: 전체 시간 상한은 진전이 있어도 멈춘다', () => {
   assert.equal(w.due(60 * MIN), 'max');
 });
 
-test('감시: 도구가 도는 동안 · 승인을 기다리는 동안은 진전 없음으로 보지 않는다(상한은 그대로)', () => {
-  const w = new SubWatch({ stallMs: 10 * MIN, maxMs: 60 * MIN }, 0);
-  w.toolStart(0);
-  assert.equal(w.due(30 * MIN), null, '긴 명령 · 손자 에이전트가 도는 중');
-  w.toolEnd(30 * MIN);
-  assert.equal(w.due(39 * MIN), null);
-  assert.equal(w.due(40 * MIN), 'stall');
+test('감시: 도구가 결과를 돌려주지 않고 도는 동안에도 진전 없음 시계는 간다(도구 호출 · 결과만 진전)', () => {
+  const w = new SubWatch({ stallMs: 10 * MIN, maxMs: 0 }, 0);
+  w.toolStart(5 * MIN);
+  assert.equal(w.due(15 * MIN - 1), null, '도구 호출에서 10분 전');
+  assert.equal(w.due(15 * MIN), 'stall', '도구가 아직 돌아도 도구 호출 뒤 10분이면 멈춘다');
+  assert.equal(w.lastProgressAt, 5 * MIN, '도는 도구를 진전으로 세지 않는다');
+  const d = new SubWatch({ stallMs: 10 * MIN, maxMs: 0 }, 0);
+  d.toolStart(0);
+  d.toolEnd(8 * MIN);
+  assert.equal(d.due(17 * MIN), null, '도구 결과가 진전이다');
+  assert.equal(d.due(18 * MIN), 'stall');
+});
+
+test('감시: 승인 · 질문의 사용자 답을 기다리는 동안은 진전 없음으로 보지 않는다(상한은 그대로)', () => {
   const v = new SubWatch({ stallMs: 10 * MIN, maxMs: 60 * MIN }, 0);
   assert.equal(v.due(20 * MIN, true), null, '사용자 답을 기다림');
   assert.equal(v.due(29 * MIN), null, '기다림이 끝난 때부터 다시 센다');
@@ -177,6 +184,34 @@ test('시간 상한: 상한을 넘은 자식을 멈추고 상태 목록에 시�
     const it = listSessionAgents(h.db, s.id).find((i) => i.id === child.id)!;
     assert.equal(it.status, 'timed_out');
     assert.match(sessionAgentLines([it]).join(''), /시간 상한으로 멈춤/);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('진전 없음: 자식이 결과를 돌려주지 않는 도구를 돌리면 상한이 꺼져 있어도 멈추고, 부모는 오류를 받아 이어 간다', async () => {
+  const h = harness([
+    { tools: [{ name: 'delegate', input: { title: '명령', task: '오래 도는 명령' } }] },
+    { text: '명령을 돌립니다', tools: [{ name: 'bash', input: { command: 'sleep 30', timeout_sec: 600 } }] },
+    { text: '정리합니다.' },
+  ]);
+  try {
+    updateSettings(h.db, { delegate_stall_min: 10, delegate_max_min: 0 }, 'test');
+    const s = h.session();
+    h.say(s.id, '해줘');
+    await h.until(() => h.seen.length === 2);
+    const child = sessionDetail(h.db, s.id).children[0]!;
+    await h.until(() => allMessages(h.db, child.id).some((m) => JSON.stringify(m.content).includes('sleep 30')));
+    assert.equal(checkSubWatches(Date.now() + 9 * MIN), 0, '도구 호출 뒤 문턱 전');
+    assert.equal(checkSubWatches(Date.now() + 11 * MIN), 1, '도구가 아직 돌아도 멈춘다');
+    await h.settle();
+    const r = results(h.db, s.id).find((x) => String(x.content).includes('하위 에이전트를 멈췄습니다'));
+    assert.ok(r, '부모가 결과를 받는다');
+    assert.equal(r!.is_error, true);
+    assert.match(String(r!.content), /진전 없음/);
+    const last = allMessages(h.db, s.id).filter((m) => m.role === 'assistant').at(-1)!;
+    assert.match(JSON.stringify(last.content), /정리합니다/, '부모의 턴은 이어진다');
+    assert.equal(listSessionAgents(h.db, s.id).find((i) => i.id === child.id)!.status, 'stalled');
   } finally {
     h.cleanup();
   }
