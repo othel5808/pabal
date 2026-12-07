@@ -8,7 +8,8 @@ touches: src/engine/tokens.ts, src/engine/runners/claude.ts, src/agent/cli-turn.
 - 오면: 그 종류를 버리지 않고 `account_cli_limits`에 창 이름(예: `model:<모델이름>:seven_day` 처럼 기존 `five_hour` · `seven_day` · agy의 `묶음:창`과 섞이지 않는 꼴 — 실제 코드에 맞춰 정하고 보고에 적는다)으로 저장한다. 기존 표의 칸으로 되면 마이그레이션을 더하지 않는다. 더해야 하면 맨 끝에 더한다.
 - `accountCliLimits`가 모델별 창을 돌려주고(초기화 지난 값의 지금 규칙은 그대로 — 바꾸는 것은 3단계), `accountSummary`의 `fable` 항목(지금은 늘 null)이 관측이 있으면 그 값 · `resets_at` · `observed_at` · 근거 `cli_observed`로 나온다. 모델이 여럿이면 모델마다 항목 하나(`key: 'fable'`를 쓸지 `model_weekly` + 모델 이름을 쓸지는 코드에 맞춰 정하고 보고에 적는다 — 3단계가 웹에서 읽는다).
 - `iris account usage`(`src/cli/extra.ts`)의 "알려 준 한도"에 모델별 주간이 보인다.
-- 모르는 종류가 와도 떨어지지 않는다(예외 없음, 기존 창은 그대로 저장).
+- **5시간 · 7일 · 모델별 주간 말고 그 밖의 종류도 버리지 않는다.** 원래 요청은 "CLI가 준 한도 사건(5시간 · 7일 · 그 밖의 종류)이 저장되고 요약 API · `iris account usage`에 나온다"이다. 모델별 주간만 따로 다루지 말고, CLI가 알려 준 창은 종류 이름이 무엇이든(Iris가 모르는 이름이라도) 이름을 그대로 살린 창 이름으로 `account_cli_limits`에 저장한다(쓸 수 있는 사용률 · `resets_at`이 있는 것만 — 사용률을 읽을 수 없는 것은 값을 지어내지 않고 건너뛴다). 이렇게 저장된 그 밖의 종류도 `accountCliLimits`가 돌려주고, 요약 API(`accountSummary` — 그 밖의 종류를 담을 자리, 예: 창마다 항목을 담는 목록을 코드에 맞춰 정하고 보고에 적는다 — 3단계가 웹에서 읽는다)와 `iris account usage`의 "알려 준 한도"에 창 이름 그대로 나온다.
+- 모르는 종류 · 꼴이 틀린 값이 와도 떨어지지 않는다(예외 없음, 기존 창은 그대로 저장). "모르는 종류"는 위대로 저장 · 표시되고, 꼴이 틀린 값(사용률이 숫자가 아님 등)만 건너뛴다.
 - 오지 않으면: 지어내지 않는다. 저장 · 요약은 지금처럼 비워 두고, 요약 항목에 "CLI가 알려 주지 않아 알 수 없음"을 웹이 쓸 수 있게 까닭 표시(예: `unknown_reason`)를 둘지 정해 보고에 적는다. 읽을 다른 길(예: 로그인 토큰으로 문서에 없는 주소 요청)이 무엇이고 무엇을 어디로 보내게 되는지 · 위험을 보고에 적되 **만들지 않는다**.
 
 ## 하지 않을 것 (다른 단계의 몫)
@@ -22,7 +23,8 @@ touches: src/engine/tokens.ts, src/engine/runners/claude.ts, src/agent/cli-turn.
 
 ## 테스트 (먼저 쓰고 실패를 본 뒤 구현)
 - 모델별 주간 창이 실린 `rate_limit_event`(지어낸 값) → 파싱 · 저장 · `accountCliLimits` · `accountSummary`의 항목 · `iris account usage` 출력에 나온다.
-- 모르는 창 종류 · 꼴이 틀린 값이 와도 예외 없이 기존 창은 저장된다.
+- 5시간 · 7일 · 모델별 주간 · 그 밖의 종류(지어낸 이름, 예: `overage` 같은 Iris가 모르는 창)가 함께 실린 사건 하나 → 네 종류 모두 저장되고 `accountCliLimits` · `accountSummary` · `iris account usage` 출력에 각각 나온다(그 밖의 종류가 빠지면 실패하는 시험).
+- 꼴이 틀린 값(사용률이 숫자가 아님 등)이 섞여 와도 예외 없이 나머지 창은 저장되고, 틀린 값만 빠진다.
 - 관측이 없으면 항목은 null(지어내지 않음).
 - 시계는 넣어 준다.
 

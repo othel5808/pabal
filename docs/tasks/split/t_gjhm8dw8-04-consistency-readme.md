@@ -1,15 +1,17 @@
 # [계정 사용량 4/4] 사이드바 · 계정 화면 · `iris account usage`가 같은 값을 보인다는 시험, README 고치기
-touches: test/account-usage-consistency*.test.ts, README.md, src/core/usage.ts, web/src/sidebarAccounts.ts, web/src/pages/Accounts.tsx, src/cli/extra.ts
+touches: test/account-usage-consistency*.test.ts, README.md, src/core/usage.ts, web/src/sidebarAccounts.ts, web/src/pages/Accounts.tsx, web/src/components/SidebarAccounts.tsx, web/src/accountsUsage*.ts, src/cli/extra.ts, (어긋남의 뿌리가 있으면) src/engine/tokens.ts, src/engine/runners/*.ts
 
 원래 작업 t_gjhm8dw8을 나눈 넷째(마지막) 단계다. 원래 요청 범위 4번과 README를 맡는다. 1 · 2 · 3단계가 반영된 브랜치 위에서 시작한다 — 세 단계의 보고와 바뀐 코드를 먼저 읽는다.
 
 ## 이 단계가 맡는 범위
-- 같은 저장값(지어낸 `account_cli_limits` 줄: Claude 5시간 · 7일 · 모델별 주간, Codex 5시간 · 7일, agy 묶음별, 초기화 지난 줄 하나)과 같은 시계에서 사이드바 셈(`web/src/sidebarAccounts.ts`), "AI 계정" 화면의 셈(`web/src/pages/Accounts.tsx`가 쓰는 순수 로직 — 컴포넌트 안에 묶여 있으면 순수 함수로 꺼내는 것까지만), `iris account usage`의 출력이 같은 남은 양 · 같은 관측 시각 · 같은 "지난 창" 판단을 보인다는 시험을 남긴다. 어긋나면 한쪽 규칙에 맞추되 어느 쪽을 따랐는지 보고에 적는다.
+- 같은 저장값(지어낸 `account_cli_limits` 줄: Claude 5시간 · 7일 · 모델별 주간 · 그 밖의 종류 하나, Codex 5시간 · 7일, agy 묶음별, 초기화 지난 줄 하나)과 같은 시계에서 사이드바 셈(`web/src/sidebarAccounts.ts`), "AI 계정" 화면의 셈(`web/src/pages/Accounts.tsx`가 쓰는 순수 로직 — 컴포넌트 안에 묶여 있으면 순수 함수로 꺼낸다), `iris account usage`의 출력이 같은 창 목록 · 같은 남은 양 · 같은 관측 시각 · 같은 "지난 창" 판단을 보인다는 시험을 남긴다.
+- **어긋나면 이 단계에서 고친다 — 보고만 하고 끝내지 않는다.** 원래 요청은 "웹과 터미널이 같은 값을 보이게"이다. 고치는 방법: 셋이 각자 셈하지 말고 한 곳의 규칙을 따르게 한다 — 서버의 요약(`accountSummary` · `accountCliLimits`, `src/core/usage.ts`)이 창마다 남은 양 · 관측 시각 · 지난 창 여부를 정해 내보내고, 사이드바 · 계정 화면 · `iris account usage`는 그 값을 그대로 글로 바꾸기만 한다(웹이나 터미널에 따로 남은 양 · 지난 창 셈이 있으면 지우고 요약 값을 쓴다). 어느 쪽 규칙을 따랐는지 보고에 적는다. 고칠 곳이 커도 이 단계의 범위다(`touches`의 파일과 그 시험). 일치 시험이 처음엔 실패하고 고친 뒤 통과하는 것을 본다.
+- 어긋남의 뿌리가 실행기 · 저장 쪽(`src/engine/`, `account_cli_limits`에 넣는 값)에 있으면 그것도 이 단계에서 고친다(`src/engine/`을 고쳤으면 보고에 "실제 CLI로 확인 필요"). 일치 시험을 지우거나 느슨하게 해서 통과시키지 않는다.
 - README의 계정 사용량 설명 · 사이드바 "AI 계정" 설명 · 기능 표 · 명령 표를 실제 동작에 맞게 고친다(확인한 것만): 무엇이 언제 바뀌는지(Claude · Codex는 실행 때, agy는 실행 뒤 자동 + 새로고침), 관측 시각 글, 초기화 지난 값 처리, 모델별 주간 한도가 보이는지/왜 안 보이는지.
 - 마지막 보고에 원래 요청이 적으라고 한 것(증상 셋 각각의 실제 원인, 고친 것 · 못 고친 것과 까닭, 정한 기본값, 실제 Claude · Codex · agy 계정으로 확인했는지, "하지 않을 것" 목록)을 1 ~ 3단계의 보고를 모아 정리한다.
 
 ## 하지 않을 것
-- 새 기능 더하기 — 앞 단계의 몫이다. 일치 시험이 결함을 드러내 고칠 곳이 크면 고치지 말고 보고한다.
+- 새 기능 더하기 — 앞 단계의 몫이다. 다만 일치 시험이 드러낸 어긋남은 크기와 상관없이 위대로 고친다(새 기능이 아니라 원래 요청 4번의 결함 고치기다).
 - `docs/working-rules.md` · `docs/tasks/_common.md`.
 
 ## 먼저 읽을 것
