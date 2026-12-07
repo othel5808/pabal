@@ -7,7 +7,7 @@
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import type { Db, Row } from '../core/db.ts';
-import { now, sha256, tail } from '../core/util.ts';
+import { now, parseJson, sha256, tail } from '../core/util.ts';
 import { emit } from '../core/events.ts';
 import { COMPACT_RATIO, assumedWindowNotice, compactThreshold, contextUsage, estimateParts, warnLine, warnStage, WARN_STAGES, type ContextUsage } from '../core/context-usage.ts';
 import { cachedContextWindow, resolveContextWindow, type ResolvedWindow, type WindowDeps } from '../core/context-window.ts';
@@ -202,13 +202,18 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
   });
   const model = session.model ?? profile.model;
   // 창 크기: 프로필 → 모델 서버(하루 기억) → 모델 표 → 가정. 던지지 않는다 — 읽지 못하면 다음 순서로 넘어가 차례를 막지 않는다.
-  const resolved = await resolveContextWindow(db, { profile: windowProfile(profile), account: profileAccount(db, profile), model }, deps.windowDeps);
-  const window = resolved.window;
-  // 가정이면 그 대화에서 한 번만 알린다. 한도 근처 경고와 같은 화면용 사건(session.context_warn, stage 0)이다 — 모델에게 가는 글에는 넣지 않는다.
-  if (resolved.source === 'assumed' && session.kind === 'chat' && !session.state.window_assumed_noted) {
-    noteAssumedWindow(db, sessionId, resolved);
-    session = getSession(db, sessionId);
-  }
+  // 계정은 이 대화에서 마지막으로 답한 계정(대체 계정으로 옮겨 갔으면 그 계정), 아직 없으면 프로필의 기본 계정. 호출이 다른 계정으로 가면 아래 useWindowOf가 다시 정한다.
+  let windowAccount = sessionAccount(db, sessionId, profile);
+  let window = 0;
+  const useWindowOf = async (account: Row | null): Promise<void> => {
+    const resolved = await resolveContextWindow(db, { profile: windowProfile(profile), account, model }, deps.windowDeps);
+    windowAccount = account;
+    window = resolved.window;
+    // 가정이면 그 대화에서 한 번만 알린다. 한도 근처 경고와 같은 화면용 사건(session.context_warn, stage 0)이다 — 모델에게 가는 글에는 넣지 않는다.
+    if (resolved.source === 'assumed' && session.kind === 'chat' && !getSession(db, sessionId).state.window_assumed_noted) noteAssumedWindow(db, sessionId, resolved);
+  };
+  await useWindowOf(windowAccount);
+  session = getSession(db, sessionId);
   const specs = tools.map((t) => t.spec);
   // 모델에 내줄 도구 목록은 호출마다 다시 본다: 턴 도중에 메일을 읽었으면 그다음 호출부터 보내기 · 지우기 도구를 빼야 한다.
   const specsNow = () => (sessionReadMail(db, sessionId) ? specs.filter((x) => !MAIL_WRITE_TOOLS.has(x.name)) : specs);
@@ -485,13 +490,15 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
   const callModel = async (withTools: boolean): Promise<ModelResponse> => {
     for (let attempt = 0; ; attempt++) {
       const s = getSession(db, sessionId);
-      if ((s.state.last_input_tokens ?? 0) > compactThreshold(window) && attempt === 0) await compact(deps, sessionId, model, `컨텍스트 ${s.state.last_input_tokens}토큰 (창 ${window}의 ${COMPACT_RATIO * 100}% 초과)`);
+      if ((s.state.last_input_tokens ?? 0) > compactThreshold(window) && attempt === 0) await compact(deps, sessionId, model, `컨텍스트 ${s.state.last_input_tokens}토큰 (창 ${window}의 ${COMPACT_RATIO * 100}% 초과)`, window);
       const req: ModelRequest = {
         model, system: getSession(db, sessionId).system, messages: toMsgs(activeMessages(db, sessionId)), tools: withTools ? specsNow() : [], maxTokens: MAX_TOKENS,
         effort: profile.effort ?? null, signal: deps.signal, onText: (delta) => deps.onEvent?.({ type: 'text', delta }),
       };
       try {
         const { res, account, requested } = await deps.call(req, 'main');
+        // 실제로 답한 계정이 창 크기를 정한 계정과 다르면(대체 계정으로 옮겨 감 · 되돌아옴) 그 계정의 창으로 다시 정한다.
+        if (account && account.id !== windowAccount?.id) await useWindowOf(account);
         const st = getSession(db, sessionId);
         // 걸음 수: 이 요청에서 모델이 부른 도구 호출 수(거부 · 오류 포함). 나누기 알림의 문턱에 쓴다.
         // 호출을 저장하는 것과 한 묶음으로 센다 — 결과 전에 끊겨 이어 갈 때(끊긴 호출 다시 처리) 같은 호출을 다시 세지 않는다.
@@ -523,7 +530,7 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
         return res;
       } catch (e) {
         if (e instanceof ProviderError && e.cls === 'overflow' && attempt === 0) {
-          await compact(deps, sessionId, model, '공급자가 컨텍스트 초과를 알림');
+          await compact(deps, sessionId, model, '공급자가 컨텍스트 초과를 알림', window);
           continue;
         }
         throw e;
@@ -1000,14 +1007,14 @@ function noteGlobalSkillUse(db: Db, session: Row, projectPath: string | null, na
 }
 
 /** 지금까지의 대화를 요약 한 장으로 바꾼다. 원문 메시지는 지우지 않고 비활성으로 남긴다. */
-export async function compact(deps: LoopDeps, sessionId: string, model: string, why: string): Promise<void> {
+export async function compact(deps: LoopDeps, sessionId: string, model: string, why: string, windowSize?: number): Promise<void> {
   const { db } = deps;
   const rows = activeMessages(db, sessionId);
   if (rows.length < 2) return;
   const s = getSession(db, sessionId);
   const profile = db.get('SELECT * FROM profiles WHERE id = ?', s.profile_id)!;
-  // 차례 시작에서 정한 값과 같다(서버에서 읽은 값은 그때 기억됐다) — 여기서는 네트워크 없이.
-  const window = cachedContextWindow(db, { profile: windowProfile(profile), account: profileAccount(db, profile), model }, now()).window;
+  // 차례 안에서는 루프가 정한 값(실제로 답한 계정의 창)을 받는다. 따로 부르면(/compact) 네트워크 없이 기억된 값 — 마지막으로 답한 계정 기준.
+  const window = windowSize ?? cachedContextWindow(db, { profile: windowProfile(profile), account: sessionAccount(db, sessionId, profile), model }, now()).window;
   deps.onEvent?.({ type: 'status', text: '대화가 길어져 요약하는 중…' });
   const prompt = `아래는 지금까지의 작업 기록이다. 다음 항목으로 요약하라.\n\n1. 사용자의 요청과 그동안 받은 지시·교정(원문에 가깝게)\n2. 끝낸 일(바꾼 파일과 무엇을 바꿨는지)\n3. 검증 결과(실행한 명령과 실제 결과 — 통과/실패, 중요한 출력)\n4. 알아낸 사실(파일 위치, 구조, 제약)\n5. 지금 하던 일과 다음에 할 일(바로 실행할 수 있게 구체적으로)\n6. 결과가 확실하지 않은 동작\n\n<기록>\n${render(rows, Math.floor(window * 1.5))}\n</기록>`;
   const { res } = await deps.call({ model, system: COMPACT_SYSTEM, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }], tools: [], maxTokens: 8000, effort: 'low', signal: deps.signal }, 'compact');
@@ -1040,7 +1047,7 @@ export async function compact(deps: LoopDeps, sessionId: string, model: string, 
  */
 export function sessionContextUsage(db: Db, sessionId: string): ContextUsage {
   const s = getSession(db, sessionId);
-  const profile = db.get('SELECT runner, context_window, account_id, model FROM profiles WHERE id = ?', s.profile_id);
+  const profile = db.get('SELECT runner, context_window, account_id, fallback_account_ids, model FROM profiles WHERE id = ?', s.profile_id);
   const runner = String(profile?.runner ?? 'native');
   const parts = runner === 'native' ? estimateParts({ system: String(s.system ?? ''), toolSpecs: ALL_TOOLS.map((t) => t.spec), messages: activeMessages(db, sessionId) as { role: string; content: unknown }[] }) : [];
   const w = sessionWindow(db, s, profile);
@@ -1056,11 +1063,22 @@ function profileAccount(db: Db, profile: Row | null | undefined): Row | null {
 
 /**
  * 대화의 창 크기와 출처(네트워크 없이 — /context · 대화 상세 응답이 쓴다). native만: CLI 실행기(claude · codex · agy)의 창은 그 CLI가 다루므로 null
- * (부르는 쪽이 지금처럼 프로필 값 또는 가정을 쓴다). profile은 runner · context_window · account_id · model을 가진 행.
+ * (부르는 쪽이 지금처럼 프로필 값 또는 가정을 쓴다). profile은 runner · context_window · account_id · fallback_account_ids · model을 가진 행.
  */
 export function sessionWindow(db: Db, s: Row, profile: Row | null | undefined): ResolvedWindow | null {
   if (!profile || String(profile.runner ?? 'native') !== 'native') return null;
-  return cachedContextWindow(db, { profile: windowProfile(profile), account: profileAccount(db, profile), model: s.model ?? profile.model }, now());
+  return cachedContextWindow(db, { profile: windowProfile(profile), account: sessionAccount(db, String(s.id), profile), model: s.model ?? profile.model }, now());
+}
+
+/**
+ * 창 크기를 볼 계정: 이 대화에서 마지막으로 답한 계정(메시지 meta.account_used — 대체 계정으로 옮겨 갔으면 그 계정)이
+ * 지금도 이 프로필의 기본 · 대체 계정이면 그것, 아니면 프로필의 기본 계정.
+ */
+function sessionAccount(db: Db, sessionId: string, profile: Row): Row | null {
+  const last = db.get<{ a: string }>("SELECT json_extract(meta, '$.account_used') AS a FROM messages WHERE session_id = ? AND role = 'assistant' AND json_extract(meta, '$.account_used') IS NOT NULL ORDER BY id DESC LIMIT 1", sessionId)?.a;
+  const fallbacks = Array.isArray(profile.fallback_account_ids) ? (profile.fallback_account_ids as string[]) : parseJson<string[]>(profile.fallback_account_ids, []);
+  if (last && (last === profile.account_id || fallbacks.includes(last))) return db.get('SELECT * FROM accounts WHERE id = ?', last) ?? profileAccount(db, profile);
+  return profileAccount(db, profile);
 }
 
 /** 창 크기를 가정했다는 글을 이 대화에 한 번 남긴다(화면용 사건 — 한도 근처 경고와 같은 길, stage 0 · window_source 'assumed'). */

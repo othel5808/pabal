@@ -1639,7 +1639,7 @@ async function doctorCmd(db: Db, a: Args): Promise<void> {
     queueHead(db);
   }
   if (a.flags.live) return doctorLive(db, a);
-  const checks: { name: string; ok: boolean; detail: string }[] = [];
+  const checks: { name: string; ok: boolean; warn?: boolean; detail: string }[] = [];
   const ver = (cmd: string, args: string[]) => {
     const r = spawnSync(cmd, args, { encoding: 'utf8' });
     return r.status === 0 ? (r.stdout || r.stderr).trim().split('\n')[0]! : null;
@@ -1688,19 +1688,15 @@ async function doctorCmd(db: Db, a: Args): Promise<void> {
   // 실행기 로고(웹 맨 아래 사용량 줄): 없어도 글자 표시로 보이므로 늘 통과.
   const logos = listRunnerLogos(db.home);
   checks.push({ name: '실행기 로고', ok: true, detail: `${logos.length ? `있음: ${logos.join(' · ')}` : '없음(글자 표시)'} — ${LOGO_HINT}` });
-  // 창 크기를 가정하는 native 프로필: 경고 줄만(점검 표에 실패로 넣지 않는다 — 종료 코드 · 업데이트의 진단 걸음을 바꾸지 않는다).
+  // 창 크기를 가정하는 native 프로필: 경고 항목(ok는 true · warn true — 실패가 아니므로 종료 코드 · 업데이트의 진단 걸음을 바꾸지 않는다). --json에도 실린다.
   // 서버에서 읽어 본다(정보 길만 — 모델 호출 없음, 짧은 시간 제한). 프로필 이름 · 모델만 싣는다.
-  const windowWarns: string[] = [];
-  if (!a.flags.json) {
-    for (const p of cfg.listProfiles(db).filter((x) => x.runner === 'native')) {
-      const account = p.account_id ? (db.get('SELECT * FROM accounts WHERE id = ?', p.account_id) ?? null) : null;
-      const w = await resolveContextWindow(db, { profile: { runner: 'native', context_window: p.context_window ?? null }, account, model: p.model }, { timeoutMs: 3_000 });
-      if (w.source === 'assumed') windowWarns.push(`${c('33', '!')} ${'창 크기'.padEnd(18)} ${p.name}${p.model ? ` (${p.model})` : ''}: ${assumedWindowNotice(w.window)}`);
-    }
+  for (const p of cfg.listProfiles(db).filter((x) => x.runner === 'native')) {
+    const account = p.account_id ? (db.get('SELECT * FROM accounts WHERE id = ?', p.account_id) ?? null) : null;
+    const w = await resolveContextWindow(db, { profile: { runner: 'native', context_window: p.context_window ?? null }, account, model: p.model }, { timeoutMs: 3_000 });
+    if (w.source === 'assumed') checks.push({ name: `창 크기 ${p.name}`, ok: true, warn: true, detail: `${p.name}${p.model ? ` (${p.model})` : ''}: ${assumedWindowNotice(w.window)}` });
   }
   out(a, checks, () => {
-    for (const ch of checks) console.log(`${ch.ok ? c('32', '✓') : c('33', '!')} ${ch.name.padEnd(18)} ${ch.detail}`);
-    for (const l of windowWarns) console.log(l);
+    for (const ch of checks) console.log(`${ch.ok && !ch.warn ? c('32', '✓') : c('33', '!')} ${ch.name.padEnd(18)} ${ch.detail}`);
   });
 }
 

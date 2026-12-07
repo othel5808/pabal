@@ -125,6 +125,31 @@ test('루프: 프로필에 창이 있으면 서버에 묻지 않고 경고도 �
   } finally { h.cleanup(); }
 });
 
+test('루프: 모델 호출이 대체 계정으로 옮겨 가면 그 계정의 창 크기로 자동 요약 · 경고 · /context를 정한다', async () => {
+  const w = world({ verify: [] });
+  try {
+    const BASE_B = 'http://127.0.0.1:9/b/v1';
+    const { account: a } = addAccount(w.db, { name: 'main', runner: 'native', provider: 'openai', base_url: BASE }, 't');
+    const { account: b } = addAccount(w.db, { name: 'spare', runner: 'native', provider: 'openai', base_url: BASE_B }, 't');
+    const prof = addProfile(w.db, { name: 'agent', runner: 'native', account: a.id, fallback_accounts: [b.id], model: 'm1', permission_mode: 'auto' } as Row, 't');
+    const s = createSession(w.db, { profile: prof.id, project: 'demo' }, 'user:test');
+    const m = scripted([{ tool: true, input: 7_600 }, { text: '끝.' }]);
+    // 대체 계정(b)이 실제로 답한다.
+    const call: ModelCall = async (req, purpose) => ({ ...(await m.call(req, purpose)), account: b, requested: a });
+    const seen: string[] = [];
+    const routes = { [`${BASE}/models/m1`]: { id: 'm1', context_length: 200_000 }, [`${BASE_B}/models/m1`]: { id: 'm1', context_length: 10_000 } };
+    const r = await runTurn(deps(w.db, call, routes, seen), s.id, '해 줘');
+    assert.equal(r.stop, 'end_turn');
+    assert.deepEqual(m.purposes, ['main', 'compact', 'main'], '대체 계정의 창 10,000 → 문턱 7,500을 넘어 요약');
+    assertNoModelCall(seen);
+    const ev = listEvents(w.db, { limit: 500 }).filter((e) => e.type === 'session.context_warn' && e.data.session_id === s.id && e.data.stage);
+    assert.ok(ev.length > 0 && ev.every((e) => e.data.window === 10_000), '경고는 대체 계정의 창으로 계산');
+    const u = sessionContextUsage(w.db, s.id);
+    assert.equal(u.window, 10_000, '/context도 마지막에 답한 계정의 창');
+    assert.equal(u.window_source, 'server');
+  } finally { w.cleanup(); }
+});
+
 test('서버: /context와 대화 상세에 창 크기 출처(window_source)', async () => {
   const h = setup();
   const app = createApp(h.db, { port: 0, webDir: join(h.db.home, 'no-web') });
@@ -166,9 +191,17 @@ test('doctor: 창 크기가 가정되는 native 프로필마다 경고 한 줄(�
     assert.match(lines[0]!, /guess-me/);
     assert.match(lines[0]!, /fake-1/);
     assert.doesNotMatch(before.out, /has-window.*가정/);
-    // --json(업데이트의 진단 걸음이 읽는 점검 표)에는 실패 항목으로 넣지 않는다.
-    const json = JSON.parse(cli(w.db.home, ['doctor', '--json']).out) as { name: string; ok: boolean }[];
-    assert.ok(!json.some((x) => /창 크기/.test(x.name)));
+    // --json(업데이트의 진단 걸음이 읽는 점검 표)에도 경고가 실린다 — 프로필 · 모델로 알아볼 수 있게, 실패 항목(ok:false)은 아니다.
+    const jr = cli(w.db.home, ['doctor', '--json']);
+    const json = JSON.parse(jr.out) as { name: string; ok: boolean; warn?: boolean; detail: string }[];
+    const jw = json.filter((x) => /창 크기/.test(x.name));
+    assert.equal(jw.length, 1, jr.out);
+    assert.equal(jw[0]!.ok, true);
+    assert.equal(jw[0]!.warn, true);
+    assert.match(`${jw[0]!.name} ${jw[0]!.detail}`, /guess-me/);
+    assert.match(jw[0]!.detail, /fake-1/);
+    assert.ok(jw[0]!.detail.includes(assumedWindowNotice()));
+    assert.equal(jr.code, before.code, '--json도 종료 코드 그대로');
     w.db.run("UPDATE profiles SET context_window = 32000 WHERE name = 'guess-me'");
     const after = cli(w.db.home, ['doctor']);
     assert.ok(!after.out.includes(assumedWindowNotice()), after.out);

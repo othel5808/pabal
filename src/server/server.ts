@@ -439,7 +439,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('GET', '/api/board', ({ query }) => ({ max: ss.BOARD_MAX, panes: ss.boardPanes(db, (query.get('ids') ?? '').split(',').map((x) => x.trim()).filter(Boolean)) }));
   // 대화 상세의 창 사용률(설정 줄): 범주별 어림 없이 숫자만. 값을 모르면 known false(화면은 아무것도 붙이지 않는다).
   const contextBrief = (d: Row) => {
-    const p = db.get('SELECT runner, context_window, account_id, model FROM profiles WHERE id = ?', d.profile_id);
+    const p = db.get('SELECT runner, context_window, account_id, fallback_account_ids, model FROM profiles WHERE id = ?', d.profile_id);
     // 창 크기와 출처는 네트워크 없이(기억된 서버 값까지 — src/core/context-window.ts).
     const w = sessionWindow(db, d, p);
     const u = contextUsage({ runner: String(p?.runner ?? 'native'), contextWindow: w?.window ?? p?.context_window ?? null, windowSource: w?.source, state: d.state ?? {} });
