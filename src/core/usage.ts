@@ -402,7 +402,9 @@ export type RemainingBasis = 'cli_observed' | 'agy_read' | 'window_estimate' | '
  * fable 항목에만 model(opus 등) · window(CLI가 준 창 이름, 예: seven_day_opus)가 있고, 관측이 없으면 둘 다 null에 unknown_reason 'not_observed'
  * (CLI가 알려 주지 않았거나 초기화가 지나 지금 쓸 관측이 없음 — 값을 지어내지 않는다).
  */
-export interface SummaryItem { key: 'quota' | 'weekly' | 'fable'; group: string | null; remaining_pct: number | null; basis: RemainingBasis | null; resets_at: number | null; observed_at: number | null; model?: string | null; window?: string | null; unknown_reason?: 'not_observed' | 'expired' }
+export interface SummaryItem { key: 'quota' | 'weekly' | 'fable'; group: string | null; remaining_pct: number | null; basis: RemainingBasis | null; resets_at: number | null; observed_at: number | null; model?: string | null; window?: string | null; unknown_reason?: 'not_observed' | 'expired'; expired_window?: ExpiredWindowNote }
+/** 쿼터가 대체 근거(창 환산 · 하루 한도)를 보일 때, 그 자리의 5시간 창 관측이 초기화가 지난 것이었다면 그 관측 시각과 지난 초기화 시각(사용률은 싣지 않는다). */
+export interface ExpiredWindowNote { resets_at: number; observed_at: number }
 /**
  * CLI가 알려 준 그 밖의 창(모델별 주간이 아닌 것 — 예: seven_day_overage_included, Iris가 모르는 이름) 하나. window는 CLI가 준 이름 그대로.
  * 초기화가 지난 관측은 expired: true에 remaining_pct · basis null(지난 창의 사용률을 남은 양으로 보이지 않는다).
@@ -422,7 +424,7 @@ const left = (usedPct: number): number => Math.max(0, Math.min(100, Math.round(1
  * 주간(weekly)은 CLI 관측만. Fable(claude 계정의 모델별 주간 한도)은 CLI가 알려 준 seven_day_<모델> 창 — 모델마다 한 항목, 없으면 값 null인 한 항목.
  * 그 밖의 창(CLI가 알려 준 모르는 종류)은 others에 창 이름 그대로.
  * 초기화 시각이 지난 관측(지난 창)은 남은 양으로 쓰지 않는다 — 그 항목은 remaining_pct · basis null에 unknown_reason 'expired', 관측 시각 · 지난 초기화 시각을 싣는다.
- * 다만 쿼터는 지난 5시간 창 대신 쓸 수 있는 근거(창 환산 · 하루 한도)가 있으면 그것을 보인다(그때 지난 창 표시는 싣지 않는다).
+ * 다만 쿼터는 지난 5시간 창 대신 쓸 수 있는 근거(창 환산 · 하루 한도)가 있으면 그것을 보이고, 지난 관측은 expired_window(관측 시각 · 지난 초기화 시각)로 따로 싣는다.
  * unlimited: 이 컴퓨터에서 도는 모델 서버(base_url이 127.0.0.1 · localhost)이고 하루 예산 · 토큰 · 5시간 창 크기를 정하지 않은 계정 — 항목을 싣지 않는다.
  * state: limited · auth_blocked만(probe는 막힘이 아니다). 계정 전체('*')가 먼저, 다음은 무거운 것.
  */
@@ -454,23 +456,28 @@ export function accountSummary(db: Db, nowMs = now()): { accounts: AccountSummar
     /** 창의 값(관측 · 환산)과 하루 한도 가운데 가장 적게 남은 것. 같으면 앞의 것(창 → 토큰 → 예산). */
     const tightest = (windowItem: SummaryItem): SummaryItem =>
       [windowItem, ...daily].reduce((x, y) => (y.remaining_pct != null && (x.remaining_pct == null || y.remaining_pct < x.remaining_pct) ? { ...y, group: windowItem.group } : x));
+    /** 쿼터가 대체 근거로 채워졌는데 그 자리의 5시간 창 관측이 지난 것이었으면, 그 지난 관측을 따로 싣는다(사이드바가 지난 창과 관측 시각을 알리게). */
+    const withExpired = (q: SummaryItem, old: CliExpiredWindow | null): SummaryItem =>
+      old && q.unknown_reason !== 'expired' && q.basis !== 'cli_observed' && q.basis !== 'agy_read' ? { ...q, expired_window: { resets_at: old.resets_at, observed_at: old.observed_at } } : q;
     const items: SummaryItem[] = [];
     // agy 묶음: 지금 관측이 있거나 지난 관측만 남은 묶음 모두(고정 순서) — 한 묶음이 다 지나도 그 줄은 "지난 창"으로 남는다.
     const groupLabels = AGY_GROUPS.map((x) => x.label).filter((l) => cli?.groups?.some((g) => g.label === l) || expired.some((e) => e.group === l));
     if (groupLabels.length) {
       for (const label of groupLabels) {
         const g = cli?.groups?.find((x) => x.label === label);
-        items.push(tightest(observed('quota', g?.five_hour ?? null, 'agy_read', label, expiredOf('five_hour', label))), observed('weekly', g?.seven_day ?? null, 'agy_read', label, expiredOf('seven_day', label)));
+        const old = expiredOf('five_hour', label);
+        items.push(withExpired(tightest(observed('quota', g?.five_hour ?? null, 'agy_read', label, old)), old), observed('weekly', g?.seven_day ?? null, 'agy_read', label, expiredOf('seven_day', label)));
       }
     } else {
       const basis: RemainingBasis = a.runner === 'agy' ? 'agy_read' : 'cli_observed';
-      let quota = observed('quota', cli?.five_hour ?? null, basis, null, expiredOf('five_hour', null));
+      const old = expiredOf('five_hour', null);
+      let quota = observed('quota', cli?.five_hour ?? null, basis, null, old);
       if (quota.basis === null) {
         const est = windowEstimate(db, a, nowMs);
         if (est.pct != null) quota = { ...unknown('quota'), remaining_pct: left(est.pct), basis: 'window_estimate' };
       }
-      // 하루 한도가 있으면 tightest가 그 항목(지난 창 표시 없이)을 고른다.
-      items.push(tightest(quota), observed('weekly', cli?.seven_day ?? null, basis, null, expiredOf('seven_day', null)));
+      // 하루 한도가 있으면 tightest가 그 항목을 고르고, 지난 5시간 관측은 expired_window로 남는다.
+      items.push(withExpired(tightest(quota), old), observed('weekly', cli?.seven_day ?? null, basis, null, expiredOf('seven_day', null)));
     }
     const models: Array<{ model: string; window: string; obs: Row | null; old: CliExpiredWindow | null }> = [
       ...(cli?.others ?? []).filter((o) => o.model).map((o) => ({ model: o.model!, window: o.window, obs: o as Row, old: null })),

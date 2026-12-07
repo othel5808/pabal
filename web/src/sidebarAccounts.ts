@@ -27,6 +27,8 @@ export interface SummaryItem {
   window?: string | null;
   /** not_observed: 아직 관측 전 · expired: 초기화 시각이 지난 값(지난 창). */
   unknown_reason?: 'not_observed' | 'expired' | string;
+  /** 쿼터가 대체 근거(창 환산 · 하루 한도)일 때, 초기화가 지난 5시간 창 관측의 관측 시각 · 지난 초기화 시각(사용률 없음). */
+  expired_window?: {resets_at: number; observed_at: number} | null;
 }
 /** CLI가 알려 준 그 밖의 창(Iris가 모르는 이름 포함) — 창 이름 그대로 한 줄. */
 export interface SummaryOther {
@@ -62,6 +64,8 @@ export interface ItemView {
   basis: string;
   /** "3시간 전에 본 값" — 관측(지난 창 포함)이 있을 때만. 펼친 항목의 막대 아래에 보인다. */
   seen: string | null;
+  /** "지난 5시간 창의 값은 뺐습니다(3시간 전에 본 값)" — 대체 근거를 보이는 쿼터에 지난 창 관측이 있을 때만. 펼친 항목의 막대 아래에 보인다. */
+  expired: string | null;
 }
 
 /** 이 아래로 남으면 경고 색. */
@@ -112,12 +116,17 @@ export function itemView(i: SummaryItem, nowMs: number, runner?: string | null):
   const known = i.remaining_pct != null && i.basis != null && BASIS[i.basis] !== undefined;
   if (!known && i.unknown_reason === 'expired') {
     const basis = [EXPIRED_NOTE, seen, changeHint(runner)].filter(Boolean).join(' · ');
-    return {key: i.key, label, text: '지난 창', value: 0, tone: 'unknown', basis, seen};
+    return {key: i.key, label, text: '지난 창', value: 0, tone: 'unknown', basis, seen, expired: null};
   }
-  if (!known) return {key: i.key, label, text: '알 수 없음', value: 0, tone: 'unknown', basis: UNKNOWN[i.key] ?? UNKNOWN.quota!, seen: null};
+  if (!known) return {key: i.key, label, text: '알 수 없음', value: 0, tone: 'unknown', basis: UNKNOWN[i.key] ?? UNKNOWN.quota!, seen: null, expired: null};
   const pct = Math.max(0, Math.min(100, Math.round(i.remaining_pct!)));
-  const basis = [BASIS[i.basis!]!(i), seen, i.resets_at != null ? `${releaseText(i.resets_at, nowMs)} 초기화` : ''].filter(Boolean).join(' · ');
-  return {key: i.key, label, text: `${pct}% 남음`, value: pct, tone: pct <= 0 ? 'error' : pct < LOW_PCT ? 'warning' : 'normal', basis, seen};
+  // 대체 근거를 보일 때도 지난 5시간 창 관측은 따로 알린다(퍼센트 없이 관측 시각만).
+  const expired = i.expired_window ? `지난 5시간 창의 값은 뺐습니다(${seenAgoText(i.expired_window.observed_at, nowMs)})` : null;
+  const basis = [
+    BASIS[i.basis!]!(i), seen, i.resets_at != null ? `${releaseText(i.resets_at, nowMs)} 초기화` : '',
+    expired ? `${expired} — ${EXPIRED_NOTE}` : '', expired ? changeHint(runner) : '',
+  ].filter(Boolean).join(' · ');
+  return {key: i.key, label, text: `${pct}% 남음`, value: pct, tone: pct <= 0 ? 'error' : pct < LOW_PCT ? 'warning' : 'normal', basis, seen, expired};
 }
 
 /** 그 밖의 창 하나를 항목 모양으로(key 'other', 이름은 창 이름 그대로). */

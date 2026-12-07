@@ -121,13 +121,27 @@ test('요약 API: 지난 창은 남은 양 null · unknown_reason expired · 관
   }
 });
 
-test('요약 API: 지난 5시간 창이라도 창 크기를 정해 둔 계정은 어림값을 그대로 쓴다(지난 값 표시를 섞지 않는다)', () => {
+test('요약 API: 지난 5시간 창이라도 창 크기 · 하루 예산을 정해 둔 계정은 대체 근거를 보이고, 지난 관측과 그 관측 시각을 따로 싣는다', () => {
   const w = world();
   try {
     const a = addAccount(w.db, { name: 'est', runner: 'claude', usage_window_usd: 10 }, 'test').account;
+    const b = addAccount(w.db, { name: 'day', runner: 'codex', daily_tokens: 1000 }, 'test').account;
+    const g = addAccount(w.db, { name: 'agd', runner: 'agy', daily_tokens: 1000 }, 'test').account;
     recordRateLimits(w.db, a.id, [{ window: 'five_hour', utilization: 0.3, resets_at: T - M, status: 'allowed', observed_at: T - 3 * H }]);
-    const q = of(accountSummary(w.db, T).accounts, 'est').items[0];
-    assert.deepEqual({ b: q.basis, p: q.remaining_pct, r: q.unknown_reason ?? null, o: q.observed_at }, { b: 'window_estimate', p: 100, r: null, o: null });
+    recordRateLimits(w.db, b.id, [{ window: 'five_hour', utilization: 0.3, resets_at: T - M, status: 'allowed', observed_at: T - 5 * H }]);
+    recordRateLimits(w.db, g.id, [{ window: 'gemini:five_hour', utilization: 0.3, resets_at: T - M, status: null, observed_at: T - 2 * H }]);
+    const rows = accountSummary(w.db, T).accounts;
+    const q = of(rows, 'est').items[0];
+    assert.deepEqual({ b: q.basis, p: q.remaining_pct, r: q.unknown_reason ?? null, o: q.observed_at }, { b: 'window_estimate', p: 100, r: null, o: null }, '대체 근거는 그대로');
+    assert.deepEqual(q.expired_window, { resets_at: T - M, observed_at: T - 3 * H }, '지난 창과 관측 시각을 따로 알 수 있다');
+    const d = of(rows, 'day').items[0];
+    assert.deepEqual({ b: d.basis, p: d.remaining_pct, x: d.expired_window }, { b: 'daily_tokens', p: 100, x: { resets_at: T - M, observed_at: T - 5 * H } }, '하루 한도가 골라져도');
+    const gd = of(rows, 'agd').items[0];
+    assert.deepEqual({ g: gd.group, b: gd.basis, x: gd.expired_window }, { g: 'Gemini', b: 'daily_tokens', x: { resets_at: T - M, observed_at: T - 2 * H } }, 'agy 묶음도');
+    assert.equal('utilization' in q.expired_window, false, '지난 창의 사용률은 싣지 않는다');
+    // 지금 관측이 있으면 싣지 않는다.
+    recordRateLimits(w.db, a.id, [{ window: 'five_hour', utilization: 0.2, resets_at: T + H, status: 'allowed', observed_at: T - M }]);
+    assert.equal('expired_window' in of(accountSummary(w.db, T).accounts, 'est').items[0], false);
   } finally {
     w.cleanup();
   }
@@ -152,6 +166,21 @@ test('사이드바 항목: 관측 시각 글, 지난 창은 막대 0 · "지난 
 
   const none = itemView(item({ remaining_pct: null }), T, 'claude');
   assert.equal(none.seen, null, '값이 없으면 관측 시각도 없다');
+});
+
+test('사이드바 항목: 대체 근거(어림값 · 하루 한도)를 보일 때도 지난 5시간 창과 그 관측 시각을 따로 알린다', () => {
+  const v = itemView(item({ remaining_pct: 80, basis: 'window_estimate', expired_window: { resets_at: T - M, observed_at: T - 3 * H } }), T, 'claude');
+  assert.deepEqual({ t: v.text, v: v.value, s: v.seen }, { t: '80% 남음', v: 80, s: null }, '막대 · 퍼센트는 대체 근거의 값');
+  assert.match(v.expired!, /지난 5시간 창/);
+  assert.match(v.expired!, /3시간 전에 본 값/);
+  assert.doesNotMatch(v.expired!, /%/, '지난 값의 퍼센트를 보이지 않는다');
+  assert.match(v.basis, /5시간 창 환산/);
+  assert.match(v.basis, /지난 5시간 창.*3시간 전에 본 값/);
+  assert.match(v.basis, /그 계정으로 실행이 돌 때 바뀝니다/);
+  const row = accountRowView({ id: 'e', name: 'est', runner: 'claude', unlimited: false, state: null, items: [item({ remaining_pct: 80, basis: 'daily_tokens', expired_window: { resets_at: T - M, observed_at: T - 3 * H } })] }, 'quota', T);
+  assert.match(row.tip, /지난 5시간 창.*3시간 전에 본 값/);
+  assert.match(row.main!.expired!, /3시간 전에 본 값/);
+  assert.equal(itemView(item({ remaining_pct: 80, basis: 'window_estimate' }), T, 'claude').expired, null, '지난 관측이 없으면 없다');
 });
 
 test('사이드바 Fable(모델별 주간): 값이 있으면 모델 이름 · 남은 양 · 근거, 없으면 관측 전 글', () => {
