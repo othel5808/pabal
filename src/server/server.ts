@@ -48,7 +48,7 @@ import { yoloRunnerNote } from '../agent/cli-turn.ts';
 import { checkpointRunnerNote, checkpointsWanted, listCheckpoints, previewRestore, restoreCheckpoint } from '../core/checkpoints.ts';
 import { RESTORE_BUSY_MESSAGE, assertIdle, previewUndo, retryLastMessage, undoLastExchange } from '../core/session-undo.ts';
 import { sessionBus } from '../agent/runner.ts';
-import { sessionContextUsage } from '../agent/loop.ts';
+import { sessionContextUsage, sessionWindow } from '../agent/loop.ts';
 import { contextUsage } from '../core/context-usage.ts';
 import { listSessionAgents, sessionAgentLines } from '../core/agents-view.ts';
 import { listSkills, readSkill } from '../agent/skills.ts';
@@ -439,9 +439,11 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('GET', '/api/board', ({ query }) => ({ max: ss.BOARD_MAX, panes: ss.boardPanes(db, (query.get('ids') ?? '').split(',').map((x) => x.trim()).filter(Boolean)) }));
   // 대화 상세의 창 사용률(설정 줄): 범주별 어림 없이 숫자만. 값을 모르면 known false(화면은 아무것도 붙이지 않는다).
   const contextBrief = (d: Row) => {
-    const p = db.get('SELECT runner, context_window FROM profiles WHERE id = ?', d.profile_id);
-    const u = contextUsage({ runner: String(p?.runner ?? 'native'), contextWindow: p?.context_window ?? null, state: d.state ?? {} });
-    return { known: u.known, percent: u.percent, used: u.used, window: u.window, source: u.source };
+    const p = db.get('SELECT runner, context_window, account_id, model FROM profiles WHERE id = ?', d.profile_id);
+    // 창 크기와 출처는 네트워크 없이(기억된 서버 값까지 — src/core/context-window.ts).
+    const w = sessionWindow(db, d, p);
+    const u = contextUsage({ runner: String(p?.runner ?? 'native'), contextWindow: w?.window ?? p?.context_window ?? null, windowSource: w?.source, state: d.state ?? {} });
+    return { known: u.known, percent: u.percent, used: u.used, window: u.window, source: u.source, window_source: u.window_source };
   };
   // 한도 근처 경고: 코어가 단계마다 한 번 남긴 사건(session.context_warn)을 모두(난 차례로). 화면은 난 시각에 기록 사이에 한 줄씩 끼운다 —
   // 한 응답에서 두 단계를 함께 넘어도, 화면이 읽기 전에 요약돼도 놓치지 않는다. 대화 하나의 경고는 요약마다 많아야 둘이다.

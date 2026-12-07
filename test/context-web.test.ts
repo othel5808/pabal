@@ -77,7 +77,7 @@ test('API: native 대화 — 창 크기 · 쓴 양 · 퍼센트 · 범주별 어
     assert.match(contextResultText(r.json), /창 100,000토큰 중 32,000 사용 \(32%\)/);
 
     const d = (await a.call('GET', `/api/sessions/${s.id}`)).json;
-    assert.deepEqual(d.context, { known: true, percent: 32, used: 32_000, window: 100_000, source: 'native' });
+    assert.deepEqual(d.context, { known: true, percent: 32, used: 32_000, window: 100_000, source: 'native', window_source: 'profile' });
     assert.equal(contextSettingText(d.context), '창 32%');
     assert.deepEqual(d.context_warns, []);
   } finally {

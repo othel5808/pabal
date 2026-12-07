@@ -75,6 +75,7 @@ test('native: 첫 메시지 전 /context는 한 줄, 큰 입력 토큰을 받은
     assert.match(shown, /자동 요약 문턱 75,000/);
     assert.match(shown, /범주별 어림/);
     assert.doesNotMatch(shown, /알 수 없음/);
+    assert.match(shown, /창 크기 출처: 프로필 지정/, '창 크기가 어디서 왔는지 한 줄');
     await t.exit();
   } finally { h.cleanup(); }
 });

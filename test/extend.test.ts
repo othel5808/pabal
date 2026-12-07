@@ -272,6 +272,8 @@ test('이미지 입력: 이미지를 받지 못하는 모델이 400으로 거절
   const h = harness();
   const bodies: Row[] = [];
   const server = createServer(async (req, res) => {
+    // 대화 루프가 차례 앞에서 창 크기를 읽는 정보 길(GET /api/version · /models …)은 모르는 길로 답한다 — 모델 호출(POST)만 센다.
+    if (req.method !== 'POST') return void res.writeHead(404, { 'content-type': 'application/json' }).end('{}');
     let body = '';
     for await (const c of req) body += c;
     const j = JSON.parse(body);

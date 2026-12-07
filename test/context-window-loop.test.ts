@@ -1,0 +1,177 @@
+// 창 크기 알아내기 2/3: native 대화 루프 · /context · 대화 상세 응답 · iris doctor가 1단계의 정하는 순서(src/core/context-window.ts)를 쓴다.
+// 임시 홈 · 대본 모델 호출(deps.call) · 대역 fetch(창 읽기)만 쓴다. 바깥 접속 없음, 시간에 기대지 않는다(시각은 넣어 주는 값).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { world } from './helpers.ts';
+import type { Db, Row } from '../src/core/db.ts';
+import { addAccount, addProfile } from '../src/core/config.ts';
+import { createSession, getSession } from '../src/core/sessions.ts';
+import { listEvents } from '../src/core/events.ts';
+import { assumedWindowNotice, contextLines } from '../src/core/context-usage.ts';
+import { runTurn, sessionContextUsage, type LoopDeps, type ModelCall } from '../src/agent/loop.ts';
+import type { ModelRequest, ModelResponse } from '../src/agent/types.ts';
+import { createApp } from '../src/server/server.ts';
+
+const BASE = 'http://127.0.0.1:9/v1';
+const MODEL_CALLS = ['/chat/completions', '/messages', '/api/chat', '/api/generate', '/completions', '/responses', '/embeddings'];
+
+/** 창 읽기용 대역 fetch. 주소 → 응답(표에 없으면 404), 'throw'는 네트워크 예외. 부른 주소를 모두 남긴다. */
+function fakeFetch(routes: Record<string, unknown | 'throw'>, seen: string[]): typeof fetch {
+  return (async (input: string | URL | Request) => {
+    const url = input instanceof Request ? input.url : String(input);
+    seen.push(url);
+    const r = routes[url];
+    if (r === 'throw') throw new TypeError('fetch failed: connect ECONNREFUSED');
+    if (r === undefined) return new Response('{"error":"not found"}', { status: 404, headers: { 'content-type': 'application/json' } });
+    return new Response(JSON.stringify(r), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as unknown as typeof fetch;
+}
+
+type Step = { text?: string; tool?: boolean; input?: number };
+/** 대본 모델 호출: 차례대로 답한다. 목적(main · compact …)과 요청을 남긴다. */
+function scripted(steps: Step[]): { call: ModelCall; purposes: string[]; reqs: ModelRequest[] } {
+  const purposes: string[] = [];
+  const reqs: ModelRequest[] = [];
+  let i = 0;
+  const call: ModelCall = async (req, purpose) => {
+    purposes.push(purpose);
+    reqs.push({ ...req, messages: structuredClone(req.messages), signal: undefined, onText: undefined });
+    const st = purpose === 'compact' ? { text: '요약: echo를 했다. 다음: 끝낸다.' } : steps[Math.min(i++, steps.length - 1)]!;
+    const res: ModelResponse = {
+      content: st.tool ? [{ type: 'tool_use', id: `tu_${i}`, name: 'bash', input: { command: 'echo hi' } }] : [{ type: 'text', text: st.text ?? '끝.' }],
+      stopReason: st.tool ? 'tool_use' : 'end_turn', model: req.model,
+      usage: { input: st.input ?? 100, output: 10, cacheRead: 0, cacheWrite: 0 },
+    };
+    return { res, account: null, requested: null };
+  };
+  return { call, purposes, reqs };
+}
+
+function setup(profileExtra: Row = {}) {
+  const w = world({ verify: [] });
+  const { account } = addAccount(w.db, { name: 'local', runner: 'native', provider: 'openai', base_url: BASE }, 't');
+  const prof = addProfile(w.db, { name: 'agent', runner: 'native', account: account.id, model: 'm1', permission_mode: 'auto', ...profileExtra } as Row, 't');
+  return { ...w, acc: account, prof };
+}
+
+function deps(db: Db, call: ModelCall, routes: Record<string, unknown>, seen: string[]): LoopDeps {
+  return { db, call, signal: new AbortController().signal, windowDeps: { fetch: fakeFetch(routes, seen), env: {}, now: () => 1_000_000, timeoutMs: 1000 } };
+}
+
+const serverSays10k = { [`${BASE}/models/m1`]: { id: 'm1', context_length: 10_000 } };
+const assumedEvents = (db: Db, sid: string) =>
+  listEvents(db, { limit: 500 }).filter((e) => e.type === 'session.context_warn' && e.data.session_id === sid && e.data.window_source === 'assumed');
+
+function assertNoModelCall(seen: string[]): void {
+  for (const u of seen) for (const p of MODEL_CALLS) assert.ok(!new URL(u).pathname.endsWith(p), `창 읽기가 모델을 부르는 길을 썼다: ${u}`);
+}
+
+test('루프: 프로필에 창이 없고 서버가 10,000을 알려 주면 자동 요약 문턱 7,500을 따른다 · 창 읽기는 모델을 부르지 않는다', async () => {
+  const h = setup();
+  try {
+    const s = createSession(h.db, { profile: h.prof.id, project: 'demo' }, 'user:test');
+    const m = scripted([{ tool: true, input: 7_600 }, { text: '끝.' }]);
+    const seen: string[] = [];
+    const r = await runTurn(deps(h.db, m.call, serverSays10k, seen), s.id, '해 줘');
+    assert.equal(r.stop, 'end_turn');
+    assert.deepEqual(m.purposes, ['main', 'compact', 'main'], '7,600 > 7,500이라 다음 요청 전에 요약');
+    assert.ok(seen.length > 0, '서버에서 읽었다');
+    assertNoModelCall(seen);
+    assert.equal(assumedEvents(h.db, s.id).length, 0, '서버에서 읽었으면 가정 경고가 없다');
+    // /context(iris chat · 웹이 같이 쓰는 함수): 네트워크 없이 기억된 값과 출처.
+    const u = sessionContextUsage(h.db, s.id);
+    assert.equal(u.window, 10_000);
+    assert.equal(u.window_source, 'server');
+    assert.match(contextLines(u).join('\n'), /창 크기 출처: 서버에서 읽음/);
+  } finally { h.cleanup(); }
+});
+
+test('루프: 서버 읽기가 실패하면 200,000 가정으로 돌고 차례는 막히지 않는다 — 가정 경고는 대화마다 한 번, 모델에게 가는 글에는 없다', async () => {
+  const h = setup();
+  try {
+    const s = createSession(h.db, { profile: h.prof.id, project: 'demo' }, 'user:test');
+    const m = scripted([{ tool: true, input: 7_600 }, { text: '끝.' }, { text: '또 끝.' }]);
+    const seen: string[] = [];
+    const routes = { [`${BASE.replace(/\/v1$/, '')}/api/version`]: 'throw', [`${BASE}/models/m1`]: 'throw', [`${BASE}/models`]: 'throw' };
+    const r1 = await runTurn(deps(h.db, m.call, routes, seen), s.id, '해 줘');
+    assert.equal(r1.stop, 'end_turn');
+    assert.deepEqual(m.purposes, ['main', 'main'], '200,000 가정이면 7,600은 문턱 아래 — 요약 없음');
+    const r2 = await runTurn(deps(h.db, m.call, routes, seen), s.id, '한 번 더');
+    assert.equal(r2.stop, 'end_turn');
+    const ev = assumedEvents(h.db, s.id);
+    assert.equal(ev.length, 1, '같은 대화의 두 차례에서 한 번만');
+    assert.equal(ev[0]!.message, assumedWindowNotice(200_000));
+    const sent = JSON.stringify(m.reqs.map((q) => ({ system: q.system, messages: q.messages })));
+    assert.ok(!sent.includes(assumedWindowNotice(200_000)), '가정 경고가 모델 요청에 들어감');
+    assertNoModelCall(seen);
+    const u = sessionContextUsage(h.db, s.id);
+    assert.equal(u.window_source, 'assumed');
+    assert.match(contextLines(u).join('\n'), /창 크기 출처: 가정/);
+  } finally { h.cleanup(); }
+});
+
+test('루프: 프로필에 창이 있으면 서버에 묻지 않고 경고도 없다', async () => {
+  const h = setup({ context_window: 50_000 });
+  try {
+    const s = createSession(h.db, { profile: h.prof.id, project: 'demo' }, 'user:test');
+    const m = scripted([{ text: '네.' }]);
+    const seen: string[] = [];
+    await runTurn(deps(h.db, m.call, serverSays10k, seen), s.id, '안녕');
+    assert.equal(seen.length, 0);
+    assert.equal(assumedEvents(h.db, s.id).length, 0);
+    assert.equal(sessionContextUsage(h.db, s.id).window_source, 'profile');
+  } finally { h.cleanup(); }
+});
+
+test('서버: /context와 대화 상세에 창 크기 출처(window_source)', async () => {
+  const h = setup();
+  const app = createApp(h.db, { port: 0, webDir: join(h.db.home, 'no-web') });
+  const { port } = await app.listen();
+  const base = `http://127.0.0.1:${port}`;
+  const get = async (path: string) => (await (await fetch(base + path, { headers: { origin: base } })).json()) as any;
+  try {
+    const s = createSession(h.db, { profile: h.prof.id, project: 'demo' }, 'user:test');
+    await runTurn(deps(h.db, scripted([{ text: '네.' }]).call, serverSays10k, []), s.id, '안녕');
+    const c = (await get(`/api/sessions/${s.id}/context`)).context;
+    assert.equal(c.window_source, 'server');
+    assert.equal(c.window, 10_000);
+    const d = await get(`/api/sessions/${s.id}`);
+    assert.equal(d.context.window_source, 'server');
+    assert.equal(d.context.window, 10_000);
+  } finally {
+    await app.close();
+    h.cleanup();
+  }
+});
+
+const BIN = join(import.meta.dirname, '..', 'bin', 'iris.mjs');
+function cli(home: string, args: string[]) {
+  const env: Record<string, string | undefined> = { ...process.env, NO_COLOR: '1', IRIS_TEST: '1' };
+  delete env.IRIS_ACTOR;
+  const r = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', BIN, ...args, '--home', home], { encoding: 'utf8', env });
+  return { code: r.status, out: `${r.stdout}${r.stderr}` };
+}
+
+test('doctor: 창 크기가 가정되는 native 프로필마다 경고 한 줄(종료 코드 그대로), 프로필에 창이 있으면 없음', () => {
+  const w = world({ verify: [] });
+  try {
+    const { account } = addAccount(w.db, { name: 'fk', runner: 'native', provider: 'fake' }, 't');
+    addProfile(w.db, { name: 'guess-me', runner: 'native', account: account.id, model: 'fake-1' } as Row, 't');
+    addProfile(w.db, { name: 'has-window', runner: 'native', account: account.id, model: 'fake-1', context_window: 64_000 } as Row, 't');
+    const before = cli(w.db.home, ['doctor']);
+    const lines = before.out.split('\n').filter((l) => l.includes(assumedWindowNotice()));
+    assert.equal(lines.length, 1, before.out);
+    assert.match(lines[0]!, /guess-me/);
+    assert.match(lines[0]!, /fake-1/);
+    assert.doesNotMatch(before.out, /has-window.*가정/);
+    // --json(업데이트의 진단 걸음이 읽는 점검 표)에는 실패 항목으로 넣지 않는다.
+    const json = JSON.parse(cli(w.db.home, ['doctor', '--json']).out) as { name: string; ok: boolean }[];
+    assert.ok(!json.some((x) => /창 크기/.test(x.name)));
+    w.db.run("UPDATE profiles SET context_window = 32000 WHERE name = 'guess-me'");
+    const after = cli(w.db.home, ['doctor']);
+    assert.ok(!after.out.includes(assumedWindowNotice()), after.out);
+    assert.equal(before.code, after.code, '경고 줄은 종료 코드를 바꾸지 않는다');
+  } finally { w.cleanup(); }
+});

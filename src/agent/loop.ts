@@ -9,7 +9,8 @@ import { join } from 'node:path';
 import type { Db, Row } from '../core/db.ts';
 import { now, sha256, tail } from '../core/util.ts';
 import { emit } from '../core/events.ts';
-import { COMPACT_RATIO, DEFAULT_CONTEXT_WINDOW, compactThreshold, contextUsage, estimateParts, warnLine, warnStage, WARN_STAGES, type ContextUsage } from '../core/context-usage.ts';
+import { COMPACT_RATIO, assumedWindowNotice, compactThreshold, contextUsage, estimateParts, warnLine, warnStage, WARN_STAGES, type ContextUsage } from '../core/context-usage.ts';
+import { cachedContextWindow, resolveContextWindow, type ResolvedWindow, type WindowDeps } from '../core/context-window.ts';
 import { takeCarry } from '../core/session-settings.ts';
 import { activeMessages, addMessage, getSession, patchSession, setSessionStatus, createSession, takeSteer } from '../core/sessions.ts';
 import { addEvidence, addInbox } from '../core/tasks.ts';
@@ -80,6 +81,8 @@ export interface LoopDeps {
   onProgress?: () => void;
   /** 이 실행이 맡은 요청(turns) id. 사용자 요청 글의 meta.turn_id로 남긴다 — undo · retry가 글과 요청을 정확히 잇는다(src/core/session-undo.ts). */
   turnId?: string;
+  /** 창 크기를 모델 서버에서 읽는 길(src/core/context-window.ts). 시험이 대역 fetch · 시각을 넣는다. 없으면 실제 fetch. */
+  windowDeps?: Partial<WindowDeps>;
 }
 
 /** denied: 승인되지 않은 동작이 이어져 하네스가 도구 쓰기를 멈추고 보고하게 한 것. */
@@ -197,8 +200,15 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
     if (MAIL_WRITE_TOOLS.has(n) && sessionReadMail(db, sessionId)) return false;
     return true;
   });
-  const window = profile.context_window ?? DEFAULT_CONTEXT_WINDOW;
   const model = session.model ?? profile.model;
+  // 창 크기: 프로필 → 모델 서버(하루 기억) → 모델 표 → 가정. 던지지 않는다 — 읽지 못하면 다음 순서로 넘어가 차례를 막지 않는다.
+  const resolved = await resolveContextWindow(db, { profile: windowProfile(profile), account: profileAccount(db, profile), model }, deps.windowDeps);
+  const window = resolved.window;
+  // 가정이면 그 대화에서 한 번만 알린다. 한도 근처 경고와 같은 화면용 사건(session.context_warn, stage 0)이다 — 모델에게 가는 글에는 넣지 않는다.
+  if (resolved.source === 'assumed' && session.kind === 'chat' && !session.state.window_assumed_noted) {
+    noteAssumedWindow(db, sessionId, resolved);
+    session = getSession(db, sessionId);
+  }
   const specs = tools.map((t) => t.spec);
   // 모델에 내줄 도구 목록은 호출마다 다시 본다: 턴 도중에 메일을 읽었으면 그다음 호출부터 보내기 · 지우기 도구를 빼야 한다.
   const specsNow = () => (sessionReadMail(db, sessionId) ? specs.filter((x) => !MAIL_WRITE_TOOLS.has(x.name)) : specs);
@@ -996,7 +1006,8 @@ export async function compact(deps: LoopDeps, sessionId: string, model: string, 
   if (rows.length < 2) return;
   const s = getSession(db, sessionId);
   const profile = db.get('SELECT * FROM profiles WHERE id = ?', s.profile_id)!;
-  const window = profile.context_window ?? DEFAULT_CONTEXT_WINDOW;
+  // 차례 시작에서 정한 값과 같다(서버에서 읽은 값은 그때 기억됐다) — 여기서는 네트워크 없이.
+  const window = cachedContextWindow(db, { profile: windowProfile(profile), account: profileAccount(db, profile), model }, now()).window;
   deps.onEvent?.({ type: 'status', text: '대화가 길어져 요약하는 중…' });
   const prompt = `아래는 지금까지의 작업 기록이다. 다음 항목으로 요약하라.\n\n1. 사용자의 요청과 그동안 받은 지시·교정(원문에 가깝게)\n2. 끝낸 일(바꾼 파일과 무엇을 바꿨는지)\n3. 검증 결과(실행한 명령과 실제 결과 — 통과/실패, 중요한 출력)\n4. 알아낸 사실(파일 위치, 구조, 제약)\n5. 지금 하던 일과 다음에 할 일(바로 실행할 수 있게 구체적으로)\n6. 결과가 확실하지 않은 동작\n\n<기록>\n${render(rows, Math.floor(window * 1.5))}\n</기록>`;
   const { res } = await deps.call({ model, system: COMPACT_SYSTEM, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }], tools: [], maxTokens: 8000, effort: 'low', signal: deps.signal }, 'compact');
@@ -1029,8 +1040,35 @@ export async function compact(deps: LoopDeps, sessionId: string, model: string, 
  */
 export function sessionContextUsage(db: Db, sessionId: string): ContextUsage {
   const s = getSession(db, sessionId);
-  const profile = db.get('SELECT runner, context_window FROM profiles WHERE id = ?', s.profile_id);
+  const profile = db.get('SELECT runner, context_window, account_id, model FROM profiles WHERE id = ?', s.profile_id);
   const runner = String(profile?.runner ?? 'native');
   const parts = runner === 'native' ? estimateParts({ system: String(s.system ?? ''), toolSpecs: ALL_TOOLS.map((t) => t.spec), messages: activeMessages(db, sessionId) as { role: string; content: unknown }[] }) : [];
-  return contextUsage({ runner, contextWindow: profile?.context_window ?? null, state: s.state ?? {}, parts });
+  const w = sessionWindow(db, s, profile);
+  return contextUsage({ runner, contextWindow: w?.window ?? profile?.context_window ?? null, windowSource: w?.source, state: s.state ?? {}, parts });
+}
+
+const windowProfile = (p: Row) => ({ runner: String(p.runner ?? 'native'), context_window: (p.context_window as number | null | undefined) ?? null });
+
+/** 프로필의 계정 행(창 크기를 서버에서 읽을 주소 · 키 이름). 없으면 null. */
+function profileAccount(db: Db, profile: Row | null | undefined): Row | null {
+  return profile?.account_id ? (db.get('SELECT * FROM accounts WHERE id = ?', profile.account_id) ?? null) : null;
+}
+
+/**
+ * 대화의 창 크기와 출처(네트워크 없이 — /context · 대화 상세 응답이 쓴다). native만: CLI 실행기(claude · codex · agy)의 창은 그 CLI가 다루므로 null
+ * (부르는 쪽이 지금처럼 프로필 값 또는 가정을 쓴다). profile은 runner · context_window · account_id · model을 가진 행.
+ */
+export function sessionWindow(db: Db, s: Row, profile: Row | null | undefined): ResolvedWindow | null {
+  if (!profile || String(profile.runner ?? 'native') !== 'native') return null;
+  return cachedContextWindow(db, { profile: windowProfile(profile), account: profileAccount(db, profile), model: s.model ?? profile.model }, now());
+}
+
+/** 창 크기를 가정했다는 글을 이 대화에 한 번 남긴다(화면용 사건 — 한도 근처 경고와 같은 길, stage 0 · window_source 'assumed'). */
+function noteAssumedWindow(db: Db, sessionId: string, w: ResolvedWindow): void {
+  db.tx(() => {
+    const st = getSession(db, sessionId);
+    if (st.state.window_assumed_noted) return;
+    patchSession(db, sessionId, { state: { ...st.state, window_assumed_noted: true } });
+    emit(db, { type: 'session.context_warn', actor: 'engine', project_id: st.project_id, task_id: st.task_id, message: assumedWindowNotice(w.window), data: { session_id: sessionId, stage: 0, window: w.window, window_source: w.source } });
+  });
 }
