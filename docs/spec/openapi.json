@@ -104,6 +104,10 @@
     {
       "name": "오늘",
       "description": "오늘 요약"
+    },
+    {
+      "name": "들어오는 웹훅",
+      "description": "밖의 서비스가 보낸 서명된 POST로 큐 작업을 만든다. 접근 토큰이 아니라 받는 곳의 비밀값으로 만든 서명으로 지킨다. 받는 곳을 만들고 고치는 길은 API에 없다(사용자의 `iris webhook …`에서만)."
     }
   ],
   "paths": {
@@ -19528,6 +19532,136 @@
           }
         }
       }
+    },
+    "/hooks/in/{name}": {
+      "post": {
+        "operationId": "receiveInboundWebhook",
+        "tags": [
+          "들어오는 웹훅"
+        ],
+        "summary": "밖에서 온 서명된 신호로 그 받는 곳의 프로젝트에 큐 작업 하나를 만든다",
+        "description": "`/api` 밖의 경로라 접근 토큰 · 쿠키 · Origin을 보지 않고 **서명만** 본다. 본문은 원래 바이트 그대로 읽어 서명을 확인한다(JSON이 아니어도 받는다 — 그때는 틀의 `{{payload.…}}`가 빈 글자). 서명 방식은 받는 곳마다 하나: 범용(`X-Iris-Timestamp: <유닉스 초>`, `X-Iris-Signature: sha256=<HMAC-SHA256(비밀값, \"<timestamp>.<본문>\")의 16진>`, 시각 허용 오차 ±300초), GitHub(`X-Hub-Signature-256`), GitLab(`X-Gitlab-Token`). 이벤트 종류는 `X-Iris-Event` · `X-GitHub-Event` · `X-Gitlab-Event`, 배달 번호는 `X-Iris-Delivery` · `X-GitHub-Delivery` · `X-Gitlab-Event-UUID`(없으면 본문의 해시). 한도는 설정 `webhook_max_body_bytes`(본문 크기 — 넘으면 다 읽지 않고 413) · `webhook_rate_per_min`(받는 곳마다 분당 횟수) · `webhook_dedupe_min`(같은 배달 번호를 한 번만 처리하는 기간). 받은 것 · 거절한 것은 사건 기록(`webhook.received` · `webhook.rejected`)에 남고 받은 내용은 싣지 않는다. 없는 이름 · 꺼진 받는 곳은 가르지 않고 404이며, 없는 이름은 사건을 남기지 않는다.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "받는 곳의 이름(영소문자 · 숫자 · `-`, 40자까지)",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9-]{1,40}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "description": "밖의 서비스가 보낸 본문(보통 JSON). 서명은 이 바이트 위에서 계산된다.",
+          "content": {
+            "*/*": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "`created` — 서명이 맞아 작업을 만들었다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookResult"
+                },
+                "example": {
+                  "ok": true,
+                  "code": "created",
+                  "task_id": "t_example1"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "`duplicate` — 기간 안에 이미 받은 배달 번호라 작업을 만들지 않았다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookResult"
+                },
+                "example": {
+                  "ok": true,
+                  "code": "duplicate"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "`event_ignored` — 서명은 맞으나 이 받는 곳이 다루지 않는 이벤트 종류라 작업을 만들지 않았다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookResult"
+                },
+                "example": {
+                  "ok": true,
+                  "code": "event_ignored"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`bad_signature` — 서명이 없거나 틀렸다(또는 이 컴퓨터의 보관소에 비밀값이 없다)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookResult"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found` — 그런 이름의 받는 곳이 없거나 꺼져 있다(받는 곳이 하나도 없으면 늘 404)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookResult"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`too_large` — 본문이 `webhook_max_body_bytes`를 넘었다(다 읽지 않고 거절하고 연결을 닫는다)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookResult"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` — 이 받는 곳의 분당 횟수를 넘었다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookResult"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`task_failed` — 작업을 만들지 못했다(예: 프로젝트의 기본 프로필이 없다)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookResult"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -32223,6 +32357,38 @@
             }
           }
         }
+      },
+      "HookResult": {
+        "type": "object",
+        "description": "들어오는 웹훅의 응답. 상태 코드와 짧은 코드만 싣는다 — 비밀값 · 기대한 서명 · 받은 머리글 · 받은 내용은 싣지 않는다.",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "상태 코드가 2xx이면 true"
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "created",
+              "duplicate",
+              "event_ignored",
+              "not_found",
+              "too_large",
+              "rate_limited",
+              "bad_signature",
+              "task_failed"
+            ],
+            "description": "짧은 결과 코드"
+          },
+          "task_id": {
+            "type": "string",
+            "description": "만든 작업의 id(`created`일 때만)"
+          }
+        },
+        "required": [
+          "ok",
+          "code"
+        ]
       }
     }
   }

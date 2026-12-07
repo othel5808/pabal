@@ -7,6 +7,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Db, Row } from '../core/db.ts';
 import { readableLog } from '../engine/logview.ts';
 import { IrisError } from '../core/util.ts';
+import { inboundWebhookMaxBody, receiveInboundWebhook } from '../core/inbound-webhooks.ts';
 import { addDenyRule, addDenySite, denyGapRunners, denyGapText, listDenyRules, listDenySites, removeDenyRule, removeDenySite } from '../core/deny-rules.ts';
 import { listEvents, lastEventId } from '../core/events.ts';
 import * as cfg from '../core/config.ts';
@@ -76,6 +77,8 @@ export interface ServerOptions {
   secrets?: SecretStore;
   /** 모델 목록을 조회하는 길(시험에서 대역을 넣는다). 없으면 실제 공급자 API · CLI. */
   modelDeps?: Partial<ModelDeps>;
+  /** 시계(ms). 들어오는 웹훅의 시각 · 분당 횟수에 쓴다 — 시험에서 넣는다. 없으면 코어의 시계. */
+  now?: () => number;
 }
 
 const MIME: Record<string, string> = {
@@ -210,6 +213,17 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     if (!token || body.token !== token) return send(res, 401, { error: { code: 'unauthorized', message: '토큰이 맞지 않습니다.' } });
     res.setHeader('set-cookie', `iris_token=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`);
     return send(res, 200, { ok: true });
+  }, { auth: false });
+  // 들어오는 웹훅: 밖의 서비스가 보낸 서명된 POST. 접근 토큰 · 쿠키 · Origin을 보지 않고 서명만 본다(코어의 receiveInboundWebhook).
+  // /api 밖이라 이 경로 하나만 토큰 검사 밖이다. 받는 곳을 만들거나 바꾸는 길은 서버에 없다(CLI의 사용자 이름표에서만).
+  direct('POST', '/hooks/in/:name', async ({ req, res, params }) => {
+    const name = params[0]!;
+    const max = inboundWebhookMaxBody(db);
+    const raw = await readRaw(req, max);
+    const r = receiveInboundWebhook(db, secrets, { name, headers: req.headers, rawBody: raw ?? Buffer.alloc(0), tooLarge: raw === null, now: opts.now?.() });
+    // 다 읽지 않은 본문이 남았으면 응답 뒤 연결을 닫는다(남은 바이트를 읽지 않는다).
+    if (raw === null) res.setHeader('connection', 'close');
+    return send(res, r.status, { ok: r.status < 300, code: r.code, ...(r.task_id ? { task_id: r.task_id } : {}) });
   }, { auth: false });
   direct('GET', '/api/stream', ({ req, res, url }) => stream(req, res, url), { anyMethod: true });
   direct('GET', '/api/sessions/:id/stream', ({ req, res, params }) => sessionStream(req, res, decodeURIComponent(params[0]!)));
@@ -846,11 +860,50 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     }
   }
 
+  /**
+   * 본문을 원래 바이트 그대로 읽는다(서명이 바이트 위에서 계산된다). 길이 머리나 읽은 양이 max를 넘으면 더 읽지 않고 null.
+   * 남은 본문은 읽지 않고 흘려보내지도 않는다 — 부르는 쪽이 응답에 connection: close를 붙인다.
+   */
+  function readRaw(req: IncomingMessage, max: number): Promise<Buffer | null> {
+    const declared = Number(req.headers['content-length']);
+    if (Number.isFinite(declared) && declared > max) return Promise.resolve(null);
+    // for await를 중간에 끊으면 요청 흐름과 함께 소켓이 닫혀 응답을 보낼 수 없다 — 사건으로 읽고 넘치면 멈춰 둔다.
+    return new Promise((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      const stop = () => {
+        req.off('data', onData);
+        req.off('end', onEnd);
+        req.off('error', onError);
+        // 멈춘 뒤 보낸 쪽이 끊어도 처리되지 않은 오류로 서버가 죽지 않게 한다.
+        req.on('error', () => {});
+      };
+      const onData = (c: Buffer) => {
+        size += c.length;
+        if (size <= max) return void chunks.push(c);
+        stop();
+        req.pause();
+        resolve(null);
+      };
+      const onEnd = () => (stop(), resolve(Buffer.concat(chunks)));
+      const onError = (e: Error) => (stop(), reject(e));
+      req.on('data', onData);
+      req.on('end', onEnd);
+      req.on('error', onError);
+    });
+  }
+
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://x');
     const path = url.pathname;
     try {
       if (!hostAllowed(req)) return send(res, 403, { error: { code: 'bad_host', message: '허용되지 않은 Host 입니다.' } });
+      // 들어오는 웹훅: 등록부(direct, auth: false)에 맞는 것만 받고, /hooks 아래 나머지는 404(화면 파일로 넘기지 않는다).
+      if (path === '/hooks' || path.startsWith('/hooks/')) {
+        const hook = findDirect(false, req.method, path);
+        if (hook) return void (await hook.d.h({ req, res, url, params: hook.params }));
+        return send(res, 404, { ok: false, code: 'not_found' });
+      }
       if (path.startsWith('/api/')) {
         if (!sameSite(req)) return send(res, 403, { error: { code: 'cross_site', message: '다른 사이트에서 온 요청은 받지 않습니다.' } });
         const open = findDirect(false, req.method, path);

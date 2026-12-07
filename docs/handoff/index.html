@@ -2119,7 +2119,7 @@ iris inbox ; iris inbox resolve &lt;확인함 ID&gt; &lt;선택지&gt; [--note &
 <h1>명세 — API · CLI</h1>
 <p class="meta">이 탭은 <code>docs/spec/openapi.json</code> · <code>docs/spec/cli.json</code>에서 만들어 낸다(<code>scripts/spec-page.ts</code>). 여기를 손으로 고치지 말고 명세 파일을 고친 뒤 <code>npm run spec:page</code>를 돌린다. 어긋나면 <code>test/spec-page.test.ts</code>가 떨어진다. 코드가 정본이고 명세는 그 사본이다.</p>
 <ul><li><a href="#spec-api">API</a> — <a href="#spec-auth">인증</a> · <a href="#spec-common-errors">공통 오류</a> · <a href="#spec-paths">경로</a> · <a href="#spec-schemas">스키마</a></li><li><a href="#spec-cli">CLI</a> — <a href="#spec-cli-actor">이름표</a> · <a href="#spec-cli-global">모든 명령의 옵션</a> · <a href="#spec-cli-exit">끝남 코드</a> · <a href="#spec-cmds">명령</a></li></ul>
-<h2 id="spec-api">API <span class="meta">(Iris 서버 API 0.0.1 · OpenAPI 3.1.0 · 경로 141개 · 동작 177개)</span></h2>
+<h2 id="spec-api">API <span class="meta">(Iris 서버 API 0.0.1 · OpenAPI 3.1.0 · 경로 142개 · 동작 178개)</span></h2>
 <p>Iris 서버(<code>iris serve</code>, <code>src/server/server.ts</code> <code>createApp</code>)의 HTTP API. 코드가 정본이고 이 파일은 그 사본이다.<br>경로 목록(방법 + 경로)은 시험(<code>test/spec-openapi.test.ts</code>)이 서버의 등록부(<code>createApp(…).routes()</code>)와 양쪽으로 맞춰 본다. 요청 · 응답 필드는 손으로 맞춘 것이다.</p>
 <p>공통:</p>
 <ul><li>요청 본문은 JSON(<code>content-type: application/json</code>)이다. GET · DELETE가 아닌 요청이 JSON이 아니면 415 <code>bad_content_type</code>(파일 올리기는 예외). 본문은 2,000,000바이트까지(대화 메시지는 30,000,000), 넘으면 413 <code>too_large</code>. 객체가 아닌 JSON은 <code>{}</code>로 읽는다.</li><li>처리 함수가 아무것도 돌려주지 않으면 <code>{&quot;ok&quot;: true}</code>.</li><li>오류는 늘 <code>{&quot;error&quot;: {&quot;code&quot;, &quot;message&quot;}}</code>(스키마 <code>Error</code>). 상태 코드는 오류를 던진 곳이 정한다(<code>IrisError(code, message, status)</code>, 정하지 않으면 400). 코드 → 상태를 한곳에서 대응하는 함수는 없다 — 동작마다 적었다. <code>IrisError</code>가 아닌 예외는 500 <code>internal</code>.</li><li>웹의 처리자 이름표는 늘 사용자(<code>user:web</code>)다. 그래서 에이전트 이름표에만 나는 오류(<code>forbidden</code> · <code>user_owned</code> 403)는 이 API에서 나지 않는다.</li><li>시각은 따로 적지 않으면 1970년부터의 밀리초(정수)다.</li><li>모든 요청에 먼저 걸리는 검사: Host(루프백에 열렸는데 Host가 루프백이 아니면 403 <code>bad_host</code>) → Origin(다른 사이트면 403 <code>cross_site</code>) → 토큰(401 <code>unauthorized</code>) → 일부 경로의 Origin 필수(403 <code>origin_required</code>).</li></ul>
@@ -9923,7 +9923,41 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr></tbody></table></div>
 </div></details>
 </details>
-<h3 id="spec-schemas">스키마 <span class="meta">(160개)</span></h3>
+<details class="sp-fold" id="spec-tag-22"><summary><strong>들어오는 웹훅</strong> <span class="meta">1개 · 밖의 서비스가 보낸 서명된 POST로 큐 작업을 만든다. 접근 토큰이 아니라 받는 곳의 비밀값으로 만든 서명으로 지킨다. 받는 곳을 만들고 고치는 길은 API에 없다(사용자의 <code>iris webhook …</code>에서만).</span></summary>
+<details class="sp-op" id="spec-op-receiveInboundWebhook"><summary><span class="sp-method">POST</span> <code>/hooks/in/{name}</code> <span class="sp-sum">밖에서 온 서명된 신호로 그 받는 곳의 프로젝트에 큐 작업 하나를 만든다</span></summary>
+<div class="sp-op-body">
+<p><code>/api</code> 밖의 경로라 접근 토큰 · 쿠키 · Origin을 보지 않고 **서명만** 본다. 본문은 원래 바이트 그대로 읽어 서명을 확인한다(JSON이 아니어도 받는다 — 그때는 틀의 <code>{{payload.…}}</code>가 빈 글자). 서명 방식은 받는 곳마다 하나: 범용(<code>X-Iris-Timestamp: &lt;유닉스 초&gt;</code>, <code>X-Iris-Signature: sha256=&lt;HMAC-SHA256(비밀값, &quot;&lt;timestamp&gt;.&lt;본문&gt;&quot;)의 16진&gt;</code>, 시각 허용 오차 ±300초), GitHub(<code>X-Hub-Signature-256</code>), GitLab(<code>X-Gitlab-Token</code>). 이벤트 종류는 <code>X-Iris-Event</code> · <code>X-GitHub-Event</code> · <code>X-Gitlab-Event</code>, 배달 번호는 <code>X-Iris-Delivery</code> · <code>X-GitHub-Delivery</code> · <code>X-Gitlab-Event-UUID</code>(없으면 본문의 해시). 한도는 설정 <code>webhook_max_body_bytes</code>(본문 크기 — 넘으면 다 읽지 않고 413) · <code>webhook_rate_per_min</code>(받는 곳마다 분당 횟수) · <code>webhook_dedupe_min</code>(같은 배달 번호를 한 번만 처리하는 기간). 받은 것 · 거절한 것은 사건 기록(<code>webhook.received</code> · <code>webhook.rejected</code>)에 남고 받은 내용은 싣지 않는다. 없는 이름 · 꺼진 받는 곳은 가르지 않고 404이며, 없는 이름은 사건을 남기지 않는다.</p>
+<p class="meta">인증 없이 부를 수 있다.</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>name</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>받는 곳의 이름(영소문자 · 숫자 · <code>-</code>, 40자까지)</td></tr></tbody></table></div>
+<p>본문(선택) — 밖의 서비스가 보낸 본문(보통 JSON). 서명은 이 바이트 위에서 계산된다.</p>
+<p class="meta">내용 형식 <code>*/*</code></p>
+<p>형: string (binary)</p>
+<h4>응답</h4>
+<h5><code>200</code> <code>duplicate</code> — 기간 안에 이미 받은 배달 번호라 작업을 만들지 않았다</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>스키마 <a href="#spec-schema-HookResult">HookResult</a></p>
+<h5>보기</h5><pre><code>{
+  &quot;ok&quot;: true,
+  &quot;code&quot;: &quot;duplicate&quot;
+}</code></pre>
+<h5><code>201</code> <code>created</code> — 서명이 맞아 작업을 만들었다</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>스키마 <a href="#spec-schema-HookResult">HookResult</a></p>
+<h5>보기</h5><pre><code>{
+  &quot;ok&quot;: true,
+  &quot;code&quot;: &quot;created&quot;,
+  &quot;task_id&quot;: &quot;t_example1&quot;
+}</code></pre>
+<h5><code>202</code> <code>event_ignored</code> — 서명은 맞으나 이 받는 곳이 다루지 않는 이벤트 종류라 작업을 만들지 않았다</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>스키마 <a href="#spec-schema-HookResult">HookResult</a></p>
+<h5>보기</h5><pre><code>{
+  &quot;ok&quot;: true,
+  &quot;code&quot;: &quot;event_ignored&quot;
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>bad_signature</code> — 서명이 없거나 틀렸다(또는 이 컴퓨터의 보관소에 비밀값이 없다)</td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 그런 이름의 받는 곳이 없거나 꺼져 있다(받는 곳이 하나도 없으면 늘 404)</td></tr><tr><td><code>413</code></td><td><code>too_large</code> — 본문이 <code>webhook_max_body_bytes</code>를 넘었다(다 읽지 않고 거절하고 연결을 닫는다)</td></tr><tr><td><code>429</code></td><td><code>rate_limited</code> — 이 받는 곳의 분당 횟수를 넘었다</td></tr><tr><td><code>500</code></td><td><code>task_failed</code> — 작업을 만들지 못했다(예: 프로젝트의 기본 프로필이 없다)</td></tr></tbody></table></div>
+</div></details>
+</details>
+<h3 id="spec-schemas">스키마 <span class="meta">(161개)</span></h3>
 <details class="sp-op" id="spec-schema-Error"><summary><code>Error</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
 
 <div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>error</code></td><td>object</td><td>필수</td><td></td></tr><tr><td><code>error.code</code></td><td>string</td><td>필수</td><td><code>IrisError</code> 코드(기계가 가르는 값)</td></tr><tr><td><code>error.message</code></td><td>string</td><td>필수</td><td>사람이 읽는 글(한국어)</td></tr></tbody></table></div>
@@ -10599,6 +10633,10 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <details class="sp-op" id="spec-schema-SkillCuratorStatus"><summary><code>SkillCuratorStatus</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
 
 <div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>settings</code></td><td>object</td><td>필수</td><td>설정(<code>skill_curate</code> · <code>skill_stale_days</code> · <code>skill_archive_days</code> · <code>skill_curate_every_days</code>)</td></tr><tr><td><code>settings.enabled</code></td><td>boolean</td><td>필수</td><td>자동 정리 켜짐(기본 켜짐)</td></tr><tr><td><code>settings.stale_days</code></td><td>integer</td><td>필수</td><td>묵힘 날수(기본 14)</td></tr><tr><td><code>settings.archive_days</code></td><td>integer</td><td>필수</td><td>보관 날수(기본 30)</td></tr><tr><td><code>settings.every_days</code></td><td>integer</td><td>필수</td><td><code>iris serve</code> 안에서 도는 간격(일, 기본 7)</td></tr><tr><td><code>last_run</code></td><td>object | null</td><td>필수</td><td>마지막으로 실제로 돈 정리의 보고(미리 보기는 남기지 않는다). 없으면 null</td></tr><tr><td><code>skills</code></td><td>array&lt;object&gt;</td><td>필수</td><td>지금 있는 전역 스킬마다(이름 순)</td></tr><tr><td><code>skills[].name</code></td><td>string</td><td>필수</td><td>스킬 이름</td></tr><tr><td><code>skills[].category</code></td><td>string</td><td>필수</td><td>분류 폴더</td></tr><tr><td><code>skills[].origin</code></td><td>string<br>값: <code>&quot;agent&quot;</code> · <code>&quot;market&quot;</code> · <code>&quot;unknown&quot;</code></td><td>필수</td><td>출처 판정 — <code>agent</code>만 정리 대상</td></tr><tr><td><code>skills[].stage</code></td><td>string<br>값: <code>&quot;active&quot;</code> · <code>&quot;stale&quot;</code></td><td>필수</td><td>단계(대상이 아니면 의미 없음 — 늘 <code>active</code>)</td></tr><tr><td><code>skills[].pinned</code></td><td>boolean</td><td>필수</td><td>고정했는가</td></tr><tr><td><code>skills[].last_used_at</code></td><td>integer | null</td><td>필수</td><td>마지막으로 쓰인 때</td></tr><tr><td><code>skills[].use_count</code></td><td>integer</td><td>필수</td><td>쓰인 횟수</td></tr><tr><td><code>skills[].created_at</code></td><td>integer | null</td><td>필수</td><td>만든 때(기록이 없으면 null)</td></tr><tr><td><code>skills[].base_at</code></td><td>integer | null</td><td>필수</td><td>지난 날수를 세는 기준 시각(기록이 없으면 null)</td></tr><tr><td><code>skills[].days</code></td><td>integer | null</td><td>필수</td><td>기준 시각부터 지난 날수</td></tr><tr><td><code>archived</code></td><td>array&lt;<a href="#spec-schema-ArchivedSkill">ArchivedSkill</a>&gt;</td><td>필수</td><td>보관된 스킬</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-schema-HookResult"><summary><code>HookResult</code> <span class="sp-sum">들어오는 웹훅의 응답. 상태 코드와 짧은 코드만 싣는다 — 비밀값 · 기대한 서명 · 받은 머리글 · 받은 내용은 싣지 않는다.</span></summary><div class="sp-op-body">
+
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>ok</code></td><td>boolean</td><td>필수</td><td>상태 코드가 2xx이면 true</td></tr><tr><td><code>code</code></td><td>string<br>값: <code>&quot;created&quot;</code> · <code>&quot;duplicate&quot;</code> · <code>&quot;event_ignored&quot;</code> · <code>&quot;not_found&quot;</code> · <code>&quot;too_large&quot;</code> · <code>&quot;rate_limited&quot;</code> · <code>&quot;bad_signature&quot;</code> · <code>&quot;task_failed&quot;</code></td><td>필수</td><td>짧은 결과 코드</td></tr><tr><td><code>task_id</code></td><td>string</td><td></td><td>만든 작업의 id(<code>created</code>일 때만)</td></tr></tbody></table></div>
 </div></details>
 <h2 id="spec-cli">CLI <span class="meta">(iris 0.0.1 · 명령 39개 · 하위 명령 149개)</span></h2>
 <p>Iris 명령줄. 읽기 · 쓰기는 데이터 홈의 저장소(DB)에 직접 하고, 실행은 엔진(iris serve)이 맡는다. 옵션은 --이름 값 또는 --이름=값으로 준다(값 없는 옵션은 type bool). 같은 옵션을 여러 번 줄 수 있는 것은 type list, 그 밖의 옵션을 여러 번 주면 마지막 값이 남는다. -- 뒤는 모두 위치 인자다. 명령줄은 모르는 옵션을 거절하지 않고 무시한다(이 명세에 없는 옵션은 아무 일도 하지 않는다).</p>
