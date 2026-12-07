@@ -7,7 +7,7 @@ import type { ContextUsage } from '../src/core/context-usage.ts';
 import type { SessionAgentItem } from '../src/core/agents-view.ts';
 import type { GoalView } from '../src/core/goal.ts';
 import type { CheckpointItem } from '../web/src/chatRollback.ts';
-import { agentRows, checkpointView, contextView, elapsedText, goalView, runCount } from '../web/src/runTab.ts';
+import { agentRows, checkpointView, contextView, elapsedText, goalView, runCount, runOpens } from '../web/src/runTab.ts';
 import { sideTabs } from '../web/src/sidePanel.ts';
 
 const T0 = 1_800_000_000_000;
@@ -117,4 +117,18 @@ test('진행 탭은 보기만 한다: 멈추기 · 목표 바꾸기 · 되돌리
   const src = readFileSync(new URL('../web/src/components/RunTab.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /'POST'|'DELETE'|'PATCH'/);
   assert.doesNotMatch(src, /<Button\b/);
+});
+
+test('진행 탭을 열 때마다 다시 읽는 열쇠가 바뀐다(대화가 쉬는 동안에도 /agents를 다시 읽어 목록과 수를 맞춘다)', () => {
+  // 다른 탭에서 진행 탭으로 오면 한 번 센다.
+  assert.equal(runOpens(0, 'files', 'run'), 1);
+  assert.equal(runOpens(1, 'changes', 'run'), 2);
+  // 진행 탭에 머물거나, 진행 탭을 떠나거나, 다른 탭끼리 오가면 그대로.
+  assert.equal(runOpens(2, 'run', 'run'), 2);
+  assert.equal(runOpens(2, 'run', 'files'), 2);
+  assert.equal(runOpens(2, 'files', 'changes'), 2);
+  // 칸이 읽는 /agents의 열쇠에 연 횟수가 들어간다.
+  const src = readFileSync(new URL('../web/src/components/SidePanel.tsx', import.meta.url), 'utf8');
+  assert.match(src, /runOpens\(/);
+  assert.match(src, /\/agents`, busy, agentsKey\)/);
 });

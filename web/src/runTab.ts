@@ -7,7 +7,7 @@ import type {SessionAgentItem} from '../../src/core/agents-view.ts';
 import type {ContextResponse} from './chatContext.ts';
 import type {GoalResponse} from './chatGoal.ts';
 import type {CheckpointList} from './chatRollback.ts';
-import type {TabCount} from './sidePanel.ts';
+import type {SideTab, TabCount} from './sidePanel.ts';
 
 /** GET /api/sessions/:id/agents — 화면이 쓰는 모양(items는 코어 SessionAgentItem). */
 export interface RunAgentsResponse {
@@ -127,6 +127,14 @@ export function agentRows(res: RunAgentsResponse | null | undefined, at: number)
 /** 진행 탭에 붙일 수: 돌고 있는 것의 수(0이면 탭에 붙지 않는다). */
 export function runCount(res: RunAgentsResponse | null | undefined): TabCount {
   return {count: (res?.items ?? []).filter(isActive).length, more: false};
+}
+
+/**
+ * 진행 탭을 연 횟수: 다른 탭에서 진행 탭으로 올 때만 하나 는다. 칸이 읽는 /agents의 다시 읽기 열쇠에 넣어,
+ * 대화가 쉬는 동안 다른 탭에 있다가 진행 탭을 열어도 목록과 수를 새로 읽게 한다.
+ */
+export function runOpens(opens: number, prev: SideTab, next: SideTab): number {
+  return next === 'run' && prev !== 'run' ? opens + 1 : opens;
 }
 
 // ───────── 지속 목표 ─────────

@@ -14,7 +14,7 @@ import type {PickedFile} from '../filePanel';
 import {parseSideTab, sideTabs, type SideTab, type TabCount} from '../sidePanel';
 import {FilePanel} from './FilePanel';
 import {RunTab, useRunData} from './RunTab';
-import {runCount, type RunAgentsResponse} from '../runTab';
+import {runCount, runOpens, type RunAgentsResponse} from '../runTab';
 
 export interface SidePanelProps {
   sessionId: string;
@@ -36,7 +36,15 @@ export function SidePanel({sessionId, projectId, reloadKey, busy, tab, onTab, on
   const [changes, setChanges] = useState<TabCount | null>(null);
   // 진행 탭의 수(돌고 있는 것)는 탭을 열지 않아도 붙인다 — 하위 에이전트 · 백그라운드 명령은 칸이 읽어 진행 탭에 넘긴다.
   const runKey = `${reloadKey}:${refreshKey}`;
-  const agents = useRunData<RunAgentsResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/agents`, busy, runKey);
+  // 진행 탭을 열 때마다 /agents를 다시 읽는다(쉬는 동안 다른 탭에서 바뀐 상태도 목록 · 수에 맞춘다). 처음 그릴 때는 이미 읽으므로 세지 않는다.
+  const [prevTab, setPrevTab] = useState(tab);
+  const [opens, setOpens] = useState(0);
+  if (prevTab !== tab) {
+    setPrevTab(tab);
+    setOpens(runOpens(opens, prevTab, tab));
+  }
+  const agentsKey = `${runKey}:${opens}`;
+  const agents = useRunData<RunAgentsResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/agents`, busy, agentsKey);
   const tabs = sideTabs({changes, run: runCount(agents.data)});
   const current = tabs.find(t => t.id === tab) ?? tabs[0]!;
   return (
