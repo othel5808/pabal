@@ -81,10 +81,16 @@ test('읽기: 이름이 무엇이든(콜론 · 공백 · 기호 · 한글 · 긴
   assert.ok(names.includes('cli:overage:extra'), '콜론이 든 이름');
   assert.ok(names.includes('cli:bad name!'), '공백 · 기호');
   assert.ok(names.includes('cli:주간 한도'), '한글');
-  assert.ok(names.includes(`cli:${'x'.repeat(200)}…`), '200자 넘는 이름은 앞 200자 + …');
+  assert.ok(names.includes(`cli:${'x'.repeat(300)}`), '긴 이름도 줄이지 않고 그대로');
   // 제어 문자는 터미널을 흔들 수 있어 \uXXXX 글로 바꿔 살린다(버리지 않는다).
   assert.ok(names.includes('cli:esc\\u001b[31mred\\u0007'), JSON.stringify(names));
   assert.equal(got.length, 5);
+  // 바꿔 쓴 글이 원래 글과 겹치지 않는다: 제어 문자와 그 글을 그대로 적은 이름은 서로 다른 창이다(역슬래시도 \\로).
+  const esc = claudeRateLimits({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows: {
+    'a\u0001': { utilization: 0.1, resetsAt: 1764900000 },
+    'a\\u0001': { utilization: 0.2, resetsAt: 1764900000 },
+  } } }).map((o) => o.window);
+  assert.equal(new Set(esc).size, 2, JSON.stringify(esc));
   // rateLimitType 하나만 올 때도 같다.
   assert.deepEqual(claudeRateLimits({ type: 'rate_limit_event', rate_limit_info: { rateLimitType: 'overage:extra', utilization: 0.2, resetsAt: 1764830000 } }).map((o) => o.window), ['cli:overage:extra']);
 });
@@ -114,6 +120,37 @@ test('저장 · 요약 · 터미널: 콜론이 든 모르는 이름(overage:extr
     r = iris(w.db.home, 'usage', '--accounts');
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout.split('claude-o')[1]!, /overage:extra 30% \(CLI 관측 · /);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('저장 · 요약 · 터미널: 앞 200자가 같고 뒤가 다른 두 긴 이름은 서로 다른 창으로 둘 다 저장 · 표시된다', () => {
+  const w = world();
+  try {
+    const T = 1_900_000_000_000;
+    const { account } = addAccount(w.db, { name: 'claude-long', runner: 'claude' }, 'test');
+    const head = 'w'.repeat(200);
+    // 요약은 넣어 준 시계(T)로, 터미널은 실제 시계로 보므로 둘 다보다 먼 초기화 시각.
+    const far = Math.max(T, Date.now()) + 365 * D;
+    const col = rateLimitCollector();
+    col.see({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows: {
+      [`${head}_alpha`]: { utilization: 0.11, resetsAt: far / 1000 },
+      [`${head}_beta`]: { utilization: 0.22, resetsAt: far / 1000 },
+    } } }, T - 1000);
+    recordRateLimits(w.db, account.id, col.list());
+    assert.deepEqual(w.db.all('SELECT window, utilization FROM account_cli_limits WHERE account_id = ? ORDER BY window', account.id).map((r) => [r.window, r.utilization]), [
+      [`cli:${head}_alpha`, 0.11],
+      [`cli:${head}_beta`, 0.22],
+    ]);
+    assert.deepEqual(accountCliLimits(w.db, account.id, T).others!.map((o) => [o.window, o.utilization]), [[`${head}_alpha`, 0.11], [`${head}_beta`, 0.22]]);
+    const a = accountSummary(w.db, T).accounts.find((x) => x.name === 'claude-long')!;
+    assert.deepEqual(a.others!.map((o) => [o.window, o.remaining_pct]), [[`${head}_alpha`, 89], [`${head}_beta`, 78]]);
+    const r = iris(w.db.home, 'account', 'usage');
+    assert.equal(r.status, 0, r.stderr);
+    const out = r.stdout.replace(/\s+/g, ' ');
+    assert.ok(out.includes(`${head}_alpha 11%`), out);
+    assert.ok(out.includes(`${head}_beta 22%`), out);
   } finally {
     w.cleanup();
   }

@@ -77,25 +77,22 @@ export interface RateLimitSeen extends RateLimitObs {
 
 const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
-/** CLI가 준 창 이름을 저장할 때 살리는 길이(넘으면 앞부분 + …). */
-const CLI_WINDOW_NAME_MAX = 200;
-
 /**
- * CLI가 준 창 이름 → 저장할 이름. 이름이 무엇이든(콜론 · 공백 · 기호 · 한글) 그대로 살린다.
- * 다만 제어 문자(터미널 이스케이프 등)는 `\uXXXX` 글로 바꾸고, 200자를 넘으면 앞 200자 + …로 줄인다. 빈 이름 · 문자열이 아니면 null.
+ * CLI가 준 창 이름 → 저장할 이름. 이름이 무엇이든(콜론 · 공백 · 기호 · 한글 · 긴 이름) 줄이지 않고 그대로 살린다.
+ * 다만 제어 문자(터미널 이스케이프 등)는 `\uXXXX` 글로, 역슬래시는 `\\`로 바꾼다 — 역슬래시도 바꾸므로 서로 다른 이름이 같은 글이 되지 않는다(겹쳐 한 관측이 사라지지 않게).
+ * 빈 이름 · 문자열이 아니면 null.
  */
 function cliWindowName(name: unknown): string | null {
   if (typeof name !== 'string' || name === '') return null;
   // eslint-disable-next-line no-control-regex
-  const safe = name.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
-  return safe.length > CLI_WINDOW_NAME_MAX ? `${safe.slice(0, CLI_WINDOW_NAME_MAX)}…` : safe;
+  return name.replace(/[\\\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (c) => (c === '\\' ? '\\\\' : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
 }
 
 /**
  * Claude Code의 `"type":"rate_limit_event"` 줄 하나 → 창별 관측. 정해진 자리만 읽고 나머지 칸(session_id · uuid 등)은 옮기지 않는다.
  * unifiedWindows가 있으면 그 안의 창 전부, 없으면 맨 위 rateLimitType의 한 창. resetsAt은 초 단위 epoch다.
  * five_hour · seven_day는 그 이름으로, 그 밖의 창(seven_day_opus · seven_day_overage_included 등 — Iris가 모르는 이름이라도)은 `cli:<이름>`으로.
- * 창 이름은 무엇이든 살린다(제어 문자만 `\uXXXX` 글로, 200자 넘으면 줄임). 창마다 utilization · resetsAt이 수가 아니거나 이름이 비면 그 창만 버린다 — 예외를 던지지 않는다(문자열이 오면 JSON으로 풀어 본다).
+ * 창 이름은 무엇이든 줄이지 않고 살린다(제어 문자는 `\uXXXX` 글로, 역슬래시는 `\\`로). 창마다 utilization · resetsAt이 수가 아니거나 이름이 비면 그 창만 버린다 — 예외를 던지지 않는다(문자열이 오면 JSON으로 풀어 본다).
  */
 export function claudeRateLimits(ev: unknown): RateLimitObs[] {
   try {
