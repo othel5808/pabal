@@ -3,7 +3,6 @@ import {AppShell, useAppShellMobile} from '@astryxdesign/core/AppShell';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
-import {Card} from '@astryxdesign/core/Card';
 import {Center} from '@astryxdesign/core/Center';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {DropdownMenu, type DropdownMenuOption} from '@astryxdesign/core/DropdownMenu';
@@ -19,6 +18,8 @@ import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {Tooltip} from '@astryxdesign/core/Tooltip';
+import {TopNavItem} from '@astryxdesign/core/TopNav';
+import {Divider} from '@astryxdesign/core/Divider';
 import {
   ChatBubbleLeftRightIcon, EnvelopeIcon, QueueListIcon, FolderIcon, UserGroupIcon, KeyIcon, AcademicCapIcon, ClockIcon, ArrowDownTrayIcon, BoltIcon, Cog6ToothIcon, EyeIcon, PuzzlePieceIcon, ChartBarIcon, ChatBubbleOvalLeftEllipsisIcon, WrenchScrewdriverIcon, CheckCircleIcon, CalendarDaysIcon, LinkIcon, InboxStackIcon, CheckIcon, ChevronUpDownIcon,
 } from '@heroicons/react/24/outline';
@@ -134,19 +135,17 @@ function Login() {
   };
   return (
     <Center height="100dvh">
-      <Card width={380} padding={6}>
-        <VStack gap={4}>
-          <VStack gap={1}>
-            <Heading level={1}>Iris</Heading>
-            <Text type="supporting" color="secondary">
-              이 서버는 접근 토큰이 필요합니다. 서버를 시작할 때 지정한 토큰을 넣으세요.
-            </Text>
-          </VStack>
-          {error && <Banner status="error" title={error} />}
-          <TextInput label="접근 토큰" type="password" value={token} onChange={setToken} onEnter={submit} hasAutoFocus />
-          <Button label="들어가기" variant="primary" onClick={submit} />
+      <VStack gap={4} width="100%" maxWidth={380} padding={6}>
+        <VStack gap={1}>
+          <Heading level={1}>Iris</Heading>
+          <Text type="supporting" color="secondary">
+            이 서버는 접근 토큰이 필요합니다. 서버를 시작할 때 지정한 토큰을 넣으세요.
+          </Text>
         </VStack>
-      </Card>
+        {error && <Banner status="error" title={error} />}
+        <TextInput label="접근 토큰" type="password" value={token} onChange={setToken} onEnter={submit} hasAutoFocus />
+        <Button label="들어가기" variant="primary" onClick={submit} />
+      </VStack>
     </Center>
   );
 }
@@ -244,6 +243,58 @@ function NavFooterIcons({collapsible, item, blocked, onPick}: {collapsible: Coll
   );
 }
 
+/**
+ * 휴대전화 폭의 맨 위 가로 줄: 이름 · 화면 항목(가로로 넘겨 본다) · 엔진 상태 점 · 설정(톱니)과 막힌 AI 계정 수.
+ * 넓은 화면의 왼쪽 메뉴와 같은 항목 · 같은 표시를 싣는다. 엔진 상태 · 버전 글은 점의 풍선말로 읽힌다.
+ */
+/** 맨 위 가로 줄 · 맨 아래 사용량 줄의 바탕: 테마의 옅은 바탕(왼쪽 메뉴와 같은 색). */
+const MUTED_BAR = {backgroundColor: 'var(--color-background-muted)'} as const;
+
+function PhoneNav({items, selected, item, blocked, onPick, engineOn, running, engineText, version}: {
+  items: {id: string; label: string; end?: ReactNode}[];
+  selected: (id: string) => boolean;
+  item: string | null;
+  blocked: number;
+  onPick: (id: string) => void;
+  engineOn: boolean;
+  running: boolean;
+  engineText: string;
+  version: string;
+}) {
+  // TopNav는 휴대전화 폭에서 항목을 접어 넣은 좁은 줄이 되므로, 항목을 늘 보이는 가로 줄을 직접 짠다(TopNavItem 그대로).
+  return (
+    <VStack gap={0}>
+      <HStack as="nav" aria-label="화면" gap={1} vAlign="center" paddingInline={2} paddingBlock={1} style={MUTED_BAR}>
+        <Link href="#/chat" aria-label="Iris 처음 화면">
+          <Text weight="semibold">Iris</Text>
+        </Link>
+        <StackItem size="fill" style={{minWidth: 0}}>
+          <HStack gap={0.5} vAlign="center" style={{overflowX: 'auto', scrollbarWidth: 'none'}}>
+            {items.map(n => (
+              <TopNavItem key={n.id} label={n.label} href={`#/${n.id}`} isSelected={selected(n.id)}>
+                <HStack gap={1} vAlign="center" wrap="nowrap">
+                  {n.label}
+                  {n.end}
+                </HStack>
+              </TopNavItem>
+            ))}
+          </HStack>
+        </StackItem>
+        <Tooltip content={`${engineText} · ${version}`}>
+          <StatusDot variant={engineOn ? 'success' : 'warning'} label={`${engineText} · ${version}`} isPulsing={engineOn && running} />
+        </Tooltip>
+        <DropdownMenu
+          items={settingsMenu(item, blocked, onPick)}
+          alignment="end"
+          renderTrigger={props => <IconButton {...props} label="설정" tooltip={blocked ? `설정 · AI 계정 막힘 ${blocked}` : '설정'} variant={item ? 'secondary' : 'ghost'} aria-pressed={Boolean(item)} icon={<Icon icon={Cog6ToothIcon} size="sm" />} />}
+        />
+        {blocked > 0 && <Badge label={String(blocked)} variant="error" />}
+      </HStack>
+      <Divider />
+    </VStack>
+  );
+}
+
 /** AppShell 안에서만 좁은 폭을 안다 — 그 값을 AppShell 밖(맨 아래 사용량 줄)으로 알린다. 그리는 것은 없다. */
 function NarrowReport({onChange}: {onChange: (narrow: boolean) => void}) {
   const isNarrow = useNarrow();
@@ -319,9 +370,17 @@ export function App() {
         </Tooltip>
       </Center>
     ) : null;
-  const nav = (id: string, label: string, icon: typeof QueueListIcon, endContent?: React.ReactNode) => (
-    <SideNavItem key={id} label={label} icon={icon} href={`#/${id}`} isSelected={page === id || (id === 'chat' && page === 'board')} endContent={endContent} />
-  );
+  // 왼쪽 메뉴(넓은 화면)와 맨 위 가로 줄(휴대전화)이 같은 항목을 같은 순서로 쓴다. 순서는 시안 관제실을 따른다(작업이 맨 위).
+  const todoBadge = summary?.todos_open ? <Badge label={summary.todos_overdue ? `${summary.todos_open} · 지남 ${summary.todos_overdue}` : String(summary.todos_open)} variant={summary.todos_overdue ? 'error' : 'neutral'} /> : undefined;
+  const taskBadges = navBadges.length ? <HStack gap={1}>{navBadges.map(b => <Badge key={b.key} label={b.label} variant={b.variant} />)}</HStack> : undefined;
+  const navItems: {id: string; label: string; icon: typeof QueueListIcon; end?: ReactNode}[] = [
+    {id: 'tasks', label: '작업', icon: QueueListIcon, end: taskBadges},
+    {id: 'chat', label: '대화', icon: ChatBubbleLeftRightIcon},
+    {id: 'todos', label: '할 일', icon: CheckCircleIcon, end: todoBadge},
+    {id: 'calendar', label: '일정', icon: CalendarDaysIcon},
+    {id: 'mail', label: '메일', icon: InboxStackIcon},
+  ];
+  const selected = (id: string) => page === id || (id === 'chat' && page === 'board');
 
   // yolo가 켜져 있으면 모든 화면 위쪽에 표시한다(상태는 /api/state를 새로 읽을 때 따라온다 — 시간이 다 되면 다음 읽기에서 사라진다).
   const yolo = yoloActive(s?.yolo, Date.now()) ? s!.yolo : null;
@@ -337,6 +396,7 @@ export function App() {
   const banners = [yoloBanner, queueBanner, engineBanner].filter(Boolean);
   const engineText = engineOn ? `엔진 실행 중 · 작업 ${s?.engine.active.length ?? 0}개` : '엔진 꺼짐';
   const running = (summary?.tasks.running ?? 0) > 0;
+  const versionText = `${s ? `버전 ${s.version}` : '…'}${live === 'offline' ? ' · 실시간 연결 끊김' : ''}`;
   // AppShell은 아래 줄 자리를 주지 않으므로 세로로 감싸, 모든 화면의 맨 아래에 전체 폭 사용량 줄을 둔다.
   return (
     <VStack height="100dvh" gap={0}>
@@ -344,6 +404,10 @@ export function App() {
         <AppShell
           style={{height: '100%'}}
           contentPadding={0}
+          variant="section"
+          // 휴대전화 폭에서는 왼쪽 메뉴를 덮어 여는 서랍 대신 맨 위 가로 줄(PhoneNav)로 보인다 — 서랍과 그 여는 단추는 쓰지 않는다.
+          mobileNav={{hasToggle: false}}
+          topNav={shellNarrow ? <PhoneNav items={navItems} selected={selected} item={item} blocked={blocked} onPick={openSettings} engineOn={engineOn} running={running} engineText={engineText} version={versionText} /> : undefined}
           banner={
             banners.length > 1 ? (
               <VStack gap={0}>
@@ -358,13 +422,11 @@ export function App() {
               collapsible={collapsible}
               header={<SideNavHeading heading="Iris" subheading="에이전트 하네스" headingHref="#/chat" icon={<NavIcon icon={<Icon icon={EyeIcon} size="sm" />} />} />}
               footerIcons={<NavFooterIcons collapsible={collapsible} item={item} blocked={blocked} onPick={openSettings} />}
-              footer={<NavFooter collapsed={collapsed} engineOn={engineOn} running={running} text={engineText} version={`${s ? `버전 ${s.version}` : '…'}${live === 'offline' ? ' · 실시간 연결 끊김' : ''}`} />}>
+              footer={<NavFooter collapsed={collapsed} engineOn={engineOn} running={running} text={engineText} version={versionText} />}>
               <SideNavSection title="운영" isHeaderHidden>
-                {nav('chat', '대화', ChatBubbleLeftRightIcon)}
-                {nav('todos', '할 일', CheckCircleIcon, summary?.todos_open ? <Badge label={summary.todos_overdue ? `${summary.todos_open} · 지남 ${summary.todos_overdue}` : String(summary.todos_open)} variant={summary.todos_overdue ? 'error' : 'neutral'} /> : undefined)}
-                {nav('calendar', '일정', CalendarDaysIcon)}
-                {nav('mail', '메일', InboxStackIcon)}
-                {nav('tasks', '작업', QueueListIcon, navBadges.length ? <HStack gap={1}>{navBadges.map(b => <Badge key={b.key} label={b.label} variant={b.variant} />)}</HStack> : undefined)}
+                {navItems.map(n => (
+                  <SideNavItem key={n.id} label={n.label} icon={n.icon} href={`#/${n.id}`} isSelected={selected(n.id)} endContent={n.end} />
+                ))}
                 {railTurn}
               </SideNavSection>
             </SideNav>

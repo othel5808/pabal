@@ -1,0 +1,5 @@
+# astryx experimental theme editor가 show · set 때마다 다시 쓰는 미리보기 · 되돌리기 기록. 테마의 정본은 iris.settings.json.
+*.png
+*.html
+iris.pictures.json
+iris.history.json

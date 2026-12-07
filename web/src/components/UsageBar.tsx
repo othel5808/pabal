@@ -29,6 +29,8 @@ const MODE_KEY = 'iris.usage.detail';
 const REFRESH_MS = 60_000;
 /** 줄이 좁아도 계정 단추는 줄어 잘리지 않는다 — 넘치면 줄 안에서 옆으로 민다. */
 const NO_SHRINK = {flexShrink: 0} as const;
+/** 맨 아래 줄의 바탕: 테마의 옅은 바탕(왼쪽 메뉴와 같은 색, 시안 관제실). */
+const BAR_BACKGROUND = {backgroundColor: 'var(--color-background-muted)'} as const;
 const BAR_VARIANT = {normal: 'accent', warning: 'warning', error: 'error', unknown: 'neutral'} as const;
 
 function readMode(): DetailMode {
@@ -283,8 +285,8 @@ export function UsageBar({narrow, engineOn, engineText, running}: {narrow: boole
   return (
     <VStack gap={0}>
       <Divider />
-      <HStack gap={1} vAlign="center" paddingInline={2} paddingBlock={0.5}>
-        <Button ref={anchor} label={open ? '사용량 상세 닫기' : '사용량 상세 열기'} variant="ghost" size="sm" aria-pressed={open} style={NO_SHRINK}>
+      <HStack gap={1} vAlign="center" paddingInline={2} paddingBlock={narrow ? 1 : 0.5} style={BAR_BACKGROUND}>
+        <Button ref={anchor} label={open ? '사용량 상세 닫기' : '사용량 상세 열기'} variant="ghost" size={narrow ? 'md' : 'sm'} aria-pressed={open} style={NO_SHRINK}>
           사용
         </Button>
         <StackItem size="fill">
@@ -299,7 +301,7 @@ export function UsageBar({narrow, engineOn, engineText, running}: {narrow: boole
                 <Button
                   label={`${e.name} ${e.text} — 사용량 상세 열기`}
                   variant="ghost"
-                  size="sm"
+                  size={narrow ? 'md' : 'sm'}
                   style={NO_SHRINK}
                   onClick={() => setOpen(true)}>
                   <HStack gap={1} vAlign="center">

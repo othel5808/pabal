@@ -1,19 +1,23 @@
 // 여러 화면이 함께 쓰는 부품과 표기.
-import {useState, type ReactNode} from 'react';
+import {Children, isValidElement, useState, type ReactNode} from 'react';
 import {useAppShellMobile} from '@astryxdesign/core/AppShell';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
+import {Divider} from '@astryxdesign/core/Divider';
 import {Heading} from '@astryxdesign/core/Heading';
 import {Layout, LayoutContent, LayoutFooter, LayoutHeader} from '@astryxdesign/core/Layout';
+import {ProgressBar} from '@astryxdesign/core/ProgressBar';
 import {Selector} from '@astryxdesign/core/Selector';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
 import type {TableColumn} from '@astryxdesign/core/Table';
 import {Text} from '@astryxdesign/core/Text';
 import {Timestamp} from '@astryxdesign/core/Timestamp';
+import {Tooltip} from '@astryxdesign/core/Tooltip';
 import type {Row} from './api';
 import {TASK_STAGE, TASK_STATUS, taskStatusView, type BadgeVariant} from './plannedTasks.ts';
+import {STAGE_ORDER, stageBar, type StageTone} from './stageBar.ts';
 
 // 상태 글 · 색은 순수 모듈(plannedTasks.ts)에 둔다 — planned(예정) 포함, Node 시험이 같은 표를 본다.
 export const STATUS: Record<string, {label: string; variant: BadgeVariant}> = TASK_STATUS;
@@ -82,44 +86,18 @@ export function narrowColumns<T extends Record<string, unknown>>(columns: TableC
   return columns.filter(c => c.key in keep).map(c => ({...c, ...keep[c.key]}));
 }
 
-/** 한 화면의 틀: 제목·설명·주요 동작이 있는 머리와 스크롤되는 본문. 좁은 폭에서는 동작이 제목·설명 아래로 내려가 줄바꿈된다. */
-export function Page({title, description, actions, children, width, error}: {title: string; description?: string; actions?: ReactNode; children: ReactNode; width?: number; error?: string | null}) {
-  const isNarrow = useNarrow();
-  const heading = (
-    <VStack gap={0.5}>
-      <Heading level={1}>{title}</Heading>
-      {description && (
-        <Text type="supporting" color="secondary">
-          {description}
-        </Text>
-      )}
-    </VStack>
-  );
+/**
+ * 한 화면의 틀: 머리(제목 16 + 한 줄 요약, 오른쪽에 주요 동작)와 스크롤되는 본문. 머리 아래에 선을 긋지 않는다(docs/ui-rules.md).
+ * description은 한 줄 요약(숫자 요약)이다 — 긴 설명 글을 넣지 않는다. 좁은 폭에서는 요약 · 동작이 아래로 줄바꿈된다.
+ */
+export function Page({title, description, actions, children, width, error}: {title: string; description?: ReactNode; actions?: ReactNode; children: ReactNode; width?: number; error?: string | null}) {
   return (
     <Layout
       height="fill"
       contentWidth={width}
       header={
-        <LayoutHeader hasDivider padding={4}>
-          {isNarrow ? (
-            <VStack gap={3}>
-              {heading}
-              {actions && (
-                <HStack gap={2} vAlign="center" wrap="wrap">
-                  {actions}
-                </HStack>
-              )}
-            </VStack>
-          ) : (
-            <HStack gap={4} vAlign="center">
-              <StackItem size="fill">{heading}</StackItem>
-              {actions && (
-                <HStack gap={2} vAlign="center">
-                  {actions}
-                </HStack>
-              )}
-            </HStack>
-          )}
+        <LayoutHeader padding={4}>
+          <PageHead title={title} summary={description} actions={actions} />
         </LayoutHeader>
       }
       content={
@@ -131,6 +109,107 @@ export function Page({title, description, actions, children, width, error}: {tit
         </LayoutContent>
       }
     />
+  );
+}
+
+/** 화면 제목 줄: 제목(16) 옆에 흐린 한 줄 요약, 오른쪽 끝에 동작 단추. Page가 쓰고, Page 없이 머리만 필요한 화면(대화 등)도 쓴다. */
+export function PageHead({title, summary, actions}: {title: ReactNode; summary?: ReactNode; actions?: ReactNode}) {
+  return (
+    <HStack gap={3} vAlign="center" wrap="wrap">
+      <StackItem size="fill">
+        <HStack gap={3} vAlign="center" wrap="wrap">
+          <Heading level={1}>{title}</Heading>
+          {summary && <Text color="secondary">{summary}</Text>}
+        </HStack>
+      </StackItem>
+      {actions && (
+        <HStack gap={1} vAlign="center" wrap="wrap">
+          {actions}
+        </HStack>
+      )}
+    </HStack>
+  );
+}
+
+/** 묶음 제목: 13 굵게 + 흐린 개수, 오른쪽에 작은 동작. 개수가 없으면 제목만. */
+export function GroupTitle({title, count, actions}: {title: ReactNode; count?: number | string | null; actions?: ReactNode}) {
+  return (
+    <HStack gap={2} vAlign="center">
+      <StackItem size="fill">
+        <HStack gap={2} vAlign="center">
+          <Heading level={2}>{title}</Heading>
+          {count !== undefined && count !== null && <Text type="supporting" color="secondary">{count}</Text>}
+        </HStack>
+      </StackItem>
+      {actions}
+    </HStack>
+  );
+}
+
+/**
+ * 선으로 나눈 줄 목록: 줄마다 위에 가는 선 하나(첫 줄 포함 — 묶음 제목과 목록을 선이 가른다). 테두리 상자를 쓰지 않는다.
+ * children의 각 항목이 한 줄이다(null · false는 건너뛴다). 비어 있으면 empty를 흐린 글로 보인다.
+ */
+export function Rows({children, empty}: {children: ReactNode; empty?: ReactNode}) {
+  const items = Children.toArray(children);
+  if (!items.length) return empty ? <Text color="secondary">{empty}</Text> : null;
+  return (
+    <VStack gap={0}>
+      {items.map((item, i) => (
+        <VStack key={isValidElement(item) && item.key != null ? item.key : i} gap={0}>
+          <Divider />
+          <VStack paddingBlock={1.5} gap={0.5}>
+            {item}
+          </VStack>
+        </VStack>
+      ))}
+    </VStack>
+  );
+}
+
+/** 묶음 하나: 묶음 제목 + 선으로 나눈 줄 목록. */
+export function RowGroup({title, count, actions, empty, children}: {title: ReactNode; count?: number | string | null; actions?: ReactNode; empty?: ReactNode; children: ReactNode}) {
+  return (
+    <VStack gap={1}>
+      <GroupTitle title={title} count={count} actions={actions} />
+      <Rows empty={empty}>{children}</Rows>
+    </VStack>
+  );
+}
+
+const STAGE_CELL_VARIANT: Record<StageTone, 'success' | 'warning' | 'error' | 'neutral'> = {good: 'success', warn: 'warning', bad: 'error', neutral: 'neutral'};
+
+/**
+ * 네 칸 단계 막대(작업 · 검증 · 리뷰 · 반영) + 지금 단계 이름. 화살표 글("작업 → 검증 …") 대신 이것을 쓴다.
+ * 값은 stageBar.ts의 stageBar(task)가 만든다. detail은 단계 이름 뒤에 " · "로 붙는 짧은 글(예: "2회차", "npm test").
+ * 끝난 칸은 흐린 채움, 지금 칸은 상태 색(진행 초록 · 내 차례 주황 · 취소 붉은색 · 기다림은 반만 채운 흐린 색), 남은 칸은 빈 칸.
+ */
+export function StageBar({task, detail, isLabelHidden}: {task: Row; detail?: ReactNode; isLabelHidden?: boolean}) {
+  const v = stageBar(task);
+  const where = v.cells.map((c, i) => `${v.names[i]} ${c === 'done' ? '끝남' : c === 'current' ? '지금' : '아직'}`).join(', ');
+  return (
+    <HStack gap={2} vAlign="center" wrap="nowrap">
+      <Tooltip content={where}>
+        <HStack gap={0.5} vAlign="center" width="var(--spacing-12)" role="img" aria-label={`단계: ${v.label} (${where})`}>
+          {v.cells.map((c, i) => (
+            <StackItem key={STAGE_ORDER[i]} size="fill" aria-hidden>
+              <ProgressBar
+                label={v.names[i]}
+                isLabelHidden
+                value={c === 'todo' ? 0 : c === 'current' && v.tone === 'neutral' ? 50 : 100}
+                variant={c === 'current' ? STAGE_CELL_VARIANT[v.tone] : 'neutral'}
+              />
+            </StackItem>
+          ))}
+        </HStack>
+      </Tooltip>
+      {!isLabelHidden && (
+        <Text type="supporting">
+          {v.label}
+          {detail ? <> · {detail}</> : null}
+        </Text>
+      )}
+    </HStack>
   );
 }
 
