@@ -78,7 +78,7 @@ export interface ServerOptions {
   secrets?: SecretStore;
   /** 모델 목록을 조회하는 길(시험에서 대역을 넣는다). 없으면 실제 공급자 API · CLI. */
   modelDeps?: Partial<ModelDeps>;
-  /** 시계(ms). 들어오는 웹훅의 시각 · 분당 횟수에 쓴다 — 시험에서 넣는다. 없으면 코어의 시계. */
+  /** 시계(ms). 들어오는 웹훅의 시각 · 분당 횟수와 계정 한도 요약(초기화가 지난 관측 거르기)에 쓴다 — 시험에서 넣는다. 없으면 코어의 시계. */
   now?: () => number;
   /** 파일 탐색기 API의 한도(시험에서 작은 값을 넣는다). 없으면 코어의 FILE_LIMITS. */
   fileLimits?: Partial<FileLimits>;
@@ -307,9 +307,9 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
 
   // ── 계정 ──
   route('GET', '/api/accounts', () => cfg.listAccounts(db));
-  route('GET', '/api/accounts/usage', () => accountUsage(db));
+  route('GET', '/api/accounts/usage', () => accountUsage(db, opts.now?.()));
   // 사이드바의 "AI 계정" 칸용 가벼운 요약(남은 양 · 막힘만). 모델을 부르지 않는다.
-  route('GET', '/api/accounts/summary', () => accountSummary(db));
+  route('GET', '/api/accounts/summary', () => accountSummary(db, opts.now?.()));
   route('GET', '/api/accounts/run-usage', ({ query }) => runUsageByAccount(db, parseSince(query.get('since') || '5h')));
   route('POST', '/api/accounts', ({ body }) => cfg.addAccount(db, body, ACTOR));
   route('PATCH', '/api/accounts/:id', ({ params, body }) => cfg.updateAccount(db, params[0]!, body, ACTOR));

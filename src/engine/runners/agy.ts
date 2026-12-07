@@ -47,8 +47,13 @@ const ABORTED: AgyProbeResult = { status: 'error', reason: 'aborted', message: '
  * signal은 부른 쪽 하나의 기다림만 끊는다(취소되면 곧바로 []) — 함께 쓰는 조회 자체는 다른 실행을 위해 제한 시간까지 둔다.
  */
 export function probeAgyUsage(env: NodeJS.ProcessEnv, opts?: ProbeOpts): Promise<RateLimitSeen[]> {
-  if (!agyUsageProbe.enabled || opts?.signal?.aborted) return Promise.resolve([]);
-  return untilAborted(runSharedProbe(env, opts).then((r) => r.limits), [], opts?.signal);
+  return probeAgyUsageResult(env, opts).then((r) => r?.limits ?? []);
+}
+
+/** probeAgyUsage와 같되 조회 결과(ok · cooldown · error)를 그대로 준다. 꺼져 있거나 부른 쪽이 취소했으면 null. */
+export function probeAgyUsageResult(env: NodeJS.ProcessEnv, opts?: ProbeOpts): Promise<AgyProbeResult | null> {
+  if (!agyUsageProbe.enabled || opts?.signal?.aborted) return Promise.resolve(null);
+  return untilAborted<AgyProbeResult | null>(runSharedProbe(env, opts), null, opts?.signal);
 }
 
 /**
@@ -210,8 +215,13 @@ export const agyRunner: Runner = {
     });
     const finalText = said.at(-1) ?? response;
     // 계정을 아는 실행만 한도를 읽는다(저장은 엔진이 recordRateLimits로 한다). 실행의 성패와는 따로다.
-    const rateLimits = !r.aborted && !r.timedOut && !r.spawnError && req.account ? await probeAgyUsage(req.env, { signal: req.signal }) : [];
-    const rl = rateLimits.length ? { rateLimits } : {};
+    // 읽기에 실패하면(종료 코드 · 시간 초과 · 출력 꼴) 실행은 그대로 두고 까닭만 싣는다 — 엔진이 작업 사건으로 남긴다(조용히 비지 않게).
+    const probe = !r.aborted && !r.timedOut && !r.spawnError && req.account ? await probeAgyUsageResult(req.env, { signal: req.signal }) : null;
+    const rateLimits = probe?.status === 'ok' ? probe.limits : [];
+    const rl = {
+      ...(rateLimits.length ? { rateLimits } : {}),
+      ...(probe?.status === 'error' && probe.reason !== 'aborted' ? { limitsReadError: { reason: probe.reason, message: probe.message } } : {}),
+    };
     // 본 실행이 끝난 뒤 한도를 읽는 사이에 취소돼도 취소로 끝낸다.
     if (r.aborted || req.signal.aborted) return { ok: false, exitCode: r.code, finalText, failureClass: 'cancelled', failureDetail: '취소됨' };
     if (r.timedOut) return { ok: false, exitCode: r.code, finalText, failureClass: 'timeout', failureDetail: `제한 시간(${Math.round(req.timeoutMs / 60000)}분) 초과` };

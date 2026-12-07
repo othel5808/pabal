@@ -10,6 +10,7 @@ import { agyUsageLimits } from '../src/engine/tokens.ts';
 import { agyRunner, agyUsageProbe, probeAgyUsage, probeAgyUsageManual, refreshAgyLimits, resetAgyUsageCache } from '../src/engine/runners/agy.ts';
 import { addAccount, addProfile } from '../src/core/config.ts';
 import { createSession, enqueueTurn } from '../src/core/sessions.ts';
+import { createTask } from '../src/core/tasks.ts';
 import { accountCliLimits, accountUsage, recordRateLimits } from '../src/core/usage.ts';
 import { SessionRunner } from '../src/agent/runner.ts';
 import { createApp } from '../src/server/server.ts';
@@ -777,4 +778,74 @@ test('iris account usage --refresh를 잇달아 두 번 부르면 둘째는 DB �
   } finally {
     w.cleanup();
   }
+});
+
+/** 큐 작업 하나를 가짜 agy로 돌린다(작업 단계 실행이 끝날 때까지 — 고정 기다림 없이 상태를 본다). */
+async function queueRun(stub: ReturnType<typeof stubBin>): Promise<{ rows: Row[]; events: Row[]; taskId: string; accountId: string }> {
+  const w = world({ verify: [] });
+  const path = process.env.PATH;
+  process.env.PATH = `${stub.bin}:${path}`;
+  try {
+    const acc = addAccount(w.db, { name: 'google', runner: 'agy' }, 't').account;
+    const prof = addProfile(w.db, { name: 'anti', runner: 'agy', account: acc.id }, 't');
+    const { task } = createTask(w.db, { project: 'demo', title: 't', body: '해 줘', profile: prof.id }, 'test');
+    w.engine.start();
+    await until(() => !!w.db.get("SELECT 1 FROM runs WHERE task_id = ? AND stage = 'work' AND status != 'running'", task.id), '작업 단계 실행 끝');
+    await w.engine.stop();
+    return {
+      rows: w.db.all('SELECT account_id, window, utilization FROM account_cli_limits ORDER BY window'),
+      events: w.db.all("SELECT type, task_id, message, data FROM events WHERE type LIKE 'account.limits%' ORDER BY id"),
+      taskId: task.id, accountId: acc.id,
+    };
+  } finally {
+    process.env.PATH = path;
+    w.cleanup();
+  }
+}
+
+test('큐 실행(가짜 agy): 작업 단계가 끝난 뒤 /usage 자동 조회가 그 계정에 묶음별 4행으로 저장된다', async () => {
+  const s = stubBin();
+  const { rows, events, accountId } = await withProbe(() => queueRun(s));
+  assert.equal(usageCalls(s.calls()), 1, '/usage는 한 번');
+  assert.deepEqual(rows.map((r) => [r.account_id, r.window, r.utilization]), [
+    [accountId, 'claude_gpt:five_hour', 0],
+    [accountId, 'claude_gpt:seven_day', 0],
+    [accountId, 'gemini:five_hour', 0],
+    [accountId, 'gemini:seven_day', 0.51],
+  ]);
+  assert.deepEqual(events, [], '성공하면 실패 사건이 없다');
+});
+
+test('큐 실행(가짜 agy): 실행 뒤 /usage 자동 조회가 실패하면 그 작업의 사건에 고정 문구로 남는다(CLI 출력은 싣지 않음 · 관측 없음)', async () => {
+  const s = stubBin('비밀스러운 CLI 출력 sk-fake-123', 3);
+  const { rows, events, taskId, accountId } = await withProbe(() => queueRun(s));
+  assert.equal(usageCalls(s.calls()), 1);
+  assert.deepEqual(rows, []);
+  assert.equal(events.length, 1);
+  const e = events[0]!;
+  assert.equal(e.type, 'account.limits_read_failed');
+  assert.equal(e.task_id, taskId);
+  assert.match(e.message, /google/);
+  assert.match(e.message, /종료 코드 3/);
+  assert.equal(JSON.parse(e.data).account_id, accountId);
+  assert.equal(JSON.parse(e.data).reason, 'exit');
+  assert.doesNotMatch(JSON.stringify(e), /비밀스러운|sk-fake/);
+});
+
+test('큐 실행(가짜 agy): 자동 조회가 꺼져 있거나 쿨다운 안이면 실패 사건을 남기지 않는다', async () => {
+  const off = stubBin(null, 3);
+  const r1 = await withProbe(async () => {
+    agyUsageProbe.enabled = false;
+    return queueRun(off);
+  });
+  assert.equal(usageCalls(off.calls()), 0);
+  assert.deepEqual(r1.events, []);
+  const cool = stubBin(null, 3);
+  const r2 = await withProbe(async () => {
+    // 같은 프로세스에서 방금 조회한 것처럼 쿨다운을 건다.
+    await probeAgyUsageManual({ ...process.env, PATH: `${stubBin().bin}:${process.env.PATH}` }, { force: true });
+    return queueRun(cool);
+  });
+  assert.equal(usageCalls(cool.calls()), 0);
+  assert.deepEqual(r2.events, []);
 });

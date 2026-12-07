@@ -7,6 +7,7 @@ import { addAccount, setAccountState, updateAccount } from '../src/core/config.t
 import { accountSummary, recordRateLimits } from '../src/core/usage.ts';
 import { createTask } from '../src/core/tasks.ts';
 import { createApp } from '../src/server/server.ts';
+import { codexRateLimits } from '../src/engine/tokens.ts';
 import { DEFAULT_FOCUS, accountRowView, itemView, parseFocus, releaseText } from '../web/src/sidebarAccounts.ts';
 
 // 어느 시간대에서도 T와 T-1초가 같은 날이 되게 정각을 피한다.
@@ -198,6 +199,64 @@ test('막힘: 계정 전체가 막힌 것이 먼저, 시험 중은 막힘이 아
     await app.close();
     w.cleanup();
   }
+});
+
+test('Codex · agy: 저장된 관측이 요약 API · 사용량 API에 관측 시각과 함께 나오고, 사이드바 줄도 그 값을 보인다(서버 시계를 넣어 줌)', async () => {
+  const w = world();
+  const app = createApp(w.db, { port: 0, webDir: join(w.db.home, 'no-web'), now: () => T });
+  try {
+    const db = w.db;
+    const codex = addAccount(db, { name: 'cx', runner: 'codex' }, 'test').account;
+    const agy = addAccount(db, { name: 'ag', runner: 'agy' }, 'test').account;
+    // Codex 실행기가 rollout 줄에서 읽는 그대로(초 단위 resets_at → ms).
+    const line = JSON.stringify({ payload: { rate_limits: { primary: { used_percent: 6, window_minutes: 300, resets_at: (T + 2 * H) / 1000 }, secondary: { used_percent: 49, window_minutes: 10080, resets_at: (T + 80 * H) / 1000 } } } });
+    recordRateLimits(db, codex.id, codexRateLimits(line).map((o) => ({ ...o, observed_at: T - 4 * H })));
+    recordRateLimits(db, agy.id, [
+      { window: 'gemini:five_hour', utilization: 0.12, resets_at: T + H, status: null, observed_at: T - 60_000 },
+      { window: 'gemini:seven_day', utilization: 0.63, resets_at: T + 90 * H, status: null, observed_at: T - 60_000 },
+    ]);
+    const { port } = await app.listen();
+    const get = async (p: string) => (await (await fetch(`http://127.0.0.1:${port}${p}`)).json()) as any;
+
+    const summary = (await get('/api/accounts/summary')).accounts;
+    assert.deepEqual(of(summary, 'cx').items, [
+      { key: 'quota', group: null, remaining_pct: 94, basis: 'cli_observed', resets_at: T + 2 * H, observed_at: T - 4 * H },
+      { key: 'weekly', group: null, remaining_pct: 51, basis: 'cli_observed', resets_at: T + 80 * H, observed_at: T - 4 * H },
+    ]);
+    assert.deepEqual(of(summary, 'ag').items, [
+      { key: 'quota', group: 'Gemini', remaining_pct: 88, basis: 'agy_read', resets_at: T + H, observed_at: T - 60_000 },
+      { key: 'weekly', group: 'Gemini', remaining_pct: 37, basis: 'agy_read', resets_at: T + 90 * H, observed_at: T - 60_000 },
+    ]);
+
+    const usage = await get('/api/accounts/usage');
+    assert.deepEqual(of(usage, 'cx').cli_limits, {
+      five_hour: { utilization: 0.06, resets_at: T + 2 * H, status: null, observed_at: T - 4 * H },
+      seven_day: { utilization: 0.49, resets_at: T + 80 * H, status: null, observed_at: T - 4 * H },
+    });
+    assert.deepEqual(of(usage, 'ag').cli_limits.groups.map((g: any) => [g.id, g.five_hour?.utilization, g.seven_day?.utilization, g.five_hour?.observed_at]), [['gemini', 0.12, 0.63, T - 60_000]]);
+
+    // 사이드바 "AI 계정" 칸의 줄(접힌 줄 · 펼친 항목).
+    const cxRow = accountRowView(of(summary, 'cx'), 'quota', T);
+    assert.equal(`${cxRow.main?.label} ${cxRow.main?.text}`, '쿼터 94% 남음');
+    assert.deepEqual(cxRow.items.map((v) => `${v.label} ${v.text}`), ['쿼터 94% 남음', '주간 51% 남음']);
+    const agRow = accountRowView(of(summary, 'ag'), 'weekly', T);
+    assert.equal(`${agRow.main?.label} ${agRow.main?.text}`, 'Gemini 주간 37% 남음');
+    assert.deepEqual(agRow.items.map((v) => `${v.label} ${v.text}`), ['Gemini 주간 37% 남음', 'Gemini 쿼터 88% 남음']);
+  } finally {
+    await app.close();
+    w.cleanup();
+  }
+});
+
+test('사이드바 글: 관측 전 agy 계정의 "알 수 없음" 근거는 실행 뒤에도 읽힌다고 알린다(손으로 새로고침만이 아님)', () => {
+  const q = itemView(it('quota', null), T).basis;
+  const wk = itemView(it('weekly', null), T).basis;
+  for (const b of [q, wk]) {
+    assert.match(b, /agy/);
+    assert.match(b, /실행.*뒤/);
+    assert.match(b, /새로고침/);
+  }
+  assert.match(wk, /Claude · Codex · agy/);
 });
 
 // ── 화면 쪽(순수 함수) ──

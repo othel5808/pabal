@@ -54,8 +54,8 @@ const BASIS: Record<string, (i: SummaryItem) => string> = {
   daily_budget: () => '하루 예산(오늘의 추정 비용 기준)',
 };
 const UNKNOWN: Record<string, string> = {
-  quota: 'Iris가 아는 한도 값이 없습니다. CLI 계정은 실행 뒤에 읽히고(agy는 AI 계정 화면의 한도 새로고침), 그 밖에는 계정에 5시간 창 크기나 하루 예산을 정하면 보입니다.',
-  weekly: 'Iris가 아는 한도 값이 없습니다. 주간 한도는 CLI가 알려 줄 때만 압니다(Claude · Codex는 실행 뒤, agy는 한도 새로고침).',
+  quota: 'Iris가 아는 한도 값이 없습니다. CLI 계정은 그 계정으로 실행이 돈 뒤에 읽히고(agy는 AI 계정 화면의 한도 새로고침으로도), 그 밖에는 계정에 5시간 창 크기나 하루 예산을 정하면 보입니다.',
+  weekly: 'Iris가 아는 한도 값이 없습니다. 주간 한도는 CLI가 알려 줄 때만 압니다(Claude · Codex · agy는 그 계정으로 실행이 돈 뒤, agy는 한도 새로고침으로도).',
   fable: 'Iris가 아는 한도 값이 없습니다. Claude의 모델별 주간 한도는 Iris가 아직 읽어 두지 않습니다.',
 };
 

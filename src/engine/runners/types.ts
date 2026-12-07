@@ -73,6 +73,8 @@ export interface RunResult {
   model?: string | null;
   /** 실행 중에 CLI가 알려 준 계정 한도 사용률(창마다 마지막 관측). 보여 주기용 — 한도 판단에는 쓰지 않는다. Claude(rate_limit_event)와 Codex(rate_limits — 출력 흐름 또는 rollout 파일)가 알려 준다. */
   rateLimits?: RateLimitSeen[];
+  /** 실행 뒤 한도를 따로 읽는 실행기(agy의 `/usage`)가 그 읽기에 실패했을 때: 까닭과 고정 문구(CLI 출력 원문은 싣지 않는다). 꺼짐 · 쿨다운 · 취소는 실패가 아니다. */
+  limitsReadError?: { reason: string; message: string };
 }
 
 /** 실행 한 번의 토큰: 새 입력 · 캐시 쓰기 · 캐시 읽기 · 출력. */
