@@ -50,9 +50,10 @@ import {RELAY_HEADS, splitUserText} from '../../../src/core/transcript-export.ts
 import {bashNeedsBody, buildTranscriptItems, groupExchanges, shortFileName, thinkingPreview, toolCallHead, type ActivityStatus, type ItemSender, type TranscriptItem, type TranscriptTurn} from '../transcriptGroups';
 import {TRANSCRIPT_VIEWS, TRANSCRIPT_VIEW_KEY, activityThinkingSummary, parseTranscriptView, readTranscriptView, transcriptViewRules, writeTranscriptView, type TranscriptView, type TranscriptViewRules} from '../transcriptView';
 import {ModelPicker} from '../components/ModelPicker';
-import {FilePanel} from '../components/FilePanel';
+import {SidePanel} from '../components/SidePanel';
 import {FileView} from '../components/FileView';
 import {FILE_PANEL_MAX_WIDTH, FILE_PANEL_MIN_WIDTH, readPanelPrefs, writePanelPrefs, type PickedFile} from '../filePanel';
+import {readSideTab, writeSideTab, type SideTab} from '../sidePanel';
 import {FILE_VIEW_MAX_WIDTH, FILE_VIEW_MIN_WIDTH, fileViewLayout, readViewWidth, writeViewWidth} from '../fileView';
 import {ADD_PROJECT, MODEL_NOTE, NO_PROJECT, accountLineView, handoverView, inputAction, profileModelBase, profileOptions, projectOptions, resultText, sessionHeadText, settingsView, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SessionAccount, type SessionHead, type SettingsState} from '../chatSettings';
 
@@ -1062,7 +1063,7 @@ export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, 
 export const isBusy = (d: Row): boolean => d.status === 'running' || d.status === 'waiting_approval' || d.turns.some((t: Row) => t.status === 'queued' || t.status === 'running');
 
 /**
- * 대화 화면 오른쪽의 파일 칸 · 파일 보기 칸을 여닫고 끼우는 자리. 내용은 components/FilePanel.tsx · FileView.tsx에 있다.
+ * 대화 화면 오른쪽의 칸(기능 탭: 파일 · 변경 · 진행) · 파일 보기 칸을 여닫고 끼우는 자리. 내용은 components/SidePanel.tsx(탭마다 파일 하나) · FileView.tsx에 있다.
  * 폭별 배치는 fileView.ts의 fileViewLayout이 정한다: 넓은 화면 [대화 | 보기 | 칸], 가운데 폭(대화가 CHAT_MIN_WIDTH 아래로 줄 때) 보기가 대화 자리를 덮음,
  * 좁은 화면(useNarrow) 칸 · 보기가 한 번에 하나씩 화면을 채움. 대화의 턴이 끝나면(바쁨 → 쉼) 다시 읽게 reloadKey를 올린다.
  */
@@ -1071,6 +1072,12 @@ function useFilePanel(d: Row | undefined) {
   const [prefs, setPrefs] = useState(() => readPanelPrefs(viewStorage()));
   const [viewWidth, setViewWidth] = useState(() => readViewWidth(viewStorage()));
   const [picked, setPicked] = useState<PickedFile | null>(null);
+  // 칸에서 고른 탭: 이 브라우저에 기억(모르는 값이면 파일).
+  const [tab, setTabState] = useState<SideTab>(() => readSideTab(viewStorage()));
+  const setTab = (t: SideTab) => {
+    setTabState(t);
+    writeSideTab(t, viewStorage());
+  };
   const [reloadKey, setReloadKey] = useState(0);
   // 대화 화면 틀의 폭(가운데 폭 판정). 재기 전이면 null.
   const [layoutWidth, setLayoutWidth] = useState<number | null>(null);
@@ -1121,7 +1128,7 @@ function useFilePanel(d: Row | undefined) {
   };
   const layout = fileViewLayout({narrow, panelOpen: prefs.open, fileOpen: picked !== null, layoutWidth, panelWidth: prefs.width, viewWidth});
   const panelBody = (sessionId: string, projectId: string | null) => (
-    <FilePanel sessionId={sessionId} projectId={projectId} reloadKey={reloadKey} onClose={() => setOpen(false)} picked={picked} onPick={setPicked} />
+    <SidePanel sessionId={sessionId} projectId={projectId} reloadKey={reloadKey} tab={tab} onTab={setTab} onClose={() => setOpen(false)} picked={picked} onPick={setPicked} />
   );
   const viewBody = () =>
     picked && (

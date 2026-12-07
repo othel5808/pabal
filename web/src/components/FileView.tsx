@@ -43,9 +43,21 @@ const KIND_LABEL: Record<ViewMode, string> = {
 
 const mediaStyle = {maxWidth: '100%', borderRadius: 'var(--radius-md)', objectFit: 'contain' as const, alignSelf: 'flex-start' as const};
 
+/** 내용 찾기에서 누른 줄: 그 줄을 강조하고 보이는 곳으로 옮긴다(CodeBlock은 줄마다 data-line을 단다). */
+function useJumpToLine(line: number | undefined, ready: boolean) {
+  const ref = useRef<HTMLPreElement>(null);
+  useEffect(() => {
+    if (!line || !ready) return;
+    ref.current?.querySelector(`[data-line="${line}"]`)?.scrollIntoView({block: 'center'});
+  }, [line, ready]);
+  return {ref, highlightLines: line ? [line] : undefined};
+}
+
 function Body({picked, c}: {picked: PickedFile; c: FileContent}) {
   const mode = viewModeOf(c);
-  const [md, setMd] = useState<'rendered' | 'source'>('rendered');
+  // 줄로 열었으면 마크다운도 원문으로(그린 모습에는 줄이 없다).
+  const [md, setMd] = useState<'rendered' | 'source'>(picked.line ? 'source' : 'rendered');
+  const jump = useJumpToLine(picked.line, mode === 'text' || mode === 'source' || (mode === 'markdown' && md === 'source'));
   const raw = fileRawUrl(picked.root, picked.path);
   const cut = c.truncated && <Banner status="warning" title={`파일이 커서 앞부분만 보입니다 (모두 ${fmtBytes(c.size)}).`} description="전부 보려면 내려받으세요." />;
   switch (mode) {
@@ -53,7 +65,7 @@ function Body({picked, c}: {picked: PickedFile; c: FileContent}) {
       return (
         <VStack gap={2}>
           {cut}
-          <CodeBlock code={c.text ?? ''} language={langOf(c.path)} hasLineNumbers hasLanguageLabel={false} width="100%" container="section" />
+          <CodeBlock code={c.text ?? ''} language={langOf(c.path)} hasLineNumbers ref={jump.ref} highlightLines={jump.highlightLines} hasLanguageLabel={false} width="100%" container="section" />
         </VStack>
       );
     case 'source':
@@ -63,7 +75,7 @@ function Body({picked, c}: {picked: PickedFile; c: FileContent}) {
             {c.kind === 'svg' ? 'SVG' : 'HTML'}는 화면에 그리지 않고 글로 보입니다.
           </Text>
           {cut}
-          <CodeBlock code={c.text ?? ''} language={c.kind === 'svg' ? 'svg' : 'html'} hasLineNumbers hasLanguageLabel={false} width="100%" container="section" />
+          <CodeBlock code={c.text ?? ''} language={c.kind === 'svg' ? 'svg' : 'html'} hasLineNumbers ref={jump.ref} highlightLines={jump.highlightLines} hasLanguageLabel={false} width="100%" container="section" />
         </VStack>
       );
     case 'markdown':
@@ -79,7 +91,7 @@ function Body({picked, c}: {picked: PickedFile; c: FileContent}) {
               {c.text ?? ''}
             </Markdown>
           ) : (
-            <CodeBlock code={c.text ?? ''} language="markdown" hasLineNumbers hasLanguageLabel={false} width="100%" container="section" isWrapped />
+            <CodeBlock code={c.text ?? ''} language="markdown" hasLineNumbers ref={jump.ref} highlightLines={jump.highlightLines} hasLanguageLabel={false} width="100%" container="section" isWrapped />
           )}
         </VStack>
       );

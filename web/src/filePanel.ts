@@ -352,6 +352,8 @@ export interface PickedFile {
   path: string;
   /** 트리에서 누르면 내용, 변경 묶음에서 누르면 변경 */
   view: 'content' | 'diff';
+  /** 내용 찾기에서 누른 줄(1부터) — 보기 칸이 그 줄을 강조하고 그리로 옮긴다. */
+  line?: number;
 }
 
 /**

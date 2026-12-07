@@ -1,16 +1,14 @@
-// 대화 화면 오른쪽의 파일 칸(대화 파일 탐색기 3단계). 읽기 전용.
-// 위에서부터: 제목 줄 → "어디" → 경로 · git 한 줄 → 경로로 찾기 → (git이면) 상태 필터 → 트리 → 잘림 알림 → (git이면) 변경 묶음 → "읽기 전용".
-// 폴더는 펼칠 때 한 폴더씩 읽는다(서버가 한 폴더씩 준다). 순수 로직은 ../filePanel.ts에 있다.
-// 파일을 누르면 고른 파일(뿌리 · 경로 · 내용/변경)을 onPick으로 알린다 — 보기 칸은 FileView.tsx(대화 화면이 끼운다).
+// 대화 화면 오른쪽 칸의 "파일" 탭(대화 파일 탐색기 3단계, 5단계에서 탭 틀 SidePanel.tsx 안으로). 읽기 전용.
+// 위에서부터: "어디" → 경로 · git 한 줄 → 이름 / 내용 고르기와 찾기 → (이름 · git이면) 상태 필터 → 트리 또는 내용 찾기 결과 → 잘림 알림.
+// "변경" 탭도 같은 "어디" · git 정보를 보므로 뿌리 읽기는 이 컴포넌트가 들고, tab이 'changes'면 그 아래를 ChangesTab.tsx로 바꿔 그린다.
+// 'run'(진행 탭)일 때는 아무것도 그리지 않되 상태(고른 곳 · 펼친 폴더 · 찾기)와 변경 수 알림은 그대로 둔다.
+// 폴더는 펼칠 때 한 폴더씩 읽는다(서버가 한 폴더씩 준다). 순수 로직은 ../filePanel.ts · ../sidePanel.ts에 있다.
+// 파일을 누르면 고른 파일(뿌리 · 경로 · 내용/변경 · 줄)을 onPick으로 알린다 — 보기 칸은 FileView.tsx(대화 화면이 끼운다).
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
-import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {Divider} from '@astryxdesign/core/Divider';
-import {Heading} from '@astryxdesign/core/Heading';
 import {Icon} from '@astryxdesign/core/Icon';
-import {IconButton} from '@astryxdesign/core/IconButton';
-import {List, ListItem} from '@astryxdesign/core/List';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {Selector} from '@astryxdesign/core/Selector';
 import {Spinner} from '@astryxdesign/core/Spinner';
@@ -18,9 +16,12 @@ import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {TreeList, type TreeListItemData} from '@astryxdesign/core/TreeList';
-import {ArrowPathIcon, DocumentIcon, FolderIcon, LinkIcon, XMarkIcon} from '@heroicons/react/24/outline';
+import {DocumentIcon, FolderIcon, LinkIcon} from '@heroicons/react/24/outline';
 import {fileList, fileRoots, type DirListing, type FileRootsResponse} from '../api';
 import {FILE_FILTERS, STATUS_INFO, buildTree, countHits, createFolderWatch, createRootsRequests, filterTree, findTargets, gitHeadText, whereFor, whereOptions, type FileFilter, type Listings, type PanelNode, type PickedFile} from '../filePanel';
+import {FIND_MODES, changeCount, type FindMode, type SideTab, type TabCount} from '../sidePanel';
+import {ChangesTab} from './ChangesTab';
+import {ContentResults, useContentSearch} from './FilePanelSearch';
 
 export interface FilePanelProps {
   /** 이 대화. 바뀌면 "어디"가 그 대화의 폴더로 돌아간다. */
@@ -29,7 +30,12 @@ export interface FilePanelProps {
   projectId: string | null;
   /** 바뀔 때마다 다시 읽는다(대화의 턴이 끝났을 때). */
   reloadKey: number;
-  onClose: () => void;
+  /** 칸의 새로고침을 누를 때마다 바뀐다(고른 곳은 그대로 두고 다시 읽는다). */
+  refreshKey: number;
+  /** 칸에서 고른 탭: 'files'면 트리 · 찾기, 'changes'면 변경 목록, 'run'이면 그리지 않는다. */
+  tab: SideTab;
+  /** 변경 수가 바뀔 때(탭에 붙인다). */
+  onChangeCount: (c: TabCount) => void;
   picked: PickedFile | null;
   onPick: (f: PickedFile) => void;
 }
@@ -72,7 +78,7 @@ function StatusMark({node}: {node: PanelNode}) {
   );
 }
 
-export function FilePanel({sessionId, projectId, reloadKey, onClose, picked, onPick}: FilePanelProps) {
+export function FilePanel({sessionId, projectId, reloadKey, refreshKey, tab, onChangeCount, picked, onPick}: FilePanelProps) {
   const [roots, setRoots] = useState<FileRootsResponse | null>(null);
   const [where, setWhere] = useState<string | null>(null);
   const [listings, setListings] = useState<Listings>({});
@@ -81,6 +87,8 @@ export function FilePanel({sessionId, projectId, reloadKey, onClose, picked, onP
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<FileFilter>('all');
+  // 찾기: 이름(경로)으로 트리를 거르거나, 내용(파일 안의 글)으로 서버에 묻는다. 찾는 말 칸은 하나다.
+  const [mode, setMode] = useState<FindMode>('name');
   // 늦게 온 응답(다른 "어디" · 이전 새로고침)은 버린다.
   const gen = useRef(0);
   const listingsRef = useRef<Listings>({});
@@ -154,6 +162,14 @@ export function FilePanel({sessionId, projectId, reloadKey, onClose, picked, onP
     if (watch.current.reloaded(reloadKey)) void refresh(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reloadKey]);
+  // 칸의 새로고침: 고른 곳은 그대로 두고 다시 읽는다(처음 그릴 때는 위의 effect가 읽는다).
+  const refreshSeen = useRef(refreshKey);
+  useEffect(() => {
+    if (refreshSeen.current === refreshKey) return;
+    refreshSeen.current = refreshKey;
+    void refresh(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshKey]);
 
   const choose = (id: string) => {
     if (id === where) return;
@@ -187,12 +203,20 @@ export function FilePanel({sessionId, projectId, reloadKey, onClose, picked, onP
   const top = listings[''] ?? null;
   const git = top?.git ?? null;
   const session = roots?.session ?? null;
+  // 이름으로 찾을 때만 트리를 경로로 거른다(내용으로 찾는 동안 트리는 보이지 않는다).
+  const nameQuery = mode === 'name' ? query : '';
   const tree = useMemo(() => buildTree(listings, {expandTo: session && session.root_id === where ? session.rel : ''}), [listings, session, where]);
-  const shown = useMemo(() => filterTree(tree, {query, filter, git}), [tree, query, filter, git]);
-  const filtering = query.trim() !== '' || (git !== null && filter !== 'all');
+  const shown = useMemo(() => filterTree(tree, {query: nameQuery, filter, git}), [tree, nameQuery, filter, git]);
+  const filtering = nameQuery.trim() !== '' || (git !== null && filter !== 'all');
   // "바뀜 · 미추적"은 변경 목록 안에서 찾으니 폴더를 읽을 일이 없다.
-  const searching = query.trim() !== '' && !(git !== null && (filter === 'changed' || filter === 'untracked'));
-  const hits = useMemo(() => (searching ? countHits(shown, query) : 0), [searching, shown, query]);
+  const searching = nameQuery.trim() !== '' && !(git !== null && (filter === 'changed' || filter === 'untracked'));
+  const hits = useMemo(() => (searching ? countHits(shown, nameQuery) : 0), [searching, shown, nameQuery]);
+  const content = useContentSearch(top ? where : null, query, mode === 'content', `${reloadKey}:${refreshKey}`);
+  const count = changeCount(git);
+  useEffect(() => {
+    onChangeCount(count);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [count.count, count.more]);
   const unreadLeft = useMemo(() => {
     const has = (ns: PanelNode[]): boolean => ns.some(n => n.children === null || (n.children ? has(n.children) : false));
     return searching && has(shown);
@@ -268,18 +292,10 @@ export function FilePanel({sessionId, projectId, reloadKey, onClose, picked, onP
 
   const options = roots ? whereOptions(roots) : [];
   const rootInfo = roots?.roots.find(r => r.id === where) ?? null;
-  const changes = git?.changes ?? [];
 
+  if (tab === 'run') return null;
   return (
     <VStack gap={2}>
-      <HStack gap={1} vAlign="center">
-        <StackItem size="fill">
-          <Heading level={3}>파일</Heading>
-        </StackItem>
-        {loading && <Spinner size="sm" />}
-        <IconButton label="새로고침" tooltip="다시 읽기" variant="ghost" size="sm" icon={<Icon icon={ArrowPathIcon} size="sm" />} onClick={() => void refresh(false)} />
-        <IconButton label="파일 칸 닫기" tooltip="닫기" variant="ghost" size="sm" icon={<Icon icon={XMarkIcon} size="sm" />} onClick={onClose} />
-      </HStack>
       {roots && where && (
         <Selector
           label="어디"
@@ -292,10 +308,15 @@ export function FilePanel({sessionId, projectId, reloadKey, onClose, picked, onP
       )}
       {rootInfo && (
         <VStack gap={0.5}>
-          <Text type="code" color="secondary" maxLines={1} hasTruncateTooltip>
-            {rootInfo.path ?? rootInfo.name}
-          </Text>
-          {top && (
+          <HStack gap={1} vAlign="center">
+            <StackItem size="fill">
+              <Text type="code" color="secondary" maxLines={1} hasTruncateTooltip>
+                {rootInfo.path ?? rootInfo.name}
+              </Text>
+            </StackItem>
+            {loading && <Spinner size="sm" />}
+          </HStack>
+          {top && tab === 'files' && (
             <Text type="supporting" color="secondary" maxLines={1} hasTruncateTooltip>
               {gitHeadText(git)}
             </Text>
@@ -303,9 +324,29 @@ export function FilePanel({sessionId, projectId, reloadKey, onClose, picked, onP
         </VStack>
       )}
       {rootError && <Banner status="error" title={rootError} />}
-      {top && (
+      {top && where && tab === 'changes' && <ChangesTab root={where} git={git} picked={picked} onPick={onPick} />}
+      {top && where && tab === 'files' && (
         <>
-          <TextInput type="search" label="경로로 찾기" placeholder="경로로 찾기" isLabelHidden size="sm" value={query} onChange={setQuery} hasClear />
+          <SegmentedControl label="찾을 곳" size="sm" layout="fill" value={mode} onChange={v => setMode(v as FindMode)}>
+            {FIND_MODES.map(m => (
+              <SegmentedControlItem key={m.value} value={m.value} label={m.label} />
+            ))}
+          </SegmentedControl>
+          <TextInput
+            type="search"
+            label={mode === 'name' ? '경로로 찾기' : '내용으로 찾기'}
+            placeholder={mode === 'name' ? '경로로 찾기' : '파일 안의 글로 찾기'}
+            isLabelHidden
+            size="sm"
+            value={query}
+            onChange={setQuery}
+            hasClear
+          />
+          {mode === 'content' && <ContentResults root={where} q={query} state={content} picked={picked} onPick={onPick} />}
+        </>
+      )}
+      {top && tab === 'files' && mode === 'name' && (
+        <>
           {git && (
             <SegmentedControl label="상태" size="sm" layout="fill" value={filter} onChange={v => setFilter(v as FileFilter)}>
               {FILE_FILTERS.map(f => (
@@ -313,7 +354,7 @@ export function FilePanel({sessionId, projectId, reloadKey, onClose, picked, onP
               ))}
             </SegmentedControl>
           )}
-          {query.trim() !== '' && (
+          {nameQuery.trim() !== '' && (
             <HStack gap={1} vAlign="center">
               {finding && <Spinner size="sm" />}
               <Text type="supporting" color="secondary">
@@ -333,59 +374,13 @@ export function FilePanel({sessionId, projectId, reloadKey, onClose, picked, onP
             </Text>
           )}
           {shown.length > 0 ? (
-            <TreeList key={`${where}|${query}|${filter}`} aria-label="파일 트리" density="compact" variant="noGuides" items={toItems(shown)} />
+            <TreeList key={`${where}|${nameQuery}|${filter}`} aria-label="파일 트리" density="compact" variant="noGuides" items={toItems(shown)} />
           ) : (
             <Text type="supporting" color="secondary">
               {filtering ? '맞는 파일이 없습니다.' : '빈 폴더입니다.'}
             </Text>
           )}
           {top.truncated && !filtering && <Banner status="warning" title={`파일이 많아 앞 ${top.entries.length}개만 보입니다 (모두 ${top.total}개).`} />}
-          {git && (
-            <>
-              <Divider />
-              <Collapsible
-                defaultIsOpen={false}
-                chevronPosition="start"
-                trigger={
-                  <Text type="label">
-                    변경 {changes.length}
-                    {git.changes_truncated ? '+' : ''}
-                  </Text>
-                }>
-                {changes.length === 0 ? (
-                  <Text type="supporting" color="secondary">
-                    커밋하지 않은 변경이 없습니다.
-                  </Text>
-                ) : (
-                  <List density="compact">
-                    {changes.map(c => (
-                      <ListItem
-                        key={c.path}
-                        label={
-                          <Text type="code" maxLines={1} hasTruncateTooltip>
-                            {c.path}
-                          </Text>
-                        }
-                        startContent={<Badge variant={STATUS_INFO[c.status].variant} label={STATUS_INFO[c.status].short} />}
-                        endContent={
-                          <Text type="supporting" color="secondary" hasTabularNumbers textWrap="nowrap">
-                            {c.add === null && c.del === null ? '바이너리' : `+${c.add ?? '?'} −${c.del ?? '?'}`}
-                          </Text>
-                        }
-                        isSelected={picked?.root === where && picked.path === c.path && picked.view === 'diff'}
-                        onClick={() => where && onPick({root: where, path: c.path, view: 'diff'})}
-                      />
-                    ))}
-                  </List>
-                )}
-                {git.changes_truncated && (
-                  <Text type="supporting" color="secondary">
-                    변경이 많아 앞부분만 보입니다.
-                  </Text>
-                )}
-              </Collapsible>
-            </>
-          )}
         </>
       )}
       <Divider />
