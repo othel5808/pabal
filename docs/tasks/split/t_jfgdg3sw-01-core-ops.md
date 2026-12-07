@@ -8,7 +8,7 @@ touches: src/core/schedules.ts, src/core/db.ts, test/schedule*.test.ts
 3. **고치기** `updateSchedule(db, ref, patch: {name?, cron?, project?, profile?, title?, body?}, actor, at = now())`: 준 것만 바꾼다. `addSchedule`과 같은 검사(빈 이름 · 제목 한 줄(`assertOneLineTitle`) · 이름 중복(자기 자신 제외) · 프로젝트/프로필 해석 · 담당 프로필 없음 · cron 해석)를 지나게 검사 부분을 함께 쓰는 함수로 뽑는다(addSchedule 동작은 그대로). 주기를 바꾸고 켜져 있으면 `next_run_at = nextRun(새 cron, at)`. 사건 `schedule.updated`.
 4. **한 번만**: `addSchedule`에 `once?: boolean`, `at?: number`(밀리초 시각). `at`을 주면 `next_run_at = at`(지난 시각이면 거절)이고 once로 본다. `once`만 주면 cron의 다음 시각에 한 번. `fireDueSchedules`가 once 예약을 발화하면 `enabled = 0, next_run_at = NULL`로 끈다(지우지 않음). once 예약을 손으로 다시 켤 때의 동작(`setScheduleEnabled`)을 정해 보고에 적는다(권장: at으로 만든 것은 그 시각이 지났으면 cron으로 다음 시각, cron이 없으면 거절). `--at` 예약의 `cron` 칸이 NOT NULL이므로 저장 방식을 정해 보고에 적는다.
    `--at "<때>"` 글을 시각으로 바꾸는 함수는 코드에 이미 있는 시각 해석(할 일 · 일정 쪽)을 먼저 찾아 쓰고, 없으면 `YYYY-MM-DD HH:MM`(현지 시간)만 받는 작은 순수 함수를 schedules.ts에 둔다(3단계 CLI가 쓴다).
-5. **목록 값** `listSchedules`: 각 줄에 마지막 실행 작업(이 예약의 `schedule_id`를 가진 가장 최근 작업)의 id · 상태와 그것을 말로 한 결과(`last_result`: 완료 `done` / 실패 `failed` / 진행 중 `running` / 없음 null — 실패의 뜻은 2단계와 같게: 취소됨 또는 사용자 처리 대기(`needs_user`)), `fail_streak`, 자동 멈춤 여부, `next_run_at`을 싣는다. 기존 열은 그대로 둔다(API 응답이 넓어지기만).
+5. **목록 값** `listSchedules`: 각 줄에 마지막 실행 작업(이 예약의 `schedule_id`를 가진 가장 최근 작업)의 id · 상태와 그것을 말로 한 결과(`last_result`: 완료 `done` / 실패 `failed` / 확인 대기 `needs_user` / 진행 중 `running` / 없음 null). 뜻은 2단계와 같게 정한다 — **Iris에서 끝난 상태는 `done` · `cancelled` 둘뿐이고 `needs_user`는 끝이 아니라 사용자 확인 대기다**(다시 실행 · 되돌리기로 이어질 수 있다). 그래서 `needs_user`를 실패로 보이지 않는다. 이 단계에서는 `cancelled`로 끝난 작업을 모두 `cancelled`(취소)로 보인다. `failed`(실패 — 사용자가 손으로 취소한 것이 아닌 취소)로 가르는 것은 2단계가 연속 실패를 셀 때 작업에 남기는 표시를 읽어 더한다(결과를 정하는 부분을 함수 하나로 두어 2단계가 그 자리만 고치게). 그 밖의 상태(`queued` · `running` · `waiting` · `planned`)는 `running`(진행 중), `fail_streak`, 자동 멈춤 여부, `next_run_at`을 싣는다. 기존 열은 그대로 둔다(API 응답이 넓어지기만).
 6. **앞 실행이 안 끝났을 때 조사**: 지금 `fireDueSchedules`는 앞 작업이 진행 중이어도 시각마다 새 작업을 만든다(멱등키가 시각별). 실제로 그런지 시험으로 확인하고 보고에 적는다. 말없이 건너뛰는 길이 있으면(예: 멱등키 중복 → `duplicate`) 건너뛴 것을 사건(`schedule.skipped`)으로 남긴다. 동작(겹쳐 만들기)을 바꾸지 않는다.
 
 ## 하지 않을 것 (다른 단계 몫)
@@ -22,12 +22,12 @@ touches: src/core/schedules.ts, src/core/db.ts, test/schedule*.test.ts
 - 지금 실행: 작업이 생기고 `next_run_at` · `cron` 그대로, 꺼진 예약도 됨, 같은 `at`으로 두 번이면 멱등.
 - 고치기: 준 칸만 바뀜, 주기 바꾸면 `next_run_at`이 새 주기 기준, 잘못된 cron · 중복 이름 · 여러 줄 제목 거절, 자기 이름 그대로 두면 통과.
 - 한 번만: `once` · `at` 예약이 한 번 발화한 뒤 꺼지고 줄은 남음, 두 번째 `fireDueSchedules`에서 작업이 더 생기지 않음.
-- 목록: 마지막 결과(없음 · 진행 중 · 완료 · 취소)와 새 열 값.
+- 목록: 마지막 결과(없음 · 진행 중 · 확인 대기 · 완료 · 취소)와 새 열 값. **확인 대기(`needs_user`)가 `failed`로 나오지 않는 것**을 꼭 넣는다.
 - 앞 실행 진행 중일 때의 지금 동작.
 - 시각은 모두 인자로 넣는다. `node --test test/<파일>.test.ts`로 돌리고, 끝내기 전 `npm run typecheck`와 `npm test` 한 번.
 
 ## 뒤 단계에 넘길 것 (보고에 적는다)
-새 열 이름, 새 함수 이름과 인자, `last_result`의 값과 뜻, `--at` 해석 함수 이름.
+새 열 이름, 새 함수 이름과 인자, `last_result`의 값과 뜻(`done` · `failed` · `cancelled` · `needs_user` · `running` · null), `--at` 해석 함수 이름.
 ## 원래 요청 전문 (그대로 인용)
 
 > # [Hermes 이슈에서 3] 예약 운영 기능 — 지금 실행 · 고치기 · 한 번만 · 연속 실패 시 자동 멈춤

@@ -5,11 +5,13 @@ touches: src/core/schedules.ts, src/core/tasks.ts, src/core/settings.ts, src/cor
 
 ## 이 단계가 맡는 범위
 1. **설정** `schedule_fail_stop`(`src/core/settings.ts`의 Settings, 정수, 기본 3, 0이면 끔, 음수 거절). 기존 설정 항목과 같은 방식으로 읽고 쓰게(설정 API · CLI가 이미 일반 항목을 다루면 그 길로 저절로 보이는지 확인).
-2. **세기**: 모든 작업 상태 전이는 `src/core/tasks.ts`의 `transition()` 하나로 지난다. 여기서 `schedule_id`가 있는 작업이 끝나는 전이에 schedules.ts의 함수(예: `noteScheduleTaskOutcome(db, task, to, actor, reason)`)를 한 줄로 부른다(같은 트랜잭션 안).
+2. **세기**: 모든 작업 상태 전이는 `src/core/tasks.ts`의 `transition()` 하나로 지난다. 여기서 `schedule_id`가 있는 작업이 **끝나는** 전이(`done` · `cancelled`로 들어가는 것)에만 schedules.ts의 함수(예: `noteScheduleTaskOutcome(db, task, to, actor, reason)`)를 한 줄로 부른다(같은 트랜잭션 안).
+   - 끝난 상태와 확인 대기를 가른다: Iris의 끝난 상태는 `done` · `cancelled` 둘뿐이다(`STATUSES`). **`needs_user`(확인 대기)는 끝이 아니다** — 사용자가 다시 실행 · 되돌리기를 고를 수 있다. 그래서 `needs_user`로 들어가는 전이는 세지 않는다(실패 수를 올리지도, 0으로 되돌리지도 않는다). 확인 대기에 머무는 동안은 세어지지 않고, 그 작업이 끝날 때(완료 또는 취소) 한 번 셈에 들어간다.
    - 완료(`done`) → `fail_streak = 0`.
-   - 실패 → `fail_streak + 1`, `last_fail_reason` 저장. Iris에는 `failed` 상태가 없다: **실패 = 취소(`cancelled`) 또는 사용자 처리 대기(`needs_user`)로 처음 들어감**(같은 작업이 여러 번 needs_user에 들어가도, 뒤에 취소돼도 한 작업은 한 번만 센다 — 작업 flags 등에 센 표시). 이 정의가 코드와 맞지 않으면 코드에 맞춰 정하고 보고 맨 앞에 적는다.
-   - **사용자가 손으로 취소한 것은 세지 않는다**: `cancelTask`가 사용자 이름표(에이전트 · 엔진이 아닌 actor — `inboxResolver` 등 기존 판별을 쓴다)로 부른 취소. 엔진 · 에이전트의 취소는 센다. 판별 방식을 보고에 적는다.
-3. **멈춤**: 한도 N(>0)에 닿으면 예약을 끄고(`enabled = 0, next_run_at = NULL`, 자동 멈춤 시각 기록), 사건(`schedule.auto_stopped`)을 남기고, 확인함(`addInbox`)에 새 종류(예: `schedule_auto_stopped`)를 올린다. 글: "예약 <이름>이 N번 연속 실패해 멈춤 — 마지막 실패 까닭 <까닭>". 선택지: 다시 켜기 · 꺼 둔 채로 두기. 같은 예약에 열린 항목은 하나만(dedupe_key).
+   - 실패 = `cancelled`로 끝났고 **사용자가 손으로 취소한 것이 아님** → `fail_streak + 1`, `last_fail_reason` 저장(취소 까닭 · 확인 대기에 들어갔던 까닭 가운데 무엇을 쓸지 정해 보고). 한 작업은 한 번만 센다 — 취소 뒤 다시 실행(`retryTask`)되어 또 취소돼도 두 번 세지 않는다(작업 flags 등에 센 표시. 1단계 목록의 `failed` / `cancelled` 가르기가 이 표시를 읽게 1단계의 결과 함수를 고친다).
+   - **사용자가 손으로 취소한 것은 세지 않는다**(실패 수를 그대로 둔다 — 올리지도 0으로 되돌리지도 않는다). 사용자 손 취소 = 사용자 이름표로 한 취소: `cancelTask`를 사용자가 부른 것, 그리고 확인함에서 사용자가 "취소"를 고른 것(`resolveInbox`의 cancel — 사용자 결정 · 에이전트가 사용자 말을 옮긴 것(`--on-behalf`)도 사용자 결정이다). 엔진 · 에이전트 의견 · 감독 · yolo로 처리한 취소는 센다. 판별은 새로 짜지 말고 기존 판별(`inboxResolver` · `cancelTask`와 `resolveInbox`가 이미 쓰는 "사용자 결정 / 에이전트 의견" 가르기)을 써서, `transition`에 넘기는 값(예: actor와 함께 넘기는 "사용자 손 취소" 표시)으로 전한다. 판별 방식을 보고에 적는다.
+   - 확인 대기 상태의 작업을 사용자가 취소하는 흔한 길(엔진 실패 → 확인 대기 → 사용자가 취소)은 사용자 손 취소이므로 세지 않는다. 이 결과(엔진이 실패해 확인 대기로 간 작업은, 사용자가 닫을 때까지 · 사용자가 취소로 닫으면 끝내 세지 않음)를 보고 맨 앞 "정한 기본값과 까닭"에 그대로 적는다 — 요청의 "사용자가 손으로 취소한 것은 실패로 세지 않는다"를 따른 결과다. 다르게 하고 싶으면 만들지 말고 보고에 제안한다.
+3. **멈춤**: 세기는 설정과 관계없이 늘 한다(`schedule_fail_stop = 0`이어도 `fail_streak`는 실제 연속 실패 수를 따라간다 — 목록의 값이 실제와 같게). 설정은 멈춤만 켜고 끈다. 한도 N(>0)에 닿으면 예약을 끄고(`enabled = 0, next_run_at = NULL`, 자동 멈춤 시각 기록), 사건(`schedule.auto_stopped`)을 남기고, 확인함(`addInbox`)에 새 종류(예: `schedule_auto_stopped`)를 올린다. 글: "예약 <이름>이 N번 연속 실패해 멈춤 — 마지막 실패 까닭 <까닭>". 선택지: 다시 켜기 · 꺼 둔 채로 두기. 같은 예약에 열린 항목은 하나만(dedupe_key).
    - 선택지 처리는 `src/core/effects.ts`, 선택지 · 글은 `src/core/inbox-view.ts`, 몫은 `src/core/inbox-owner.ts`의 표에 더한다. **에이전트가 예약을 다룰 수 있는 범위는 지금 규칙 그대로** — 지금 에이전트가 CLI로 `iris schedule on`을 할 수 있는지 확인하고 몫을 그에 맞춰 정한다(넓히지 않는다). yolo 예외 묶음(`YOLO_EXEMPT_GROUPS`)은 바꾸지 않는다. 정한 몫과 까닭을 보고에 적는다.
    - 알림은 지금 있는 길(확인함 항목이 올라갈 때 이미 도는 알림 · `osnotify` 등)로. 새 알림 통로를 만들지 않는다.
 4. **다시 켜면 0부터**: `setScheduleEnabled(…, true)`와 확인함 "다시 켜기"는 `fail_streak = 0`, 자동 멈춤 표시를 지운다. 손으로 켜면 열린 자동 멈춤 확인함 항목을 닫을지 정해 보고(권장: 닫는다, 해결자는 켠 사람).
@@ -21,10 +23,12 @@ touches: src/core/schedules.ts, src/core/tasks.ts, src/core/settings.ts, src/cor
 1단계 결과(schedules.ts · 새 마이그레이션), `src/core/tasks.ts`의 `transition` · `cancelTask` · `addInbox`, `src/core/inbox-owner.ts`, `src/core/inbox-view.ts`의 `schedule_proposal` 줄, `src/core/effects.ts`, `src/core/settings.ts`. 확인함 종류를 더한 최근 예(오래 조용한 실행 경고, 커밋 2714cc0)를 본보기로.
 
 ## 테스트 (먼저 쓰고 실패를 본 뒤 구현)
-- 실패(needs_user · 엔진 취소)는 +1, 같은 작업 두 번은 한 번, 완료는 0, 사용자 손 취소는 그대로.
+- 엔진 · 에이전트 취소는 +1, 같은 작업이 취소 → 다시 실행 → 취소여도 한 번, 완료는 0.
+- **확인 대기(`needs_user`)로 들어가기만 한 작업은 세지 않음**(실패 수 그대로, 자동 멈춤 없음, 목록 결과는 확인 대기). 한도 1로 두고 확인 대기만 일어나도 예약이 꺼지지 않음.
+- 사용자 손 취소는 그대로: `cancelTask`(사용자 이름표), 확인 대기 작업을 확인함에서 사용자가 "취소"로 닫은 것 — 둘 다 실패 수가 오르지 않고 목록 결과는 `cancelled`. 같은 길을 에이전트 이름표(yolo 아님)로 하면 거절되거나(지금 규칙) 세어지는지 — 지금 규칙대로 확인.
 - 한도 3에서 세 번째 실패에 꺼지고 확인함 항목 하나(글에 이름 · N · 까닭), 넷째는 항목 더 안 생김.
 - "다시 켜기" → 켜짐 · 0부터 · 다음 시각 다시. "꺼 둔 채로" → 그대로.
-- `schedule_fail_stop = 0`이면 세기만 하고 멈추지 않음(또는 세지도 않음 — 정해 보고).
+- `schedule_fail_stop = 0`이면 세기는 그대로 하고 멈추지 않음: 실패 네 번 뒤 `fail_streak = 4`, 예약은 켜진 채, 확인함 항목 없음. 그 뒤 완료 한 번이면 0.
 - 확인함 몫 표 시험(기존 inbox-owner 시험이 모든 종류를 요구하면 그에 맞게).
 - `node --test`로 해당 파일, 끝내기 전 `npm run typecheck`와 `npm test` 한 번.
 

@@ -8,7 +8,7 @@ touches: src/cli/main.ts, src/server/server.ts, docs/spec/openapi.json, docs/spe
    - `iris schedule run <일정>` → `runScheduleNow`. 만든 작업 id를 보인다.
    - `iris schedule set <일정> [--name …] [--cron …] [--project …] [--profile …] [--body …] ["<작업 제목>"]` → `updateSchedule`. 준 플래그만 patch에 넣는다(빈 값과 안 준 것을 구별).
    - `iris schedule add … --once` / `--at "<때>"`(1단계의 해석 함수). `--at`과 `--cron`을 같이 줄 때의 동작은 1단계 결정에 맞춘다.
-   - `iris schedule list`: 열 더하기 — 마지막 결과(완료 · 실패 · 진행 중 · 없음 — 글로, 색은 덧붙이기만), 연속 실패 수, 자동 멈춤(꺼짐 표시 옆에 "자동 멈춤"), 한 번만 표시, 다음 실행. `--json`은 코어 줄 그대로.
+   - `iris schedule list`: 열 더하기 — 마지막 결과(완료 · 실패 · 취소 · 확인 대기 · 진행 중 · 없음 — 1 · 2단계의 `last_result` 값 그대로를 글로, 색은 덧붙이기만. 확인 대기를 실패로 보이지 않는다), 연속 실패 수, 자동 멈춤(꺼짐 표시 옆에 "자동 멈춤"), 한 번만 표시, 다음 실행. `--json`은 코어 줄 그대로.
 2. **API** (`src/server/server.ts`의 예약 라우트 자리만):
    - `POST /api/schedules/:id/run` → 지금 실행.
    - `PATCH /api/schedules/:id`: 지금은 `enabled`만 받는다. 본문에 `enabled`가 있으면 지금처럼, 다른 칸(name · cron · project · profile · title · body)이 있으면 `updateSchedule`. 둘 다 있으면 둘 다(순서 정해 보고). 지금 웹이 보내는 `{enabled}`는 그대로 돌아야 한다.
