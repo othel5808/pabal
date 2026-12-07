@@ -147,17 +147,30 @@ function DetailPanel(p: {
             <HStack gap={2} vAlign="center">
               <Mark runner={a.runner} logos={p.logos} broken={p.broken} onBroken={p.onBroken} />
               <StackItem size="fill">
-                <HStack gap={1} vAlign="center">
-                  <Text weight="semibold" maxLines={1}>
-                    {d.head.name}
-                  </Text>
-                  {!p.narrow && (
+                {/* 좁은 화면에서는 실행기를 이름 아래 줄로 내려 늘 보이게 한다(계정마다 이름 · 실행기). */}
+                {p.narrow ? (
+                  <VStack gap={0}>
+                    <HStack gap={1} vAlign="center">
+                      <Text weight="semibold" maxLines={1}>
+                        {d.head.name}
+                      </Text>
+                      {d.blocked && <Badge label={d.blocked.label} variant={d.blocked.variant} />}
+                    </HStack>
                     <Text type="supporting" color="secondary" maxLines={1}>
                       {d.head.sub}
                     </Text>
-                  )}
-                  {d.blocked && <Badge label={d.blocked.label} variant={d.blocked.variant} />}
-                </HStack>
+                  </VStack>
+                ) : (
+                  <HStack gap={1} vAlign="center">
+                    <Text weight="semibold" maxLines={1}>
+                      {d.head.name}
+                    </Text>
+                    <Text type="supporting" color="secondary" maxLines={1}>
+                      {d.head.sub}
+                    </Text>
+                    {d.blocked && <Badge label={d.blocked.label} variant={d.blocked.variant} />}
+                  </HStack>
+                )}
               </StackItem>
               <Text type="supporting" color="secondary" maxLines={1}>
                 {d.head.resetText}
