@@ -220,27 +220,35 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
   });
   const model = session.model ?? profile.model;
   // 창 크기: 프로필 → 모델 서버(하루 기억) → 모델 표 → 가정. 던지지 않는다 — 읽지 못하면 다음 순서로 넘어가 차례를 막지 않는다.
-  // 계정은 이 대화에서 마지막으로 답한 계정(대체 계정으로 옮겨 갔으면 그 계정), 아직 없으면 프로필의 기본 계정. 호출이 다른 계정으로 가면 아래 useWindowOf가 다시 정한다.
+  // 계정은 다음 호출이 갈 계정(routedCall과 같은 고르기), 기다려야 해 모르면 이 대화에서 마지막으로 답한 계정 · 프로필의 기본 계정. 호출이 다른 계정으로 가면 useWindowOf가 다시 정한다.
   let windowAccount = sessionAccount(db, sessionId, profile);
   let window = 0;
+  let resolvedWindow: ResolvedWindow | null = null;
   const useWindowOf = async (account: Row | null): Promise<void> => {
-    const resolved = await resolveContextWindow(db, { profile: windowProfile(profile), account, model }, deps.windowDeps);
+    resolvedWindow = await resolveContextWindow(db, { profile: windowProfile(profile), account, model }, deps.windowDeps);
     windowAccount = account;
-    window = resolved.window;
-    // 가정이면 그 대화에서 한 번만 알린다. 한도 근처 경고와 같은 화면용 사건(session.context_warn, stage 0)이다 — 모델에게 가는 글에는 넣지 않는다.
-    if (resolved.source === 'assumed' && session.kind === 'chat' && !getSession(db, sessionId).state.window_assumed_noted) noteAssumedWindow(db, sessionId, resolved);
+    window = resolvedWindow.window;
   };
-  // 다음 모델 호출이 갈 계정을 미리 본다(routedCall과 같은 pickAccount — 읽기만, 사건 · 상태를 남기지 않는다). 그 계정의 창과 다르면 다시 정한다.
-  // 호출 전에 하는 자동 요약 판단이 기본 계정의 창이 아니라 실제로 갈 계정의 창을 따르게 한다. 기다려야 하면(쓸 계정 없음) 지금 값을 둔다.
-  const followNextAccount = async (): Promise<void> => {
+  // 가정이면 그 대화에서 한 번만 알린다. 한도 근처 경고와 같은 화면용 사건(session.context_warn, stage 0)이다 — 모델에게 가는 글에는 넣지 않는다.
+  // 실제로 부를(또는 답한) 계정의 값으로 정한 뒤에만 부른다 — 미리 본 계정 · 지난 계정의 값으로 알리지 않는다.
+  const noteIfAssumed = (): void => {
+    const w = resolvedWindow;
+    if (w && w.source === 'assumed' && session.kind === 'chat' && !getSession(db, sessionId).state.window_assumed_noted) noteAssumedWindow(db, sessionId, w);
+  };
+  // 다음 모델 호출이 갈 계정을 미리 본다(routedCall과 같은 pickAccount — 읽기만, 사건 · 상태를 남기지 않는다). 기다려야 하면(쓸 계정 없음) null.
+  const nextAccount = (): Row | null => {
     const p = db.get('SELECT * FROM profiles WHERE id = ?', profile.id);
-    if (!p?.account_id) return;
+    if (!p?.account_id) return null;
     const route = pickAccount(db, { ...p, fallback_account_ids: parseJson<string[]>(p.fallback_account_ids, []) }, model);
-    if ('wait' in route || !route.account || route.account.id === windowAccount?.id) return;
-    await useWindowOf(route.account);
+    return 'wait' in route ? null : route.account ?? null;
   };
-  await useWindowOf(windowAccount);
-  await followNextAccount();
+  // 그 계정의 창과 다르면 다시 정한다. 호출 전에 하는 자동 요약 판단이 기본 계정의 창이 아니라 실제로 갈 계정의 창을 따르게 한다.
+  const followNextAccount = async (): Promise<void> => {
+    const next = nextAccount();
+    if (next && next.id !== windowAccount?.id) await useWindowOf(next);
+  };
+  // 차례 시작: 다음 호출이 갈 계정의 창을 한 번 정한다(알 수 없으면 이 대화에서 마지막으로 답한 계정 · 기본 계정).
+  await useWindowOf(nextAccount() ?? windowAccount);
   session = getSession(db, sessionId);
   const specs = tools.map((t) => t.spec);
   // 모델에 내줄 도구 목록은 호출마다 다시 본다: 턴 도중에 메일을 읽었으면 그다음 호출부터 보내기 · 지우기 도구를 빼야 한다.
@@ -521,8 +529,9 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
     // 이 요약은 "넘쳐서 한 번 더"(attempt)와 따로 센다. 계정 수만큼이면 충분하다 — 넘치게 돌지 않게 상한을 둔다.
     let switches = 0;
     const onAccount = async (account: Row): Promise<boolean> => {
-      if (account.id === windowAccount?.id) return false;
+      if (account.id === windowAccount?.id) { noteIfAssumed(); return false; }
       await useWindowOf(account);
+      noteIfAssumed();
       return switches < 3 && (getSession(db, sessionId).state.last_input_tokens ?? 0) > compactThreshold(window);
     };
     for (let attempt = 0, round = 0; ; round++) {
@@ -537,6 +546,7 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
         const { res, account, requested } = await deps.call(req, 'main', { onAccount });
         // 실제로 답한 계정이 창 크기를 정한 계정과 다르면(대체 계정으로 옮겨 감 · 되돌아옴) 그 계정의 창으로 다시 정한다.
         if (account && account.id !== windowAccount?.id) await useWindowOf(account);
+        noteIfAssumed();
         const st = getSession(db, sessionId);
         // 걸음 수: 이 요청에서 모델이 부른 도구 호출 수(거부 · 오류 포함). 나누기 알림의 문턱에 쓴다.
         // 호출을 저장하는 것과 한 묶음으로 센다 — 결과 전에 끊겨 이어 갈 때(끊긴 호출 다시 처리) 같은 호출을 다시 세지 않는다.

@@ -179,6 +179,30 @@ test('루프: 기본 계정이 막혀 다음 호출이 대체 계정으로 갈 �
   } finally { w.cleanup(); }
 });
 
+test('루프: 이전에 답한 계정의 창을 읽지 못해도 그 계정이 한도 대기라 이번 호출이 대체 계정으로 가면, 가정 경고를 내지 않는다(실제로 부를 계정 기준)', async () => {
+  const w = world({ verify: [] });
+  try {
+    const BASE_B = 'http://127.0.0.1:9/b/v1';
+    const { account: a } = addAccount(w.db, { name: 'main', runner: 'native', provider: 'openai', base_url: BASE }, 't');
+    const { account: b } = addAccount(w.db, { name: 'spare', runner: 'native', provider: 'openai', base_url: BASE_B }, 't');
+    const prof = addProfile(w.db, { name: 'agent', runner: 'native', account: a.id, fallback_accounts: [b.id], model: 'm1', permission_mode: 'auto' } as Row, 't');
+    const s = createSession(w.db, { profile: prof.id, project: 'demo' }, 'user:test');
+    // 첫 차례: a가 답한다(a의 창은 서버에서 읽음).
+    const m1 = scripted([{ text: '첫 답.' }]);
+    await runTurn(deps(w.db, async (req, purpose) => ({ ...(await m1.call(req, purpose)), account: a, requested: a }), { [`${BASE}/models/m1`]: { id: 'm1', context_length: 200_000 } }, []), s.id, '하나');
+    // 이틀 뒤: a의 서버는 창을 알려 주지 않고(읽기 실패) a는 한도 대기 — 다음 호출은 b(창 10,000을 알려 줌)로 간다.
+    w.db.run("INSERT INTO account_states (account_id, model, status, reason, set_by, measured_at, release_at) VALUES (?, '*', 'limited', '지어낸 한도', 'test', 1, NULL)", a.id);
+    const routes = { [`${BASE}/models/m1`]: 'throw', [`${BASE}/models`]: 'throw', [`${BASE_B}/models/m1`]: { id: 'm1', context_length: 10_000 } };
+    const m2 = scripted([{ text: '끝.' }]);
+    const later = { ...deps(w.db, async (req, purpose) => ({ ...(await m2.call(req, purpose)), account: b, requested: a }), routes, []) };
+    later.windowDeps = { ...later.windowDeps!, now: () => 1_000_000 + 2 * 86_400_000 };
+    const r = await runTurn(later, s.id, '둘');
+    assert.equal(r.stop, 'end_turn');
+    assert.equal(assumedEvents(w.db, s.id).length, 0, '부르지 않은 계정(a)의 가정 경고가 나왔다');
+    assert.equal(getSession(w.db, s.id).state.window_assumed_noted, undefined);
+  } finally { w.cleanup(); }
+});
+
 /**
  * 한 호출 안에서 옮겨 감: 기본 계정(a)으로 부르려다 a가 한도 오류를 내고, 같은 호출이 대체 계정(b)으로 다시 부른다(routedCall의 꼴 —
  * 계정마다 부르기 직전에 opts.onAccount를 부르고, true면 부르지 않고 AccountSwitched를 던진다. 그 꼴 자체는 아래 routedCall 시험이 본다).
