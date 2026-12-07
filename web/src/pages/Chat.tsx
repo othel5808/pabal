@@ -26,16 +26,17 @@ import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Switch} from '@astryxdesign/core/Switch';
 import {Text} from '@astryxdesign/core/Text';
+import {ToggleButton} from '@astryxdesign/core/ToggleButton';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {Thumbnail} from '@astryxdesign/core/Thumbnail';
 import {Token} from '@astryxdesign/core/Token';
 import {AdjustmentsHorizontalIcon, ArrowDownTrayIcon, DocumentIcon, FolderOpenIcon, FilmIcon, MusicalNoteIcon, PaperClipIcon, Squares2X2Icon, XMarkIcon} from '@heroicons/react/24/outline';
-import {BOARD_MAX, addToBoard, api, boardPath, fmtBytes, forgetSession, go, hasFiles, hasItem, lastBoard, lastChat, parseBoard, readItem, rememberChat, replaceRoute, startItemDrag, uploadFile, useData, type Row, type Uploaded} from '../api';
+import {BOARD_MAX, addToBoard, api, markSessionSeen, boardPath, fmtBytes, forgetSession, go, hasFiles, hasItem, lastBoard, lastChat, parseBoard, readItem, rememberChat, replaceRoute, startItemDrag, uploadFile, useData, type Row, type Uploaded} from '../api';
 import {FormDialog, Pick, Time, fmtHM, useNarrow, type PickOption} from '../ui';
 import {InboxActions, Prose} from '../components/MyTurn';
 import {CopyMenu, CopyableMarkdown, CopyableProse, ExportDialog} from '../copy';
 import {DeleteDialog, RenameDialog, SessionRowMenu} from '../sessionMenu';
-import {afterDelete, filterSessions, noMatchText, shownTitle} from '../sessionList';
+import {activityMark, afterDelete, noMatchText, seenTargets, shownTitle, visibleSessions, waitingButtonText, waitingFilter, waitingMeCount} from '../sessionList';
 import {settingLine} from '../settingLine';
 import {PROCESS_NOTE} from '../chatSettings';
 import {NO_PROFILE_TEXT, changeDraft, checkModel, chooseDraftModel, createBody, createFailure, draftInput, draftYolo, draftView, newDraft, retryTarget, settleDraft, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
@@ -1958,7 +1959,14 @@ export function SessionList({view, sessions, projects, isLoaded, selected, onSwi
   const [renaming, setRenaming] = useState<Row | null>(null);
   const [deleting, setDeleting] = useState<Row | null>(null);
   const [result, setResult] = useState<{text: string; isError: boolean} | null>(null);
-  const shown = filterSessions(sessions, query);
+  // 나를 기다리는 대화만 추려 보기. 수가 0이 되면 필터는 저절로 풀리고 단추는 숨는다(waitingFilter).
+  const [waitingOnly, setWaitingOnly] = useState(false);
+  const waitingCount = waitingMeCount(sessions);
+  const waiting = waitingFilter(waitingOnly, waitingCount);
+  useEffect(() => {
+    if (waitingOnly && !waiting.on) setWaitingOnly(false);
+  }, [waitingOnly, waiting.on]);
+  const shown = visibleSessions(sessions, query, waiting.on);
   return (
     <VStack gap={3}>
       <HStack gap={1} vAlign="center">
@@ -1989,6 +1997,7 @@ export function SessionList({view, sessions, projects, isLoaded, selected, onSwi
           </Text>
         )}
         {sessions.length > 0 && <TextInput type="search" label="대화 찾기" placeholder="대화 찾기" isLabelHidden size="sm" value={query} onChange={setQuery} hasClear />}
+        {waiting.showButton && <ToggleButton label={waitingButtonText(waitingCount)} size="sm" isPressed={waiting.on} onPressedChange={setWaitingOnly} />}
         {result && <Banner status={result.isError ? 'error' : 'success'} title={result.text} isDismissable onDismiss={() => setResult(null)} />}
         <List density="compact">
           {shown.map(s => {
@@ -2009,7 +2018,7 @@ export function SessionList({view, sessions, projects, isLoaded, selected, onSwi
                 endContent={
                   <HStack gap={1} vAlign="center">
                     {Boolean(s.yolo) && <Badge variant="error" label="YOLO" />}
-                    {s.pending_inbox ? <Badge variant="purple" label="확인" /> : s.status !== 'idle' ? <StatusDot variant={STATUS[s.status]?.dot ?? 'neutral'} label={STATUS[s.status]?.label ?? s.status} isPulsing={s.status === 'running'} /> : <Time ms={s.updated_at} />}
+                    <ActivityEnd s={s} />
                     <SessionRowMenu
                       s={s}
                       onRename={() => {
@@ -2034,7 +2043,7 @@ export function SessionList({view, sessions, projects, isLoaded, selected, onSwi
         )}
         {sessions.length > 0 && shown.length === 0 && (
           <Text type="supporting" color="secondary">
-            {noMatchText(query)}
+            {waiting.on && !query.trim() ? '나를 기다리는 대화가 없습니다' : noMatchText(query)}
           </Text>
         )}
       </VStack>
@@ -2053,6 +2062,29 @@ export function SessionList({view, sessions, projects, isLoaded, selected, onSwi
       )}
     </VStack>
   );
+}
+
+/** 대화 줄 끝: 상태 값(서버 계산 — 나를 기다림 · 실패 · 멈춤 · 도는 중 · 하위 작업 도는 중 · 새 답)의 점 + 글. 상태가 없으면 마지막 시각. */
+function ActivityEnd({s}: {s: Row}) {
+  const m = activityMark(s.activity);
+  if (!m) return <Time ms={s.updated_at} />;
+  return (
+    <HStack gap={1} vAlign="center">
+      <StatusDot variant={m.variant} label={m.text} isPulsing={m.pulsing} />
+      <Text type="supporting" color="secondary" maxLines={1}>
+        {m.text}
+      </Text>
+    </HStack>
+  );
+}
+
+/** 열려 있는 대화(한 대화 보기의 대화 · 보드의 창)를 본 것으로 친다(seenTargets — 새 답이 있거나 본 적 없는 것만). 실패해도 화면을 막지 않는다. */
+export function useMarkSeen(open: string[], list: Row[], reload: () => void): void {
+  const key = seenTargets(open, list as {id: string}[]).join(',');
+  useEffect(() => {
+    if (!key) return;
+    Promise.all(key.split(',').map(id => markSessionSeen(id))).then(reload, () => {});
+  }, [key, reload]);
 }
 
 /** 좁은 화면인지(보드는 창을 한 줄로 세우고 목록을 접어 넣고, 한 대화 보기는 목록과 대화를 나눠 보인다). 경계는 ui.tsx의 useNarrow 하나다. */
@@ -2078,6 +2110,7 @@ export function ChatPage({sessionId}: {sessionId: string | null}) {
   useEffect(() => {
     if (sessionId && !isDraft) rememberChat(sessionId);
   }, [sessionId, isDraft]);
+  useMarkSeen(sessionId && !isDraft ? [sessionId] : [], list, sessions.reload);
   const startDraft = (project: string | null) => {
     setSeed(s => ({project, n: s.n + 1}));
     go(`chat/${DRAFT_ID}`);

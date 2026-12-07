@@ -26,7 +26,7 @@ import {boardInputAction, retryResultText} from '../chatRollback';
 import {goalRequest, goalResultText, type GoalResponse} from '../chatGoal';
 import {agentsResultText, contextResultText, statusRequestPath, type AgentsResponse, type ContextResponse} from '../chatContext';
 import {RestoreDialog, RollbackListDialog, UndoDialog} from '../components/ChatRollback';
-import {DraftConversation, NoticeText, STATUS, SessionBody, SessionList, clearBoardDraft, isBusy, peekBoardDraft, switchView, TranscriptViewMenu, useNarrow, useWindowDrop} from './Chat';
+import {DraftConversation, NoticeText, STATUS, SessionBody, SessionList, clearBoardDraft, isBusy, peekBoardDraft, switchView, TranscriptViewMenu, useMarkSeen, useNarrow, useWindowDrop} from './Chat';
 
 interface PaneProps {
   id: string;
@@ -427,6 +427,8 @@ export function BoardPage({spec}: {spec: string | null}) {
   );
 
   const all = sessions.data ?? [];
+  // 보드에 띄운 창도 연 대화로 친다(새 답 표시를 지운다).
+  useMarkSeen(ids, all, sessions.reload);
   const byId = new Map(all.map(s => [s.id, s]));
   const onBoard = ids.map(id => byId.get(id)).filter(Boolean) as Row[];
   const running = onBoard.filter(s => s.status === 'running').length;

@@ -1,6 +1,8 @@
 // 대화 목록 정리(R18)의 화면 쪽 규칙: 이름으로 찾기 · 삭제 확인 글 · 이름 바꾸기 판단 · 지운 뒤 갈 곳.
 // 화면(pages/Chat.tsx의 SessionList)은 그리기만 한다. 화면 없이 시험한다(test/session-list.test.ts).
 
+import {sessionActivityText} from '../../src/core/session-activity-text.ts';
+
 export interface ListedSession {
   id: string;
   title: string;
@@ -43,4 +45,63 @@ export function afterDelete(at: {view: 'single' | 'board'; open: string | null; 
   if (!at.board.includes(id)) return {route: null};
   const rest = at.board.filter(x => x !== id);
   return {route: rest.length ? `board/${rest.join(',')}` : 'board'};
+}
+
+// ── 대화 목록 상태(작업 t_6jdyv6xb 3단계): 줄 끝 표시 · 나를 기다리는 대화만 추려 보기 · 본 것으로 치기 대상 ──
+// 상태 값은 서버가 계산해 목록 줄에 싣는다(src/core/session-activity.ts). 글은 터미널(iris session list)과 같은 표를 쓴다.
+
+export interface ActivityMark {
+  /** Astryx StatusDot의 변형. 색은 상태에만 쓰고, 글(text)이 늘 함께 보인다. */
+  variant: 'warning' | 'error' | 'neutral' | 'success' | 'accent';
+  text: string;
+  pulsing: boolean;
+}
+
+const MARKS: Record<string, Omit<ActivityMark, 'text'>> = {
+  waiting_me: {variant: 'warning', pulsing: false}, // 주황
+  failed: {variant: 'error', pulsing: false}, // 붉은색
+  stopped: {variant: 'neutral', pulsing: false}, // 사용자가 멈춤 — 실패의 붉은색을 쓰지 않는다
+  running: {variant: 'success', pulsing: true}, // 초록
+  waiting_children: {variant: 'accent', pulsing: true},
+  new_reply: {variant: 'accent', pulsing: false},
+};
+
+/** 줄 끝 표시. 없음 · 모르는 값 · 값이 없는 줄(옛 서버)은 null — 화면은 그때 지금처럼 시각을 보인다. */
+export function activityMark(a: string | null | undefined): ActivityMark | null {
+  const m = a ? MARKS[a] : undefined;
+  return m ? {...m, text: sessionActivityText(a)} : null;
+}
+
+const isWaitingMe = (s: {activity?: string | null}): boolean => s.activity === 'waiting_me';
+
+/** 나를 기다리는 대화 수(목록 전체 — 이름 찾기와 무관). */
+export const waitingMeCount = (list: {activity?: string | null}[]): number => list.filter(isWaitingMe).length;
+
+export const waitingButtonText = (n: number): string => `나를 기다리는 대화 ${n}개`;
+
+/**
+ * 추려 보기의 실제 상태. 사용자가 켰어도(requested) 나를 기다리는 대화가 0이면 필터를 푼다 — 단추가 숨은 채 빈 목록에 갇히지 않게.
+ * 단추는 필터가 켜져 있거나 수가 있을 때만 보인다.
+ */
+export function waitingFilter(requested: boolean, count: number): {on: boolean; showButton: boolean} {
+  const on = requested && count > 0;
+  return {on, showButton: on || count > 0};
+}
+
+/** 보일 줄: 이름 찾기 뒤에, 추려 보기가 켜져 있으면 나를 기다리는 대화만. */
+export function visibleSessions<T extends {title?: string | null; activity?: string | null}>(list: T[], query: string, waitingOnly: boolean): T[] {
+  const found = filterSessions(list, query);
+  return waitingOnly ? found.filter(isWaitingMe) : found;
+}
+
+/**
+ * 본 것으로 치기(POST /api/sessions/:id/seen)를 부를 대화: 열려 있는 대화(한 대화 보기의 대화 · 보드에 띄운 창) 가운데
+ * 새 답이 있거나 한 번도 본 적 없는(seen_at이 null) 것. 목록에 없거나 칸이 없는(옛 서버) 줄은 부르지 않는다.
+ */
+export function seenTargets(open: string[], list: {id: string; activity?: string | null; seen_at?: number | null}[]): string[] {
+  const byId = new Map(list.map(s => [s.id, s]));
+  return open.filter(id => {
+    const s = byId.get(id);
+    return Boolean(s) && (s!.activity === 'new_reply' || s!.seen_at === null);
+  });
 }
