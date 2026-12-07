@@ -10,7 +10,7 @@ export const SESSION_ACTIVITIES = ['waiting_me', 'failed', 'stopped', 'running',
 export type SessionActivity = (typeof SESSION_ACTIVITIES)[number];
 
 export interface ActivityFacts {
-  /** 이 대화(또는 그 하위 대화)에서 나온 사용자 몫 확인 요청이 열려 있다. */
+  /** 이 대화에 직접 연결된(inbox.session_id) 사용자 몫 확인 요청이 열려 있다. 하위 대화의 요청은 세지 않는다. */
   waitingMe: boolean;
   /**
    * 가장 최근 턴: active(대기 · 실행 · 계정 대기 — 하나라도 있으면), failed(오류로 끝남), stopped(사용자가 멈춤 — cancelled), done, 턴 없음은 null.
@@ -51,8 +51,9 @@ export function sessionActivities(db: Db, ids: string[]): Map<string, SessionAct
 
   const overrides = getSettings(db).inbox_owner;
   const waiting = new Set<string>();
-  for (const r of db.all(`${TREE} SELECT tree.root, i.kind, i.title FROM tree JOIN inbox i ON i.session_id = tree.id WHERE i.status = 'pending'`, idsJson))
-    if (inboxOwner({ kind: r.kind, title: r.title }, overrides).owner === 'user') waiting.add(String(r.root));
+  // 나를 기다림은 이 대화에 직접 연결된 요청만 센다(하위 대화의 요청은 그 하위 대화의 몫 — 지시서 기준).
+  for (const r of db.all(`SELECT i.session_id, i.kind, i.title FROM inbox i WHERE i.status = 'pending' AND i.session_id IN (SELECT value FROM json_each(?))`, idsJson))
+    if (inboxOwner({ kind: r.kind, title: r.title }, overrides).owner === 'user') waiting.add(String(r.session_id));
 
   const busy = new Set<string>(
     db.all(

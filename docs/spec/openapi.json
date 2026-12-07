@@ -24992,7 +24992,7 @@
           "new_reply",
           "none"
         ],
-        "description": "대화 목록의 상태 값 하나(급한 순서): `waiting_me` 나를 기다림(이 대화 · 하위 대화에서 나온 사용자 몫 확인 요청이 열려 있음) > `failed` 마지막 턴이 오류로 끝남 > `stopped` 마지막 턴을 사용자가 멈춤 > `running` 턴이 대기 · 실행 · 계정 대기 중 > `waiting_children` 턴은 끝났는데 하위 대화의 턴이나 백그라운드 프로세스가 돎 > `new_reply` 마지막으로 본 때 뒤에 답이 옴 > `none`."
+        "description": "대화 목록의 상태 값 하나(급한 순서): `waiting_me` 나를 기다림(이 대화에 직접 연결된 사용자 몫 확인 요청이 열려 있음 — 하위 대화의 요청은 세지 않음) > `failed` 마지막 턴이 오류로 끝남 > `stopped` 마지막 턴을 사용자가 멈춤 > `running` 턴이 대기 · 실행 · 계정 대기 중 > `waiting_children` 턴은 끝났는데 하위 대화의 턴이나 백그라운드 프로세스가 돎 > `new_reply` 마지막으로 본 때 뒤에 답이 옴 > `none`."
       },
       "SessionListItem": {
         "type": "object",

@@ -96,13 +96,14 @@ test('DB: 나를 기다림은 사용자 몫만 센다 — 에이전트 몫 · �
   } finally { w.cleanup(); }
 });
 
-test('DB: 하위 대화의 확인 요청도 위 대화를 나를 기다림으로 만든다', () => {
+test('DB: 나를 기다림은 그 대화에 직접 연결된 확인 요청만 센다(하위 대화의 요청은 하위 대화에만)', () => {
   const { w, prof, chat } = setup();
   try {
     const s = chat();
     const sub = createSession(w.db, { profile: prof.id, kind: 'sub', parent_id: s.id, title: '↳ 하위' }, 'agent:x');
     ask(w, sub.id);
-    assert.equal(act(w, s.id), 'waiting_me');
+    assert.equal(act(w, sub.id), 'waiting_me');
+    assert.notEqual(act(w, s.id), 'waiting_me');
   } finally { w.cleanup(); }
 });
 
