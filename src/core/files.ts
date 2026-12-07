@@ -32,7 +32,7 @@ export const FILE_LIMITS = {
   maxDiffBytes: 512 * 1024,
   /** git 명령 하나의 시간 제한. 넘으면 그 정보 없이("git 아님"처럼) 목록만 보인다. */
   gitTimeoutMs: 5000,
-  /** git status · numstat 출력 상한. 넘으면 git 정보를 버린다. */
+  /** git 목록 출력 상한. status가 넘으면 git 정보를 버리고, 미추적 폴더를 펴는 ls-files가 넘으면 앞부분만 + changes_truncated. */
   gitMaxBuffer: 8 * 1024 * 1024,
   /** 변경 목록 항목 수. */
   maxChanges: 1000,
@@ -183,6 +183,31 @@ export function resolveInRoot(db: Db, rootId: string, rel: unknown): Resolved {
   return { root, rootReal, rel: clean, real: r, stat: statSync(r) };
 }
 
+/**
+ * 디스크에 없는 경로(지운 추적 파일)를 뿌리 안의 자리로 푼다 — diff에만 쓴다.
+ * 남아 있는 가장 가까운 윗 폴더를 실제 경로로 풀어 뿌리 안인지 견주고, 없는 나머지 조각을 그 뒤에 잇는다
+ * (없는 조각에는 따라갈 링크가 없다). 무엇이든 디스크에 있으면(끊긴 링크 포함) 이 길로 오지 않는다.
+ */
+function resolveGone(db: Db, rootId: string, rel: unknown): { root: FileRoot; rootReal: string; rel: string; abs: string } {
+  const clean = cleanRel(rel);
+  const { root, real: rootReal } = rootOf(db, rootId);
+  const parts = clean.split('/');
+  try {
+    lstatSync(join(rootReal, ...parts));
+    throw fail('files_not_found', `없는 경로입니다: ${clean}`);
+  } catch (e) {
+    if (e instanceof IrisError) throw e;
+  }
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const up = real(join(rootReal, ...parts.slice(0, i)));
+    if (up === null) continue;
+    if (!within(rootReal, up)) throw fail('files_outside_root', `뿌리 밖을 가리킵니다: ${clean}`);
+    const abs = join(up, ...parts.slice(i));
+    return { root, rootReal, rel: toSlash(relative(rootReal, abs)), abs };
+  }
+  throw fail('files_not_found', `없는 경로입니다: ${clean}`);
+}
+
 // ───────────────────────── git ─────────────────────────
 
 export type GitStatus = 'modified' | 'added' | 'deleted' | 'untracked' | 'ignored';
@@ -214,6 +239,9 @@ function git(cwd: string, args: string[], L: FileLimits, maxBuffer = L.gitMaxBuf
   });
 }
 
+/** 한 줄짜리 git 출력(경로 · 브랜치 · 머리 커밋 · 수)의 상한. gitMaxBuffer는 목록 출력(status · numstat · ls-files)에만 쓴다. */
+const META_BUF = 64 * 1024;
+
 /** 빈 트리(sha1). 커밋이 아직 없는 저장소에서 HEAD 대신 견줄 기준. */
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
@@ -221,6 +249,8 @@ interface GitScan {
   info: GitInfo;
   /** 뿌리 기준 경로 → 상태. 폴더 상태(미추적 · 무시 폴더)는 '경로/'로 끝난다. */
   status: Map<string, GitStatus>;
+  /** 파일 단위 변경(무시 빼고, 미추적 폴더는 안의 파일로 편 것). 폴더별 바뀐 수를 센다. */
+  changed: Map<string, Exclude<GitStatus, 'ignored'>>;
   /** 뿌리 기준 경로를 git이 받는 상대 경로로(저장소 꼭대기 cwd 기준). */
   repoTop: string;
   rev: string;
@@ -231,7 +261,7 @@ interface GitScan {
  * 기본 작업 폴더 안의 프로젝트 저장소처럼 뿌리보다 안쪽의 저장소도 그 폴더를 펼치면 잡힌다.
  */
 async function scanGit(rootReal: string, dir: string, L: FileLimits): Promise<GitScan | null> {
-  const t = await git(dir, ['rev-parse', '--show-toplevel'], L);
+  const t = await git(dir, ['rev-parse', '--show-toplevel'], L, META_BUF);
   if (!t.ok) return null;
   const repoTop = real(t.out.trim());
   if (!repoTop) return null;
@@ -244,13 +274,13 @@ async function scanGit(rootReal: string, dir: string, L: FileLimits): Promise<Gi
     return toSlash(relative(rootReal, abs));
   };
   const [br, head, hasHead] = await Promise.all([
-    git(repoTop, ['symbolic-ref', '--short', '-q', 'HEAD'], L),
-    git(repoTop, ['log', '-1', '--format=%h%x00%s'], L),
-    git(repoTop, ['rev-parse', '--verify', '-q', 'HEAD'], L),
+    git(repoTop, ['symbolic-ref', '--short', '-q', 'HEAD'], L, META_BUF),
+    git(repoTop, ['log', '-1', '--format=%h%x00%s'], L, META_BUF),
+    git(repoTop, ['rev-parse', '--verify', '-q', 'HEAD'], L, META_BUF),
   ]);
   const rev = hasHead.ok ? 'HEAD' : EMPTY_TREE;
   const [ahead, st, num] = await Promise.all([
-    hasHead.ok ? git(repoTop, ['rev-list', '--count', '@{upstream}..HEAD'], L) : Promise.resolve({ ok: false, out: '', overflow: false }),
+    hasHead.ok ? git(repoTop, ['rev-list', '--count', '@{upstream}..HEAD'], L, META_BUF) : Promise.resolve({ ok: false, out: '', overflow: false }),
     git(repoTop, ['status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=normal', '--ignored=matching', '--', spec], L),
     git(repoTop, ['diff', rev, '--numstat', '-z', '--no-renames', '--no-ext-diff', '--no-textconv', '--', spec], L),
   ]);
@@ -280,25 +310,42 @@ async function scanGit(rootReal: string, dir: string, L: FileLimits): Promise<Gi
       if (p) counts.set(p, { add: m[1] === '-' ? null : Number(m[1]), del: m[2] === '-' ? null : Number(m[2]) });
     }
   }
-  const changes: GitChange[] = [];
-  for (const [p, s] of [...status].sort(([a], [b]) => (a < b ? -1 : 1))) {
+  // status는 미추적 폴더를 '폴더/' 하나로 뭉친다(그 아래 상태를 물려주는 데 쓴다). 변경 목록 · 폴더별 바뀐 수는 파일 단위여야 하니
+  // 미추적 폴더 안의 파일을 ls-files로 따로 편다(무시된 것은 뺀다). 출력 상한을 넘으면 받은 앞부분만 쓰고 잘림으로 표시한다.
+  const changed = new Map<string, Exclude<GitStatus, 'ignored'>>();
+  let expandCut = false;
+  const untrackedDirs: string[] = [];
+  for (const [p, s] of status) {
     if (s === 'ignored') continue;
+    if (s === 'untracked' && p.endsWith('/')) untrackedDirs.push(toSlash(relative(repoTop, join(rootReal, ...p.slice(0, -1).split('/')))));
+    else changed.set(p, s);
+  }
+  if (untrackedDirs.length) {
+    const ls = await git(repoTop, ['ls-files', '-z', '--others', '--exclude-standard', '--', ...untrackedDirs], L);
+    if (!ls.ok) expandCut = true;
+    const recs = ls.out.split('\0');
+    if (!ls.ok || !ls.out.endsWith('\0')) recs.pop(); // 잘린 끝 조각
+    for (const rec of recs) {
+      const p = rec ? fromTop(rec.replace(/\/$/, '')) : null;
+      if (p) changed.set(p, 'untracked');
+    }
+  }
+  const changes: GitChange[] = [];
+  for (const [path, s] of [...changed].sort(([a], [b]) => (a < b ? -1 : 1))) {
     if (changes.length >= L.maxChanges) break;
-    const path = p.replace(/\/$/, '');
-    let c = counts.get(path) ?? { add: null, del: null };
-    if (s === 'untracked') c = p.endsWith('/') ? { add: null, del: null } : { add: countLines(join(rootReal, ...path.split('/')), L), del: 0 };
+    const c = s === 'untracked' ? { add: countLines(join(rootReal, ...path.split('/')), L), del: 0 } : counts.get(path) ?? { add: null, del: null };
     changes.push({ path, status: s, ...c });
   }
-  const changesTotal = [...status.values()].filter((s) => s !== 'ignored').length;
+  const changesTotal = changed.size;
   const [hash, subject] = head.ok && head.out ? head.out.replace(/\n$/, '').split('\0') : [];
   return {
-    status, repoTop, rev,
+    status, changed, repoTop, rev,
     info: {
       top: within(rootReal, repoTop) ? toSlash(relative(rootReal, repoTop)) : '',
       branch: br.ok ? br.out.trim() || null : null,
       head: hash ? { hash, subject: subject ?? '' } : null,
       ahead: ahead.ok && /^\d+$/.test(ahead.out.trim()) ? Number(ahead.out.trim()) : null,
-      changes, changes_truncated: changesTotal > changes.length,
+      changes, changes_truncated: expandCut || changesTotal > changes.length,
     },
   };
 }
@@ -332,11 +379,11 @@ function statusOf(status: Map<string, GitStatus>, rel: string): GitStatus | null
   return null;
 }
 
-/** 폴더 아래 바뀐 파일 수(무시는 빼고). */
-function changedUnder(status: Map<string, GitStatus>, rel: string): number {
+/** 폴더 아래 바뀐 파일 수(파일 단위 변경에서 센다). */
+function changedUnder(changed: Map<string, unknown>, rel: string): number {
   let n = 0;
   const pre = `${rel}/`;
-  for (const [p, s] of status) if (s !== 'ignored' && (p === pre || p.startsWith(pre))) n++;
+  for (const p of changed.keys()) if (p.startsWith(pre)) n++;
   return n;
 }
 
@@ -427,7 +474,7 @@ export async function listDir(db: Db, rootId: string, rel: unknown, opts: LimitO
       size: isD ? null : st!.size,
       mtime: st!.mtimeMs,
       git: scan ? statusOf(scan.status, path) : null,
-      changed: scan && isD ? changedUnder(scan.status, path) : 0,
+      changed: scan && isD ? changedUnder(scan.changed, path) : 0,
       heavy: isD && HEAVY.has(d.name),
       project: isD && target ? projects.get(target) ?? null : null,
     });
@@ -586,14 +633,28 @@ export interface FileDiff {
 
 export async function diffFile(db: Db, rootId: string, rel: unknown, opts: LimitOpt = {}): Promise<FileDiff> {
   const L = lim(opts);
-  const r = resolveInRoot(db, rootId, rel);
-  if (!r.stat.isFile()) throw fail('files_not_a_file', `파일이 아닙니다: ${r.rel || '(뿌리)'}`);
+  let r: { root: FileRoot; rootReal: string; rel: string; abs: string; dir: string };
+  let gone: IrisError | null = null;
+  try {
+    const x = resolveInRoot(db, rootId, rel);
+    if (!x.stat.isFile()) throw fail('files_not_a_file', `파일이 아닙니다: ${x.rel || '(뿌리)'}`);
+    // git에 넘기는 경로는 뿌리 안의 경로(링크를 풀지 않은) — 링크 자체가 추적 대상이다.
+    r = { root: x.root, rootReal: x.rootReal, rel: x.rel, abs: join(x.rootReal, ...x.rel.split('/')), dir: dirname(x.real) };
+  } catch (e) {
+    // 지운 추적 파일은 디스크에 없다 — 남은 윗 폴더로 뿌리 안임을 확인하고, git이 "지움"이라고 할 때만 diff를 준다.
+    if (!(e instanceof IrisError) || e.code !== 'files_not_found') throw e;
+    gone = e;
+    const g = resolveGone(db, rootId, rel);
+    let dir = dirname(g.abs);
+    while (!isDir(dir)) dir = dirname(dir);
+    r = { ...g, dir };
+  }
   const base = { root: r.root, path: r.rel };
-  const scan = await scanGit(r.rootReal, dirname(r.real), L);
+  const scan = await scanGit(r.rootReal, r.dir, L);
+  if (gone && scan?.status.get(r.rel) !== 'deleted') throw gone;
   if (!scan) return { ...base, git: false, status: null, diff: '', truncated: false };
   const status = statusOf(scan.status, r.rel);
-  // git에 넘기는 경로는 저장소 꼭대기 기준. 실제 경로(링크를 푼)가 아니라 뿌리 안의 경로를 쓴다 — 링크 자체가 추적 대상이다.
-  const spec = toSlash(relative(scan.repoTop, join(r.rootReal, ...r.rel.split('/'))));
+  const spec = toSlash(relative(scan.repoTop, r.abs));
   if (status === 'ignored' || status === null) return { ...base, git: true, status, diff: '', truncated: false };
   const args = status === 'untracked'
     ? ['diff', '--no-index', '--no-ext-diff', '--no-textconv', '--', '/dev/null', spec]

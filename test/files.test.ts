@@ -248,6 +248,84 @@ test('git 저장소: 브랜치 · 머리 커밋 · 상태(바뀜 · 새 파일 �
   }
 });
 
+test('지운 추적 파일: 변경 목록에서 열면 diff가 나온다(폴더째 지운 것도), 뿌리 밖 · 지우지 않은 없는 파일은 그대로 거절', async () => {
+  const w = setup();
+  try {
+    const repo = join(w.base, 'repo');
+    mkdirSync(join(repo, 'lib', 'deep'), { recursive: true });
+    gitIn(repo, 'init', '-q', '-b', 'main');
+    writeFileSync(join(repo, 'gone.txt'), 'bye\nnow\n');
+    writeFileSync(join(repo, 'lib', 'deep', 'x.ts'), 'x1\n');
+    gitIn(repo, 'add', '-A');
+    gitIn(repo, 'commit', '-q', '-m', 'c');
+    const p = addProject(w.db, { name: 'repo', path: repo }, 't');
+    const root = `project:${p.id}`;
+    rmSync(join(repo, 'gone.txt'));
+    rmSync(join(repo, 'lib'), { recursive: true });
+    const l = await listDir(w.db, root, '', G);
+    assert.deepEqual(l.git!.changes.map((c) => [c.path, c.status]), [['gone.txt', 'deleted'], ['lib/deep/x.ts', 'deleted']]);
+    const d = await diffFile(w.db, root, 'gone.txt', G);
+    assert.equal(d.status, 'deleted');
+    assert.match(d.diff, /-bye\n-now/);
+    const dd = await diffFile(w.db, root, 'lib/deep/x.ts', G);
+    assert.equal(dd.status, 'deleted');
+    assert.match(dd.diff, /-x1/);
+    // 지운 것이 아닌 없는 파일 · 뿌리 밖 · 내용 읽기는 그대로 거절
+    await rejects(diffFile(w.db, root, 'never.txt', G), 'files_not_found');
+    await rejects(diffFile(w.db, root, '../x', G), 'files_bad_path');
+    await rejects(readFile(w.db, root, 'gone.txt'), 'files_not_found');
+    // 뿌리 밖을 가리키는 링크 아래의 "지운" 경로도 거절
+    symlinkSync(w.home, join(repo, 'out-link'));
+    await rejects(diffFile(w.db, root, 'out-link/gone.txt', G), 'files_outside_root');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('미추적 폴더: 안의 파일이 하나씩 변경 목록 · +줄 · 폴더별 바뀐 수에 들고, 상한을 넘으면 잘림 표시', async () => {
+  const w = setup();
+  try {
+    const repo = join(w.base, 'repo');
+    mkdirSync(repo);
+    gitIn(repo, 'init', '-q', '-b', 'main');
+    writeFileSync(join(repo, '.gitignore'), '*.log\n');
+    writeFileSync(join(repo, 'a.txt'), 'a\n');
+    gitIn(repo, 'add', '-A');
+    gitIn(repo, 'commit', '-q', '-m', 'c');
+    mkdirSync(join(repo, 'newdir', 'sub'), { recursive: true });
+    writeFileSync(join(repo, 'newdir', 'one.txt'), '1\n');
+    writeFileSync(join(repo, 'newdir', 'two.txt'), '1\n2\n');
+    writeFileSync(join(repo, 'newdir', 'sub', 'three.txt'), '1\n2\n3\n');
+    writeFileSync(join(repo, 'newdir', 'skip.log'), 'ignored');
+    const p = addProject(w.db, { name: 'repo', path: repo }, 't');
+    const root = `project:${p.id}`;
+    const l = await listDir(w.db, root, '', G);
+    assert.deepEqual(l.git!.changes, [
+      { path: 'newdir/one.txt', status: 'untracked', add: 1, del: 0 },
+      { path: 'newdir/sub/three.txt', status: 'untracked', add: 3, del: 0 },
+      { path: 'newdir/two.txt', status: 'untracked', add: 2, del: 0 },
+    ]);
+    assert.equal(l.git!.changes_truncated, false);
+    assert.equal(l.entries.find((e) => e.name === 'newdir')!.git, 'untracked');
+    assert.equal(l.entries.find((e) => e.name === 'newdir')!.changed, 3);
+    const inner = await listDir(w.db, root, 'newdir', G);
+    assert.equal(inner.entries.find((e) => e.name === 'sub')!.changed, 1);
+    assert.equal(inner.entries.find((e) => e.name === 'one.txt')!.git, 'untracked');
+    assert.equal(inner.entries.find((e) => e.name === 'skip.log')!.git, 'ignored');
+    const small = await listDir(w.db, root, '', { limits: { maxChanges: 2, gitTimeoutMs: G.limits.gitTimeoutMs } });
+    assert.equal(small.git!.changes.length, 2);
+    assert.equal(small.git!.changes_truncated, true);
+    // 미추적 폴더를 펴는 출력이 상한을 넘으면 받은 앞부분만 + 잘림 표시(git 정보는 버리지 않는다)
+    const cut = await listDir(w.db, root, '', { limits: { gitMaxBuffer: 45, gitTimeoutMs: G.limits.gitTimeoutMs } });
+    assert.ok(cut.git, 'status는 상한 안이라 git 정보가 남는다');
+    assert.ok(cut.git!.changes.length >= 1 && cut.git!.changes.length < 3, String(cut.git!.changes.length));
+    assert.equal(cut.git!.changes[0]!.path, 'newdir/one.txt');
+    assert.equal(cut.git!.changes_truncated, true);
+  } finally {
+    w.cleanup();
+  }
+});
+
 test('작업 폴더 안의 프로젝트 저장소: 작업 폴더 뿌리에서 펼쳐도 그 저장소의 git이 보이고 경로는 뿌리 기준', async () => {
   const w = setup();
   try {
