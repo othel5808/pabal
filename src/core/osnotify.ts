@@ -40,7 +40,9 @@ export function noticeFor(db: Db, ev: Row, mode: OsNotifyMode): Notice | null {
     // 에이전트 몫은 바로 알리지 않는다 — 오래 서 있으면 inbox.stale로 알린다. 몫은 지금 설정으로 정한다.
     const item = ev.data?.inbox_id ? db.get('SELECT kind, title FROM inbox WHERE id = ?', ev.data.inbox_id) : null;
     if (!notice && !notifiesNow(db, (item as Pick<Row, 'kind' | 'title'> | null) ?? { kind: ev.data?.kind ?? '', title: String(ev.message).replace(/^확인 요청:\s*/, '') })) return null;
-    return { title: notice ? `Iris — ${notice}` : 'Iris — 확인 필요', body: String(ev.message).replace(/^확인 요청:\s*/, '') };
+    // 오래 조용한 실행(src/core/quiet-run.ts)은 본문 첫머리가 용건("작업 ○○의 … 실행이 N분째 조용함")이다.
+    const quiet = (item?.kind ?? ev.data?.kind) === 'run_quiet';
+    return { title: notice ? `Iris — ${notice}` : quiet ? 'Iris — 실행이 조용함' : 'Iris — 확인 필요', body: String(ev.message).replace(/^확인 요청:\s*/, '') };
   }
   // 오래 선 결정(src/core/supervise.ts checkStaleInbox): 처음 한 번, 그 뒤 한 시간에 한 번까지만 생긴다.
   if (ev.type === 'inbox.stale') return { title: 'Iris — 결정 대기 중', body: String(ev.message) };

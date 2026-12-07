@@ -268,7 +268,8 @@ export function checkStaleInbox(db: Db, at = now()): Row | null {
      ORDER BY i.created_at`,
     at - min * 60_000, at - HOUR,
   ).map((r): Row & { owner: InboxOwner } => ({ ...r, owner: inboxOwnerIn(db, r as Pick<Row, 'kind' | 'title'>).owner }))
-    .filter((r) => r.task_id || r.owner === 'agent');
+    // 오래 조용한 실행(run_quiet)은 열 때 한 번 알렸고, 되풀이는 설정한 간격 뒤 다시 열 때만이다(src/core/quiet-run.ts) — 여기서 다시 알리지 않는다.
+    .filter((r) => (r.task_id || r.owner === 'agent') && r.kind !== 'run_quiet');
   if (!rows.length) return null;
   const items = rows.map((r) => ({ inbox_id: r.id, kind: r.kind, title: r.title, owner: r.owner, task_id: r.task_id, task_title: r.task_title, project_id: r.project_id, project_name: r.project_name, minutes: Math.floor((at - r.created_at) / 60_000) }));
   db.run(`UPDATE inbox SET stale_notified_at = ? WHERE id IN (${rows.map(() => '?').join(',')})`, at, ...rows.map((r) => r.id));

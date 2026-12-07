@@ -16,6 +16,7 @@ import { getSettings } from './settings.ts';
 import { bumpAttemptKind } from './attempt-kinds.ts';
 import { noteScheduleTaskOutcome } from './schedules.ts';
 import { assertMayResolve, assertMayCloseTaskAsks, inboxOwner, type OwnerOverride } from './inbox-owner.ts';
+import { quietRunGone } from './quiet-run.ts';
 
 export const STATUSES = ['planned', 'queued', 'running', 'waiting', 'needs_user', 'done', 'cancelled'] as const;
 export type TaskStatus = (typeof STATUSES)[number];
@@ -751,6 +752,7 @@ export function optionNote(kind: string, id: string, taskBound: boolean): { note
     case 'mail_letter:reply': return { note: '비서에게 보낼 답장 내용(필수).', note_required: true };
     case 'mail_send:approve': return { note: '편지 끝에 덧붙습니다.' };
     case 'calendar_write:reject': case 'email_send:reject': return { note: '거절 사유로 기록됩니다.' };
+    case 'run_quiet:restart': return { note: '작업 단계 실행이면 다음 작업자 실행에 전달됩니다. 검증 · 검토 단계면 처리 기록에만 남습니다.' };
   }
   return { note: taskBound ? NOTE_RECORD_TASK : NOTE_UNUSED };
 }
@@ -961,7 +963,14 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
       }
       throw new IrisError('bad_choice', `이 확인 요청(${item.kind})에서 처리할 수 없는 선택입니다: ${choice}`);
     }
-    if (t.status !== 'needs_user') {
+    // 조용한 실행(src/core/quiet-run.ts)의 항목은 작업이 running인 채로 선다. 실행이 이미 끝났거나 바뀌었으면 고른 것을 무시하고 항목만 닫는다.
+    const quiet = item.kind === 'run_quiet';
+    const gone = quiet ? quietRunGone(db, parseJson<Row>(item.payload, {}), t) : null;
+    if (gone) {
+      if (change) throw new IrisError('bad_state', `조용하던 실행이 이미 끝났거나 바뀌어(${gone}) 작업자를 바꿔 다시 맡길 수 없습니다.`, 409);
+      return done({ text: `실행이 이미 끝났거나 바뀌어 아무것도 하지 않음 — ${gone}`, refs });
+    }
+    if (!quiet && t.status !== 'needs_user') {
       if (change) throw new IrisError('bad_state', `작업이 확인 대기가 아니어서(지금: ${t.status}) 작업자를 바꿔 다시 맡길 수 없습니다.`, 409);
       return done(side ?? { text: `작업이 확인 대기가 아니어서(지금: ${t.status}) 작업 상태는 바꾸지 않음`, refs });
     }
@@ -992,9 +1001,21 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     };
     let text: string;
 
-    if (choice === 'cancel') {
+    if (choice === 'cancel' && quiet) {
+      // 실행 중인 작업의 취소: iris cancel과 같은 검사(사용자 몫 요청이 걸려 있으면 사용자만)와 결과(남은 대기 요청도 닫음). 확인함에서 고른 것이 확인이다.
+      cancelTask(db, t.id, why, actor, { confirmed: true });
+      text = '실행을 멈추고 작업을 취소함';
+    } else if (choice === 'cancel') {
       transition(db, t.id, { status: 'cancelled', reason: why, actor, userCancel });
       text = '작업을 취소함';
+    } else if (quiet && choice === 'wait') {
+      text = '계속 기다림 — 이 항목만 닫고 실행은 그대로 둠(또 조용해지면 되풀이 간격 뒤에 다시 엶)';
+    } else if (quiet && choice === 'restart') {
+      // 상태를 running에서 바꾸면 엔진이 다음 틱에 그 실행을 멈춘다(abort). 시도 횟수는 세지 않는다 — 작업자의 실패가 아니라 고른 것이다.
+      // 검증이면 작업자 없이 검증만, 검증 차례를 다시 선다(확인함의 "검증만 다시"와 같다).
+      const stage = t.stage as Stage;
+      go(stage, stage === 'verify' ? { set: { verify_since: now() } } : {});
+      text = stage === 'verify' ? '검증 명령을 멈추고 작업자 실행 없이 검증 단계로 다시 보냄(검증 차례를 다시 섬)' : `실행을 멈추고 같은 단계(${STAGE_KO[stage] ?? stage})로 다시 보냄 — 시도 횟수는 그대로`;
     } else if (choice === 'rework') {
       // 사용자의 말을 다음 시도의 피드백으로 넘긴다.
       go('work', { set: { attempt: 0 } });

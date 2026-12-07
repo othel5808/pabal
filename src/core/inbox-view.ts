@@ -231,7 +231,8 @@ export function rerunStage(kind: string, choice: string, taskStage?: string): St
     case 'protected_paths:approve': case 'baseline_broken:override': case 'baseline_broken:reverify': case 'verify_timeout:reverify': return 'verify';
     case 'review_unparsable:retry': return 'review';
     case 'review_limit:approve': case 'review_unparsable:skip': case 'merge_approval:approve': case 'merge_blocked:retry': return 'merge';
-    case 'config_error:retry': return (taskStage as Stage) ?? null;
+    // 조용한 실행(src/core/quiet-run.ts): 작업이 그 단계에서 running인 채로 선다 — 지금 단계를 다시(검증이면 검증만).
+    case 'config_error:retry': case 'run_quiet:restart': return (taskStage as Stage) ?? null;
   }
   return null;
 }
@@ -254,7 +255,9 @@ function nextForTask(db: Db, item: Row, choice: string, tb: Row): Row {
   const from = rerunStage(item.kind, choice, tb.stage);
   if (from === 'cancel') return NONE('작업을 취소합니다');
   if (!from) return NONE('작업 상태는 그대로 두고 기록만 남깁니다');
-  if (item.status === 'pending' && tb.status !== 'needs_user') return NONE(`작업이 확인 대기가 아니라(지금: ${tb.status}) 작업 상태를 바꾸지 않습니다`);
+  // 조용한 실행의 항목은 작업이 running인 채로 선다(실행이 이미 끝났거나 바뀌었으면 고른 것을 무시한다 — tasks.ts resolveInbox).
+  const expect = item.kind === 'run_quiet' ? 'running' : 'needs_user';
+  if (item.status === 'pending' && tb.status !== expect) return NONE(`작업이 ${expect === 'running' ? '실행 중' : '확인 대기'}가 아니라(지금: ${tb.status}) 작업 상태를 바꾸지 않습니다`);
   const skipReview = tb.review_skipped || (item.kind === 'review_limit' && choice === 'approve') || (item.kind === 'review_unparsable' && choice === 'skip');
   const order: Stage[] = ['work', 'verify', 'review', 'merge'];
   const steps: Row[] = [];
@@ -309,6 +312,7 @@ export function optionNext(db: Db, item: Row, choice: string, origin: Row): Row 
       return agent ? { runs_model: true, text: `${agent}이(가) 이어서 합니다`, steps: [{ stage: 'chat', role: 'agent', actor: s.actor }], worker_changeable: false } : NONE('기다리던 대화가 없습니다');
     case 'tool_approval:deny':
       return agent ? { runs_model: true, text: `실행하지 않고 ${agent}에게 거부를 알립니다(에이전트가 이어서 답합니다)`, steps: [{ stage: 'chat', role: 'agent', actor: s.actor }], worker_changeable: false } : NONE('실행하지 않습니다');
+    case 'run_quiet:wait': return NONE('실행은 그대로 둡니다 — 이 항목만 닫습니다(또 조용해지면 되풀이 간격 뒤에 다시 엽니다)');
     case 'plan_decision:answer': return NONE('결정을 기록합니다 — 작업은 예정 상태로 남고, 지시서가 준비되면 대기열로 넘어갑니다');
     case 'chain_empty:rescan': return NONE('기준 브랜치에서 지시문 파일을 다시 찾아 작업으로 올립니다(올라간 작업은 차례로 돕니다)');
     case 'chain_empty:skip': return NONE('이어 올리지 않고 묶음을 끝난 것으로 둡니다 — 이 묶음 뒤를 기다리던 작업이 시작됩니다');

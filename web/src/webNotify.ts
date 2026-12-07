@@ -12,7 +12,7 @@ export const WEB_NOTIFY_KEY = 'iris.webNotify.level';
 export const WEB_NOTIFY_DEFAULT: WebNotifyLevel = 'inbox';
 
 export const WEB_NOTIFY_LEVELS: {value: WebNotifyLevel; label: string; description?: string}[] = [
-  {value: 'inbox', label: '내 차례만', description: '내가 정할 확인 요청(승인 · 질문)과 알림이 새로 생겼을 때. 에이전트가 처리할 수 있는 것은 알리지 않습니다'},
+  {value: 'inbox', label: '내 차례만', description: '내가 정할 확인 요청(승인 · 질문)과 알림이 새로 생겼을 때. 에이전트가 처리할 수 있는 것은 알리지 않습니다(오래 조용한 실행은 실행마다 한 번 알립니다)'},
   {value: 'all', label: '끝난 일도', description: '위에 더해 작업 완료, 대화의 응답 완료 · 실패, 지속 목표가 멈췄을 때도 알립니다(이 컴퓨터 알림의 "모두"와 같은 대상)'},
   {value: 'off', label: '끄기', description: '줄 · 브라우저 알림을 띄우지 않습니다(탭 제목 수는 그대로)'},
 ];
@@ -30,10 +30,13 @@ export function readLevel(storage: {getItem: (k: string) => string | null}): Web
   }
 }
 
-/** 확인 요청 하나를 알릴지: 답을 기다리는 사용자 몫 · 알림만(이 컴퓨터 알림의 규칙과 같다 — 에이전트 몫은 바로 알리지 않는다). */
+/**
+ * 확인 요청 하나를 알릴지: 답을 기다리는 사용자 몫 · 알림만(이 컴퓨터 알림의 규칙과 같다 — 에이전트 몫은 바로 알리지 않는다).
+ * 예외도 같다: 오래 조용한 실행(run_quiet)은 에이전트 몫이어도 알린다 — 실행마다 한 번 열리는 항목이다(src/core/inbox-owner.ts notifiesNow).
+ */
 export function inboxNotifiable(item: Item, level: WebNotifyLevel): boolean {
   if (level === 'off' || item.status !== 'pending') return false;
-  return item.owner === 'user' || item.owner === 'notice';
+  return item.owner === 'user' || item.owner === 'notice' || item.kind === 'run_quiet';
 }
 
 export interface WebNotice {

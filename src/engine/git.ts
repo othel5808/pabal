@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 
 export interface GitResult {
   ok: boolean;
@@ -26,6 +27,35 @@ export function revParse(cwd: string, ref: string): string | null {
 
 export function isDirty(cwd: string): boolean {
   return git(cwd, ['status', '--porcelain']).out !== '';
+}
+
+/**
+ * 작업 폴더의 지금 내용(커밋 안 된 수정 · 지움 · 추적 안 된 파일, 무시 파일은 빼고)을 트리 하나로 잡아 둔다.
+ * 실제 색인(index)과 작업 폴더는 건드리지 않는다(임시 색인 파일에 담는다). 못 잡으면 null.
+ */
+export function snapshotTree(cwd: string): string | null {
+  const dir = mkdtempSync(join(tmpdir(), 'iris-snap-'));
+  try {
+    const env = { GIT_INDEX_FILE: join(dir, 'index') };
+    if (!git(cwd, ['read-tree', 'HEAD'], env).ok) return null;
+    if (!git(cwd, ['add', '-A', '--', '.'], env).ok) return null;
+    const r = git(cwd, ['write-tree'], env);
+    return r.ok && r.out ? r.out : null;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * 작업 폴더를 head 커밋 + snapshotTree가 잡은 내용으로 되돌린다. 그 뒤에 생긴 변경 · 추적 안 된 파일은 지우고,
+ * 잡아 둔 커밋 안 된 변경은 커밋 안 된 채로(색인은 head와 같게) 남긴다. tree가 null이면 head로 깨끗이 되돌린다.
+ */
+export function restoreWorktree(cwd: string, head: string, tree: string | null): void {
+  git(cwd, ['reset', '-q', '--hard', head]);
+  git(cwd, ['clean', '-fdq']);
+  if (!tree) return;
+  git(cwd, ['read-tree', '-u', '--reset', tree]);
+  git(cwd, ['reset', '-q']);
 }
 
 export function mergeBase(cwd: string, a: string, b: string): string | null {

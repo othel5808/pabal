@@ -148,9 +148,12 @@ export function assertMayCloseTaskAsks(db: Db, taskId: string, actor: string, ve
 
 // ───────────────────────── 알림: 사용자 몫만 바로, 에이전트 몫은 오래 서 있을 때만 ─────────────────────────
 
-/** 확인 요청이 생길 때 바로 알리는가(macOS · Discord 보내기 · 프로젝트 웹훅). 에이전트 몫만 아니다 — 그것은 오래 선 결정(checkStaleInbox)으로 알린다. */
+/**
+ * 확인 요청이 생길 때 바로 알리는가(macOS · Discord 보내기 · 프로젝트 웹훅). 에이전트 몫만 아니다 — 그것은 오래 선 결정(checkStaleInbox)으로 알린다.
+ * 예외: 오래 조용한 실행(run_quiet, src/core/quiet-run.ts)은 에이전트 몫이어도 바로 알린다 — 항목이 실행마다 한 번(되풀이는 설정한 간격 뒤)만 열리므로 알림도 그만큼이다.
+ */
 export function notifiesNow(db: Db, item: Pick<Row, 'kind' | 'title'>): boolean {
-  return inboxOwnerIn(db, item).owner !== 'agent';
+  return item.kind === 'run_quiet' || inboxOwnerIn(db, item).owner !== 'agent';
 }
 
 export const OWNER_SHORT: Record<InboxOwner, string> = { user: '내가 정할 것', agent: '에이전트 몫', notice: '알림' };

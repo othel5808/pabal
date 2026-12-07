@@ -26,14 +26,33 @@ export type QuietStage = 'work' | 'verify' | 'review';
 const STAGE_KO: Record<QuietStage, string> = { work: '작업', verify: '검증', review: '검토' };
 
 /**
- * 선택지 셋. 고른 결과(계속 기다림 · 멈추고 다시 시도 · 취소)의 처리는 2단계가 만든다 — 이 단계는 항목에 실어 두기만 한다.
- * effect는 2단계가 만들 동작의 설명이다.
+ * 선택지 셋. 고른 결과의 처리는 src/core/tasks.ts resolveInbox(2/3 — t_4ysb5gmx), 다음 단계 표시는 src/core/inbox-view.ts.
+ * 실행이 이미 끝났거나 바뀐 뒤에 고르면(quietRunGone) 어느 것도 실행 · 작업을 건드리지 않고 항목만 닫는다.
  */
 export const QUIET_OPTIONS: InboxOption[] = [
   { id: 'wait', label: '계속 기다림', effect: '이 항목만 닫고 실행은 그대로 둡니다. 같은 실행이 또 조용해지면 되풀이 간격 뒤에 다시 엽니다.' },
-  { id: 'restart', label: '이 실행을 멈추고 다시 시도', effect: '지금 실행을 멈추고 같은 단계를 처음부터 다시 돌립니다.' },
+  { id: 'restart', label: '이 실행을 멈추고 다시 시도', effect: '지금 실행을 멈추고 같은 단계를 다시 대기열에 올립니다(시도 횟수는 세지 않음). 검증 단계면 작업자 없이 검증만 다시 돌립니다.' },
   { id: 'cancel', label: '작업 취소', effect: '작업을 취소하고 작업 폴더와 브랜치를 지웁니다.' },
 ];
+
+/**
+ * 선택지 결과(2/3 — t_4ysb5gmx): 항목이 가리키는 실행이 아직 "지금 실행"인지. 아니면 까닭 한 줄(그때는 고른 것을 무시하고 항목만 닫는다 — tasks.ts resolveInbox).
+ * - 작업이 running이 아니거나 항목의 단계와 다른 단계면 바뀐 것.
+ * - 작업 · 검토: 항목의 실행(run_id)이 더는 running이 아니면 끝난 것.
+ * - 검증: 표식은 엔진 메모리에만 있어 다른 프로세스(CLI · 웹)가 볼 수 없다. 그래서 엔진이 명령이 끝나는 자리에서(다음 명령을 시작하기 전에)
+ *   그 표식의 항목을 닫는다(endQuietRun) — 아직 열려 있는 항목의 표식은 지금 도는 명령이다. 여기서는 덧붙여, 항목의 마지막 활동(since) 뒤에
+ *   이 작업의 검증 결과가 적혔으면 끝난 것으로 본다(엔진이 닫기 전에 죽은 경우 등).
+ */
+export function quietRunGone(db: Db, payload: Row, task: Row): string | null {
+  if (task.status !== 'running') return `작업이 실행 중이 아님(지금: ${task.status})`;
+  if (task.stage !== payload.stage) return `작업이 다른 단계로 넘어감(지금: ${task.stage})`;
+  if (payload.stage === 'verify') {
+    const done = db.get("SELECT 1 FROM evidence WHERE task_id = ? AND kind = 'verify' AND created_at > ? LIMIT 1", task.id, Number(payload.since ?? 0));
+    return done ? '그 검증 명령은 이미 끝남' : null;
+  }
+  const run = payload.run_id ? db.get<{ status: string }>('SELECT status FROM runs WHERE id = ?', payload.run_id) : null;
+  return run?.status === 'running' ? null : '그 실행은 이미 끝남';
+}
 
 /** 감시하는 실행 하나. key는 실행을 가리키는 값 — 작업 · 검토는 run id, 검증은 표식(mark). */
 export interface QuietRun {
@@ -147,6 +166,17 @@ function open(db: Db, run: QuietRun, quietMin: number, at: number): string | nul
   db.run('UPDATE inbox SET created_at = ? WHERE id = ?', at, id);
   emit(db, { type: 'run.quiet', actor: 'engine', task_id: run.task_id, project_id: run.project_id, message: `${title}${run.stage === 'verify' ? ` — \`${clip(run.command ?? '', 80)}\`` : ''}`, data: { inbox_id: id, ...payload, task_id: run.task_id } });
   return id;
+}
+
+/**
+ * 실행 하나가 끝난 그 자리에서 그 실행의 열린 항목을 "실행 끝남"으로 닫는다(엔진 틱을 기다리지 않음). 검증 명령(표식)에 쓴다 —
+ * 표식은 엔진 메모리에만 있어 CLI · 웹이 지금 명령과 견줄 수 없으므로, 명령이 끝나면 다음 명령이 시작되기 전에 낡은 항목을 닫아
+ * 그 뒤에 고른 것이 새 명령에 닿지 않게 한다(고르면 "이미 처리된 확인 요청"으로 거절된다).
+ */
+export function endQuietRun(db: Db, key: string, at: number): void {
+  for (const it of db.all("SELECT id, task_id, project_id, payload FROM inbox WHERE kind = ? AND status = 'pending' AND dedupe_key = ?", QUIET_KIND, dedupeKey(key))) {
+    close(db, it, JSON.parse(String(it.payload ?? '{}')) as Row, 'ended', at);
+  }
 }
 
 function close(db: Db, it: Row, p: Row, why: 'active' | 'ended', until: number): void {

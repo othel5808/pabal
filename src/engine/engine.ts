@@ -53,7 +53,7 @@ import { getSession } from '../core/sessions.ts';
 import { parseTestFailures, isTimeoutFailure, isTimeoutOnlyFailure, failureHeadline, recordFlaky, FLAKY_NAMES_MAX, type TestFailure } from '../core/flaky.ts';
 import { userDecisions, decisionsSection, agentNoteDecisions, agentNoteSection } from '../core/decisions.ts';
 import { promptInputPath, removePromptInput, writePromptRecord } from './promptlog.ts';
-import { quietRunTick, type QuietRun } from '../core/quiet-run.ts';
+import { quietRunTick, endQuietRun, type QuietRun } from '../core/quiet-run.ts';
 
 export interface EngineOptions {
   tickMs?: number;
@@ -760,6 +760,11 @@ export class Engine {
         cut.abort();
       },
     } : undefined);
+    // 작업 실행이 시작될 때의 커밋. 확인함에서 다시 시도 · 취소를 고른 뒤 실행이 스스로 끝나면(superseded) 작업 폴더를 여기로 되돌린다.
+    const startHead = mode === 'work' && project.kind === 'git' ? g.revParse(cwd, 'HEAD') : null;
+    // 시작 때 이미 커밋 안 된 변경 · 추적 안 된 파일(앞 시도가 남긴 것)이 있으면 그 내용도 잡아 둔다 — 되돌릴 때 버린 실행이 만든 것만 지우려고.
+    const startDirty = startHead ? g.isDirty(cwd) : false;
+    const startTree = startDirty ? g.snapshotTree(cwd) : null;
     let res: RunResult;
     try {
       if (sandboxError) throw new Error(sandboxError);
@@ -783,11 +788,27 @@ export class Engine {
     const stepLimited = stepLimitHit && !signal.aborted;
     if (stepLimited) res = { ...res, ok: false, failureClass: 'step_limit', failureDetail: stepLimitDetail(stepLimit), releaseAt: null };
     const interrupted = res.failureClass === 'cancelled' && this.stopping;
-    finishRun(this.db, runId, {
-      model: res.model ?? prog.model(),
-      status: res.ok ? 'ok' : interrupted ? 'interrupted' : res.failureClass === 'cancelled' ? 'cancelled' : 'failed',
-      exit_code: res.exitCode, failure_class: res.failureClass ?? null, summary: (res.ok ? res.finalText : res.failureDetail ?? '').slice(0, 2000), cost_usd: res.costUsd ?? null, usage: res.usage ?? null,
+    // 실행이 스스로 끝났지만 그 사이 작업이 실행 중이 아니게 됐으면(확인함에서 다시 시도 · 취소를 골라 엔진이 멈추기 전에 끝남)
+    // 결과와 후속 처리(커밋 · 시도 셈 · 피드백 · 의견 소비 등)를 버린다 — 실행은 멈춘 것(cancelled)으로 적고 단계는 고른 대로 새로 시작한다.
+    // 판정과 실행 기록 닫기는 한 트랜잭션으로 한다 — 그 사이에 다른 프로세스(CLI · 웹)가 고른 것이 끼지 못하게(닫힌 뒤 고르면 quietRunGone이 무시한다).
+    const superseded = this.db.tx(() => {
+      const gone = res.failureClass !== 'cancelled' && !signal.aborted && this.superseded(t, mode, { run_id: runId });
+      finishRun(this.db, runId, {
+        model: res.model ?? prog.model(),
+        status: gone ? 'cancelled' : res.ok ? 'ok' : interrupted ? 'interrupted' : res.failureClass === 'cancelled' ? 'cancelled' : 'failed',
+        exit_code: res.exitCode, failure_class: gone ? 'cancelled' : res.failureClass ?? null,
+        summary: (gone ? `실행이 스스로 끝났지만(${res.ok ? '성공' : res.failureClass}) 그 사이 작업 상태가 바뀌어 결과를 버림` : res.ok ? res.finalText : res.failureDetail ?? '').slice(0, 2000), cost_usd: res.costUsd ?? null, usage: res.usage ?? null,
+      });
+      return gone;
     });
+    // 버린 실행이 작업 폴더에 남긴 변경을 지운다 — 같은 단계를 새로 돌 때 옛 결과가 섞이지 않게. 새 실행은 이 처리가 끝난 뒤에야 시작된다
+    // (같은 작업의 process 고리가 이어서 집거나, 그 고리가 끝나 active에서 빠진 뒤 틱이 집는다).
+    // 시작 때 있던 커밋 안 된 변경 · 추적 안 된 파일은 남기고 이 실행이 만든 것만 지운다. 시작 때 내용을 못 잡았으면(드묾) 아무것도 지우지 않는다.
+    if (superseded && startHead && (!startDirty || startTree) && existsSync(cwd)
+      && (g.revParse(cwd, 'HEAD') !== startHead || (startTree ? g.snapshotTree(cwd) !== startTree : g.isDirty(cwd)))) {
+      g.restoreWorktree(cwd, startHead, startTree);
+      emit(this.db, { type: 'run.superseded_reverted', actor: 'engine', task_id: t.id, project_id: t.project_id, message: `버린 실행이 작업 폴더에 남긴 변경을 지움 → 실행 시작 때(${startHead.slice(0, 8)}${startTree ? ', 커밋 안 된 변경 포함' : ''})로 되돌림`, data: { run_id: runId, head: startHead, tree: startTree } });
+    }
     this.saveLimits(t, profile, got.account, res, runId);
     if (stepLimited) {
       const steps = this.db.get<{ steps: number }>('SELECT steps FROM runs WHERE id = ?', runId)?.steps ?? null;
@@ -807,6 +828,7 @@ export class Engine {
       this.accountFailure(t, got.account, model, res);
       return null;
     }
+    if (superseded) return null;
     return { res, account: got.account };
   }
 
@@ -1071,7 +1093,7 @@ export class Engine {
         let why = this.flakyReason(t, project, cmd, head, cur.r.timedOut, cur.failures);
         if (!why && isGit) {
           base = await this.baseline(t, project, baseTip!, cmd, signal);
-          if (signal.aborted) return;
+          if (signal.aborted || getTask(this.db, t.id).status !== 'running') return;
           if (base && !base.passed && this.passedOn(project, baseTip!, cmd)) why = `기준에서도 실패했지만 기준 커밋 ${baseTip!.slice(0, 8)}이(가) 이 명령을 통과한 기록이 있음`;
         }
         const first = cur.failures;
@@ -1104,7 +1126,7 @@ export class Engine {
       if (isGit) {
         // 기준 브랜치에서도 실패하는지 본다. 원래 깨져 있던 것을 작업자 탓으로 돌려 재시도를 태우지 않는다(N-08).
         if (base === undefined) base = await this.baseline(t, project, baseTip!, cmd, signal);
-        if (signal.aborted) return;
+        if (signal.aborted || getTask(this.db, t.id).status !== 'running') return;
         if (base && !base.passed) {
           if (t.flags.baseline_override) {
             emit(this.db, { type: 'verify.baseline', actor: 'engine', task_id: t.id, project_id: project.id, message: `\`${cmd}\`는 기준 브랜치에서도 실패 — 사용자 승인으로 넘어감`, data: {} });
@@ -1190,11 +1212,30 @@ export class Engine {
     const at = now();
     const entry: QuietRun = { key: mark, stage: 'verify', task_id: t.id, project_id: project.id, run_id: null, mark, command: label, started_at: at, last_activity: at, stage_timeout_min: project.stage_timeout_min };
     this.verifyRuns.set(mark, entry);
+    let r: ShResult;
     try {
-      return await sh(cmd, { ...opts, onOutput: () => { entry.last_activity = now(); } });
+      r = await sh(cmd, { ...opts, onOutput: () => { entry.last_activity = now(); } });
     } finally {
       this.verifyRuns.delete(mark);
+      // 이 명령의 조용함 항목을 지금 닫는다 — 다음 명령이 시작된 뒤 낡은 항목에서 고른 것이 새 명령에 닿지 않게(src/core/quiet-run.ts endQuietRun).
+      try {
+        endQuietRun(this.db, mark, now());
+      } catch {}
     }
+    // 명령이 스스로 끝났지만 그 사이 작업이 실행 중이 아니게 됐으면(확인함에서 다시 시도 · 취소를 골라 엔진이 멈추기 전에 끝남) 결과를 버린다 — 멈춘 것과 같게.
+    if (!r.aborted && this.superseded(t, 'verify', { command: label })) return { ...r, aborted: true };
+    return r;
+  }
+
+  /**
+   * 실행(작업 · 검토 실행, 검증 명령)이 끝났을 때 작업이 더는 실행 중이 아닌가 — 확인함에서 다시 시도 · 취소를 골라 상태가 바뀌었는데
+   * 엔진 틱이 멈추기 전에 실행이 스스로 끝난 경우다. 그렇다면 결과를 버린다고 사건(run.superseded)으로 남기고 true.
+   */
+  private superseded(t: Row, stage: string, data: Row): boolean {
+    const status = this.db.get<{ status: string }>('SELECT status FROM tasks WHERE id = ?', t.id)?.status;
+    if (status === 'running') return false;
+    emit(this.db, { type: 'run.superseded', actor: 'engine', task_id: t.id, project_id: t.project_id, message: `${STAGE_LABEL[stage as Stage] ?? stage} 실행이 스스로 끝났지만 그 사이 작업이 ${status === 'queued' ? '다시 대기열에 섬' : `실행 중이 아님(${status})`} → 이 실행의 결과와 후속 처리를 버림`, data: { stage, status: status ?? null, ...data } });
+    return true;
   }
 
   /** 프로젝트·커밋·명령별 기준 결과. 한 번 돌린 결과를 다시 쓴다. */
@@ -1633,7 +1674,15 @@ export class Engine {
    */
   quietTick(at: number = Date.now()): void {
     try {
-      quietRunTick(this.db, { at, verify: [...this.verifyRuns.values()] });
+      const { opened } = quietRunTick(this.db, { at, verify: [...this.verifyRuns.values()] });
+      // 연 항목마다 프로젝트 웹훅으로 한 번(실행마다 한 번 — 되풀이는 간격 뒤 다시 열 때만). 첫 줄이 용건이다.
+      for (const id of opened) {
+        const it = this.db.get('SELECT kind, title, task_id FROM inbox WHERE id = ?', id);
+        const t = it?.task_id ? this.db.get('SELECT * FROM tasks WHERE id = ?', it.task_id) : null;
+        const project = t ? getProject(this.db, t.project_id) : null;
+        if (!it || !t || !project) continue;
+        this.notifyAsk(project, t, it.kind, it.title, `**[실행 조용함]** ${it.title}\n${project.name} · ${t.title} (${t.id})\n고를 것: 계속 기다림 · 이 실행을 멈추고 다시 시도 · 작업 취소 — 작업 화면의 내 차례(CLI: iris inbox)`);
+      }
     } catch (e) {
       console.error('조용한 실행 점검 실패:', (e as Error).message);
     }
