@@ -7,7 +7,7 @@ import { IrisError, fmtTime, fmtTokens } from '../core/util.ts';
 import * as cfg from '../core/config.ts';
 import * as tk from '../core/tasks.ts';
 import { COST_NOTE, parseSince, runUsageByAccount, skillUsage, usageReport } from '../core/usage.ts';
-import { seenAgoText } from '../core/limit-age.ts';
+import { seenAgoText, windowShortLabel } from '../core/limit-age.ts';
 import { lessonHistory, VERDICT_LABEL } from '../core/learning.ts';
 import { listSkills, readSkill } from '../agent/skills.ts';
 import { FEATURE_OF } from '../agent/toolset.ts';
@@ -238,7 +238,7 @@ function accountRunsCmd(db: Db, x: Cli): void {
         if (g.seven_day) console.log(`  ${observedLine(`${g.label} 7일 창`, g.seven_day)}`);
       }
       // CLI가 알려 준 그 밖의 창: 모델별 주간은 "<모델> 주간 창", 그 밖은 CLI가 준 이름 그대로.
-      for (const o of a.limits?.others ?? []) console.log(`  ${observedLine(o.model ? `${o.model} 주간 창` : o.window, o)}`);
+      for (const o of a.limits?.others ?? []) console.log(`  ${observedLine(o.model ? `${windowShortLabel(o.window, o.model)} 창` : o.window, o)}`);
       if (a.tokens) console.log(`  토큰: 새 입력 ${fmtTokens(a.tokens.input)} · 캐시 쓰기 ${fmtTokens(a.tokens.cache_write)} · 캐시 읽기 ${fmtTokens(a.tokens.cache_read)} · 출력 ${fmtTokens(a.tokens.output)}`);
       else if (a.runs) console.log(x.dim('  토큰: 이 기간의 실행이 알려 주지 않음'));
       if (a.top.length) {
@@ -256,11 +256,44 @@ function accountRunsCmd(db: Db, x: Cli): void {
 /** 관측 한 창: "5시간 창 6% · 경고 (CLI 관측 · 14:32에 봄 · 19:00에 초기화) — 3시간 전에 본 값". 오늘이 아닌 시각에는 날짜를 붙인다. 아직 쓰지 않은 창(resets_at null)은 "초기화 미정". */
 function observedLine(label: string, l: Row, nowMs = Date.now()): string {
   const tag = l.status === 'allowed_warning' ? ' · 경고' : l.status === 'rejected' ? ' · 한도' : '';
-  return `${label} ${Math.round(l.utilization * 100)}%${tag} (CLI 관측 · ${clockOf(l.observed_at, nowMs)}에 봄 · ${l.resets_at != null ? `${clockOf(l.resets_at, nowMs)}에 초기화` : '초기화 미정'}) — ${seenAgoText(l.observed_at, nowMs)}`;
+  return `${label} ${100 - l.remaining_pct}%${tag} (CLI 관측 · ${clockOf(l.observed_at, nowMs)}에 봄 · ${l.resets_at != null ? `${clockOf(l.resets_at, nowMs)}에 초기화` : '초기화 미정'}) — ${seenAgoText(l.observed_at, nowMs)}`;
 }
 
 /** 오늘이면 "14:32", 아니면 "12-04 14:32". */
 const clockOf = (t: number, nowMs: number): string => (fmtTime(t).slice(0, 10) === fmtTime(nowMs).slice(0, 10) ? fmtTime(t).slice(11, 16) : fmtTime(t).slice(5, 16));
+
+const kTok = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+
+/**
+ * "알려 준 한도" 칸: native는 공급자 머리글(남은 요청 · 토큰), claude · codex · agy는 CLI 관측 창 사용률(agy는 묶음별, 그 밖의 창은 이름으로), 관측 전이면 "관측 전".
+ * 창마다 언제 본 값인지 붙인다(이어진 창이 같은 때 본 값이면 한 번만: "5시간 6% · 7일 49% (3시간 전에 본 값)").
+ * 초기화 시각이 지난 창은 퍼센트 없이 "5시간 지난 창(4시간 전에 본 값)" — 웹(src/core/limit-age.ts)과 같은 규칙.
+ * 쓴 퍼센트는 서버가 정한 남은 양(remaining_pct)에서 100 − 남은 양으로만 바꾼다 — 사용률로 다시 셈하지 않는다(사이드바 · AI 계정 화면과 같은 값).
+ * 시계(nowMs)를 넣어 준다(test/account-usage-consistency.test.ts). dim: 흐린 글(터미널 색) — 기본은 그대로.
+ */
+export function limitsText(r: Row, nowMs = Date.now(), dim: (s: string) => string = (s) => s): string {
+  if (r.limits) return [r.limits.requests_remaining != null ? `요청 ${r.limits.requests_remaining}/${r.limits.requests_limit ?? '?'}` : '', r.limits.tokens_remaining != null ? `토큰 ${kTok(r.limits.tokens_remaining)}/${r.limits.tokens_limit != null ? kTok(r.limits.tokens_limit) : '?'}` : '', r.limits.tokens_reset ? `리셋 ${r.limits.tokens_reset}` : ''].filter(Boolean).join(' · ');
+  const cl = r.cli_limits;
+  if (!cl) return dim('알려 주지 않음');
+  type Seg = { text: string; seen: string };
+  const win = (label: string, w: Row | null | undefined): Seg[] => (w ? [{ text: `${label} ${100 - w.remaining_pct}%${w.status === 'allowed_warning' ? ' · 경고' : w.status === 'rejected' ? ' · 한도' : ''}`, seen: seenAgoText(w.observed_at, nowMs) }] : []);
+  /** 이어진 창이 같은 때 본 값이면 관측 시각을 한 번만 붙인다. */
+  const joinSeen = (segs: Seg[]): string => {
+    const out: string[] = [];
+    segs.forEach((g, i) => out.push(segs[i + 1]?.seen === g.seen ? g.text : `${g.text} (${g.seen})`));
+    return out.join(' · ');
+  };
+  // 모든 창이 같은 때 본 값이면(한 실행이 함께 알려 준 흔한 경우) 칸 끝에 한 번만 붙인다.
+  const all = [...win('', cl.five_hour), ...win('', cl.seven_day), ...(cl.groups ?? []).flatMap((g: Row) => [...win('', g.five_hour), ...win('', g.seven_day)]), ...(cl.others ?? []).flatMap((o: Row) => win('', o))];
+  const oneSeen = new Set(all.map((g) => g.seen)).size === 1 ? all[0]!.seen : null;
+  const fmt = (segs: Seg[]) => (oneSeen ? segs.map((g) => g.text).join(' · ') : joinSeen(segs));
+  const pair = (f: Row | null | undefined, s: Row | null | undefined) => fmt([...win('5시간', f), ...win('7일', s)]);
+  // 그 밖의 창(CLI가 알려 준 모델별 주간 · 모르는 종류): 모델별 주간은 "<모델> 주간", 그 밖은 CLI가 준 이름 그대로.
+  const others = fmt((cl.others ?? []).flatMap((o: Row) => win(windowShortLabel(o.window, o.model) ?? o.window, o)));
+  const expired = (cl.expired ?? []).map((e: Row) => `${e.group ? `${e.group} ` : ''}${windowShortLabel(e.window, e.model) ?? e.window} 지난 창(${seenAgoText(e.observed_at, nowMs)})`).join(' · ');
+  const parts = [pair(cl.five_hour, cl.seven_day), ...(cl.groups ?? []).map((g: Row) => { const p = pair(g.five_hour, g.seven_day); return p ? `${g.label} ${p}` : ''; }), others].filter(Boolean);
+  return [parts.length ? `${parts.join(' / ')}${oneSeen ? ` (${oneSeen})` : ''}` : dim('관측 전'), expired].filter(Boolean).join(' / ');
+}
 
 const KIND_KO: Record<string, string> = { rule: '규칙', pitfall: '함정', fact: '사실' };
 const STATUS_KO: Record<string, string> = { active: '적용 중', proposed: '승인 대기', retired: '꺼짐' };

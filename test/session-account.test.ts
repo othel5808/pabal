@@ -41,14 +41,14 @@ test('관측 있음: observed와 두 창. 초기화가 지난 관측만 있으�
     ]);
     assert.deepEqual(sessionAccount(w.db, s.id, NOW)!.limits, {
       kind: 'observed',
-      five_hour: { utilization: 0.31, resets_at: NOW + 2 * H, status: 'allowed', observed_at: NOW - 1000 },
-      seven_day: { utilization: 0.72, resets_at: NOW + 3 * D, status: 'allowed_warning', observed_at: NOW - 1000 },
+      five_hour: { utilization: 0.31, remaining_pct: 69, resets_at: NOW + 2 * H, status: 'allowed', observed_at: NOW - 1000 },
+      seven_day: { utilization: 0.72, remaining_pct: 28, resets_at: NOW + 3 * D, status: 'allowed_warning', observed_at: NOW - 1000 },
     });
     // 5시간 창은 초기화가 지났다 → 그 창만 null
     assert.deepEqual(sessionAccount(w.db, s.id, NOW + 2 * H + 1)!.limits, {
       kind: 'observed',
       five_hour: null,
-      seven_day: { utilization: 0.72, resets_at: NOW + 3 * D, status: 'allowed_warning', observed_at: NOW - 1000 },
+      seven_day: { utilization: 0.72, remaining_pct: 28, resets_at: NOW + 3 * D, status: 'allowed_warning', observed_at: NOW - 1000 },
     });
     assert.deepEqual(sessionAccount(w.db, s.id, NOW + 4 * D)!.limits, { kind: 'not_observed' });
   } finally {
@@ -102,7 +102,7 @@ test('codex는 관측 전 not_observed · 관측 뒤 observed, shell은 unknown,
     const cs = createSession(w.db, { profile: cxp.id }, 't');
     assert.deepEqual(sessionAccount(w.db, cs.id, NOW)!.limits, { kind: 'not_observed' });
     recordRateLimits(w.db, cx.id, [{ window: 'five_hour', utilization: 0.11, resets_at: NOW + H, status: null, observed_at: NOW - 1000 }]);
-    assert.deepEqual(sessionAccount(w.db, cs.id, NOW)!.limits, { kind: 'observed', five_hour: { utilization: 0.11, resets_at: NOW + H, status: null, observed_at: NOW - 1000 }, seven_day: null });
+    assert.deepEqual(sessionAccount(w.db, cs.id, NOW)!.limits, { kind: 'observed', five_hour: { utilization: 0.11, remaining_pct: 89, resets_at: NOW + H, status: null, observed_at: NOW - 1000 }, seven_day: null });
 
     const { account: sh } = addAccount(w.db, { name: 'shell-made', runner: 'shell', command: 'true' } as any, 't');
     // shell 프로필로는 대화를 만들 수 없어, 대화의 마지막 호출 계정으로 shell 계정을 가리킨다
@@ -136,8 +136,8 @@ test('agy: 관측 전 not_observed, 묶음 관측 뒤 observed + 대화 모델�
     const none = createSession(w.db, { profile: bare.id }, 't');
     assert.deepEqual(sessionAccount(w.db, none.id, NOW)!.limits, { kind: 'not_observed' });
 
-    const wk = { utilization: 0.51, resets_at: NOW + 3 * D, status: null, observed_at: NOW - 1000 };
-    const unused = { utilization: 0, resets_at: null, status: null, observed_at: NOW - 1000 };
+    const wk = { utilization: 0.51, remaining_pct: 49, resets_at: NOW + 3 * D, status: null, observed_at: NOW - 1000 };
+    const unused = { utilization: 0, remaining_pct: 100, resets_at: null, status: null, observed_at: NOW - 1000 };
     recordRateLimits(w.db, ag.id, [
       { window: 'gemini:seven_day', utilization: 0.51, resets_at: NOW + 3 * D, status: null, observed_at: NOW - 1000 },
       { window: 'claude_gpt:five_hour', utilization: 0, resets_at: 0, status: null, observed_at: NOW - 1000 },

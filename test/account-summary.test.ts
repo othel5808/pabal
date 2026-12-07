@@ -230,8 +230,8 @@ test('Codex · agy: 저장된 관측이 요약 API · 사용량 API에 관측 �
 
     const usage = await get('/api/accounts/usage');
     assert.deepEqual(of(usage, 'cx').cli_limits, {
-      five_hour: { utilization: 0.06, resets_at: T + 2 * H, status: null, observed_at: T - 4 * H },
-      seven_day: { utilization: 0.49, resets_at: T + 80 * H, status: null, observed_at: T - 4 * H },
+      five_hour: { utilization: 0.06, remaining_pct: 94, resets_at: T + 2 * H, status: null, observed_at: T - 4 * H },
+      seven_day: { utilization: 0.49, remaining_pct: 51, resets_at: T + 80 * H, status: null, observed_at: T - 4 * H },
     });
     assert.deepEqual(of(usage, 'ag').cli_limits.groups.map((g: any) => [g.id, g.five_hour?.utilization, g.seven_day?.utilization, g.five_hour?.observed_at]), [['gemini', 0.12, 0.63, T - 60_000]]);
 

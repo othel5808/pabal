@@ -222,11 +222,11 @@ test('사이드바 계정 줄: 그 밖의 창은 이름 그대로 한 줄씩 · 
 test('AI 계정 화면의 창 줄: 관측 시각 · 그 밖의 창 · 지난 창(퍼센트 없음)', () => {
   const limits = {
     five_hour: null,
-    seven_day: { utilization: 0.4, resets_at: T + 2 * D, status: 'allowed', observed_at: T - 4 * H },
-    groups: [{ id: 'gemini', label: 'Gemini', five_hour: { utilization: 0.2, resets_at: null, status: null, observed_at: T - 10 * M }, seven_day: null }],
+    seven_day: { utilization: 0.4, remaining_pct: 60, resets_at: T + 2 * D, status: 'allowed', observed_at: T - 4 * H },
+    groups: [{ id: 'gemini', label: 'Gemini', five_hour: { utilization: 0.2, remaining_pct: 80, resets_at: null, status: null, observed_at: T - 10 * M }, seven_day: null }],
     others: [
-      { window: 'seven_day_opus', model: 'opus', utilization: 0.7, resets_at: T + D, status: 'allowed_warning', observed_at: T - 4 * H },
-      { window: 'made_up_window', model: null, utilization: 0.05, resets_at: T + D, status: null, observed_at: T - 4 * H },
+      { window: 'seven_day_opus', model: 'opus', utilization: 0.7, remaining_pct: 30, resets_at: T + D, status: 'allowed_warning', observed_at: T - 4 * H },
+      { window: 'made_up_window', model: null, utilization: 0.05, remaining_pct: 95, resets_at: T + D, status: null, observed_at: T - 4 * H },
     ],
     expired: [{ window: 'five_hour', group: null, model: null, resets_at: T - M, observed_at: T - 4 * H }, { window: 'seven_day', group: 'Claude · GPT', model: null, resets_at: T - H, observed_at: T - D - H }],
   };

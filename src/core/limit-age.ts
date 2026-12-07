@@ -26,3 +26,20 @@ export function changeHint(runner: string | null | undefined): string | null {
 
 /** 모델별 주간 창의 이름표: opus → "Opus 주간". */
 export const modelWeeklyLabel = (model: string): string => `${model.charAt(0).toUpperCase()}${model.slice(1)} 주간`;
+
+/**
+ * 창의 짧은 이름: five_hour → "5시간", seven_day → "7일", 모델별 주간 창 → "Opus 주간", 그 밖은 CLI가 준 이름 그대로(null을 돌려 알린다).
+ * 웹(AI 계정 화면)과 터미널(iris account usage · iris usage --accounts)이 같은 이름을 쓴다.
+ */
+export function windowShortLabel(window: string, model: string | null | undefined): string | null {
+  if (window === 'five_hour') return '5시간';
+  if (window === 'seven_day') return '7일';
+  if (model) return modelWeeklyLabel(model);
+  return null;
+}
+
+/** 창 줄의 이름: "5시간 창" · "Gemini 7일 창" · "Opus 주간 창" · 그 밖은 CLI가 준 이름 그대로. */
+export function windowLineLabel(window: string, group: string | null | undefined, model: string | null | undefined): string {
+  const short = windowShortLabel(window, model);
+  return `${group ? `${group} ` : ''}${short ? `${short} 창` : window}`;
+}

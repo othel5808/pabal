@@ -230,8 +230,8 @@ test('accountCliLimits: resets_at 0은 null로 남기고 지난 양수 관측만
       five_hour: null,
       seven_day: null,
       groups: [
-        { id: 'gemini', label: 'Gemini', five_hour: null, seven_day: { utilization: 0.51, resets_at: NOW + 3_600_000, status: null, observed_at: NOW - 10 } },
-        { id: 'claude_gpt', label: 'Claude · GPT', five_hour: null, seven_day: { utilization: 0, resets_at: null, status: null, observed_at: NOW - 10 } },
+        { id: 'gemini', label: 'Gemini', five_hour: null, seven_day: { utilization: 0.51, remaining_pct: 49, resets_at: NOW + 3_600_000, status: null, observed_at: NOW - 10 } },
+        { id: 'claude_gpt', label: 'Claude · GPT', five_hour: null, seven_day: { utilization: 0, remaining_pct: 100, resets_at: null, status: null, observed_at: NOW - 10 } },
       ],
     });
     // 관측이 없는 계정은 groups 키가 없다

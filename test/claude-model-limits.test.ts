@@ -227,13 +227,13 @@ test('iris account usage · iris usage --accounts: 모델별 주간과 그 밖�
     assert.equal(r.status, 0, r.stderr);
     const flat = r.stdout.replace(/\s+/g, ' ');
     assert.match(flat, /5시간 11% · 7일 17%/);
-    assert.match(flat, /opus 주간 70% · 경고/);
+    assert.match(flat, /Opus 주간 70% · 경고/);
     assert.match(flat, /made_up_window 5%/);
 
     r = iris(w.db.home, 'usage', '--accounts');
     assert.equal(r.status, 0, r.stderr);
     const block = r.stdout.split('claude-z')[1]!.split('\n\n')[0]!;
-    assert.match(block, /opus 주간 창 70% · 경고 \(CLI 관측 · /);
+    assert.match(block, /Opus 주간 창 70% · 경고 \(CLI 관측 · /);
     assert.match(block, /made_up_window 5% \(CLI 관측 · /);
   } finally {
     w.cleanup();

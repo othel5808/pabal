@@ -243,16 +243,24 @@ const AGY_GROUPS = [
   { id: 'claude_gpt', label: 'Claude · GPT' },
 ] as const;
 
-export interface CliLimitGroup { id: string; label: string; five_hour: Row | null; seven_day: Row | null }
-/** CLI가 알려 준 그 밖의 창 하나: window는 CLI가 준 이름 그대로, model은 모델별 주간 창(seven_day_<모델>)일 때 그 모델 이름. */
-export interface CliOtherWindow { window: string; model: string | null; utilization: number; resets_at: number | null; status: string | null; observed_at: number }
+export interface CliLimitGroup { id: string; label: string; five_hour: CliWindowObs | null; seven_day: CliWindowObs | null }
+/** CLI가 알려 준 그 밖의 창 하나: window는 CLI가 준 이름 그대로, model은 모델별 주간 창(seven_day_<모델>)일 때 그 모델 이름. remaining_pct: 아래 CliWindowObs와 같다. */
+export interface CliOtherWindow { window: string; model: string | null; utilization: number; remaining_pct: number; resets_at: number | null; status: string | null; observed_at: number }
+/**
+ * 지금 창 하나의 관측. remaining_pct: 남은 퍼센트(0 ~ 100 정수) — 서버가 한 번 정해 내보내고, 사이드바 · AI 계정 화면 · iris account usage는
+ * 다시 셈하지 않고 이 값(쓴 양을 보이는 곳은 100 − 이 값)을 글로 바꾸기만 한다(같은 값이 반올림 차이로 1%씩 어긋나지 않게).
+ */
+export interface CliWindowObs { utilization: number; remaining_pct: number; resets_at: number | null; status: string | null; observed_at: number }
 /**
  * 초기화 시각이 지난 관측 하나(지난 창). 사용률은 싣지 않는다 — 지난 창의 값을 지금 남은 양처럼 보이지 않게.
  * window: five_hour · seven_day, 또는 CLI가 준 그 밖의 창 이름 그대로. group: agy 묶음의 이름표(Gemini 등), 그 밖은 null. model: 모델별 주간 창이면 그 모델.
  */
 export interface CliExpiredWindow { window: string; group: string | null; model: string | null; resets_at: number; observed_at: number }
 /** expired: withExpired로 물었고 지난 관측이 있을 때만 싣는다(저장된 창 이름 순). */
-export interface CliLimits { five_hour: Row | null; seven_day: Row | null; groups?: CliLimitGroup[]; others?: CliOtherWindow[]; expired?: CliExpiredWindow[] }
+export interface CliLimits { five_hour: CliWindowObs | null; seven_day: CliWindowObs | null; groups?: CliLimitGroup[]; others?: CliOtherWindow[]; expired?: CliExpiredWindow[] }
+
+/** 쓴 퍼센트 → 남은 퍼센트(0 ~ 100 정수). 남은 양을 셈하는 곳은 이 하나다. */
+const left = (usedPct: number): number => Math.max(0, Math.min(100, Math.round(100 - usedPct)));
 
 /** 모델별 주간 창으로 보는 이름: `seven_day_<모델>`. 모델 이름은 Claude의 모델 이름만 — 그 밖(overage_included · oauth_apps 등)은 모델이 아니다. */
 const MODEL_WEEKLY = /^seven_day_(opus|sonnet|haiku|fable)$/;
@@ -268,7 +276,7 @@ export const modelOfWindow = (window: string): string | null => MODEL_WEEKLY.exe
  */
 export function accountCliLimits(db: Db, accountId: string, nowMs = now(), opts: { withExpired?: boolean } = {}): CliLimits {
   const out: CliLimits = { five_hour: null, seven_day: null };
-  const grouped = new Map<string, { five_hour: Row | null; seven_day: Row | null }>();
+  const grouped = new Map<string, { five_hour: CliWindowObs | null; seven_day: CliWindowObs | null }>();
   const others: CliOtherWindow[] = [];
   const expired: CliExpiredWindow[] = [];
   for (const r of db.all('SELECT window, utilization, resets_at, status, observed_at FROM account_cli_limits WHERE account_id = ? ORDER BY window', accountId)) {
@@ -282,7 +290,7 @@ export function accountCliLimits(db: Db, accountId: string, nowMs = now(), opts:
       if (opts.withExpired) expired.push({ window: w, group: group?.label ?? null, model: isOther ? modelOfWindow(w) : null, resets_at: r.resets_at, observed_at: r.observed_at });
       continue;
     }
-    const v = { utilization: r.utilization, resets_at: r.resets_at > 0 ? r.resets_at : null, status: r.status, observed_at: r.observed_at };
+    const v: CliWindowObs = { utilization: r.utilization, remaining_pct: left(r.utilization * 100), resets_at: r.resets_at > 0 ? r.resets_at : null, status: r.status, observed_at: r.observed_at };
     if (isOther) others.push({ window: w, model: modelOfWindow(w), ...v });
     else if (group === null) out[w as 'five_hour' | 'seven_day'] = v;
     else {
@@ -414,7 +422,6 @@ export interface SummaryOther { window: string; remaining_pct: number | null; ba
 export interface AccountSummary { id: string; name: string; runner: string; unlimited: boolean; state: { status: string; model: string; release_at: number | null } | null; items: SummaryItem[]; others?: SummaryOther[] }
 
 const LOCAL_URL = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i;
-const left = (usedPct: number): number => Math.max(0, Math.min(100, Math.round(100 - usedPct)));
 
 /**
  * 사이드바의 "AI 계정" 칸에 쓰는 가벼운 요약: 계정마다 남은 양 항목과 막힘. 이미 있는 기록만 읽는다(모델을 부르지 않는다).
@@ -442,8 +449,8 @@ export function accountSummary(db: Db, nowMs = now()): { accounts: AccountSummar
     const expired = cli?.expired ?? [];
     const expiredOf = (window: string, group: string | null): CliExpiredWindow | null => expired.find((e) => e.window === window && e.group === group) ?? null;
     /** 지금 관측이 있으면 남은 양, 없고 지난 관측이 있으면 지난 창 표시, 둘 다 없으면 모름. */
-    const observed = (key: SummaryItem['key'], obs: Row | null, basis: RemainingBasis, group: string | null = null, old: CliExpiredWindow | null = null): SummaryItem =>
-      obs ? { key, group, remaining_pct: left(obs.utilization * 100), basis, resets_at: obs.resets_at ?? null, observed_at: obs.observed_at ?? null }
+    const observed = (key: SummaryItem['key'], obs: CliWindowObs | null, basis: RemainingBasis, group: string | null = null, old: CliExpiredWindow | null = null): SummaryItem =>
+      obs ? { key, group, remaining_pct: obs.remaining_pct, basis, resets_at: obs.resets_at ?? null, observed_at: obs.observed_at ?? null }
         : old ? { ...unknown(key, group), resets_at: old.resets_at, observed_at: old.observed_at, unknown_reason: 'expired' } : unknown(key, group);
     // Iris가 거는 하루 한도(토큰 · 예산). 창의 한도와 따로 걸리므로, 더 적게 남은 쪽이 실제로 쓸 수 있는 양이다.
     const daily: SummaryItem[] = [];
@@ -479,8 +486,8 @@ export function accountSummary(db: Db, nowMs = now()): { accounts: AccountSummar
       // 하루 한도가 있으면 tightest가 그 항목을 고르고, 지난 5시간 관측은 expired_window로 남는다.
       items.push(withExpired(tightest(quota), old), observed('weekly', cli?.seven_day ?? null, basis, null, expiredOf('seven_day', null)));
     }
-    const models: Array<{ model: string; window: string; obs: Row | null; old: CliExpiredWindow | null }> = [
-      ...(cli?.others ?? []).filter((o) => o.model).map((o) => ({ model: o.model!, window: o.window, obs: o as Row, old: null })),
+    const models: Array<{ model: string; window: string; obs: CliWindowObs | null; old: CliExpiredWindow | null }> = [
+      ...(cli?.others ?? []).filter((o) => o.model).map((o) => ({ model: o.model!, window: o.window, obs: o, old: null })),
       ...expired.filter((e) => e.model).map((e) => ({ model: e.model!, window: e.window, obs: null, old: e })),
     ].sort((x, y) => x.window.localeCompare(y.window));
     if (a.runner === 'claude' || models.length) {
@@ -489,7 +496,7 @@ export function accountSummary(db: Db, nowMs = now()): { accounts: AccountSummar
     }
     const others: SummaryOther[] = [
       ...(cli?.others ?? []).filter((o) => !o.model)
-        .map((o): SummaryOther => ({ window: o.window, remaining_pct: left(o.utilization * 100), basis: 'cli_observed', status: o.status, resets_at: o.resets_at, observed_at: o.observed_at })),
+        .map((o): SummaryOther => ({ window: o.window, remaining_pct: o.remaining_pct, basis: 'cli_observed', status: o.status, resets_at: o.resets_at, observed_at: o.observed_at })),
       ...expired.filter((e) => !e.model && e.group === null && e.window !== 'five_hour' && e.window !== 'seven_day')
         .map((e): SummaryOther => ({ window: e.window, remaining_pct: null, basis: null, status: null, resets_at: e.resets_at, observed_at: e.observed_at, expired: true })),
     ];
