@@ -18,6 +18,7 @@ import {IconButton} from '@astryxdesign/core/IconButton';
 import {InfoTip} from '@astryxdesign/core/InfoTip';
 import {Layout, LayoutContent, LayoutFooter, LayoutHeader, LayoutPanel} from '@astryxdesign/core/Layout';
 import {Link} from '@astryxdesign/core/Link';
+import {ResizeHandle, useResizable} from '@astryxdesign/core/Resizable';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {Markdown} from '@astryxdesign/core/Markdown';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
@@ -28,7 +29,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {Thumbnail} from '@astryxdesign/core/Thumbnail';
 import {Token} from '@astryxdesign/core/Token';
-import {AdjustmentsHorizontalIcon, ArrowDownTrayIcon, DocumentIcon, FilmIcon, MusicalNoteIcon, PaperClipIcon, Squares2X2Icon, XMarkIcon} from '@heroicons/react/24/outline';
+import {AdjustmentsHorizontalIcon, ArrowDownTrayIcon, DocumentIcon, FolderOpenIcon, FilmIcon, MusicalNoteIcon, PaperClipIcon, Squares2X2Icon, XMarkIcon} from '@heroicons/react/24/outline';
 import {BOARD_MAX, addToBoard, api, boardPath, fmtBytes, forgetSession, go, hasFiles, hasItem, lastBoard, lastChat, parseBoard, readItem, rememberChat, replaceRoute, startItemDrag, uploadFile, useData, type Row, type Uploaded} from '../api';
 import {FormDialog, Pick, Time, fmtHM, useNarrow, type PickOption} from '../ui';
 import {InboxActions, Prose} from '../components/MyTurn';
@@ -48,6 +49,8 @@ import {RELAY_HEADS, splitUserText} from '../../../src/core/transcript-export.ts
 import {bashNeedsBody, buildTranscriptItems, groupExchanges, shortFileName, thinkingPreview, toolCallHead, type ActivityStatus, type ItemSender, type TranscriptItem, type TranscriptTurn} from '../transcriptGroups';
 import {TRANSCRIPT_VIEWS, TRANSCRIPT_VIEW_KEY, activityThinkingSummary, parseTranscriptView, readTranscriptView, transcriptViewRules, writeTranscriptView, type TranscriptView, type TranscriptViewRules} from '../transcriptView';
 import {ModelPicker} from '../components/ModelPicker';
+import {FilePanel} from '../components/FilePanel';
+import {FILE_PANEL_MAX_WIDTH, FILE_PANEL_MIN_WIDTH, readPanelPrefs, writePanelPrefs, type PickedFile} from '../filePanel';
 import {ADD_PROJECT, MODEL_NOTE, NO_PROJECT, accountLineView, handoverView, inputAction, profileModelBase, profileOptions, projectOptions, resultText, sessionHeadText, settingsView, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SessionAccount, type SessionHead, type SettingsState} from '../chatSettings';
 
 export const MODES: Record<string, {label: string; description: string}> = {
@@ -1055,6 +1058,62 @@ export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, 
 
 export const isBusy = (d: Row): boolean => d.status === 'running' || d.status === 'waiting_approval' || d.turns.some((t: Row) => t.status === 'queued' || t.status === 'running');
 
+/**
+ * 대화 화면 오른쪽의 파일 칸을 여닫고 끼우는 자리. 칸의 내용은 components/FilePanel.tsx에 있다.
+ * 넓은 화면: Layout의 end에 끌어서 폭을 바꾸는 칸. 좁은 화면: 칸이 대화 자리를 채운다(대화 위로 넘치지 않게 — 마무리는 4단계).
+ * 대화의 턴이 끝나면(바쁨 → 쉼) 다시 읽게 reloadKey를 올린다.
+ */
+function useFilePanel(d: Row | undefined) {
+  const narrow = useNarrow();
+  const [prefs, setPrefs] = useState(() => readPanelPrefs(viewStorage()));
+  const [picked, setPicked] = useState<PickedFile | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const resizable = useResizable({
+    defaultSize: prefs.width,
+    minSize: FILE_PANEL_MIN_WIDTH,
+    maxSize: FILE_PANEL_MAX_WIDTH,
+    onSizeChange: (width: number) => {
+      if (width <= 0) return;
+      setPrefs(p => {
+        const next = {...p, width};
+        writePanelPrefs(next, viewStorage());
+        return next;
+      });
+    },
+  });
+  const busy = d ? isBusy(d) : false;
+  const wasBusy = useRef(busy);
+  useEffect(() => {
+    if (wasBusy.current && !busy) setReloadKey(k => k + 1);
+    wasBusy.current = busy;
+  }, [busy]);
+  const setOpen = (open: boolean) => {
+    const next = {...prefs, open};
+    setPrefs(next);
+    writePanelPrefs(next, viewStorage());
+  };
+  const body = (sessionId: string, projectId: string | null) => (
+    <FilePanel sessionId={sessionId} projectId={projectId} reloadKey={reloadKey} onClose={() => setOpen(false)} picked={picked} onPick={setPicked} />
+  );
+  return {
+    open: prefs.open,
+    setOpen,
+    picked,
+    /** 좁은 화면에서 열려 있으면 칸이 대화 자리를 채운다. */
+    fills: prefs.open && narrow,
+    body,
+    end: (sessionId: string, projectId: string | null) =>
+      prefs.open && !narrow ? (
+        <>
+          <ResizeHandle resizable={resizable} isReversed hasDivider label="파일 칸 폭" />
+          <LayoutPanel resizable={resizable} padding={2} label="파일" role="complementary">
+            {body(sessionId, projectId)}
+          </LayoutPanel>
+        </>
+      ) : undefined,
+  };
+}
+
 function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: string | null) => void; onMissing: () => void}) {
   const detail = useData<Row>(`/api/sessions/${id}`);
   useEffect(() => {
@@ -1094,6 +1153,8 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
   const bottom = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const d = detail.data;
+  // 오른쪽 파일 칸(components/FilePanel): 열림 · 폭은 이 브라우저에 기억(기본은 닫힘). 고른 파일은 4단계의 보기 칸이 받는다.
+  const panel = useFilePanel(d);
 
   // 글자 조각은 실시간으로 받아 보여 주고, 메시지가 저장되면 서버에서 다시 읽는다.
   useEffect(() => {
@@ -1314,7 +1375,8 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
   return (
     <Layout
       height="fill"
-      contentWidth={900}
+      contentWidth={panel.open ? undefined : 900}
+      end={panel.end(id, settings?.project?.id ?? null)}
       header={
         <LayoutHeader hasDivider padding={3}>
           <VStack gap={0.5}>
@@ -1376,6 +1438,9 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
               <IconButton label="대화 내보내기" tooltip="대화 전체나 고른 범위를 .md · .html 파일로" variant="ghost" icon={<Icon icon={ArrowDownTrayIcon} size="sm" />} onClick={() => setExporting(true)} />
               <IconButton label="보드에 올리기" tooltip="다른 대화와 나란히 보기 (목록의 대화를 이 화면 가운데로 끌어다 놓아도 됩니다)" variant="ghost" icon={<Icon icon={Squares2X2Icon} size="sm" />} onClick={() => go(`board/${addToBoard(id)}`)} />
               <TranscriptViewMenu />
+              <StackItem>
+                <Button label="파일" variant={panel.open ? 'secondary' : 'ghost'} size="sm" icon={<Icon icon={FolderOpenIcon} size="sm" />} aria-pressed={panel.open} onClick={() => panel.setOpen(!panel.open)} />
+              </StackItem>
               {exporting && <ExportDialog detail={d} isOpen onClose={() => setExporting(false)} />}
             </HStack>
             {'account' in d && <AccountLine account={d.account as SessionAccount | null} />}
@@ -1383,12 +1448,16 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
         </LayoutHeader>
       }
       content={
+        panel.fills ? (
+          <LayoutContent padding={2}>{panel.body(id, settings?.project?.id ?? null)}</LayoutContent>
+        ) : (
         <LayoutContent padding={4} ref={content}>
           <VStack gap={4}>
             <SessionBody d={d} live={live} liveTool={liveTool} onChanged={detail.reload} checkpoints={checkpoints.data} restored={restored} />
             <HStack ref={bottom} />
           </VStack>
         </LayoutContent>
+        )
       }
       footer={
         <LayoutFooter>
