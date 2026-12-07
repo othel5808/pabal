@@ -20,7 +20,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {Tooltip} from '@astryxdesign/core/Tooltip';
 import {
-  ChatBubbleLeftRightIcon, EnvelopeIcon, QueueListIcon, FolderIcon, UserGroupIcon, KeyIcon, AcademicCapIcon, ClockIcon, BoltIcon, Cog6ToothIcon, EyeIcon, PuzzlePieceIcon, ChartBarIcon, ChatBubbleOvalLeftEllipsisIcon, WrenchScrewdriverIcon, CheckCircleIcon, CalendarDaysIcon, LinkIcon, InboxStackIcon, CheckIcon, ChevronUpDownIcon,
+  ChatBubbleLeftRightIcon, EnvelopeIcon, QueueListIcon, FolderIcon, UserGroupIcon, KeyIcon, AcademicCapIcon, ClockIcon, ArrowDownTrayIcon, BoltIcon, Cog6ToothIcon, EyeIcon, PuzzlePieceIcon, ChartBarIcon, ChatBubbleOvalLeftEllipsisIcon, WrenchScrewdriverIcon, CheckCircleIcon, CalendarDaysIcon, LinkIcon, InboxStackIcon, CheckIcon, ChevronUpDownIcon,
 } from '@heroicons/react/24/outline';
 import {api, authStore, connectLive, go, hopSettingsLinks, reconnectLive, replaceRoute, useAuthRequired, useData, useLive, useRoute, type Row} from './api';
 import {ChatPage} from './pages/Chat';
@@ -32,6 +32,7 @@ import {AccountsPage} from './pages/Accounts';
 import {CalendarPage} from './pages/Calendar';
 import {ConnectionsPage} from './pages/Connections';
 import {LessonsPage, SchedulesPage, EventsPage, SystemPage} from './pages/Others';
+import {WebhooksPage} from './pages/Webhooks';
 import {DiscordPage, McpPage, SkillsPage, UsagePage} from './pages/Harness';
 import {BoardPage} from './pages/Board';
 import {MailboxPage} from './pages/Mailbox';
@@ -46,7 +47,7 @@ import {queuePauseText, queuePaused, type QueueView} from './queuePause';
 
 const SETTINGS_ICONS: Record<string, typeof QueueListIcon> = {
   accounts: KeyIcon, profiles: UserGroupIcon, skills: PuzzlePieceIcon, mcp: WrenchScrewdriverIcon, lessons: AcademicCapIcon,
-  projects: FolderIcon, connections: LinkIcon, discord: ChatBubbleOvalLeftEllipsisIcon, mailbox: EnvelopeIcon, schedules: ClockIcon,
+  projects: FolderIcon, connections: LinkIcon, discord: ChatBubbleOvalLeftEllipsisIcon, mailbox: EnvelopeIcon, schedules: ClockIcon, webhooks: ArrowDownTrayIcon,
   usage: ChartBarIcon, events: BoltIcon, system: Cog6ToothIcon,
 };
 
@@ -373,6 +374,7 @@ export function App() {
           {item === 'discord' && <DiscordPage />}
           {item === 'mailbox' && <MailboxPage />}
           {item === 'schedules' && <SchedulesPage />}
+          {item === 'webhooks' && <WebhooksPage />}
           {item === 'usage' && <UsagePage />}
           {item === 'events' && <EventsPage />}
           {item === 'system' && <SystemPage state={s} reload={state.reload} />}

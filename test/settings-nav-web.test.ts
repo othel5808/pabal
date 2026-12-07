@@ -13,11 +13,11 @@ test('설정 메뉴는 세 묶음이고 항목 이름 · 순서가 지시서와 
     SETTINGS_GROUPS.map(g => [g.title, g.items.map(i => i.label)]),
     [
       ['AI', ['AI 계정', '프로필', '스킬', '외부 도구', '학습']],
-      ['연결', ['프로젝트', '연결 계정', 'Discord', '비서 우편함', '예약 실행']],
+      ['연결', ['프로젝트', '연결 계정', 'Discord', '비서 우편함', '예약 실행', '들어오는 웹훅']],
       ['기록 · 시스템', ['기능 사용', '활동 기록', '시스템']],
     ],
   );
-  assert.deepEqual(SETTINGS_GROUPS.flatMap(g => g.items.map(i => i.id)).sort(), [...OLD].sort());
+  assert.deepEqual(SETTINGS_GROUPS.flatMap(g => g.items.map(i => i.id)).sort(), [...OLD, 'webhooks'].sort()); // webhooks: 들어오는 웹훅 4/4에서 더한 항목(옛 주소 없음)
   assert.equal(settingsLabel('mcp'), '외부 도구');
 });
 

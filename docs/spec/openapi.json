@@ -20705,6 +20705,149 @@
         }
       }
     },
+    "/api/webhooks": {
+      "get": {
+        "operationId": "listInboundWebhooks",
+        "tags": [
+          "들어오는 웹훅"
+        ],
+        "summary": "들어오는 웹훅(받는 곳) 목록 — 보기만, 비밀값 없이",
+        "description": "받는 곳마다 설정과 수를 돌려준다. 비밀값은 어디에도 싣지 않고 `has_secret`(이 컴퓨터의 보관소에 값이 있는지)만 준다 — 없으면 그 받는 곳은 모든 요청을 거절하며 `iris webhook rotate`로 새로 만든다. 받는 곳을 만들기 · 고치기 · 켜고 끄기 · 지우기 · 비밀값 다시 만들기 · 시험 보내기 API는 **없다**(터미널의 `iris webhook …`에서만 — 같은 컴퓨터의 에이전트가 웹 API로 밖에서 일을 시키는 문을 열지 못하게). 프로젝트의 `webhook`(Iris가 밖으로 알리는 주소)과 다르다.",
+        "responses": {
+          "200": {
+            "description": "받는 곳 목록(만든 순)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "id",
+                      "name",
+                      "project_id",
+                      "project_name",
+                      "title_tpl",
+                      "body_tpl",
+                      "events",
+                      "scheme",
+                      "enabled",
+                      "created_at",
+                      "last_received_at",
+                      "received_count",
+                      "rejected_count",
+                      "has_secret"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "description": "받는 곳 id(`whk_…`)"
+                      },
+                      "name": {
+                        "type": "string",
+                        "description": "이름 — 받는 주소 `/hooks/in/<이름>`에 들어간다"
+                      },
+                      "project_id": {
+                        "type": "string",
+                        "description": "작업을 만들 프로젝트 id"
+                      },
+                      "project_name": {
+                        "type": "string",
+                        "description": "프로젝트 이름"
+                      },
+                      "title_tpl": {
+                        "type": "string",
+                        "description": "작업 제목 틀"
+                      },
+                      "body_tpl": {
+                        "type": "string",
+                        "description": "작업 본문 틀(받은 내용은 본문 맨 아래 \"밖에서 온 자료\" 구획에 따로 실린다)"
+                      },
+                      "events": {
+                        "type": [
+                          "array",
+                          "null"
+                        ],
+                        "items": {
+                          "type": "string"
+                        },
+                        "description": "받을 이벤트 종류(null이면 모두)"
+                      },
+                      "scheme": {
+                        "type": "string",
+                        "enum": [
+                          "generic",
+                          "github",
+                          "gitlab"
+                        ],
+                        "description": "서명 방식"
+                      },
+                      "enabled": {
+                        "type": "boolean",
+                        "description": "켜짐"
+                      },
+                      "created_at": {
+                        "type": "integer",
+                        "description": "만든 때(ms)"
+                      },
+                      "last_received_at": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "description": "마지막으로 받은(작업을 만든) 때(ms)"
+                      },
+                      "received_count": {
+                        "type": "integer",
+                        "description": "받은 수"
+                      },
+                      "rejected_count": {
+                        "type": "integer",
+                        "description": "거절한 수(서명 · 한도 · 중복 · 이벤트 종류 · 꺼짐 · 비밀값 없음)"
+                      },
+                      "has_secret": {
+                        "type": "boolean",
+                        "description": "이 컴퓨터의 보관소에 비밀값이 있는지(값은 싣지 않는다)"
+                      }
+                    }
+                  }
+                },
+                "example": [
+                  {
+                    "id": "whk_abcd1234",
+                    "name": "gh-pr",
+                    "project_id": "proj_abcd1234",
+                    "project_name": "demo",
+                    "title_tpl": "PR {{payload.pull_request.title}}",
+                    "body_tpl": "",
+                    "events": [
+                      "pull_request"
+                    ],
+                    "scheme": "github",
+                    "enabled": true,
+                    "created_at": 1765000000000,
+                    "last_received_at": 1765000600000,
+                    "received_count": 3,
+                    "rejected_count": 1,
+                    "has_secret": true
+                  }
+                ]
+              }
+            }
+          },
+          "401": {
+            "description": "접근 토큰이 없거나 틀림",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/hooks/in/{name}": {
       "post": {
         "operationId": "receiveInboundWebhook",

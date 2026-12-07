@@ -33,7 +33,7 @@
 
 | 영역 | Hermes 항목 | 있음 | 일부 | 없음 | 해당 없음 | 확인하지 못함 | 그 가운데 Hermes 쪽 미확인 |
 |---|---|---|---|---|---|---|---|
-| 1. CLI 명령 | 76 | 1 | 31 | 42 | 2 | 0 | 26 |
+| 1. CLI 명령 | 76 | 1 | 32 | 41 | 2 | 0 | 26 |
 | 2. 슬래시 명령 | 98 | 6 | 48 | 39 | 5 | 0 | 16 |
 | 3.1 대화 · 실행 방식 | 25 | 1 | 17 | 7 | 0 | 0 | 8 |
 | 3.2 승인 · 보안 | 24 | 1 | 17 | 5 | 1 | 0 | 5 |
@@ -43,7 +43,7 @@
 | 3.6 위임 · 하위 에이전트 | 11 | 0 | 7 | 4 | 0 | 0 | 1 |
 | 3.7 예약 · 자동화 | 12 | 0 | 8 | 3 | 0 | 1 | 2 |
 | 3.8 작업 관리(kanban) | 7 | 0 | 6 | 0 | 1 | 0 | 3 |
-| 3.9 메신저 · 게이트웨이 | 99 | 3 | 28 | 67 | 1 | 0 | 43 |
+| 3.9 메신저 · 게이트웨이 | 99 | 5 | 32 | 61 | 1 | 0 | 43 |
 | 3.10 음성 · 미디어 | 23 | 0 | 5 | 17 | 1 | 0 | 9 |
 | 3.11 브라우저 · 컴퓨터 사용 · 웹 검색 | 18 | 0 | 4 | 12 | 0 | 2 | 8 |
 | 3.12 모델 · 공급자 · 계정 | 67 | 1 | 23 | 25 | 4 | 14 | 12 |
@@ -53,14 +53,14 @@
 | 3.16 운영(로그 · 백업 · 업데이트 · 진단) | 10 | 0 | 4 | 5 | 0 | 1 | 4 |
 | 3.17 그 밖(플러그인 · 훅 · 배치 실행 · Tool Gateway) | 19 | 0 | 3 | 15 | 1 | 0 | 7 |
 | 3.18 없어졌거나 옮겨진 것(글머리표) | 66 | 3 | 7 | 23 | 33 | 0 | 9 |
-| **합계** | **708** | **19** | **286** | **330** | **53** | **20** | **185** |
+| **합계** | **708** | **21** | **291** | **323** | **53** | **20** | **185** |
 | Hermes 쪽 미확인 항목(따로) | 13 | 0 | 1 | 2 | 0 | 10 | 13 |
 
 ### Hermes에 있고 Iris에 없는 것 가운데 큰 것
 
-- **메신저 플랫폼**: Iris가 잇는 것은 Discord와 메일뿐이다. Telegram · Slack · WhatsApp 등 나머지 32개 플랫폼과 잇는 코드가 없다(3.9 "지원 플랫폼").
+- **메신저 플랫폼**: Iris가 잇는 것은 Discord와 메일뿐이다. Telegram · Slack · WhatsApp 등 나머지 31개 플랫폼과 잇는 코드가 없다(3.9 "지원 플랫폼" — "Webhooks" 줄은 들어오는 웹훅으로 `일부`).
 - **음성**: 글 → 음성 · 받아쓰기 · 음성 모드 · 호출어가 모두 없다(3.10 "음성" 14줄 모두 `없음`).
-- **들어오는 웹훅 · 외부 트리거**: 밖에서 신호를 받아 에이전트를 돌리는 길이 없다(3.9 "웹훅 · 외부 트리거" 15줄 모두 `없음`).
+- **들어오는 웹훅 · 외부 트리거**: 서명된 POST로 큐 작업을 만드는 받는 곳은 생겼다(`iris webhook`, `POST /hooks/in/<이름>`). 결과를 밖으로 전달하기 · 모델 없이 전달하기 · 스크립트 변환과 이벤트 묶기 · 받는 곳별 도구 · 프로필 · 예약 실행 부르기 · MS Graph · 메신저 웹훅 · A2A는 없다(3.9 "웹훅 · 외부 트리거" 15줄 가운데 `있음` 2 · `일부` 3 · `없음` 10).
 - **컴퓨터 사용 · 봇 화면**: 화면을 보고 마우스 · 키보드를 다루는 도구와 사람이 넘겨받는 화면이 없다(3.11 "컴퓨터 사용" 5줄 모두 `없음`).
 - **데스크톱 앱 · 원격 연결**: 화면은 브라우저로 여는 웹 화면뿐이고, 한 화면에서 여러 서버에 붙는 길이 없다(3.14).
 - **플러그인 · 훅**: 기능을 덧붙이는 체계가 없다(3.17 "플러그인" 7줄 모두 `없음`, "훅" 6줄 가운데 5줄 `없음`).
@@ -116,7 +116,7 @@ Hermes는 `hermes <명령>`, Iris는 `iris <명령>`이다. 목록의 1절(소�
 | `hermes pause` / `hermes resume` | 전역 비상 정지: 새 cron · kanban 배정 · 게이트웨이 턴 보류 | — | 없음 | |
 | `hermes kanban` | 여러 프로필이 함께 쓰는 작업 보드(만들기 · 배정 · 연결 · 검토 요청 · dispatch 등) | `iris task add ...`, `iris task list ...`, `iris task after <id> <앞 작업>...`, `iris task say <id> "<추가 지시>"`, `iris task cancel` · `retry` · `done` · `ready` 등, 웹 "작업" 화면 | 일부 | Hermes 쪽 미확인(보드 관리 CLI 명령 세부). Iris는 프로젝트마다 큐 하나이고 엔진이 작업 · 검증 · 리뷰 · 반영을 돌린다. 보드 여러 개 · 작업 쪼개기 명령(`decompose`)이 없다(나누기는 프로젝트 설정 `--split auto`) |
 | `hermes project` | 여러 폴더를 묶는 이름 있는 작업 공간. kanban 작업의 worktree · 브랜치 기준 | `iris project add --name <이름> --path <폴더> [--base <브랜치>] ...`, `iris project list \| set <프로젝트> [...] \| rm <프로젝트>` | 일부 | Iris 프로젝트는 폴더 하나(`--path`)다. 여러 폴더 묶기 · 보관 · 되살리기가 없다 |
-| `hermes webhook` | 이벤트로 에이전트를 깨우는 동적 웹훅 구독 관리 | — | 없음 | Iris의 `--webhook <URL>`(프로젝트)은 Iris가 밖으로 알리는 쪽이다. 들어오는 웹훅은 없다 |
+| `hermes webhook` | 이벤트로 에이전트를 깨우는 동적 웹훅 구독 관리 | `iris webhook add · list · rm · on · off · rotate · test` | 일부 | 구독(받는 곳) 관리는 재시작 없이 된다. 깨우는 것은 대화 세션이 아니라 큐 작업이고, 결과 전달 · skill 묶기가 없다(3.9 "웹훅 · 외부 트리거"). 프로젝트의 `--webhook <URL>`은 Iris가 밖으로 알리는 쪽이다 |
 | `hermes hooks` | `config.yaml`의 셸 훅 점검 · 동의 목록 관리 | — | 없음 | Hermes 쪽 미확인(훅별 payload 세부) |
 | `hermes doctor` | 설정 · 의존성 진단(`--fix`) | `iris doctor`, `iris doctor --live [--prompt]` | 일부 | Hermes 쪽 미확인(`doctor` 플래그 목록). Iris에는 고쳐 주는 `--fix`가 없고, `--live`로 계정마다 CLI 로그인을 확인한다 |
 | `hermes security audit` | venv · 플러그인 · MCP 서버의 공급망 취약점 점검(OSV.dev) | — | 없음 | `iris skill audit`는 설치한 스킬만 본다 |
@@ -164,7 +164,7 @@ Hermes는 `hermes <명령>`, Iris는 `iris <명령>`이다. 목록의 1절(소�
 | `hermes uninstall` | Hermes 제거 | — | 없음 | `iris service uninstall`은 자동 시작만 지운다 |
 | 플러그인이 더하는 명령 | 플러그인 설치 시 생기는 명령(`hermes honcho` 등) | — | 없음 | Hermes 쪽 미확인(이름만 모음). Iris에는 플러그인 체계가 없다 |
 
-목록 76줄 · 표 76줄 · 있음 1 / 일부 31 / 없음 42 / 해당 없음 2 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 26
+목록 76줄 · 표 76줄 · 있음 1 / 일부 32 / 없음 41 / 해당 없음 2 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 26
 
 ## 2. 슬래시 명령
 
@@ -495,7 +495,7 @@ Iris의 예약은 일정(`iris schedule`, 웹 "예약 실행" 화면, `src/core/
 
 | Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
 |---|---|---|---|---|
-| 예약 작업 만들기 | 한 번 또는 반복 작업을 새 에이전트 세션으로 실행, 웹훅으로도 실행, 프롬프트 주입 검사 | `iris schedule list \| add --name <이름> --project <p> --cron "<분 시 일 월 요일>\|@every 30m" "<작업 제목>" [--body <글>] [--profile p]`, 웹 "예약 실행" 화면, 대화 도구 `propose_schedule` | 일부 | 대화가 아니라 큐 작업을 만든다. 웹훅으로 돌리기 · 프롬프트 검사가 없다. 대화에서는 제안만 하고 확인함에서 승인한다 |
+| 예약 작업 만들기 | 한 번 또는 반복 작업을 새 에이전트 세션으로 실행, 웹훅으로도 실행, 프롬프트 주입 검사 | `iris schedule list \| add --name <이름> --project <p> --cron "<분 시 일 월 요일>\|@every 30m" "<작업 제목>" [--body <글>] [--profile p]`, 웹 "예약 실행" 화면, 대화 도구 `propose_schedule` | 일부 | 대화가 아니라 큐 작업을 만든다. 웹훅으로 예약 실행을 돌리기 · 프롬프트 검사가 없다(들어오는 웹훅은 예약 실행을 부르지 않고 작업을 직접 만든다 — 3.9). 대화에서는 제안만 하고 확인함에서 승인한다 |
 | 일정 형식 · 반복 횟수 | 상대 지연 · 간격 · 자연어 요일 · cron 식 · ISO 시각, `repeat` | `--cron "<분 시 일 월 요일>\|@every 30m"`(`parseCron`) | 일부 | cron 다섯 칸과 `@every`만 된다. 한 번짜리 · 자연어 · ISO · 반복 횟수가 없다 |
 | 작업 생명주기 | 목록 · 멈춤 · 재개 · 수동 실행 · 실행 중 멈추기 · 삭제 · 수정, 전체 긴급 정지 | `iris schedule list`, `iris schedule on\|off\|rm <일정>` | 일부 | 지금 돌리기 · 고치기 · 멈춘 채 만들기 · 전체 정지가 없다. 만든 작업은 `iris task cancel <id>`로 멈춘다 |
 | 전달 대상 | 최종 응답을 원래 채팅 · 플랫폼 홈 채널 · 특정 채팅 등으로 자동 전달 | 작업 화면 · "확인함", `iris settings --os-notify off\|inbox\|all`, `iris discord setup ... [--notify-channel <채널 ID>]`, 프로젝트 `--webhook <URL>` | 일부 | 결과는 큐 작업의 결과로 남고 알림은 정해 둔 곳으로 간다. 일정마다 전달 대상을 고르는 것이 없다 |
@@ -564,7 +564,7 @@ Discord · Email 밖의 32줄은 같은 까닭으로 `없음`이다: Iris에 그
 | A2A (Agent-to-Agent) | HTTP JSON-RPC(A2A v1.0). 다른 에이전트를 도구로 부르고, 다른 에이전트가 Hermes에 task를 보냄 | — | 없음 | |
 | Hermes Relay (실험적) | 게이트웨이가 connector로 나가는 인증 WebSocket 하나, 플랫폼 토큰은 connector가 가짐 | — | 없음 | Hermes 쪽 미확인(core · plugin 구분) |
 | MS Graph webhook | Microsoft Graph 변경 알림을 받는 HTTP listener(수신 전용) | — | 없음 | Hermes 쪽 미확인(core · plugin 구분) |
-| Webhooks | HTTP 서버가 POST를 받아 에이전트 실행(아래 "웹훅 · 외부 트리거") | — | 없음 | Hermes 쪽 미확인(core · plugin 구분) |
+| Webhooks | HTTP 서버가 POST를 받아 에이전트 실행(아래 "웹훅 · 외부 트리거") | 들어오는 웹훅 `POST /hooks/in/<이름>`(아래 "웹훅 · 외부 트리거") | 일부 | Hermes 쪽 미확인(core · plugin 구분). 받아서 큐 작업을 만들 뿐 결과를 전달하지 않는다 |
 | Feishu / Lark | 카탈로그 plugin. 문서 댓글 도구 | — | 없음 | Hermes 쪽 미확인(기본 설치 여부가 문서끼리 어긋남) |
 | DingTalk | Stream Mode 봇(Labs plugin). AI Cards, QR 설정 | — | 없음 | |
 | WeCom (AI Bot) | WebSocket(Labs plugin). DM · 그룹 정책 | — | 없음 | Hermes 쪽 미확인(Labs plugin으로 옮겨진 판) |
@@ -573,7 +573,7 @@ Discord · Email 밖의 32줄은 같은 까닭으로 `없음`이다: Iris에 그
 | QQ Bot | Official QQ Bot API v2(카탈로그 plugin). C2C · 그룹 · guild, 음성 전사 | — | 없음 | Hermes 쪽 미확인(기본 설치 여부가 문서끼리 어긋남) |
 | Yuanbao | Labs plugin. `yb_*` 도구 | — | 없음 | Hermes 쪽 미확인(Labs plugin으로 옮겨진 판) |
 
-목록 34줄 · 표 34줄 · 있음 0 / 일부 2 / 없음 32 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 24
+목록 34줄 · 표 34줄 · 있음 0 / 일부 3 / 없음 31 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 24
 
 #### 게이트웨이 공통 기능
 
@@ -634,29 +634,29 @@ Discord · Email 밖의 32줄은 같은 까닭으로 `없음`이다: Iris에 그
 
 #### 웹훅 · 외부 트리거
 
-아래 15줄은 같은 까닭으로 `없음`이다: Iris에는 밖에서 오는 HTTP 요청(웹훅)을 받아 일을 시작하는 곳이 없다. 프로젝트 `--webhook <URL>`은 Iris가 밖으로 보고를 보내는 쪽(`src/engine/notify.ts`의 `notify`)이고, Discord도 이 컴퓨터가 밖으로 여는 연결만 쓴다(`src/gateway/discord.ts` 머리). 1절 `hermes webhook` 줄과 같다.
+들어오는 웹훅(`src/core/inbound-webhooks.ts`, 작업 t_1s04j3fr를 넷으로 나눠 만듦): 사용자가 `iris webhook add`로 이름 붙인 받는 곳을 만들면, 지금 서버의 `POST /hooks/in/<이름>`에 서명이 맞는 POST가 올 때 그 프로젝트에 큐 작업 하나가 생긴다. 이 경로는 `/api` 밖이라 접근 토큰 대신 서명만 보고, 받는 곳의 관리는 CLI의 사용자 이름표에서만 한다(웹 설정 "들어오는 웹훅"은 보기만, API는 `GET /api/webhooks`뿐). 프로젝트 `--webhook <URL>`은 Iris가 밖으로 보고를 보내는 쪽(`src/engine/notify.ts`의 `notify`)으로 다른 기능이다. 아래 `없음` 가운데 "이번에 뺐다"는 이 기능을 만들 때 범위에서 뺀 것이다. 1절 `hermes webhook` 줄과 같다.
 
 | Hermes 항목 | 하는 일 | Iris 대응 | 표시 | 다른 점 |
 |---|---|---|---|---|
-| Webhook 어댑터 | HTTP 서버가 외부 POST를 받아 payload를 prompt로 바꿔 에이전트 실행 · 결과 전달 | — | 없음 | |
-| 정적 route | route마다 이벤트 · prompt 템플릿 · skill · 전달 대상 | — | 없음 | |
-| 동적 구독(CLI) | 재시작 없이 구독 생성 · 목록 · 삭제 · 테스트 | — | 없음 | |
-| 서명 검증 | GitHub · GitLab · Standard Webhooks · Generic V2 서명, secret 필수 | — | 없음 | |
-| payload 필터 · 스크립트 · coalesce | 선언형 필터, 스크립트 변환, 연속 이벤트 묶기 | — | 없음 | |
-| 전달 대상 | 응답을 로그 · GitHub 댓글 · 메신저로, 세션 기록에 남기기 | — | 없음 | |
-| Direct delivery(에이전트 없이 전달) | 렌더된 prompt를 그대로 메시지로, LLM 호출 없음 | — | 없음 | |
-| 이벤트로 cron job 실행 | 이벤트가 오면 기존 cron job을 실행 | — | 없음 | |
-| route별 toolset | 웹훅 실행의 기본 도구를 좁게, 신뢰하는 route만 넓힘 | — | 없음 | |
-| route의 프로필 바인딩 | multiplex 게이트웨이에서 route · secret을 한 프로필에 묶음 | — | 없음 | |
-| rate limit · idempotency · body 크기 | route당 분당 30회, delivery ID 캐시, 1 MB 초과 거부 | — | 없음 | |
-| MS Graph webhook listener | Graph 변경 알림 수신, `clientState` 비교, 리소스 · CIDR 허용 목록 | — | 없음 | |
-| Telegram webhook 모드 | 폴링 대신 Telegram이 push | — | 없음 | |
-| Home Assistant 이벤트 트리거 | `state_changed`가 필터에 맞으면 에이전트에 메시지로 | — | 없음 | |
-| A2A 인바운드 task | 다른 에이전트가 HTTP JSON-RPC로 task를 보냄 | — | 없음 | |
+| Webhook 어댑터 | HTTP 서버가 외부 POST를 받아 payload를 prompt로 바꿔 에이전트 실행 · 결과 전달 | `iris webhook add <이름> --project <p> --scheme generic\|github\|gitlab --title "<제목 틀>" [--body …] [--event <종류>]…` · `list` · `rm` · `on` · `off` · `rotate` · `test`, 받는 주소 `POST /hooks/in/<이름>`(`src/core/inbound-webhooks.ts`의 `receiveInboundWebhook`) | 일부 | 지금 서버의 경로 하나로 받아 그 받는 곳의 프로젝트에 큐 작업 하나를 만든다(에이전트는 큐 작업자). 받은 내용은 작업 본문 맨 아래 "밖에서 온 자료" 구획에 따로 싣고 지시가 아니라고 밝힌다. 결과를 밖으로 전달하지 않는다 — 작업 결과와 지금 있는 알림으로 본다 |
+| 정적 route | route마다 이벤트 · prompt 템플릿 · skill · 전달 대상 | 받는 곳마다 프로젝트 · 제목 · 본문 틀(`{{event}}` · `{{delivery}}` · `{{webhook}}` · `{{payload.<경로>}}`) · 받을 이벤트 종류 · 서명 방식(`inbound_webhooks` 표) | 일부 | 설정 파일이 아니라 CLI로 만든다(DB). skill · 전달 대상을 묶지 않는다 |
+| 동적 구독(CLI) | 재시작 없이 구독 생성 · 목록 · 삭제 · 테스트 | `iris webhook add` · `list` · `rm` · `on` · `off` · `rotate` · `test`, 웹 설정 "들어오는 웹훅"(보기만) | 있음 | 재시작 없이 바로 받는다. 관리는 CLI의 사용자 이름표에서만(에이전트 이름표 · 대화 도구 · 큐 작업자 · 서버 API에는 길이 없다). 웹은 보기만 |
+| 서명 검증 | GitHub · GitLab · Standard Webhooks · Generic V2 서명, secret 필수 | 받는 곳마다 `generic`(HMAC-SHA256 + 시각 ±300초, `X-Iris-Signature`) · `github`(`X-Hub-Signature-256`) · `gitlab`(`X-Gitlab-Token`), 비밀값 없는 받는 곳은 만들 수 없다 | 일부 | Standard Webhooks 서명이 없다. Iris의 범용 서명은 Iris 고유의 머리글 꼴이다(Hermes Generic V2와 같다고 확인하지 않았다). 비밀값은 Iris가 만들어 한 번만 보이고 키체인에만 둔다 |
+| payload 필터 · 스크립트 · coalesce | 선언형 필터, 스크립트 변환, 연속 이벤트 묶기 | 받을 이벤트 종류 고르기만(`--event`) | 없음 | 이번에 뺐다: 선언형 거르개 · 스크립트로 거르기 · 바꾸기 · 이어 온 이벤트 묶기. 이벤트 종류로 고르는 것만 있다 |
+| 전달 대상 | 응답을 로그 · GitHub 댓글 · 메신저로, 세션 기록에 남기기 | — | 없음 | 이번에 뺐다: 결과를 밖으로 전달하기. 결과는 큐 작업의 결과와 지금 있는 알림(프로젝트 웹훅 · Discord · 이 컴퓨터의 알림)으로 본다 |
+| Direct delivery(에이전트 없이 전달) | 렌더된 prompt를 그대로 메시지로, LLM 호출 없음 | — | 없음 | 이번에 뺐다: 모델 없이 그대로 전달하기 |
+| 이벤트로 cron job 실행 | 이벤트가 오면 기존 cron job을 실행 | — | 없음 | 이번에 뺐다: 받는 곳에서 예약 실행 부르기. 받는 곳은 작업을 직접 만든다 |
+| route별 toolset | 웹훅 실행의 기본 도구를 좁게, 신뢰하는 route만 넓힘 | — | 없음 | 이번에 뺐다: 받는 곳마다 도구 묶음. 작업은 프로젝트의 기본 프로필이 맡는다 |
+| route의 프로필 바인딩 | multiplex 게이트웨이에서 route · secret을 한 프로필에 묶음 | — | 없음 | 이번에 뺐다: 받는 곳마다 프로필 묶기 |
+| rate limit · idempotency · body 크기 | route당 분당 30회, delivery ID 캐시, 1 MB 초과 거부 | 설정 `webhook_rate_per_min`(기본 30, 넘으면 429) · `webhook_dedupe_min`(기본 60분, 같은 배달 번호는 한 번만) · `webhook_max_body_bytes`(기본 1048576, 넘으면 413) | 있음 | 분당 횟수는 서버 메모리에서 센다(다시 띄우면 처음부터). 중복은 DB의 배달 기록으로 본다. 거절은 까닭과 함께 사건 `webhook.rejected`에 남는다 |
+| MS Graph webhook listener | Graph 변경 알림 수신, `clientState` 비교, 리소스 · CIDR 허용 목록 | — | 없음 | 이번에 뺐다: MS Graph 받기 |
+| Telegram webhook 모드 | 폴링 대신 Telegram이 push | — | 없음 | Telegram과 잇는 코드가 없다(위 "지원 플랫폼"). 메신저의 웹훅은 이번에 뺐다 |
+| Home Assistant 이벤트 트리거 | `state_changed`가 필터에 맞으면 에이전트에 메시지로 | — | 없음 | Home Assistant와 잇는 코드가 없다. 범용 서명으로 보내면 받는 곳에 큐 작업을 만들 수는 있으나 Home Assistant 쪽 설정은 확인하지 않았다 |
+| A2A 인바운드 task | 다른 에이전트가 HTTP JSON-RPC로 task를 보냄 | — | 없음 | A2A가 없다(3.15). 들어오는 웹훅은 JSON-RPC가 아니다 |
 
-목록 15줄 · 표 15줄 · 있음 0 / 일부 0 / 없음 15 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 0
+목록 15줄 · 표 15줄 · 있음 2 / 일부 3 / 없음 10 / 해당 없음 0 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 0
 
-3.9 전체: 목록 99줄 · 표 99줄 · 있음 3 / 일부 28 / 없음 67 / 해당 없음 1 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 43
+3.9 전체: 목록 99줄 · 표 99줄 · 있음 5 / 일부 32 / 없음 61 / 해당 없음 1 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 43
 
 ### 3.10 음성 · 미디어
 
@@ -957,7 +957,7 @@ Iris의 화면은 둘이다. 터미널의 `iris chat`(줄 단위 대화)과 `iri
 | 웹앱 — 브라우저에서 쓰는 데스크톱 작업공간 (Webapp) | 게이트웨이가 작업공간(세션 · 프로필 · 파일 · Git 검토 · 터미널)을 브라우저에, 일회용 로그인 링크, 업로드 한도 | `iris serve [--port 4747]`, 웹 "대화" 화면 | 일부 | 1절 `hermes webapp`과 같다. 들어갈 때는 접근 토큰을 쓴다. 파일 · 터미널 화면이 없다 |
 | 원격 백엔드 · 여러 게이트웨이 연결 | 한 앱에 로컬 · 원격 · SSH · Cloud 게이트웨이를 등록해 늘 연결, 모두 한 번에 업데이트 | — | 없음 | Hermes 쪽 미확인(Hermes Cloud 연결은 "sign-in/discovery flow"라고만 적힘). 웹 화면은 그 화면을 낸 서버 하나에만 붙는다 |
 | 데스크톱 플러그인 | 패널 · 페이지 · 상태줄 · 명령 · 단축키 · 테마를 더하는 ESM 파일 | — | 없음 | Iris에는 플러그인 체계가 없다 |
-| 웹 대시보드 (관리 화면) | 브라우저 관리 패널(Status · Chat · Config · API Keys · Sessions · Logs · Analytics · Cron · Profiles · Skills · MCP · Webhooks · Pairing · Channels · System), 모든 프로필 관리, REST API | 웹 화면(위 왼쪽 메뉴), HTTP `/api/*`(`src/server/server.ts`) | 일부 | Hermes 쪽 미확인(web-dashboard.md의 REST API 목록은 제목만). 같은 서버가 화면과 HTTP API를 낸다. 데이터 홈 하나만 다루고, 화면 안 터미널 채팅 · 로그 파일 · API 키 값 편집 · 웹훅 화면이 없다 |
+| 웹 대시보드 (관리 화면) | 브라우저 관리 패널(Status · Chat · Config · API Keys · Sessions · Logs · Analytics · Cron · Profiles · Skills · MCP · Webhooks · Pairing · Channels · System), 모든 프로필 관리, REST API | 웹 화면(위 왼쪽 메뉴), HTTP `/api/*`(`src/server/server.ts`) | 일부 | Hermes 쪽 미확인(web-dashboard.md의 REST API 목록은 제목만). 같은 서버가 화면과 HTTP API를 낸다. 데이터 홈 하나만 다루고, 화면 안 터미널 채팅 · 로그 파일 · API 키 값 편집이 없고, 들어오는 웹훅 화면은 보기만 한다(관리는 `iris webhook`) |
 | 대시보드 · 웹앱 로그인 게이트 | loopback이 아니면 로그인 필수 · 없으면 시작 거부, 사용자명 · 비밀번호 · Nous OAuth · OIDC · 세션 토큰, 데스크톱은 시스템 브라우저 + PKCE | `iris serve`의 접근 토큰(`--token` 또는 `IRIS_TOKEN`, 데이터 홈의 `access-token` 파일), `src/server/server.ts`의 `createApp` | 일부 | 루프백이 아닌 주소에 토큰 없이 열면 시작을 거부한다(같다). 로그인 방식은 접근 토큰 하나뿐이다 |
 | 대시보드 테마 · 플러그인 | YAML 테마(내장 8종), 탭 추가 · 페이지 교체 · 슬롯 · 백엔드 경로 플러그인 | — | 없음 | Hermes 쪽 미확인(extending-the-dashboard.md는 훑어보기만). 테마는 하나이고 플러그인 체계가 없다 |
 
@@ -998,7 +998,7 @@ Iris는 MCP 클라이언트다: 사용자가 더한 외부 도구 서버(표준 
 | Elicitation | 서버가 도구 호출 중 사용자 입력 양식을 물음 | — | 없음 | |
 | 유료 도구 비용 · 지출 한도 | 도구별 비용 선언, 승인 물음에 비용 표시, 누계 · 한도 | — | 없음 | |
 | 서버 신뢰 등급 | `untrusted` 서버는 `readOnlyHint`가 없는 모든 호출에 승인 | `src/agent/mcp.ts`의 `mcpKind` | 일부 | 서버마다 등급을 두지 않고 모든 서버의 도구를 표시로 가른다: `readOnlyHint`면 외부 읽기, 표시가 없으면 실행으로 보아 승인 방식에 따라 묻는다 |
-| MCP Events(실험) | 서버가 웹훅으로 이벤트를 보내면 실행 시작 | — | 없음 | 밖에서 오는 웹훅을 받는 곳이 없다(3.9 웹훅 머리) |
+| MCP Events(실험) | 서버가 웹훅으로 이벤트를 보내면 실행 시작 | — | 없음 | MCP 서버의 이벤트를 받는 곳이 없다. 들어오는 웹훅(3.9 웹훅 머리)은 사용자가 만든 받는 곳에 서명된 POST로 큐 작업을 만들 뿐 MCP 이벤트와 잇지 않는다 |
 | 병렬 도구 호출 | 기본 순차, 서버 단위로 동시 실행 허용 | — | 확인하지 못함 | 한 응답의 여러 MCP 호출을 서버에 동시에 보내는지 코드로 가리지 못했다. 서버 단위 설정은 없다 |
 | 늦은 시작 · 재활용 | 스키마 캐시로 도구만 등록하고 첫 호출 때 연결, 유휴 · 수명 한도 뒤 다시 띄움 | — | 없음 | 도구를 모을 때 연결해 두고 설정이 바뀌거나 프로세스가 끝날 때까지 둔다(`McpHub`). 스키마 캐시 · 재활용이 없다 |
 | 프로토콜 세대 협상 | 옛 `initialize`를 먼저, 거부되면 `server/discover` 무상태 탐색 | — | 없음 | `initialize`(프로토콜 `2025-06-18`)만 쓴다(`McpClient.connect`) |
@@ -1197,7 +1197,7 @@ Iris가 잇는 메신저는 Discord뿐이다(3.9 머리). 플랫폼이 옮겨진
 | Home Assistant | 공식 카탈로그 plugin `homeassistant`(v0.22.0) | — | 없음 | |
 | Teams meeting pipeline | 번들 `teams_pipeline` → 카탈로그 `teams-pipeline`(opt-in) | — | 없음 | Hermes 쪽 미확인(옮겨진 판이 지정된 릴리스 노트에 없음). "기억 · 스킬 · 위임 …" 소분류의 "번들 → 카탈로그 플러그인" 줄과 같은 내용(Teams 회의 파이프라인 부분) |
 | Signal, Weixin, BlueBubbles, QQ Bot, Yuanbao, WhatsApp Cloud | 번들 platform plugin으로(v0.23.0 릴리스 노트) | — | 없음 | Hermes 쪽 미확인("Every messaging adapter is now a plugin"을 페이지별로 확인하지 못함) |
-| Webhook Generic V1 서명 | 거부됨(404), V2 서명으로 옮겨야 함 | — | 없음 | 밖에서 오는 웹훅을 받는 곳이 없다(3.9 "웹훅 · 외부 트리거" 머리) |
+| Webhook Generic V1 서명 | 거부됨(404), V2 서명으로 옮겨야 함 | — | 없음 | Hermes의 Generic 서명(V1 · V2)을 받지 않는다. 들어오는 웹훅의 범용 서명은 Iris 고유의 머리글 꼴이다(3.9 "웹훅 · 외부 트리거") |
 | A2A의 fallback `hermes chat` 프로세스 | 없어짐, 그 프로필의 게이트웨이로 제출 | — | 해당 없음 | Hermes A2A 안의 전달 경로 변경이다. Iris에는 A2A가 없다(3.15) |
 | Hermes Cloud Team Gateway가 켜진 인스턴스 | 자기 봇 직접 연결(Telegram · Discord · Slack)이 시작 때마다 꺼짐 | — | 해당 없음 | Iris는 Hermes Cloud와 잇지 않는다 |
 | `tool_progress_grouping: separate` | "pre-v0.9 style"(기본은 `accumulate`) | — | 해당 없음 | Hermes 옛 표시 설정이다 |

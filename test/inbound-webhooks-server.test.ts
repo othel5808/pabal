@@ -337,3 +337,38 @@ test('같은 배달 번호는 본문이 달라도 작업이 하나 — 배달 �
     await s.close();
   }
 });
+
+test('보기 API: GET /api/webhooks는 토큰 안에서 받는 곳과 수를 보이고, 응답 바이트에 비밀값이 없다', async () => {
+  const s = await withHookApp();
+  try {
+    const { secret } = addInboundWebhook(s.w.db, s.secrets, { name: 'gen', project: 'demo', scheme: 'generic', title_tpl: '받음', events: ['ping'] }, 'user:cli');
+    const gl = addInboundWebhook(s.w.db, s.secrets, { name: 'gl', project: 'demo', scheme: 'gitlab', title_tpl: '받음' }, 'user:cli');
+    s.secrets.delete(inboundWebhookSecretKey(gl.webhook.id));
+    assert.equal((await s.raw('GET', '/api/webhooks')).status, 401);
+    const ok = await s.raw('POST', '/hooks/in/gen', PAYLOAD, generic(secret, PAYLOAD, T0, { 'x-iris-delivery': 'd-1' }));
+    assert.equal(ok.status, 201, ok.text);
+    const bad = await s.raw('POST', '/hooks/in/gen', PAYLOAD, generic('0'.repeat(64), PAYLOAD, T0, { 'x-iris-delivery': 'd-2' }));
+    assert.equal(bad.status, 401);
+
+    const r = await s.raw('GET', '/api/webhooks', undefined, { authorization: `Bearer ${TOKEN}` });
+    assert.equal(r.status, 200, r.text);
+    assert.ok(!r.text.includes(secret), '응답에 비밀값이 있음');
+    assert.ok(!r.text.includes(gl.secret), '응답에 비밀값이 있음');
+    assert.ok(!/secret"\s*:\s*"/.test(r.text), '응답에 secret 값 칸이 있음');
+    const byName = Object.fromEntries((r.json as any[]).map((x) => [x.name, x]));
+    assert.deepEqual(Object.keys(byName).sort(), ['gen', 'gl']);
+    const g = byName.gen;
+    assert.equal(g.project_name, 'demo');
+    assert.equal(g.scheme, 'generic');
+    assert.equal(g.enabled, true);
+    assert.deepEqual(g.events, ['ping']);
+    assert.equal(g.received_count, 1);
+    assert.equal(g.rejected_count, 1);
+    assert.equal(g.last_received_at, T0);
+    assert.equal(g.has_secret, true);
+    assert.equal(byName.gl.has_secret, false);
+    assert.equal(byName.gl.events, null);
+  } finally {
+    await s.close();
+  }
+});

@@ -25,6 +25,7 @@ export const SETTINGS_GROUPS: {title: string; items: SettingsItem[]}[] = [
       {id: 'discord', label: 'Discord'},
       {id: 'mailbox', label: '비서 우편함'},
       {id: 'schedules', label: '예약 실행'},
+      {id: 'webhooks', label: '들어오는 웹훅'},
     ],
   },
   {

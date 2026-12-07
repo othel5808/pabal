@@ -7,7 +7,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Db, Row } from '../core/db.ts';
 import { readableLog } from '../engine/logview.ts';
 import { IrisError } from '../core/util.ts';
-import { inboundWebhookMaxBody, receiveInboundWebhook } from '../core/inbound-webhooks.ts';
+import { inboundWebhookMaxBody, listInboundWebhooks, receiveInboundWebhook } from '../core/inbound-webhooks.ts';
 import { addDenyRule, addDenySite, denyGapRunners, denyGapText, listDenyRules, listDenySites, removeDenyRule, removeDenySite } from '../core/deny-rules.ts';
 import { listEvents, lastEventId } from '../core/events.ts';
 import * as cfg from '../core/config.ts';
@@ -707,6 +707,9 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   const signinRuntime: oa.SigninRuntime = { afterLogin: firstSyncAfterLogin };
   oa.setSigninRuntime(signinRuntime);
   route('GET', '/api/connections', () => cn.listConnections(db, secrets));
+  // 들어오는 웹훅 — 보기만(비밀값 없이, has_secret만). 만들기 · 바꾸기 · 지우기 · rotate · 시험 보내기 API는 두지 않는다: 같은 컴퓨터의 에이전트가 토큰 · Origin을 지어 붙여
+  // 밖에서 일을 시키는 문을 열지 못하게, 관리는 터미널의 iris webhook(사용자 이름표)에서만 한다.
+  route('GET', '/api/webhooks', () => listInboundWebhooks(db, secrets));
   // 서비스 미리 설정(서버 주소). /api/connections/:id 보다 앞에 둔다.
   route('GET', '/api/connection-presets', () => cn.presetList());
   route('POST', '/api/connections', ({ body }) => cn.addConnection(db, secrets, body as cn.ConnectionInput, ACTOR));
