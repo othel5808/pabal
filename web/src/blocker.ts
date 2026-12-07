@@ -32,7 +32,8 @@ export function blockerView(t: {status: string; blocker?: BlockerLike | null}, o
   const b = t.blocker;
   if (!b || t.status === 'done' || t.status === 'cancelled') return null;
   const elsewhere = b.path.length > 1 || b.kind === 'cycle';
-  if (!elsewhere && !o.detail) return null;
+  // 까닭을 찾다 오류가 난 작업은 목록에서도 보인다(사유 칸에는 없는 것이라).
+  if (!elsewhere && !o.detail && b.kind !== 'error') return null;
   const selfRun = !elsewhere && b.kind === 'running';
   return {
     label: selfRun ? '지금 상태' : '지금 서 있는 까닭',

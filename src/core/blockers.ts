@@ -9,6 +9,7 @@
 //   task.created가 없는 옛 작업은 만든 때부터 첫 전이까지가 "기록 없음"이다.
 import type { Db, Row } from './db.ts';
 import { now, parseJson } from './util.ts';
+import { emit } from './events.ts';
 import { getSettings, engineStatus } from './settings.ts';
 import { queueState } from './queue-pause.ts';
 import { inboxOwner, type InboxOwner } from './inbox-owner.ts';
@@ -32,7 +33,8 @@ export type BlockerKind =
   | 'engine_off' // 엔진 꺼짐
   | 'chain_pending' // 반영된 작업의 지시문(조각)을 이어 올리는 중
   | 'dep_cancelled' // 앞 작업(또는 그 조각)이 취소 · 삭제됨
-  | 'cycle'; // 돌고 도는 순서
+  | 'cycle' // 돌고 도는 순서
+  | 'error'; // 까닭을 찾다가 오류가 남(그 작업만 — 나머지 상태 읽기는 그대로 나온다)
 
 export interface BlockerInbox {
   id: string;
@@ -151,12 +153,28 @@ function leaf(t: TaskLite, path: string[], kind: BlockerKind, text: string, extr
   return { kind, task_id: t.id, task_title: t.title, path, text, ...extra };
 }
 
-/** 앞 작업에 막히지 않았는가(겹침 판정의 "먼저 만든 시작 전 작업"이 지금 시작할 수 있는지 — 엔진은 orderState로 같은 것을 본다). */
+/**
+ * 앞 작업에 막히지 않았는가(겹침 판정의 "먼저 만든 시작 전 작업"이 지금 시작할 수 있는지 — 엔진은 orderState로 같은 것을 본다).
+ * orderState처럼 한 단계만 본다: 앞 작업 줄마다 "끝났는가"(depOpen)만 묻고 그 앞 작업 · 조각의 원인은 따라가지 않는다.
+ * 따라가면 조각 K의 겹침 판정 → 먼저 만든 F의 ready → F의 앞 작업(묶음 부모)의 조각 K → 다시 K의 겹침 판정 … 으로 끝나지 않는다(2026-12-07 운영).
+ */
 function depsClear(ctx: BlockerContext, id: string): boolean {
   const o = ctx.tasks.get(id);
   if (!o) return false;
   if (ctx.started.has(id)) return true;
-  return !(ctx.deps.get(id) ?? []).some((d) => depBlocker(ctx, o, d, [id], new Set([id])) !== null);
+  return !(ctx.deps.get(id) ?? []).some((d) => depOpen(ctx, o, d));
+}
+
+/** 앞 작업 줄 하나가 아직 시작을 막는가(depView의 state가 done · waived가 아님과 같다). depBlocker가 null이 아닐 때와 같은 판정을 재귀 없이 한다. */
+function depOpen(ctx: BlockerContext, self: TaskLite, d: Row): boolean {
+  if (d.waived_at) return false;
+  const a = ctx.tasks.get(d.after_id);
+  if (!a || a.status !== 'done') return true;
+  if (parseJson<Row>(a.flags, {}).planned) return false;
+  const spec = a.then_briefs ? parseJson<Row | null>(a.then_briefs, null) : null;
+  if (!followsChain(Boolean(d.chain), self.chain_parent, a.id, spec) || a.chain_state === 'direct' || (Boolean(spec?.auto) && a.chain_state === 'skipped')) return false;
+  if (a.chain_state === 'pending' || a.chain_state === 'empty') return true;
+  return (ctx.children.get(a.id) ?? []).some((k) => k.status !== 'done');
 }
 
 /** 대기열 작업이 앞 작업에 막히지 않았을 때: 엔진 꺼짐 > 큐 멈춤 > 겹침 대기 > 검증 차례 > 동시 수 상한 > 대기열 차례(엔진 틱이 보는 순서와 같다). */
@@ -263,8 +281,27 @@ function walk(ctx: BlockerContext, id: string, path0: string[], seen: Set<string
 
 /** 끝나지 않은 작업이 지금 무엇 때문에 진행되지 않는지(맨 끝 원인). 끝난 작업 · 없는 작업이면 null. */
 export function rootBlocker(db: Db, taskId: string, ctx: BlockerContext = blockerContext(db)): Blocker | null {
-  if (!isOpen(ctx.tasks.get(taskId))) return null;
-  return walk(ctx, taskId, [], new Set());
+  const t = ctx.tasks.get(taskId);
+  if (!isOpen(t)) return null;
+  try {
+    return walk(ctx, taskId, [], new Set());
+  } catch (e) {
+    // 한 작업의 까닭을 찾다 난 오류로 iris status · 작업 목록 · 상태 API 전체가 죽지 않게: 그 작업만 "까닭을 찾지 못함"으로 둔다.
+    const msg = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+    noteBlockerError(db, t!, msg);
+    return leaf(t!, [taskId], 'error', `까닭을 찾지 못함(오류) — ${msg}`);
+  }
+}
+
+/** 까닭 계산 오류를 사건(task.blocker_error)으로 남긴다 — 같은 작업 · 같은 오류는 한 번만(읽을 때마다 · 틱마다 쌓지 않는다). 남기지 못하면 서버 기록(stderr)에. */
+function noteBlockerError(db: Db, t: TaskLite, msg: string): void {
+  const message = `서 있는 까닭을 찾지 못함(오류): ${msg}`;
+  try {
+    if (db.get("SELECT 1 FROM events WHERE type = 'task.blocker_error' AND task_id = ? AND message = ? LIMIT 1", t.id, message)) return;
+    emit(db, { type: 'task.blocker_error', actor: 'system', task_id: t.id, project_id: t.project_id, message, data: { error: msg } });
+  } catch (e2) {
+    console.error(`[blockers] ${t.id} ${message} (사건을 남기지 못함: ${(e2 as Error).message})`);
+  }
 }
 
 /** 목록 행마다 blocker를 붙인다(끝난 작업은 null). 읽기는 blockerContext 한 번. */
