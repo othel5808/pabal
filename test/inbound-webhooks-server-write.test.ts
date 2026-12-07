@@ -238,3 +238,25 @@ test('코어: 웹의 사용자(user:web)는 관리할 수 있고 에이전트 �
     await s.close();
   }
 });
+
+test('웹의 시험 보내기: event에 서버 접근 토큰을 넣어도 작업 제목 · 본문 · 사건 · 응답에 토큰이 남지 않는다(받는 경로와 같이 가린다)', async () => {
+  const s = await withApp();
+  try {
+    const r = await s.web('POST', '/api/webhooks', { name: 'gen', project: 'demo', scheme: 'generic', title_tpl: '시험 {{event}}', body_tpl: '이벤트 {{event}} · 배달 {{delivery}}' });
+    assert.equal(r.status, 200, r.text);
+    for (const ev of [TOKEN, `push-${TOKEN}`, TOKEN.toUpperCase(), encodeURIComponent(`a ${TOKEN}`)]) {
+      const before = s.taskCount();
+      const t = await s.web('POST', '/api/webhooks/gen/test', { event: ev });
+      assert.equal(t.status, 200, t.text);
+      assert.equal(t.text.toLowerCase().includes(TOKEN), false, `시험 응답에 접근 토큰 (${ev})`);
+      if (t.json.task_id) assert.equal(s.taskCount(), before + 1);
+    }
+    const tasks = JSON.stringify(s.w.db.all('SELECT * FROM tasks'));
+    assert.ok(s.taskCount() > 0, '시험 작업이 생겨야 한다');
+    assert.equal(tasks.toLowerCase().includes(TOKEN), false, '작업에 접근 토큰');
+    assert.equal(eventsDump(s.w).toLowerCase().includes(TOKEN), false, '사건에 접근 토큰');
+    assert.equal(s.logs.join('\n').toLowerCase().includes(TOKEN), false, '로그에 접근 토큰');
+  } finally {
+    await s.close();
+  }
+});

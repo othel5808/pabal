@@ -249,7 +249,7 @@ export interface InboundTestResult extends InboundResult {
  * 보관소의 값으로 그 방식대로 서명한 요청을 만들어 서버와 같은 받기 함수(receiveInboundWebhook)에 넣는다. 만든 작업은 진짜 작업이다.
  * 비밀값이 없으면 지어낸 값으로 서명한다 — 받기 함수가 "비밀값 없음"으로 거절하고 거절 수에 센다(서버에 온 요청과 같게).
  */
-export function sendInboundWebhookTest(db: Db, secrets: SecretStore, ref: string, opts: { event?: string; payload?: Buffer; now?: number }, actor: string): InboundTestResult {
+export function sendInboundWebhookTest(db: Db, secrets: SecretStore, ref: string, opts: { event?: string; payload?: Buffer; now?: number; redact?: readonly string[] }, actor: string): InboundTestResult {
   assertUserManagesWebhooks(actor);
   const w = shape(findWebhook(db, ref));
   const at = opts.now ?? clock();
@@ -258,9 +258,11 @@ export function sendInboundWebhookTest(db: Db, secrets: SecretStore, ref: string
   const delivery = `iris-test-${randomBytes(8).toString('hex')}`;
   const secret = secrets.get(inboundWebhookSecretKey(w.id));
   const headers = signedTestHeaders(w.scheme as InboundScheme, secret ?? newSecret(), body, event, delivery, at);
-  const r = receiveInboundWebhook(db, secrets, { name: w.name, headers, rawBody: body, now: at });
+  // redact: 받는 경로와 같이 서버 접근 토큰 등을 가린다 — 웹에서 event에 토큰을 넣어도 작업 · 사건 · 응답에 남지 않게.
+  const r = receiveInboundWebhook(db, secrets, { name: w.name, headers, rawBody: body, now: at, redact: opts.redact });
+  const shown = safeHeaderValue(headers, HEADERS[w.scheme as InboundScheme].event, secret, opts.redact) || REDACTED;
   const why = r.task_id ? undefined : !w.enabled ? 'disabled' : !secret ? 'no_secret' : undefined;
-  return { ...r, webhook: w.name, event, delivery, ...(r.task_id ? { real_task: true as const } : {}), ...(why ? { why } : {}) };
+  return { ...r, webhook: w.name, event: shown, delivery, ...(r.task_id ? { real_task: true as const } : {}), ...(why ? { why } : {}) };
 }
 
 // ───────────────────────── 틀 ─────────────────────────

@@ -220,7 +220,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     return send(res, 200, { ok: true });
   }, { auth: false });
   // 들어오는 웹훅: 밖의 서비스가 보낸 서명된 POST. 접근 토큰 · 쿠키 · Origin을 보지 않고 서명만 본다(코어의 receiveInboundWebhook).
-  // /api 밖이라 이 경로 하나만 토큰 검사 밖이다. 받는 곳을 만들거나 바꾸는 길은 서버에 없다(CLI의 사용자 이름표에서만).
+  // /api 밖이라 이 경로 하나만 토큰 검사 밖이다. 받는 곳을 만들거나 바꾸는 길은 /api/webhooks(토큰 + 같은 출처 Origin)와 CLI의 사용자 이름표뿐이다.
   direct('POST', '/hooks/in/:name', async ({ req, res, params }) => {
     const name = params[0]!;
     const max = iw.inboundWebhookMaxBody(db);
@@ -733,7 +733,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     const r = iw.rotateInboundWebhookSecret(db, secrets, params[0]!, ACTOR);
     return { webhook: r.webhook, secret: r.secret, path: hookPath(r.webhook.name) };
   });
-  route('POST', '/api/webhooks/:name/test', ({ params, body }) => iw.sendInboundWebhookTest(db, secrets, params[0]!, { event: typeof body.event === 'string' ? body.event : undefined, now: opts.now?.() }, ACTOR));
+  route('POST', '/api/webhooks/:name/test', ({ params, body }) => iw.sendInboundWebhookTest(db, secrets, params[0]!, { event: typeof body.event === 'string' ? body.event : undefined, now: opts.now?.(), redact: token ? [token] : [] }, ACTOR));
   // 서비스 미리 설정(서버 주소). /api/connections/:id 보다 앞에 둔다.
   route('GET', '/api/connection-presets', () => cn.presetList());
   route('POST', '/api/connections', ({ body }) => cn.addConnection(db, secrets, body as cn.ConnectionInput, ACTOR));
