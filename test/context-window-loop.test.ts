@@ -10,7 +10,9 @@ import { addAccount, addProfile } from '../src/core/config.ts';
 import { createSession, getSession } from '../src/core/sessions.ts';
 import { listEvents } from '../src/core/events.ts';
 import { assumedWindowNotice, contextLines } from '../src/core/context-usage.ts';
-import { runTurn, sessionContextUsage, type LoopDeps, type ModelCall } from '../src/agent/loop.ts';
+import { AccountSwitched, runTurn, sessionContextUsage, type LoopDeps, type ModelCall } from '../src/agent/loop.ts';
+import { routedCall } from '../src/agent/runner.ts';
+import { setFakeScript } from '../src/agent/providers/index.ts';
 import type { ModelRequest, ModelResponse } from '../src/agent/types.ts';
 import { createApp } from '../src/server/server.ts';
 
@@ -174,6 +176,81 @@ test('루프: 기본 계정이 막혀 다음 호출이 대체 계정으로 갈 �
     const r = await runTurn(deps(w.db, callB, routes, []), s.id, '둘');
     assert.equal(r.stop, 'end_turn');
     assert.deepEqual(m2.purposes, ['compact', 'main'], '8,000 > b의 문턱 7,500 — b로 가는 첫 호출 전에 요약');
+  } finally { w.cleanup(); }
+});
+
+/**
+ * 한 호출 안에서 옮겨 감: 기본 계정(a)으로 부르려다 a가 한도 오류를 내고, 같은 호출이 대체 계정(b)으로 다시 부른다(routedCall의 꼴 —
+ * 계정마다 부르기 직전에 opts.onAccount를 부르고, true면 부르지 않고 AccountSwitched를 던진다. 그 꼴 자체는 아래 routedCall 시험이 본다).
+ */
+async function switchInsideCall(windowA: number, windowB: number) {
+  const w = world({ verify: [] });
+  const BASE_B = 'http://127.0.0.1:9/b/v1';
+  const { account: a } = addAccount(w.db, { name: 'main', runner: 'native', provider: 'openai', base_url: BASE }, 't');
+  const { account: b } = addAccount(w.db, { name: 'spare', runner: 'native', provider: 'openai', base_url: BASE_B }, 't');
+  const prof = addProfile(w.db, { name: 'agent', runner: 'native', account: a.id, fallback_accounts: [b.id], model: 'm1', permission_mode: 'auto' } as Row, 't');
+  const s = createSession(w.db, { profile: prof.id, project: 'demo' }, 'user:test');
+  const routes = { [`${BASE}/models/m1`]: { id: 'm1', context_length: windowA }, [`${BASE_B}/models/m1`]: { id: 'm1', context_length: windowB } };
+  // 첫 차례: a가 8,000토큰으로 답한다.
+  const m1 = scripted([{ text: '첫 답.', input: 8_000 }]);
+  await runTurn(deps(w.db, async (req, purpose) => ({ ...(await m1.call(req, purpose)), account: a, requested: a }), routes, []), s.id, '하나');
+  // 둘째 차례: 주 호출이 a를 고른 뒤 a가 한도 오류 → 같은 호출 안에서 b로.
+  const m2 = scripted([{ text: '끝.', input: 100 }]);
+  const toB: ModelRequest[] = [];
+  const call: ModelCall = async (req, purpose, opts) => {
+    const limited = w.db.get("SELECT 1 FROM account_states WHERE account_id = ? AND status = 'limited'", a.id);
+    if (!limited) {
+      if (await opts?.onAccount?.(a)) throw new AccountSwitched(a);
+      w.db.run("INSERT INTO account_states (account_id, model, status, reason, set_by, measured_at, release_at) VALUES (?, '*', 'limited', '지어낸 한도', 'test', 1, NULL)", a.id);
+    }
+    if (await opts?.onAccount?.(b)) throw new AccountSwitched(b);
+    if (purpose === 'main') toB.push({ ...req, messages: structuredClone(req.messages), signal: undefined, onText: undefined });
+    return { ...(await m2.call(req, purpose)), account: b, requested: a };
+  };
+  const r = await runTurn(deps(w.db, call, routes, []), s.id, '둘');
+  return { w, s, r, m2, toB };
+}
+
+test('루프: 한 호출 안에서 기본 계정의 한도 오류로 창이 작은 대체 계정으로 옮겨 가면, 대체 계정으로 가는 요청은 요약된 뒤에 나간다', async () => {
+  const { w, r, m2, toB } = await switchInsideCall(200_000, 10_000);
+  try {
+    assert.equal(r.stop, 'end_turn');
+    assert.deepEqual(m2.purposes, ['compact', 'main'], '8,000 > b의 문턱 7,500 — b로 보내기 전에 요약');
+    assert.equal(toB.length, 1, 'b로 간 주 요청은 하나');
+    const sent = JSON.stringify(toB[0]!.messages);
+    assert.match(sent, /앞부분을 요약으로 바꿨다/, 'b로 간 요청은 요약된 대화');
+    assert.ok(!sent.includes('첫 답.'), '요약 없이 큰 대화가 그대로 가지 않는다');
+  } finally { w.cleanup(); }
+});
+
+test('루프: 한 호출 안에서 옮겨 가도 창이 같으면 지금 동작 그대로(요약 없음)', async () => {
+  const { w, r, m2, toB } = await switchInsideCall(200_000, 200_000);
+  try {
+    assert.equal(r.stop, 'end_turn');
+    assert.deepEqual(m2.purposes, ['main']);
+    assert.match(JSON.stringify(toB[0]!.messages), /첫 답\./);
+  } finally { w.cleanup(); }
+});
+
+test('routedCall: 한도 오류로 대체 계정으로 옮겨 가기 직전에 onAccount를 부르고, true면 부르지 않고 AccountSwitched로 돌아온다', async () => {
+  const w = world({ verify: [] });
+  try {
+    const { account: a } = addAccount(w.db, { name: 'fa', runner: 'native', provider: 'fake' }, 't');
+    const { account: b } = addAccount(w.db, { name: 'fb', runner: 'native', provider: 'fake' }, 't');
+    const prof = addProfile(w.db, { name: 'agent', runner: 'native', account: a.id, fallback_accounts: [b.id], model: 'm1', permission_mode: 'auto' } as Row, 't');
+    const sa = setFakeScript(a.id, [{ error: 'rate_limit' }]);
+    const sb = setFakeScript(b.id, [{ text: 'b 답.' }]);
+    const req: ModelRequest = { model: 'm1', system: '', messages: [{ role: 'user', content: [{ type: 'text', text: '안녕' }] }], tools: [], maxTokens: 100, effort: null };
+    const asked: string[] = [];
+    const call = routedCall(w.db, prof.id, { session_id: 'sess_x' }, []);
+    await assert.rejects(call(req, 'main', { onAccount: async (acc) => { asked.push(acc.name); return acc.id === b.id; } }), (e) => e instanceof AccountSwitched && e.account.id === b.id);
+    assert.deepEqual(asked, ['fa', 'fb'], 'a로 부르기 전 · a의 한도 오류 뒤 b로 부르기 전');
+    assert.equal(sa.seen.length, 1);
+    assert.equal(sb.seen.length, 0, 'b는 불리지 않았다');
+    // 다시 부르면(루프가 요약한 뒤) b가 이미 고른 계정이라 false — b가 답한다.
+    const out = await call(req, 'main', { onAccount: async () => false });
+    assert.equal(out.account?.id, b.id);
+    assert.equal(sb.seen.length, 1);
   } finally { w.cleanup(); }
 });
 

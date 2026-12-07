@@ -17,7 +17,7 @@ import { GoalJudgeWait, claimGoalJudging, goalTurnEnded, goalTurnFailed, judgeGo
 import { providerFor } from './providers/index.ts';
 import { checkBudget, recordModelCall } from '../core/usage.ts';
 import { ProviderError, textOf, type ModelRequest } from './types.ts';
-import { runTurn, type ApprovalChoice, type LoopEvent, type ModelCall, type TurnResult } from './loop.ts';
+import { AccountSwitched, runTurn, type ApprovalChoice, type LoopEvent, type ModelCall, type TurnResult } from './loop.ts';
 import { CliWait, isCliChat, runCliTurn } from './cli-turn.ts';
 import type { Tool } from './tools.ts';
 
@@ -37,12 +37,15 @@ const BACKOFF = [1000, 3000, 8000];
  * 일시 장애는 몇 번만 다시 시도한다. 주 호출·압축·위임이 모두 이 함수를 쓴다.
  */
 export function routedCall(db: Db, profileId: string, ctx: { session_id: string; project_id?: string | null; task_id?: string | null }, backoff = BACKOFF): ModelCall {
-  return async (req: ModelRequest, purpose) => {
+  return async (req: ModelRequest, purpose, opts) => {
     let transient = 0;
     for (;;) {
       const profile = inflateProfile(db.get('SELECT * FROM profiles WHERE id = ?', profileId)!);
       const route = pickAccount(db, profile, req.model, new Set(), busyFor(ctx.session_id));
       if ('wait' in route) throw new WaitAccount(waitText(route.wait), route.wait.until);
+      // 부르기 직전에 부르는 쪽(대화 루프)이 이 계정의 창으로 요청을 다시 만들어야 하는지 본다 — 한도 오류로 대체 계정으로 옮겨 갈 때도 여기를 지난다.
+      // 다시 만들어야 하면 옮겨 감 기록 · 호출 없이 돌아간다(다음 호출이 다시 고르며 그때 기록한다).
+      if (opts?.onAccount && route.account && (await opts.onAccount(route.account))) throw new AccountSwitched(route.account);
       recordMove(db, route, ctx);
       const account = route.account!;
       const leave = enterCall(account.id);

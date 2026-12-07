@@ -59,7 +59,24 @@ export type { TodoItem } from './harness-ops.ts';
 export type ApprovalChoice = 'allow' | 'allow_always' | 'deny';
 
 export interface ModelCall {
-  (req: ModelRequest, purpose: 'main' | 'compact' | 'reflect' | 'search'): Promise<{ res: ModelResponse; account: Row | null; requested: Row | null }>;
+  (req: ModelRequest, purpose: 'main' | 'compact' | 'reflect' | 'search', opts?: CallOpts): Promise<{ res: ModelResponse; account: Row | null; requested: Row | null }>;
+}
+
+export interface CallOpts {
+  /**
+   * 계정을 고른 뒤 그 계정으로 부르기 직전에 부른다(한 호출 안에서 한도 오류로 대체 계정으로 옮겨 갈 때도). true를 돌려주면 부르지 않고
+   * AccountSwitched를 던진다 — 부르는 쪽이 그 계정의 창으로 요약한 뒤 요청을 새로 만들어 보낸다.
+   */
+  onAccount?: (account: Row) => Promise<boolean>;
+}
+
+/** 호출이 다른 계정으로 가려는데 그 계정의 창으로는 요청을 다시 만들어야 할 때(CallOpts.onAccount). 실패가 아니다. */
+export class AccountSwitched extends Error {
+  account: Row;
+  constructor(account: Row) {
+    super(`계정 ${account.name ?? account.id}로 옮겨 가 요청을 다시 만듭니다.`);
+    this.account = account;
+  }
 }
 
 export interface LoopDeps {
@@ -499,16 +516,25 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
 
   // ── 모델 호출(넘치면 압축 후 한 번 더) ──
   const callModel = async (withTools: boolean): Promise<ModelResponse> => {
-    for (let attempt = 0; ; attempt++) {
+    // 한 호출 안에서 대체 계정으로 옮겨 갈 때(기본 계정의 한도 오류 → routedCall이 다시 부름): 부르기 직전에 그 계정의 창으로 다시 정하고,
+    // 문턱을 넘었으면 부르지 말고 돌아오게 한다(AccountSwitched) — 아래에서 요약한 뒤 요청을 새로 만든다. 창이 같거나 문턱 아래면 그대로 부른다.
+    // 이 요약은 "넘쳐서 한 번 더"(attempt)와 따로 센다. 계정 수만큼이면 충분하다 — 넘치게 돌지 않게 상한을 둔다.
+    let switches = 0;
+    const onAccount = async (account: Row): Promise<boolean> => {
+      if (account.id === windowAccount?.id) return false;
+      await useWindowOf(account);
+      return switches < 3 && (getSession(db, sessionId).state.last_input_tokens ?? 0) > compactThreshold(window);
+    };
+    for (let attempt = 0, round = 0; ; round++) {
       await followNextAccount();
       const s = getSession(db, sessionId);
-      if ((s.state.last_input_tokens ?? 0) > compactThreshold(window) && attempt === 0) await compact(deps, sessionId, model, `컨텍스트 ${s.state.last_input_tokens}토큰 (창 ${window}의 ${COMPACT_RATIO * 100}% 초과)`, window);
+      if ((s.state.last_input_tokens ?? 0) > compactThreshold(window) && round === 0) await compact(deps, sessionId, model, `컨텍스트 ${s.state.last_input_tokens}토큰 (창 ${window}의 ${COMPACT_RATIO * 100}% 초과)`, window);
       const req: ModelRequest = {
         model, system: getSession(db, sessionId).system, messages: toMsgs(activeMessages(db, sessionId)), tools: withTools ? specsNow() : [], maxTokens: MAX_TOKENS,
         effort: profile.effort ?? null, signal: deps.signal, onText: (delta) => deps.onEvent?.({ type: 'text', delta }),
       };
       try {
-        const { res, account, requested } = await deps.call(req, 'main');
+        const { res, account, requested } = await deps.call(req, 'main', { onAccount });
         // 실제로 답한 계정이 창 크기를 정한 계정과 다르면(대체 계정으로 옮겨 감 · 되돌아옴) 그 계정의 창으로 다시 정한다.
         if (account && account.id !== windowAccount?.id) await useWindowOf(account);
         const st = getSession(db, sessionId);
@@ -541,7 +567,14 @@ export async function runTurn(deps: LoopDeps, sessionId: string, input: string |
         deps.onEvent?.({ type: 'assistant', content: res.content });
         return res;
       } catch (e) {
+        if (e instanceof AccountSwitched) {
+          switches++;
+          const last = getSession(db, sessionId).state.last_input_tokens ?? 0;
+          await compact(deps, sessionId, model, `대체 계정으로 옮겨 감 — 컨텍스트 ${last}토큰 (창 ${window}의 ${COMPACT_RATIO * 100}% 초과)`, window);
+          continue;
+        }
         if (e instanceof ProviderError && e.cls === 'overflow' && attempt === 0) {
+          attempt++;
           await followNextAccount();
           await compact(deps, sessionId, model, '공급자가 컨텍스트 초과를 알림', window);
           continue;
