@@ -809,8 +809,15 @@ export class Engine {
     const discarded = superseded || (signal.aborted && !this.stopping && restartChosen(this.db, runId));
     if (discarded && startHead && (!startDirty || startTree) && existsSync(cwd)
       && (g.revParse(cwd, 'HEAD') !== startHead || (startTree ? !g.sameSnapshot(g.snapshotWorktree(cwd), startTree) : g.isDirty(cwd)))) {
-      g.restoreWorktree(cwd, startHead, startTree);
-      emit(this.db, { type: 'run.superseded_reverted', actor: 'engine', task_id: t.id, project_id: t.project_id, message: `버린 실행이 작업 폴더에 남긴 변경을 지움 → 실행 시작 때(${startHead.slice(0, 8)}${startTree ? ', 커밋 안 된 변경 포함' : ''})로 되돌림`, data: { run_id: runId, head: startHead, tree: startTree } });
+      // 지우거나 덮어쓸 파일은 먼저 보관 폴더로 복사한다 — 실행 중 사용자가 만들거나 고친 파일은 실행이 만든 것과 구별할 수 없다.
+      const keptDir = join(this.home, 'discarded', t.id, runId);
+      try {
+        const kept = g.restoreWorktree(cwd, startHead, startTree, keptDir);
+        const keptMsg = kept.length ? ` · 지우거나 덮어쓴 파일 ${kept.length}개(${kept.slice(0, 5).join(', ')}${kept.length > 5 ? ' …' : ''})는 ${keptDir}에 보관` : '';
+        emit(this.db, { type: 'run.superseded_reverted', actor: 'engine', task_id: t.id, project_id: t.project_id, message: `버린 실행이 작업 폴더에 남긴 변경을 지움 → 실행 시작 때(${startHead.slice(0, 8)}${startTree ? ', 커밋 안 된 변경 포함' : ''})로 되돌림${keptMsg}`, data: { run_id: runId, head: startHead, tree: startTree, kept_dir: kept.length ? keptDir : null, kept } });
+      } catch (e) {
+        emit(this.db, { type: 'run.superseded_revert_failed', actor: 'engine', task_id: t.id, project_id: t.project_id, message: `버린 실행의 변경을 되돌리다 멈춤(파일을 보관하지 못해 지우지 않음): ${(e as Error).message}`, data: { run_id: runId, head: startHead } });
+      }
     }
     this.saveLimits(t, profile, got.account, res, runId);
     if (stepLimited) {

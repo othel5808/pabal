@@ -485,6 +485,8 @@ test('엔진: 작업자가 파일을 바꾼 뒤 조용해져 "멈추고 다시 �
     writeFileSync(join(wt, 'keep.txt'), 'pre\n');
     const workRuns = () => w.db.all("SELECT * FROM runs WHERE task_id = ? AND stage = 'work' ORDER BY started_at", task.id);
     await tickUntil(w, () => workRuns().length === 1 && existsSync(join(wt, 'old.txt')));
+    // 실행 중에 사용자가 작업 폴더에 새 파일을 만든다 — 실행이 만든 것과 구별할 수 없으니 지우지 말고 따로 보관해야 한다.
+    writeFileSync(join(wt, 'mine.txt'), 'user wrote this\n');
     const first = workRuns()[0]!;
     w.engine.quietTick(Number(first.activity_at ?? first.started_at) + 25 * m);
     const item = w.db.get("SELECT * FROM inbox WHERE kind = ? AND task_id = ? AND status = 'pending'", QUIET_KIND, task.id)!;
@@ -493,7 +495,12 @@ test('엔진: 작업자가 파일을 바꾼 뒤 조용해져 "멈추고 다시 �
     const runs = workRuns();
     assert.equal(runs.length, 2);
     assert.equal(runs[0]!.status, 'cancelled', '엔진 틱이 멈춘 실행');
-    assert.ok(w.db.get("SELECT 1 FROM events WHERE type = 'run.superseded_reverted' AND task_id = ?", task.id), '멈춘 실행의 변경을 되돌렸다');
+    const ev = w.db.get("SELECT * FROM events WHERE type = 'run.superseded_reverted' AND task_id = ?", task.id);
+    assert.ok(ev, '멈춘 실행의 변경을 되돌렸다');
+    const kept = JSON.parse(ev.data);
+    assert.ok(kept.kept_dir && kept.kept.includes('mine.txt'), `보관 목록: ${ev.data}`);
+    assert.equal(readFileSync(join(kept.kept_dir, 'mine.txt'), 'utf8'), 'user wrote this\n', '실행 중 사용자가 만든 파일은 보관된다');
+    assert.match(ev.message, /mine\.txt|보관/);
     const files = gitIn(w.repo, 'show', '--name-only', '--format=', 'main').split('\n').filter(Boolean);
     assert.ok(files.includes('a.txt'), files.join(' | '));
     assert.ok(!files.includes('old.txt'), `버린 실행의 파일이 섞임: ${files.join(' | ')}`);
@@ -569,7 +576,7 @@ test('작업 폴더 되돌리기: 시작 때의 색인(staged)과 작업 폴더 
     gitIn(dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'run');
     writeFileSync(join(dir, 'r2.txt'), 'run\n');
     assert.ok(!g.sameSnapshot(g.snapshotWorktree(dir), snap));
-    g.restoreWorktree(dir, head, snap);
+    g.restoreWorktree(dir, head, snap, join(dir, '..', 'kept-' + Date.now().toString(36)));
     assert.equal(g.revParse(dir, 'HEAD'), head);
     assert.equal(gitIn(dir, 'diff', '--cached'), before.cached, '시작 때 색인이 그대로');
     assert.equal(gitIn(dir, 'diff'), before.diff, '시작 때 작업 폴더 변경이 그대로');
@@ -602,7 +609,7 @@ test('작업 폴더 되돌리기: 시작 때 고친 .gitignore가 무시하던 �
     gitIn(dir, 'add', '-A', '--', '.gitignore', 'r.txt');
     gitIn(dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'run');
     writeFileSync(join(dir, 'r2.txt'), 'run\n');
-    g.restoreWorktree(dir, head, snap);
+    g.restoreWorktree(dir, head, snap, join(dir, '..', 'kept-' + Date.now().toString(36)));
     assert.equal(g.revParse(dir, 'HEAD'), head);
     assert.ok(existsSync(join(dir, 'keep.local')), '시작 전부터 있던 무시된 파일이 남는다');
     assert.equal(readFileSync(join(dir, 'keep.local'), 'utf8'), 'precious\n');
@@ -641,7 +648,7 @@ for (const dirtyStart of [false, true]) {
       gitIn(dir, 'add', '-A');
       gitIn(dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'run');
       writeFileSync(join(dir, 'r2.txt'), 'run\n');
-      g.restoreWorktree(dir, head, snap);
+      g.restoreWorktree(dir, head, snap, join(dir, '..', 'kept-' + Date.now().toString(36)));
       assert.equal(g.revParse(dir, 'HEAD'), head);
       assert.ok(existsSync(join(dir, 'keep.local')), '시작 전부터 있던 무시된 파일이 남는다');
       assert.equal(readFileSync(join(dir, 'keep.local'), 'utf8'), 'precious\n');
@@ -654,3 +661,39 @@ for (const dirtyStart of [false, true]) {
     }
   });
 }
+
+test('작업 폴더 되돌리기: 지우거나 덮어쓸 파일(실행 중 사용자가 만든 · 고친 것 포함)은 먼저 보관 폴더로 옮겨 둔다', async () => {
+  const g = await import('../src/engine/git.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'iris-snap-test-'));
+  const keep = join(mkdtempSync(join(tmpdir(), 'iris-keep-')), 'kept');
+  try {
+    gitIn(dir, 'init', '-q', '-b', 'main');
+    writeFileSync(join(dir, '.gitignore'), '*.local\n');
+    writeFileSync(join(dir, 'a.txt'), 'base\n');
+    gitIn(dir, 'add', '-A');
+    gitIn(dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'base');
+    const head = g.revParse(dir, 'HEAD')!;
+    writeFileSync(join(dir, 'keep.local'), 'ignored\n');
+    // 실행 중: 새 파일(하위 폴더 안 포함), 추적 파일 고침 — 누가 했는지 구별할 수 없다.
+    rmSync(join(dir, 'sub'), { recursive: true, force: true });
+    (await import('node:fs')).mkdirSync(join(dir, 'sub'));
+    writeFileSync(join(dir, 'sub', 'note.md'), 'user note\n');
+    writeFileSync(join(dir, 'mine.txt'), 'user file\n');
+    writeFileSync(join(dir, 'a.txt'), 'user edit\n');
+    const kept = g.restoreWorktree(dir, head, null, keep);
+    assert.deepEqual([...kept].sort(), ['a.txt', 'mine.txt', 'sub/note.md']);
+    assert.equal(readFileSync(join(keep, 'mine.txt'), 'utf8'), 'user file\n');
+    assert.equal(readFileSync(join(keep, 'sub', 'note.md'), 'utf8'), 'user note\n');
+    assert.equal(readFileSync(join(keep, 'a.txt'), 'utf8'), 'user edit\n', '덮어쓴 파일의 그때 내용');
+    assert.ok(!existsSync(join(dir, 'mine.txt')) && !existsSync(join(dir, 'sub', 'note.md')), '작업 폴더에서는 빠진다(다음 실행에 섞이지 않게)');
+    assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'base\n');
+    assert.equal(readFileSync(join(dir, 'keep.local'), 'utf8'), 'ignored\n', '무시된 파일은 건드리지 않는다(보관도 안 함)');
+    assert.ok(!existsSync(join(keep, 'keep.local')));
+    // 보관할 것이 없으면 보관 폴더를 만들지 않는다.
+    const keep2 = join(mkdtempSync(join(tmpdir(), 'iris-keep-')), 'kept');
+    assert.deepEqual(g.restoreWorktree(dir, head, null, keep2), []);
+    assert.ok(!existsSync(keep2));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
