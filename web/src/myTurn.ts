@@ -75,6 +75,15 @@ export function myTurnTaskIds(pending: Item[]): Set<string> {
   return new Set(pending.filter(i => i.owner !== 'notice' && i.status === 'pending' && i.task_id).map(i => i.task_id as string));
 }
 
+/**
+ * 작업 화면 "대기" 묶음에서 내 차례에 이미 나온 작업을 뺀다(한 작업이 두 곳에 나오지 않게 — 내 차례 쪽에 남긴다.
+ * 그 줄에서 정하기 단추와 작업 링크를 같이 본다). inTurn: 뺀 수(대기 묶음에 한 줄로 알린다).
+ */
+export function splitTurnRows<T extends Item>(rows: T[], turnTaskIds: Set<string>): {rows: T[]; inTurn: number} {
+  const kept = rows.filter(r => !turnTaskIds.has(r.id));
+  return {rows: kept, inTurn: rows.length - kept.length};
+}
+
 /** "처리한 확인 요청" 칸의 보기(목록 주소는 yolo.ts의 inboxPath가 만든다). */
 export const HANDLED_VIEWS = [
   {value: 'recent', label: '방금 처리한 것'},

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { inboxPath } from '../web/src/yolo.ts';
-import { HANDLED_VIEWS, inboxPrimaryAction, legacyRedirect, myTurnCount, myTurnGroups, myTurnTaskIds, primaryInboxId, tasksNavBadges } from '../web/src/myTurn.ts';
+import { HANDLED_VIEWS, inboxPrimaryAction, legacyRedirect, myTurnCount, myTurnGroups, myTurnTaskIds, primaryInboxId, splitTurnRows, tasksNavBadges } from '../web/src/myTurn.ts';
 
 const item = (id: string, owner: string, extra: Record<string, unknown> = {}) => ({ id, owner, status: 'pending', created_at: 1, ...extra });
 
@@ -146,4 +146,11 @@ test('inboxPrimaryAction: 감독 의견이 권하는 것이 있으면 "의견대
   assert.equal(inboxPrimaryAction({ status: 'pending', options, advice: { status: 'failed', recommend: 'approve' } }), 'approve');
   assert.equal(inboxPrimaryAction({ status: 'pending', options: [{ id: 'cancel' }, { id: 'approve' }] }), null);
   assert.equal(inboxPrimaryAction({ status: 'resolved', options }), null);
+});
+
+test('대기 줄과 내 차례가 겹치면 내 차례에만 둔다: 대기에서는 빼고 몇 개를 뺐는지 센다(내 차례 줄에 그 작업으로 가는 링크가 있다)', () => {
+  const rows = [{ id: 't_1' }, { id: 't_2' }, { id: 't_3' }];
+  assert.deepEqual(splitTurnRows(rows, new Set(['t_2'])), { rows: [{ id: 't_1' }, { id: 't_3' }], inTurn: 1 });
+  // 내 차례를 아직 못 읽었으면(빈 집합) 아무것도 빼지 않는다.
+  assert.deepEqual(splitTurnRows(rows, new Set()), { rows, inTurn: 0 });
 });

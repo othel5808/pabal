@@ -6,6 +6,9 @@ import {Button} from '@astryxdesign/core/Button';
 import {CodeBlock} from '@astryxdesign/core/CodeBlock';
 import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {Divider} from '@astryxdesign/core/Divider';
+import {Icon} from '@astryxdesign/core/Icon';
+import {IconButton} from '@astryxdesign/core/IconButton';
+import {ChevronDownIcon, ChevronUpIcon} from '@heroicons/react/24/outline';
 import {Drawer, DrawerHeader} from '@astryxdesign/core/Drawer';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {Layout, LayoutContent, LayoutFooter} from '@astryxdesign/core/Layout';
@@ -29,11 +32,12 @@ import {relTime} from '../relTime';
 import {actorText, decisionView, eventActorText} from '../actors';
 import {AuthorBadge, HandledBlock, InboxActions, MyTurnBlock, Prose, Resolved, useTurn} from '../components/MyTurn';
 import {commentBlockView, hasPendingDecision, isAgentCreated, newTaskSubtitle, plannedSummaryLine, queueSummaryText, runStartedAt, showsRunCounts, splitQueueTasks} from '../plannedTasks.ts';
-import {inboxPrimaryAction} from '../myTurn';
+import {inboxPrimaryAction, splitTurnRows} from '../myTurn';
 import {elapsedText} from '../runTab';
 import {attemptKindsText} from '../../../src/core/attempt-kinds.ts';
 import {queuePaused, type QueueView} from '../queuePause';
 import {blockerView} from '../blocker';
+import {queueLine} from '../queueLine';
 
 const stripFake = (s: string) => (s ?? '').replace(/<fake>[\s\S]*?<\/fake>/g, '(fake 실행기 대본)').trim();
 
@@ -343,35 +347,70 @@ function BlockerLine({task: t, detail = false}: {task: Row; detail?: boolean}) {
   const v = blockerView(t as {status: string; blocker?: never}, {detail});
   if (!v) return null;
   return (
-    <Text type="supporting" color={v.userTurn ? 'accent' : 'secondary'} maxLines={detail ? undefined : 2}>
+    <Text type="supporting" color={v.userTurn ? 'accent' : 'secondary'}>
       {`${v.text} · `}
       <Link href={v.href}>{v.linkLabel}</Link>
     </Text>
   );
 }
 
-/** 목록 줄의 순서: 앞 작업 · 이어 올림과 묶음 진행, 그리고 서 있는 까닭. */
-function OrderCell({task: t}: {task: Row}) {
+/**
+ * 목록 줄의 순서: 기본은 서 있는 까닭 한 마디(queueLine — 번호 대신 앞 작업의 제목) 한 줄이고,
+ * 누르면 앞 작업 목록 전부 · 이어 올림과 묶음 진행 · 원래 까닭 글 · 링크를 펴 본다(정보는 빼지 않는다).
+ */
+function OrderCell({task: t, titleOf}: {task: Row; titleOf: (id: string) => string | null}) {
+  const [open, setOpen] = useState(false);
   const ci = t.chain_info as Row | null;
   const after = (t.after ?? []) as Row[];
-  if (!ci && !after.length) return blockerView(t as {status: string}) ? <BlockerLine task={t} /> : <Text color="secondary">-</Text>;
+  const hasBlocker = Boolean(blockerView(t as {status: string}));
+  if (!ci && !after.length && !t.order_text && !hasBlocker) return <Text color="secondary">-</Text>;
+  const short = queueLine(t, titleOf);
   return (
     <VStack gap={0.5}>
-      {ci?.role === 'child' && <Text type="supporting" maxLines={1}>{`묶음 ${ci.parent_id} · ${ci.seq}/${ci.total}번째`}</Text>}
-      {ci?.role === 'parent' && ci.split && <Text type="supporting" maxLines={1}>{`나눔: ${ci.total}단계`}</Text>}
-      {ci?.role === 'parent' && !ci.split && (
-        <Text type="supporting" maxLines={1}>
-          {ci.state === 'pending' ? `다음에 이어 올림: ${ci.glob}` : ci.state === 'empty' ? '이어 올릴 지시문 없음' : `다음에 이어 올린 묶음 ${ci.total}개`}
-        </Text>
+      <HStack gap={1} vAlign="center">
+        <StackItem size="fill">
+          <Text type="supporting" color={short?.userTurn ? 'accent' : 'secondary'} maxLines={1}>
+            {short?.text ?? '순서와 묶음'}
+          </Text>
+        </StackItem>
+        <IconButton
+          label={open ? '순서와 까닭 접기' : '순서와 까닭 펴 보기'}
+          tooltip={open ? '접기' : '앞 작업 · 묶음 · 서 있는 까닭 전부'}
+          variant="ghost"
+          size="sm"
+          aria-expanded={open}
+          onClick={() => setOpen(v => !v)}
+          icon={<Icon icon={open ? ChevronUpIcon : ChevronDownIcon} size="sm" />}
+        />
+      </HStack>
+      {open && (
+        <VStack gap={0.5}>
+          {ci?.role === 'child' && (
+            <Text type="supporting" color="secondary">
+              {'묶음 '}
+              <Link href={`#/tasks/${ci.parent_id}`}>{ci.parent_title ?? titleOf(ci.parent_id) ?? ci.parent_id}</Link>
+              {` · ${ci.seq}/${ci.total}번째`}
+            </Text>
+          )}
+          {ci?.role === 'parent' && ci.split && <Text type="supporting" color="secondary">{`나눔: ${ci.total}단계`}</Text>}
+          {ci?.role === 'parent' && !ci.split && (
+            <Text type="supporting" color="secondary">
+              {ci.state === 'pending' ? `다음에 이어 올림: ${ci.glob}` : ci.state === 'empty' ? '이어 올릴 지시문 없음' : `다음에 이어 올린 묶음 ${ci.total}개`}
+            </Text>
+          )}
+          {ci && ci.total > 0 && <Text type="supporting" color="secondary">{`묶음 진행 ${ci.done}/${ci.total}`}</Text>}
+          {ci?.role !== 'child' &&
+            after.map(d => (
+              <Text key={d.id} type="supporting" color="secondary">
+                {'앞 작업 '}
+                <Link href={`#/tasks/${d.id}`}>{d.title ?? titleOf(d.id) ?? d.id}</Link>
+                {` (${depRef(d)}) · ${DEP_STATE[d.state] ?? d.state}${d.chain_total != null ? ` · 묶음 ${d.chain_done}/${d.chain_total}` : ''}`}
+              </Text>
+            ))}
+          {t.order_text && <Text type="supporting" color="secondary">{t.order_text}</Text>}
+          <BlockerLine task={t} />
+        </VStack>
       )}
-      {ci && ci.total > 0 && <Text type="supporting" color="secondary">{`묶음 진행 ${ci.done}/${ci.total}`}</Text>}
-      {after.length > 0 && ci?.role !== 'child' && <Text type="supporting" maxLines={1}>{`앞 작업: ${after.map(depRef).join(', ')}`}</Text>}
-      {t.order_text && (
-        <Text type="supporting" color="secondary" maxLines={2}>
-          {t.order_text}
-        </Text>
-      )}
-      <BlockerLine task={t} />
     </VStack>
   );
 }
@@ -986,14 +1025,14 @@ function RunElapsed({t}: {t: Row}) {
  * 지금 도는 작업 한 줄: 제목 · 지금 하는 일 · 순서와 묶음 | 네 칸 단계 막대 + 단계 이름 | 작업자 · 프로젝트, 걸린 시간과 갱신 시각.
  * 좁은 폭은 세로로 쌓는다.
  */
-function RunLine({t, turn, isNarrow}: {t: Row; turn: ReactNode; isNarrow: boolean}) {
+function RunLine({t, turn, isNarrow, titleOf}: {t: Row; turn: ReactNode; isNarrow: boolean; titleOf: (id: string) => string | null}) {
   const line = t.run_activity ? liveLine(t.run_activity, t.run_activity_at, t.run_steps) : t.status_reason;
   const stage = <StageBar task={t} detail={t.attempt > 1 ? `${t.attempt}회차` : undefined} />;
   const who = <Text type="supporting" color="secondary" maxLines={1}>{[t.profile_name, t.project_name].filter(Boolean).join(' · ')}</Text>;
   const title = (
     <VStack gap={1}>
       <TaskTitle t={t} line={line} turn={turn} />
-      {hasOrder(t) && <OrderCell task={t} />}
+      {hasOrder(t) && <OrderCell task={t} titleOf={titleOf} />}
     </VStack>
   );
   if (isNarrow)
@@ -1025,7 +1064,7 @@ function RunLine({t, turn, isNarrow}: {t: Row; turn: ReactNode; isNarrow: boolea
  * 그 밖의 작업 한 줄(대기 · 확인 필요 · 예정 · 완료 등): 제목 · 사유 | 상태 · 순서 | 프로젝트 · 작업자 · 재시도와 시각.
  * 예정이면 사유 대신 메모, 작업자 · 재시도 대신 만든 이, 갱신 대신 만든 시각(예전 예정 표와 같은 값).
  */
-function TaskLine({t, turn, isNarrow}: {t: Row; turn: ReactNode; isNarrow: boolean}) {
+function TaskLine({t, turn, isNarrow, titleOf}: {t: Row; turn: ReactNode; isNarrow: boolean; titleOf: (id: string) => string | null}) {
   const planned = t.status === 'planned';
   const line = planned ? plannedSummaryLine(t) : t.status === 'running' && t.run_activity ? liveLine(t.run_activity, t.run_activity_at, t.run_steps) : t.status_reason;
   const meta = planned ? [t.project_name, actorText(t.created_by)] : [t.project_name, t.profile_name, `재시도 ${t.attempt}`];
@@ -1034,7 +1073,7 @@ function TaskLine({t, turn, isNarrow}: {t: Row; turn: ReactNode; isNarrow: boole
       <HStack gap={2} vAlign="center" wrap="wrap">
         <StatusBadge task={t} />
       </HStack>
-      <OrderCell task={t} />
+      <OrderCell task={t} titleOf={titleOf} />
     </VStack>
   );
   const right = (
@@ -1081,13 +1120,17 @@ export function TasksPage({taskId, summary, queue = null, onQueueChange = () => 
   const turnBadge = (t: Row) => (turn.taskIds.has(t.id) ? <Badge variant="warning" label="내 차례" /> : null);
   const split = useMemo(() => splitQueueTasks(tasks.data ?? []), [tasks.data]);
   const running = split.active.filter(t => t.status === 'running');
-  const waiting = split.active.filter(t => t.status !== 'running');
+  // 내 차례에 이미 나온 작업은 대기 묶음에서 뺀다(내 차례 줄에 그 작업의 링크와 정하기 단추가 있다).
+  const {rows: waiting, inTurn: waitingInTurn} = splitTurnRows(split.active.filter(t => t.status !== 'running'), turn.taskIds);
+  // 앞 작업의 제목을 서버가 주지 않았을 때 찾을 곳: 웹이 이미 가진 목록(진행 중 · 끝난 것).
+  const titles = useMemo(() => new Map([...(tasks.data ?? []), ...(done.data ?? [])].map(t => [t.id as string, t.title as string])), [tasks.data, done.data]);
+  const titleOf = (id: string) => titles.get(id) ?? null;
   const recentDone = useMemo(
     () => [...(done.data ?? [])].sort((x, y) => (y.finished_at ?? y.updated_at) - (x.finished_at ?? x.updated_at)).slice(0, DONE_SHOWN),
     [done.data],
   );
   const loading = !tasks.data;
-  const line = (t: Row) => <TaskLine key={t.id} t={t} turn={turnBadge(t)} isNarrow={isNarrow} />;
+  const line = (t: Row) => <TaskLine key={t.id} t={t} turn={turnBadge(t)} isNarrow={isNarrow} titleOf={titleOf} />;
   const newButton = <Button label="새 작업" variant="secondary" onClick={() => setNew(true)} />;
 
   const plannedGroup = (rows: Row[], empty?: ReactNode) => (
@@ -1114,7 +1157,7 @@ export function TasksPage({taskId, summary, queue = null, onQueueChange = () => 
         )}
         {running.length > 0 && (
           <RowGroup title="진행 중" count={running.length}>
-            {running.map(t => <RunLine key={t.id} t={t} turn={turnBadge(t)} isNarrow={isNarrow} />)}
+            {running.map(t => <RunLine key={t.id} t={t} turn={turnBadge(t)} isNarrow={isNarrow} titleOf={titleOf} />)}
           </RowGroup>
         )}
         {waiting.length > 0 && (
@@ -1122,6 +1165,11 @@ export function TasksPage({taskId, summary, queue = null, onQueueChange = () => 
             <RowGroup title="대기" count={waiting.length}>
               {shownWaiting.map(line)}
             </RowGroup>
+            {waitingInTurn > 0 && (
+              <Text type="supporting" color="secondary">
+                {`내 차례에 있는 작업 ${waitingInTurn}개는 위 내 차례에 보입니다.`}
+              </Text>
+            )}
             {waiting.length > WAIT_SHOWN && (
               <HStack>
                 <Button label={allWaiting ? '처음 10개만 보기' : `나머지 ${waiting.length - WAIT_SHOWN}개 보기`} variant="secondary" size="sm" onClick={() => setAllWaiting(v => !v)} />
