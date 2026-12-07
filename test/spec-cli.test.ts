@@ -281,6 +281,12 @@ const REJECTED_RUNS: Record<string, string[]> = {
   'skill unpin': ['skill', 'unpin', 'x'],
   'skill archive': ['skill', 'archive', 'x'],
   'skill restore': ['skill', 'restore', 'x'],
+  'webhook add': ['webhook', 'add', 'x', '--project', 'demo', '--scheme', 'github', '--title', 't'],
+  'webhook rm': ['webhook', 'rm', 'x'],
+  'webhook on': ['webhook', 'on', 'x'],
+  'webhook off': ['webhook', 'off', 'x'],
+  'webhook rotate': ['webhook', 'rotate', 'x'],
+  'webhook test': ['webhook', 'test', 'x'],
 };
 
 test('실제 명령: handling rejected는 bad_args로 거절, conditional은 조건일 때만 거절, 명세에 없는 명령은 무시한다', () => {

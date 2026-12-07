@@ -58,6 +58,7 @@ import { createDiscordBridge } from '../gateway/discord.ts';
 import { checkLogins, liveExitCode, projectPlace, startupLoginCheck, PROMPT_TEXT, type LoginCheck } from '../engine/logincheck.ts';
 import { loginHint } from '../core/routing.ts';
 import { flakyStats, FLAKY_ALERT_OVER } from '../core/flaky.ts';
+import { webhookCmd } from './webhook.ts';
 export const ACTOR = 'user:cli';
 
 /**
@@ -110,7 +111,7 @@ interface Args {
   flags: Record<string, string | boolean | string[]>;
 }
 
-const MULTI = new Set(['verify', 'protect', 'hide', 'fallback', 'arg', 'user', 'env', 'image', 'file', 'perm']);
+const MULTI = new Set(['verify', 'protect', 'hide', 'fallback', 'arg', 'user', 'env', 'image', 'file', 'perm', 'event']);
 const BOOL = new Set(['json', 'help', 'force', 'no-common', 'no-split', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent', 'show', 'live', 'prompt', 'as-advised', 'accounts', 'planned', 'refresh', 'yolo', 'with-secrets', 'check', 'dry-run']);
 
 /** 명세 시험(test/spec-cli.test.ts)이 옵션 값의 꼴(값 없는 옵션 · 여러 번 주는 옵션)을 읽는 내보내기. 동작에는 쓰지 않는다. */
@@ -262,6 +263,7 @@ ${bold('구성')}
   iris model list [--runner <실행기>] [--account <계정>] [--refresh]   실행기 · 계정별 쓸 수 있는 모델(1시간 캐시, --refresh 로 다시 조회)
   iris project add --name <이름> --path <폴더> [--base <브랜치>] [--verify <명령>]... [--merge auto|approval|none]
                    [--profile <기본 작업자>] [--reviewer <리뷰어>] [--protect <glob>]... [--max-attempts N] [--max-review-rounds N] [--webhook <URL>] [--timeout-min N] [--chat-verify on|off]
+                   --webhook <URL>: Iris가 밖으로 알리는 쪽(작업이 끝나면 POST). 밖에서 신호를 받아 작업을 만드는 들어오는 웹훅은 iris webhook
                    [--parallel N]   이 프로젝트의 작업이 동시에 차지할 단계 수(0 ~ 20, 기본 0 = 상한 없음). 닿으면 그 작업은 건너뛰고 다음 작업이 돈다
                    [--max-steps N]   작업 단계 실행 한 번의 걸음(도구 호출 수) 상한(0 ~ 5000, 기본 250, 0 = 상한 없음). 넘으면 실행을 끊고 시도 하나를 쓴다. 리뷰 · 감독 · 대화에는 걸지 않는다
                    [--hide <경로>]...   큐 작업의 작업자·리뷰어가 읽지 못하게 숨길 경로(macOS 샌드박스). "!경로"는 숨긴 폴더 안에서 열어 둘 곳. 비우려면 --hide ""
@@ -450,6 +452,12 @@ ${bold('그 밖')}
   iris usage [--days 30] [--project p] [--all]      하네스 기능이 실제로 얼마나 쓰였는지
   iris usage --accounts [--since 5h|24h|7d|<시각>]   계정별 작업 실행 사용량(기본 최근 5시간): 실행 수 · 환산 비용 · 토큰 넷 · 가장 많이 쓴 실행 3건
   iris schedule list | add --name <이름> --project <p> --cron "<분 시 일 월 요일>|@every 30m" "<작업 제목>" [--body <글>] [--profile p] | on|off|rm <일정>
+  iris webhook list                 들어오는 웹훅(밖의 서비스가 보낸 서명된 POST /hooks/in/<이름>로 큐 작업을 만드는 받는 곳): 방식 · 이벤트 · 마지막으로 받은 때 · 받은 수 · 거절한 수 · 비밀값 있음/없음
+  iris webhook add <이름> --project <p> --scheme generic|github|gitlab --title "<제목 틀>" [--body "<본문 틀>"|@파일] [--event <종류>]...
+                   틀 자리: {{event}} {{delivery}} {{webhook}} {{payload.<점으로 이은 경로>}}. 비밀값은 Iris가 만들어 이때 한 번만 보인다(잃으면 rotate)
+  iris webhook on|off|rm|rotate <이름>   rotate: 비밀값을 새로 만들어 한 번 보인다(예전 값은 바로 거절)
+  iris webhook test <이름> [--event <종류>] [--payload <JSON 파일>]   그 방식대로 서명한 시험 요청을 받기 함수에 바로 넣는다(네트워크로 보내지 않음 — 만든 작업은 진짜 작업)
+    관리는 사용자만(--as agent · 에이전트 CLI 안에서는 거절, list는 누구나). 서버를 거치지 않고 데이터 홈에 바로 쓴다
   iris events [--task <id>] [--limit N] [-f]
   iris service install [--port 4747] [--host <주소>] | uninstall | status | print     로그인할 때 iris serve 자동 시작(macOS)
 
@@ -1871,6 +1879,7 @@ export async function main(argv: string[]): Promise<void> {
         await serveApprove(db, sid, { input: process.stdin, write: (l) => process.stdout.write(l), approve: !a.flags['tools-only'] });
       }
       else if (cmd === 'schedule' || cmd === 'schedules') scheduleCmd(db, a);
+      else if (cmd === 'webhook' || cmd === 'webhooks') webhookCmd(db, cli(a));
       else if (cmd === 'events') await eventsCmd(db, a);
       else if (cmd === 'today') {
         const v = todayView(db);
