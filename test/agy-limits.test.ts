@@ -305,7 +305,7 @@ test('agyRunner: 계정이 있으면 실행 뒤 /usage 관측을 결과에 싣�
   });
 });
 
-async function chatTurn(withAccount: boolean, cancelDuringProbe = false): Promise<{ rows: Row[]; calls: string[][]; status: string }> {
+async function chatTurn(withAccount: boolean, cancelDuringProbe = false, linkProfile = true): Promise<{ rows: Row[]; calls: string[][]; status: string }> {
   const w = world({ verify: [] });
   const { bin, calls, release } = stubBin(USAGE_TEXT, 0, cancelDuringProbe);
   const path = process.env.PATH;
@@ -313,7 +313,7 @@ async function chatTurn(withAccount: boolean, cancelDuringProbe = false): Promis
   const runner = new SessionRunner(w.db, { owner: 'test', backoff: [1, 1, 1] });
   try {
     const acc = withAccount ? addAccount(w.db, { name: 'google', runner: 'agy' }, 't').account : null;
-    const prof = addProfile(w.db, { name: 'anti', runner: 'agy', ...(acc ? { account: acc.id } : {}), permission_mode: 'edit' }, 't');
+    const prof = addProfile(w.db, { name: 'anti', runner: 'agy', ...(acc && linkProfile ? { account: acc.id } : {}), permission_mode: 'edit' }, 't');
     const s = createSession(w.db, { profile: prof.id, project: 'demo' }, 'user:test');
     const turn = enqueueTurn(w.db, s.id, '안녕', 'user:test');
     if (cancelDuringProbe) {
@@ -333,7 +333,7 @@ async function chatTurn(withAccount: boolean, cancelDuringProbe = false): Promis
       await new Promise((r) => setTimeout(r, 15));
     } while (busy());
     const status = w.db.get<{ status: string }>('SELECT status FROM turns WHERE id = ?', turn.id)!.status;
-    return { rows: w.db.all('SELECT window, utilization, resets_at, status FROM account_cli_limits ORDER BY window'), calls: calls(), status };
+    return { rows: w.db.all('SELECT a.name AS account, l.window, l.utilization, l.resets_at, l.status FROM account_cli_limits l JOIN accounts a ON a.id = l.account_id ORDER BY l.window'), calls: calls(), status };
   } finally {
     process.env.PATH = path;
     for (const ac of runner.active.values()) ac.abort();
@@ -349,6 +349,17 @@ test('agy CLI 대화: 계정이 있으면 /usage 관측 4행이 account_cli_limi
     ['claude_gpt:seven_day', 0, 0, null],
     ['gemini:five_hour', 0, Date.parse(T_FIVE), null],
     ['gemini:seven_day', 0.51, Date.parse(T_WEEK), null],
+  ]);
+});
+
+test('agy CLI 대화: 프로필에 계정을 잇지 않았어도(CLI 기본 로그인) 등록된 agy 계정이 있으면 /usage 관측이 그 계정에 남는다 — 운영에서 agy 줄이 비던 길', async () => {
+  const { rows, calls } = await withProbe(() => chatTurn(true, false, false));
+  assert.equal(usageCalls(calls), 1, '/usage는 한 번');
+  assert.deepEqual(rows.map((r) => [r.account, r.window, r.utilization]), [
+    ['google', 'claude_gpt:five_hour', 0],
+    ['google', 'claude_gpt:seven_day', 0],
+    ['google', 'gemini:five_hour', 0],
+    ['google', 'gemini:seven_day', 0.51],
   ]);
 });
 
@@ -781,19 +792,21 @@ test('iris account usage --refresh를 잇달아 두 번 부르면 둘째는 DB �
 });
 
 /** 큐 작업 하나를 가짜 agy로 돌린다(작업 단계 실행이 끝날 때까지 — 고정 기다림 없이 상태를 본다). */
-async function queueRun(stub: ReturnType<typeof stubBin>): Promise<{ rows: Row[]; events: Row[]; taskId: string; accountId: string }> {
+async function queueRun(stub: ReturnType<typeof stubBin>, opts: { link?: boolean; accounts?: string[] } = {}): Promise<{ rows: Row[]; events: Row[]; taskId: string; accountId: string }> {
   const w = world({ verify: [] });
   const path = process.env.PATH;
   process.env.PATH = `${stub.bin}:${path}`;
   try {
-    const acc = addAccount(w.db, { name: 'google', runner: 'agy' }, 't').account;
-    const prof = addProfile(w.db, { name: 'anti', runner: 'agy', account: acc.id }, 't');
+    const names = opts.accounts ?? ['google'];
+    const accs = names.map((name) => addAccount(w.db, { name, runner: 'agy' }, 't').account);
+    const acc = accs[0] ?? { id: '' };
+    const prof = addProfile(w.db, { name: 'anti', runner: 'agy', ...(opts.link !== false && accs[0] ? { account: acc.id } : {}) }, 't');
     const { task } = createTask(w.db, { project: 'demo', title: 't', body: '해 줘', profile: prof.id }, 'test');
     w.engine.start();
     await until(() => !!w.db.get("SELECT 1 FROM runs WHERE task_id = ? AND stage = 'work' AND status != 'running'", task.id), '작업 단계 실행 끝');
     await w.engine.stop();
     return {
-      rows: w.db.all('SELECT account_id, window, utilization FROM account_cli_limits ORDER BY window'),
+      rows: w.db.all('SELECT l.account_id, a.name AS account, l.window, l.utilization FROM account_cli_limits l JOIN accounts a ON a.id = l.account_id ORDER BY a.name, l.window'),
       events: w.db.all("SELECT type, task_id, message, data FROM events WHERE type LIKE 'account.limits%' ORDER BY id"),
       taskId: task.id, accountId: acc.id,
     };
@@ -848,4 +861,43 @@ test('큐 실행(가짜 agy): 자동 조회가 꺼져 있거나 쿨다운 안이
   });
   assert.equal(usageCalls(cool.calls()), 0);
   assert.deepEqual(r2.events, []);
+});
+
+test('큐 실행(가짜 agy): 프로필에 계정을 잇지 않았어도(CLI 기본 로그인) 실행 뒤 /usage 관측이 등록된 agy 계정 모두에 남는다 — 운영에서 agy 줄이 비던 길', async () => {
+  const s = stubBin();
+  const { rows, events } = await withProbe(() => queueRun(s, { link: false, accounts: ['google', 'google2'] }));
+  assert.equal(usageCalls(s.calls()), 1, '계정이 둘이어도 /usage는 한 번(CLI 로그인 하나)');
+  assert.deepEqual(rows.map((r) => [r.account, r.window, r.utilization]), [
+    ['google', 'claude_gpt:five_hour', 0],
+    ['google', 'claude_gpt:seven_day', 0],
+    ['google', 'gemini:five_hour', 0],
+    ['google', 'gemini:seven_day', 0.51],
+    ['google2', 'claude_gpt:five_hour', 0],
+    ['google2', 'claude_gpt:seven_day', 0],
+    ['google2', 'gemini:five_hour', 0],
+    ['google2', 'gemini:seven_day', 0.51],
+  ]);
+  assert.deepEqual(events, []);
+});
+
+test('큐 실행(가짜 agy): 프로필에 계정이 없고 agy 계정도 하나도 없으면 /usage를 부르지 않는다(남길 곳이 없다)', async () => {
+  const s = stubBin();
+  const { rows, events } = await withProbe(() => queueRun(s, { link: false, accounts: [] }));
+  assert.equal(usageCalls(s.calls()), 0);
+  assert.deepEqual(rows, []);
+  assert.deepEqual(events, []);
+});
+
+test('큐 실행(가짜 agy): 계정 없이 돈 실행의 자동 조회가 실패하면 고정 문구 사건이 남는다(계정 이름 대신 CLI 기본 로그인)', async () => {
+  const s = stubBin('비밀스러운 CLI 출력', 3);
+  const { rows, events } = await withProbe(() => queueRun(s, { link: false }));
+  assert.deepEqual(rows, []);
+  assert.equal(events.length, 1);
+  assert.equal(events[0]!.type, 'account.limits_read_failed');
+  assert.match(events[0]!.message, /CLI 기본 로그인/);
+  assert.doesNotMatch(JSON.stringify(events[0]), /비밀스러운/);
+});
+
+test('agy 한도 자동 조회의 제한 시간은 30초 — 실제 agy 1.5.13의 /usage가 쉬는 컴퓨터에서도 6 ~ 7초 걸려 10초로는 바쁠 때 넘긴다(2026-12-07 실측)', () => {
+  assert.ok(agyUsageProbe.timeoutMs >= 30_000);
 });

@@ -12,6 +12,8 @@ export interface RunRequest {
   prompt: string;
   model: string | null;
   account: Row | null;
+  /** 계정 없이 도는 실행이어도 실행 뒤 한도를 따로 읽을지(agy: 프로필에 계정이 없어도 등록된 agy 계정이 있으면 — 엔진이 그 계정들에 남긴다). */
+  readLimits?: boolean;
   profile: Row;
   task: Row;
   /** 작업자에게 넘길 환경. 운영 데이터 경로와 외부 공개 통로가 빠져 있다. */

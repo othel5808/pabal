@@ -548,7 +548,7 @@ Iris가 자식 프로세스에 넣어 주는 것(Iris 자신은 읽지 않음): 
 | `session.settings`(대화 yolo) | 대화 yolo를 켜고 끔 — 승인 방식 바꾸기와 같은 기록 한 줄(`data.changes`의 `field: 'yolo'`, `applied`: 바로 · 다음 턴부터 · 거둠). 대화 yolo만의 이벤트 종류는 따로 없다 | `src/core/session-settings.ts` `setSessionYolo`, `src/core/turn-boundary.ts` `writeSettingRecord` |
 | `run.full_test_repeat` | 작업자가 한 실행에서 프로젝트 검증 명령의 전체 시험 부분을 두 번 이상 돌림(실행이 끝날 때 로그로 셈, `data: { run_id, count, command }`). 막지 않는다. `iris task show`의 실행 줄과 `iris usage`의 "전체 시험 되풀이"가 이것을 읽는다 | `src/engine/engine.ts` `noteFullTestRepeat`, `src/engine/fulltest.ts`, `src/core/tasks.ts` 455행, `src/core/usage.ts` 78행 |
 | `account.limits_refreshed` | agy 한도를 실행 없이 새로 읽어 옴(CLI `--refresh` · 웹 단추) | `src/engine/runners/agy.ts` `refreshAgyLimits` |
-| `account.limits_read_failed` | agy 실행 뒤 한도 자동 읽기(`agy -p "/usage"`)가 실패함 — 작업 사건으로, 고정 문구와 까닭(spawn · timeout · exit · empty)만(CLI 출력 없음). 꺼짐 · 쿨다운 · 취소는 남기지 않는다 | `src/engine/engine.ts` `saveLimits` |
+| `account.limits_read_failed` | agy 실행 뒤 한도 자동 읽기(`agy -p "/usage"`, 제한 시간 30초)가 실패함 — 작업 사건으로, 고정 문구와 까닭(spawn · timeout · exit · empty)만(CLI 출력 없음), `data.account_ids`는 남기려던 계정들. 꺼짐 · 쿨다운 · 취소는 남기지 않는다. 프로필에 계정이 없는 agy 실행(CLI 기본 로그인)도 등록된 agy 계정이 있으면 읽어 그 계정 모두에 남긴다(`src/core/usage.ts` `limitAccountIds`) | `src/engine/engine.ts` `saveLimits` |
 | `task.edited` | 예정 작업의 제목 · 메모 · 결정 필요를 고침(`task edit`) | `src/core/tasks.ts` `editPlannedTask` |
 | `task.created`(예정) | 예정 작업을 올림 — 글이 "예정 작업 생성", `data.planned: true` | `src/core/tasks.ts` `createTask` |
 | `inbox.resolved` | 글 끝에 "· 처리: <처리자 이름표>", `data`에 `by`(`user` · `agent` · `relay` · `other`)와 옮긴 말 `relayed_words` · yolo로 닫았으면 `yolo: true` | `src/core/tasks.ts` `resolveInbox`(838행) |

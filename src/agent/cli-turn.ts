@@ -30,7 +30,7 @@ import { holdProbe } from './inflight.ts';
 import { markCarryDelivered, pendingCarry } from '../core/session-settings.ts';
 import { activeMessages, addMessage, getSession, patchSession, setSessionStatus, takeSteer } from '../core/sessions.ts';
 import { addJournal, recentJournal, recordApplied, selectLessons } from '../core/learning.ts';
-import { checkBudget, recordHarness, recordModelCall, recordRateLimits, remainingBudgetUsd } from '../core/usage.ts';
+import { checkBudget, recordHarness, recordModelCall, limitAccountIds, recordRateLimits, remainingBudgetUsd } from '../core/usage.ts';
 import { codexRateLimits, rateLimitCollector, type RateLimitSeen } from '../engine/tokens.ts';
 import { readCodexRolloutLimits } from '../engine/runners/codex.ts';
 import { probeAgyUsage } from '../engine/runners/agy.ts';
@@ -450,7 +450,8 @@ async function runCli(db: Db, session: Row, profile: Row, account: Row | null, p
     out.usage = r.usage;
     if (r.model) out.model = r.model;
     // 계정의 모델 묶음별 남은 양(`agy -p "/usage"`, 모델을 부르지 않는다). 저장은 runCliTurn이 recordRateLimits로 한다.
-    if (!r.aborted && !r.timedOut && !r.spawnError && account) out.rateLimits = await probeAgyUsage(env, { signal });
+    // 프로필에 계정이 없어도(CLI 기본 로그인) 등록된 agy 계정이 있으면 읽는다 — agy는 로그인이 하나라 그 계정들의 값이다(limitAccountIds).
+    if (!r.aborted && !r.timedOut && !r.spawnError && limitAccountIds(db, 'agy', account).length) out.rateLimits = await probeAgyUsage(env, { signal });
     // 한도를 읽는 사이에 취소돼도 취소로 끝낸다.
     if (r.aborted || signal.aborted) return { ...out, cancelled: true };
     if (r.spawnError) return { ...out, failure: { cls: 'error', detail: `agy 명령을 실행하지 못했습니다: ${r.spawnError}. CLI가 설치돼 있고 PATH에 있는지 확인하세요.`, releaseAt: null } };
@@ -602,8 +603,8 @@ export async function runCliTurn(db: Db, sessionId: string, input: string | null
       const st = getSession(db, sessionId);
       patchSession(db, sessionId, { state: { ...st.state, context_source: r.last ? runner : null, last_prompt_tokens: r.last?.prompt ?? null, last_output_tokens: r.last?.output ?? null } });
     }
-    // CLI가 알려 준 한도 사용률: 계정이 있을 때만 남긴다(계정 없이 돈 대화는 어느 계정인지 모른다). 보여 주기용 — 한도 판단에는 쓰지 않는다.
-    recordRateLimits(db, account?.id, r.rateLimits);
+    // CLI가 알려 준 한도 사용률: 계정이 있을 때만 남긴다(계정 없이 돈 대화는 어느 계정인지 모른다 — agy는 로그인이 하나라 등록된 agy 계정 모두). 보여 주기용 — 한도 판단에는 쓰지 않는다.
+    for (const id of limitAccountIds(db, runner, account)) recordRateLimits(db, id, r.rateLimits);
     if (r.cancelled) {
       setSessionStatus(db, sessionId, 'idle', '멈춤');
       return { stop: 'cancelled', text: '' };

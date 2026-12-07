@@ -18,7 +18,7 @@ import {
 import { needsSupervision, saveAdvice, applySupervisorAdvice, parseAdvice, checkStaleInbox, staleLine, yoloSuperviseBrief } from '../core/supervise.ts';
 import { notifiesNow, ownerCountLine, type InboxOwner } from '../core/inbox-owner.ts';
 import { fireDueSchedules } from '../core/schedules.ts';
-import { longRunNote, recordRateLimits } from '../core/usage.ts';
+import { limitAccountIds, longRunNote, recordRateLimits } from '../core/usage.ts';
 import { getSettings, readEngineLock, writeEngineLock, appVersion, LOCK_STALE_MS, DEFAULT_VERIFY_TIMEOUT_ASK_AT } from '../core/settings.ts';
 import { isQueuePaused, markPausedQueued } from '../core/queue-pause.ts';
 import { limitConfig, limitWait, limitReason, type LimitConfig, type LimitHolder } from '../core/parallel-limit.ts';
@@ -684,10 +684,12 @@ export class Engine {
    * 실행이 알려 준 계정 한도를 남긴다. 실행 뒤 한도를 따로 읽는 실행기(agy)가 그 읽기에 실패했으면 작업 사건으로 한 줄 남긴다 —
    * 그러지 않으면 한도 표가 왜 비었는지 알 길이 없다. 글은 실행기가 준 고정 문구뿐이다(CLI 출력 원문 없음). 계정 상태는 바꾸지 않는다.
    */
-  private saveLimits(t: Row, account: Row | null, res: RunResult, runId: string): void {
-    recordRateLimits(this.db, account?.id, res.rateLimits);
-    if (!account || !res.limitsReadError) return;
-    emit(this.db, { type: 'account.limits_read_failed', actor: 'engine', task_id: t.id, project_id: t.project_id, message: `계정 ${account.name} 한도를 실행 뒤에 읽지 못함: ${res.limitsReadError.message}`, data: { account_id: account.id, run_id: runId, reason: res.limitsReadError.reason } });
+  private saveLimits(t: Row, profile: Row, account: Row | null, res: RunResult, runId: string): void {
+    const ids = limitAccountIds(this.db, profile.runner, account);
+    for (const id of ids) recordRateLimits(this.db, id, res.rateLimits);
+    if (!ids.length || !res.limitsReadError) return;
+    const who = account ? `계정 ${account.name}` : 'agy CLI 기본 로그인';
+    emit(this.db, { type: 'account.limits_read_failed', actor: 'engine', task_id: t.id, project_id: t.project_id, message: `${who} 한도를 실행 뒤에 읽지 못함: ${res.limitsReadError.message}`, data: { account_id: account?.id ?? null, account_ids: ids, run_id: runId, reason: res.limitsReadError.reason } });
   }
 
   /** 실행이 끝난 직후: 그 실행의 표식이 든 프로세스를 끄고, 끈 것이 있을 때만 이벤트 한 줄을 남긴다. */
@@ -761,7 +763,7 @@ export class Engine {
       onStart?.(runId);
       writePromptRecord(logPath, prompt);
       res = await runner.run({
-        mode, cwd, prompt, model, account: got.account, profile, task: t, logPath, signal: runSignal, seq, sandbox,
+        mode, cwd, prompt, model, account: got.account, readLimits: !got.account && limitAccountIds(this.db, profile.runner, null).length > 0, profile, task: t, logPath, signal: runSignal, seq, sandbox,
         onProgress: prog.onProgress,
         env: workerEnv(this.home, project.kind === 'git' ? project.path : null, { [RUN_MARK]: runId }),
         timeoutMs: project.stage_timeout_min * 60_000,
@@ -782,7 +784,7 @@ export class Engine {
       status: res.ok ? 'ok' : interrupted ? 'interrupted' : res.failureClass === 'cancelled' ? 'cancelled' : 'failed',
       exit_code: res.exitCode, failure_class: res.failureClass ?? null, summary: (res.ok ? res.finalText : res.failureDetail ?? '').slice(0, 2000), cost_usd: res.costUsd ?? null, usage: res.usage ?? null,
     });
-    this.saveLimits(t, got.account, res, runId);
+    this.saveLimits(t, profile, got.account, res, runId);
     if (stepLimited) {
       const steps = this.db.get<{ steps: number }>('SELECT steps FROM runs WHERE id = ?', runId)?.steps ?? null;
       emit(this.db, { type: 'run.step_limit', actor: 'engine', task_id: t.id, project_id: t.project_id, message: `작업자 실행을 끊음: ${stepLimitDetail(stepLimit)}`, data: { run_id: runId, max_steps: stepLimit, steps } });
@@ -1764,7 +1766,7 @@ export class Engine {
       if (sandboxError) throw new Error(sandboxError);
       writePromptRecord(logPath, prompt);
       res = await runner.run({
-        mode: 'review', purpose: 'supervise', cwd, prompt, model, account, profile, task: t, logPath, signal, seq, sandbox,
+        mode: 'review', purpose: 'supervise', cwd, prompt, model, account, readLimits: !account && limitAccountIds(this.db, profile.runner, null).length > 0, profile, task: t, logPath, signal, seq, sandbox,
         onProgress: prog.onProgress,
         env: workerEnv(this.home, project.kind === 'git' ? project.path : null, { [RUN_MARK]: runId }),
         timeoutMs: project.stage_timeout_min * 60_000,
@@ -1780,7 +1782,7 @@ export class Engine {
       model: res.model ?? prog.model(), status: res.ok ? 'ok' : interrupted ? 'interrupted' : res.failureClass === 'cancelled' ? 'cancelled' : 'failed',
       exit_code: res.exitCode, failure_class: res.failureClass ?? null, summary: (res.ok ? res.finalText : res.failureDetail ?? '').slice(0, 2000), cost_usd: res.costUsd ?? null, usage: res.usage ?? null,
     });
-    this.saveLimits(t, account, res, runId);
+    this.saveLimits(t, profile, account, res, runId);
     this.noteLongRun(t, runId);
     // 감독은 읽기 전용이다. 작업 폴더를 건드렸으면 되돌린다. 감독이 도는 동안 같은 작업의 작업자는 시작하지 않으므로(claim) 여기서 지우는 것은 감독이 바꾼 것뿐이다.
     // 그래도 작업자가 이 작업을 잡고 있으면 되돌리지 않는다(작업자의 변경을 지우지 않는 쪽을 고른다).

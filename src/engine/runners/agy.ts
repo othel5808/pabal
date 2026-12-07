@@ -15,7 +15,8 @@ import { classifyFailure, looksLikeAccountNotice, sayBrief, toolBrief, type Runn
  * 실행 뒤 `agy -p "/usage"`로 계정의 모델 묶음별 남은 양을 읽는다(모델을 부르지 않는다 — num_turns 0 · 토큰 0, 2026-12-04 실측).
  * 기본 시험 실행(IRIS_TEST=1)에서는 끈다(대역 agy를 부르는 기존 시험을 건드리지 않게). minIntervalMs 안의 재호출은 부르지 않는다.
  */
-export const agyUsageProbe = { enabled: process.env.IRIS_TEST !== '1', minIntervalMs: 60_000, timeoutMs: 10_000 };
+// 제한 시간: 실제 agy 1.5.13의 `/usage`는 쉬는 컴퓨터에서도 6 ~ 7초 걸린다(2026-12-07 실측) — 10초로는 다른 실행이 함께 돌 때 넘겨 아무것도 남지 않는다.
+export const agyUsageProbe = { enabled: process.env.IRIS_TEST !== '1', minIntervalMs: 60_000, timeoutMs: 30_000 };
 
 let lastProbeAt = 0;
 let inflight: Promise<AgyProbeResult> | null = null;
@@ -214,9 +215,10 @@ export const agyRunner: Runner = {
       },
     });
     const finalText = said.at(-1) ?? response;
-    // 계정을 아는 실행만 한도를 읽는다(저장은 엔진이 recordRateLimits로 한다). 실행의 성패와는 따로다.
+    // 남길 계정이 있는 실행만 한도를 읽는다 — 계정이 정해졌거나, 계정 없이(CLI 기본 로그인) 돌아도 엔진이 readLimits로 남길 agy 계정이 있다고 알렸을 때.
+    // 저장은 엔진이 한다. 실행의 성패와는 따로다.
     // 읽기에 실패하면(종료 코드 · 시간 초과 · 출력 꼴) 실행은 그대로 두고 까닭만 싣는다 — 엔진이 작업 사건으로 남긴다(조용히 비지 않게).
-    const probe = !r.aborted && !r.timedOut && !r.spawnError && req.account ? await probeAgyUsageResult(req.env, { signal: req.signal }) : null;
+    const probe = !r.aborted && !r.timedOut && !r.spawnError && (req.account || req.readLimits) ? await probeAgyUsageResult(req.env, { signal: req.signal }) : null;
     const rateLimits = probe?.status === 'ok' ? probe.limits : [];
     const rl = {
       ...(rateLimits.length ? { rateLimits } : {}),

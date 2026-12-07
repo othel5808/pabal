@@ -223,6 +223,17 @@ export function recordRateLimits(db: Db, accountId: string | null | undefined, l
   }
 }
 
+/**
+ * 한 실행이 알려 준 한도 관측을 남길 계정 id들. 계정이 정해진 실행은 그 계정 하나.
+ * agy는 계정마다 로그인 폴더가 없고 CLI의 로그인 하나를 쓰므로, 계정 없이(프로필에 계정을 잇지 않고) 돈 agy 실행의 관측은
+ * 등록된 agy 계정 모두의 것으로 본다 — 한도 새로고침(refreshAgyLimits, 계정 지정 없음)과 같은 규칙. 그 밖의 실행기는 계정 없으면 어느 계정인지 몰라 빈 목록.
+ */
+export function limitAccountIds(db: Db, runner: string, account: Row | null | undefined): string[] {
+  if (account?.id) return [account.id as string];
+  if (runner !== 'agy') return [];
+  return db.all<{ id: string }>("SELECT id FROM accounts WHERE runner = 'agy' ORDER BY created_at").map((r) => r.id);
+}
+
 /** 실행 중에 한도 사용률을 알려 주는 CLI 실행기. */
 export const CLI_LIMIT_RUNNERS = new Set(['claude', 'codex', 'agy']);
 
