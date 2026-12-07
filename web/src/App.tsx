@@ -43,7 +43,7 @@ import {useWebNotify} from './components/WebNotify';
 import {SETTINGS_GROUPS, closeTarget, resolveSettings, settingsLabel, settingsPath, type SettingsMark} from './settingsNav';
 import {legacyRedirect, myTurnCount, tasksNavBadges} from './myTurn';
 import {phoneNavMarks, type PhoneNavMark} from './phoneNav';
-import {useNarrow} from './ui';
+import {TitleShownOutside, useNarrow} from './ui';
 import {yoloActive, yoloRemainingText} from './yolo';
 import {queuePauseText, queuePaused, type QueueView} from './queuePause';
 
@@ -115,7 +115,11 @@ function SettingsModal({item, blocked, onPick, onClose, children}: {item: string
               }
             />
           }
-          content={<LayoutContent padding={0}>{children}</LayoutContent>}
+          content={
+            <LayoutContent padding={0}>
+              <TitleShownOutside.Provider value>{children}</TitleShownOutside.Provider>
+            </LayoutContent>
+          }
         />
       </VStack>
     </Dialog>
@@ -267,12 +271,13 @@ function PhoneNav({items, selected, item, blocked, onPick, engineOn, running, en
   // TopNav는 휴대전화 폭에서 항목을 접어 넣은 좁은 줄이 되므로, 항목을 늘 보이는 가로 줄을 직접 짠다(TopNavItem 그대로).
   return (
     <VStack gap={0}>
-      <HStack as="nav" aria-label="화면" gap={1} vAlign="center" paddingInline={2} paddingBlock={1} style={MUTED_BAR}>
+      {/* 터치 화면에서는 Astryx가 글을 16으로 키워 390폭에서 다섯 항목이 22px 넘쳤다 — 항목 사이 · 양 끝 간격을 줄여 한 줄에 든다(넘치면 여전히 가로로 넘겨 본다). */}
+      <HStack as="nav" aria-label="화면" gap={0.5} vAlign="center" paddingInline={0.5} paddingBlock={1} style={MUTED_BAR}>
         <Link href="#/chat" aria-label="Iris 처음 화면">
           <Text weight="semibold">Iris</Text>
         </Link>
         <StackItem size="fill" style={{minWidth: 0}}>
-          <HStack gap={0.5} vAlign="center" style={{overflowX: 'auto', scrollbarWidth: 'none'}}>
+          <HStack gap={0} vAlign="center" style={{overflowX: 'auto', scrollbarWidth: 'none'}}>
             {items.map(n => (
               // 줄이 좁아도 항목을 줄이지 않는다(글자가 한 자씩 꺾이지 않게) — 넘치는 항목은 가로로 넘겨 본다.
               <StackItem key={n.id} style={NAV_ITEM_KEEP}>

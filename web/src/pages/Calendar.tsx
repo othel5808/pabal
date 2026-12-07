@@ -276,7 +276,7 @@ function AgentWrite({label, w}: {label: string; w: Row}) {
   return (
     <MetadataListItem label={label}>
       <HStack gap={2} vAlign="center" wrap="wrap">
-        <Badge variant="purple" label={label} />
+        <Badge variant="neutral" label={label} />
         <Text type="supporting" color="secondary">
           {new Date(w.at).toLocaleString('ko-KR', {month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false})}
         </Text>

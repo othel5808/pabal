@@ -27,13 +27,16 @@ Iris 웹 화면(`web/`)의 모양 기준이다. 화면을 새로 만들거나 �
 - `<Card>`로 내용을 감싸지 않는다. 묶음은 `RowGroup`(묶음 제목 + 선으로 나눈 줄)으로, 나란한 칸은 `Grid` · `HStack`과 간격으로 나눈다.
 - 화면 제목 아래에 긴 설명 글을 두지 않는다. 제목 옆 한 줄 요약(숫자 요약)으로 줄이고, 설명이 꼭 필요하면 `InfoTip` 같은 접힌 자리에 둔다.
 - 채운 단추(`variant="primary"`)는 한 화면에 하나(그 화면의 가장 중요한 일). 나머지는 `secondary` · `ghost`.
-- 상태 색은 배지 · 점 · 막대에만: 주황(`warning`) = 내 차례 · 급함, 초록(`success`) = 진행 · 정상, 붉은색(`error`) = 실패 · 지움.
+- 상태 색은 배지 · 점 · 막대에만: 주황(`warning`) = 내 차례 · 급함, 초록(`success`) = 진행 · 정상, 붉은색(`error`) = 실패 · 지움. 누가 썼는지 · 어디서 왔는지 같은 이름표(감독 메모 · 사용자 · 지속 목표 · 출처)는 상태가 아니므로 흐린 회색(`neutral`)이다. 보라(`purple`) · 정보 파랑(`info`) 배지를 새로 쓰지 않는다(일정 화면의 캘린더별 색은 사용자 캘린더 색을 따르는 기능이라 예외).
+- 지난 시간 글("방금" · "1분 전" · "어제")은 `web/src/relTime.ts`의 `relTime` 한 곳에서 만든다. 화면마다 따로 만들지 않는다.
+- 휴대전화 폭(Astryx `md` 미만)에서 단추 · 입력 칸 · 고르기 칸의 높이는 44px이다 — 테마(`web/themes/iris/iris.theme.ts`)의 폭 규칙 한 곳에서 정한다. 화면에서 따로 키우지 않는다.
+- 설정 대화 상자 안의 화면은 대화 상자 머리가 제목을 보이므로 `Page`가 제목을 다시 그리지 않는다(`ui.tsx`의 `TitleShownOutside`).
 
 ## 테마
 
 - 기본 테마는 `iris`다(`neutral`을 바탕으로 Astryx 테마 편집기로 만든 것). 원본은 `web/themes/iris/`(`iris.settings.json`이 설정, `iris.theme.ts`는 손으로 더하는 자리), 앱이 읽는 사본은 `web/src/themes/iris/`(빌드가 쓴다 — 손으로 고치지 않는다). `web/astryx-themes.js`도 `astryx theme` 명령이 쓰는 파일이다.
 - 바꾸는 법: `cd web && npx astryx experimental theme editor set iris <무엇> <값>` 다음에 `npx astryx experimental theme editor show iris --png`로 그림을 보고 확인한다. 편집기는 `web/node_modules/.cache/`에 잠금 · 캐시를 쓴다 — 의존 폴더가 다른 작업과 같이 쓰는 링크이면, 작업 폴더 안에 따로 링크 폴더를 두고 돌린다.
-- 글꼴: 본문 · 제목은 IBM Plex Sans KR, 코드는 JetBrains Mono. 글꼴 파일은 `web/src/fonts/`(출처 `SOURCES.md`)에 함께 담고 `web/src/main.tsx`가 선언을 읽는다. 바깥 주소에서 글꼴을 읽지 않는다.
+- 글꼴: 본문 · 제목은 IBM Plex Sans KR, 코드는 JetBrains Mono. 글꼴 파일은 `web/src/fonts/`(출처 `SOURCES.md`)에 함께 담고 `web/src/main.tsx`가 선언을 읽는다. 바깥 주소에서 글꼴을 읽지 않는다. `npx astryx doctor`의 글꼴 검사(`theme-fonts`, 그 묶음인 `themes`)는 이 때문에 실패로 나온다 — 그 검사는 npm 글꼴 패키지나 바깥 글꼴 서비스만 알아보고, 테마 편집기는 `src/themes/iris/iris.fonts.css`를 다시 쓸 때마다 패키지가 없으면 빈 파일로 되돌린다. 화면의 글꼴은 정상으로 읽힌다.
 - 시안 값과 다른 점: 휴대전화(1024px 미만의 터치 화면)에서는 Astryx가 읽기 크기를 키운다(본문 16 등) — 테마가 바꾸지 못하는 자리다. 정보 색(`info`, 파랑)은 테마에 남아 있다 — 상태를 정보 색으로 보이는 화면은 화면을 고칠 때 위의 상태 색으로 옮긴다.
 
 ## 공용 부품 (`web/src/ui.tsx`)

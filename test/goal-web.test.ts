@@ -253,7 +253,7 @@ test('위쪽 표시: 켜짐(횟수 / 상한 · 판정 · 토큰) · 멈춤(까�
 
 test('기록 줄: 판정 · 멈춤 · 세움을 알아볼 수 있게, 목표가 넣은 요청은 사용자의 말과 다르게', () => {
   assert.equal(goalRecordView({ kind: 'normal' }, '[하네스] x'), null);
-  assert.deepEqual(goalRecordView({ kind: 'goal', meta: { action: 'judged', verdict: 'not_done', applied: true } }, '[하네스] 목표 판정: 안 끝남 — 하나 남음'), { badge: '목표 판정 · 안 끝남', variant: 'info', text: '목표 판정: 안 끝남 — 하나 남음' });
+  assert.deepEqual(goalRecordView({ kind: 'goal', meta: { action: 'judged', verdict: 'not_done', applied: true } }, '[하네스] 목표 판정: 안 끝남 — 하나 남음'), { badge: '목표 판정 · 안 끝남', variant: 'neutral', text: '목표 판정: 안 끝남 — 하나 남음' });
   assert.equal(goalRecordView({ kind: 'goal', meta: { action: 'judged', verdict: 'done', applied: false } }, '[하네스] …')!.variant, 'neutral');
   assert.equal(goalRecordView({ kind: 'goal', meta: { action: 'judged', verdict: 'unreadable' } }, '[하네스] …')!.badge, '목표 판정 · 읽지 못함');
   assert.deepEqual(goalRecordView({ kind: 'goal', meta: { action: 'stop', code: 'done' } }, '[하네스] 지속 목표 멈춤 — 목표를 이룸'), { badge: '목표 멈춤', variant: 'success', text: '지속 목표 멈춤 — 목표를 이룸' });
@@ -263,11 +263,11 @@ test('기록 줄: 판정 · 멈춤 · 세움을 알아볼 수 있게, 목표가 
   const s = createSession(w.db, { profile: w.agent.id }, 'user:web');
   setGoal(w.db, s.id, '시험 통과', 'user:web');
   const start = String(w.db.get('SELECT input FROM turns WHERE session_id = ? AND goal = 1', s.id)!.input);
-  assert.deepEqual(goalTurnView(start), { badge: '지속 목표 — 하네스가 넣은 요청', variant: 'purple', text: '시작 — 시험 통과' });
+  assert.deepEqual(goalTurnView(start), { badge: '지속 목표 — 하네스가 넣은 요청', variant: 'neutral', text: '시작 — 시험 통과' });
   const rec = goalRecords(w.db, s.id)[0]!;
   assert.equal(goalRecordView(rec, rec.content[0].text)!.text, '지속 목표 세움(자동 이어 가기 상한 20번): 시험 통과');
   const cont = '[하네스] 지속 목표를 이어 간다(자동 이어 가기 2/20). 사용자가 세운 목표에서 하네스가 넣은 요청이다.\n목표: 시험 통과\n남은 일(판정): c 고치기\n\n이어서 하라.';
-  assert.deepEqual(goalTurnView(cont), { badge: '지속 목표 — 하네스가 넣은 요청', variant: 'purple', text: '자동 이어 가기 2/20 — 남은 일: c 고치기' });
+  assert.deepEqual(goalTurnView(cont), { badge: '지속 목표 — 하네스가 넣은 요청', variant: 'neutral', text: '자동 이어 가기 2/20 — 남은 일: c 고치기' });
   assert.equal(goalTurnView('그냥 글'), null);
 });
 

@@ -95,3 +95,10 @@ test('펴 본 앞 작업 목록은 묶음 자식이어도 앞 작업 전부를 �
   ]);
   assert.deepEqual(queueDeps({ status: 'queued' }), []);
 });
+
+test('고칠 영역이 겹치는 작업을 기다리면(원인 작업은 자기 자신) 번호 대신 겹치는 작업의 제목으로', () => {
+  const overlap = blocker({ kind: 'overlap', path: ['t_x'], task_id: 't_x', task_title: '제목 t_x', text: '겹치는 영역(src/**)을 고치는 t_a가 끝나기를 기다림', overlap: { kind: 'touches', with: 't_a', globs: ['src/**'] } });
+  assert.deepEqual(queueLine({ status: 'queued', blocker: overlap }, id => (id === 't_a' ? '로그인 화면 문구 정리' : null)), { text: '로그인 화면 문구 정리 뒤 · 영역 겹침', userTurn: false });
+  // 웹 목록에도 없으면 번호로 보인다(앞 작업 줄과 같은 규칙).
+  assert.equal(queueLine({ status: 'queued', blocker: overlap })?.text, 't_a 뒤 · 영역 겹침');
+});

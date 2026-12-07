@@ -1,5 +1,5 @@
 // 여러 화면이 함께 쓰는 부품과 표기.
-import {Children, isValidElement, useEffect, useState, type ComponentProps, type ReactNode} from 'react';
+import {Children, createContext, isValidElement, useContext, useEffect, useState, type ComponentProps, type ReactNode} from 'react';
 import {useAppShellMobile} from '@astryxdesign/core/AppShell';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
@@ -110,15 +110,25 @@ export function narrowColumns<T extends Record<string, unknown>>(columns: TableC
  * description은 화면 설명 글이다 — 제목 줄에 펼치지 않고 제목 줄 아래 접힌 "화면 설명"에 넣는다(누르면 펼친다).
  * 좁은 폭에서는 요약 · 동작이 아래로 줄바꿈된다.
  */
+/**
+ * 화면 제목을 이미 바깥(설정 대화 상자의 머리)이 보이고 있으면 true. 그 안의 Page는 제목을 한 번 더 그리지 않는다
+ * (요약 · 동작 · 화면 설명은 그대로 둔다). App.tsx의 설정 대화 상자가 감싼다.
+ */
+export const TitleShownOutside = createContext(false);
+
 export function Page({title, summary, description, actions, children, width, error}: {title: string; summary?: ReactNode; description?: ReactNode; actions?: ReactNode; children: ReactNode; width?: number; error?: string | null}) {
+  const outside = useContext(TitleShownOutside);
+  const hasHead = !outside || Boolean(summary || description || actions);
   return (
     <Layout
       height="fill"
       contentWidth={width}
       header={
-        <LayoutHeader padding={4}>
-          <PageHead title={title} summary={summary} help={description} actions={actions} />
-        </LayoutHeader>
+        hasHead ? (
+          <LayoutHeader padding={4}>
+            <PageHead title={title} summary={summary} help={description} actions={actions} />
+          </LayoutHeader>
+        ) : undefined
       }
       content={
         <LayoutContent padding={4} role="main">
@@ -137,11 +147,12 @@ export function Page({title, summary, description, actions, children, width, err
  * help(긴 설명 글)는 제목 줄 아래에 접힌 채로 둔다 — 정보는 남기되 제목 줄은 한 줄로.
  */
 export function PageHead({title, summary, help, actions}: {title: ReactNode; summary?: ReactNode; help?: ReactNode; actions?: ReactNode}) {
+  const outside = useContext(TitleShownOutside);
   const head = (
     <HStack gap={3} vAlign="center" wrap="wrap">
       <StackItem size="fill">
         <HStack gap={3} vAlign="center" wrap="wrap">
-          <Heading level={1}>{title}</Heading>
+          {!outside && <Heading level={1}>{title}</Heading>}
           {summary && <Text color="secondary" maxLines={1}>{summary}</Text>}
         </HStack>
       </StackItem>

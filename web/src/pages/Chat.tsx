@@ -44,7 +44,7 @@ import {NO_PROFILE_TEXT, changeDraft, checkModel, chooseDraftModel, createBody, 
 import {denyHitInResult} from '../denyRules';
 import {CHAT_YOLO_DESCRIPTION, CHAT_YOLO_TITLE, chatYoloConfirmView, yoloNotesPath} from '../chatYolo';
 import {agentsResultText, childAgentStatus, contextResultText, contextSettingText, contextSettingTip, contextWarnNotes, contextWindowText, statusRequestPath, type AgentsResponse, type ContextBrief, type ContextResponse, type ContextWarn} from '../chatContext';
-import {GOAL_OFF_NOTE, goalBannerView, goalRecordView, goalRequest, goalResultText, goalResumeText, goalTurnView, type GoalResponse, type GoalView} from '../chatGoal';
+import {GOAL_OFF_NOTE, goalBannerView, goalRecordView, goalRequest, goalResultText, goalResumeText, goalTurnView, type GoalRecordView, type GoalResponse, type GoalView} from '../chatGoal';
 import {checkpointNotes, restoredUndos, retryResultText, undoneLineText, type CheckpointList} from '../chatRollback';
 import {RestoreDialog, RollbackListDialog, UndoDialog} from '../components/ChatRollback';
 import {RELAY_HEADS, splitUserText} from '../../../src/core/transcript-export.ts';
@@ -493,7 +493,7 @@ export function Transcript({detail, live, liveTool, checkpoints, restored}: {det
       if (origin)
         return (
           <VStack key={m.id} gap={1}>
-            <Badge variant="purple" label={origin[1]} />
+            <Badge variant="neutral" label={origin[1]} />
             <Prose text={text.split('\n---\n(하네스 안내)')[0]!.trim()} />
           </VStack>
         );
@@ -897,7 +897,7 @@ function ChatYoloConfirm({profile, mode, onConfirm, onClose}: {profile: string |
 }
 
 /** 기록 속 지속 목표 한 줄: 이름표(판정 · 멈춤 · 하네스가 넣은 요청)와 글. */
-function GoalLine({view}: {view: {badge: string; variant: 'info' | 'success' | 'warning' | 'error' | 'neutral' | 'purple'; text: string}}) {
+function GoalLine({view}: {view: GoalRecordView}) {
   return (
     <HStack gap={2} vAlign="center" wrap="wrap">
       <Badge variant={view.variant} label={view.badge} />

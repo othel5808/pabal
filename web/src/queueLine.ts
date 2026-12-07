@@ -51,6 +51,8 @@ export function queueLine(t: Item, titleOf: (id: string) => string | null | unde
   if (b) {
     if (b.kind === 'cycle') return {text: '돌고 도는 순서', userTurn: false};
     if (b.kind === 'error') return {text: '까닭을 찾지 못함', userTurn: false};
+    // 고칠 영역 · 바뀐 파일이 겹치는 작업을 기다림(src/core/overlap.ts): 원인 작업은 자기 자신이고, 기다리는 작업은 overlap.with에 번호로만 온다.
+    if (b.kind === 'overlap' && b.overlap?.with) return {text: `${name(b.overlap.with)} 뒤 · 영역 겹침`, userTurn: false};
     if ((b.path ?? []).length > 1) return {text: `${inboxHead}${name(b.task_id, b.task_title)} 뒤`, userTurn: userInbox};
   }
 

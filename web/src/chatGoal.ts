@@ -72,7 +72,8 @@ export function goalBannerView(g: GoalView | null | undefined, runner: string | 
 /** 끄기 단추의 설명(확인 없이 바로 끈다 — 기록은 남고 /goal <글>로 다시 세운다). */
 export const GOAL_OFF_NOTE = '끄면 자동으로 이어 가지 않습니다(기다리던 자동 요청은 빠지고, 도는 것은 끝까지 돕니다).';
 
-type Variant = 'info' | 'success' | 'warning' | 'error' | 'neutral' | 'purple';
+// 색은 상태에만(docs/ui-rules.md): 이룸 초록 · 멈춤 · 읽지 못함 주황, 나머지(세움 · 안 끝남 · 하네스가 넣은 요청)는 흐린 회색.
+type Variant = 'success' | 'warning' | 'neutral';
 /** 기록 속 목표 줄(kind 'goal' — 세움 · 바꿈 · 상한 · 끔 · 판정 · 멈춤) 또는 목표가 넣은 요청의 화면 모양. 아니면 null. */
 export interface GoalRecordView {
   badge: string;
@@ -90,7 +91,7 @@ export function goalRecordView(m: {kind?: string | null; meta?: Record<string, u
   if (meta.action === 'judged') {
     const v = String(meta.verdict ?? '');
     const label = v in GOAL_VERDICT_LABEL ? GOAL_VERDICT_LABEL[v as keyof typeof GOAL_VERDICT_LABEL] : '읽지 못함';
-    const variant: Variant = meta.applied === false ? 'neutral' : v === 'done' ? 'success' : v === 'not_done' ? 'info' : 'warning';
+    const variant: Variant = meta.applied === false ? 'neutral' : v === 'done' ? 'success' : v === 'not_done' ? 'neutral' : 'warning';
     return {badge: `목표 판정 · ${label}`, variant, text: body};
   }
   if (meta.action === 'stop') return {badge: '목표 멈춤', variant: meta.code === 'done' ? 'success' : 'warning', text: body};
@@ -103,8 +104,8 @@ export function goalTurnView(text: string): GoalRecordView | null {
   const goal = /^목표: (.*)$/m.exec(text)?.[1];
   if (cont) {
     const remaining = /^남은 일\(판정\): (.*)$/m.exec(text)?.[1];
-    return {badge: '지속 목표 — 하네스가 넣은 요청', variant: 'purple', text: `자동 이어 가기 ${cont[1]}/${cont[2]}${remaining ? ` — 남은 일: ${goalClip(remaining, 200)}` : ''}`};
+    return {badge: '지속 목표 — 하네스가 넣은 요청', variant: 'neutral', text: `자동 이어 가기 ${cont[1]}/${cont[2]}${remaining ? ` — 남은 일: ${goalClip(remaining, 200)}` : ''}`};
   }
-  if (text.startsWith('[하네스] 사용자가 이 대화에 지속 목표를 세웠다.')) return {badge: '지속 목표 — 하네스가 넣은 요청', variant: 'purple', text: `시작${goal ? ` — ${goalClip(goal, 200)}` : ''}`};
+  if (text.startsWith('[하네스] 사용자가 이 대화에 지속 목표를 세웠다.')) return {badge: '지속 목표 — 하네스가 넣은 요청', variant: 'neutral', text: `시작${goal ? ` — ${goalClip(goal, 200)}` : ''}`};
   return null;
 }

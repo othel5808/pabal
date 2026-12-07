@@ -398,7 +398,7 @@ function TaskNow({task}: {task: Row}) {
 /** 메모 · 추가 지시의 글쓴이(서버가 붙인 note_author: user | agent — agent는 사용자를 대신해 CLI로 Iris를 부리는 AI). 그 밖(감독 · Iris 안의 에이전트 등)이면 아무것도 보이지 않는다. */
 export function AuthorBadge({author}: {author?: string | null}) {
   if (author === 'agent') return <Badge variant="warning" label="에이전트" />;
-  if (author === 'user') return <Badge variant="info" label="사용자" />;
+  if (author === 'user') return <Badge variant="neutral" label="사용자" />;
   return null;
 }
 
@@ -471,8 +471,8 @@ function OriginTitle({item}: {item: Row}) {
 }
 
 /** 누구 몫인지(서버가 붙인 owner: user | agent | notice)와 그 까닭 한 줄(owner_reason). */
-const OWNER: Record<string, {label: string; variant: 'info' | 'neutral'}> = {
-  user: {label: '내가 정할 것', variant: 'info'},
+const OWNER: Record<string, {label: string; variant: 'warning' | 'neutral'}> = {
+  user: {label: '내가 정할 것', variant: 'warning'},
   agent: {label: '에이전트가 처리할 수 있음', variant: 'neutral'},
   notice: {label: '알림', variant: 'neutral'},
 };

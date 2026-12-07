@@ -249,7 +249,7 @@ function EvidenceTab({task}: {task: Row}) {
   const columns: TableColumn<Row>[] = [
     {key: 'created_at', header: '시각', width: pixel(120), renderCell: e => <Text type="supporting">{fmtClock(e.created_at)}</Text>},
     {key: 'kind', header: '종류', width: pixel(90), renderCell: e => EVIDENCE_KIND[e.kind] ?? e.kind},
-    {key: 'passed', header: '결과', width: pixel(90), renderCell: e => (e.kind === 'rules' || e.kind === 'common' ? <Badge variant="info" label="실음" /> : <Badge variant={e.passed ? 'success' : 'error'} label={e.passed ? '통과' : e.exit_code !== null ? `실패 (${e.exit_code})` : '실패'} />)},
+    {key: 'passed', header: '결과', width: pixel(90), renderCell: e => (e.kind === 'rules' || e.kind === 'common' ? <Badge variant="neutral" label="실음" /> : <Badge variant={e.passed ? 'success' : 'error'} label={e.passed ? '통과' : e.exit_code !== null ? `실패 (${e.exit_code})` : '실패'} />)},
     {
       key: 'command', header: '명령 · 비고',
       renderCell: e => (
@@ -363,8 +363,8 @@ function OrderCell({task: t, titleOf}: {task: Row; titleOf: (id: string) => stri
   const ci = t.chain_info as Row | null;
   const after = (t.after ?? []) as Row[];
   const hasBlocker = Boolean(blockerView(t as {status: string}));
-  if (!ci && !after.length && !t.order_text && !hasBlocker) return <Text color="secondary">-</Text>;
   const short = queueLine(t, titleOf);
+  if (!ci && !after.length && !t.order_text && !hasBlocker && !short) return <Text color="secondary">-</Text>;
   return (
     <VStack gap={0.5}>
       <HStack gap={1} vAlign="center">
@@ -408,6 +408,8 @@ function OrderCell({task: t, titleOf}: {task: Row; titleOf: (id: string) => stri
             </Text>
           ))}
           {t.order_text && <Text type="supporting" color="secondary">{t.order_text}</Text>}
+          {/* 대기 줄에서 제목 아래에 두지 않은 사유 글(TaskLine)은 여기서 본다. */}
+          {t.status === 'queued' && short && t.status_reason && <Text type="supporting" color="secondary">{t.status_reason}</Text>}
           <BlockerLine task={t} />
         </VStack>
       )}
@@ -576,7 +578,7 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
               return (
                 <HStack gap={2} key={`d${i}`} vAlign="start" wrap="wrap">
                   {d.relayed ? <Badge variant="warning" label="사용자 결정 · 에이전트가 옮김" /> : <AuthorBadge author="user" />}
-                  {!d.relayed && <Badge variant="info" label="사용자 결정" />}
+                  {!d.relayed && <Badge variant="neutral" label="사용자 결정" />}
                   <StackItem size="fill">
                     <Prose text={d.text} />
                   </StackItem>
@@ -594,7 +596,7 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
             ))}
             {((task.next_run.supervisor_notes ?? []) as string[]).map((d, i) => (
               <HStack gap={2} key={`s${i}`} vAlign="start">
-                <Badge variant="purple" label="감독 메모" />
+                <Badge variant="neutral" label="감독 메모" />
                 <StackItem size="fill">
                   <Prose text={d} />
                 </StackItem>
@@ -1066,7 +1068,9 @@ function RunLine({t, turn, isNarrow, titleOf}: {t: Row; turn: ReactNode; isNarro
  */
 function TaskLine({t, turn, isNarrow, titleOf}: {t: Row; turn: ReactNode; isNarrow: boolean; titleOf: (id: string) => string | null}) {
   const planned = t.status === 'planned';
-  const line = planned ? plannedSummaryLine(t) : t.status === 'running' && t.run_activity ? liveLine(t.run_activity, t.run_activity_at, t.run_steps) : t.status_reason;
+  // 대기 줄은 한 줄(제목 + 순서 칸의 한 마디)이 기본이다. 한 마디가 있으면 같은 말을 번호로 되풀이하는 사유 글은 순서 칸을 펴면 보인다.
+  const queuedShort = t.status === 'queued' && Boolean(queueLine(t, titleOf));
+  const line = planned ? plannedSummaryLine(t) : queuedShort ? null : t.status === 'running' && t.run_activity ? liveLine(t.run_activity, t.run_activity_at, t.run_steps) : t.status_reason;
   const meta = planned ? [t.project_name, actorText(t.created_by)] : [t.project_name, t.profile_name, `재시도 ${t.attempt}`];
   const state = (
     <VStack gap={0.5}>
