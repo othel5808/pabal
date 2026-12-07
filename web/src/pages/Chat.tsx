@@ -15,6 +15,7 @@ import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {Heading} from '@astryxdesign/core/Heading';
 import {Icon} from '@astryxdesign/core/Icon';
 import {IconButton} from '@astryxdesign/core/IconButton';
+import {Tooltip} from '@astryxdesign/core/Tooltip';
 import {InfoTip} from '@astryxdesign/core/InfoTip';
 import {Layout, LayoutContent, LayoutFooter, LayoutHeader, LayoutPanel} from '@astryxdesign/core/Layout';
 import {Link} from '@astryxdesign/core/Link';
@@ -30,7 +31,7 @@ import {ToggleButton} from '@astryxdesign/core/ToggleButton';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {Thumbnail} from '@astryxdesign/core/Thumbnail';
 import {Token} from '@astryxdesign/core/Token';
-import {AdjustmentsHorizontalIcon, ArrowDownTrayIcon, DocumentIcon, FolderOpenIcon, FilmIcon, MusicalNoteIcon, PaperClipIcon, Squares2X2Icon, XMarkIcon} from '@heroicons/react/24/outline';
+import {AdjustmentsHorizontalIcon, ArrowDownTrayIcon, Bars3Icon, ChevronDoubleLeftIcon, DocumentIcon, FolderOpenIcon, FilmIcon, MusicalNoteIcon, PaperClipIcon, Squares2X2Icon, XMarkIcon} from '@heroicons/react/24/outline';
 import {BOARD_MAX, addToBoard, api, markSessionSeen, boardPath, fmtBytes, forgetSession, go, hasFiles, hasItem, lastBoard, lastChat, parseBoard, readItem, rememberChat, replaceRoute, startItemDrag, uploadFile, useData, type Row, type Uploaded} from '../api';
 import {CodeText, FormDialog, Pick, RowGroup, SpeakerRow, Time, fmtHM, useNarrow, type PickOption} from '../ui';
 import {InboxActions, Prose} from '../components/MyTurn';
@@ -55,6 +56,7 @@ import {FileView} from '../components/FileView';
 import {FILE_PANEL_MAX_WIDTH, FILE_PANEL_MIN_WIDTH, readPanelPrefs, writePanelPrefs, type PickedFile} from '../filePanel';
 import {readSideTab, writeSideTab, type SideTab} from '../sidePanel';
 import {FILE_VIEW_MAX_WIDTH, FILE_VIEW_MIN_WIDTH, fileViewLayout, readViewWidth, writeViewWidth} from '../fileView';
+import {CHAT_LIST_WIDTH, chatListMode, folderChars, middleEllipsis, settingsSummary} from '../chatLayout';
 import {ADD_PROJECT, MODEL_NOTE, NO_PROJECT, accountLineView, handoverView, inputAction, profileModelBase, profileOptions, projectOptions, resultText, sessionHeadText, settingsView, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SessionAccount, type SessionHead, type SettingsState} from '../chatSettings';
 
 export const MODES: Record<string, {label: string; description: string}> = {
@@ -739,7 +741,8 @@ function SettingField({label, children}: {label: string; children: React.ReactNo
   );
   if (!isNarrow)
     return (
-      <HStack gap={1} vAlign="center" wrap="wrap">
+      // 줄 폭을 넘지 않는다 — 줄어드는 값(SettingFit shrink)이 그 안에서 줄어든다.
+      <HStack gap={1} vAlign="center" wrap="wrap" style={{maxWidth: '100%'}}>
         {name}
         {children}
       </HStack>
@@ -753,9 +756,12 @@ function SettingField({label, children}: {label: string; children: React.ReactNo
   );
 }
 
-/** 설정 칸 안에서 줄어들어도 되는 값(폴더 경로 · 이어 가기 상태 · 까닭). 좁은 폭에서만 남은 폭을 차지하고 그 안에서 줄어든다. */
-function SettingFit({children}: {children: React.ReactNode}) {
-  return useNarrow() ? <StackItem size="fill">{children}</StackItem> : <>{children}</>;
+/**
+ * 설정 칸 안에서 줄어들어도 되는 값(폴더 경로 · 이어 가기 상태 · 까닭). 좁은 폭에서만 남은 폭을 차지하고 그 안에서 줄어든다.
+ * shrink면 넓은 폭에서도 줄 폭 안에서 줄어든다(폴더 — 가운데 폭에서 목록을 펴 대화 칸이 좁아져도 화면 밖으로 나가지 않게).
+ */
+function SettingFit({children, shrink = false}: {children: React.ReactNode; shrink?: boolean}) {
+  return useNarrow() || shrink ? <StackItem size="fill" style={{minWidth: 0}}>{children}</StackItem> : <>{children}</>;
 }
 
 /** 설정 칸들을 늘어놓는 줄. 넓은 폭은 한 줄에 이어 붙여 줄바꿈하고, 좁은 폭은 칸마다 한 줄로 쌓는다. */
@@ -769,15 +775,23 @@ function SettingRow({children}: {children: React.ReactNode}) {
   );
 }
 
-/** 폴더 값: 한 줄로 줄이고, 잘리면 툴팁으로 전체 경로를 보인다(Text의 hasTruncateTooltip 기본값). SettingField가 알아보도록 SettingFit 요소를 바로 돌려준다. */
+/** 폴더 값: SettingField가 알아보도록 SettingFit 요소를 바로 돌려준다. */
 function folderValue(folder: string) {
   return (
-    <SettingFit>
-      <Text type="supporting" maxLines={1}>
-        {folder}
-      </Text>
+    <SettingFit shrink>
+      <FolderText folder={folder} />
     </SettingFit>
   );
+}
+
+/**
+ * 폴더 경로 한 줄: 길면 가운데를 줄인다(chatLayout.ts middleEllipsis — 앞뒤를 남긴다). 줄였으면 마우스를 올리거나 누르면 전체 경로가 보인다.
+ * 고정폭 글꼴은 한글이 섞이지 않은 경로에만(CodeText). 폭이 더 모자라면 끝을 잘라 한 줄을 지킨다.
+ */
+function FolderText({folder}: {folder: string}) {
+  const shown = middleEllipsis(folder, folderChars(useNarrow()));
+  const text = <CodeText text={shown} maxLines={1} />;
+  return shown === folder ? text : <Tooltip content={folder}>{text}</Tooltip>;
 }
 
 /** 프로젝트 · 프로필 한 칸. 고를 수 있으면 고르기, 첫 메시지 뒤면 "이어 가기" · "새 대화", 서버가 막았으면 잠근 고르기(까닭은 설정 줄 아래 한 번 — SessionSettingsRow). */
@@ -973,8 +987,8 @@ export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, 
   const ctxBrief = d.context as ContextBrief | null | undefined;
   const ctxText = contextSettingText(ctxBrief);
   const ctxWindow = contextWindowText(ctxBrief);
-  return (
-    <VStack gap={1}>
+  const ctxLine = ctxText ? (ctxWindow ? `${ctxText} · ${ctxWindow}` : ctxText) : null;
+  const row = (
       <SettingRow>
         <SettingChoice
           name="프로젝트"
@@ -1018,12 +1032,31 @@ export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, 
           // 창 사용률: 값을 아는 대화만(실행기 종류로 가르지 않는다). 자세히는 입력칸의 /context.
           <HStack gap={1} vAlign="center">
             <Text type="supporting" color="secondary" textWrap="nowrap">
-              {ctxWindow ? `${ctxText} · ${ctxWindow}` : ctxText}
+              {ctxLine}
             </Text>
             <InfoTip label="창 사용률 설명" content={contextSettingTip(ctxBrief)} />
           </HStack>
         )}
       </SettingRow>
+  );
+  return (
+    <VStack gap={1}>
+      {isNarrow ? (
+        // 휴대전화 폭: 칸마다 한 줄씩 쌓으면 화면 절반을 차지한다 — 한 줄 요약으로 접고 누르면 편다(칸은 그대로 다 있다).
+        <Collapsible
+          defaultIsOpen={false}
+          chevronPosition="start"
+          trigger={
+            <Text type="supporting" color="secondary">
+              {settingsSummary(v, {yolo: Boolean(onAskYolo), context: ctxText})}
+            </Text>
+          }
+        >
+          {row}
+        </Collapsible>
+      ) : (
+        row
+      )}
       {v.notes.map(note => (
         <Text key={note} type="supporting" color="secondary" display="block" wordBreak="break-word">
           {note}
@@ -1034,6 +1067,21 @@ export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, 
 }
 
 export const isBusy = (d: Row): boolean => d.status === 'running' || d.status === 'waiting_approval' || d.turns.some((t: Row) => t.status === 'queued' || t.status === 'running');
+
+/** 붙인 요소의 폭을 잰다(ResizeObserver). 재기 전이면 null. 대화 틀(파일 칸 배치) · 대화 화면 틀(목록 접기)이 같이 쓴다. */
+function useElementWidth(): [(el: HTMLDivElement | null) => void, number | null] {
+  const [width, setWidth] = useState<number | null>(null);
+  const observer = useRef<ResizeObserver | null>(null);
+  const ref = useCallback((el: HTMLDivElement | null) => {
+    observer.current?.disconnect();
+    observer.current = null;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(entries => setWidth(entries[0]?.contentRect.width ?? null));
+    ro.observe(el);
+    observer.current = ro;
+  }, []);
+  return [ref, width];
+}
 
 /**
  * 대화 화면 오른쪽의 칸(기능 탭: 파일 · 변경 · 진행) · 파일 보기 칸을 여닫고 끼우는 자리. 내용은 components/SidePanel.tsx(탭마다 파일 하나) · FileView.tsx에 있다.
@@ -1053,16 +1101,7 @@ function useFilePanel(d: Row | undefined) {
   };
   const [reloadKey, setReloadKey] = useState(0);
   // 대화 화면 틀의 폭(가운데 폭 판정). 재기 전이면 null.
-  const [layoutWidth, setLayoutWidth] = useState<number | null>(null);
-  const observer = useRef<ResizeObserver | null>(null);
-  const layoutRef = useCallback((el: HTMLDivElement | null) => {
-    observer.current?.disconnect();
-    observer.current = null;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(entries => setLayoutWidth(entries[0]?.contentRect.width ?? null));
-    ro.observe(el);
-    observer.current = ro;
-  }, []);
+  const [layoutRef, layoutWidth] = useElementWidth();
   const resizable = useResizable({
     defaultSize: prefs.width,
     minSize: FILE_PANEL_MIN_WIDTH,
@@ -1461,7 +1500,8 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
               {/* 제목이 너무 줄면(가운데 폭 · 휴대전화) 오른쪽 단추들이 아랫줄로 내려간다. */}
               <StackItem size="fill" style={{flexBasis: 0, minWidth: 'calc(var(--spacing-12) * 4)'}}>
                 <HStack gap={2} vAlign="center" wrap="wrap">
-                  <Heading level={2} maxLines={1}>
+                  {/* 이 화면의 큰 제목(다른 화면의 PageHead와 같은 단계). 목록의 "대화"는 대화를 연 동안 둘째 단계다. */}
+                  <Heading level={1} maxLines={1}>
                     {d.title}
                   </Heading>
                   <Text type="supporting" color="secondary" maxLines={1}>
@@ -1799,7 +1839,7 @@ export function DraftConversation({project, pane}: {project: string | null; pane
                     새 대화
                   </Text>
                 ) : (
-                  <Heading level={2} maxLines={1}>
+                  <Heading level={1} maxLines={1}>
                     새 대화
                   </Heading>
                 )}
@@ -1935,9 +1975,13 @@ interface SessionListProps {
   onChanged: () => void;
   /** 대화를 지웠다(서버가 성공으로 답한 뒤). 열려 있던 대화 · 보드의 창을 정리한다. */
   onDeleted: (id: string) => void;
+  /** 목록 제목의 단계. 열린 대화가 없어 목록이 화면의 주인일 때 1(화면의 큰 제목), 대화를 연 동안은 2(대화 제목이 1). */
+  titleLevel?: 1 | 2;
+  /** 가운데 폭에서 편 목록을 다시 접는다(chatLayout.ts chatListMode의 open). 없으면 접기 단추를 두지 않는다. */
+  onCollapse?: () => void;
 }
 
-export function SessionList({view, sessions, projects, isLoaded, selected, onSwitch, onNew, onProject, onSession, onChanged, onDeleted}: SessionListProps) {
+export function SessionList({view, sessions, projects, isLoaded, selected, onSwitch, onNew, onProject, onSession, onChanged, onDeleted, titleLevel = 2, onCollapse}: SessionListProps) {
   const board = view === 'board';
   // 이름으로 찾기: 화면이 가진 목록을 거르기만 한다(선택 · 보드의 창 · 주소는 그대로).
   const [query, setQuery] = useState('');
@@ -1955,8 +1999,15 @@ export function SessionList({view, sessions, projects, isLoaded, selected, onSwi
   return (
     <VStack gap={3}>
       <HStack gap={1} vAlign="center">
-        <Heading level={2}>대화</Heading>
+        <Heading level={titleLevel}>대화</Heading>
         <InfoTip label="대화 목록 쓰는 법" content={LIST_HELP[view]} />
+        {onCollapse && (
+          <StackItem size="fill">
+            <HStack hAlign="end">
+              <IconButton label="대화 목록 접기" tooltip="대화 칸을 넓힙니다" variant="ghost" size="sm" icon={<Icon icon={ChevronDoubleLeftIcon} size="sm" />} onClick={onCollapse} />
+            </HStack>
+          </StackItem>
+        )}
       </HStack>
       <SegmentedControl label="보기 방식" size="sm" layout="fill" value={view} onChange={v => v !== view && onSwitch(v as ChatView)}>
         <SegmentedControlItem value="single" label="한 대화" />
@@ -2108,6 +2159,11 @@ export function ChatPage({sessionId}: {sessionId: string | null}) {
   }, [sessionId]);
   // 좁은 화면에서는 목록과 대화를 나란히 두지 않는다: 대화(초안)를 열면 대화만, 아니면 목록만(옆 메뉴의 "대화"로 목록에 돌아온다).
   const narrow = useNarrow();
+  // 가운데 폭(900 안팎): 목록을 붙이면 대화 칸이 좁아진다 — 접고 여는 단추만 둔다(chatLayout.ts chatListMode). 대화를 옮기면 다시 접는다.
+  const [pageRef, pageWidth] = useElementWidth();
+  const [listOpen, setListOpen] = useState(false);
+  useEffect(() => setListOpen(false), [sessionId]);
+  const listMode = chatListMode({narrow, hasOpen: Boolean(sessionId), pageWidth, listOpen});
   useEffect(() => {
     if (sessionId && !isDraft) rememberChat(sessionId);
   }, [sessionId, isDraft]);
@@ -2119,6 +2175,8 @@ export function ChatPage({sessionId}: {sessionId: string | null}) {
   const lists = (
     <SessionList
       view="single"
+      titleLevel={sessionId ? 2 : 1}
+      onCollapse={listMode === 'open' ? () => setListOpen(false) : undefined}
       sessions={list}
       projects={projects.data ?? []}
       isLoaded={Boolean(sessions.data)}
@@ -2138,10 +2196,15 @@ export function ChatPage({sessionId}: {sessionId: string | null}) {
   if (narrow && !sessionId) return <Layout height="fill" content={<LayoutContent padding={2}>{lists}</LayoutContent>} />;
   return (
     <Layout
+      ref={pageRef}
       height="fill"
       start={
-        narrow ? undefined : (
-          <LayoutPanel width={300} hasDivider padding={2}>
+        listMode === 'hidden' ? undefined : listMode === 'rail' ? (
+          <LayoutPanel hasDivider padding={1} label="대화 목록(접힘)">
+            <IconButton label="대화 목록 펴기" tooltip="대화 목록을 엽니다" variant="ghost" icon={<Icon icon={Bars3Icon} size="sm" />} onClick={() => setListOpen(true)} />
+          </LayoutPanel>
+        ) : (
+          <LayoutPanel width={CHAT_LIST_WIDTH} hasDivider padding={2}>
             {lists}
           </LayoutPanel>
         )
