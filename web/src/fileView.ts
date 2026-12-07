@@ -8,7 +8,7 @@ export const CHAT_MIN_WIDTH = 320;
 
 export type FileViewArea = 'chat' | 'panel' | 'view';
 export interface FileViewLayout {
-  /** wide: [대화 | 보기 | 칸], medium: [보기(대화를 덮음) | 칸], narrow: 한 칸씩 화면을 채운다 */
+  /** wide: [대화 | 보기 | 칸], medium: [보기(대화를 덮음) | 칸], narrow: 한 칸씩 화면을 채운다(좁은 화면, 또는 칸을 붙이면 대화가 CHAT_MIN_WIDTH 아래로 줄 때) */
   mode: 'wide' | 'medium' | 'narrow';
   /** Layout의 가운데(본문) 자리에 둘 것 */
   content: FileViewArea;
@@ -27,7 +27,9 @@ export interface FileViewLayout {
  * layoutWidth는 대화 화면 틀의 폭(재기 전이면 null — 넓은 화면으로 둔다). 파일 칸을 닫으면 보기도 보이지 않는다.
  */
 export function fileViewLayout(o: {narrow: boolean; panelOpen: boolean; fileOpen: boolean; layoutWidth: number | null; panelWidth: number; viewWidth: number}): FileViewLayout {
-  if (o.narrow) {
+  // 칸을 옆에 붙이면 대화가 CHAT_MIN_WIDTH 아래로 줄 때(가운데 폭에 대화 목록까지 있을 때)도 좁은 화면처럼 하나씩 채운다 — 대화가 세로로 무너지지 않게.
+  const tight = o.panelOpen && o.layoutWidth !== null && o.layoutWidth - o.panelWidth < CHAT_MIN_WIDTH;
+  if (o.narrow || tight) {
     if (!o.panelOpen) return {mode: 'narrow', content: 'chat', endView: false, endPanel: false, back: false, panelHidden: false};
     return o.fileOpen ? {mode: 'narrow', content: 'view', endView: false, endPanel: false, back: true, panelHidden: true} : {mode: 'narrow', content: 'panel', endView: false, endPanel: false, back: false, panelHidden: false};
   }

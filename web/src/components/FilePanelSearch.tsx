@@ -55,7 +55,7 @@ function HitLine({parts, cutBefore, cutAfter}: {parts: HitPart[]; cutBefore: boo
       {cutBefore && '…'}
       {parts.map((p, i) =>
         p.hit ? (
-          <Text key={i} type="code" color="accent" weight="bold">
+          <Text key={i} type="code" color="primary" weight="bold">
             {p.text}
           </Text>
         ) : (
@@ -109,7 +109,7 @@ export function ContentResults({root, q, state, picked, onPick}: ContentResultsP
             <ListItem
               key={g.path}
               label={
-                <Text type="label" maxLines={1} hasTruncateTooltip>
+                <Text type="code" maxLines={1} hasTruncateTooltip>
                   {g.path}
                 </Text>
               }

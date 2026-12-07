@@ -192,6 +192,36 @@ export function RowGroup({title, count, actions, empty, children}: {title: React
   );
 }
 
+/** 말한 쪽 칸의 너비(시안 #chat의 왼쪽 좁은 칸). "에이전트" · 시각이 한 줄에 들어가는 만큼. */
+const SPEAKER_WIDTH = 'calc(var(--spacing-12) + var(--spacing-6))';
+const MINE_BACKGROUND = {backgroundColor: 'var(--color-background-muted)'} as const;
+
+/**
+ * 대화 기록의 한 차례: 왼쪽 좁은 칸에 말한 쪽 이름(흐린 작은 글)과 시각, 오른쪽에 내용. 말풍선 · 테두리 상자를 쓰지 않는다.
+ * isMine(내 말)이면 줄 전체에 옅은 바탕을 깐다. who가 없으면 왼쪽 칸은 비워 둔다(내용 줄이 같은 자리에서 시작한다).
+ */
+export function SpeakerRow({who, at, isMine, children}: {who?: ReactNode; at?: ReactNode; isMine?: boolean; children: ReactNode}) {
+  return (
+    <HStack gap={3} paddingInline={3} paddingBlock={2} style={isMine ? MINE_BACKGROUND : undefined}>
+      <VStack gap={0} width={SPEAKER_WIDTH} style={{flexShrink: 0}} aria-hidden={!who}>
+        {who && (
+          <Text type="supporting" color="secondary">
+            {who}
+          </Text>
+        )}
+        {at && (
+          <Text type="supporting" color="secondary" hasTabularNumbers>
+            {at}
+          </Text>
+        )}
+      </VStack>
+      <StackItem size="fill" style={{minWidth: 0}}>
+        <VStack gap={2}>{children}</VStack>
+      </StackItem>
+    </HStack>
+  );
+}
+
 const STAGE_CELL_VARIANT: Record<StageTone, 'success' | 'warning' | 'error' | 'neutral'> = {good: 'success', warn: 'warning', bad: 'error', neutral: 'neutral'};
 
 /**

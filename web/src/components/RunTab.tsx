@@ -14,7 +14,7 @@ import type {ContextResponse} from '../chatContext';
 import type {GoalResponse} from '../chatGoal';
 import type {CheckpointList} from '../chatRollback';
 import {AGENT_GROUPS, agentRows, checkpointView, contextView, goalView, type RunAgentsResponse} from '../runTab';
-import {Time} from '../ui';
+import {GroupTitle, Time} from '../ui';
 
 /** useData와 같은 주기(서버 이벤트가 없을 때). */
 const BUSY_POLL_MS = 30_000;
@@ -54,12 +54,11 @@ export interface RunTabProps {
   agents: {data: RunAgentsResponse | undefined; error: string | null};
 }
 
-function Block({title, children}: {title: React.ReactNode; children: React.ReactNode}) {
+/** 묶음 하나: 묶음 제목(13 굵게 + 흐린 개수 — ui.tsx GroupTitle)과 내용. */
+function Block({title, count, children}: {title: React.ReactNode; count?: number | null; children: React.ReactNode}) {
   return (
     <VStack gap={1}>
-      <Text type="label" weight="semibold">
-        {title}
-      </Text>
+      <GroupTitle title={title} count={count || null} />
       {children}
     </VStack>
   );
@@ -108,7 +107,7 @@ export function RunTab({sessionId, busy, reloadKey, agents}: RunTabProps) {
         const mine = rows.filter(r => r.group === grp.id);
         if (grp.id === 'other' && !mine.length) return null;
         return (
-          <Block key={grp.id} title={`${grp.label}${mine.length ? ` ${mine.length}` : ''}`}>
+          <Block key={grp.id} title={grp.label} count={mine.length}>
             {mine.length === 0 ? (
               <Note>{agents.error && !agents.data ? `읽지 못했습니다: ${agents.error}` : '없습니다.'}</Note>
             ) : (
@@ -140,7 +139,7 @@ export function RunTab({sessionId, busy, reloadKey, agents}: RunTabProps) {
           <Note>{g.detail}</Note>
         </Block>
       )}
-      <Block title={`되돌리기 스냅숏${cp.count ? ` ${cp.count}` : ''}`}>
+      <Block title="되돌리기 스냅숏" count={cp.count}>
         {cp.latest ? (
           <HStack gap={1} vAlign="center" wrap="wrap">
             <Note>가장 최근: {cp.latest.text} ·</Note>

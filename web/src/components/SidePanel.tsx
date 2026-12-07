@@ -4,11 +4,11 @@
 //   파일 → FilePanel.tsx(뿌리 읽기도 맡는다 — 변경 탭이 같은 "어디" · git 정보를 본다), 변경 → ChangesTab.tsx(FilePanel이 끼운다), 진행 → RunTab.tsx.
 // FilePanel은 진행 탭에서도 내려놓지 않아(그리지만 않는다) 고른 곳 · 펼친 폴더 · 찾기가 탭을 오가도 그대로이고, 변경 수도 계속 붙는다.
 import React, {useState} from 'react';
-import {Badge} from '@astryxdesign/core/Badge';
 import {Icon} from '@astryxdesign/core/Icon';
 import {IconButton} from '@astryxdesign/core/IconButton';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
 import {Tab, TabList} from '@astryxdesign/core/TabList';
+import {Text} from '@astryxdesign/core/Text';
 import {ArrowPathIcon, XMarkIcon} from '@heroicons/react/24/outline';
 import type {PickedFile} from '../filePanel';
 import {parseSideTab, sideTabs, type SideTab, type TabCount} from '../sidePanel';
@@ -53,7 +53,13 @@ export function SidePanel({sessionId, projectId, reloadKey, busy, tab, onTab, on
         <StackItem size="fill">
           <TabList value={tab} onChange={v => onTab(parseSideTab(v))} size="sm" role="tablist" aria-label="오른쪽 칸 기능">
             {tabs.map(t => (
-              <Tab key={t.id} value={t.id} label={t.label} endContent={t.badge ? <Badge variant="neutral" label={t.badge} /> : undefined} />
+              <Tab key={t.id} value={t.id} label={t.label} endContent={
+                  t.badge ? (
+                    <Text type="supporting" color="secondary" hasTabularNumbers>
+                      {t.badge}
+                    </Text>
+                  ) : undefined
+                } />
             ))}
           </TabList>
         </StackItem>

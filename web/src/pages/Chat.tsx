@@ -32,7 +32,7 @@ import {Thumbnail} from '@astryxdesign/core/Thumbnail';
 import {Token} from '@astryxdesign/core/Token';
 import {AdjustmentsHorizontalIcon, ArrowDownTrayIcon, DocumentIcon, FolderOpenIcon, FilmIcon, MusicalNoteIcon, PaperClipIcon, Squares2X2Icon, XMarkIcon} from '@heroicons/react/24/outline';
 import {BOARD_MAX, addToBoard, api, markSessionSeen, boardPath, fmtBytes, forgetSession, go, hasFiles, hasItem, lastBoard, lastChat, parseBoard, readItem, rememberChat, replaceRoute, startItemDrag, uploadFile, useData, type Row, type Uploaded} from '../api';
-import {FormDialog, Pick, Time, fmtHM, useNarrow, type PickOption} from '../ui';
+import {FormDialog, Pick, RowGroup, SpeakerRow, Time, fmtHM, useNarrow, type PickOption} from '../ui';
 import {InboxActions, Prose} from '../components/MyTurn';
 import {CopyMenu, CopyableMarkdown, CopyableProse, ExportDialog} from '../copy';
 import {DeleteDialog, RenameDialog, SessionRowMenu} from '../sessionMenu';
@@ -154,9 +154,9 @@ function ToolCall({use, result, open = false}: {use: Row; result: Row | undefine
       chevronPosition="start"
       trigger={
         <TriggerLine>
-          <StatusDot variant={!result ? 'accent' : result.is_error ? 'error' : 'success'} label={!result ? '실행 중' : denied ? '거부' : result.is_error ? '실패' : '완료'} isPulsing={!result} />
+          <StatusDot variant={!result ? 'success' : result.is_error ? 'error' : 'neutral'} label={!result ? '실행 중' : denied ? '거부' : result.is_error ? '실패' : '완료'} isPulsing={!result} />
           {denied && <Badge variant="error" label={`막는 규칙 ${denied.n}번`} />}
-          <Text type="code" maxLines={1}>
+          <Text type="code" color="secondary" maxLines={1}>
             {toolCallHead(use)}
           </Text>
         </TriggerLine>
@@ -210,10 +210,10 @@ function ThinkingGroup({blocks, open = false}: {blocks: string[]; open?: boolean
 
 const ACTIVITY_DOT: Record<ActivityStatus, {variant: 'success' | 'warning' | 'error' | 'accent' | 'neutral'; label: string}> = {
   waiting_approval: {variant: 'warning', label: '승인 대기'},
-  running: {variant: 'accent', label: '실행 중'},
+  running: {variant: 'success', label: '실행 중'},
   error: {variant: 'error', label: '실패 있음'},
   pending: {variant: 'neutral', label: '결과 없음'},
-  done: {variant: 'success', label: '완료'},
+  done: {variant: 'neutral', label: '완료'},
 };
 
 /** 잇단 도구 호출 · 추론 묶음: 요약 한 줄로 접고, 펼치면 호출별 줄과 추론 줄.
@@ -371,12 +371,12 @@ function MediaList({sid, media}: {sid: string; media: Row[] | undefined}) {
 function Files({sid, files}: {sid: string; files: Row[] | undefined}) {
   if (!files?.length) return null;
   return (
-    <VStack gap={2} hAlign="end">
+    <VStack gap={2} hAlign="start">
       {files.map(f =>
         f.kind === 'audio' || f.kind === 'video' ? (
-          <Card key={f.file} padding={2} maxWidth="80%" width={f.kind === 'audio' ? 420 : undefined}>
+          <VStack key={f.file} gap={0} maxWidth="40rem">
             <MediaItem src={attUrl(sid, f.file)} kind={f.kind} name={f.name} bytes={f.bytes} />
-          </Card>
+          </VStack>
         ) : (
           <Token key={f.file} label={`${shortFileName(f.name)} · ${fmtBytes(f.bytes)}`} description={f.name} icon={<Icon icon={DocumentIcon} size="sm" />} href={attUrl(sid, f.file)} />
         ),
@@ -392,18 +392,12 @@ function userText(blocks: Row[], carry?: {first: boolean; carry: Row | null | un
 
 const TURN_SENDER = {user: '나', relay: '넘어온 글', agent: '에이전트'} as const;
 
-/** 차례 머리: 누가 · 언제 보냈는지. 한 번에 보낸 것이 여기서 시작한다. 사용자 쪽은 말풍선처럼 오른쪽에 붙인다. */
-function TurnHead({sender, at}: {sender: TranscriptTurn['sender']; at: number | null}) {
-  if (!sender) return null;
+/** 차례 하나의 줄: 말한 쪽 이름 · 시각은 왼쪽 좁은 칸에, 내 말은 옅은 바탕(ui.tsx SpeakerRow). 한 번에 보낸 것이 여기서 시작한다. */
+function TurnRow({sender, at, children}: {sender: TranscriptTurn['sender']; at: number | null; children: React.ReactNode}) {
   return (
-    <HStack gap={2} vAlign="center" hAlign={sender === 'user' ? 'end' : 'start'}>
-      <Text type="label">{TURN_SENDER[sender]}</Text>
-      {at !== null && (
-        <Text type="supporting" color="secondary">
-          {fmtHM(at)}
-        </Text>
-      )}
-    </HStack>
+    <SpeakerRow who={sender ? TURN_SENDER[sender] : undefined} at={at !== null ? fmtHM(at) : undefined} isMine={sender === 'user'}>
+      {children}
+    </SpeakerRow>
   );
 }
 
@@ -500,9 +494,7 @@ export function Transcript({detail, live, liveTool, checkpoints, restored}: {det
         return (
           <VStack key={m.id} gap={1}>
             <Badge variant="purple" label={origin[1]} />
-            <Card maxWidth="80%" padding={3}>
-              <Prose text={text.split('\n---\n(하네스 안내)')[0]!.trim()} />
-            </Card>
+            <Prose text={text.split('\n---\n(하네스 안내)')[0]!.trim()} />
           </VStack>
         );
       // 나누기 알림: 하네스가 에이전트에게 보낸 글이다. 전문 대신 한 줄로.
@@ -538,14 +530,10 @@ export function Transcript({detail, live, liveTool, checkpoints, restored}: {det
         );
       if (hint)
         return (
-          <VStack key={m.id} gap={1} hAlign="end">
+          <VStack key={m.id} gap={1} hAlign="start">
             <Images sid={detail.id} blocks={blocks} />
             <Files sid={detail.id} files={files} />
-            {text && (
-              <Card variant="muted" maxWidth="80%" padding={3}>
-                <Prose text={text} />
-              </Card>
-            )}
+            {text && <Prose text={text} />}
             {text && <CopyMenu source={text} label="요청 복사" />}
             <Text type="supporting" color="secondary">
               {`하네스가 붙인 안내 — ${hint.replace(/\s+/g, ' ').slice(0, 220)}`}
@@ -553,14 +541,10 @@ export function Transcript({detail, live, liveTool, checkpoints, restored}: {det
           </VStack>
         );
       return (
-        <VStack key={m.id} gap={1} hAlign="end">
+        <VStack key={m.id} gap={1} hAlign="start">
           <Images sid={detail.id} blocks={blocks} />
           <Files sid={detail.id} files={files} />
-          {text && (
-            <Card variant="muted" maxWidth="80%" padding={3}>
-              <Prose text={text} />
-            </Card>
-          )}
+          {text && <Prose text={text} />}
           {text && <CopyMenu source={text} label="요청 복사" />}
           {m.meta?.steer && (
             <Text type="supporting" color="secondary">
@@ -601,8 +585,8 @@ export function Transcript({detail, live, liveTool, checkpoints, restored}: {det
     <>
       {showLiveTool && liveTool && (
         <HStack gap={2} vAlign="center">
-          <StatusDot variant="accent" label="실행 중" isPulsing />
-          <Text type="code" maxLines={1}>
+          <StatusDot variant="success" label="실행 중" isPulsing />
+          <Text type="code" color="secondary" maxLines={1}>
             {liveTool.summary}
           </Text>
         </HStack>
@@ -616,34 +600,28 @@ export function Transcript({detail, live, liveTool, checkpoints, restored}: {det
   ) : null;
   const lastTurn = exchanges[exchanges.length - 1]?.turns.slice(-1)[0];
   const liveJoins = lastTurn?.sender === 'agent';
-  // 덩어리(요청 하나와 그 답) 사이는 구분선과 넓은 간격, 한 덩어리 안의 차례 사이는 중간, 한 차례 안의 조각은 좁게 붙인다.
+  // 말풍선 대신 줄 짜임(시안 #chat): 차례마다 한 줄, 왼쪽 좁은 칸에 말한 쪽, 내 말은 옅은 바탕. 덩어리(요청 하나와 그 답) 사이는 조금 띄운다.
   return (
-    <VStack gap={6}>
+    <VStack gap={1}>
       {exchanges.map((ex, i) => (
-        <React.Fragment key={ex.key}>
-          {i > 0 && <Divider />}
-          <VStack gap={4}>
-            {ex.turns.map(turn => (
-              <VStack key={turn.key} gap={2}>
-                <TurnHead sender={turn.sender} at={turn.at} />
-                {turn.items.map(renderItem)}
-                {liveJoins && turn === lastTurn && liveNodes}
-              </VStack>
-            ))}
-            {!liveJoins && liveNodes && i === exchanges.length - 1 && (
-              <VStack gap={2}>
-                <TurnHead sender="agent" at={null} />
-                {liveNodes}
-              </VStack>
-            )}
-          </VStack>
-        </React.Fragment>
+        <VStack key={ex.key} gap={0}>
+          {ex.turns.map(turn => (
+            <TurnRow key={turn.key} sender={turn.sender} at={turn.at}>
+              {turn.items.map(renderItem)}
+              {liveJoins && turn === lastTurn && liveNodes}
+            </TurnRow>
+          ))}
+          {!liveJoins && liveNodes && i === exchanges.length - 1 && (
+            <TurnRow sender="agent" at={null}>
+              {liveNodes}
+            </TurnRow>
+          )}
+        </VStack>
       ))}
       {exchanges.length === 0 && liveNodes && (
-        <VStack gap={2}>
-          <TurnHead sender="agent" at={null} />
+        <TurnRow sender="agent" at={null}>
           {liveNodes}
-        </VStack>
+        </TurnRow>
       )}
     </VStack>
   );
@@ -716,18 +694,15 @@ export function SessionBody({d, live, liveTool, onChanged, checkpoints, restored
         </VStack>
       )}
       {todo.length > 0 && (
-        <Card padding={3}>
-          <VStack gap={1}>
-            <Text type="label">{`진행 단계 ${todo.filter(i => i.status === 'done').length}/${todo.length}`}</Text>
-            {todo.map((i, k) => (
-              <HStack key={k} gap={2} vAlign="center">
-                <StatusDot variant={i.status === 'done' ? 'success' : i.status === 'doing' ? 'accent' : i.status === 'blocked' ? 'warning' : 'neutral'} label={TODO[i.status] ?? i.status} isPulsing={i.status === 'doing' && d.status === 'running'} />
-                <Text color={i.status === 'done' ? 'secondary' : undefined}>{i.text}</Text>
-                {i.status === 'blocked' && <Badge variant="warning" label="결정 필요" />}
-              </HStack>
-            ))}
-          </VStack>
-        </Card>
+        <RowGroup title="진행 단계" count={`${todo.filter(i => i.status === 'done').length}/${todo.length}`}>
+          {todo.map((i, k) => (
+            <HStack key={k} gap={2} vAlign="center">
+              <StatusDot variant={i.status === 'done' ? 'neutral' : i.status === 'doing' ? 'success' : i.status === 'blocked' ? 'warning' : 'neutral'} label={TODO[i.status] ?? i.status} isPulsing={i.status === 'doing' && d.status === 'running'} />
+              <Text color={i.status === 'done' ? 'secondary' : undefined}>{i.text}</Text>
+              {i.status === 'blocked' && <Badge variant="warning" label="결정 필요" />}
+            </HStack>
+          ))}
+        </RowGroup>
       )}
       {d.state?.last_verify && d.status === 'idle' && (
         <HStack gap={2} vAlign="center" wrap="wrap">
@@ -1486,16 +1461,17 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
                 onClose={() => setUndoAsk(false)}
               />
             )}
-            <HStack gap={3} vAlign="center">
-              <StackItem size="fill">
-                <VStack gap={0.5}>
+            <HStack gap={2} vAlign="center" wrap="wrap">
+              {/* 제목이 너무 줄면(가운데 폭 · 휴대전화) 오른쪽 단추들이 아랫줄로 내려간다. */}
+              <StackItem size="fill" style={{flexBasis: 0, minWidth: 'calc(var(--spacing-12) * 4)'}}>
+                <HStack gap={2} vAlign="center" wrap="wrap">
                   <Heading level={2} maxLines={1}>
                     {d.title}
                   </Heading>
                   <Text type="supporting" color="secondary" maxLines={1}>
                     {sessionHeadText(d as SessionHead)}
                   </Text>
-                </VStack>
+                </HStack>
               </StackItem>
               <HStack gap={2} vAlign="center">
                 <StatusDot variant={st.dot} label={st.label} isPulsing={d.status === 'running'} />
@@ -1506,6 +1482,9 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
               <IconButton label="대화 내보내기" tooltip="대화 전체나 고른 범위를 .md · .html 파일로" variant="ghost" icon={<Icon icon={ArrowDownTrayIcon} size="sm" />} onClick={() => setExporting(true)} />
               <IconButton label="보드에 올리기" tooltip="다른 대화와 나란히 보기 (목록의 대화를 이 화면 가운데로 끌어다 놓아도 됩니다)" variant="ghost" icon={<Icon icon={Squares2X2Icon} size="sm" />} onClick={() => go(`board/${addToBoard(id)}`)} />
               <TranscriptViewMenu />
+              <StackItem>
+                <Button label="되돌리기" tooltip="스냅숏 목록을 열어 고른 때로 파일을 되돌립니다 (입력칸 /rollback과 같음)" variant="ghost" size="sm" onClick={() => setRollbackList(true)} />
+              </StackItem>
               <StackItem>
                 <Button label="파일" variant={panel.open ? 'secondary' : 'ghost'} size="sm" icon={<Icon icon={FolderOpenIcon} size="sm" />} aria-pressed={panel.open} onClick={() => panel.setOpen(!panel.open)} />
               </StackItem>
@@ -1529,7 +1508,7 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
       }
       footer={
         panel.fillsScreen ? undefined : (
-        <LayoutFooter>
+        <LayoutFooter hasDivider>
           <VStack gap={2}>
             {over === 'files' && <Banner status="info" title="여기에 놓으면 이 대화에 붙입니다" description="이미지 · 오디오 · 영상 · 문서를 받습니다." />}
             {over === 'item' && <Banner status="info" title="여기에 놓으면 이 대화와 나란히 대화 보드에 올립니다" description="프로젝트를 놓으면 그 프로젝트에서 새 대화를 만들어 나란히 올립니다." />}
@@ -1539,6 +1518,7 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
               value={draft}
               onChange={setDraft}
               onSubmit={send}
+              elevation="none"
               placeholder={files.length ? '붙인 파일로 무엇을 할지 적으세요' : busy ? (['native', 'claude'].includes(d.profile?.runner) ? '보탤 말을 적으세요 — 지금 하고 있는 일에 바로 반영됩니다' : '지금 요청이 끝나면 이어서 처리합니다…') : '무엇을 할지 적으세요 (파일은 붙여넣거나 끌어다 놓을 수 있습니다 · 명령은 /help)'}
               headerActions={<IconButton label="파일 붙이기" tooltip={`이미지 · 오디오 · 영상 · 문서를 붙입니다 (한 번에 ${MAX_FILES}개, 이미지는 ${MAX_IMAGES}장 · 장당 5MB, 그 밖은 100MB까지)`} variant="ghost" size="sm" icon={<Icon icon={PaperClipIcon} size="sm" />} clickAction={async () => attach(await pickFiles())} />}
               drawer={
@@ -1851,7 +1831,7 @@ export function DraftConversation({project, pane}: {project: string | null; pane
         </LayoutContent>
       }
       footer={
-        <LayoutFooter>
+        <LayoutFooter hasDivider>
           <VStack gap={2}>
             {over === 'files' && <Banner status="info" title="여기에 놓으면 첫 메시지에 붙입니다" description="이미지 · 오디오 · 영상 · 문서를 받습니다." />}
             <SettingRow>
@@ -1892,7 +1872,7 @@ export function DraftConversation({project, pane}: {project: string | null; pane
               onChange={setText}
               onSubmit={send}
               density={pane ? 'compact' : undefined}
-              elevation={pane ? 'none' : undefined}
+              elevation="none"
               placeholder={pane ? '무엇을 할지 적으세요 (명령은 /help · 파일 첨부는 한 대화 보기에서)' : '무엇을 할지 적으세요 (파일은 붙여넣거나 끌어다 놓을 수 있습니다 · 명령은 /help)'}
               headerActions={pane ? undefined : <IconButton label="파일 붙이기" tooltip={`이미지 · 오디오 · 영상 · 문서를 붙입니다 (한 번에 ${MAX_FILES}개, 이미지는 ${MAX_IMAGES}장 · 장당 5MB, 그 밖은 100MB까지)`} variant="ghost" size="sm" icon={<Icon icon={PaperClipIcon} size="sm" />} clickAction={async () => addFiles(await pickFiles())} />}
               drawer={
@@ -1979,14 +1959,15 @@ export function SessionList({view, sessions, projects, isLoaded, selected, onSwi
   return (
     <VStack gap={3}>
       <HStack gap={1} vAlign="center">
-        <Text type="label">대화</Text>
+        <Heading level={2}>대화</Heading>
         <InfoTip label="대화 목록 쓰는 법" content={LIST_HELP[view]} />
       </HStack>
       <SegmentedControl label="보기 방식" size="sm" layout="fill" value={view} onChange={v => v !== view && onSwitch(v as ChatView)}>
         <SegmentedControlItem value="single" label="한 대화" />
         <SegmentedControlItem value="board" label="대화 보드" />
       </SegmentedControl>
-      <Button label={board ? '새 대화를 보드에' : '새 대화'} variant="primary" onClick={onNew} />
+      {/* 채운 단추는 화면의 가장 중요한 일(보내기)에만 — 목록의 새 대화는 조용한 단추. */}
+      <Button label={board ? '새 대화를 보드에' : '새 대화'} variant="secondary" onClick={onNew} />
       {projects.length > 0 && (
         <VStack gap={1}>
           <Text type="supporting" color="secondary">

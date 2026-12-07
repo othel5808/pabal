@@ -41,6 +41,18 @@ test('가운데 폭: 보기를 붙이면 대화가 약 320폭 아래로 줄 때 
   assert.equal(fileViewLayout({ ...mid, layoutWidth: edge - 1, narrow: false, panelOpen: true, fileOpen: true }).mode, 'medium');
 });
 
+test('파일 칸을 붙이면 대화가 약 320폭 아래로 줄 때(900폭에 목록까지 있을 때)는 좁은 화면처럼 하나씩 채운다', () => {
+  // 600 − 300 = 300 < 320: 칸을 옆에 붙이면 대화가 세로로 무너진다
+  const tight = { layoutWidth: 600, panelWidth: 300, viewWidth: FILE_VIEW_DEFAULT_WIDTH, narrow: false };
+  assert.deepEqual(fileViewLayout({ ...tight, panelOpen: true, fileOpen: false }), { mode: 'narrow', content: 'panel', endView: false, endPanel: false, back: false, panelHidden: false });
+  assert.deepEqual(fileViewLayout({ ...tight, panelOpen: true, fileOpen: true }), { mode: 'narrow', content: 'view', endView: false, endPanel: false, back: true, panelHidden: true });
+  // 칸을 닫으면 대화만(입력칸도 다시 보인다)
+  assert.deepEqual(fileViewLayout({ ...tight, panelOpen: false, fileOpen: true }), { mode: 'wide', content: 'chat', endView: false, endPanel: false, back: false, panelHidden: false });
+  // 경계: 칸을 붙이고 남는 폭이 딱 320이면 옆에 붙인다, 하나 모자라면 하나씩
+  assert.equal(fileViewLayout({ ...tight, layoutWidth: 300 + CHAT_MIN_WIDTH, panelOpen: true, fileOpen: false }).mode, 'wide');
+  assert.equal(fileViewLayout({ ...tight, layoutWidth: 300 + CHAT_MIN_WIDTH - 1, panelOpen: true, fileOpen: false }).mode, 'narrow');
+});
+
 test('폭을 아직 모르면(재기 전) 넓은 화면으로 둔다', () => {
   assert.equal(fileViewLayout({ ...base, layoutWidth: null, narrow: false, panelOpen: true, fileOpen: true }).mode, 'wide');
 });

@@ -46,6 +46,7 @@ Iris 웹 화면(`web/`)의 모양 기준이다. 화면을 새로 만들거나 �
 | `Rows({children, empty})` | 선으로 나눈 줄 목록. 줄마다 위에 가는 선 하나(첫 줄 포함). 비면 `empty`를 흐린 글로. |
 | `RowGroup({title, count, actions, empty, children})` | `GroupTitle` + `Rows`. "내 차례 2", "대기 11" 같은 묶음 하나. |
 | `StageBar({task, detail, isLabelHidden})` | 작업의 네 칸 단계 막대(작업 · 검증 · 리뷰 · 반영) + 지금 단계 이름. `detail`은 이름 뒤에 " · "로 붙는다(예: `2회차`). 값은 `web/src/stageBar.ts`의 `stageBar(task)`가 만든다 — 끝난 칸은 흐린 채움, 지금 칸은 진행 초록 · 내 차례 주황 · 취소 붉은색 · 기다림은 반만 채운 흐린 색. |
+| `SpeakerRow({who, at, isMine, children})` | 대화 기록의 한 차례(시안 `#chat`): 왼쪽 좁은 칸에 말한 쪽 이름 · 시각(흐린 작은 글), 오른쪽에 내용. `isMine`(내 말)이면 줄에 옅은 바탕. 말풍선 · 테두리 상자 대신 이것을 쓴다. |
 | `Block({title, hint, actions, children})` | 설정류 화면의 구역 제목과 내용(예전부터 있던 부품). |
 
 ## 화면 틀 (`web/src/App.tsx`)

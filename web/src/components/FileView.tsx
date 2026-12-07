@@ -26,7 +26,7 @@ export interface FileViewProps {
   /** 바뀔 때마다 다시 읽는다(대화의 턴이 끝났을 때 · 파일 칸 새로고침). */
   reloadKey: number;
   onClose: () => void;
-  /** 좁은 화면: "← 목록"으로 파일 칸에 돌아간다. */
+  /** 좁은 화면: "목록"으로 파일 칸에 돌아간다. */
   onBack?: () => void;
 }
 
@@ -186,7 +186,7 @@ export function FileView({picked, reloadKey, onClose, onBack}: FileViewProps) {
   return (
     <VStack gap={2}>
       <HStack gap={1} vAlign="center">
-        {onBack && <Button label="← 목록" variant="ghost" size="sm" onClick={onBack} />}
+        {onBack && <Button label="목록" variant="ghost" size="sm" onClick={onBack} />}
         <StackItem size="fill">
           <Text type="code" maxLines={1} hasTruncateTooltip>
             {picked.path}

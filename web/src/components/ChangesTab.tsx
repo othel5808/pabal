@@ -7,6 +7,7 @@ import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {VStack} from '@astryxdesign/core/Stack';
 import {Text} from '@astryxdesign/core/Text';
+import {GroupTitle} from '../ui';
 import type {FileGitInfo} from '../api';
 import {STATUS_INFO, gitHeadText, type PickedFile} from '../filePanel';
 
@@ -27,6 +28,7 @@ export function ChangesTab({root, git, picked, onPick}: ChangesTabProps) {
       <Text type="supporting" color="secondary" maxLines={2} hasTruncateTooltip>
         {gitHeadText(git)}
       </Text>
+      <GroupTitle title="커밋하지 않은 변경" count={changes.length ? `${changes.length}${git.changes_truncated ? '+' : ''}` : null} />
       {changes.length === 0 ? (
         <Text type="supporting" color="secondary">
           커밋하지 않은 변경이 없습니다.
