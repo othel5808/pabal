@@ -341,6 +341,27 @@ function authNeedles(h: Headers): string[] {
 }
 
 /**
+ * 업데이트 전 코어가 배달 기록에 적던 값(중복 조회에서만 쓴다). 그때의 거르기 그대로다: 비밀값이나 서명 · 토큰 머리글
+ * 세 개의 값(`sha256=`을 뗀 것 포함)이 들어 있으면 ''(부르는 쪽이 본문 해시로 바꾼다), 아니면 한 줄로 만들어 100자에서 자른 값.
+ * 지금의 거르기(safeHeaderValue)는 가리는 값이 더 많으므로 이 판정에 쓰지 않는다 — 쓰면 예전에 번호 그대로 적힌 배달을 놓친다.
+ */
+function legacyDeliveryValue(h: Headers, name: string, secret: string | null): string {
+  const raw = header(h, name);
+  if (!raw) return '';
+  const needles: string[] = secret ? [secret] : [];
+  for (const n of ['x-gitlab-token', 'x-hub-signature-256', 'x-iris-signature']) {
+    const v = header(h, n).trim();
+    if (!v) continue;
+    needles.push(v);
+    const m = /^sha256=(.+)$/i.exec(v);
+    if (m) needles.push(m[1]!);
+  }
+  const value = tplValue(raw).slice(0, 100);
+  const hay = [raw.toLowerCase(), value.toLowerCase()];
+  return needles.some((x) => hay.some((s) => s.includes(x.toLowerCase()))) ? '' : value;
+}
+
+/**
  * 이벤트 · 배달 머리글 값을 사건 · 작업에 싣기 전에 거른다. 비밀값이나 이 요청의 서명 · 토큰 · 접근 토큰 머리글 값이
  * (그대로든 방식 이름을 뗀 것이든, 대소문자를 가리지 않고) 들어 있으면 ''을 돌려준다 — 부르는 쪽이 대신할 값을 넣는다.
  */
@@ -406,7 +427,8 @@ export function receiveInboundWebhook(db: Db, secrets: SecretStore, req: { name:
   const dedupeKey = rawDelivery ? `id-${createHash('sha256').update(`delivery\0${w.id}\0`).update(rawDelivery).digest('hex')}` : bodyHash;
   // 예전 형식: 업데이트 전 코어는 배달 번호를 한 줄로 만들어 100자에서 자른 값을 그대로 적었다. 그 줄이 기간 안에 남아 있으면
   // 업데이트 뒤에 같은 배달이 와도 중복이어야 하므로 조회에서만 함께 본다(새로 적는 값은 새 형식뿐 — 예전 줄은 기간이 지나면 지워진다).
-  const legacyKey = rawDelivery ? tplValue(rawDelivery).slice(0, 100) : bodyHash;
+  // 예전 코어는 번호에 비밀값이나 이 요청의 서명 · 토큰 머리글 값이 들어 있으면 번호 대신 본문 해시를 적었다 — 그 판정을 그대로 되풀이한다.
+  const legacyKey = legacyDeliveryValue(req.headers, HEADERS[scheme].delivery, secret) || bodyHash;
   const delivery = safeHeaderValue(req.headers, HEADERS[scheme].delivery, secret, req.redact) || (rawDelivery ? REDACTED : bodyHash);
 
   let payload: unknown = null;

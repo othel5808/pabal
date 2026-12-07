@@ -2,7 +2,7 @@
 // 비밀값은 메모리 보관소에만 둔다(실제 키체인을 건드리지 않는다). 시간은 넣어 준 시계(now)로만 맞춘다 — 기다리지 않는다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -283,6 +283,27 @@ test('중복: 예전 형식(배달 번호 그대로)으로 적힌 배달 기록�
     const rows = w.db.all<{ delivery: string }>('SELECT delivery FROM inbound_webhook_deliveries').map((r) => r.delivery);
     assert.deepEqual(rows.length, 1);
     assert.match(rows[0]!, /^id-[0-9a-f]{64}$/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('중복: 예전 형식이 배달 번호를 가려 본문 해시로 적은 기록도 기간 안이면 중복이다(비밀값 · 서명이 든 번호)', () => {
+  const w = setup();
+  try {
+    const { webhook, secret } = addInboundWebhook(w.db, w.secrets, { name: 'gh', project: 'demo', scheme: 'github', title_tpl: 'PR' }, USER);
+    const bodyHash = `sha256-${createHash('sha256').update(PAYLOAD).digest('hex').slice(0, 32)}`;
+    // 업데이트 전 코어는 배달 번호에 비밀값이나 서명이 들어 있으면 번호 대신 본문 해시를 적었다.
+    w.db.run('INSERT INTO inbound_webhook_deliveries (id, webhook_id, delivery, received_at) VALUES (?,?,?,?)', 'whd_legacy', webhook.id, bodyHash, T0);
+    const sig = createHmac('sha256', secret).update(PAYLOAD).digest('hex');
+    for (const delivery of [`d-${secret}`, `d-${sig}`]) {
+      const r = receiveInboundWebhook(w.db, w.secrets, { name: 'gh', headers: githubHeaders(secret, PAYLOAD, { 'x-github-delivery': delivery }), rawBody: PAYLOAD, now: T0 + 30 * 60_000 });
+      assert.equal(r.code, 'duplicate', delivery === `d-${secret}` ? '비밀값이 든 번호' : '서명이 든 번호');
+    }
+    assert.equal(taskCount(w), 0);
+    // 가려지지 않는 보통 번호는 예전에도 번호 그대로 적혔으므로, 본문이 같아도 본문 해시 줄과 견주지 않는다.
+    assert.equal(receiveInboundWebhook(w.db, w.secrets, { name: 'gh', headers: githubHeaders(secret, PAYLOAD, { 'x-github-delivery': 'plain-d-1' }), rawBody: PAYLOAD, now: T0 + 30 * 60_000 }).status, 201);
+    assert.equal(taskCount(w), 1);
   } finally {
     w.cleanup();
   }
