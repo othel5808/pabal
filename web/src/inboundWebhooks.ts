@@ -44,6 +44,12 @@ export function webhookLines(rows: Row[] | null | undefined): WebhookLine[] {
   }));
 }
 
+/** 좁은 화면에서 빠지는 열(프로젝트 · 방식 · 이벤트 · 마지막으로 받은 때 · 받은 수 · 거절한 수)을 한 줄로. 시각 꼴은 화면이 넘긴다. */
+export function narrowSummary(w: WebhookLine, fmtTime: (ms: number) => string): string {
+  const last = w.lastReceivedAt ? fmtTime(w.lastReceivedAt) : '아직 없음';
+  return `${w.project} · ${w.scheme} · 이벤트 ${w.events} · 마지막으로 받은 때 ${last} · 받음 ${w.received} · 거절 ${w.rejected}`;
+}
+
 /** 화면에 보일 터미널 명령. 글은 iris webhook의 안내와 같은 말을 쓴다. */
 export const WEBHOOK_COMMANDS: {cmd: string; what: string}[] = [
   {cmd: 'iris webhook add <이름> --project <프로젝트> --scheme generic|github|gitlab --title "<제목 틀>"', what: '만들기 — 비밀값은 이때 한 번만 보입니다. --event로 받을 이벤트 종류를, --body로 본문 틀을 줍니다.'},

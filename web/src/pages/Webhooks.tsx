@@ -7,8 +7,8 @@ import {HStack, VStack} from '@astryxdesign/core/Stack';
 import {Table, proportional, type TableColumn} from '@astryxdesign/core/Table';
 import {Text} from '@astryxdesign/core/Text';
 import {useData, type Row} from '../api';
-import {Block, Mono, Page, Time, narrowColumns, useNarrow} from '../ui';
-import {WEBHOOK_COMMANDS, WEBHOOK_EMPTY_TITLE, WEBHOOK_NOTE, webhookLines, type WebhookLine} from '../inboundWebhooks';
+import {Block, Mono, Page, Time, fmtClock, narrowColumns, useNarrow} from '../ui';
+import {WEBHOOK_COMMANDS, WEBHOOK_EMPTY_TITLE, WEBHOOK_NOTE, narrowSummary, webhookLines, type WebhookLine} from '../inboundWebhooks';
 
 type LineRow = WebhookLine & Row;
 
@@ -49,7 +49,7 @@ export function WebhooksPage() {
           </Text>
           {isNarrow && (
             <Text type="supporting" color="secondary">
-              {w.project} · {w.scheme} · 이벤트 {w.events} · 받음 {w.received} · 거절 {w.rejected}
+              {narrowSummary(w, fmtClock)}
             </Text>
           )}
         </VStack>

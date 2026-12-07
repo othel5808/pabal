@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SETTINGS_GROUPS, resolveSettings, settingsLabel } from '../web/src/settingsNav.ts';
-import { WEBHOOK_COMMANDS, WEBHOOK_EMPTY_TITLE, WEBHOOK_NOTE, eventsText, receivePath, schemeText, webhookLines } from '../web/src/inboundWebhooks.ts';
+import { WEBHOOK_COMMANDS, WEBHOOK_EMPTY_TITLE, WEBHOOK_NOTE, eventsText, narrowSummary, receivePath, schemeText, webhookLines } from '../web/src/inboundWebhooks.ts';
 
 const WEB = join(import.meta.dirname, '..', 'web', 'src');
 
@@ -36,6 +36,20 @@ test('목록 줄: 이름 · 프로젝트 · 방식 · 켜짐 · 이벤트 · 마
   assert.equal(eventsText({ events: [] }), '모두');
   assert.equal(receivePath('a-b'), '/hooks/in/a-b');
   assert.deepEqual(webhookLines(null), []);
+});
+
+test('좁은 화면 요약 줄에도 마지막으로 받은 때가 있다(열이 빠져도 수신 시각을 볼 수 있게)', () => {
+  const [got, never] = webhookLines([
+    { id: 'whk_1', name: 'gh-pr', project_name: 'demo', scheme: 'github', enabled: true, events: ['push'], last_received_at: 1_700_000_000_000, received_count: 3, rejected_count: 1, has_secret: true, title_tpl: 't' },
+    { id: 'whk_2', name: 'gen', project_name: 'ops', scheme: 'generic', enabled: true, events: null, last_received_at: null, received_count: 0, rejected_count: 0, has_secret: true, title_tpl: 't' },
+  ]);
+  const fmt = (ms: number) => `T${ms}`;
+  const a = narrowSummary(got!, fmt);
+  assert.match(a, /마지막으로 받은 때 T1700000000000/);
+  for (const part of ['demo', 'GitHub', '이벤트 push', '받음 3', '거절 1']) assert.ok(a.includes(part), part);
+  assert.match(narrowSummary(never!, fmt), /마지막으로 받은 때 아직 없음/);
+  const src = readFileSync(join(WEB, 'pages', 'Webhooks.tsx'), 'utf8');
+  assert.match(src, /narrowSummary\(/, '좁은 화면이 요약 줄 함수를 쓰지 않음');
 });
 
 test('안내: 쓸 CLI 명령(add · on · off · rotate · rm · test)과 "CLI에서만 · 받는 주소 · 밖에서 닿게 하는 방법은 사용자가"', () => {
