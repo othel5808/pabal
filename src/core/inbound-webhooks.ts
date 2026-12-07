@@ -404,6 +404,9 @@ export function receiveInboundWebhook(db: Db, secrets: SecretStore, req: { name:
   const rawDelivery = header(req.headers, HEADERS[scheme].delivery).trim();
   const bodyHash = `sha256-${createHash('sha256').update(raw).digest('hex').slice(0, 32)}`;
   const dedupeKey = rawDelivery ? `id-${createHash('sha256').update(`delivery\0${w.id}\0`).update(rawDelivery).digest('hex')}` : bodyHash;
+  // 예전 형식: 업데이트 전 코어는 배달 번호를 한 줄로 만들어 100자에서 자른 값을 그대로 적었다. 그 줄이 기간 안에 남아 있으면
+  // 업데이트 뒤에 같은 배달이 와도 중복이어야 하므로 조회에서만 함께 본다(새로 적는 값은 새 형식뿐 — 예전 줄은 기간이 지나면 지워진다).
+  const legacyKey = rawDelivery ? tplValue(rawDelivery).slice(0, 100) : bodyHash;
   const delivery = safeHeaderValue(req.headers, HEADERS[scheme].delivery, secret, req.redact) || (rawDelivery ? REDACTED : bodyHash);
 
   let payload: unknown = null;
@@ -419,7 +422,7 @@ export function receiveInboundWebhook(db: Db, secrets: SecretStore, req: { name:
     // 중복 판정과 작업 만들기는 한 트랜잭션: 기간이 지난 배달 기록을 지우고 → 같은 배달 번호가 남아 있으면 중복 → 없으면 새 줄의 id로 키를 만들어 작업.
     created = db.tx((): InboundResult | null => {
       db.run('DELETE FROM inbound_webhook_deliveries WHERE webhook_id = ? AND received_at <= ?', w.id, at - s.webhook_dedupe_min * 60_000);
-      if (db.get('SELECT 1 FROM inbound_webhook_deliveries WHERE webhook_id = ? AND delivery = ?', w.id, dedupeKey)) return null;
+      if (db.get('SELECT 1 FROM inbound_webhook_deliveries WHERE webhook_id = ? AND delivery IN (?, ?)', w.id, dedupeKey, legacyKey)) return null;
       const did = newId('whd');
       db.run('INSERT INTO inbound_webhook_deliveries (id, webhook_id, delivery, received_at) VALUES (?,?,?,?)', did, w.id, dedupeKey, at);
       const { task } = createTask(db, { project: w.project_id, title, body, key: `webhook:${did}`, event_label: `웹훅 ${w.name}에서 옴${event ? ` · 이벤트 ${event}` : ''}` }, `webhook:${w.name}`);

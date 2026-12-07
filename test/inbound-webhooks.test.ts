@@ -265,6 +265,29 @@ test('중복: 앞 100자가 같고 뒤가 다른 배달 번호는 서로 다른 
   }
 });
 
+test('중복: 예전 형식(배달 번호 그대로)으로 적힌 배달 기록도 기간 안이면 중복, 기간이 지나면 새로 받는다', () => {
+  const w = setup();
+  try {
+    const { webhook, secret } = addInboundWebhook(w.db, w.secrets, { name: 'gh', project: 'demo', scheme: 'github', title_tpl: 'PR' }, USER);
+    // 업데이트 전 코어가 적던 줄: delivery 칸에 배달 번호를 그대로(100자까지) 둔다.
+    w.db.run('INSERT INTO inbound_webhook_deliveries (id, webhook_id, delivery, received_at) VALUES (?,?,?,?)', 'whd_legacy', webhook.id, 'old-d-1', T0);
+    const send = (at: number) => receiveInboundWebhook(w.db, w.secrets, { name: 'gh', headers: githubHeaders(secret, PAYLOAD, { 'x-github-delivery': 'old-d-1' }), rawBody: PAYLOAD, now: at });
+    const dup = send(T0 + 30 * 60_000);
+    assert.equal(dup.status, 200);
+    assert.equal(dup.code, 'duplicate');
+    assert.equal(taskCount(w), 0);
+    const later = send(T0 + 60 * 60_000 + 1);
+    assert.equal(later.status, 201);
+    assert.equal(taskCount(w), 1);
+    // 새로 적는 줄은 새 형식만이다.
+    const rows = w.db.all<{ delivery: string }>('SELECT delivery FROM inbound_webhook_deliveries').map((r) => r.delivery);
+    assert.deepEqual(rows.length, 1);
+    assert.match(rows[0]!, /^id-[0-9a-f]{64}$/);
+  } finally {
+    w.cleanup();
+  }
+});
+
 test('중복: 기간 안에 비밀값을 rotate해도 같은 배달 번호는 다시 작업을 만들지 않는다', () => {
   const w = setup();
   try {
