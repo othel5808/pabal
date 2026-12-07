@@ -8,6 +8,7 @@ import { CHAT_RUNNERS, resolveRef } from './config.ts';
 import { rmSync } from 'node:fs';
 import { deleteCheckpoints } from './checkpoints.ts';
 import { pauseGoalOnStop } from './goal.ts';
+import { sessionActivities } from './session-activity.ts';
 import { MAX_FILES_PER_TURN, MAX_IMAGES_PER_TURN, findMediaRefs, kindOf, mediaKindOf, uploadsDir, type Attachment, type MediaRef } from './attachments.ts';
 
 export type SessionKind = 'chat' | 'task' | 'review' | 'sub';
@@ -59,18 +60,21 @@ export function createSession(db: Db, input: SessionInput, actor: string): Row {
 }
 
 /** 대화 목록. id를 주면 그 대화만 고른다(웹 화면의 알림이 최근 목록 밖으로 밀린 대화를 찾을 때 — web/src/webNotify.ts sessionLookupPath). */
+/** 줄마다 activity: 목록의 상태 값 하나(src/core/session-activity.ts) · seen_at: 마지막으로 본 때. */
 export function listSessions(db: Db, opts: { kind?: string; limit?: number; id?: string } = {}): Row[] {
   const where = [...(opts.kind ? ['s.kind = ?'] : []), ...(opts.id ? ['s.id = ?'] : [])];
-  return db
+  const rows = db
     .all(
       `SELECT s.id, s.title, s.kind, s.status, s.status_reason, s.permission_mode, s.yolo, s.model, s.cwd, s.project_id, s.profile_id, s.task_id, s.parent_id,
-              s.input_tokens, s.output_tokens, s.created_at, s.updated_at, p.name AS project_name, pr.name AS profile_name,
+              s.input_tokens, s.output_tokens, s.created_at, s.updated_at, s.seen_at, p.name AS project_name, pr.name AS profile_name,
               (SELECT count(*) FROM inbox i WHERE i.session_id = s.id AND i.status = 'pending') AS pending_inbox,
               (SELECT count(*) FROM todos t WHERE t.session_id = s.id) AS todos
        FROM sessions s LEFT JOIN projects p ON p.id = s.project_id JOIN profiles pr ON pr.id = s.profile_id
        ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY s.updated_at DESC LIMIT ?`,
       ...(opts.kind ? [opts.kind] : []), ...(opts.id ? [opts.id] : []), opts.limit ?? 100,
     );
+  const activity = sessionActivities(db, rows.map((r) => String(r.id)));
+  return rows.map((r) => ({ ...r, activity: activity.get(String(r.id)) ?? 'none' }));
 }
 
 /** 세션 상태 변경. 사유와 함께 남긴다. */
@@ -276,6 +280,7 @@ export function sessionDetail(db: Db, id: string): Row {
   const s = getSession(db, id);
   return {
     ...s,
+    activity: sessionActivities(db, [id]).get(s.id) ?? 'none',
     system: undefined,
     profile: db.get('SELECT id, name, runner, model FROM profiles WHERE id = ?', s.profile_id),
     project: s.project_id ? db.get('SELECT id, name, path FROM projects WHERE id = ?', s.project_id) : null,

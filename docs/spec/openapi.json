@@ -7113,7 +7113,9 @@
                     "project_name": "demo",
                     "profile_name": "worker",
                     "pending_inbox": 0,
-                    "todos": 0
+                    "todos": 0,
+                    "seen_at": 1764979205000,
+                    "activity": "none"
                   }
                 ]
               }
@@ -7133,7 +7135,7 @@
             }
           }
         },
-        "description": "대화 목록. 마지막으로 바뀐 것 먼저. 대기 중인 확인 요청 수와 묶인 할 일 수를 붙인다.",
+        "description": "대화 목록. 마지막으로 바뀐 것 먼저. 대기 중인 확인 요청 수와 묶인 할 일 수, 목록의 상태 값(`activity`)과 마지막으로 본 때(`seen_at`)를 붙인다. 상태 값은 서버가 한 곳(`src/core/session-activity.ts`)에서 계산해 터미널과 웹이 같은 값을 쓴다.",
         "parameters": [
           {
             "name": "kind",
@@ -7522,6 +7524,8 @@
                   "created_at": 1764979200000,
                   "updated_at": 1764979205000,
                   "yolo": 0,
+                  "seen_at": 1764979205000,
+                  "activity": "none",
                   "profile": {
                     "id": "prof_abcd1234",
                     "name": "worker",
@@ -8460,6 +8464,82 @@
           }
         },
         "description": "그 대화의 대기 · 실행 · 기다리는 턴을 모두 취소한다. 실행 중인 프로세스는 DB 상태를 보고 스스로 멈춘다. 걸린 도구 승인 요청은 거절로 닫고(`세션을 멈춤`), 계정을 기다리던 대화는 idle로 돌린다. 걸어 둔 승인 방식 · yolo가 있으면 옮긴다. 사건 `turn.cancelled`(멈춘 것이 있을 때). 본문은 보지 않지만 JSON 요청이어야 한다(아니면 415). 없는 대화도 오류 없이 `{\"stopped\": 0}`.",
+        "x-iris-no-body": true
+      }
+    },
+    "/api/sessions/{id}/seen": {
+      "post": {
+        "operationId": "markSessionSeen",
+        "tags": [
+          "대화"
+        ],
+        "summary": "본 것으로 친다",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "바꾼 본 때와 지금 상태 값",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "seen_at",
+                    "activity"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "대화 ID"
+                    },
+                    "seen_at": {
+                      "type": "integer",
+                      "description": "마지막으로 본 때(서버 시각)"
+                    },
+                    "activity": {
+                      "$ref": "#/components/schemas/SessionActivity"
+                    }
+                  }
+                },
+                "example": {
+                  "id": "s_abcd1234",
+                  "seen_at": 1764979300000,
+                  "activity": "none"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "`not_found` — 없는 대화",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          }
+        },
+        "description": "대화의 마지막으로 본 때(`seen_at`)를 지금으로 바꾼다 — 그 앞에 온 답은 목록에서 `new_reply`로 치지 않는다. 웹에서 대화를 열 때 부른다. `updated_at`은 바꾸지 않아 목록 순서가 그대로다. 사건을 남기지 않는다. 웹 화면(같은 출처의 Origin)에서 온 요청만 받는다(없으면 403 `origin_required`). 에이전트 도구 · 대화 도구에는 이 길이 없다. 본문은 보지 않지만 JSON 요청이어야 한다(아니면 415).",
         "x-iris-no-body": true
       }
     },
@@ -21522,7 +21602,7 @@
         }
       },
       "Forbidden": {
-        "description": "`bad_host` — 허용되지 않은 Host, `cross_site` — 다른 사이트의 Origin, `origin_required` — Origin이 필요한 경로(대화 만들기 · 설정 바꾸기 · 이어 가기 · 되돌리기 · 지속 목표 바꾸기)에 Origin이 없다.",
+        "description": "`bad_host` — 허용되지 않은 Host, `cross_site` — 다른 사이트의 Origin, `origin_required` — Origin이 필요한 경로(대화 만들기 · 설정 바꾸기 · 이어 가기 · 되돌리기 · 지속 목표 바꾸기 · 본 것으로 치기)에 Origin이 없다.",
         "content": {
           "application/json": {
             "schema": {
@@ -24901,6 +24981,19 @@
           }
         }
       },
+      "SessionActivity": {
+        "type": "string",
+        "enum": [
+          "waiting_me",
+          "failed",
+          "stopped",
+          "running",
+          "waiting_children",
+          "new_reply",
+          "none"
+        ],
+        "description": "대화 목록의 상태 값 하나(급한 순서): `waiting_me` 나를 기다림(이 대화 · 하위 대화에서 나온 사용자 몫 확인 요청이 열려 있음) > `failed` 마지막 턴이 오류로 끝남 > `stopped` 마지막 턴을 사용자가 멈춤 > `running` 턴이 대기 · 실행 · 계정 대기 중 > `waiting_children` 턴은 끝났는데 하위 대화의 턴이나 백그라운드 프로세스가 돎 > `new_reply` 마지막으로 본 때 뒤에 답이 옴 > `none`."
+      },
       "SessionListItem": {
         "type": "object",
         "description": "대화 목록의 한 줄(`listSessions`).",
@@ -24925,7 +25018,9 @@
           "project_name",
           "profile_name",
           "pending_inbox",
-          "todos"
+          "todos",
+          "activity",
+          "seen_at"
         ],
         "properties": {
           "id": {
@@ -25026,6 +25121,16 @@
           "updated_at": {
             "type": "integer",
             "description": "마지막으로 바뀐 시각"
+          },
+          "activity": {
+            "$ref": "#/components/schemas/SessionActivity"
+          },
+          "seen_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "마지막으로 본 때(`POST /api/sessions/{id}/seen`). 없으면 연 적 없음 — 온 답은 모두 새 답"
           },
           "project_name": {
             "type": [
@@ -25811,7 +25916,8 @@
           "account",
           "goal",
           "context",
-          "context_warns"
+          "context_warns",
+          "activity"
         ],
         "properties": {
           "id": {
@@ -25919,6 +26025,16 @@
           "updated_at": {
             "type": "integer",
             "description": "마지막으로 바뀐 시각"
+          },
+          "activity": {
+            "$ref": "#/components/schemas/SessionActivity"
+          },
+          "seen_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "마지막으로 본 때(`POST /api/sessions/{id}/seen`). 없으면 연 적 없음 — 온 답은 모두 새 답"
           },
           "yolo": {
             "type": "integer",

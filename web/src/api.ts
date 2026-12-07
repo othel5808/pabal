@@ -164,6 +164,23 @@ export function useSession(id: string): SessionData {
   return {...state, reload: load};
 }
 
+// ── 대화 목록의 상태(서버 src/core/session-activity.ts가 계산) ──
+
+/** 대화마다 하나, 급한 순서: 나를 기다림 > 실패 > 멈춤 > 실행 중 > 하위 작업을 기다림 > 새 답 > 없음. */
+export type SessionActivity = 'waiting_me' | 'failed' | 'stopped' | 'running' | 'waiting_children' | 'new_reply' | 'none';
+
+/** GET /api/sessions 줄(과 대화 상세)에 실리는 칸. */
+export interface SessionActivityFields {
+  activity?: SessionActivity;
+  /** 마지막으로 본 때(없으면 연 적 없음). */
+  seen_at?: number | null;
+}
+
+/** 본 것으로 치기: 대화를 열 때 부른다. 목록 순서(updated_at)는 바뀌지 않는다. */
+export function markSessionSeen(id: string): Promise<{id: string; seen_at: number; activity: SessionActivity}> {
+  return api('POST', `/api/sessions/${encodeURIComponent(id)}/seen`, {});
+}
+
 // ── 파일 올리기 ──
 
 export interface Uploaded {

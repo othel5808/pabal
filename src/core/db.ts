@@ -1205,6 +1205,12 @@ const MIGRATIONS: string[] = [
   ALTER TABLE schedules ADD COLUMN auto_stopped_at INTEGER;
   ALTER TABLE schedules ADD COLUMN last_fail_reason TEXT;
   `,
+  // 대화 목록 상태(src/core/session-activity.ts): 마지막으로 본 때. 이 뒤에 온 답이 있으면 "새 답". 웹에서 대화를 열면 바꾼다(updated_at은 그대로).
+  //  기존 대화는 마지막으로 바뀐 때로 채운다 — 올린 뒤 모든 대화가 새 답으로 한꺼번에 뜨지 않게. 새 대화는 비워 둔다(연 적 없음 — 온 답은 모두 새 답).
+  `
+  ALTER TABLE sessions ADD COLUMN seen_at INTEGER;
+  UPDATE sessions SET seen_at = updated_at;
+  `,
 ];
 
 function migrate(db: Db): void {

@@ -37,6 +37,7 @@ import { defaultSecretStore, type SecretStore } from '../connect/secrets.ts';
 import { getSettings, updateSettings, engineStatus, appVersion, SKILL_CURATE_KEYS } from '../core/settings.ts';
 import { diffText, diffStat, revParse } from '../engine/git.ts';
 import * as ss from '../core/sessions.ts';
+import { markSessionSeen } from '../core/session-activity.ts';
 import { listModelGroups, type ModelDeps } from '../core/models.ts';
 import { sessionHandoffs } from '../core/handoff.ts';
 import { applyNextMode } from '../core/turn-boundary.ts';
@@ -463,6 +464,9 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     sendFile(req, res, file, basename(file));
     return RAW;
   });
+  // 본 것으로 치기(대화 목록의 "새 답" 기준 — core/session-activity.ts): 마지막으로 본 때만 바꾼다(updated_at · 목록 순서는 그대로).
+  // 웹 화면(같은 출처)에서 대화를 열 때만 부른다(originRequired). 에이전트 도구 · 대화 도구에는 이 길이 없다.
+  route('POST', '/api/sessions/:id/seen', ({ params }) => markSessionSeen(db, params[0]!, opts.now?.() ?? Date.now()));
   route('POST', '/api/sessions/:id/stop', ({ params }) => {
     const stopped = ss.cancelTurns(db, params[0]!, ACTOR);
     applyNextMode(db, params[0]!);
@@ -869,7 +873,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
    */
   function originRequired(req: IncomingMessage, path: string): boolean {
     return (req.method === 'POST' && path === '/api/sessions') || (req.method === 'PATCH' && /^\/api\/sessions\/[^/]+$/.test(path))
-      || (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/(continue|undo|retry|checkpoints\/[^/]+\/restore|goal|goal\/off|goal\/resume)$/.test(path))
+      || (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/(continue|undo|retry|checkpoints\/[^/]+\/restore|goal|goal\/off|goal\/resume|seen)$/.test(path))
       // 막는 규칙 바꾸기(더하기 · 빼기 · 사설망 풀기): 에이전트 셸의 단순한 curl로 규칙을 걷지 못하게. 터미널에서는 iris deny(사용자 이름표만).
       || ((req.method === 'POST' || req.method === 'DELETE') && /^\/api\/deny\//.test(path))
       // 스킬 자동 정리의 바꾸기(돌리기 · 고정 · 고정 풀기 · 보관 · 되살리기): 에이전트가 자기가 만든 스킬의 정리를 셸의 curl로 바꾸지 못하게. 터미널에서는 iris skill(사용자 이름표만).
