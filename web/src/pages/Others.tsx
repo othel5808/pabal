@@ -22,6 +22,7 @@ import {parseYoloMin, yoloActive, yoloConfirmText, yoloRemainingText, type YoloI
 import {checkpointSettingsText} from '../chatRollback';
 import {WebNotifySettings} from '../components/WebNotify';
 import {denyGapNotice, urlBlockText, type DenyInfo} from '../denyRules';
+import {failStreakText, lastResultView, nextRunText, onceText, scheduleStateText} from '../scheduleView';
 
 // ───────────────────────── 학습 ─────────────────────────
 
@@ -167,33 +168,78 @@ export function SchedulesPage() {
   const [cron, setCron] = useState('0 3 * * *');
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
+  const [runError, setRunError] = useState<string | null>(null);
+  const isNarrow = useNarrow();
+  // 지금 실행: 다음 실행 시각 · 켜짐은 그대로, 꺼진 예약도 된다(서버 runScheduleNow). 실패하면 위 띠에 오류를 보인다.
+  const runNow = async (s: Row) => {
+    setRunError(null);
+    try {
+      await api('POST', `/api/schedules/${s.id}/run`, {}); // 몸통 없는 POST는 서버가 bad_content_type으로 거절한다
+    } catch (e) {
+      setRunError(`${s.name} 지금 실행 실패: ${(e as Error).message}`);
+    }
+    schedules.reload();
+  };
+  const lastResult = (s: Row) => {
+    const v = lastResultView(s);
+    return v.variant ? <Badge variant={v.variant} label={v.label} /> : <Text type="supporting" color="secondary">{v.label}</Text>;
+  };
+  const nameCell = (s: Row) => (
+    <VStack gap={0.5}>
+      <HStack gap={1} vAlign="center" wrap="wrap">
+        <Text weight="semibold">{s.name}</Text>
+        {onceText(s) && <Badge variant="neutral" label={onceText(s)!} />}
+      </HStack>
+      <Text type="supporting" color="secondary">
+        만드는 작업: {s.title}
+      </Text>
+    </VStack>
+  );
+  const enabledCell = (s: Row) => (
+    <HStack gap={1} vAlign="center" wrap="wrap">
+      <Switch label={`${s.name} 켜기`} isLabelHidden value={Boolean(s.enabled)} changeAction={async on => { await api('PATCH', `/api/schedules/${s.id}`, {enabled: on}); schedules.reload(); }} />
+      <Text type="supporting" color={s.enabled ? undefined : 'secondary'}>{scheduleStateText(s)}</Text>
+    </HStack>
+  );
 
   const columns: TableColumn<Row>[] = [
-    {
-      key: 'name', header: '예약',
-      renderCell: s => (
-        <VStack gap={0.5}>
-          <Text weight="semibold">{s.name}</Text>
-          <Text type="supporting" color="secondary">
-            만드는 작업: {s.title}
-          </Text>
-        </VStack>
-      ),
-    },
-    {key: 'project_name', header: '프로젝트', width: pixel(160)},
-    {key: 'cron', header: '주기', width: pixel(150), renderCell: s => <Mono>{s.cron}</Mono>},
-    {key: 'next_run_at', header: '다음 실행', width: pixel(150), renderCell: s => (s.enabled ? fmtClock(s.next_run_at) : <Text color="secondary">꺼짐</Text>)},
+    {key: 'name', header: '예약', renderCell: nameCell},
+    {key: 'project_name', header: '프로젝트', width: pixel(140)},
+    {key: 'cron', header: '주기', width: pixel(130), renderCell: s => (s.cron ? <Mono>{s.cron}</Mono> : <Text color="secondary">-</Text>)},
+    {key: 'last_result', header: '마지막 결과', width: pixel(110), renderCell: lastResult},
+    {key: 'fail_streak', header: '연속 실패', width: pixel(90), align: 'end', renderCell: s => <Text>{failStreakText(s)}</Text>},
+    {key: 'next_run_at', header: '다음 실행', width: pixel(150), renderCell: s => <Text color={s.next_run_at ? undefined : 'secondary'}>{nextRunText(s, fmtClock)}</Text>},
     {key: 'last_run_at', header: '마지막 실행', width: pixel(120), renderCell: s => <Time ms={s.last_run_at} />},
-    {key: 'enabled', header: '켜짐', width: pixel(80), renderCell: s => <Switch label={`${s.name} 켜기`} isLabelHidden value={Boolean(s.enabled)} changeAction={async on => { await api('PATCH', `/api/schedules/${s.id}`, {enabled: on}); schedules.reload(); }} />},
-    {key: 'id', header: '', width: pixel(80), align: 'end', renderCell: s => <Button size="sm" variant="ghost" label="삭제" clickAction={async () => { await api('DELETE', `/api/schedules/${s.id}`); schedules.reload(); }} />},
+    {key: 'enabled', header: '켜짐', width: pixel(130), renderCell: enabledCell},
+    {key: 'id', header: '', width: pixel(170), align: 'end', renderCell: s => (
+      <HStack gap={1} hAlign="end" wrap={isNarrow ? 'wrap' : undefined}>
+        <Button size="sm" variant="secondary" label="지금 실행" tooltip="이 예약의 내용으로 작업 하나를 지금 만듭니다. 다음 실행 시각은 그대로입니다" clickAction={() => runNow(s)} />
+        <Button size="sm" variant="ghost" label="삭제" clickAction={async () => { await api('DELETE', `/api/schedules/${s.id}`); schedules.reload(); }} />
+      </HStack>
+    )},
   ];
+  // 좁은 폭: 예약 칸 아래에 마지막 결과 · 연속 실패 · 다음 실행을 한 줄로 붙이고, 켜짐과 동작 단추만 따로 남긴다.
+  const shown = narrowColumns(columns, isNarrow, {
+    name: {renderCell: s => (
+      <VStack gap={1}>
+        {nameCell(s)}
+        <HStack gap={1} vAlign="center" wrap="wrap">
+          {lastResult(s)}
+          <Text type="supporting" color="secondary">{`연속 실패 ${failStreakText(s)} · 다음 ${nextRunText(s, fmtClock)}`}</Text>
+        </HStack>
+      </VStack>
+    )},
+    enabled: {width: pixel(110)},
+    id: {width: pixel(110)},
+  });
   return (
     <Page
       title="예약 실행"
-      description="정해진 시각에 작업을 큐에 넣습니다(캘린더 일정은 “일정” 화면). 실행·검증·반영은 다른 작업과 똑같이 엔진이 맡습니다. 같은 회차는 한 번만 만들고, 꺼져 있던 동안 밀린 회차는 몰아서 만들지 않습니다."
+      description="정해진 시각에 작업을 큐에 넣습니다(캘린더 일정은 “일정” 화면). 실행·검증·반영은 다른 작업과 똑같이 엔진이 맡습니다. 같은 회차는 한 번만 만들고, 꺼져 있던 동안 밀린 회차는 몰아서 만들지 않습니다. 만든 작업이 잇달아 실패하면(설정 schedule_fail_stop번, 기본 3) 예약을 자동으로 멈추고 확인 요청을 올립니다. 고치기 · 한 번만 예약은 터미널(iris schedule set · add --once/--at)에서 합니다."
       error={schedules.error}
       actions={<Button label="예약 추가" variant="primary" onClick={() => setNew(true)} />}>
-      <Table data={schedules.data ?? []} columns={columns} idKey="id" verticalAlign="top" emptyState={<EmptyState title="예약 실행이 없습니다" description="반복해서 돌릴 작업이 있으면 추가하세요." />} />
+      {runError && <Banner status="error" title={runError} isDismissable onDismiss={() => setRunError(null)} />}
+      <Table data={schedules.data ?? []} columns={shown} idKey="id" verticalAlign="top" emptyState={<EmptyState title="예약 실행이 없습니다" description="반복해서 돌릴 작업이 있으면 추가하세요." />} />
       <FormDialog
         title="예약 추가"
         isOpen={isNew}
