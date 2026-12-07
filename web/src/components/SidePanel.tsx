@@ -1,4 +1,5 @@
 // 대화 화면 오른쪽 칸의 기능 탭 틀(대화 파일 탐색기 5). 맨 위 한 줄: 탭(파일 · 변경 · 진행, 수가 있으면 붙임) · 새로고침 · 닫기.
+// 진행 탭의 수(돌고 있는 것)를 위해 하위 에이전트 · 백그라운드 명령(GET …/agents)은 칸이 읽어 진행 탭에 넘긴다.
 // 탭 목록은 ../sidePanel.ts의 SIDE_TABS 한 곳에 있고, 탭의 내용은 탭마다 파일 하나다:
 //   파일 → FilePanel.tsx(뿌리 읽기도 맡는다 — 변경 탭이 같은 "어디" · git 정보를 본다), 변경 → ChangesTab.tsx(FilePanel이 끼운다), 진행 → RunTab.tsx.
 // FilePanel은 진행 탭에서도 내려놓지 않아(그리지만 않는다) 고른 곳 · 펼친 폴더 · 찾기가 탭을 오가도 그대로이고, 변경 수도 계속 붙는다.
@@ -12,13 +13,16 @@ import {ArrowPathIcon, XMarkIcon} from '@heroicons/react/24/outline';
 import type {PickedFile} from '../filePanel';
 import {parseSideTab, sideTabs, type SideTab, type TabCount} from '../sidePanel';
 import {FilePanel} from './FilePanel';
-import {RunTab} from './RunTab';
+import {RunTab, useRunData} from './RunTab';
+import {runCount, type RunAgentsResponse} from '../runTab';
 
 export interface SidePanelProps {
   sessionId: string;
   projectId: string | null;
   /** 대화의 턴이 끝날 때마다 바뀐다(다시 읽는다). */
   reloadKey: number;
+  /** 대화의 턴이 도는 중 — 진행 탭 · 그 수를 다시 읽는 주기를 정한다. */
+  busy: boolean;
   /** 고른 탭(브라우저에 기억 — 대화 화면이 들고 있다). */
   tab: SideTab;
   onTab: (t: SideTab) => void;
@@ -27,10 +31,13 @@ export interface SidePanelProps {
   onPick: (f: PickedFile) => void;
 }
 
-export function SidePanel({sessionId, projectId, reloadKey, tab, onTab, onClose, picked, onPick}: SidePanelProps) {
+export function SidePanel({sessionId, projectId, reloadKey, busy, tab, onTab, onClose, picked, onPick}: SidePanelProps) {
   const [refreshKey, setRefreshKey] = useState(0);
   const [changes, setChanges] = useState<TabCount | null>(null);
-  const tabs = sideTabs({changes});
+  // 진행 탭의 수(돌고 있는 것)는 탭을 열지 않아도 붙인다 — 하위 에이전트 · 백그라운드 명령은 칸이 읽어 진행 탭에 넘긴다.
+  const runKey = `${reloadKey}:${refreshKey}`;
+  const agents = useRunData<RunAgentsResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/agents`, busy, runKey);
+  const tabs = sideTabs({changes, run: runCount(agents.data)});
   const current = tabs.find(t => t.id === tab) ?? tabs[0]!;
   return (
     <VStack gap={2}>
@@ -55,7 +62,7 @@ export function SidePanel({sessionId, projectId, reloadKey, tab, onTab, onClose,
         picked={picked}
         onPick={onPick}
       />
-      {tab === 'run' && <RunTab sessionId={sessionId} refreshKey={refreshKey} />}
+      {tab === 'run' && <RunTab sessionId={sessionId} busy={busy} reloadKey={runKey} agents={agents} />}
     </VStack>
   );
 }

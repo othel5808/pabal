@@ -1130,7 +1130,7 @@ function useFilePanel(d: Row | undefined) {
   };
   const layout = fileViewLayout({narrow, panelOpen: prefs.open, fileOpen: picked !== null, layoutWidth, panelWidth: prefs.width, viewWidth});
   const panelBody = (sessionId: string, projectId: string | null) => (
-    <SidePanel sessionId={sessionId} projectId={projectId} reloadKey={reloadKey} tab={tab} onTab={setTab} onClose={() => setOpen(false)} picked={picked} onPick={setPicked} />
+    <SidePanel sessionId={sessionId} projectId={projectId} reloadKey={reloadKey} busy={busy} tab={tab} onTab={setTab} onClose={() => setOpen(false)} picked={picked} onPick={setPicked} />
   );
   const viewBody = () =>
     picked && (
