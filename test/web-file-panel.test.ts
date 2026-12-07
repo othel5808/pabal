@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import type { DirListing, FileEntry, FileGitInfo, FileRoot, FileRootsResponse } from '../web/src/filesDto.ts';
 import {
   FILE_PANEL_DEFAULT_WIDTH, FILE_PANEL_KEY, buildTree, changedUnder, defaultWhere, filterTree, flatPaths, gitHeadText, matchFilter,
-  readPanelPrefs, whereFor, whereOptions, writePanelPrefs, findTargets, FIND_MAX_DIRS, createLatest, countHits, type PanelNode,
+  readPanelPrefs, whereFor, whereOptions, writePanelPrefs, findTargets, FIND_MAX_DIRS, createLatest, createRootsRequests, countHits, type PanelNode,
 } from '../web/src/filePanel.ts';
 
 const ws: FileRoot = { id: 'workspace', kind: 'workspace', name: '기본 작업 폴더', path: '/tmp/example/home/workspace', project_id: null, exists: true, viewable: true, reason: null };
@@ -255,4 +255,38 @@ test('늦게 온 응답 버리기: 나중에 시작한 요청이 있으면 앞 �
   assert.equal(latest.isCurrent(b), true);
   latest.cancel();
   assert.equal(latest.isCurrent(b), false);
+});
+
+test('뿌리 목록 요청: 대화가 바뀐 뒤 그 응답 전에 일반 새로고침이 겹쳐도 초기화(그 대화의 폴더로)를 이어받는다', () => {
+  const req = createRootsRequests();
+  // 대화 A에서 다른 뿌리를 고른 뒤 대화 B로 바뀜 → 초기화 요청
+  const reset = req.begin(true);
+  assert.equal(reset.reset, true);
+  // B의 응답 전에 새로고침(초기화 아님)
+  const plain = req.begin(false);
+  assert.equal(req.isCurrent(reset), false);
+  assert.equal(req.isCurrent(plain), true);
+  assert.equal(plain.reset, true, '앞선 초기화가 아직 적용되지 않았으면 이어받는다');
+  // 새로고침 응답으로 B의 기본 폴더가 정해진다
+  const respB = resp({ root_id: blog.id, rel: '', matched: true });
+  assert.equal(whereFor(plain.reset ? null : shop.id, respB, { reset: plain.reset }), blog.id);
+  req.done(plain);
+  // 초기화가 적용된 뒤의 일반 새로고침은 고른 것을 지킨다
+  assert.equal(req.begin(false).reset, false);
+});
+
+test('뿌리 목록 요청: 초기화 요청이 실패하면 다음 새로고침이 초기화를 이어받고, 사용자가 고르면(cancel) 초기화는 끝난다', () => {
+  const req = createRootsRequests();
+  req.begin(true); // 실패해서 done을 부르지 않음
+  const next = req.begin(false);
+  assert.equal(next.reset, true);
+  req.cancel();
+  assert.equal(req.isCurrent(next), false);
+  assert.equal(req.begin(false).reset, false);
+  // 지금 것이 아닌 표의 done은 초기화를 지우지 않는다
+  const r1 = req.begin(true);
+  const r2 = req.begin(false);
+  req.done(r1);
+  assert.equal(r2.reset, true);
+  assert.equal(req.begin(false).reset, true);
 });

@@ -20,7 +20,7 @@ import {TextInput} from '@astryxdesign/core/TextInput';
 import {TreeList, type TreeListItemData} from '@astryxdesign/core/TreeList';
 import {ArrowPathIcon, DocumentIcon, FolderIcon, LinkIcon, XMarkIcon} from '@heroicons/react/24/outline';
 import {fileList, fileRoots, type DirListing, type FileRootsResponse} from '../api';
-import {FILE_FILTERS, STATUS_INFO, buildTree, countHits, createLatest, filterTree, findTargets, gitHeadText, whereFor, whereOptions, type FileFilter, type Listings, type PanelNode, type PickedFile} from '../filePanel';
+import {FILE_FILTERS, STATUS_INFO, buildTree, countHits, createRootsRequests, filterTree, findTargets, gitHeadText, whereFor, whereOptions, type FileFilter, type Listings, type PanelNode, type PickedFile} from '../filePanel';
 
 export interface FilePanelProps {
   /** 이 대화. 바뀌면 "어디"가 그 대화의 폴더로 돌아간다. */
@@ -88,7 +88,8 @@ export function FilePanel({sessionId, projectId, reloadKey, onClose, picked, onP
   const whereRef = useRef<string | null>(null);
   whereRef.current = where;
   // 뿌리 목록 요청: 대화가 바뀌는 사이 앞 대화의 응답이 늦게 오면 버린다(지금 대화의 폴더를 덮지 않게).
-  const rootsReq = useRef(createLatest());
+  // 적용되지 않은 초기화는 뒤에 겹친 새로고침이 이어받는다.
+  const rootsReq = useRef(createRootsRequests());
   // 찾는 동안 저절로 읽은 폴더 — 다시 읽기 때 다시 읽지 않고 버린다(찾기가 이어지면 다시 읽는다).
   const crawled = useRef(new Set<string>());
   const [finding, setFinding] = useState(false);
@@ -117,7 +118,7 @@ export function FilePanel({sessionId, projectId, reloadKey, onClose, picked, onP
   /** 뿌리 목록을 읽고 "어디"를 정한 뒤 그 뿌리를 읽는다. reset이면 그 대화의 폴더로 돌아간다. */
   const refresh = useCallback(
     async (reset: boolean) => {
-      const ticket = rootsReq.current.begin();
+      const ticket = rootsReq.current.begin(reset);
       let resp: FileRootsResponse;
       try {
         resp = await fileRoots(sessionId);
@@ -126,8 +127,9 @@ export function FilePanel({sessionId, projectId, reloadKey, onClose, picked, onP
         return;
       }
       if (!rootsReq.current.isCurrent(ticket)) return;
+      rootsReq.current.done(ticket);
       setRoots(resp);
-      const next = whereFor(reset ? null : whereRef.current, resp, {reset});
+      const next = whereFor(ticket.reset ? null : whereRef.current, resp, {reset: ticket.reset});
       const same = next === whereRef.current;
       if (!same) {
         setListings({});

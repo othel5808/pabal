@@ -228,6 +228,36 @@ export function createLatest() {
   };
 }
 
+export interface RootsTicket {
+  id: number;
+  /** 이 요청의 응답으로 "어디"를 그 대화의 폴더로 되돌릴지. */
+  reset: boolean;
+}
+
+/**
+ * 뿌리 목록 요청. 늦게 온 응답은 버리되(createLatest와 같다), 아직 적용되지 않은 초기화(대화 · 프로젝트가 바뀜)는
+ * 뒤에 겹친 일반 새로고침이 이어받는다 — 새로고침이 초기화 요청을 무르게 해도 "어디"는 그 대화의 폴더로 돌아간다.
+ * 초기화는 지금 것인 요청이 적용되거나(done) 사용자가 직접 고르면(cancel) 끝난다.
+ */
+export function createRootsRequests() {
+  let n = 0;
+  let pendingReset = false;
+  return {
+    begin: (reset: boolean): RootsTicket => {
+      pendingReset = pendingReset || reset;
+      return {id: ++n, reset: pendingReset};
+    },
+    isCurrent: (t: RootsTicket): boolean => t.id === n,
+    done: (t: RootsTicket): void => {
+      if (t.id === n) pendingReset = false;
+    },
+    cancel: (): void => {
+      n++;
+      pendingReset = false;
+    },
+  };
+}
+
 /** 경로 한 줄 아래의 git 한 줄. */
 export function gitHeadText(git: FileGitInfo | null): string {
   if (!git) return 'git 아님';
