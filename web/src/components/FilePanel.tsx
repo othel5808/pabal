@@ -1,7 +1,7 @@
 // 대화 화면 오른쪽의 파일 칸(대화 파일 탐색기 3단계). 읽기 전용.
 // 위에서부터: 제목 줄 → "어디" → 경로 · git 한 줄 → 경로로 찾기 → (git이면) 상태 필터 → 트리 → 잘림 알림 → (git이면) 변경 묶음 → "읽기 전용".
 // 폴더는 펼칠 때 한 폴더씩 읽는다(서버가 한 폴더씩 준다). 순수 로직은 ../filePanel.ts에 있다.
-// 파일을 누르면 고른 파일(뿌리 · 경로 · 내용/변경)을 onPick으로 알린다 — 보기 칸은 4단계가 붙인다.
+// 파일을 누르면 고른 파일(뿌리 · 경로 · 내용/변경)을 onPick으로 알린다 — 보기 칸은 FileView.tsx(대화 화면이 끼운다).
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';

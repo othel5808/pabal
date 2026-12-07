@@ -1,5 +1,5 @@
 // 대화: 하네스 본체와 직접 일하는 창구. 요청은 서버의 큐에서 처리되므로 창을 닫아도 계속되고, 다른 기기에서 이어 볼 수 있다.
-import React, {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {AlertDialog} from '@astryxdesign/core/AlertDialog';
 import {AspectRatio} from '@astryxdesign/core/AspectRatio';
 import {Badge} from '@astryxdesign/core/Badge';
@@ -50,7 +50,9 @@ import {bashNeedsBody, buildTranscriptItems, groupExchanges, shortFileName, thin
 import {TRANSCRIPT_VIEWS, TRANSCRIPT_VIEW_KEY, activityThinkingSummary, parseTranscriptView, readTranscriptView, transcriptViewRules, writeTranscriptView, type TranscriptView, type TranscriptViewRules} from '../transcriptView';
 import {ModelPicker} from '../components/ModelPicker';
 import {FilePanel} from '../components/FilePanel';
+import {FileView} from '../components/FileView';
 import {FILE_PANEL_MAX_WIDTH, FILE_PANEL_MIN_WIDTH, readPanelPrefs, writePanelPrefs, type PickedFile} from '../filePanel';
+import {FILE_VIEW_MAX_WIDTH, FILE_VIEW_MIN_WIDTH, fileViewLayout, readViewWidth, writeViewWidth} from '../fileView';
 import {ADD_PROJECT, MODEL_NOTE, NO_PROJECT, accountLineView, handoverView, inputAction, profileModelBase, profileOptions, projectOptions, resultText, sessionHeadText, settingsView, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SessionAccount, type SessionHead, type SettingsState} from '../chatSettings';
 
 export const MODES: Record<string, {label: string; description: string}> = {
@@ -1059,15 +1061,27 @@ export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, 
 export const isBusy = (d: Row): boolean => d.status === 'running' || d.status === 'waiting_approval' || d.turns.some((t: Row) => t.status === 'queued' || t.status === 'running');
 
 /**
- * 대화 화면 오른쪽의 파일 칸을 여닫고 끼우는 자리. 칸의 내용은 components/FilePanel.tsx에 있다.
- * 넓은 화면: Layout의 end에 끌어서 폭을 바꾸는 칸. 좁은 화면: 칸이 대화 자리를 채운다(대화 위로 넘치지 않게 — 마무리는 4단계).
- * 대화의 턴이 끝나면(바쁨 → 쉼) 다시 읽게 reloadKey를 올린다.
+ * 대화 화면 오른쪽의 파일 칸 · 파일 보기 칸을 여닫고 끼우는 자리. 내용은 components/FilePanel.tsx · FileView.tsx에 있다.
+ * 폭별 배치는 fileView.ts의 fileViewLayout이 정한다: 넓은 화면 [대화 | 보기 | 칸], 가운데 폭(대화가 CHAT_MIN_WIDTH 아래로 줄 때) 보기가 대화 자리를 덮음,
+ * 좁은 화면(useNarrow) 칸 · 보기가 한 번에 하나씩 화면을 채움. 대화의 턴이 끝나면(바쁨 → 쉼) 다시 읽게 reloadKey를 올린다.
  */
 function useFilePanel(d: Row | undefined) {
   const narrow = useNarrow();
   const [prefs, setPrefs] = useState(() => readPanelPrefs(viewStorage()));
+  const [viewWidth, setViewWidth] = useState(() => readViewWidth(viewStorage()));
   const [picked, setPicked] = useState<PickedFile | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  // 대화 화면 틀의 폭(가운데 폭 판정). 재기 전이면 null.
+  const [layoutWidth, setLayoutWidth] = useState<number | null>(null);
+  const observer = useRef<ResizeObserver | null>(null);
+  const layoutRef = useCallback((el: HTMLDivElement | null) => {
+    observer.current?.disconnect();
+    observer.current = null;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(entries => setLayoutWidth(entries[0]?.contentRect.width ?? null));
+    ro.observe(el);
+    observer.current = ro;
+  }, []);
   const resizable = useResizable({
     defaultSize: prefs.width,
     minSize: FILE_PANEL_MIN_WIDTH,
@@ -1081,6 +1095,16 @@ function useFilePanel(d: Row | undefined) {
       });
     },
   });
+  const viewResizable = useResizable({
+    defaultSize: viewWidth,
+    minSize: FILE_VIEW_MIN_WIDTH,
+    maxSize: FILE_VIEW_MAX_WIDTH,
+    onSizeChange: (width: number) => {
+      if (width <= 0) return;
+      setViewWidth(width);
+      writeViewWidth(width, viewStorage());
+    },
+  });
   const busy = d ? isBusy(d) : false;
   const wasBusy = useRef(busy);
   useEffect(() => {
@@ -1091,23 +1115,47 @@ function useFilePanel(d: Row | undefined) {
     const next = {...prefs, open};
     setPrefs(next);
     writePanelPrefs(next, viewStorage());
+    // 칸을 닫으면 보기도 닫는다(보기는 칸에서 고른 파일이다).
+    if (!open) setPicked(null);
   };
-  const body = (sessionId: string, projectId: string | null) => (
+  const layout = fileViewLayout({narrow, panelOpen: prefs.open, fileOpen: picked !== null, layoutWidth, panelWidth: prefs.width, viewWidth});
+  const panelBody = (sessionId: string, projectId: string | null) => (
     <FilePanel sessionId={sessionId} projectId={projectId} reloadKey={reloadKey} onClose={() => setOpen(false)} picked={picked} onPick={setPicked} />
   );
+  const viewBody = () =>
+    picked && (
+      <FileView
+        picked={picked}
+        reloadKey={reloadKey}
+        // 좁은 화면의 ✕는 대화로 돌아간다(칸도 닫는다). 넓은 화면 · 가운데 폭은 파일만 닫아 대화가 다시 넓어진다.
+        onClose={() => (layout.back ? setOpen(false) : setPicked(null))}
+        onBack={layout.back ? () => setPicked(null) : undefined}
+      />
+    );
   return {
     open: prefs.open,
     setOpen,
     picked,
-    /** 좁은 화면에서 열려 있으면 칸이 대화 자리를 채운다. */
-    fills: prefs.open && narrow,
-    body,
+    layoutRef,
+    /** 좁은 화면에서 칸 · 보기가 화면을 채우는 동안(입력칸을 숨긴다). */
+    fillsScreen: layout.mode === 'narrow' && layout.content !== 'chat',
+    /** 대화 자리에 대화 대신 둘 것(좁은 화면의 칸 · 보기, 가운데 폭의 보기). null이면 대화. */
+    fill: (sessionId: string, projectId: string | null) =>
+      layout.content === 'panel' ? panelBody(sessionId, projectId) : layout.content === 'view' ? viewBody() : null,
     end: (sessionId: string, projectId: string | null) =>
-      prefs.open && !narrow ? (
+      layout.endPanel ? (
         <>
+          {layout.endView && (
+            <>
+              <ResizeHandle resizable={viewResizable} isReversed hasDivider label="파일 보기 칸 폭" />
+              <LayoutPanel resizable={viewResizable} padding={3} label="파일 보기" role="region">
+                {viewBody()}
+              </LayoutPanel>
+            </>
+          )}
           <ResizeHandle resizable={resizable} isReversed hasDivider label="파일 칸 폭" />
           <LayoutPanel resizable={resizable} padding={2} label="파일" role="complementary">
-            {body(sessionId, projectId)}
+            {panelBody(sessionId, projectId)}
           </LayoutPanel>
         </>
       ) : undefined,
@@ -1153,7 +1201,7 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
   const bottom = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const d = detail.data;
-  // 오른쪽 파일 칸(components/FilePanel): 열림 · 폭은 이 브라우저에 기억(기본은 닫힘). 고른 파일은 4단계의 보기 칸이 받는다.
+  // 오른쪽 파일 칸(components/FilePanel): 열림 · 폭은 이 브라우저에 기억(기본은 닫힘). 고른 파일은 보기 칸(components/FileView)이 받는다.
   const panel = useFilePanel(d);
 
   // 글자 조각은 실시간으로 받아 보여 주고, 메시지가 저장되면 서버에서 다시 읽는다.
@@ -1372,8 +1420,10 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
   };
   const hasAv = files.some(f => f.kind === 'audio' || f.kind === 'video');
   const hasDoc = files.some(f => f.kind === 'document');
+  const fill = panel.fill(id, settings?.project?.id ?? null);
   return (
     <Layout
+      ref={panel.layoutRef}
       height="fill"
       contentWidth={panel.open ? undefined : 900}
       end={panel.end(id, settings?.project?.id ?? null)}
@@ -1448,8 +1498,8 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
         </LayoutHeader>
       }
       content={
-        panel.fills ? (
-          <LayoutContent padding={2}>{panel.body(id, settings?.project?.id ?? null)}</LayoutContent>
+        fill ? (
+          <LayoutContent padding={2}>{fill}</LayoutContent>
         ) : (
         <LayoutContent padding={4} ref={content}>
           <VStack gap={4}>
@@ -1460,6 +1510,7 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
         )
       }
       footer={
+        panel.fillsScreen ? undefined : (
         <LayoutFooter>
           <VStack gap={2}>
             {over === 'files' && <Banner status="info" title="여기에 놓으면 이 대화에 붙입니다" description="이미지 · 오디오 · 영상 · 문서를 받습니다." />}
@@ -1511,6 +1562,7 @@ function Conversation({id, onNew, onMissing}: {id: string; onNew: (project: stri
             />
           </VStack>
         </LayoutFooter>
+        )
       }
     />
   );

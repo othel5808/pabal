@@ -1,0 +1,124 @@
+// 대화 파일 탐색기 4단계: 파일 보기 칸 · 폭별 모습. 화면 없이 순수 모듈(web/src/fileView.ts)을 시험한다.
+// 서버 응답 모양(web/src/filesDto.ts)을 지어낸 값으로 넣는다 — 서버 · 디스크를 쓰지 않는다.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { FileContent, FileGitStatus, FileKind, FileRoot } from '../web/src/filesDto.ts';
+import {
+  CHAT_MIN_WIDTH, FILE_VIEW_DEFAULT_WIDTH, FILE_VIEW_KEY, FILE_VIEW_MAX_WIDTH, FILE_VIEW_MIN_WIDTH,
+  fileViewLayout, hasChanges, langOf, readViewWidth, viewModeOf, viewTabs, writeViewWidth, opensInTab,
+} from '../web/src/fileView.ts';
+
+const root: FileRoot = { id: 'workspace', kind: 'workspace', name: '기본 작업 폴더', path: '/tmp/example/ws', project_id: null, exists: true, viewable: true, reason: null };
+const content = (name: string, kind: FileKind, more: Partial<FileContent> = {}): FileContent => ({
+  root, path: name, name, size: 10, mtime: 1, kind, media_type: 'text/plain; charset=utf-8',
+  text: ['text', 'markdown', 'html', 'svg'].includes(kind) ? 'x' : null, truncated: false, git: null, ...more,
+});
+
+// ───────── 폭별 배치 ─────────
+
+const base = { layoutWidth: 1280, panelWidth: 300, viewWidth: FILE_VIEW_DEFAULT_WIDTH };
+
+test('넓은 화면: 파일 칸 닫힘이면 대화만, 칸만 열면 [대화 | 칸], 파일을 열면 [대화 | 보기 | 칸]', () => {
+  for (const fileOpen of [false, true]) {
+    const l = fileViewLayout({ ...base, narrow: false, panelOpen: false, fileOpen });
+    assert.deepEqual(l, { mode: 'wide', content: 'chat', endView: false, endPanel: false, back: false }, `파일 ${fileOpen}`);
+  }
+  assert.deepEqual(fileViewLayout({ ...base, narrow: false, panelOpen: true, fileOpen: false }), { mode: 'wide', content: 'chat', endView: false, endPanel: true, back: false });
+  assert.deepEqual(fileViewLayout({ ...base, narrow: false, panelOpen: true, fileOpen: true }), { mode: 'wide', content: 'chat', endView: true, endPanel: true, back: false });
+});
+
+test('가운데 폭: 보기를 붙이면 대화가 약 320폭 아래로 줄 때 보기 칸이 대화 자리를 덮는다', () => {
+  // 1000 − 300 − 520 = 180 < 320
+  const mid = { layoutWidth: 1000, panelWidth: 300, viewWidth: FILE_VIEW_DEFAULT_WIDTH };
+  assert.deepEqual(fileViewLayout({ ...mid, narrow: false, panelOpen: true, fileOpen: true }), { mode: 'medium', content: 'view', endView: false, endPanel: true, back: false });
+  // 파일을 열지 않았으면 대화와 칸 그대로
+  assert.deepEqual(fileViewLayout({ ...mid, narrow: false, panelOpen: true, fileOpen: false }), { mode: 'wide', content: 'chat', endView: false, endPanel: true, back: false });
+  // 칸을 닫으면 대화만
+  assert.equal(fileViewLayout({ ...mid, narrow: false, panelOpen: false, fileOpen: true }).content, 'chat');
+  // 경계: 남는 폭이 딱 320이면 붙인다, 하나 모자라면 덮는다
+  const edge = 300 + FILE_VIEW_DEFAULT_WIDTH + CHAT_MIN_WIDTH;
+  assert.equal(fileViewLayout({ ...mid, layoutWidth: edge, narrow: false, panelOpen: true, fileOpen: true }).mode, 'wide');
+  assert.equal(fileViewLayout({ ...mid, layoutWidth: edge - 1, narrow: false, panelOpen: true, fileOpen: true }).mode, 'medium');
+});
+
+test('폭을 아직 모르면(재기 전) 넓은 화면으로 둔다', () => {
+  assert.equal(fileViewLayout({ ...base, layoutWidth: null, narrow: false, panelOpen: true, fileOpen: true }).mode, 'wide');
+});
+
+test('좁은 화면: "파일"이면 칸이 화면을 채우고, 파일을 열면 보기가 채우며 "← 목록"이 보인다', () => {
+  assert.deepEqual(fileViewLayout({ ...base, layoutWidth: 390, narrow: true, panelOpen: false, fileOpen: false }), { mode: 'narrow', content: 'chat', endView: false, endPanel: false, back: false });
+  assert.deepEqual(fileViewLayout({ ...base, layoutWidth: 390, narrow: true, panelOpen: false, fileOpen: true }), { mode: 'narrow', content: 'chat', endView: false, endPanel: false, back: false });
+  assert.deepEqual(fileViewLayout({ ...base, layoutWidth: 390, narrow: true, panelOpen: true, fileOpen: false }), { mode: 'narrow', content: 'panel', endView: false, endPanel: false, back: false });
+  assert.deepEqual(fileViewLayout({ ...base, layoutWidth: 390, narrow: true, panelOpen: true, fileOpen: true }), { mode: 'narrow', content: 'view', endView: false, endPanel: false, back: true });
+});
+
+test('보기 칸 폭 기억: 없음 · 깨진 값 · 저장소 차단이면 기본 폭, 상한 · 하한으로 자른다', () => {
+  const mem = new Map<string, string>();
+  const store = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) };
+  assert.equal(readViewWidth(store), FILE_VIEW_DEFAULT_WIDTH);
+  assert.equal(readViewWidth(null), FILE_VIEW_DEFAULT_WIDTH);
+  writeViewWidth(640, store);
+  assert.equal(readViewWidth(store), 640);
+  writeViewWidth(5, store);
+  assert.equal(readViewWidth(store), FILE_VIEW_MIN_WIDTH);
+  writeViewWidth(99999, store);
+  assert.equal(readViewWidth(store), FILE_VIEW_MAX_WIDTH);
+  mem.set(FILE_VIEW_KEY, '{깨짐');
+  assert.equal(readViewWidth(store), FILE_VIEW_DEFAULT_WIDTH);
+  const blocked = { getItem: () => { throw new Error('막힘'); }, setItem: () => { throw new Error('막힘'); } };
+  assert.equal(readViewWidth(blocked), FILE_VIEW_DEFAULT_WIDTH);
+  writeViewWidth(600, blocked); // 던지지 않는다
+});
+
+// ───────── 종류 → 보기 방식 ─────────
+
+test('종류마다 보기 방식: 글 · 마크다운 · 그림 · 소리 · 영상 · PDF, HTML · SVG는 글로, 그 밖은 내려받기만', () => {
+  assert.equal(viewModeOf(content('a.ts', 'text')), 'text');
+  assert.equal(viewModeOf(content('README.md', 'markdown')), 'markdown');
+  assert.equal(viewModeOf(content('a.png', 'image', { media_type: 'image/png' })), 'image');
+  assert.equal(viewModeOf(content('a.mp3', 'audio', { media_type: 'audio/mpeg' })), 'audio');
+  assert.equal(viewModeOf(content('a.mp4', 'video', { media_type: 'video/mp4' })), 'video');
+  assert.equal(viewModeOf(content('a.pdf', 'pdf', { media_type: 'application/pdf' })), 'pdf');
+  assert.equal(viewModeOf(content('a.html', 'html')), 'source');
+  assert.equal(viewModeOf(content('a.svg', 'svg')), 'source');
+  assert.equal(viewModeOf(content('a.bin', 'binary', { media_type: 'application/octet-stream' })), 'download');
+  // 글 종류인데 글이 오지 않았으면 내려받기만
+  assert.equal(viewModeOf(content('a.txt', 'text', { text: null })), 'download');
+});
+
+test('새 탭에서 열기는 PDF · 그림만', () => {
+  assert.equal(opensInTab('pdf'), true);
+  assert.equal(opensInTab('image'), true);
+  for (const m of ['text', 'markdown', 'audio', 'video', 'source', 'download'] as const) assert.equal(opensInTab(m), false, m);
+});
+
+test('"내용 / 변경" 바꾸기는 커밋하지 않은 변경이 있을 때만(무시 · 상태 없음 · git 아님이면 안 보임)', () => {
+  const yes: FileGitStatus[] = ['modified', 'added', 'deleted', 'untracked'];
+  for (const s of yes) assert.equal(hasChanges(s), true, s);
+  assert.equal(hasChanges('ignored'), false);
+  assert.equal(hasChanges(null), false);
+});
+
+test('보일 탭: 변경이 있으면 내용 · 변경, 지워진 파일(내용을 못 읽음)은 변경만, 변경이 없으면 내용만', () => {
+  assert.deepEqual(viewTabs({ status: 'modified', contentFailed: false }), ['content', 'diff']);
+  assert.deepEqual(viewTabs({ status: null, contentFailed: false }), ['content']);
+  assert.deepEqual(viewTabs({ status: 'ignored', contentFailed: false }), ['content']);
+  assert.deepEqual(viewTabs({ status: 'deleted', contentFailed: true }), ['diff']);
+  // 변경 묶음에서 연 파일은 내용을 못 읽어도 변경은 본다
+  assert.deepEqual(viewTabs({ status: null, contentFailed: true, picked: 'diff' }), ['diff']);
+  // 트리에서 열었는데 못 읽었으면 내용(오류를 보인다)
+  assert.deepEqual(viewTabs({ status: null, contentFailed: true, picked: 'content' }), ['content']);
+});
+
+test('코드 색칠 언어는 확장자로, 모르면 없음', () => {
+  assert.equal(langOf('src/a.ts'), 'typescript');
+  assert.equal(langOf('a.tsx'), 'tsx');
+  assert.equal(langOf('a.py'), 'python');
+  assert.equal(langOf('a.json'), 'json');
+  assert.equal(langOf('a.sh'), 'bash');
+  assert.equal(langOf('a.yml'), 'yaml');
+  assert.equal(langOf('page.html'), 'html');
+  assert.equal(langOf('Dockerfile'), undefined);
+  assert.equal(langOf('.env'), undefined);
+  assert.equal(langOf('notes.txt'), undefined);
+});
