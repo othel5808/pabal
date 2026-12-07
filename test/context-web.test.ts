@@ -362,3 +362,36 @@ test('API: 창 크기를 가정한 대화 — 설정 줄에 "가정", 가정 경
     h.cleanup();
   }
 });
+
+// CLI 대화(Claude Code · Codex · agy)의 창 크기는 그 CLI가 다룬다 — 출처 · 가정 경고를 붙이지 않고 사용률만 지금처럼.
+test('CLI 대화: 설정 줄 · 자세히 보기 · /context에 창 크기 출처와 가정 경고를 싣지 않는다(사용률은 그대로)', async () => {
+  for (const runner of ['claude', 'codex', 'agy']) {
+    const b = { known: true, percent: 25.5, window: 200_000, source: runner, window_source: 'assumed' };
+    assert.equal(contextSettingText(b), '창 26%', `${runner}: 사용률은 그대로`);
+    assert.equal(contextWindowText(b), null, `${runner}: 창 크기 · 출처를 붙이지 않는다`);
+    assert.ok(!contextSettingTip(b).includes('출처'), `${runner}: 자세히 보기에 출처 줄이 없다`);
+    assert.ok(!contextSettingTip(b).includes(assumedWindowNotice(200_000)), `${runner}: 가정 경고가 없다`);
+  }
+  // native는 그대로 출처를 싣는다.
+  assert.equal(contextWindowText({ known: true, percent: 10, window: 200_000, source: 'native', window_source: 'assumed' }), '200k 가정');
+
+  const h = setup();
+  const a = await withApp(h.db);
+  try {
+    // 창 크기를 정하지 않은 Codex 프로필 · CLI가 마지막 요청 값을 알려 준 대화.
+    const s = h.session(h.codex.id);
+    patchSession(h.db, s.id, { state: { ...getSession(h.db, s.id).state, context_source: 'codex', last_prompt_tokens: 50_000, last_output_tokens: 1_000 } });
+    const d = (await a.call('GET', `/api/sessions/${s.id}`)).json;
+    assert.equal(contextSettingText(d.context), '창 26%');
+    assert.equal(contextWindowText(d.context), null);
+    assert.ok(!contextSettingTip(d.context).includes(assumedWindowNotice(200_000)));
+    assert.deepEqual(contextWarnNotes(d.context_warns), [], '가정 경고 사건도 없다');
+    const text = contextResultText((await a.call('GET', `/api/sessions/${s.id}/context`)).json);
+    assert.match(text, /codex가 알려 준 값/);
+    assert.ok(!text.includes('창 크기 출처'), '/context에 출처 줄이 없다');
+    assert.ok(!text.includes(assumedWindowNotice(200_000)), '/context에 가정 경고가 없다');
+  } finally {
+    await a.close();
+    h.cleanup();
+  }
+});

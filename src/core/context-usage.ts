@@ -157,9 +157,9 @@ export function estimateParts(input: { system: string; toolSpecs: unknown[]; mes
 export function contextLines(u: ContextUsage): string[] {
   const lines: string[] = [];
   const from = u.source === 'native' ? 'Iris가 공급자 응답에서 셈' : `${u.source}가 알려 준 값`;
-  // 출처를 모르는 옛 응답(window_source 없음)은 출처 줄을 싣지 않는다.
+  // 출처를 모르는 옛 응답(window_source 없음)은 출처 줄을 싣지 않는다. CLI 대화의 창 크기는 그 CLI가 다루므로 싣지 않는다.
   const sourceLines = () => {
-    if (!u.window_source || !(WINDOW_SOURCES as readonly string[]).includes(u.window_source)) return;
+    if (u.source !== 'native' || !u.window_source || !(WINDOW_SOURCES as readonly string[]).includes(u.window_source)) return;
     lines.push(windowSourceLine(u.window_source));
     if (u.window_source === 'assumed') lines.push(assumedWindowNotice(u.window));
   };

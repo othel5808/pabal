@@ -28,6 +28,8 @@ export interface ContextBrief {
   known: boolean;
   percent: number | null;
   window?: number;
+  /** 값을 낸 쪽(native 또는 CLI 실행기 이름). */
+  source?: string;
   window_source?: string;
 }
 
@@ -37,9 +39,9 @@ export function contextSettingText(c: ContextBrief | null | undefined): string |
   return `창 ${Math.round(c.percent)}%`;
 }
 
-/** 창 크기 · 출처를 아는 대화의 출처(사용률을 모르거나 출처를 모르는 옛 응답이면 null). */
+/** 창 크기 · 출처를 아는 대화의 출처(사용률을 모르거나 출처를 모르는 옛 응답이면 null). CLI 대화(claude · codex · agy)는 창 크기를 그 CLI가 다루므로 늘 null. */
 const knownSource = (c: ContextBrief | null | undefined): WindowSource | null =>
-  contextSettingText(c) != null && typeof c?.window === 'number' && (WINDOW_SOURCES as readonly string[]).includes(c.window_source ?? '') ? (c.window_source as WindowSource) : null;
+  contextSettingText(c) != null && (c?.source ?? 'native') === 'native' && typeof c?.window === 'number' && (WINDOW_SOURCES as readonly string[]).includes(c.window_source ?? '') ? (c.window_source as WindowSource) : null;
 
 /** 창 크기를 짧게(200k · 1M). */
 const shortWindow = (n: number): string => (n >= 1_000_000 ? `${Math.round(n / 100_000) / 10}M` : `${Math.round(n / 1000)}k`);
