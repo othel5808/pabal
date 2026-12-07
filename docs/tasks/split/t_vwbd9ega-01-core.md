@@ -56,7 +56,7 @@ touches: src/core/context-window.ts, src/core/context-usage.ts, test/context-win
    - native가 아닌 실행기(claude · codex · agy)는 다루지 않는다(그쪽은 지금처럼 프로필 값 또는 기본값 — 출처만 붙인다).
    - 공급자 `fake`(시험용)는 서버에서 읽지 않는다.
 2. **서버에서 읽기(나).** 정보 길만 읽는다 — `/chat/completions` · 메시지 요청 등 모델을 부르는 길은 쓰지 않는다.
-   - OpenAI 호환: `GET <base>/models/<이름>`, 안 되면 `GET <base>/models`에서 id가 같은 항목. **그 항목의 맨 위 자리만** 본다. 아는 이름은 조사해서 정하고 코드 주석에 서버별로 적는다(후보: `context_length` · `context_window` · `max_model_len` · `max_context_length`). 경유 서비스의 경로 · 공급처별 값(예: OpenRouter의 `top_provider.*`, `endpoints[].*`, 입력 · 출력 상한 따위)은 창 크기로 쓰지 않는다(Hermes #163662). 아는 이름에 서로 다른 값이 둘 이상 있어 가릴 수 없으면 읽지 못한 것으로 친다. 2000 미만 · 정수 아님 · 숫자 아님도 읽지 못한 것.
+   - OpenAI 호환: `GET <base>/models/<이름>`, 안 되면 `GET <base>/models`에서 id가 같은 항목. **그 항목의 맨 위 자리만** 본다. 아는 이름은 조사해서 정하고 코드 주석에 서버별로 적는다(후보: `context_length` · `context_window` · `max_model_len` · `max_context_length`). 경유 서비스의 경로 · 공급처별 값(예: OpenRouter의 `top_provider.*`, `endpoints[].*`, 입력 · 출력 상한 따위)은 창 크기로 쓰지 않는다(Hermes #163662). 아는 이름에 서로 다른 값이 둘 이상 있어 가릴 수 없으면 읽지 못한 것으로 친다. 양의 정수가 아닌 값(0 · 음수 · 소수 · 숫자 아님)도 읽지 못한 것. **작다고 버리지 않는다** — 서버가 1024처럼 작은 양의 정수를 주면 그 값을 쓴다(요청 범위 1의 순서상 서버 값이 표 · 가정보다 앞선다. 아래 Ollama의 `num_ctx` · Anthropic의 `max_input_tokens`도 같다).
    - Ollama(OpenAI 호환 base가 Ollama인 경우 — 가리는 법은 조사해 정한다. 예: base의 `/v1`을 뗀 뿌리의 `/api/version`이 답하면 Ollama): `POST <뿌리>/api/show {model}`의 모델 최대 길이(`model_info`의 `*.context_length`)와 실제로 쓰는 길이(`parameters`의 `num_ctx`, 또는 `/api/ps`에 올라 있으면 그 `context_length`)가 다를 수 있다. **실제로 쓰는 쪽을 따른다.** 실제 길이를 알 수 없으면 모델 최대 길이를 쓰지 말고 읽지 못한 것으로 친다(최대 길이를 쓰면 서버가 말없이 자르는 지금 문제가 그대로다). 이 기본값을 보고에 적는다.
    - Anthropic: 지금 목록 조회(`src/core/models.ts`의 fetchAnthropic)와 같은 SDK · 자격증명 길로 그 모델 정보를 읽고 `max_input_tokens`를 쓴다(SDK 타입에 있다 — `node_modules/@anthropic-ai/sdk/resources/models.d.ts`).
    - 주소 · 키: 지금 공급자 요청(`src/agent/providers/openai.ts`)과 목록 조회(`src/core/models.ts`)는 url-guard를 거치지 않고 계정의 base_url · key_env로 바로 묻는다. **같은 길을 쓴다**(`ModelDeps`처럼 넣어 주는 fetch · env · now). url-guard를 새로 끼우지 않으며, 다르게 한 것으로 보고에 적는다. 키 값은 오류 · 기억 · 로그에 넣지 않는다.
@@ -79,7 +79,8 @@ touches: src/core/context-window.ts, src/core/context-usage.ts, test/context-win
 - 정하는 순서 네 단계 각각이 이기는 경우.
 - OpenAI 호환 응답 꼴: 아는 이름 · 모르는 이름만 · 값 없음 · HTTP 실패 · 네트워크 예외 · 시간 초과 → 뒤의 둘은 조용히 다음 순서.
 - 경로별 상한(`top_provider.context_length` 등)만 있는 응답은 읽지 못함. 아는 이름 둘이 다르면 읽지 못함.
-- Ollama: 모델 최대 32768 · num_ctx 8192 → 8192. num_ctx를 모르면 읽지 못함.
+- 작은 창: 서버가 `context_length: 1024`를 주면 출처 'server' · 창 1024(표나 200,000으로 넘어가지 않음). 0 · 음수 · 소수 · 문자열은 읽지 못함.
+- Ollama: 모델 최대 32768 · num_ctx 8192 → 8192. num_ctx 1024 → 1024. num_ctx를 모르면 읽지 못함.
 - 기억: 두 번째 부름은 요청이 없음, 넣어 준 시각을 24시간 넘기면 다시 읽음, 계정 updated_at이 바뀌면 다시 읽음, 다른 모델은 따로 읽음, 읽지 못한 결과도 기억됨.
 - 모델을 부르지 않음: 대역 fetch가 받은 주소 기록에 `/chat/completions` · `/messages` · `/api/chat` · `/api/generate`가 없다.
 - 키가 오류 · 기억 값에 남지 않음.
