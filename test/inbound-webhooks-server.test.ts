@@ -229,3 +229,35 @@ test('Origin · 쿠키는 이 경로를 막거나 열지 않는다 — 다른 �
     await s.close();
   }
 });
+
+test('맞는 서명이어도 Authorization · Cookie의 접근 토큰을 이벤트 · 배달 머리글에 넣으면 사건 · 작업 · 배달 기록에 토큰이 남지 않는다', async () => {
+  const s = await withHookApp();
+  try {
+    const { secret } = addInboundWebhook(s.w.db, s.secrets, { name: 'gen', project: 'demo', scheme: 'generic', title_tpl: '{{event}} {{delivery}}', body_tpl: '{{event}} / {{delivery}}' }, 'user:cli');
+    const filtered = addInboundWebhook(s.w.db, s.secrets, { name: 'only', project: 'demo', scheme: 'generic', title_tpl: '받음', events: ['push'] }, 'user:cli');
+    const cookieTok = 'made-up cookie/token+value';
+    const cases: Array<{ name: string; sec: string; h: Record<string, string> }> = [
+      { name: 'gen', sec: secret, h: { authorization: `Bearer ${TOKEN}`, 'x-iris-event': TOKEN, 'x-iris-delivery': `d-${TOKEN}` } },
+      { name: 'gen', sec: secret, h: { authorization: `Bearer ${TOKEN}`, 'x-iris-event': TOKEN.toUpperCase(), 'x-iris-delivery': `Bearer ${TOKEN}` } },
+      { name: 'gen', sec: secret, h: { cookie: `theme=dark; iris_token=${encodeURIComponent(cookieTok)}`, 'x-iris-event': cookieTok, 'x-iris-delivery': encodeURIComponent(cookieTok) } },
+      { name: 'only', sec: filtered.secret, h: { cookie: `iris_token=${TOKEN}`, 'x-iris-event': `ev-${TOKEN}`, 'x-iris-delivery': 'r-1' } },
+    ];
+    for (const [i, c] of cases.entries()) {
+      const body = JSON.stringify({ n: i }); // 가린 배달 번호는 본문 해시로 대신하므로 본문을 달리한다
+      const r = await s.raw('POST', `/hooks/in/${c.name}`, body, generic(c.sec, body, T0, c.h));
+      assert.ok([201, 202].includes(r.status), r.text);
+    }
+    // 서명이 틀린 거절에도 남지 않는다.
+    await s.raw('POST', '/hooks/in/gen', PAYLOAD, generic('0'.repeat(64), PAYLOAD, T0, { authorization: `Bearer ${TOKEN}`, 'x-iris-event': TOKEN }));
+    assert.equal(s.taskCount(), 3);
+    const dump = JSON.stringify([
+      s.w.db.all('SELECT message, data FROM events'),
+      s.w.db.all('SELECT title, body FROM tasks'),
+      s.w.db.all('SELECT delivery FROM inbound_webhook_deliveries'),
+    ]).toLowerCase();
+    for (const t of [TOKEN, cookieTok, encodeURIComponent(cookieTok)]) assert.ok(!dump.includes(t.toLowerCase()), `접근 토큰이 DB에 남음: ${t}`);
+    assert.ok(s.w.db.all("SELECT 1 FROM events WHERE type = 'webhook.received'").length === 3);
+  } finally {
+    await s.close();
+  }
+});

@@ -306,26 +306,48 @@ function verify(scheme: InboundScheme, secret: string, h: Headers, raw: Buffer, 
   return sameDigest(d(tok), d(secret));
 }
 
-const AUTH_HEADERS = ['x-gitlab-token', 'x-hub-signature-256', 'x-iris-signature'];
+const AUTH_HEADERS = ['x-gitlab-token', 'x-hub-signature-256', 'x-iris-signature', 'authorization', 'proxy-authorization'];
 const REDACTED = '(가림)';
 
+function safeDecode(v: string): string {
+  try {
+    return decodeURIComponent(v);
+  } catch {
+    return v;
+  }
+}
+
+/** 이 요청의 서명 · 토큰 · 접근 토큰(Authorization · Cookie) 머리글에서 사건에 실으면 안 되는 값을 모은다. */
+function authNeedles(h: Headers): string[] {
+  const out: string[] = [];
+  for (const n of AUTH_HEADERS) {
+    const v = header(h, n).trim();
+    if (!v) continue;
+    out.push(v);
+    // `sha256=<hex>` · `Bearer <토큰>` 꼴이면 앞의 방식 이름을 뗀 값도.
+    const m = /^(?:sha256=|[A-Za-z][\w-]*\s+)(.+)$/.exec(v);
+    if (m) out.push(m[1]!.trim());
+  }
+  // 쿠키는 이름=값 쌍마다 값(그대로 · 풀어 쓴 것). 짧은 값(예: theme=dark)은 토큰이 아니므로 뺀다.
+  for (const part of header(h, 'cookie').split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    const v = part.slice(i + 1).trim();
+    for (const x of new Set([v, safeDecode(v)])) if (x.length >= 8) out.push(x);
+  }
+  return out;
+}
+
 /**
- * 이벤트 · 배달 머리글 값을 사건 · 작업에 싣기 전에 거른다. 비밀값이나 이 요청의 서명 · 토큰 머리글 값이
- * (그대로든 `sha256=`을 뗀 것이든, 대소문자를 가리지 않고) 들어 있으면 ''을 돌려준다 — 부르는 쪽이 대신할 값을 넣는다.
+ * 이벤트 · 배달 머리글 값을 사건 · 작업에 싣기 전에 거른다. 비밀값이나 이 요청의 서명 · 토큰 · 접근 토큰 머리글 값이
+ * (그대로든 방식 이름을 뗀 것이든, 대소문자를 가리지 않고) 들어 있으면 ''을 돌려준다 — 부르는 쪽이 대신할 값을 넣는다.
  */
 function safeHeaderValue(h: Headers, name: string, secret: string | null): string {
   const raw = header(h, name);
   if (!raw) return '';
-  const needles: string[] = secret ? [secret] : [];
-  for (const n of AUTH_HEADERS) {
-    const v = header(h, n).trim();
-    if (!v) continue;
-    needles.push(v);
-    const m = /^sha256=(.+)$/i.exec(v);
-    if (m) needles.push(m[1]!);
-  }
+  const needles: string[] = secret ? [secret, ...authNeedles(h)] : authNeedles(h);
   const value = tplValue(raw).slice(0, 100);
-  const hay = [raw.toLowerCase(), value.toLowerCase()];
+  const hay = [raw, safeDecode(raw), value].map((s) => s.toLowerCase());
   return needles.some((x) => hay.some((s) => s.includes(x.toLowerCase()))) ? '' : value;
 }
 
