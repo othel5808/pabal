@@ -295,3 +295,27 @@ test('예약이 없는 작업 · 지워진 예약의 작업은 아무 일 없이
     w.cleanup();
   }
 });
+
+test('사용자 이름표의 취소는 사유 · 메모가 "[에이전트]"로 시작해도 사용자 손 취소 — 세지 않고 멈추지 않음(cancelTask · 확인함 두 길)', () => {
+  const w = world();
+  try {
+    updateSettings(w.db, { schedule_fail_stop: 1 }, 'user:cli');
+    const s = mk(w);
+    const t1 = run(w, s.id);
+    cancelTask(w.db, t1.id, '[에이전트] 필요 없어짐', 'user:cli');
+    assert.equal(sch(w, s.id).fail_streak, 0);
+    assert.equal(sch(w, s.id).enabled, 1);
+    assert.equal(flagsOf(w, t1.id).schedule_cancel, 'user');
+    assert.equal(listed(w, s.id).last_result, 'cancelled');
+
+    const t2 = run(w, s.id);
+    ask(w, t2.id);
+    resolveInbox(w.db, pendingOf(w, t2.id).id, 'cancel', '[에이전트] 그만 돌려도 됨', 'user:web');
+    assert.equal(sch(w, s.id).fail_streak, 0);
+    assert.equal(sch(w, s.id).enabled, 1);
+    assert.equal(flagsOf(w, t2.id).schedule_cancel, 'user');
+    assert.equal(stopItems(w).length, 0);
+  } finally {
+    w.cleanup();
+  }
+});

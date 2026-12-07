@@ -600,8 +600,9 @@ export function cancelTask(db: Db, taskId: string, reason: string, actor: string
     const yolo = assertMayCloseTaskAsks(db, taskId, actor, '취소');
     if (t.status === 'running' && opts.confirmed !== true)
       throw new IrisError('needs_confirm', `실행 중인 작업입니다: ${runningCancelText(db, taskId)}. 취소하면 그때까지의 작업자 실행이 버려집니다 — 확인 없이 취소하지 않았습니다.${opts.howToConfirm ? ` ${opts.howToConfirm}` : ''}`, 409);
-    // 사용자 손 취소: 사용자 이름표(에이전트 표시 메모가 아닌 것)이고 yolo로 풀린 것이 아님 — resolveInbox의 "사용자 결정"과 같은 가르기(noteAuthor).
-    const userCancel = !yolo.length && noteAuthor(actor, reason) === 'user';
+    // 사용자 손 취소: 처리자가 사용자 이름표(inboxResolver의 'user')이고 yolo로 풀린 것이 아님. 사유 글의 머리("[에이전트]" 등)로는 가르지 않는다 —
+    // 사용자가 손으로 한 취소가 글 모양 때문에 실패로 세어지지 않게.
+    const userCancel = !yolo.length && inboxResolver(actor, null)?.resolver === 'user';
     transition(db, taskId, { status: 'cancelled', reason: reason || (yolo.length ? `${inboxResolver(actor, null, true)!.label}가 취소함` : inboxResolver(actor, null)?.resolver === 'agent' ? '에이전트가 취소함' : '사용자가 취소함'), actor, userCancel });
     db.run("UPDATE inbox SET status='resolved', resolution='task_cancelled', resolved_by=?, resolved_at=? WHERE task_id=? AND status='pending'", actor, now(), taskId);
     markYolo(db, yolo);
@@ -919,8 +920,9 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     const change = workerChange(db, item, choice, ro);
     db.run("UPDATE inbox SET status='resolved', resolution=?, resolved_note=?, resolved_by=?, resolved_at=?, relayed_words=?, resolved_yolo=? WHERE id=?", choice, note ?? null, actor, now(), relayed, yolo ? 1 : 0, inboxId);
     const by = inboxResolver(actor, relayed, yolo)!;
-    // "취소"를 고른 것이 사용자 결정인가(아래 why의 "사용자 결정"과 같은 가르기): 사용자 말 옮김, 또는 yolo가 아닌 사용자 이름표의 사용자 메모. 감독 · 에이전트 · yolo는 아니다.
-    const userCancel = relayed !== null || (!yolo && noteAuthor(actor, note) === 'user');
+    // "취소"를 고른 것이 사용자 손 취소인가: 사용자 말 옮김(사용자 결정), 또는 yolo가 아닌 사용자 처리자(inboxResolver의 'user'). 감독 · 에이전트 · yolo는 아니다.
+    // 메모 글의 머리("[에이전트]" 등)로는 가르지 않는다 — 처리자가 사용자면 메모 모양과 관계없이 사용자가 닫은 것이다.
+    const userCancel = relayed !== null || (!yolo && by.resolver === 'user');
     emit(db, { type: 'inbox.resolved', actor, task_id: item.task_id, project_id: item.project_id, message: `확인 처리: ${item.title} → ${opt.label}${note ? ` (${note})` : ''} · 처리: ${by.label}`, data: { inbox_id: inboxId, kind: item.kind, choice, by: by.resolver, ...(relayed !== null ? { relayed_words: relayed } : {}), ...(yolo ? { yolo: true } : {}) } });
 
     const done = (o: InboxOutcome | null): Row => {
