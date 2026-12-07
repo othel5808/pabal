@@ -1,5 +1,7 @@
 import '@astryxdesign/core/reset.css';
 import '@astryxdesign/core/astryx.css';
+// Iris가 함께 담는 글꼴(IBM Plex Sans KR · JetBrains Mono)을 선언만 한다. 화면 글꼴로 정하는 것은 테마의 몫.
+import './fonts/fonts.css';
 import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Theme} from '@astryxdesign/core/theme';
