@@ -167,14 +167,27 @@ test('API: 예정 작업에는 추가 지시를 받지 않고(409), 대기열 �
   }
 });
 
-test('runStartedAt: 진행 중 줄의 걸린 시간 기준 — 지금 도는 실행의 시작, 없으면 검증 단계에 들어온 시각', () => {
+test('runStartedAt: 진행 중 줄의 걸린 시간 기준 — 지금 도는 실행의 시작, 없으면 검증이 실제로 돌기 시작한 시각(모르면 null)', () => {
   const runs = [
     { status: 'ok', started_at: 100 },
     { status: 'running', started_at: 300 },
     { status: 'running', started_at: 500 },
   ];
-  assert.equal(runStartedAt({ status: 'running', stage: 'work' }, runs), 500);
-  assert.equal(runStartedAt({ status: 'running', stage: 'verify', verify_since: 700 }, [{ status: 'ok', started_at: 100 }]), 700);
-  assert.equal(runStartedAt({ status: 'running', stage: 'work', verify_since: 700 }, [{ status: 'ok', started_at: 100 }]), null);
-  assert.equal(runStartedAt({ status: 'running', stage: 'review' }, undefined), null);
+  assert.equal(runStartedAt({ status: 'running', stage: 'work' }, runs, []), 500);
+  const ev = (id: number, ts: number, from: [string, string], to: [string, string]) =>
+    ({ id, ts, type: 'task.status', data: { from: { status: from[0], stage: from[1] }, to: { status: to[0], stage: to[1] } } });
+  // 검증 대기열에 700에 들어와(verify_since) 기다리다 900에 실제로 돌기 시작 — 기준은 900이다(기다린 시간은 넣지 않는다).
+  const verifyEvents = [
+    ev(1, 600, ['running', 'work'], ['queued', 'verify']),
+    { id: 2, ts: 650, type: 'run.note', data: {} },
+    ev(3, 900, ['queued', 'verify'], ['running', 'verify']),
+  ];
+  assert.equal(runStartedAt({ status: 'running', stage: 'verify', verify_since: 700 }, [{ status: 'ok', started_at: 100 }], verifyEvents), 900);
+  // 아직 기다리는 중(대기열)이면 실행 시작이 없다.
+  assert.equal(runStartedAt({ status: 'queued', stage: 'verify', verify_since: 700 }, [], verifyEvents.slice(0, 2)), null);
+  // 돌고 있다는데 실제 시작 기록이 없으면 verify_since로 메우지 않는다.
+  assert.equal(runStartedAt({ status: 'running', stage: 'verify', verify_since: 700 }, [], verifyEvents.slice(0, 2)), null);
+  assert.equal(runStartedAt({ status: 'running', stage: 'verify', verify_since: 700 }, [], undefined), null);
+  assert.equal(runStartedAt({ status: 'running', stage: 'work', verify_since: 700 }, [{ status: 'ok', started_at: 100 }], verifyEvents), null);
+  assert.equal(runStartedAt({ status: 'running', stage: 'review' }, undefined, undefined), null);
 });

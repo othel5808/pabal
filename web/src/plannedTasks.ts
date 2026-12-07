@@ -95,10 +95,15 @@ export function commentBlockView(task: Task): {show: boolean; canAdd: boolean; h
 
 /**
  * 진행 중 줄의 "걸린 시간" 기준 시각: 지금 도는 실행(runs의 status = running) 가운데 가장 늦게 시작한 것의 시작 시각.
- * 도는 실행이 없고 검증 단계면(검증은 시스템이 직접 돌려 실행 기록이 없다) 검증 단계에 들어온 시각(verify_since). 그 밖은 null(모름).
+ * 도는 실행이 없고 검증 단계에서 돌고 있으면(검증은 시스템이 직접 돌려 실행 기록이 없다) 사건 기록에서 마지막 상태 바뀜이
+ * 검증 실행 시작(→ running/verify)인 그 시각. verify_since는 검증 대기열에 들어온 시각이라 기다린 시간이 섞여 쓰지 않는다.
+ * 그 밖(모름)은 null — 잘못된 시간을 보이지 않는다.
  */
-export function runStartedAt(task: Task, runs: Task[] | undefined): number | null {
+export function runStartedAt(task: Task, runs: Task[] | undefined, events: Task[] | undefined): number | null {
   const started = (runs ?? []).filter(r => r?.status === 'running' && typeof r.started_at === 'number').map(r => r.started_at as number);
   if (started.length) return Math.max(...started);
-  return task.stage === 'verify' && typeof task.verify_since === 'number' ? task.verify_since : null;
+  if (task.stage !== 'verify' || task.status !== 'running') return null;
+  const last = (events ?? []).filter(e => e?.type === 'task.status').at(-1);
+  const to = last?.data?.to;
+  return to?.status === 'running' && to?.stage === 'verify' && typeof last?.ts === 'number' ? last.ts : null;
 }

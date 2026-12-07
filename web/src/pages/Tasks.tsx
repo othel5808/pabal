@@ -976,7 +976,7 @@ const hasOrder = (t: Row) => Boolean(t.chain_info) || (t.after ?? []).length > 0
 /** 지금 도는 실행이 시작된 지 얼마(실행 기록은 상세에만 있어 작업마다 상세를 읽는다 — 도는 작업은 몇 개뿐이다). */
 function RunElapsed({t}: {t: Row}) {
   const detail = useData<Row>(`/api/tasks/${t.id}`);
-  const since = detail.data ? runStartedAt(t, detail.data.runs) : null;
+  const since = detail.data ? runStartedAt(t, detail.data.runs, detail.data.events) : null;
   if (since == null) return null;
   return (
     <Tooltip content={`실행 시작 ${fmtClock(since)}`}>
