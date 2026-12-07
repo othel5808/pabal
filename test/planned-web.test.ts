@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { world, fake } from './helpers.ts';
 import { createApp } from '../src/server/server.ts';
-import { taskStatusView, splitQueueTasks, plannedSummaryLine, queueSummaryText, isAgentCreated, newTaskSubtitle, showsRunCounts, commentBlockView } from '../web/src/plannedTasks.ts';
+import { taskStatusView, splitQueueTasks, plannedSummaryLine, queueSummaryText, isAgentCreated, newTaskSubtitle, showsRunCounts, commentBlockView, runStartedAt } from '../web/src/plannedTasks.ts';
 
 test('taskStatusView: 예정은 단계 없이 예정 / 결정 필요, 나머지는 상태 · 단계', () => {
   assert.deepEqual(taskStatusView({ status: 'planned', stage: 'work', pending_inbox: 0 }), { label: '예정', variant: 'neutral' });
@@ -165,4 +165,16 @@ test('API: 예정 작업에는 추가 지시를 받지 않고(409), 대기열 �
   } finally {
     await s.close();
   }
+});
+
+test('runStartedAt: 진행 중 줄의 걸린 시간 기준 — 지금 도는 실행의 시작, 없으면 검증 단계에 들어온 시각', () => {
+  const runs = [
+    { status: 'ok', started_at: 100 },
+    { status: 'running', started_at: 300 },
+    { status: 'running', started_at: 500 },
+  ];
+  assert.equal(runStartedAt({ status: 'running', stage: 'work' }, runs), 500);
+  assert.equal(runStartedAt({ status: 'running', stage: 'verify', verify_since: 700 }, [{ status: 'ok', started_at: 100 }]), 700);
+  assert.equal(runStartedAt({ status: 'running', stage: 'work', verify_since: 700 }, [{ status: 'ok', started_at: 100 }]), null);
+  assert.equal(runStartedAt({ status: 'running', stage: 'review' }, undefined), null);
 });

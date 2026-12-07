@@ -20,7 +20,7 @@ import {Pick, RowGroup, Rows, StatusBadge, Time, useNarrow} from '../ui';
 import {CopyMenu, CopyableProse} from '../copy';
 import {resolverView} from '../actors';
 import {inboxPath, isYoloResolved} from '../yolo';
-import {HANDLED_VIEWS, myTurnGroups, myTurnTaskIds, type MyTurnGroups} from '../myTurn';
+import {HANDLED_VIEWS, inboxPrimaryAction, myTurnGroups, myTurnTaskIds, primaryInboxId, type MyTurnGroups} from '../myTurn';
 import {showsRunCounts} from '../plannedTasks.ts';
 import {clearInboxFocus, focusLookupPath, focusedInbox, mergeFocused, needsFocusLookup, subscribeInboxFocus} from '../webNotify';
 
@@ -46,7 +46,7 @@ const ADVICE_CLASS: Record<string, {label: string; variant: 'success' | 'warning
  * 감독 의견: 세 줄 요약 · 가름 · 권하는 선택지 · 까닭 · 메모 초안 · 누가(프로필 · 모델) 썼는지.
  * 대기 중이고 권하는 선택지가 있으면 메모를 고쳐 "의견대로" 한 번에 적용할 수 있다(서버가 감독 의견에서 선택지를 읽는다).
  */
-function AdviceBlock({item, onDone}: {item: Row; onDone?: (resolved: Row) => void}) {
+function AdviceBlock({item, onDone, isPrimary}: {item: Row; onDone?: (resolved: Row) => void; isPrimary?: boolean}) {
   const a: Row | null = item.advice;
   const [note, setNote] = useState<string>(a?.note ?? '');
   const [error, setError] = useState<string | null>(null);
@@ -108,7 +108,7 @@ function AdviceBlock({item, onDone}: {item: Row; onDone?: (resolved: Row) => voi
       {error && <Banner status="error" title={error} />}
       {pending && a.status === 'ok' && a.recommend && (
         <HStack gap={2}>
-          <Button label={`의견대로 — ${a.recommend_label ?? a.recommend}`} variant="primary" clickAction={apply} />
+          <Button label={`의견대로 — ${a.recommend_label ?? a.recommend}`} variant={isPrimary ? 'primary' : 'secondary'} clickAction={apply} />
         </HStack>
       )}
     </VStack>
@@ -132,8 +132,11 @@ export function Prose({text}: {text: string}) {
   );
 }
 
-/** 선택지 단추와 메모 입력. 고르면 바로 처리한다. 각 선택이 무엇을 일으키는지, 메모가 무엇으로 쓰이는지 함께 보여 준다. */
-export function InboxActions({item, onDone}: {item: Row; onDone?: (resolved: Row) => void}) {
+/**
+ * 선택지 단추와 메모 입력. 고르면 바로 처리한다. 각 선택이 무엇을 일으키는지, 메모가 무엇으로 쓰이는지 함께 보여 준다.
+ * primary: 채울 선택지 id(null이면 채우지 않는다 — 화면의 채운 단추가 다른 곳에 있을 때). 주지 않으면 첫 선택지를 채운다(대화 · 메일 화면).
+ */
+export function InboxActions({item, onDone, primary}: {item: Row; onDone?: (resolved: Row) => void; primary?: string | null}) {
   const [note, setNote] = useState('');
   const [error, setError] = useState<string | null>(null);
   // 작업자를 바꿔 다시 맡기기: null이면 지금 그대로(서버에 보내지 않는다).
@@ -195,7 +198,7 @@ export function InboxActions({item, onDone}: {item: Row; onDone?: (resolved: Row
           <Button
             key={o.id}
             label={o.label}
-            variant={o.id === 'cancel' ? 'destructive' : i === 0 ? 'primary' : 'secondary'}
+            variant={o.id === 'cancel' ? 'destructive' : (primary === undefined ? i === 0 : o.id === primary) ? 'primary' : 'secondary'}
             isDisabled={blocked.includes(o)}
             tooltip={blocked.includes(o) ? '메모를 먼저 적어 주세요' : undefined}
             clickAction={() => resolve(o.id)}
@@ -494,10 +497,22 @@ function OwnerLine({item}: {item: Row}) {
 /**
  * 확인 요청 한 줄(테두리 상자 없이 — 줄 사이는 Rows의 선이 가른다). 첫 줄: 종류(대기 중이면 주황) · 요청 제목과 나온 곳 · 시각 · "정하기".
  * 대기 중인 요청은 "정하기"를 누르면 그 아래에 내용 · 감독 의견 · 선택지가 펼쳐진다. 처리된 요청은 결과를 늘 펼쳐 보인다.
+ * emphasis: 이 요청이 화면의 채운 단추를 받는가(myTurn.ts primaryInboxId). 접혀 있으면 "정하기"가, 펼쳐 있으면 그 안의 한 단추(inboxPrimaryAction)가 채워진다.
  */
-function InboxCard({item, fresh, onDone, onDismiss}: {item: Row; fresh?: boolean; onDone?: (resolved: Row) => void; onDismiss?: () => void}) {
+function InboxCard({item, fresh, onDone, onDismiss, isOpen: openProp, onOpenChange, emphasis = false}: {
+  item: Row;
+  fresh?: boolean;
+  onDone?: (resolved: Row) => void;
+  onDismiss?: () => void;
+  isOpen?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  emphasis?: boolean;
+}) {
   const pending = item.status === 'pending';
-  const [isOpen, setOpen] = useState(false);
+  const [openSelf, setOpenSelf] = useState(false);
+  const isOpen = openProp ?? openSelf;
+  const setOpen = (v: boolean) => (onOpenChange ? onOpenChange(v) : setOpenSelf(v));
+  const primary = emphasis && isOpen ? inboxPrimaryAction(item) : null;
   // 웹 화면의 알림을 눌러 온 요청이면 그 줄을 펼쳐 그리로 내려가 표시한다. 한 번 내려가면 고른 것을 지운다(다시 들어와도 또 내려가지 않게) — 표시는 이 줄에 남는다.
   const ref = useRef<HTMLElement>(null);
   const focused = useFocusedInbox() === item.id;
@@ -524,7 +539,7 @@ function InboxCard({item, fresh, onDone, onDismiss}: {item: Row; fresh?: boolean
           </VStack>
         </StackItem>
         <Time ms={item.created_at} />
-        {pending && <Button label={isOpen ? '접기' : '정하기'} variant={isOpen ? 'secondary' : 'primary'} size="sm" onClick={() => setOpen(o => !o)} />}
+        {pending && <Button label={isOpen ? '접기' : '정하기'} variant={emphasis && !isOpen ? 'primary' : 'secondary'} size="sm" onClick={() => setOpen(!isOpen)} />}
       </HStack>
       {showBody && (
         <VStack gap={3}>
@@ -532,14 +547,14 @@ function InboxCard({item, fresh, onDone, onDismiss}: {item: Row; fresh?: boolean
           {fresh && <Banner status="success" title="방금 처리했습니다" description={item.outcome ?? undefined} />}
           <OwnerLine item={item} />
           <InboxOrigin origin={item.origin} isPending={pending} />
-          <AdviceBlock key={`${item.id}:${item.advice?.at ?? ''}`} item={item} onDone={onDone} />
+          <AdviceBlock key={`${item.id}:${item.advice?.at ?? ''}`} item={item} onDone={onDone} isPrimary={primary === 'advice'} />
           <Collapsible defaultIsOpen={pending} chevronPosition="start" trigger={<Text type="supporting" color="secondary">요청 내용</Text>}>
             <VStack gap={1}>
               <CopyableProse text={item.body ?? ''} render={t => <Prose text={t} />} />
               {item.body && <CopyMenu source={item.body} label="요청 내용 복사" />}
             </VStack>
           </Collapsible>
-          {pending ? <InboxActions item={item} onDone={onDone} /> : <Resolved item={item} />}
+          {pending ? <InboxActions item={item} onDone={onDone} primary={primary === 'advice' ? null : primary} /> : <Resolved item={item} />}
           {!pending && onDismiss && !item.dismissed_at && (
             <HStack gap={2} hAlign="end">
               <Button label="치우기" variant="secondary" size="sm" tooltip="방금 처리한 것에서 빼고 처리됨 보기에만 둡니다" clickAction={onDismiss} />
@@ -563,9 +578,13 @@ export interface TurnState {
   dismiss: (id: string) => Promise<void>;
 }
 
-export function useTurn(): TurnState {
+/** quiet: 위에 떠 있는 겹(작업 상세 서랍)이 있어 이 묶음에는 채운 단추를 두지 않는다. */
+export function useTurn(quiet = false): TurnState {
   // 이 화면에서 방금 처리한 요청. 대기 목록에서 빠져도 그 자리에 결과를 보인다(화면을 떠나면 비운다).
   const [fresh, setFresh] = useState<Record<string, Row>>({});
+  // 펼친 요청 id(펼친 차례 — 마지막이 최근). 채운 단추는 이 가운데 마지막 대기 요청, 없으면 맨 위 대기 요청 하나에만 간다.
+  const [opened, setOpened] = useState<string[]>([]);
+  const setItemOpen = (id: string, open: boolean) => setOpened(o => [...o.filter(x => x !== id), ...(open ? [id] : [])]);
   const [error, setError] = useState<string | null>(null);
   const inbox = useData<Row[]>(inboxPath('pending'));
   // "방금 처리한 것": 최근 24시간 · 치우지 않은 것(서버가 고른다). 작업이 진행되면 다시 읽어 지금 상태가 따라 바뀐다.
@@ -606,6 +625,7 @@ export function useTurn(): TurnState {
   const recentRows = recent.data ?? [];
   const groups = myTurnGroups(loaded, fresh);
   const shown = new Set([...groups.turn, ...groups.notices].map(i => i.id));
+  const primaryId = primaryInboxId([...groups.turn, ...groups.notices], opened, quiet);
   const onDone = (r: Row) => {
     setFresh(f => ({...f, [r.id]: r}));
     inbox.reload();
@@ -625,7 +645,18 @@ export function useTurn(): TurnState {
   const card = (item: Row) => {
     // 방금 처리한 것은 다시 읽은 값(지금 작업 상태가 새로 반영된)이 있으면 그것을 쓴다.
     const live = item.status !== 'pending' ? recentRows.find(r => r.id === item.id) ?? item : item;
-    return <InboxCard key={item.id} item={live} fresh={Boolean(fresh[item.id])} onDone={onDone} onDismiss={() => dismiss(item.id)} />;
+    return (
+      <InboxCard
+        key={item.id}
+        item={live}
+        fresh={Boolean(fresh[item.id])}
+        onDone={onDone}
+        onDismiss={() => dismiss(item.id)}
+        isOpen={opened.includes(String(item.id))}
+        onOpenChange={open => setItemOpen(String(item.id), open)}
+        emphasis={primaryId === item.id}
+      />
+    );
   };
   // 위 칸에 남지 않은 방금 처리한 것: 서버가 고른 최근 기록에, 아직 다시 읽히지 않은 방금 것(moved)을 앞에 붙인다.
   const rest = [...groups.moved.filter(m => !recentRows.some(r => r.id === m.id)), ...recentRows.filter(r => !shown.has(r.id))];

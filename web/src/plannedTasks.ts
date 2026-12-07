@@ -92,3 +92,13 @@ export function commentBlockView(task: Task): {show: boolean; canAdd: boolean; h
   if (task.status === 'done' || task.status === 'cancelled') return {show: true, canAdd: false, hint: '끝난 작업에는 지시를 더할 수 없습니다. 새 작업을 만드세요.'};
   return {show: true, canAdd: true, hint: '남기면 다음 작업 실행 때 작업자에게 전달됩니다.'};
 }
+
+/**
+ * 진행 중 줄의 "걸린 시간" 기준 시각: 지금 도는 실행(runs의 status = running) 가운데 가장 늦게 시작한 것의 시작 시각.
+ * 도는 실행이 없고 검증 단계면(검증은 시스템이 직접 돌려 실행 기록이 없다) 검증 단계에 들어온 시각(verify_since). 그 밖은 null(모름).
+ */
+export function runStartedAt(task: Task, runs: Task[] | undefined): number | null {
+  const started = (runs ?? []).filter(r => r?.status === 'running' && typeof r.started_at === 'number').map(r => r.started_at as number);
+  if (started.length) return Math.max(...started);
+  return task.stage === 'verify' && typeof task.verify_since === 'number' ? task.verify_since : null;
+}

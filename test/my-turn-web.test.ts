@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { inboxPath } from '../web/src/yolo.ts';
-import { HANDLED_VIEWS, legacyRedirect, myTurnCount, myTurnGroups, myTurnTaskIds, tasksNavBadges } from '../web/src/myTurn.ts';
+import { HANDLED_VIEWS, inboxPrimaryAction, legacyRedirect, myTurnCount, myTurnGroups, myTurnTaskIds, primaryInboxId, tasksNavBadges } from '../web/src/myTurn.ts';
 
 const item = (id: string, owner: string, extra: Record<string, unknown> = {}) => ({ id, owner, status: 'pending', created_at: 1, ...extra });
 
@@ -126,4 +126,24 @@ test('서버가 사용자에게 보이는 글(오류 · 기록 · Discord)로 �
   assert.ok(!discord.includes('웹 화면의 확인함'));
   assert.ok(discord.includes('웹 작업 화면의 내 차례에서 전체를 보고 답해 주세요'));
   assert.ok(!/\\n확인함 \$\{/.test(discord), '!status');
+});
+
+test('primaryInboxId: 채운 단추는 화면에 하나 — 마지막에 펼친 대기 요청, 펼친 것이 없으면 맨 위 대기 요청', () => {
+  const rows = [item('a', 'user'), item('b', 'user'), item('c', 'agent', { status: 'resolved' })];
+  assert.equal(primaryInboxId(rows, []), 'a');
+  assert.equal(primaryInboxId(rows, ['b']), 'b');
+  assert.equal(primaryInboxId(rows, ['b', 'a']), 'a');
+  // 펼친 것이 처리돼 대기에서 빠지면 그 앞에 펼친 것으로.
+  assert.equal(primaryInboxId(rows, ['a', 'c']), 'a');
+  assert.equal(primaryInboxId([item('c', 'agent', { status: 'resolved' })], []), null);
+  assert.equal(primaryInboxId(rows, [], true), null, '조용히(서랍이 열려 있을 때)는 없음');
+});
+
+test('inboxPrimaryAction: 감독 의견이 권하는 것이 있으면 "의견대로", 없으면 첫 선택지(취소면 없음)', () => {
+  const options = [{ id: 'approve' }, { id: 'cancel' }];
+  assert.equal(inboxPrimaryAction({ status: 'pending', options, advice: { status: 'ok', recommend: 'approve' } }), 'advice');
+  assert.equal(inboxPrimaryAction({ status: 'pending', options, advice: { status: 'ok', recommend: null } }), 'approve');
+  assert.equal(inboxPrimaryAction({ status: 'pending', options, advice: { status: 'failed', recommend: 'approve' } }), 'approve');
+  assert.equal(inboxPrimaryAction({ status: 'pending', options: [{ id: 'cancel' }, { id: 'approve' }] }), null);
+  assert.equal(inboxPrimaryAction({ status: 'resolved', options }), null);
 });

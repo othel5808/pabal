@@ -81,3 +81,25 @@ export const HANDLED_VIEWS = [
   {value: 'resolved', label: '처리됨'},
   {value: 'yolo', label: 'yolo로 처리됨'},
 ];
+
+/**
+ * 화면의 채운 단추가 갈 확인 요청 하나(채운 단추는 화면의 가장 중요한 한 가지 일에만).
+ * 펼친 요청(opened: 펼친 차례, 마지막이 최근) 가운데 아직 대기 중인 마지막 것, 없으면 보이는 차례로 맨 위 대기 요청. quiet이면(위에 서랍이 열려 있을 때) 없음.
+ */
+export function primaryInboxId(rows: Item[], opened: string[], quiet = false): string | null {
+  if (quiet) return null;
+  const pending = new Set(rows.filter(i => i.status === 'pending').map(i => String(i.id)));
+  for (let k = opened.length - 1; k >= 0; k--) if (pending.has(opened[k]!)) return opened[k]!;
+  return rows.find(i => i.status === 'pending')?.id ?? null;
+}
+
+/**
+ * 채운 단추를 받는 요청 안에서 어느 단추를 채우나: 감독 의견이 권하는 선택지가 있으면 "의견대로"('advice'),
+ * 아니면 첫 선택지(첫 선택지가 취소면 채우지 않는다 — 취소는 붉은 단추). 대기 중이 아니면 null.
+ */
+export function inboxPrimaryAction(item: Item): string | null {
+  if (item.status !== 'pending') return null;
+  if (item.advice?.status === 'ok' && item.advice.recommend) return 'advice';
+  const first = (item.options ?? [])[0];
+  return first && first.id !== 'cancel' ? String(first.id) : null;
+}

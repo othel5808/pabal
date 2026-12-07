@@ -27,7 +27,9 @@ import {Block, COST_NOTE, FormDialog, Mono, Page, RowGroup, STAGE, STATUS, Stage
 import {CopyMenu, CopyableProse} from '../copy';
 import {actorText, decisionView, eventActorText} from '../actors';
 import {AuthorBadge, HandledBlock, InboxActions, MyTurnBlock, Prose, Resolved, useTurn} from '../components/MyTurn';
-import {commentBlockView, hasPendingDecision, isAgentCreated, newTaskSubtitle, plannedSummaryLine, queueSummaryText, showsRunCounts, splitQueueTasks} from '../plannedTasks.ts';
+import {commentBlockView, hasPendingDecision, isAgentCreated, newTaskSubtitle, plannedSummaryLine, queueSummaryText, runStartedAt, showsRunCounts, splitQueueTasks} from '../plannedTasks.ts';
+import {inboxPrimaryAction} from '../myTurn';
+import {elapsedText} from '../runTab';
 import {attemptKindsText} from '../../../src/core/attempt-kinds.ts';
 import {queuePaused, type QueueView} from '../queuePause';
 import {blockerView} from '../blocker';
@@ -739,6 +741,9 @@ function EditTouchesDialog({task, isOpen, onClose, onDone}: {task: Row; isOpen: 
   );
 }
 
+/** 확인 요청의 첫 선택지(취소면 채우지 않는다) — 서랍의 채운 단추 자리. */
+const firstOption = (item: Row): string | null => inboxPrimaryAction({...item, advice: null});
+
 function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => void}) {
   const detail = useData<Row>(taskId ? `/api/tasks/${taskId}` : null);
   const [tab, setTab] = useState('overview');
@@ -773,13 +778,14 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
                   .map((r: Row) => (
                     <Banner key={r.id} status="info" title={liveLine(r.activity, r.activity_at ?? r.started_at, r.steps)} />
                   ))}
-                {pending.map((item: Row) => (
+                {pending.map((item: Row, i: number) => (
                   <Banner key={item.id} status="warning" title={`확인 필요 — ${item.title}`} collapsible={{defaultIsOpen: true}}>
                     <VStack gap={3}>
                       <CopyableProse text={item.body ?? ''} render={t => <Prose text={t} />} />
                       {item.body && <CopyMenu source={item.body} label="요청 내용 복사" />}
                       <Divider />
-                      <InboxActions item={item} onDone={detail.reload} />
+                      {/* 채운 단추는 서랍에 하나: 맨 위 확인 요청의 첫 선택지(inboxPrimaryAction). 감독 의견대로 단추는 내 차례 칸에서만 보인다. */}
+                      <InboxActions item={item} onDone={detail.reload} primary={i === 0 ? firstOption(item) : null} />
                     </VStack>
                   </Banner>
                 ))}
@@ -832,7 +838,7 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
                     />
                     <Button
                       label="지시서 붙여 대기열로"
-                      variant="primary"
+                      variant={pending.length ? 'secondary' : 'primary'}
                       isDisabled={decisionWaiting}
                       tooltip={decisionWaiting ? '답을 기다리는 결정이 있습니다. 위 확인 요청에 먼저 답하세요.' : '본문이나 지시문 파일을 붙여 대기열로 넘깁니다.'}
                       onClick={() => setConfirm('ready')}
@@ -964,30 +970,56 @@ function TaskTitle({t, line, turn}: {t: Row; line: ReactNode; turn: ReactNode}) 
   );
 }
 
-/** 지금 도는 작업 한 줄: 제목 · 지금 하는 일 | 네 칸 단계 막대 + 단계 이름 | 작업자 · 프로젝트와 갱신 시각. 좁은 폭은 세로로 쌓는다. */
+/** 순서 · 묶음 정보가 있는가(앞 작업 · 이어 올림 · 묶음 조각). 진행 중 줄은 있을 때만 그 칸을 보인다. */
+const hasOrder = (t: Row) => Boolean(t.chain_info) || (t.after ?? []).length > 0 || Boolean(t.order_text);
+
+/** 지금 도는 실행이 시작된 지 얼마(실행 기록은 상세에만 있어 작업마다 상세를 읽는다 — 도는 작업은 몇 개뿐이다). */
+function RunElapsed({t}: {t: Row}) {
+  const detail = useData<Row>(`/api/tasks/${t.id}`);
+  const since = detail.data ? runStartedAt(t, detail.data.runs) : null;
+  if (since == null) return null;
+  return (
+    <Tooltip content={`실행 시작 ${fmtClock(since)}`}>
+      <Text type="supporting" color="secondary" maxLines={1}>
+        {`걸린 시간 ${elapsedText(Date.now() - since)}`}
+      </Text>
+    </Tooltip>
+  );
+}
+
+/**
+ * 지금 도는 작업 한 줄: 제목 · 지금 하는 일 · 순서와 묶음 | 네 칸 단계 막대 + 단계 이름 | 작업자 · 프로젝트, 걸린 시간과 갱신 시각.
+ * 좁은 폭은 세로로 쌓는다.
+ */
 function RunLine({t, turn, isNarrow}: {t: Row; turn: ReactNode; isNarrow: boolean}) {
   const line = t.run_activity ? liveLine(t.run_activity, t.run_activity_at, t.run_steps) : t.status_reason;
   const stage = <StageBar task={t} detail={t.attempt > 1 ? `${t.attempt}회차` : undefined} />;
   const who = <Text type="supporting" color="secondary" maxLines={1}>{[t.profile_name, t.project_name].filter(Boolean).join(' · ')}</Text>;
+  const title = (
+    <VStack gap={1}>
+      <TaskTitle t={t} line={line} turn={turn} />
+      {hasOrder(t) && <OrderCell task={t} />}
+    </VStack>
+  );
   if (isNarrow)
     return (
       <VStack gap={1}>
-        <TaskTitle t={t} line={line} turn={turn} />
+        {title}
         <HStack gap={2} vAlign="center" wrap="wrap">
           <StackItem size="fill">{stage}</StackItem>
+          <RunElapsed t={t} />
           <Time ms={t.updated_at} />
         </HStack>
         {who}
       </VStack>
     );
   return (
-    <HStack gap={3} vAlign="center">
-      <StackItem size="fill">
-        <TaskTitle t={t} line={line} turn={turn} />
-      </StackItem>
+    <HStack gap={3} vAlign="start">
+      <StackItem size="fill">{title}</StackItem>
       <VStack width={COL_STAGE}>{stage}</VStack>
       <VStack width={COL_WHO} gap={0.5}>
         {who}
+        <RunElapsed t={t} />
         <Time ms={t.updated_at} />
       </VStack>
     </HStack>
@@ -1049,7 +1081,8 @@ export function TasksPage({taskId, summary, queue = null, onQueueChange = () => 
   // 오른쪽 "끝난 것": 진행 중 보기에서만 따로 읽는다(같은 목록 API의 완료 보기).
   const done = useData<Row[]>(view === 'open' ? `/api/tasks?status=done${project ? `&project=${project}` : ''}` : null);
   // 내 차례: 사용자가 답해야 진행되는 확인 요청. 맨 위 묶음에 모으고, 그 요청이 걸린 작업 줄에 표시를 붙인다(줄을 누르면 작업 상세에서 같은 단추로 답한다).
-  const turn = useTurn();
+  // 작업 상세 서랍이 열려 있으면 그 서랍이 채운 단추를 갖는다 — 아래 내 차례 묶음에는 두지 않는다.
+  const turn = useTurn(Boolean(taskId));
   const turnBadge = (t: Row) => (turn.taskIds.has(t.id) ? <Badge variant="warning" label="내 차례" /> : null);
   const split = useMemo(() => splitQueueTasks(tasks.data ?? []), [tasks.data]);
   const running = split.active.filter(t => t.status === 'running');
@@ -1179,7 +1212,7 @@ export function TasksPage({taskId, summary, queue = null, onQueueChange = () => 
         ) : (
           // 넓은 폭: 왼쪽 작업 줄, 오른쪽 끝난 것. 둘이 나란히 못 설 만큼 좁으면(중간 폭) 오른쪽 칸이 아래로 내려간다.
           <HStack gap={8} vAlign="start" wrap="wrap">
-            <StackItem size="fill" style={{minWidth: MAIN_MIN}}>
+            <StackItem size="fill" style={{minWidth: MAIN_MIN, flexBasis: 0}}>
               {mainColumn}
             </StackItem>
             <VStack width={SIDE_WIDTH}>{side}</VStack>
