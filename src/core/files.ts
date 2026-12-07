@@ -333,7 +333,7 @@ async function scanGit(rootReal: string, dir: string, L: FileLimits): Promise<Gi
   const changes: GitChange[] = [];
   for (const [path, s] of [...changed].sort(([a], [b]) => (a < b ? -1 : 1))) {
     if (changes.length >= L.maxChanges) break;
-    const c = s === 'untracked' ? { add: countLines(join(rootReal, ...path.split('/')), L), del: 0 } : counts.get(path) ?? { add: null, del: null };
+    const c = s === 'untracked' ? { add: countLines(rootReal, join(rootReal, ...path.split('/')), L), del: 0 } : counts.get(path) ?? { add: null, del: null };
     changes.push({ path, status: s, ...c });
   }
   const changesTotal = changed.size;
@@ -350,10 +350,14 @@ async function scanGit(rootReal: string, dir: string, L: FileLimits): Promise<Gi
   };
 }
 
-/** 미추적 파일의 줄 수(+줄). 크거나 바이너리면 null. */
-function countLines(abs: string, L: FileLimits): number | null {
+/**
+ * 미추적 파일의 줄 수(+줄). 크거나 바이너리면 null.
+ * 링크를 푼 실제 경로가 뿌리 밖이면 읽지 않고 null — 뿌리 밖 링크는 따라가지 않는다.
+ */
+function countLines(rootReal: string, abs: string, L: FileLimits): number | null {
   try {
     const r = realpathSync(abs);
+    if (!within(rootReal, r)) return null;
     const st = statSync(r);
     if (!st.isFile() || st.size > L.maxCountBytes) return null;
     const buf = readHead(r, st.size);

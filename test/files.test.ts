@@ -326,6 +326,35 @@ test('미추적 폴더: 안의 파일이 하나씩 변경 목록 · +줄 · 폴�
   }
 });
 
+test('미추적 심볼릭 링크: 뿌리 밖 대상은 줄 수를 세려고 읽지 않는다(add: null), 뿌리 안 대상은 센다', async () => {
+  const w = setup();
+  try {
+    const repo = join(w.base, 'repo');
+    mkdirSync(repo);
+    gitIn(repo, 'init', '-q', '-b', 'main');
+    writeFileSync(join(repo, 'a.txt'), 'a\n');
+    gitIn(repo, 'add', '-A');
+    gitIn(repo, 'commit', '-q', '-m', 'c');
+    const outside = join(w.base, 'outside.txt');
+    writeFileSync(outside, '1\n2\n3\n4\n5\n');
+    symlinkSync(outside, join(repo, 'out-file-link'));
+    mkdirSync(join(repo, 'newdir'));
+    symlinkSync(outside, join(repo, 'newdir', 'out-in-dir'));
+    writeFileSync(join(repo, 'newdir', 'in.txt'), '1\n2\n');
+    symlinkSync(join(repo, 'newdir', 'in.txt'), join(repo, 'in-link'));
+    const p = addProject(w.db, { name: 'repo', path: repo }, 't');
+    const root = `project:${p.id}`;
+    const l = await listDir(w.db, root, '', G);
+    const ch = (path: string) => l.git!.changes.find((c) => c.path === path);
+    assert.deepEqual(ch('out-file-link'), { path: 'out-file-link', status: 'untracked', add: null, del: 0 });
+    assert.deepEqual(ch('newdir/out-in-dir'), { path: 'newdir/out-in-dir', status: 'untracked', add: null, del: 0 });
+    assert.deepEqual(ch('in-link'), { path: 'in-link', status: 'untracked', add: 2, del: 0 });
+    assert.equal(l.entries.find((e) => e.name === 'out-file-link')!.kind, 'link_outside');
+  } finally {
+    w.cleanup();
+  }
+});
+
 test('작업 폴더 안의 프로젝트 저장소: 작업 폴더 뿌리에서 펼쳐도 그 저장소의 git이 보이고 경로는 뿌리 기준', async () => {
   const w = setup();
   try {
