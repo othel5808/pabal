@@ -120,6 +120,9 @@ test('경로 검사: 절대 경로 · .. · NUL 거절, 뿌리 밖 심볼릭 링
   }
 });
 
+// git 명령의 시간 제한은 부하가 큰 검증에서도 걸리지 않게 넉넉히 준다(시간에 기대지 않기).
+const G = { limits: { gitTimeoutMs: 120_000 } };
+
 test('.env 같은 비밀값 파일도 뿌리 안이면 읽기 · 날것 열기 · diff가 된다', async () => {
   const w = setup();
   try {
@@ -138,7 +141,7 @@ test('.env 같은 비밀값 파일도 뿌리 안이면 읽기 · 날것 열기 �
     const raw = await openRaw(w.db, 'workspace', 'app/.env');
     assert.equal(raw.size, 19);
     assert.ok(raw.real.endsWith('/app/.env'));
-    const d = await diffFile(w.db, 'workspace', 'app/.env');
+    const d = await diffFile(w.db, 'workspace', 'app/.env', G);
     assert.match(d.diff, /-TOKEN=fake-value-1/);
     assert.match(d.diff, /\+TOKEN=fake-value-2/);
   } finally {
@@ -196,7 +199,7 @@ test('git 저장소: 브랜치 · 머리 커밋 · 상태(바뀜 · 새 파일 �
     writeFileSync(join(repo, 'out', 'x.bin'), 'x');
     writeFileSync(join(repo, 'debug.log'), 'log');
 
-    const l = await listDir(w.db, root, '');
+    const l = await listDir(w.db, root, '', G);
     assert.ok(l.git);
     assert.equal(l.git!.branch, 'main');
     assert.equal(l.git!.head?.subject, 'first commit');
@@ -216,28 +219,28 @@ test('git 저장소: 브랜치 · 머리 커밋 · 상태(바뀜 · 새 파일 �
     assert.deepEqual(ch('new.txt'), { path: 'new.txt', status: 'untracked', add: 3, del: 0 });
     assert.equal(ch('debug.log'), undefined, '무시된 파일은 변경 목록에 없다');
 
-    const srcList = await listDir(w.db, root, 'src');
+    const srcList = await listDir(w.db, root, 'src', G);
     assert.equal(srcList.entries.find((e) => e.name === 'a.ts')!.git, 'modified');
     assert.equal(srcList.entries.find((e) => e.name === 'staged.ts')!.git, 'added');
-    assert.equal((await listDir(w.db, root, 'out')).entries[0]!.git, 'ignored', '무시된 폴더 안도 무시');
+    assert.equal((await listDir(w.db, root, 'out', G)).entries[0]!.git, 'ignored', '무시된 폴더 안도 무시');
 
-    const d = await diffFile(w.db, root, 'src/a.ts');
+    const d = await diffFile(w.db, root, 'src/a.ts', G);
     assert.match(d.diff, /-two/);
     assert.match(d.diff, /\+TWO/);
     assert.equal(d.truncated, false);
-    const dn = await diffFile(w.db, root, 'new.txt');
+    const dn = await diffFile(w.db, root, 'new.txt', G);
     assert.match(dn.diff, /\+n1\n\+n2\n\+n3/, '미추적은 전부 더해진 것으로');
-    assert.equal((await diffFile(w.db, root, 'README.md')).diff, '');
-    const small = await diffFile(w.db, root, 'src/a.ts', { limits: { maxDiffBytes: 20 } });
+    assert.equal((await diffFile(w.db, root, 'README.md', G)).diff, '');
+    const small = await diffFile(w.db, root, 'src/a.ts', { limits: { maxDiffBytes: 20, gitTimeoutMs: G.limits.gitTimeoutMs } });
     assert.equal(small.truncated, true);
     assert.ok(small.diff.length <= 20);
-    assert.equal((await readFile(w.db, root, 'src/a.ts')).git, 'modified');
+    assert.equal((await readFile(w.db, root, 'src/a.ts', G)).git, 'modified');
 
     // git 아닌 폴더는 git: null, diff도 비어 있다
     writeFileSync(join(w.ws, 'plain.txt'), 'p');
-    const plain = await listDir(w.db, 'workspace', '');
+    const plain = await listDir(w.db, 'workspace', '', G);
     assert.equal(plain.git, null);
-    const pd = await diffFile(w.db, 'workspace', 'plain.txt');
+    const pd = await diffFile(w.db, 'workspace', 'plain.txt', G);
     assert.equal(pd.git, false);
     assert.equal(pd.diff, '');
   } finally {
@@ -256,10 +259,10 @@ test('작업 폴더 안의 프로젝트 저장소: 작업 폴더 뿌리에서 �
     gitIn(repo, 'commit', '-q', '-m', 'c');
     writeFileSync(join(repo, 'a.txt'), '2\n');
     const p = addProject(w.db, { name: 'proj', path: repo }, 't');
-    const top = await listDir(w.db, 'workspace', '');
+    const top = await listDir(w.db, 'workspace', '', G);
     assert.equal(top.git, null);
     assert.deepEqual(top.entries.find((e) => e.name === 'proj')!.project, { id: p.id, name: 'proj' }, '프로젝트 폴더임을 표시');
-    const inner = await listDir(w.db, 'workspace', 'proj');
+    const inner = await listDir(w.db, 'workspace', 'proj', G);
     assert.equal(inner.git!.branch, 'dev');
     assert.deepEqual(inner.git!.changes.map((c) => c.path), ['proj/a.txt']);
     assert.equal(inner.entries.find((e) => e.name === 'a.txt')!.git, 'modified');
