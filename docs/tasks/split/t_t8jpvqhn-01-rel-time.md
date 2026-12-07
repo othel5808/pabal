@@ -1,5 +1,5 @@
 # [화면 관제실 남은 것 1/5] 지난 시간 표기를 한국어로 — 한 곳의 순수 함수
-touches: web/src/ui.tsx, web/src/relTime.ts, web/src/main.tsx, test/rel-time-web.test.ts
+touches: web/src/ui.tsx, web/src/relTime.ts, web/src/main.tsx, web/src/pages/Tasks.tsx, web/src/chatContext.ts, test/rel-time-web.test.ts, test/sub-watch.test.ts
 
 원래 작업 t_t8jpvqhn을 나눈 첫째 단계다. 원래 요청의 할 일 1번만 맡는다.
 
@@ -60,6 +60,12 @@ touches: web/src/ui.tsx, web/src/relTime.ts, web/src/main.tsx, test/rel-time-web
 - 지난 시간 글을 만드는 순수 함수를 `web/src/relTime.ts`에 둔다(예: `relTime(ms, now)` → "방금" · "57초 전" · "1분 전" · "3시간 전" · "어제" · "12. 05."처럼). 경계(0초 · 59초 · 60초 · 59분 · 24시간 · 미래 시각 · 0/없음)를 시험으로 먼저 쓰고 실패를 본 뒤 구현한다. 시각은 인자로 받는다(지금 시계에 기대는 시험을 쓰지 않는다 — W-05).
 - 화면의 지난 시간은 모두 `Time`(`web/src/ui.tsx`, 지금은 Astryx `Timestamp format="auto"`)을 거친다. 영어가 나오는 까닭을 먼저 확인한다: Astryx에는 `ko-KR` 로캘이 있고 `formatRelativeTime`이 '공급자 로캘'을 쓴다 — 앱 뿌리(`web/src/main.tsx`)에 로캘 공급자가 없어 `en`으로 떨어지는 것일 수 있다. 공급자에 ko-KR을 주는 것으로 한국어가 되면 그것도 함께 하되(날짜 · 다른 컴포넌트 글도 한국어가 된다), 지난 시간 글은 위 순수 함수 한 곳에서 만들게 한다(마우스를 올리면 정확한 시각을 보이는 지금 기능은 유지).
 - `web/src/pages/Tasks.tsx`의 지역 함수 `ago()`도 같은 순수 함수로 바꾼다(이 한 줄만).
+- **대화 화면의 하위 · 검토 에이전트 "마지막 진전 N분 전"도 같은 순수 함수로 만든다.** 지금은 `web/src/chatContext.ts`의 `childAgentStatus()`가 `Math.floor((at - last_progress_at) / 60_000)}분 전`으로 따로 셈한다(`web/src/pages/Chat.tsx`의 하위 에이전트 줄이 부른다). 이 셈을 지우고 `relTime(last_progress_at, at)`을 부르게 한다(실행 중이거나 감시가 멈춘 때만 붙이는 지금 조건, 인자 `at`으로 시각을 받는 짜임은 그대로).
+  - 시험: `test/sub-watch.test.ts`의 `childAgentStatus` 기대값을 공통 함수의 글로 맞춘다 — 예: 0분(마지막 진전과 같은 시각)은 지금 "0분 전"이므로 공통 함수가 내는 글("방금" 등)로 바뀐다. "3분 전" · "5분 전"처럼 이미 같은 글은 그대로 둔다. 기대값을 바꿀 뿐 시험을 지우거나 느슨하게 하지 않는다. 이 기대값을 먼저 고쳐 실패를 본 뒤 구현한다.
+  - `test/rel-time-web.test.ts`에도 "`childAgentStatus`의 진전 글이 `relTime`과 같은 글을 낸다"는 시험을 하나 둔다(둘이 다시 갈라지지 않게).
+- 끝내기 전에 `web/src`에서 지난 시간을 따로 셈하는 곳이 남았는지 찾아 본다(`분 전` · `초 전` · `시간 전` · `60_000` · `Date.now() -`). 남은 것이 있으면 같은 함수로 바꾸고, 바꾸지 않은 것은 까닭과 함께 보고에 적는다. 지금 알고 있는 것과 판단:
+  - 바꾸지 않는다 — 걸린 시간 · 남은 시간(지난 시각의 글이 아니다): `Tasks.tsx`의 "실행이 시작된 지 N분"(걸린 시간), `usageBar.ts`의 `durationText`(남은 때), `yolo.ts`(남은 때).
+  - 바꾸지 않는다 — 사용량 줄의 "N시간 전에 본 값": `usageBar.ts`가 부르는 `seenAgoText`는 터미널(`iris account usage`)과 같이 쓰는 `src/core/limit-age.ts`에 있다. 이미 한국어이고, 고치면 CLI 출력이 바뀌므로 이 작업의 "CLI를 바꾸지 않는다"에 걸린다. 보고에 "공통 함수 밖에 남은 한 곳: 사용량의 관측 시각(터미널과 같은 모듈이라 그대로 둠)"으로 적는다.
 - 시간이 흐르면 글이 바뀌도록(예: 30초마다 다시 그림) 하는 것이 지금 `Timestamp`에 있으면 유지한다.
 
 ## 하지 않을 것 (다른 단계의 몫)
@@ -70,5 +76,5 @@ touches: web/src/ui.tsx, web/src/relTime.ts, web/src/main.tsx, test/rel-time-web
 - `web/src/ui.tsx`의 `Time` · `fmtClock` · `fmtHM`, `web/src/main.tsx`, Astryx `Timestamp`의 문서(`web/node_modules/@astryxdesign/core/dist/Timestamp/`, `.../locales/ko-KR.json`).
 
 ## 테스트
-- `test/rel-time-web.test.ts`(새로) — 먼저 쓰고 실패를 본다. 그다음 `npm run typecheck` · `npm run build:web`, 끝내기 전에 `npm test` 한 번.
-- 화면: 작업 목록 · 대화 목록 · 연결(마지막 동기화)에서 "분 전" · "방금"이 보이는지 1280폭에서 찍어 본다.
+- `test/rel-time-web.test.ts`(새로) · `test/sub-watch.test.ts`(기대값만 고침) — 먼저 쓰고 실패를 본다. 그다음 `npm run typecheck` · `npm run build:web`, 끝내기 전에 `npm test` 한 번.
+- 화면: 작업 목록 · 대화 목록 · 연결(마지막 동기화) · 대화 화면의 하위 에이전트 줄(가짜 실행기로 하위 에이전트를 띄울 수 있으면)에서 "분 전" · "방금"이 보이는지 1280폭에서 찍어 본다.
