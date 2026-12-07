@@ -195,6 +195,18 @@ export function RowGroup({title, count, actions, empty, children}: {title: React
 const STAGE_CELL_VARIANT: Record<StageTone, 'success' | 'warning' | 'error' | 'neutral'> = {good: 'success', warn: 'warning', bad: 'error', neutral: 'neutral'};
 
 /**
+ * 단계 막대의 한 칸. Astryx ProgressBar는 최소 너비(48px)가 있어 좁은 칸에서 넘쳐 옆 글과 겹친다 —
+ * 칸 밖으로 나간 부분을 잘라 칸 너비만큼만 보이게 한다(채움 0 또는 100만 쓰므로 잘라도 모양이 같다).
+ */
+function StageCell({label, value, variant}: {label: string; value: number; variant: 'success' | 'warning' | 'error' | 'neutral'}) {
+  return (
+    <StackItem size="fill" style={{overflow: 'hidden'}} aria-hidden>
+      <ProgressBar label={label} isLabelHidden value={value} variant={variant} />
+    </StackItem>
+  );
+}
+
+/**
  * 네 칸 단계 막대(작업 · 검증 · 리뷰 · 반영) + 지금 단계 이름. 화살표 글("작업 → 검증 …") 대신 이것을 쓴다.
  * 값은 stageBar.ts의 stageBar(task)가 만든다. detail은 단계 이름 뒤에 " · "로 붙는 짧은 글(예: "2회차", "npm test").
  * 끝난 칸은 흐린 채움, 지금 칸은 상태 색(진행 초록 · 내 차례 주황 · 취소 붉은색 · 기다림은 반만 채운 흐린 색), 남은 칸은 빈 칸.
@@ -206,16 +218,19 @@ export function StageBar({task, detail, isLabelHidden}: {task: Row; detail?: Rea
     <HStack gap={2} vAlign="center" wrap="nowrap">
       <Tooltip content={where}>
         <HStack gap={0.5} vAlign="center" width="var(--spacing-12)" role="img" aria-label={`단계: ${v.label} (${where})`}>
-          {v.cells.map((c, i) => (
-            <StackItem key={STAGE_ORDER[i]} size="fill" aria-hidden>
-              <ProgressBar
-                label={v.names[i]}
-                isLabelHidden
-                value={c === 'todo' ? 0 : c === 'current' && v.tone === 'neutral' ? 50 : 100}
-                variant={c === 'current' ? STAGE_CELL_VARIANT[v.tone] : 'neutral'}
-              />
-            </StackItem>
-          ))}
+          {v.cells.map((c, i) =>
+            c === 'current' && v.tone === 'neutral' ? (
+              // 기다림: 칸을 반으로 나눠 앞 반만 채운다(칸이 잘려 보이므로 값 50으로는 반이 되지 않는다).
+              <StackItem key={STAGE_ORDER[i]} size="fill" aria-hidden>
+                <HStack gap={0}>
+                  <StageCell label={v.names[i]} value={100} variant="neutral" />
+                  <StageCell label={v.names[i]} value={0} variant="neutral" />
+                </HStack>
+              </StackItem>
+            ) : (
+              <StageCell key={STAGE_ORDER[i]} label={v.names[i]} value={c === 'todo' ? 0 : 100} variant={c === 'current' ? STAGE_CELL_VARIANT[v.tone] : 'neutral'} />
+            ),
+          )}
         </HStack>
       </Tooltip>
       {!isLabelHidden && (

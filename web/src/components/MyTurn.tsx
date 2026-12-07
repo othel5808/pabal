@@ -1,13 +1,12 @@
-// 확인 요청을 그리고 처리하는 부품들과, 작업 화면 맨 위의 "내 차례" 칸 · 아래쪽의 "처리한 확인 요청" 칸.
+// 확인 요청을 그리고 처리하는 부품들과, 작업 화면 맨 위의 "내 차례" 묶음 · 아래쪽의 "처리한 확인 요청" 칸(테두리 상자 없이 선으로 나눈 줄).
 // 사용자가 답해야 진행되는 것이 한 곳(작업 화면)에 모인다. 응답이 없어도 만료되지 않는다. 셈 · 나눔은 myTurn.ts(순수 모듈)에 있다.
 import {useEffect, useRef, useState, useSyncExternalStore, type ReactNode} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
-import {Card} from '@astryxdesign/core/Card';
 import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
-import {Heading} from '@astryxdesign/core/Heading';
+import {InfoTip} from '@astryxdesign/core/InfoTip';
 import {Link} from '@astryxdesign/core/Link';
 import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
@@ -17,7 +16,7 @@ import {TextInput} from '@astryxdesign/core/TextInput';
 import {Tooltip} from '@astryxdesign/core/Tooltip';
 import {api, useData, type Row} from '../api';
 import {ModelPicker} from './ModelPicker';
-import {Pick, StatusBadge, Time, useNarrow} from '../ui';
+import {Pick, RowGroup, Rows, StatusBadge, Time, useNarrow} from '../ui';
 import {CopyMenu, CopyableProse} from '../copy';
 import {resolverView} from '../actors';
 import {inboxPath, isYoloResolved} from '../yolo';
@@ -170,7 +169,7 @@ export function InboxActions({item, onDone}: {item: Row; onDone?: (resolved: Row
             </Text>
             {o.note && (
               <Text type="supporting" color="secondary" display="block">
-                {`메모 → ${o.note}`}
+                {`메모가 쓰이는 곳: ${o.note}`}
               </Text>
             )}
             {o.next && <NextLine next={o.next} changed={o.next.worker_changeable && (profile !== null || model !== null)} />}
@@ -216,7 +215,7 @@ export function InboxActions({item, onDone}: {item: Row; onDone?: (resolved: Row
 function NextLine({next, changed}: {next: Row; changed?: boolean}) {
   return (
     <Text type="supporting" color={next.runs_model ? 'primary' : 'secondary'} display="block" wordBreak="break-word">
-      {`→ ${next.text}${changed ? ' (아래에서 고른 작업자로 바뀜)' : ''}`}
+      {`다음에: ${next.text}${changed ? ' (아래에서 고른 작업자로 바뀜)' : ''}`}
     </Text>
   );
 }
@@ -441,28 +440,28 @@ export function Resolved({item}: {item: Row}) {
   );
 }
 
-/** 카드 첫 줄: "프로젝트 · 작업 제목"(작업에 묶이지 않았으면 나온 곳). 그 아래가 요청 제목이다. */
+/** 요청 제목 아래의 흐린 한 줄: "프로젝트 · 작업 제목"(작업에 묶이지 않았으면 나온 곳). */
 function OriginTitle({item}: {item: Row}) {
   const o: Row | undefined = item.origin;
   const project = o?.project?.name ?? item.project_name;
   const t: Row | null = o?.task ?? null;
   if (t)
     return (
-      <Text weight="semibold" wordBreak="break-word">
+      <Text type="supporting" color="secondary" wordBreak="break-word">
         {project ? `${project} · ` : ''}
         {t.deleted ? `작업 ${t.id}(지워짐)` : <Link href={`#/tasks/${t.id}`}>{t.title}</Link>}
       </Text>
     );
   if (item.task_id)
     return (
-      <Text weight="semibold" wordBreak="break-word">
+      <Text type="supporting" color="secondary" wordBreak="break-word">
         {project ? `${project} · ` : ''}
         <Link href={`#/tasks/${item.task_id}`}>{item.task_title ?? item.task_id}</Link>
       </Text>
     );
   const line = o?.line ?? project;
   return line ? (
-    <Text weight="semibold" color="secondary" wordBreak="break-word">
+    <Text type="supporting" color="secondary" wordBreak="break-word">
       {line}
     </Text>
   ) : null;
@@ -492,51 +491,63 @@ function OwnerLine({item}: {item: Row}) {
   );
 }
 
+/**
+ * 확인 요청 한 줄(테두리 상자 없이 — 줄 사이는 Rows의 선이 가른다). 첫 줄: 종류(대기 중이면 주황) · 요청 제목과 나온 곳 · 시각 · "정하기".
+ * 대기 중인 요청은 "정하기"를 누르면 그 아래에 내용 · 감독 의견 · 선택지가 펼쳐진다. 처리된 요청은 결과를 늘 펼쳐 보인다.
+ */
 function InboxCard({item, fresh, onDone, onDismiss}: {item: Row; fresh?: boolean; onDone?: (resolved: Row) => void; onDismiss?: () => void}) {
   const pending = item.status === 'pending';
-  // 웹 화면의 알림을 눌러 온 요청이면 그 카드로 내려가 표시한다. 한 번 내려가면 고른 것을 지운다(다시 들어와도 또 내려가지 않게) — 표시는 이 카드에 남는다.
-  const ref = useRef<HTMLDivElement>(null);
+  const [isOpen, setOpen] = useState(false);
+  // 웹 화면의 알림을 눌러 온 요청이면 그 줄을 펼쳐 그리로 내려가 표시한다. 한 번 내려가면 고른 것을 지운다(다시 들어와도 또 내려가지 않게) — 표시는 이 줄에 남는다.
+  const ref = useRef<HTMLElement>(null);
   const focused = useFocusedInbox() === item.id;
   const [lit, setLit] = useState(false);
   useEffect(() => {
     if (!focused) return;
     setLit(true);
+    setOpen(true);
     ref.current?.scrollIntoView({block: 'start', behavior: 'smooth'});
     clearInboxFocus();
   }, [focused]);
+  const showBody = !pending || isOpen;
   return (
-    <Card ref={ref} variant={lit ? 'purple' : undefined}>
-      <VStack gap={3}>
-        {lit && pending && <Banner status="info" title="알림에서 연 요청입니다" />}
-        {fresh && <Banner status="success" title="방금 처리했습니다" description={item.outcome ?? undefined} />}
-        <VStack gap={1}>
-          <HStack gap={2} vAlign="center" wrap="wrap">
-            <Badge label={KIND[item.kind] ?? item.kind} variant={pending ? 'purple' : 'neutral'} />
-            {!pending && <Badge label={item.task_now?.done ? '처리됨 · 끝남' : '처리됨'} variant={item.task_now?.done ? 'neutral' : 'success'} />}
-            <StackItem size="fill">
-              <OriginTitle item={item} />
-            </StackItem>
-            <Time ms={item.created_at} />
-          </HStack>
-          <Heading level={3}>{item.title}</Heading>
-          <OwnerLine item={item} />
-        </VStack>
-        <InboxOrigin origin={item.origin} isPending={pending} />
-        <AdviceBlock key={`${item.id}:${item.advice?.at ?? ''}`} item={item} onDone={onDone} />
-        <Collapsible defaultIsOpen={pending} chevronPosition="start" trigger={<Text type="supporting" color="secondary">요청 내용</Text>}>
-          <VStack gap={1}>
-            <CopyableProse text={item.body ?? ''} render={t => <Prose text={t} />} />
-            {item.body && <CopyMenu source={item.body} label="요청 내용 복사" />}
+    <VStack ref={ref} gap={3}>
+      <HStack gap={2} vAlign="center" wrap="wrap">
+        <Badge label={KIND[item.kind] ?? item.kind} variant={pending ? 'warning' : 'neutral'} />
+        {!pending && <Badge label={item.task_now?.done ? '처리됨 · 끝남' : '처리됨'} variant={item.task_now?.done ? 'neutral' : 'success'} />}
+        <StackItem size="fill">
+          <VStack gap={0}>
+            <Text weight="semibold" wordBreak="break-word">
+              {item.title}
+            </Text>
+            <OriginTitle item={item} />
           </VStack>
-        </Collapsible>
-        {pending ? <InboxActions item={item} onDone={onDone} /> : <Resolved item={item} />}
-        {!pending && onDismiss && !item.dismissed_at && (
-          <HStack gap={2} hAlign="end">
-            <Button label="치우기" variant="secondary" size="sm" tooltip="방금 처리한 것에서 빼고 처리됨 보기에만 둡니다" clickAction={onDismiss} />
-          </HStack>
-        )}
-      </VStack>
-    </Card>
+        </StackItem>
+        <Time ms={item.created_at} />
+        {pending && <Button label={isOpen ? '접기' : '정하기'} variant={isOpen ? 'secondary' : 'primary'} size="sm" onClick={() => setOpen(o => !o)} />}
+      </HStack>
+      {showBody && (
+        <VStack gap={3}>
+          {lit && pending && <Banner status="info" title="알림에서 연 요청입니다" />}
+          {fresh && <Banner status="success" title="방금 처리했습니다" description={item.outcome ?? undefined} />}
+          <OwnerLine item={item} />
+          <InboxOrigin origin={item.origin} isPending={pending} />
+          <AdviceBlock key={`${item.id}:${item.advice?.at ?? ''}`} item={item} onDone={onDone} />
+          <Collapsible defaultIsOpen={pending} chevronPosition="start" trigger={<Text type="supporting" color="secondary">요청 내용</Text>}>
+            <VStack gap={1}>
+              <CopyableProse text={item.body ?? ''} render={t => <Prose text={t} />} />
+              {item.body && <CopyMenu source={item.body} label="요청 내용 복사" />}
+            </VStack>
+          </Collapsible>
+          {pending ? <InboxActions item={item} onDone={onDone} /> : <Resolved item={item} />}
+          {!pending && onDismiss && !item.dismissed_at && (
+            <HStack gap={2} hAlign="end">
+              <Button label="치우기" variant="secondary" size="sm" tooltip="방금 처리한 것에서 빼고 처리됨 보기에만 둡니다" clickAction={onDismiss} />
+            </HStack>
+          )}
+        </VStack>
+      )}
+    </VStack>
   );
 }
 
@@ -621,17 +632,6 @@ export function useTurn(): TurnState {
   return {groups, taskIds: myTurnTaskIds(loaded), rest, error: inbox.error ?? error, card, dismiss};
 }
 
-function GroupHead({title, hint}: {title: string; hint: string}) {
-  return (
-    <VStack gap={0.5}>
-      <Heading level={2}>{title}</Heading>
-      <Text type="supporting" color="secondary">
-        {hint}
-      </Text>
-    </VStack>
-  );
-}
-
 /**
  * 작업 화면 맨 위의 "내 차례 (N)": 답을 기다리는 요청 전부 — 작업에 묶인 것과 대화의 도구 승인 · 학습 · 가드 제안처럼 묶이지 않은 것,
  * 사용자 몫과 에이전트가 처리할 수 있는 것(카드마다 누구 몫인지 표시가 붙는다) 모두. 기다리는 것이 없으면 그리지 않는다.
@@ -651,19 +651,20 @@ export function MyTurnBlock({turn}: {turn: TurnState}) {
     <>
       {turn.error && <Banner status="error" title="확인 요청을 읽거나 처리하지 못했습니다" description={turn.error} />}
       {g.turn.length > 0 && (
-        <VStack gap={3}>
-          <GroupHead
-            title={`내 차례 (${g.turnWaiting})`}
-            hint="답을 기다리는 요청입니다. 답하지 않아도 실패 처리되지 않고 그대로 기다립니다. “에이전트가 처리할 수 있음” 표시가 붙은 것은 에이전트 · 감독이 대신 처리할 수도 있습니다."
-          />
+        <RowGroup
+          title="내 차례"
+          count={g.turnWaiting}
+          actions={<InfoTip label="내 차례 설명" content="답을 기다리는 요청입니다. 답하지 않아도 실패 처리되지 않고 그대로 기다립니다. “에이전트가 처리할 수 있음” 표시가 붙은 것은 에이전트 · 감독이 대신 처리할 수도 있습니다." />}>
           {g.turn.map(turn.card)}
-        </VStack>
+        </RowGroup>
       )}
       {g.notices.length > 0 && (
         <Collapsible isOpen={noticesOpen} onOpenChange={setNoticesOpen} chevronPosition="start" trigger={<Text type="label">{`알림 ${g.noticesWaiting}`}</Text>}>
-          <VStack gap={3}>
-            <GroupHead title={`알림 (${g.noticesWaiting})`} hint="알리기만 하는 것입니다. 정할 것이 아니며 내 차례 숫자에 세지 않습니다." />
-            {g.notices.map(turn.card)}
+          <VStack gap={1}>
+            <Text type="supporting" color="secondary">
+              알리기만 하는 것입니다. 정할 것이 아니며 내 차례 숫자에 세지 않습니다.
+            </Text>
+            <Rows>{g.notices.map(turn.card)}</Rows>
           </VStack>
         </Collapsible>
       )}
@@ -705,7 +706,7 @@ export function HandledBlock({turn}: {turn: TurnState}) {
         </Text>
         {list.error && <Banner status="error" title={list.error} />}
         {rows && rows.length === 0 && <EmptyState title={view === 'recent' ? '방금 처리한 요청이 없습니다' : view === 'yolo' ? 'yolo로 처리된 요청이 없습니다' : '처리된 확인 요청이 없습니다'} isCompact />}
-        {(rows ?? []).map(item => (view === 'recent' ? turn.card(item) : <InboxCard key={item.id} item={item} />))}
+        <Rows>{(rows ?? []).map(item => (view === 'recent' ? turn.card(item) : <InboxCard key={item.id} item={item} />))}</Rows>
       </VStack>
     </Collapsible>
   );

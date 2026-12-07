@@ -16,13 +16,14 @@ import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/Segment
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
 import {Switch} from '@astryxdesign/core/Switch';
 import {Tab, TabList} from '@astryxdesign/core/TabList';
-import {Table, pixel, proportional, type TableColumn} from '@astryxdesign/core/Table';
+import {Table, pixel, type TableColumn} from '@astryxdesign/core/Table';
+import {InfoTip} from '@astryxdesign/core/InfoTip';
 import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {Tooltip} from '@astryxdesign/core/Tooltip';
 import {api, go, useData, type Row} from '../api';
-import {Block, COST_NOTE, FormDialog, Mono, Page, STAGE, STATUS, StatusBadge, Time, fmtClock, fmtTokens, short, Pick, narrowColumns, useNarrow} from '../ui';
+import {Block, COST_NOTE, FormDialog, Mono, Page, RowGroup, STAGE, STATUS, StageBar, StatusBadge, Time, fmtClock, fmtTokens, short, Pick, useNarrow} from '../ui';
 import {CopyMenu, CopyableProse} from '../copy';
 import {actorText, decisionView, eventActorText} from '../actors';
 import {AuthorBadge, HandledBlock, InboxActions, MyTurnBlock, Prose, Resolved, useTurn} from '../components/MyTurn';
@@ -285,8 +286,8 @@ function RunsTab({task}: {task: Row}) {
       renderCell: r => <Badge variant={r.status === 'ok' ? 'success' : r.status === 'running' ? 'info' : r.status === 'interrupted' ? 'warning' : 'error'} label={r.status === 'ok' ? '성공' : r.status === 'running' ? '실행 중' : r.status === 'interrupted' ? '끊김' : `실패${r.failure_class === 'step_limit' ? ' · 걸음 상한' : r.failure_class ? ` · ${r.failure_class}` : ''}`} />,
     },
     {
-      key: 'account_used', header: '계정 (요청 → 실제)',
-      renderCell: r => (r.account_requested_name ? (r.account_requested === r.account_used ? r.account_used_name : `${r.account_requested_name} → ${r.account_used_name ?? '-'}`) : '기본 로그인'),
+      key: 'account_used', header: '요청한 계정 · 실제 계정',
+      renderCell: r => (r.account_requested_name ? (r.account_requested === r.account_used ? r.account_used_name : `${r.account_requested_name} · ${r.account_used_name ?? '-'}`) : '기본 로그인'),
     },
     {key: 'model', header: '모델', renderCell: r => r.model ?? '기본'},
     {key: 'steps', header: '걸음', width: pixel(70), renderCell: r => (r.steps ? String(r.steps) : '-')},
@@ -328,7 +329,7 @@ function DiffTab({task}: {task: Row}) {
   return (
     <VStack gap={3}>
       <Text type="supporting" color="secondary">
-        기준 <Mono>{short(diff.data.base)}</Mono> → 작업 <Mono>{short(diff.data.head)}</Mono>
+        기준 커밋 <Mono>{short(diff.data.base)}</Mono> · 작업 커밋 <Mono>{short(diff.data.head)}</Mono>
         {task.merged_sha ? ' (반영됨)' : ''}
       </Text>
       {diff.data.stat && <CodeBlock code={diff.data.stat} hasLanguageLabel={false} hasCopyButton={false} />}
@@ -352,7 +353,7 @@ function BlockerLine({task: t, detail = false}: {task: Row; detail?: boolean}) {
   );
 }
 
-/** 목록의 순서 칸: 앞 → 뒤 모양과 묶음 진행, 그리고 서 있는 까닭. */
+/** 목록 줄의 순서: 앞 작업 · 이어 올림과 묶음 진행, 그리고 서 있는 까닭. */
 function OrderCell({task: t}: {task: Row}) {
   const ci = t.chain_info as Row | null;
   const after = (t.after ?? []) as Row[];
@@ -363,11 +364,11 @@ function OrderCell({task: t}: {task: Row}) {
       {ci?.role === 'parent' && ci.split && <Text type="supporting" maxLines={1}>{`나눔: ${ci.total}단계`}</Text>}
       {ci?.role === 'parent' && !ci.split && (
         <Text type="supporting" maxLines={1}>
-          {ci.state === 'pending' ? `이 작업 → ${ci.glob}` : ci.state === 'empty' ? '이어 올릴 지시문 없음' : `이 작업 → 묶음 ${ci.total}개`}
+          {ci.state === 'pending' ? `다음에 이어 올림: ${ci.glob}` : ci.state === 'empty' ? '이어 올릴 지시문 없음' : `다음에 이어 올린 묶음 ${ci.total}개`}
         </Text>
       )}
       {ci && ci.total > 0 && <Text type="supporting" color="secondary">{`묶음 진행 ${ci.done}/${ci.total}`}</Text>}
-      {after.length > 0 && ci?.role !== 'child' && <Text type="supporting" maxLines={1}>{`${after.map(depRef).join(', ')} → 이 작업`}</Text>}
+      {after.length > 0 && ci?.role !== 'child' && <Text type="supporting" maxLines={1}>{`앞 작업: ${after.map(depRef).join(', ')}`}</Text>}
       {t.order_text && (
         <Text type="supporting" color="secondary" maxLines={2}>
           {t.order_text}
@@ -655,7 +656,7 @@ function ReadyDialog({task, isOpen, onClose, onDone}: {task: Row; isOpen: boolea
   return (
     <FormDialog
       title="지시서 붙여 대기열로"
-      subtitle="지시서가 붙으면 대기열로 넘어가고, 엔진이 작업 → 검증 → 리뷰 → 반영 순서로 진행합니다."
+      subtitle="지시서가 붙으면 대기열로 넘어가고, 엔진이 작업, 검증, 리뷰, 반영 순서로 진행합니다."
       isOpen={isOpen}
       width={600}
       submitLabel="대기열로 넘기기"
@@ -933,150 +934,204 @@ function QueuePauseButton({queue, onChange}: {queue: QueueView | null; onChange:
   );
 }
 
+/** 목록 줄의 칸 너비(테마 간격의 배수 — 줄마다 같은 자리에 오게). */
+const COL_STAGE = 'calc(var(--spacing-12) * 4)';
+const COL_WHO = 'calc(var(--spacing-12) * 3.5)';
+const COL_ORDER = 'calc(var(--spacing-12) * 5)';
+/** 넓은 폭에서 왼쪽(작업 줄) 칸의 최소 너비. 오른쪽 "끝난 것" 칸과 나란히 못 서면 그 칸이 아래로 내려간다. */
+const MAIN_MIN = 'calc(var(--spacing-12) * 14)';
+const SIDE_WIDTH = 'calc(var(--spacing-12) * 7)';
+/** 대기 묶음에서 처음 보이는 줄 수. 나머지는 "나머지 N개 보기"로 편다. */
+const WAIT_SHOWN = 10;
+/** 오른쪽 "끝난 것"에 보이는 줄 수. 전부는 "완료" 보기에서 본다. */
+const DONE_SHOWN = 8;
+
+/** 작업 줄의 제목 · 꼬리표(에이전트 · 내 차례)와 그 아래 흐린 한 줄. */
+function TaskTitle({t, line, turn}: {t: Row; line: ReactNode; turn: ReactNode}) {
+  return (
+    <VStack gap={0.5}>
+      <HStack gap={2} vAlign="center" wrap="wrap">
+        <Link href={`#/tasks/${t.id}`}>{t.title}</Link>
+        {t.status === 'planned' && isAgentCreated(t) && <Badge variant="warning" label="에이전트" />}
+        {turn}
+      </HStack>
+      {line && (
+        <Text type="supporting" color="secondary" maxLines={1}>
+          {line}
+        </Text>
+      )}
+    </VStack>
+  );
+}
+
+/** 지금 도는 작업 한 줄: 제목 · 지금 하는 일 | 네 칸 단계 막대 + 단계 이름 | 작업자 · 프로젝트와 갱신 시각. 좁은 폭은 세로로 쌓는다. */
+function RunLine({t, turn, isNarrow}: {t: Row; turn: ReactNode; isNarrow: boolean}) {
+  const line = t.run_activity ? liveLine(t.run_activity, t.run_activity_at, t.run_steps) : t.status_reason;
+  const stage = <StageBar task={t} detail={t.attempt > 1 ? `${t.attempt}회차` : undefined} />;
+  const who = <Text type="supporting" color="secondary" maxLines={1}>{[t.profile_name, t.project_name].filter(Boolean).join(' · ')}</Text>;
+  if (isNarrow)
+    return (
+      <VStack gap={1}>
+        <TaskTitle t={t} line={line} turn={turn} />
+        <HStack gap={2} vAlign="center" wrap="wrap">
+          <StackItem size="fill">{stage}</StackItem>
+          <Time ms={t.updated_at} />
+        </HStack>
+        {who}
+      </VStack>
+    );
+  return (
+    <HStack gap={3} vAlign="center">
+      <StackItem size="fill">
+        <TaskTitle t={t} line={line} turn={turn} />
+      </StackItem>
+      <VStack width={COL_STAGE}>{stage}</VStack>
+      <VStack width={COL_WHO} gap={0.5}>
+        {who}
+        <Time ms={t.updated_at} />
+      </VStack>
+    </HStack>
+  );
+}
+
+/**
+ * 그 밖의 작업 한 줄(대기 · 확인 필요 · 예정 · 완료 등): 제목 · 사유 | 상태 · 순서 | 프로젝트 · 작업자 · 재시도와 시각.
+ * 예정이면 사유 대신 메모, 작업자 · 재시도 대신 만든 이, 갱신 대신 만든 시각(예전 예정 표와 같은 값).
+ */
+function TaskLine({t, turn, isNarrow}: {t: Row; turn: ReactNode; isNarrow: boolean}) {
+  const planned = t.status === 'planned';
+  const line = planned ? plannedSummaryLine(t) : t.status === 'running' && t.run_activity ? liveLine(t.run_activity, t.run_activity_at, t.run_steps) : t.status_reason;
+  const meta = planned ? [t.project_name, actorText(t.created_by)] : [t.project_name, t.profile_name, `재시도 ${t.attempt}`];
+  const state = (
+    <VStack gap={0.5}>
+      <HStack gap={2} vAlign="center" wrap="wrap">
+        <StatusBadge task={t} />
+      </HStack>
+      <OrderCell task={t} />
+    </VStack>
+  );
+  const right = (
+    <VStack gap={0.5}>
+      <Text type="supporting" color="secondary" maxLines={1}>
+        {meta.filter(Boolean).join(' · ')}
+      </Text>
+      <Time ms={planned ? t.created_at : t.updated_at} />
+    </VStack>
+  );
+  if (isNarrow)
+    return (
+      <VStack gap={1}>
+        <TaskTitle t={t} line={line} turn={turn} />
+        {state}
+        {right}
+      </VStack>
+    );
+  return (
+    <HStack gap={3} vAlign="start">
+      <StackItem size="fill">
+        <TaskTitle t={t} line={line} turn={turn} />
+      </StackItem>
+      <VStack width={COL_ORDER}>{state}</VStack>
+      <VStack width={COL_WHO}>{right}</VStack>
+    </HStack>
+  );
+}
+
 export function TasksPage({taskId, summary, queue = null, onQueueChange = () => {}}: {taskId: string | null; summary: Row | undefined; queue?: QueueView | null; onQueueChange?: () => void}) {
   const isNarrow = useNarrow();
   const [view, setView] = useState('open');
   const [project, setProject] = useState<string | null>(null);
   const [isNew, setNew] = useState(false);
+  const [allWaiting, setAllWaiting] = useState(false);
   const projects = useData<Row[]>('/api/projects');
   const query = `/api/tasks?${view === 'open' ? 'open=1' : view === 'all' ? '' : `status=${view}`}${project ? `&project=${project}` : ''}`;
   const tasks = useData<Row[]>(query);
-  // 내 차례: 사용자가 답해야 진행되는 확인 요청. 맨 위 칸에 모으고, 그 요청이 걸린 작업 줄에 표시를 붙인다(줄을 누르면 작업 상세에서 같은 단추로 답한다).
+  // 오른쪽 "끝난 것": 진행 중 보기에서만 따로 읽는다(같은 목록 API의 완료 보기).
+  const done = useData<Row[]>(view === 'open' ? `/api/tasks?status=done${project ? `&project=${project}` : ''}` : null);
+  // 내 차례: 사용자가 답해야 진행되는 확인 요청. 맨 위 묶음에 모으고, 그 요청이 걸린 작업 줄에 표시를 붙인다(줄을 누르면 작업 상세에서 같은 단추로 답한다).
   const turn = useTurn();
-  const turnKey = [...turn.taskIds].sort().join(',');
-  const turnBadge = (t: Row) => (turn.taskIds.has(t.id) ? <Badge variant="purple" label="내 차례" /> : null);
-
-  const columns = useMemo<TableColumn<Row>[]>(
-    () => [
-      {
-        // 작업 : 순서 = 2 : 1, 바닥 280 : 140. Astryx는 비례 칸마다 '바닥 × 전체 비율 ÷ 제 비율'을 표의 최소 폭으로 잡으므로
-        // (columnUtils.ts의 maxProportionalSpace) 1 : 1에 바닥 280이면 순서 칸도 280이 되어 1280 본문(1020)을 넘었다(1150).
-        // 2 : 1 · 280 : 140이면 비례 칸 최소 합이 420, 고정 칸 590과 더해 1010이다.
-        key: 'title', header: '작업', width: proportional(2, {minWidth: 280}),
-        renderCell: t => (
-          <VStack gap={0.5}>
-            <HStack gap={2} vAlign="center" wrap="wrap">
-              <Link href={`#/tasks/${t.id}`}>{t.title}</Link>
-              {turnBadge(t)}
-            </HStack>
-            <Text type="supporting" color="secondary" maxLines={1}>
-              {t.status === 'running' && t.run_activity ? liveLine(t.run_activity, t.run_activity_at, t.run_steps) : t.status_reason}
-            </Text>
-          </VStack>
-        ),
-      },
-      {key: 'status', header: '상태', width: pixel(150), renderCell: t => <StatusBadge task={t} />},
-      {key: 'order_text', header: '순서', width: proportional(1, {minWidth: 140}), renderCell: t => <OrderCell task={t} />},
-      {key: 'project_name', header: '프로젝트', width: pixel(140)},
-      {key: 'profile_name', header: '작업자', width: pixel(120)},
-      {key: 'attempt', header: '재시도', width: pixel(70), align: 'end', renderCell: t => String(t.attempt)},
-      {key: 'updated_at', header: '갱신', width: pixel(110), renderCell: t => <Time ms={t.updated_at} />},
-    ],
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- turnBadge는 turnKey(내 차례인 작업들)로만 바뀐다
-    [turnKey],
-  );
-
-  // 예정(planned) 표: 제목 칸에 [에이전트] 꼬리표와 메모 한 줄. 순서 칸 대신 메모를 보이고, 폭 규칙은 위 표와 같다(최소 합 1010 이하).
-  const plannedColumns = useMemo<TableColumn<Row>[]>(
-    () => [
-      {
-        key: 'title', header: '예정 작업', width: proportional(2, {minWidth: 280}),
-        renderCell: t => (
-          <VStack gap={0.5}>
-            <HStack gap={2} vAlign="center" wrap="wrap">
-              <Link href={`#/tasks/${t.id}`}>{t.title}</Link>
-              {isAgentCreated(t) && <Badge variant="warning" label="에이전트" />}
-              {turnBadge(t)}
-            </HStack>
-            <Text type="supporting" color="secondary" maxLines={1}>
-              {plannedSummaryLine(t)}
-            </Text>
-          </VStack>
-        ),
-      },
-      {key: 'status', header: '상태', width: pixel(150), renderCell: t => <StatusBadge task={t} />},
-      {key: 'order_text', header: '순서', width: proportional(1, {minWidth: 140}), renderCell: t => <OrderCell task={t} />},
-      {key: 'project_name', header: '프로젝트', width: pixel(140)},
-      {key: 'created_by', header: '만든 이', width: pixel(120), renderCell: t => <Text type="supporting">{actorText(t.created_by)}</Text>},
-      {key: 'created_at', header: '만든 시각', width: pixel(110), renderCell: t => <Time ms={t.created_at} />},
-    ],
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- turnBadge는 turnKey(내 차례인 작업들)로만 바뀐다
-    [turnKey],
-  );
-  const plannedTable = (rows: Row[], empty?: ReactNode) => (
-    <Table
-      data={rows}
-      columns={narrowColumns(plannedColumns, isNarrow, {
-        // 좁은 폭: 제목 칸 하나에 [에이전트] · 상태 · 만든 시각 · 메모 한 줄.
-        title: {
-          width: proportional(1),
-          renderCell: t => (
-            <VStack gap={0.5}>
-              <Link href={`#/tasks/${t.id}`}>{t.title}</Link>
-              <HStack gap={2} vAlign="center" wrap="wrap">
-                {isAgentCreated(t) && <Badge variant="warning" label="에이전트" />}
-                <StatusBadge task={t} />
-                {turnBadge(t)}
-                <Time ms={t.created_at} />
-              </HStack>
-              <Text type="supporting" color="secondary" maxLines={1}>
-                {plannedSummaryLine(t)}
-              </Text>
-            </VStack>
-          ),
-        },
-      })}
-      idKey="id"
-      hasHover
-      verticalAlign="top"
-      emptyState={empty}
-    />
-  );
-  const plannedBlock = (rows: Row[]) => (
-    <Block title={`예정 (${rows.length})`} hint="지시서가 붙기 전의 예정 작업입니다. 엔진은 실행하지 않습니다.">
-      {plannedTable(rows)}
-    </Block>
-  );
+  const turnBadge = (t: Row) => (turn.taskIds.has(t.id) ? <Badge variant="warning" label="내 차례" /> : null);
   const split = useMemo(() => splitQueueTasks(tasks.data ?? []), [tasks.data]);
-
-  const mainTable = (rows: Row[]) => (
-        <Table
-          data={rows}
-          columns={narrowColumns(columns, isNarrow, {
-            // 좁은 폭: 제목 칸 하나에 상태와 갱신 시각을 붙인다. 순서 · 프로젝트 · 작업자 · 재시도는 작업 상세에서 본다.
-            title: {
-              width: proportional(1),
-              renderCell: t => (
-                <VStack gap={0.5}>
-                  <Link href={`#/tasks/${t.id}`}>{t.title}</Link>
-                  <HStack gap={2} vAlign="center" wrap="wrap">
-                    <StatusBadge task={t} />
-                    {turnBadge(t)}
-                    <Time ms={t.updated_at} />
-                  </HStack>
-                  <Text type="supporting" color="secondary" maxLines={1}>
-                    {t.status === 'running' && t.run_activity ? liveLine(t.run_activity, t.run_activity_at, t.run_steps) : t.status_reason}
-                  </Text>
-                </VStack>
-              ),
-            },
-          })}
-          idKey="id"
-          hasHover
-          verticalAlign="top"
-          emptyState={
-            tasks.data ? (
-              <EmptyState
-                title={view === 'open' ? '진행 중인 작업이 없습니다' : '작업이 없습니다'}
-                description="작업을 큐에 넣으면 엔진이 대화와 무관하게 끝까지 진행합니다."
-                actions={<Button label="새 작업" variant="primary" onClick={() => setNew(true)} />}
-              />
-            ) : (
-              <EmptyState title="읽는 중…" isCompact />
-            )
-          }
-        />
+  const running = split.active.filter(t => t.status === 'running');
+  const waiting = split.active.filter(t => t.status !== 'running');
+  const recentDone = useMemo(
+    () => [...(done.data ?? [])].sort((x, y) => (y.finished_at ?? y.updated_at) - (x.finished_at ?? x.updated_at)).slice(0, DONE_SHOWN),
+    [done.data],
   );
+  const loading = !tasks.data;
+  const line = (t: Row) => <TaskLine key={t.id} t={t} turn={turnBadge(t)} isNarrow={isNarrow} />;
+  const newButton = <Button label="새 작업" variant="secondary" onClick={() => setNew(true)} />;
+
+  const plannedGroup = (rows: Row[], empty?: ReactNode) => (
+    <RowGroup title="예정" count={rows.length} empty={empty} actions={<InfoTip label="예정 설명" content="지시서가 붙기 전의 예정 작업입니다. 엔진은 실행하지 않습니다." />}>
+      {rows.map(line)}
+    </RowGroup>
+  );
+
+  let main: ReactNode;
+  if (loading) main = <Text color="secondary">읽는 중…</Text>;
+  else if (view === 'planned')
+    main = split.planned.length ? plannedGroup(split.planned) : <EmptyState title="예정된 작업이 없습니다" description="새 작업에서 “예정으로 먼저 올리기”를 켜면 지시서 없이 제목만 먼저 올려 둘 수 있습니다." />;
+  else if (view === 'open') {
+    const shownWaiting = allWaiting ? waiting : waiting.slice(0, WAIT_SHOWN);
+    main = (
+      <VStack gap={5}>
+        {split.active.length === 0 && (
+          <EmptyState
+            title={split.planned.length ? '지금 실행 중이거나 대기열에 올라간 작업이 없습니다' : '진행 중인 작업이 없습니다'}
+            description={split.planned.length ? '아래 예정 작업에 지시서를 붙이면 대기열로 넘어갑니다.' : '작업을 큐에 넣으면 엔진이 대화와 무관하게 끝까지 진행합니다.'}
+            actions={split.planned.length ? undefined : newButton}
+            isCompact={split.planned.length > 0}
+          />
+        )}
+        {running.length > 0 && (
+          <RowGroup title="진행 중" count={running.length}>
+            {running.map(t => <RunLine key={t.id} t={t} turn={turnBadge(t)} isNarrow={isNarrow} />)}
+          </RowGroup>
+        )}
+        {waiting.length > 0 && (
+          <VStack gap={2}>
+            <RowGroup title="대기" count={waiting.length}>
+              {shownWaiting.map(line)}
+            </RowGroup>
+            {waiting.length > WAIT_SHOWN && (
+              <HStack>
+                <Button label={allWaiting ? '처음 10개만 보기' : `나머지 ${waiting.length - WAIT_SHOWN}개 보기`} variant="secondary" size="sm" onClick={() => setAllWaiting(v => !v)} />
+              </HStack>
+            )}
+          </VStack>
+        )}
+        {split.planned.length > 0 && plannedGroup(split.planned)}
+      </VStack>
+    );
+  } else {
+    const rows = tasks.data ?? [];
+    main = rows.length ? (
+      <RowGroup title={TASK_VIEWS.find(o => o.value === view)?.label ?? '작업'} count={rows.length}>
+        {rows.map(line)}
+      </RowGroup>
+    ) : (
+      <EmptyState title="작업이 없습니다" description="작업을 큐에 넣으면 엔진이 대화와 무관하게 끝까지 진행합니다." actions={newButton} />
+    );
+  }
+
+  const side =
+    view === 'open' ? (
+      <RowGroup
+        title="끝난 것"
+        count={done.data ? done.data.length : undefined}
+        empty={done.data ? '아직 끝난 작업이 없습니다' : '읽는 중…'}
+        actions={done.data && done.data.length > DONE_SHOWN ? <Button label="모두 보기" variant="ghost" size="sm" onClick={() => setView('done')} /> : undefined}>
+        {recentDone.map(t => (
+          <HStack key={t.id} gap={2} vAlign="center">
+            <StackItem size="fill">
+              <Link href={`#/tasks/${t.id}`}>{t.title}</Link>
+            </StackItem>
+            <Time ms={t.finished_at ?? t.updated_at} />
+          </HStack>
+        ))}
+      </RowGroup>
+    ) : null;
 
   const counts = summary?.tasks;
   // 계정 한도로 기다리는 작업 요약(서버 summary.account_wait). iris status와 같은 문장이다.
@@ -1084,12 +1139,20 @@ export function TasksPage({taskId, summary, queue = null, onQueueChange = () => 
   const waitTitle = wait?.tasks
     ? [`계정 한도로 기다리는 작업 ${wait.tasks}건`, wait.release_at ? `해제 예정 ${new Date(wait.release_at).toLocaleTimeString('ko-KR', {hour: '2-digit', minute: '2-digit', hour12: false})}` : null, wait.probing ? '지금 시험 중' : null].filter(Boolean).join(' · ')
     : null;
+  const mainColumn = (
+    <VStack gap={5}>
+      <MyTurnBlock turn={turn} />
+      {waitTitle && <Banner status="warning" title={waitTitle} description={wait?.probing ? '해제 시각이 지나 작업 하나로 시험하고 있습니다. 모델의 첫 응답이 오면 기다리던 작업이 바로 이어집니다.' : '해제 시각이 지나면 작업 하나로 먼저 시험하고, 모델이 응답하면 나머지가 이어집니다.'} />}
+      {main}
+      <HandledBlock turn={turn} />
+    </VStack>
+  );
   return (
     <>
       <Page
         title="작업"
-        description={counts ? queueSummaryText(summary!) : '큐에 있는 작업과 진행 상태'}
-        error={tasks.error}
+        summary={counts ? queueSummaryText(summary!) : '큐에 있는 작업과 진행 상태'}
+        error={tasks.error ?? done.error}
         actions={
           <>
             <Pick label="프로젝트" isLabelHidden variant="secondary" options={(projects.data ?? []).map(p => ({value: p.id, label: p.name}))} value={project} onChange={setProject} hasClear placeholder="모든 프로젝트" />
@@ -1103,29 +1166,25 @@ export function TasksPage({taskId, summary, queue = null, onQueueChange = () => 
               </SegmentedControl>
             )}
             <QueuePauseButton queue={queue} onChange={onQueueChange} />
-            <Button label="새 작업" variant="primary" onClick={() => setNew(true)} />
+            {newButton}
           </>
         }>
-        <MyTurnBlock turn={turn} />
-        {waitTitle && <Banner status="warning" title={waitTitle} description={wait?.probing ? '해제 시각이 지나 작업 하나로 시험하고 있습니다. 모델의 첫 응답이 오면 기다리던 작업이 바로 이어집니다.' : '해제 시각이 지나면 작업 하나로 먼저 시험하고, 모델이 응답하면 나머지가 이어집니다.'} />}
-        {view === 'planned' ? (
-          plannedTable(split.planned, tasks.data ? <EmptyState title="예정된 작업이 없습니다" description="새 작업에서 “예정으로 먼저 올리기”를 켜면 지시서 없이 제목만 먼저 올려 둘 수 있습니다." /> : <EmptyState title="읽는 중…" isCompact />)
-        ) : view === 'open' && split.planned.length > 0 ? (
-          split.active.length === 0 ? (
-            <VStack gap={5}>
-              <EmptyState title="지금 실행 중이거나 대기열에 올라간 작업이 없습니다" description="아래 예정 작업에 지시서를 붙이면 대기열로 넘어갑니다." isCompact />
-              {plannedBlock(split.planned)}
-            </VStack>
-          ) : (
-            <VStack gap={5}>
-              {mainTable(split.active)}
-              {plannedBlock(split.planned)}
-            </VStack>
-          )
+        {!side ? (
+          mainColumn
+        ) : isNarrow ? (
+          <VStack gap={6}>
+            {mainColumn}
+            {side}
+          </VStack>
         ) : (
-          mainTable(tasks.data ?? [])
+          // 넓은 폭: 왼쪽 작업 줄, 오른쪽 끝난 것. 둘이 나란히 못 설 만큼 좁으면(중간 폭) 오른쪽 칸이 아래로 내려간다.
+          <HStack gap={8} vAlign="start" wrap="wrap">
+            <StackItem size="fill" style={{minWidth: MAIN_MIN}}>
+              {mainColumn}
+            </StackItem>
+            <VStack width={SIDE_WIDTH}>{side}</VStack>
+          </HStack>
         )}
-        <HandledBlock turn={turn} />
       </Page>
       <NewTaskDialog isOpen={isNew} onClose={() => setNew(false)} defaultProject={project} />
       <TaskDrawer key={taskId ?? 'none'} taskId={taskId} onClose={() => go('tasks')} />
