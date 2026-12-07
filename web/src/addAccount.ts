@@ -269,7 +269,7 @@ export function loginOutcome(l: LoginLike): Outcome {
       return {
         tone: 'success',
         title: `기존 계정 “${name}”의 로그인을 바꿨습니다`,
-        detail: ch ? `쓰는 기능을 바꿨습니다: ${featureText(ch.before)} → ${featureText(ch.after)}` : undefined,
+        detail: ch ? `쓰는 기능을 바꿨습니다 — 전: ${featureText(ch.before)}, 지금: ${featureText(ch.after)}` : undefined,
       };
     }
     return { tone: 'success', title: `“${name}”에 로그인했습니다${l.account_email && l.account_email !== name ? ` (${l.account_email})` : ''}` };

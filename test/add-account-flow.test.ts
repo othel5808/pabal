@@ -143,7 +143,7 @@ test('로그인이 실패 · 제한 시간 · 그만둠이면 결과가 그 까�
 test('created: false면 "기존 계정"으로, 바뀐 기능도 적는다. 다시 로그인(기존 계정)도 같은 결과 화면을 쓴다', () => {
   const o = loginOutcome(created({ created: false, features_changed: { before: { calendar: true, mail: true }, after: { calendar: true, mail: false } } }));
   assert.match(o.title, /기존 계정 “me@example.test”의 로그인을 바꿨습니다/);
-  assert.match(o.detail ?? '', /캘린더 · 메일 → 캘린더/);
+  assert.match(o.detail ?? '', /쓰는 기능을 바꿨습니다 — 전: 캘린더 · 메일, 지금: 캘린더/);
   assert.doesNotMatch(o.title, /새 계정/);
 
   let f = reloginFlow();

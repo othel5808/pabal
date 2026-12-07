@@ -335,12 +335,12 @@ test('에이전트 도구 목록(native · CLI 실행기용 Iris MCP)에 승인 
 test('웹 기록 한 줄: 미룸 · 적용 · 취소 · 바로를 구분해 쓴다', () => {
   const at = new Date(2026, 11, 3, 12, 3).getTime();
   const base = { changes: [{ field: 'permission_mode', from: 'auto', to: 'ask' }], actor: 'user:web' };
-  assert.equal(settingLine({ ...base, applied: 'now' }, at), '설정 바뀜 · 12:03 · 웹에서 · 승인 방식 자동 → 묻기');
-  assert.equal(settingLine({ ...base, actor: 'user:cli', applied: 'requested' }, at), '설정 바꾸기 요청 · 12:03 · 터미널에서 · 승인 방식 자동 → 묻기 (다음 턴부터)');
-  assert.equal(settingLine({ ...base, applied: 'applied' }, at), '설정 바뀜 · 12:03 · 웹에서 · 승인 방식 자동 → 묻기 (턴이 끝나 적용)');
+  assert.equal(settingLine({ ...base, applied: 'now' }, at), '설정 바뀜 · 12:03 · 웹에서 · 승인 방식 자동에서 묻기로');
+  assert.equal(settingLine({ ...base, actor: 'user:cli', applied: 'requested' }, at), '설정 바꾸기 요청 · 12:03 · 터미널에서 · 승인 방식 자동에서 묻기로 (다음 턴부터)');
+  assert.equal(settingLine({ ...base, applied: 'applied' }, at), '설정 바뀜 · 12:03 · 웹에서 · 승인 방식 자동에서 묻기로 (턴이 끝나 적용)');
   assert.equal(settingLine({ ...base, applied: 'withdrawn' }, at), '설정 바꾸기 취소 · 12:03 · 웹에서 · 승인 방식 묻기로 바꾸려던 것을 거둠 (자동 그대로)');
-  assert.equal(settingLine({ changes: [{ field: 'permission_mode', from: 'plan', to: 'edit' }], actor: 'agent:x', applied: 'now' }, at), '설정 바뀜 · 12:03 · agent:x · 승인 방식 계획 → 수정 자동');
+  assert.equal(settingLine({ changes: [{ field: 'permission_mode', from: 'plan', to: 'edit' }], actor: 'agent:x', applied: 'now' }, at), '설정 바뀜 · 12:03 · agent:x · 승인 방식 계획에서 수정 자동으로');
   // 모델: 기록에 남은 이름표(없으면 "기본 모델")를 그대로.
-  assert.equal(settingLine({ changes: [{ field: 'model', from: 'claude-opus-5-5', to: 'claude-sonnet-5', from_label: 'claude-opus-5-5', to_label: 'claude-sonnet-5' }], actor: 'user:web', applied: 'now' }, at), '설정 바뀜 · 12:03 · 웹에서 · 모델 claude-opus-5-5 → claude-sonnet-5');
-  assert.equal(settingLine({ changes: [{ field: 'model', from: 'claude-sonnet-5', to: null, from_label: 'claude-sonnet-5', to_label: '기본 모델' }], actor: 'user:cli', applied: 'now' }, at), '설정 바뀜 · 12:03 · 터미널에서 · 모델 claude-sonnet-5 → 기본 모델');
+  assert.equal(settingLine({ changes: [{ field: 'model', from: 'claude-opus-5-5', to: 'claude-sonnet-5', from_label: 'claude-opus-5-5', to_label: 'claude-sonnet-5' }], actor: 'user:web', applied: 'now' }, at), '설정 바뀜 · 12:03 · 웹에서 · 모델 claude-opus-5-5에서 claude-sonnet-5로');
+  assert.equal(settingLine({ changes: [{ field: 'model', from: 'claude-sonnet-5', to: null, from_label: 'claude-sonnet-5', to_label: '기본 모델' }], actor: 'user:cli', applied: 'now' }, at), '설정 바뀜 · 12:03 · 터미널에서 · 모델 claude-sonnet-5에서 기본 모델로');
 });

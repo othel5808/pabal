@@ -8,8 +8,8 @@ import { LAST_RESULT, lastResultView, onceText, scheduleStateText, failStreakTex
 test('마지막 결과 이름표: 없음 · 진행 중 · 확인 대기 · 완료 · 실패 · 취소 — 확인 대기는 실패가 아니다', () => {
   assert.deepEqual(lastResultView({ last_result: null }), { label: '없음', variant: null });
   assert.deepEqual(lastResultView({}), { label: '없음', variant: null });
-  assert.deepEqual(lastResultView({ last_result: 'running' }), { label: '진행 중', variant: 'info' });
-  assert.deepEqual(lastResultView({ last_result: 'needs_user' }), { label: '확인 대기', variant: 'purple' });
+  assert.deepEqual(lastResultView({ last_result: 'running' }), { label: '진행 중', variant: 'success' });
+  assert.deepEqual(lastResultView({ last_result: 'needs_user' }), { label: '확인 대기', variant: 'warning' });
   assert.deepEqual(lastResultView({ last_result: 'done' }), { label: '완료', variant: 'success' });
   assert.deepEqual(lastResultView({ last_result: 'failed' }), { label: '실패', variant: 'error' });
   assert.deepEqual(lastResultView({ last_result: 'cancelled' }), { label: '취소', variant: 'neutral' });

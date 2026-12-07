@@ -1,6 +1,8 @@
 // 스킬 자동 정리(서버 src/core/skill-curator.ts)를 스킬 화면(pages/Harness.tsx SkillsPage)에 보일 글. React 없이 — 시험(test/skill-curate-web.test.ts)이 직접 부른다.
 // 글은 iris skill list · iris skill curate status(src/cli/extra.ts)와 같은 말을 쓴다.
 
+import {ro} from './settingLine.ts';
+
 type Row = Record<string, any>;
 
 export const STAGE_LABEL: Record<string, string> = {active: '쓰는 중', stale: '묵힘', archived: '보관'};
@@ -36,8 +38,8 @@ export function lastRunText(lr: Row | null | undefined): string {
   return `${lr.auto ? '자동' : '사람이 돌림'} — 옮김 ${lr.moved.length} · 건너뜀 ${lr.skipped.length} · 못 함 ${lr.failed.length}`;
 }
 
-/** 옮김 한 줄의 단계 글: "쓰는 중 → 보관". */
-export const moveText = (m: Row): string => `${STAGE_LABEL[m.from] ?? m.from} → ${STAGE_LABEL[m.to] ?? m.to}`;
+/** 옮김 한 줄의 단계 글: "쓰는 중에서 보관으로". */
+export const moveText = (m: Row): string => { const to = STAGE_LABEL[m.to] ?? m.to; return `${STAGE_LABEL[m.from] ?? m.from}에서 ${to}${ro(to)}`; };
 
 /** 돌리기 · 미리 보기 결과의 머리 글. 미리 보기면 "옮기지 않았다"가 먼저 온다. */
 export function curateResultTitle(r: Row): string {

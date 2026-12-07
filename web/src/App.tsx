@@ -249,6 +249,8 @@ function NavFooterIcons({collapsible, item, blocked, onPick}: {collapsible: Coll
  */
 /** 맨 위 가로 줄 · 맨 아래 사용량 줄의 바탕: 테마의 옅은 바탕(왼쪽 메뉴와 같은 색). */
 const MUTED_BAR = {backgroundColor: 'var(--color-background-muted)'} as const;
+/** 휴대전화 맨 위 줄의 메뉴 항목: 줄어들지도 줄바꿈하지도 않는다. */
+const NAV_ITEM_KEEP = {flexShrink: 0, whiteSpace: 'nowrap'} as const;
 
 function PhoneNav({items, selected, item, blocked, onPick, engineOn, running, engineText, version}: {
   items: {id: string; label: string; end?: ReactNode}[];
@@ -271,12 +273,15 @@ function PhoneNav({items, selected, item, blocked, onPick, engineOn, running, en
         <StackItem size="fill" style={{minWidth: 0}}>
           <HStack gap={0.5} vAlign="center" style={{overflowX: 'auto', scrollbarWidth: 'none'}}>
             {items.map(n => (
-              <TopNavItem key={n.id} label={n.label} href={`#/${n.id}`} isSelected={selected(n.id)}>
-                <HStack gap={1} vAlign="center" wrap="nowrap">
-                  {n.label}
-                  {n.end}
-                </HStack>
-              </TopNavItem>
+              // 줄이 좁아도 항목을 줄이지 않는다(글자가 한 자씩 꺾이지 않게) — 넘치는 항목은 가로로 넘겨 본다.
+              <StackItem key={n.id} style={NAV_ITEM_KEEP}>
+                <TopNavItem label={n.label} href={`#/${n.id}`} isSelected={selected(n.id)}>
+                  <HStack gap={1} vAlign="center" wrap="nowrap">
+                    {n.label}
+                    {n.end}
+                  </HStack>
+                </TopNavItem>
+              </StackItem>
             ))}
           </HStack>
         </StackItem>
@@ -365,7 +370,7 @@ export function App() {
       <Center>
         <Tooltip content={`내 차례 ${turn} — 답을 기다리는 확인 요청`}>
           <Link href="#/tasks" aria-label={`내 차례 ${turn}`}>
-            <Badge label={String(turn)} variant="purple" />
+            <Badge label={String(turn)} variant="warning" />
           </Link>
         </Tooltip>
       </Center>

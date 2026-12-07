@@ -65,6 +65,7 @@ test('비밀값 한 번 보이기: 응답에서 이름 · 주소 · 방식 · �
   assert.match(SECRET_ONCE_NOTE, /닫으면/);
   assert.match(secretPlaceNote('github').join(' '), /Secret/);
   assert.match(secretPlaceNote('gitlab').join(' '), /X-Gitlab-Token/);
+  for (const s of ["github", "gitlab"]) assert.doesNotMatch(secretPlaceNote(s).join(" "), /[→↗›]/, "넣는 곳 안내에 화살표가 없다");
   assert.match(secretPlaceNote('generic').join(' '), /X-Iris-Signature/);
 });
 

@@ -251,7 +251,7 @@ test('화면 글(web/src/skillCurate.ts): 출처 · 마지막으로 쓰인 때 �
   assert.match(curateSettingsText({ enabled: false, stale_days: 14, archive_days: 30, every_days: 7 }), /^꺼짐 — 자동으로 돌지 않습니다/);
   assert.match(lastRunText(null), /주기 하나를 기다린/);
   assert.equal(lastRunText({ auto: true, moved: [1], skipped: [], failed: [] }), '자동 — 옮김 1 · 건너뜀 0 · 못 함 0');
-  assert.equal(moveText({ from: 'active', to: 'archived' }), '쓰는 중 → 보관');
+  assert.equal(moveText({ from: 'active', to: 'archived' }), '쓰는 중에서 보관으로');
   assert.match(curateResultTitle({ dryRun: true, moved: [1, 2] }), /^미리 보기 — 옮기지 않았습니다.*2개/);
   assert.match(curateResultTitle({ dryRun: false, moved: [] }), /옮긴 스킬이 없습니다/);
 });

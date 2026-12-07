@@ -399,7 +399,7 @@ test('웹 줄: 다른 작업 때문에 서 있을 때만 목록에 보이고, �
   assert.equal(v.linkLabel, '확인 요청 보기');
   assert.equal(v.userTurn, true);
   assert.match(v.text, /^서 있는 까닭: t_a 확인 요청/);
-  assert.match(v.text, /길: t_c → t_b → t_a/);
+  assert.match(v.text, /길: t_c, t_b, t_a/);
   const own = { ...b, path: ['t_a'] };
   assert.equal(blockerView({ status: 'needs_user', blocker: own }), null, '자기 원인은 목록에서 사유 칸이 보인다');
   assert.ok(blockerView({ status: 'needs_user', blocker: own }, { detail: true }), '상세에서는 보인다');

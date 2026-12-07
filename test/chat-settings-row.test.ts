@@ -147,13 +147,13 @@ test('입력 글 → 할 일의 표', () => {
 
 test('결과 한 줄: 승인 방식(바로 · 다음 턴부터 · 거둠 · 그대로) · 프로젝트 · 프로필', () => {
   const s = (over: Partial<SettingsState>) => ({ ...base, ...over });
-  assert.equal(resultText({ permission_mode: 'auto' }, { mode_change: 'now', settings: s({ permission_mode: 'auto' }) }), '승인 방식 → 자동');
+  assert.equal(resultText({ permission_mode: 'auto' }, { mode_change: 'now', settings: s({ permission_mode: 'auto' }) }), '승인 방식 바꿈: 자동');
   assert.equal(resultText({ permission_mode: 'auto' }, { mode_change: 'requested', settings: s({ next_mode: { mode: 'auto' } }) }), '승인 방식: 지금 요청이 끝난 뒤 자동으로 바뀝니다 (지금은 묻기)');
   assert.equal(resultText({ permission_mode: 'ask' }, { mode_change: 'withdrawn', settings: s({}) }), '승인 방식: 걸어 둔 변경을 거두고 묻기 그대로 둡니다');
   assert.equal(resultText({ permission_mode: 'ask' }, { mode_change: 'unchanged', settings: s({}) }), '승인 방식: 이미 묻기');
-  assert.equal(resultText({ project: 'prj_a' }, { mode_change: null, settings: s({ project: projects[0]!, cwd: projects[0]!.path }) }), '프로젝트 → 가게 (/tmp/example/shop)');
-  assert.equal(resultText({ project: null }, { mode_change: null, settings: s({}) }), '프로젝트 → 기본 작업 공간 (/tmp/example/home/workspace)');
-  assert.equal(resultText({ profile: 'pf_c' }, { mode_change: null, settings: s({ profile: profiles[1]!, permission_mode: 'ask' }) }), '프로필 → 클로드 · 승인 방식 묻기');
+  assert.equal(resultText({ project: 'prj_a' }, { mode_change: null, settings: s({ project: projects[0]!, cwd: projects[0]!.path }) }), '프로젝트 바꿈: 가게 (/tmp/example/shop)');
+  assert.equal(resultText({ project: null }, { mode_change: null, settings: s({}) }), '프로젝트 바꿈: 기본 작업 공간 (/tmp/example/home/workspace)');
+  assert.equal(resultText({ profile: 'pf_c' }, { mode_change: null, settings: s({ profile: profiles[1]!, permission_mode: 'ask' }) }), '프로필 바꿈: 클로드 · 승인 방식 묻기');
 });
 
 test('"이어 온 내용" 줄: 어느 대화에서 왔는지와 발췌; 첫 요청 글에 붙은 발췌는 말풍선에서 뗀다', () => {
@@ -212,9 +212,9 @@ test('입력칸 /model: 지금 모델 · 출처 · 같은 실행기 프로필의
 
 test('결과 한 줄: 모델 → 이름, 프로필 기본이면 그 이름(없으면 기본 모델)', () => {
   const s = (over: Partial<SettingsState>) => ({ ...base, ...over });
-  assert.equal(resultText({ model: 'gpt-y' }, { mode_change: null, settings: s({ model: 'gpt-y', model_source: 'session' }) }), '모델 → gpt-y');
-  assert.equal(resultText({ model: null }, { mode_change: null, settings: s({ model: 'model-x', model_source: 'profile' }) }), '모델 → 프로필 기본 (model-x)');
-  assert.equal(resultText({ model: null }, { mode_change: null, settings: s({ model: null, model_source: 'profile' }) }), '모델 → 프로필 기본 (기본 모델)');
+  assert.equal(resultText({ model: 'gpt-y' }, { mode_change: null, settings: s({ model: 'gpt-y', model_source: 'session' }) }), '모델 바꿈: gpt-y');
+  assert.equal(resultText({ model: null }, { mode_change: null, settings: s({ model: 'model-x', model_source: 'profile' }) }), '모델 바꿈: 프로필 기본 (model-x)');
+  assert.equal(resultText({ model: null }, { mode_change: null, settings: s({ model: null, model_source: 'profile' }) }), '모델 바꿈: 프로필 기본 (기본 모델)');
 });
 
 // ───────── 설정 줄의 "모델" 칸(c3) ─────────

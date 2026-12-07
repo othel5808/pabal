@@ -16,19 +16,19 @@ const hhmm = (at: number): string => {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 };
 /** 받침이 있으면 "으로", 없거나 ㄹ이면 "로". */
-const ro = (word: string): string => {
+export const ro = (word: string): string => {
   const c = word.charCodeAt(word.length - 1) - 0xac00;
   return c >= 0 && c <= 11171 && c % 28 !== 0 && c % 28 !== 8 ? '으로' : '로';
 };
 
-/** 기록 한 줄: "설정 바뀜 · 12:03 · 웹에서 · 승인 방식 자동 → 묻기". 미룸 · 적용 · 취소를 구분한다. */
+/** 기록 한 줄: "설정 바뀜 · 12:03 · 웹에서 · 승인 방식 자동에서 묻기로". 미룸 · 적용 · 취소를 구분한다. */
 export function settingLine(meta: SettingMeta, at: number): string {
   const changes = meta.changes ?? [];
   const head = meta.applied === 'requested' ? '설정 바꾸기 요청' : meta.applied === 'withdrawn' ? '설정 바꾸기 취소' : '설정 바뀜';
   const what =
     meta.applied === 'withdrawn'
       ? changes.map(c => `${FIELD[c.field] ?? c.field} ${toText(c)}${ro(toText(c))} 바꾸려던 것을 거둠 (${fromText(c)} 그대로)`).join(', ')
-      : changes.map(c => `${FIELD[c.field] ?? c.field} ${fromText(c)} → ${toText(c)}`).join(', ');
+      : changes.map(c => `${FIELD[c.field] ?? c.field} ${fromText(c)}에서 ${toText(c)}${ro(toText(c))}`).join(', ');
   const tail = meta.applied === 'requested' ? ' (다음 턴부터)' : meta.applied === 'applied' ? ' (턴이 끝나 적용)' : '';
   return `${head} · ${hhmm(at)} · ${actorText(meta.actor)} · ${what}${tail}`;
 }

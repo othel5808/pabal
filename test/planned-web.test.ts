@@ -8,8 +8,8 @@ import { taskStatusView, splitQueueTasks, plannedSummaryLine, queueSummaryText, 
 
 test('taskStatusView: 예정은 단계 없이 예정 / 결정 필요, 나머지는 상태 · 단계', () => {
   assert.deepEqual(taskStatusView({ status: 'planned', stage: 'work', pending_inbox: 0 }), { label: '예정', variant: 'neutral' });
-  assert.deepEqual(taskStatusView({ status: 'planned', stage: 'work', pending_inbox: 1 }), { label: '결정 필요', variant: 'purple' });
-  assert.deepEqual(taskStatusView({ status: 'planned', stage: 'work', inbox: [{ status: 'pending' }] }), { label: '결정 필요', variant: 'purple' });
+  assert.deepEqual(taskStatusView({ status: 'planned', stage: 'work', pending_inbox: 1 }), { label: '결정 필요', variant: 'warning' });
+  assert.deepEqual(taskStatusView({ status: 'planned', stage: 'work', inbox: [{ status: 'pending' }] }), { label: '결정 필요', variant: 'warning' });
   assert.deepEqual(taskStatusView({ status: 'planned', stage: 'work', inbox: [{ status: 'answered' }] }), { label: '예정', variant: 'neutral' });
   assert.deepEqual(taskStatusView({ status: 'queued', stage: 'work' }), { label: '대기열 · 작업', variant: 'neutral' });
   assert.deepEqual(taskStatusView({ status: 'done', stage: 'merge' }), { label: '완료', variant: 'success' });
@@ -125,8 +125,8 @@ test('API: 예정 편집으로 결정 물음을 붙이면 확인함 id를 돌려
 });
 
 test('newTaskSubtitle: 예정이면 엔진이 실행하지 않는다는 설명', () => {
-  assert.equal(newTaskSubtitle(false), '큐에 넣으면 엔진이 작업 → 검증 → 리뷰 → 반영 순서로 진행합니다.');
-  assert.equal(newTaskSubtitle(true), '예정으로 올리면 엔진은 실행하지 않습니다. 지시서를 붙여 대기열로 넘기면 작업 → 검증 → 리뷰 → 반영 순서로 진행합니다.');
+  assert.equal(newTaskSubtitle(false), '큐에 넣으면 엔진이 작업, 검증, 리뷰, 반영 순서로 진행합니다.');
+  assert.equal(newTaskSubtitle(true), '예정으로 올리면 엔진은 실행하지 않습니다. 지시서를 붙여 대기열로 넘기면 작업, 검증, 리뷰, 반영 순서로 진행합니다.');
 });
 
 test('showsRunCounts: 예정만 시도 · 재시도 수를 감춘다', () => {

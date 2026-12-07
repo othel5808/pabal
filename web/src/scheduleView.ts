@@ -9,8 +9,8 @@ export const LAST_RESULT: Record<string, {label: string; variant: BadgeVariant}>
   done: {label: '완료', variant: 'success'},
   failed: {label: '실패', variant: 'error'},
   cancelled: {label: '취소', variant: 'neutral'},
-  needs_user: {label: '확인 대기', variant: 'purple'},
-  running: {label: '진행 중', variant: 'info'},
+  needs_user: {label: '확인 대기', variant: 'warning'},
+  running: {label: '진행 중', variant: 'success'},
 };
 
 /** variant가 null이면 배지 없이 흐린 글("없음")로 그린다. */

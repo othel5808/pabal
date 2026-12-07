@@ -155,8 +155,8 @@ export const SECRET_ONCE_NOTE = '이 값은 다시 볼 수 없습니다 — 지�
 
 /** 서명 방식마다 밖의 서비스에 넣는 곳. 글은 iris webhook의 안내와 같은 말을 쓴다. */
 export function secretPlaceNote(scheme: string): string[] {
-  if (scheme === 'github') return ['GitHub 저장소 설정 → Webhooks의 Secret에 이 값을 넣고, Content type은 application/json으로 둡니다.'];
-  if (scheme === 'gitlab') return ['GitLab 프로젝트 설정 → Webhooks의 Secret token에 이 값을 넣습니다(X-Gitlab-Token으로 옵니다).'];
+  if (scheme === 'github') return ['GitHub 저장소 설정의 Webhooks에서 Secret에 이 값을 넣고, Content type은 application/json으로 둡니다.'];
+  if (scheme === 'gitlab') return ['GitLab 프로젝트 설정의 Webhooks에서 Secret token에 이 값을 넣습니다(X-Gitlab-Token으로 옵니다).'];
   return [
     '보내는 쪽은 요청마다 아래 머리글을 붙입니다:',
     'X-Iris-Timestamp: <유닉스 초>   (±300초를 넘으면 거절)',

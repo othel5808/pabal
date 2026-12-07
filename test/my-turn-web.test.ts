@@ -18,16 +18,16 @@ test('옛 주소 #/inbox 는 작업 화면(내 차례)으로 옮긴다. 다른 �
 test('사이드바 "작업" 배지: 실행 수와 내 차례 수를 이름을 붙여 따로 보인다', () => {
   assert.deepEqual(tasksNavBadges(undefined), []);
   assert.deepEqual(tasksNavBadges({ tasks: { running: 0 }, inbox_pending: 0 }), []);
-  assert.deepEqual(tasksNavBadges({ tasks: { running: 3 }, inbox_pending: 0 }), [{ key: 'running', label: '실행 3', variant: 'info' }]);
-  assert.deepEqual(tasksNavBadges({ tasks: { running: 0 }, inbox_pending: 2 }), [{ key: 'turn', label: '내 차례 2', variant: 'purple' }]);
+  assert.deepEqual(tasksNavBadges({ tasks: { running: 3 }, inbox_pending: 0 }), [{ key: 'running', label: '실행 3', variant: 'success' }]);
+  assert.deepEqual(tasksNavBadges({ tasks: { running: 0 }, inbox_pending: 2 }), [{ key: 'turn', label: '내 차례 2', variant: 'warning' }]);
   assert.deepEqual(tasksNavBadges({ tasks: { running: 1 }, inbox_pending: 2 }), [
-    { key: 'turn', label: '내 차례 2', variant: 'purple' },
-    { key: 'running', label: '실행 1', variant: 'info' },
+    { key: 'turn', label: '내 차례 2', variant: 'warning' },
+    { key: 'running', label: '실행 1', variant: 'success' },
   ]);
   // 내 차례 수는 답을 기다리는 것 전부다: 사용자 몫 + 에이전트가 처리할 수 있는 것(학습 · 가드 제안 등 — 같은 칸에 나온다). 알림은 세지 않는다.
   assert.equal(myTurnCount({ inbox_pending: 2, inbox_agent: 5, inbox_notice: 1 }), 7);
   assert.equal(myTurnCount(undefined), 0);
-  assert.deepEqual(tasksNavBadges({ tasks: { running: 0 }, inbox_pending: 0, inbox_agent: 1 }), [{ key: 'turn', label: '내 차례 1', variant: 'purple' }]);
+  assert.deepEqual(tasksNavBadges({ tasks: { running: 0 }, inbox_pending: 0, inbox_agent: 1 }), [{ key: 'turn', label: '내 차례 1', variant: 'warning' }]);
 });
 
 test('내 차례 묶음: 사용자 몫과 에이전트가 처리할 수 있는 것이 같은 칸에(사용자 몫 먼저), 알림은 따로. 방금 처리한 것은 제자리에 남되 건수에는 세지 않는다', () => {

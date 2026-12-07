@@ -160,7 +160,7 @@ test('웹 확인 대화상자: 실행기 안내를 읽어 보인 뒤에만 켤 �
 
 test('기록 속 설정 줄: yolo 바뀜을 "대화 YOLO 꺼짐 → 켜짐"으로 보인다', () => {
   const at = new Date(2026, 11, 5, 12, 3).getTime();
-  assert.equal(settingLine({ changes: [{ field: 'yolo', from: false, to: true }], actor: 'user:web', applied: 'now' }, at), '설정 바뀜 · 12:03 · 웹에서 · 대화 YOLO 꺼짐 → 켜짐');
+  assert.equal(settingLine({ changes: [{ field: 'yolo', from: false, to: true }], actor: 'user:web', applied: 'now' }, at), '설정 바뀜 · 12:03 · 웹에서 · 대화 YOLO 꺼짐에서 켜짐으로');
 });
 
 test('화면 잇기: 대화 · 초안 모두 켜기(confirm yolo)는 확인 대화상자를 거치고, 위쪽 표시 · 스위치 · 목록 배지가 있다', () => {

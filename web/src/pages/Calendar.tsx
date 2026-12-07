@@ -208,7 +208,7 @@ function DayBlock({d, today, colorOf, onOpen, onError}: {d: DayItems; today: Dat
   const timed = d.events.filter(e => !e.all_day);
   const isToday = d.key === ymd(today);
   return (
-    <Block title={dayTitle(d.date, today)} actions={isToday ? <Badge variant="info" label="오늘" /> : undefined}>
+    <Block title={dayTitle(d.date, today)} actions={isToday ? <Badge variant="neutral" label="오늘" /> : undefined}>
       <VStack gap={0}>
         <Divider />
         <List density="compact" hasDividers edge="outset">

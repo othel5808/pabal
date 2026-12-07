@@ -162,7 +162,7 @@ test('초안 /model: 들고 있는 값만 바꾸고, /profile이면 버리고, �
   assert.equal(a.kind, 'draft');
   d = (a as { draft: typeof d }).draft;
   assert.equal(d.model, 'gpt-y');
-  assert.equal((a as { message: string }).message, '모델 → gpt-y');
+  assert.equal((a as { message: string }).message, '모델 바꿈: gpt-y');
   assert.equal(draftView(d, ctx).model, 'gpt-y');
   assert.deepEqual(createBody(d), { model: 'gpt-y' });
   const info = draftInput('/model', d, ctx);
@@ -170,7 +170,7 @@ test('초안 /model: 들고 있는 값만 바꾸고, /profile이면 버리고, �
   assert.match((info as { message: string }).message, /^모델: gpt-y \(이 대화에서 고름\) · 같은 실행기\(native\) 프로필의 모델: model-x · 바꾸려면 \/model <이름 \| ->/);
   a = draftInput('/model -', d, ctx);
   assert.equal((a as { draft: typeof d }).draft.model, null);
-  assert.equal((a as { message: string }).message, '모델 → 프로필 기본 (model-x)');
+  assert.equal((a as { message: string }).message, '모델 바꿈: 프로필 기본 (model-x)');
   assert.match((draftInput('/model', newDraft(), ctx) as { message: string }).message, /^모델: model-x \(프로필 기본\)/);
   // 프로필을 바꾸면 고른 모델을 버린다(다른 실행기로 넘어가지 않게).
   a = draftInput('/profile 클로드', d, ctx);
@@ -456,7 +456,7 @@ test('초안의 모델 칸: 고른 값 / 프로필 기본, 목록은 초안이 �
   assert.equal(a.kind, 'draft');
   const d = (a as { draft: ReturnType<typeof newDraft> }).draft;
   assert.equal(d.model, 'model-y');
-  assert.equal((a as { message: string }).message, '모델 → model-y');
+  assert.equal((a as { message: string }).message, '모델 바꿈: model-y');
   const w = draftView(d, c);
   assert.equal(w.modelValue, 'model-y');
   assert.equal(w.modelLabel, 'model-y');
@@ -468,7 +468,7 @@ test('초안의 모델 칸: 고른 값 / 프로필 기본, 목록은 초안이 �
   // 프로필 기본으로.
   const back = chooseDraftModel(d, c, null);
   assert.equal((back as { draft: ReturnType<typeof newDraft> }).draft.model, null);
-  assert.equal((back as { message: string }).message, '모델 → 프로필 기본 (model-x)');
+  assert.equal((back as { message: string }).message, '모델 바꿈: 프로필 기본 (model-x)');
   // 프로필을 claude로 바꾸면 고른 모델은 버리고 목록이 claude 쪽으로.
   const pc = changeDraft(d, { profile: 'pf_c' }, c);
   assert.equal(pc.model, null);

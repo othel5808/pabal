@@ -266,16 +266,16 @@ export function draftInput(text: string, d: Draft, ctx: DraftContext, hasFiles =
     case 'mode':
       if (!cmd.value) return {kind: 'info', message: `승인 방식: ${modeLabel(v.mode)}`};
       if (!MODE_SHORT[cmd.value]) return {kind: 'error', message: `승인 방식은 ${Object.keys(MODE_SHORT).join(' | ')} 중 하나여야 합니다.`};
-      return {kind: 'draft', draft: {...d, mode: cmd.value}, message: `승인 방식 → ${modeLabel(cmd.value)}`};
+      return {kind: 'draft', draft: {...d, mode: cmd.value}, message: `승인 방식 바꿈: ${modeLabel(cmd.value)}`};
     case 'project': {
       if (cmd.value === null) {
         const list = [...ctx.projects.map((p, i) => `${i + 1} ${p.name}`), `${NO_PROJECT} 기본 작업 공간`].join(' · ');
         return {kind: 'info', message: `지금: ${v.projectLabel} (${v.folder}) · 고를 수 있는 것: ${list} · 바꾸려면 /project <번호 · 이름 | ->`};
       }
-      if (cmd.value === NO_PROJECT) return {kind: 'draft', draft: changeDraft(d, {project: null}, ctx), message: '프로젝트 → 기본 작업 공간'};
+      if (cmd.value === NO_PROJECT) return {kind: 'draft', draft: changeDraft(d, {project: null}, ctx), message: '프로젝트 바꿈: 기본 작업 공간'};
       const p = find(ctx.projects, cmd.value);
       if (!p) return {kind: 'error', message: `프로젝트를 찾을 수 없습니다: ${cmd.value} — 목록은 /project`};
-      return {kind: 'draft', draft: changeDraft(d, {project: p.id}, ctx), message: `프로젝트 → ${p.name}${p.path ? ` (${p.path})` : ''}`};
+      return {kind: 'draft', draft: changeDraft(d, {project: p.id}, ctx), message: `프로젝트 바꿈: ${p.name}${p.path ? ` (${p.path})` : ''}`};
     }
     case 'profile': {
       if (cmd.value === null) {
@@ -286,7 +286,7 @@ export function draftInput(text: string, d: Draft, ctx: DraftContext, hasFiles =
       if (!p) return {kind: 'error', message: `대화에 쓸 수 있는 프로필 중에 없습니다: ${cmd.value} — 목록은 /profile`};
       const mode = d.mode ?? String(p.permission_mode ?? '');
       // 실제로 쓰일 프로필이 바뀌면 고른 모델은 버린다 — 다른 실행기의 모델이 남아 엉뚱한 실행기로 넘어가지 않게.
-      return {kind: 'draft', draft: changeDraft(d, {profile: p.id}, ctx), message: `프로필 → ${p.name}${mode ? ` · 승인 방식 ${modeLabel(mode)}` : ''}`};
+      return {kind: 'draft', draft: changeDraft(d, {profile: p.id}, ctx), message: `프로필 바꿈: ${p.name}${mode ? ` · 승인 방식 ${modeLabel(mode)}` : ''}`};
     }
     case 'continue':
       return {kind: 'error', message: '아직 대화를 만들지 않았습니다. 첫 메시지 전에는 /project · /profile로 바로 바꿉니다.'};

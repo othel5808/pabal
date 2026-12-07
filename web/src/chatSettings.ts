@@ -318,22 +318,22 @@ const ro = (word: string): string => {
   return c >= 0 && c <= 11171 && c % 28 !== 0 && c % 28 !== 8 ? '으로' : '로';
 };
 
-/** 모델을 바꾼 결과: "모델 → 이름", 프로필 기본으로 돌렸으면 "모델 → 프로필 기본 (그 이름 또는 기본 모델)". */
-export const modelResultText = (chosen: string | null, now: string | null | undefined): string => (chosen === null ? `모델 → 프로필 기본 (${now || '기본 모델'})` : `모델 → ${now || chosen}`);
+/** 모델을 바꾼 결과: "모델 바꿈: 이름", 프로필 기본으로 돌렸으면 "모델 바꿈: 프로필 기본 (그 이름 또는 기본 모델)". */
+export const modelResultText = (chosen: string | null, now: string | null | undefined): string => (chosen === null ? `모델 바꿈: 프로필 기본 (${now || '기본 모델'})` : `모델 바꿈: ${now || chosen}`);
 
 /** PATCH /api/sessions/:id 의 결과를 한 줄로(설정 줄의 고르기와 /명령이 같이 쓴다). */
 export function resultText(body: PatchBody, res: {mode_change?: string | null; yolo_change?: string | null; yolo_note?: string | null; settings: SettingsState}): string {
   const s = res.settings;
   const parts: string[] = [];
-  if (body.project !== undefined) parts.push(`프로젝트 → ${projectLabel(s.project)} (${s.cwd})`);
-  if (body.profile !== undefined) parts.push(`프로필 → ${s.profile?.name ?? body.profile} · 승인 방식 ${modeLabel(s.permission_mode)}`);
+  if (body.project !== undefined) parts.push(`프로젝트 바꿈: ${projectLabel(s.project)} (${s.cwd})`);
+  if (body.profile !== undefined) parts.push(`프로필 바꿈: ${s.profile?.name ?? body.profile} · 승인 방식 ${modeLabel(s.permission_mode)}`);
   if (body.permission_mode !== undefined) {
     const to = modeLabel(body.permission_mode);
     const cur = modeLabel(s.permission_mode);
     if (res.mode_change === 'requested') parts.push(`승인 방식: 지금 요청이 끝난 뒤 ${to}${ro(to)} 바뀝니다 (지금은 ${cur})`);
     else if (res.mode_change === 'withdrawn') parts.push(`승인 방식: 걸어 둔 변경을 거두고 ${cur} 그대로 둡니다`);
     else if (res.mode_change === 'unchanged') parts.push(`승인 방식: 이미 ${cur}`);
-    else parts.push(`승인 방식 → ${to}`);
+    else parts.push(`승인 방식 바꿈: ${to}`);
   }
   if (body.model !== undefined) parts.push(modelResultText(body.model, s.model));
   if (body.yolo !== undefined) parts.push(yoloResultText(res.yolo_change, body.yolo, s.permission_mode, res.yolo_note));

@@ -61,6 +61,7 @@ test('/rollback 목록: 시각 · 어느 요청 앞(요청 글 앞부분) · 바
   assert.equal(r.isRestore, true);
 
   assert.equal(rollbackListText({ items: [], enabled: false, runner_note: '' }), `이 대화에는 스냅숏이 없습니다. ${CHECKPOINTS_OFF_TEXT}`);
+  assert.doesNotMatch(CHECKPOINTS_OFF_TEXT, /[→↗›]/, "켜는 곳 안내에 화살표가 없다");
   assert.match(rollbackListText({ items: [], enabled: true, runner_note: '' }), /그 앞에 남깁니다\.$/);
   const full = rollbackListText({ items: [cp({ n: 1 })], enabled: true, runner_note: 'Claude 실행기 대화는 …' });
   assert.match(full, /^스냅숏 1개 \(작업 폴더 \/tmp\/example\/ws\)/);

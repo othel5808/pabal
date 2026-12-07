@@ -22,7 +22,7 @@ export function myTurnCount(summary: Item | undefined): number {
 export interface NavBadge {
   key: 'turn' | 'running';
   label: string;
-  variant: 'purple' | 'info';
+  variant: 'warning' | 'success';
 }
 
 /** 사이드바 "작업" 항목의 배지. 두 수가 같이 보여도 헷갈리지 않게 이름을 붙인다("내 차례 2", "실행 1"). */
@@ -30,8 +30,8 @@ export function tasksNavBadges(summary: Item | undefined): NavBadge[] {
   const out: NavBadge[] = [];
   const turn = myTurnCount(summary);
   const running = Number(summary?.tasks?.running ?? 0);
-  if (turn) out.push({key: 'turn', label: `내 차례 ${turn}`, variant: 'purple'});
-  if (running) out.push({key: 'running', label: `실행 ${running}`, variant: 'info'});
+  if (turn) out.push({key: 'turn', label: `내 차례 ${turn}`, variant: 'warning'});
+  if (running) out.push({key: 'running', label: `실행 ${running}`, variant: 'success'});
   return out;
 }
 

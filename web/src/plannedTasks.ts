@@ -9,9 +9,9 @@ type Task = Record<string, any>;
 export const TASK_STATUS: Record<string, {label: string; variant: BadgeVariant}> = {
   planned: {label: '예정', variant: 'neutral'},
   queued: {label: '대기열', variant: 'neutral'},
-  running: {label: '실행 중', variant: 'info'},
+  running: {label: '실행 중', variant: 'success'},
   waiting: {label: '계정 대기', variant: 'warning'},
-  needs_user: {label: '확인 필요', variant: 'purple'},
+  needs_user: {label: '확인 필요', variant: 'warning'},
   done: {label: '완료', variant: 'success'},
   cancelled: {label: '취소', variant: 'neutral'},
 };
@@ -25,7 +25,7 @@ export function hasPendingDecision(task: Task): boolean {
 
 /** 상태 배지의 글과 색. 예정은 단계를 붙이지 않고, 답을 기다리는 결정이 있으면 "결정 필요". */
 export function taskStatusView(task: Task): {label: string; variant: BadgeVariant} {
-  if (task.status === 'planned') return hasPendingDecision(task) ? {label: '결정 필요', variant: 'purple'} : {label: '예정', variant: 'neutral'};
+  if (task.status === 'planned') return hasPendingDecision(task) ? {label: '결정 필요', variant: 'warning'} : {label: '예정', variant: 'neutral'};
   const s = TASK_STATUS[task.status] ?? {label: String(task.status), variant: 'neutral' as const};
   const open = task.status !== 'done' && task.status !== 'cancelled';
   return {label: open ? `${s.label} · ${TASK_STAGE[task.stage] ?? task.stage}` : s.label, variant: s.variant};
@@ -72,8 +72,8 @@ export function isAgentCreated(task: Task): boolean {
 /** 새 작업 대화상자의 머리 설명. 예정으로 올리면 엔진이 실행하지 않는다. */
 export function newTaskSubtitle(planned: boolean): string {
   return planned
-    ? '예정으로 올리면 엔진은 실행하지 않습니다. 지시서를 붙여 대기열로 넘기면 작업 → 검증 → 리뷰 → 반영 순서로 진행합니다.'
-    : '큐에 넣으면 엔진이 작업 → 검증 → 리뷰 → 반영 순서로 진행합니다.';
+    ? '예정으로 올리면 엔진은 실행하지 않습니다. 지시서를 붙여 대기열로 넘기면 작업, 검증, 리뷰, 반영 순서로 진행합니다.'
+    : '큐에 넣으면 엔진이 작업, 검증, 리뷰, 반영 순서로 진행합니다.';
 }
 
 /** 시도 · 리뷰 회차 같은 큐 실행용 수를 보일까. 예정 작업은 아직 실행되지 않으므로 감춘다(서랍 개요 · 확인 요청의 출처). */

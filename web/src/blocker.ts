@@ -37,7 +37,7 @@ export function blockerView(t: {status: string; blocker?: BlockerLike | null}, o
   const selfRun = !elsewhere && b.kind === 'running';
   return {
     label: selfRun ? '지금 상태' : '지금 서 있는 까닭',
-    text: selfRun ? b.text : `서 있는 까닭: ${elsewhere ? `${b.task_id} ` : ''}${b.text}${b.path.length > 2 ? ` (길: ${b.path.join(' → ')})` : ''}`,
+    text: selfRun ? b.text : `서 있는 까닭: ${elsewhere ? `${b.task_id} ` : ''}${b.text}${b.path.length > 2 ? ` (길: ${b.path.join(', ')})` : ''}`,
     href: `#/tasks/${b.task_id}`,
     linkLabel: b.inbox ? '확인 요청 보기' : b.task_id,
     userTurn: b.inbox?.owner === 'user',

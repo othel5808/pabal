@@ -64,7 +64,7 @@ const clip = (s: string, max: number): string => {
 };
 
 /** 꺼져 있을 때 켜는 법. */
-export const CHECKPOINTS_OFF_TEXT = '되돌리기 스냅숏이 꺼져 있습니다 — 켜기: 설정 › 시스템 › 대화 되돌리기 스냅숏(또는 iris settings --checkpoints on). YOLO인 대화는 설정과 상관없이 남깁니다.';
+export const CHECKPOINTS_OFF_TEXT = '되돌리기 스냅숏이 꺼져 있습니다 — 켜기: 설정의 시스템 칸에서 “대화 되돌리기 스냅숏”(또는 iris settings --checkpoints on). YOLO인 대화는 설정과 상관없이 남깁니다.';
 
 /** /rollback 목록의 한 줄. what: 어느 요청 앞인지(요청 글 앞부분) 또는 복원 직전, detail: 바뀐 파일 수. inputs: 요청 id → 요청 글(대화의 turns). */
 export function checkpointRow(cp: CheckpointItem, inputs: Map<string, string>): {n: number; ts: number; title: string; detail: string; isRestore: boolean} {
