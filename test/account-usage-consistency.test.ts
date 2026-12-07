@@ -149,6 +149,57 @@ test('사이드바 · AI 계정 화면 · iris account usage: 같은 저장값 �
   }
 });
 
+test('하루 한도가 CLI 5시간 관측보다 적게 남거나 지난 5시간 창 대신 대체 근거를 보여도, 사이드바는 그 관측 창을 세 곳과 같게 보이고 쿼터는 가장 적게 남은 값 그대로', () => {
+  const w = world();
+  try {
+    const { db } = w;
+    // 하루 토큰 10% 남음 < CLI 5시간 87% 남음(.5 경계).
+    const day = addAccount(db, { name: 'codex-day', runner: 'codex', daily_tokens: 1000 }, 'test').account;
+    db.run("INSERT INTO model_calls (account_id, model, purpose, input, output, cache_read, cache_write, ok, created_at) VALUES (?,?,?,?,?,?,?,1,?)", day.id, 'm', 'chat', 900, 0, 0, 0, T - 1000);
+    recordRateLimits(db, day.id, [
+      { window: 'five_hour', utilization: 0.125, resets_at: T + H, status: null, observed_at: T - 2 * H },
+      { window: 'seven_day', utilization: 0.4, resets_at: T + 2 * D, status: null, observed_at: T - 2 * H },
+    ]);
+    // 5시간 창이 지났고 창 크기를 정해 둬 쿼터는 창 환산(어림값)을 보인다.
+    const est = addAccount(db, { name: 'claude-est', runner: 'claude', usage_window_usd: 10 }, 'test').account;
+    recordRateLimits(db, est.id, [{ window: 'five_hour', utilization: 0.3, resets_at: T - M, status: 'allowed', observed_at: T - 3 * H }]);
+    // agy 묶음: 하루 토큰 10% 남음 < Gemini 5시간 63% 남음.
+    const ag = addAccount(db, { name: 'agy-day', runner: 'agy', daily_tokens: 1000 }, 'test').account;
+    db.run("INSERT INTO model_calls (account_id, model, purpose, input, output, cache_read, cache_write, ok, created_at) VALUES (?,?,?,?,?,?,?,1,?)", ag.id, 'm', 'chat', 900, 0, 0, 0, T - 1000);
+    recordRateLimits(db, ag.id, [{ window: 'gemini:five_hour', utilization: 0.375, resets_at: T + 2 * H, status: null, observed_at: T - 20 * M }]);
+
+    const summary = accountSummary(db, T).accounts;
+    const usage = accountUsage(db, T);
+    const expected: Record<string, Lines> = {
+      'codex-day': {
+        '|five_hour': { remaining: 88, seen: '2시간 전에 본 값', expired: false },
+        '|seven_day': { remaining: 60, seen: '2시간 전에 본 값', expired: false },
+      },
+      'claude-est': { '|five_hour': { remaining: null, seen: '3시간 전에 본 값', expired: true } },
+      'agy-day': { 'Gemini|five_hour': { remaining: 63, seen: '20분 전에 본 값', expired: false } },
+    };
+    for (const [name, want] of Object.entries(expected)) {
+      const s = summary.find((a) => a.name === name)! as SummaryAccount;
+      const u = usage.find((a) => a.name === name)!;
+      assert.deepEqual(sidebarLines(s), want, `${name}: 사이드바`);
+      assert.deepEqual(accountsPageLines(u.cli_limits), want, `${name}: AI 계정 화면`);
+      const text = limitsText(u, T);
+      for (const [k, l] of Object.entries(want)) {
+        const [group, window] = k.split('|') as [string, string];
+        terminalHas(text, group || null, window, TERMINAL_LABEL[window]!, l);
+      }
+    }
+    // 접힌 줄(쿼터)은 지금처럼 가장 적게 남은 값 · 그 근거다.
+    const main = (name: string) => accountRowView(summary.find((a) => a.name === name)! as SummaryAccount, 'quota', T).main!;
+    assert.deepEqual([main('codex-day').text, main('codex-day').window], ['10% 남음', null]);
+    assert.deepEqual([main('agy-day').label, main('agy-day').text], ['Gemini 쿼터', '10% 남음']);
+    assert.deepEqual([main('claude-est').text, main('claude-est').window], ['100% 남음', null]);
+    assert.match(main('claude-est').expired!, /3시간 전에 본 값/, '지난 창 알림도 그대로');
+  } finally {
+    w.cleanup();
+  }
+});
+
 test('요약 API · 사용량 API가 창마다 남은 양을 정해 내보낸다 — 웹 · 터미널은 다시 셈하지 않는다', () => {
   const w = world();
   try {

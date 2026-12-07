@@ -432,6 +432,8 @@ const LOCAL_URL = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i;
  * 그 밖의 창(CLI가 알려 준 모르는 종류)은 others에 창 이름 그대로.
  * 초기화 시각이 지난 관측(지난 창)은 남은 양으로 쓰지 않는다 — 그 항목은 remaining_pct · basis null에 unknown_reason 'expired', 관측 시각 · 지난 초기화 시각을 싣는다.
  * 다만 쿼터는 지난 5시간 창 대신 쓸 수 있는 근거(창 환산 · 하루 한도)가 있으면 그것을 보이고, 지난 관측은 expired_window(관측 시각 · 지난 초기화 시각)로 따로 싣는다.
+ * 쿼터가 5시간 창 관측이 아닌 근거(하루 한도 · 창 환산)를 보일 때 그 창의 관측(지금 값 또는 지난 창)이 있으면, 바로 뒤에 window 'five_hour'인 쿼터 항목으로
+ * 그 관측을 더 싣는다(쿼터의 가장 적게 남은 값은 그대로 — 사이드바도 AI 계정 화면 · iris account usage와 같은 창 목록을 보이게).
  * unlimited: 이 컴퓨터에서 도는 모델 서버(base_url이 127.0.0.1 · localhost)이고 하루 예산 · 토큰 · 5시간 창 크기를 정하지 않은 계정 — 항목을 싣지 않는다.
  * state: limited · auth_blocked만(probe는 막힘이 아니다). 계정 전체('*')가 먼저, 다음은 무거운 것.
  */
@@ -466,6 +468,14 @@ export function accountSummary(db: Db, nowMs = now()): { accounts: AccountSummar
     /** 쿼터가 대체 근거로 채워졌는데 그 자리의 5시간 창 관측이 지난 것이었으면, 그 지난 관측을 따로 싣는다(사이드바가 지난 창과 관측 시각을 알리게). */
     const withExpired = (q: SummaryItem, old: CliExpiredWindow | null): SummaryItem =>
       old && q.unknown_reason !== 'expired' && q.basis !== 'cli_observed' && q.basis !== 'agy_read' ? { ...q, expired_window: { resets_at: old.resets_at, observed_at: old.observed_at } } : q;
+    /**
+     * 쿼터가 5시간 창 관측이 아닌 근거(하루 한도 · 창 환산)를 보이는데 그 창의 관측(지금 값 또는 지난 창)이 있으면, 그 관측을 window 'five_hour'인
+     * 쿼터 항목으로 바로 뒤에 더 싣는다 — 쿼터(가장 적게 남은 것)는 그대로 두고, 사이드바도 AI 계정 화면 · 터미널과 같은 창 목록을 보이게.
+     */
+    const withWindow = (q: SummaryItem, win: SummaryItem): SummaryItem[] => {
+      const fromWindow = (i: SummaryItem) => i.unknown_reason === 'expired' || i.basis === 'cli_observed' || i.basis === 'agy_read';
+      return !fromWindow(q) && fromWindow(win) ? [q, { ...win, window: 'five_hour' }] : [q];
+    };
     const items: SummaryItem[] = [];
     // agy 묶음: 지금 관측이 있거나 지난 관측만 남은 묶음 모두(고정 순서) — 한 묶음이 다 지나도 그 줄은 "지난 창"으로 남는다.
     const groupLabels = AGY_GROUPS.map((x) => x.label).filter((l) => cli?.groups?.some((g) => g.label === l) || expired.some((e) => e.group === l));
@@ -473,18 +483,20 @@ export function accountSummary(db: Db, nowMs = now()): { accounts: AccountSummar
       for (const label of groupLabels) {
         const g = cli?.groups?.find((x) => x.label === label);
         const old = expiredOf('five_hour', label);
-        items.push(withExpired(tightest(observed('quota', g?.five_hour ?? null, 'agy_read', label, old)), old), observed('weekly', g?.seven_day ?? null, 'agy_read', label, expiredOf('seven_day', label)));
+        const win = observed('quota', g?.five_hour ?? null, 'agy_read', label, old);
+        items.push(...withWindow(withExpired(tightest(win), old), win), observed('weekly', g?.seven_day ?? null, 'agy_read', label, expiredOf('seven_day', label)));
       }
     } else {
       const basis: RemainingBasis = a.runner === 'agy' ? 'agy_read' : 'cli_observed';
       const old = expiredOf('five_hour', null);
-      let quota = observed('quota', cli?.five_hour ?? null, basis, null, old);
+      const win = observed('quota', cli?.five_hour ?? null, basis, null, old);
+      let quota = win;
       if (quota.basis === null) {
         const est = windowEstimate(db, a, nowMs);
         if (est.pct != null) quota = { ...unknown('quota'), remaining_pct: left(est.pct), basis: 'window_estimate' };
       }
       // 하루 한도가 있으면 tightest가 그 항목을 고르고, 지난 5시간 관측은 expired_window로 남는다.
-      items.push(withExpired(tightest(quota), old), observed('weekly', cli?.seven_day ?? null, basis, null, expiredOf('seven_day', null)));
+      items.push(...withWindow(withExpired(tightest(quota), old), win), observed('weekly', cli?.seven_day ?? null, basis, null, expiredOf('seven_day', null)));
     }
     const models: Array<{ model: string; window: string; obs: CliWindowObs | null; old: CliExpiredWindow | null }> = [
       ...(cli?.others ?? []).filter((o) => o.model).map((o) => ({ model: o.model!, window: o.window, obs: o, old: null })),

@@ -22,7 +22,10 @@ export interface SummaryItem {
   basis: string | null;
   resets_at: number | null;
   observed_at: number | null;
-  /** Fable(모델별 주간) 항목: 모델 이름(opus 등)과 CLI가 준 창 이름. 관측이 없으면 null. */
+  /**
+   * Fable(모델별 주간) 항목: 모델 이름(opus 등)과 CLI가 준 창 이름. 관측이 없으면 null.
+   * 쿼터(quota)에 window 'five_hour'가 있으면: 쿼터가 하루 한도 · 창 환산을 보여 따로 실린 5시간 창 관측(지금 값 또는 지난 창).
+   */
   model?: string | null;
   window?: string | null;
   /** not_observed: 아직 관측 전 · expired: 초기화 시각이 지난 값(지난 창). */
@@ -110,7 +113,8 @@ export function releaseText(at: number, nowMs: number): string {
 
 /** 항목의 이름표: "쿼터" · "Gemini 주간" · "Opus 주간"(모델별 주간) · "Fable"(관측 전) · 그 밖의 창은 CLI가 준 이름 그대로. */
 function itemLabel(i: SummaryItem): string {
-  const kind = i.key === 'other' ? (i.window ?? 'other') : i.key === 'fable' && i.model ? modelWeeklyLabel(i.model) : (KIND_LABEL[i.key] ?? i.key);
+  // 쿼터가 하루 한도 · 창 환산을 보일 때 따로 실린 5시간 창 관측(window 'five_hour')은 "5시간 창"으로 쿼터와 가른다.
+  const kind = i.key === 'quota' && i.window === 'five_hour' ? '5시간 창' : i.key === 'other' ? (i.window ?? 'other') : i.key === 'fable' && i.model ? modelWeeklyLabel(i.model) : (KIND_LABEL[i.key] ?? i.key);
   return `${i.group ? `${i.group} ` : ''}${kind}`;
 }
 
