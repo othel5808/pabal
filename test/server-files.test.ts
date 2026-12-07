@@ -44,7 +44,7 @@ function chatProfile(db: Parameters<typeof addAccount>[0]) {
   return addProfile(db, { name: 'agent', runner: 'native', account: account.id, model: 'fake-1', permission_mode: 'auto' }, 't');
 }
 
-const PATHS = ['/api/files/roots', '/api/files/list?root=workspace', '/api/files/content?root=workspace&path=a.txt', '/api/files/raw?root=workspace&path=a.txt', '/api/files/diff?root=workspace&path=a.txt'];
+const PATHS = ['/api/files/roots', '/api/files/list?root=workspace', '/api/files/content?root=workspace&path=a.txt', '/api/files/raw?root=workspace&path=a.txt', '/api/files/diff?root=workspace&path=a.txt', '/api/files/search?root=workspace&path=&q=hello'];
 
 test('파일 API: 접근 토큰이 있는 서버에서 토큰 없는 요청은 모든 경로에서 401, 토큰(머리글)이 있으면 받는다', async () => {
   const s = await withFiles({ token: 'files-tok-123' });
@@ -321,6 +321,53 @@ test('파일 API: 쓰기 방법(POST · PUT · PATCH · DELETE)은 없다 — 40
     }
     const c = await s.json(`/api/files/content?${s.q('workspace', 'keep.txt')}`);
     assert.equal(c.json.text, 'keep\n');
+  } finally {
+    await s.close();
+  }
+});
+
+test('파일 API: 내용 찾기 — 파일마다 묶은 결과와 맞은 곳 자리, 상한은 앞부분만 + 까닭, 잘못된 찾는 말 · 뿌리 밖은 4xx', async () => {
+  const s = await withFiles({ token: 'files-tok-123', fileLimits: { maxSearchMatches: 2 } });
+  const auth = { authorization: 'Bearer files-tok-123' };
+  try {
+    mkdirSync(join(s.ws, 'notes'));
+    writeFileSync(join(s.ws, 'notes', 'a.md'), '첫 줄\n여기 Hello 그리고 hello\n');
+    writeFileSync(join(s.ws, 'notes', 'b.txt'), 'hello\nHELLO\n');
+    symlinkSync(s.outside, join(s.ws, 'out-dir'));
+    const noTok = await s.json('/api/files/search?root=workspace&path=notes&q=hello');
+    assert.equal(noTok.status, 401);
+    const r = await s.json(`/api/files/search?${s.q('workspace', 'notes')}&q=${encodeURIComponent('hello')}`, auth);
+    assert.equal(r.status, 200);
+    assert.equal(r.json.git, false);
+    assert.equal(r.json.path, 'notes');
+    assert.equal(r.json.truncated, true);
+    assert.equal(r.json.reason, 'max_matches');
+    assert.equal(r.json.matches, 2);
+    const a = r.json.files[0];
+    assert.equal(a.path, 'notes/a.md');
+    const hit = a.hits[0];
+    assert.equal(hit.line, 2);
+    assert.equal(hit.text, '여기 Hello 그리고 hello');
+    assert.deepEqual(hit.ranges, [{ start: 3, length: 5 }, { start: 13, length: 5 }]);
+    for (const g of hit.ranges) assert.equal(hit.text.slice(g.start, g.start + g.length).toLowerCase(), 'hello');
+    assert.deepEqual(r.json.files.map((f: any) => f.path), ['notes/a.md', 'notes/b.txt']);
+    // `-`로 시작하는 찾는 말도 글 그대로
+    const dash = await s.json(`/api/files/search?${s.q('workspace', '')}&q=${encodeURIComponent('--output=x')}`, auth);
+    assert.equal(dash.status, 200);
+    assert.deepEqual(dash.json.files, []);
+    const bad = [
+      [`${s.q('workspace', 'notes')}&q=h`, 400, 'files_bad_query'],
+      [s.q('workspace', 'notes'), 400, 'files_bad_query'],
+      [`${s.q('workspace', '../x')}&q=hello`, 400, 'files_bad_path'],
+      [`${s.q('workspace', 'out-dir')}&q=hello`, 403, 'files_outside_root'],
+      [`${s.q('workspace', 'notes/a.md')}&q=hello`, 400, 'files_not_a_dir'],
+      [`${s.q('nope', '')}&q=hello`, 404, 'files_unknown_root'],
+    ] as const;
+    for (const [qs, status, code] of bad) {
+      const res = await s.json(`/api/files/search?${qs}`, auth);
+      assert.equal(res.status, status, qs);
+      assert.equal(res.json.error.code, code, qs);
+    }
   } finally {
     await s.close();
   }

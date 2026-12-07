@@ -67,6 +67,7 @@ import { clearMediaLock, mediaServerStatus, readMediaLock } from '../agent/media
 import { MAX_FILE_BYTES, MAX_FILES_PER_TURN, MAX_IMAGES_PER_TURN, adoptUpload, describeUpload, insideUploads, insideWorkspace, saveImage, toFileMeta, uploadsDir } from '../core/attachments.ts';
 import { basename } from 'node:path';
 import { diffFile, listDir, listRoots, openRaw, readFile as readRootFile, sessionFolder, type FileLimits } from '../core/files.ts';
+import { searchContent } from '../core/file-search.ts';
 
 export interface ServerOptions {
   host?: string;
@@ -874,6 +875,8 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('GET', '/api/files/list', ({ query }) => listDir(db, ...rootQ(query), fileOpts));
   route('GET', '/api/files/content', ({ query }) => readRootFile(db, ...rootQ(query), fileOpts));
   route('GET', '/api/files/diff', ({ query }) => diffFile(db, ...rootQ(query), fileOpts));
+  // 내용 찾기: path 폴더 아래에서 q를 글 그대로(대소문자 무시) 찾는다. 경로 검사 · 상한 · 찾는 말 검사는 코어(core/file-search.ts)가 한다.
+  route('GET', '/api/files/search', ({ query }) => searchContent(db, ...rootQ(query), query.get('q') ?? undefined, fileOpts));
   // 날것 바이트: 서버가 정한 안전한 종류(PDF · 그림 · 소리 · 영상)만 인라인, 나머지는 내려받기. HTML · SVG는 text/plain 내려받기라 그려지지 않는다.
   // <img> · <iframe> · 새 탭은 토큰 머리글을 못 보내니 로그인 쿠키(iris_token)로 받는다 — 주소에 토큰을 싣지 않는다.
   route('GET', '/api/files/raw', async ({ query, req, res }) => {

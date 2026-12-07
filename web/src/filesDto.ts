@@ -82,3 +82,35 @@ export interface FileDiff {
   diff: string;
   truncated: boolean;
 }
+/** 내용 찾기의 맞은 곳: text 안의 자리(UTF-16 단위 — String.slice로 그대로 쓴다). */
+export interface FileSearchRange {
+  start: number;
+  length: number;
+}
+export interface FileSearchHit {
+  /** 줄 번호(1부터) */
+  line: number;
+  /** 줄 글(길면 첫 맞은 곳 둘레만) */
+  text: string;
+  cut_before: boolean;
+  cut_after: boolean;
+  ranges: FileSearchRange[];
+}
+export interface FileSearchFile {
+  /** 뿌리 기준 경로 — fileContent · fileDiff에 그대로 */
+  path: string;
+  hits: FileSearchHit[];
+}
+export interface FileSearch {
+  root: FileRoot;
+  /** 찾은 폴더(뿌리 기준) */
+  path: string;
+  q: string;
+  /** git grep으로 찾았는가(무시된 파일 제외) */
+  git: boolean;
+  files: FileSearchFile[];
+  matches: number;
+  /** 상한에 닿아 앞부분만 */
+  truncated: boolean;
+  reason: 'max_matches' | 'max_files' | 'timeout' | 'output' | null;
+}

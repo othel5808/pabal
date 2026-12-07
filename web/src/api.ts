@@ -412,8 +412,8 @@ export function addToBoard(id: string, max = 9): string {
 // 서버(GET /api/files/…)의 응답 모양. 요청은 뿌리 id + 뿌리 안 상대 경로로만 한다(절대 경로를 보내지 않는다).
 // 날것 바이트는 주소만 만든다 — <img> · <iframe> · 새 탭은 로그인 쿠키로 열린다(대화 첨부 · 작업 폴더 파일과 같은 방식, 주소에 토큰을 싣지 않는다).
 
-import type {FileRoot, SessionFolder, FileRootsResponse, FileGitStatus, FileGitChange, FileGitInfo, FileEntry, DirListing, FileKind, FileContent, FileDiff} from './filesDto.ts';
-export type {FileRoot, SessionFolder, FileRootsResponse, FileGitStatus, FileGitChange, FileGitInfo, FileEntry, DirListing, FileKind, FileContent, FileDiff} from './filesDto.ts';
+import type {FileRoot, SessionFolder, FileRootsResponse, FileGitStatus, FileGitChange, FileGitInfo, FileEntry, DirListing, FileKind, FileContent, FileDiff, FileSearchRange, FileSearchHit, FileSearchFile, FileSearch} from './filesDto.ts';
+export type {FileRoot, SessionFolder, FileRootsResponse, FileGitStatus, FileGitChange, FileGitInfo, FileEntry, DirListing, FileKind, FileContent, FileDiff, FileSearchRange, FileSearchHit, FileSearchFile, FileSearch} from './filesDto.ts';
 
 const fileQuery = (root: string, path: string): string => `root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`;
 
@@ -426,6 +426,9 @@ export const fileList = (root: string, path = ''): Promise<DirListing> => api<Di
 export const fileContent = (root: string, path: string): Promise<FileContent> => api<FileContent>('GET', `/api/files/content?${fileQuery(root, path)}`);
 /** 한 파일의 커밋하지 않은 변경. */
 export const fileDiff = (root: string, path: string): Promise<FileDiff> => api<FileDiff>('GET', `/api/files/diff?${fileQuery(root, path)}`);
+/** 폴더(path) 아래 파일의 글에서 q를 찾는다(글 그대로 · 대소문자 무시 · 두 글자 이상). */
+export const fileSearch = (root: string, path: string, q: string): Promise<FileSearch> =>
+  api<FileSearch>('GET', `/api/files/search?${fileQuery(root, path)}&q=${encodeURIComponent(q)}`);
 /** 날것 바이트의 주소(미리 보기 · 새 탭 · 내려받기). download면 늘 내려받기로. */
 export const fileRawUrl = (root: string, path: string, opts: {download?: boolean} = {}): string =>
   `/api/files/raw?${fileQuery(root, path)}${opts.download ? '&download=1' : ''}`;

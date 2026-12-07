@@ -1283,6 +1283,292 @@
         }
       }
     },
+    "/api/files/search": {
+      "get": {
+        "operationId": "searchFileContent",
+        "tags": [
+          "파일 탐색기"
+        ],
+        "summary": "폴더 아래 파일의 글에서 찾기(내용 찾기)",
+        "description": "뿌리 안 한 폴더 아래 파일의 글에서 찾는 말을 글 그대로 · 대소문자 가리지 않고 찾는다(읽기만). git 저장소 안이면 `git grep`(추적 · 미추적, 무시된 파일 · 바이너리 제외), 아니면 직접 훑는다(`node_modules` · `.git` · 1MB 넘는 파일 · 바이너리 건너뜀, 뿌리 밖 링크는 따라가지 않음, 안쪽의 git 저장소는 그 아래만 `git grep`). 1MB 넘는 파일은 git에서도 뺀다. 결과는 파일마다 묶고 맞은 곳의 자리를 준다. 상한(시간 5초 · 맞은 줄 500 · 파일 200 · 줄 300글자)을 넘으면 앞부분만 + `truncated` · `reason`.",
+        "parameters": [
+          {
+            "name": "root",
+            "in": "query",
+            "required": true,
+            "description": "뿌리 id: `workspace`(기본 작업 폴더) 또는 `project:<프로젝트 id>`. 절대 경로는 받지 않는다.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": false,
+            "description": "찾을 폴더의 뿌리 안 상대 경로(그 아래만 찾는다, 뿌리 맨 위는 빈 글자). 절대 경로 · `..` · 역슬래시 · NUL은 400, 링크를 푼 실제 경로가 뿌리 밖이면 403, 폴더가 아니면 400.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "description": "찾는 말. 글 그대로(정규식 아님) · 대소문자 가리지 않음 · 한 줄 안에서만 맞는다(줄바꿈이 든 말은 맞는 것이 없다). 두 글자 이상 200글자 이하, NUL은 받지 않는다. 셸에 넘기지 않고 `-`로 시작해도 옵션으로 읽히지 않는다.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "성공",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "root",
+                    "path",
+                    "q",
+                    "git",
+                    "files",
+                    "matches",
+                    "truncated",
+                    "reason"
+                  ],
+                  "properties": {
+                    "root": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "kind",
+                        "name",
+                        "path",
+                        "project_id",
+                        "exists",
+                        "viewable",
+                        "reason"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "description": "`workspace` 또는 `project:<프로젝트 id>`"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "workspace",
+                            "project"
+                          ]
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "path": {
+                          "type": "string",
+                          "description": "보여 주기용 절대 경로(요청에는 쓰지 않는다)"
+                        },
+                        "project_id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "exists": {
+                          "type": "boolean"
+                        },
+                        "viewable": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "볼 수 없는 까닭"
+                        }
+                      }
+                    },
+                    "path": {
+                      "type": "string",
+                      "description": "찾은 폴더(뿌리 기준)"
+                    },
+                    "q": {
+                      "type": "string"
+                    },
+                    "git": {
+                      "type": "boolean",
+                      "description": "찾은 폴더가 git 저장소 안이라 `git grep`으로 찾았는가(추적 · 미추적만, 무시된 파일 · 바이너리 제외)"
+                    },
+                    "files": {
+                      "type": "array",
+                      "description": "맞은 줄이 있는 파일(경로순)",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "path",
+                          "hits"
+                        ],
+                        "properties": {
+                          "path": {
+                            "type": "string",
+                            "description": "뿌리 기준 경로 — `/api/files/content` · `/api/files/diff`에 그대로"
+                          },
+                          "hits": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "line",
+                                "text",
+                                "cut_before",
+                                "cut_after",
+                                "ranges"
+                              ],
+                              "properties": {
+                                "line": {
+                                  "type": "integer",
+                                  "description": "줄 번호(1부터)"
+                                },
+                                "text": {
+                                  "type": "string",
+                                  "description": "줄 글(줄 끝 CR은 뺀다). 300글자를 넘으면 첫 맞은 곳 둘레만"
+                                },
+                                "cut_before": {
+                                  "type": "boolean",
+                                  "description": "줄 앞을 잘랐는가"
+                                },
+                                "cut_after": {
+                                  "type": "boolean",
+                                  "description": "줄 뒤를 잘랐는가"
+                                },
+                                "ranges": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "required": [
+                                      "start",
+                                      "length"
+                                    ],
+                                    "properties": {
+                                      "start": {
+                                        "type": "integer",
+                                        "description": "`text` 안의 시작 자리(UTF-16 단위)"
+                                      },
+                                      "length": {
+                                        "type": "integer"
+                                      }
+                                    }
+                                  },
+                                  "description": "맞은 곳들(겹치지 않음, 앞에서부터) — 화면이 강조할 자리"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "matches": {
+                      "type": "integer",
+                      "description": "돌려준 맞은 줄 수"
+                    },
+                    "truncated": {
+                      "type": "boolean",
+                      "description": "상한에 닿아 앞부분만 돌려줬는가"
+                    },
+                    "reason": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "enum": [
+                        "max_matches",
+                        "max_files",
+                        "timeout",
+                        "output",
+                        null
+                      ],
+                      "description": "앞부분만인 까닭: 맞은 줄 500 · 파일 200 · 시간 5초 · git 출력 8MB"
+                    }
+                  }
+                },
+                "example": {
+                  "root": {
+                    "id": "project:p_demo",
+                    "kind": "project",
+                    "name": "demo",
+                    "path": "/Users/me/code/demo",
+                    "project_id": "p_demo",
+                    "exists": true,
+                    "viewable": true,
+                    "reason": null
+                  },
+                  "path": "src",
+                  "q": "needle",
+                  "git": true,
+                  "files": [
+                    {
+                      "path": "src/a.ts",
+                      "hits": [
+                        {
+                          "line": 2,
+                          "text": "// Needle here",
+                          "cut_before": false,
+                          "cut_after": false,
+                          "ranges": [
+                            {
+                              "start": 3,
+                              "length": 6
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ],
+                  "matches": 1,
+                  "truncated": false,
+                  "reason": null
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`files_bad_query` — 찾는 말이 없음 · 두 글자 미만 · 200글자 초과 · NUL · `files_bad_path` — 절대 경로 · `..` 등 받지 않는 경로 · `files_not_a_dir` — 폴더가 아님",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "`files_outside_root` — 링크를 푼 실제 경로가 뿌리 밖 · `files_root_unviewable` — 데이터 홈 자체 · 그 위 · 데이터 홈 안(기본 작업 폴더 밖)인 프로젝트",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`files_unknown_root` — 없는 뿌리 id · `files_root_missing` — 뿌리 폴더가 없음 · `files_not_found` — 없는 경로",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/login": {
       "post": {
         "operationId": "login",

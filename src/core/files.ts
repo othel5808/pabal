@@ -38,10 +38,22 @@ export const FILE_LIMITS = {
   maxChanges: 1000,
   /** 미추적 파일의 +줄을 세려고 읽는 바이트(이보다 크면 add는 null). */
   maxCountBytes: 1024 * 1024,
+  /** 내용 찾기(file-search.ts) 하나의 시간 제한. 넘으면 그때까지 찾은 것만 + truncated('timeout'). */
+  searchTimeoutMs: 5000,
+  /** 내용 찾기의 맞은 줄 수(모든 파일을 합쳐). */
+  maxSearchMatches: 500,
+  /** 내용 찾기에서 맞은 줄이 있는 파일 수. */
+  maxSearchFiles: 200,
+  /** 맞은 줄 하나로 돌려줄 글자 수(UTF-16 단위). 넘으면 첫 맞은 곳 둘레만 + cut_before · cut_after. */
+  maxSearchLineChars: 300,
+  /** 이보다 큰 파일은 내용 찾기에서 건너뛴다. */
+  maxSearchFileBytes: 1024 * 1024,
+  /** 찾는 말의 글자 수 상한. */
+  maxSearchQueryChars: 200,
 };
 export type FileLimits = typeof FILE_LIMITS;
-type LimitOpt = { limits?: Partial<FileLimits> };
-const lim = (o?: LimitOpt): FileLimits => ({ ...FILE_LIMITS, ...(o?.limits ?? {}) });
+export type LimitOpt = { limits?: Partial<FileLimits> };
+export const lim = (o?: LimitOpt): FileLimits => ({ ...FILE_LIMITS, ...(o?.limits ?? {}) });
 
 /** 펼치기 전에는 읽지 않는 큰 폴더. 웹이 접어 두라는 표시(heavy)로만 쓴다 — 한 폴더씩 읽으니 펼치기 전에는 어차피 세지 않는다. */
 const HEAVY = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__', 'dist', 'build', 'target', '.next', '.cache', '.turbo', 'coverage']);
@@ -59,9 +71,10 @@ export const FILE_ERRORS = {
   files_not_a_file: 400,
   files_not_a_dir: 400,
   files_too_large: 413,
+  files_bad_query: 400,
 } as const;
 export type FileErrorCode = keyof typeof FILE_ERRORS;
-const fail = (code: FileErrorCode, message: string): IrisError => new IrisError(code, message, FILE_ERRORS[code]);
+export const fail = (code: FileErrorCode, message: string): IrisError => new IrisError(code, message, FILE_ERRORS[code]);
 
 // ───────────────────────── 뿌리 ─────────────────────────
 
@@ -79,7 +92,7 @@ export interface FileRoot {
   reason: string | null;
 }
 
-const real = (p: string): string | null => {
+export const real = (p: string): string | null => {
   try {
     return realpathSync(p);
   } catch {
@@ -87,11 +100,11 @@ const real = (p: string): string | null => {
   }
 };
 /** child가 parent 안(같은 곳 포함)인가. 둘 다 실제 경로여야 한다. */
-const within = (parent: string, child: string): boolean => {
+export const within = (parent: string, child: string): boolean => {
   const rel = relative(parent, child);
   return !(rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel));
 };
-const toSlash = (p: string): string => p.split(sep).join('/');
+export const toSlash = (p: string): string => p.split(sep).join('/');
 
 export const workspaceDir = (db: Db): string => join(db.home, 'workspace');
 
@@ -225,7 +238,7 @@ export interface GitInfo {
 }
 
 /** git을 셸 없이, 시간 제한 · 출력 상한을 두고 부른다. 저장소 설정이 명령을 돌리지 못하게(fsmonitor · 외부 diff · textconv) 끈다. */
-function git(cwd: string, args: string[], L: FileLimits, maxBuffer = L.gitMaxBuffer): Promise<{ ok: boolean; out: string; overflow: boolean }> {
+export function git(cwd: string, args: string[], L: FileLimits, maxBuffer = L.gitMaxBuffer): Promise<{ ok: boolean; out: string; overflow: boolean; timedOut?: boolean; exitCode?: number }> {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('GIT_')) env[k] = v;
   Object.assign(env, { GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', GIT_LITERAL_PATHSPECS: '1', LC_ALL: 'C' });
@@ -234,7 +247,9 @@ function git(cwd: string, args: string[], L: FileLimits, maxBuffer = L.gitMaxBuf
     execFile('git', [...flags, ...args], { cwd, env, encoding: 'utf8', timeout: L.gitTimeoutMs, killSignal: 'SIGKILL', maxBuffer }, (err, stdout) => {
       const code = (err as NodeJS.ErrnoException | null)?.code;
       if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return res({ ok: false, out: String(stdout ?? ''), overflow: true });
-      res({ ok: !err, out: String(stdout ?? ''), overflow: false });
+      // 시간 제한으로 죽였는지 · 끝난 코드(git grep은 맞은 것이 없으면 1로 끝난다)를 함께 — 내용 찾기가 가른다.
+      const timedOut = Boolean((err as { killed?: boolean } | null)?.killed);
+      res({ ok: !err, out: String(stdout ?? ''), overflow: false, timedOut, exitCode: typeof code === 'number' ? code : err ? undefined : 0 });
     });
   });
 }
@@ -498,7 +513,7 @@ const SAFE_TYPES = new Set([
 ]);
 const HEAD_BYTES = 4096;
 
-function readHead(abs: string, n: number): Buffer {
+export function readHead(abs: string, n: number): Buffer {
   const fd = openSync(abs, 'r');
   try {
     const buf = Buffer.alloc(n);
