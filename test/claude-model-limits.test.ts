@@ -56,13 +56,67 @@ test('읽기: 꼴이 틀린 창만 빠지고 나머지는 읽힌다 · 예외 �
         seven_day_opus: { utilization: 0.3 },
         seven_day_sonnet: { utilization: 0.6, resetsAt: 1764900000 },
         weird: null,
-        'bad name!': { utilization: 0.5, resetsAt: 1764900000 },
-        ['x'.repeat(200)]: { utilization: 0.5, resetsAt: 1764900000 },
+        '': { utilization: 0.5, resetsAt: 1764900000 },
       },
     },
   });
   assert.deepEqual(got.map((o) => o.window).sort(), ['cli:seven_day_sonnet', 'five_hour']);
   assert.doesNotThrow(() => claudeRateLimits({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows: [1, 2] } }));
+});
+
+test('읽기: 이름이 무엇이든(콜론 · 공백 · 기호 · 한글 · 긴 이름) 값이 맞으면 이름을 그대로 살려 읽는다', () => {
+  const got = claudeRateLimits({
+    type: 'rate_limit_event',
+    rate_limit_info: {
+      unifiedWindows: {
+        'overage:extra': { utilization: 0.3, resetsAt: 1764900000, status: 'allowed' },
+        'bad name!': { utilization: 0.5, resetsAt: 1764900000 },
+        '주간 한도': { utilization: 0.6, resetsAt: 1764900000 },
+        ['x'.repeat(300)]: { utilization: 0.7, resetsAt: 1764900000 },
+        'esc\u001b[31mred\u0007': { utilization: 0.8, resetsAt: 1764900000 },
+      },
+    },
+  });
+  const names = got.map((o) => o.window);
+  assert.ok(names.includes('cli:overage:extra'), '콜론이 든 이름');
+  assert.ok(names.includes('cli:bad name!'), '공백 · 기호');
+  assert.ok(names.includes('cli:주간 한도'), '한글');
+  assert.ok(names.includes(`cli:${'x'.repeat(200)}…`), '200자 넘는 이름은 앞 200자 + …');
+  // 제어 문자는 터미널을 흔들 수 있어 \uXXXX 글로 바꿔 살린다(버리지 않는다).
+  assert.ok(names.includes('cli:esc\\u001b[31mred\\u0007'), JSON.stringify(names));
+  assert.equal(got.length, 5);
+  // rateLimitType 하나만 올 때도 같다.
+  assert.deepEqual(claudeRateLimits({ type: 'rate_limit_event', rate_limit_info: { rateLimitType: 'overage:extra', utilization: 0.2, resetsAt: 1764830000 } }).map((o) => o.window), ['cli:overage:extra']);
+});
+
+test('저장 · 요약 · 터미널: 콜론이 든 모르는 이름(overage:extra)도 그대로 저장되고 others · 출력에 나온다', () => {
+  const w = world();
+  try {
+    const T = 1_900_000_000_000;
+    const { account } = addAccount(w.db, { name: 'claude-o', runner: 'claude' }, 'test');
+    const col = rateLimitCollector();
+    col.see({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows: {
+      five_hour: { utilization: 0.1, resetsAt: T / 1000 + 3600 },
+      'overage:extra': { utilization: 0.3, resetsAt: T / 1000 + 86400, status: 'allowed' },
+    } } }, T - 1000);
+    recordRateLimits(w.db, account.id, col.list());
+    assert.deepEqual(w.db.all('SELECT window FROM account_cli_limits WHERE account_id = ? ORDER BY window', account.id).map((r) => r.window), ['cli:overage:extra', 'five_hour']);
+    assert.deepEqual(accountCliLimits(w.db, account.id, T).others!.map((o) => [o.window, o.model, o.utilization]), [['overage:extra', null, 0.3]]);
+    const a = accountSummary(w.db, T).accounts.find((x) => x.name === 'claude-o')!;
+    assert.deepEqual(a.others!.map((o) => [o.window, o.remaining_pct]), [['overage:extra', 70]]);
+
+    // 터미널은 실제 시계로 초기화 전인지 보므로, 먼 미래의 초기화 시각으로 한 번 더 넣는다.
+    const far = Date.now() + 365 * D;
+    recordRateLimits(w.db, account.id, [{ window: 'cli:overage:extra', utilization: 0.3, resets_at: far, status: 'allowed', observed_at: T }]);
+    let r = iris(w.db.home, 'account', 'usage');
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout.replace(/\s+/g, ' '), /overage:extra 30%/);
+    r = iris(w.db.home, 'usage', '--accounts');
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout.split('claude-o')[1]!, /overage:extra 30% \(CLI 관측 · /);
+  } finally {
+    w.cleanup();
+  }
 });
 
 test('저장 · accountCliLimits · accountSummary: 모델별 주간은 fable 항목(모델마다 하나), 그 밖의 종류는 others에 창 이름 그대로', () => {
