@@ -114,6 +114,10 @@ export interface Settings {
   webhook_rate_per_min: number;
   /** 같은 배달 번호를 한 번만 처리하는 기간(분, 1 ~ 10080). 기본 60. 사용자만 바꾼다. */
   webhook_dedupe_min: number;
+  /** 오래 조용한 실행 경고(src/core/quiet-run.ts): 큐 실행(작업 · 검증 · 검토)이 마지막 활동 뒤 이만큼(분, 0 ~ 1440) 조용하면 확인함에 에이전트 몫 항목(run_quiet)을 연다. 0이면 끔. 기본 20. */
+  quiet_run_min: number;
+  /** 같은 실행이 또 조용해졌을 때 다시 열기까지의 최소 간격(분, 0 ~ 1440 — 마지막으로 연 때부터). 기본 60. */
+  quiet_run_repeat_min: number;
 }
 
 /** 아래 셋의 기본값은 이 설정이 생기기 전 코드에 박혀 있던 값이다(기본값에서 동작이 바뀌지 않게). 범위는 지시서를 쓴 에이전트가 정한 값이다(사용자 결정 아님). */
@@ -121,7 +125,7 @@ export const DEFAULT_VERIFY_RETRY_MAX = 1;
 export const DEFAULT_REVIEW_PARSE_RETRIES = 1;
 export const DEFAULT_VERIFY_TIMEOUT_ASK_AT = 2;
 /** 정수 설정의 범위 [최소, 최대]. */
-const INT_RANGE = { verify_retry_max: [0, 5], review_parse_retries: [0, 5], verify_timeout_ask_at: [1, 10], repo_parallel: [0, 20], checkpoint_max_count: [1, 1000], checkpoint_max_mb: [1, 100000], checkpoint_file_mb: [1, 1000], backup_keep: [1, 1000], skill_stale_days: [1, 3650], skill_archive_days: [2, 3650], skill_curate_every_days: [1, 365], webhook_max_body_bytes: [1024, 10485760], webhook_rate_per_min: [1, 1000], webhook_dedupe_min: [1, 10080] } as const;
+const INT_RANGE = { verify_retry_max: [0, 5], review_parse_retries: [0, 5], verify_timeout_ask_at: [1, 10], repo_parallel: [0, 20], checkpoint_max_count: [1, 1000], checkpoint_max_mb: [1, 100000], checkpoint_file_mb: [1, 1000], backup_keep: [1, 1000], skill_stale_days: [1, 3650], skill_archive_days: [2, 3650], skill_curate_every_days: [1, 365], webhook_max_body_bytes: [1024, 10485760], webhook_rate_per_min: [1, 1000], webhook_dedupe_min: [1, 10080], quiet_run_min: [0, 1440], quiet_run_repeat_min: [0, 1440] } as const;
 /** 스킬 자동 정리 설정 — 사용자만 바꾼다(에이전트가 자기가 만든 스킬의 정리를 스스로 끄거나 바꾸지 못하게). 기본값은 지시서를 쓴 에이전트가 정한 값이다(사용자 결정 아님). */
 export const SKILL_CURATE_KEYS = ['skill_curate', 'skill_stale_days', 'skill_archive_days', 'skill_curate_every_days'] as const;
 /** 들어오는 웹훅의 한도 — 사용자만 바꾼다(밖에서 일을 시킬 수 있는 문의 한도를 에이전트가 넓히지 못하게). 기본값은 지시서를 쓴 에이전트가 정한 값이다(사용자 결정 아님). */
@@ -132,7 +136,7 @@ const CHECKPOINT_KEYS = ['checkpoints', 'checkpoint_max_count', 'checkpoint_max_
 export const DEFAULT_BACKUP_KEEP = 10;
 
 export const LEARNING_MODES = ['auto', 'propose', 'off'] as const;
-const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, repo_parallel: 0, verify_retry_max: DEFAULT_VERIFY_RETRY_MAX, review_parse_retries: DEFAULT_REVIEW_PARSE_RETRIES, verify_timeout_ask_at: DEFAULT_VERIFY_TIMEOUT_ASK_AT, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, delegate_stall_min: 10, delegate_max_min: 60, guard_min_tasks: 2, inbox_owner: {}, yolo: null, queue_pause: null, checkpoints: false, checkpoint_max_count: 50, checkpoint_max_mb: 1000, checkpoint_file_mb: 20, backup_keep: DEFAULT_BACKUP_KEEP, deny_commands: [], deny_sites: [], url_allow_private: false, skill_curate: true, skill_stale_days: 14, skill_archive_days: 30, skill_curate_every_days: 7, webhook_max_body_bytes: 1048576, webhook_rate_per_min: 30, webhook_dedupe_min: 60 };
+const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, repo_parallel: 0, verify_retry_max: DEFAULT_VERIFY_RETRY_MAX, review_parse_retries: DEFAULT_REVIEW_PARSE_RETRIES, verify_timeout_ask_at: DEFAULT_VERIFY_TIMEOUT_ASK_AT, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, delegate_stall_min: 10, delegate_max_min: 60, guard_min_tasks: 2, inbox_owner: {}, yolo: null, queue_pause: null, checkpoints: false, checkpoint_max_count: 50, checkpoint_max_mb: 1000, checkpoint_file_mb: 20, backup_keep: DEFAULT_BACKUP_KEEP, deny_commands: [], deny_sites: [], url_allow_private: false, skill_curate: true, skill_stale_days: 14, skill_archive_days: 30, skill_curate_every_days: 7, webhook_max_body_bytes: 1048576, webhook_rate_per_min: 30, webhook_dedupe_min: 60, quiet_run_min: 20, quiet_run_repeat_min: 60 };
 
 export function getSettings(db: Db): Settings {
   const row = db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'settings'");

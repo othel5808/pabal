@@ -5706,6 +5706,20 @@
           "description": "OS 알림: off · inbox(확인이 필요할 때만) · all(확인 필요 + 끝났을 때)."
         },
         {
+          "name": "quiet-run-min",
+          "type": "number",
+          "value": "N",
+          "default": 20,
+          "description": "큐 실행(작업 · 검증 · 검토)이 마지막 활동 뒤 N분 조용하면 확인함에 에이전트 몫 항목(run_quiet)을 연다(0 ~ 1440). 0이면 끔."
+        },
+        {
+          "name": "quiet-run-repeat-min",
+          "type": "number",
+          "value": "N",
+          "default": 60,
+          "description": "같은 실행이 또 조용해졌을 때 다시 열기까지의 간격(분, 0 ~ 1440 — 마지막으로 연 때부터)."
+        },
+        {
           "name": "repo-parallel",
           "type": "number",
           "value": "N",

@@ -16,6 +16,8 @@ export interface ExecOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
   onLine?: (line: string) => void;
+  /** 출력(표준 출력 · 오류)이 올 때마다 부른다 — 줄바꿈이 없어도. 검증 명령의 마지막 출력 시각을 재는 데 쓴다(src/core/quiet-run.ts). */
+  onOutput?: () => void;
   onSpawn?: (pid: number) => void;
   /** 메모리에 들고 있을 출력 꼬리 크기. */
   keep?: number;
@@ -93,6 +95,7 @@ export function exec(opts: ExecOptions): Promise<ExecResult> {
     const onData = (chunk: Buffer) => {
       hash.update(chunk);
       out?.write(chunk);
+      opts.onOutput?.();
       const s = chunk.toString('utf8');
       tailBuf = (tailBuf + s).slice(-keep);
       if (opts.onLine) {

@@ -53,6 +53,7 @@ import { getSession } from '../core/sessions.ts';
 import { parseTestFailures, isTimeoutFailure, isTimeoutOnlyFailure, failureHeadline, recordFlaky, FLAKY_NAMES_MAX, type TestFailure } from '../core/flaky.ts';
 import { userDecisions, decisionsSection, agentNoteDecisions, agentNoteSection } from '../core/decisions.ts';
 import { promptInputPath, removePromptInput, writePromptRecord } from './promptlog.ts';
+import { quietRunTick, type QuietRun } from '../core/quiet-run.ts';
 
 export interface EngineOptions {
   tickMs?: number;
@@ -143,6 +144,8 @@ export class Engine {
   private supervisedTasks = new Map<string, number>();
   /** 주기 스킬 정리가 마지막으로 실패한 때(메모리 — 실패한 정리를 틱마다 되풀이하지 않게). */
   private curateFailedAt: number | null = null;
+  /** 돌고 있는 검증 명령(표식 → 조용함 감시 항목). 검증 명령은 runs에 적히지 않으므로 메모리에만 든다 — 엔진이 다시 켜지면 명령도 끊기므로 사라져도 된다(src/core/quiet-run.ts). */
+  private verifyRuns = new Map<string, QuietRun>();
   /** 대화 세션의 턴을 돌리는 실행기. 큐 작업과 같은 엔진 틱에서 움직인다. */
   sessions: SessionRunner;
 
@@ -282,6 +285,7 @@ export class Engine {
       this.spawnChains();
       this.superviseTick();
       this.staleTick();
+      this.quietTick();
       this.yoloTick();
       this.curateTick();
 
@@ -1048,7 +1052,7 @@ export class Engine {
         const outPath = join(dir, `${++n}.log`);
         // 검증 명령은 runs에 적히지 않는다. 명령을 돌릴 때마다 새 표식을 쓴다.
         const mark = newId('vrf');
-        const r = await sh(cmd, { cwd, env: { ...env, [RUN_MARK]: mark }, outPath, timeoutMs: project.stage_timeout_min * 60_000, signal });
+        const r = await this.verifySh(t, project, mark, cmd, { cwd, env: { ...env, [RUN_MARK]: mark }, outPath, timeoutMs: project.stage_timeout_min * 60_000, signal });
         await this.sweepLeftovers(mark, { task_id: t.id, project_id: project.id, run_id: null, command: cmd });
         if (r.aborted) return null;
         const passed = r.code === 0 && !r.timedOut;
@@ -1066,7 +1070,7 @@ export class Engine {
         // 기준 브랜치에서도 실패하는데 그 기준 커밋이 이 명령을 통과한 기록이 있으면 사람에게 묻기 전에 그 명령만 다시 돌린다(설정 verify_retry_max번까지).
         let why = this.flakyReason(t, project, cmd, head, cur.r.timedOut, cur.failures);
         if (!why && isGit) {
-          base = await this.baseline(project, baseTip!, cmd, signal);
+          base = await this.baseline(t, project, baseTip!, cmd, signal);
           if (signal.aborted) return;
           if (base && !base.passed && this.passedOn(project, baseTip!, cmd)) why = `기준에서도 실패했지만 기준 커밋 ${baseTip!.slice(0, 8)}이(가) 이 명령을 통과한 기록이 있음`;
         }
@@ -1099,7 +1103,7 @@ export class Engine {
       const r = cur.r;
       if (isGit) {
         // 기준 브랜치에서도 실패하는지 본다. 원래 깨져 있던 것을 작업자 탓으로 돌려 재시도를 태우지 않는다(N-08).
-        if (base === undefined) base = await this.baseline(project, baseTip!, cmd, signal);
+        if (base === undefined) base = await this.baseline(t, project, baseTip!, cmd, signal);
         if (signal.aborted) return;
         if (base && !base.passed) {
           if (t.flags.baseline_override) {
@@ -1178,8 +1182,23 @@ export class Engine {
     this.to(t, 'queued', review ? 'review' : 'merge', `${briefsOnly ? '검증 건너뜀(나누기 지시서만 바뀜)' : `검증 통과 (${verify.length}개 명령)`} → ${review ? '독립 리뷰' : '반영'}`);
   }
 
+  /**
+   * 검증 명령 하나를 돌리며 조용함 감시 표(verifyRuns)에 올려 둔다 — 표식이 실행 id 대신, 마지막 출력 시각이 마지막 활동. 끝나면 뺀다.
+   * label은 확인함 · 사건에 보일 명령 글, cmd는 실제로 돌릴 명령(주지 않으면 label).
+   */
+  private async verifySh(t: Row, project: Row, mark: string, label: string, opts: Parameters<typeof sh>[1], cmd: string = label): Promise<ShResult> {
+    const at = now();
+    const entry: QuietRun = { key: mark, stage: 'verify', task_id: t.id, project_id: project.id, run_id: null, mark, command: label, started_at: at, last_activity: at, stage_timeout_min: project.stage_timeout_min };
+    this.verifyRuns.set(mark, entry);
+    try {
+      return await sh(cmd, { ...opts, onOutput: () => { entry.last_activity = now(); } });
+    } finally {
+      this.verifyRuns.delete(mark);
+    }
+  }
+
   /** 프로젝트·커밋·명령별 기준 결과. 한 번 돌린 결과를 다시 쓴다. */
-  private baseline(project: Row, sha: string, cmd: string, signal: AbortSignal): Promise<Row | null> {
+  private baseline(t: Row, project: Row, sha: string, cmd: string, signal: AbortSignal): Promise<Row | null> {
     return this.serial(`baseline:${project.id}`, async () => {
       const cached = this.db.get("SELECT * FROM evidence WHERE project_id = ? AND kind = 'baseline' AND revision = ? AND command = ?", project.id, sha, cmd);
       if (cached) return cached;
@@ -1188,7 +1207,7 @@ export class Engine {
       if (!r0.ok) return null;
       const outPath = join(this.home, 'evidence', `_baseline_${project.id}`, `${sha.slice(0, 12)}-${newId('b')}.log`);
       const mark = newId('vrf');
-      const r = await sh(cmd, { cwd: path, env: workerEnv(this.home, project.path, { [RUN_MARK]: mark }), outPath, timeoutMs: project.stage_timeout_min * 60_000, signal });
+      const r = await this.verifySh(t, project, mark, `${cmd} (기준 브랜치)`, { cwd: path, env: workerEnv(this.home, project.path, { [RUN_MARK]: mark }), outPath, timeoutMs: project.stage_timeout_min * 60_000, signal }, cmd);
       await this.sweepLeftovers(mark, { task_id: null, project_id: project.id, run_id: null, command: cmd });
       if (r.aborted) return null;
       const id = addEvidence(this.db, { task_id: null, project_id: project.id, kind: 'baseline', command: cmd, cwd: path, revision: sha, exit_code: r.code, passed: r.code === 0 && !r.timedOut, output_sha256: r.sha256, output_path: outPath, duration_ms: r.durationMs });
@@ -1605,6 +1624,18 @@ export class Engine {
       const project = getProject(this.db, pid);
       if (!project) continue;
       void notify(this.db, project, null, `**[결정 대기]** ${project.name} — ${ev.data.stale_min}분 넘게 서 있는 결정 ${items.length}건(${ownerCountLine(items as { owner: InboxOwner }[])})\n${items.map((i) => staleLine(i, false)).join('\n')}`);
+    }
+  }
+
+  /**
+   * 오래 조용한 실행 경고(src/core/quiet-run.ts): 돌고 있는 작업 · 검토 실행(runs)과 검증 명령(verifyRuns)이 설정 quiet_run_min분 조용하면 확인함 항목(run_quiet)을 열고,
+   * 다시 움직이거나 끝나면 저절로 닫는다. 작업 상태는 바꾸지 않고 실행을 멈추지도 않는다. 실패해도 틱은 이어 간다.
+   */
+  quietTick(at: number = Date.now()): void {
+    try {
+      quietRunTick(this.db, { at, verify: [...this.verifyRuns.values()] });
+    } catch (e) {
+      console.error('조용한 실행 점검 실패:', (e as Error).message);
     }
   }
 
