@@ -9,7 +9,7 @@ import { noteSectionForNewTask } from './decisions.ts';
 import { createTask, setLessonStatus, oneLineTitle, type InboxOutcome } from './tasks.ts';
 import { approvePendingSkill, dropPendingSkill } from '../agent/skills.ts';
 import { agentApprovalRecords, noteAgentSkillSaved } from './skill-records.ts';
-import { addSchedule } from './schedules.ts';
+import { addSchedule, setScheduleEnabled } from './schedules.ts';
 import { applyMailEffect } from '../gateway/mailbox.ts';
 import { applyCalendarWriteEffect } from '../connect/agent-calendar.ts';
 import { applyMailSendEffect } from '../connect/mail-drafts.ts';
@@ -35,6 +35,16 @@ export function applyInboxEffect(db: Db, item: Row, choice: string, note: string
       const s = addSchedule(db, { name: p.name, project: p.project_id, profile: p.profile || null, title: oneLineTitle(String(p.title ?? '')), body: `${p.body}\n\n(대화 ${item.session_id ?? '-'}에서 제안된 일정)`, cron }, actor);
       emit(db, { type: 'schedule.proposed_approved', actor, project_id: s.project_id, message: `제안된 일정을 만듦: ${s.name} (${s.cron})`, data: { schedule_id: s.id, session_id: item.session_id ?? null } });
       return { text: `예약 실행을 만듦: ${s.name} (${s.cron})`, refs: { project_id: s.project_id } };
+    }
+    case 'schedule_auto_stopped': {
+      // 연속 실패로 자동으로 멈춘 예약(schedules.ts noteScheduleTaskOutcome). 다시 켜기는 손으로 켜기와 같은 길(0부터 · 다음 시각 다시).
+      const s = p.schedule_id ? db.get('SELECT id, name, enabled FROM schedules WHERE id = ?', String(p.schedule_id)) : null;
+      if (!s) return { text: '예약이 지워져 바뀐 것 없음', refs: item.project_id ? { project_id: item.project_id } : undefined };
+      const refs = { project_id: item.project_id ?? undefined };
+      if (choice !== 'enable') return { text: `예약 ${s.name}을(를) 꺼 둔 채로 둠 — 바뀐 것 없음`, refs };
+      setScheduleEnabled(db, s.id, true, actor);
+      const next = db.get('SELECT next_run_at FROM schedules WHERE id = ?', s.id)?.next_run_at;
+      return { text: `예약 ${s.name}을(를) 다시 켬 — 연속 실패 수 0부터, 다음 실행 ${next ? new Date(next).toLocaleString() : '-'}`, refs };
     }
     case 'skill_proposal': {
       if (choice === 'approve') {

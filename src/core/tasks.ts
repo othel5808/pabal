@@ -14,6 +14,7 @@ import { flakyStats } from './flaky.ts';
 import { longRunNote } from './usage.ts';
 import { getSettings } from './settings.ts';
 import { bumpAttemptKind } from './attempt-kinds.ts';
+import { noteScheduleTaskOutcome } from './schedules.ts';
 import { assertMayResolve, assertMayCloseTaskAsks, inboxOwner, type OwnerOverride } from './inbox-owner.ts';
 
 export const STATUSES = ['planned', 'queued', 'running', 'waiting', 'needs_user', 'done', 'cancelled'] as const;
@@ -413,6 +414,8 @@ export interface Transition {
   from?: TaskStatus[];
   set?: Row;
   flags?: Row;
+  /** 사용자가 손으로 한 취소(사용자 결정 — 사용자 이름표 · 사용자 말 옮김). 예약이 만든 작업의 연속 실패 수에 세지 않는다(schedules.ts noteScheduleTaskOutcome). */
+  userCancel?: boolean;
 }
 
 /** 모든 작업 상태 전이는 여기로만 한다. 사유 없이는 저장하지 않고, 이벤트로 남긴다(X2·X4). */
@@ -440,6 +443,8 @@ export function transition(db: Db, taskId: string, tr: Transition): boolean {
     });
     // 취소된 작업에서만 나온 교훈은 끈다(지우지 않는다). 다른 작업에서 되풀이된 교훈은 남는다.
     if (tr.status === 'cancelled' && t.status !== 'cancelled') retireCancelledTaskLessons(db, tr.actor, taskId);
+    // 예약이 만든 작업이 끝나는 전이(done · cancelled로 들어감)만 예약의 연속 실패 수에 반영한다. 확인 대기(needs_user)는 끝이 아니라 세지 않는다.
+    if (t.schedule_id && (tr.status === 'done' || tr.status === 'cancelled') && t.status !== 'done' && t.status !== 'cancelled') noteScheduleTaskOutcome(db, t, tr.status, tr.actor, tr.reason, { userCancel: tr.userCancel });
     return true;
   });
 }
@@ -595,7 +600,9 @@ export function cancelTask(db: Db, taskId: string, reason: string, actor: string
     const yolo = assertMayCloseTaskAsks(db, taskId, actor, '취소');
     if (t.status === 'running' && opts.confirmed !== true)
       throw new IrisError('needs_confirm', `실행 중인 작업입니다: ${runningCancelText(db, taskId)}. 취소하면 그때까지의 작업자 실행이 버려집니다 — 확인 없이 취소하지 않았습니다.${opts.howToConfirm ? ` ${opts.howToConfirm}` : ''}`, 409);
-    transition(db, taskId, { status: 'cancelled', reason: reason || (yolo.length ? `${inboxResolver(actor, null, true)!.label}가 취소함` : inboxResolver(actor, null)?.resolver === 'agent' ? '에이전트가 취소함' : '사용자가 취소함'), actor });
+    // 사용자 손 취소: 사용자 이름표(에이전트 표시 메모가 아닌 것)이고 yolo로 풀린 것이 아님 — resolveInbox의 "사용자 결정"과 같은 가르기(noteAuthor).
+    const userCancel = !yolo.length && noteAuthor(actor, reason) === 'user';
+    transition(db, taskId, { status: 'cancelled', reason: reason || (yolo.length ? `${inboxResolver(actor, null, true)!.label}가 취소함` : inboxResolver(actor, null)?.resolver === 'agent' ? '에이전트가 취소함' : '사용자가 취소함'), actor, userCancel });
     db.run("UPDATE inbox SET status='resolved', resolution='task_cancelled', resolved_by=?, resolved_at=? WHERE task_id=? AND status='pending'", actor, now(), taskId);
     markYolo(db, yolo);
   });
@@ -912,6 +919,8 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     const change = workerChange(db, item, choice, ro);
     db.run("UPDATE inbox SET status='resolved', resolution=?, resolved_note=?, resolved_by=?, resolved_at=?, relayed_words=?, resolved_yolo=? WHERE id=?", choice, note ?? null, actor, now(), relayed, yolo ? 1 : 0, inboxId);
     const by = inboxResolver(actor, relayed, yolo)!;
+    // "취소"를 고른 것이 사용자 결정인가(아래 why의 "사용자 결정"과 같은 가르기): 사용자 말 옮김, 또는 yolo가 아닌 사용자 이름표의 사용자 메모. 감독 · 에이전트 · yolo는 아니다.
+    const userCancel = relayed !== null || (!yolo && noteAuthor(actor, note) === 'user');
     emit(db, { type: 'inbox.resolved', actor, task_id: item.task_id, project_id: item.project_id, message: `확인 처리: ${item.title} → ${opt.label}${note ? ` (${note})` : ''} · 처리: ${by.label}`, data: { inbox_id: inboxId, kind: item.kind, choice, by: by.resolver, ...(relayed !== null ? { relayed_words: relayed } : {}), ...(yolo ? { yolo: true } : {}) } });
 
     const done = (o: InboxOutcome | null): Row => {
@@ -945,7 +954,7 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
         const why = relayed !== null
           ? `사용자 결정 — 에이전트가 옮김(${opt.label}): ${quoted(relayed)}${note ? ` · 에이전트 메모: ${note}` : ''}`
           : `${yolo ? `에이전트 의견 — yolo(${by.label})` : noteAuthor(actor, note) === 'agent' ? '에이전트 의견' : '사용자 결정'}(${opt.label})${note ? `: ${note}` : ''}`;
-        transition(db, t.id, { status: 'cancelled', reason: why, actor });
+        transition(db, t.id, { status: 'cancelled', reason: why, actor, userCancel });
         return done({ text: '예정 작업을 취소함', refs });
       }
       throw new IrisError('bad_choice', `이 확인 요청(${item.kind})에서 처리할 수 없는 선택입니다: ${choice}`);
@@ -982,7 +991,7 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     let text: string;
 
     if (choice === 'cancel') {
-      transition(db, t.id, { status: 'cancelled', reason: why, actor });
+      transition(db, t.id, { status: 'cancelled', reason: why, actor, userCancel });
       text = '작업을 취소함';
     } else if (choice === 'rework') {
       // 사용자의 말을 다음 시도의 피드백으로 넘긴다.

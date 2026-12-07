@@ -56,6 +56,7 @@ export const INBOX_OWNERS: Record<string, { owner: InboxOwner; reason: string }>
   lesson_revert: A('교훈을 되돌릴지'),
   merge_approval: A('통합 브랜치로의 반영 승인 — 지금까지 에이전트가 처리해 옴'),
   run_quiet: A('실행이 오래 조용함 — 더 기다릴지 · 다시 돌릴지 에이전트가 로그를 보고 판단할 수 있음'),
+  schedule_auto_stopped: A('예약이 연속 실패로 멈춤 — 에이전트도 지금 iris schedule on 으로 예약을 켤 수 있어 같은 범위'),
   // ── 알림(따로 보인다, 몫을 덮어쓰지 않는다) ──
   morning_brief: N('알림 — 오늘 요약'),
   calendar_conflict: N('알림 — 일정 겹침'),

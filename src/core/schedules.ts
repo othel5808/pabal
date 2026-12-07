@@ -1,9 +1,11 @@
 // 일정: 정해진 시각에 작업을 큐에 넣는다. 실행은 큐가 맡는다.
 import type { Db, Row } from './db.ts';
-import { IrisError, newId, now } from './util.ts';
+import { IrisError, newId, now, parseJson } from './util.ts';
 import { emit } from './events.ts';
 import { resolveRef } from './config.ts';
-import { createTask, assertOneLineTitle } from './tasks.ts';
+import { createTask, assertOneLineTitle, addInbox } from './tasks.ts';
+import { getSettings } from './settings.ts';
+import { SCHEDULE_AUTO_STOPPED_OPTIONS, scheduleAutoStoppedTitle } from './inbox-view.ts';
 import { parseDue } from './todos.ts';
 
 interface CronSpec {
@@ -65,14 +67,18 @@ export function nextRun(expr: string, after: number): number {
 /**
  * 마지막 실행의 결과를 말로. Iris에서 끝난 상태는 done · cancelled 둘뿐이고 needs_user는 끝이 아니라 사용자 확인 대기다
  * (다시 실행 · 되돌리기로 이어질 수 있다) — 그래서 실패로 보이지 않는다.
- * 지금은 cancelled를 모두 'cancelled'로 보인다. 실패(사용자가 손으로 한 것이 아닌 취소)로 가르는 것은 예약 운영 2단계가 이 자리에서 더한다.
+ * cancelled는 작업 flags의 "마지막 취소의 분류"(SCHEDULE_CANCEL_FLAG)만 보고 가른다: failure면 'failed', 그 밖(user · 표시 없음)은 'cancelled'.
+ * "이미 셈" 표시(SCHEDULE_COUNTED_FLAG)는 읽지 않는다 — 엔진 취소로 세어진 뒤 다시 실행되어 사용자가 손으로 취소한 작업은 'cancelled'다.
  */
 export type ScheduleLastResult = 'done' | 'failed' | 'cancelled' | 'needs_user' | 'running' | null;
 export function scheduleLastResult(task: Row | null | undefined): ScheduleLastResult {
   if (!task) return null;
   switch (task.status) {
     case 'done': return 'done';
-    case 'cancelled': return 'cancelled';
+    case 'cancelled': {
+      const flags = typeof task.flags === 'string' ? parseJson<Row>(task.flags, {}) : (task.flags ?? {});
+      return flags[SCHEDULE_CANCEL_FLAG] === 'failure' ? 'failed' : 'cancelled';
+    }
     case 'needs_user': return 'needs_user';
     default: return 'running'; // queued · running · waiting · planned
   }
@@ -169,8 +175,81 @@ export function setScheduleEnabled(db: Db, ref: string, enabled: boolean, actor:
     else if (s.cron) next = nextRun(s.cron, at);
     else throw new IrisError('bad_schedule', `일정 ${s.name}은(는) 한 번 돌릴 시각이 이미 지났고 주기(cron)가 없어 다시 켤 수 없습니다. 주기를 주거나(schedule set --cron) 새로 더하세요.`);
   }
-  db.run('UPDATE schedules SET enabled = ?, next_run_at = ? WHERE id = ?', enabled ? 1 : 0, next, s.id);
-  emit(db, { type: 'schedule.updated', actor, project_id: s.project_id, message: `일정 ${s.name} → ${enabled ? '켜짐' : '꺼짐'}`, data: { schedule_id: s.id } });
+  db.tx(() => {
+    if (!enabled) db.run('UPDATE schedules SET enabled = 0, next_run_at = NULL WHERE id = ?', s.id);
+    else {
+      // 다시 켜면 0부터: 연속 실패 수 · 자동 멈춤 표시를 지우고, 열린 자동 멈춤 확인함 항목을 켠 사람 이름으로 닫는다.
+      db.run('UPDATE schedules SET enabled = 1, next_run_at = ?, fail_streak = 0, auto_stopped_at = NULL WHERE id = ?', next, s.id);
+      db.run(
+        "UPDATE inbox SET status = 'resolved', resolution = 'enable', resolved_by = ?, resolved_at = ?, outcome = ? WHERE dedupe_key = ? AND status = 'pending'",
+        actor, now(), '예약을 다시 켬(확인함 밖에서) — 연속 실패 수 0부터', autoStopKey(s.id),
+      );
+    }
+    const reset = enabled && (s.fail_streak > 0 || s.auto_stopped_at != null) ? ' · 연속 실패 수 0부터' : '';
+    emit(db, { type: 'schedule.updated', actor, project_id: s.project_id, message: `일정 ${s.name} → ${enabled ? '켜짐' : '꺼짐'}${reset}`, data: { schedule_id: s.id } });
+  });
+}
+
+// ───────────────────────── 연속 실패 세기 · 자동 멈춤 ─────────────────────────
+
+/** 확인함 종류: 예약이 연속 실패로 자동으로 멈춤(몫 표 inbox-owner.ts, 글 · 선택지 inbox-view.ts, 처리 effects.ts). */
+export const SCHEDULE_AUTO_STOPPED_KIND = 'schedule_auto_stopped';
+/** 작업 flags — "이미 셈": 이 작업의 실패를 예약의 연속 실패 수에 이미 넣었다(두 번 세지 않기 위한 것뿐, 한 번 붙으면 그대로). */
+export const SCHEDULE_COUNTED_FLAG = 'schedule_counted';
+/** 작업 flags — "마지막 취소의 분류": 'failure'(실패로 셈) | 'user'(사용자 손 취소). 취소로 끝날 때마다 덮어쓴다. 목록의 결과는 이것만 본다. */
+export const SCHEDULE_CANCEL_FLAG = 'schedule_cancel';
+
+const autoStopKey = (scheduleId: string) => `${SCHEDULE_AUTO_STOPPED_KIND}:${scheduleId}`;
+const oneLine = (s: unknown, n: number) => {
+  const t = String(s ?? '').replace(/\s+/g, ' ').trim();
+  return t.length > n ? `${t.slice(0, n - 1)}…` : t;
+};
+
+/**
+ * 예약이 만든 작업이 끝났을 때(done · cancelled로 들어갈 때만 — tasks.ts transition이 같은 트랜잭션에서 부른다).
+ * before는 전이 전의 작업(inflateTask를 거친 것). needs_user(확인 대기)는 끝이 아니라 여기로 오지 않는다.
+ * - done → 연속 실패 수 0.
+ * - cancelled: 사용자 손 취소(userCancel)면 분류만 'user'로 남기고 세지 않는다. 아니면 분류 'failure', 아직 세지 않은 작업이면 +1 하고 "이미 셈"을 붙인다.
+ *   마지막 실패 까닭은 확인 대기에서 취소됐으면 확인 대기에 들어간 까닭(+ 취소 까닭), 아니면 취소 까닭.
+ * - 세기는 설정과 상관없이 늘 한다. 설정 schedule_fail_stop(N > 0)에 닿고 예약이 켜져 있으면 끄고, 사건 schedule.auto_stopped와 확인함 항목을 남긴다.
+ */
+export function noteScheduleTaskOutcome(db: Db, before: Row, to: 'done' | 'cancelled', actor: string, reason: string, opts: { userCancel?: boolean } = {}, at = now()): void {
+  if (!before.schedule_id) return;
+  const s = db.get('SELECT * FROM schedules WHERE id = ?', before.schedule_id);
+  if (!s) return;
+  if (to === 'done') {
+    if (s.fail_streak) db.run('UPDATE schedules SET fail_streak = 0 WHERE id = ?', s.id);
+    return;
+  }
+  const flags = parseJson<Row>(db.get('SELECT flags FROM tasks WHERE id = ?', before.id)?.flags, {});
+  const userCancel = Boolean(opts.userCancel);
+  const counted = Boolean(flags[SCHEDULE_COUNTED_FLAG]);
+  db.run('UPDATE tasks SET flags = ? WHERE id = ?', JSON.stringify({ ...flags, [SCHEDULE_CANCEL_FLAG]: userCancel ? 'user' : 'failure', ...(userCancel ? {} : { [SCHEDULE_COUNTED_FLAG]: true }) }), before.id);
+  if (userCancel || counted) return;
+  const why = oneLine(before.status === 'needs_user' && before.status_reason ? `${before.status_reason} (취소: ${reason})` : reason, 300);
+  const streak = Number(s.fail_streak ?? 0) + 1;
+  db.run('UPDATE schedules SET fail_streak = ?, last_fail_reason = ? WHERE id = ?', streak, why, s.id);
+  const limit = getSettings(db).schedule_fail_stop;
+  if (!(limit > 0 && streak >= limit && s.enabled)) return;
+  db.run('UPDATE schedules SET enabled = 0, next_run_at = NULL, auto_stopped_at = ? WHERE id = ?', at, s.id);
+  emit(db, {
+    type: 'schedule.auto_stopped', actor: 'engine', project_id: s.project_id, task_id: before.id,
+    message: `일정 ${s.name} 자동 멈춤: ${streak}번 연속 실패(한도 ${limit}) — 마지막 실패 까닭 ${oneLine(why, 120)}`,
+    data: { schedule_id: s.id, fail_streak: streak, limit, task_id: before.id, cancelled_by: actor },
+  });
+  addInbox(db, {
+    kind: 'schedule_auto_stopped', project_id: s.project_id,
+    payload: { schedule_id: s.id, name: s.name, fail_streak: streak, limit, reason: why, task_id: before.id },
+    title: scheduleAutoStoppedTitle(s.name, streak, why),
+    body: [
+      `예약 ${s.name}(${s.id})이 만든 작업이 ${streak}번 연속 실패로 끝나 예약을 껐습니다(설정 schedule_fail_stop = ${limit}, 0이면 멈추지 않음).`,
+      `마지막으로 실패한 작업: ${before.id} — ${oneLine(before.title, 80)}`,
+      `마지막 실패 까닭: ${why || '(기록 없음)'}`,
+      '사용자가 손으로 취소한 작업은 실패로 세지 않습니다. 다시 켜면 연속 실패 수를 0부터 셉니다.',
+    ].join('\n'),
+    options: SCHEDULE_AUTO_STOPPED_OPTIONS,
+    dedupe_key: autoStopKey(s.id),
+  }, 'engine');
 }
 
 export function removeSchedule(db: Db, ref: string, actor: string): void {

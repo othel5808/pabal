@@ -7,6 +7,7 @@ import type { Db, Row } from './db.ts';
 import { parseJson } from './util.ts';
 import { inflateProfile } from './config.ts';
 import { pickAccount } from './routing.ts';
+import type { InboxOption } from './tasks.ts';
 
 export const RUNNER_LABEL: Record<string, string> = { native: 'native', claude: 'Claude Code', codex: 'Codex', agy: 'agy', shell: 'shell', fake: 'fake' };
 const STAGE_KO: Record<string, string> = { work: '작업', verify: '검증', review: '리뷰', merge: '반영' };
@@ -82,6 +83,20 @@ export function taskSummary(body: string, title = ''): { summary: string; more: 
   if (clipped) summary = `${summary.slice(0, 279)}…`;
   const more = clipped || paras.length > picked.length;
   return { summary, more, body: text.length > 6000 ? `${text.slice(0, 6000)}…` : text };
+}
+
+// ───────────────────────── 예약 자동 멈춤(schedule_auto_stopped)의 글 · 선택지 ─────────────────────────
+
+/** 예약이 연속 실패로 자동으로 멈췄을 때의 선택지. 처리는 effects.ts, 만들기는 schedules.ts noteScheduleTaskOutcome. */
+export const SCHEDULE_AUTO_STOPPED_OPTIONS: InboxOption[] = [
+  { id: 'enable', label: '다시 켜기', effect: '예약을 다시 켭니다 — 연속 실패 수를 0부터 세고, 다음 실행 시각을 지금부터 다시 잡습니다.' },
+  { id: 'keep_off', label: '꺼 둔 채로 두기', effect: '예약을 꺼 둔 채로 둡니다 — 나중에 iris schedule on 이나 웹에서 켤 수 있습니다.' },
+];
+
+/** 확인함 제목: "예약 <이름>이 N번 연속 실패해 멈춤 — 마지막 실패 까닭 <까닭>". */
+export function scheduleAutoStoppedTitle(name: string, streak: number, reason: string): string {
+  const why = String(reason ?? '').replace(/\s+/g, ' ').trim();
+  return `예약 ${name}이 ${streak}번 연속 실패해 멈춤 — 마지막 실패 까닭 ${why.length > 120 ? `${why.slice(0, 119)}…` : why || '(기록 없음)'}`;
 }
 
 // ───────────────────────── 머리: 어디서 온 것인가 ─────────────────────────
@@ -299,6 +314,8 @@ export function optionNext(db: Db, item: Row, choice: string, origin: Row): Row 
     case 'chain_empty:skip': return NONE('이어 올리지 않고 묶음을 끝난 것으로 둡니다 — 이 묶음 뒤를 기다리던 작업이 시작됩니다');
     case 'calendar_write:approve': return NONE('Iris가 일정 서버에 직접 씁니다(결과는 대화의 에이전트에게 알림)');
     case 'email_send:approve': return NONE('Iris가 메일 서버로 직접 보냅니다(결과는 대화의 에이전트에게 알림)');
+    case 'schedule_auto_stopped:enable': return NONE('예약을 다시 켭니다 — 연속 실패 수 0부터, 다음 실행 시각을 다시 잡습니다(그때 작업이 올라갑니다)');
+    case 'schedule_auto_stopped:keep_off': return NONE('예약을 꺼 둔 채로 둡니다');
     case 'schedule_proposal:approve': {
       const p: Row = item.payload ?? {};
       const project = p.project_id ? db.get('SELECT default_profile_id FROM projects WHERE id = ?', p.project_id) : null;
