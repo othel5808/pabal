@@ -116,7 +116,7 @@ test('찾는 말 · 뿌리를 바꾸면 새 응답이 오기 전까지 앞 결�
   const r = resp();
   const st = { result: r, for: { root: 'project:prj_b', q: '밸런스' } };
   assert.equal(shownSearch(st, 'project:prj_b', '밸런스'), r);
-  assert.equal(shownSearch(st, 'project:prj_b', ' 밸런스 '), r, '앞뒤 빈칸만 다르면 같은 찾기');
+  assert.equal(shownSearch(st, 'project:prj_b', ' 밸런스 '), null, '서버는 찾는 말을 그대로 찾으니 빈칸이 달라도 다른 찾기');
   assert.equal(shownSearch(st, 'project:prj_b', '밸런스 맞'), null, '찾는 말이 바뀌면 숨긴다');
   assert.equal(shownSearch(st, 'workspace', '밸런스'), null, '뿌리가 바뀌면 숨긴다');
   assert.equal(shownSearch({ result: null, for: null }, 'workspace', '밸런스'), null);

@@ -146,9 +146,10 @@ export interface SearchFor {
 
 /**
  * 지금 화면의 찾기(뿌리 · 찾는 말)에 맞는 결과만 내준다. 찾는 말 · 뿌리를 바꾸면 새 응답이 오기 전까지 앞 결과를 숨긴다
- * (보이거나 눌리지 않게). 같은 찾기를 다시 읽는 동안(새로고침)은 앞 결과를 그대로 둔다.
+ * (보이거나 눌리지 않게). 서버는 찾는 말을 그대로 찾으니 빈칸 하나만 달라도 다른 찾기다.
+ * 같은 찾기를 다시 읽는 동안(새로고침)은 앞 결과를 그대로 둔다.
  */
 export function shownSearch<T>(state: {result: T | null; for: SearchFor | null}, root: string, q: string): T | null {
   if (!state.result || !state.for) return null;
-  return state.for.root === root && state.for.q.trim() === q.trim() ? state.result : null;
+  return state.for.root === root && state.for.q === q ? state.result : null;
 }
