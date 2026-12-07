@@ -137,3 +137,18 @@ export function searchNote(r: FileSearch): string {
   if (!r.truncated) return found;
   return `${r.reason ? CUT_WHY[r.reason] : '상한에 닿아'} 앞부분만 보입니다 — ${found}`;
 }
+
+/** 내용 찾기 응답이 어느 찾기(뿌리 · 찾는 말)의 것인지. */
+export interface SearchFor {
+  root: string;
+  q: string;
+}
+
+/**
+ * 지금 화면의 찾기(뿌리 · 찾는 말)에 맞는 결과만 내준다. 찾는 말 · 뿌리를 바꾸면 새 응답이 오기 전까지 앞 결과를 숨긴다
+ * (보이거나 눌리지 않게). 같은 찾기를 다시 읽는 동안(새로고침)은 앞 결과를 그대로 둔다.
+ */
+export function shownSearch<T>(state: {result: T | null; for: SearchFor | null}, root: string, q: string): T | null {
+  if (!state.result || !state.for) return null;
+  return state.for.root === root && state.for.q.trim() === q.trim() ? state.result : null;
+}

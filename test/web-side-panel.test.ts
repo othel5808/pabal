@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { FileGitInfo, FileRoot, FileSearch } from '../web/src/filesDto.ts';
 import {
-  SIDE_TABS, SIDE_TAB_KEY, CONTENT_MIN_CHARS, changeCount, contentReady, groupSearch, parseSideTab, readSideTab, searchNote, sideTabs, splitHit, writeSideTab,
+  SIDE_TABS, SIDE_TAB_KEY, CONTENT_MIN_CHARS, changeCount, shownSearch, contentReady, groupSearch, parseSideTab, readSideTab, searchNote, sideTabs, splitHit, writeSideTab,
 } from '../web/src/sidePanel.ts';
 
 const root: FileRoot = { id: 'project:prj_b', kind: 'project', name: '블로그', path: '/tmp/example/blog', project_id: 'prj_b', exists: true, viewable: true, reason: null };
@@ -110,6 +110,16 @@ test('내용 찾기 알림: 수 · 앞부분만(까닭) · 없음', () => {
   assert.match(searchNote(resp({ truncated: true, reason: 'timeout' })), /시간/);
   assert.match(searchNote(resp({ truncated: true, reason: 'max_matches' })), /앞부분만/);
   assert.equal(searchNote(resp({ files: [], matches: 0 })), '맞는 곳이 없습니다.');
+});
+
+test('찾는 말 · 뿌리를 바꾸면 새 응답이 오기 전까지 앞 결과를 보이지 않는다(같은 말의 다시 찾기 동안은 그대로)', () => {
+  const r = resp();
+  const st = { result: r, for: { root: 'project:prj_b', q: '밸런스' } };
+  assert.equal(shownSearch(st, 'project:prj_b', '밸런스'), r);
+  assert.equal(shownSearch(st, 'project:prj_b', ' 밸런스 '), r, '앞뒤 빈칸만 다르면 같은 찾기');
+  assert.equal(shownSearch(st, 'project:prj_b', '밸런스 맞'), null, '찾는 말이 바뀌면 숨긴다');
+  assert.equal(shownSearch(st, 'workspace', '밸런스'), null, '뿌리가 바뀌면 숨긴다');
+  assert.equal(shownSearch({ result: null, for: null }, 'workspace', '밸런스'), null);
 });
 
 const src = (p: string) => readFileSync(new URL(`../web/src/${p}`, import.meta.url), 'utf8');

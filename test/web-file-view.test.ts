@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import type { FileContent, FileGitStatus, FileKind, FileRoot } from '../web/src/filesDto.ts';
 import {
   CHAT_MIN_WIDTH, FILE_VIEW_DEFAULT_WIDTH, FILE_VIEW_KEY, FILE_VIEW_MAX_WIDTH, FILE_VIEW_MIN_WIDTH,
-  fileViewLayout, hasChanges, langOf, readViewWidth, viewModeOf, viewTabs, writeViewWidth, opensInTab,
+  fileViewLayout, hasChanges, langOf, readViewWidth, viewModeOf, viewTabs, writeViewWidth, opensInTab, viewOnPick,
 } from '../web/src/fileView.ts';
 
 const root: FileRoot = { id: 'workspace', kind: 'workspace', name: '기본 작업 폴더', path: '/tmp/example/ws', project_id: null, exists: true, viewable: true, reason: null };
@@ -131,4 +131,17 @@ test('코드 색칠 언어는 확장자로, 모르면 없음', () => {
   assert.equal(langOf('Dockerfile'), undefined);
   assert.equal(langOf('.env'), undefined);
   assert.equal(langOf('notes.txt'), undefined);
+});
+
+test('같은 파일을 다시 골라도(보기 종류를 손으로 바꾼 뒤) 고른 쪽의 보기(내용 · 변경)로 돌아가고 본문을 새로 연다', () => {
+  const a: { root: string; path: string; view: 'content' | 'diff'; line?: number } = { root: 'workspace', path: 'a.md', view: 'diff' };
+  const first = viewOnPick(null, a);
+  assert.equal(first.tab, 'diff');
+  const manual = { ...first, tab: 'content' as const };
+  assert.equal(viewOnPick(manual, a), manual, '같은 고름(같은 값)은 손으로 바꾼 보기를 지킨다');
+  const again = viewOnPick(manual, { ...a });
+  assert.equal(again.tab, 'diff', '다시 고르면 고른 쪽 보기로');
+  assert.notEqual(again.seq, manual.seq, '본문(줄 옮김 · 마크다운 원문)을 새로 연다');
+  const line = viewOnPick(again, { root: 'workspace', path: 'a.md', view: 'content' as const, line: 3 });
+  assert.equal(line.tab, 'content');
 });

@@ -124,3 +124,19 @@ export function langOf(path: string): string | undefined {
   if (dot <= 0) return undefined;
   return LANGS[name.slice(dot + 1).toLowerCase()];
 }
+
+/** 보기 칸이 들고 있는 "고름": 고른 것(파일 칸이 넘긴 값 그대로), 보이는 보기(내용 · 변경), 고를 때마다 느는 번호. */
+export interface ViewPick<P extends {view: 'content' | 'diff'}> {
+  picked: P;
+  tab: 'content' | 'diff';
+  seq: number;
+}
+
+/**
+ * 파일 칸에서 새로 고를 때마다(같은 파일 · 같은 값이라도 새 고름이면) 고른 쪽 보기로 돌아가고 번호를 올린다 —
+ * 손으로 보기를 바꾼 뒤 찾기 결과 · 변경 목록에서 같은 파일을 다시 눌러도 요청한 보기로 바뀐다. 같은 고름이면 그대로 둔다.
+ */
+export function viewOnPick<P extends {view: 'content' | 'diff'}>(prev: ViewPick<P> | null, picked: P): ViewPick<P> {
+  if (prev && prev.picked === picked) return prev;
+  return {picked, tab: picked.view, seq: (prev?.seq ?? 0) + 1};
+}

@@ -9,13 +9,15 @@ import {HStack, VStack} from '@astryxdesign/core/Stack';
 import {Text} from '@astryxdesign/core/Text';
 import {fileSearch, type FileSearch} from '../api';
 import {createLatest, type PickedFile} from '../filePanel';
-import {CONTENT_MIN_CHARS, contentReady, groupSearch, searchNote, type HitPart} from '../sidePanel';
+import {CONTENT_MIN_CHARS, contentReady, groupSearch, searchNote, shownSearch, type HitPart, type SearchFor} from '../sidePanel';
 
 /** 글자를 칠 때마다 서버에 묻지 않게 잠깐 멈춘 뒤 찾는다. */
 const TYPE_PAUSE_MS = 300;
 
 export interface ContentSearchState {
   result: FileSearch | null;
+  /** result가 어느 찾기(뿌리 · 찾는 말)의 것인지 — 화면은 지금 찾기와 맞을 때만 보인다(shownSearch). */
+  for: SearchFor | null;
   error: string | null;
   busy: boolean;
 }
@@ -25,21 +27,21 @@ export interface ContentSearchState {
  * 늦게 온 응답(앞 찾는 말 · 다른 뿌리)은 버린다.
  */
 export function useContentSearch(root: string | null, q: string, active: boolean, reloadKey: string): ContentSearchState {
-  const [state, setState] = useState<ContentSearchState>({result: null, error: null, busy: false});
+  const [state, setState] = useState<ContentSearchState>({result: null, for: null, error: null, busy: false});
   const req = useRef(createLatest());
   const ready = active && root !== null && contentReady(q);
   useEffect(() => {
     if (!ready || !root) {
       req.current.cancel();
-      setState({result: null, error: null, busy: false});
+      setState({result: null, for: null, error: null, busy: false});
       return;
     }
     const t = req.current.begin();
     setState(s => ({...s, busy: true, error: null}));
     const timer = setTimeout(() => {
       fileSearch(root, '', q).then(
-        r => req.current.isCurrent(t) && setState({result: r, error: null, busy: false}),
-        (e: Error) => req.current.isCurrent(t) && setState({result: null, error: e.message, busy: false}),
+        r => req.current.isCurrent(t) && setState({result: r, for: {root, q}, error: null, busy: false}),
+        (e: Error) => req.current.isCurrent(t) && setState({result: null, for: null, error: e.message, busy: false}),
       );
     }, TYPE_PAUSE_MS);
     return () => clearTimeout(timer);
@@ -74,7 +76,9 @@ export interface ContentResultsProps {
 }
 
 export function ContentResults({root, q, state, picked, onPick}: ContentResultsProps) {
-  const groups = useMemo(() => (state.result ? groupSearch(state.result) : []), [state.result]);
+  // 찾는 말 · 뿌리를 바꾼 뒤 새 응답을 기다리는 동안 앞 찾기의 결과는 보이지도 눌리지도 않는다.
+  const r = shownSearch(state, root, q);
+  const groups = useMemo(() => (r ? groupSearch(r) : []), [r]);
   if (q.trim() === '') {
     return (
       <Text type="supporting" color="secondary">
@@ -90,7 +94,6 @@ export function ContentResults({root, q, state, picked, onPick}: ContentResultsP
     );
   }
   if (state.error) return <Banner status="error" title={state.error} />;
-  const r = state.result;
   return (
     <VStack gap={2}>
       <HStack gap={1} vAlign="center">

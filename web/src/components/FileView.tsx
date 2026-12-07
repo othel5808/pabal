@@ -18,7 +18,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {ArrowDownTrayIcon, ArrowTopRightOnSquareIcon, XMarkIcon} from '@heroicons/react/24/outline';
 import {fileContent, fileDiff, fileRawUrl, fmtBytes, type FileContent, type FileDiff} from '../api';
 import {STATUS_INFO, createLatest, type PickedFile} from '../filePanel';
-import {langOf, opensInTab, viewModeOf, viewTabs, type ViewMode} from '../fileView';
+import {langOf, opensInTab, viewModeOf, viewOnPick, viewTabs, type ViewMode, type ViewPick} from '../fileView';
 import {Time} from '../ui';
 
 export interface FileViewProps {
@@ -142,15 +142,16 @@ export function FileView({picked, reloadKey, onClose, onBack}: FileViewProps) {
   const [contentError, setContentError] = useState<string | null>(null);
   const [diff, setDiff] = useState<FileDiff | null>(null);
   const [diffError, setDiffError] = useState<string | null>(null);
-  const [tab, setTab] = useState<'content' | 'diff'>(picked.view);
+  // 파일 칸에서 새로 고를 때마다(같은 파일을 다시 눌러도) 고른 쪽 보기로 돌아가고 본문을 새로 연다.
+  const [pickState, setPickState] = useState<ViewPick<PickedFile>>(() => viewOnPick(null, picked));
+  const pick = viewOnPick(pickState, picked);
+  if (pick !== pickState) setPickState(pick);
+  const tab = pick.tab;
+  const setTab = (t: 'content' | 'diff') => setPickState({...pick, tab: t});
   // 다른 파일을 고르는 사이 늦게 온 응답은 버린다.
   const contentReq = useRef(createLatest());
   const diffReq = useRef(createLatest());
   const key = `${picked.root}\0${picked.path}`;
-
-  useEffect(() => {
-    setTab(picked.view);
-  }, [key, picked.view]);
 
   useEffect(() => {
     const t = contentReq.current.begin();
@@ -237,7 +238,7 @@ export function FileView({picked, reloadKey, onClose, onBack}: FileViewProps) {
           </Text>
         </HStack>
       ) : (
-        <Body key={key} picked={picked} c={content} />
+        <Body key={`${key}\0${pick.seq}`} picked={picked} c={content} />
       )}
     </VStack>
   );
