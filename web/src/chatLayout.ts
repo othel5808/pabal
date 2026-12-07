@@ -1,5 +1,7 @@
 // 대화 화면의 폭별 배치(화면 관제실 남은 것 3/5). 화면(pages/Chat.tsx)은 그리기만 하고, 계산은 여기서 한다(test/chat-layout-web.test.ts).
 import type {SettingsView} from './chatSettings.ts';
+import type {DraftView} from './chatDraft.ts';
+import {modeLabel} from './chatSettings.ts';
 
 // ───────── 대화 목록 접기(가운데 폭) ─────────
 
@@ -53,5 +55,13 @@ export function settingsSummary(v: SettingsView, o: {yolo: boolean; context?: st
   if (o.context) parts.push(o.context);
   if (v.mode.next) parts.push(v.mode.next);
   if (o.yolo && v.yolo.next) parts.push(v.yolo.next);
+  return parts.join(' · ');
+}
+
+/** 새 대화 초안의 접힌 설정 줄: "프로젝트 · 모델 · 승인 방식 · YOLO 켜짐/꺼짐". 기본값을 읽는 중이라 승인 방식을 모르면 그 칸은 뺀다. */
+export function draftSummary(v: DraftView, yolo: boolean): string {
+  const parts = [v.projectLabel, v.model];
+  if (v.mode) parts.push(modeLabel(v.mode));
+  parts.push(`YOLO ${yolo ? '켜짐' : '꺼짐'}`);
   return parts.join(' · ');
 }

@@ -56,7 +56,7 @@ import {FileView} from '../components/FileView';
 import {FILE_PANEL_MAX_WIDTH, FILE_PANEL_MIN_WIDTH, readPanelPrefs, writePanelPrefs, type PickedFile} from '../filePanel';
 import {readSideTab, writeSideTab, type SideTab} from '../sidePanel';
 import {FILE_VIEW_MAX_WIDTH, FILE_VIEW_MIN_WIDTH, fileViewLayout, readViewWidth, writeViewWidth} from '../fileView';
-import {CHAT_LIST_WIDTH, chatListMode, folderChars, middleEllipsis, settingsSummary} from '../chatLayout';
+import {CHAT_LIST_WIDTH, chatListMode, draftSummary, folderChars, middleEllipsis, settingsSummary} from '../chatLayout';
 import {ADD_PROJECT, MODEL_NOTE, NO_PROJECT, accountLineView, handoverView, inputAction, profileModelBase, profileOptions, projectOptions, resultText, sessionHeadText, settingsView, type ContinueBody, type FieldView, type PatchBody, type ProfileRef, type ProjectRef, type SessionAccount, type SessionHead, type SettingsState} from '../chatSettings';
 
 export const MODES: Record<string, {label: string; description: string}> = {
@@ -790,8 +790,38 @@ function folderValue(folder: string) {
  */
 function FolderText({folder}: {folder: string}) {
   const shown = middleEllipsis(folder, folderChars(useNarrow()));
-  const text = <CodeText text={shown} maxLines={1} />;
-  return shown === folder ? text : <Tooltip content={folder}>{text}</Tooltip>;
+  // 툴팁은 늘 단다 — 글자 수로 줄이지 않았어도 칸 폭에 잘릴 수 있다. Text의 잘림 툴팁은 줄인 글을 보이므로 끈다.
+  return (
+    <Tooltip content={folder} touchTrigger="tap">
+      <CodeText text={shown} maxLines={1} hasTruncateTooltip={false} />
+    </Tooltip>
+  );
+}
+
+/**
+ * 휴대전화 폭의 설정 줄: 칸마다 한 줄씩 쌓으면 화면 절반을 차지한다 — 한 줄 요약으로 접고 누르면 편다(칸은 그대로 다 있다).
+ * 요약은 한 줄을 지키고 넘치면 끝을 줄인다. 넓은 폭은 접지 않는다. 열린 대화 · 새 대화 초안이 같이 쓴다.
+ */
+function SettingsFold({summary, children}: {summary: string; children: React.ReactNode}) {
+  if (!useNarrow()) return <>{children}</>;
+  return (
+    <Collapsible
+      defaultIsOpen={false}
+      chevronPosition="start"
+      trigger={
+        // 머리글 폭을 놓인 칸이 정하게 해(TriggerLine) 긴 요약도 여러 줄로 늘지 않고 끝이 줄어든다. 전체는 펴면 다 보인다.
+        <TriggerLine>
+          <StackItem size="fill" style={{minWidth: 0}}>
+            <Text type="supporting" color="secondary" maxLines={1} hasTruncateTooltip={false}>
+              {summary}
+            </Text>
+          </StackItem>
+        </TriggerLine>
+      }
+    >
+      {children}
+    </Collapsible>
+  );
 }
 
 /** 프로젝트 · 프로필 한 칸. 고를 수 있으면 고르기, 첫 메시지 뒤면 "이어 가기" · "새 대화", 서버가 막았으면 잠근 고르기(까닭은 설정 줄 아래 한 번 — SessionSettingsRow). */
@@ -1041,22 +1071,7 @@ export function SessionSettingsRow({d, projects, profiles, onChanged, onResult, 
   );
   return (
     <VStack gap={1}>
-      {isNarrow ? (
-        // 휴대전화 폭: 칸마다 한 줄씩 쌓으면 화면 절반을 차지한다 — 한 줄 요약으로 접고 누르면 편다(칸은 그대로 다 있다).
-        <Collapsible
-          defaultIsOpen={false}
-          chevronPosition="start"
-          trigger={
-            <Text type="supporting" color="secondary">
-              {settingsSummary(v, {yolo: Boolean(onAskYolo), context: ctxText})}
-            </Text>
-          }
-        >
-          {row}
-        </Collapsible>
-      ) : (
-        row
-      )}
+      <SettingsFold summary={settingsSummary(v, {yolo: Boolean(onAskYolo), context: ctxText})}>{row}</SettingsFold>
       {v.notes.map(note => (
         <Text key={note} type="supporting" color="secondary" display="block" wordBreak="break-word">
           {note}
@@ -1870,6 +1885,7 @@ export function DraftConversation({project, pane}: {project: string | null; pane
         <LayoutFooter hasDivider>
           <VStack gap={2}>
             {over === 'files' && <Banner status="info" title="여기에 놓으면 첫 메시지에 붙입니다" description="이미지 · 오디오 · 영상 · 문서를 받습니다." />}
+            <SettingsFold summary={draftSummary(v, Boolean(draft.yolo))}>
             <SettingRow>
               <SettingField label="프로젝트">
                 <Pick label="프로젝트" isLabelHidden variant="ghost" size="sm" options={projectOptions(ctx.projects)} value={v.projectValue} onChange={p => (p === ADD_PROJECT ? go('settings/projects') : p && setDraft(changeDraft(draft, {project: p === NO_PROJECT ? null : p}, ctx), ''))} />
@@ -1898,6 +1914,7 @@ export function DraftConversation({project, pane}: {project: string | null; pane
               </SettingField>
               <YoloField on={Boolean(draft.yolo)} onChange={toggleYolo} />
             </SettingRow>
+            </SettingsFold>
             {(sending || notice) && (
               <Text type="supporting" color="secondary">
                 {sending ? '대화를 만들고 보내는 중…' : notice}

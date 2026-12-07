@@ -488,7 +488,8 @@ export function BoardPage({spec}: {spec: string | null}) {
                   <HStack gap={3} vAlign="center" wrap="wrap">
                     <StackItem size="fill">
                       <VStack gap={0.5}>
-                        <Heading level={2}>대화 보드</Heading>
+                        {/* 이 화면의 큰 제목(화면 읽기 도구가 찾는 1단계 — 다른 화면의 PageHead와 같은 단계). 목록의 "대화"는 둘째 단계다. */}
+                        <Heading level={1}>대화 보드</Heading>
                         <Text type="supporting" color={over === 'item' ? 'accent' : 'secondary'}>
                           {over === 'item' ? '여기에 놓으면 보드에 올라갑니다' : over === 'files' ? '보드에서는 파일을 받지 않습니다 — 첨부는 한 대화 보기에서' : `창 ${ids.length + (draftPane ? 1 : 0)}/${BOARD_MAX}${draftPane ? ' (초안 1)' : ''} · 실행 중 ${running} · 내 확인을 기다리는 것 ${waiting}`}
                         </Text>
