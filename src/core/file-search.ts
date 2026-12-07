@@ -2,6 +2,7 @@
 //
 // - 글 그대로 · 대소문자 가리지 않고 견준다(정규식이 아니다). 한 줄 안에서만 맞는다 — 줄바꿈이 든 찾는 말은 맞는 것이 없다.
 // - git 저장소면 `git grep`(추적 · 미추적, 무시된 파일 · 바이너리 제외), 아니면 직접 훑는다(node_modules · .git · 큰 파일 · 바이너리 건너뜀).
+//   git grep -i(C 로캘)는 ASCII만 접으므로, ASCII 밖 글자나 i · k가 든 찾는 말은 git ls-files가 고른 파일(같은 범위)을 직접 견준다(gitFoldSafe).
 //   직접 훑다가 `.git`이 든 폴더(작업 폴더 안의 프로젝트 저장소)를 만나면 그 아래는 git grep으로 찾는다 — 무시된 파일이 섞이지 않게.
 // - 찾는 말은 셸에 넘기지 않는다: files.ts의 git()이 셸 없이 인자 배열로 부르고, 찾는 말은 `-e` 바로 뒤 · 경로는 `--` 뒤라 옵션으로 읽히지 않는다.
 // - 맞은 곳의 자리(시작 · 길이)는 서버가 계산한다(UTF-16 단위 — 웹이 String.slice로 그대로 쓴다). git이 준 줄도 여기서 다시 견줘 자리를 잡는다.
@@ -162,6 +163,44 @@ class Collector {
 // ───────────────────────── git grep ─────────────────────────
 
 /**
+ * git grep -i(LC_ALL=C)이 findRanges와 같은 줄을 빠짐없이 내는 찾는 말인가.
+ * C 로캘의 -i는 ASCII 글자만 접는다. 그래서 소문자로 바꾼 찾는 말이 모두 ASCII이고,
+ * 소문자로 바꾸면 ASCII가 되는 ASCII 밖 글자(U+212A 켈빈 기호 → k, U+0130 İ → i̇)가 닿는 i · k가 없을 때만 git grep에 맡긴다.
+ * 아니면 git이 고른 파일 목록(추적 · 미추적, 무시 제외)을 받아 직접 견준다 — git이 넘긴 줄도 어차피 findRanges로 다시 견준다.
+ */
+export function gitFoldSafe(q: string): boolean {
+  return /^[\x00-\x7f]*$/.test(q) && !/[ik]/i.test(q);
+}
+
+/** git ls-files로 dir 아래 추적 · 미추적(무시 제외) 파일을 받아 직접 견준다. 경로는 dir 기준. */
+async function gitListSearch(rootReal: string, dir: string, L: FileLimits, c: Collector, left: number): Promise<boolean> {
+  const g = await git(dir, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.'], { ...L, gitTimeoutMs: left });
+  if (!g.ok && !g.overflow && !g.timedOut) return false;
+  const list = g.out.split('\0');
+  if (!g.ok) list.pop(); // 잘린 끝 조각
+  const names = [...new Set(list.filter(Boolean))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const p of names) {
+    if (!c.left()) break;
+    const abs = join(dir, ...p.split('/'));
+    if (!within(rootReal, abs)) continue;
+    let target: string;
+    let st;
+    try {
+      target = realpathSync(abs);
+      if (!within(rootReal, target)) continue;
+      st = statSync(target);
+    } catch {
+      continue; // 지워진 추적 파일 등
+    }
+    if (!st.isFile()) continue; // 하위 모듈 · 폴더 링크
+    if (!(await scanFile(rootReal, abs, target, st.size, L, c))) break;
+  }
+  if (!c.done && g.timedOut) c.stop('timeout');
+  if (!c.done && g.overflow) c.stop('output');
+  return true;
+}
+
+/**
  * dir(실제 경로) 아래를 git grep으로 찾는다. dir이 git 저장소 안이 아니거나 git이 실패하면 false(직접 훑기로).
  * 출력 꼴(--null): `경로\0줄번호\0줄글\n`. 경로는 dir 기준이다.
  */
@@ -172,6 +211,7 @@ async function gitSearch(rootReal: string, dir: string, q: string, L: FileLimits
   if (!top.ok) return false;
   const left2 = c.left();
   if (!left2) return true;
+  if (!gitFoldSafe(q)) return gitListSearch(rootReal, dir, L, c, left2);
   const g = await git(dir, [
     'grep', '--no-color', '-n', '-I', '-i', '-F', '--untracked', '--exclude-standard', '--null',
     '-e', q, '--', '.',
@@ -247,19 +287,26 @@ async function walk(rootReal: string, dir: string, q: string, L: FileLimits, c: 
       await walk(rootReal, abs, q, L, c, false);
       continue;
     }
-    if (!st.isFile() || st.size > L.maxSearchFileBytes) continue;
-    let buf: Buffer;
-    try {
-      buf = await readFile(target);
-    } catch {
-      continue;
-    }
-    if (buf.subarray(0, BINARY_SNIFF).includes(0)) continue;
-    const rel = toSlash(relative(rootReal, abs));
-    const lines = buf.toString('utf8').split('\n');
-    if (lines[lines.length - 1] === '') lines.pop();
-    for (let n = 0; n < lines.length; n++) if (!c.add(rel, n + 1, lines[n]!)) return;
+    if (!st.isFile()) continue;
+    if (!(await scanFile(rootReal, abs, target, st.size, L, c))) return;
   }
+}
+
+/** 파일 하나를 읽어 줄마다 견준다(큰 파일 · 바이너리 건너뜀). 상한에 닿으면 false. */
+async function scanFile(rootReal: string, abs: string, target: string, size: number, L: FileLimits, c: Collector): Promise<boolean> {
+  if (size > L.maxSearchFileBytes) return true;
+  let buf: Buffer;
+  try {
+    buf = await readFile(target);
+  } catch {
+    return true;
+  }
+  if (buf.subarray(0, BINARY_SNIFF).includes(0)) return true;
+  const rel = toSlash(relative(rootReal, abs));
+  const lines = buf.toString('utf8').split('\n');
+  if (lines[lines.length - 1] === '') lines.pop();
+  for (let n = 0; n < lines.length; n++) if (!c.add(rel, n + 1, lines[n]!)) return false;
+  return true;
 }
 
 // ───────────────────────── 찾기 ─────────────────────────

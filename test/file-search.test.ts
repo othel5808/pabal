@@ -8,7 +8,7 @@ import { gitIn, tmp } from './helpers.ts';
 import { openDb } from '../src/core/db.ts';
 import { addProject } from '../src/core/config.ts';
 import { IrisError } from '../src/core/util.ts';
-import { searchContent, findRanges } from '../src/core/file-search.ts';
+import { searchContent, findRanges, gitFoldSafe } from '../src/core/file-search.ts';
 
 function setup() {
   const base = tmp('fsearch');
@@ -65,6 +65,17 @@ test('맞은 곳 자리: 대소문자 무시, 겹치지 않게 모두, 한글 ·
   assert.deepEqual(findRanges('İx abc', 'abc'), [{ start: 3, length: 3 }]);
   assert.deepEqual(findRanges('a.b*c', '.b*'), [{ start: 1, length: 3 }], '정규식이 아니다');
   assert.deepEqual(findRanges('nothing', 'zz'), []);
+});
+
+test('git grep에 맡겨도 되는 찾는 말: 소문자로 바꾸면 ASCII가 되는 ASCII 밖 글자가 닿는 글자는 빠진다', () => {
+  const risky = new Set<string>();
+  for (let c = 0x80; c < 0x110000; c++) {
+    if (c >= 0xd800 && c < 0xe000) continue;
+    for (const ch of String.fromCodePoint(c).toLowerCase()) if (ch.charCodeAt(0) < 0x80) risky.add(ch);
+  }
+  for (const ch of risky) assert.equal(gitFoldSafe(`a${ch}`), false, ch);
+  assert.equal(gitFoldSafe('needle'), true);
+  assert.equal(gitFoldSafe('äbc'), false);
 });
 
 test('git 저장소: 추적 · 미추적에서 찾고 무시된 파일 · 바이너리는 건너뛴다, 파일마다 묶고 줄 번호 · 맞은 곳 자리', async () => {
@@ -124,6 +135,44 @@ test('git 아닌 폴더: 직접 훑는다 — node_modules · .git · 큰 파일
     const a = r.files.find((f) => f.path === 'plain/a.txt')!;
     assert.deepEqual(a.hits.map((h) => [h.line, h.text]), [[2, 'A NeEdLe']]);
     assert.equal(r.truncated, false);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('git 저장소: ASCII 밖 글자도 직접 훑기와 같은 대소문자 무시 규칙 — 무시된 파일 · 바이너리 · 큰 파일은 그대로 빠진다', async () => {
+  const w = setup();
+  try {
+    const repo = repoIn(w.ws);
+    writeFileSync(join(repo, 'src', 'u.txt'), 'x ÄBC y\nKelvin Key\nfoo hİ\n');
+    gitIn(repo, 'add', 'src/u.txt');
+    gitIn(repo, 'commit', '-q', '-m', 'u');
+    writeFileSync(join(repo, 'untracked-u.txt'), 'äbc lower\n');
+    writeFileSync(join(repo, 'dist', 'u.js'), 'ÄBC ignored\n');
+    writeFileSync(join(repo, 'u.log'), 'ÄBC log\n');
+    writeFileSync(join(repo, 'u.bin'), Buffer.concat([Buffer.from('ÄBC'), Buffer.from([0]), Buffer.from('äbc\n')]));
+    writeFileSync(join(repo, 'u-big.txt'), 'ÄBC\n' + 'z'.repeat(4096));
+    const opts = { limits: { maxSearchFileBytes: 1024 } };
+    const r = await searchContent(w.db, 'workspace', 'proj', 'äbc', opts);
+    assert.equal(r.git, true);
+    assert.deepEqual(paths(r), ['proj/src/u.txt', 'proj/untracked-u.txt']);
+    const u = r.files.find((f) => f.path === 'proj/src/u.txt')!;
+    assert.deepEqual(u.hits.map((h) => [h.line, h.ranges]), [[1, [{ start: 2, length: 3 }]]]);
+    // ASCII 찾는 말이라도 소문자로 바꾸면 ASCII가 되는 글자(켈빈 기호 → k, İ → i̇)가 든 줄을 놓치지 않는다.
+    const k = await searchContent(w.db, 'workspace', 'proj', 'KEY', opts);
+    assert.deepEqual(k.files.map((f) => [f.path, f.hits.map((h) => [h.line, h.ranges])]), [['proj/src/u.txt', [[2, [{ start: 7, length: 3 }]]]]]);
+    const i = await searchContent(w.db, 'workspace', 'proj', 'hi', opts);
+    assert.deepEqual(i.files.map((f) => [f.path, f.hits.map((h) => h.line)]), [['proj/src/u.txt', [3]]]);
+    // 직접 훑기와 같은 결과
+    const plain = join(w.ws, 'plain');
+    mkdirSync(plain);
+    writeFileSync(join(plain, 'u.txt'), 'x ÄBC y\nKelvin Key\nfoo hİ\n');
+    for (const q of ['äbc', 'KEY', 'hi']) {
+      const g = await searchContent(w.db, 'workspace', 'proj/src', q, opts);
+      const p = await searchContent(w.db, 'workspace', 'plain', q, opts);
+      assert.equal(p.git, false);
+      assert.deepEqual(g.files.map((f) => f.hits), p.files.map((f) => f.hits), q);
+    }
   } finally {
     w.cleanup();
   }
