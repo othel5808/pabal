@@ -1190,6 +1190,12 @@ const MIGRATIONS: string[] = [
     UNIQUE (webhook_id, delivery)
   ) STRICT;
   `,
+  // 들어오는 웹훅 5: 받는 곳을 웹 화면에서도 만들고 바꾼다. 목록에 마지막으로 바꾼 때 · 바꾼 길(web | cli)을 보인다 — 사용자가 만든 적 없는 받는 곳을 알아보게.
+  //  이 칸이 생기기 전에 만든 줄은 비워 둔다(바꾼 길을 모른다).
+  `
+  ALTER TABLE inbound_webhooks ADD COLUMN updated_at INTEGER;
+  ALTER TABLE inbound_webhooks ADD COLUMN updated_via TEXT;
+  `,
 ];
 
 function migrate(db: Db): void {

@@ -107,7 +107,7 @@
     },
     {
       "name": "들어오는 웹훅",
-      "description": "밖의 서비스가 보낸 서명된 POST로 큐 작업을 만든다. 접근 토큰이 아니라 받는 곳의 비밀값으로 만든 서명으로 지킨다. 받는 곳을 만들고 고치는 길은 API에 없다(사용자의 `iris webhook …`에서만)."
+      "description": "밖의 서비스가 보낸 서명된 POST로 큐 작업을 만든다. 접근 토큰이 아니라 받는 곳의 비밀값으로 만든 서명으로 지킨다. 받는 곳을 만들고 고치는 길은 웹 화면(Origin 있는 요청만 — 아래 쓰기 API)과 사용자의 `iris webhook …`에 있고, 에이전트(대화 도구 · 큐 작업자 · `--as agent`)에게는 없다. 알려진 한계: 같은 컴퓨터에서 사용자 권한으로 도는 프로세스가 접근 토큰을 읽고 같은 Host의 Origin을 지어 붙이면 쓰기 API를 지난다 — 그래서 사건 글에 \"웹에서 · 터미널에서\"를, 목록에 `updated_at` · `updated_via`를 남긴다."
     },
     {
       "name": "파일 탐색기",
@@ -20711,8 +20711,8 @@
         "tags": [
           "들어오는 웹훅"
         ],
-        "summary": "들어오는 웹훅(받는 곳) 목록 — 보기만, 비밀값 없이",
-        "description": "받는 곳마다 설정과 수를 돌려준다. 비밀값은 어디에도 싣지 않고 `has_secret`(이 컴퓨터의 보관소에 값이 있는지)만 준다 — 없으면 그 받는 곳은 모든 요청을 거절하며 `iris webhook rotate`로 새로 만든다. 받는 곳을 만들기 · 고치기 · 켜고 끄기 · 지우기 · 비밀값 다시 만들기 · 시험 보내기 API는 **없다**(터미널의 `iris webhook …`에서만 — 같은 컴퓨터의 에이전트가 웹 API로 밖에서 일을 시키는 문을 열지 못하게). 프로젝트의 `webhook`(Iris가 밖으로 알리는 주소)과 다르다.",
+        "summary": "들어오는 웹훅(받는 곳) 목록 — 비밀값 없이",
+        "description": "받는 곳마다 설정과 수를 돌려준다. 비밀값은 어디에도 싣지 않고 `has_secret`(이 컴퓨터의 보관소에 값이 있는지)만 준다 — 없으면 그 받는 곳은 모든 요청을 거절하며 비밀값을 다시 만든다(`POST /api/webhooks/{name}/rotate` 또는 `iris webhook rotate`). 마지막으로 바꾼 때 · 길(`updated_at` · `updated_via`)을 함께 준다. 프로젝트의 `webhook`(Iris가 밖으로 알리는 주소)과 다르다.",
         "responses": {
           "200": {
             "description": "받는 곳 목록(만든 순)",
@@ -20721,95 +20721,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "type": "object",
-                    "required": [
-                      "id",
-                      "name",
-                      "project_id",
-                      "project_name",
-                      "title_tpl",
-                      "body_tpl",
-                      "events",
-                      "scheme",
-                      "enabled",
-                      "created_at",
-                      "last_received_at",
-                      "received_count",
-                      "rejected_count",
-                      "has_secret"
-                    ],
-                    "properties": {
-                      "id": {
-                        "type": "string",
-                        "description": "받는 곳 id(`whk_…`)"
-                      },
-                      "name": {
-                        "type": "string",
-                        "description": "이름 — 받는 주소 `/hooks/in/<이름>`에 들어간다"
-                      },
-                      "project_id": {
-                        "type": "string",
-                        "description": "작업을 만들 프로젝트 id"
-                      },
-                      "project_name": {
-                        "type": "string",
-                        "description": "프로젝트 이름"
-                      },
-                      "title_tpl": {
-                        "type": "string",
-                        "description": "작업 제목 틀"
-                      },
-                      "body_tpl": {
-                        "type": "string",
-                        "description": "작업 본문 틀(받은 내용은 본문 맨 아래 \"밖에서 온 자료\" 구획에 따로 실린다)"
-                      },
-                      "events": {
-                        "type": [
-                          "array",
-                          "null"
-                        ],
-                        "items": {
-                          "type": "string"
-                        },
-                        "description": "받을 이벤트 종류(null이면 모두)"
-                      },
-                      "scheme": {
-                        "type": "string",
-                        "enum": [
-                          "generic",
-                          "github",
-                          "gitlab"
-                        ],
-                        "description": "서명 방식"
-                      },
-                      "enabled": {
-                        "type": "boolean",
-                        "description": "켜짐"
-                      },
-                      "created_at": {
-                        "type": "integer",
-                        "description": "만든 때(ms)"
-                      },
-                      "last_received_at": {
-                        "type": [
-                          "integer",
-                          "null"
-                        ],
-                        "description": "마지막으로 받은(작업을 만든) 때(ms)"
-                      },
-                      "received_count": {
-                        "type": "integer",
-                        "description": "받은 수"
-                      },
-                      "rejected_count": {
-                        "type": "integer",
-                        "description": "거절한 수(서명 · 한도 · 중복 · 이벤트 종류 · 꺼짐 · 비밀값 없음)"
-                      },
-                      "has_secret": {
-                        "type": "boolean",
-                        "description": "이 컴퓨터의 보관소에 비밀값이 있는지(값은 싣지 않는다)"
-                      }
-                    }
+                    "$ref": "#/components/schemas/InboundWebhook"
                   }
                 },
                 "example": [
@@ -20829,7 +20741,9 @@
                     "last_received_at": 1765000600000,
                     "received_count": 3,
                     "rejected_count": 1,
-                    "has_secret": true
+                    "has_secret": true,
+                    "updated_at": 1765000300000,
+                    "updated_via": "web"
                   }
                 ]
               }
@@ -20837,6 +20751,174 @@
           },
           "401": {
             "description": "접근 토큰이 없거나 틀림",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "addInboundWebhook",
+        "tags": [
+          "들어오는 웹훅"
+        ],
+        "summary": "받는 곳을 만든다 — 비밀값을 이번 한 번만 돌려준다",
+        "description": "값 검사 · 처리자 검사 · 사건(`webhook.added`, 글에 \"웹에서\")은 코어(`addInboundWebhook`)가 맡는다. 처리자는 웹의 사용자(`user:web`). 응답의 `secret`은 다시 볼 수 없다 — 잃으면 rotate. 서명 방식 · 이름은 만든 뒤 바꾸지 않는다.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "project",
+                  "scheme",
+                  "title_tpl"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9-]{1,40}$",
+                    "description": "이름 — 받는 주소 `/hooks/in/<이름>`에 들어간다"
+                  },
+                  "project": {
+                    "type": "string",
+                    "description": "작업을 만들 프로젝트(이름 또는 id). 기본 프로필이 있어야 한다"
+                  },
+                  "scheme": {
+                    "type": "string",
+                    "enum": [
+                      "generic",
+                      "github",
+                      "gitlab"
+                    ],
+                    "description": "서명 방식"
+                  },
+                  "title_tpl": {
+                    "type": "string",
+                    "description": "작업 제목 틀(한 줄). 자리: {{event}} · {{delivery}} · {{webhook}} · {{payload.<경로>}}"
+                  },
+                  "body_tpl": {
+                    "type": "string",
+                    "description": "작업 본문 틀(받은 내용은 그 아래 \"밖에서 온 자료\"로 따로 실린다)"
+                  },
+                  "events": {
+                    "type": [
+                      "array",
+                      "null"
+                    ],
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "받을 이벤트 종류(비우거나 null이면 모두)"
+                  }
+                }
+              },
+              "example": {
+                "name": "gh-pr",
+                "project": "demo",
+                "scheme": "github",
+                "title_tpl": "PR {{payload.pull_request.title}}",
+                "events": [
+                  "pull_request"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "만든 받는 곳 · 비밀값(한 번) · 받는 주소",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "webhook",
+                    "secret",
+                    "path"
+                  ],
+                  "properties": {
+                    "webhook": {
+                      "$ref": "#/components/schemas/InboundWebhook"
+                    },
+                    "secret": {
+                      "type": "string",
+                      "description": "비밀값(무작위 32바이트의 16진수 64자) — 이 응답에서 **한 번만** 싣는다(목록 · 사건 · 로그에는 없다). 응답은 `cache-control: no-store`"
+                    },
+                    "path": {
+                      "type": "string",
+                      "description": "받는 주소의 경로 `/hooks/in/<이름>`"
+                    }
+                  }
+                },
+                "example": {
+                  "webhook": {
+                    "id": "whk_abcd1234",
+                    "name": "gh-pr",
+                    "project_id": "proj_abcd1234",
+                    "project_name": "demo",
+                    "title_tpl": "PR {{payload.pull_request.title}}",
+                    "body_tpl": "",
+                    "events": [
+                      "pull_request"
+                    ],
+                    "scheme": "github",
+                    "enabled": true,
+                    "created_at": 1765000000000,
+                    "last_received_at": 1765000600000,
+                    "received_count": 3,
+                    "rejected_count": 1,
+                    "has_secret": true,
+                    "updated_at": 1765000300000,
+                    "updated_via": "web"
+                  },
+                  "secret": "<비밀값 — 16진수 64자>",
+                  "path": "/hooks/in/gh-pr"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`bad_webhook` — 이름 꼴 · 서명 방식 · 제목 틀(비었다 · 여러 줄 · 모르는 자리) · 이벤트 종류가 맞지 않다. `no_assignee` — 프로젝트에 기본 프로필이 없다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "`origin_required` — Origin 머리가 없다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 밖에서 일을 시키는 문을 열지 못하게). 다른 사이트의 Origin이면 `cross_site`. 터미널에서는 `iris webhook`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found` — 프로젝트가 없다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`duplicate` — 같은 이름이 있다",
             "content": {
               "application/json": {
                 "schema": {
@@ -20971,6 +21053,435 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HookResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/webhooks/{name}": {
+      "patch": {
+        "operationId": "updateInboundWebhook",
+        "tags": [
+          "들어오는 웹훅"
+        ],
+        "summary": "받는 곳을 고친다(프로젝트 · 틀 · 이벤트 종류 · 켜짐)",
+        "description": "준 칸만 바꾼다. 서명 방식(`scheme`) · 이름(`name`)은 받지 않는다(400 — 밖의 서비스 설정과 어긋나므로 지우고 다시 만든다). `enabled`와 다른 칸을 함께 주면 한 트랜잭션. 사건 `webhook.updated`(처리자 `user:web`, 글에 \"웹에서\"). 목록의 `updated_via`가 `web`이 된다.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "받는 곳 이름(또는 id `whk_…`)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "project": {
+                    "type": "string",
+                    "description": "프로젝트(이름 또는 id)"
+                  },
+                  "title_tpl": {
+                    "type": "string",
+                    "description": "작업 제목 틀(한 줄)"
+                  },
+                  "body_tpl": {
+                    "type": "string",
+                    "description": "작업 본문 틀"
+                  },
+                  "events": {
+                    "type": [
+                      "array",
+                      "null"
+                    ],
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "받을 이벤트 종류(null이면 모두)"
+                  },
+                  "enabled": {
+                    "type": "boolean",
+                    "description": "켜짐"
+                  }
+                }
+              },
+              "example": {
+                "enabled": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "바뀐 뒤의 받는 곳(비밀값 없이)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboundWebhook"
+                },
+                "example": {
+                  "id": "whk_abcd1234",
+                  "name": "gh-pr",
+                  "project_id": "proj_abcd1234",
+                  "project_name": "demo",
+                  "title_tpl": "PR {{payload.pull_request.title}}",
+                  "body_tpl": "",
+                  "events": [
+                    "pull_request"
+                  ],
+                  "scheme": "github",
+                  "enabled": false,
+                  "created_at": 1765000000000,
+                  "last_received_at": 1765000600000,
+                  "received_count": 3,
+                  "rejected_count": 1,
+                  "has_secret": true,
+                  "updated_at": 1765000300000,
+                  "updated_via": "web"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`bad_webhook` — 칸 값이 맞지 않다 · 서명 방식이나 이름을 바꾸려 했다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "`origin_required` — Origin 머리가 없다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 밖에서 일을 시키는 문을 열지 못하게). 다른 사이트의 Origin이면 `cross_site`. 터미널에서는 `iris webhook`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found` — 그런 이름(또는 id)의 받는 곳이 없다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "removeInboundWebhook",
+        "tags": [
+          "들어오는 웹훅"
+        ],
+        "summary": "받는 곳을 지운다(보관소의 비밀값도 함께)",
+        "description": "보관소의 값을 먼저 지우고(지우지 못하면 아무것도 바꾸지 않는다) 표의 줄을 지운다. 사건 `webhook.removed`(처리자 `user:web`, 글에 \"웹에서\").",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "받는 곳 이름(또는 id `whk_…`)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "지웠다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true,
+                      "description": "늘 true"
+                    }
+                  }
+                },
+                "example": {
+                  "ok": true
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "`origin_required` — Origin 머리가 없다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 밖에서 일을 시키는 문을 열지 못하게). 다른 사이트의 Origin이면 `cross_site`. 터미널에서는 `iris webhook`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found` — 그런 이름(또는 id)의 받는 곳이 없다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/webhooks/{name}/rotate": {
+      "post": {
+        "operationId": "rotateInboundWebhookSecret",
+        "tags": [
+          "들어오는 웹훅"
+        ],
+        "summary": "비밀값을 새로 만든다 — 새 값을 이번 한 번만 돌려준다",
+        "description": "예전 값으로 서명한 요청은 바로 거절된다 — 밖의 서비스에 새 값을 넣어야 다시 받는다. 본문은 받지 않는다(`{}`를 보내도 된다). 사건 `webhook.rotated`(처리자 `user:web`, 글에 \"웹에서\", 값은 없음).",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "받는 곳 이름(또는 id `whk_…`)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-iris-no-body": true,
+        "responses": {
+          "200": {
+            "description": "받는 곳 · 새 비밀값(한 번) · 받는 주소",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "webhook",
+                    "secret",
+                    "path"
+                  ],
+                  "properties": {
+                    "webhook": {
+                      "$ref": "#/components/schemas/InboundWebhook"
+                    },
+                    "secret": {
+                      "type": "string",
+                      "description": "비밀값(무작위 32바이트의 16진수 64자) — 이 응답에서 **한 번만** 싣는다(목록 · 사건 · 로그에는 없다). 응답은 `cache-control: no-store`"
+                    },
+                    "path": {
+                      "type": "string",
+                      "description": "받는 주소의 경로 `/hooks/in/<이름>`"
+                    }
+                  }
+                },
+                "example": {
+                  "webhook": {
+                    "id": "whk_abcd1234",
+                    "name": "gh-pr",
+                    "project_id": "proj_abcd1234",
+                    "project_name": "demo",
+                    "title_tpl": "PR {{payload.pull_request.title}}",
+                    "body_tpl": "",
+                    "events": [
+                      "pull_request"
+                    ],
+                    "scheme": "github",
+                    "enabled": true,
+                    "created_at": 1765000000000,
+                    "last_received_at": 1765000600000,
+                    "received_count": 3,
+                    "rejected_count": 1,
+                    "has_secret": true,
+                    "updated_at": 1765000300000,
+                    "updated_via": "web"
+                  },
+                  "secret": "<비밀값 — 16진수 64자>",
+                  "path": "/hooks/in/gh-pr"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "`origin_required` — Origin 머리가 없다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 밖에서 일을 시키는 문을 열지 못하게). 다른 사이트의 Origin이면 `cross_site`. 터미널에서는 `iris webhook`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found` — 그런 이름(또는 id)의 받는 곳이 없다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/webhooks/{name}/test": {
+      "post": {
+        "operationId": "sendInboundWebhookTest",
+        "tags": [
+          "들어오는 웹훅"
+        ],
+        "summary": "시험 보내기 — iris webhook test와 같은 코어 길",
+        "description": "네트워크로 보내지 않는다: 보관소의 값으로 그 방식대로 서명한 요청을 만들어 받는 경로와 같은 받기 함수에 넣는다. 작업이 생기면 `task_id`(시험으로 만든 작업도 진짜 작업). 거절되면 그 결과(`status` · `code`)를 200 응답 안에 싣는다.",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "받는 곳 이름(또는 id `whk_…`)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "event": {
+                    "type": "string",
+                    "description": "보낼 이벤트 종류. 없으면 받는 곳의 첫 이벤트, 그것도 없으면 ping"
+                  }
+                }
+              },
+              "example": {
+                "event": "push"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "받기 함수의 결과",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "code",
+                    "message",
+                    "webhook",
+                    "event",
+                    "delivery"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "받는 경로였다면 돌려줬을 HTTP 상태(201 작업 · 404 꺼짐 · 401 비밀값 없음 …)"
+                    },
+                    "code": {
+                      "type": "string",
+                      "description": "결과 코드(created · not_found · bad_signature …)"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "사람이 읽는 글"
+                    },
+                    "task_id": {
+                      "type": "string",
+                      "description": "만든 작업 id(있으면)"
+                    },
+                    "webhook": {
+                      "type": "string",
+                      "description": "받는 곳 이름"
+                    },
+                    "event": {
+                      "type": "string",
+                      "description": "보낸 이벤트 종류"
+                    },
+                    "delivery": {
+                      "type": "string",
+                      "description": "지어낸 배달 번호(iris-test-…)"
+                    },
+                    "real_task": {
+                      "type": "boolean",
+                      "const": true,
+                      "description": "작업이 생겼으면 true"
+                    },
+                    "why": {
+                      "type": "string",
+                      "enum": [
+                        "disabled",
+                        "no_secret"
+                      ],
+                      "description": "거절 까닭(꺼짐 · 비밀값 없음)"
+                    }
+                  }
+                },
+                "example": {
+                  "status": 201,
+                  "code": "created",
+                  "message": "작업을 만들었습니다.",
+                  "task_id": "t_abcd1234",
+                  "webhook": "gh-pr",
+                  "event": "push",
+                  "delivery": "iris-test-0123456789abcdef",
+                  "real_task": true
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "`origin_required` — Origin 머리가 없다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 밖에서 일을 시키는 문을 열지 못하게). 다른 사이트의 Origin이면 `cross_site`. 터미널에서는 `iris webhook`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found` — 그런 이름(또는 id)의 받는 곳이 없다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -33704,6 +34215,118 @@
           "ok",
           "code"
         ]
+      },
+      "InboundWebhook": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "project_id",
+          "project_name",
+          "title_tpl",
+          "body_tpl",
+          "events",
+          "scheme",
+          "enabled",
+          "created_at",
+          "last_received_at",
+          "received_count",
+          "rejected_count",
+          "has_secret",
+          "updated_at",
+          "updated_via"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "받는 곳 id(`whk_…`)"
+          },
+          "name": {
+            "type": "string",
+            "description": "이름 — 받는 주소 `/hooks/in/<이름>`에 들어간다"
+          },
+          "project_id": {
+            "type": "string",
+            "description": "작업을 만들 프로젝트 id"
+          },
+          "project_name": {
+            "type": "string",
+            "description": "프로젝트 이름"
+          },
+          "title_tpl": {
+            "type": "string",
+            "description": "작업 제목 틀"
+          },
+          "body_tpl": {
+            "type": "string",
+            "description": "작업 본문 틀(받은 내용은 본문 맨 아래 \"밖에서 온 자료\" 구획에 따로 실린다)"
+          },
+          "events": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "받을 이벤트 종류(null이면 모두)"
+          },
+          "scheme": {
+            "type": "string",
+            "enum": [
+              "generic",
+              "github",
+              "gitlab"
+            ],
+            "description": "서명 방식"
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "켜짐"
+          },
+          "created_at": {
+            "type": "integer",
+            "description": "만든 때(ms)"
+          },
+          "last_received_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "마지막으로 받은(작업을 만든) 때(ms)"
+          },
+          "received_count": {
+            "type": "integer",
+            "description": "받은 수"
+          },
+          "rejected_count": {
+            "type": "integer",
+            "description": "거절한 수(서명 · 한도 · 중복 · 이벤트 종류 · 꺼짐 · 비밀값 없음)"
+          },
+          "has_secret": {
+            "type": "boolean",
+            "description": "이 컴퓨터의 보관소에 비밀값이 있는지(값은 싣지 않는다)"
+          },
+          "updated_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "마지막으로 바꾼 때(ms — 만들기 · 고치기 · 켜고 끄기 · rotate). 이 칸이 생기기 전에 만든 받는 곳은 null"
+          },
+          "updated_via": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "web",
+              "cli",
+              null
+            ],
+            "description": "마지막으로 바꾼 길: `web`(웹 화면) | `cli`(터미널의 iris webhook). 모르면 null — 만든 적 없는 받는 곳을 알아보는 데 쓴다"
+          }
+        }
       }
     }
   }

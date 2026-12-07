@@ -179,19 +179,33 @@ test('토큰 검사가 그대로다 — 토큰 없는 /api는 401, 경로를 비
   }
 });
 
-test('받는 곳을 바꾸는 쓰기 API는 없다 — 토큰과 같은 Host의 Origin을 지어 붙여도 404, 표 · 보관소 그대로', async () => {
+// 들어오는 웹훅 5(작업 t_effzhn5d)부터 웹 화면에도 쓰기 API가 있다. 이 시험은 "쓰기 길 없음(404)"에서 "Origin으로 가른다"로 뜻을 바꿔 남긴다:
+// Origin 없는 쓰기 → 403 · 표와 보관소 그대로 / 다른 사이트 Origin → 거절 / 같은 Host Origin → 됨. 없는 쓰기 경로(enable · disable)는 그대로 404.
+test('받는 곳을 바꾸는 쓰기 API는 Origin으로 가른다 — 없으면 403 · 다른 사이트는 거절(표 · 보관소 그대로), 같은 Host의 Origin이면 된다', async () => {
   const s = await withHookApp();
   try {
     const { webhook, secret } = addInboundWebhook(s.w.db, s.secrets, { name: 'gen', project: 'demo', scheme: 'generic', title_tpl: '받음' }, 'user:cli');
     const before = JSON.stringify(s.w.db.all('SELECT * FROM inbound_webhooks'));
-    const h = { authorization: `Bearer ${TOKEN}`, origin: s.base, 'content-type': 'application/json' };
+    const tok = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' };
     const body = JSON.stringify({ name: 'evil', project: 'demo', scheme: 'generic', title_tpl: 'x' });
-    for (const [m, p] of [['POST', '/api/webhooks'], ['PATCH', '/api/webhooks/gen'], ['DELETE', '/api/webhooks/gen'], ['POST', '/api/webhooks/gen/rotate'], ['POST', '/api/webhooks/gen/test'], ['POST', '/api/webhooks/gen/enable'], ['POST', '/api/webhooks/gen/disable']] as const) {
-      const r = await s.raw(m, p, m === 'DELETE' ? undefined : body, h);
-      assert.equal(r.status, 404, `${m} ${p} → ${r.status}`);
+    const writes = [['POST', '/api/webhooks'], ['PATCH', '/api/webhooks/gen'], ['DELETE', '/api/webhooks/gen'], ['POST', '/api/webhooks/gen/rotate'], ['POST', '/api/webhooks/gen/test']] as const;
+    for (const [m, p] of writes) {
+      const b = m === 'DELETE' ? undefined : body;
+      const none = await s.raw(m, p, b, tok);
+      assert.equal(none.status, 403, `Origin 없음 ${m} ${p} → ${none.status}`);
+      assert.equal(none.json.error.code, 'origin_required');
+      const cross = await s.raw(m, p, b, { ...tok, origin: 'http://made-up.invalid' });
+      assert.equal(cross.status, 403, `다른 사이트 ${m} ${p} → ${cross.status}`);
+      assert.equal(cross.json.error.code, 'cross_site');
     }
+    for (const p of ['/api/webhooks/gen/enable', '/api/webhooks/gen/disable']) assert.equal((await s.raw('POST', p, body, { ...tok, origin: s.base })).status, 404, p);
     assert.equal(JSON.stringify(s.w.db.all('SELECT * FROM inbound_webhooks')), before);
     assert.equal(s.secrets.get(inboundWebhookSecretKey(webhook.id)), secret);
+    // 같은 Host의 Origin + 토큰이면 된다(웹 화면이 보내는 꼴).
+    const ok = await s.raw('PATCH', '/api/webhooks/gen', JSON.stringify({ enabled: false }), { ...tok, origin: s.base });
+    assert.equal(ok.status, 200, ok.text);
+    assert.equal(ok.json.enabled, false);
+    assert.equal(ok.json.updated_via, 'web');
   } finally {
     await s.close();
   }

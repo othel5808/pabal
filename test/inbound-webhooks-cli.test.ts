@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { tmp, world, type World } from './helpers.ts';
 import { FileSecretStore } from '../src/connect/secrets.ts';
-import { inboundWebhookSecretKey, receiveInboundWebhook, resetInboundWebhookRates } from '../src/core/inbound-webhooks.ts';
+import { addInboundWebhook, inboundWebhookSecretKey, receiveInboundWebhook, resetInboundWebhookRates } from '../src/core/inbound-webhooks.ts';
 
 process.env.IRIS_TEST = '1';
 const BIN = join(import.meta.dirname, '..', 'bin', 'iris.mjs');
@@ -201,5 +201,28 @@ test('잘못된 인자: 서명 방식 · 제목 없음 · 없는 받는 곳 · �
     const r = cli(e, ['webhook', 'add', 'y', '--project', 'demo', '--scheme', 'gitlab', '--title', 't', '--secret', 'my-own-made-up-value', '--json']);
     assert.equal(r.code, 0, r.out);
     assert.notEqual(JSON.parse(r.stdout).secret, 'my-own-made-up-value');
+  } finally { e.w.cleanup(); }
+});
+
+test('list: 마지막으로 바꾼 때 · 길(터미널 / 웹)이 보이고(--json에는 updated_at · updated_via), 웹에서 만든 받는 곳을 알아볼 수 있다', () => {
+  const e = setup();
+  try {
+    addGh(e);
+    // 웹 화면에서 만든 받는 곳(서버의 쓰기 API와 같은 코어 함수 · 처리자 user:web).
+    addInboundWebhook(e.w.db, e.store, { name: 'from-web', project: 'demo', scheme: 'gitlab', title_tpl: '웹에서 만듦' }, 'user:web');
+    const l = cli(e, ['webhook', 'list']);
+    assert.equal(l.code, 0, l.out);
+    assert.match(l.out, /마지막으로 바꾼 때/);
+    const line = (n: string) => l.out.split('\n').find((s) => s.includes(n)) ?? '';
+    assert.match(line('from-web'), /웹/);
+    assert.match(line('gh '), /터미널/);
+    const j = JSON.parse(cli(e, ['webhook', 'list', '--json']).stdout);
+    const byName = Object.fromEntries(j.map((w: any) => [w.name, w]));
+    assert.equal(byName['from-web'].updated_via, 'web');
+    assert.equal(byName.gh.updated_via, 'cli');
+    assert.equal(typeof byName.gh.updated_at, 'number');
+    // 터미널에서 끄면 바꾼 길이 터미널로 바뀐다.
+    assert.equal(cli(e, ['webhook', 'off', 'from-web']).code, 0);
+    assert.equal(e.w.db.get('SELECT updated_via FROM inbound_webhooks WHERE name = ?', 'from-web')!.updated_via, 'cli');
   } finally { e.w.cleanup(); }
 });

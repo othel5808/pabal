@@ -4,7 +4,10 @@
 // - 비밀값: 만들 때 무작위 32바이트(16진수)를 만들어 한 번만 돌려준다. 값은 비밀값 보관소(src/connect/secrets.ts — 운영은 키체인)에만 두고
 //   DB · 사건 · 목록에는 두지 않는다. 보관소 항목 이름은 inboundWebhookSecretKey(id). 잃어버리면 rotate로 새로 만든다.
 //   백업(iris backup)은 키체인을 읽지 않으므로 비밀값은 백업에 들지 않는다 — 되살린 곳에 값이 없으면 모든 요청을 거절하고, 목록에 has_secret: false로 보인다.
-// - 관리(만들기 · 고치기 · 켜고 끄기 · 지우기 · rotate)는 사용자 이름표(user:*)만 한다. 부르는 곳은 CLI뿐이다(서버에는 쓰기 API를 두지 않는다).
+// - 관리(만들기 · 고치기 · 켜고 끄기 · 지우기 · rotate · 시험 보내기)는 사용자 이름표(user:*)만 한다. 부르는 곳은 터미널의 iris webhook(user:cli)과
+//   웹 화면의 쓰기 API(user:web — 서버가 Origin 있는 요청만 받는다, 작업 t_effzhn5d)다. 에이전트 이름표 · 대화 도구 · 큐 작업자에는 이 길이 없다.
+//   알려진 한계: 같은 컴퓨터에서 사용자 권한으로 도는 프로세스가 접근 토큰을 읽고 같은 Host의 Origin을 지어 붙이면 웹 쓰기 API를 지난다.
+//   그래서 바꾼 것을 보이게 한다 — 사건 글에 "웹에서 · 터미널에서", 목록에 마지막으로 바꾼 때(updated_at)와 바꾼 길(updated_via: web | cli).
 // - 받기(receiveInboundWebhook) 순서: 없음/꺼짐 404 → 크기 413 → 분당 횟수 429 → 서명 401 → 이벤트 종류 밖 202(작업 없음) → 중복 200(작업 없음) → 작업 201.
 // - 받은 내용은 밖에서 온 믿을 수 없는 글이다: 작업 본문에서 사용자의 틀과 갈라 맨 아래 "밖에서 온 자료" 구획의 코드 울타리 안에만 싣고,
 //   틀에 끼우는 값은 한 줄 · 200자 · 제어 문자와 백틱을 바꿔 짜임을 깨지 못하게 한다.
@@ -120,6 +123,18 @@ function findWebhook(db: Db, ref: string): Row {
 
 const newSecret = () => randomBytes(32).toString('hex');
 
+/** 바꾼 길: 웹 화면(user:web)이면 'web', 그 밖의 사용자 이름표(터미널 user:cli 등)는 'cli'. */
+export function inboundWebhookVia(actor: string): 'web' | 'cli' {
+  return actor === 'user:web' ? 'web' : 'cli';
+}
+const VIA_KO = { web: '웹에서', cli: '터미널에서' } as const;
+/** 사건 글 끝에 붙이는 바꾼 길. */
+const via = (actor: string) => ` (${VIA_KO[inboundWebhookVia(actor)]})`;
+/** 마지막으로 바꾼 때 · 바꾼 길을 적는다. */
+function touch(db: Db, id: string, actor: string): void {
+  db.run('UPDATE inbound_webhooks SET updated_at = ?, updated_via = ? WHERE id = ?', clock(), inboundWebhookVia(actor), id);
+}
+
 /** 목록 · 돌려주는 값의 꼴(비밀값 없음). */
 function shape(w: Row, secrets?: SecretStore): Row {
   const out: Row = { ...w, events: parseJson<string[] | null>(w.events, null), enabled: Boolean(w.enabled) };
@@ -127,7 +142,7 @@ function shape(w: Row, secrets?: SecretStore): Row {
   return out;
 }
 
-// ───────────────────────── 관리(사용자만, CLI가 부른다) ─────────────────────────
+// ───────────────────────── 관리(사용자만 — 터미널의 iris webhook과 웹 화면의 쓰기 API가 부른다) ─────────────────────────
 
 /** 받는 곳을 만든다. 비밀값은 이때 한 번만 돌려준다 — 다시 볼 길은 없다(잃어버리면 rotate). */
 export function addInboundWebhook(db: Db, secrets: SecretStore, input: InboundWebhookInput, actor: string): { webhook: Row; secret: string } {
@@ -141,14 +156,15 @@ export function addInboundWebhook(db: Db, secrets: SecretStore, input: InboundWe
   if (db.get('SELECT 1 FROM inbound_webhooks WHERE name = ?', name)) throw new IrisError('duplicate', `같은 이름의 들어오는 웹훅이 이미 있습니다: ${name}`, 409);
   const id = newId('whk');
   const secret = newSecret();
-  db.run('INSERT INTO inbound_webhooks (id, name, project_id, title_tpl, body_tpl, events, scheme, created_at) VALUES (?,?,?,?,?,?,?,?)', id, name, project.id, title, body, events ? JSON.stringify(events) : null, scheme, clock());
+  const at = clock();
+  db.run('INSERT INTO inbound_webhooks (id, name, project_id, title_tpl, body_tpl, events, scheme, created_at, updated_at, updated_via) VALUES (?,?,?,?,?,?,?,?,?,?)', id, name, project.id, title, body, events ? JSON.stringify(events) : null, scheme, at, at, inboundWebhookVia(actor));
   try {
     secrets.set(inboundWebhookSecretKey(id), secret);
   } catch (e) {
     db.run('DELETE FROM inbound_webhooks WHERE id = ?', id);
     throw e;
   }
-  emit(db, { type: 'webhook.added', actor, project_id: project.id, message: `들어오는 웹훅 추가: ${name} (${scheme})`, data: { webhook_id: id, name, scheme, events } });
+  emit(db, { type: 'webhook.added', actor, project_id: project.id, message: `들어오는 웹훅 추가: ${name} (${scheme})${via(actor)}`, data: { webhook_id: id, name, scheme, events, via: inboundWebhookVia(actor) } });
   return { webhook: shape(findWebhook(db, id)), secret };
 }
 
@@ -161,6 +177,9 @@ export function listInboundWebhooks(db: Db, secrets: SecretStore): Row[] {
 export function updateInboundWebhook(db: Db, ref: string, patch: { title_tpl?: string; body_tpl?: string; events?: string[] | null; project?: string }, actor: string): Row {
   assertUserManagesWebhooks(actor);
   const w = findWebhook(db, ref);
+  const p = (patch ?? {}) as Row;
+  if (p.scheme !== undefined) throw new IrisError('bad_webhook', '서명 방식은 바꾸지 않습니다 — 밖의 서비스 설정과 어긋나므로 지우고 다시 만드세요.');
+  if (p.name !== undefined && p.name !== w.name) throw new IrisError('bad_webhook', '받는 곳 이름은 바꾸지 않습니다(받는 주소에 들어갑니다) — 지우고 다시 만드세요.');
   const sets: string[] = [];
   const vals: unknown[] = [];
   if (patch.title_tpl !== undefined) sets.push('title_tpl = ?'), vals.push(checkTitleTpl(patch.title_tpl));
@@ -172,7 +191,9 @@ export function updateInboundWebhook(db: Db, ref: string, patch: { title_tpl?: s
   if (patch.project !== undefined) sets.push('project_id = ?'), vals.push(assertAssignee(db, patch.project).id);
   if (!sets.length) return shape(w);
   db.run(`UPDATE inbound_webhooks SET ${sets.join(', ')} WHERE id = ?`, ...vals, w.id);
-  emit(db, { type: 'webhook.updated', actor, project_id: w.project_id, message: `들어오는 웹훅 고침: ${w.name}`, data: { webhook_id: w.id, name: w.name, fields: Object.keys(patch).filter((k) => (patch as Row)[k] !== undefined) } });
+  touch(db, w.id, actor);
+  const fields = ['title_tpl', 'body_tpl', 'events', 'project'].filter((k) => p[k] !== undefined);
+  emit(db, { type: 'webhook.updated', actor, project_id: w.project_id, message: `들어오는 웹훅 고침: ${w.name}${via(actor)}`, data: { webhook_id: w.id, name: w.name, fields, via: inboundWebhookVia(actor) } });
   return shape(findWebhook(db, w.id));
 }
 
@@ -180,7 +201,8 @@ export function setInboundWebhookEnabled(db: Db, ref: string, enabled: boolean, 
   assertUserManagesWebhooks(actor);
   const w = findWebhook(db, ref);
   db.run('UPDATE inbound_webhooks SET enabled = ? WHERE id = ?', enabled ? 1 : 0, w.id);
-  emit(db, { type: 'webhook.updated', actor, project_id: w.project_id, message: `들어오는 웹훅 ${w.name} → ${enabled ? '켜짐' : '꺼짐'}`, data: { webhook_id: w.id, name: w.name, enabled } });
+  touch(db, w.id, actor);
+  emit(db, { type: 'webhook.updated', actor, project_id: w.project_id, message: `들어오는 웹훅 ${w.name} → ${enabled ? '켜짐' : '꺼짐'}${via(actor)}`, data: { webhook_id: w.id, name: w.name, enabled, via: inboundWebhookVia(actor) } });
 }
 
 /** 받는 곳과 보관소의 값을 지운다. 보관소를 먼저 지운다(지우지 못하면 아무것도 바꾸지 않는다). */
@@ -190,7 +212,7 @@ export function removeInboundWebhook(db: Db, secrets: SecretStore, ref: string, 
   secrets.delete(inboundWebhookSecretKey(w.id));
   db.run('DELETE FROM inbound_webhooks WHERE id = ?', w.id);
   rates.delete(w.id);
-  emit(db, { type: 'webhook.removed', actor, project_id: w.project_id, message: `들어오는 웹훅 삭제: ${w.name}`, data: { webhook_id: w.id, name: w.name } });
+  emit(db, { type: 'webhook.removed', actor, project_id: w.project_id, message: `들어오는 웹훅 삭제: ${w.name}${via(actor)}`, data: { webhook_id: w.id, name: w.name, via: inboundWebhookVia(actor) } });
 }
 
 /** 비밀값을 새로 만든다. 새 값은 이때 한 번만 돌려준다 — 예전 값은 바로 쓸 수 없게 된다. */
@@ -199,8 +221,46 @@ export function rotateInboundWebhookSecret(db: Db, secrets: SecretStore, ref: st
   const w = findWebhook(db, ref);
   const secret = newSecret();
   secrets.set(inboundWebhookSecretKey(w.id), secret);
-  emit(db, { type: 'webhook.rotated', actor, project_id: w.project_id, message: `들어오는 웹훅 비밀값 새로 만듦: ${w.name}`, data: { webhook_id: w.id, name: w.name } });
-  return { webhook: shape(w), secret };
+  touch(db, w.id, actor);
+  emit(db, { type: 'webhook.rotated', actor, project_id: w.project_id, message: `들어오는 웹훅 비밀값 새로 만듦: ${w.name}${via(actor)}`, data: { webhook_id: w.id, name: w.name, via: inboundWebhookVia(actor) } });
+  return { webhook: shape(findWebhook(db, w.id)), secret };
+}
+
+/** 시험 요청의 머리글: 그 받는 곳의 방식대로 서명한다(서버가 받는 것과 같은 꼴). at: 시계(ms) — 범용 방식의 시각 서명에 쓴다. */
+export function signedTestHeaders(scheme: InboundScheme, secret: string, body: Buffer, event: string, delivery: string, at: number): Record<string, string> {
+  if (scheme === 'github') return { 'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`, 'x-github-event': event, 'x-github-delivery': delivery };
+  if (scheme === 'gitlab') return { 'x-gitlab-token': secret, 'x-gitlab-event': event, 'x-gitlab-event-uuid': delivery };
+  const ts = String(Math.floor(at / 1000));
+  return { 'x-iris-timestamp': ts, 'x-iris-signature': `sha256=${createHmac('sha256', secret).update(`${ts}.`).update(body).digest('hex')}`, 'x-iris-event': event, 'x-iris-delivery': delivery };
+}
+
+export interface InboundTestResult extends InboundResult {
+  webhook: string;
+  event: string;
+  delivery: string;
+  /** 작업이 생겼으면 true — 시험으로 만든 작업도 진짜 작업이다. */
+  real_task?: true;
+  /** 거절 까닭을 사람이 읽게(꺼짐 · 비밀값 없음). */
+  why?: 'disabled' | 'no_secret';
+}
+
+/**
+ * 시험 보내기(iris webhook test와 웹의 POST /api/webhooks/<이름>/test가 함께 쓴다). 네트워크로 보내지 않는다:
+ * 보관소의 값으로 그 방식대로 서명한 요청을 만들어 서버와 같은 받기 함수(receiveInboundWebhook)에 넣는다. 만든 작업은 진짜 작업이다.
+ * 비밀값이 없으면 지어낸 값으로 서명한다 — 받기 함수가 "비밀값 없음"으로 거절하고 거절 수에 센다(서버에 온 요청과 같게).
+ */
+export function sendInboundWebhookTest(db: Db, secrets: SecretStore, ref: string, opts: { event?: string; payload?: Buffer; now?: number }, actor: string): InboundTestResult {
+  assertUserManagesWebhooks(actor);
+  const w = shape(findWebhook(db, ref));
+  const at = opts.now ?? clock();
+  const body = opts.payload ?? Buffer.from(JSON.stringify({ iris_test: true, webhook: w.name, note: 'iris webhook test가 만든 시험 요청' }));
+  const event = typeof opts.event === 'string' && opts.event.trim() ? opts.event.trim() : Array.isArray(w.events) && w.events.length ? (w.events[0] as string) : 'ping';
+  const delivery = `iris-test-${randomBytes(8).toString('hex')}`;
+  const secret = secrets.get(inboundWebhookSecretKey(w.id));
+  const headers = signedTestHeaders(w.scheme as InboundScheme, secret ?? newSecret(), body, event, delivery, at);
+  const r = receiveInboundWebhook(db, secrets, { name: w.name, headers, rawBody: body, now: at });
+  const why = r.task_id ? undefined : !w.enabled ? 'disabled' : !secret ? 'no_secret' : undefined;
+  return { ...r, webhook: w.name, event, delivery, ...(r.task_id ? { real_task: true as const } : {}), ...(why ? { why } : {}) };
 }
 
 // ───────────────────────── 틀 ─────────────────────────

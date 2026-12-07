@@ -1536,11 +1536,11 @@ iris inbox ; iris inbox resolve &lt;확인함 ID&gt; &lt;선택지&gt; [--note &
 </tbody></table></div>
 <p>목록 50줄 · 표 50줄 · 있음 3 / 일부 26 / 없음 20 / 해당 없음 1 / 확인하지 못함 0 · 그 가운데 Hermes 쪽 미확인 19</p>
 <h4>웹훅 · 외부 트리거</h4>
-<p>들어오는 웹훅(<code>src/core/inbound-webhooks.ts</code>, 작업 t_1s04j3fr를 넷으로 나눠 만듦): 사용자가 <code>iris webhook add</code>로 이름 붙인 받는 곳을 만들면, 지금 서버의 <code>POST /hooks/in/&lt;이름&gt;</code>에 서명이 맞는 POST가 올 때 그 프로젝트에 큐 작업 하나가 생긴다. 이 경로는 <code>/api</code> 밖이라 접근 토큰 대신 서명만 보고, 받는 곳의 관리는 CLI의 사용자 이름표에서만 한다(웹 설정 "들어오는 웹훅"은 보기만, API는 <code>GET /api/webhooks</code>뿐). 프로젝트 <code>--webhook &lt;URL&gt;</code>은 Iris가 밖으로 보고를 보내는 쪽(<code>src/engine/notify.ts</code>의 <code>notify</code>)으로 다른 기능이다. 아래 <code>없음</code> 가운데 "이번에 뺐다"는 이 기능을 만들 때 범위에서 뺀 것이다. 1절 <code>hermes webhook</code> 줄과 같다.</p>
+<p>들어오는 웹훅(<code>src/core/inbound-webhooks.ts</code>, 작업 t_1s04j3fr를 넷으로 나눠 만듦): 사용자가 <code>iris webhook add</code>로 이름 붙인 받는 곳을 만들면, 지금 서버의 <code>POST /hooks/in/&lt;이름&gt;</code>에 서명이 맞는 POST가 올 때 그 프로젝트에 큐 작업 하나가 생긴다. 이 경로는 <code>/api</code> 밖이라 접근 토큰 대신 서명만 보고, 받는 곳의 관리는 사용자만 한다 — 터미널의 <code>iris webhook</code>과 웹 설정 "들어오는 웹훅"(서버의 <code>/api/webhooks</code> 쓰기 API는 <code>Origin</code>이 있는 요청만 받는다, 작업 t_effzhn5d). 에이전트 이름표 · 대화 도구 · 큐 작업자에는 길이 없다. 알려진 한계: 같은 컴퓨터에서 사용자 권한으로 도는 프로세스가 접근 토큰을 읽고 같은 Host의 <code>Origin</code>을 지어 붙이면 지난다 — 그래서 목록 · 사건에 바꾼 때 · 길(웹 / 터미널)을 남긴다. 프로젝트 <code>--webhook &lt;URL&gt;</code>은 Iris가 밖으로 보고를 보내는 쪽(<code>src/engine/notify.ts</code>의 <code>notify</code>)으로 다른 기능이다. 아래 <code>없음</code> 가운데 "이번에 뺐다"는 이 기능을 만들 때 범위에서 뺀 것이다. 1절 <code>hermes webhook</code> 줄과 같다.</p>
 <div class="table"><table><thead><tr><th>Hermes 항목</th><th>하는 일</th><th>Iris 대응</th><th>표시</th><th>다른 점</th></tr></thead><tbody>
 <tr><td>Webhook 어댑터</td><td>HTTP 서버가 외부 POST를 받아 payload를 prompt로 바꿔 에이전트 실행 · 결과 전달</td><td><code>iris webhook add &lt;이름&gt; --project &lt;p&gt; --scheme generic|github|gitlab --title "&lt;제목 틀&gt;" [--body …] [--event &lt;종류&gt;]…</code> · <code>list</code> · <code>rm</code> · <code>on</code> · <code>off</code> · <code>rotate</code> · <code>test</code>, 받는 주소 <code>POST /hooks/in/&lt;이름&gt;</code>(<code>src/core/inbound-webhooks.ts</code>의 <code>receiveInboundWebhook</code>)</td><td>일부</td><td>지금 서버의 경로 하나로 받아 그 받는 곳의 프로젝트에 큐 작업 하나를 만든다(에이전트는 큐 작업자). 받은 내용은 작업 본문 맨 아래 "밖에서 온 자료" 구획에 따로 싣고 지시가 아니라고 밝힌다. 결과를 밖으로 전달하지 않는다 — 작업 결과와 지금 있는 알림으로 본다</td></tr>
-<tr><td>정적 route</td><td>route마다 이벤트 · prompt 템플릿 · skill · 전달 대상</td><td>받는 곳마다 프로젝트 · 제목 · 본문 틀(<code>{{event}}</code> · <code>{{delivery}}</code> · <code>{{webhook}}</code> · <code>{{payload.&lt;경로&gt;}}</code>) · 받을 이벤트 종류 · 서명 방식(<code>inbound_webhooks</code> 표)</td><td>일부</td><td>설정 파일이 아니라 CLI로 만든다(DB). skill · 전달 대상을 묶지 않는다</td></tr>
-<tr><td>동적 구독(CLI)</td><td>재시작 없이 구독 생성 · 목록 · 삭제 · 테스트</td><td><code>iris webhook add</code> · <code>list</code> · <code>rm</code> · <code>on</code> · <code>off</code> · <code>rotate</code> · <code>test</code>, 웹 설정 "들어오는 웹훅"(보기만)</td><td>있음</td><td>재시작 없이 바로 받는다. 관리는 CLI의 사용자 이름표에서만(에이전트 이름표 · 대화 도구 · 큐 작업자 · 서버 API에는 길이 없다). 웹은 보기만</td></tr>
+<tr><td>정적 route</td><td>route마다 이벤트 · prompt 템플릿 · skill · 전달 대상</td><td>받는 곳마다 프로젝트 · 제목 · 본문 틀(<code>{{event}}</code> · <code>{{delivery}}</code> · <code>{{webhook}}</code> · <code>{{payload.&lt;경로&gt;}}</code>) · 받을 이벤트 종류 · 서명 방식(<code>inbound_webhooks</code> 표)</td><td>일부</td><td>설정 파일이 아니라 CLI나 웹 화면으로 만든다(DB). skill · 전달 대상을 묶지 않는다</td></tr>
+<tr><td>동적 구독(CLI)</td><td>재시작 없이 구독 생성 · 목록 · 삭제 · 테스트</td><td><code>iris webhook add</code> · <code>list</code> · <code>rm</code> · <code>on</code> · <code>off</code> · <code>rotate</code> · <code>test</code>, 웹 설정 "들어오는 웹훅"(만들기 · 고치기 · 켜고 끄기 · 지우기 · 비밀값 다시 만들기 · 시험 보내기)</td><td>있음</td><td>재시작 없이 바로 받는다. 관리는 사용자만 — 터미널과 웹 화면(<code>Origin</code> 있는 요청만). 에이전트 이름표 · 대화 도구 · 큐 작업자에는 길이 없다. 목록에 마지막으로 바꾼 때 · 길(웹 / 터미널)</td></tr>
 <tr><td>서명 검증</td><td>GitHub · GitLab · Standard Webhooks · Generic V2 서명, secret 필수</td><td>받는 곳마다 <code>generic</code>(HMAC-SHA256 + 시각 ±300초, <code>X-Iris-Signature</code>) · <code>github</code>(<code>X-Hub-Signature-256</code>) · <code>gitlab</code>(<code>X-Gitlab-Token</code>), 비밀값 없는 받는 곳은 만들 수 없다</td><td>일부</td><td>Standard Webhooks 서명이 없다. Iris의 범용 서명은 Iris 고유의 머리글 꼴이다(Hermes Generic V2와 같다고 확인하지 않았다). 비밀값은 Iris가 만들어 한 번만 보이고 키체인에만 둔다</td></tr>
 <tr><td>payload 필터 · 스크립트 · coalesce</td><td>선언형 필터, 스크립트 변환, 연속 이벤트 묶기</td><td>받을 이벤트 종류 고르기만(<code>--event</code>)</td><td>없음</td><td>이번에 뺐다: 선언형 거르개 · 스크립트로 거르기 · 바꾸기 · 이어 온 이벤트 묶기. 이벤트 종류로 고르는 것만 있다</td></tr>
 <tr><td>전달 대상</td><td>응답을 로그 · GitHub 댓글 · 메신저로, 세션 기록에 남기기</td><td>—</td><td>없음</td><td>이번에 뺐다: 결과를 밖으로 전달하기. 결과는 큐 작업의 결과와 지금 있는 알림(프로젝트 웹훅 · Discord · 이 컴퓨터의 알림)으로 본다</td></tr>
@@ -1801,7 +1801,7 @@ iris inbox ; iris inbox resolve &lt;확인함 ID&gt; &lt;선택지&gt; [--note &
 <tr><td>웹앱 — 브라우저에서 쓰는 데스크톱 작업공간 (Webapp)</td><td>게이트웨이가 작업공간(세션 · 프로필 · 파일 · Git 검토 · 터미널)을 브라우저에, 일회용 로그인 링크, 업로드 한도</td><td><code>iris serve [--port 4747]</code>, 웹 "대화" 화면</td><td>일부</td><td>1절 <code>hermes webapp</code>과 같다. 들어갈 때는 접근 토큰을 쓴다. 파일 · 터미널 화면이 없다</td></tr>
 <tr><td>원격 백엔드 · 여러 게이트웨이 연결</td><td>한 앱에 로컬 · 원격 · SSH · Cloud 게이트웨이를 등록해 늘 연결, 모두 한 번에 업데이트</td><td>—</td><td>없음</td><td>Hermes 쪽 미확인(Hermes Cloud 연결은 "sign-in/discovery flow"라고만 적힘). 웹 화면은 그 화면을 낸 서버 하나에만 붙는다</td></tr>
 <tr><td>데스크톱 플러그인</td><td>패널 · 페이지 · 상태줄 · 명령 · 단축키 · 테마를 더하는 ESM 파일</td><td>—</td><td>없음</td><td>Iris에는 플러그인 체계가 없다</td></tr>
-<tr><td>웹 대시보드 (관리 화면)</td><td>브라우저 관리 패널(Status · Chat · Config · API Keys · Sessions · Logs · Analytics · Cron · Profiles · Skills · MCP · Webhooks · Pairing · Channels · System), 모든 프로필 관리, REST API</td><td>웹 화면(위 왼쪽 메뉴), HTTP <code>/api/*</code>(<code>src/server/server.ts</code>)</td><td>일부</td><td>Hermes 쪽 미확인(web-dashboard.md의 REST API 목록은 제목만). 같은 서버가 화면과 HTTP API를 낸다. 데이터 홈 하나만 다루고, 화면 안 터미널 채팅 · 로그 파일 · API 키 값 편집이 없고, 들어오는 웹훅 화면은 보기만 한다(관리는 <code>iris webhook</code>)</td></tr>
+<tr><td>웹 대시보드 (관리 화면)</td><td>브라우저 관리 패널(Status · Chat · Config · API Keys · Sessions · Logs · Analytics · Cron · Profiles · Skills · MCP · Webhooks · Pairing · Channels · System), 모든 프로필 관리, REST API</td><td>웹 화면(위 왼쪽 메뉴), HTTP <code>/api/*</code>(<code>src/server/server.ts</code>)</td><td>일부</td><td>Hermes 쪽 미확인(web-dashboard.md의 REST API 목록은 제목만). 같은 서버가 화면과 HTTP API를 낸다. 데이터 홈 하나만 다루고, 화면 안 터미널 채팅 · 로그 파일 · API 키 값 편집이 없고, 들어오는 웹훅은 화면과 <code>iris webhook</code>에서 관리한다</td></tr>
 <tr><td>대시보드 · 웹앱 로그인 게이트</td><td>loopback이 아니면 로그인 필수 · 없으면 시작 거부, 사용자명 · 비밀번호 · Nous OAuth · OIDC · 세션 토큰, 데스크톱은 시스템 브라우저 + PKCE</td><td><code>iris serve</code>의 접근 토큰(<code>--token</code> 또는 <code>IRIS_TOKEN</code>, 데이터 홈의 <code>access-token</code> 파일), <code>src/server/server.ts</code>의 <code>createApp</code></td><td>일부</td><td>루프백이 아닌 주소에 토큰 없이 열면 시작을 거부한다(같다). 로그인 방식은 접근 토큰 하나뿐이다</td></tr>
 <tr><td>대시보드 테마 · 플러그인</td><td>YAML 테마(내장 8종), 탭 추가 · 페이지 교체 · 슬롯 · 백엔드 경로 플러그인</td><td>—</td><td>없음</td><td>Hermes 쪽 미확인(extending-the-dashboard.md는 훑어보기만). 테마는 하나이고 플러그인 체계가 없다</td></tr>
 </tbody></table></div>
@@ -2119,7 +2119,7 @@ iris inbox ; iris inbox resolve &lt;확인함 ID&gt; &lt;선택지&gt; [--note &
 <h1>명세 — API · CLI</h1>
 <p class="meta">이 탭은 <code>docs/spec/openapi.json</code> · <code>docs/spec/cli.json</code>에서 만들어 낸다(<code>scripts/spec-page.ts</code>). 여기를 손으로 고치지 말고 명세 파일을 고친 뒤 <code>npm run spec:page</code>를 돌린다. 어긋나면 <code>test/spec-page.test.ts</code>가 떨어진다. 코드가 정본이고 명세는 그 사본이다.</p>
 <ul><li><a href="#spec-api">API</a> — <a href="#spec-auth">인증</a> · <a href="#spec-common-errors">공통 오류</a> · <a href="#spec-paths">경로</a> · <a href="#spec-schemas">스키마</a></li><li><a href="#spec-cli">CLI</a> — <a href="#spec-cli-actor">이름표</a> · <a href="#spec-cli-global">모든 명령의 옵션</a> · <a href="#spec-cli-exit">끝남 코드</a> · <a href="#spec-cmds">명령</a></li></ul>
-<h2 id="spec-api">API <span class="meta">(Iris 서버 API 0.0.1 · OpenAPI 3.1.0 · 경로 148개 · 동작 184개)</span></h2>
+<h2 id="spec-api">API <span class="meta">(Iris 서버 API 0.0.1 · OpenAPI 3.1.0 · 경로 151개 · 동작 189개)</span></h2>
 <p>Iris 서버(<code>iris serve</code>, <code>src/server/server.ts</code> <code>createApp</code>)의 HTTP API. 코드가 정본이고 이 파일은 그 사본이다.<br>경로 목록(방법 + 경로)은 시험(<code>test/spec-openapi.test.ts</code>)이 서버의 등록부(<code>createApp(…).routes()</code>)와 양쪽으로 맞춰 본다. 요청 · 응답 필드는 손으로 맞춘 것이다.</p>
 <p>공통:</p>
 <ul><li>요청 본문은 JSON(<code>content-type: application/json</code>)이다. GET · DELETE가 아닌 요청이 JSON이 아니면 415 <code>bad_content_type</code>(파일 올리기는 예외). 본문은 2,000,000바이트까지(대화 메시지는 30,000,000), 넘으면 413 <code>too_large</code>. 객체가 아닌 JSON은 <code>{}</code>로 읽는다.</li><li>처리 함수가 아무것도 돌려주지 않으면 <code>{&quot;ok&quot;: true}</code>.</li><li>오류는 늘 <code>{&quot;error&quot;: {&quot;code&quot;, &quot;message&quot;}}</code>(스키마 <code>Error</code>). 상태 코드는 오류를 던진 곳이 정한다(<code>IrisError(code, message, status)</code>, 정하지 않으면 400). 코드 → 상태를 한곳에서 대응하는 함수는 없다 — 동작마다 적었다. <code>IrisError</code>가 아닌 예외는 500 <code>internal</code>.</li><li>웹의 처리자 이름표는 늘 사용자(<code>user:web</code>)다. 그래서 에이전트 이름표에만 나는 오류(<code>forbidden</code> · <code>user_owned</code> 403)는 이 API에서 나지 않는다.</li><li>시각은 따로 적지 않으면 1970년부터의 밀리초(정수)다.</li><li>모든 요청에 먼저 걸리는 검사: Host(루프백에 열렸는데 Host가 루프백이 아니면 403 <code>bad_host</code>) → Origin(다른 사이트면 403 <code>cross_site</code>) → 토큰(401 <code>unauthorized</code>) → 일부 경로의 Origin 필수(403 <code>origin_required</code>).</li></ul>
@@ -9923,16 +9923,15 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr></tbody></table></div>
 </div></details>
 </details>
-<details class="sp-fold" id="spec-tag-22"><summary><strong>들어오는 웹훅</strong> <span class="meta">2개 · 밖의 서비스가 보낸 서명된 POST로 큐 작업을 만든다. 접근 토큰이 아니라 받는 곳의 비밀값으로 만든 서명으로 지킨다. 받는 곳을 만들고 고치는 길은 API에 없다(사용자의 <code>iris webhook …</code>에서만).</span></summary>
-<details class="sp-op" id="spec-op-listInboundWebhooks"><summary><span class="sp-method">GET</span> <code>/api/webhooks</code> <span class="sp-sum">들어오는 웹훅(받는 곳) 목록 — 보기만, 비밀값 없이</span></summary>
+<details class="sp-fold" id="spec-tag-22"><summary><strong>들어오는 웹훅</strong> <span class="meta">7개 · 밖의 서비스가 보낸 서명된 POST로 큐 작업을 만든다. 접근 토큰이 아니라 받는 곳의 비밀값으로 만든 서명으로 지킨다. 받는 곳을 만들고 고치는 길은 웹 화면(Origin 있는 요청만 — 아래 쓰기 API)과 사용자의 <code>iris webhook …</code>에 있고, 에이전트(대화 도구 · 큐 작업자 · <code>--as agent</code>)에게는 없다. 알려진 한계: 같은 컴퓨터에서 사용자 권한으로 도는 프로세스가 접근 토큰을 읽고 같은 Host의 Origin을 지어 붙이면 쓰기 API를 지난다 — 그래서 사건 글에 &quot;웹에서 · 터미널에서&quot;를, 목록에 <code>updated_at</code> · <code>updated_via</code>를 남긴다.</span></summary>
+<details class="sp-op" id="spec-op-listInboundWebhooks"><summary><span class="sp-method">GET</span> <code>/api/webhooks</code> <span class="sp-sum">들어오는 웹훅(받는 곳) 목록 — 비밀값 없이</span></summary>
 <div class="sp-op-body">
-<p>받는 곳마다 설정과 수를 돌려준다. 비밀값은 어디에도 싣지 않고 <code>has_secret</code>(이 컴퓨터의 보관소에 값이 있는지)만 준다 — 없으면 그 받는 곳은 모든 요청을 거절하며 <code>iris webhook rotate</code>로 새로 만든다. 받는 곳을 만들기 · 고치기 · 켜고 끄기 · 지우기 · 비밀값 다시 만들기 · 시험 보내기 API는 **없다**(터미널의 <code>iris webhook …</code>에서만 — 같은 컴퓨터의 에이전트가 웹 API로 밖에서 일을 시키는 문을 열지 못하게). 프로젝트의 <code>webhook</code>(Iris가 밖으로 알리는 주소)과 다르다.</p>
+<p>받는 곳마다 설정과 수를 돌려준다. 비밀값은 어디에도 싣지 않고 <code>has_secret</code>(이 컴퓨터의 보관소에 값이 있는지)만 준다 — 없으면 그 받는 곳은 모든 요청을 거절하며 비밀값을 다시 만든다(<code>POST /api/webhooks/{name}/rotate</code> 또는 <code>iris webhook rotate</code>). 마지막으로 바꾼 때 · 길(<code>updated_at</code> · <code>updated_via</code>)을 함께 준다. 프로젝트의 <code>webhook</code>(Iris가 밖으로 알리는 주소)과 다르다.</p>
 <h4>요청</h4>
 <p>경로 변수 · 쿼리 · 본문 없음.</p>
 <h4>응답</h4>
 <h5><code>200</code> 받는 곳 목록(만든 순)</h5><p class="meta">내용 형식 <code>application/json</code></p>
-<p>형: array&lt;object&gt;</p>
-<p>배열의 한 칸:</p><div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>string</td><td>필수</td><td>받는 곳 id(<code>whk_…</code>)</td></tr><tr><td><code>name</code></td><td>string</td><td>필수</td><td>이름 — 받는 주소 <code>/hooks/in/&lt;이름&gt;</code>에 들어간다</td></tr><tr><td><code>project_id</code></td><td>string</td><td>필수</td><td>작업을 만들 프로젝트 id</td></tr><tr><td><code>project_name</code></td><td>string</td><td>필수</td><td>프로젝트 이름</td></tr><tr><td><code>title_tpl</code></td><td>string</td><td>필수</td><td>작업 제목 틀</td></tr><tr><td><code>body_tpl</code></td><td>string</td><td>필수</td><td>작업 본문 틀(받은 내용은 본문 맨 아래 &quot;밖에서 온 자료&quot; 구획에 따로 실린다)</td></tr><tr><td><code>events</code></td><td>array&lt;string&gt; | null</td><td>필수</td><td>받을 이벤트 종류(null이면 모두)</td></tr><tr><td><code>scheme</code></td><td>string<br>값: <code>&quot;generic&quot;</code> · <code>&quot;github&quot;</code> · <code>&quot;gitlab&quot;</code></td><td>필수</td><td>서명 방식</td></tr><tr><td><code>enabled</code></td><td>boolean</td><td>필수</td><td>켜짐</td></tr><tr><td><code>created_at</code></td><td>integer</td><td>필수</td><td>만든 때(ms)</td></tr><tr><td><code>last_received_at</code></td><td>integer | null</td><td>필수</td><td>마지막으로 받은(작업을 만든) 때(ms)</td></tr><tr><td><code>received_count</code></td><td>integer</td><td>필수</td><td>받은 수</td></tr><tr><td><code>rejected_count</code></td><td>integer</td><td>필수</td><td>거절한 수(서명 · 한도 · 중복 · 이벤트 종류 · 꺼짐 · 비밀값 없음)</td></tr><tr><td><code>has_secret</code></td><td>boolean</td><td>필수</td><td>이 컴퓨터의 보관소에 비밀값이 있는지(값은 싣지 않는다)</td></tr></tbody></table></div>
+<p>형: array&lt;<a href="#spec-schema-InboundWebhook">InboundWebhook</a>&gt;</p>
 <h5>보기</h5><pre><code>[
   {
     &quot;id&quot;: &quot;whk_abcd1234&quot;,
@@ -9950,11 +9949,59 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
     &quot;last_received_at&quot;: 1765000600000,
     &quot;received_count&quot;: 3,
     &quot;rejected_count&quot;: 1,
-    &quot;has_secret&quot;: true
+    &quot;has_secret&quot;: true,
+    &quot;updated_at&quot;: 1765000300000,
+    &quot;updated_via&quot;: &quot;web&quot;
   }
 ]</code></pre>
 <h4>오류</h4>
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td>접근 토큰이 없거나 틀림</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-addInboundWebhook"><summary><span class="sp-method">POST</span> <code>/api/webhooks</code> <span class="sp-sum">받는 곳을 만든다 — 비밀값을 이번 한 번만 돌려준다</span></summary>
+<div class="sp-op-body">
+<p>값 검사 · 처리자 검사 · 사건(<code>webhook.added</code>, 글에 &quot;웹에서&quot;)은 코어(<code>addInboundWebhook</code>)가 맡는다. 처리자는 웹의 사용자(<code>user:web</code>). 응답의 <code>secret</code>은 다시 볼 수 없다 — 잃으면 rotate. 서명 방식 · 이름은 만든 뒤 바꾸지 않는다.</p>
+<h4>요청</h4>
+<p>본문(필수)</p>
+<p class="meta">내용 형식 <code>application/json</code></p>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>name</code></td><td>string</td><td>필수</td><td>이름 — 받는 주소 <code>/hooks/in/&lt;이름&gt;</code>에 들어간다</td></tr><tr><td><code>project</code></td><td>string</td><td>필수</td><td>작업을 만들 프로젝트(이름 또는 id). 기본 프로필이 있어야 한다</td></tr><tr><td><code>scheme</code></td><td>string<br>값: <code>&quot;generic&quot;</code> · <code>&quot;github&quot;</code> · <code>&quot;gitlab&quot;</code></td><td>필수</td><td>서명 방식</td></tr><tr><td><code>title_tpl</code></td><td>string</td><td>필수</td><td>작업 제목 틀(한 줄). 자리: {{event}} · {{delivery}} · {{webhook}} · {{payload.&lt;경로&gt;}}</td></tr><tr><td><code>body_tpl</code></td><td>string</td><td></td><td>작업 본문 틀(받은 내용은 그 아래 &quot;밖에서 온 자료&quot;로 따로 실린다)</td></tr><tr><td><code>events</code></td><td>array&lt;string&gt; | null</td><td></td><td>받을 이벤트 종류(비우거나 null이면 모두)</td></tr></tbody></table></div>
+<h5>보기</h5><pre><code>{
+  &quot;name&quot;: &quot;gh-pr&quot;,
+  &quot;project&quot;: &quot;demo&quot;,
+  &quot;scheme&quot;: &quot;github&quot;,
+  &quot;title_tpl&quot;: &quot;PR {{payload.pull_request.title}}&quot;,
+  &quot;events&quot;: [
+    &quot;pull_request&quot;
+  ]
+}</code></pre>
+<h4>응답</h4>
+<h5><code>200</code> 만든 받는 곳 · 비밀값(한 번) · 받는 주소</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>webhook</code></td><td><a href="#spec-schema-InboundWebhook">InboundWebhook</a></td><td>필수</td><td></td></tr><tr><td><code>secret</code></td><td>string</td><td>필수</td><td>비밀값(무작위 32바이트의 16진수 64자) — 이 응답에서 **한 번만** 싣는다(목록 · 사건 · 로그에는 없다). 응답은 <code>cache-control: no-store</code></td></tr><tr><td><code>path</code></td><td>string</td><td>필수</td><td>받는 주소의 경로 <code>/hooks/in/&lt;이름&gt;</code></td></tr></tbody></table></div>
+<h5>보기</h5><pre><code>{
+  &quot;webhook&quot;: {
+    &quot;id&quot;: &quot;whk_abcd1234&quot;,
+    &quot;name&quot;: &quot;gh-pr&quot;,
+    &quot;project_id&quot;: &quot;proj_abcd1234&quot;,
+    &quot;project_name&quot;: &quot;demo&quot;,
+    &quot;title_tpl&quot;: &quot;PR {{payload.pull_request.title}}&quot;,
+    &quot;body_tpl&quot;: &quot;&quot;,
+    &quot;events&quot;: [
+      &quot;pull_request&quot;
+    ],
+    &quot;scheme&quot;: &quot;github&quot;,
+    &quot;enabled&quot;: true,
+    &quot;created_at&quot;: 1765000000000,
+    &quot;last_received_at&quot;: 1765000600000,
+    &quot;received_count&quot;: 3,
+    &quot;rejected_count&quot;: 1,
+    &quot;has_secret&quot;: true,
+    &quot;updated_at&quot;: 1765000300000,
+    &quot;updated_via&quot;: &quot;web&quot;
+  },
+  &quot;secret&quot;: &quot;&lt;비밀값 — 16진수 64자&gt;&quot;,
+  &quot;path&quot;: &quot;/hooks/in/gh-pr&quot;
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_webhook</code> — 이름 꼴 · 서명 방식 · 제목 틀(비었다 · 여러 줄 · 모르는 자리) · 이벤트 종류가 맞지 않다. <code>no_assignee</code> — 프로젝트에 기본 프로필이 없다</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>origin_required</code> — Origin 머리가 없다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 밖에서 일을 시키는 문을 열지 못하게). 다른 사이트의 Origin이면 <code>cross_site</code>. 터미널에서는 <code>iris webhook</code></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 프로젝트가 없다</td></tr><tr><td><code>409</code></td><td><code>duplicate</code> — 같은 이름이 있다</td></tr></tbody></table></div>
 </div></details>
 <details class="sp-op" id="spec-op-receiveInboundWebhook"><summary><span class="sp-method">POST</span> <code>/hooks/in/{name}</code> <span class="sp-sum">밖에서 온 서명된 신호로 그 받는 곳의 프로젝트에 큐 작업 하나를 만든다</span></summary>
 <div class="sp-op-body">
@@ -9987,6 +10034,120 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 }</code></pre>
 <h4>오류</h4>
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>bad_signature</code> — 서명이 없거나 틀렸다(또는 이 컴퓨터의 보관소에 비밀값이 없다)</td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 그런 이름의 받는 곳이 없거나 꺼져 있다(받는 곳이 하나도 없으면 늘 404)</td></tr><tr><td><code>413</code></td><td><code>too_large</code> — 본문이 <code>webhook_max_body_bytes</code>를 넘었다(다 읽지 않고 거절하고 연결을 닫는다)</td></tr><tr><td><code>429</code></td><td><code>rate_limited</code> — 이 받는 곳의 분당 횟수를 넘었다</td></tr><tr><td><code>500</code></td><td><code>task_failed</code> — 작업을 만들지 못했다(예: 프로젝트의 기본 프로필이 없다)</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-removeInboundWebhook"><summary><span class="sp-method">DELETE</span> <code>/api/webhooks/{name}</code> <span class="sp-sum">받는 곳을 지운다(보관소의 비밀값도 함께)</span></summary>
+<div class="sp-op-body">
+<p>보관소의 값을 먼저 지우고(지우지 못하면 아무것도 바꾸지 않는다) 표의 줄을 지운다. 사건 <code>webhook.removed</code>(처리자 <code>user:web</code>, 글에 &quot;웹에서&quot;).</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>name</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>받는 곳 이름(또는 id <code>whk_…</code>)</td></tr></tbody></table></div>
+<h4>응답</h4>
+<h5><code>200</code> 지웠다</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>ok</code></td><td><code>true</code></td><td>필수</td><td>늘 true</td></tr></tbody></table></div>
+<h5>보기</h5><pre><code>{
+  &quot;ok&quot;: true
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>origin_required</code> — Origin 머리가 없다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 밖에서 일을 시키는 문을 열지 못하게). 다른 사이트의 Origin이면 <code>cross_site</code>. 터미널에서는 <code>iris webhook</code></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 그런 이름(또는 id)의 받는 곳이 없다</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-updateInboundWebhook"><summary><span class="sp-method">PATCH</span> <code>/api/webhooks/{name}</code> <span class="sp-sum">받는 곳을 고친다(프로젝트 · 틀 · 이벤트 종류 · 켜짐)</span></summary>
+<div class="sp-op-body">
+<p>준 칸만 바꾼다. 서명 방식(<code>scheme</code>) · 이름(<code>name</code>)은 받지 않는다(400 — 밖의 서비스 설정과 어긋나므로 지우고 다시 만든다). <code>enabled</code>와 다른 칸을 함께 주면 한 트랜잭션. 사건 <code>webhook.updated</code>(처리자 <code>user:web</code>, 글에 &quot;웹에서&quot;). 목록의 <code>updated_via</code>가 <code>web</code>이 된다.</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>name</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>받는 곳 이름(또는 id <code>whk_…</code>)</td></tr></tbody></table></div>
+<p>본문(필수)</p>
+<p class="meta">내용 형식 <code>application/json</code></p>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>project</code></td><td>string</td><td></td><td>프로젝트(이름 또는 id)</td></tr><tr><td><code>title_tpl</code></td><td>string</td><td></td><td>작업 제목 틀(한 줄)</td></tr><tr><td><code>body_tpl</code></td><td>string</td><td></td><td>작업 본문 틀</td></tr><tr><td><code>events</code></td><td>array&lt;string&gt; | null</td><td></td><td>받을 이벤트 종류(null이면 모두)</td></tr><tr><td><code>enabled</code></td><td>boolean</td><td></td><td>켜짐</td></tr></tbody></table></div>
+<h5>보기</h5><pre><code>{
+  &quot;enabled&quot;: false
+}</code></pre>
+<h4>응답</h4>
+<h5><code>200</code> 바뀐 뒤의 받는 곳(비밀값 없이)</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>스키마 <a href="#spec-schema-InboundWebhook">InboundWebhook</a></p>
+<h5>보기</h5><pre><code>{
+  &quot;id&quot;: &quot;whk_abcd1234&quot;,
+  &quot;name&quot;: &quot;gh-pr&quot;,
+  &quot;project_id&quot;: &quot;proj_abcd1234&quot;,
+  &quot;project_name&quot;: &quot;demo&quot;,
+  &quot;title_tpl&quot;: &quot;PR {{payload.pull_request.title}}&quot;,
+  &quot;body_tpl&quot;: &quot;&quot;,
+  &quot;events&quot;: [
+    &quot;pull_request&quot;
+  ],
+  &quot;scheme&quot;: &quot;github&quot;,
+  &quot;enabled&quot;: false,
+  &quot;created_at&quot;: 1765000000000,
+  &quot;last_received_at&quot;: 1765000600000,
+  &quot;received_count&quot;: 3,
+  &quot;rejected_count&quot;: 1,
+  &quot;has_secret&quot;: true,
+  &quot;updated_at&quot;: 1765000300000,
+  &quot;updated_via&quot;: &quot;web&quot;
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_webhook</code> — 칸 값이 맞지 않다 · 서명 방식이나 이름을 바꾸려 했다</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>origin_required</code> — Origin 머리가 없다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 밖에서 일을 시키는 문을 열지 못하게). 다른 사이트의 Origin이면 <code>cross_site</code>. 터미널에서는 <code>iris webhook</code></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 그런 이름(또는 id)의 받는 곳이 없다</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-rotateInboundWebhookSecret"><summary><span class="sp-method">POST</span> <code>/api/webhooks/{name}/rotate</code> <span class="sp-sum">비밀값을 새로 만든다 — 새 값을 이번 한 번만 돌려준다</span></summary>
+<div class="sp-op-body">
+<p>예전 값으로 서명한 요청은 바로 거절된다 — 밖의 서비스에 새 값을 넣어야 다시 받는다. 본문은 받지 않는다(<code>{}</code>를 보내도 된다). 사건 <code>webhook.rotated</code>(처리자 <code>user:web</code>, 글에 &quot;웹에서&quot;, 값은 없음).</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>name</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>받는 곳 이름(또는 id <code>whk_…</code>)</td></tr></tbody></table></div>
+<p>본문을 읽지 않는다.</p>
+<h4>응답</h4>
+<h5><code>200</code> 받는 곳 · 새 비밀값(한 번) · 받는 주소</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>webhook</code></td><td><a href="#spec-schema-InboundWebhook">InboundWebhook</a></td><td>필수</td><td></td></tr><tr><td><code>secret</code></td><td>string</td><td>필수</td><td>비밀값(무작위 32바이트의 16진수 64자) — 이 응답에서 **한 번만** 싣는다(목록 · 사건 · 로그에는 없다). 응답은 <code>cache-control: no-store</code></td></tr><tr><td><code>path</code></td><td>string</td><td>필수</td><td>받는 주소의 경로 <code>/hooks/in/&lt;이름&gt;</code></td></tr></tbody></table></div>
+<h5>보기</h5><pre><code>{
+  &quot;webhook&quot;: {
+    &quot;id&quot;: &quot;whk_abcd1234&quot;,
+    &quot;name&quot;: &quot;gh-pr&quot;,
+    &quot;project_id&quot;: &quot;proj_abcd1234&quot;,
+    &quot;project_name&quot;: &quot;demo&quot;,
+    &quot;title_tpl&quot;: &quot;PR {{payload.pull_request.title}}&quot;,
+    &quot;body_tpl&quot;: &quot;&quot;,
+    &quot;events&quot;: [
+      &quot;pull_request&quot;
+    ],
+    &quot;scheme&quot;: &quot;github&quot;,
+    &quot;enabled&quot;: true,
+    &quot;created_at&quot;: 1765000000000,
+    &quot;last_received_at&quot;: 1765000600000,
+    &quot;received_count&quot;: 3,
+    &quot;rejected_count&quot;: 1,
+    &quot;has_secret&quot;: true,
+    &quot;updated_at&quot;: 1765000300000,
+    &quot;updated_via&quot;: &quot;web&quot;
+  },
+  &quot;secret&quot;: &quot;&lt;비밀값 — 16진수 64자&gt;&quot;,
+  &quot;path&quot;: &quot;/hooks/in/gh-pr&quot;
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>origin_required</code> — Origin 머리가 없다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 밖에서 일을 시키는 문을 열지 못하게). 다른 사이트의 Origin이면 <code>cross_site</code>. 터미널에서는 <code>iris webhook</code></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 그런 이름(또는 id)의 받는 곳이 없다</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-sendInboundWebhookTest"><summary><span class="sp-method">POST</span> <code>/api/webhooks/{name}/test</code> <span class="sp-sum">시험 보내기 — iris webhook test와 같은 코어 길</span></summary>
+<div class="sp-op-body">
+<p>네트워크로 보내지 않는다: 보관소의 값으로 그 방식대로 서명한 요청을 만들어 받는 경로와 같은 받기 함수에 넣는다. 작업이 생기면 <code>task_id</code>(시험으로 만든 작업도 진짜 작업). 거절되면 그 결과(<code>status</code> · <code>code</code>)를 200 응답 안에 싣는다.</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>name</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>받는 곳 이름(또는 id <code>whk_…</code>)</td></tr></tbody></table></div>
+<p>본문(선택)</p>
+<p class="meta">내용 형식 <code>application/json</code></p>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>event</code></td><td>string</td><td></td><td>보낼 이벤트 종류. 없으면 받는 곳의 첫 이벤트, 그것도 없으면 ping</td></tr></tbody></table></div>
+<h5>보기</h5><pre><code>{
+  &quot;event&quot;: &quot;push&quot;
+}</code></pre>
+<h4>응답</h4>
+<h5><code>200</code> 받기 함수의 결과</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>status</code></td><td>integer</td><td>필수</td><td>받는 경로였다면 돌려줬을 HTTP 상태(201 작업 · 404 꺼짐 · 401 비밀값 없음 …)</td></tr><tr><td><code>code</code></td><td>string</td><td>필수</td><td>결과 코드(created · not_found · bad_signature …)</td></tr><tr><td><code>message</code></td><td>string</td><td>필수</td><td>사람이 읽는 글</td></tr><tr><td><code>task_id</code></td><td>string</td><td></td><td>만든 작업 id(있으면)</td></tr><tr><td><code>webhook</code></td><td>string</td><td>필수</td><td>받는 곳 이름</td></tr><tr><td><code>event</code></td><td>string</td><td>필수</td><td>보낸 이벤트 종류</td></tr><tr><td><code>delivery</code></td><td>string</td><td>필수</td><td>지어낸 배달 번호(iris-test-…)</td></tr><tr><td><code>real_task</code></td><td><code>true</code></td><td></td><td>작업이 생겼으면 true</td></tr><tr><td><code>why</code></td><td>string<br>값: <code>&quot;disabled&quot;</code> · <code>&quot;no_secret&quot;</code></td><td></td><td>거절 까닭(꺼짐 · 비밀값 없음)</td></tr></tbody></table></div>
+<h5>보기</h5><pre><code>{
+  &quot;status&quot;: 201,
+  &quot;code&quot;: &quot;created&quot;,
+  &quot;message&quot;: &quot;작업을 만들었습니다.&quot;,
+  &quot;task_id&quot;: &quot;t_abcd1234&quot;,
+  &quot;webhook&quot;: &quot;gh-pr&quot;,
+  &quot;event&quot;: &quot;push&quot;,
+  &quot;delivery&quot;: &quot;iris-test-0123456789abcdef&quot;,
+  &quot;real_task&quot;: true
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>origin_required</code> — Origin 머리가 없다(웹 화면에서 온 요청만 받는다 — 에이전트 셸의 단순한 curl로 밖에서 일을 시키는 문을 열지 못하게). 다른 사이트의 Origin이면 <code>cross_site</code>. 터미널에서는 <code>iris webhook</code></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 그런 이름(또는 id)의 받는 곳이 없다</td></tr></tbody></table></div>
 </div></details>
 </details>
 <details class="sp-fold" id="spec-tag-23"><summary><strong>파일 탐색기</strong> <span class="meta">5개 · 대화 화면의 파일 탐색기(읽기만). 기본 작업 폴더와 등록된 프로젝트 폴더(뿌리) 안만 뿌리 id + 상대 경로로 받는다. 쓰기 경로는 없다.</span></summary>
@@ -10224,7 +10385,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>files_bad_path</code> — 절대 경로 · <code>..</code> 등 받지 않는 경로 · <code>files_not_a_file</code> / <code>files_not_a_dir</code> — 종류가 맞지 않음</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>files_outside_root</code> — 링크를 푼 실제 경로가 뿌리 밖 · <code>files_root_unviewable</code> — 데이터 홈 자체 · 그 위 · 데이터 홈 안(기본 작업 폴더 밖)인 프로젝트</td></tr><tr><td><code>404</code></td><td><code>files_unknown_root</code> — 없는 뿌리 id · <code>files_root_missing</code> — 뿌리 폴더가 없음 · <code>files_not_found</code> — 없는 경로</td></tr></tbody></table></div>
 </div></details>
 </details>
-<h3 id="spec-schemas">스키마 <span class="meta">(161개)</span></h3>
+<h3 id="spec-schemas">스키마 <span class="meta">(162개)</span></h3>
 <details class="sp-op" id="spec-schema-Error"><summary><code>Error</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
 
 <div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>error</code></td><td>object</td><td>필수</td><td></td></tr><tr><td><code>error.code</code></td><td>string</td><td>필수</td><td><code>IrisError</code> 코드(기계가 가르는 값)</td></tr><tr><td><code>error.message</code></td><td>string</td><td>필수</td><td>사람이 읽는 글(한국어)</td></tr></tbody></table></div>
@@ -10904,6 +11065,10 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <details class="sp-op" id="spec-schema-HookResult"><summary><code>HookResult</code> <span class="sp-sum">들어오는 웹훅의 응답. 상태 코드와 짧은 코드만 싣는다 — 비밀값 · 기대한 서명 · 받은 머리글 · 받은 내용은 싣지 않는다.</span></summary><div class="sp-op-body">
 
 <div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>ok</code></td><td>boolean</td><td>필수</td><td>상태 코드가 2xx이면 true</td></tr><tr><td><code>code</code></td><td>string<br>값: <code>&quot;created&quot;</code> · <code>&quot;duplicate&quot;</code> · <code>&quot;event_ignored&quot;</code> · <code>&quot;not_found&quot;</code> · <code>&quot;too_large&quot;</code> · <code>&quot;rate_limited&quot;</code> · <code>&quot;bad_signature&quot;</code> · <code>&quot;task_failed&quot;</code></td><td>필수</td><td>짧은 결과 코드</td></tr><tr><td><code>task_id</code></td><td>string</td><td></td><td>만든 작업의 id(<code>created</code>일 때만)</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-schema-InboundWebhook"><summary><code>InboundWebhook</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
+
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>string</td><td>필수</td><td>받는 곳 id(<code>whk_…</code>)</td></tr><tr><td><code>name</code></td><td>string</td><td>필수</td><td>이름 — 받는 주소 <code>/hooks/in/&lt;이름&gt;</code>에 들어간다</td></tr><tr><td><code>project_id</code></td><td>string</td><td>필수</td><td>작업을 만들 프로젝트 id</td></tr><tr><td><code>project_name</code></td><td>string</td><td>필수</td><td>프로젝트 이름</td></tr><tr><td><code>title_tpl</code></td><td>string</td><td>필수</td><td>작업 제목 틀</td></tr><tr><td><code>body_tpl</code></td><td>string</td><td>필수</td><td>작업 본문 틀(받은 내용은 본문 맨 아래 &quot;밖에서 온 자료&quot; 구획에 따로 실린다)</td></tr><tr><td><code>events</code></td><td>array&lt;string&gt; | null</td><td>필수</td><td>받을 이벤트 종류(null이면 모두)</td></tr><tr><td><code>scheme</code></td><td>string<br>값: <code>&quot;generic&quot;</code> · <code>&quot;github&quot;</code> · <code>&quot;gitlab&quot;</code></td><td>필수</td><td>서명 방식</td></tr><tr><td><code>enabled</code></td><td>boolean</td><td>필수</td><td>켜짐</td></tr><tr><td><code>created_at</code></td><td>integer</td><td>필수</td><td>만든 때(ms)</td></tr><tr><td><code>last_received_at</code></td><td>integer | null</td><td>필수</td><td>마지막으로 받은(작업을 만든) 때(ms)</td></tr><tr><td><code>received_count</code></td><td>integer</td><td>필수</td><td>받은 수</td></tr><tr><td><code>rejected_count</code></td><td>integer</td><td>필수</td><td>거절한 수(서명 · 한도 · 중복 · 이벤트 종류 · 꺼짐 · 비밀값 없음)</td></tr><tr><td><code>has_secret</code></td><td>boolean</td><td>필수</td><td>이 컴퓨터의 보관소에 비밀값이 있는지(값은 싣지 않는다)</td></tr><tr><td><code>updated_at</code></td><td>integer | null</td><td>필수</td><td>마지막으로 바꾼 때(ms — 만들기 · 고치기 · 켜고 끄기 · rotate). 이 칸이 생기기 전에 만든 받는 곳은 null</td></tr><tr><td><code>updated_via</code></td><td>string | null<br>값: <code>&quot;web&quot;</code> · <code>&quot;cli&quot;</code> · <code>null</code></td><td>필수</td><td>마지막으로 바꾼 길: <code>web</code>(웹 화면) | <code>cli</code>(터미널의 iris webhook). 모르면 null — 만든 적 없는 받는 곳을 알아보는 데 쓴다</td></tr></tbody></table></div>
 </div></details>
 <h2 id="spec-cli">CLI <span class="meta">(iris 0.0.1 · 명령 40개 · 하위 명령 156개)</span></h2>
 <p>Iris 명령줄. 읽기 · 쓰기는 데이터 홈의 저장소(DB)에 직접 하고, 실행은 엔진(iris serve)이 맡는다. 옵션은 --이름 값 또는 --이름=값으로 준다(값 없는 옵션은 type bool). 같은 옵션을 여러 번 줄 수 있는 것은 type list, 그 밖의 옵션을 여러 번 주면 마지막 값이 남는다. -- 뒤는 모두 위치 인자다. 명령줄은 모르는 옵션을 거절하지 않고 무시한다(이 명세에 없는 옵션은 아무 일도 하지 않는다).</p>
@@ -12240,9 +12405,9 @@ iris usage --accounts [--since 5h|24h|7d|&lt;시각&gt;]</code></pre>
 <h5>보기</h5><pre><code>iris schedule rm nightly</code></pre>
 </div></details>
 </div></details>
-<details class="sp-op" id="spec-cmd-webhook"><summary><code>iris webhook</code> <span class="meta">(= webhooks)</span> <span class="sp-sum">들어오는 웹훅 — 밖의 서비스가 보낸 서명된 POST(/hooks/in/&lt;이름&gt;)로 큐 작업을 만드는 받는 곳. 프로젝트의 --webhook(Iris가 밖으로 알리는 쪽)과 다르다. 관리는 서버를 거치지 않고 데이터 홈의 DB · 비밀값 보관소에 바로 쓴다.</span></summary><div class="sp-op-body">
+<details class="sp-op" id="spec-cmd-webhook"><summary><code>iris webhook</code> <span class="meta">(= webhooks)</span> <span class="sp-sum">들어오는 웹훅 — 밖의 서비스가 보낸 서명된 POST(/hooks/in/&lt;이름&gt;)로 큐 작업을 만드는 받는 곳. 프로젝트의 --webhook(Iris가 밖으로 알리는 쪽)과 다르다. 관리는 서버를 거치지 않고 데이터 홈의 DB · 비밀값 보관소에 바로 쓴다. 같은 일을 웹 화면(설정 → 들어오는 웹훅)에서도 한다.</span></summary><div class="sp-op-body">
 <p>하위 명령을 주지 않으면 <code>list</code>.</p>
-<details class="sp-op" id="spec-cmd-webhook-list"><summary><code>iris webhook list</code> <span class="meta">(= ls)</span> <span class="sp-sum">받는 곳 목록: 이름 · 프로젝트 · 방식 · 켜짐 · 이벤트 · 마지막으로 받은 때 · 받은 수 · 거절한 수 · 비밀값 있음/없음(값은 보이지 않는다). 누구나.</span></summary><div class="sp-op-body">
+<details class="sp-op" id="spec-cmd-webhook-list"><summary><code>iris webhook list</code> <span class="meta">(= ls)</span> <span class="sp-sum">받는 곳 목록: 이름 · 프로젝트 · 방식 · 켜짐 · 이벤트 · 마지막으로 받은 때 · 받은 수 · 거절한 수 · 비밀값 있음/없음(값은 보이지 않는다) · 마지막으로 바꾼 때 · 길(웹 / 터미널 — --json의 updated_at · updated_via). 누구나.</span></summary><div class="sp-op-body">
 <h5>쓰는 법</h5><pre><code>iris webhook list</code></pre>
 <ul><li>이름표(<code>--as</code>): 없음 — 처리자를 기록하지 않는다. <code>--on-behalf</code>: 읽지 않는다(주어도 무시)</li><li><code>--json</code>: 결과를 JSON으로 낸다</li></ul>
 <h5>보기</h5><pre><code>iris webhook list</code></pre>

@@ -107,10 +107,10 @@ test('옛 DB를 올리면: skill.saved 사건에 이름이 있어도 unknown, �
   const home = tmp('home');
   let db = openDb(home);
   const top = db.get<{ v: number }>('SELECT max(v) AS v FROM schema_version')!.v;
-  // 이 기능 전의 DB: 새 표(와 그 뒤 마이그레이션의 들어오는 웹훅 표)가 없고 버전이 둘 낮다.
+  // 이 기능 전의 DB: 새 표(와 그 뒤 마이그레이션의 들어오는 웹훅 표 · 그 바꾼 때 · 길 칸 — 표째 지운다)가 없고 버전이 셋 낮다.
   db.raw.exec('DROP TABLE inbound_webhook_deliveries; DROP TABLE inbound_webhooks');
   db.raw.exec('DROP TABLE skill_records; DROP TABLE skill_use_scopes');
-  db.run('DELETE FROM schema_version WHERE v >= ?', top - 1);
+  db.run('DELETE FROM schema_version WHERE v >= ?', top - 2);
   putSkill(home, 'old-agent');
   const mk = putSkill(home, 'old-market');
   writeFileSync(join(mk, '.iris-source.json'), JSON.stringify({ identifier: 'x/y/old-market', source: 'github' }));

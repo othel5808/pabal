@@ -7,7 +7,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Db, Row } from '../core/db.ts';
 import { readableLog } from '../engine/logview.ts';
 import { IrisError } from '../core/util.ts';
-import { inboundWebhookMaxBody, listInboundWebhooks, receiveInboundWebhook } from '../core/inbound-webhooks.ts';
+import * as iw from '../core/inbound-webhooks.ts';
 import { addDenyRule, addDenySite, denyGapRunners, denyGapText, listDenyRules, listDenySites, removeDenyRule, removeDenySite } from '../core/deny-rules.ts';
 import { listEvents, lastEventId } from '../core/events.ts';
 import * as cfg from '../core/config.ts';
@@ -223,9 +223,9 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   // /api 밖이라 이 경로 하나만 토큰 검사 밖이다. 받는 곳을 만들거나 바꾸는 길은 서버에 없다(CLI의 사용자 이름표에서만).
   direct('POST', '/hooks/in/:name', async ({ req, res, params }) => {
     const name = params[0]!;
-    const max = inboundWebhookMaxBody(db);
+    const max = iw.inboundWebhookMaxBody(db);
     const raw = await readRaw(req, max);
-    const r = receiveInboundWebhook(db, secrets, { name, headers: req.headers, rawBody: raw ?? Buffer.alloc(0), tooLarge: raw === null, now: opts.now?.(), redact: token ? [token] : [] });
+    const r = iw.receiveInboundWebhook(db, secrets, { name, headers: req.headers, rawBody: raw ?? Buffer.alloc(0), tooLarge: raw === null, now: opts.now?.(), redact: token ? [token] : [] });
     // 다 읽지 않은 본문이 남았으면 응답 뒤 연결을 닫는다(남은 바이트를 읽지 않는다).
     if (raw === null) res.setHeader('connection', 'close');
     return send(res, r.status, { ok: r.status < 300, code: r.code, ...(r.task_id ? { task_id: r.task_id } : {}) });
@@ -707,9 +707,33 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   const signinRuntime: oa.SigninRuntime = { afterLogin: firstSyncAfterLogin };
   oa.setSigninRuntime(signinRuntime);
   route('GET', '/api/connections', () => cn.listConnections(db, secrets));
-  // 들어오는 웹훅 — 보기만(비밀값 없이, has_secret만). 만들기 · 바꾸기 · 지우기 · rotate · 시험 보내기 API는 두지 않는다: 같은 컴퓨터의 에이전트가 토큰 · Origin을 지어 붙여
-  // 밖에서 일을 시키는 문을 열지 못하게, 관리는 터미널의 iris webhook(사용자 이름표)에서만 한다.
-  route('GET', '/api/webhooks', () => listInboundWebhooks(db, secrets));
+  // 들어오는 웹훅(src/core/inbound-webhooks.ts) — 목록은 비밀값 없이(has_secret만). 만들기 · 고치기 · 켜고 끄기 · 지우기 · rotate · 시험 보내기는
+  // 웹 화면(Origin 있음 — 아래 originRequired)에서만 받는다. 처리자는 웹의 사용자(ACTOR) — 값 검사 · 처리자 검사 · 사건은 코어가 맡는다.
+  // 비밀값은 만들기 · rotate 응답에만 한 번 싣는다(응답은 늘 cache-control: no-store). 에이전트 도구 · 하네스 · 큐 작업자에는 이 길이 없다.
+  // 알려진 한계: 같은 컴퓨터에서 사용자 권한으로 도는 프로세스가 접근 토큰을 읽고 같은 Host의 Origin을 지어 붙이면 지난다 — 그래서 사건 · 목록에 "웹에서"가 드러난다.
+  const hookPath = (name: string) => `/hooks/in/${name}`;
+  route('GET', '/api/webhooks', () => iw.listInboundWebhooks(db, secrets));
+  route('POST', '/api/webhooks', ({ body }) => {
+    const r = iw.addInboundWebhook(db, secrets, { name: body.name, project: typeof body.project === 'string' ? body.project : '', scheme: body.scheme, title_tpl: body.title_tpl, body_tpl: body.body_tpl, events: body.events ?? null }, ACTOR);
+    return { webhook: r.webhook, secret: r.secret, path: hookPath(r.webhook.name) };
+  });
+  route('PATCH', '/api/webhooks/:name', ({ params, body }) => {
+    // 고칠 수 있는 것: 프로젝트 · 제목 틀 · 본문 틀 · 이벤트 종류 · 켜짐. 서명 방식 · 이름은 코어가 거절한다. 켜짐과 다른 칸을 함께 주면 한 트랜잭션.
+    if (body.enabled !== undefined && typeof body.enabled !== 'boolean') throw new IrisError('bad_webhook', 'enabled는 true 또는 false여야 합니다.');
+    return db.tx(() => {
+      const { enabled, ...patch } = body;
+      const fields = ['title_tpl', 'body_tpl', 'events', 'project', 'scheme', 'name'].some((k) => patch[k] !== undefined);
+      if (fields || enabled === undefined) iw.updateInboundWebhook(db, params[0]!, patch, ACTOR);
+      if (enabled !== undefined) iw.setInboundWebhookEnabled(db, params[0]!, enabled, ACTOR);
+      return iw.listInboundWebhooks(db, secrets).find((w) => w.name === params[0] || w.id === params[0]) ?? { ok: true };
+    });
+  });
+  route('DELETE', '/api/webhooks/:name', ({ params }) => (iw.removeInboundWebhook(db, secrets, params[0]!, ACTOR), { ok: true }));
+  route('POST', '/api/webhooks/:name/rotate', ({ params }) => {
+    const r = iw.rotateInboundWebhookSecret(db, secrets, params[0]!, ACTOR);
+    return { webhook: r.webhook, secret: r.secret, path: hookPath(r.webhook.name) };
+  });
+  route('POST', '/api/webhooks/:name/test', ({ params, body }) => iw.sendInboundWebhookTest(db, secrets, params[0]!, { event: typeof body.event === 'string' ? body.event : undefined, now: opts.now?.() }, ACTOR));
   // 서비스 미리 설정(서버 주소). /api/connections/:id 보다 앞에 둔다.
   route('GET', '/api/connection-presets', () => cn.presetList());
   route('POST', '/api/connections', ({ body }) => cn.addConnection(db, secrets, body as cn.ConnectionInput, ACTOR));
@@ -849,7 +873,9 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
       // 막는 규칙 바꾸기(더하기 · 빼기 · 사설망 풀기): 에이전트 셸의 단순한 curl로 규칙을 걷지 못하게. 터미널에서는 iris deny(사용자 이름표만).
       || ((req.method === 'POST' || req.method === 'DELETE') && /^\/api\/deny\//.test(path))
       // 스킬 자동 정리의 바꾸기(돌리기 · 고정 · 고정 풀기 · 보관 · 되살리기): 에이전트가 자기가 만든 스킬의 정리를 셸의 curl로 바꾸지 못하게. 터미널에서는 iris skill(사용자 이름표만).
-      || (req.method === 'POST' && (path === '/api/skill-curate/run' || /^\/api\/skills\/[^/]+\/(pin|unpin|archive|restore)$/.test(path)));
+      || (req.method === 'POST' && (path === '/api/skill-curate/run' || /^\/api\/skills\/[^/]+\/(pin|unpin|archive|restore)$/.test(path)))
+      // 들어오는 웹훅의 만들기 · 고치기 · 지우기 · rotate · 시험 보내기: 밖에서 일을 시키는 문이라 에이전트 셸의 단순한 curl로 열지 못하게. 터미널에서는 iris webhook(사용자 이름표만).
+      || (req.method !== 'GET' && req.method !== 'HEAD' && /^\/api\/webhooks(\/|$)/.test(path));
   }
 
   /** 브라우저의 다른 사이트가 이 서버로 요청을 보내지 못하게 한다(Host·Origin 확인). */
@@ -941,7 +967,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
         const open = findDirect(false, req.method, path);
         if (open) return void (await open.d.h({ req, res, url, params: open.params }));
         if (!authorized(req)) return send(res, 401, { error: { code: 'unauthorized', message: '접근 토큰이 필요합니다.' } });
-        if (originRequired(req, path) && !req.headers.origin) return send(res, 403, { error: { code: 'origin_required', message: '대화를 만들거나 설정을 바꾸거나 되돌리거나(복원 · undo · retry) 지속 목표 · 막는 규칙 · 스킬 자동 정리를 바꾸는 요청은 웹 화면에서만 받습니다(Origin 없음). 터미널에서는 iris chat의 /mode · /model · /project · /profile · /continue · /goal, 막는 규칙은 iris deny, 스킬 정리는 iris skill curate run · pin · unpin · archive · restore를 쓰세요.' } });
+        if (originRequired(req, path) && !req.headers.origin) return send(res, 403, { error: { code: 'origin_required', message: '대화를 만들거나 설정을 바꾸거나 되돌리거나(복원 · undo · retry) 지속 목표 · 막는 규칙 · 스킬 자동 정리 · 들어오는 웹훅을 바꾸는 요청은 웹 화면에서만 받습니다(Origin 없음). 터미널에서는 iris chat의 /mode · /model · /project · /profile · /continue · /goal, 막는 규칙은 iris deny, 스킬 정리는 iris skill curate run · pin · unpin · archive · restore, 들어오는 웹훅은 iris webhook을 쓰세요.' } });
         const hit = findDirect(true, req.method, path);
         if (hit) return void (await hit.d.h({ req, res, url, params: hit.params }));
         if (req.method !== 'GET' && req.method !== 'DELETE' && !(req.headers['content-type'] ?? '').includes('application/json'))

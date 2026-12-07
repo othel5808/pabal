@@ -453,7 +453,7 @@ ${bold('그 밖')}
   iris usage [--days 30] [--project p] [--all]      하네스 기능이 실제로 얼마나 쓰였는지
   iris usage --accounts [--since 5h|24h|7d|<시각>]   계정별 작업 실행 사용량(기본 최근 5시간): 실행 수 · 환산 비용 · 토큰 넷 · 가장 많이 쓴 실행 3건
   iris schedule list | add --name <이름> --project <p> --cron "<분 시 일 월 요일>|@every 30m" "<작업 제목>" [--body <글>] [--profile p] | on|off|rm <일정>
-  iris webhook list                 들어오는 웹훅(밖의 서비스가 보낸 서명된 POST /hooks/in/<이름>로 큐 작업을 만드는 받는 곳): 방식 · 이벤트 · 마지막으로 받은 때 · 받은 수 · 거절한 수 · 비밀값 있음/없음
+  iris webhook list                 들어오는 웹훅(밖의 서비스가 보낸 서명된 POST /hooks/in/<이름>로 큐 작업을 만드는 받는 곳): 방식 · 이벤트 · 마지막으로 받은 때 · 받은 수 · 거절한 수 · 비밀값 있음/없음 · 마지막으로 바꾼 때 · 길(웹 / 터미널). 웹 화면(설정 → 들어오는 웹훅)에서도 만들고 바꾼다
   iris webhook add <이름> --project <p> --scheme generic|github|gitlab --title "<제목 틀>" [--body "<본문 틀>"|@파일] [--event <종류>]...
                    틀 자리: {{event}} {{delivery}} {{webhook}} {{payload.<점으로 이은 경로>}}. 비밀값은 Iris가 만들어 이때 한 번만 보인다(잃으면 rotate)
   iris webhook on|off|rm|rotate <이름>   rotate: 비밀값을 새로 만들어 한 번 보인다(예전 값은 바로 거절)
