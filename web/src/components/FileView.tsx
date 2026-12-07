@@ -19,7 +19,7 @@ import {ArrowDownTrayIcon, ArrowTopRightOnSquareIcon, XMarkIcon} from '@heroicon
 import {fileContent, fileDiff, fileRawUrl, fmtBytes, type FileContent, type FileDiff} from '../api';
 import {STATUS_INFO, createLatest, type PickedFile} from '../filePanel';
 import {langOf, opensInTab, viewModeOf, viewOnPick, viewTabs, type ViewMode, type ViewPick} from '../fileView';
-import {Time} from '../ui';
+import {CodeText, Time} from '../ui';
 
 export interface FileViewProps {
   picked: PickedFile;
@@ -188,9 +188,7 @@ export function FileView({picked, reloadKey, onClose, onBack}: FileViewProps) {
       <HStack gap={1} vAlign="center">
         {onBack && <Button label="목록" variant="ghost" size="sm" onClick={onBack} />}
         <StackItem size="fill">
-          <Text type="code" maxLines={1} hasTruncateTooltip>
-            {picked.path}
-          </Text>
+          <CodeText text={picked.path} maxLines={1} hasTruncateTooltip />
         </StackItem>
         <IconButton label="파일 닫기" tooltip="닫기" variant="ghost" size="sm" icon={<Icon icon={XMarkIcon} size="sm" />} onClick={onClose} />
       </HStack>

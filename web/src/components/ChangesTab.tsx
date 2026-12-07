@@ -7,7 +7,7 @@ import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {List, ListItem} from '@astryxdesign/core/List';
 import {VStack} from '@astryxdesign/core/Stack';
 import {Text} from '@astryxdesign/core/Text';
-import {GroupTitle} from '../ui';
+import {CodeText, GroupTitle} from '../ui';
 import type {FileGitInfo} from '../api';
 import {STATUS_INFO, gitHeadText, type PickedFile} from '../filePanel';
 
@@ -39,9 +39,7 @@ export function ChangesTab({root, git, picked, onPick}: ChangesTabProps) {
             <ListItem
               key={c.path}
               label={
-                <Text type="code" maxLines={1} hasTruncateTooltip>
-                  {c.path}
-                </Text>
+                <CodeText text={c.path} maxLines={1} hasTruncateTooltip />
               }
               startContent={<Badge variant={STATUS_INFO[c.status].variant} label={STATUS_INFO[c.status].short} />}
               endContent={

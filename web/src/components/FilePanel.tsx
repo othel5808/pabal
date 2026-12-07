@@ -22,6 +22,7 @@ import {FILE_FILTERS, STATUS_INFO, buildTree, countHits, createFolderWatch, crea
 import {FIND_MODES, changeCount, type FindMode, type SideTab, type TabCount} from '../sidePanel';
 import {ChangesTab} from './ChangesTab';
 import {ContentResults, useContentSearch} from './FilePanelSearch';
+import {CodeText} from '../ui';
 
 export interface FilePanelProps {
   /** 이 대화. 바뀌면 "어디"가 그 대화의 폴더로 돌아간다. */
@@ -310,9 +311,7 @@ export function FilePanel({sessionId, projectId, reloadKey, refreshKey, tab, onC
         <VStack gap={0.5}>
           <HStack gap={1} vAlign="center">
             <StackItem size="fill">
-              <Text type="code" color="secondary" maxLines={1} hasTruncateTooltip>
-                {rootInfo.path ?? rootInfo.name}
-              </Text>
+              <CodeText text={rootInfo.path ?? rootInfo.name} color="secondary" maxLines={1} hasTruncateTooltip />
             </StackItem>
             {loading && <Spinner size="sm" />}
           </HStack>

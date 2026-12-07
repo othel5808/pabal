@@ -10,6 +10,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {fileSearch, type FileSearch} from '../api';
 import {createLatest, type PickedFile} from '../filePanel';
 import {CONTENT_MIN_CHARS, contentReady, groupSearch, searchNote, shownSearch, type HitPart, type SearchFor} from '../sidePanel';
+import {CodeText} from '../ui';
 
 /** 글자를 칠 때마다 서버에 묻지 않게 잠깐 멈춘 뒤 찾는다. */
 const TYPE_PAUSE_MS = 300;
@@ -51,11 +52,11 @@ export function useContentSearch(root: string | null, q: string, active: boolean
 
 function HitLine({parts, cutBefore, cutAfter}: {parts: HitPart[]; cutBefore: boolean; cutAfter: boolean}) {
   return (
-    <Text type="code" color="secondary" maxLines={2}>
+    <Text type="body" color="secondary" maxLines={2}>
       {cutBefore && '…'}
       {parts.map((p, i) =>
         p.hit ? (
-          <Text key={i} type="code" color="primary" weight="bold">
+          <Text key={i} type="body" color="primary" weight="bold">
             {p.text}
           </Text>
         ) : (
@@ -109,9 +110,7 @@ export function ContentResults({root, q, state, picked, onPick}: ContentResultsP
             <ListItem
               key={g.path}
               label={
-                <Text type="code" maxLines={1} hasTruncateTooltip>
-                  {g.path}
-                </Text>
+                <CodeText text={g.path} maxLines={1} hasTruncateTooltip />
               }
               endContent={
                 <Text type="supporting" color="secondary" hasTabularNumbers>

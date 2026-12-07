@@ -32,7 +32,7 @@ import {Thumbnail} from '@astryxdesign/core/Thumbnail';
 import {Token} from '@astryxdesign/core/Token';
 import {AdjustmentsHorizontalIcon, ArrowDownTrayIcon, DocumentIcon, FolderOpenIcon, FilmIcon, MusicalNoteIcon, PaperClipIcon, Squares2X2Icon, XMarkIcon} from '@heroicons/react/24/outline';
 import {BOARD_MAX, addToBoard, api, markSessionSeen, boardPath, fmtBytes, forgetSession, go, hasFiles, hasItem, lastBoard, lastChat, parseBoard, readItem, rememberChat, replaceRoute, startItemDrag, uploadFile, useData, type Row, type Uploaded} from '../api';
-import {FormDialog, Pick, RowGroup, SpeakerRow, Time, fmtHM, useNarrow, type PickOption} from '../ui';
+import {CodeText, FormDialog, Pick, RowGroup, SpeakerRow, Time, fmtHM, useNarrow, type PickOption} from '../ui';
 import {InboxActions, Prose} from '../components/MyTurn';
 import {CopyMenu, CopyableMarkdown, CopyableProse, ExportDialog} from '../copy';
 import {DeleteDialog, RenameDialog, SessionRowMenu} from '../sessionMenu';
@@ -156,9 +156,7 @@ function ToolCall({use, result, open = false}: {use: Row; result: Row | undefine
         <TriggerLine>
           <StatusDot variant={!result ? 'success' : result.is_error ? 'error' : 'neutral'} label={!result ? '실행 중' : denied ? '거부' : result.is_error ? '실패' : '완료'} isPulsing={!result} />
           {denied && <Badge variant="error" label={`막는 규칙 ${denied.n}번`} />}
-          <Text type="code" color="secondary" maxLines={1}>
-            {toolCallHead(use)}
-          </Text>
+          <CodeText text={toolCallHead(use)} color="secondary" maxLines={1} />
         </TriggerLine>
       }>
       <VStack gap={2}>
@@ -586,9 +584,7 @@ export function Transcript({detail, live, liveTool, checkpoints, restored}: {det
       {showLiveTool && liveTool && (
         <HStack gap={2} vAlign="center">
           <StatusDot variant="success" label="실행 중" isPulsing />
-          <Text type="code" color="secondary" maxLines={1}>
-            {liveTool.summary}
-          </Text>
+          <CodeText text={liveTool.summary} color="secondary" maxLines={1} />
         </HStack>
       )}
       {live && (

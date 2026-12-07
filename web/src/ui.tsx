@@ -1,5 +1,5 @@
 // 여러 화면이 함께 쓰는 부품과 표기.
-import {Children, isValidElement, useState, type ReactNode} from 'react';
+import {Children, isValidElement, useState, type ComponentProps, type ReactNode} from 'react';
 import {useAppShellMobile} from '@astryxdesign/core/AppShell';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
@@ -17,6 +17,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {Timestamp} from '@astryxdesign/core/Timestamp';
 import {Tooltip} from '@astryxdesign/core/Tooltip';
 import type {Row} from './api';
+import {codeFontOk} from './codeFont.ts';
 import {TASK_STAGE, TASK_STATUS, taskStatusView, type BadgeVariant} from './plannedTasks.ts';
 import {STAGE_ORDER, stageBar, type StageTone} from './stageBar.ts';
 
@@ -333,6 +334,15 @@ export const lines = (text: string): string[] => text.split('\n').map(s => s.tri
 
 export function Mono({children}: {children: ReactNode}) {
   return <Text type="code">{children}</Text>;
+}
+
+/** 코드 · 경로 · 파일 이름 한 줄. 한글이 섞이면 고정폭 대신 본문 글꼴로 보인다. */
+export function CodeText({text, ...rest}: {text: string} & Omit<ComponentProps<typeof Text>, 'type' | 'children'>) {
+  return (
+    <Text type={codeFontOk(text) ? 'code' : 'body'} {...rest}>
+      {text}
+    </Text>
+  );
 }
 
 /** 구역 제목과 그 아래 내용. */
