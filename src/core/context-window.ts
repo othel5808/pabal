@@ -203,8 +203,8 @@ async function readWith(account: Row, model: string, key: string | undefined, de
 
   const one = await get(`${base}/models/${encodeURIComponent(model)}`).catch((e) => (signal.aborted ? Promise.reject(e) : null));
   if (one && (one.id === undefined || one.id === model)) {
-    const w = windowFromModelEntry(one);
-    if (w != null) return w;
+    // 이 항목에 아는 이름이 하나라도 있으면 여기서 정한다 — 값이 서로 다르거나 틀려 null이어도 목록으로 넘어가 다른 값을 고르지 않는다.
+    if (WINDOW_FIELDS.some((f) => one[f] !== undefined && one[f] !== null)) return windowFromModelEntry(one);
   }
   const list = await get(`${base}/models`);
   const rows: unknown[] = Array.isArray(list?.data) ? list!.data : Array.isArray(list?.models) ? list!.models : [];

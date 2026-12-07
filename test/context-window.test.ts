@@ -167,6 +167,17 @@ test('아는 이름 둘이 서로 다르면 가릴 수 없어 읽지 못한다. 
   assert.deepEqual((await readOne({ [`${BASE}/models/m1`]: { body: { id: 'm1', context_length: 8192, max_model_len: 8192 } } })).r, { window: 8192, source: 'server' });
 });
 
+test('/models/<이름>에서 아는 이름이 서로 다르거나 값이 틀리면 목록에 값이 있어도 목록으로 넘어가지 않는다', async () => {
+  const listed = { [`${BASE}/models`]: { body: { data: [{ id: 'm1', context_length: 65_536 }] } } };
+  const conflict = await readOne({ [`${BASE}/models/m1`]: { body: { id: 'm1', context_length: 8192, max_model_len: 4096 } }, ...listed }, 'm1', { table: { m1: 50_000 } });
+  assert.deepEqual(conflict.r, { window: 50_000, source: 'table' });
+  assert.ok(!conflict.seen.some((s) => s.url === `${BASE}/models`), '목록을 묻지 않는다');
+  const bad = await readOne({ [`${BASE}/models/m1`]: { body: { id: 'm1', context_length: 0 } }, ...listed });
+  assert.deepEqual(bad.r, { window: DEFAULT_CONTEXT_WINDOW, source: 'assumed' });
+  // 아는 이름이 하나도 없으면(모르는 이름만) 목록을 본다.
+  assert.deepEqual((await readOne({ [`${BASE}/models/m1`]: { body: { id: 'm1', foo: 1 } }, ...listed })).r, { window: 65_536, source: 'server' });
+});
+
 test('작은 창은 버리지 않는다(1024 → 서버 1024). 0 · 음수 · 소수 · 문자열은 읽지 못한다', async () => {
   assert.deepEqual((await readOne({ [`${BASE}/models/m1`]: { body: { id: 'm1', context_length: 1024 } } }, 'm1', { table: { m1: 50_000 } })).r, { window: 1024, source: 'server' });
   for (const bad of [0, -5, 1024.5, '8192', true]) {
