@@ -16,7 +16,7 @@ const TOKEN = 'made-up-access-token';
 const T0 = Date.UTC(2026, 11, 7, 3, 0, 0); // 분의 시작에 맞춘 지어낸 시각
 const PAYLOAD = JSON.stringify({ action: 'opened', pull_request: { title: 'PR 제목 하나' } });
 
-async function withHookApp() {
+async function withHookApp(token: string = TOKEN) {
   resetInboundWebhookRates();
   const w: World = world();
   const secrets = new MemorySecretStore();
@@ -24,7 +24,7 @@ async function withHookApp() {
   const logs: string[] = [];
   const orig = { log: console.log, error: console.error, warn: console.warn };
   for (const k of ['log', 'error', 'warn'] as const) console[k] = (...a: unknown[]) => void logs.push(a.map(String).join(' '));
-  const app = createApp(w.db, { port: 0, token: TOKEN, secrets, now: () => now, webDir: join(w.db.home, 'no-web') });
+  const app = createApp(w.db, { port: 0, token, secrets, now: () => now, webDir: join(w.db.home, 'no-web') });
   const { port } = await app.listen();
   const base = `http://127.0.0.1:${port}`;
   const raw = async (method: string, path: string, body?: string, headers: Record<string, string> = {}) => {
@@ -257,6 +257,38 @@ test('맞는 서명이어도 Authorization · Cookie의 접근 토큰을 이벤�
     ]).toLowerCase();
     for (const t of [TOKEN, cookieTok, encodeURIComponent(cookieTok)]) assert.ok(!dump.includes(t.toLowerCase()), `접근 토큰이 DB에 남음: ${t}`);
     assert.ok(s.w.db.all("SELECT 1 FROM events WHERE type = 'webhook.received'").length === 3);
+  } finally {
+    await s.close();
+  }
+});
+
+test('짧은 접근 토큰 · 꼴이 다른 Authorization이어도 맞는 서명의 요청에서 토큰이 사건 · 작업 · 배달 기록에 남지 않는다', async () => {
+  const SHORT = 'Q~7'; // 8자 미만의 지어낸 접근 토큰
+  const s = await withHookApp(SHORT);
+  try {
+    const { secret } = addInboundWebhook(s.w.db, s.secrets, { name: 'gen', project: 'demo', scheme: 'generic', title_tpl: '{{event}} {{delivery}}', body_tpl: '{{event}} / {{delivery}}' }, 'user:cli');
+    // 쿠키 이름 · 값이 맞는 토큰인지 확인되는지 먼저 본다(짧은 토큰으로 /api가 열리는 서버).
+    assert.equal((await s.raw('GET', '/api/state', undefined, { cookie: `iris_token=${SHORT}` })).status, 200);
+    const basic = Buffer.from(`user:${SHORT}`).toString('base64');
+    const cases: Array<Record<string, string>> = [
+      { cookie: `iris_token=${SHORT}`, 'x-iris-event': `ev-${SHORT}`, 'x-iris-delivery': `d-${SHORT}` },
+      { cookie: `theme=dark; iris_token=${SHORT}`, 'x-iris-event': SHORT.toLowerCase(), 'x-iris-delivery': `${SHORT}-x` },
+      { authorization: `Basic ${basic}`, 'x-iris-event': `${SHORT}`, 'x-iris-delivery': `z${SHORT}z` },
+      { authorization: SHORT, 'x-iris-event': `a${SHORT}`, 'x-iris-delivery': `b${SHORT}` },
+    ];
+    for (const [i, h] of cases.entries()) {
+      const body = JSON.stringify({ n: i });
+      const r = await s.raw('POST', '/hooks/in/gen', body, generic(secret, body, T0, h));
+      assert.equal(r.status, 201, r.text);
+    }
+    await s.raw('POST', '/hooks/in/gen', PAYLOAD, generic('0'.repeat(64), PAYLOAD, T0, { cookie: `iris_token=${SHORT}`, 'x-iris-event': SHORT }));
+    assert.equal(s.taskCount(), 4);
+    const dump = JSON.stringify([
+      s.w.db.all('SELECT message, data FROM events'),
+      s.w.db.all('SELECT title, body FROM tasks'),
+      s.w.db.all('SELECT delivery FROM inbound_webhook_deliveries'),
+    ]).toLowerCase();
+    assert.ok(!dump.includes(SHORT.toLowerCase()), '짧은 접근 토큰이 DB에 남음');
   } finally {
     await s.close();
   }

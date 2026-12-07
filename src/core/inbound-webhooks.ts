@@ -328,12 +328,14 @@ function authNeedles(h: Headers): string[] {
     const m = /^(?:sha256=|[A-Za-z][\w-]*\s+)(.+)$/.exec(v);
     if (m) out.push(m[1]!.trim());
   }
-  // 쿠키는 이름=값 쌍마다 값(그대로 · 풀어 쓴 것). 짧은 값(예: theme=dark)은 토큰이 아니므로 뺀다.
+  // 쿠키는 이름=값 쌍마다 값(그대로 · 풀어 쓴 것). 접근 토큰 쿠키(iris_token)는 길이와 상관없이,
+  // 다른 쿠키의 짧은 값(예: theme=dark)은 토큰이 아니므로 뺀다.
   for (const part of header(h, 'cookie').split(';')) {
     const i = part.indexOf('=');
     if (i < 0) continue;
+    const isToken = part.slice(0, i).trim() === 'iris_token';
     const v = part.slice(i + 1).trim();
-    for (const x of new Set([v, safeDecode(v)])) if (x.length >= 8) out.push(x);
+    for (const x of new Set([v, safeDecode(v)])) if (x && (isToken || x.length >= 8)) out.push(x);
   }
   return out;
 }
@@ -342,10 +344,10 @@ function authNeedles(h: Headers): string[] {
  * 이벤트 · 배달 머리글 값을 사건 · 작업에 싣기 전에 거른다. 비밀값이나 이 요청의 서명 · 토큰 · 접근 토큰 머리글 값이
  * (그대로든 방식 이름을 뗀 것이든, 대소문자를 가리지 않고) 들어 있으면 ''을 돌려준다 — 부르는 쪽이 대신할 값을 넣는다.
  */
-function safeHeaderValue(h: Headers, name: string, secret: string | null): string {
+function safeHeaderValue(h: Headers, name: string, secret: string | null, redact: readonly string[] = []): string {
   const raw = header(h, name);
   if (!raw) return '';
-  const needles: string[] = secret ? [secret, ...authNeedles(h)] : authNeedles(h);
+  const needles: string[] = [...(secret ? [secret] : []), ...redact.filter(Boolean), ...authNeedles(h)];
   const value = tplValue(raw).slice(0, 100);
   const hay = [raw, safeDecode(raw), value].map((s) => s.toLowerCase());
   return needles.some((x) => hay.some((s) => s.includes(x.toLowerCase()))) ? '' : value;
@@ -361,9 +363,10 @@ const NOT_FOUND: Omit<InboundResult, 'message'> = { status: 404, code: 'not_foun
 /**
  * 밖에서 온 요청 하나를 처리한다. 서버(2단계)가 POST /hooks/in/<이름>에서 부른다.
  * tooLarge: 서버가 크기 한도를 넘어 본문을 끝까지 읽지 않았을 때 true — 같은 413 · 사건 · 거절 수로 처리한다.
+ * redact: 머리글 꼴과 상관없이 사건 · 작업에 싣지 않을 값(서버는 자기 접근 토큰을 넘긴다 — 짧아도 · Basic 등 다른 꼴로 와도 가린다).
  * now: 시계(ms) — 시험에서 넣는다. 돌려주는 message는 밖에 그대로 보여도 되는 글이다(받은 내용 · 비밀값 없음).
  */
-export function receiveInboundWebhook(db: Db, secrets: SecretStore, req: { name: string; headers: Headers; rawBody: Buffer | Uint8Array | string; tooLarge?: boolean; now?: number }): InboundResult {
+export function receiveInboundWebhook(db: Db, secrets: SecretStore, req: { name: string; headers: Headers; rawBody: Buffer | Uint8Array | string; tooLarge?: boolean; now?: number; redact?: readonly string[] }): InboundResult {
   const at = req.now ?? clock();
   const w = typeof req.name === 'string' && /^[a-z0-9-]{1,40}$/.test(req.name) ? db.get('SELECT * FROM inbound_webhooks WHERE name = ?', req.name) : undefined;
   // 없는 이름은 사건을 남기지 않는다(밖에서 기록을 채우지 못하게). 꺼진 것과 없는 것을 밖에 가르지 않는다.
@@ -372,7 +375,7 @@ export function receiveInboundWebhook(db: Db, secrets: SecretStore, req: { name:
   const secret = secrets.get(inboundWebhookSecretKey(w.id));
   // 이벤트 · 배달 머리글은 밖에서 온 글이다 — 비밀값 · 서명 · 토큰이 섞여 있으면 사건 · 작업에 싣지 않는다.
   const rawEvent = header(req.headers, HEADERS[scheme].event);
-  const event = safeHeaderValue(req.headers, HEADERS[scheme].event, secret) || (rawEvent.trim() ? REDACTED : '');
+  const event = safeHeaderValue(req.headers, HEADERS[scheme].event, secret, req.redact) || (rawEvent.trim() ? REDACTED : '');
   const reject = (reason: InboundRejectReason, r: Omit<InboundResult, 'message'>, message: string): InboundResult => {
     db.tx(() => {
       db.run('UPDATE inbound_webhooks SET rejected_count = rejected_count + 1 WHERE id = ?', w.id);
@@ -394,7 +397,7 @@ export function receiveInboundWebhook(db: Db, secrets: SecretStore, req: { name:
   const events = parseJson<string[] | null>(w.events, null);
   if (events?.length && !events.includes(event)) return reject('event', { status: 202, code: 'event_ignored' }, '받았지만 이 받는 곳이 다루지 않는 이벤트라 작업을 만들지 않았습니다.');
   // 배달 번호가 없거나 가려졌으면 본문의 해시로 대신한다.
-  const delivery = safeHeaderValue(req.headers, HEADERS[scheme].delivery, secret) || `sha256-${createHash('sha256').update(raw).digest('hex').slice(0, 32)}`;
+  const delivery = safeHeaderValue(req.headers, HEADERS[scheme].delivery, secret, req.redact) || `sha256-${createHash('sha256').update(raw).digest('hex').slice(0, 32)}`;
 
   let payload: unknown = null;
   try {

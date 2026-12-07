@@ -220,7 +220,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     const name = params[0]!;
     const max = inboundWebhookMaxBody(db);
     const raw = await readRaw(req, max);
-    const r = receiveInboundWebhook(db, secrets, { name, headers: req.headers, rawBody: raw ?? Buffer.alloc(0), tooLarge: raw === null, now: opts.now?.() });
+    const r = receiveInboundWebhook(db, secrets, { name, headers: req.headers, rawBody: raw ?? Buffer.alloc(0), tooLarge: raw === null, now: opts.now?.(), redact: token ? [token] : [] });
     // 다 읽지 않은 본문이 남았으면 응답 뒤 연결을 닫는다(남은 바이트를 읽지 않는다).
     if (raw === null) res.setHeader('connection', 'close');
     return send(res, r.status, { ok: r.status < 300, code: r.code, ...(r.task_id ? { task_id: r.task_id } : {}) });
