@@ -107,6 +107,22 @@ test('파일 API: 뿌리 밖 · `..` · 절대 경로 · 뿌리 밖 링크 · �
     const roots = await s.json('/api/files/roots');
     const h = roots.json.roots.find((r: any) => r.id === `project:${home.id}`);
     assert.equal(h.viewable, false);
+    // 볼 수 없는 뿌리의 경로(데이터 홈 · 그 안의 기본 작업 폴더 밖)는 응답에 싣지 않는다.
+    const inner = join(s.w.db.home, 'logins');
+    mkdirSync(inner, { recursive: true });
+    const innerProj = addProject(s.w.db, { name: 'inner', path: inner }, 't');
+    const roots2 = await s.json('/api/files/roots');
+    const body = JSON.stringify(roots2.json);
+    assert.ok(!body.includes(inner), `뿌리 목록에 데이터 홈 안 경로: ${body}`);
+    for (const id of [`project:${home.id}`, `project:${innerProj.id}`]) {
+      const r = roots2.json.roots.find((x: any) => x.id === id);
+      assert.equal(r.viewable, false);
+      assert.equal(r.path, null, `${id}의 경로가 응답에 나옴: ${r.path}`);
+      assert.ok(!String(r.reason).includes(s.w.db.home));
+    }
+    const innerList = await s.json(`/api/files/list?${s.q(`project:${innerProj.id}`, '')}`);
+    assert.equal(innerList.status, 403);
+    assert.equal(innerList.json.error.code, 'files_root_unviewable');
     // 목록에서 뿌리 밖 링크는 표시만.
     const list = await s.json(`/api/files/list?${s.q('workspace', '')}`);
     const kinds = Object.fromEntries(list.json.entries.map((e: any) => [e.name, e.kind]));

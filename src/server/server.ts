@@ -808,7 +808,9 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   const rootQ = (query: URLSearchParams) => [query.get('root') ?? '', query.get('path') ?? ''] as const;
   route('GET', '/api/files/roots', ({ query }) => {
     const sid = query.get('session');
-    return { roots: listRoots(db), session: sid ? sessionFolder(db, sid) : null };
+    // 볼 수 없는 뿌리(데이터 홈 자체 · 그 위 · 기본 작업 폴더 밖의 데이터 홈 안)의 경로는 응답에 싣지 않는다.
+    const roots = listRoots(db).map((r) => (r.viewable ? r : { ...r, path: null }));
+    return { roots, session: sid ? sessionFolder(db, sid) : null };
   });
   route('GET', '/api/files/list', ({ query }) => listDir(db, ...rootQ(query), fileOpts));
   route('GET', '/api/files/content', ({ query }) => readRootFile(db, ...rootQ(query), fileOpts));

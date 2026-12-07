@@ -400,8 +400,8 @@ export interface FileRoot {
   id: string;
   kind: 'workspace' | 'project';
   name: string;
-  /** 보여 주기용 절대 경로(요청에는 쓰지 않는다) */
-  path: string;
+  /** 보여 주기용 절대 경로(요청에는 쓰지 않는다). 볼 수 없는 뿌리는 null — 데이터 홈 경로를 싣지 않는다. */
+  path: string | null;
   project_id: string | null;
   exists: boolean;
   viewable: boolean;
