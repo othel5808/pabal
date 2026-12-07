@@ -579,3 +579,43 @@ test('작업 폴더 되돌리기: 시작 때 고친 .gitignore가 무시하던 �
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+for (const dirtyStart of [false, true]) {
+  test(`작업 폴더 되돌리기: 시작 전 무시된 파일을 버린 실행이 add -f로 커밋해도 지우지 않고 추적하지 않는다(시작 때 ${dirtyStart ? '변경 있음' : '깨끗함'})`, async () => {
+    const g = await import('../src/engine/git.ts');
+    const dir = mkdtempSync(join(tmpdir(), 'iris-snap-test-'));
+    try {
+      gitIn(dir, 'init', '-q', '-b', 'main');
+      writeFileSync(join(dir, '.gitignore'), '*.local\n');
+      writeFileSync(join(dir, 'a.txt'), 'base\n');
+      gitIn(dir, 'add', '-A');
+      gitIn(dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'base');
+      const head = g.revParse(dir, 'HEAD')!;
+      writeFileSync(join(dir, 'keep.local'), 'precious\n');
+      if (dirtyStart) {
+        writeFileSync(join(dir, 'a.txt'), 'pre-edit\n');
+        writeFileSync(join(dir, 'u.txt'), 'pre-untracked\n');
+      }
+      const before = gitIn(dir, 'status', '--porcelain');
+      const snap = dirtyStart ? g.snapshotWorktree(dir) : null;
+      if (dirtyStart) assert.ok(snap);
+      // 버릴 실행: 무시된 파일을 add -f로 추적해 커밋하고, 추적 파일을 고치고, 새 파일을 남긴다.
+      gitIn(dir, 'add', '-f', 'keep.local');
+      writeFileSync(join(dir, 'a.txt'), 'run\n');
+      writeFileSync(join(dir, 'r.txt'), 'run\n');
+      gitIn(dir, 'add', '-A');
+      gitIn(dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'run');
+      writeFileSync(join(dir, 'r2.txt'), 'run\n');
+      g.restoreWorktree(dir, head, snap);
+      assert.equal(g.revParse(dir, 'HEAD'), head);
+      assert.ok(existsSync(join(dir, 'keep.local')), '시작 전부터 있던 무시된 파일이 남는다');
+      assert.equal(readFileSync(join(dir, 'keep.local'), 'utf8'), 'precious\n');
+      assert.equal(gitIn(dir, 'ls-files', 'keep.local'), '', '추적되지 않는다');
+      assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), dirtyStart ? 'pre-edit\n' : 'base\n');
+      assert.ok(!existsSync(join(dir, 'r.txt')) && !existsSync(join(dir, 'r2.txt')), '실행이 만든 것은 지운다');
+      assert.equal(gitIn(dir, 'status', '--porcelain'), before);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}

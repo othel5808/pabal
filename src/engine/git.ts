@@ -64,20 +64,24 @@ export function sameSnapshot(a: WorktreeSnapshot | null, b: WorktreeSnapshot | n
 }
 
 /**
- * 작업 폴더를 head 커밋 + snapshotWorktree가 잡은 상태로 되돌린다. 그 뒤에 생긴 변경 · 추적 안 된 파일은 지우고,
- * 잡아 둔 작업 폴더 내용과 색인(staged)은 각각 그때대로 돌려놓는다. snap이 null이면 head로 깨끗이 되돌린다.
+ * 작업 폴더를 head 커밋 + snapshotWorktree가 잡은 상태로 되돌린다(snap이 null이면 head 그대로). 파일을 지우는 되돌리기
+ * (reset --hard · read-tree -u)는 쓰지 않는다 — 그 길은 버린 실행이 add -f로 추적한 무시된 파일까지 지운다.
+ *  1. HEAD만 head로 옮긴다(파일 · 색인은 그대로).
+ *  2. 색인을 그때 작업 폴더 내용(snap.tree, 없으면 head)으로 놓고 그 파일들을 작업 폴더에 다시 쓴다 — 그때 추적되던 파일과
+ *     그때 있던 무시 안 된 파일(스냅샷에 잡힌 것)이 그때 내용으로 돌아온다.
+ *  3. 추적 안 된 파일은 "그때 없었고(색인에 없음) 지금 있으며 무시되지 않는 것"만 지운다(clean, -x 없음). 그때의 .gitignore가
+ *     2에서 돌아온 뒤라 그때 무시되던 파일은 지우지 않는다. 버린 실행이 새로 만든 .gitignore에 가려진 파일이 있을 수 있어 한 번 더 한다.
+ *  4. 색인만 그때 색인(staged)으로 — 작업 폴더는 건드리지 않는다.
+ * 무시된 파일은 어떤 경우에도 지우거나 덮어쓰지 않는다. 한계: 버린 실행이 무시된 파일의 "내용"을 바꾼 것은 되돌리지 않는다
+ * (무시된 폴더는 커서 시작 때 통째로 잡아 두지 않는다).
  */
 export function restoreWorktree(cwd: string, head: string, snap: WorktreeSnapshot | null): void {
-  git(cwd, ['reset', '-q', '--hard', head]);
-  if (!snap) {
-    git(cwd, ['clean', '-fdq']);
-    return;
-  }
-  // 작업 폴더를 그때 내용으로(색인도 잠시 그 내용이 된다). 추적 안 된 파일 지우기는 그 뒤에 한다 — 그때의 .gitignore가
-  // 돌아온 다음이어야 그때 무시되던(그래서 스냅샷에 안 잡힌) 파일을 지우지 않는다. 그다음 색인만 그때 색인으로 — 작업 폴더는 건드리지 않는다.
-  git(cwd, ['read-tree', '-u', '--reset', snap.tree]);
+  git(cwd, ['reset', '-q', '--soft', head]);
+  git(cwd, ['read-tree', snap ? snap.tree : head]);
+  git(cwd, ['checkout-index', '-a', '-f']);
   git(cwd, ['clean', '-fdq']);
-  git(cwd, ['read-tree', snap.index]);
+  git(cwd, ['clean', '-fdq']);
+  git(cwd, ['read-tree', snap ? snap.index : head]);
   git(cwd, ['update-index', '-q', '--refresh']);
 }
 
