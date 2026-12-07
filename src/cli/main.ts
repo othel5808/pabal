@@ -14,6 +14,7 @@ import { setTaskAfter } from '../core/order.ts';
 import { resolveAsAdvised, CLASS_KO, yoloSupervisorGaps } from '../core/supervise.ts';
 import { setYolo, yoloState, yoloHeadLine, yoloUntilText, yoloUnlockedKinds } from '../core/yolo.ts';
 import { pauseQueue, queueHeadLine, queueState, resumeQueue } from '../core/queue-pause.ts';
+import { sessionActivityText } from '../core/session-activity-text.ts';
 import { needsEngine, parseWaitUntil, resolveWaitScope, waitReason, waitSnapshot, waitingEntered, WAIT_POLL_MS, WAIT_REASON_KO, WAIT_TIMEOUT_EXIT, type WaitSnapshot } from '../core/wait.ts';
 import { AGENT_NOTE_ACTOR, inAgentShell, checkRelayedWords, inboxResolver } from '../core/decisions.ts';
 import * as sch from '../core/schedules.ts';
@@ -1183,8 +1184,10 @@ function sessionCmd(db: Db, a: Args): void {
   const SS: Record<string, string> = { idle: '대기', running: '실행 중', waiting_approval: '승인 대기', waiting_account: '계정 대기', error: '오류' };
   if (!sub || sub === 'list') {
     const rows = listSessions(db, { kind: a.flags.all ? undefined : 'chat', limit: num(a, 'limit') });
+    // 현황: 목록 상태 값(listSessions의 activity — 1단계가 계산) 그대로. 글은 웹과 같은 표, 색은 덧붙임(글만으로 읽힌다).
+    const AC: Record<string, string> = { waiting_me: '33', failed: '31', stopped: '2', running: '32', waiting_children: '36', new_reply: '1' };
     return out(a, rows, () => {
-      table(['ID', '종류', '상태', '프로필', '프로젝트', '제목', '토큰(입력/출력)', '갱신'], rows.map((s) => [s.id, SK[s.kind] ?? s.kind, `${s.status === 'idle' ? SS.idle! : c(s.status === 'error' ? '31' : '33', SS[s.status] ?? s.status)}${s.yolo ? ` ${c('41;97', 'YOLO')}` : ''}`, s.profile_name, s.project_name ?? '-', clip(s.title, 40), `${s.input_tokens}/${s.output_tokens}`, fmtTime(s.updated_at).slice(5, 16)]));
+      table(['ID', '종류', '상태', '현황', '프로필', '프로젝트', '제목', '토큰(입력/출력)', '갱신'], rows.map((s) => [s.id, SK[s.kind] ?? s.kind, `${s.status === 'idle' ? SS.idle! : c(s.status === 'error' ? '31' : '33', SS[s.status] ?? s.status)}${s.yolo ? ` ${c('41;97', 'YOLO')}` : ''}`, AC[s.activity] ? c(AC[s.activity]!, sessionActivityText(s.activity)) : sessionActivityText(s.activity), s.profile_name, s.project_name ?? '-', clip(s.title, 40), `${s.input_tokens}/${s.output_tokens}`, fmtTime(s.updated_at).slice(5, 16)]));
       if (!a.flags.all) console.log(dim('작업·리뷰·하위 세션까지 보려면 --all   이어 가기: iris chat --resume <id>'));
     });
   }
