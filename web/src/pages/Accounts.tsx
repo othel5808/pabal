@@ -12,7 +12,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, useData, type Row} from '../api';
 import {canRefreshLimits, hasCliLimits, notObservedLimitsText, refreshBannerView, refreshButtonLabel, runWindowKind, type RefreshBanner} from '../chatSettings';
-import {changeHint, cliWindowViews, type WindowLineView} from '../sidebarAccounts';
+import {changeHint, cliWindowViews, type WindowLineView} from '../usageBar';
 import {ACCOUNT_STATE, Block, COST_NOTE, FormDialog, Mono, Page, RUNNERS, fmtClock, fmtHM, fmtTokens, Pick, narrowColumns, useNarrow} from '../ui';
 
 const PURPOSE: Record<string, string> = {main: '대화', compact: '요약', reflect: '회고', search: '검색'};
@@ -121,7 +121,7 @@ const usageLine = (label: string, value: ReactNode) => (
 
 /**
  * CLI가 알려 준 창 하나: 사용률과 언제 본 값인지. 초기화가 지난 창(지난 창)은 퍼센트 없이 "지난 창"과 까닭 한 줄.
- * 줄의 셈 · 글은 sidebarAccounts.ts cliWindowViews(순수 모듈 — 사이드바 · 터미널과 같은 규칙).
+ * 줄의 셈 · 글은 usageBar.ts cliWindowViews(순수 모듈 — 사이드바 · 터미널과 같은 규칙).
  */
 function ObservedWindow({w}: {w: WindowLineView}) {
   if (w.expired) return (

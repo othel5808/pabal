@@ -1,8 +1,11 @@
-// 사이드바 "AI 계정" 칸의 셈과 글(순수 모듈 — Node 시험이 같은 것을 본다). 값은 GET /api/accounts/summary가 준다.
+// 웹 맨 아래 사용량 줄 · 그 상세 칸, 그리고 AI 계정 화면의 창 줄이 쓰는 셈과 글(순수 모듈 — Node 시험이 같은 것을 본다). 값은 GET /api/accounts/summary가 준다.
+// (예전 왼쪽 메뉴 "AI 계정" 칸의 sidebarAccounts.ts를 옮긴 것이다. itemView · accountRowView는 그 칸의 "남음" 보기 그대로 두고 — 시험이 터미널 · AI 계정 화면과
+//  같은 값을 견준다 — 사용량 줄 · 상세 칸은 아래 "맨 아래 사용량 줄" 묶음이 같은 값을 **쓴 비율**로 보인다.)
 // 남은 양은 서버가 근거(basis)와 함께 준 것만 보인다. 근거가 없으면 "알 수 없음"(빈 막대)이다 — 지어내지 않는다.
 // 값마다 언제 본 값인지("3시간 전에 본 값")를 붙이고, 초기화 시각이 지난 값은 "지난 창"(빈 막대 · 퍼센트 없음)으로 보인다.
 // 관측 시각 · 지난 창의 글은 터미널(iris account usage)과 같은 모듈(src/core/limit-age.ts)에서 온다.
 import {EXPIRED_NOTE, changeHint, modelWeeklyLabel, seenAgoText, windowLineLabel} from '../../src/core/limit-age.ts';
+import {canRefreshLimits} from './chatSettings.ts';
 
 export {EXPIRED_NOTE, changeHint, seenAgoText};
 
@@ -12,7 +15,7 @@ export const FOCUS_OPTIONS: {value: Focus; label: string}[] = [
   {value: 'quota', label: '쿼터'},
   {value: 'weekly', label: '주간'},
 ];
-/** 브라우저에 기억한 값을 읽는다. 모르는 값은 기본(쿼터). */
+/** 브라우저에 기억한 값을 읽는다. 모르는 값은 기본(쿼터). (예전 왼쪽 칸의 고르기 — accountRowView의 항목 차례에만 남았다.) */
 export const parseFocus = (v: string | null | undefined): Focus => (v === 'weekly' ? 'weekly' : DEFAULT_FOCUS);
 
 export interface SummaryItem {
@@ -252,4 +255,202 @@ export function cliWindowViews(l: CliLimitsData | null | undefined, nowMs: numbe
   for (const o of l.others ?? []) out.push(line(o.window, null, o.model, o));
   for (const e of l.expired ?? []) out.push({label: windowLineLabel(e.window, e.group, e.model), window: e.window, group: e.group, model: e.model, usedPct: null, remainingPct: null, observed_at: e.observed_at, status: null, expired: true, seen: seenAgoText(e.observed_at, nowMs), resets_at: e.resets_at, note: EXPIRED_NOTE});
   return out;
+}
+
+// ───────────────────────── 맨 아래 사용량 줄 · 상세 칸 ─────────────────────────
+// 모두 **쓴 비율**(= 100 − 서버가 정한 남은 퍼센트)로 보인다 — Claude · Codex CLI의 표기와 같은 쪽. AI 계정 화면 · iris account usage도 쓴 양이다.
+
+/** 실행기 이름. 요금제는 요약 API에 없어 보이지 않는다(지어내지 않는다). */
+export const RUNNER_NAME: Record<string, string> = {claude: 'Claude Code', codex: 'Codex', agy: 'agy', native: 'native', shell: 'shell', fake: 'fake'};
+export const runnerName = (runner: string): string => RUNNER_NAME[runner] ?? runner;
+
+/** 글자 표시의 바탕색(Astryx Badge의 색 이름). */
+export type MarkVariant = 'orange' | 'blue' | 'teal' | 'purple' | 'green' | 'pink' | 'cyan' | 'yellow';
+export interface RunnerMark {text: string; variant: MarkVariant}
+const KNOWN_MARK: Record<string, RunnerMark> = {
+  claude: {text: 'Cl', variant: 'orange'},
+  codex: {text: 'Cx', variant: 'blue'},
+  agy: {text: 'Ag', variant: 'teal'},
+  native: {text: 'Na', variant: 'purple'},
+};
+const OTHER_VARIANTS: MarkVariant[] = ['green', 'pink', 'cyan', 'yellow'];
+
+/** 실행기의 글자 표시: 아는 실행기는 정한 두 글자 · 색, 그 밖에는 이름 앞 두 글자(첫 글자 대문자)와 이름에서 정한 색. */
+export function runnerMark(runner: string): RunnerMark {
+  const known = KNOWN_MARK[runner];
+  if (known) return known;
+  const two = runner.slice(0, 2);
+  const text = two.charAt(0).toUpperCase() + two.slice(1);
+  let h = 0;
+  for (const c of runner) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return {text, variant: OTHER_VARIANTS[h % OTHER_VARIANTS.length]!};
+}
+
+/** 로고 그림 주소(서버가 데이터 홈의 logos/에서 준다). */
+export const logoSrc = (runner: string): string => `/api/runner-logos/${encodeURIComponent(runner)}`;
+
+export type AccountMark = {kind: 'logo'; src: string; mark: RunnerMark} | {kind: 'mark'; mark: RunnerMark};
+
+/**
+ * 계정을 알아보게 하는 표시 고르기: 요약 응답의 logos에 그 실행기가 있고 이 화면에서 그림 읽기에 실패한 적이 없으면 그림, 아니면 글자 표시.
+ * logos를 아직 모르면(null) 그림을 요청하지 않는다.
+ */
+export function accountMark(runner: string, logos: readonly string[] | null | undefined, broken: readonly string[]): AccountMark {
+  const mark = runnerMark(runner);
+  return logos?.includes(runner) && !broken.includes(runner) ? {kind: 'logo', src: logoSrc(runner), mark} : {kind: 'mark', mark};
+}
+
+/** 남은 때: "곧"(1분 안쪽 · 지남) · "45분" · "2시간 10분" · "5일 11시간". 내림한다. */
+export function durationText(ms: number): string {
+  const min = Math.floor(ms / 60_000);
+  if (min < 1) return '곧';
+  if (min < 60) return `${min}분`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return min % 60 ? `${h}시간 ${min % 60}분` : `${h}시간`;
+  const d = Math.floor(h / 24);
+  return h % 24 ? `${d}일 ${h % 24}시간` : `${d}일`;
+}
+
+/** 쓴 비율의 색 단계: 20% 아래로 남으면(80% 넘게 쓰면) 경고, 다 쓰면 오류 — itemView와 같은 경계. */
+export function usedTone(usedPct: number): ItemTone {
+  const left = 100 - usedPct;
+  return left <= 0 ? 'error' : left < LOW_PCT ? 'warning' : 'normal';
+}
+
+/** 한도 하나의 줄(상세 칸): 이름 · 막대(쓴 비율) · "62%" · "2시간 10분 뒤 초기화", 그리고 근거 · 언제 본 값 또는 모르는 까닭. */
+export interface LimitLine {
+  key: string;
+  /** "쿼터" · "주간" · "Opus 주간" · "Gemini 쿼터" · CLI가 준 창 이름 */
+  label: string;
+  /** 쓴 비율(0 ~ 100). 모르거나 지난 창이면 null. */
+  usedPct: number | null;
+  /** "62%" · "알 수 없음" · "지난 창" */
+  usedText: string;
+  /** "2시간 10분 뒤 초기화" — 초기화 시각을 알 때만(그 밖은 빈 글). */
+  resetText: string;
+  resets_at: number | null;
+  tone: ItemTone;
+  /** 근거 · 언제 본 값 · 초기화(아는 값), 또는 모르는 까닭 · 지난 창의 까닭. */
+  note: string;
+  /** 그 값을 본 시각(창의 관측일 때만). */
+  observed_at: number | null;
+  /** 근거의 짧은 이름(아는 값만). */
+  source: string | null;
+}
+
+const SOURCE: Record<string, string> = {
+  cli_observed: 'CLI가 알려 준 한도',
+  agy_read: '읽어 온 한도(agy)',
+  window_estimate: '5시간 창 환산(어림값)',
+  daily_tokens: '하루 토큰 예산',
+  daily_budget: '하루 예산',
+};
+
+/** 그 계정의 한도 줄 전부(서버가 준 차례 — 항목 다음에 그 밖의 창). */
+export function limitLines(a: SummaryAccount, nowMs: number): LimitLine[] {
+  const raw = [...a.items, ...(a.others ?? []).map(otherItem)];
+  return raw.map(i => {
+    const v = itemView(i, nowMs, a.runner);
+    const known = v.tone !== 'unknown';
+    const used = known ? 100 - v.value : null;
+    const resetText = known && i.resets_at != null ? `${durationText(i.resets_at - nowMs)} 뒤 초기화` : '';
+    return {
+      key: i.key, label: v.label, usedPct: used, usedText: used != null ? `${used}%` : v.text, resetText, resets_at: known ? i.resets_at : null,
+      tone: v.tone, note: v.basis, observed_at: v.observed_at ?? (known ? i.observed_at : null), source: known && i.basis ? (SOURCE[i.basis] ?? null) : null,
+    };
+  });
+}
+
+/**
+ * 가장 급한 한도: 아는 한도(5시간 창 · 주간 · 모델별 주간 · 그 밖의 창 · 하루 한도) 가운데 쓴 비율이 가장 높은 것.
+ * 같으면 초기화가 더 먼 쪽(더 오래 묶인다). 모르는 값 · 초기화가 지난 값은 고르지 않는다. 하나도 없으면 null.
+ */
+export function mostUrgent(a: SummaryAccount, nowMs: number): LimitLine | null {
+  const known = limitLines(a, nowMs).filter(l => l.usedPct != null);
+  if (!known.length) return null;
+  return known.reduce((x, y) => {
+    if (y.usedPct! !== x.usedPct!) return y.usedPct! > x.usedPct! ? y : x;
+    return (y.resets_at ?? -Infinity) > (x.resets_at ?? -Infinity) ? y : x;
+  });
+}
+
+/** 막힘 이름표: "막힘 · 1시간 뒤" · "막힘 · 로그인 필요" · "opus 막힘" — accountRowView와 같은 글. */
+function blockedOf(a: SummaryAccount, nowMs: number): AccountRowView['blocked'] {
+  return a.state ? accountRowView({...a, items: [], others: []}, DEFAULT_FOCUS, nowMs).blocked : null;
+}
+
+/** 맨 아래 줄의 계정 하나. */
+export interface BarEntry {
+  id: string;
+  name: string;
+  runner: string;
+  urgent: LimitLine | null;
+  /** "38% · 5일 11시간" · "60%"(초기화 시각 모름) · "—"(값 없음) */
+  text: string;
+  /** 좁은 화면: "38%" · "—" */
+  short: string;
+  /** 막힌 계정은 error, 그 밖은 가장 급한 한도의 색(값 없으면 unknown). */
+  tone: ItemTone;
+  blocked: AccountRowView['blocked'];
+  /** 마우스를 올리면: 계정 · 실행기, 막힘, 가장 급한 한도가 무엇인지. */
+  tip: string;
+}
+
+/** 맨 아래 줄: 한도를 알 수 없는 계정(이 컴퓨터의 모델 서버 — unlimited)은 뺀다. */
+export function barEntries(accounts: SummaryAccount[], nowMs: number): BarEntry[] {
+  return accounts.filter(a => !a.unlimited).map(a => {
+    const urgent = mostUrgent(a, nowMs);
+    const blocked = blockedOf(a, nowMs);
+    const short = urgent ? `${urgent.usedPct}%` : '—';
+    const left = urgent?.resets_at != null ? durationText(urgent.resets_at - nowMs) : null;
+    const text = urgent ? (left ? `${short} · ${left}` : short) : '—';
+    const tip = [
+      `${a.name} (${runnerName(a.runner)})`,
+      blocked?.label,
+      urgent ? `가장 급한 한도: ${urgent.label} ${urgent.usedPct}% 사용${left ? ` · ${left} 뒤 초기화` : ''}` : '아는 한도 값이 없습니다',
+    ].filter(Boolean).join('\n');
+    return {id: a.id, name: a.name, runner: a.runner, urgent, text, short, tone: blocked ? 'error' : urgent ? urgent.tone : 'unknown', blocked, tip};
+  });
+}
+
+export type DetailMode = 'brief' | 'full';
+export const DEFAULT_DETAIL_MODE: DetailMode = 'brief';
+export const DETAIL_MODE_OPTIONS: {value: DetailMode; label: string}[] = [
+  {value: 'full', label: '상세'},
+  {value: 'brief', label: '간략'},
+];
+/** 브라우저에 기억한 값. 모르는 값은 기본(간략). */
+export const parseDetailMode = (v: string | null | undefined): DetailMode => (v === 'full' ? 'full' : DEFAULT_DETAIL_MODE);
+
+export interface DetailView {
+  /** 계정 줄: 이름 · 실행기 — 초기화까지 — 막대 — 쓴 비율. */
+  head: {name: string; sub: string; usedText: string; value: number; resetText: string; tone: ItemTone};
+  /** 상세에서만: 한도마다 한 줄. */
+  lines: LimitLine[];
+  /** 상세에서만: "8분 전에 본 값 · CLI가 알려 준 한도". 본 값도 근거도 없으면 null. */
+  seen: string | null;
+  /** 상세에서만: 이 계정의 값이 언제 바뀌는지. */
+  hint: string | null;
+  blocked: AccountRowView['blocked'];
+}
+
+/** 상세 칸의 계정 하나. 간략이면 계정 줄만. */
+export function detailView(a: SummaryAccount, nowMs: number, mode: DetailMode): DetailView {
+  const urgent = mostUrgent(a, nowMs);
+  const head = {
+    name: a.name, sub: runnerName(a.runner), usedText: urgent ? `${urgent.usedPct}%` : '—', value: urgent?.usedPct ?? 0,
+    resetText: urgent?.resets_at != null ? `${durationText(urgent.resets_at - nowMs)} 뒤` : '', tone: urgent ? urgent.tone : ('unknown' as ItemTone),
+  };
+  const blocked = blockedOf(a, nowMs);
+  if (mode === 'brief') return {head, lines: [], seen: null, hint: null, blocked};
+  const lines = limitLines(a, nowMs);
+  const seenAt = lines.reduce<number | null>((m, l) => (l.observed_at != null && (m == null || l.observed_at > m) ? l.observed_at : m), null);
+  const sources = [...new Set(lines.map(l => l.source).filter((x): x is string => !!x))];
+  const seenParts = [seenAt != null ? seenAgoText(seenAt, nowMs) : null, ...sources].filter(Boolean);
+  return {head, lines, seen: seenParts.length ? seenParts.join(' · ') : null, hint: a.unlimited ? null : changeHint(a.runner), blocked};
+}
+
+/** 새로고침에서 "모델을 부르지 않고 다시 읽는 길"(POST /api/accounts/:id/refresh-limits)을 부를 계정 — AI 계정 화면의 단추와 같은 규칙(canRefreshLimits, 지금은 agy). 나머지는 요약을 다시 읽기만 한다. */
+export function refreshTargets(accounts: SummaryAccount[]): string[] {
+  return accounts.filter(a => !a.unlimited && canRefreshLimits(a.runner)).map(a => a.id);
 }

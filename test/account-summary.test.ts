@@ -8,7 +8,7 @@ import { accountSummary, recordRateLimits } from '../src/core/usage.ts';
 import { createTask } from '../src/core/tasks.ts';
 import { createApp } from '../src/server/server.ts';
 import { codexRateLimits } from '../src/engine/tokens.ts';
-import { DEFAULT_FOCUS, accountRowView, itemView, parseFocus, releaseText } from '../web/src/sidebarAccounts.ts';
+import { DEFAULT_FOCUS, accountRowView, itemView, parseFocus, releaseText } from '../web/src/usageBar.ts';
 
 // 어느 시간대에서도 T와 T-1초가 같은 날이 되게 정각을 피한다.
 const T = Date.UTC(2026, 11, 5, 3, 10, 0);

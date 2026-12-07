@@ -54,6 +54,7 @@ import { listSessionAgents, sessionAgentLines } from '../core/agents-view.ts';
 import { listSkills, readSkill } from '../agent/skills.ts';
 import { FEATURE_OF } from '../agent/toolset.ts';
 import { refreshAgyLimits } from '../engine/runners/agy.ts';
+import { listRunnerLogos, readRunnerLogo } from '../core/runner-logos.ts';
 import { accountSummary, accountUsage, parseSince, runUsageByAccount, sessionAccount, skillUsage, usageReport } from '../core/usage.ts';
 import { lessonHistory } from '../core/learning.ts';
 import { archiveSkill, curate, curatorStatus, listArchivedSkills, pinSkill, restoreSkill } from '../core/skill-curator.ts';
@@ -309,8 +310,18 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   // ── 계정 ──
   route('GET', '/api/accounts', () => cfg.listAccounts(db));
   route('GET', '/api/accounts/usage', () => accountUsage(db, opts.now?.()));
-  // 사이드바의 "AI 계정" 칸용 가벼운 요약(남은 양 · 막힘만). 모델을 부르지 않는다.
-  route('GET', '/api/accounts/summary', () => accountSummary(db, opts.now?.()));
+  // 맨 아래 사용량 줄용 가벼운 요약(남은 양 · 막힘만). 모델을 부르지 않는다. logos: 로고 그림이 있는 실행기(화면이 없는 그림을 요청하지 않게).
+  route('GET', '/api/accounts/summary', () => ({ ...accountSummary(db, opts.now?.()), logos: listRunnerLogos(db.home) }));
+  // 실행기 로고(데이터 홈의 logos/<실행기>.svg|png|webp). 실행기 이름은 등록된 목록에 있는 것만, 웹은 <img>로만 그린다.
+  route('GET', '/api/runner-logos/:runner', ({ params, res }) => {
+    const logo = readRunnerLogo(db.home, params[0]!);
+    res.writeHead(200, {
+      'content-type': logo.type, 'content-length': String(logo.data.length), 'cache-control': 'no-cache',
+      'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'",
+    });
+    res.end(logo.data);
+    return RAW;
+  });
   route('GET', '/api/accounts/run-usage', ({ query }) => runUsageByAccount(db, parseSince(query.get('since') || '5h')));
   route('POST', '/api/accounts', ({ body }) => cfg.addAccount(db, body, ACTOR));
   route('PATCH', '/api/accounts/:id', ({ params, body }) => cfg.updateAccount(db, params[0]!, body, ACTOR));

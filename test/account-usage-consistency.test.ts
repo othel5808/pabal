@@ -8,7 +8,7 @@ import { world } from './helpers.ts';
 import { addAccount } from '../src/core/config.ts';
 import { accountSummary, accountUsage, recordRateLimits } from '../src/core/usage.ts';
 import { limitsText } from '../src/cli/extra.ts';
-import { accountRowView, cliWindowViews, type SummaryAccount } from '../web/src/sidebarAccounts.ts';
+import { accountRowView, cliWindowViews, type SummaryAccount } from '../web/src/usageBar.ts';
 
 const T = Date.UTC(2026, 11, 7, 1, 40, 0);
 const M = 60_000;

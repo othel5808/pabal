@@ -14,7 +14,7 @@ import {Layout, LayoutContent} from '@astryxdesign/core/Layout';
 import {Link} from '@astryxdesign/core/Link';
 import {NavIcon} from '@astryxdesign/core/NavIcon';
 import {SideNav, SideNavCollapseButton, SideNavHeading, SideNavItem, SideNavSection} from '@astryxdesign/core/SideNav';
-import {HStack, VStack} from '@astryxdesign/core/Stack';
+import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
 import {StatusDot} from '@astryxdesign/core/StatusDot';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
@@ -37,7 +37,7 @@ import {DiscordPage, McpPage, SkillsPage, UsagePage} from './pages/Harness';
 import {BoardPage} from './pages/Board';
 import {MailboxPage} from './pages/Mailbox';
 import {MailPage} from './pages/Mail';
-import {SidebarAccounts} from './components/SidebarAccounts';
+import {UsageBar} from './components/UsageBar';
 import {useWebNotify} from './components/WebNotify';
 import {SETTINGS_GROUPS, closeTarget, resolveSettings, settingsLabel, settingsPath, type SettingsMark} from './settingsNav';
 import {legacyRedirect, myTurnCount, tasksNavBadges} from './myTurn';
@@ -244,6 +244,13 @@ function NavFooterIcons({collapsible, item, blocked, onPick}: {collapsible: Coll
   );
 }
 
+/** AppShell 안에서만 좁은 폭을 안다 — 그 값을 AppShell 밖(맨 아래 사용량 줄)으로 알린다. 그리는 것은 없다. */
+function NarrowReport({onChange}: {onChange: (narrow: boolean) => void}) {
+  const isNarrow = useNarrow();
+  useEffect(() => onChange(isNarrow), [isNarrow, onChange]);
+  return null;
+}
+
 export function App() {
   const route = useRoute();
   const routeKey = route.join('/');
@@ -257,6 +264,7 @@ export function App() {
   const page = pageRoute[0] ?? 'chat';
   const cameFromPage = useRef(false);
   const [collapsed, setCollapsed] = useState(() => stored('local', COLLAPSED_KEY) === '1');
+  const [shellNarrow, setShellNarrow] = useState(false);
   const authRequired = useAuthRequired();
   const live = useLive();
   const state = useData<Row>(authRequired ? null : '/api/state');
@@ -327,59 +335,68 @@ export function App() {
   // 큐가 멈춰 있으면 yolo 표시 옆(아래)에 멈춤 표시와 "재개" 단추.
   const queueBanner = queuePaused(s?.queue) ? <QueuePauseBanner queue={s!.queue} onResume={state.reload} /> : null;
   const banners = [yoloBanner, queueBanner, engineBanner].filter(Boolean);
+  const engineText = engineOn ? `엔진 실행 중 · 작업 ${s?.engine.active.length ?? 0}개` : '엔진 꺼짐';
+  const running = (summary?.tasks.running ?? 0) > 0;
+  // AppShell은 아래 줄 자리를 주지 않으므로 세로로 감싸, 모든 화면의 맨 아래에 전체 폭 사용량 줄을 둔다.
   return (
-    <AppShell
-      contentPadding={0}
-      banner={
-        banners.length > 1 ? (
-          <VStack gap={0}>
-            {yoloBanner}
-            {queueBanner}
-            {engineBanner}
-          </VStack>
-        ) : (banners[0] ?? undefined)
-      }
-      sideNav={
-        <SideNav
-          collapsible={collapsible}
-          header={<SideNavHeading heading="Iris" subheading="에이전트 하네스" headingHref="#/chat" icon={<NavIcon icon={<Icon icon={EyeIcon} size="sm" />} />} />}
-          footerIcons={<NavFooterIcons collapsible={collapsible} item={item} blocked={blocked} onPick={openSettings} />}
-          footer={<NavFooter collapsed={collapsed} engineOn={engineOn} running={(summary?.tasks.running ?? 0) > 0} text={engineOn ? `엔진 실행 중 · 작업 ${s?.engine.active.length ?? 0}개` : '엔진 꺼짐'} version={`${s ? `버전 ${s.version}` : '…'}${live === 'offline' ? ' · 실시간 연결 끊김' : ''}`} />}>
-          <SideNavSection title="운영" isHeaderHidden>
-            {nav('chat', '대화', ChatBubbleLeftRightIcon)}
-            {nav('todos', '할 일', CheckCircleIcon, summary?.todos_open ? <Badge label={summary.todos_overdue ? `${summary.todos_open} · 지남 ${summary.todos_overdue}` : String(summary.todos_open)} variant={summary.todos_overdue ? 'error' : 'neutral'} /> : undefined)}
-            {nav('calendar', '일정', CalendarDaysIcon)}
-            {nav('mail', '메일', InboxStackIcon)}
-            {nav('tasks', '작업', QueueListIcon, navBadges.length ? <HStack gap={1}>{navBadges.map(b => <Badge key={b.key} label={b.label} variant={b.variant} />)}</HStack> : undefined)}
-            {railTurn}
-          </SideNavSection>
-          <SidebarAccounts collapsed={collapsed} />
-        </SideNav>
-      }>
-      {page === 'chat' && <ChatPage sessionId={pageRoute[1] ?? null} />}
-      {page === 'board' && <BoardPage spec={pageRoute[1] ?? null} />}
-      {page === 'todos' && <TodosPage />}
-      {page === 'tasks' && <TasksPage taskId={pageRoute[1] ?? null} summary={summary} queue={s?.queue ?? null} onQueueChange={state.reload} />}
-      {page === 'calendar' && <CalendarPage route={pageRoute} />}
-      {page === 'mail' && <MailPage key={pageRoute[1] ?? ''} mailId={pageRoute[1] ?? null} />}
-      {item && (
-        <SettingsModal item={item} blocked={blocked} onPick={openSettings} onClose={closeSettings}>
-          {item === 'accounts' && <AccountsPage />}
-          {item === 'profiles' && <ProfilesPage />}
-          {item === 'skills' && <SkillsPage />}
-          {item === 'mcp' && <McpPage />}
-          {item === 'lessons' && <LessonsPage />}
-          {item === 'projects' && <ProjectsPage />}
-          {item === 'connections' && <ConnectionsPage />}
-          {item === 'discord' && <DiscordPage />}
-          {item === 'mailbox' && <MailboxPage />}
-          {item === 'schedules' && <SchedulesPage />}
-          {item === 'webhooks' && <WebhooksPage />}
-          {item === 'usage' && <UsagePage />}
-          {item === 'events' && <EventsPage />}
-          {item === 'system' && <SystemPage state={s} reload={state.reload} />}
-        </SettingsModal>
-      )}
-    </AppShell>
+    <VStack height="100dvh" gap={0}>
+      <StackItem size="fill" style={{minHeight: 0}}>
+        <AppShell
+          style={{height: '100%'}}
+          contentPadding={0}
+          banner={
+            banners.length > 1 ? (
+              <VStack gap={0}>
+                {yoloBanner}
+                {queueBanner}
+                {engineBanner}
+              </VStack>
+            ) : (banners[0] ?? undefined)
+          }
+          sideNav={
+            <SideNav
+              collapsible={collapsible}
+              header={<SideNavHeading heading="Iris" subheading="에이전트 하네스" headingHref="#/chat" icon={<NavIcon icon={<Icon icon={EyeIcon} size="sm" />} />} />}
+              footerIcons={<NavFooterIcons collapsible={collapsible} item={item} blocked={blocked} onPick={openSettings} />}
+              footer={<NavFooter collapsed={collapsed} engineOn={engineOn} running={running} text={engineText} version={`${s ? `버전 ${s.version}` : '…'}${live === 'offline' ? ' · 실시간 연결 끊김' : ''}`} />}>
+              <SideNavSection title="운영" isHeaderHidden>
+                {nav('chat', '대화', ChatBubbleLeftRightIcon)}
+                {nav('todos', '할 일', CheckCircleIcon, summary?.todos_open ? <Badge label={summary.todos_overdue ? `${summary.todos_open} · 지남 ${summary.todos_overdue}` : String(summary.todos_open)} variant={summary.todos_overdue ? 'error' : 'neutral'} /> : undefined)}
+                {nav('calendar', '일정', CalendarDaysIcon)}
+                {nav('mail', '메일', InboxStackIcon)}
+                {nav('tasks', '작업', QueueListIcon, navBadges.length ? <HStack gap={1}>{navBadges.map(b => <Badge key={b.key} label={b.label} variant={b.variant} />)}</HStack> : undefined)}
+                {railTurn}
+              </SideNavSection>
+            </SideNav>
+          }>
+          <NarrowReport onChange={setShellNarrow} />
+          {page === 'chat' && <ChatPage sessionId={pageRoute[1] ?? null} />}
+          {page === 'board' && <BoardPage spec={pageRoute[1] ?? null} />}
+          {page === 'todos' && <TodosPage />}
+          {page === 'tasks' && <TasksPage taskId={pageRoute[1] ?? null} summary={summary} queue={s?.queue ?? null} onQueueChange={state.reload} />}
+          {page === 'calendar' && <CalendarPage route={pageRoute} />}
+          {page === 'mail' && <MailPage key={pageRoute[1] ?? ''} mailId={pageRoute[1] ?? null} />}
+          {item && (
+            <SettingsModal item={item} blocked={blocked} onPick={openSettings} onClose={closeSettings}>
+              {item === 'accounts' && <AccountsPage />}
+              {item === 'profiles' && <ProfilesPage />}
+              {item === 'skills' && <SkillsPage />}
+              {item === 'mcp' && <McpPage />}
+              {item === 'lessons' && <LessonsPage />}
+              {item === 'projects' && <ProjectsPage />}
+              {item === 'connections' && <ConnectionsPage />}
+              {item === 'discord' && <DiscordPage />}
+              {item === 'mailbox' && <MailboxPage />}
+              {item === 'schedules' && <SchedulesPage />}
+              {item === 'webhooks' && <WebhooksPage />}
+              {item === 'usage' && <UsagePage />}
+              {item === 'events' && <EventsPage />}
+              {item === 'system' && <SystemPage state={s} reload={state.reload} />}
+            </SettingsModal>
+          )}
+        </AppShell>
+      </StackItem>
+      <UsageBar narrow={shellNarrow} engineOn={engineOn} engineText={engineText} running={running} />
+    </VStack>
   );
 }

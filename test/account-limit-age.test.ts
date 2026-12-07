@@ -9,7 +9,7 @@ import { addAccount } from '../src/core/config.ts';
 import { accountCliLimits, accountSummary, accountUsage, recordRateLimits, runUsageByAccount } from '../src/core/usage.ts';
 import { createApp } from '../src/server/server.ts';
 import { hasCliLimits } from '../web/src/chatSettings.ts';
-import { accountRowView, changeHint, cliWindowViews, itemView, seenAgoText } from '../web/src/sidebarAccounts.ts';
+import { accountRowView, changeHint, cliWindowViews, itemView, seenAgoText } from '../web/src/usageBar.ts';
 
 const BIN = join(import.meta.dirname, '..', 'bin', 'iris.mjs');
 const iris = (home: string, ...args: string[]) => spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', BIN, ...args, '--home', home], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', IRIS_TEST: '1' } });

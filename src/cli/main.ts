@@ -2,6 +2,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, watch } from 'node:fs';
 import { join, dirname, delimiter } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { LOGO_HINT, listRunnerLogos } from '../core/runner-logos.ts';
 import { randomBytes } from 'node:crypto';
 import { openDb, type Db, type Row } from '../core/db.ts';
 import { IrisError, fmtTime, fmtTokens, resolveHome, defaultHome } from '../core/util.ts';
@@ -1661,6 +1662,9 @@ async function doctorCmd(db: Db, a: Args): Promise<void> {
   });
   const web = existsSync(new URL('../../web/dist/index.html', import.meta.url));
   checks.push({ name: '웹 화면', ok: web, detail: web ? '빌드됨' : '빌드 안 됨 — npm run build:web' });
+  // 실행기 로고(웹 맨 아래 사용량 줄): 없어도 글자 표시로 보이므로 늘 통과.
+  const logos = listRunnerLogos(db.home);
+  checks.push({ name: '실행기 로고', ok: true, detail: `${logos.length ? `있음: ${logos.join(' · ')}` : '없음(글자 표시)'} — ${LOGO_HINT}` });
   out(a, checks, () => {
     for (const ch of checks) console.log(`${ch.ok ? c('32', '✓') : c('33', '!')} ${ch.name.padEnd(18)} ${ch.detail}`);
   });

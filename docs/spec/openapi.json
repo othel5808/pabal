@@ -3958,8 +3958,8 @@
         "tags": [
           "AI 계정"
         ],
-        "summary": "사이드바용 계정 요약: 계정별 남은 양 · 막힘(모델을 호출하지 않는다)",
-        "description": "사이드바 \"AI 계정\" 칸에 쓰는 가벼운 요약(`src/core/usage.ts` `accountSummary`). 이미 있는 기록만 읽고 모델을 부르지 않는다. 계정은 만든 순. 쓴 양(달러 · 토큰) · 사유 · 증거 글 · 계정 내부 값(config_dir · key_env · identity · base_url)은 싣지 않는다. quota는 창의 값(CLI 관측 — agy는 읽어 온 묶음별 한도 — 이 없으면 usage_window_usd로 환산한 5시간 창)과 하루 토큰 · 하루 예산 가운데 가장 적게 남은 것이다. 쿼리 · 본문은 없다.",
+        "summary": "사용량 줄용 계정 요약: 계정별 남은 양 · 막힘 · 로고가 있는 실행기(모델을 호출하지 않는다)",
+        "description": "웹 맨 아래 사용량 줄과 그 상세 칸에 쓰는 가벼운 요약(`src/core/usage.ts` `accountSummary`). 이미 있는 기록만 읽고 모델을 부르지 않는다. 계정은 만든 순. 쓴 양(달러 · 토큰) · 사유 · 증거 글 · 계정 내부 값(config_dir · key_env · identity · base_url)은 싣지 않는다. quota는 창의 값(CLI 관측 — agy는 읽어 온 묶음별 한도 — 이 없으면 usage_window_usd로 환산한 5시간 창)과 하루 토큰 · 하루 예산 가운데 가장 적게 남은 것이다. 쿼리 · 본문은 없다. `logos`는 데이터 홈의 `logos/`에 로고 그림이 있는 실행기 이름(`GET /api/runner-logos/{runner}`로 받는다).",
         "responses": {
           "200": {
             "description": "계정별 요약",
@@ -3968,7 +3968,8 @@
                 "schema": {
                   "type": "object",
                   "required": [
-                    "accounts"
+                    "accounts",
+                    "logos"
                   ],
                   "properties": {
                     "accounts": {
@@ -4103,6 +4104,13 @@
                           }
                         }
                       }
+                    },
+                    "logos": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "로고 그림(`<데이터 홈>/logos/<실행기>.svg|png|webp`, 256KB까지)이 있는 실행기 이름. 화면은 여기 있는 것만 요청하고 나머지는 글자 표시를 쓴다"
                     }
                   }
                 },
@@ -4153,6 +4161,9 @@
                       "state": null,
                       "items": []
                     }
+                  ],
+                  "logos": [
+                    "claude"
                   ]
                 }
               }
@@ -4160,6 +4171,78 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/runner-logos/{runner}": {
+      "get": {
+        "operationId": "getRunnerLogo",
+        "tags": [
+          "AI 계정"
+        ],
+        "summary": "실행기 로고 그림(데이터 홈에 넣어 둔 것)",
+        "description": "`<데이터 홈>/logos/<실행기>.svg|png|webp`(이 차례로 찾는다, 256KB까지, 링크는 따라가지 않는다)를 그대로 내준다. 저장소는 로고를 담지 않는다 — 사용자가 넣는다. 실행기 이름은 등록된 실행기 목록에 있는 것만 받는다(경로 글자를 받지 않는다). 웹은 `<img>`로만 그린다(`<img>`는 머리글을 못 보내므로 로그인 쿠키로 받는다). 어느 실행기에 그림이 있는지는 `GET /api/accounts/summary`의 `logos`.",
+        "parameters": [
+          {
+            "name": "runner",
+            "in": "path",
+            "required": true,
+            "description": "실행기 이름(native · claude · codex · agy · shell · fake)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "그림 바이트. 머리: `Content-Type`(확장자에 맞춰 `image/svg+xml` · `image/png` · `image/webp`만), `Content-Length`, `Cache-Control: no-cache`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'`.",
+            "content": {
+              "image/svg+xml": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<그림 바이트>"
+              },
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<그림 바이트>"
+              },
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "example": "<그림 바이트>"
+              }
+            }
+          },
+          "400": {
+            "description": "`bad_runner` — 등록되지 않은 실행기 이름(경로 글자 포함)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "`not_found` — 그 실행기의 로고 그림이 없음(허용하지 않는 확장자 · 256KB 넘음 포함)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
