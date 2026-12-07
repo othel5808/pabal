@@ -52,7 +52,7 @@ async function withApp(db: Db) {
   return { call, close: () => app.close() };
 }
 
-const CONTEXT_KEYS = ['compactAt', 'known', 'output', 'parts', 'percent', 'prompt', 'source', 'used', 'window'];
+const CONTEXT_KEYS = ['compactAt', 'known', 'output', 'parts', 'percent', 'prompt', 'source', 'used', 'window', 'window_source'];
 
 test('API: native 대화 — 창 크기 · 쓴 양 · 퍼센트 · 범주별 어림, 대화 상세에 창 사용률', async () => {
   const h = setup();

@@ -11,7 +11,7 @@ import { listEvents } from '../src/core/events.ts';
 import { SessionRunner } from '../src/agent/runner.ts';
 import { setFakeScript } from '../src/agent/providers/index.ts';
 import { sessionContextUsage } from '../src/agent/loop.ts';
-import { COMPACT_RATIO, DEFAULT_CONTEXT_WINDOW, contextLines, contextUsage, warnLine, warnStage } from '../src/core/context-usage.ts';
+import { COMPACT_RATIO, DEFAULT_CONTEXT_WINDOW, WINDOW_SOURCE_LABELS, assumedWindowNotice, contextLines, contextUsage, warnLine, warnStage } from '../src/core/context-usage.ts';
 
 // ───────────── 순수 함수 ─────────────
 
@@ -265,4 +265,29 @@ test('CLI 대화(codex): 차례 합계만 알려 주므로 알 수 없음', asyn
   } finally {
     h.restore();
   }
+});
+
+// ───────────── 창 크기의 출처 ─────────────
+
+test('창 크기의 출처: 주지 않으면 프로필 값이 있으면 프로필 지정, 없으면 가정', () => {
+  assert.equal(contextUsage({ runner: 'native', contextWindow: 10_000, state: {} }).window_source, 'profile');
+  assert.equal(contextUsage({ runner: 'native', contextWindow: null, state: {} }).window_source, 'assumed');
+  assert.equal(contextUsage({ runner: 'native', contextWindow: 8192, windowSource: 'server', state: {} }).window_source, 'server');
+});
+
+test('창 크기의 출처: /context 줄에 출처 넷을 쉬운 말로 싣고, 가정이면 경고 한 줄을 더한다', () => {
+  const words = { profile: '프로필 지정', server: '서버에서 읽음', table: '모델 표', assumed: '가정' } as const;
+  for (const [src, word] of Object.entries(words)) {
+    const u = contextUsage({ runner: 'native', contextWindow: src === 'assumed' ? null : 8192, windowSource: src as keyof typeof words, state: { last_input_tokens: 100, last_prompt_tokens: 90, last_output_tokens: 10 } });
+    const lines = contextLines(u);
+    assert.ok(lines.slice(0, 2).some((l) => l.includes(`창 크기 출처: ${word}`)), `${src}: ${lines.join(' | ')}`);
+    const warn = lines.filter((l) => l === assumedWindowNotice(DEFAULT_CONTEXT_WINDOW));
+    assert.equal(warn.length, src === 'assumed' ? 1 : 0, src);
+    assert.equal(WINDOW_SOURCE_LABELS[src as keyof typeof words], word);
+  }
+  assert.equal(assumedWindowNotice(DEFAULT_CONTEXT_WINDOW), '창 크기를 알아내지 못해 200,000으로 가정함 — 프로필의 창 크기를 정하세요');
+  // 출처를 모르는 옛 응답(window_source 없음)도 깨지지 않는다.
+  const old = { ...contextUsage({ runner: 'native', contextWindow: 10_000, state: {} }) } as Record<string, unknown>;
+  delete old.window_source;
+  assert.ok(contextLines(old as never).length > 0);
 });

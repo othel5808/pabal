@@ -13,6 +13,21 @@ export const COMPACT_RATIO = 0.75;
 export const WARN_STAGES = [60, 85] as const;
 export type WarnStage = 0 | (typeof WARN_STAGES)[number];
 
+/** 창 크기가 어디서 왔는지: 프로필 지정 · 모델 서버에서 읽음 · Iris 모델 표 · 가정(DEFAULT_CONTEXT_WINDOW). 정하는 길은 src/core/context-window.ts. */
+export type WindowSource = 'profile' | 'server' | 'table' | 'assumed';
+export const WINDOW_SOURCES: readonly WindowSource[] = ['profile', 'server', 'table', 'assumed'];
+export const WINDOW_SOURCE_LABELS: Record<WindowSource, string> = {
+  profile: '프로필 지정',
+  server: '서버에서 읽음',
+  table: '모델 표',
+  assumed: '가정',
+};
+/** 창 크기를 가정했을 때 한 번 보이는 글. /context · iris doctor · 웹 · 대화 루프가 같은 글을 쓴다. */
+export const assumedWindowNotice = (window: number = DEFAULT_CONTEXT_WINDOW): string =>
+  `창 크기를 알아내지 못해 ${fmt(window)}으로 가정함 — 프로필의 창 크기를 정하세요`;
+/** /context의 출처 한 줄. */
+export const windowSourceLine = (source: WindowSource): string => `창 크기 출처: ${WINDOW_SOURCE_LABELS[source]}`;
+
 export type ContextPartKey = 'system' | 'tools' | 'memory' | 'conversation' | 'tool_results' | 'files';
 export interface ContextPart {
   key: ContextPartKey;
@@ -24,6 +39,8 @@ export interface ContextPart {
 
 export interface ContextUsage {
   window: number;
+  /** 창 크기가 어디서 왔는지. */
+  window_source: WindowSource;
   /** 쓴 양. 알 수 없으면 null. */
   used: number | null;
   /** 창 대비 퍼센트(소수 한 자리). 알 수 없으면 null. */
@@ -59,8 +76,10 @@ export const compactThreshold = (window: number): number => window * COMPACT_RAT
  * - native: last_input_tokens(합계) · last_prompt_tokens · last_output_tokens. 나눔이 없는 옛 대화는 합계만.
  * - CLI 실행기: 그 실행기가 마지막 요청 하나의 값을 알려 줘 context_source가 그 실행기일 때만 known.
  */
-export function contextUsage(input: { runner: string; contextWindow: number | null | undefined; state: Record<string, unknown>; parts?: ContextPart[] }): ContextUsage {
+export function contextUsage(input: { runner: string; contextWindow: number | null | undefined; windowSource?: WindowSource; state: Record<string, unknown>; parts?: ContextPart[] }): ContextUsage {
   const window = input.contextWindow ?? DEFAULT_CONTEXT_WINDOW;
+  // 출처를 주지 않으면 지금 동작 그대로: 값이 있으면 프로필 지정, 없으면 가정.
+  const window_source: WindowSource = input.windowSource ?? (input.contextWindow != null ? 'profile' : 'assumed');
   const st = input.state ?? {};
   const prompt = num(st.last_prompt_tokens);
   const output = num(st.last_output_tokens);
@@ -68,13 +87,13 @@ export function contextUsage(input: { runner: string; contextWindow: number | nu
   if (input.runner === 'native') {
     const split = prompt != null && output != null;
     const used = split ? prompt + output : (num(st.last_input_tokens) ?? 0);
-    return { window, used, percent: pct(used), compactAt: compactThreshold(window), known: true, source: 'native', prompt: split ? prompt : null, output: split ? output : null, parts: input.parts ?? [] };
+    return { window, window_source, used, percent: pct(used), compactAt: compactThreshold(window), known: true, source: 'native', prompt: split ? prompt : null, output: split ? output : null, parts: input.parts ?? [] };
   }
   if (st.context_source === input.runner && prompt != null && output != null) {
     const used = prompt + output;
-    return { window, used, percent: pct(used), compactAt: null, known: true, source: input.runner, prompt, output, parts: [] };
+    return { window, window_source, used, percent: pct(used), compactAt: null, known: true, source: input.runner, prompt, output, parts: [] };
   }
-  return { window, used: null, percent: null, compactAt: null, known: false, source: input.runner, prompt: null, output: null, parts: [] };
+  return { window, window_source, used: null, percent: null, compactAt: null, known: false, source: input.runner, prompt: null, output: null, parts: [] };
 }
 
 /** 쓴 양이 자동 요약 문턱의 몇 % 단계에 있는지. 문턱을 모르면 0. */
@@ -138,12 +157,21 @@ export function estimateParts(input: { system: string; toolSpecs: unknown[]; mes
 export function contextLines(u: ContextUsage): string[] {
   const lines: string[] = [];
   const from = u.source === 'native' ? 'Iris가 공급자 응답에서 셈' : `${u.source}가 알려 준 값`;
+  // 출처를 모르는 옛 응답(window_source 없음)은 출처 줄을 싣지 않는다.
+  const sourceLines = () => {
+    if (!u.window_source || !(WINDOW_SOURCES as readonly string[]).includes(u.window_source)) return;
+    lines.push(windowSourceLine(u.window_source));
+    if (u.window_source === 'assumed') lines.push(assumedWindowNotice(u.window));
+  };
   if (!u.known || u.used == null) {
+    // 쓴 양을 모르면 창 크기도 쓰이지 않아 출처를 싣지 않는다.
     lines.push(`창 사용량: 알 수 없음 — ${u.source} 실행기는 마지막 요청 하나의 크기를 알려 주지 않습니다(차례 합계는 창에 찬 양이 아니라 쓰지 않습니다).`);
   } else if (u.source === 'native' && u.used === 0 && u.prompt == null) {
     lines.push(`창 ${fmt(u.window)}토큰 · 아직 모델에 보낸 요청이 없거나 요약 직후입니다.`);
+    sourceLines();
   } else {
     lines.push(`창 ${fmt(u.window)}토큰 중 ${fmt(u.used)} 사용 (${u.percent}%)`);
+    sourceLines();
     lines.push(u.prompt != null && u.output != null
       ? `쓴 양 ${fmt(u.used)} = 마지막 요청 입력 ${fmt(u.prompt)} + 그 답 ${fmt(u.output)} (${from})`
       : `쓴 양 ${fmt(u.used)} (마지막 요청 입력과 그 답의 합계 — 입력 · 답 나눔은 다음 답부터)`);
