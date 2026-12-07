@@ -53,7 +53,7 @@ import { getSession } from '../core/sessions.ts';
 import { parseTestFailures, isTimeoutFailure, isTimeoutOnlyFailure, failureHeadline, recordFlaky, FLAKY_NAMES_MAX, type TestFailure } from '../core/flaky.ts';
 import { userDecisions, decisionsSection, agentNoteDecisions, agentNoteSection } from '../core/decisions.ts';
 import { promptInputPath, removePromptInput, writePromptRecord } from './promptlog.ts';
-import { quietRunTick, endQuietRun, type QuietRun } from '../core/quiet-run.ts';
+import { quietRunTick, endQuietRun, restartChosen, type QuietRun } from '../core/quiet-run.ts';
 
 export interface EngineOptions {
   tickMs?: number;
@@ -760,7 +760,7 @@ export class Engine {
         cut.abort();
       },
     } : undefined);
-    // 작업 실행이 시작될 때의 커밋. 확인함에서 다시 시도 · 취소를 고른 뒤 실행이 스스로 끝나면(superseded) 작업 폴더를 여기로 되돌린다.
+    // 작업 실행이 시작될 때의 커밋. 확인함에서 다시 시도를 골라 버린 실행(엔진이 멈췄거나 스스로 끝남)의 작업 폴더를 여기로 되돌린다.
     const startHead = mode === 'work' && project.kind === 'git' ? g.revParse(cwd, 'HEAD') : null;
     // 시작 때 이미 커밋 안 된 변경 · 추적 안 된 파일(앞 시도가 남긴 것)이 있으면 그 내용과 색인(staged)을 따로 잡아 둔다 — 되돌릴 때 버린 실행이 만든 것만 지우려고.
     const startDirty = startHead ? g.isDirty(cwd) : false;
@@ -803,8 +803,11 @@ export class Engine {
     });
     // 버린 실행이 작업 폴더에 남긴 변경을 지운다 — 같은 단계를 새로 돌 때 옛 결과가 섞이지 않게. 새 실행은 이 처리가 끝난 뒤에야 시작된다
     // (같은 작업의 process 고리가 이어서 집거나, 그 고리가 끝나 active에서 빠진 뒤 틱이 집는다).
+    // 버린 실행: 스스로 끝났지만 그 사이 상태가 바뀐 것(superseded), 또는 확인함에서 "멈추고 다시 시도"를 골라 엔진 틱이 멈춘 것(abort).
+    // 다른 까닭(취소 · 엔진 종료)으로 멈춘 실행은 지금처럼 둔다.
     // 시작 때 있던 커밋 안 된 변경 · 추적 안 된 파일은 남기고 이 실행이 만든 것만 지운다. 시작 때 내용을 못 잡았으면(드묾) 아무것도 지우지 않는다.
-    if (superseded && startHead && (!startDirty || startTree) && existsSync(cwd)
+    const discarded = superseded || (signal.aborted && !this.stopping && restartChosen(this.db, runId));
+    if (discarded && startHead && (!startDirty || startTree) && existsSync(cwd)
       && (g.revParse(cwd, 'HEAD') !== startHead || (startTree ? !g.sameSnapshot(g.snapshotWorktree(cwd), startTree) : g.isDirty(cwd)))) {
       g.restoreWorktree(cwd, startHead, startTree);
       emit(this.db, { type: 'run.superseded_reverted', actor: 'engine', task_id: t.id, project_id: t.project_id, message: `버린 실행이 작업 폴더에 남긴 변경을 지움 → 실행 시작 때(${startHead.slice(0, 8)}${startTree ? ', 커밋 안 된 변경 포함' : ''})로 되돌림`, data: { run_id: runId, head: startHead, tree: startTree } });

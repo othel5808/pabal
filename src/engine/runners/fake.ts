@@ -8,7 +8,8 @@
 //   hold(절대 경로. 그 파일이 생길 때까지 기다린다 — 시험이 실행이 끝나는 때를 정한다),
 //   steps(도구 호출 진행 알림을 그만큼 보냄), usage{input, cacheWrite, cacheRead, output} · cost(달러) — 결과에 실어 보낼 사용량,
 //   rateLimits[{window, utilization, resets_at, status, observed_at}] — 결과에 실어 보낼 계정 한도 관측(Claude CLI의 rate_limit_event를 읽은 꼴),
-//   log[줄] — 실행 로그에 그대로 덧붙일 줄(CLI의 JSON 줄을 흉내 냄)
+//   log[줄] — 실행 로그에 그대로 덧붙일 줄(CLI의 JSON 줄을 흉내 냄),
+//   early{경로:내용} — 시작하자마자(hold · sleep 전에) 작업 폴더에 씀(멈춘 실행이 남긴 변경을 엔진이 지우는지 보는 시험용)
 // supervise(멈춤 감독, n번째 감독 실행 — 마지막 것이 반복): advice{class, recommend, note, why, user_summary, always_block}(JSON 블록으로 냄) | raw(그대로 냄),
 //   write{경로:내용}(시작하자마자 작업 폴더에 씀 — 엔진이 되돌리는지 보는 시험용), exit("rate_limit"|"auth"|"error"),
 //   sleep · hold(위와 같음), linger(취소된 뒤에도 그만큼 더 살아 있다가 끝남 — 늦게 끝나는 프로세스를 흉내 냄)
@@ -40,6 +41,7 @@ interface FakeStep {
   rateLimits?: RateLimitSeen[];
   /** 실행 로그에 그대로 덧붙일 줄들(CLI가 낸 JSON 줄을 흉내 냄 — 로그를 읽는 장치의 시험용). */
   log?: string[];
+  early?: Record<string, string>;
 }
 
 export function parseFakeScript(body: string): { work: FakeStep[]; review: FakeStep[]; supervise: FakeStep[] } {
@@ -75,6 +77,7 @@ export const fakeRunner: Runner = {
     // 받은 지시문은 엔진이 runner.run 직전에 `${logPath}.prompt.txt`로 남긴다(src/engine/promptlog.ts) — 시험은 그것을 읽는다.
     req.onSpawn?.(process.pid);
     if (req.purpose === 'supervise') for (const [p, c] of Object.entries(step.write ?? {})) writeFileSync(join(req.cwd, p), c);
+    for (const [p, c] of Object.entries(step.early ?? {})) writeFileSync(join(req.cwd, p), c);
     if (step.progress) {
       // 프로세스가 떴다는 알림(모델 응답 아님) → 잠시 뒤 모델의 첫 응답.
       req.onProgress?.({ activity: '시작함' });

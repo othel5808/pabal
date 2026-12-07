@@ -54,6 +54,14 @@ export function quietRunGone(db: Db, payload: Row, task: Row): string | null {
   return run?.status === 'running' ? null : '그 실행은 이미 끝남';
 }
 
+/**
+ * 이 실행(작업 · 검토의 run id)의 조용함 항목에서 "멈추고 다시 시도"를 골랐는가. 엔진 틱이 그 실행을 멈췄을 때(abort) 버린 실행이
+ * 작업 폴더에 남긴 변경을 지울지 가르는 데 쓴다 — 다른 까닭(취소 · 엔진 종료)으로 멈춘 실행은 지금처럼 둔다.
+ */
+export function restartChosen(db: Db, runId: string): boolean {
+  return Boolean(db.get("SELECT 1 FROM inbox WHERE kind = ? AND dedupe_key = ? AND status = 'resolved' AND resolution = 'restart' LIMIT 1", QUIET_KIND, dedupeKey(runId)));
+}
+
 /** 감시하는 실행 하나. key는 실행을 가리키는 값 — 작업 · 검토는 run id, 검증은 표식(mark). */
 export interface QuietRun {
   key: string;

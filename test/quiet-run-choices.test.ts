@@ -471,6 +471,41 @@ test('엔진: 실행 시작 전부터 작업 폴더에 있던 수정 · 추적 �
   }
 });
 
+test('엔진: 작업자가 파일을 바꾼 뒤 조용해져 "멈추고 다시 시도"를 고르고 엔진 틱이 실행을 멈추면(abort) 버린 실행의 변경은 지우고 시작 전 변경은 남긴다', async () => {
+  const w = world({ verify: [] }, { 'README.md': 'hello\n' });
+  const never = join(mkdtempSync(join(tmpdir(), 'iris-gate-')), 'never');
+  try {
+    // 첫 실행: 시작하자마자 파일을 바꾸고 멈춘다(문이 열리지 않음 — 엔진 틱이 멈춰야 끝남). 둘째 실행: a.txt만 쓴다.
+    const { task } = createTask(w.db, { project: 'demo', title: '바꾸고 멈춘 작업', body: fake({ work: [{ early: { 'old.txt': 'old', 'keep.txt': 'clobbered', 'README.md': 'clobbered\n' }, hold: never }, { write: { 'a.txt': '2' } }] }) }, 'test');
+    // 앞 시도가 남긴 것처럼 작업 폴더에 커밋 안 된 수정 · 추적 안 된 파일을 둔다.
+    const wt = join(mkdtempSync(join(tmpdir(), 'iris-wt-')), 'wt');
+    gitIn(w.repo, 'worktree', 'add', '-q', '-b', `iris/${task.id}`, wt, 'main');
+    w.db.run('UPDATE tasks SET worktree = ?, branch = ? WHERE id = ?', wt, `iris/${task.id}`, task.id);
+    writeFileSync(join(wt, 'README.md'), 'pre-edit\n');
+    writeFileSync(join(wt, 'keep.txt'), 'pre\n');
+    const workRuns = () => w.db.all("SELECT * FROM runs WHERE task_id = ? AND stage = 'work' ORDER BY started_at", task.id);
+    await tickUntil(w, () => workRuns().length === 1 && existsSync(join(wt, 'old.txt')));
+    const first = workRuns()[0]!;
+    w.engine.quietTick(Number(first.activity_at ?? first.started_at) + 25 * m);
+    const item = w.db.get("SELECT * FROM inbox WHERE kind = ? AND task_id = ? AND status = 'pending'", QUIET_KIND, task.id)!;
+    resolveInbox(w.db, item.id, 'restart', undefined, AGENT_NOTE_ACTOR);
+    await tickUntil(w, () => getTask(w.db, task.id).status === 'done');
+    const runs = workRuns();
+    assert.equal(runs.length, 2);
+    assert.equal(runs[0]!.status, 'cancelled', '엔진 틱이 멈춘 실행');
+    assert.ok(w.db.get("SELECT 1 FROM events WHERE type = 'run.superseded_reverted' AND task_id = ?", task.id), '멈춘 실행의 변경을 되돌렸다');
+    const files = gitIn(w.repo, 'show', '--name-only', '--format=', 'main').split('\n').filter(Boolean);
+    assert.ok(files.includes('a.txt'), files.join(' | '));
+    assert.ok(!files.includes('old.txt'), `버린 실행의 파일이 섞임: ${files.join(' | ')}`);
+    assert.equal(gitIn(w.repo, 'show', 'main:keep.txt'), 'pre', '시작 전 추적 안 된 파일이 남는다(버린 실행이 덮어쓴 것은 되돌림)');
+    assert.equal(gitIn(w.repo, 'show', 'main:README.md'), 'pre-edit', '시작 전 수정이 남는다(버린 실행이 덮어쓴 것은 되돌림)');
+  } finally {
+    writeFileSync(never, '');
+    await w.engine.stop();
+    w.cleanup();
+  }
+});
+
 test('엔진: 검증에서 다시 시도를 고른 뒤 옛 검증 명령이 스스로 끝나도 그 결과(실패)는 적지 않고 검증만 새로 돈다', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'iris-gate-'));
   const gate = join(dir, 'gate');
