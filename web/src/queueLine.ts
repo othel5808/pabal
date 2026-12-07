@@ -65,3 +65,30 @@ export function queueLine(t: Item, titleOf: (id: string) => string | null | unde
   }
   return null;
 }
+
+/** 앞 작업 상태의 말(src/core/order.ts DepView.state). */
+export const DEP_STATE: Record<string, string> = {done: '반영됨', waiting: '기다림', needs_user: '결정 대기', cancelled: '취소됨', waived: '넘어감'};
+
+export interface QueueDep {
+  id: string;
+  href: string;
+  /** 앞 작업의 제목(줄이지 않는다). 모르면 번호. */
+  title: string;
+  /** 번호 + 이어 올림 표시(+). */
+  ref: string;
+  /** 상태 말과 묶음 진행. */
+  state: string;
+}
+
+/**
+ * 펴 본 자리의 앞 작업 목록 전부 — 묶음 자식이든 아니든 앞 작업 하나하나의 제목 · 번호 · 상태 · 링크(정보를 빼지 않는다).
+ */
+export function queueDeps(t: Item, titleOf: (id: string) => string | null | undefined = () => null): QueueDep[] {
+  return ((t.after ?? []) as Item[]).map(d => ({
+    id: d.id,
+    href: `#/tasks/${d.id}`,
+    title: d.title || titleOf(d.id) || d.id,
+    ref: `${d.id}${d.chain ? '+' : ''}`,
+    state: `${DEP_STATE[d.state] ?? d.state}${d.chain_total != null ? ` · 묶음 ${d.chain_done ?? 0}/${d.chain_total}` : ''}`,
+  }));
+}

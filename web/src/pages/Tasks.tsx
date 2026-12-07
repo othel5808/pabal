@@ -37,7 +37,7 @@ import {elapsedText} from '../runTab';
 import {attemptKindsText} from '../../../src/core/attempt-kinds.ts';
 import {queuePaused, type QueueView} from '../queuePause';
 import {blockerView} from '../blocker';
-import {queueLine} from '../queueLine';
+import {queueDeps, queueLine} from '../queueLine';
 
 const stripFake = (s: string) => (s ?? '').replace(/<fake>[\s\S]*?<\/fake>/g, '(fake 실행기 대본)').trim();
 
@@ -399,14 +399,14 @@ function OrderCell({task: t, titleOf}: {task: Row; titleOf: (id: string) => stri
             </Text>
           )}
           {ci && ci.total > 0 && <Text type="supporting" color="secondary">{`묶음 진행 ${ci.done}/${ci.total}`}</Text>}
-          {ci?.role !== 'child' &&
-            after.map(d => (
-              <Text key={d.id} type="supporting" color="secondary">
-                {'앞 작업 '}
-                <Link href={`#/tasks/${d.id}`}>{d.title ?? titleOf(d.id) ?? d.id}</Link>
-                {` (${depRef(d)}) · ${DEP_STATE[d.state] ?? d.state}${d.chain_total != null ? ` · 묶음 ${d.chain_done}/${d.chain_total}` : ''}`}
-              </Text>
-            ))}
+          {/* 묶음 자식도 앞 작업 전부를 각각의 상태 · 링크와 함께 보인다. */}
+          {queueDeps(t, titleOf).map(d => (
+            <Text key={d.id} type="supporting" color="secondary">
+              {'앞 작업 '}
+              <Link href={d.href}>{d.title}</Link>
+              {` (${d.ref}) · ${d.state}`}
+            </Text>
+          ))}
           {t.order_text && <Text type="supporting" color="secondary">{t.order_text}</Text>}
           <BlockerLine task={t} />
         </VStack>

@@ -79,3 +79,19 @@ test('끝난 · 취소된 작업은 없음', () => {
   assert.equal(queueLine({ status: 'done', after: [dep('t_a')] }), null);
   assert.equal(queueLine({ status: 'cancelled', after: [dep('t_a')] }), null);
 });
+
+test('펴 본 앞 작업 목록은 묶음 자식이어도 앞 작업 전부를 각각의 상태 · 링크와 함께 준다', async () => {
+  const { queueDeps } = await import('../web/src/queueLine.ts');
+  const t = {
+    status: 'queued',
+    chain_info: { role: 'child', parent_id: 't_p', seq: 2, total: 3, done: 1 },
+    after: [dep('t_a', { state: 'done' }), dep('t_b', { title: undefined, chain: true, chain_done: 1, chain_total: 4 }), dep('t_c', { title: undefined, state: 'needs_user' })],
+  };
+  const v = queueDeps(t, id => (id === 't_b' ? '찾은 제목 B' : null));
+  assert.deepEqual(v, [
+    { id: 't_a', href: '#/tasks/t_a', title: '제목 t_a', ref: 't_a', state: '반영됨' },
+    { id: 't_b', href: '#/tasks/t_b', title: '찾은 제목 B', ref: 't_b+', state: '기다림 · 묶음 1/4' },
+    { id: 't_c', href: '#/tasks/t_c', title: 't_c', ref: 't_c', state: '결정 대기' },
+  ]);
+  assert.deepEqual(queueDeps({ status: 'queued' }), []);
+});
