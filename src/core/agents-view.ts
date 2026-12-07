@@ -28,6 +28,11 @@ export interface SessionAgentItem {
   sessionId: string;
   /** 하위 대화의 깊이(1 = 바로 아래). 다른 종류는 0. */
   depth: number;
+  /** sub: 하위 에이전트 감시(src/agent/sub-watch.ts)가 멈췄으면 그 까닭(stall 진전 없음 · max 시간 상한). 그 밖은 null. */
+  stopReason?: 'stall' | 'max' | null;
+  /** sub: 감시가 본 마지막 진전 시각과 그 뒤 지난 시간(ms). 감시가 없던 대화는 null. */
+  lastProgressAt?: number | null;
+  sinceProgressMs?: number | null;
 }
 
 export const AGENTS_NONE = '이 대화에서 도는 것이 없습니다';
@@ -76,7 +81,9 @@ export function procTitle(command: string): string {
   return name + more;
 }
 
-export function listSessionAgents(db: Db, sessionId: string): SessionAgentItem[] {
+const STOP_STATUS = { stall: 'stalled', max: 'timed_out' } as const;
+
+export function listSessionAgents(db: Db, sessionId: string, at: number = Date.now()): SessionAgentItem[] {
   const tree = sessionTree(db, sessionId);
   const ids = tree.map((t) => t.id);
   const q = marks(ids.length);
@@ -84,7 +91,7 @@ export function listSessionAgents(db: Db, sessionId: string): SessionAgentItem[]
 
   // 하위 대화 · 위임 · 검토
   for (const node of tree.slice(1)) {
-    const s = db.get('SELECT id, title, kind, status, parent_id, created_at FROM sessions WHERE id = ?', node.id)!;
+    const s = db.get('SELECT id, title, kind, status, parent_id, created_at, state FROM sessions WHERE id = ?', node.id)!;
     // 마지막 활동: 메시지와 그 대화의 사건(끝남 알림 · 요약 · 다시 하기 등) 가운데 가장 늦은 것. 만든 사건은 시작이므로 뺀다.
     const last = latest(
       db.get<{ t: number | null }>('SELECT max(created_at) AS t FROM messages WHERE session_id = ?', node.id)?.t,
@@ -92,7 +99,19 @@ export function listSessionAgents(db: Db, sessionId: string): SessionAgentItem[]
         `SELECT max(ts) AS t FROM events WHERE type <> 'session.created'
          AND (json_extract(data, '$.session_id') = ?1 OR json_extract(data, '$.child_id') = ?1)`, node.id)?.t,
     );
-    items.push({ kind: s.kind === 'review' ? 'review' : 'sub', id: s.id, title: s.title, status: s.status, startedAt: s.created_at, lastActivityAt: last, sessionId: s.parent_id, depth: node.depth });
+    if (s.kind === 'review') {
+      items.push({ kind: 'review', id: s.id, title: s.title, status: s.status, startedAt: s.created_at, lastActivityAt: last, sessionId: s.parent_id, depth: node.depth });
+      continue;
+    }
+    // 감시가 남긴 값(state.sub_watch): 멈춘 까닭 · 마지막 진전. 다시 도는 중이면 옛 멈춤 표시는 쓰지 않는다.
+    let watch: { stop?: string; last_progress_at?: number } = {};
+    try { watch = (JSON.parse(s.state ?? '{}') ?? {}).sub_watch ?? {}; } catch {}
+    const stopReason = s.status !== 'running' && (watch.stop === 'stall' || watch.stop === 'max') ? watch.stop : null;
+    const lastProgressAt = typeof watch.last_progress_at === 'number' ? watch.last_progress_at : null;
+    items.push({
+      kind: 'sub', id: s.id, title: s.title, status: stopReason ? STOP_STATUS[stopReason] : s.status, startedAt: s.created_at, lastActivityAt: last, sessionId: s.parent_id, depth: node.depth,
+      stopReason, lastProgressAt, sinceProgressMs: lastProgressAt === null ? null : Math.max(0, at - lastProgressAt),
+    });
   }
 
   // 승인되어 만들어진 큐 작업
@@ -144,7 +163,7 @@ const KIND_KO: Record<SessionAgentKind, string> = {
   sub: '하위 대화', review: '검토 대화', task: '큐 작업', schedule: '예약', task_proposal: '작업 제안', schedule_proposal: '예약 제안', proc: '백그라운드 실행',
 };
 
-const SESSION_STATUS_KO: Record<string, string> = { idle: '끝남', running: '도는 중', waiting_approval: '승인 기다림', waiting_account: '계정 기다림', error: '실패' };
+const SESSION_STATUS_KO: Record<string, string> = { idle: '끝남', running: '도는 중', waiting_approval: '승인 기다림', waiting_account: '계정 기다림', error: '실패', stalled: '진전 없음으로 멈춤', timed_out: '시간 상한으로 멈춤' };
 
 /** 항목의 상태를 사람이 읽는 말로. */
 export function agentStatusKo(i: SessionAgentItem): string {
@@ -171,10 +190,12 @@ const clip = (s: string, n: number) => {
 const hm = (ms: number | null) => (ms ? fmtTime(ms).slice(5, 16) : '-');
 
 /** 한 항목에 한 줄. 없으면 AGENTS_NONE 한 줄. 하위 대화는 깊이만큼 들여 쓴다. */
-export function sessionAgentLines(items: SessionAgentItem[]): string[] {
+export function sessionAgentLines(items: SessionAgentItem[], at: number = Date.now()): string[] {
   if (!items.length) return [AGENTS_NONE];
   return items.map((i) => {
     const indent = i.depth > 1 ? '  '.repeat(i.depth - 1) : '';
-    return `${indent}${KIND_KO[i.kind]} · ${agentStatusKo(i)} · ${clip(i.title, 60) || '(제목 없음)'} (${i.id}) · 시작 ${hm(i.startedAt)} · 마지막 활동 ${hm(i.lastActivityAt)}`;
+    // 하위 에이전트 감시가 본 마지막 진전: 도는 중이거나 감시가 멈춘 것만(정상으로 끝난 것은 뺀다).
+    const progress = i.kind === 'sub' && i.lastProgressAt != null && (i.status === 'running' || i.stopReason) ? ` · 마지막 진전 ${Math.floor(Math.max(0, at - i.lastProgressAt) / 60_000)}분 전` : '';
+    return `${indent}${KIND_KO[i.kind]} · ${agentStatusKo(i)} · ${clip(i.title, 60) || '(제목 없음)'} (${i.id}) · 시작 ${hm(i.startedAt)} · 마지막 활동 ${hm(i.lastActivityAt)}${progress}`;
   });
 }

@@ -72,6 +72,10 @@ export interface Settings {
   assistant_profile: string | null;
   /** 대화의 한 요청에서 도구 호출(걸음)이 이 수에 닿으면 하네스가 "남은 일을 todo로 나누고 delegate로 맡겨라"고 한 번 알린다(두 배에서 한 번 더). 0이면 끔. */
   split_nudge_steps: number;
+  /** 대화 에이전트가 delegate로 띄운 하위 에이전트에서 진전(모델 응답 · 도구 호출 · 도구 결과)이 이 분 동안 없으면 멈춘다(src/agent/sub-watch.ts). 0이면 끔. */
+  delegate_stall_min: number;
+  /** 하위 에이전트 하나의 전체 시간 상한(분). 넘으면 멈춘다. 0이면 끔. */
+  delegate_max_min: number;
   /** 교훈이 실렸는데도 되풀이된 실패가 이 수 이상의 작업 · 대화에 걸쳤을 때만 가드 후보(lesson_guard)를 확인함에 올린다. 1이면 한 작업의 검토 회차들만으로도 올린다. */
   guard_min_tasks: number;
   /** 확인함 요청의 몫(user: 내가 정할 것 | agent: 에이전트가 처리할 수 있는 것)을 종류별로 덮어쓴다. 기본 {} — 표(src/core/inbox-owner.ts)대로. 검토자가 세운 "정할 일"은 review_decision. 사용자만 바꾼다. */
@@ -128,7 +132,7 @@ const CHECKPOINT_KEYS = ['checkpoints', 'checkpoint_max_count', 'checkpoint_max_
 export const DEFAULT_BACKUP_KEEP = 10;
 
 export const LEARNING_MODES = ['auto', 'propose', 'off'] as const;
-const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, repo_parallel: 0, verify_retry_max: DEFAULT_VERIFY_RETRY_MAX, review_parse_retries: DEFAULT_REVIEW_PARSE_RETRIES, verify_timeout_ask_at: DEFAULT_VERIFY_TIMEOUT_ASK_AT, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, guard_min_tasks: 2, inbox_owner: {}, yolo: null, queue_pause: null, checkpoints: false, checkpoint_max_count: 50, checkpoint_max_mb: 1000, checkpoint_file_mb: 20, backup_keep: DEFAULT_BACKUP_KEEP, deny_commands: [], deny_sites: [], url_allow_private: false, skill_curate: true, skill_stale_days: 14, skill_archive_days: 30, skill_curate_every_days: 7, webhook_max_body_bytes: 1048576, webhook_rate_per_min: 30, webhook_dedupe_min: 60 };
+const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, repo_parallel: 0, verify_retry_max: DEFAULT_VERIFY_RETRY_MAX, review_parse_retries: DEFAULT_REVIEW_PARSE_RETRIES, verify_timeout_ask_at: DEFAULT_VERIFY_TIMEOUT_ASK_AT, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, delegate_stall_min: 10, delegate_max_min: 60, guard_min_tasks: 2, inbox_owner: {}, yolo: null, queue_pause: null, checkpoints: false, checkpoint_max_count: 50, checkpoint_max_mb: 1000, checkpoint_file_mb: 20, backup_keep: DEFAULT_BACKUP_KEEP, deny_commands: [], deny_sites: [], url_allow_private: false, skill_curate: true, skill_stale_days: 14, skill_archive_days: 30, skill_curate_every_days: 7, webhook_max_body_bytes: 1048576, webhook_rate_per_min: 30, webhook_dedupe_min: 60 };
 
 export function getSettings(db: Db): Settings {
   const row = db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'settings'");
@@ -205,6 +209,12 @@ export function updateSettings(db: Db, patch: Partial<Settings>, actor: string):
     const n = Number(patch.split_nudge_steps);
     if (!Number.isInteger(n) || n < 0 || n > 1000) throw new IrisError('bad_value', `split_nudge_steps 값은 0~1000 사이의 정수여야 합니다(0이면 끔): ${patch.split_nudge_steps}`);
     next.split_nudge_steps = n;
+  }
+  for (const k of ['delegate_stall_min', 'delegate_max_min'] as const) {
+    if (patch[k] === undefined) continue;
+    const n = Number(patch[k]);
+    if (!Number.isInteger(n) || n < 0 || n > 1440) throw new IrisError('bad_value', `${k} 값은 0~1440 사이의 정수여야 합니다(분, 0이면 끔): ${patch[k]}`);
+    next[k] = n;
   }
   if (patch.guard_min_tasks !== undefined) {
     const n = Number(patch.guard_min_tasks);

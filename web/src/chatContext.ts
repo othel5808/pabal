@@ -49,3 +49,10 @@ export interface ContextWarn {
  */
 export const contextWarnNotes = (ws: ContextWarn[] | null | undefined): TranscriptNote[] =>
   (ws ?? []).map(w => ({key: `warn:${w.id}`, at: w.at, text: `⚠ ${w.message}`, turn_id: null}));
+
+/** 대화 상세의 children 한 줄 상태: 하위 에이전트 감시가 멈췄으면 그 까닭, 도는 중이거나 멈췄으면 마지막 진전 뒤 지난 시간(코어 /agents 줄과 같은 말). */
+export function childAgentStatus(c: {status: string; stop?: string | null; last_progress_at?: number | null}, label: string, at: number = Date.now()): string {
+  const stopped = c.status !== 'running' && (c.stop === 'stall' || c.stop === 'max') ? (c.stop === 'stall' ? '진전 없음으로 멈춤' : '시간 상한으로 멈춤') : null;
+  const since = typeof c.last_progress_at === 'number' && (stopped || c.status === 'running') ? ` · 마지막 진전 ${Math.floor(Math.max(0, at - c.last_progress_at) / 60_000)}분 전` : '';
+  return `${stopped ?? label}${since}`;
+}

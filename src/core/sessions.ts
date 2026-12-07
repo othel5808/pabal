@@ -281,7 +281,8 @@ export function sessionDetail(db: Db, id: string): Row {
     project: s.project_id ? db.get('SELECT id, name, path FROM projects WHERE id = ?', s.project_id) : null,
     messages: withMedia(s.cwd, allMessages(db, id)),
     turns: db.all('SELECT * FROM turns WHERE session_id = ? ORDER BY created_at', id),
-    children: db.all('SELECT id, title, status, status_reason FROM sessions WHERE parent_id = ? ORDER BY created_at', id),
+    // stop · last_progress_at: 하위 에이전트 감시(src/agent/sub-watch.ts)가 남긴 멈춘 까닭 · 마지막 진전.
+    children: db.all("SELECT id, title, status, status_reason, json_extract(state, '$.sub_watch.stop') AS stop, json_extract(state, '$.sub_watch.last_progress_at') AS last_progress_at FROM sessions WHERE parent_id = ? ORDER BY created_at", id),
     inbox: db.all("SELECT * FROM inbox WHERE session_id = ? AND status = 'pending' ORDER BY created_at", id).map((i) => ({ ...inflateInbox(i, getSettings(db).inbox_owner), payload: parseJson(i.payload, {}) })),
   };
 }

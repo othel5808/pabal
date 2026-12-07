@@ -2755,6 +2755,10 @@
                     "mail_todo_agent": false,
                     "assistant_profile": null,
                     "split_nudge_steps": 40,
+                  "delegate_stall_min": 10,
+                  "delegate_max_min": 60,
+                    "delegate_stall_min": 10,
+                    "delegate_max_min": 60,
                     "guard_min_tasks": 2,
                     "inbox_owner": {},
                     "yolo": null,
@@ -2881,6 +2885,8 @@
                   "mail_todo_agent": false,
                   "assistant_profile": null,
                   "split_nudge_steps": 40,
+                  "delegate_stall_min": 10,
+                  "delegate_max_min": 60,
                   "guard_min_tasks": 2,
                   "inbox_owner": {
                     "merge_approval": "user"
@@ -24017,6 +24023,16 @@
             "description": "나누기 권고 걸음(0은 끔, 0~1000)",
             "default": 40
           },
+          "delegate_stall_min": {
+            "type": "integer",
+            "description": "하위 에이전트(delegate) 진전 없음 문턱(분, 0은 끔, 0~1440)",
+            "default": 10
+          },
+          "delegate_max_min": {
+            "type": "integer",
+            "description": "하위 에이전트 하나의 전체 시간 상한(분, 0은 끔, 0~1440)",
+            "default": 60
+          },
           "guard_min_tasks": {
             "type": "integer",
             "description": "교훈 가드 최소 작업 수(1~100)",
@@ -33622,7 +33638,7 @@
           },
           "status": {
             "type": "string",
-            "description": "sub · review: 대화 상태, task: 작업 상태(지워졌으면 deleted), schedule: enabled · disabled · deleted, 제안: pending · rejected, proc: running"
+            "description": "sub · review: 대화 상태, sub는 하위 에이전트 감시가 멈췄으면 stalled(진전 없음) · timed_out(시간 상한), task: 작업 상태(지워졌으면 deleted), schedule: enabled · disabled · deleted, 제안: pending · rejected, proc: running"
           },
           "startedAt": {
             "type": [
@@ -33645,6 +33661,32 @@
           "depth": {
             "type": "integer",
             "description": "하위 대화의 깊이(1 = 바로 아래). 다른 종류는 0"
+          },
+          "stopReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "stall",
+              "max",
+              null
+            ],
+            "description": "sub만: 하위 에이전트 감시가 멈춘 까닭(stall 진전 없음 · max 시간 상한). 아니면 null"
+          },
+          "lastProgressAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "sub만: 감시가 본 마지막 진전 시각. 감시가 없던 대화는 null"
+          },
+          "sinceProgressMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "sub만: 마지막 진전 뒤 지난 시간(ms)"
           }
         }
       },

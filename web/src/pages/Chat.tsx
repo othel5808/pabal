@@ -41,7 +41,7 @@ import {PROCESS_NOTE} from '../chatSettings';
 import {NO_PROFILE_TEXT, changeDraft, checkModel, chooseDraftModel, createBody, createFailure, draftInput, draftYolo, draftView, newDraft, retryTarget, settleDraft, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
 import {denyHitInResult} from '../denyRules';
 import {CHAT_YOLO_DESCRIPTION, CHAT_YOLO_TITLE, chatYoloConfirmView, yoloNotesPath} from '../chatYolo';
-import {agentsResultText, contextResultText, contextSettingText, contextWarnNotes, statusRequestPath, type AgentsResponse, type ContextBrief, type ContextResponse, type ContextWarn} from '../chatContext';
+import {agentsResultText, childAgentStatus, contextResultText, contextSettingText, contextWarnNotes, statusRequestPath, type AgentsResponse, type ContextBrief, type ContextResponse, type ContextWarn} from '../chatContext';
 import {GOAL_OFF_NOTE, goalBannerView, goalRecordView, goalRequest, goalResultText, goalResumeText, goalTurnView, type GoalResponse, type GoalView} from '../chatGoal';
 import {checkpointNotes, restoredUndos, retryResultText, undoneLineText, type CheckpointList} from '../chatRollback';
 import {RestoreDialog, RollbackListDialog, UndoDialog} from '../components/ChatRollback';
@@ -697,7 +697,7 @@ export function SessionBody({d, live, liveTool, onChanged, checkpoints, restored
       <Transcript detail={d} live={live} liveTool={liveTool} checkpoints={checkpoints} restored={restored} />
       {d.children.length > 0 && (
         <Text type="supporting" color="secondary">
-          하위·검토 에이전트: {d.children.map((c: Row) => `${c.title} (${STATUS[c.status]?.label ?? c.status})`).join(' · ')}
+          하위·검토 에이전트: {d.children.map((c: Row) => `${c.title} (${childAgentStatus(c as {status: string}, STATUS[c.status]?.label ?? c.status)})`).join(' · ')}
         </Text>
       )}
       {(d.handoffs ?? []).length > 0 && (

@@ -33,7 +33,8 @@ import { listSkills, readSkill, writePendingSkill } from './skills.ts';
 import { noteSkillUsed } from '../core/skill-records.ts';
 import { buildSystem, peersOf, reviewerFor, turnHints } from './system.ts';
 import { anthropicSearchTool, fromProviderSearch, looksSecret, renderSearch, searxng } from './websearch.ts';
-import { procStatus, startProc, stopProc } from './procs.ts';
+import { procStatus, startProc, stopProc, stopProcs } from './procs.ts';
+import { SubWatch, SUB_STOP_KO, registerSubWatch, subStopText, subWatchLimits, type SubStop } from './sub-watch.ts';
 import { mcpHub } from './mcp.ts';
 import { MAX_IMAGES_PER_TURN, attachmentNote, imageLabel, insideUploads, isImageRef, kindOf, toFileMeta, toImageRef, type Attachment, type ImageRef } from '../core/attachments.ts';
 import { proposeSchedule, proposeTask, recallHistory, rememberLesson, saveTodo, userTodoOp, TOOL_APPROVAL_OPTIONS, toolApprovalBody, type TodoItem } from './harness-ops.ts';
@@ -75,6 +76,8 @@ export interface LoopDeps {
   pollMs?: number;
   /** 도구가 띄우는 프로세스(셸 · 백그라운드 프로세스)의 환경에 더할 값. 엔진 실행의 표식(IRIS_RUN_MARK)을 넘길 때 쓴다. */
   env?: Record<string, string>;
+  /** 하위 에이전트 감시(src/agent/sub-watch.ts)에 진전을 알린다. 손자 에이전트의 진전이 부모 쪽 감시에도 닿게 delegate가 잇는다. */
+  onProgress?: () => void;
   /** 이 실행이 맡은 요청(turns) id. 사용자 요청 글의 meta.turn_id로 남긴다 — undo · retry가 글과 요청을 정확히 잇는다(src/core/session-undo.ts). */
   turnId?: string;
 }
@@ -798,8 +801,64 @@ async function delegate(deps: LoopDeps, parent: Row, task: string, title: string
   patchSession(db, child.id, { state: { allow: parent.state.allow ?? [] } });
   const finish = (status: string, summary: string) =>
     emit(db, { type: 'session.sub_done', actor: 'engine', project_id: parent.project_id, task_id: parent.task_id, message: `하위 에이전트 "${title}"${other ? ` (${target.name})` : ''} ${status}`, data: { session_id: parent.id, child_id: child.id, status, summary: summary.slice(0, 300) } });
+  // 감시(src/agent/sub-watch.ts): 진전 없음 · 전체 시간 상한. 자식은 자기 멈춤 신호를 따로 갖는다 — 부모가 멈추면 같이 멈추고, 감시가 멈추면 자식만 멈춘다.
+  const limits = subWatchLimits(getSettings(db));
+  const watched = limits.stallMs > 0 || limits.maxMs > 0;
+  const watch = new SubWatch(limits, now());
+  const ac = new AbortController();
+  const onParentAbort = () => ac.abort();
+  if (deps.signal.aborted) ac.abort();
+  else deps.signal.addEventListener('abort', onParentAbort, { once: true });
+  const mark = () => { watch.progress(now()); deps.onProgress?.(); };
+  const onEvent = (ev: LoopEvent) => {
+    if (ev.type === 'tool_start') { watch.toolStart(now()); deps.onProgress?.(); }
+    else if (ev.type === 'tool_end') { watch.toolEnd(now()); deps.onProgress?.(); }
+    else if (ev.type === 'text' || ev.type === 'assistant') mark();
+  };
+  let trip: (stop: SubStop) => void = () => {};
+  const tripped = new Promise<SubStop>((res) => { trip = res; });
+  let stopped: SubStop | null = null;
+  let savedProgress = 0;
+  const saveWatch = (extra: Row = {}) => {
+    savedProgress = watch.lastProgressAt;
+    patchSession(db, child.id, { state: { ...getSession(db, child.id).state, sub_watch: { last_progress_at: watch.lastProgressAt, started_at: watch.startedAt, ...extra } } });
+  };
+  const check = (at: number): boolean => {
+    if (stopped) return false;
+    const stop = watch.due(at, getSession(db, child.id).status === 'waiting_approval');
+    if (!stop) {
+      if (watch.lastProgressAt !== savedProgress) saveWatch();
+      return false;
+    }
+    stopped = stop;
+    trip(stop);
+    return true;
+  };
+  const unregister = watched ? registerSubWatch(check) : () => {};
+  const timer = watched ? setInterval(() => check(now()), 15_000) : null;
+  timer?.unref();
   try {
-    const r = await runTurn({ ...deps, call: other ? deps.callFor!(target.id, child.id) : deps.call, depth: depth + 1, onEvent: undefined, approve: deps.approve }, child.id, task);
+    const run = runTurn({ ...deps, call: other ? deps.callFor!(target.id, child.id) : deps.call, depth: depth + 1, onEvent, onProgress: mark, signal: ac.signal, approve: deps.approve }, child.id, task);
+    run.catch(() => {});
+    const raced = await Promise.race([run, tripped]);
+    if (typeof raced === 'string') {
+      // 멈춘 자식: 신호를 끊고(돌던 명령은 그 신호로 끝난다), 자식 · 손자의 백그라운드 실행을 정리한다. 공급자가 신호를 듣지 않아도 부모는 기다리지 않는다.
+      ac.abort();
+      for (const id of subtreeIds(db, child.id)) stopProcs(db, id);
+      const limitMin = Math.round((raced === 'stall' ? limits.stallMs : limits.maxMs) / 60_000);
+      saveWatch({ stop: raced, at: now(), limit_min: limitMin });
+      // 자식이 멈춤 신호를 받아 끝나면 루프가 상태를 '멈춤'으로 덮으므로, 끝난 뒤에 한 번 더 적는다.
+      setSessionStatus(db, child.id, 'error', `${SUB_STOP_KO[raced]}으로 멈춤`);
+      void run.finally(() => { try { setSessionStatus(db, child.id, 'error', `${SUB_STOP_KO[raced]}으로 멈춤`); } catch {} }).catch(() => {});
+      const msgs = activeMessages(db, child.id);
+      const tools = msgs.reduce((n, m) => n + (m.role === 'assistant' ? (m.content as Block[]).filter(isToolUse).length : 0), 0);
+      const lastText = [...msgs].reverse().map((m) => (m.role === 'assistant' ? textOf(m.content as Block[]) : '')).find(Boolean) ?? '';
+      const text = subStopText({ stop: raced, limitMin, tools, lastText, childId: child.id });
+      finish(`멈춤(${SUB_STOP_KO[raced]})`, text);
+      emit(db, { type: 'session.sub_stopped', actor: 'engine', project_id: parent.project_id, task_id: parent.task_id, message: `하위 에이전트 "${title}" ${SUB_STOP_KO[raced]}으로 멈춤 (${limitMin}분)`, data: { session_id: parent.id, child_id: child.id, stop: raced, limit_min: limitMin, tools } });
+      throw Object.assign(new Error(text), { subStopped: true });
+    }
+    const r = raced;
     if (r.stop === 'cancelled') throw abortError();
     finish(r.stop === 'end_turn' ? '완료' : `중단(${r.stop})`, r.text);
     const note = r.stop === 'end_turn' ? '' : `\n\n[하위 에이전트가 끝까지 가지 못했습니다: ${r.stop}. 위 보고의 남은 일을 확인하세요.]`;
@@ -809,10 +868,20 @@ async function delegate(deps: LoopDeps, parent: Row, task: string, title: string
       finish('멈춤', '');
       throw e;
     }
+    if ((e as { subStopped?: boolean }).subStopped) throw e;
     setSessionStatus(db, child.id, 'error', (e as Error).message.slice(0, 300));
     finish('실패', (e as Error).message);
     throw new Error(`하위 에이전트가 실패했습니다: ${(e as Error).message} (하위 세션 ${child.id})`);
+  } finally {
+    unregister();
+    if (timer) clearInterval(timer);
+    deps.signal.removeEventListener('abort', onParentAbort);
   }
+}
+
+/** 이 대화와 그 아래 하위 대화 전체의 id. */
+function subtreeIds(db: Db, id: string): string[] {
+  return db.all<{ id: string }>('WITH RECURSIVE t(id) AS (SELECT ? UNION SELECT s.id FROM sessions s JOIN t ON s.parent_id = t.id) SELECT id FROM t', id).map((r) => r.id);
 }
 
 // ───────────────────────── 상호 검토 ─────────────────────────
