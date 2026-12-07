@@ -491,9 +491,12 @@ export function accountLineView(account: SessionAccount | null, fmt: (ms: number
   return {text, badge, tone, toneBadge, detail: detail.join('\n'), full: fullLine(text, badge, toneBadge)};
 }
 
-/** CLI 관측 창이 하나라도 있는가(claude · codex의 five_hour · seven_day, agy의 묶음 groups). AI 계정 화면의 두 표가 함께 쓴다. */
-export const hasCliLimits = (l: {five_hour?: unknown; seven_day?: unknown; groups?: unknown[] | null} | null | undefined): boolean =>
-  !!(l && (l.five_hour || l.seven_day || l.groups?.length));
+/**
+ * 지금(초기화 전) CLI 관측 창이 하나라도 있는가(claude · codex의 five_hour · seven_day, agy의 묶음 groups, CLI가 알려 준 그 밖의 창 others).
+ * 지난 창(expired)만 있으면 관측이 없는 것으로 본다. AI 계정 화면의 두 표가 함께 쓴다.
+ */
+export const hasCliLimits = (l: {five_hour?: unknown; seven_day?: unknown; groups?: unknown[] | null; others?: unknown[] | null} | null | undefined): boolean =>
+  !!(l && (l.five_hour || l.seven_day || l.groups?.length || l.others?.length));
 
 /** "계정별 작업 실행 사용량" 표의 창 사용률 칸에 무엇을 보일지: 관측이 하나라도 있으면 관측만(5시간 어림값 · 창 크기 안내를 섞지 않는다). */
 export function runWindowKind(a: {limits?: Parameters<typeof hasCliLimits>[0]; window_pct?: number | null; window_cost_unknown_runs?: number | null}): 'observed' | 'estimate' | 'cost_unknown' | 'hint' {

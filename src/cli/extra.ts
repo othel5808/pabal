@@ -7,6 +7,7 @@ import { IrisError, fmtTime, fmtTokens } from '../core/util.ts';
 import * as cfg from '../core/config.ts';
 import * as tk from '../core/tasks.ts';
 import { COST_NOTE, parseSince, runUsageByAccount, skillUsage, usageReport } from '../core/usage.ts';
+import { seenAgoText } from '../core/limit-age.ts';
 import { lessonHistory, VERDICT_LABEL } from '../core/learning.ts';
 import { listSkills, readSkill } from '../agent/skills.ts';
 import { FEATURE_OF } from '../agent/toolset.ts';
@@ -252,12 +253,14 @@ function accountRunsCmd(db: Db, x: Cli): void {
   });
 }
 
-/** 관측 한 창: "5시간 창 6% · 경고 (CLI 관측 · 14:32에 봄 · 19:00에 초기화)". 오늘이 아닌 시각에는 날짜를 붙인다. 아직 쓰지 않은 창(resets_at null)은 "초기화 미정". */
+/** 관측 한 창: "5시간 창 6% · 경고 (CLI 관측 · 14:32에 봄 · 19:00에 초기화) — 3시간 전에 본 값". 오늘이 아닌 시각에는 날짜를 붙인다. 아직 쓰지 않은 창(resets_at null)은 "초기화 미정". */
 function observedLine(label: string, l: Row, nowMs = Date.now()): string {
   const tag = l.status === 'allowed_warning' ? ' · 경고' : l.status === 'rejected' ? ' · 한도' : '';
-  const when = (t: number) => (fmtTime(t).slice(0, 10) === fmtTime(nowMs).slice(0, 10) ? fmtTime(t).slice(11, 16) : fmtTime(t).slice(5, 16));
-  return `${label} ${Math.round(l.utilization * 100)}%${tag} (CLI 관측 · ${when(l.observed_at)}에 봄 · ${l.resets_at != null ? `${when(l.resets_at)}에 초기화` : '초기화 미정'})`;
+  return `${label} ${Math.round(l.utilization * 100)}%${tag} (CLI 관측 · ${clockOf(l.observed_at, nowMs)}에 봄 · ${l.resets_at != null ? `${clockOf(l.resets_at, nowMs)}에 초기화` : '초기화 미정'}) — ${seenAgoText(l.observed_at, nowMs)}`;
 }
+
+/** 오늘이면 "14:32", 아니면 "12-04 14:32". */
+const clockOf = (t: number, nowMs: number): string => (fmtTime(t).slice(0, 10) === fmtTime(nowMs).slice(0, 10) ? fmtTime(t).slice(11, 16) : fmtTime(t).slice(5, 16));
 
 const KIND_KO: Record<string, string> = { rule: '규칙', pitfall: '함정', fact: '사실' };
 const STATUS_KO: Record<string, string> = { active: '적용 중', proposed: '승인 대기', retired: '꺼짐' };

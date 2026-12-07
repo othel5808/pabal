@@ -12,6 +12,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, useData, type Row} from '../api';
 import {canRefreshLimits, hasCliLimits, notObservedLimitsText, refreshBannerView, refreshButtonLabel, runWindowKind, type RefreshBanner} from '../chatSettings';
+import {changeHint, cliWindowViews, type WindowLineView} from '../sidebarAccounts';
 import {ACCOUNT_STATE, Block, COST_NOTE, FormDialog, Mono, Page, RUNNERS, fmtClock, fmtHM, fmtTokens, Pick, narrowColumns, useNarrow} from '../ui';
 
 const PURPOSE: Record<string, string> = {main: '대화', compact: '요약', reflect: '회고', search: '검색'};
@@ -118,30 +119,33 @@ const usageLine = (label: string, value: ReactNode) => (
   </VStack>
 );
 
-/** CLI가 실행 중에 알려 준 창 하나의 사용률(초기화 전인 관측만 온다). */
-function ObservedWindow({label, obs}: {label: string; obs: Row}) {
-  const pct = Math.round(obs.utilization * 100);
-  const tag = obs.status === 'allowed_warning' ? ' · 경고' : obs.status === 'rejected' ? ' · 한도' : '';
+/**
+ * CLI가 알려 준 창 하나: 사용률과 언제 본 값인지. 초기화가 지난 창(지난 창)은 퍼센트 없이 "지난 창"과 까닭 한 줄.
+ * 줄의 셈 · 글은 sidebarAccounts.ts cliWindowViews(순수 모듈 — 사이드바 · 터미널과 같은 규칙).
+ */
+function ObservedWindow({w}: {w: WindowLineView}) {
+  if (w.expired) return (
+    <HStack gap={2} vAlign="center" wrap="wrap">
+      <Badge variant="neutral" label={`${w.label} 지난 창`} />
+      <Text type="supporting" color="secondary">{`${w.note} · ${w.seen}${w.resets_at != null ? ` · ${fmtHM(w.resets_at)}에 초기화됨` : ''}`}</Text>
+    </HStack>
+  );
+  const tag = w.status === 'allowed_warning' ? ' · 경고' : w.status === 'rejected' ? ' · 한도' : '';
   return (
     <HStack gap={2} vAlign="center" wrap="wrap">
-      <Badge variant={obs.status === 'rejected' ? 'error' : obs.status === 'allowed_warning' ? 'warning' : 'neutral'} label={`${label} ${pct}%${tag}`} />
-      <Text type="supporting" color="secondary">{`CLI 관측 · ${fmtHM(obs.observed_at)}에 봄${obs.resets_at != null ? ` · ${fmtHM(obs.resets_at)}에 초기화` : ' · 초기화 미정'}`}</Text>
+      <Badge variant={w.status === 'rejected' ? 'error' : w.status === 'allowed_warning' ? 'warning' : 'neutral'} label={`${w.label} ${w.usedPct}%${tag}`} />
+      <Text type="supporting" color="secondary">{`CLI 관측 · ${w.seen}${w.resets_at != null ? ` · ${fmtHM(w.resets_at)}에 초기화` : ' · 초기화 미정'}`}</Text>
     </HStack>
   );
 }
 
-
-/** CLI 관측 창 모두 — 5시간 · 7일 창과 agy 묶음별 창. */
+/** CLI 관측 창 모두 — 5시간 · 7일 창, agy 묶음별 창, CLI가 알려 준 그 밖의 창(이름 그대로), 그다음 지난 창. */
 function CliLimitsView({limits}: {limits: Row}) {
+  const nowMs = Date.now();
   return (
     <VStack gap={1}>
-      {limits.five_hour && <ObservedWindow label="5시간 창" obs={limits.five_hour} />}
-      {limits.seven_day && <ObservedWindow label="7일 창" obs={limits.seven_day} />}
-      {(limits.groups ?? []).map((g: Row) => (
-        <VStack gap={1} key={g.id}>
-          {g.five_hour && <ObservedWindow label={`${g.label} 5시간 창`} obs={g.five_hour} />}
-          {g.seven_day && <ObservedWindow label={`${g.label} 7일 창`} obs={g.seven_day} />}
-        </VStack>
+      {cliWindowViews(limits, nowMs).map((w, n) => (
+        <ObservedWindow key={`${w.label}-${n}`} w={w} />
       ))}
     </VStack>
   );
@@ -206,7 +210,7 @@ function AccountRunUsage({isNarrow, refreshSeq = 0}: {isNarrow: boolean; refresh
   return (
     <Block
       title="계정별 작업 실행 사용량"
-      hint="작업 실행이 남긴 환산 비용과 토큰(실행기가 알려 준 것만)을 계정별로 더합니다. 걸음은 도구 호출 수입니다. 창 사용률: Claude · Codex · agy 계정은 CLI가 알려 준 값(CLI 관측 — 마지막 실행 때의 값, agy는 모델 묶음별)을 보입니다. 관측이 없거나 초기화가 지났으면 계정 편집에서 적은 5시간 창 크기로 셈한 어림값입니다."
+      hint="작업 실행이 남긴 환산 비용과 토큰(실행기가 알려 준 것만)을 계정별로 더합니다. 걸음은 도구 호출 수입니다. 창 사용률: Claude · Codex · agy 계정은 CLI가 알려 준 값(CLI 관측 — 마지막 실행 때의 값, agy는 모델 묶음별)을 보입니다. 관측마다 언제 본 값인지 붙습니다. 관측이 없거나 초기화가 지났으면 계정 편집에서 적은 5시간 창 크기로 셈한 어림값입니다(지난 창은 위 “사용량” 표에 알립니다)."
       actions={<Pick label="기간" isLabelHidden size="sm" options={[{value: '5h', label: '최근 5시간'}, {value: '24h', label: '최근 24시간'}, {value: '7d', label: '최근 7일'}]} value={since} onChange={setSince} />}>
       {data.error && <Banner status="error" title={data.error} />}
       <Table
@@ -292,7 +296,9 @@ export function AccountsPage() {
       </VStack>
     ) : u.cli_limits != null ? (
       <VStack gap={1}>
-        {hasCliLimits(u.cli_limits) ? <CliLimitsView limits={u.cli_limits} /> : <Text color="secondary">{notObservedLimitsText(u.runner)}</Text>}
+        {!hasCliLimits(u.cli_limits) && <Text color="secondary">{notObservedLimitsText(u.runner)}</Text>}
+        <CliLimitsView limits={u.cli_limits} />
+        {!canRefreshLimits(u.runner) && changeHint(u.runner) && <Text type="supporting" color="secondary">{changeHint(u.runner)}</Text>}
         {canRefreshLimits(u.runner) && (
           <HStack gap={2} vAlign="center" wrap="wrap">
             <Button
@@ -417,7 +423,7 @@ export function AccountsPage() {
         verticalAlign="top"
         emptyState={<EmptyState title="계정이 없습니다" description="작업자가 쓸 로그인을 추가하세요. fake 실행기는 계정 없이도 됩니다." actions={<Button label="계정 추가" variant="primary" onClick={() => setEdit('new')} />} />}
       />
-      <Block title="사용량" hint="모든 모델 호출(대화·요약·회고·검색·위임·검토)을 계정별로 셉니다. 토큰은 입력·출력·캐시를 합친 값이고, 비용은 계정에 적은 단가로 셈한 추정입니다. agy 계정은 “한도 새로고침”으로 실행 없이 지금 값을 읽을 수 있습니다(모델 호출 없음 · 60초 간격).">
+      <Block title="사용량" hint="모든 모델 호출(대화·요약·회고·검색·위임·검토)을 계정별로 셉니다. 토큰은 입력·출력·캐시를 합친 값이고, 비용은 계정에 적은 단가로 셈한 추정입니다. “알려 준 한도”는 값마다 언제 본 값인지 붙고, 초기화 시각이 지난 값은 퍼센트 없이 “지난 창”으로 알립니다. agy 계정은 “한도 새로고침”으로 실행 없이 지금 값을 읽을 수 있고(모델 호출 없음 · 60초 간격), Claude · Codex 계정은 그 계정으로 실행이 돌 때 바뀝니다.">
         <Table data={usage.data ?? []} columns={narrowColumns(usageColumns, isNarrow, {
             name: {header: '계정 · 사용량', renderCell: u => (
               <VStack gap={2}>

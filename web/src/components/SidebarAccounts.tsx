@@ -57,15 +57,25 @@ function readOpen(): string[] {
 
 const BAR_VARIANT = {normal: 'accent', warning: 'warning', error: 'error', unknown: 'neutral'} as const;
 
-/** 항목 하나의 막대. 모르는 값은 빈 막대에 "알 수 없음". */
-function ItemBar({item}: {item: ItemView}) {
-  return <ProgressBar label={item.label} value={item.value} variant={BAR_VARIANT[item.tone]} isDisabled={item.tone === 'unknown'} hasValueLabel formatValueLabel={() => item.text} />;
+/** 항목 하나의 막대. 모르는 값은 빈 막대에 "알 수 없음", 초기화가 지난 값은 빈 막대에 "지난 창". 펼쳤을 때는 아래에 언제 본 값인지. */
+function ItemBar({item, showSeen}: {item: ItemView; showSeen: boolean}) {
+  const bar = <ProgressBar label={item.label} value={item.value} variant={BAR_VARIANT[item.tone]} isDisabled={item.tone === 'unknown'} hasValueLabel formatValueLabel={() => item.text} />;
+  if (!showSeen || !item.seen) return bar;
+  return (
+    <VStack gap={0.5}>
+      {bar}
+      <Text type="supporting" color="secondary" maxLines={1}>
+        {item.seen}
+      </Text>
+    </VStack>
+  );
 }
 
 function AccountRow({account, focus, isOpen, onToggle, onGo, nowMs}: {account: SummaryAccount; focus: Focus; isOpen: boolean; onToggle: () => void; onGo: () => void; nowMs: number}) {
   const v = accountRowView(account, focus, nowMs);
   const rest = v.main ? v.items.filter(i => i !== v.main && !(i.label === v.main!.label && i.text === v.main!.text)) : v.items;
-  const canOpen = rest.length > 0;
+  // 펼치면 나머지 항목, 항목마다 언제 본 값인지, 값이 언제 바뀌는지(실행기마다)가 보인다.
+  const canOpen = rest.length > 0 || !!v.main?.seen || !!v.hint;
   const tip = (
     <VStack gap={0.5}>
       {v.tip.split('\n').map((line, i) => (
@@ -101,8 +111,13 @@ function AccountRow({account, focus, isOpen, onToggle, onGo, nowMs}: {account: S
             한도 없음
           </Text>
         )}
-        {v.main && <ItemBar item={v.main} />}
-        {canOpen && isOpen && rest.map((i, n) => <ItemBar key={`${i.label}-${n}`} item={i} />)}
+        {v.main && <ItemBar item={v.main} showSeen={canOpen && isOpen} />}
+        {canOpen && isOpen && rest.map((i, n) => <ItemBar key={`${i.label}-${n}`} item={i} showSeen />)}
+        {canOpen && isOpen && v.hint && (
+          <Text type="supporting" color="secondary">
+            {v.hint}
+          </Text>
+        )}
       </VStack>
     </Tooltip>
   );

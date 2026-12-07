@@ -173,7 +173,7 @@ export function accountUsage(db: Db, nowMs = now()): Row[] {
       cli_runs: { today: cli(t0), week: cli(t0 - 6 * 86_400_000), month: cli(t0 - 29 * 86_400_000) },
       budget_used: a.daily_tokens != null ? Math.min(100, Math.round((today.tokens / a.daily_tokens) * 100)) : a.daily_budget_usd != null && today.cost != null ? Math.min(100, Math.round((today.cost / a.daily_budget_usd) * 100)) : null,
       limits: lim ? { ...parseJson<Row>(lim.data, {}), model: lim.model, measured_at: lim.measured_at } : null,
-      cli_limits: CLI_LIMIT_RUNNERS.has(a.runner) ? accountCliLimits(db, a.id, nowMs) : null,
+      cli_limits: CLI_LIMIT_RUNNERS.has(a.runner) ? accountCliLimits(db, a.id, nowMs, { withExpired: true }) : null,
       states: states.filter((s) => s.account_id === a.id),
       by_purpose: db.all('SELECT purpose, count(*) AS calls, sum(input + output + cache_read + cache_write) AS tokens FROM model_calls WHERE account_id = ? AND created_at >= ? AND ok = 1 GROUP BY purpose ORDER BY tokens DESC', a.id, t0 - 29 * 86_400_000),
     };
@@ -246,7 +246,13 @@ const AGY_GROUPS = [
 export interface CliLimitGroup { id: string; label: string; five_hour: Row | null; seven_day: Row | null }
 /** CLI가 알려 준 그 밖의 창 하나: window는 CLI가 준 이름 그대로, model은 모델별 주간 창(seven_day_<모델>)일 때 그 모델 이름. */
 export interface CliOtherWindow { window: string; model: string | null; utilization: number; resets_at: number | null; status: string | null; observed_at: number }
-export interface CliLimits { five_hour: Row | null; seven_day: Row | null; groups?: CliLimitGroup[]; others?: CliOtherWindow[] }
+/**
+ * 초기화 시각이 지난 관측 하나(지난 창). 사용률은 싣지 않는다 — 지난 창의 값을 지금 남은 양처럼 보이지 않게.
+ * window: five_hour · seven_day, 또는 CLI가 준 그 밖의 창 이름 그대로. group: agy 묶음의 이름표(Gemini 등), 그 밖은 null. model: 모델별 주간 창이면 그 모델.
+ */
+export interface CliExpiredWindow { window: string; group: string | null; model: string | null; resets_at: number; observed_at: number }
+/** expired: withExpired로 물었고 지난 관측이 있을 때만 싣는다(저장된 창 이름 순). */
+export interface CliLimits { five_hour: Row | null; seven_day: Row | null; groups?: CliLimitGroup[]; others?: CliOtherWindow[]; expired?: CliExpiredWindow[] }
 
 /** 모델별 주간 창으로 보는 이름: `seven_day_<모델>`. 모델 이름은 Claude의 모델 이름만 — 그 밖(overage_included · oauth_apps 등)은 모델이 아니다. */
 const MODEL_WEEKLY = /^seven_day_(opus|sonnet|haiku|fable)$/;
@@ -257,30 +263,38 @@ export const modelOfWindow = (window: string): string | null => MODEL_WEEKLY.exe
  * resets_at 0(agy가 1970-01-01로 알려 준 아직 쓰지 않은 창)은 지나지 않은 것으로 보고 resets_at: null로 돌려준다.
  * agy의 `묶음:창` 관측은 groups에 고정 순서(Gemini → Claude · GPT)로 모은다 — 관측이 하나도 없으면 groups 키를 싣지 않는다.
  * CLI가 알려 준 그 밖의 창(`cli:<이름>` — 모델별 주간 · Iris가 모르는 종류)은 others에 창 이름 순으로 — 없으면 others 키를 싣지 않는다.
+ * withExpired: 지난 관측을 지금 값 자리에 넣지 않고 expired 목록(사용률 없이)으로 따로 싣는다 — 화면이 "지난 창의 값"이라고 알리게.
+ * 묻지 않으면(대화 상세 sessionAccount 등) 지금처럼 뺀다.
  */
-export function accountCliLimits(db: Db, accountId: string, nowMs = now()): CliLimits {
+export function accountCliLimits(db: Db, accountId: string, nowMs = now(), opts: { withExpired?: boolean } = {}): CliLimits {
   const out: CliLimits = { five_hour: null, seven_day: null };
   const grouped = new Map<string, { five_hour: Row | null; seven_day: Row | null }>();
   const others: CliOtherWindow[] = [];
-  for (const r of db.all('SELECT window, utilization, resets_at, status, observed_at FROM account_cli_limits WHERE account_id = ? AND (resets_at > ? OR resets_at = 0) ORDER BY window', accountId, nowMs)) {
-    const v = { utilization: r.utilization, resets_at: r.resets_at > 0 ? r.resets_at : null, status: r.status, observed_at: r.observed_at };
-    if (String(r.window).startsWith('cli:')) {
-      const name = String(r.window).slice(4);
-      if (name) others.push({ window: name, model: modelOfWindow(name), ...v });
+  const expired: CliExpiredWindow[] = [];
+  for (const r of db.all('SELECT window, utilization, resets_at, status, observed_at FROM account_cli_limits WHERE account_id = ? ORDER BY window', accountId)) {
+    const isOther = String(r.window).startsWith('cli:');
+    const name = isOther ? String(r.window).slice(4) : null;
+    const [g, w] = isOther ? [null, name!] : String(r.window).includes(':') ? String(r.window).split(':', 2) : [null, String(r.window)];
+    if (!w || (!isOther && w !== 'five_hour' && w !== 'seven_day')) continue;
+    const group = g === null ? null : AGY_GROUPS.find((x) => x.id === g) ?? undefined;
+    if (group === undefined) continue;
+    if (!(r.resets_at > nowMs || r.resets_at === 0)) {
+      if (opts.withExpired) expired.push({ window: w, group: group?.label ?? null, model: isOther ? modelOfWindow(w) : null, resets_at: r.resets_at, observed_at: r.observed_at });
       continue;
     }
-    const [g, w] = String(r.window).includes(':') ? String(r.window).split(':', 2) : [null, String(r.window)];
-    if (w !== 'five_hour' && w !== 'seven_day') continue;
-    if (g === null) out[w] = v;
-    else if (AGY_GROUPS.some((x) => x.id === g)) {
-      const slot = grouped.get(g) ?? { five_hour: null, seven_day: null };
-      slot[w] = v;
-      grouped.set(g, slot);
+    const v = { utilization: r.utilization, resets_at: r.resets_at > 0 ? r.resets_at : null, status: r.status, observed_at: r.observed_at };
+    if (isOther) others.push({ window: w, model: modelOfWindow(w), ...v });
+    else if (group === null) out[w as 'five_hour' | 'seven_day'] = v;
+    else {
+      const slot = grouped.get(group.id) ?? { five_hour: null, seven_day: null };
+      slot[w as 'five_hour' | 'seven_day'] = v;
+      grouped.set(group.id, slot);
     }
   }
   const groups = AGY_GROUPS.filter((x) => grouped.has(x.id)).map((x) => ({ id: x.id, label: x.label, ...grouped.get(x.id)! }));
   if (groups.length) out.groups = groups;
   if (others.length) out.others = others;
+  if (expired.length) out.expired = expired;
   return out;
 }
 
@@ -388,9 +402,12 @@ export type RemainingBasis = 'cli_observed' | 'agy_read' | 'window_estimate' | '
  * fable 항목에만 model(opus 등) · window(CLI가 준 창 이름, 예: seven_day_opus)가 있고, 관측이 없으면 둘 다 null에 unknown_reason 'not_observed'
  * (CLI가 알려 주지 않았거나 초기화가 지나 지금 쓸 관측이 없음 — 값을 지어내지 않는다).
  */
-export interface SummaryItem { key: 'quota' | 'weekly' | 'fable'; group: string | null; remaining_pct: number | null; basis: RemainingBasis | null; resets_at: number | null; observed_at: number | null; model?: string | null; window?: string | null; unknown_reason?: 'not_observed' }
-/** CLI가 알려 준 그 밖의 창(모델별 주간이 아닌 것 — 예: seven_day_overage_included, Iris가 모르는 이름) 하나. window는 CLI가 준 이름 그대로. */
-export interface SummaryOther { window: string; remaining_pct: number; basis: 'cli_observed'; status: string | null; resets_at: number | null; observed_at: number }
+export interface SummaryItem { key: 'quota' | 'weekly' | 'fable'; group: string | null; remaining_pct: number | null; basis: RemainingBasis | null; resets_at: number | null; observed_at: number | null; model?: string | null; window?: string | null; unknown_reason?: 'not_observed' | 'expired' }
+/**
+ * CLI가 알려 준 그 밖의 창(모델별 주간이 아닌 것 — 예: seven_day_overage_included, Iris가 모르는 이름) 하나. window는 CLI가 준 이름 그대로.
+ * 초기화가 지난 관측은 expired: true에 remaining_pct · basis null(지난 창의 사용률을 남은 양으로 보이지 않는다).
+ */
+export interface SummaryOther { window: string; remaining_pct: number | null; basis: 'cli_observed' | null; status: string | null; resets_at: number | null; observed_at: number; expired?: true }
 /** others: 그 밖의 창 관측이 있을 때만 싣는다. */
 export interface AccountSummary { id: string; name: string; runner: string; unlimited: boolean; state: { status: string; model: string; release_at: number | null } | null; items: SummaryItem[]; others?: SummaryOther[] }
 
@@ -404,6 +421,8 @@ const left = (usedPct: number): number => Math.max(0, Math.min(100, Math.round(1
  * 가장 적게 남은 것과 그 근거. 아는 것이 없으면 null.
  * 주간(weekly)은 CLI 관측만. Fable(claude 계정의 모델별 주간 한도)은 CLI가 알려 준 seven_day_<모델> 창 — 모델마다 한 항목, 없으면 값 null인 한 항목.
  * 그 밖의 창(CLI가 알려 준 모르는 종류)은 others에 창 이름 그대로.
+ * 초기화 시각이 지난 관측(지난 창)은 남은 양으로 쓰지 않는다 — 그 항목은 remaining_pct · basis null에 unknown_reason 'expired', 관측 시각 · 지난 초기화 시각을 싣는다.
+ * 다만 쿼터는 지난 5시간 창 대신 쓸 수 있는 근거(창 환산 · 하루 한도)가 있으면 그것을 보인다(그때 지난 창 표시는 싣지 않는다).
  * unlimited: 이 컴퓨터에서 도는 모델 서버(base_url이 127.0.0.1 · localhost)이고 하루 예산 · 토큰 · 5시간 창 크기를 정하지 않은 계정 — 항목을 싣지 않는다.
  * state: limited · auth_blocked만(probe는 막힘이 아니다). 계정 전체('*')가 먼저, 다음은 무거운 것.
  */
@@ -417,8 +436,13 @@ export function accountSummary(db: Db, nowMs = now()): { accounts: AccountSummar
     if (a.runner === 'native' && !limited && LOCAL_URL.test(String(a.base_url ?? ''))) return { ...base, unlimited: true, items: [] };
 
     const unknown = (key: SummaryItem['key'], group: string | null = null): SummaryItem => ({ key, group, remaining_pct: null, basis: null, resets_at: null, observed_at: null });
-    const observed = (key: SummaryItem['key'], obs: Row | null, basis: RemainingBasis, group: string | null = null): SummaryItem =>
-      obs ? { key, group, remaining_pct: left(obs.utilization * 100), basis, resets_at: obs.resets_at ?? null, observed_at: obs.observed_at ?? null } : unknown(key, group);
+    const cli = CLI_LIMIT_RUNNERS.has(a.runner) ? accountCliLimits(db, a.id, nowMs, { withExpired: true }) : null;
+    const expired = cli?.expired ?? [];
+    const expiredOf = (window: string, group: string | null): CliExpiredWindow | null => expired.find((e) => e.window === window && e.group === group) ?? null;
+    /** 지금 관측이 있으면 남은 양, 없고 지난 관측이 있으면 지난 창 표시, 둘 다 없으면 모름. */
+    const observed = (key: SummaryItem['key'], obs: Row | null, basis: RemainingBasis, group: string | null = null, old: CliExpiredWindow | null = null): SummaryItem =>
+      obs ? { key, group, remaining_pct: left(obs.utilization * 100), basis, resets_at: obs.resets_at ?? null, observed_at: obs.observed_at ?? null }
+        : old ? { ...unknown(key, group), resets_at: old.resets_at, observed_at: old.observed_at, unknown_reason: 'expired' } : unknown(key, group);
     // Iris가 거는 하루 한도(토큰 · 예산). 창의 한도와 따로 걸리므로, 더 적게 남은 쪽이 실제로 쓸 수 있는 양이다.
     const daily: SummaryItem[] = [];
     if (a.daily_tokens != null || a.daily_budget_usd != null) {
@@ -430,26 +454,38 @@ export function accountSummary(db: Db, nowMs = now()): { accounts: AccountSummar
     /** 창의 값(관측 · 환산)과 하루 한도 가운데 가장 적게 남은 것. 같으면 앞의 것(창 → 토큰 → 예산). */
     const tightest = (windowItem: SummaryItem): SummaryItem =>
       [windowItem, ...daily].reduce((x, y) => (y.remaining_pct != null && (x.remaining_pct == null || y.remaining_pct < x.remaining_pct) ? { ...y, group: windowItem.group } : x));
-    const cli = CLI_LIMIT_RUNNERS.has(a.runner) ? accountCliLimits(db, a.id, nowMs) : null;
     const items: SummaryItem[] = [];
-    if (cli?.groups?.length) {
-      for (const g of cli.groups) items.push(tightest(observed('quota', g.five_hour, 'agy_read', g.label)), observed('weekly', g.seven_day, 'agy_read', g.label));
+    // agy 묶음: 지금 관측이 있거나 지난 관측만 남은 묶음 모두(고정 순서) — 한 묶음이 다 지나도 그 줄은 "지난 창"으로 남는다.
+    const groupLabels = AGY_GROUPS.map((x) => x.label).filter((l) => cli?.groups?.some((g) => g.label === l) || expired.some((e) => e.group === l));
+    if (groupLabels.length) {
+      for (const label of groupLabels) {
+        const g = cli?.groups?.find((x) => x.label === label);
+        items.push(tightest(observed('quota', g?.five_hour ?? null, 'agy_read', label, expiredOf('five_hour', label))), observed('weekly', g?.seven_day ?? null, 'agy_read', label, expiredOf('seven_day', label)));
+      }
     } else {
       const basis: RemainingBasis = a.runner === 'agy' ? 'agy_read' : 'cli_observed';
-      let quota = observed('quota', cli?.five_hour ?? null, basis);
+      let quota = observed('quota', cli?.five_hour ?? null, basis, null, expiredOf('five_hour', null));
       if (quota.basis === null) {
         const est = windowEstimate(db, a, nowMs);
-        if (est.pct != null) quota = { ...quota, remaining_pct: left(est.pct), basis: 'window_estimate' };
+        if (est.pct != null) quota = { ...unknown('quota'), remaining_pct: left(est.pct), basis: 'window_estimate' };
       }
-      items.push(tightest(quota), observed('weekly', cli?.seven_day ?? null, basis));
+      // 하루 한도가 있으면 tightest가 그 항목(지난 창 표시 없이)을 고른다.
+      items.push(tightest(quota), observed('weekly', cli?.seven_day ?? null, basis, null, expiredOf('seven_day', null)));
     }
-    const models = (cli?.others ?? []).filter((o) => o.model);
+    const models: Array<{ model: string; window: string; obs: Row | null; old: CliExpiredWindow | null }> = [
+      ...(cli?.others ?? []).filter((o) => o.model).map((o) => ({ model: o.model!, window: o.window, obs: o as Row, old: null })),
+      ...expired.filter((e) => e.model).map((e) => ({ model: e.model!, window: e.window, obs: null, old: e })),
+    ].sort((x, y) => x.window.localeCompare(y.window));
     if (a.runner === 'claude' || models.length) {
-      if (models.length) for (const o of models) items.push({ ...observed('fable', o, 'cli_observed'), model: o.model, window: o.window });
+      if (models.length) for (const m of models) items.push({ ...observed('fable', m.obs, 'cli_observed', null, m.old), model: m.model, window: m.window });
       else items.push({ ...unknown('fable'), model: null, window: null, unknown_reason: 'not_observed' });
     }
-    const others: SummaryOther[] = (cli?.others ?? []).filter((o) => !o.model)
-      .map((o) => ({ window: o.window, remaining_pct: left(o.utilization * 100), basis: 'cli_observed', status: o.status, resets_at: o.resets_at, observed_at: o.observed_at }));
+    const others: SummaryOther[] = [
+      ...(cli?.others ?? []).filter((o) => !o.model)
+        .map((o): SummaryOther => ({ window: o.window, remaining_pct: left(o.utilization * 100), basis: 'cli_observed', status: o.status, resets_at: o.resets_at, observed_at: o.observed_at })),
+      ...expired.filter((e) => !e.model && e.group === null && e.window !== 'five_hour' && e.window !== 'seven_day')
+        .map((e): SummaryOther => ({ window: e.window, remaining_pct: null, basis: null, status: null, resets_at: e.resets_at, observed_at: e.observed_at, expired: true })),
+    ];
     return { ...base, unlimited: false, items, ...(others.length ? { others } : {}) };
   });
   return { accounts };
