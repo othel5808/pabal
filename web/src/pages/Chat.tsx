@@ -36,7 +36,7 @@ import {FormDialog, Pick, Time, fmtHM, useNarrow, type PickOption} from '../ui';
 import {InboxActions, Prose} from '../components/MyTurn';
 import {CopyMenu, CopyableMarkdown, CopyableProse, ExportDialog} from '../copy';
 import {DeleteDialog, RenameDialog, SessionRowMenu} from '../sessionMenu';
-import {activityMark, afterDelete, noMatchText, seenTargets, shownTitle, visibleSessions, waitingButtonText, waitingFilter, waitingMeCount} from '../sessionList';
+import {activityMark, afterDelete, leftSessions, noMatchText, seenTargets, shownTitle, visibleSessions, waitingButtonText, waitingFilter, waitingMeCount} from '../sessionList';
 import {settingLine} from '../settingLine';
 import {PROCESS_NOTE} from '../chatSettings';
 import {NO_PROFILE_TEXT, changeDraft, checkModel, chooseDraftModel, createBody, createFailure, draftInput, draftYolo, draftView, newDraft, retryTarget, settleDraft, type CreatedSession, type Draft, type DraftDefaults, LOADING_SEND_TEXT, LOADING_TEXT} from '../chatDraft';
@@ -2078,13 +2078,28 @@ function ActivityEnd({s}: {s: Row}) {
   );
 }
 
-/** 열려 있는 대화(한 대화 보기의 대화 · 보드의 창)를 본 것으로 친다(seenTargets — 새 답이 있거나 본 적 없는 것만). 실패해도 화면을 막지 않는다. */
+/**
+ * 열려 있는 대화(한 대화 보기의 대화 · 보드의 창)를 본 것으로 친다(seenTargets — 새 답 · 본 적 없음 · 본 뒤 바뀜, 더 급한 상태에 가려진 새 답 포함).
+ * 대화를 떠날 때(다른 대화로 옮김 · 창 닫기)도 떠난 대화를 한 번 더 부른다(leftSessions). 실패해도 화면을 막지 않는다.
+ */
 export function useMarkSeen(open: string[], list: Row[], reload: () => void): void {
   const key = seenTargets(open, list as {id: string}[]).join(',');
   useEffect(() => {
     if (!key) return;
     Promise.all(key.split(',').map(id => markSessionSeen(id))).then(reload, () => {});
   }, [key, reload]);
+  const openKey = open.join(',');
+  const prev = useRef<string[]>([]);
+  useEffect(() => {
+    const now = openKey ? openKey.split(',') : [];
+    const left = leftSessions(prev.current, now);
+    prev.current = now;
+    if (left.length) Promise.all(left.map(id => markSessionSeen(id))).then(reload, () => {});
+  }, [openKey, reload]);
+  // 화면을 떠날 때(다른 메뉴로 옮김) 열려 있던 대화도 부른다.
+  useEffect(() => () => {
+    for (const id of prev.current) markSessionSeen(id).catch(() => {});
+  }, []);
 }
 
 /** 좁은 화면인지(보드는 창을 한 줄로 세우고 목록을 접어 넣고, 한 대화 보기는 목록과 대화를 나눠 보인다). 경계는 ui.tsx의 useNarrow 하나다. */

@@ -96,12 +96,23 @@ export function visibleSessions<T extends {title?: string | null; activity?: str
 
 /**
  * 본 것으로 치기(POST /api/sessions/:id/seen)를 부를 대화: 열려 있는 대화(한 대화 보기의 대화 · 보드에 띄운 창) 가운데
- * 새 답이 있거나 한 번도 본 적 없는(seen_at이 null) 것. 목록에 없거나 칸이 없는(옛 서버) 줄은 부르지 않는다.
+ * 새 답이 있거나, 한 번도 본 적 없거나(seen_at이 null), 마지막으로 본 뒤 바뀐(updated_at > seen_at) 것.
+ * 마지막 것은 더 급한 상태(나를 기다림 · 실패 · 도는 중 등)에 가려 activity가 new_reply가 아니어도 새 답이 있을 수 있어서다 —
+ * 답이 오면 updated_at이 그 시각으로 오르므로(addMessage) 가려진 새 답을 놓치지 않는다. 부르면 seen_at이 지금이 되어 되풀이되지 않는다.
+ * 목록에 없거나 칸이 없는(옛 서버) 줄은 부르지 않는다.
  */
-export function seenTargets(open: string[], list: {id: string; activity?: string | null; seen_at?: number | null}[]): string[] {
+export function seenTargets(open: string[], list: {id: string; activity?: string | null; seen_at?: number | null; updated_at?: number | null}[]): string[] {
   const byId = new Map(list.map(s => [s.id, s]));
   return open.filter(id => {
     const s = byId.get(id);
-    return Boolean(s) && (s!.activity === 'new_reply' || s!.seen_at === null);
+    if (!s) return false;
+    if (s.activity === 'new_reply' || s.seen_at === null) return true;
+    return typeof s.seen_at === 'number' && typeof s.updated_at === 'number' && s.updated_at > s.seen_at;
   });
+}
+
+/** 떠난 대화: 앞서 열려 있다가 이제 닫힌(다른 대화로 옮긴 · 보드 창을 닫은) 것. 열려 있던 동안 보인 답을 본 것으로 친다. */
+export function leftSessions(before: string[], after: string[]): string[] {
+  const now = new Set(after);
+  return before.filter(id => !now.has(id));
 }

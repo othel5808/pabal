@@ -49,7 +49,7 @@ test('지운 뒤: 한 대화 보기에서 연 대화를 지웠으면 대화 없�
 });
 
 // ── 대화 목록 상태(작업 t_6jdyv6xb 3단계): 줄 표시 · 나를 기다리는 대화만 추려 보기 · 본 것으로 치기 대상 ──
-import { activityMark, waitingFilter, visibleSessions, waitingMeCount, waitingButtonText, seenTargets } from '../web/src/sessionList.ts';
+import { activityMark, waitingFilter, visibleSessions, waitingMeCount, waitingButtonText, seenTargets, leftSessions } from '../web/src/sessionList.ts';
 import { SESSION_ACTIVITIES } from '../src/core/session-activity.ts';
 import { sessionActivityText } from '../src/core/session-activity-text.ts';
 
@@ -132,4 +132,23 @@ test('본 것으로 치기 대상: 열려 있는(한 대화 · 보드 창) 대�
   assert.deepEqual(seenTargets([], list), []);
   assert.deepEqual(seenTargets(['s_5'], list), [], '칸이 없는 옛 서버 줄은 부르지 않는다');
   assert.deepEqual(seenTargets(['s_4', 's_2'], list), ['s_4']);
+});
+
+test('본 것으로 치기 대상: 더 급한 상태(나를 기다림 · 실패 · 도는 중 등)에 가려진 새 답도 — 마지막으로 본 뒤 바뀐(updated_at > seen_at) 열린 대화는 부른다', () => {
+  const list = [
+    { id: 'w', activity: 'waiting_me', seen_at: 100, updated_at: 200 },
+    { id: 'f', activity: 'failed', seen_at: 100, updated_at: 150 },
+    { id: 'r', activity: 'running', seen_at: 100, updated_at: 101 },
+    { id: 'same', activity: 'waiting_me', seen_at: 200, updated_at: 200 },
+    { id: 'old', activity: 'none', seen_at: 300, updated_at: 200 },
+  ];
+  assert.deepEqual(seenTargets(['w', 'f', 'r', 'same', 'old'], list), ['w', 'f', 'r']);
+  assert.deepEqual(seenTargets(['same', 'old'], list), [], '본 뒤 바뀐 것이 없으면 다시 부르지 않는다(되풀이 없음)');
+});
+
+test('본 것으로 치기: 대화를 닫거나 다른 대화로 옮길 때 떠난 대화도 부른다(열려 있던 동안 보인 답을 본 것으로)', () => {
+  assert.deepEqual(leftSessions(['a', 'b'], ['b', 'c']), ['a']);
+  assert.deepEqual(leftSessions(['a'], []), ['a']);
+  assert.deepEqual(leftSessions([], ['a']), []);
+  assert.deepEqual(leftSessions(['a', 'b'], ['b', 'a']), [], '순서만 바뀌면 부르지 않는다');
 });
