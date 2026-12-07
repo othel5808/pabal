@@ -1163,6 +1163,33 @@ const MIGRATIONS: string[] = [
       AND project_id IS NULL AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = c.session_id AND s.project_id IS NOT NULL)
     GROUP BY detail;
   `,
+  // 들어오는 웹훅(src/core/inbound-webhooks.ts): 밖에서 온 서명된 POST로 큐 작업을 만드는 받는 곳. 프로젝트의 webhook_url(밖으로 알리기)과 다르다.
+  //  비밀값 칸은 두지 않는다 — 값은 비밀값 보관소(키체인)에만 있다. events: JSON 배열(없으면 모든 이벤트). scheme: generic | github | gitlab.
+  //  inbound_webhook_deliveries: 중복 판정의 유일한 기준. 줄마다 새 id(작업 멱등키 webhook:<id>), 기간이 지난 줄은 판정 때 지운다.
+  `
+  CREATE TABLE inbound_webhooks (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    title_tpl TEXT NOT NULL,
+    body_tpl TEXT NOT NULL DEFAULT '',
+    events TEXT,
+    scheme TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    last_received_at INTEGER,
+    received_count INTEGER NOT NULL DEFAULT 0,
+    rejected_count INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  CREATE TABLE inbound_webhook_deliveries (
+    id TEXT PRIMARY KEY,
+    webhook_id TEXT NOT NULL REFERENCES inbound_webhooks(id) ON DELETE CASCADE,
+    delivery TEXT NOT NULL,
+    received_at INTEGER NOT NULL,
+    task_id TEXT,
+    UNIQUE (webhook_id, delivery)
+  ) STRICT;
+  `,
 ];
 
 function migrate(db: Db): void {

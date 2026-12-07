@@ -104,6 +104,12 @@ export interface Settings {
   skill_archive_days: number;
   /** 자동 정리를 도는 간격(일, 1 ~ 365). 기본 7. 사용자만 바꾼다. */
   skill_curate_every_days: number;
+  /** 들어오는 웹훅(src/core/inbound-webhooks.ts)이 받는 본문의 최대 크기(바이트, 1024 ~ 10485760). 넘으면 413. 기본 1048576(1MB). 사용자만 바꾼다. */
+  webhook_max_body_bytes: number;
+  /** 들어오는 웹훅 받는 곳마다 분당 받는 횟수(1 ~ 1000). 넘으면 429. 서버 메모리에서 센다. 기본 30. 사용자만 바꾼다. */
+  webhook_rate_per_min: number;
+  /** 같은 배달 번호를 한 번만 처리하는 기간(분, 1 ~ 10080). 기본 60. 사용자만 바꾼다. */
+  webhook_dedupe_min: number;
 }
 
 /** 아래 셋의 기본값은 이 설정이 생기기 전 코드에 박혀 있던 값이다(기본값에서 동작이 바뀌지 않게). 범위는 지시서를 쓴 에이전트가 정한 값이다(사용자 결정 아님). */
@@ -111,16 +117,18 @@ export const DEFAULT_VERIFY_RETRY_MAX = 1;
 export const DEFAULT_REVIEW_PARSE_RETRIES = 1;
 export const DEFAULT_VERIFY_TIMEOUT_ASK_AT = 2;
 /** 정수 설정의 범위 [최소, 최대]. */
-const INT_RANGE = { verify_retry_max: [0, 5], review_parse_retries: [0, 5], verify_timeout_ask_at: [1, 10], repo_parallel: [0, 20], checkpoint_max_count: [1, 1000], checkpoint_max_mb: [1, 100000], checkpoint_file_mb: [1, 1000], backup_keep: [1, 1000], skill_stale_days: [1, 3650], skill_archive_days: [2, 3650], skill_curate_every_days: [1, 365] } as const;
+const INT_RANGE = { verify_retry_max: [0, 5], review_parse_retries: [0, 5], verify_timeout_ask_at: [1, 10], repo_parallel: [0, 20], checkpoint_max_count: [1, 1000], checkpoint_max_mb: [1, 100000], checkpoint_file_mb: [1, 1000], backup_keep: [1, 1000], skill_stale_days: [1, 3650], skill_archive_days: [2, 3650], skill_curate_every_days: [1, 365], webhook_max_body_bytes: [1024, 10485760], webhook_rate_per_min: [1, 1000], webhook_dedupe_min: [1, 10080] } as const;
 /** 스킬 자동 정리 설정 — 사용자만 바꾼다(에이전트가 자기가 만든 스킬의 정리를 스스로 끄거나 바꾸지 못하게). 기본값은 지시서를 쓴 에이전트가 정한 값이다(사용자 결정 아님). */
 export const SKILL_CURATE_KEYS = ['skill_curate', 'skill_stale_days', 'skill_archive_days', 'skill_curate_every_days'] as const;
+/** 들어오는 웹훅의 한도 — 사용자만 바꾼다(밖에서 일을 시킬 수 있는 문의 한도를 에이전트가 넓히지 못하게). 기본값은 지시서를 쓴 에이전트가 정한 값이다(사용자 결정 아님). */
+export const WEBHOOK_LIMIT_KEYS = ['webhook_max_body_bytes', 'webhook_rate_per_min', 'webhook_dedupe_min'] as const;
 /** 되돌리기 스냅숏 설정 — 사용자만 바꾼다(에이전트가 스스로 안전망을 끄거나 넓히지 못하게). */
 const CHECKPOINT_KEYS = ['checkpoints', 'checkpoint_max_count', 'checkpoint_max_mb', 'checkpoint_file_mb'] as const;
 /** 백업 보관 개수의 기본값(src/core/backup.ts). 지시서를 쓴 에이전트가 정한 값이다(사용자 결정 아님). */
 export const DEFAULT_BACKUP_KEEP = 10;
 
 export const LEARNING_MODES = ['auto', 'propose', 'off'] as const;
-const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, repo_parallel: 0, verify_retry_max: DEFAULT_VERIFY_RETRY_MAX, review_parse_retries: DEFAULT_REVIEW_PARSE_RETRIES, verify_timeout_ask_at: DEFAULT_VERIFY_TIMEOUT_ASK_AT, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, guard_min_tasks: 2, inbox_owner: {}, yolo: null, queue_pause: null, checkpoints: false, checkpoint_max_count: 50, checkpoint_max_mb: 1000, checkpoint_file_mb: 20, backup_keep: DEFAULT_BACKUP_KEEP, deny_commands: [], deny_sites: [], url_allow_private: false, skill_curate: true, skill_stale_days: 14, skill_archive_days: 30, skill_curate_every_days: 7 };
+const DEFAULTS: Settings = { max_parallel: 3, limit_wait_min: 15, learning: 'auto', search: 'auto', searxng_url: null, os_notify: 'inbox', media_url: null, mailbox_repo: null, mailbox_auto: true, mailbox_roster: true, mailbox_send: 'ask', calendar_sync_min: 10, calendar_default: null, mail_sync_min: 10, mail_recent_days: 30, mail_recent_count: 500, stale_inbox_min: 30, verify_parallel: 1, repo_parallel: 0, verify_retry_max: DEFAULT_VERIFY_RETRY_MAX, review_parse_retries: DEFAULT_REVIEW_PARSE_RETRIES, verify_timeout_ask_at: DEFAULT_VERIFY_TIMEOUT_ASK_AT, morning_brief: false, morning_brief_time: '08:00', morning_brief_until: '12:00', morning_brief_agent: false, calendar_conflicts: true, mail_todo_suggest: true, mail_todo_agent: false, assistant_profile: null, split_nudge_steps: 40, guard_min_tasks: 2, inbox_owner: {}, yolo: null, queue_pause: null, checkpoints: false, checkpoint_max_count: 50, checkpoint_max_mb: 1000, checkpoint_file_mb: 20, backup_keep: DEFAULT_BACKUP_KEEP, deny_commands: [], deny_sites: [], url_allow_private: false, skill_curate: true, skill_stale_days: 14, skill_archive_days: 30, skill_curate_every_days: 7, webhook_max_body_bytes: 1048576, webhook_rate_per_min: 30, webhook_dedupe_min: 60 };
 
 export function getSettings(db: Db): Settings {
   const row = db.get<{ value: string }>("SELECT value FROM meta WHERE key = 'settings'");
@@ -139,6 +147,9 @@ export function updateSettings(db: Db, patch: Partial<Settings>, actor: string):
   }
   if (SKILL_CURATE_KEYS.some((k) => patch[k] !== undefined) && !byUser(actor)) {
     throw new IrisError('forbidden', `스킬 자동 정리 설정(skill_curate · skill_*_days)은 사용자만 바꿉니다(처리자: ${actor || '(없음)'}). 사용자에게 바꿔 달라고 하세요.`, 403);
+  }
+  if (WEBHOOK_LIMIT_KEYS.some((k) => patch[k] !== undefined) && !byUser(actor)) {
+    throw new IrisError('forbidden', `들어오는 웹훅 한도(webhook_*)는 사용자만 바꿉니다(처리자: ${actor || '(없음)'}). 사용자에게 바꿔 달라고 하세요.`, 403);
   }
   if (patch.yolo !== undefined) {
     // 켜고 끄기는 setYolo(src/core/yolo.ts) 한곳으로만 — 여기로 바꾸면 yolo 사건과 알림이 빠진다(PATCH /api/settings도 여기를 지난다).

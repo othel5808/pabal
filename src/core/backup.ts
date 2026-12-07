@@ -15,6 +15,9 @@
 //
 // 비밀값 검사의 범위: 이름 · 숨은 폴더 · 내용(개인 키 블록 · 토큰 모양 등)으로 보는 검사는 폴더 항목(skills/) 안의 파일에만 하는
 // 최선의 노력이다(SKILL.md도 예외 없이). DB(iris.db) 안의 글(대화 · 작업 본문 등)은 검사 대상이 아니다 — DB는 통째로 들어간다.
+//
+// 들어오는 웹훅(src/core/inbound-webhooks.ts)의 비밀값도 키체인에 있어 백업에 들지 않는다(withSecrets여도) — 받는 곳 설정은 DB에 있어 든다.
+// 되살린 곳의 키체인에 값이 없으면 그 받는 곳은 모든 요청을 거절하고, 사용자가 iris webhook rotate로 새 값을 만든다.
 import { spawnSync } from 'node:child_process';
 import { chmodSync, closeSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
