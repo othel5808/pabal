@@ -58,9 +58,10 @@ touches: src/core/session-activity.ts, src/core/sessions.ts, src/core/db.ts, src
 3. 웹 대화 목록의 표시 · 추려 보기 · 왼쪽 메뉴 판단 · README
 
 ## 이 단계가 맡는 것
-1. **상태 계산 한 곳.** 코어에 대화 하나의 상태 값을 정하는 순수 함수와, DB에서 재료를 모아 그 함수를 부르는 함수를 둔다(새 모듈 예: `src/core/session-activity.ts`, 이름은 기존 짜임을 따름). 값(예): `waiting_me` · `failed` · `running` · `waiting_children` · `new_reply` · `none`, 급한 순서대로 하나만. 재료(지금 코드에서 확인한 자리 — 다르면 코드를 따른다):
+1. **상태 계산 한 곳.** 코어에 대화 하나의 상태 값을 정하는 순수 함수와, DB에서 재료를 모아 그 함수를 부르는 함수를 둔다(새 모듈 예: `src/core/session-activity.ts`, 이름은 기존 짜임을 따름). 값(예): `waiting_me` · `failed` · `stopped` · `running` · `waiting_children` · `new_reply` · `none`, 급한 순서대로 하나만. **`stopped`(멈춤)는 반드시 따로 둔다** — 원래 요청 1번이 "사용자가 멈춘 것은 '멈춤'으로 따로"라고 했으므로 `none`이나 `failed`로 합치지 않는다. 순서는 실패 바로 뒤(나를 기다림 > 실패 > 멈춤 > 실행 중 > 하위 작업 > 새 답 > 없음). 멈춤은 실패와 같은 자리(가장 최근 턴)에서 정해지므로 둘이 함께 참일 수는 없다. 재료(지금 코드에서 확인한 자리 — 다르면 코드를 따른다):
    - 나를 기다림: `inbox`에 `session_id`가 이 대화이고 `status = 'pending'`인 것(지금 `listSessions`의 `pending_inbox`). 확인함의 "사용자 몫"만 셀지(`src/core/inbox-owner.ts`) 조사해 정하고 보고에 적는다 — 확인함의 내 차례 수와 같은 기준이어야 웹에서 두 번 세지 않는다.
-   - 마지막 턴 실패: 이 대화의 가장 최근 턴(`turns`)이 `failed`(또는 엔진이 중단을 남기는 값 — `src/core/sessions.ts`의 `finishTurn` · `src/engine/`에서 확인)이면 실패. 사용자가 멈춘 것(`cancelTurns`가 남기는 `cancelled`)은 실패가 아니라 `stopped`(멈춤)로 따로 두거나 `none`으로 — 정한 것을 보고에 적는다. 새 턴이 `queued` · `running`이 되면 가장 최근 턴이 바뀌므로 실패 표시는 저절로 사라져야 한다.
+   - 마지막 턴 실패: 이 대화의 가장 최근 턴(`turns`)이 `failed`(또는 엔진이 중단을 남기는 값 — `src/core/sessions.ts`의 `finishTurn` · `src/engine/`에서 확인)이면 실패. 새 턴이 `queued` · `running`이 되면 가장 최근 턴이 바뀌므로 실패 표시는 저절로 사라져야 한다.
+   - 멈춤: 가장 최근 턴이 사용자가 멈춘 것(`cancelTurns`가 남기는 `cancelled` — 실제 값은 코드에서 확인)이면 `stopped`. 실패가 아니다. 엔진이 오류 · 시간 초과로 끊은 것과 사용자가 멈춘 것이 같은 값으로 남아 둘을 가를 수 없으면, 엔진을 고치지 말고 멈추고 보고한다. 새 턴이 돌면 실패와 같이 저절로 사라진다.
    - 실행 중: 최근 턴이 `running`(대기열의 `queued` · 계정 대기 `waiting`을 넣을지 정하고 보고에 적는다).
    - 하위 작업을 기다림: 턴은 끝났는데 `parent_id`로 이어진 하위 대화에 도는 턴이 있거나 `procs`에 이 대화의 `status = 'running'`이 있음(`src/core/session-settings.ts`의 `procs_running` 검사와 같은 기준).
    - 새 답: 마지막으로 본 때 뒤에 `assistant` 메시지가 있음.
@@ -81,7 +82,7 @@ touches: src/core/session-activity.ts, src/core/sessions.ts, src/core/db.ts, src
 - 지금 웹 목록이 쓰는 값: `web/src/pages/Chat.tsx`의 `SessionList`(지금 `pending_inbox`면 "확인" 배지, 아니면 세션 `status`로 점을 그림).
 
 ## 테스트 (먼저 쓰고 실패를 본 뒤 구현 — 임시 DB, 지어낸 값, 시각은 넣어 주는 값)
-- 순수 함수: 여섯 경우 각각, 겹칠 때 순서(나를 기다림 > 실패 > 실행 중 > 하위 작업 > 새 답 > 없음).
-- DB: 확인함 요청이 풀리면 나를 기다림이 사라짐, 실패 뒤 새 턴이 돌면 실패가 사라짐, 사용자가 멈춘 것은 실패가 아님, 하위 대화가 돌거나 백그라운드 프로세스가 돌면 하위 작업을 기다림, 본 때 뒤의 답만 새 답, 본 것으로 치면 새 답이 사라지고 목록 순서(`updated_at`)는 그대로.
+- 순수 함수: 일곱 경우(멈춤 포함) 각각, 겹칠 때 순서(나를 기다림 > 실패 > 멈춤 > 실행 중 > 하위 작업 > 새 답 > 없음) — 특히 멈춘 대화에 확인함 요청이 열려 있으면 나를 기다림, 멈춘 대화에 새 답이 있어도 멈춤.
+- DB: 확인함 요청이 풀리면 나를 기다림이 사라짐, 실패 뒤 새 턴이 돌면 실패가 사라짐, 사용자가 멈춘 것(`cancelTurns`)은 `failed`도 `none`도 아닌 `stopped`, 멈춘 뒤 새 턴이 돌면 멈춤이 사라짐, 하위 대화가 돌거나 백그라운드 프로세스가 돌면 하위 작업을 기다림, 본 때 뒤의 답만 새 답, 본 것으로 치면 새 답이 사라지고 목록 순서(`updated_at`)는 그대로.
 - 서버: `GET /api/sessions` 줄에 상태 칸이 있음, 본 것으로 치기가 토큰 없이 401(토큰을 건 서버), 없는 대화는 404.
 - 마이그레이션이 기존 DB에서 돈다(기존 마이그레이션 시험 짜임을 따른다).
