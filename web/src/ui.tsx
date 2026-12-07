@@ -4,6 +4,7 @@ import {useAppShellMobile} from '@astryxdesign/core/AppShell';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
+import {Collapsible} from '@astryxdesign/core/Collapsible';
 import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {Divider} from '@astryxdesign/core/Divider';
 import {Heading} from '@astryxdesign/core/Heading';
@@ -88,16 +89,18 @@ export function narrowColumns<T extends Record<string, unknown>>(columns: TableC
 
 /**
  * 한 화면의 틀: 머리(제목 16 + 한 줄 요약, 오른쪽에 주요 동작)와 스크롤되는 본문. 머리 아래에 선을 긋지 않는다(docs/ui-rules.md).
- * description은 한 줄 요약(숫자 요약)이다 — 긴 설명 글을 넣지 않는다. 좁은 폭에서는 요약 · 동작이 아래로 줄바꿈된다.
+ * summary는 제목 옆 한 줄 요약(숫자 요약)이다 — 한 줄을 넘으면 잘리고 마우스를 올리면 전체가 보인다.
+ * description은 화면 설명 글이다 — 제목 줄에 펼치지 않고 제목 줄 아래 접힌 "화면 설명"에 넣는다(누르면 펼친다).
+ * 좁은 폭에서는 요약 · 동작이 아래로 줄바꿈된다.
  */
-export function Page({title, description, actions, children, width, error}: {title: string; description?: ReactNode; actions?: ReactNode; children: ReactNode; width?: number; error?: string | null}) {
+export function Page({title, summary, description, actions, children, width, error}: {title: string; summary?: ReactNode; description?: ReactNode; actions?: ReactNode; children: ReactNode; width?: number; error?: string | null}) {
   return (
     <Layout
       height="fill"
       contentWidth={width}
       header={
         <LayoutHeader padding={4}>
-          <PageHead title={title} summary={description} actions={actions} />
+          <PageHead title={title} summary={summary} help={description} actions={actions} />
         </LayoutHeader>
       }
       content={
@@ -112,14 +115,17 @@ export function Page({title, description, actions, children, width, error}: {tit
   );
 }
 
-/** 화면 제목 줄: 제목(16) 옆에 흐린 한 줄 요약, 오른쪽 끝에 동작 단추. Page가 쓰고, Page 없이 머리만 필요한 화면(대화 등)도 쓴다. */
-export function PageHead({title, summary, actions}: {title: ReactNode; summary?: ReactNode; actions?: ReactNode}) {
-  return (
+/**
+ * 화면 제목 줄: 제목(16) 옆에 흐린 한 줄 요약, 오른쪽 끝에 동작 단추. Page가 쓰고, Page 없이 머리만 필요한 화면(대화 등)도 쓴다.
+ * help(긴 설명 글)는 제목 줄 아래에 접힌 채로 둔다 — 정보는 남기되 제목 줄은 한 줄로.
+ */
+export function PageHead({title, summary, help, actions}: {title: ReactNode; summary?: ReactNode; help?: ReactNode; actions?: ReactNode}) {
+  const head = (
     <HStack gap={3} vAlign="center" wrap="wrap">
       <StackItem size="fill">
         <HStack gap={3} vAlign="center" wrap="wrap">
           <Heading level={1}>{title}</Heading>
-          {summary && <Text color="secondary">{summary}</Text>}
+          {summary && <Text color="secondary" maxLines={1}>{summary}</Text>}
         </HStack>
       </StackItem>
       {actions && (
@@ -128,6 +134,15 @@ export function PageHead({title, summary, actions}: {title: ReactNode; summary?:
         </HStack>
       )}
     </HStack>
+  );
+  if (!help) return head;
+  return (
+    <VStack gap={1}>
+      {head}
+      <Collapsible defaultIsOpen={false} chevronPosition="start" trigger={<Text type="supporting" color="secondary">화면 설명</Text>}>
+        <Text type="supporting" color="secondary">{help}</Text>
+      </Collapsible>
+    </VStack>
   );
 }
 

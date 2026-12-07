@@ -40,8 +40,8 @@ Iris 웹 화면(`web/`)의 모양 기준이다. 화면을 새로 만들거나 �
 
 | 이름 | 언제 쓰나 |
 |---|---|
-| `Page({title, description, actions, children, width, error})` | 한 화면의 틀. 머리는 `PageHead`, 아래는 스크롤되는 본문. `description`은 한 줄 요약이다. |
-| `PageHead({title, summary, actions})` | 화면 제목 줄만 필요할 때(대화처럼 `Page`를 안 쓰는 화면): 제목 16 + 흐린 한 줄 요약 + 오른쪽 동작. |
+| `Page({title, summary, description, actions, children, width, error})` | 한 화면의 틀. 머리는 `PageHead`, 아래는 스크롤되는 본문. `summary`는 제목 옆 한 줄 요약(숫자 요약, 넘치면 잘림)이고, `description`(긴 설명 글)은 제목 줄 아래 접힌 "화면 설명"에 들어간다. 새 화면은 `summary`를 쓰고, 꼭 남길 설명만 `description`에 둔다. |
+| `PageHead({title, summary, help, actions})` | 화면 제목 줄만 필요할 때(대화처럼 `Page`를 안 쓰는 화면): 제목 16 + 흐린 한 줄 요약 + 오른쪽 동작. `help`는 접힌 "화면 설명"으로 아래에 붙는다. |
 | `GroupTitle({title, count, actions})` | 묶음 제목: 13 굵게 + 흐린 개수, 오른쪽에 작은 동작. |
 | `Rows({children, empty})` | 선으로 나눈 줄 목록. 줄마다 위에 가는 선 하나(첫 줄 포함). 비면 `empty`를 흐린 글로. |
 | `RowGroup({title, count, actions, empty, children})` | `GroupTitle` + `Rows`. "내 차례 2", "대기 11" 같은 묶음 하나. |
