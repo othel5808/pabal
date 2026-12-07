@@ -69,10 +69,14 @@ export function sameSnapshot(a: WorktreeSnapshot | null, b: WorktreeSnapshot | n
  */
 export function restoreWorktree(cwd: string, head: string, snap: WorktreeSnapshot | null): void {
   git(cwd, ['reset', '-q', '--hard', head]);
-  git(cwd, ['clean', '-fdq']);
-  if (!snap) return;
-  // 작업 폴더를 그때 내용으로(색인도 잠시 그 내용이 된다), 그다음 색인만 그때 색인으로 — 작업 폴더는 건드리지 않는다.
+  if (!snap) {
+    git(cwd, ['clean', '-fdq']);
+    return;
+  }
+  // 작업 폴더를 그때 내용으로(색인도 잠시 그 내용이 된다). 추적 안 된 파일 지우기는 그 뒤에 한다 — 그때의 .gitignore가
+  // 돌아온 다음이어야 그때 무시되던(그래서 스냅샷에 안 잡힌) 파일을 지우지 않는다. 그다음 색인만 그때 색인으로 — 작업 폴더는 건드리지 않는다.
   git(cwd, ['read-tree', '-u', '--reset', snap.tree]);
+  git(cwd, ['clean', '-fdq']);
   git(cwd, ['read-tree', snap.index]);
   git(cwd, ['update-index', '-q', '--refresh']);
 }

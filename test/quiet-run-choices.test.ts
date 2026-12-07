@@ -2,7 +2,7 @@
 // 시각은 모두 넣어 주는 값이다(고정 기다림 없음). 임시 홈에서만 돈다. 밖으로 접속하지 않는다(웹훅은 fetch를 가로챈다).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { world, fake, gitIn } from './helpers.ts';
@@ -540,6 +540,41 @@ test('작업 폴더 되돌리기: 시작 때의 색인(staged)과 작업 폴더 
     assert.equal(gitIn(dir, 'diff'), before.diff, '시작 때 작업 폴더 변경이 그대로');
     assert.equal(gitIn(dir, 'status', '--porcelain'), before.status);
     assert.ok(g.sameSnapshot(g.snapshotWorktree(dir), snap), '되돌린 뒤 다시 잡으면 같다');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('작업 폴더 되돌리기: 시작 때 고친 .gitignore가 무시하던 추적 안 된 파일도 지우지 않는다', async () => {
+  const g = await import('../src/engine/git.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'iris-snap-test-'));
+  try {
+    gitIn(dir, 'init', '-q', '-b', 'main');
+    writeFileSync(join(dir, '.gitignore'), 'node_modules\n');
+    writeFileSync(join(dir, 'a.txt'), 'base\n');
+    gitIn(dir, 'add', '-A');
+    gitIn(dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'base');
+    const head = g.revParse(dir, 'HEAD')!;
+    // 시작 전: .gitignore를 고쳐(커밋 안 함) 추적 안 된 파일 keep.local을 무시하게 했다 — 스냅샷에는 안 잡힌다.
+    writeFileSync(join(dir, '.gitignore'), 'node_modules\n*.local\n');
+    writeFileSync(join(dir, 'keep.local'), 'precious\n');
+    const before = gitIn(dir, 'status', '--porcelain');
+    const snap = g.snapshotWorktree(dir);
+    assert.ok(snap);
+    // 버릴 실행이 한 일: .gitignore를 되돌려 커밋하고 새 파일을 남김.
+    writeFileSync(join(dir, '.gitignore'), 'node_modules\n');
+    writeFileSync(join(dir, 'r.txt'), 'run\n');
+    gitIn(dir, 'add', '-A', '--', '.gitignore', 'r.txt');
+    gitIn(dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'run');
+    writeFileSync(join(dir, 'r2.txt'), 'run\n');
+    g.restoreWorktree(dir, head, snap);
+    assert.equal(g.revParse(dir, 'HEAD'), head);
+    assert.ok(existsSync(join(dir, 'keep.local')), '시작 전부터 있던 무시된 파일이 남는다');
+    assert.equal(readFileSync(join(dir, 'keep.local'), 'utf8'), 'precious\n');
+    assert.equal(readFileSync(join(dir, '.gitignore'), 'utf8'), 'node_modules\n*.local\n');
+    assert.ok(!existsSync(join(dir, 'r.txt')) && !existsSync(join(dir, 'r2.txt')), '실행이 만든 것은 지운다');
+    assert.equal(gitIn(dir, 'status', '--porcelain'), before);
+    assert.ok(g.sameSnapshot(g.snapshotWorktree(dir), snap));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
