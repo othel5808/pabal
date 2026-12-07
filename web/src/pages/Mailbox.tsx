@@ -1,5 +1,5 @@
 // 우편함: 사용자의 AI 비서와 깃 저장소로 주고받는 편지. 연결 · 받은 편지 처리(답장 · 보관 · 대화에 전달) · 편지 쓰기.
-import {useState} from 'react';
+import {useState, type ReactNode} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
@@ -147,6 +147,14 @@ export function MailboxPage() {
   const incoming = letters.filter(l => l.box === 'to-claude');
   const rest = letters.filter(l => l.box !== 'to-claude');
   const subjectCell = (l: Row) => <Button variant="ghost" size="sm" label={l.subject} onClick={() => setOpen(l)} />;
+  /** 좁은 폭에서 빠지는 칸(받는 이 · 보낸 이 · 보낸 때)을 제목 아래 흐린 한 줄로 옮긴다. */
+  const withLine = (title: ReactNode, line: string) => (
+    <VStack gap={0.5}>
+      {title}
+      <Text type="supporting" color="secondary" wordBreak="break-word">{line}</Text>
+    </VStack>
+  );
+  const toName = (l: Row): string => l.session_title ?? (l.to_session || '사용자');
   const inCols: TableColumn<Row>[] = [
     {key: 'subject', header: '제목', renderCell: subjectCell},
     {key: 'to', header: '받는 이', width: pixel(170), renderCell: l => l.session_title ?? (l.to_session || <Text color="secondary">사용자</Text>)},
@@ -207,15 +215,15 @@ export function MailboxPage() {
         </VStack>
       </Block>
       <Block title="받은 편지" hint="제목을 누르면 읽고 답장하거나, 보관하거나, 대화에 넘길 수 있습니다.">
-        <Table data={incoming} columns={narrowColumns(inCols, isNarrow, {subject: {}, status: {}})} idKey="path" emptyState={<EmptyState title="처리할 편지가 없습니다" isCompact />} />
+        <Table data={incoming} columns={narrowColumns(inCols, isNarrow, {subject: {renderCell: l => withLine(subjectCell(l), `받는 이 ${toName(l)} · ${when(l.created)}`)}, status: {}})} idKey="path" emptyState={<EmptyState title="처리할 편지가 없습니다" isCompact />} />
       </Block>
       {v.outbox.length > 0 && (
         <Block title="보내는 중">
-          <Table data={v.outbox} columns={narrowColumns(outCols, isNarrow, {subject: {}, status: {}, x: {}})} idKey="id" />
+          <Table data={v.outbox} columns={narrowColumns(outCols, isNarrow, {subject: {renderCell: o => withLine(<Text wordBreak="break-word">{o.subject}</Text>, `보낸 이 ${o.from_name || '-'}`)}, status: {}, x: {}})} idKey="id" />
         </Block>
       )}
       <Block title="보낸 편지 · 보관함" hint="최근 것부터.">
-        <Table data={rest} columns={narrowColumns(restCols, isNarrow, {subject: {}, box: {}})} idKey="path" emptyState={<EmptyState title="아직 없습니다" isCompact />} />
+        <Table data={rest} columns={narrowColumns(restCols, isNarrow, {subject: {renderCell: l => withLine(subjectCell(l), `보낸 이 ${l.from_name || l.from || '-'} · ${when(l.created)}`)}, box: {}})} idKey="path" emptyState={<EmptyState title="아직 없습니다" isCompact />} />
       </Block>
       <LetterDialog letter={open} sessions={chats} onClose={() => setOpen(null)} onDone={box.reload} />
       <FormDialog

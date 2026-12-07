@@ -7,7 +7,7 @@ import {useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
-import {Card} from '@astryxdesign/core/Card';
+import {Divider} from '@astryxdesign/core/Divider';
 import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
 import {ClickableCard} from '@astryxdesign/core/ClickableCard';
 import {DateInput, type DateInputProps} from '@astryxdesign/core/DateInput';
@@ -30,7 +30,7 @@ import {TimeInput, type ISOTimeString} from '@astryxdesign/core/TimeInput';
 import {Token} from '@astryxdesign/core/Token';
 import {ArrowPathIcon, ChevronLeftIcon, ChevronRightIcon} from '@heroicons/react/24/outline';
 import {api, go, useData, type Row} from '../api';
-import {Block, FormDialog, Page, Pick, Time} from '../ui';
+import {Block, FormDialog, Page, Pick, Rows, Time} from '../ui';
 
 type View = 'day' | 'week' | 'month';
 const VIEWS: {value: View; label: string}[] = [
@@ -209,8 +209,9 @@ function DayBlock({d, today, colorOf, onOpen, onError}: {d: DayItems; today: Dat
   const isToday = d.key === ymd(today);
   return (
     <Block title={dayTitle(d.date, today)} actions={isToday ? <Badge variant="info" label="오늘" /> : undefined}>
-      <Card padding={1}>
-        <List density="compact" hasDividers>
+      <VStack gap={0}>
+        <Divider />
+        <List density="compact" hasDividers edge="outset">
           {allDay.map(e => (
             <EventRow key={e.occurrence_id} e={e} day={d.date} color={colorOf(e.calendar_id)} onOpen={onOpen} />
           ))}
@@ -221,7 +222,7 @@ function DayBlock({d, today, colorOf, onOpen, onError}: {d: DayItems; today: Dat
             <EventRow key={e.occurrence_id} e={e} day={d.date} color={colorOf(e.calendar_id)} onOpen={onOpen} />
           ))}
         </List>
-      </Card>
+      </VStack>
     </Block>
   );
 }
@@ -244,7 +245,7 @@ function MonthGrid({first, last, days, today, onPick}: {first: Date; last: Date;
       <Grid columns={7} gap={1}>
         {cells.map((c, i) =>
           c ? (
-            <ClickableCard key={c.key} label={`${dayTitle(c.date, today)}: 일정 ${c.events.length}개, 할 일 ${c.todos.length}개 — 그날 보기`} padding={1} variant={c.key === ymd(today) ? 'blue' : 'default'} onClick={() => onPick(c.date)}>
+            <ClickableCard key={c.key} label={`${dayTitle(c.date, today)}: 일정 ${c.events.length}개, 할 일 ${c.todos.length}개 — 그날 보기`} padding={1} variant={c.key === ymd(today) ? 'muted' : 'transparent'} onClick={() => onPick(c.date)}>
               <VStack gap={0.5}>
                 <Text weight={c.key === ymd(today) ? 'semibold' : 'normal'}>{String(c.date.getDate())}</Text>
                 {c.events.length > 0 && <Text type="supporting" color="secondary">{`일정 ${c.events.length}`}</Text>}
@@ -428,45 +429,43 @@ function SyncPanel({conns, calendars, colorOf, onError}: {conns: Row[]; calendar
       {conns.length === 0 ? (
         <EmptyState isCompact title="캘린더를 쓰는 연결 계정이 없습니다" actions={<Button label="연결 계정 추가" variant="secondary" onClick={() => go('settings/connections')} />} />
       ) : (
-        <VStack gap={3}>
+        <Rows>
           {conns.map(n => {
             const cals = calendars.filter(c => c.connection_id === n.id);
             return (
-              <Card key={n.id} padding={3}>
-                <VStack gap={2}>
-                  <HStack gap={2} vAlign="center" wrap="wrap">
-                    <StackItem size="fill">
-                      <Text weight="semibold" wordBreak="break-word">{n.name}</Text>
-                    </StackItem>
-                    {n.status === 'login_required' ? <Badge variant="error" label="로그인 필요" /> : n.status === 'disabled' ? <Badge variant="neutral" label="꺼 둠" /> : n.last_sync_error ? <Badge variant="warning" label="동기화 실패" /> : <Badge variant="success" label="정상" />}
-                  </HStack>
-                  <HStack gap={1} vAlign="center" wrap="wrap">
-                    <Text type="supporting" color="secondary">마지막 동기화</Text>
-                    <Time ms={n.last_sync_at} />
-                  </HStack>
-                  {n.last_sync_error && (
-                    <Text type="supporting" color="secondary" wordBreak="break-word">
-                      {`오류: ${n.last_sync_error}`}
-                    </Text>
-                  )}
-                  {n.status === 'login_required' && <Button size="sm" variant="secondary" label="연결 계정에서 비밀값 넣기" onClick={() => go('settings/connections')} />}
-                  {cals.length === 0 ? (
-                    <Text type="supporting" color="secondary">아직 가져온 캘린더가 없습니다. “지금 동기화”를 누르세요.</Text>
-                  ) : (
-                    cals.map(c => (
-                      <HStack key={c.id} gap={2} vAlign="center">
-                        <Token label={c.read_only ? '읽기' : '쓰기'} color={colorOf(c.id)} size="sm" />
-                        <StackItem size="fill">
-                          <Switch label={c.name} value={c.visible} changeAction={on => toggle(c, on)} size="sm" labelPosition="start" labelSpacing="spread" />
-                        </StackItem>
-                      </HStack>
-                    ))
-                  )}
-                </VStack>
-              </Card>
+              <VStack key={n.id} gap={2}>
+                <HStack gap={2} vAlign="center" wrap="wrap">
+                  <StackItem size="fill">
+                    <Text weight="semibold" wordBreak="break-word">{n.name}</Text>
+                  </StackItem>
+                  {n.status === 'login_required' ? <Badge variant="error" label="로그인 필요" /> : n.status === 'disabled' ? <Badge variant="neutral" label="꺼 둠" /> : n.last_sync_error ? <Badge variant="warning" label="동기화 실패" /> : <Badge variant="success" label="정상" />}
+                </HStack>
+                <HStack gap={1} vAlign="center" wrap="wrap">
+                  <Text type="supporting" color="secondary">마지막 동기화</Text>
+                  <Time ms={n.last_sync_at} />
+                </HStack>
+                {n.last_sync_error && (
+                  <Text type="supporting" color="secondary" wordBreak="break-word">
+                    {`오류: ${n.last_sync_error}`}
+                  </Text>
+                )}
+                {n.status === 'login_required' && <Button size="sm" variant="secondary" label="연결 계정에서 비밀값 넣기" onClick={() => go('settings/connections')} />}
+                {cals.length === 0 ? (
+                  <Text type="supporting" color="secondary">아직 가져온 캘린더가 없습니다. “지금 동기화”를 누르세요.</Text>
+                ) : (
+                  cals.map(c => (
+                    <HStack key={c.id} gap={2} vAlign="center">
+                      <Token label={c.read_only ? '읽기' : '쓰기'} color={colorOf(c.id)} size="sm" />
+                      <StackItem size="fill">
+                        <Switch label={c.name} value={c.visible} changeAction={on => toggle(c, on)} size="sm" labelPosition="start" labelSpacing="spread" />
+                      </StackItem>
+                    </HStack>
+                  ))
+                )}
+              </VStack>
             );
           })}
-        </VStack>
+        </Rows>
       )}
     </Block>
   );
@@ -481,7 +480,8 @@ function TodayBrief() {
   const status = sent ? `${hm(sent.at)} 보냄` : t.data.skipped ? '오늘은 안 보냄' : settings.morning_brief ? `${settings.morning_brief_time} 예정` : '알림 꺼짐';
   return (
     <Block title="오늘 요약" hint="지금 기준으로 만든 요약입니다. 아침 알림은 시스템 화면의 설정에서 켜고 끕니다." actions={<Badge variant={sent ? 'success' : 'neutral'} label={status} />}>
-      <Card padding={3}>
+      <VStack gap={3}>
+        <Divider />
         <VStack gap={3}>
           {sent?.polished && <Text wordBreak="break-word">{sent.polished}</Text>}
           <Grid columns={{minWidth: 220, max: 3}} gap={3} align="start">
@@ -508,7 +508,7 @@ function TodayBrief() {
             </VStack>
           </Grid>
         </VStack>
-      </Card>
+      </VStack>
     </Block>
   );
 }
@@ -519,13 +519,14 @@ function OpenTodos({todos, onError}: {todos: Row[]; onError: (m: string | null) 
       {todos.length === 0 ? (
         <EmptyState isCompact title="없습니다" />
       ) : (
-        <Card padding={1}>
-          <List density="compact" hasDividers>
+        <VStack gap={0}>
+          <Divider />
+          <List density="compact" hasDividers edge="outset">
             {todos.map(t => (
               <TodoItem key={t.id} t={t} onError={onError} />
             ))}
           </List>
-        </Card>
+        </VStack>
       )}
     </Block>
   );
