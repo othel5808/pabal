@@ -118,6 +118,51 @@ test('범용: 맞는 서명 → 작업(actor webhook:<이름>, 세 구획 · "�
   }
 });
 
+test('제목 틀에 끼운 받은 내용은 task.created 사건(어느 사건에도)에 남지 않는다', () => {
+  const w = setup();
+  try {
+    const { secret } = addInboundWebhook(w.db, w.secrets, { name: 'gh-t', project: 'demo', scheme: 'github', title_tpl: 'PR: {{payload.pull_request.title}}' }, USER);
+    const body = JSON.stringify({ pull_request: { title: 'made-up-payload-marker-42' } });
+    const r = receiveInboundWebhook(w.db, w.secrets, { name: 'gh-t', headers: githubHeaders(secret, body), rawBody: body, now: T0 });
+    assert.equal(r.status, 201);
+    assert.equal(w.db.get('SELECT title FROM tasks WHERE id = ?', r.task_id)!.title, 'PR: made-up-payload-marker-42');
+    const created = evs(w, 'task.created');
+    assert.equal(created.length, 1);
+    assert.equal(created[0]!.task_id, r.task_id);
+    assert.match(created[0]!.message, /웹훅 gh-t/);
+    assert.equal(JSON.stringify(listEvents(w.db, { limit: 1000 })).includes('made-up-payload-marker-42'), false);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('이벤트 · 배달 머리글에 비밀값 · 서명 · 토큰을 넣어도 사건에 남지 않는다', () => {
+  const w = setup();
+  try {
+    const gl = addInboundWebhook(w.db, w.secrets, { name: 'gl-s', project: 'demo', scheme: 'gitlab', title_tpl: 'GitLab {{event}} {{delivery}}' }, USER);
+    // 맞는 토큰을 이벤트 · 배달 머리글에도 넣는다(받아들여지는 요청).
+    const ok = receiveInboundWebhook(w.db, w.secrets, { name: 'gl-s', headers: gitlabHeaders(gl.secret, { 'x-gitlab-event': `Push ${gl.secret}`, 'x-gitlab-event-uuid': gl.secret }), rawBody: PAYLOAD, now: T0 });
+    assert.equal(ok.status, 201);
+    // 틀린 토큰을 이벤트에 넣는다(서명 거절) — 보낸 토큰 값도 남지 않는다.
+    const wrong = 'made-up-wrong-token-0123456789';
+    assert.equal(receiveInboundWebhook(w.db, w.secrets, { name: 'gl-s', headers: gitlabHeaders(wrong, { 'x-gitlab-event': wrong, 'x-gitlab-event-uuid': wrong }), rawBody: PAYLOAD, now: T0 }).status, 401);
+    // GitHub · 범용: 서명 값을 이벤트에 넣는다.
+    const gh = addInboundWebhook(w.db, w.secrets, { name: 'gh-s', project: 'demo', scheme: 'github', title_tpl: 'T' }, USER);
+    const ghh = githubHeaders(gh.secret, PAYLOAD);
+    assert.equal(receiveInboundWebhook(w.db, w.secrets, { name: 'gh-s', headers: { ...ghh, 'x-github-event': ghh['x-hub-signature-256'], 'x-github-delivery': ghh['x-hub-signature-256'].slice(7) }, rawBody: PAYLOAD, now: T0 }).status, 201);
+    const all = JSON.stringify(listEvents(w.db, { limit: 1000 }));
+    assert.equal(all.includes(gl.secret), false);
+    assert.equal(all.includes(wrong), false);
+    assert.equal(all.includes(ghh['x-hub-signature-256'].slice(7)), false);
+    // 작업 제목 · 본문의 첫 줄에도 싣지 않는다.
+    const t = w.db.get('SELECT * FROM tasks WHERE id = ?', ok.task_id)!;
+    assert.equal(t.title.includes(gl.secret), false);
+    assert.equal(t.body.split('\n')[0]!.includes(gl.secret), false);
+  } finally {
+    w.cleanup();
+  }
+});
+
 test('GitHub · GitLab: 맞는 서명 → 작업, 틀린 · 없는 서명 → 401', () => {
   const w = setup();
   try {

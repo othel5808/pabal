@@ -306,6 +306,29 @@ function verify(scheme: InboundScheme, secret: string, h: Headers, raw: Buffer, 
   return sameDigest(d(tok), d(secret));
 }
 
+const AUTH_HEADERS = ['x-gitlab-token', 'x-hub-signature-256', 'x-iris-signature'];
+const REDACTED = '(가림)';
+
+/**
+ * 이벤트 · 배달 머리글 값을 사건 · 작업에 싣기 전에 거른다. 비밀값이나 이 요청의 서명 · 토큰 머리글 값이
+ * (그대로든 `sha256=`을 뗀 것이든, 대소문자를 가리지 않고) 들어 있으면 ''을 돌려준다 — 부르는 쪽이 대신할 값을 넣는다.
+ */
+function safeHeaderValue(h: Headers, name: string, secret: string | null): string {
+  const raw = header(h, name);
+  if (!raw) return '';
+  const needles: string[] = secret ? [secret] : [];
+  for (const n of AUTH_HEADERS) {
+    const v = header(h, n).trim();
+    if (!v) continue;
+    needles.push(v);
+    const m = /^sha256=(.+)$/i.exec(v);
+    if (m) needles.push(m[1]!);
+  }
+  const value = tplValue(raw).slice(0, 100);
+  const hay = [raw.toLowerCase(), value.toLowerCase()];
+  return needles.some((x) => hay.some((s) => s.includes(x.toLowerCase()))) ? '' : value;
+}
+
 /** 서버가 본문을 끝까지 읽지 않고 멈출 기준(바이트). */
 export function inboundWebhookMaxBody(db: Db): number {
   return getSettings(db).webhook_max_body_bytes;
@@ -324,7 +347,10 @@ export function receiveInboundWebhook(db: Db, secrets: SecretStore, req: { name:
   // 없는 이름은 사건을 남기지 않는다(밖에서 기록을 채우지 못하게). 꺼진 것과 없는 것을 밖에 가르지 않는다.
   if (!w) return { ...NOT_FOUND, message: '받는 곳이 없습니다.' };
   const scheme = w.scheme as InboundScheme;
-  const event = tplValue(header(req.headers, HEADERS[scheme].event)).slice(0, 100);
+  const secret = secrets.get(inboundWebhookSecretKey(w.id));
+  // 이벤트 · 배달 머리글은 밖에서 온 글이다 — 비밀값 · 서명 · 토큰이 섞여 있으면 사건 · 작업에 싣지 않는다.
+  const rawEvent = header(req.headers, HEADERS[scheme].event);
+  const event = safeHeaderValue(req.headers, HEADERS[scheme].event, secret) || (rawEvent.trim() ? REDACTED : '');
   const reject = (reason: InboundRejectReason, r: Omit<InboundResult, 'message'>, message: string): InboundResult => {
     db.tx(() => {
       db.run('UPDATE inbound_webhooks SET rejected_count = rejected_count + 1 WHERE id = ?', w.id);
@@ -341,12 +367,12 @@ export function receiveInboundWebhook(db: Db, secrets: SecretStore, req: { name:
   const count = rc && rc.minute === minute ? rc.count + 1 : 1;
   rates.set(w.id, { minute, count });
   if (count > s.webhook_rate_per_min) return reject('rate', { status: 429, code: 'rate_limited' }, `요청이 너무 잦습니다(분당 ${s.webhook_rate_per_min}회).`);
-  const secret = secrets.get(inboundWebhookSecretKey(w.id));
   if (!secret) return reject('no_secret', { status: 401, code: 'bad_signature' }, '서명을 확인할 수 없습니다.');
   if (!verify(scheme, secret, req.headers, raw, at)) return reject('signature', { status: 401, code: 'bad_signature' }, '서명을 확인할 수 없습니다.');
   const events = parseJson<string[] | null>(w.events, null);
   if (events?.length && !events.includes(event)) return reject('event', { status: 202, code: 'event_ignored' }, '받았지만 이 받는 곳이 다루지 않는 이벤트라 작업을 만들지 않았습니다.');
-  const delivery = tplValue(header(req.headers, HEADERS[scheme].delivery)).slice(0, 100) || `sha256-${createHash('sha256').update(raw).digest('hex').slice(0, 32)}`;
+  // 배달 번호가 없거나 가려졌으면 본문의 해시로 대신한다.
+  const delivery = safeHeaderValue(req.headers, HEADERS[scheme].delivery, secret) || `sha256-${createHash('sha256').update(raw).digest('hex').slice(0, 32)}`;
 
   let payload: unknown = null;
   try {
@@ -364,7 +390,7 @@ export function receiveInboundWebhook(db: Db, secrets: SecretStore, req: { name:
       if (db.get('SELECT 1 FROM inbound_webhook_deliveries WHERE webhook_id = ? AND delivery = ?', w.id, delivery)) return null;
       const did = newId('whd');
       db.run('INSERT INTO inbound_webhook_deliveries (id, webhook_id, delivery, received_at) VALUES (?,?,?,?)', did, w.id, delivery, at);
-      const { task } = createTask(db, { project: w.project_id, title, body, key: `webhook:${did}` }, `webhook:${w.name}`);
+      const { task } = createTask(db, { project: w.project_id, title, body, key: `webhook:${did}`, event_label: `웹훅 ${w.name}에서 옴${event ? ` · 이벤트 ${event}` : ''}` }, `webhook:${w.name}`);
       db.run('UPDATE inbound_webhook_deliveries SET task_id = ? WHERE id = ?', task.id, did);
       db.run('UPDATE inbound_webhooks SET received_count = received_count + 1, last_received_at = ? WHERE id = ?', at, w.id);
       emit(db, { type: 'webhook.received', actor: `webhook:${w.name}`, task_id: task.id, project_id: w.project_id, message: `들어오는 웹훅 ${w.name}에서 작업을 만듦${event ? ` (이벤트 ${event})` : ''}`, data: { webhook_id: w.id, name: w.name, event: event || null, delivery, task_id: task.id } });

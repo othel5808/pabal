@@ -44,6 +44,8 @@ export interface TaskInput {
   model?: string | null;
   force?: boolean;
   schedule_id?: string | null;
+  /** 사건 기록(task.created)에 제목 대신 쓸 글. 제목에 밖에서 온 내용이 들어가는 길(들어오는 웹훅)이 쓴다. */
+  event_label?: string;
   /** 기준 브랜치에서 이미 실패하는 검증을 고치는 작업이면 true. 그 실패를 사용자에게 묻지 않고 재시도한다. */
   fixes_baseline?: boolean;
   /** 앞 작업: "t_a,t_b+" 또는 목록. 모두 반영(done)될 때까지 엔진이 잡지 않는다. `<id>+`는 그 작업이 이어 올린 작업까지. */
@@ -175,7 +177,7 @@ export function createTask(db: Db, input: TaskInput, actor: string): { task: Row
     );
     insertDeps(db, id, after);
     const extra = [after.length ? `앞 작업 ${after.map((r) => `${r.id}${r.chain ? '+' : ''}`).join(', ')}` : null, briefPath ? `지시문 ${briefPath}` : null, thenBriefs ? (thenBriefs.auto ? `크면 ${thenBriefs.glob}로 나눠 이어 올림` : `반영되면 ${thenBriefs.glob} 이어 올림`) : null].filter(Boolean).join(' · ');
-    emit(db, { type: 'task.created', actor, task_id: id, project_id: project.id, message: `${input.planned ? '예정 작업' : '작업'} 생성: ${title} → ${profile.name}${extra ? ` (${extra})` : ''}`, data: { profile_id: profile.id, kind, after, brief: briefPath, then_briefs: thenBriefs, ...(input.planned ? { planned: true } : {}) } });
+    emit(db, { type: 'task.created', actor, task_id: id, project_id: project.id, message: `${input.planned ? '예정 작업' : '작업'} 생성: ${input.event_label ?? title} → ${profile.name}${extra ? ` (${extra})` : ''}`, data: { profile_id: profile.id, kind, after, brief: briefPath, then_briefs: thenBriefs, ...(input.planned ? { planned: true } : {}) } });
     const task = getTask(db, id);
     const inbox_id = question ? addPlanDecision(db, task, question, actor) : null;
     return { task, duplicate: false, ...(question ? { inbox_id } : {}) };
