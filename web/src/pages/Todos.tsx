@@ -4,9 +4,7 @@ import {useState} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
-import {Card} from '@astryxdesign/core/Card';
 import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
-import {Divider} from '@astryxdesign/core/Divider';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {Icon} from '@astryxdesign/core/Icon';
 import {IconButton} from '@astryxdesign/core/IconButton';
@@ -17,7 +15,7 @@ import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {ArrowUturnLeftIcon, PencilSquareIcon, TrashIcon} from '@heroicons/react/24/outline';
 import {api, useData, type Row} from '../api';
-import {Block, FormDialog, Page} from '../ui';
+import {FormDialog, Page, RowGroup, useNarrow} from '../ui';
 import {Prose} from '../components/MyTurn';
 
 const DUE_HINT = '예: 2026-12-03, 2026-12-03 14:30, 오늘, 내일 9:00. 비우면 기한 없음.';
@@ -90,7 +88,7 @@ function EditDialog({todo, onClose, onSaved}: {todo: Row | null; onClose: () => 
   );
 }
 
-function TodoRow({todo, today, onEdit, onError, onChanged}: {todo: Row; today: Date; onEdit: (t: Row) => void; onError: (m: string | null) => void; onChanged: () => void}) {
+function TodoRow({todo, today, isNarrow, onEdit, onError, onChanged}: {todo: Row; today: Date; isNarrow: boolean; onEdit: (t: Row) => void; onError: (m: string | null) => void; onChanged: () => void}) {
   const open = todo.status === 'open';
   const setStatus = async (status: string) => {
     onError(null);
@@ -104,6 +102,7 @@ function TodoRow({todo, today, onEdit, onError, onChanged}: {todo: Row; today: D
     }
   };
   const due = dueLabel(todo, today);
+  const dueMark = due ? todo.overdue ? <Badge variant="error" label={`지남 · ${due}`} /> : <Text type="supporting" color="secondary" hasTabularNumbers>{`기한 ${due}`}</Text> : null;
   return (
     <HStack gap={3} vAlign="start">
       <CheckboxInput
@@ -115,15 +114,15 @@ function TodoRow({todo, today, onEdit, onError, onChanged}: {todo: Row; today: D
       />
       <StackItem size="fill">
         <VStack gap={1}>
-          <Text weight="medium" wordBreak="break-word" color={open ? 'primary' : 'secondary'} hasStrikethrough={todo.status === 'dropped'}>
+          <Text wordBreak="break-word" color={open ? 'primary' : 'secondary'} hasStrikethrough={todo.status === 'dropped'}>
             {todo.title}
           </Text>
-          {(due || !open || todo.created_by === 'agent' || todo.mail) && (
+          {((isNarrow && dueMark) || !open || todo.created_by === 'agent' || todo.mail) && (
             <HStack gap={2} vAlign="center" wrap="wrap">
-              {due && (todo.overdue ? <Badge variant="error" label={`지남 · ${due}`} /> : <Text type="supporting" color="secondary">{`기한 ${due}`}</Text>)}
+              {isNarrow && dueMark}
               {todo.status === 'done' && <Badge variant="success" label="끝냄" />}
-              {todo.status === 'dropped' && <Badge variant="neutral" label="버림" />}
-              {todo.created_by === 'agent' && <Badge variant="purple" label="에이전트가 적음" />}
+              {todo.status === 'dropped' && <Badge variant="error" label="버림" />}
+              {todo.created_by === 'agent' && <Text type="supporting" color="secondary">에이전트가 적음</Text>}
               {todo.created_by === 'agent' && todo.session_id && <Link href={`#/chat/${todo.session_id}`}>적은 대화</Link>}
               {todo.mail && <Link href={`#/mail/${todo.mail.id}`}>{`메일: ${todo.mail.subject || '(제목 없음)'}`}</Link>}
             </HStack>
@@ -137,6 +136,8 @@ function TodoRow({todo, today, onEdit, onError, onChanged}: {todo: Row; today: D
           {todo.note && <Prose text={todo.note} />}
         </VStack>
       </StackItem>
+      {/* 기한은 넓은 폭에서 줄 오른쪽(시안 #todos), 좁은 폭에서는 제목 아래. 지난 기한만 붉은 표시. */}
+      {!isNarrow && dueMark}
       <HStack gap={1} vAlign="center">
         <IconButton label="고치기" tooltip="제목 · 기한 · 메모 고치기" variant="ghost" size="sm" icon={<Icon icon={PencilSquareIcon} size="sm" />} onClick={() => onEdit(todo)} />
         {todo.status === 'dropped' ? (
@@ -174,8 +175,7 @@ function QuickAdd({onAdded}: {onAdded: () => void}) {
     }
   };
   return (
-    <Card padding={3}>
-      <VStack gap={3}>
+    <VStack gap={3}>
         {error && <Banner status="error" title={error} />}
         <HStack gap={2} vAlign="end" wrap="wrap">
           <StackItem size="fill">
@@ -183,7 +183,7 @@ function QuickAdd({onAdded}: {onAdded: () => void}) {
           </StackItem>
           <HStack gap={2} vAlign="center">
             <Button label={more ? '기한 · 메모 접기' : '기한 · 메모'} variant="ghost" onClick={() => setMore(!more)} />
-            <Button label="추가" variant="primary" isLoading={busy} isDisabled={!title.trim()} onClick={add} />
+            <Button label="추가" variant="secondary" isLoading={busy} isDisabled={!title.trim()} onClick={add} />
           </HStack>
         </HStack>
         {more && (
@@ -192,15 +192,24 @@ function QuickAdd({onAdded}: {onAdded: () => void}) {
             <TextArea label="메모" isOptional value={note} onChange={setNote} />
           </VStack>
         )}
-      </VStack>
-    </Card>
+    </VStack>
   );
+}
+
+const MAIN_MIN = 'calc(var(--spacing-12) * 12)';
+const SIDE_WIDTH = 'calc(var(--spacing-12) * 7)';
+
+/** 제목 옆 한 줄 요약: 열린 할 일을 묶음별 개수로("지남 1 · 오늘 3 · 이번 주 4"). */
+function summaryText(grouped: Map<GroupKey, Row[]>): string {
+  const parts = GROUPS.filter(g => g.key !== 'closed' && grouped.has(g.key)).map(g => `${g.title} ${grouped.get(g.key)!.length}`);
+  return parts.length ? parts.join(' · ') : '열린 할 일 없음';
 }
 
 export function TodosPage() {
   const [showClosed, setShowClosed] = useState(false);
   const [editing, setEditing] = useState<Row | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const isNarrow = useNarrow();
   const todos = useData<Row[]>(`/api/todos?status=${showClosed ? 'all' : 'open'}`);
   const items = todos.data ?? [];
   const now = new Date();
@@ -212,39 +221,52 @@ export function TodosPage() {
     grouped.set(g, [...(grouped.get(g) ?? []), t]);
   }
   const openCount = items.filter(t => t.status === 'open').length;
+  const group = (g: (typeof GROUPS)[number]) => {
+    const rows = grouped.get(g.key)!;
+    return (
+      <RowGroup key={g.key} title={g.title} count={rows.length} actions={g.hint ? <Text type="supporting" color="secondary">{g.hint}</Text> : undefined}>
+        {rows.map(t => (
+          <TodoRow key={t.id} todo={t} today={now} isNarrow={isNarrow} onEdit={setEditing} onError={setError} onChanged={todos.reload} />
+        ))}
+      </RowGroup>
+    );
+  };
+  const openGroups = GROUPS.filter(g => g.key !== 'closed' && grouped.has(g.key));
+  const closed = GROUPS.find(g => g.key === 'closed')!;
+  const main =
+    !todos.data ? (
+      <EmptyState title="읽는 중…" isCompact />
+    ) : openCount === 0 ? (
+      <EmptyState title="열린 할 일이 없습니다" description="위 칸에 적고 Enter를 누르면 추가됩니다. 대화에서 에이전트에게 “할 일에 넣어 줘”라고 해도 됩니다." isCompact={grouped.has('closed')} />
+    ) : (
+      <VStack gap={6}>{openGroups.map(group)}</VStack>
+    );
+  const side = todos.data && grouped.has('closed') ? group(closed) : null;
   return (
     <Page
       title="할 일"
+      summary={todos.data ? summaryText(grouped) : undefined}
       description="내가 직접 할 일을 적어 두는 곳입니다. 적어 두기만 하고 실행되지는 않습니다 — 에이전트에게 맡기려면 대화에서 말로 넘기세요."
-      width={880}
+      actions={<CheckboxInput label="끝낸 것 · 버린 것 보기" value={showClosed} onChange={setShowClosed} />}
+      width={side ? undefined : 880}
       error={todos.error}>
       <QuickAdd onAdded={todos.reload} />
-      <HStack hAlign="end">
-        <CheckboxInput label="끝낸 것 · 버린 것 보기" value={showClosed} onChange={setShowClosed} />
-      </HStack>
       {error && <Banner status="error" title={error} />}
-      {todos.data && openCount === 0 && !grouped.has('closed') ? (
-        <EmptyState title="열린 할 일이 없습니다" description="위 칸에 적고 Enter를 누르면 추가됩니다. 대화에서 에이전트에게 “할 일에 넣어 줘”라고 해도 됩니다." />
-      ) : !todos.data ? (
-        <EmptyState title="읽는 중…" isCompact />
+      {!side ? (
+        main
+      ) : isNarrow ? (
+        <VStack gap={6}>
+          {main}
+          {side}
+        </VStack>
       ) : (
-        GROUPS.filter(g => grouped.has(g.key)).map(g => {
-          const rows = grouped.get(g.key)!;
-          return (
-            <Block key={g.key} title={g.title} hint={g.hint} actions={<Badge variant={g.key === 'overdue' ? 'error' : 'neutral'} label={String(rows.length)} />}>
-              <Card padding={3}>
-                <VStack gap={3}>
-                  {rows.map((t, i) => (
-                    <VStack key={t.id} gap={3}>
-                      {i > 0 && <Divider />}
-                      <TodoRow todo={t} today={now} onEdit={setEditing} onError={setError} onChanged={todos.reload} />
-                    </VStack>
-                  ))}
-                </VStack>
-              </Card>
-            </Block>
-          );
-        })
+        // 넓은 폭: 왼쪽 열린 할 일, 오른쪽 끝낸 것 · 버린 것(시안 #todos). 나란히 못 설 만큼 좁으면 오른쪽 칸이 아래로 내려간다.
+        <HStack gap={8} vAlign="start" wrap="wrap">
+          <StackItem size="fill" style={{minWidth: MAIN_MIN, flexBasis: 0}}>
+            {main}
+          </StackItem>
+          <VStack width={SIDE_WIDTH}>{side}</VStack>
+        </HStack>
       )}
       <EditDialog key={editing?.id ?? 'none'} todo={editing} onClose={() => setEditing(null)} onSaved={todos.reload} />
     </Page>

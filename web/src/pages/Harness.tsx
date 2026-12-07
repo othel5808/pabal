@@ -5,6 +5,7 @@ import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
+import {InfoTip} from '@astryxdesign/core/InfoTip';
 import {MetadataList, MetadataListItem} from '@astryxdesign/core/MetadataList';
 import {NumberInput} from '@astryxdesign/core/NumberInput';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
@@ -14,7 +15,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, useData, type Row} from '../api';
-import {Block, FormDialog, Mono, Page, Pick, Time, lines, narrowColumns, useNarrow} from '../ui';
+import {Block, CodeText, FormDialog, Mono, Page, Pick, Time, lines, narrowColumns, useNarrow} from '../ui';
 import {STAGE_LABEL, curateResultTitle, curateSettingsText, isCurated, lastRunText, lastUsedAt, moveText, skillSourceText} from '../skillCurate';
 import {Prose} from '../components/MyTurn';
 
@@ -81,7 +82,7 @@ function StageBadges({s}: {s: Row}) {
   return (
     <HStack gap={1} wrap="wrap">
       <Badge variant={s.stage === 'stale' ? 'warning' : 'neutral'} label={STAGE_LABEL[s.stage] ?? s.stage} />
-      {s.pinned && <Badge variant="info" label="고정됨" />}
+      {s.pinned && <Badge variant="neutral" label="고정됨" />}
     </HStack>
   );
 }
@@ -124,7 +125,10 @@ function CuratePanel({status, onChanged}: {status: Row | null; onChanged: () => 
   ];
   const skips = (list: Row[]) => list.map(x => `${x.name} — ${x.reason}`);
   return (
-    <Block title="정리" hint="에이전트가 만든 스킬만 쓰임에 따라 옮깁니다(쓰는 중 → 묵힘 → 보관). 묵힘은 표시만 하고 그대로 쓰입니다. 보관은 프롬프트의 스킬 목록에서 빠지고 따로 둔 곳으로 옮길 뿐 지우지 않습니다. 다시 쓰이거나 되살리면 쓰는 중으로 돌아옵니다.">
+    <Block
+      title="정리"
+      hint="에이전트가 만든 스킬만 쓰임에 따라 옮깁니다(쓰는 중, 묵힘, 보관 차례로)."
+      actions={<InfoTip label="정리 설명" content="에이전트가 만든 스킬만 쓰임에 따라 옮깁니다(쓰는 중, 묵힘, 보관 차례로). 묵힘은 표시만 하고 그대로 쓰입니다. 보관은 프롬프트의 스킬 목록에서 빠지고 따로 둔 곳으로 옮길 뿐 지우지 않습니다. 다시 쓰이거나 되살리면 쓰는 중으로 돌아옵니다." />}>
       <VStack gap={3}>
         {error && <Banner status="error" title={error} isDismissable onDismiss={() => setError(null)} />}
         <Text type="supporting" color="secondary">{curateSettingsText(st)}</Text>
@@ -135,7 +139,7 @@ function CuratePanel({status, onChanged}: {status: Row | null; onChanged: () => 
           <NumberInput label="도는 간격(일)" value={v('every_days')} onChange={x => set('every_days', x)} description="1~365" />
         </HStack>
         <HStack gap={2} wrap="wrap">
-          <Button label="설정 저장" variant="primary" isDisabled={!Object.keys(patch).length} clickAction={() => act(async () => { await api('PATCH', '/api/settings', patch); setPatch({}); })} />
+          <Button label="설정 저장" variant="secondary" isDisabled={!Object.keys(patch).length} clickAction={() => act(async () => { await api('PATCH', '/api/settings', patch); setPatch({}); })} />
           <Button label="미리 보기" variant="secondary" clickAction={() => act(async () => setResult(await api<Row>('GET', '/api/skill-curate/preview')))} />
           <Button label="지금 돌리기" variant="secondary" clickAction={() => act(async () => setResult(await api<Row>('POST', '/api/skill-curate/run', {})))} />
         </HStack>
@@ -185,7 +189,7 @@ function ArchivedSkills({rows, onChanged}: {rows: Row[]; onChanged: () => void})
     {key: 'name', header: '스킬', renderCell: a => (
       <VStack gap={0.5}>
         <Text weight="semibold">{a.name}</Text>
-        <Mono>{`skills/${a.dir}`}</Mono>
+        <CodeText text={`skills/${a.dir}`} />
         {isNarrow && <Text type="supporting" color="secondary">{`쓰인 횟수 ${a.use_count}`}</Text>}
       </VStack>
     )},
@@ -195,7 +199,10 @@ function ArchivedSkills({rows, onChanged}: {rows: Row[]; onChanged: () => void})
     {key: 'dir', header: '', width: proportional(0.4), align: 'end', renderCell: a => <Button size="sm" variant="secondary" label="되살리기" clickAction={() => restore(a.name)} />},
   ];
   return (
-    <Block title={`보관된 스킬 ${rows.length}개`} hint="프롬프트의 스킬 목록에 나오지 않습니다(지우지 않았습니다). 되살리면 원래 자리로 돌아가 쓰는 중이 되고, 그날부터 다시 셉니다. 새로 시작하는 대화부터 목록에 나옵니다.">
+    <Block
+      title={`보관된 스킬 ${rows.length}개`}
+      hint="프롬프트의 스킬 목록에 나오지 않습니다(지우지 않았습니다)."
+      actions={<InfoTip label="보관된 스킬 설명" content="프롬프트의 스킬 목록에 나오지 않습니다(지우지 않았습니다). 되살리면 원래 자리로 돌아가 쓰는 중이 되고, 그날부터 다시 셉니다. 새로 시작하는 대화부터 목록에 나옵니다." />}>
       <VStack gap={2}>
         {error && <Banner status="error" title={error} isDismissable onDismiss={() => setError(null)} />}
         <Table data={rows} columns={narrowColumns(columns, isNarrow, {name: {}, dir: {width: proportional(0.7)}})} idKey="name" verticalAlign="top" emptyState={<EmptyState title="보관된 스킬이 없습니다" isCompact />} />
@@ -272,15 +279,22 @@ export function SkillsPage() {
         <Text type="supporting" color="secondary" maxLines={2}>{e.description}</Text>
       </VStack>
     )},
-    {key: 'trust_level', header: '신뢰', width: pixel(120), renderCell: e => <Badge variant={e.trust_level === 'community' ? 'neutral' : 'info'} label={TRUST[e.trust_level] ?? e.trust_level} />},
+    {key: 'trust_level', header: '신뢰', width: pixel(120), renderCell: e => <Badge variant="neutral" label={TRUST[e.trust_level] ?? e.trust_level} />},
     {key: 'source', header: '출처', width: pixel(100)},
-    {key: 'identifier', header: '식별자', width: pixel(280), renderCell: e => <Mono>{e.identifier}</Mono>},
+    {key: 'identifier', header: '식별자', width: pixel(280), renderCell: e => <CodeText text={e.identifier} />},
     {key: 'tags', header: '', width: pixel(110), align: 'end', renderCell: e => <Button size="sm" variant="secondary" label="검사·설치" onClick={() => setInstall(e.identifier)} />},
   ];
   const unused = (skills.data ?? []).filter(s => !s.loads).length;
   return (
-    <Page title="스킬" description="되풀이해 쓰는 절차입니다. 프롬프트에는 이름과 한 줄 설명만 들어가고, 에이전트가 필요할 때 본문을 불러옵니다. 요청에 맞는 스킬은 하네스가 먼저 찾아 알려 줍니다." error={skills.error}>
-      <Block title={`설치된 스킬 ${skills.data?.length ?? 0}개`} hint={unused ? `${unused}개는 한 번도 불리지 않았습니다. 설명이 “언제 쓰는지”를 말하지 않으면 에이전트가 고르지 못합니다.` : undefined}>
+    <Page
+      title="스킬"
+      summary={skills.data ? [`설치 ${skills.data.length}`, unused ? `안 불림 ${unused}` : '', curator.data?.archived?.length ? `보관 ${curator.data.archived.length}` : ''].filter(Boolean).join(' · ') : undefined}
+      description="되풀이해 쓰는 절차입니다. 프롬프트에는 이름과 한 줄 설명만 들어가고, 에이전트가 필요할 때 본문을 불러옵니다. 요청에 맞는 스킬은 하네스가 먼저 찾아 알려 줍니다."
+      error={skills.error}>
+      <Block
+        title={`설치된 스킬 ${skills.data?.length ?? 0}개`}
+        hint={unused ? `${unused}개는 한 번도 불리지 않았습니다.` : undefined}
+        actions={unused ? <InfoTip label="안 불린 스킬 설명" content="설명이 “언제 쓰는지”를 말하지 않으면 에이전트가 고르지 못합니다." /> : undefined}>
         <VStack gap={2}>
           {rowError && <Banner status="error" title={rowError} isDismissable onDismiss={() => setRowError(null)} />}
           <Table data={skills.data ?? []} columns={narrowColumns(installed, isNarrow, {name: {}, path: {}})} idKey="path" verticalAlign="top" emptyState={<EmptyState title="설치된 스킬이 없습니다" description="아래에서 마켓을 찾아 설치하거나, 에이전트가 save_skill로 제안한 것을 작업 화면의 “내 차례”에서 승인하세요." isCompact />} />
@@ -288,7 +302,10 @@ export function SkillsPage() {
       </Block>
       <CuratePanel status={curator.data ?? null} onChanged={reloadAll} />
       <ArchivedSkills rows={(curator.data?.archived ?? []) as Row[]} onChanged={reloadAll} />
-      <Block title="스킬 마켓" hint="Hermes Skills Hub의 색인에서 찾습니다. 설치는 받아서 격리 → 검사 → 신뢰 등급 판정을 거칩니다. 위험 판정은 강제로도 설치되지 않습니다.">
+      <Block
+        title="스킬 마켓"
+        hint="Hermes Skills Hub의 색인에서 찾습니다."
+        actions={<InfoTip label="스킬 마켓 설명" content="Hermes Skills Hub의 색인에서 찾습니다. 설치는 받아서 격리, 검사, 신뢰 등급 판정 차례로 거칩니다. 위험 판정은 강제로도 설치되지 않습니다." />}>
         <VStack gap={3}>
           <HStack gap={2} vAlign="end">
             <StackItem size="fill">
@@ -329,6 +346,13 @@ const MCP_STATE: Record<string, {label: string; variant: 'success' | 'warning' |
 };
 const MCP_KIND: Record<string, string> = {network: '읽기(바깥)', exec: '실행 — 승인 방식에 따라 물음', destructive: '되돌리기 어려움 — 늘 물음'};
 
+/** 제목 옆 한 줄 요약: 서버 수 · 연결된 수 · 실패한 수 · 도구 수. */
+function mcpSummary(servers: Row[], toolCount: number): string {
+  const ready = servers.filter(s => s.state === 'ready').length;
+  const failed = servers.filter(s => s.state === 'failed').length;
+  return [`서버 ${servers.length}`, ready ? `연결됨 ${ready}` : '', failed ? `연결 실패 ${failed}` : '', `도구 ${toolCount}`].filter(Boolean).join(' · ');
+}
+
 export function McpPage() {
   const mcp = useData<Row>('/api/mcp');
   const [isAdding, setAdding] = useState(false);
@@ -357,7 +381,7 @@ export function McpPage() {
     {key: 'name', header: '서버', width: pixel(150), renderCell: s => <Text weight="semibold">{s.name}</Text>},
     {key: 'transport', header: '연결', renderCell: s => (
       <VStack gap={0.5}>
-        <Mono>{s.transport === 'http' ? s.url : [s.command, ...s.args].join(' ')}</Mono>
+        <CodeText text={s.transport === 'http' ? s.url : [s.command, ...s.args].join(' ')} />
         {(s.env.length > 0 || s.auth_env) && <Text type="supporting" color="secondary">{`넘기는 환경 변수: ${[...s.env, s.auth_env].filter(Boolean).join(', ')}`}</Text>}
       </VStack>
     )},
@@ -387,12 +411,16 @@ export function McpPage() {
   return (
     <Page
       title="외부 도구"
+      summary={mcp.data ? mcpSummary(servers, tools.length) : undefined}
       description="MCP 서버를 붙여 에이전트의 도구를 늘립니다(브라우저 조작 등). 붙인 서버의 도구도 다른 도구와 같은 승인 판정을 지나고, 서버가 돌려준 글은 지시가 아니라 자료로 다룹니다."
       error={mcp.error}
       actions={<Button label="서버 추가" variant="primary" onClick={() => setAdding(true)} />}>
       {error && <Banner status="error" title={error} />}
       {note && <Banner status="success" title={note} />}
-      <Block title={`서버 ${servers.length}개`} hint="켜 둔 서버는 대화가 시작될 때 연결합니다. 연결에 실패한 서버는 그 대화에서 빠지고 1분 뒤 다시 시도합니다.">
+      <Block
+        title={`서버 ${servers.length}개`}
+        hint="켜 둔 서버는 대화가 시작될 때 연결합니다."
+        actions={<InfoTip label="서버 연결 설명" content="켜 둔 서버는 대화가 시작될 때 연결합니다. 연결에 실패한 서버는 그 대화에서 빠지고 1분 뒤 다시 시도합니다." />}>
         <Table data={servers} columns={columns} idKey="id" verticalAlign="top" emptyState={<EmptyState title="붙인 서버가 없습니다" description="‘서버 추가’에서 묶음을 고르거나 명령·주소를 적으세요." isCompact />} />
       </Block>
       {presets.length > 0 && (
@@ -404,7 +432,7 @@ export function McpPage() {
                   <VStack gap={0.5}>
                     <Text weight="semibold">{p.name}</Text>
                     <Text type="supporting" color="secondary">{p.about}</Text>
-                    <Mono>{p.command}</Mono>
+                    <CodeText text={p.command} />
                   </VStack>
                 </StackItem>
                 <Button label={servers.some(s => s.name === p.name) ? '붙어 있음' : '붙이기'} variant="secondary" isDisabled={servers.some(s => s.name === p.name)} clickAction={() => act(() => api('POST', '/api/mcp', {name: p.name, preset: p.name}), () => `${p.name} 서버를 붙였습니다. ‘연결 시험’으로 확인하세요(처음에는 받느라 시간이 걸립니다).`)} />
@@ -413,7 +441,10 @@ export function McpPage() {
           </VStack>
         </Block>
       )}
-      <Block title={`쓸 수 있는 도구 ${tools.length}개`} hint="연결된 서버가 내놓은 도구입니다. 서버가 ‘읽기 전용’이라고 밝힌 도구만 묻지 않고 쓰고, 나머지는 명령 실행과 같게 다룹니다.">
+      <Block
+        title={`쓸 수 있는 도구 ${tools.length}개`}
+        hint="연결된 서버가 내놓은 도구입니다."
+        actions={<InfoTip label="도구 승인 설명" content="연결된 서버가 내놓은 도구입니다. 서버가 ‘읽기 전용’이라고 밝힌 도구만 묻지 않고 쓰고, 나머지는 명령 실행과 같게 다룹니다." />}>
         <Table data={tools} columns={toolColumns} idKey="tool" verticalAlign="top" emptyState={<EmptyState title="연결된 도구가 없습니다" description="서버를 붙이고 ‘연결 시험’을 누르면 여기에 나옵니다." isCompact />} />
       </Block>
       <FormDialog
@@ -450,7 +481,7 @@ export function UsagePage() {
   const journal = useData<Row[]>('/api/journal');
   const u = usage.data;
   const features: TableColumn<Row>[] = [
-    {key: 'feature', header: '기능', renderCell: f => (f.feature.startsWith('하네스 자동') ? <HStack gap={2} vAlign="center"><Badge variant="info" label="자동" /><Text>{f.feature.replace('하네스 자동: ', '')}</Text></HStack> : f.feature)},
+    {key: 'feature', header: '기능', renderCell: f => (f.feature.startsWith('하네스 자동') ? <HStack gap={2} vAlign="center"><Badge variant="neutral" label="자동" /><Text>{f.feature.replace('하네스 자동: ', '')}</Text></HStack> : f.feature)},
     {key: 'calls', header: '호출', width: pixel(100), align: 'end'},
     {key: 'sessions', header: '쓴 세션', width: pixel(100), align: 'end'},
     {key: 'share', header: '세션 비율', width: pixel(160), renderCell: f => (f.calls === 0 ? <Badge variant="warning" label="안 쓰임" /> : `${f.share}%`)},
@@ -469,17 +500,17 @@ export function UsagePage() {
   return (
     <Page
       title="기능 사용"
+      summary={u ? `세션 ${u.sessions} · 세션당 도구 호출 ${u.calls_per_session}` : undefined}
       description="하네스 기능이 실제로 쓰였는지를 기록으로 봅니다. ‘자동’은 모델이 부르지 않아도 하네스가 직접 한 일입니다(맞는 스킬 안내, 남은 진행 단계 돌려보냄, 시스템 검증, 회고)."
       error={usage.error}
       actions={<Pick label="기간" isLabelHidden variant="secondary" options={[{value: '7', label: '최근 7일'}, {value: '30', label: '최근 30일'}, {value: '90', label: '최근 90일'}]} value={days} onChange={setDays} />}>
-      <MetadataList>
-        <MetadataListItem label="대화·작업 세션">{u ? String(u.sessions) : '…'}</MetadataListItem>
-        <MetadataListItem label="세션당 도구 호출">{u ? String(u.calls_per_session) : '…'}</MetadataListItem>
-      </MetadataList>
       <Block title="기능별">
         <Table data={u?.features ?? []} columns={features} idKey="feature" emptyState={<EmptyState title="아직 기록이 없습니다" isCompact />} />
       </Block>
-      <Block title="작업 일지" hint="끝난 요청·작업이 한 줄씩 남습니다. 같은 프로젝트의 다음 세션은 최근 일지를 프롬프트로 받고, 자세한 내용은 recall로 찾습니다.">
+      <Block
+        title="작업 일지"
+        hint="끝난 요청·작업이 한 줄씩 남습니다."
+        actions={<InfoTip label="작업 일지 설명" content="끝난 요청·작업이 한 줄씩 남습니다. 같은 프로젝트의 다음 세션은 최근 일지를 프롬프트로 받고, 자세한 내용은 recall로 찾습니다." />}>
         <Table data={journal.data ?? []} columns={entries} idKey="id" verticalAlign="top" emptyState={<EmptyState title="일지가 없습니다" description="파일을 바꾼 대화나 큐 작업이 끝나면 쌓입니다." isCompact />} />
       </Block>
     </Page>
@@ -523,7 +554,10 @@ export function DiscordPage() {
     {key: 'x', header: '', width: pixel(90), align: 'end', renderCell: b => <Button size="sm" variant="ghost" label="끊기" clickAction={() => save({bindings: c.bindings.filter((x: Row) => x.channel_id !== b.channel_id)})} />},
   ];
   return (
-    <Page title="Discord" description="채널이나 DM에 쓴 글을 지시로 받고, 답과 확인 요청을 보내고, 버튼으로 승인을 받습니다. 공개 웹훅 없이 이 컴퓨터가 밖으로 여는 연결만 씁니다. 작업 화면의 “내 차례”가 정본이고 Discord는 사본입니다." width={900} error={cfg.error}>
+    <Page
+      title="Discord"
+      summary={[!c.enabled ? '꺼짐' : conn?.connected ? '연결됨' : '연결 안 됨', `채널 ${c.bindings.length}`, `허용 사용자 ${c.allowed_user_ids.length}`].join(' · ')}
+      description="채널이나 DM에 쓴 글을 지시로 받고, 답과 확인 요청을 보내고, 버튼으로 승인을 받습니다. 공개 웹훅 없이 이 컴퓨터가 밖으로 여는 연결만 씁니다. 작업 화면의 “내 차례”가 정본이고 Discord는 사본입니다." width={900} error={cfg.error}>
       {error && <Banner status="error" title={error} />}
       <Block title="연결" hint="설정을 바꾼 뒤에는 iris serve 를 다시 시작해야 적용됩니다.">
         <VStack gap={3}>
@@ -537,14 +571,14 @@ export function DiscordPage() {
             <MetadataListItem label="봇 토큰">
               <HStack gap={2} vAlign="center" wrap="wrap">
                 <Text>환경 변수</Text>
-                <Mono>{c.token_env}</Mono>
+                <CodeText text={c.token_env} />
                 <Badge variant={c.token_present ? 'success' : 'warning'} label={c.token_present ? '서버 프로세스에 있음' : '서버 프로세스에 없음'} />
               </HStack>
             </MetadataListItem>
           </MetadataList>
           <CheckboxInput label="Discord 연동 켜기" value={Boolean(c.enabled)} onChange={on => save({enabled: on})} />
           <TextInput label="토큰이 든 환경 변수 이름" value={tokenEnv ?? c.token_env} onChange={setTokenEnv} description="토큰 값은 여기에 적지 않습니다. iris serve 를 띄우는 셸에 이 이름으로 토큰을 넣어 두세요. Iris는 토큰을 저장하지 않습니다." />
-          <TextArea label="허용 사용자 ID" value={users ?? c.allowed_user_ids.join('\n')} onChange={setUsers} description="한 줄에 하나. 여기 적힌 사람만 지시하고 버튼을 누를 수 있습니다. 비어 있으면 아무도 못 합니다. 이름이나 역할은 보지 않습니다. (Discord 설정 → 고급 → 개발자 모드 → 내 프로필에서 ‘사용자 ID 복사’)" placeholder="123456789012345678" />
+          <TextArea label="허용 사용자 ID" value={users ?? c.allowed_user_ids.join('\n')} onChange={setUsers} description="한 줄에 하나. 여기 적힌 사람만 지시하고 버튼을 누를 수 있습니다. 비어 있으면 아무도 못 합니다. 이름이나 역할은 보지 않습니다. (Discord 설정의 고급에서 개발자 모드를 켜고, 내 프로필에서 ‘사용자 ID 복사’)" placeholder="123456789012345678" />
           <TextInput label="알림 채널 ID" isOptional value={notify ?? c.notify_channel_id ?? ''} onChange={setNotify} description="프로젝트에 묶이지 않은 확인 요청(계정 재로그인 등)을 보낼 곳. 비우면 허용 사용자에게 DM으로 보냅니다." />
           <HStack>
             <Button label="저장" variant="primary" isDisabled={users === null && tokenEnv === null && notify === null} clickAction={() => save({allowed_user_ids: users === null ? undefined : lines(users), token_env: tokenEnv ?? undefined, notify_channel_id: notify === null ? undefined : notify.trim() || null})} />
@@ -554,8 +588,8 @@ export function DiscordPage() {
       <Block title="채널 연결" hint="연결한 채널에 쓴 글만 지시가 됩니다. 한 채널은 한 프로젝트에 묶이고, 채널마다 대화 하나가 이어집니다(!new 로 새 대화).">
         <VStack gap={3}>
           <Table data={c.bindings} columns={bindings} idKey="channel_id" emptyState={<EmptyState title="연결된 채널이 없습니다" isCompact />} />
-          <HStack gap={2} vAlign="end">
-            <TextInput label="채널 ID" value={channel} onChange={setChannel} placeholder="채널을 오른쪽 클릭 → 채널 ID 복사" />
+          <HStack gap={2} vAlign="end" wrap="wrap">
+            <TextInput label="채널 ID" value={channel} onChange={setChannel} placeholder="채널을 오른쪽 클릭해 채널 ID 복사" />
             <Pick label="프로젝트" options={(projects.data ?? []).map(p => ({value: p.id, label: p.name}))} value={project} onChange={setProject} />
             <Pick label="프로필" options={native.map(p => ({value: p.id, label: p.name}))} value={profile} onChange={setProfile} hasClear placeholder="프로젝트 기본" />
             <Button label="연결" variant="secondary" isDisabled={!channel.trim() || !project} clickAction={async () => { await save({bindings: [...c.bindings.filter((x: Row) => x.channel_id !== channel.trim()), {channel_id: channel.trim(), project_id: project, profile_id: profile}]}); setChannel(''); }} />
@@ -563,7 +597,7 @@ export function DiscordPage() {
         </VStack>
       </Block>
       <Block title="DM" hint="봇에게 DM으로 보낸 지시를 처리할 프로젝트입니다. 비우면 DM 지시는 받지 않습니다.">
-        <HStack gap={2} vAlign="end">
+        <HStack gap={2} vAlign="end" wrap="wrap">
           <Pick label="프로젝트" options={(projects.data ?? []).map(p => ({value: p.id, label: p.name}))} value={c.dm_project_id} onChange={v => save({dm_project_id: v})} hasClear placeholder="받지 않음" />
           <Pick label="프로필" options={native.map(p => ({value: p.id, label: p.name}))} value={c.dm_profile_id} onChange={v => save({dm_profile_id: v})} hasClear placeholder="프로젝트 기본" />
         </HStack>

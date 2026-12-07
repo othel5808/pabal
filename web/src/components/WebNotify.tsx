@@ -8,6 +8,7 @@
 import {useEffect, useRef, useState, useSyncExternalStore} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Button} from '@astryxdesign/core/Button';
+import {InfoTip} from '@astryxdesign/core/InfoTip';
 import {HStack, VStack} from '@astryxdesign/core/Stack';
 import {Text} from '@astryxdesign/core/Text';
 import {useToast} from '@astryxdesign/core/Toast';
@@ -154,7 +155,10 @@ export function WebNotifySettings() {
   const permLabel = {granted: '허락됨', denied: '막힘', default: '아직 묻지 않음'}[state.permission];
   const test: WebNotice = {key: `test:${Date.now()}`, title: '시험 알림 — 내 차례가 생기면 이렇게 뜹니다', from: '이 브라우저', href: '#/tasks'};
   return (
-    <Block title="웹 화면의 알림 (이 브라우저)" hint="웹으로 접속해 있는 동안 내 차례가 새로 생기면 화면 한쪽에 한 줄을 띄우고, 탭 제목 앞에 내가 정할 것의 수를 붙입니다. 이 브라우저에만 저장되며 위의 “이 컴퓨터의 알림”과는 따로입니다. 탭을 닫으면 오지 않습니다.">
+    <Block
+      title="웹 화면의 알림 (이 브라우저)"
+      hint="내 차례가 새로 생기면 화면 한쪽에 한 줄을 띄웁니다."
+      actions={<InfoTip label="웹 화면의 알림 설명" content="웹으로 접속해 있는 동안 내 차례가 새로 생기면 화면 한쪽에 한 줄을 띄우고, 탭 제목 앞에 내가 정할 것의 수를 붙입니다. 이 브라우저에만 저장되며 위의 “이 컴퓨터의 알림”과는 따로입니다. 탭을 닫으면 오지 않습니다." />}>
       <VStack gap={3}>
         <Pick label="알릴 것" options={WEB_NOTIFY_LEVELS} value={lvl} onChange={v => setLevel(parseLevel(v))} />
         <VStack gap={1}>

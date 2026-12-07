@@ -11,7 +11,7 @@ import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, useData, type Row} from '../api';
-import {FormDialog, MERGE_POLICY, Mono, Page, lines, Pick, narrowColumns, useNarrow} from '../ui';
+import {CodeText, FormDialog, MERGE_POLICY, Page, lines, Pick, narrowColumns, useNarrow} from '../ui';
 
 function ProjectDialog({project, profiles, onClose, onSaved}: {project: Row | null; profiles: Row[]; onClose: () => void; onSaved: () => void}) {
   const [name, setName] = useState(project?.name ?? '');
@@ -160,6 +160,13 @@ function ProjectDialog({project, profiles, onClose, onSaved}: {project: Row | nu
   );
 }
 
+/** 제목 옆 한 줄 요약: 프로젝트 수와 검증 명령이 없는 프로젝트 수. */
+function projectsSummary(rows: Row[] | null | undefined): string | undefined {
+  if (!rows) return undefined;
+  const noVerify = rows.filter(p => !p.verify?.length).length;
+  return noVerify ? `프로젝트 ${rows.length} · 검증 명령 없음 ${noVerify}` : `프로젝트 ${rows.length}`;
+}
+
 export function ProjectsPage() {
   const projects = useData<Row[]>('/api/projects');
   const profiles = useData<Row[]>('/api/profiles');
@@ -218,7 +225,7 @@ export function ProjectsPage() {
         p.verify.length ? (
           <VStack gap={0.5}>
             {p.verify.map((v: string) => (
-              <Mono key={v}>{v}</Mono>
+              <CodeText key={v} text={v} />
             ))}
           </VStack>
         ) : (
@@ -255,6 +262,7 @@ export function ProjectsPage() {
     <Page
       title="프로젝트"
       description="모든 작업은 프로젝트에 속합니다. 검증 명령과 반영 정책이 ‘완료’의 뜻을 정합니다."
+      summary={projectsSummary(projects.data)}
       error={projects.error}
       actions={<Button label="프로젝트 추가" variant="primary" onClick={() => setEdit('new')} />}>
       <Table
@@ -262,7 +270,7 @@ export function ProjectsPage() {
         columns={narrowColumns(columns, isNarrow, {name: {width: proportional(1)}, id: {}})}
         idKey="id"
         verticalAlign="top"
-        emptyState={<EmptyState title="프로젝트가 없습니다" description="작업할 저장소나 폴더를 추가하세요." actions={<Button label="프로젝트 추가" variant="primary" onClick={() => setEdit('new')} />} />}
+        emptyState={<EmptyState title="프로젝트가 없습니다" description="작업할 저장소나 폴더를 추가하세요." actions={<Button label="프로젝트 추가" variant="secondary" onClick={() => setEdit('new')} />} />}
       />
       {edit && <ProjectDialog key={edit === 'new' ? 'new' : edit.id} project={edit === 'new' ? null : edit} profiles={profiles.data ?? []} onClose={() => setEdit(null)} onSaved={projects.reload} />}
       <FormDialog
@@ -276,7 +284,7 @@ export function ProjectsPage() {
           await api('DELETE', `/api/projects/${remove!.id}`);
           projects.reload();
         }}>
-        <Mono>{remove?.path}</Mono>
+        <CodeText text={remove?.path ?? ''} />
       </FormDialog>
     </Page>
   );

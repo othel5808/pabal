@@ -12,21 +12,22 @@ import {Text} from '@astryxdesign/core/Text';
 import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, useData, type Row} from '../api';
-import {Block, FormDialog, Mono, Page, Pick, Time} from '../ui';
+import {Block, CodeText, FormDialog, Page, Pick, Time, narrowColumns, useNarrow} from '../ui';
 import {Prose} from '../components/MyTurn';
 
-type Variant = 'success' | 'warning' | 'error' | 'neutral' | 'info' | 'purple';
+// 색은 상태에만: 내 차례는 주황, 처리 중 · 올리는 중은 초록, 실패는 붉은색, 나머지는 흐린 색.
+type Variant = 'success' | 'warning' | 'error' | 'neutral';
 const LETTER: Record<string, {label: string; variant: Variant}> = {
-  new: {label: '새 편지', variant: 'info'},
-  inbox: {label: '내 차례에 있음', variant: 'purple'},
-  forwarded: {label: '대화에서 처리 중', variant: 'info'},
+  new: {label: '새 편지', variant: 'neutral'},
+  inbox: {label: '내 차례에 있음', variant: 'warning'},
+  forwarded: {label: '대화에서 처리 중', variant: 'success'},
   done: {label: '보관 대기', variant: 'neutral'},
   archived: {label: '보관됨', variant: 'neutral'},
   failed: {label: '처리 실패', variant: 'error'},
 };
 const OUT: Record<string, {label: string; variant: Variant}> = {
-  pending: {label: '내 차례 승인 대기', variant: 'purple'},
-  approved: {label: '올리는 중', variant: 'info'},
+  pending: {label: '내 차례 승인 대기', variant: 'warning'},
+  approved: {label: '올리는 중', variant: 'success'},
   failed: {label: '보내지 못함', variant: 'error'},
 };
 
@@ -78,7 +79,7 @@ function LetterDialog({letter, sessions, onClose, onDone}: {letter: Row | null; 
       <MetadataList>
         <MetadataListItem label="보낸 이">{letter.from_name || letter.from || '-'}</MetadataListItem>
         {incoming && <MetadataListItem label="받는 이">{letter.session_title ?? (letter.to_session || '사용자')}</MetadataListItem>}
-        {letter.reply_to && <MetadataListItem label="답장 대상"><Mono>{letter.reply_to}</Mono></MetadataListItem>}
+        {letter.reply_to && <MetadataListItem label="답장 대상"><CodeText text={letter.reply_to} wordBreak="break-word" /></MetadataListItem>}
       </MetadataList>
       {full.data ? <Prose text={full.data.body || '(빈 편지)'} /> : <Text color="secondary">{full.error ?? '읽는 중…'}</Text>}
       {incoming && busy && <Banner status="info" title="이 편지는 대화에서 처리 중입니다" description="그 대화의 답이 답장으로 가고, 끝나면 편지가 보관됩니다." />}
@@ -108,6 +109,7 @@ export function MailboxPage() {
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const isNarrow = useNarrow();
   const v = box.data;
   if (!v) return <Page title="비서 우편함" error={box.error}>{null}</Page>;
   const run = async (f: () => Promise<unknown>) => {
@@ -123,7 +125,7 @@ export function MailboxPage() {
 
   if (!v.enabled) {
     return (
-      <Page title="비서 우편함" description={describe} width={760}>
+      <Page title="비서 우편함" summary="연결 안 됨" description={describe} width={760}>
         {error && <Banner status="error" title={error} />}
         <Block title="연결" hint="Iris는 원격 주소나 인증을 다루지 않습니다. 이 컴퓨터에 받아 둔 폴더만 씁니다.">
           <VStack gap={3}>
@@ -153,7 +155,7 @@ export function MailboxPage() {
   ];
   const restCols: TableColumn<Row>[] = [
     {key: 'subject', header: '제목', renderCell: subjectCell},
-    {key: 'box', header: '', width: pixel(110), renderCell: l => <Badge label={l.box === 'to-pickle' ? '보낸 편지' : '보관함'} variant={l.box === 'to-pickle' ? 'info' : 'neutral'} />},
+    {key: 'box', header: '', width: pixel(110), renderCell: l => <Badge label={l.box === 'to-pickle' ? '보낸 편지' : '보관함'} variant="neutral" />},
     {key: 'from', header: '보낸 이', width: pixel(170), renderCell: l => l.from_name || l.from || '-'},
     {key: 'created', header: '보낸 때', width: pixel(150), renderCell: l => <Text color="secondary">{when(l.created)}</Text>},
   ];
@@ -172,6 +174,7 @@ export function MailboxPage() {
   return (
     <Page
       title="비서 우편함"
+      summary={[`받은 편지 ${incoming.length}`, v.outbox.length ? `보내는 중 ${v.outbox.length}` : null, `보낸 편지 · 보관함 ${rest.length}`].filter(Boolean).join(' · ')}
       description={describe}
       actions={
         <HStack gap={2}>
@@ -192,7 +195,7 @@ export function MailboxPage() {
       <Block title="연결">
         <VStack gap={3}>
           <MetadataList>
-            <MetadataListItem label="저장소 폴더"><Mono>{v.repo}</Mono></MetadataListItem>
+            <MetadataListItem label="저장소 폴더"><CodeText text={v.repo} wordBreak="break-word" /></MetadataListItem>
             <MetadataListItem label="마지막 확인">{v.last_pull ? <Time ms={v.last_pull} /> : <Text color="secondary">아직 없음 — iris serve 가 1분마다 확인합니다</Text>}</MetadataListItem>
           </MetadataList>
           <CheckboxInput label="받는 대화가 적힌 편지를 그 대화에 자동으로 전달" description={`끄면 모든 편지가 내 차례로 옵니다. 켜도 같은 대화에 한 시간에 6통까지만 자동으로 넣습니다.`} value={Boolean(v.auto)} onChange={on => run(() => api('PATCH', '/api/settings', {mailbox_auto: on}))} />
@@ -204,15 +207,15 @@ export function MailboxPage() {
         </VStack>
       </Block>
       <Block title="받은 편지" hint="제목을 누르면 읽고 답장하거나, 보관하거나, 대화에 넘길 수 있습니다.">
-        <Table data={incoming} columns={inCols} idKey="path" emptyState={<EmptyState title="처리할 편지가 없습니다" isCompact />} />
+        <Table data={incoming} columns={narrowColumns(inCols, isNarrow, {subject: {}, status: {}})} idKey="path" emptyState={<EmptyState title="처리할 편지가 없습니다" isCompact />} />
       </Block>
       {v.outbox.length > 0 && (
         <Block title="보내는 중">
-          <Table data={v.outbox} columns={outCols} idKey="id" />
+          <Table data={v.outbox} columns={narrowColumns(outCols, isNarrow, {subject: {}, status: {}, x: {}})} idKey="id" />
         </Block>
       )}
       <Block title="보낸 편지 · 보관함" hint="최근 것부터.">
-        <Table data={rest} columns={restCols} idKey="path" emptyState={<EmptyState title="아직 없습니다" isCompact />} />
+        <Table data={rest} columns={narrowColumns(restCols, isNarrow, {subject: {}, box: {}})} idKey="path" emptyState={<EmptyState title="아직 없습니다" isCompact />} />
       </Block>
       <LetterDialog letter={open} sessions={chats} onClose={() => setOpen(null)} onDone={box.reload} />
       <FormDialog

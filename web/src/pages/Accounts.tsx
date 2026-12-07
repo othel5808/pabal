@@ -4,6 +4,7 @@ import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
+import {InfoTip} from '@astryxdesign/core/InfoTip';
 import {Link} from '@astryxdesign/core/Link';
 import {NumberInput} from '@astryxdesign/core/NumberInput';
 import {HStack, VStack} from '@astryxdesign/core/Stack';
@@ -13,7 +14,7 @@ import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, useData, type Row} from '../api';
 import {canRefreshLimits, hasCliLimits, notObservedLimitsText, refreshBannerView, refreshButtonLabel, runWindowKind, type RefreshBanner} from '../chatSettings';
 import {changeHint, cliWindowViews, type WindowLineView} from '../usageBar';
-import {ACCOUNT_STATE, Block, COST_NOTE, FormDialog, Mono, Page, RUNNERS, fmtClock, fmtHM, fmtTokens, Pick, narrowColumns, useNarrow} from '../ui';
+import {ACCOUNT_STATE, Block, CodeText, COST_NOTE, FormDialog, Page, RUNNERS, fmtClock, fmtHM, fmtTokens, Pick, narrowColumns, useNarrow} from '../ui';
 
 const PURPOSE: Record<string, string> = {main: '대화', compact: '요약', reflect: '회고', search: '검색'};
 
@@ -26,11 +27,29 @@ const RUNNER_HINT: Record<string, string> = {
   fake: '시험·시연용. 작업 본문의 대본대로 움직이며 외부 호출이 없습니다.',
 };
 
-function loginHint(a: Row): string | null {
-  if (a.runner === 'claude') return `${a.config_dir ? `CLAUDE_CONFIG_DIR="${a.config_dir}" ` : ''}claude  →  /login`;
-  if (a.runner === 'codex') return `${a.config_dir ? `CODEX_HOME="${a.config_dir}" ` : ''}codex login`;
-  if (a.runner === 'agy') return 'agy  (터미널에서 한 번 실행해 로그인)';
+/** 터미널에서 칠 로그인 명령. then은 그 명령을 실행한 뒤 안에서 칠 명령, note는 덧붙이는 말. */
+function loginHint(a: Row): {cmd: string; then?: string; note?: string} | null {
+  if (a.runner === 'claude') return {cmd: `${a.config_dir ? `CLAUDE_CONFIG_DIR="${a.config_dir}" ` : ''}claude`, then: '/login'};
+  if (a.runner === 'codex') return {cmd: `${a.config_dir ? `CODEX_HOME="${a.config_dir}" ` : ''}codex login`};
+  if (a.runner === 'agy') return {cmd: 'agy', note: '터미널에서 한 번 실행해 로그인'};
   return null;
+}
+
+/** 저장 알림의 로그인 안내 한 줄. */
+function LoginHint({hint}: {hint: NonNullable<ReturnType<typeof loginHint>>}) {
+  return (
+    <Text>
+      로그인은 터미널에서 직접 합니다: <CodeText text={hint.cmd} />
+      {hint.then && (
+        <>
+          {' 실행 후 '}
+          <CodeText text={hint.then} />
+          {' 입력'}
+        </>
+      )}
+      {hint.note && ` (${hint.note})`}
+    </Text>
+  );
 }
 
 function AccountDialog({account, isOpen, onClose, onSaved}: {account: Row | null; isOpen: boolean; onClose: () => void; onSaved: (r: Row) => void}) {
@@ -210,8 +229,13 @@ function AccountRunUsage({isNarrow, refreshSeq = 0}: {isNarrow: boolean; refresh
   return (
     <Block
       title="계정별 작업 실행 사용량"
-      hint="작업 실행이 남긴 환산 비용과 토큰(실행기가 알려 준 것만)을 계정별로 더합니다. 걸음은 도구 호출 수입니다. 창 사용률: Claude · Codex · agy 계정은 CLI가 알려 준 값(CLI 관측 — 마지막 실행 때의 값, agy는 모델 묶음별)을 보입니다. 관측마다 언제 본 값인지 붙습니다. 관측이 없거나 초기화가 지났으면 계정 편집에서 적은 5시간 창 크기로 셈한 어림값입니다(지난 창은 위 “사용량” 표에 알립니다)."
-      actions={<Pick label="기간" isLabelHidden size="sm" options={[{value: '5h', label: '최근 5시간'}, {value: '24h', label: '최근 24시간'}, {value: '7d', label: '최근 7일'}]} value={since} onChange={setSince} />}>
+      hint="작업 실행이 남긴 환산 비용과 토큰을 계정별로 더합니다."
+      actions={
+        <HStack gap={2} vAlign="center">
+          <InfoTip label="계정별 작업 실행 사용량 설명" content="작업 실행이 남긴 환산 비용과 토큰(실행기가 알려 준 것만)을 계정별로 더합니다. 걸음은 도구 호출 수입니다. 창 사용률: Claude · Codex · agy 계정은 CLI가 알려 준 값(CLI 관측 — 마지막 실행 때의 값, agy는 모델 묶음별)을 보입니다. 관측마다 언제 본 값인지 붙습니다. 관측이 없거나 초기화가 지났으면 계정 편집에서 적은 5시간 창 크기로 셈한 어림값입니다(지난 창은 위 “사용량” 표에 알립니다)." />
+          <Pick label="기간" isLabelHidden size="sm" options={[{value: '5h', label: '최근 5시간'}, {value: '24h', label: '최근 24시간'}, {value: '7d', label: '최근 7일'}]} value={since} onChange={setSince} />
+        </HStack>
+      }>
       {data.error && <Banner status="error" title={data.error} />}
       <Table
         data={data.data?.accounts ?? []}
@@ -232,6 +256,17 @@ function AccountRunUsage({isNarrow, refreshSeq = 0}: {isNarrow: boolean; refresh
       />
     </Block>
   );
+}
+
+/** 제목 옆 한 줄 요약: 계정 수와 정상이 아닌 상태별 계정 수. */
+function accountsSummary(rows: Row[] | null | undefined): string | undefined {
+  if (!rows) return undefined;
+  const parts = [`계정 ${rows.length}`];
+  for (const [status, v] of Object.entries(ACCOUNT_STATE)) {
+    const n = rows.filter(a => a.states?.some((s: Row) => s.status === status)).length;
+    if (n) parts.push(`${v.label} ${n}`);
+  }
+  return parts.join(' · ');
 }
 
 export function AccountsPage() {
@@ -343,7 +378,7 @@ export function AccountsPage() {
       ),
     },
     {key: 'runner', header: '실행기', width: pixel(90)},
-    {key: 'config_dir', header: '로그인 위치', renderCell: a => (a.runner === 'native' ? <Text>{`${a.provider}${a.base_url ? ` · ${a.base_url}` : ''}${a.key_env ? ` · 키: $${a.key_env}` : ''}`}</Text> : a.runner === 'shell' ? <Mono>{a.command}</Mono> : a.config_dir ? <Mono>{a.config_dir}</Mono> : <Text color="secondary">CLI 기본 로그인</Text>)},
+    {key: 'config_dir', header: '로그인 위치', renderCell: a => (a.runner === 'native' ? <Text>{`${a.provider}${a.base_url ? ` · ${a.base_url}` : ''}${a.key_env ? ` · 키: $${a.key_env}` : ''}`}</Text> : a.runner === 'shell' ? <CodeText text={a.command} /> : a.config_dir ? <CodeText text={a.config_dir} /> : <Text color="secondary">CLI 기본 로그인</Text>)},
     {
       key: 'states', header: '상태 — 사유 · 측정 시각 · 해제 조건',
       renderCell: a =>
@@ -387,6 +422,7 @@ export function AccountsPage() {
     <Page
       title="AI 계정"
       description="모델을 부를 자격증명의 위치를 등록합니다(캘린더 · 메일 서버 계정은 “연결 계정” 화면). Iris는 API 키나 토큰을 저장하지 않습니다 — 키는 환경 변수에서 읽고, CLI 로그인은 각 CLI가 단독으로 관리합니다."
+      summary={accountsSummary(accounts.data)}
       error={accounts.error}
       actions={<Button label="계정 추가" variant="primary" onClick={() => setEdit('new')} />}>
       {notice && (
@@ -395,11 +431,7 @@ export function AccountsPage() {
             {notice.warnings.map(w => (
               <Text key={w}>주의: {w}</Text>
             ))}
-            {loginHint(notice.account) && (
-              <Text>
-                로그인은 터미널에서 직접 합니다: <Mono>{loginHint(notice.account)}</Mono>
-              </Text>
-            )}
+            {loginHint(notice.account) && <LoginHint hint={loginHint(notice.account)!} />}
           </VStack>
         </Banner>
       )}
@@ -421,9 +453,12 @@ export function AccountsPage() {
         })}
         idKey="id"
         verticalAlign="top"
-        emptyState={<EmptyState title="계정이 없습니다" description="작업자가 쓸 로그인을 추가하세요. fake 실행기는 계정 없이도 됩니다." actions={<Button label="계정 추가" variant="primary" onClick={() => setEdit('new')} />} />}
+        emptyState={<EmptyState title="계정이 없습니다" description="작업자가 쓸 로그인을 추가하세요. fake 실행기는 계정 없이도 됩니다." actions={<Button label="계정 추가" variant="secondary" onClick={() => setEdit('new')} />} />}
       />
-      <Block title="사용량" hint="모든 모델 호출(대화·요약·회고·검색·위임·검토)을 계정별로 셉니다. 토큰은 입력·출력·캐시를 합친 값이고, 비용은 계정에 적은 단가로 셈한 추정입니다. “알려 준 한도”는 값마다 언제 본 값인지 붙고, 초기화 시각이 지난 값은 퍼센트 없이 “지난 창”으로 알립니다. agy 계정은 “한도 새로고침”으로 실행 없이 지금 값을 읽을 수 있고(모델 호출 없음 · 60초 간격), Claude · Codex 계정은 그 계정으로 실행이 돌 때 바뀝니다.">
+      <Block
+        title="사용량"
+        hint="모든 모델 호출을 계정별로 셉니다."
+        actions={<InfoTip label="사용량 설명" content="모든 모델 호출(대화·요약·회고·검색·위임·검토)을 계정별로 셉니다. 토큰은 입력·출력·캐시를 합친 값이고, 비용은 계정에 적은 단가로 셈한 추정입니다. “알려 준 한도”는 값마다 언제 본 값인지 붙고, 초기화 시각이 지난 값은 퍼센트 없이 “지난 창”으로 알립니다. agy 계정은 “한도 새로고침”으로 실행 없이 지금 값을 읽을 수 있고(모델 호출 없음 · 60초 간격), Claude · Codex 계정은 그 계정으로 실행이 돌 때 바뀝니다." />}>
         <Table data={usage.data ?? []} columns={narrowColumns(usageColumns, isNarrow, {
             name: {header: '계정 · 사용량', renderCell: u => (
               <VStack gap={2}>

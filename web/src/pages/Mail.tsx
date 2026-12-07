@@ -9,11 +9,10 @@ import {useState, type ReactNode} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
-import {Card} from '@astryxdesign/core/Card';
 import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
+import {Divider} from '@astryxdesign/core/Divider';
 import {Drawer} from '@astryxdesign/core/Drawer';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
-import {Grid} from '@astryxdesign/core/Grid';
 import {Heading} from '@astryxdesign/core/Heading';
 import {Icon} from '@astryxdesign/core/Icon';
 import {Link} from '@astryxdesign/core/Link';
@@ -26,12 +25,16 @@ import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {ArrowPathIcon, PaperClipIcon, PencilSquareIcon} from '@heroicons/react/24/outline';
 import {api, fmtBytes, go, useData, type Row} from '../api';
-import {Block, FormDialog, Page, Pick, Time} from '../ui';
+import {Block, FormDialog, GroupTitle, Page, Pick, RowGroup, Time, useNarrow} from '../ui';
 import {CopyMenu} from '../copy';
 import {InboxActions} from '../components/MyTurn';
 import {addrField, addrInput, addrsField} from '../addr';
 
 type View = 'mail' | 'threads' | 'drafts' | 'sent';
+const VIEW_LABEL: Record<View, string> = {mail: '메일', threads: '대화 묶음', drafts: '초안', sent: '보낸 기록'};
+/** 넓은 폭에서 목록 칸의 가장 좁은 너비와 계정 칸의 너비(작업 화면과 같은 짜임). */
+const MAIN_MIN = 'calc(var(--spacing-12) * 10)';
+const SIDE_WIDTH = 'calc(var(--spacing-12) * 6)';
 
 const pad = (n: number) => String(n).padStart(2, '0');
 /** 목록의 때: 오늘이면 시각, 올해면 월-일, 그 밖은 연-월-일. */
@@ -114,9 +117,9 @@ function MailRow({m, onOpen, isSelected}: {m: Row; onOpen: (id: string) => void;
         <VStack gap={1} hAlign="end">
           <Text type="supporting" color="secondary">{shortWhen(m.date)}</Text>
           <HStack gap={1} wrap="wrap" hAlign="end">
-            {!m.seen && <Badge variant="info" label="안 읽음" />}
+            {!m.seen && <Badge variant="neutral" label="안 읽음" />}
             {m.flagged && <Badge variant="warning" label="별표" />}
-            {m.todo_suggestion && <Badge variant="purple" label="할 일로?" />}
+            {m.todo_suggestion && <Badge variant="neutral" label="할 일로?" />}
             {m.has_attachments && <Icon icon={PaperClipIcon} size="sm" color="secondary" />}
           </HStack>
         </VStack>
@@ -154,7 +157,7 @@ function ThreadRow({t, onOpen, isSelected}: {t: Row; onOpen: (id: string) => voi
           <Text type="supporting" color="secondary">{shortWhen(t.latest_at)}</Text>
           <HStack gap={1} wrap="wrap" hAlign="end">
             {t.count > 1 && <Badge variant="neutral" label={`${t.count}통`} />}
-            {t.unread > 0 && <Badge variant="info" label={`안 읽음 ${t.unread}`} />}
+            {t.unread > 0 && <Badge variant="neutral" label={`안 읽음 ${t.unread}`} />}
             {t.has_attachments && <Icon icon={PaperClipIcon} size="sm" color="secondary" />}
           </HStack>
         </VStack>
@@ -217,7 +220,7 @@ function MailDetail({id, onClose, onOpen, onReply}: {id: string; onClose: () => 
               description={`${sug.source === 'agent' ? '도우미의 판단' : '규칙으로 찾음'} — ${(sug.reasons as string[]).join(' · ')}`}
               endContent={
                 <HStack gap={2} wrap="wrap">
-                  <Button size="sm" variant="primary" label="할 일로 만들기" isLoading={busy} onClick={() => decide('accept')} />
+                  <Button size="sm" variant="secondary" label="할 일로 만들기" isLoading={busy} onClick={() => decide('accept')} />
                   <Button size="sm" variant="secondary" label="제안 닫기" isDisabled={busy} onClick={() => decide('dismiss')} />
                 </HStack>
               }
@@ -246,7 +249,10 @@ function MailDetail({id, onClose, onOpen, onReply}: {id: string; onClose: () => 
             <Button label="닫기" variant="secondary" onClick={onClose} />
           </HStack>
           <Block title="본문" hint={m.body_source === 'html' ? 'HTML 메일을 글로 바꿔 보입니다. 그림(추적 그림 포함) · 스크립트는 불러오지 않습니다. 링크는 실제 주소 그대로, 새 창으로 열립니다.' : '링크는 실제 주소 그대로, 새 창으로 열립니다.'} actions={m.body ? <CopyMenu source={m.body} label="본문 복사" kind="text" /> : undefined}>
-            <Card padding={3}>{m.body ? <MailText text={m.body} /> : <Text color="secondary">(본문 없음)</Text>}</Card>
+            <VStack gap={0}>
+              <Divider />
+              <VStack paddingBlock={3}>{m.body ? <MailText text={m.body} /> : <Text color="secondary">(본문 없음)</Text>}</VStack>
+            </VStack>
             {m.truncated && <Text type="supporting" color="secondary">본문이 길어 앞부분만 가져왔습니다.</Text>}
           </Block>
           {attachments.length > 0 && (
@@ -266,21 +272,19 @@ function MailDetail({id, onClose, onOpen, onReply}: {id: string; onClose: () => 
           )}
           {m.thread?.length > 1 && (
             <Block title={`대화 묶음 ${m.thread.length}통`}>
-              <Card padding={1}>
-                <List density="compact" hasDividers>
-                  {m.thread.map((t: Row) => (
-                    <ListItem
-                      key={t.id}
-                      itemKey={t.id}
-                      isSelected={t.id === m.id}
-                      label={<Text weight={t.seen ? 'normal' : 'semibold'} wordBreak="break-word">{who(t.from)}</Text>}
-                      description={<Text type="supporting" color="secondary" maxLines={1} wordBreak="break-word">{t.preview || t.subject}</Text>}
-                      endContent={<Text type="supporting" color="secondary">{shortWhen(t.date)}</Text>}
-                      onClick={() => onOpen(t.id)}
-                    />
-                  ))}
-                </List>
-              </Card>
+              <List density="compact" hasDividers edge="outset">
+                {m.thread.map((t: Row) => (
+                  <ListItem
+                    key={t.id}
+                    itemKey={t.id}
+                    isSelected={t.id === m.id}
+                    label={<Text weight={t.seen ? 'normal' : 'semibold'} wordBreak="break-word">{who(t.from)}</Text>}
+                    description={<Text type="supporting" color="secondary" maxLines={1} wordBreak="break-word">{t.preview || t.subject}</Text>}
+                    endContent={<Text type="supporting" color="secondary">{shortWhen(t.date)}</Text>}
+                    onClick={() => onOpen(t.id)}
+                  />
+                ))}
+              </List>
             </Block>
           )}
         </VStack>
@@ -291,8 +295,9 @@ function MailDetail({id, onClose, onOpen, onReply}: {id: string; onClose: () => 
 
 // ── 9단계: 초안 · 보내기 ──
 
-type BadgeVariant = 'neutral' | 'info' | 'success' | 'warning' | 'error' | 'purple';
-const DRAFT_BADGE: Record<string, BadgeVariant> = {draft: 'neutral', pending: 'purple', approved: 'info', sending: 'info', sent: 'success', failed: 'error', unknown: 'warning', discarded: 'neutral'};
+// 색은 상태에만: 승인 대기 · 알 수 없음(내가 볼 것)은 주황, 승인됨 · 보내는 중 · 보냄은 초록, 실패는 붉은색, 나머지는 흐린 색.
+type BadgeVariant = 'neutral' | 'success' | 'warning' | 'error';
+const DRAFT_BADGE: Record<string, BadgeVariant> = {draft: 'neutral', pending: 'warning', approved: 'success', sending: 'success', sent: 'success', failed: 'error', unknown: 'warning', discarded: 'neutral'};
 const recipients = (d: Row) => [...(d.to ?? []), ...(d.cc ?? []), ...(d.bcc ?? [])] as Row[];
 const addrs = (xs: Row[] | undefined) => (xs?.length ? xs.map(addr).join(', ') : '');
 
@@ -315,7 +320,7 @@ function DraftRow({d, onOpen, isSelected}: {d: Row; onOpen: (id: string) => void
       description={
         <VStack gap={0.5}>
           <Text type="supporting" color="secondary" wordBreak="break-word">
-            {[to.length ? `→ ${to.slice(0, 3).join(', ')}${to.length > 3 ? ` 외 ${to.length - 3}명` : ''}` : '받는이 없음', d.connection_name].join(' · ')}
+            {[to.length ? `받는이 ${to.slice(0, 3).join(', ')}${to.length > 3 ? ` 외 ${to.length - 3}명` : ''}` : '받는이 없음', d.connection_name].join(' · ')}
           </Text>
           {d.body && (
             <Text type="supporting" color="secondary" maxLines={1} wordBreak="break-word">
@@ -396,18 +401,18 @@ function SendConfirm({d, onClose, onSent}: {d: Row; onClose: () => void; onSent:
   );
 }
 
-/** 승인 대기인 에이전트 초안: 내 차례의 그 요청을 여기서도 답한다(같은 선택지). */
+/** 승인 대기인 에이전트 초안: 내 차례의 그 요청을 여기서도 답한다(같은 선택지). 채운 단추는 초안의 "보내기…" 하나라 여기 선택지는 채우지 않는다. */
 function PendingApproval({inboxId}: {inboxId: string}) {
   const inbox = useData<Row[]>('/api/inbox?status=pending');
   const item = (inbox.data ?? []).find(i => i.id === inboxId);
   if (!item) return null;
   return (
-    <Card padding={3}>
-      <VStack gap={2}>
-        <Text weight="semibold">에이전트가 보내기 승인을 기다립니다</Text>
-        <InboxActions item={item} onDone={inbox.reload} />
-      </VStack>
-    </Card>
+    <VStack gap={2}>
+      <Divider />
+      <Text weight="semibold">에이전트가 보내기 승인을 기다립니다</Text>
+      <InboxActions item={item} onDone={inbox.reload} primary={null} />
+      <Divider />
+    </VStack>
   );
 }
 
@@ -466,7 +471,10 @@ function DraftDetail({id, conns, onClose, onOpen, onOpenMail}: {id: string; conn
             {d.reply_to_mail_id && <Button label="원래 메일" variant="ghost" onClick={() => onOpenMail(d.reply_to_mail_id)} />}
           </HStack>
           <Block title="본문">
-            <Card padding={3}>{d.body ? <MailText text={d.body} /> : <Text color="secondary">(본문 없음)</Text>}</Card>
+            <VStack gap={0}>
+              <Divider />
+              <VStack paddingBlock={3}>{d.body ? <MailText text={d.body} /> : <Text color="secondary">(본문 없음)</Text>}</VStack>
+            </VStack>
           </Block>
         </VStack>
       )}
@@ -501,46 +509,48 @@ function AccountsPanel({conns, folders, onError, onDone}: {conns: Row[]; folders
     }
   };
   return (
-    <Block title="메일 계정" hint="받은편지함만 동기화합니다. 처음에는 최근 메일만 가져옵니다.">
+    <VStack gap={2}>
       {conns.length === 0 ? (
-        <EmptyState isCompact title="메일을 쓰는 연결 계정이 없습니다" description="연결 계정에서 메일(IMAP)을 켜고 앱 비밀번호를 넣으세요." actions={<Button label="연결 계정 화면" variant="secondary" onClick={() => go('settings/connections')} />} />
+        <VStack gap={2}>
+          <GroupTitle title="메일 계정" />
+          <EmptyState isCompact title="메일을 쓰는 연결 계정이 없습니다" description="연결 계정에서 메일(IMAP)을 켜고 앱 비밀번호를 넣으세요." actions={<Button label="연결 계정 화면" variant="secondary" onClick={() => go('settings/connections')} />} />
+        </VStack>
       ) : (
-        <VStack gap={3}>
+        <RowGroup title="메일 계정" count={conns.length}>
           {conns.map(c => {
             const fs = folders.filter(f => f.connection_id === c.id && f.sync);
             const hasOlder = fs.some(f => f.has_older);
             return (
-              <Card key={c.id} padding={3}>
-                <VStack gap={2}>
-                  <HStack gap={2} vAlign="center" wrap="wrap">
-                    <StackItem size="fill">
-                      <Text weight="semibold" wordBreak="break-word">{c.name}</Text>
-                    </StackItem>
-                    {c.status === 'login_required' ? <Badge variant="error" label="로그인 필요" /> : c.status === 'disabled' ? <Badge variant="neutral" label="꺼 둠" /> : c.mail_last_sync_error ? <Badge variant="warning" label="동기화 실패" /> : <Badge variant="success" label="정상" />}
-                  </HStack>
-                  <HStack gap={1} vAlign="center" wrap="wrap">
-                    <Text type="supporting" color="secondary">마지막 동기화</Text>
-                    <Time ms={c.mail_last_sync_at} />
-                  </HStack>
-                  {fs.map(f => (
-                    <Text key={f.id} type="supporting" color="secondary">{`${f.name}: ${f.message_count}통 · 안 읽음 ${f.unread_count}`}</Text>
-                  ))}
-                  {c.mail_last_sync_error && (
-                    <Text type="supporting" color="secondary" wordBreak="break-word">
-                      {`오류: ${c.mail_last_sync_error}`}
-                    </Text>
-                  )}
-                  <HStack gap={1} wrap="wrap">
-                    {c.status === 'login_required' && <Button size="sm" variant="secondary" label="비밀값 넣기" onClick={() => go('settings/connections')} />}
-                    {hasOlder && <Button size="sm" variant="ghost" label="더 오래된 메일 가져오기" isLoading={busy === c.id} onClick={() => older(c)} />}
-                  </HStack>
-                </VStack>
-              </Card>
+              <VStack key={c.id} gap={2}>
+                <HStack gap={2} vAlign="center" wrap="wrap">
+                  <StackItem size="fill">
+                    <Text weight="semibold" wordBreak="break-word">{c.name}</Text>
+                  </StackItem>
+                  {c.status === 'login_required' ? <Badge variant="error" label="로그인 필요" /> : c.status === 'disabled' ? <Badge variant="neutral" label="꺼 둠" /> : c.mail_last_sync_error ? <Badge variant="error" label="동기화 실패" /> : <Badge variant="success" label="정상" />}
+                </HStack>
+                <HStack gap={1} vAlign="center" wrap="wrap">
+                  <Text type="supporting" color="secondary">마지막 동기화</Text>
+                  <Time ms={c.mail_last_sync_at} />
+                </HStack>
+                {fs.map(f => (
+                  <Text key={f.id} type="supporting" color="secondary">{`${f.name}: ${f.message_count}통 · 안 읽음 ${f.unread_count}`}</Text>
+                ))}
+                {c.mail_last_sync_error && (
+                  <Text type="supporting" color="secondary" wordBreak="break-word">
+                    {`오류: ${c.mail_last_sync_error}`}
+                  </Text>
+                )}
+                <HStack gap={1} wrap="wrap">
+                  {c.status === 'login_required' && <Button size="sm" variant="secondary" label="비밀값 넣기" onClick={() => go('settings/connections')} />}
+                  {hasOlder && <Button size="sm" variant="ghost" label="더 오래된 메일 가져오기" isLoading={busy === c.id} onClick={() => older(c)} />}
+                </HStack>
+              </VStack>
             );
           })}
-        </VStack>
+        </RowGroup>
       )}
-    </Block>
+      <Text type="supporting" color="secondary">받은편지함만 동기화합니다. 처음에는 최근 메일만 가져옵니다.</Text>
+    </VStack>
   );
 }
 
@@ -576,6 +586,15 @@ export function MailPage({mailId = null}: {mailId?: string | null} = {}) {
   const conns = (connections.data ?? []).filter(c => c.mail);
   const needLogin = conns.filter(c => c.status === 'login_required');
   const rows = view === 'mail' ? mails.data : view === 'threads' ? threads.data : drafts.data;
+  const isNarrow = useNarrow();
+  const summary = [
+    rows ? `${VIEW_LABEL[view]} ${rows.length}${rows.length >= 300 ? '+' : ''}` : null,
+    `계정 ${conns.length}`,
+    pendingAgent.length ? `승인 대기 ${pendingAgent.length}` : null,
+    needLogin.length ? `로그인 필요 ${needLogin.length}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   const syncNow = async () => {
     setSyncing(true);
@@ -601,9 +620,41 @@ export function MailPage({mailId = null}: {mailId?: string | null} = {}) {
     }
   };
 
+  const list = (
+    <VStack gap={2}>
+      {!rows ? (
+        <EmptyState title="읽는 중…" isCompact />
+      ) : rows.length === 0 && isDraftView ? (
+        <EmptyState title={view === 'sent' ? '보낸 기록이 없습니다' : '초안이 없습니다'} description={view === 'sent' ? '보낸 메일 · 보냈는지 모르는 메일이 여기에 남습니다.' : '“새 메일”이나 메일의 “답장”으로 초안을 씁니다. 에이전트가 쓴 초안도 여기에 보입니다.'} />
+      ) : rows.length === 0 ? (
+        <EmptyState
+          title={q || unread || account ? '조건에 맞는 메일이 없습니다' : '메일이 없습니다'}
+          description={conns.length ? '“지금 동기화”를 누르면 받은편지함의 최근 메일을 가져옵니다.' : '연결 계정에서 메일(IMAP)을 켜면 여기에 보입니다.'}
+        />
+      ) : (
+        <VStack gap={1}>
+          <GroupTitle title={VIEW_LABEL[view]} count={rows.length} />
+          <VStack gap={0}>
+            <Divider />
+            <List hasDividers edge="outset">
+              {view === 'mail'
+                ? rows.map(m => <MailRow key={m.id} m={m} isSelected={open === m.id} onOpen={setOpen} />)
+                : view === 'threads'
+                  ? rows.map(t => <ThreadRow key={t.id} t={t} isSelected={open === t.latest?.id} onOpen={setOpen} />)
+                  : rows.map(d => <DraftRow key={d.id} d={d} isSelected={openDraft === d.id} onOpen={setOpenDraft} />)}
+            </List>
+          </VStack>
+        </VStack>
+      )}
+      {rows && rows.length >= 300 && <Text type="supporting" color="secondary">최근 300개까지 보입니다. 찾기로 좁히세요.</Text>}
+    </VStack>
+  );
+  // 넓은 폭: 왼쪽 메일 목록, 오른쪽 계정. 나란히 못 설 만큼 좁으면(중간 폭) 계정 칸이 아래로 내려간다. 휴대전화 폭은 위아래로.
+  const side = <AccountsPanel conns={conns} folders={folders.data ?? []} onError={setError} onDone={m => setSyncNote({ok: true, lines: [m]})} />;
   return (
     <Page
       title="메일"
+      summary={summary}
       description="여러 연결 계정의 받은편지함을 한 목록에서 읽고, 초안을 써서 보냅니다. 읽기는 메일 서버의 메일을 바꾸지 않습니다(읽음 표시도). 보내기는 받는이 · 계정을 다시 확인한 뒤에만 나갑니다. AI 비서와 주고받는 편지는 “비서 우편함”에 있습니다."
       width={1100}
       error={(view === 'mail' ? mails.error : view === 'threads' ? threads.error : drafts.error) ?? connections.error}
@@ -614,7 +665,7 @@ export function MailPage({mailId = null}: {mailId?: string | null} = {}) {
         </>
       }>
       {pendingAgent.length > 0 && (
-        <Banner status="info" title={`에이전트가 보내기 승인을 기다리는 메일 ${pendingAgent.length}통`} description="작업 화면의 “내 차례”에 있는 것과 같은 요청입니다. 초안을 열어 받는이 · 본문을 확인하고 승인하거나 거절하세요."
+        <Banner status="warning" title={`에이전트가 보내기 승인을 기다리는 메일 ${pendingAgent.length}통`} description="작업 화면의 “내 차례”에 있는 것과 같은 요청입니다. 초안을 열어 받는이 · 본문을 확인하고 승인하거나 거절하세요."
           endContent={<Button size="sm" variant="secondary" label="초안 보기" onClick={() => (pendingAgent.length === 1 ? setOpenDraft(pendingAgent[0]!.id) : setView('drafts'))} />}
         />
       )}
@@ -661,32 +712,19 @@ export function MailPage({mailId = null}: {mailId?: string | null} = {}) {
         <Pick label="계정" isLabelHidden variant="secondary" hasClear placeholder="모든 계정" options={conns.map(c => ({value: c.id, label: c.name}))} value={account} onChange={setAccount} />
         {!isDraftView && <CheckboxInput label="안 읽은 것만" value={unread} onChange={setUnread} />}
       </HStack>
-      <Grid columns={{minWidth: 320, max: 2}} gap={4} align="start">
-        <VStack gap={2}>
-          {!rows ? (
-            <EmptyState title="읽는 중…" isCompact />
-          ) : rows.length === 0 && isDraftView ? (
-            <EmptyState title={view === 'sent' ? '보낸 기록이 없습니다' : '초안이 없습니다'} description={view === 'sent' ? '보낸 메일 · 보냈는지 모르는 메일이 여기에 남습니다.' : '“새 메일”이나 메일의 “답장”으로 초안을 씁니다. 에이전트가 쓴 초안도 여기에 보입니다.'} />
-          ) : rows.length === 0 ? (
-            <EmptyState
-              title={q || unread || account ? '조건에 맞는 메일이 없습니다' : '메일이 없습니다'}
-              description={conns.length ? '“지금 동기화”를 누르면 받은편지함의 최근 메일을 가져옵니다.' : '연결 계정에서 메일(IMAP)을 켜면 여기에 보입니다.'}
-            />
-          ) : (
-            <Card padding={1}>
-              <List hasDividers>
-                {view === 'mail'
-                  ? rows.map(m => <MailRow key={m.id} m={m} isSelected={open === m.id} onOpen={setOpen} />)
-                  : view === 'threads'
-                    ? rows.map(t => <ThreadRow key={t.id} t={t} isSelected={open === t.latest?.id} onOpen={setOpen} />)
-                    : rows.map(d => <DraftRow key={d.id} d={d} isSelected={openDraft === d.id} onOpen={setOpenDraft} />)}
-              </List>
-            </Card>
-          )}
-          {rows && rows.length >= 300 && <Text type="supporting" color="secondary">최근 300개까지 보입니다. 찾기로 좁히세요.</Text>}
+      {isNarrow ? (
+        <VStack gap={6}>
+          {list}
+          {side}
         </VStack>
-        <AccountsPanel conns={conns} folders={folders.data ?? []} onError={setError} onDone={m => setSyncNote({ok: true, lines: [m]})} />
-      </Grid>
+      ) : (
+        <HStack gap={8} vAlign="start" wrap="wrap">
+          <StackItem size="fill" style={{minWidth: MAIN_MIN, flexBasis: 0}}>
+            {list}
+          </StackItem>
+          <VStack width={SIDE_WIDTH}>{side}</VStack>
+        </HStack>
+      )}
       {open && <MailDetail key={open} id={open} onClose={() => setOpen(null)} onOpen={setOpen} onReply={m => setCompose({reply: m})} />}
       {openDraft && <DraftDetail key={openDraft} id={openDraft} conns={conns} onClose={() => setOpenDraft(null)} onOpen={setOpenDraft} onOpenMail={mailId => {
             setOpenDraft(null);

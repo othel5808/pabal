@@ -153,6 +153,7 @@ export function ProfilesPage() {
     <Page
       title="프로필"
       description="작업자와 리뷰어의 역할입니다. 계정·모델을 한 표에서 보고 바꿉니다. 바꾼 기록은 활동 기록에 남습니다."
+      summary={profiles.data ? `프로필 ${profiles.data.length}` : undefined}
       error={profiles.error}
       actions={<Button label="프로필 추가" variant="primary" onClick={() => setEdit('new')} />}>
       <Table
@@ -171,7 +172,7 @@ export function ProfilesPage() {
         })}
         idKey="id"
         verticalAlign="top"
-        emptyState={<EmptyState title="프로필이 없습니다" description="작업을 맡을 프로필을 추가하세요." actions={<Button label="프로필 추가" variant="primary" onClick={() => setEdit('new')} />} />}
+        emptyState={<EmptyState title="프로필이 없습니다" description="작업을 맡을 프로필을 추가하세요." actions={<Button label="프로필 추가" variant="secondary" onClick={() => setEdit('new')} />} />}
       />
       {edit && <ProfileDialog key={edit === 'new' ? 'new' : edit.id} profile={edit === 'new' ? null : edit} accounts={accounts.data ?? []} profiles={profiles.data ?? []} onClose={() => setEdit(null)} onSaved={profiles.reload} />}
       <FormDialog

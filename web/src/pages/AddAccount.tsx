@@ -10,7 +10,7 @@ import {Dialog, DialogHeader} from '@astryxdesign/core/Dialog';
 import {Layout, LayoutContent, LayoutFooter} from '@astryxdesign/core/Layout';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
-import {ClickableCard} from '@astryxdesign/core/ClickableCard';
+import {List, ListItem} from '@astryxdesign/core/List';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
 import {Switch} from '@astryxdesign/core/Switch';
 import {Text} from '@astryxdesign/core/Text';
@@ -214,7 +214,7 @@ function LoginPanel({flow, act, popup, onRemove}: {flow: Flow; act: Act; popup: 
             <StackItem size="fill">
               <TextInput label="돌아온 주소(또는 코드)" value={pasted} onChange={setPasted} autoComplete="off" placeholder="http://127.0.0.1:…/?state=…&code=…" />
             </StackItem>
-            <Button label="넣기" variant="primary" isLoading={busy} isDisabled={!pasted.trim() || exchanging} onClick={paste} />
+            <Button label="넣기" variant="secondary" isLoading={busy} isDisabled={!pasted.trim() || exchanging} onClick={paste} />
           </HStack>
         </VStack>
       </VStack>
@@ -392,7 +392,7 @@ function NaverStep({service, flow, act, conns, onChangeSecret}: {
       )}
       {flow.naverExists && existing && (
         <HStack>
-          <Button size="sm" variant="primary" label={`“${existing.name}”의 앱 비밀번호 바꾸기`} onClick={() => onChangeSecret(existing)} />
+          <Button size="sm" variant="secondary" label={`“${existing.name}”의 앱 비밀번호 바꾸기`} onClick={() => onChangeSecret(existing)} />
         </HStack>
       )}
       <Steps title="준비 순서" steps={(service.steps as string[]) ?? []} source={service.source} verified={service.verified} />
@@ -521,14 +521,15 @@ export function AddAccountDialog({conns, onClose, onManual, onChangeSecret, onRe
                 (flow.services.length === 0 ? (
                   <Text color="secondary">{services.error ? `서비스 목록을 읽지 못했습니다: ${services.error}` : '서비스 목록을 읽는 중…'}</Text>
                 ) : (
-                  <VStack gap={2}>
+                  <List hasDividers>
                     {flow.services.map(s => (
-                      <ClickableCard key={s.id} label={s.label} padding={3} isDisabled={!pickable(s)} onClick={() => act({type: 'pick', service: s.id as ServiceId})}>
-                        <VStack gap={0.5}>
-                          <HStack gap={2} vAlign="center" wrap="wrap">
-                            <Text weight="semibold">{s.label}</Text>
-                            {s.id === 'microsoft' && <Badge variant="neutral" label="준비 중" />}
-                          </HStack>
+                      <ListItem
+                        key={s.id}
+                        label={s.label}
+                        isDisabled={!pickable(s)}
+                        onClick={() => act({type: 'pick', service: s.id as ServiceId})}
+                        endContent={s.id === 'microsoft' ? <Badge variant="neutral" label="준비 중" /> : undefined}
+                        description={
                           <Text type="supporting" color="secondary" wordBreak="break-word">
                             {s.id === 'google'
                               ? s.ready
@@ -540,10 +541,10 @@ export function AddAccountDialog({conns, onClose, onManual, onChangeSecret, onRe
                                   ? (s.reason ?? '준비 중입니다.')
                                   : '서버 주소 · 아이디 · 로그인 방식을 직접 넣습니다(가짜(시험용)도 여기서).'}
                           </Text>
-                        </VStack>
-                      </ClickableCard>
+                        }
+                      />
                     ))}
-                  </VStack>
+                  </List>
                 ))}
               {screen === 'client' && service && <ClientStep service={service} act={act} />}
               {screen === 'google' && service && <GoogleStep service={service} flow={flow} act={act} />}

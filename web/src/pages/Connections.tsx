@@ -10,19 +10,18 @@ import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {HStack, StackItem, VStack} from '@astryxdesign/core/Stack';
-import {Card} from '@astryxdesign/core/Card';
 import {NumberInput} from '@astryxdesign/core/NumberInput';
 import {Switch} from '@astryxdesign/core/Switch';
 import {Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {allowedLevels, normalizePerms, type PermLevel} from '../connPerms';
 import {api, go, useData, type Row} from '../api';
-import {Block, FormDialog, Mono, Page, Pick, Time} from '../ui';
+import {Block, FormDialog, Mono, Page, Pick, RowGroup, Rows, Time} from '../ui';
 import {AddAccountDialog, ReloginDialog, Steps, type AccountRef} from './AddAccount';
 
-const STATUS: Record<string, {label: string; variant: 'success' | 'error' | 'neutral'}> = {
+const STATUS: Record<string, {label: string; variant: 'success' | 'warning' | 'neutral'}> = {
   ok: {label: '정상', variant: 'success'},
-  login_required: {label: '로그인 필요', variant: 'error'},
+  login_required: {label: '로그인 필요', variant: 'warning'},
   disabled: {label: '꺼 둠', variant: 'neutral'},
 };
 const AUTH: Record<string, string> = {app_password: '앱 비밀번호', oauth: 'OAuth'};
@@ -305,82 +304,81 @@ export function ConnectionsPage() {
     conns.reload();
   };
 
-  /** 계정 하나: 좁은 화면에서도 깨지지 않게 표 대신 카드로 둔다(단추는 줄을 바꿔 감싼다). */
-  const card = (c: Row) => (
-    <Card key={c.id} padding={3}>
-      <VStack gap={2}>
-        <HStack gap={2} vAlign="center" wrap="wrap">
-          <StackItem size="fill">
-            <VStack gap={0.5}>
-              <Text weight="semibold" wordBreak="break-word">{c.name}</Text>
-              <Text type="supporting" color="secondary" wordBreak="break-word">{[presetLabel(c.preset), c.username, AUTH[c.auth] ?? c.auth].filter(Boolean).join(' · ')}</Text>
-            </VStack>
-          </StackItem>
-          <HStack gap={1} wrap="wrap">
-            <Badge variant={STATUS[c.status]?.variant ?? 'neutral'} label={STATUS[c.status]?.label ?? c.status} />
-            {c.auth === 'oauth' ? (
-              <Badge variant={c.has_secret ? 'success' : 'warning'} label={c.has_secret ? '로그인됨' : '로그인 안 됨'} />
-            ) : (
-              <Badge variant={c.has_secret ? 'success' : 'warning'} label={c.has_secret ? '비밀값 있음' : '비밀값 없음'} />
-            )}
-          </HStack>
-        </HStack>
-        <HStack gap={2} vAlign="center" wrap="wrap">
-          <Text type="supporting" color="secondary">{`쓰는 기능: ${[c.calendar ? '캘린더' : '', c.mail ? '메일' : ''].filter(Boolean).join(' · ')}`}</Text>
-          {c.calendar && (
-            <HStack gap={1} vAlign="center">
-              <Text type="supporting" color="secondary">· 마지막 동기화</Text>
-              <Time ms={c.last_sync_at} />
-            </HStack>
+  /** 계정 하나 = 선으로 나눈 한 줄. 좁은 화면에서도 깨지지 않게 표 대신 줄로 둔다(단추는 줄을 바꿔 감싼다). */
+  const row = (c: Row) => (
+    <VStack key={c.id} gap={2}>
+      <HStack gap={2} vAlign="center" wrap="wrap">
+        <StackItem size="fill">
+          <VStack gap={0.5}>
+            <Text weight="semibold" wordBreak="break-word">{c.name}</Text>
+            <Text type="supporting" color="secondary" wordBreak="break-word">{[presetLabel(c.preset), c.username, AUTH[c.auth] ?? c.auth].filter(Boolean).join(' · ')}</Text>
+          </VStack>
+        </StackItem>
+        <HStack gap={1} wrap="wrap">
+          <Badge variant={STATUS[c.status]?.variant ?? 'neutral'} label={STATUS[c.status]?.label ?? c.status} />
+          {c.auth === 'oauth' ? (
+            <Badge variant={c.has_secret ? 'success' : 'warning'} label={c.has_secret ? '로그인됨' : '로그인 안 됨'} />
+          ) : (
+            <Badge variant={c.has_secret ? 'success' : 'warning'} label={c.has_secret ? '비밀값 있음' : '비밀값 없음'} />
           )}
         </HStack>
-        {c.mail && (
-          <HStack gap={1} vAlign="center" wrap="wrap">
-            <Text type="supporting" color="secondary">메일 마지막 동기화</Text>
-            <Time ms={c.mail_last_sync_at} />
+      </HStack>
+      <HStack gap={2} vAlign="center" wrap="wrap">
+        <Text type="supporting" color="secondary">{`쓰는 기능: ${[c.calendar ? '캘린더' : '', c.mail ? '메일' : ''].filter(Boolean).join(' · ')}`}</Text>
+        {c.calendar && (
+          <HStack gap={1} vAlign="center">
+            <Text type="supporting" color="secondary">· 마지막 동기화</Text>
+            <Time ms={c.last_sync_at} />
           </HStack>
         )}
-        {c.last_sync_error && <Text type="supporting" color="secondary" wordBreak="break-word">{`동기화 오류: ${c.last_sync_error}`}</Text>}
-        {c.mail_last_sync_error && <Text type="supporting" color="secondary" wordBreak="break-word">{`메일 동기화 오류: ${c.mail_last_sync_error}`}</Text>}
-        {c.status === 'login_required' && (
-          <Banner
-            status="error"
-            title={c.auth === 'oauth' ? `로그인이 필요합니다 — “${c.has_secret ? '다시 로그인' : '로그인'}”을 누르세요` : `로그인이 필요합니다 — “${c.has_secret ? '앱 비밀번호 바꾸기' : '앱 비밀번호 넣기'}”로 앱 비밀번호를 넣으세요`}
+      </HStack>
+      {c.mail && (
+        <HStack gap={1} vAlign="center" wrap="wrap">
+          <Text type="supporting" color="secondary">메일 마지막 동기화</Text>
+          <Time ms={c.mail_last_sync_at} />
+        </HStack>
+      )}
+      {c.last_sync_error && <Text type="supporting" color="secondary" wordBreak="break-word">{`동기화 오류: ${c.last_sync_error}`}</Text>}
+      {c.mail_last_sync_error && <Text type="supporting" color="secondary" wordBreak="break-word">{`메일 동기화 오류: ${c.mail_last_sync_error}`}</Text>}
+      {c.status === 'login_required' && (
+        <Text type="supporting" wordBreak="break-word">
+          {c.auth === 'oauth' ? `로그인이 필요합니다 — “${c.has_secret ? '다시 로그인' : '로그인'}”을 누르세요` : `로그인이 필요합니다 — “${c.has_secret ? '앱 비밀번호 바꾸기' : '앱 비밀번호 넣기'}”로 앱 비밀번호를 넣으세요`}
+        </Text>
+      )}
+      <HStack gap={1} wrap="wrap">
+        {c.auth === 'oauth' ? (
+          <>
+            <Button size="sm" variant="secondary" label={c.has_secret ? '다시 로그인' : '로그인'} onClick={() => setLoginFor(c)} />
+            {c.has_secret && <Button size="sm" variant="ghost" label="로그아웃" onClick={() => logout(c)} />}
+          </>
+        ) : (
+          <Button
+            size="sm"
+            variant="secondary"
+            label={c.has_secret ? '앱 비밀번호 바꾸기' : '앱 비밀번호 넣기'}
+            onClick={() => setSecretFor(c)}
           />
         )}
-        <HStack gap={1} wrap="wrap">
-          {c.auth === 'oauth' ? (
-            <>
-              <Button size="sm" variant={c.has_secret && c.status !== 'login_required' ? 'secondary' : 'primary'} label={c.has_secret ? '다시 로그인' : '로그인'} onClick={() => setLoginFor(c)} />
-              {c.has_secret && <Button size="sm" variant="ghost" label="로그아웃" onClick={() => logout(c)} />}
-            </>
-          ) : (
-            <Button
-              size="sm"
-              variant={c.has_secret && c.status !== 'login_required' ? 'secondary' : 'primary'}
-              label={c.has_secret ? '앱 비밀번호 바꾸기' : '앱 비밀번호 넣기'}
-              onClick={() => setSecretFor(c)}
-            />
-          )}
-          {c.calendar && <Button size="sm" variant="secondary" label={c.mail ? '캘린더 접속 시험' : '접속 시험'} isLoading={tests[c.id] === 'running'} onClick={() => runTest(c)} />}
-          {c.mail && <Button size="sm" variant="secondary" label="메일 접속 시험" isLoading={tests[`${c.id}:mail`] === 'running'} onClick={() => runTest(c, 'mail')} />}
-          <Button size="sm" variant="ghost" label="에이전트 권한" onClick={() => setPermsFor(c)} />
-          <Button size="sm" variant="ghost" label="고치기" onClick={() => setEdit(c)} />
-          <Button size="sm" variant="ghost" label="지우기" onClick={() => setRemove(c)} />
-        </HStack>
-      </VStack>
-    </Card>
+        {c.calendar && <Button size="sm" variant="secondary" label={c.mail ? '캘린더 접속 시험' : '접속 시험'} isLoading={tests[c.id] === 'running'} onClick={() => runTest(c)} />}
+        {c.mail && <Button size="sm" variant="secondary" label="메일 접속 시험" isLoading={tests[`${c.id}:mail`] === 'running'} onClick={() => runTest(c, 'mail')} />}
+        <Button size="sm" variant="ghost" label="에이전트 권한" onClick={() => setPermsFor(c)} />
+        <Button size="sm" variant="ghost" label="고치기" onClick={() => setEdit(c)} />
+        <Button size="sm" variant="ghost" label="지우기" onClick={() => setRemove(c)} />
+      </HStack>
+    </VStack>
   );
 
   const results = Object.values(tests).filter((r): r is Row => r !== 'running');
+  const needLogin = (conns.data ?? []).filter(c => c.status === 'login_required').length;
+  const summary = conns.data ? [`계정 ${conns.data.length}`, needLogin ? `로그인 필요 ${needLogin}` : ''].filter(Boolean).join(' · ') : undefined;
 
   return (
     <Page
       title="연결 계정"
-      description="캘린더 · 메일 서버에 붙는 계정입니다(CalDAV · IMAP · SMTP). AI 모델용 계정은 “AI 계정” 화면에 있습니다."
+      summary={summary}
+      description={`캘린더 · 메일 서버에 붙는 계정입니다(CalDAV · IMAP · SMTP). AI 모델용 계정은 “AI 계정” 화면에 있습니다. ${APP_PASSWORD_HINT}`}
       error={conns.error}
       actions={<Button label="계정 추가" variant="primary" onClick={() => setAdding(true)} />}>
-      <Banner status="info" title="앱 비밀번호" description={APP_PASSWORD_HINT} />
       {notice && <Banner status="success" title={notice} isDismissable onDismiss={() => setNotice(null)} />}
       {results.map(r => (
         <TestResult key={`${r.connection_id ?? r.name}${Array.isArray(r.mailboxes) ? ':mail' : ''}`} r={r} />
@@ -391,39 +389,39 @@ export function ConnectionsPage() {
         <EmptyState
           title="연결 계정이 없습니다"
           description="“계정 추가”에서 Google · 네이버를 고르면 로그인 또는 앱 비밀번호만으로 추가됩니다. 화면을 시험해 보려면 “직접 입력”에서 서비스로 “가짜(시험용)”를 고르세요."
-          actions={<Button label="계정 추가" variant="primary" onClick={() => setAdding(true)} />}
+          actions={<Button label="계정 추가" variant="secondary" onClick={() => setAdding(true)} />}
         />
       ) : (
-        <VStack gap={3}>{conns.data.map(card)}</VStack>
+        <RowGroup title="연결 계정" count={conns.data.length}>
+          {conns.data.map(row)}
+        </RowGroup>
       )}
-      <Block title="OAuth 클라이언트" hint="Google 로그인에 쓰는 자기 Google Cloud 프로젝트의 “데스크톱 앱” 클라이언트입니다. 처음 넣는 것은 “계정 추가” → “Google”에서도 됩니다. 여기서는 바꾸거나 지웁니다.">
-        <VStack gap={2}>
+      <Block title="OAuth 클라이언트" hint="Google 로그인에 쓰는 자기 Google Cloud 프로젝트의 “데스크톱 앱” 클라이언트입니다. 처음 넣는 것은 “계정 추가”에서 “Google”을 골라도 됩니다. 여기서는 바꾸거나 지웁니다.">
+        <Rows>
           {(clients.data ?? []).map(cl => (
-            <Card key={cl.provider} padding={3}>
-              <HStack gap={2} vAlign="center" wrap="wrap">
-                <StackItem size="fill">
-                  <VStack gap={0.5}>
-                    <Text weight="semibold">{cl.label}</Text>
-                    <Text type="supporting" color="secondary" wordBreak="break-all">{`클라이언트 ID: ${cl.client_id ?? '없음'}`}</Text>
-                  </VStack>
-                </StackItem>
-                <Badge variant={cl.client_id && cl.has_secret ? 'success' : 'warning'} label={cl.has_secret ? 'secret 있음' : 'secret 없음'} />
-                <Button size="sm" variant={cl.client_id ? 'secondary' : 'primary'} label={cl.client_id ? '바꾸기' : '넣기'} onClick={() => setClientFor(cl)} />
-                {cl.client_id && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    label="지우기"
-                    onClick={async () => {
-                      await api('DELETE', `/api/oauth-clients/${cl.provider}`).catch(e => setNotice(`지우지 못했습니다: ${(e as Error).message}`));
-                      clients.reload();
-                    }}
-                  />
-                )}
-              </HStack>
-            </Card>
+            <HStack key={cl.provider} gap={2} vAlign="center" wrap="wrap">
+              <StackItem size="fill">
+                <VStack gap={0.5}>
+                  <Text weight="semibold">{cl.label}</Text>
+                  <Text type="supporting" color="secondary" wordBreak="break-all">{`클라이언트 ID: ${cl.client_id ?? '없음'}`}</Text>
+                </VStack>
+              </StackItem>
+              <Badge variant={cl.client_id && cl.has_secret ? 'success' : 'warning'} label={cl.has_secret ? 'secret 있음' : 'secret 없음'} />
+              <Button size="sm" variant="secondary" label={cl.client_id ? '바꾸기' : '넣기'} onClick={() => setClientFor(cl)} />
+              {cl.client_id && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  label="지우기"
+                  onClick={async () => {
+                    await api('DELETE', `/api/oauth-clients/${cl.provider}`).catch(e => setNotice(`지우지 못했습니다: ${(e as Error).message}`));
+                    clients.reload();
+                  }}
+                />
+              )}
+            </HStack>
           ))}
-        </VStack>
+        </Rows>
       </Block>
       <Block title="일정 보기" hint="동기화한 캘린더의 일정은 일정 화면에 모입니다.">
         <HStack>

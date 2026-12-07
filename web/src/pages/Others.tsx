@@ -6,6 +6,7 @@ import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {CheckboxInput} from '@astryxdesign/core/CheckboxInput';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
+import {InfoTip} from '@astryxdesign/core/InfoTip';
 import {Link} from '@astryxdesign/core/Link';
 import {MetadataList, MetadataListItem} from '@astryxdesign/core/MetadataList';
 import {NumberInput} from '@astryxdesign/core/NumberInput';
@@ -17,7 +18,7 @@ import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {TimeInput, type ISOTimeString} from '@astryxdesign/core/TimeInput';
 import {api, useData, type Row} from '../api';
-import {Block, FormDialog, Mono, Page, SCOPE, Time, fmtClock, Pick, narrowColumns, useNarrow} from '../ui';
+import {Block, CodeText, FormDialog, Mono, Page, SCOPE, Time, fmtClock, Pick, narrowColumns, useNarrow} from '../ui';
 import {parseYoloMin, yoloActive, yoloConfirmText, yoloRemainingText, type YoloInfo} from '../yolo';
 import {checkpointSettingsText} from '../chatRollback';
 import {WebNotifySettings} from '../components/WebNotify';
@@ -64,6 +65,14 @@ function LessonDetail({lesson, onClose}: {lesson: Row; onClose: () => void}) {
   );
 }
 
+/** 제목 옆 한 줄 요약: 교훈 수 · 승인 대기 · 꺼진 수. */
+function lessonsSummary(rows: Row[] | null | undefined): string | undefined {
+  if (!rows) return undefined;
+  const proposed = rows.filter(l => l.status === 'proposed').length;
+  const retired = rows.filter(l => l.status === 'retired').length;
+  return [`교훈 ${rows.length}`, proposed ? `승인 대기 ${proposed}` : '', retired ? `꺼짐 ${retired}` : ''].filter(Boolean).join(' · ');
+}
+
 export function LessonsPage() {
   const lessons = useData<Row[]>('/api/lessons');
   const profiles = useData<Row[]>('/api/profiles');
@@ -83,9 +92,9 @@ export function LessonsPage() {
   const isNarrow = useNarrow();
   const badges = (l: Row) => (
     <HStack gap={1} vAlign="center" wrap="wrap">
-      <Badge variant={l.kind === 'pitfall' ? 'warning' : l.kind === 'fact' ? 'neutral' : 'info'} label={LESSON_KIND[l.kind] ?? l.kind} />
+      <Badge variant={l.kind === 'pitfall' ? 'warning' : 'neutral'} label={LESSON_KIND[l.kind] ?? l.kind} />
       <Badge variant="neutral" label={SCOPE[l.scope] ?? l.scope} />
-      {l.status === 'proposed' && <Badge variant="purple" label="승인 대기" />}
+      {l.status === 'proposed' && <Badge variant="warning" label="승인 대기" />}
       {l.status === 'retired' && <Badge variant="neutral" label="꺼짐" />}
     </HStack>
   );
@@ -129,6 +138,7 @@ export function LessonsPage() {
   return (
     <Page
       title="학습"
+      summary={lessonsSummary(lessons.data)}
       description="실행 프롬프트에 붙는 교훈입니다. 교훈마다 근거와 기대 효과를 두고, 적용된 실행이 끝나면 판정을 쌓습니다. 해로우면 되돌리기를, 되풀이되면 검증 명령으로 올리기를 작업 화면의 “내 차례”에 제안합니다."
       error={lessons.error}
       actions={<><CheckboxInput label="꺼진 것도 보기" value={showRetired} onChange={setShowRetired} /><Button label="교훈 추가" variant="primary" onClick={() => setNew(true)} /></>}>
@@ -235,6 +245,7 @@ export function SchedulesPage() {
   return (
     <Page
       title="예약 실행"
+      summary={schedules.data ? `예약 ${schedules.data.length} · 켜짐 ${schedules.data.filter(x => x.enabled).length}` : undefined}
       description="정해진 시각에 작업을 큐에 넣습니다(캘린더 일정은 “일정” 화면). 실행·검증·반영은 다른 작업과 똑같이 엔진이 맡습니다. 같은 회차는 한 번만 만들고, 꺼져 있던 동안 밀린 회차는 몰아서 만들지 않습니다. 만든 작업이 잇달아 실패하면(설정 schedule_fail_stop번, 기본 3) 예약을 자동으로 멈추고 확인 요청을 올립니다. 고치기 · 한 번만 예약은 터미널(iris schedule set · add --once/--at)에서 합니다."
       error={schedules.error}
       actions={<Button label="예약 추가" variant="primary" onClick={() => setNew(true)} />}>
@@ -267,13 +278,17 @@ export function EventsPage() {
   const events = useData<Row[]>('/api/events?limit=300');
   const columns: TableColumn<Row>[] = [
     {key: 'ts', header: '시각', width: pixel(130), renderCell: e => <Text type="supporting">{fmtClock(e.ts)}</Text>},
-    {key: 'actor', header: '누가', width: pixel(150), renderCell: e => <Mono>{e.actor}</Mono>},
+    {key: 'actor', header: '누가', width: pixel(150), renderCell: e => <CodeText text={String(e.actor ?? '')} />},
     {key: 'type', header: '종류', width: pixel(150), renderCell: e => <Text type="supporting" color="secondary">{e.type}</Text>},
     {key: 'message', header: '무엇을 · 왜'},
     {key: 'task_id', header: '작업', width: pixel(120), renderCell: e => (e.task_id ? <Link href={`#/tasks/${e.task_id}`}>{e.task_id}</Link> : null)},
   ];
   return (
-    <Page title="활동 기록" description="모든 상태 변경과 설정 변경이 누가·무엇을·왜와 함께 남습니다. 지워지지 않고 추가만 됩니다." error={events.error}>
+    <Page
+      title="활동 기록"
+      summary={events.data ? `최근 ${events.data.length}건` : undefined}
+      description="모든 상태 변경과 설정 변경이 누가·무엇을·왜와 함께 남습니다. 지워지지 않고 추가만 됩니다."
+      error={events.error}>
       <Table data={events.data ?? []} columns={columns} idKey="id" density="compact" verticalAlign="top" emptyState={<EmptyState title="아직 기록이 없습니다" isCompact />} />
     </Page>
   );
@@ -303,7 +318,10 @@ function PlannerSettings({settings, reload}: {settings: Row; reload: () => void}
     }
   };
   return (
-    <Block title="오늘 요약 · 일정 겹침 · 메일에서 할 일" hint="모두 작업 화면의 알림(답이 필요 없는 종류, “내 차례” 아래 접힌 칸)으로 오고, 이 컴퓨터의 알림 · Discord는 위 알림 설정을 그대로 따릅니다.">
+    <Block
+      title="오늘 요약 · 일정 겹침 · 메일에서 할 일"
+      hint="모두 작업 화면의 알림으로 옵니다."
+      actions={<InfoTip label="알림이 오는 곳" content="모두 작업 화면의 알림(답이 필요 없는 종류, “내 차례” 아래 접힌 칸)으로 오고, 이 컴퓨터의 알림 · Discord는 위 알림 설정을 그대로 따릅니다." />}>
       <VStack gap={3}>
         {error && <Banner status="error" title={error} isDismissable onDismiss={() => setError(null)} />}
         <Switch label="아침 요약" description="정한 시각에 오늘의 일정 · 오늘과 지난 기한의 할 일 · 지난 요약 뒤에 온 안 읽은 메일(보낸이 · 제목만)을 한 번 알립니다. 같은 날 두 번 가지 않습니다." value={Boolean(v('morning_brief'))} onChange={x => set('morning_brief', x)} />
@@ -325,7 +343,7 @@ function PlannerSettings({settings, reload}: {settings: Row; reload: () => void}
           onChange={x => set('assistant_profile', x)}
         />
         <HStack>
-          <Button label="저장" variant="primary" isDisabled={!Object.keys(patch).length} clickAction={save} />
+          <Button label="저장" variant="secondary" isDisabled={!Object.keys(patch).length} clickAction={save} />
         </HStack>
       </VStack>
     </Block>
@@ -351,7 +369,10 @@ function CheckpointSettings({settings, reload}: {settings: Row; reload: () => vo
     setBusy(false);
   };
   return (
-    <Block title="대화 되돌리기 스냅숏" hint={checkpointSettingsText(settings)}>
+    <Block
+      title="대화 되돌리기 스냅숏"
+      hint="대화 에이전트가 작업 폴더를 바꾸기 직전에 스냅숏을 남깁니다."
+      actions={<InfoTip label="대화 되돌리기 스냅숏 설명" content={checkpointSettingsText(settings)} />}>
       <VStack gap={3}>
         {error && <Banner status="error" title={error} isDismissable onDismiss={() => setError(null)} />}
         <Switch
@@ -400,7 +421,8 @@ function YoloSettings({reload}: {reload: () => void}) {
   return (
     <Block
       title="YOLO 모드"
-      hint="켜 두는 동안 작업에 묶인 사용자 몫 요청(예정 작업의 결정 · 검토자가 세운 정할 일 · 보호 경로 승인 · 설정으로 사용자 몫에 둔 큐 종류)을 에이전트 · 감독이 사용자 말 없이 처리합니다. 기록에는 “(yolo)”로 남고 사용자 결정으로 싣지 않습니다. 밖으로 나가는 것(메일 · 일정 쓰기) · 직접 로그인해야 하는 것 · 대화에서 나온 요청은 켜져 있어도 그대로 묻습니다. 검증 · 검토 · 보호 경로 감지는 그대로 돕니다. 끄는 순간 대기 중인 사용자 몫 요청은 다시 사용자만 처리합니다.">
+      hint="켜 두는 동안 작업에 묶인 사용자 몫 요청을 에이전트 · 감독이 사용자 말 없이 처리합니다."
+      actions={<InfoTip label="YOLO 모드 설명" content="켜 두는 동안 작업에 묶인 사용자 몫 요청(예정 작업의 결정 · 검토자가 세운 정할 일 · 보호 경로 승인 · 설정으로 사용자 몫에 둔 큐 종류)을 에이전트 · 감독이 사용자 말 없이 처리합니다. 기록에는 “(yolo)”로 남고 사용자 결정으로 싣지 않습니다. 밖으로 나가는 것(메일 · 일정 쓰기) · 직접 로그인해야 하는 것 · 대화에서 나온 요청은 켜져 있어도 그대로 묻습니다. 검증 · 검토 · 보호 경로 감지는 그대로 돕니다. 끄는 순간 대기 중인 사용자 몫 요청은 다시 사용자만 처리합니다." />}>
       <VStack gap={3}>
         {error && <Banner status="error" title={error} isDismissable onDismiss={() => setError(null)} />}
         {!y ? (
@@ -483,7 +505,8 @@ function DenySettings() {
   return (
     <Block
       title="막는 규칙"
-      hint="승인 방식 · YOLO · 큐 작업과 상관없이 실행하지 않게 못 박아 두는 규칙입니다. 걸린 호출은 대화에 “막는 규칙 n번”으로 보이고 활동 기록에 남습니다. 에이전트는 이 규칙을 바꿀 수 없습니다 — 여기와 터미널(iris deny)에서 사용자만 바꿉니다.">
+      hint="승인 방식 · YOLO · 큐 작업과 상관없이 실행하지 않게 못 박아 두는 규칙입니다."
+      actions={<InfoTip label="막는 규칙 설명" content="승인 방식 · YOLO · 큐 작업과 상관없이 실행하지 않게 못 박아 두는 규칙입니다. 걸린 호출은 대화에 “막는 규칙 n번”으로 보이고 활동 기록에 남습니다. 에이전트는 이 규칙을 바꿀 수 없습니다 — 여기와 터미널(iris deny)에서 사용자만 바꿉니다." />}>
       <VStack gap={4}>
         {error && <Banner status="error" title={error} isDismissable onDismiss={() => setError(null)} />}
         {!d ? (
@@ -491,15 +514,18 @@ function DenySettings() {
         ) : (
           <>
             <VStack gap={2}>
-              <Text weight="semibold">명령 규칙</Text>
+              <HStack gap={1} vAlign="center">
+                <Text weight="semibold">명령 규칙</Text>
+                <InfoTip label="명령 규칙 설명" content="셸 명령이 글롭 패턴(* 아무 글자, ? 한 글자)에 맞으면 거부합니다. 명령 전체와, && ; | 등으로 이어 쓴 조각마다 맞춥니다. 글자 모양으로 보는 장치라 변수로 만든 이름 · 스크립트 파일 · 다른 언어로 돌린 명령은 막지 못합니다." />
+              </HStack>
               <Text type="supporting" color="secondary">
-                셸 명령이 글롭 패턴(* 아무 글자, ? 한 글자)에 맞으면 거부합니다. 명령 전체와, &amp;&amp; ; | 등으로 이어 쓴 조각마다 맞춥니다. 글자 모양으로 보는 장치라 변수로 만든 이름 · 스크립트 파일 · 다른 언어로 돌린 명령은 막지 못합니다.
+                셸 명령이 글롭 패턴(* 아무 글자, ? 한 글자)에 맞으면 거부합니다.
               </Text>
               {d.rules.length ? (
                 d.rules.map(r => (
                   <HStack key={`${r.n}:${r.pattern}`} gap={2} vAlign="center" wrap="wrap">
                     <Badge variant="neutral" label={`${r.n}번`} />
-                    <Mono>{r.pattern}</Mono>
+                    <CodeText text={r.pattern} />
                     <Button size="sm" variant="secondary" label="빼기" isDisabled={busy} clickAction={() => void send('DELETE', `/api/deny/rules/${r.n}`)} />
                   </HStack>
                 ))
@@ -583,7 +609,11 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
   const ta = timeoutAskAt ?? taSaved;
   const dirty = p !== state.settings.max_parallel || w !== state.settings.limit_wait_min || lm !== state.settings.learning || sm !== state.settings.search || sx !== (state.settings.searxng_url ?? '') || nm !== state.settings.os_notify || mu !== (state.settings.media_url ?? '') || st !== (state.settings.stale_inbox_min ?? 30) || vp !== vpSaved || rp !== rpSaved || vr !== vrSaved || rr !== rrSaved || ta !== taSaved;
   return (
-    <Page title="시스템" description="지금 실제로 돌고 있는 것이 무엇인지 보여 줍니다." width={860}>
+    <Page
+      title="시스템"
+      summary={engine.running ? `엔진 실행 중 · 돌리는 작업 ${engine.active?.length ?? 0}` : '엔진 꺼짐'}
+      description="지금 실제로 돌고 있는 것이 무엇인지 보여 줍니다."
+      width={860}>
       <Block title="실행 중인 버전">
         <MetadataList>
           <MetadataListItem label="웹 서버 버전">
@@ -613,7 +643,7 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
             )}
           </MetadataListItem>
           <MetadataListItem label="데이터 홈">
-            <Mono>{state.home}</Mono>
+            <CodeText text={state.home} />
           </MetadataListItem>
           <MetadataListItem label="접근 토큰">{state.auth ? '필요함' : '없음 (이 컴퓨터에서만 접속 가능)'}</MetadataListItem>
         </MetadataList>
@@ -623,16 +653,16 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
       </Text>
       <Block title="엔진 설정" hint="바꾸면 바로 적용되고, 이전 값과 함께 활동 기록에 남습니다.">
         <VStack gap={3}>
-          <HStack gap={3}>
+          <HStack gap={3} wrap="wrap">
             <NumberInput label="동시에 돌릴 작업 수" value={p} onChange={setParallel} description="1~16" />
             <NumberInput label="한도 해제 시각을 모를 때 대기(분)" value={w} onChange={setWait} description="공급자가 해제 시각을 알려 주지 않으면 이만큼 기다린 뒤 시험 호출 1건을 보냅니다." />
           </HStack>
-          <HStack gap={3}>
+          <HStack gap={3} wrap="wrap">
             <NumberInput label="같은 저장소의 검증 동시 수" value={vp} onChange={setVerifyParallel} description="1~16. 같은 프로젝트 경로에서 동시에 돌릴 검증 단계 수입니다(1이면 차례로). 작업 · 검토 단계는 이 값과 상관없이 같이 돕니다." />
             <NumberInput label="같은 저장소의 작업 동시 수" value={rp} onChange={setRepoParallel} min={0} max={20} isIntegerOnly description="0~20. 같은 저장소를 쓰는 프로젝트들의 작업이 동시에 차지할 단계 수입니다(0이면 상한 없음). 닿으면 그 작업은 건너뛰고 다음 작업이 돕니다. 프로젝트마다의 상한은 프로젝트 편집의 “동시 수”." />
             <NumberInput label="흔들린 검증 다시 돌리기(커밋당)" value={vr} onChange={setVerifyRetry} description="0~5. 흔들림이 의심되는 검증 실패를 같은 커밋에서 그 명령만 다시 돌리는 횟수입니다. 0이면 다시 돌리지 않습니다." />
           </HStack>
-          <HStack gap={3}>
+          <HStack gap={3} wrap="wrap">
             <NumberInput label="시간 초과뿐인 검증 실패에서 물을 차례" value={ta} onChange={setTimeoutAskAt} description="1~10. 같은 커밋에서 시간 초과로만 떨어진 검증이 이 횟수째가 되면 검증만 다시 하지 않고 내 차례에 묻습니다." />
             <NumberInput label="리뷰 판정을 못 얻었을 때 다시 돌리기" value={rr} onChange={setReviewRetries} description="0~5. 리뷰어 출력에서 판정을 못 얻으면 묻기 전에 리뷰를 이만큼 다시 돌립니다. 0이면 처음 실패에서 바로 묻습니다." />
           </HStack>
@@ -647,7 +677,7 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
             value={lm}
             onChange={setLearning}
           />
-          <HStack gap={3}>
+          <HStack gap={3} wrap="wrap">
             <Pick
               label="웹 검색"
               description="쓸 수 있는 길이 없으면 에이전트에게 검색 도구를 내주지 않습니다."

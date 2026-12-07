@@ -5,9 +5,9 @@ import React, {useEffect, useRef, useState, useSyncExternalStore} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
-import {Card} from '@astryxdesign/core/Card';
 import {ChatComposer} from '@astryxdesign/core/Chat';
 import {Collapsible} from '@astryxdesign/core/Collapsible';
+import {Divider} from '@astryxdesign/core/Divider';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
 import {Grid} from '@astryxdesign/core/Grid';
 import {Heading} from '@astryxdesign/core/Heading';
@@ -87,10 +87,12 @@ function Pane({id, live, draft, onDraft, focusTick, isMaximized, canMaximize, on
   }, [status, d]);
 
   const remove = <IconButton label="보드에서 내리기" tooltip="보드에서 내리기 (대화는 지워지지 않습니다)" variant="ghost" size="sm" icon={<Icon icon={XMarkIcon} size="sm" />} onClick={onRemove} />;
+  // 창 틀: 테두리 상자 없이 위에 가는 선 하나로 창을 가른다(나란한 창 사이는 보드 격자의 간격이 가른다).
   const frame = (label: string, children: React.ReactNode) => (
-    <Card padding={0} height="100%" ref={root} role="region" aria-label={label} style={{overflow: 'hidden'}}>
-      {children}
-    </Card>
+    <VStack gap={0} height="100%" ref={root} role="region" aria-label={label} style={{overflow: 'hidden'}}>
+      <Divider />
+      <StackItem size="fill">{children}</StackItem>
+    </VStack>
   );
 
   if (!d) {

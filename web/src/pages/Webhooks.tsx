@@ -8,6 +8,7 @@ import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Divider} from '@astryxdesign/core/Divider';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
+import {InfoTip} from '@astryxdesign/core/InfoTip';
 import {HStack, VStack} from '@astryxdesign/core/Stack';
 import {Switch} from '@astryxdesign/core/Switch';
 import {Table, proportional, type TableColumn} from '@astryxdesign/core/Table';
@@ -16,7 +17,7 @@ import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {api, useData, type Row} from '../api';
 import {writeClipboard} from '../copy';
-import {Block, FormDialog, Mono, Page, Pick, Time, fmtClock, narrowColumns, useNarrow} from '../ui';
+import {Block, CodeText, FormDialog, Mono, Page, Pick, Time, fmtClock, narrowColumns, useNarrow} from '../ui';
 import {
   SECRET_ONCE_NOTE,
   WEBHOOK_COMMANDS,
@@ -51,7 +52,7 @@ function Commands() {
       <VStack gap={2}>
         {WEBHOOK_COMMANDS.map(c => (
           <VStack key={c.cmd} gap={0.5}>
-            <Mono>{c.cmd}</Mono>
+            <CodeText text={c.cmd} />
             <Text type="supporting" color="secondary">
               {c.what}
             </Text>
@@ -99,7 +100,7 @@ function SecretDialog({reveal, onClose}: {reveal: SecretReveal; onClose: () => v
       <Banner status="warning" title={SECRET_ONCE_NOTE} />
       <VStack gap={1}>
         <Text weight="semibold">받는 주소</Text>
-        <Mono>{`<이 서버 주소>${reveal.path}`}</Mono>
+        <CodeText text={`<이 서버 주소>${reveal.path}`} />
         <Text type="supporting" color="secondary">
           POST — 지금 서버가 듣는 곳에서만 받습니다. 밖에서 닿게 하는 방법은 직접 고릅니다.
         </Text>
@@ -137,6 +138,15 @@ function SecretDialog({reveal, onClose}: {reveal: SecretReveal; onClose: () => v
       </VStack>
     </FormDialog>
   );
+}
+
+/** 제목 옆 한 줄 요약: 받는 곳 수 · 켜진 수 · 비밀값 없는 수. */
+function webhooksSummary(lines: WebhookLine[], isLoaded: boolean): string | undefined {
+  if (!isLoaded) return undefined;
+  const parts = [`받는 곳 ${lines.length}`, `켜짐 ${lines.filter(w => w.enabled).length}`];
+  const missing = lines.filter(w => w.secretMissing).length;
+  if (missing) parts.push(`비밀값 없음 ${missing}`);
+  return parts.join(' · ');
 }
 
 export function WebhooksPage() {
@@ -200,7 +210,7 @@ export function WebhooksPage() {
             {w.secretMissing && <Badge variant="error" label="비밀값 없음" />}
             {isNarrow && !w.enabled && <Badge variant="neutral" label="꺼짐" />}
           </HStack>
-          <Mono>{w.path}</Mono>
+          <CodeText text={w.path} />
           <Text type="supporting" color="secondary">
             만드는 작업: {w.title}
           </Text>
@@ -231,15 +241,24 @@ export function WebhooksPage() {
     <Page
       title="들어오는 웹훅"
       description="밖의 서비스(GitHub · GitLab 등)가 보낸 서명된 POST로 큐 작업을 만드는 받는 곳입니다. 받은 내용은 작업 본문에 “밖에서 온 자료”로 따로 실리며 지시로 쓰이지 않습니다. 프로젝트의 웹훅 주소(Iris가 밖으로 알리는 쪽)와는 다릅니다."
+      summary={webhooksSummary(lines, hooks.data != null)}
       error={hooks.error}
       actions={<Button label="받는 곳 만들기" variant="primary" onClick={() => (setForm(emptyWebhookForm()), setCreating(true))} />}>
       <VStack gap={4}>
-        <VStack gap={1}>
-          <Text>{WEBHOOK_NOTE}</Text>
+        <HStack gap={1} vAlign="center">
           <Text type="supporting" color="secondary">
-            {WEBHOOK_LIMIT_NOTE}
+            서명이 맞는 요청만 그 프로젝트에 큐 작업 하나를 만듭니다.
           </Text>
-        </VStack>
+          <InfoTip
+            label="받는 곳 설명과 알려진 한계"
+            content={
+              <VStack gap={1}>
+                <Text>{WEBHOOK_NOTE}</Text>
+                <Text>{WEBHOOK_LIMIT_NOTE}</Text>
+              </VStack>
+            }
+          />
+        </HStack>
         {notice && <Banner status={notice.ok ? 'success' : 'error'} title={notice.text} isDismissable onDismiss={() => setNotice(null)} />}
         <Table
           data={lines}
