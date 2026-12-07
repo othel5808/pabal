@@ -397,8 +397,14 @@ export function receiveInboundWebhook(db: Db, secrets: SecretStore, req: { name:
   const events = parseJson<string[] | null>(w.events, null);
   // 거르기는 원래 머리글 값으로 판정한다(가린 값으로 보면 토큰이 이름에 섞였다는 까닭만으로 고른 이벤트를 놓친다). 실리는 값은 가린 event 그대로.
   if (events?.length && !events.includes(rawEvent.trim())) return reject('event', { status: 202, code: 'event_ignored' }, '받았지만 이 받는 곳이 다루지 않는 이벤트라 작업을 만들지 않았습니다.');
-  // 배달 번호가 없거나 가려졌으면 본문의 해시로 대신한다.
-  const delivery = safeHeaderValue(req.headers, HEADERS[scheme].delivery, secret, req.redact) || `sha256-${createHash('sha256').update(raw).digest('hex').slice(0, 32)}`;
+  // 중복 판정은 원래 배달 번호(자르지 않은 전체)로 한다 — 가린 값 · 자른 값으로 보면 같은 번호가 다른 배달이 되거나
+  // 앞부분이 같은 다른 번호가 중복이 된다. DB에는 원래 값 대신 이 받는 곳의 비밀값으로 만든 HMAC만 둔다
+  // (비밀값을 모르면 거꾸로 풀거나 짐작해 맞춰 볼 수 없다). 배달 번호가 없으면 본문의 해시로 본다.
+  // 보이는 값(사건 · 작업)은 따로 거른다: 가려졌으면 '(가림)', 없으면 본문 해시.
+  const rawDelivery = header(req.headers, HEADERS[scheme].delivery).trim();
+  const bodyHash = `sha256-${createHash('sha256').update(raw).digest('hex').slice(0, 32)}`;
+  const dedupeKey = rawDelivery ? `hmac-${createHmac('sha256', secret).update('delivery\0').update(rawDelivery).digest('hex')}` : bodyHash;
+  const delivery = safeHeaderValue(req.headers, HEADERS[scheme].delivery, secret, req.redact) || (rawDelivery ? REDACTED : bodyHash);
 
   let payload: unknown = null;
   try {
@@ -413,9 +419,9 @@ export function receiveInboundWebhook(db: Db, secrets: SecretStore, req: { name:
     // 중복 판정과 작업 만들기는 한 트랜잭션: 기간이 지난 배달 기록을 지우고 → 같은 배달 번호가 남아 있으면 중복 → 없으면 새 줄의 id로 키를 만들어 작업.
     created = db.tx((): InboundResult | null => {
       db.run('DELETE FROM inbound_webhook_deliveries WHERE webhook_id = ? AND received_at <= ?', w.id, at - s.webhook_dedupe_min * 60_000);
-      if (db.get('SELECT 1 FROM inbound_webhook_deliveries WHERE webhook_id = ? AND delivery = ?', w.id, delivery)) return null;
+      if (db.get('SELECT 1 FROM inbound_webhook_deliveries WHERE webhook_id = ? AND delivery = ?', w.id, dedupeKey)) return null;
       const did = newId('whd');
-      db.run('INSERT INTO inbound_webhook_deliveries (id, webhook_id, delivery, received_at) VALUES (?,?,?,?)', did, w.id, delivery, at);
+      db.run('INSERT INTO inbound_webhook_deliveries (id, webhook_id, delivery, received_at) VALUES (?,?,?,?)', did, w.id, dedupeKey, at);
       const { task } = createTask(db, { project: w.project_id, title, body, key: `webhook:${did}`, event_label: `웹훅 ${w.name}에서 옴${event ? ` · 이벤트 ${event}` : ''}` }, `webhook:${w.name}`);
       db.run('UPDATE inbound_webhook_deliveries SET task_id = ? WHERE id = ?', task.id, did);
       db.run('UPDATE inbound_webhooks SET received_count = received_count + 1, last_received_at = ? WHERE id = ?', at, w.id);

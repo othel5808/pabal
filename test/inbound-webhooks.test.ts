@@ -250,6 +250,21 @@ test('중복: 같은 배달 번호는 기간 안에서 한 번만, 기간이 지
   }
 });
 
+test('중복: 앞 100자가 같고 뒤가 다른 배달 번호는 서로 다른 배달이다, 같은 번호는 본문이 달라도 중복', () => {
+  const w = setup();
+  try {
+    const { secret } = addInboundWebhook(w.db, w.secrets, { name: 'gh', project: 'demo', scheme: 'github', title_tpl: 'PR' }, USER);
+    const send = (delivery: string, body: string) => receiveInboundWebhook(w.db, w.secrets, { name: 'gh', headers: githubHeaders(secret, body, { 'x-github-delivery': delivery }), rawBody: body, now: T0 });
+    const head = 'x'.repeat(100);
+    assert.equal(send(`${head}-1`, '{"n":1}').status, 201);
+    assert.equal(send(`${head}-2`, '{"n":1}').status, 201);
+    assert.equal(send(`${head}-1`, '{"n":2}').code, 'duplicate');
+    assert.equal(taskCount(w), 2);
+  } finally {
+    w.cleanup();
+  }
+});
+
 test('이벤트 목록 밖이면 202로 받되 작업을 만들지 않는다(까닭 event)', () => {
   const w = setup();
   try {

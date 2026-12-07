@@ -315,3 +315,25 @@ test('이벤트 거르기는 원래 이벤트로 판정한다 — 접근 토큰�
     await s.close();
   }
 });
+
+test('같은 배달 번호는 본문이 달라도 작업이 하나 — 배달 번호가 접근 토큰(짧은 값)을 품어 가려져도, DB에는 원래 번호가 남지 않는다', async () => {
+  const s = await withHookApp('a'); // 한 글자 지어낸 접근 토큰 — 'batch-1' 안에 들어 있다
+  try {
+    const { secret } = addInboundWebhook(s.w.db, s.secrets, { name: 'gen', project: 'demo', scheme: 'generic', title_tpl: '받음 {{delivery}}' }, 'user:cli');
+    const b1 = JSON.stringify({ n: 1 });
+    const b2 = JSON.stringify({ n: 2 });
+    const first = await s.raw('POST', '/hooks/in/gen', b1, generic(secret, b1, T0, { 'x-iris-delivery': 'batch-1' }));
+    assert.equal(first.status, 201, first.text);
+    const second = await s.raw('POST', '/hooks/in/gen', b2, generic(secret, b2, T0, { 'x-iris-delivery': 'batch-1' }));
+    assert.equal(second.status, 200, second.text);
+    assert.equal(second.json.code, 'duplicate');
+    // 다른 배달 번호(역시 가려지는 값)는 새 작업.
+    const third = await s.raw('POST', '/hooks/in/gen', b2, generic(secret, b2, T0, { 'x-iris-delivery': 'batch-2' }));
+    assert.equal(third.status, 201, third.text);
+    assert.equal(s.taskCount(), 2);
+    const rows = JSON.stringify(s.w.db.all('SELECT delivery FROM inbound_webhook_deliveries'));
+    assert.ok(!rows.includes('batch'), '원래 배달 번호가 배달 기록에 남음');
+  } finally {
+    await s.close();
+  }
+});
