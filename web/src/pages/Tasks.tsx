@@ -38,6 +38,8 @@ import {attemptKindsText} from '../../../src/core/attempt-kinds.ts';
 import {queuePaused, type QueueView} from '../queuePause';
 import {blockerView, quietRunLabel} from '../blocker';
 import {queueDeps, queueLine} from '../queueLine';
+import {pauseControl, pauseDialogText, reassignBody, reassignControl, reassignText, taskPausedLine, type PauseTaskLike, type ReassignRecordView} from '../taskPause';
+import {ModelPicker} from '../components/ModelPicker';
 
 const stripFake = (s: string) => (s ?? '').replace(/<fake>[\s\S]*?<\/fake>/g, '(fake 실행기 대본)').trim();
 
@@ -520,6 +522,18 @@ function OverviewTab({task, reload}: {task: Row; reload: () => void}) {
             <BlockerLine task={task} detail />
           </MetadataListItem>
         )}
+        {(task.reassigns ?? []).length > 0 && (
+          <MetadataListItem label="작업자 바꾸기">
+            <VStack gap={0.5}>
+              {(task.reassigns as ReassignRecordView[]).map((r, i) => (
+                <Text key={i} type="supporting" color="secondary" display="block" wordBreak="break-word">
+                  <Time ms={r.at} />
+                  {` ${reassignText(r)}`}
+                </Text>
+              ))}
+            </VStack>
+          </MetadataListItem>
+        )}
         {task.times && task.times.by.length > 0 && (
           // 상태별 누적(큰 것부터). "기록 없음"은 상태 전이 기록이 빈 구간이다(추측해 채우지 않음).
           <MetadataListItem label="시간">{task.times.text}</MetadataListItem>
@@ -777,13 +791,85 @@ function EditTouchesDialog({task, isOpen, onClose, onDone}: {task: Row; isOpen: 
   );
 }
 
+/** 세우기(까닭) · 이어 가기(추가 지시) 확인 창. 거절(반영 중 · 이미 세움 등)은 서버 글 그대로 창에 보인다. */
+function PauseDialog({task, kind, isOpen, onClose, onDone}: {task: Row; kind: 'pause' | 'resume'; isOpen: boolean; onClose: () => void; onDone: () => void}) {
+  const [text, setText] = useState('');
+  const resume = kind === 'resume';
+  return (
+    <FormDialog
+      title={resume ? '이어 갈까요?' : task.status === 'running' ? '실행 중인 작업을 세울까요?' : '작업을 세울까요?'}
+      subtitle={resume ? '세운 단계부터 다시 대기열에 섭니다. 같은 작업 폴더에서 이어 가고, 시도 횟수 · 리뷰 회차는 늘지 않습니다.' : pauseDialogText(task as PauseTaskLike)}
+      isOpen={isOpen}
+      onClose={onClose}
+      submitLabel={resume ? '이어 가기' : '세우기'}
+      onSubmit={async () => {
+        await api('POST', `/api/tasks/${task.id}/${kind}`, resume ? {note: text.trim() || null} : {reason: text.trim() || null});
+        setText('');
+        onDone();
+      }}>
+      {resume ? (
+        <TextArea label="추가 지시 (선택)" value={text} onChange={setText} description="적으면 다음 작업 실행에 실립니다." />
+      ) : (
+        <TextInput label="까닭 (선택)" value={text} onChange={setText} description="작업 화면 · 서 있는 까닭에 함께 보입니다." />
+      )}
+    </FormDialog>
+  );
+}
+
+/** 돌고 있지 않은 작업의 작업자 · 모델 바꾸기(한 작업씩). 검사(프로필 · 모델 · 검토자와의 독립)는 서버가 하고, 거절 글은 창에 보인다. */
+function ReassignDialog({task, isOpen, onClose, onDone}: {task: Row; isOpen: boolean; onClose: () => void; onDone: () => void}) {
+  const profiles = useData<Row[]>(isOpen ? '/api/profiles' : null);
+  const [profile, setProfile] = useState<string | null>(null);
+  // undefined: 모델을 건드리지 않음 · null: 프로필 기본(지움) · 글: 그 모델.
+  const [model, setModel] = useState<string | null | undefined>(undefined);
+  const list = profiles.data ?? [];
+  const picked = profile ?? task.profile_id;
+  const target = list.find(p => p.id === picked) ?? null;
+  const same = picked === task.profile_id;
+  const shownModel = model === undefined ? (same ? (task.model ?? null) : null) : model;
+  return (
+    <FormDialog
+      title="작업자 바꾸기"
+      subtitle={`지금: ${task.profile?.name ?? task.profile_id} · ${task.profile?.runner ?? '-'} · ${task.model ?? '프로필 기본 모델'}. 다음 실행부터 새 작업자가 맡습니다 — 앞 대화는 잇지 않고 같은 작업 폴더에서 새 실행으로 이어 갑니다.`}
+      isOpen={isOpen}
+      onClose={() => { setProfile(null); setModel(undefined); onClose(); }}
+      submitLabel="바꾸기"
+      onSubmit={async () => {
+        await api('POST', `/api/tasks/${task.id}/reassign`, reassignBody(picked, model));
+        setProfile(null);
+        setModel(undefined);
+        onDone();
+      }}>
+      <VStack gap={3}>
+        <Pick
+          label="작업자 프로필"
+          options={list.map(p => ({value: p.id, label: `${p.name} · ${p.runner}${p.model ? ` · ${p.model}` : ''}`}))}
+          value={picked}
+          onChange={v => { setProfile(v); setModel(undefined); }}
+          placeholder="프로필 고르기"
+          description="검토자 · 감독과 같은 프로필은 서버가 거절합니다."
+        />
+        <ModelPicker
+          label="모델"
+          description={model === undefined ? (same ? '손대지 않으면 지금 모델 그대로입니다.' : '손대지 않으면 그 프로필의 모델입니다.') : undefined}
+          runner={target?.runner ?? task.profile?.runner ?? null}
+          account={target?.account_id ?? null}
+          value={shownModel}
+          base={{label: `프로필 기본 · ${target?.model ?? '실행기 기본 모델'}`, description: '프로필에 적힌 모델(비어 있으면 실행기의 기본 모델)'}}
+          onChange={m => setModel(m)}
+        />
+      </VStack>
+    </FormDialog>
+  );
+}
+
 /** 확인 요청의 첫 선택지(취소면 채우지 않는다) — 서랍의 채운 단추 자리. */
 const firstOption = (item: Row): string | null => inboxPrimaryAction({...item, advice: null});
 
 function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => void}) {
   const detail = useData<Row>(taskId ? `/api/tasks/${taskId}` : null);
   const [tab, setTab] = useState('overview');
-  const [confirm, setConfirm] = useState<'cancel' | 'ready' | 'edit' | 'done' | 'touches' | null>(null);
+  const [confirm, setConfirm] = useState<'cancel' | 'ready' | 'edit' | 'done' | 'touches' | 'pause' | 'resume' | 'reassign' | null>(null);
   const [reason, setReason] = useState('');
   const [result, setResult] = useState('');
   const task = detail.data;
@@ -796,6 +882,10 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
   const open = task && task.status !== 'done' && task.status !== 'cancelled';
   // 실행 중인 작업이면 취소 확인에 무엇이 도는지 보인다(실행 기록이 아직 없으면 단계만).
   const runningNow: Row | null = task?.status === 'running' ? (task.runs.filter((r: Row) => r.status === 'running').at(-1) ?? {}) : null;
+  // 작업 하나 세우기 · 이어 가기 · 작업자 바꾸기(web/src/taskPause.ts — 규칙과 거절은 서버 src/core/task-pause.ts).
+  const pausedLine = task ? taskPausedLine(task as PauseTaskLike, Date.now()) : null;
+  const pauseCtl = task ? pauseControl(task as PauseTaskLike) : null;
+  const reassignCtl = task ? reassignControl(task as PauseTaskLike) : null;
   return (
     <Drawer isOpen={Boolean(taskId)} onOpenChange={o => !o && onClose()} label="작업 상세" width={860}>
       <Layout
@@ -808,6 +898,7 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
                 <Text type="supporting" color="secondary">
                   {task.status_reason}
                 </Text>
+                {pausedLine && <Banner status="warning" title={pausedLine} description="이어 가기 전까지 시작하지 않습니다. 작업 폴더 · 브랜치 · 커밋은 그대로입니다." />}
                 {task.runs
                   .filter((r: Row) => r.status === 'running')
                   .slice(-1)
@@ -890,6 +981,24 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
                     clickAction={async () => { await api('POST', `/api/tasks/${task.id}/retry`, {}); detail.reload(); }}
                   />
                 )}
+                {reassignCtl && (
+                  <Button
+                    label="작업자 바꾸기"
+                    variant="secondary"
+                    isDisabled={!reassignCtl.allowed}
+                    tooltip={reassignCtl.hint ?? '다음 실행부터 새 작업자 · 모델이 맡습니다(앞 대화는 잇지 않고 같은 작업 폴더에서).'}
+                    onClick={() => setConfirm('reassign')}
+                  />
+                )}
+                {pauseCtl && (
+                  <Button
+                    label={pauseCtl.kind === 'resume' ? '이어 가기' : '세우기'}
+                    variant="secondary"
+                    isDisabled={pauseCtl.disabled !== null}
+                    tooltip={pauseCtl.disabled ?? (pauseCtl.kind === 'resume' ? '세운 단계부터 다시 대기열에 섭니다(시도 횟수 · 리뷰 회차는 그대로).' : '이어 가기 전까지 시작하지 않습니다. 작업 폴더는 그대로 둡니다.')}
+                    onClick={() => setConfirm(pauseCtl.kind)}
+                  />
+                )}
                 {open && task.project?.kind === 'git' && <Button label="고칠 영역" variant="secondary" tooltip="이 작업이 고칠 파일 · 폴더 글롭. 겹치는 작업과 작업 단계를 같이 돌지 않습니다." onClick={() => setConfirm('touches')} />}
                 {open && <Button label="작업 취소" variant="destructive" onClick={() => setConfirm('cancel')} />}
               </HStack>
@@ -929,6 +1038,8 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
         }}>
         <TextInput label="결과 메모 (선택)" value={result} onChange={setResult} description="적으면 예정 메모가 이 글로 바뀝니다." />
       </FormDialog>
+      {task && pauseCtl && <PauseDialog task={task} kind={pauseCtl.kind} isOpen={confirm === 'pause' || confirm === 'resume'} onClose={() => setConfirm(null)} onDone={detail.reload} />}
+      {task && reassignCtl?.allowed && <ReassignDialog key={`${task.profile_id}\n${task.model ?? ''}`} task={task} isOpen={confirm === 'reassign'} onClose={() => setConfirm(null)} onDone={detail.reload} />}
       {task && open && (
         <EditTouchesDialog key={`touches\n${(task.touches ?? []).join(',')}`} task={task} isOpen={confirm === 'touches'} onClose={() => setConfirm(null)} onDone={detail.reload} />
       )}
@@ -993,17 +1104,21 @@ const DONE_SHOWN = 8;
 function TaskTitle({t, line, turn}: {t: Row; line: ReactNode; turn: ReactNode}) {
   // 오래 조용한 실행(서버가 blocker.run.quiet_min으로 잰 값): 표시 + 글 — 색만으로 전하지 않는다.
   const quiet = quietRunLabel(t as {id: string; status: string});
+  // 세워 둔 작업: 표시 + "세워 둠 — 누가 · 언제 · 까닭"을 사유 대신 보인다(세운 도는 작업은 대기열로 돌아가 상태만으로는 알 수 없다).
+  const paused = taskPausedLine(t as PauseTaskLike, Date.now());
+  const shown = paused ?? line;
   return (
     <VStack gap={0.5}>
       <HStack gap={2} vAlign="center" wrap="wrap">
         <Link href={`#/tasks/${t.id}`}>{t.title}</Link>
         {t.status === 'planned' && isAgentCreated(t) && <Badge variant="warning" label="에이전트" />}
+        {paused && <Badge variant="warning" label="세워 둠" />}
         {quiet && <Badge variant="warning" label={quiet} />}
         {turn}
       </HStack>
-      {line && (
+      {shown && (
         <Text type="supporting" color="secondary" maxLines={1}>
-          {line}
+          {shown}
         </Text>
       )}
     </VStack>
