@@ -82,6 +82,8 @@ touches: src/core/queue-picture.ts, test/queue-picture*.test.ts, src/server/serv
 - 흐름 보기로 만든다("흐름으로").
 - 기존의 상세한 작업 내용도 볼 수 있다("기존의 상세한 작업 내용도 볼수 있게 구성하는거 잊지 말고").
 - 차례로 나뉜 것과 나란히 도는 것이 둘 다 보인다.
+- 큐의 개수도 숫자로 같이 보인다(2026-12-08 추가 요청, 그대로: "응 좋은것 같아. 그리고 큐 갯수도 같이 나타내주면 더 좋을것 같아").
+  - 주 세션의 풀이(사용자 결정 아님): 흐름 보기 맨 위에 실행 수 / 동시 실행 상한(예: "실행 3 / 4") · 대기 수 · 내 차례 수 · 오늘 끝난 수를 숫자로 둔다. 줄마다 조각 수 · 반영된 수 · 도는 수 · 기다리는 수를 숫자로 둔다. 자리 표시(점)만 두지 않고 숫자를 같이 둔다. 계산 · API 단계(1단계)가 이 수를 자료에 넣고, 웹 단계(2 · 3단계)가 화면에 보인다.
 - 그 밖의 세부(줄 묶기 규칙 · 단 계산 · 글귀 · 배치)는 주 세션의 판단이다(사용자 결정 아님).
 
 ## 이 단계가 맡는 범위
@@ -90,10 +92,11 @@ touches: src/core/queue-picture.ts, test/queue-picture*.test.ts, src/server/serv
    - 단(열) = 그 조각까지 가는 가장 긴 앞 작업 길이. 같은 단은 위아래로 쌓을 묶음으로 낸다.
    - 대기 까닭은 `src/core/blockers.ts`의 `blockerContext` · `rootBlocker`(그리고 `blockerLine`)와 같은 판정을 쓴다. 새 판정을 만들지 않는다.
    - 자리: 상한은 설정 `max_parallel`(`getSettings`), 쓰는 수는 도는 작업 수. 빈 자리가 있으면 대기 작업들의 뿌리 원인을 종류별로 세어(앞 작업 대기 · 같은 파일 대기 · 내 답 대기 · 계정 대기 · 그 밖) 까닭 한 줄을 만든다. 엔진의 실제 자리 계산(`src/engine/engine.ts`의 슬롯)과 다르게 세지 않는지 읽어 보고 맞춘다.
-   - 반환 모양(이름은 코드에 맞게): `{ slots: {limit, used, free, reason}, rows: [{ id, title, kind: 'running'|'waiting'|'done_today', after_rows?: N, pieces_total, pieces_done, summary, columns: [[piece...]...] }], ... }`. 조각: `{ id, title, short_title, state, stage?, elapsed_ms?, last_activity?, reason?, done_at? }`. 다음 단계(웹)가 그대로 그릴 수 있게 한다.
-2. 시험 `test/queue-picture.test.ts`(필요하면 `queue-picture-*.test.ts`로 더): **먼저 쓰고 실패를 본 뒤** 구현한다. 넣을 경우: 차례로 나뉜 묶음(일부 반영 · 하나 도는 중 · 나머지 대기), 나뉘지 않은 작업, 앞 작업이 하나뿐이라 그 줄 끝에 붙는 작업, 여러 줄 뒤에 서는 작업("위 N줄이 모두 반영되면"), **앞 작업이 갈라졌다 모이는 자료(같은 단에 조각 둘 이상)**, 내 차례가 걸린 조각, 세워 둔 조각, 계정 대기, 빈 자리 있음 · 없음과 까닭 수, 오늘 끝난 줄. 시각은 주입한다(W-05 — `Date.now()`에 기대지 않는다).
+   - 반환 모양(이름은 코드에 맞게): `{ slots: {limit, used, free, reason}, counts: {running, limit, waiting, my_turn, done_today}, rows: [{ id, title, kind: 'running'|'waiting'|'done_today', after_rows?: N, pieces_total, pieces_done, pieces_running, pieces_waiting, summary, columns: [[piece...]...] }], ... }`. 조각: `{ id, title, short_title, state, stage?, elapsed_ms?, last_activity?, reason?, done_at? }`. 다음 단계(웹)가 그대로 그릴 수 있게 한다.
+   - **큐 개수(사용자 추가 요청)**: 전체 수 `counts` — 실행 수 · 동시 실행 상한 · 대기 수 · 내 차례 수 · 오늘 끝난 수. 줄마다 조각 수 · 반영된 수 · 도는 수 · 기다리는 수. 웹이 따로 세지 않고 이 자료의 수를 그대로 쓰게 한다. 수를 셀 때 같은 작업을 두 번 세지 않는다(묶음 부모와 조각, 이어 붙인 작업). "내 차례 수"는 지금 작업 화면의 내 차례 숫자와 같은 기준(사용자 몫만, 알림은 빼고)으로 센다 — 기준이 이미 있는 함수가 있으면 그것을 쓴다. "대기 수"에 무엇이 드는지(세워 둠 · 계정 대기를 넣는지)는 코드의 상태 구분에 맞춰 정하고 보고에 적는다.
+2. 시험 `test/queue-picture.test.ts`(필요하면 `queue-picture-*.test.ts`로 더): **먼저 쓰고 실패를 본 뒤** 구현한다. 넣을 경우: 차례로 나뉜 묶음(일부 반영 · 하나 도는 중 · 나머지 대기), 나뉘지 않은 작업, 앞 작업이 하나뿐이라 그 줄 끝에 붙는 작업, 여러 줄 뒤에 서는 작업("위 N줄이 모두 반영되면"), **앞 작업이 갈라졌다 모이는 자료(같은 단에 조각 둘 이상)**, 내 차례가 걸린 조각, 세워 둔 조각, 계정 대기, 빈 자리 있음 · 없음과 까닭 수, 오늘 끝난 줄, **큐 개수(전체 실행 · 상한 · 대기 · 내 차례 · 오늘 끝난 수와 줄마다 조각 · 반영 · 도는 · 기다리는 수 — 묶음과 이어 붙인 작업이 있을 때 두 번 세지 않는지)**. 시각은 주입한다(W-05 — `Date.now()`에 기대지 않는다).
 3. 읽기 API 하나: `GET /api/queue/picture`(이름은 기존 `/api/queue`와 어울리게 정하고 보고에 적는다)를 `src/server/server.ts`에 더한다. 서버 시험이 있으면 그 꼴로 응답 시험 하나를 더한다.
-4. `iris status`(`src/cli/main.ts`의 status 출력 부분)에 자리 한 줄: "자리 4 · 사용 3 · 빈 자리 1 — 시작할 수 있는 작업 없음(앞 작업 대기 5)". `--json`이 있으면 같은 자료를 싣는다.
+4. `iris status`(`src/cli/main.ts`의 status 출력 부분)에 자리 한 줄: "자리 4 · 사용 3 · 빈 자리 1 — 시작할 수 있는 작업 없음(앞 작업 대기 5)". `--json`이 있으면 같은 자료(큐 개수 포함)를 싣는다.
 5. README의 기능 표 · 명령 표에 API · `iris status` 자리 줄을 확인한 만큼 적는다.
 
 ## 하지 않을 것 (다른 단계의 몫이거나 범위 밖)
