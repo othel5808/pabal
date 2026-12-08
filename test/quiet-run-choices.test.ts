@@ -504,3 +504,34 @@ test('엔진: 검증에서 다시 시도를 고른 뒤 옛 검증 명령이 스�
     w.cleanup();
   }
 });
+
+test('작업 취소(예약 작업): 에이전트가 옮긴 사용자 취소는 사용자 취소로 — 예약 연속 실패에 세지 않음 · 옮김 없는 에이전트 취소는 셈(확인함 취소와 같은 결과)', async () => {
+  const { addSchedule, runScheduleNow } = await import('../src/core/schedules.ts');
+  const w = world();
+  try {
+    updateSettings(w.db, { schedule_fail_stop: 0 }, 'user:cli');
+    const s = addSchedule(w.db, { name: '점검', project: 'demo', title: '점검', cron: '@every 1h' }, 't', T0);
+    const quietScheduled = (n: number) => {
+      const task = runScheduleNow(w.db, s.id, 't', T0 + n).task;
+      transition(w.db, task.id, { status: 'running', stage: 'work', reason: '시험', actor: 'test' });
+      const runId = startRun(w.db, { task_id: task.id, stage: 'work', attempt: 1 });
+      noteRunProgress(w.db, runId, { activity: '파일 읽음', activity_at: T0, steps: 1, model: null });
+      const opened = quietRunTick(w.db, { at: T0 + 25 * m, verify: [] }).opened;
+      assert.equal(opened.length, 1);
+      return { id: task.id as string, item: opened[0]! };
+    };
+    const streak = () => w.db.get('SELECT fail_streak FROM schedules WHERE id = ?', s.id)!.fail_streak;
+    const a = quietScheduled(1);
+    resolveInbox(w.db, a.item, 'cancel', undefined, AGENT_NOTE_ACTOR, { relayed_words: '그 작업 취소해' });
+    assert.equal(getTask(w.db, a.id).status, 'cancelled');
+    assert.equal(streak(), 0, '옮긴 사용자 결정은 실패로 세지 않음');
+    assert.equal(JSON.parse(w.db.get('SELECT flags FROM tasks WHERE id = ?', a.id)!.flags).schedule_cancel, 'user');
+
+    const b = quietScheduled(2);
+    resolveInbox(w.db, b.item, 'cancel', undefined, AGENT_NOTE_ACTOR);
+    assert.equal(getTask(w.db, b.id).status, 'cancelled');
+    assert.equal(streak(), 1, '에이전트 몫 취소는 지금 규칙대로 셈');
+  } finally {
+    w.cleanup();
+  }
+});

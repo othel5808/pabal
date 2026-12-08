@@ -591,7 +591,7 @@ export function runningCancelText(db: Db, taskId: string): string {
  * 확인을 받는 쪽은 부르는 길이 맡는다(CLI --yes, HTTP 본문 confirm: true, 웹 확인 대화상자). `howToConfirm`은 거절 글 끝에 붙일 그 길의 안내.
  * 엔진 안의 취소(확인함의 "작업 취소" 선택지, 앞 작업이 취소된 뒤의 "이 작업도 취소")는 이 함수를 거치지 않는다 — 사용자가 고르는 단계가 이미 있다.
  */
-export function cancelTask(db: Db, taskId: string, reason: string, actor: string, opts: { confirmed?: boolean; howToConfirm?: string } = {}): void {
+export function cancelTask(db: Db, taskId: string, reason: string, actor: string, opts: { confirmed?: boolean; howToConfirm?: string; userCancel?: boolean } = {}): void {
   // 상태 확인과 취소를 한 트랜잭션(BEGIN IMMEDIATE — 다른 쓰기가 끼어들지 못한다)에서 한다.
   // 밖에서 읽고 안에서 취소하면, 그 사이 엔진(다른 프로세스)이 대기열 작업을 실행 중으로 바꿔 확인 없이 실행 중인 작업이 취소될 수 있다.
   db.tx(() => {
@@ -602,8 +602,8 @@ export function cancelTask(db: Db, taskId: string, reason: string, actor: string
     if (t.status === 'running' && opts.confirmed !== true)
       throw new IrisError('needs_confirm', `실행 중인 작업입니다: ${runningCancelText(db, taskId)}. 취소하면 그때까지의 작업자 실행이 버려집니다 — 확인 없이 취소하지 않았습니다.${opts.howToConfirm ? ` ${opts.howToConfirm}` : ''}`, 409);
     // 사용자 손 취소: 처리자가 사용자 이름표(inboxResolver의 'user')이고 yolo로 풀린 것이 아님. 사유 글의 머리("[에이전트]" 등)로는 가르지 않는다 —
-    // 사용자가 손으로 한 취소가 글 모양 때문에 실패로 세어지지 않게.
-    const userCancel = !yolo.length && inboxResolver(actor, null)?.resolver === 'user';
+    // 사용자가 손으로 한 취소가 글 모양 때문에 실패로 세어지지 않게. 확인함 처리에서 부르면 그 처리의 판정(옮긴 사용자 말 포함)을 넘겨받는다.
+    const userCancel = opts.userCancel ?? (!yolo.length && inboxResolver(actor, null)?.resolver === 'user');
     transition(db, taskId, { status: 'cancelled', reason: reason || (yolo.length ? `${inboxResolver(actor, null, true)!.label}가 취소함` : inboxResolver(actor, null)?.resolver === 'agent' ? '에이전트가 취소함' : '사용자가 취소함'), actor, userCancel });
     db.run("UPDATE inbox SET status='resolved', resolution='task_cancelled', resolved_by=?, resolved_at=? WHERE task_id=? AND status='pending'", actor, now(), taskId);
     markYolo(db, yolo);
@@ -1003,7 +1003,7 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
 
     if (choice === 'cancel' && quiet) {
       // 실행 중인 작업의 취소: iris cancel과 같은 검사(사용자 몫 요청이 걸려 있으면 사용자만)와 결과(남은 대기 요청도 닫음). 확인함에서 고른 것이 확인이다.
-      cancelTask(db, t.id, why, actor, { confirmed: true });
+      cancelTask(db, t.id, why, actor, { confirmed: true, userCancel });
       text = '실행을 멈추고 작업을 취소함';
     } else if (choice === 'cancel') {
       transition(db, t.id, { status: 'cancelled', reason: why, actor, userCancel });
