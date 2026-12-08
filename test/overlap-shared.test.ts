@@ -294,6 +294,68 @@ test('실행 슬롯이 다 찬 동안 올린 --brief 작업도 지시서의 touc
   }
 });
 
+test('실행 슬롯이 남아도 영역으로 기다리는 --brief 작업은 본문을 확정하지 않는다 — 시작할 때 최신 지시서로 돈다', async () => {
+  const hold = join(tmp('hold'), 'go');
+  const script = fake({ work: [{ hold, write: { 'b.txt': '1' } }] });
+  const w = world({ verify: ['true'] }, { 'README.md': 'hello\n', 'b.md': `# 비\ntouches: src/a/x.ts\n\n옛 본문\n${script}\n` });
+  try {
+    updateSettings(w.db, { max_parallel: 5 }, 'test');
+    const a = held(w, 'a', hold, 'src/a/**');
+    await until(w, 'a 시작', () => getTask(w.db, a.id).status === 'running');
+    const b = createTask(w.db, { project: 'demo', brief: 'b.md' }, 'test').task;
+    await w.engine.tick();
+    await w.engine.tick();
+    assert.equal(getTask(w.db, b.id).status, 'queued');
+    assert.match(getTask(w.db, b.id).status_reason ?? '', /a|src\/a/, '지시서의 영역으로 기다린다');
+    assert.equal(typeof getTask(w.db, b.id).flags.overlap_wait_since, 'number');
+    assert.equal(getTask(w.db, b.id).flags.brief_sha, undefined, '기다리는 동안 지시서 본문을 확정하지 않는다');
+    assert.doesNotMatch(getTask(w.db, b.id).body ?? '', /옛 본문/);
+    writeFileSync(join(w.repo, 'b.md'), `# 비\ntouches: src/a/x.ts\n\n새 본문\n${script}\n`);
+    gitIn(w.repo, 'commit', '-q', '-am', '지시서 고침');
+    w.db.run('UPDATE tasks SET flags = json_set(flags, \'$.overlap_wait_since\', ?) WHERE id = ?', Date.now() - 31 * 60_000, b.id);
+    await until(w, 'b 시작', () => getTask(w.db, b.id).status === 'running');
+    assert.equal(events(w, 'task.overlap_passed', b.id)[0]?.data.why, 'cap');
+    assert.match(getTask(w.db, b.id).body, /새 본문/);
+    assert.match(promptOf(w, b.id), /새 본문/);
+    assert.doesNotMatch(promptOf(w, b.id), /옛 본문/);
+  } finally {
+    writeFileSync(hold, '1');
+    await w.engine.drain();
+    w.cleanup();
+  }
+});
+
+test('실행 슬롯이 다 찬 동안 영역 겹침이 풀리면 기다리기 시작한 때를 지운다 — 뒤에 다시 겹치면 새로 센다', async () => {
+  const w = world({ verify: ['true'] });
+  const hold = join(tmp('hold'), 'go');
+  try {
+    updateSettings(w.db, { max_parallel: 1 }, 'test');
+    const a = held(w, 'a', hold, 'src/a/**');
+    await until(w, 'a 시작', () => getTask(w.db, a.id).status === 'running');
+    const b = held(w, 'b', hold, 'src/a/x.ts');
+    const longAgo = Date.now() - 31 * 60_000;
+    w.db.run('UPDATE tasks SET flags = json_set(flags, \'$.overlap_wait_since\', ?) WHERE id = ?', longAgo, b.id);
+    w.db.run('UPDATE tasks SET flags = json_set(flags, \'$.touches\', json(?)) WHERE id = ?', JSON.stringify(['src/b/**']), b.id);
+    await w.engine.tick();
+    assert.equal(getTask(w.db, b.id).status, 'queued', '슬롯이 다 참');
+    assert.equal(getTask(w.db, b.id).flags.overlap_wait_since ?? null, null, '겹침이 풀리면 지난 기다림 시각을 지운다');
+    w.db.run('UPDATE tasks SET flags = json_set(flags, \'$.touches\', json(?)) WHERE id = ?', JSON.stringify(['src/a/y.ts']), b.id);
+    await w.engine.tick();
+    const since = getTask(w.db, b.id).flags.overlap_wait_since;
+    assert.equal(typeof since, 'number');
+    assert.ok(since > longAgo + 30 * 60_000, '새 겹침은 처음부터 센다');
+    updateSettings(w.db, { max_parallel: 2 }, 'test');
+    await w.engine.tick();
+    await w.engine.tick();
+    assert.equal(getTask(w.db, b.id).status, 'queued', '상한이 지나지 않았으니 기다린다');
+    assert.equal(events(w, 'task.overlap_passed', b.id).length, 0);
+  } finally {
+    writeFileSync(hold, '1');
+    await w.engine.drain();
+    w.cleanup();
+  }
+});
+
 test('넘김은 실제로 시작할 때 확정한다 — 동시 수에 막혀 시작하지 못하면 사건 · 표시가 없고 상한을 처음부터 세지 않는다', async () => {
   const w = world({ verify: ['true'] });
   const hold = join(tmp('hold'), 'go');

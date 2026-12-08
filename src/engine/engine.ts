@@ -327,13 +327,25 @@ export class Engine {
             this.overlapProbe(row.id, overlapCtx(), !paused);
             continue;
           }
-          if (!this.readyToStart(row.id)) continue;
-          // 겹침 대기는 앞 작업 대기(readyToStart — 지시서의 touches: 줄도 여기서 읽힌다) 다음, 검증 차례 · 동시 수 앞이다:
+          const ready = this.readyToStart(row.id);
+          if (!ready) continue;
+          // 겹침 대기는 앞 작업 대기(readyToStart — 아직 읽지 않은 지시서의 touches: 줄은 여기서 임시로 읽는다) 다음, 검증 차례 · 동시 수 앞이다:
           // 차례 · 자리가 나도 시작하면 안 되는 대기라 그것부터 보고, 겹침으로 기다리는 검증 작업은 다른 작업의 검증 차례를 막지 않는다(verifyWait).
-          const ov = this.overlapWait(row.id, overlapCtx());
+          let ov = this.overlapWait(row.id, overlapCtx(), false, ready.peekTouches);
           if (ov.wait) continue;
           if (this.verifyWait(row.id)) continue;
           if (limits && this.parallelWait(row as LimitHolder, limits, holders)) continue;
+          // 지시문 파일(--brief)의 본문 · 영역은 실제로 시작하기 직전에 그때의 최신 지시서로 확정한다(기다리는 사이 고친 것도 들게).
+          if (ready.brief) {
+            const before = JSON.stringify(ready.peekTouches ?? null);
+            if (!this.loadBriefOrAsk(row.id)) continue;
+            const after = getTask(this.db, row.id).flags;
+            // 임시로 읽은 영역과 확정한 영역이 다르면(그 사이 지시서가 바뀜) 확정한 것으로 다시 따진다.
+            if (JSON.stringify(after.touches_from === 'brief' ? after.touches : null) !== before) {
+              ov = this.overlapWait(row.id, overlapCtx());
+              if (ov.wait) continue;
+            }
+          }
           const seq = this.claim(row.id, ov.passed);
           if (seq === null) continue;
           if (overlap) noteClaimed(overlap, row.id);
@@ -383,9 +395,10 @@ export class Engine {
 
   /**
    * 대기열 작업을 지금 잡아도 되는가. 앞 작업이 반영되지 않았으면 기다린다(상태는 대기열 그대로).
-   * 앞 작업이 취소됐으면 저절로 시작하지도 취소하지도 않고 확인함에 묻는다. 지시문 파일(--brief)은 여기서 처음 읽는다.
+   * 앞 작업이 취소됐으면 저절로 시작하지도 취소하지도 않고 확인함에 묻는다.
+   * 아직 읽지 않은 지시문 파일(--brief)은 영역만 임시로 읽어 돌려준다(brief: true) — 본문은 실제로 시작하기 직전에 확정한다.
    */
-  private readyToStart(id: string): boolean {
+  private readyToStart(id: string): false | { brief: boolean; peekTouches?: string[] } {
     const st = orderState(this.db, id);
     if (st.cancelled.length) {
       const t = getTask(this.db, id);
@@ -410,23 +423,33 @@ export class Engine {
     if (st.blocked) return false;
     const t = getTask(this.db, id);
     if (t.stage === 'work' && t.brief_path && !t.flags.brief_sha) {
-      const r = loadBrief(this.db, id);
-      if (!r.ok) {
-        const project = getProject(this.db, t.project_id)!;
-        const options: InboxOption[] = [{ id: 'retry', label: '다시 읽기', effect: '기준 브랜치에서 지시문 파일을 다시 읽어 시작합니다.' }, { id: 'cancel', label: '작업 취소', effect: '작업을 취소합니다.' }];
-        const body = askBody({
-          ask: '지시문 파일을 다시 읽을지 작업을 취소할지 정해 주세요',
-          before: `이 작업의 본문은 기준 브랜치의 ${t.brief_path}에서 읽습니다. 시작하려고 그 파일을 읽었습니다.`,
-          problem: '파일을 읽지 못해 시작하지 않았습니다(까닭은 아래). 파일을 기준 브랜치에 넣은 뒤 "다시 읽기"를 고르세요.',
-          detail: r.reason,
-        }, options);
-        askUser(this.db, t, {
-          kind: 'brief_missing', title: `지시문 파일을 읽지 못함 — ${t.title}`, reason: `지시문 ${t.brief_path}를 읽지 못해 시작하지 않음: ${r.reason}`,
-          body, options,
-        });
-        this.notifyAsk(project, t, 'brief_missing', `지시문 파일을 읽지 못함 — ${t.title}`, askNotice(project, t, body, '지시문 파일을 읽지 못함'));
-        return false;
-      }
+      // 여기서는 영역(touches: 줄)만 임시로 읽는다 — 본문은 시작 직전(loadBriefOrAsk)에 확정한다. 못 읽으면 지금 확인함에 묻는다.
+      const peek = peekBriefTouches(this.db, id);
+      if (peek.ok) return { brief: true, peekTouches: peek.touches ?? undefined };
+      return this.loadBriefOrAsk(id) ? { brief: false } : false;
+    }
+    return { brief: false };
+  }
+
+  /** 지시문 파일(--brief)을 본문으로 확정한다(loadBrief). 못 읽으면 확인함에 묻고 false. */
+  private loadBriefOrAsk(id: string): boolean {
+    const r = loadBrief(this.db, id);
+    if (!r.ok) {
+      const t = getTask(this.db, id);
+      const project = getProject(this.db, t.project_id)!;
+      const options: InboxOption[] = [{ id: 'retry', label: '다시 읽기', effect: '기준 브랜치에서 지시문 파일을 다시 읽어 시작합니다.' }, { id: 'cancel', label: '작업 취소', effect: '작업을 취소합니다.' }];
+      const body = askBody({
+        ask: '지시문 파일을 다시 읽을지 작업을 취소할지 정해 주세요',
+        before: `이 작업의 본문은 기준 브랜치의 ${t.brief_path}에서 읽습니다. 시작하려고 그 파일을 읽었습니다.`,
+        problem: '파일을 읽지 못해 시작하지 않았습니다(까닭은 아래). 파일을 기준 브랜치에 넣은 뒤 "다시 읽기"를 고르세요.',
+        detail: r.reason,
+      }, options);
+      askUser(this.db, t, {
+        kind: 'brief_missing', title: `지시문 파일을 읽지 못함 — ${t.title}`, reason: `지시문 ${t.brief_path}를 읽지 못해 시작하지 않음: ${r.reason}`,
+        body, options,
+      });
+      this.notifyAsk(project, t, 'brief_missing', `지시문 파일을 읽지 못함 — ${t.title}`, askNotice(project, t, body, '지시문 파일을 읽지 못함'));
+      return false;
     }
     return true;
   }
@@ -1381,7 +1404,7 @@ export class Engine {
     const row = this.db.get('SELECT id, project_id, status_reason, flags FROM tasks WHERE id = ?', id);
     if (!row) return { wait: false, passed: [] };
     const t: Row = { ...row, flags: parseJson<Row>(row.flags, {}) };
-    // 이 틱에서 방금 읽힌 지시서의 touches: 줄(readyToStart)까지 보게 이 작업의 칸은 지금 값으로 고쳐 둔다.
+    // 이 틱에서 임시로 읽은 · 방금 확정한 지시서의 touches: 줄까지 보게 이 작업의 칸은 지금 값으로 고쳐 둔다.
     // peekTouches(기다리는 동안 임시로 읽은 지시서의 영역)는 판정에만 쓰고 flags에는 싣지 않는다.
     refreshOverlapTask(ctx, peekTouches ? { ...t, flags: { ...t.flags, touches: peekTouches } } : t);
     const r = overlapCheck(ctx, id, (other) => {
@@ -1393,7 +1416,11 @@ export class Engine {
     const passedKnown: OverlapPass[] = Array.isArray(flags.overlap_passed) ? flags.overlap_passed : [];
     const passed = (r.passed ?? []).filter((p) => !passedKnown.some((k) => k.with === p.with)).map((p) => ({ ...p, ...(p.why === 'cap' ? { max_min: ctx.waitMaxMin } : {}) }));
     if (!r.wait) {
-      if (probe) return { wait: false, passed };
+      if (probe) {
+        // 자리가 없어도 영역 겹침이 풀렸으면(넘길 것도 없으면) 지난 기다림 시각을 지운다 — 뒤에 다른 겹침이 생기면 처음부터 센다.
+        if (!passed.length && !(r.passed ?? []).length && flags.overlap_wait_since != null) setTaskFields(this.db, id, { flags: JSON.stringify({ ...flags, overlap_wait_since: null }) });
+        return { wait: false, passed };
+      }
       const known: string[] = Array.isArray(flags.overlap_waived) ? flags.overlap_waived : [];
       const fresh = r.waived.filter((w) => !known.includes(w));
       for (const w of fresh) {
@@ -1447,7 +1474,7 @@ export class Engine {
   /**
    * 시작할 수 없는 동안(실행 슬롯이 다 참 · 큐 멈춤) 작업 단계 작업의 영역 기다림이 시작된 때만 적는다 — 시작 · 넘김 확정 · 사유 글 · 확인함 묻기는 하지 않는다.
    * 슬롯만 찬 동안에는 지시문 파일(--brief)의 touches: 줄을 임시로 읽어(peekBriefTouches — 저장하지 않는다) 영역으로 본다.
-   * 본문 · 영역은 실제로 시작할 때 readyToStart의 loadBrief가 그때의 최신 지시서로 확정한다 — 기다리는 사이 지시서를 고쳐도 새 것으로 돈다.
+   * 본문 · 영역은 실제로 시작하기 직전 loadBriefOrAsk(loadBrief)가 그때의 최신 지시서로 확정한다 — 기다리는 사이 지시서를 고쳐도 새 것으로 돈다.
    * 못 읽으면 조용히 넘어간다(시작을 따지는 틱이 확인함에 묻는다). 큐가 멈춘 동안에는 지시문을 읽지 않는다.
    */
   private overlapProbe(id: string, ctx: OverlapContext, readBriefFile: boolean): void {
