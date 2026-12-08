@@ -492,14 +492,6 @@ export class Engine {
   private cleanupWorkspaces(): void {
     for (const t of this.db.all("SELECT t.id, t.worktree, t.branch, t.status, t.merged_sha, p.path, p.merge_policy FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.status IN ('done','cancelled') AND t.worktree IS NOT NULL")) {
       if (this.active.has(t.id)) continue;
-      // 끝난 작업의 작업 폴더에 커밋 안 한 변경이 남아 있으면(리뷰 중에 세웠다 이어 간 경우 등 — 작업 단계는 변경을 모두 커밋한다)
-      // 폴더 · 브랜치를 지우지 않고 남긴다. 세우기 · 이어 가기는 작업 폴더의 파일을 아무것도 지우거나 되돌리지 않는다(사용자 결정 "정리기능 빼줘").
-      // 작업 줄의 작업 폴더 칸만 비워 다음 틱부터 다시 보지 않는다 — 폴더 위치는 사건에 남긴다. 취소된 작업은 지금처럼 지운다.
-      if (t.status === 'done' && existsSync(t.worktree) && g.isDirty(t.worktree)) {
-        emit(this.db, { type: 'workspace.kept', actor: 'engine', task_id: t.id, message: `끝난 작업의 작업 폴더에 커밋 안 한 변경이 남아 있어 지우지 않고 남김: ${t.worktree}`, data: { worktree: t.worktree, branch: t.branch } });
-        setTaskFields(this.db, t.id, { worktree: null });
-        continue;
-      }
       // 반영된 브랜치와 취소된 브랜치는 지운다. 정책이 none이라 남긴 브랜치는 둔다.
       const dropBranch = t.status === 'cancelled' || Boolean(t.merged_sha) || t.merge_policy !== 'none';
       g.removeWorktree(t.path, t.worktree, dropBranch ? t.branch : null);

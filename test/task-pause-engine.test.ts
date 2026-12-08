@@ -48,7 +48,7 @@ const engineHas = (w: World, id: string): boolean => (w.engine as unknown as { a
 const hold = (gate: string) => `while [ ! -f '${gate}' ]; do sleep 0.02; done`;
 
 test('엔진: 도는 작업을 세우면 실행이 끊기고(시도 횟수 그대로 · 작업 폴더 그대로) 슬롯이 비어 다른 작업이 돌며, 이어 가면 같은 폴더에서 끝까지 반영된다', async () => {
-  const w = world({ verify: [] }, { 'README.md': 'hello\n' });
+  const w = world({ verify: [] }, { 'README.md': 'hello\n', '.gitignore': 'ignored.log\n' });
   const never = join(gateDir(), 'never');
   try {
     updateSettings(w.db, { max_parallel: 1 }, 'test');
@@ -59,6 +59,7 @@ test('엔진: 도는 작업을 세우면 실행이 끊기고(시도 횟수 그�
     // 실행 중 사용자가 만든 파일(커밋 안 함)도 그대로 남아야 한다.
     writeFileSync(join(wt, 'mine.txt'), 'mine\n');
     writeFileSync(join(wt, 'README.md'), 'edited\n');
+    writeFileSync(join(wt, 'ignored.log'), 'ignored\n');
     // 슬롯을 기다리는 뒤 작업.
     const b = createTask(w.db, { project: 'demo', title: 'B', body: fake({ work: [{ write: { 'b.txt': 'B' } }] }) }, 'test').task;
     await w.engine.tick();
@@ -77,6 +78,7 @@ test('엔진: 도는 작업을 세우면 실행이 끊기고(시도 횟수 그�
     assert.equal(readFileSync(join(wt, 'early.txt'), 'utf8'), 'early');
     assert.equal(readFileSync(join(wt, 'mine.txt'), 'utf8'), 'mine\n');
     assert.equal(readFileSync(join(wt, 'README.md'), 'utf8'), 'edited\n');
+    assert.equal(readFileSync(join(wt, 'ignored.log'), 'utf8'), 'ignored\n', '무시 대상 파일도 세울 때 지우지 않는다');
     assert.ok(!existsSync(join(wt, 'old.txt')), '끊긴 실행은 문 뒤의 쓰기를 하지 않았다');
 
     // 세운 작업은 슬롯을 차지하지 않는다 — B가 시작해 끝까지 간다. A는 세워 둔 동안 시작하지 않는다.
@@ -88,6 +90,10 @@ test('엔진: 도는 작업을 세우면 실행이 끊기고(시도 횟수 그�
     assert.equal(workRuns(w, a.id).length, 1);
 
     resumeTask(w.db, a.id, { actor: 'user:cli', note: '이어서 해라' });
+    // 이어 가는 순간과 이어 간 실행이 시작된 뒤에도 무시 대상 파일이 그대로다(완료 뒤 작업 폴더 정리는 원래 동작 그대로 — 범위 밖).
+    assert.equal(readFileSync(join(wt, 'ignored.log'), 'utf8'), 'ignored\n', '이어 갈 때 무시 대상 파일을 지우지 않는다');
+    await tickUntil(w, () => workRuns(w, a.id).length === 2, oneAtATime(w, a.id));
+    assert.equal(readFileSync(join(wt, 'ignored.log'), 'utf8'), 'ignored\n', '이어 간 실행이 시작돼도 무시 대상 파일이 남는다');
     await tickUntil(w, () => getTask(w.db, a.id).status === 'done', oneAtATime(w, a.id));
     const runs = workRuns(w, a.id);
     assert.equal(runs.length, 2);
@@ -260,7 +266,7 @@ test('엔진: 세운 대기 작업 · 계정 대기 작업은 시작하지 않�
 
 test('엔진: 리뷰 중에 세우면 리뷰 실행이 끊기고 작업 폴더를 되돌리지 않으며(리뷰 회차 그대로), 이어 가면 리뷰를 처음부터 하고 끝난 뒤에도 그 변경을 되돌리지 않는다', async () => {
   // 반영 승인을 받는 프로젝트 — 리뷰가 끝난 뒤 승인을 기다리는 동안 작업 폴더가 남아 있어 리뷰 뒤의 파일을 볼 수 있다.
-  const w = world({ verify: [], merge_policy: 'approval' });
+  const w = world({ verify: [], merge_policy: 'approval' }, { 'README.md': 'hello\n', '.gitignore': 'ignored.log\n' });
   const never = join(gateDir(), 'never');
   try {
     const { account: racc } = addAccount(w.db, { name: 'acc-review', runner: 'fake' }, 'test');
@@ -274,9 +280,11 @@ test('엔진: 리뷰 중에 세우면 리뷰 실행이 끊기고 작업 폴더�
     // 리뷰가 도는 동안 작업 폴더에 생긴 커밋 안 한 파일 — 세워도 지우지 않는다.
     writeFileSync(join(wt, 'note.txt'), 'keep\n');
     writeFileSync(join(wt, 'r.txt'), 'changed\n');
+    writeFileSync(join(wt, 'ignored.log'), 'ignored\n');
     pauseTask(w.db, t.id, { actor: 'user:cli' });
     await tickUntil(w, () => !engineHas(w, t.id));
     assert.equal(reviewRuns()[0]!.status, 'cancelled');
+    assert.equal(readFileSync(join(wt, 'ignored.log'), 'utf8'), 'ignored\n', '세워 끊긴 리뷰 뒤에 무시 대상 파일을 지우지 않는다');
     assert.equal(readFileSync(join(wt, 'note.txt'), 'utf8'), 'keep\n', '세워 끊긴 리뷰 뒤에 작업 폴더를 되돌리지 않는다');
     assert.ok(!w.db.get("SELECT 1 FROM events WHERE task_id = ? AND type = 'review.reverted'", t.id));
     const mid = getTask(w.db, t.id);
@@ -292,40 +300,8 @@ test('엔진: 리뷰 중에 세우면 리뷰 실행이 끊기고 작업 폴더�
     // 이어 간 리뷰가 끝난 뒤에도 세우기 전부터 있던 변경(비추적 · 추적)을 지우거나 되돌리지 않는다.
     assert.equal(readFileSync(join(wt, 'note.txt'), 'utf8'), 'keep\n', '이어 간 리뷰가 끝나도 비추적 파일이 남는다');
     assert.equal(readFileSync(join(wt, 'r.txt'), 'utf8'), 'changed\n', '이어 간 리뷰가 끝나도 추적 파일의 변경이 남는다');
+    assert.equal(readFileSync(join(wt, 'ignored.log'), 'utf8'), 'ignored\n', '이어 간 리뷰가 끝나도 무시 대상 파일이 남는다');
     assert.ok(!w.db.get("SELECT 1 FROM events WHERE task_id = ? AND type = 'review.reverted'", t.id));
-  } finally {
-    writeFileSync(never, '');
-    await w.engine.stop();
-    w.cleanup();
-  }
-});
-
-test('엔진: 리뷰 중 남은 커밋 안 한 변경은 세웠다 이어 가 자동 반영이 끝나고 완료 뒤 정리가 돌아도 지우지 않는다', async () => {
-  // 자동 반영 프로젝트 — 리뷰 통과 → 반영 → 완료 → 완료 뒤 작업 폴더 정리까지 간다.
-  const w = world({ verify: [] });
-  const never = join(gateDir(), 'never');
-  try {
-    const { account: racc } = addAccount(w.db, { name: 'acc-review', runner: 'fake' }, 'test');
-    const reviewer = addProfile(w.db, { name: 'reviewer', runner: 'fake', account: racc.id }, 'test');
-    w.db.run('UPDATE projects SET reviewer_profile_id = ? WHERE id = ?', reviewer.id, w.project.id);
-    const t = createTask(w.db, { project: 'demo', title: 'RV2', body: fake({ work: [{ write: { 'r.txt': '1' } }], review: [{ hold: never }, { verdict: 'pass' }] }) }, 'test').task;
-    const reviewRuns = () => w.db.all("SELECT * FROM runs WHERE task_id = ? AND stage = 'review' ORDER BY started_at, rowid", t.id);
-    await tickUntil(w, () => reviewRuns().length === 1 && reviewRuns()[0]!.status === 'running');
-    const wt = getTask(w.db, t.id).worktree as string;
-    writeFileSync(join(wt, 'note.txt'), 'keep\n');
-    writeFileSync(join(wt, 'r.txt'), 'changed\n');
-    pauseTask(w.db, t.id, { actor: 'user:cli' });
-    await tickUntil(w, () => !engineHas(w, t.id));
-    resumeTask(w.db, t.id, { actor: 'user:cli' });
-    // 완료되고, 완료 뒤 정리가 이 작업을 지나갈 때까지(작업 줄의 작업 폴더 칸이 빔).
-    await tickUntil(w, () => getTask(w.db, t.id).status === 'done' && getTask(w.db, t.id).worktree === null);
-    const done = getTask(w.db, t.id);
-    assert.ok(done.merged_sha, '자동 반영까지 끝났다');
-    assert.equal(gitIn(w.repo, 'show', 'main:r.txt'), '1', '반영된 것은 리뷰를 거친 커밋뿐이다');
-    // 세우기 전부터 있던 변경(비추적 · 추적)은 완료 뒤 정리에도 지워지지 않는다.
-    assert.equal(readFileSync(join(wt, 'note.txt'), 'utf8'), 'keep\n', '비추적 파일이 남는다');
-    assert.equal(readFileSync(join(wt, 'r.txt'), 'utf8'), 'changed\n', '추적 파일의 변경이 남는다');
-    assert.ok(w.db.get("SELECT 1 FROM events WHERE task_id = ? AND type = 'workspace.kept'", t.id), '남긴 까닭이 사건으로 남는다');
   } finally {
     writeFileSync(never, '');
     await w.engine.stop();
