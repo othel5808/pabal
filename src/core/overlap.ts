@@ -142,7 +142,8 @@ const strList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is
 
 /** 판정에 필요한 것을 한 번에 읽는다(쿼리 넷). 엔진 틱 · 뿌리 원인 계산이 부른다. */
 export function overlapContext(db: Db, at = now()): OverlapContext {
-  const rows = db.all("SELECT rowid AS seq, id, project_id, status, stage, flags, created_at, updated_at, verify_since FROM tasks WHERE status NOT IN ('done','cancelled','planned')");
+  // 세워 둔 작업(src/core/task-pause.ts)은 겹침 상대에서 뺀다 — 작업 하나를 세운 것이 같은 영역의 다른 작업까지 세우지 않게.
+  const rows = db.all("SELECT rowid AS seq, id, project_id, status, stage, flags, created_at, updated_at, verify_since FROM tasks WHERE status NOT IN ('done','cancelled','planned') AND pause IS NULL");
   const ran = new Set<string>(db.all("SELECT DISTINCT r.task_id FROM runs r JOIN tasks t ON t.id = r.task_id WHERE t.status NOT IN ('done','cancelled','planned')").map((r) => r.task_id));
   const asked = new Map<string, number>(db.all("SELECT task_id, min(created_at) AS at FROM inbox WHERE status = 'pending' AND task_id IS NOT NULL GROUP BY task_id").map((r) => [r.task_id, r.at]));
   const tasks = new Map<string, OverlapTask>();

@@ -1211,6 +1211,13 @@ const MIGRATIONS: string[] = [
   ALTER TABLE sessions ADD COLUMN seen_at INTEGER;
   UPDATE sessions SET seen_at = updated_at;
   `,
+  // 작업 하나 세우기 · 이어 가기(src/core/task-pause.ts). 상태 값은 새로 만들지 않는다(큐 멈춤과 같은 방식).
+  //  pause — 세워 둔 동안만 채운다: JSON { since, actor, reason, status, stage }(세운 때 · 처리자 · 까닭 · 세울 때의 상태와 단계). 이어 가면 · 끝나면 비운다.
+  //  pause_seq — 세움 횟수. 세울 때 · 작업자를 바꿀 때 1 늘고 줄거나 지워지지 않는다. 엔진이 실행을 시작할 때 적어 두고, 값이 바뀌면 그 실행을 끊는다.
+  `
+  ALTER TABLE tasks ADD COLUMN pause TEXT;
+  ALTER TABLE tasks ADD COLUMN pause_seq INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 function migrate(db: Db): void {

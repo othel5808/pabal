@@ -25,7 +25,7 @@ export type Stage = (typeof STAGES)[number];
 
 export function inflateTask(t: Row): Row {
   const flags = parseJson<Row>(t.flags, {});
-  return { ...t, flags, then_briefs: parseJson<Row | null>(t.then_briefs ?? null, null), plan_note: typeof flags.plan_note === 'string' && flags.plan_note ? flags.plan_note : null };
+  return { ...t, flags, then_briefs: parseJson<Row | null>(t.then_briefs ?? null, null), pause: parseJson<Row | null>(t.pause ?? null, null), plan_note: typeof flags.plan_note === 'string' && flags.plan_note ? flags.plan_note : null };
 }
 
 export function getTask(db: Db, id: string): Row {
@@ -430,8 +430,11 @@ export function transition(db: Db, taskId: string, tr: Transition): boolean {
     // 시도 횟수를 0으로 되돌리는 길(확인함의 "다시 시도" · "다시 작업", 작업 다시 실행 등)은 모두 여기를 지난다 — 종류별 셈도 함께 0으로.
     const resetKinds = tr.set?.attempt === 0 && t.flags?.attempt_kinds ? { attempt_kinds: null } : null;
     if (tr.flags || resetKinds) cols.flags = JSON.stringify({ ...t.flags, ...(tr.flags ?? {}), ...(resetKinds ?? {}) });
-    if (tr.status === 'done' || tr.status === 'cancelled') cols.finished_at = now();
-    else cols.finished_at = null;
+    // 끝난 작업에는 세움 표시(src/core/task-pause.ts)를 남기지 않는다. 세움 횟수(pause_seq)는 그대로 둔다.
+    if (tr.status === 'done' || tr.status === 'cancelled') {
+      cols.finished_at = now();
+      cols.pause = null;
+    } else cols.finished_at = null;
     if (tr.status !== 'waiting') cols.wait_until = cols.wait_until ?? null;
     // 검증 단계에 새로 들어온 시각: 같은 저장소의 검증 차례(먼저 온 작업이 먼저)를 정한다. 검증 단계 안에서 대기열 ↔ 실행을 오갈 때는 그대로 둔다.
     if (stage === 'verify' && (tr.status === 'queued' || tr.status === 'running') && !(t.stage === 'verify' && (t.status === 'queued' || t.status === 'running'))) cols.verify_since = now();
@@ -1085,20 +1088,23 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     if (relayed !== null) text += forwarded ? ' · 옮긴 사용자 말을 결정으로 전달' : ' · 옮긴 사용자 말은 기록에만';
     if (decision) text += forwarded ? (bySupervisor ? ' · 감독 메모를 작업자에게 전달' : byAgentNote ? ' · 에이전트 의견을 작업자에게 전달' : ' · 메모를 결정으로 전달') : ' · 메모는 기록에만';
     if (isReviewDecisionAsk(item) && choice === 'another_round' && byAgentNote && relayed === null) text += ' · 검토자는 사용자가 정한 것만 결정으로 받습니다 — 이 에이전트 의견만으로는 정할 일이 닫히지 않을 수 있습니다';
-    if (change) text += reassignWorker(db, t, change.profile, change.model, actor, inboxId);
+    if (change) text += reassignWorker(db, t, change.profile, change.model, actor, { inboxId });
     return done({ text, refs });
   });
 }
 
-/** 작업의 작업자 · 모델을 바꾼다(다음 실행부터). 바뀐 것이 없으면 빈 글. 결과 줄에 붙일 글을 돌려준다. */
-function reassignWorker(db: Db, t: Row, profile: Row, model: string | null, actor: string, inboxId: string): string {
+/**
+ * 작업의 작업자 · 모델을 바꾼다(다음 실행부터). 바뀐 것이 없으면 빈 글. 결과 줄에 붙일 글을 돌려준다.
+ * via: 사건 글 끝에 붙일 부른 곳(기본 "확인 요청에서"). inboxId: 확인 요청에서 부를 때 그 id(사건 data에 남는다). set: 같은 UPDATE에 함께 쓸 칸.
+ */
+export function reassignWorker(db: Db, t: Row, profile: Row, model: string | null, actor: string, o: { inboxId?: string | null; via?: string; set?: Row } = {}): string {
   if (profile.id === t.profile_id && (model ?? null) === (t.model ?? null)) return '';
   const before = db.get('SELECT name FROM profiles WHERE id = ?', t.profile_id)?.name ?? t.profile_id;
-  db.run('UPDATE tasks SET profile_id = ?, model = ?, updated_at = ? WHERE id = ?', profile.id, model, now(), t.id);
+  setTaskFields(db, t.id, { ...(o.set ?? {}), profile_id: profile.id, model });
   const what = `작업자를 ${before}${t.model ? `(${t.model})` : ''} → ${profile.name}(${model ?? (profile.model ? `프로필 모델 ${profile.model}` : '실행기 기본 모델')})로 바꿈`;
   emit(db, {
-    type: 'task.reassigned', actor, task_id: t.id, project_id: t.project_id, message: `${what} — 확인 요청에서`,
-    data: { inbox_id: inboxId, from: { profile_id: t.profile_id, model: t.model ?? null }, to: { profile_id: profile.id, model } },
+    type: 'task.reassigned', actor, task_id: t.id, project_id: t.project_id, message: `${what} — ${o.via ?? '확인 요청에서'}`,
+    data: { ...(o.inboxId ? { inbox_id: o.inboxId } : {}), ...(o.via ? { via: o.via } : {}), from: { profile_id: t.profile_id, model: t.model ?? null }, to: { profile_id: profile.id, model } },
   });
   return ` · ${what}`;
 }

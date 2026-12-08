@@ -17,6 +17,7 @@ import { followsChain } from './order.ts';
 import { limitConfig, limitWait, limitReason, type LimitConfig, type LimitWait } from './parallel-limit.ts';
 import { overlapContext, overlapWait, overlapReason, type OverlapContext, type OverlapWait } from './overlap.ts';
 import { quietMinutes, quietText } from './quiet-run-view.ts';
+import { taskPauseInfo, pauseLine, type TaskPauseInfo } from './task-pause.ts';
 
 // ───────────────────────── 뿌리 원인 ─────────────────────────
 
@@ -31,6 +32,7 @@ export type BlockerKind =
   | 'queued' // 대기열에서 차례를 기다림
   | 'planned' // 예정 상태(결정 필요 여부)
   | 'queue_paused' // 큐 멈춤
+  | 'task_paused' // 작업 하나를 세워 둠(src/core/task-pause.ts)
   | 'engine_off' // 엔진 꺼짐
   | 'chain_pending' // 반영된 작업의 지시문(조각)을 이어 올리는 중
   | 'dep_cancelled' // 앞 작업(또는 그 조각)이 취소 · 삭제됨
@@ -66,6 +68,8 @@ export interface Blocker {
   limit?: LimitWait;
   /** 겹침 대기: 어느 작업과 무엇(영역 글롭 · 파일)이 겹치는지. */
   overlap?: OverlapWait;
+  /** 세워 둠: 누가 · 언제 · 까닭 · 세울 때의 상태와 단계. */
+  pause?: TaskPauseInfo;
 }
 
 const STAGE_KO: Record<string, string> = { work: '작업', verify: '검증', review: '리뷰', merge: '반영' };
@@ -76,7 +80,7 @@ const hhmm = (ms: number) => new Date(ms).toLocaleTimeString('ko-KR', { hour: '2
 interface TaskLite {
   id: string; title: string; status: string; stage: string; status_reason: string; chain_state: string | null; then_briefs: string | null;
   chain_parent: string | null; chain_seq: number | null; flags: string; wait_until: number | null; profile_id: string; project_id: string;
-  verify_since: number | null; created_at: number;
+  verify_since: number | null; created_at: number; pause: string | null;
 }
 
 export interface BlockerContext {
@@ -112,7 +116,7 @@ export function blockerContext(db: Db, at = now()): BlockerContext {
   const tasks = new Map<string, TaskLite>();
   const children = new Map<string, TaskLite[]>();
   for (const t of db.all<TaskLite>(
-    `SELECT id, title, status, stage, status_reason, chain_state, then_briefs, chain_parent, chain_seq, flags, wait_until, profile_id, project_id, verify_since, created_at FROM tasks`,
+    `SELECT id, title, status, stage, status_reason, chain_state, then_briefs, chain_parent, chain_seq, flags, wait_until, profile_id, project_id, verify_since, created_at, pause FROM tasks`,
   )) {
     tasks.set(t.id, t);
     if (t.chain_parent) (children.get(t.chain_parent) ?? children.set(t.chain_parent, []).get(t.chain_parent)!).push(t);
@@ -201,7 +205,8 @@ function queuedLeaf(ctx: BlockerContext, t: TaskLite, path: string[]): Blocker {
     // 엔진 verifyWait와 같은 규칙: 같은 저장소의 검증은 verify_parallel개까지, 먼저 검증 단계에 들어온 작업이 먼저.
     const path0 = ctx.projectPath.get(t.project_id);
     const since = (x: TaskLite) => x.verify_since ?? x.created_at;
-    const others = [...ctx.tasks.values()].filter((o) => o.id !== t.id && o.stage === 'verify' && (o.status === 'running' || o.status === 'queued') && ctx.projectPath.get(o.project_id) === path0);
+    // 세워 둔 작업은 검증 차례로 세지 않는다(세운 작업 하나가 다른 작업의 검증을 막지 않게 — src/core/task-pause.ts).
+    const others = [...ctx.tasks.values()].filter((o) => o.id !== t.id && !o.pause && o.stage === 'verify' && (o.status === 'running' || o.status === 'queued') && ctx.projectPath.get(o.project_id) === path0);
     const running = others.filter((o) => o.status === 'running');
     // 같은 파일 겹침으로 기다리는 작업은 앞선 검증 차례로 세지 않는다(엔진 verifyWait와 같다).
     const ahead = others.filter((o) => o.status === 'queued' && !parseJson<Row>(o.flags, {}).overlap_wait && (since(o) < since(t) || (since(o) === since(t) && o.id < t.id))).sort((a, b) => since(a) - since(b));
@@ -258,6 +263,12 @@ function walk(ctx: BlockerContext, id: string, path0: string[], seen: Set<string
   const path = [...path0, id];
   if (seen.has(id)) return leaf(t, path, 'cycle', `돌고 도는 순서 — ${path.join(' → ')}`);
   seen.add(id);
+  // 세워 둔 작업은 상태와 관계없이 그것이 서 있는 까닭이다(이어 가기 전까지 시작하지 않는다). 큐도 멈춰 있으면 함께 보인다.
+  const pause = taskPauseInfo(t);
+  if (pause) {
+    const q = ctx.queue.paused ? ` · 큐도 멈춤 — ${ctx.queue.actor_label ?? '?'}${ctx.queue.reason ? ` · ${ctx.queue.reason}` : ''}` : '';
+    return leaf(t, path, 'task_paused', `${pauseLine(pause)}${q} · 이어 가기: iris task resume ${t.id}`, { pause });
+  }
   const pending = ctx.inbox.get(id)?.[0];
   switch (t.status) {
     case 'needs_user':

@@ -253,8 +253,9 @@ test('마이그레이션: 이 칸이 없던 DB를 올리면 기존 대화는 본
   const s = createSession(db, { profile: prof.id, title: '옛 대화' }, 'user:test');
   db.run("INSERT INTO messages (session_id, role, content, kind, meta, created_at) VALUES (?, 'assistant', '[]', 'normal', '{}', ?)", s.id, T0);
   db.run('UPDATE sessions SET updated_at = ? WHERE id = ?', T0, s.id);
+  db.raw.exec('ALTER TABLE tasks DROP COLUMN pause_seq; ALTER TABLE tasks DROP COLUMN pause'); // 그 뒤 마이그레이션(작업 세움 칸)도 되돌린다
   db.raw.exec('ALTER TABLE sessions DROP COLUMN seen_at');
-  db.run('DELETE FROM schema_version WHERE v >= ?', top);
+  db.run('DELETE FROM schema_version WHERE v >= ?', top - 1);
   db.close();
   db = openDb(home);
   try {

@@ -22540,6 +22540,24 @@
             ],
             "description": "검증 시작 시각(밀리초 시각)"
           },
+          "pause": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "작업 하나를 세워 둔 동안만 채움: `{ since(밀리초 시각), actor, reason, status, stage }` — 세운 때 · 처리자 · 까닭 · 세울 때의 상태와 단계. 이어 가거나 끝나면 null",
+            "properties": {
+              "since": { "type": "integer" },
+              "actor": { "type": "string" },
+              "reason": { "type": ["string", "null"] },
+              "status": { "type": "string" },
+              "stage": { "type": "string" }
+            }
+          },
+          "pause_seq": {
+            "type": "integer",
+            "description": "세움 횟수. 세우거나 작업자를 바꿀 때마다 1 늘고 줄지 않는다(엔진이 도는 실행을 끊을지 판정하는 데 씀)"
+          },
           "plan_note": {
             "type": [
               "string",

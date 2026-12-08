@@ -107,12 +107,13 @@ test('옛 DB를 올리면: skill.saved 사건에 이름이 있어도 unknown, �
   const home = tmp('home');
   let db = openDb(home);
   const top = db.get<{ v: number }>('SELECT max(v) AS v FROM schema_version')!.v;
-  // 이 기능 전의 DB: 새 표(와 그 뒤 마이그레이션의 들어오는 웹훅 표 · 그 바꾼 때 · 길 칸 — 표째 지운다, 예약 운영 칸, 대화의 본 때 칸)가 없고 버전이 다섯 낮다.
+  // 이 기능 전의 DB: 새 표(와 그 뒤 마이그레이션의 들어오는 웹훅 표 · 그 바꾼 때 · 길 칸 — 표째 지운다, 예약 운영 칸, 대화의 본 때 칸, 작업 세움 칸)가 없고 버전이 여섯 낮다.
+  db.raw.exec('ALTER TABLE tasks DROP COLUMN pause_seq; ALTER TABLE tasks DROP COLUMN pause');
   db.raw.exec('ALTER TABLE schedules DROP COLUMN once; ALTER TABLE schedules DROP COLUMN run_at; ALTER TABLE schedules DROP COLUMN fail_streak; ALTER TABLE schedules DROP COLUMN auto_stopped_at; ALTER TABLE schedules DROP COLUMN last_fail_reason');
   db.raw.exec('DROP TABLE inbound_webhook_deliveries; DROP TABLE inbound_webhooks');
   db.raw.exec('ALTER TABLE sessions DROP COLUMN seen_at');
   db.raw.exec('DROP TABLE skill_records; DROP TABLE skill_use_scopes');
-  db.run('DELETE FROM schema_version WHERE v >= ?', top - 4);
+  db.run('DELETE FROM schema_version WHERE v >= ?', top - 5);
   putSkill(home, 'old-agent');
   const mk = putSkill(home, 'old-market');
   writeFileSync(join(mk, '.iris-source.json'), JSON.stringify({ identifier: 'x/y/old-market', source: 'github' }));

@@ -4,9 +4,10 @@
 // 조건(어느 하나라도 참이면 끝난다):
 //   inbox  — 범위 안 작업에 묶인 대기 중 확인 요청이 있다(대화에서 나온 요청 — task_id가 없는 것 — 과 알림은 세지 않는다).
 //   idle   — 범위 안에 대기열 · 실행 중 · 계정 대기 작업이 없다(예정 · 확인 필요는 "돌 것이 남음"으로 치지 않는다).
+//            세워 둔 작업(src/core/task-pause.ts)은 돌지 않으니 세지 않는다.
 //            큐가 멈춰 있고 범위 안에 실행 중인 것이 없으면 대기열이 남아 있어도 끝난다(사유 paused — 멈춘 동안은 진행되지 않는다).
 //   done   — --task로 준 작업이 모두 끝났다(완료 또는 취소. 나뉜 · 이어 올린 작업은 묶음까지 — --after와 같은 판정, order.ts chainView).
-//   change — 범위 안 작업의 상태 · 단계가 시작한 때와 달라졌다(범위에 새로 든 작업 · 빠진 작업 포함).
+//   change — 범위 안 작업의 상태 · 단계 · 세움 여부가 시작한 때와 달라졌다(범위에 새로 든 작업 · 빠진 작업 포함).
 // 계정 한도 대기(waiting)는 끝나는 조건이 아니다(Iris가 스스로 이어 간다) — CLI가 들어갈 때 한 줄 알린다(waitingEntered).
 import type { Db, Row } from './db.ts';
 import { IrisError } from './util.ts';
@@ -52,6 +53,8 @@ export interface WaitTask {
   status_reason: string;
   wait_until: number | null;
   chain_state: string | null;
+  /** 세워 둔 작업인가(src/core/task-pause.ts). 옛 사진(칸 없음)은 아님으로 본다. */
+  paused?: boolean;
 }
 
 export interface WaitInbox {
@@ -138,13 +141,13 @@ export function waitSnapshot(db: Db, scope: WaitScope): WaitSnapshot {
   const scoped = where.length ? `AND ${where.join(' AND ')}` : '';
   const given = new Set(scope.tasks);
   const rows = db.all(
-    `SELECT t.id, t.title, t.status, t.stage, t.status_reason, t.wait_until, t.chain_state, p.name AS project
+    `SELECT t.id, t.title, t.status, t.stage, t.status_reason, t.wait_until, t.chain_state, t.pause, p.name AS project
        FROM tasks t JOIN projects p ON p.id = t.project_id
       WHERE (t.status NOT IN ('done','cancelled') OR (t.status = 'done' AND t.chain_state = 'pending')${given.size ? ` OR t.id IN (${[...given].map(() => '?').join(', ')})` : ''}) ${scoped}
       ORDER BY t.created_at`,
     ...given, ...params,
   );
-  const tasks: WaitTask[] = rows.map((r: Row) => ({ id: r.id, title: r.title, status: r.status, stage: r.stage, project: r.project, status_reason: r.status_reason ?? '', wait_until: r.wait_until ?? null, chain_state: r.chain_state ?? null }));
+  const tasks: WaitTask[] = rows.map((r: Row) => ({ id: r.id, title: r.title, status: r.status, stage: r.stage, project: r.project, status_reason: r.status_reason ?? '', wait_until: r.wait_until ?? null, chain_state: r.chain_state ?? null, paused: r.pause != null }));
   const inbox: WaitInbox[] = db
     .all(
       `SELECT i.id, i.kind, i.title, i.task_id FROM inbox i JOIN tasks t ON t.id = i.task_id
@@ -156,7 +159,7 @@ export function waitSnapshot(db: Db, scope: WaitScope): WaitSnapshot {
   return { tasks, inbox, paused: isQueuePaused(db), done: scope.tasks.length ? scope.tasks.every((id) => taskSettled(db, id)) : null };
 }
 
-const sig = (s: WaitSnapshot): Map<string, string> => new Map(s.tasks.map((t) => [t.id, `${t.status}/${t.stage}`]));
+const sig = (s: WaitSnapshot): Map<string, string> => new Map(s.tasks.map((t) => [t.id, `${t.status}/${t.stage}${t.paused ? '/paused' : ''}`]));
 
 /** 상태 · 단계가 바뀐 작업이 있는가(범위에 새로 든 것 · 빠진 것 포함). */
 function changed(start: WaitSnapshot, cur: WaitSnapshot): boolean {
@@ -167,8 +170,8 @@ function changed(start: WaitSnapshot, cur: WaitSnapshot): boolean {
   return false;
 }
 
-/** 진행 중인 작업(대기열 · 실행 중 · 계정 대기 · 이어 올릴 묶음이 남은 완료). */
-const isActive = (t: WaitTask): boolean => ACTIVE.has(t.status) || (t.status === 'done' && t.chain_state === 'pending');
+/** 진행 중인 작업(세워 두지 않은 대기열 · 실행 중 · 계정 대기, 이어 올릴 묶음이 남은 완료). */
+const isActive = (t: WaitTask): boolean => (ACTIVE.has(t.status) && !t.paused) || (t.status === 'done' && t.chain_state === 'pending');
 
 /**
  * 끝낼 사유. 아직이면 null. 순서: inbox → done → idle(paused) → change.

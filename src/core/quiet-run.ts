@@ -93,12 +93,12 @@ export function quietVerdict(o: { at: number; quiet_min: number; repeat_min: num
   return { act: 'open', quiet_min: Math.floor(quiet / 60_000) };
 }
 
-/** 돌고 있는 작업 · 검토 실행(감독 실행은 빼고). 마지막 활동은 activity_at ?? started_at. */
+/** 돌고 있는 작업 · 검토 실행(감독 실행은 빼고). 마지막 활동은 activity_at ?? started_at. 세워 둔 작업(엔진이 아직 끊기 전의 실행)은 조용하다고 알리지 않는다. */
 export function runningQueueRuns(db: Db): QuietRun[] {
   return db.all(
     `SELECT r.id, r.task_id, r.stage, r.started_at, r.activity_at, t.project_id, p.stage_timeout_min
      FROM runs r JOIN tasks t ON t.id = r.task_id LEFT JOIN projects p ON p.id = t.project_id
-     WHERE r.status = 'running' AND r.stage IN ('work', 'review')`,
+     WHERE r.status = 'running' AND r.stage IN ('work', 'review') AND t.pause IS NULL`,
   ).map((r) => ({
     key: String(r.id), stage: r.stage as QuietStage, task_id: String(r.task_id), project_id: r.project_id ?? null, run_id: String(r.id), mark: null, command: null,
     started_at: Number(r.started_at), last_activity: Number(r.activity_at ?? r.started_at), stage_timeout_min: Number(r.stage_timeout_min ?? 60),
