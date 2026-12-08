@@ -5,6 +5,7 @@ import { world, fake, type World } from './helpers.ts';
 import type { Row } from '../src/core/db.ts';
 import { addAccount, addProfile, updateProject } from '../src/core/config.ts';
 import { createTask, transition, getTask, resolveInbox, askUser } from '../src/core/tasks.ts';
+import { listModels } from '../src/core/models.ts';
 import { pauseTask, resumeTask, reassignTask, takeRunHints, taskPauseInfo, taskStartBlock } from '../src/core/task-pause.ts';
 
 const task = (w: World, title: string, extra: Row = {}) => createTask(w.db, { project: 'demo', title, body: fake({ work: [{ write: { [`${title}.txt`]: '1' } }] }), ...extra }, 'test').task;
@@ -45,10 +46,10 @@ test('돌고 있지 않은 상태(예정 · 대기열 · 계정 대기 · 확인
       assert.doesNotMatch(ev[0].message, /확인 요청에서/);
       assert.equal(takeRunHints(w.db, t.id).fresh_session, true, '작업자가 바뀌면 앞 대화를 잇지 않는다');
     }
-    // 모델만 바꾸기 · 모델 지우기(none).
-    const r2 = reassignTask(w.db, queued.id, { model: 'm-new', actor: 'ext-agent:cli' });
-    assert.equal(r2.task.profile_id, p2.id);
-    assert.equal(r2.task.model, 'm-new');
+    // 모델을 고르지 않는 실행기(fake)에는 모델을 줄 수 없다 — 모델 지우기(none)만 된다.
+    const seq0 = getTask(w.db, queued.id).pause_seq;
+    assert.throws(() => reassignTask(w.db, queued.id, { model: 'm-new', actor: 'ext-agent:cli' }), /fake 실행기는 모델을 고르지 않습니다/);
+    assert.equal(getTask(w.db, queued.id).pause_seq, seq0);
     assert.equal(reassignTask(w.db, queued.id, { model: 'none', actor: 'user:cli' }).task.model, null);
     // 바뀐 것이 없으면 사건 · 세움 횟수 그대로.
     const seq = getTask(w.db, queued.id).pause_seq;
@@ -127,7 +128,7 @@ test('확인함의 작업자 바꾸기(another_round)는 사건 글 끝이 그�
   }
 });
 
-test('모델은 그 실행기에서 쓸 수 있는 것만 받는다 — 다른 실행기의 모델 · 아는 목록에 없는 이름은 거절', () => {
+test('모델은 그 실행기에서 쓸 수 있는 것만 받는다 — 다른 실행기의 모델 · 아는 목록에 없는 이름 · 프로필에 적힌 이력뿐인 이름은 거절', async () => {
   const w = world();
   try {
     const ca = addAccount(w.db, { name: 'acc-cl', runner: 'claude' }, 'test').account;
@@ -141,10 +142,21 @@ test('모델은 그 실행기에서 쓸 수 있는 것만 받는다 — 다른 �
     assert.equal(reassigned(w, q.id).length, 0);
     // Claude Code 목록의 이름은 받는다.
     assert.equal(reassignTask(w.db, q.id, { profile: 'cl', model: 'opus', actor: 'user:cli' }).task.model, 'opus');
-    // agy: 조회해 둔 목록도 쓴 모델도 없으면 거절, 같은 실행기의 프로필에 적힌 모델이면 받는다.
+    // 모델만 바꾸기(같은 프로필).
+    const r2 = reassignTask(w.db, q.id, { model: 'sonnet', actor: 'ext-agent:cli' });
+    assert.equal(r2.task.model, 'sonnet');
+    // Claude Code: 프로필에 적어 둔 이름이라도 목록에 없으면 거절 — 이력만으로 쓸 수 있다고 보지 않는다.
+    addProfile(w.db, { name: 'cl2', runner: 'claude', account: ca.id, model: 'claude-made-up-9' }, 'test');
+    assert.throws(() => reassignTask(w.db, q.id, { profile: 'cl', model: 'claude-made-up-9', actor: 'user:cli' }), /쓸 수 있는 목록에 없습니다/);
+    // agy: 조회해 둔 목록이 없으면 거절, 같은 실행기의 프로필에 적힌 모델이어도 거절.
     assert.throws(() => reassignTask(w.db, q.id, { profile: 'ag', model: 'agy-x', actor: 'user:cli' }), /쓸 수 있는 목록에 없습니다.*--refresh/);
     addProfile(w.db, { name: 'ag2', runner: 'agy', account: aa.id, model: 'agy-x' }, 'test');
-    assert.equal(reassignTask(w.db, q.id, { profile: 'ag', model: 'agy-x', actor: 'user:cli' }).task.model, 'agy-x');
+    assert.throws(() => reassignTask(w.db, q.id, { profile: 'ag', model: 'agy-x', actor: 'user:cli' }), /쓸 수 있는 목록에 없습니다/);
+    assert.equal(getTask(w.db, q.id).model, 'sonnet', '거절되면 아무것도 바뀌지 않는다');
+    // 실행기에서 조회해 둔 목록(iris model list)에 있는 이름은 받는다. 계정 없이 조회해 둔 목록도 본다(agy 목록은 계정에 따라 달라지지 않는다).
+    await listModels(w.db, { runner: 'agy' }, { agyModels: async () => 'Fetching available models...\nagy-live\tAgy Live\n' });
+    assert.equal(reassignTask(w.db, q.id, { profile: 'ag', model: 'agy-live', actor: 'user:cli' }).task.model, 'agy-live');
+    assert.throws(() => reassignTask(w.db, q.id, { model: 'agy-x', actor: 'user:cli' }), /쓸 수 있는 목록에 없습니다/);
     // 모델 지우기(none)는 실행기와 관계없이 된다.
     assert.equal(reassignTask(w.db, q.id, { model: 'none', actor: 'user:cli' }).task.model, null);
   } finally {

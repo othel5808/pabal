@@ -302,26 +302,31 @@ export async function listModelGroups(db: Db, q: { runner?: string | null; accou
 
 /**
  * 작업자 바꾸기(src/core/task-pause.ts reassignTask)가 쓰는 동기 검사: 이 모델을 그 프로필의 실행기에서 쓸 수 있는가.
- * 네트워크 · CLI를 부르지 않고 이미 아는 목록만 본다 — 코드에 적어 둔 목록(claude · codex), 앞서 조회해 둔 목록(native · agy 캐시, codex 캐시 파일),
- * 같은 실행기의 프로필 · 대화에 이미 적힌 모델. 어느 목록에도 없으면 거절한다.
- * shell · fake는 모델 이름을 대본에 넘기기만 해서(IRIS_MODEL) 모양만 본다. 공백 뗀 이름을 돌려준다.
+ * 네트워크 · CLI를 부르지 않고 실행기에서 확인된 목록만 본다 — 코드에 적어 둔 목록(claude · codex, 실제 CLI로 받는 것을 확인한 이름),
+ * 실행기에서 조회해 둔 목록(codex의 models_cache.json, native · agy는 `iris model list`가 남긴 캐시). 어느 목록에도 없으면 거절한다.
+ * 프로필 · 대화에 적힌 이력(usedModels)은 쓸 수 있다는 근거로 보지 않는다 — 아무 이름이나 프로필에 적어 검사를 지나갈 수 있어서다.
+ * shell · fake처럼 모델을 고르지 않는 실행기(listModels가 빈 목록을 내는 것)에는 모델을 줄 수 없다. 공백 뗀 이름을 돌려준다.
  */
 export function assertRunnerModel(db: Db, profile: Row, model: string, depsIn?: Partial<ModelDeps>): string {
   const name = typeof model === 'string' ? model.trim() : '';
   if (!MODEL_NAME.test(name)) throw new IrisError('bad_value', '모델 이름은 영문 · 숫자로 시작하고 영문 · 숫자 · . _ : / @ [ ] + - 만 128자까지 쓸 수 있습니다.');
   const runner = String(profile.runner ?? '');
-  if (runner === 'shell' || runner === 'fake') return name;
+  if (!(CHAT_RUNNERS as readonly string[]).includes(runner)) {
+    throw new IrisError('model_unavailable', `${runner} 실행기는 모델을 고르지 않습니다 — 프로필 "${profile.name}"에는 모델을 줄 수 없습니다(지우려면 --model none).`);
+  }
   const deps = { ...defaultDeps(), ...depsIn };
   const account = profile.account_id ? db.get('SELECT * FROM accounts WHERE id = ?', profile.account_id) ?? null : null;
-  const known = new Set<string>(usedModels(db, runner));
+  const known = new Set<string>();
   if (runner === 'claude') for (const m of CLAUDE_MODELS) known.add(m.id);
   if (runner === 'codex') {
     for (const m of CODEX_MODELS) known.add(m.id);
     try { for (const m of readCodex(account, deps).items) known.add(m.id); } catch {}
   }
   if (runner === 'native' || runner === 'agy') {
-    try { for (const m of readCache(db, runner, account, deps.now())?.items ?? []) known.add(m.id); } catch {}
+    // agy 목록은 계정에 따라 달라지지 않아 계정 없이 조회해 둔 것도 본다(listModelGroups가 계정 없이 조회한다).
+    const accounts = runner === 'agy' && account ? [account, null] : [account];
+    for (const a of accounts) try { for (const m of readCache(db, runner, a, deps.now())?.items ?? []) known.add(m.id); } catch {}
   }
   if (known.has(name)) return name;
-  throw new IrisError('model_unavailable', `모델 "${name}"은(는) ${runner} 실행기(프로필 "${profile.name}")에서 쓸 수 있는 목록에 없습니다. 고를 수 있는 모델: iris model list --runner ${runner}${account ? ` --account ${account.name}` : ''}${runner === 'native' || runner === 'agy' ? ' --refresh' : ''}. 목록에 없는 새 이름은 프로필에 먼저 적어 쓰세요.`);
+  throw new IrisError('model_unavailable', `모델 "${name}"은(는) ${runner} 실행기(프로필 "${profile.name}")에서 쓸 수 있는 목록에 없습니다. 고를 수 있는 모델: iris model list --runner ${runner}${account ? ` --account ${account.name}` : ''}${runner === 'native' || runner === 'agy' ? ' --refresh' : ''}.`);
 }
