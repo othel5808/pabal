@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="512" height="512">
+<defs>
+  <mask id="mb" maskUnits="userSpaceOnUse" x="0" y="0" width="400" height="400">
+    <rect width="400" height="400" fill="#fff"/>
+    <g transform="translate(206 200) rotate(21) scale(.9) translate(-180 -188)" fill="#000">
+<!-- 꼬리 -->
+<path d="M118,193 C98,162 54,142 -6,150 C30,158 58,170 78,184 C46,174 14,178 -14,194 C24,190 62,196 104,212 Z"/>
+<!-- 뒷다리 -->
+<path d="M121,216 L78,244 L26,242 L15,245 L17,256 L84,260 L139,242 Z"/>
+<path d="M132,229 L98,274 L50,286 L42,291 L46,301 L108,291 L156,247 Z"/>
+<!-- 몸 · 목 · 머리 -->
+<path d="M110,206 C110,184 138,178 170,183 C196,187 216,185 232,177 C248,164 261,144 273,126 L277,106 L288,122 C304,127 322,140 339,157 C344,164 340,173 331,173 C319,173 309,168 299,163 C293,180 285,198 273,215 C262,238 232,249 200,247 C172,247 150,251 132,245 C115,239 108,223 110,206 Z"/>
+<!-- 갈기 -->
+<path d="M271,128 L253,131 L260,139 L231,141 L247,152 L222,160 L239,167 L218,180 L236,179 C250,166 262,147 271,128 Z"/>
+<!-- 앞다리 -->
+<path d="M263,212 L314,226 L364,198 L375,199 L376,210 L312,242 L253,236 Z"/>
+<path d="M255,226 L295,264 L299,273 L277,310 L273,317 L262,312 L265,303 L284,275 L241,246 Z"/>
+<g transform="rotate(8 182 186)">
+<!-- 포졸: 몸 -->
+<path d="M163,187 L199,189 C213,171 221,147 219,128 C212,115 196,111 185,119 C175,140 167,163 163,187 Z"/>
+<!-- 머리 -->
+<circle cx="214" cy="101" r="12.5"/>
+<!-- 벙거지: 챙 · 모자 -->
+<g transform="rotate(-12 214 91)"><ellipse cx="214" cy="91" rx="27" ry="5.6"/></g>
+<path d="M199,90 C196,69 226,62 231,83 Z"/>
+<!-- 상모 끈 -->
+<path d="M211,70 C198,60 181,61 168,72" fill="none" stroke="#000" stroke-width="4.5" stroke-linecap="round"/>
+<path d="M170,71 L158,70 L163,79 L154,82 L166,86 Z"/>
+<!-- 고삐 쥔 팔 -->
+<path d="M205,139 L213,130 L255,161 L249,172 Z"/>
+</g>
+<!-- 고삐 -->
+<path d="M254,177 C278,180 302,176 327,167" fill="none" stroke="#000" stroke-width="2.6" stroke-linecap="round"/>
+<g transform="rotate(8 182 186)">
+<!-- 두루마리 든 팔 -->
+<path d="M197,123 L190,137 L158,119 L142,88 L154,81 L170,107 Z"/>
+<!-- 두루마리 -->
+<g transform="rotate(-18 146 72)">
+  <rect x="104" y="62.5" width="84" height="19" rx="4"/>
+  <rect x="96" y="68" width="8" height="8" rx="1.5"/>
+  <rect x="188" y="68" width="8" height="8" rx="1.5"/>
+</g>
+<!-- 두루마리 끈 -->
+<path d="M140,80 C128,92 116,94 102,90" fill="none" stroke="#000" stroke-width="3" stroke-linecap="round"/>
+</g>
+<!-- 흙먼지 -->
+<circle cx="14" cy="300" r="5.5"/><circle cx="-4" cy="312" r="3.6"/><circle cx="36" cy="314" r="4.2"/><circle cx="-18" cy="296" r="2.6"/>
+<!-- 바람 줄 -->
+<path d="M-40,128 L24,128 M-56,262 L4,262 M140,318 L226,318 M70,340 L176,340 M-36,340 L20,340 M306,326 L350,326" fill="none" stroke="#000" stroke-width="4" stroke-linecap="round"/>
+
+<g fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+  <!-- 포졸 다리 · 등자 -->
+  <path d="M176,189 L205,196 C214,200 217,209 213,217 L205,240 L217,247 L214,253 L193,250 L198,217 L172,205"/>
+  <!-- 안장 깔개 -->
+  <path d="M160,192 C158,203 160,212 165,220"/>
+  <!-- 엉덩이 · 어깨 근육 -->
+  <path d="M247,198 C253,212 252,224 246,234"/>
+  <!-- 턱 · 입 -->
+  <path d="M300,163 C298,152 292,144 284,139"/>
+  <path d="M338,165 L326,166"/>
+  <g transform="rotate(8 182 186)">
+  <path d="M168,166 L212,160"/>
+  <path d="M201,85 C210,79 222,78 230,82" stroke-width="2.6"/>
+  <g transform="rotate(-18 146 72)"><path d="M141,64 L141,80 M151,64 L151,80" stroke-width="2.6"/></g>
+  </g>
+  <!-- 꼬리 결 -->
+  <path d="M104,192 C80,174 50,164 22,162" stroke-width="2.4"/>
+</g>
+<!-- 눈 · 콧구멍 -->
+<circle cx="307" cy="143" r="3" fill="#fff"/>
+<circle cx="333" cy="161" r="2" fill="#fff"/>
+</g>
+  </mask>
+  <filter id="rb" x="-4%" y="-4%" width="108%" height="108%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.03" numOctaves="2" seed="7" result="n"/>
+    <feDisplacementMap in="SourceGraphic" in2="n" scale="7" xChannelSelector="R" yChannelSelector="G" result="d"/>
+    <feTurbulence type="fractalNoise" baseFrequency="0.7" numOctaves="2" seed="11" result="s"/>
+    <feColorMatrix in="s" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 30 -6.3" result="h"/>
+    <feTurbulence type="fractalNoise" baseFrequency="0.09" numOctaves="2" seed="16" result="s2"/>
+    <feColorMatrix in="s2" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 30 -5.9" result="h2"/>
+    <feComposite in="d" in2="h" operator="in" result="d1"/>
+    <feComposite in="d1" in2="h2" operator="in"/>
+  </filter>
+</defs>
+<g><g mask="url(#mb)" fill="#A5281D"><rect x="14" y="14" width="372" height="372" rx="26"/></g></g></svg>
