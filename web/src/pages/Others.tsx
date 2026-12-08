@@ -580,6 +580,8 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
   const [notify, setNotify] = useState<string | null>(null);
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
   const [stale, setStale] = useState<number | null>(null);
+  const [quietRun, setQuietRun] = useState<number | null>(null);
+  const [quietRepeat, setQuietRepeat] = useState<number | null>(null);
   const [verifyParallel, setVerifyParallel] = useState<number | null>(null);
   const [repoParallel, setRepoParallel] = useState<number | null>(null);
   const [verifyRetry, setVerifyRetry] = useState<number | null>(null);
@@ -596,6 +598,11 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
   const nm = notify ?? state.settings.os_notify;
   const mu = mediaUrl ?? state.settings.media_url ?? '';
   const st = stale ?? state.settings.stale_inbox_min ?? 30;
+  // 오래 조용한 실행 경고(src/core/quiet-run.ts). 기본값은 서버 DEFAULTS와 같다.
+  const qrSaved = state.settings.quiet_run_min ?? 20;
+  const qpSaved = state.settings.quiet_run_repeat_min ?? 60;
+  const qr = quietRun ?? qrSaved;
+  const qp = quietRepeat ?? qpSaved;
   // 기본값은 서버(src/core/settings.ts DEFAULTS)와 같다 — 그 칸을 모르는 옛 서버의 응답에서도 칸이 비지 않게.
   const vpSaved = state.settings.verify_parallel ?? 1;
   const rpSaved = state.settings.repo_parallel ?? 0;
@@ -607,7 +614,7 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
   const vr = verifyRetry ?? vrSaved;
   const rr = reviewRetries ?? rrSaved;
   const ta = timeoutAskAt ?? taSaved;
-  const dirty = p !== state.settings.max_parallel || w !== state.settings.limit_wait_min || lm !== state.settings.learning || sm !== state.settings.search || sx !== (state.settings.searxng_url ?? '') || nm !== state.settings.os_notify || mu !== (state.settings.media_url ?? '') || st !== (state.settings.stale_inbox_min ?? 30) || vp !== vpSaved || rp !== rpSaved || vr !== vrSaved || rr !== rrSaved || ta !== taSaved;
+  const dirty = p !== state.settings.max_parallel || w !== state.settings.limit_wait_min || lm !== state.settings.learning || sm !== state.settings.search || sx !== (state.settings.searxng_url ?? '') || nm !== state.settings.os_notify || mu !== (state.settings.media_url ?? '') || st !== (state.settings.stale_inbox_min ?? 30) || vp !== vpSaved || rp !== rpSaved || vr !== vrSaved || rr !== rrSaved || ta !== taSaved || qr !== qrSaved || qp !== qpSaved;
   return (
     <Page
       title="시스템"
@@ -707,6 +714,10 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
             onChange={setStale}
             description="작업에 묶인 결정과 에이전트가 처리할 수 있는 요청이 이만큼 넘게 답을 기다리며 서 있으면 알림(이 컴퓨터 · Discord · 프로젝트 웹훅)을 한 번 보내고, 그 뒤로는 한 시간에 한 번까지만 보냅니다. 0이면 끕니다."
           />
+          <HStack gap={3} wrap="wrap">
+            <NumberInput label="오래 조용한 실행 경고(분)" value={qr} onChange={setQuietRun} min={0} max={1440} isIntegerOnly description="0~1440. 큐 실행(작업 · 검증 · 검토)이 마지막 활동 뒤 이만큼 조용하면 작업 줄에 “N분째 조용함”을 보이고 내 차례에 확인 요청(계속 기다림 · 멈추고 다시 시도 · 작업 취소)을 한 번 엽니다. 0이면 끕니다." />
+            <NumberInput label="조용함 다시 열기 간격(분)" value={qp} onChange={setQuietRepeat} min={0} max={1440} isIntegerOnly description="0~1440. 같은 실행이 또 조용해졌을 때, 마지막으로 연 뒤 이만큼 지나야 확인 요청을 다시 엽니다." />
+          </HStack>
           <TextInput label="미디어 생성 서버 주소" isOptional value={mu} onChange={setMediaUrl} placeholder="http://127.0.0.1:11234" description="이 컴퓨터에서 도는 생성 서버(mlx-serve)의 주소. 적으면 에이전트가 이미지·음악을 만들 수 있습니다. 이 컴퓨터 자신의 주소만 받습니다 — 지시문이 밖으로 나가지 않습니다. 비우면 끕니다." />
           {state.settings.media_url && media.data && (
             <HStack gap={2} vAlign="center" wrap="wrap">
@@ -728,8 +739,10 @@ export function SystemPage({state, reload}: {state: Row | undefined; reload: () 
               variant="primary"
               isDisabled={!dirty}
               clickAction={async () => {
-                await api('PATCH', '/api/settings', {max_parallel: p, limit_wait_min: w, learning: lm, search: sm, searxng_url: sx || null, os_notify: nm, media_url: mu || null, stale_inbox_min: st, verify_parallel: vp, repo_parallel: rp, verify_retry_max: vr, review_parse_retries: rr, verify_timeout_ask_at: ta});
+                await api('PATCH', '/api/settings', {max_parallel: p, limit_wait_min: w, learning: lm, search: sm, searxng_url: sx || null, os_notify: nm, media_url: mu || null, stale_inbox_min: st, verify_parallel: vp, repo_parallel: rp, verify_retry_max: vr, review_parse_retries: rr, verify_timeout_ask_at: ta, quiet_run_min: qr, quiet_run_repeat_min: qp});
                 setStale(null);
+                setQuietRun(null);
+                setQuietRepeat(null);
                 setVerifyParallel(null);
                 setRepoParallel(null);
                 setVerifyRetry(null);

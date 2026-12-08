@@ -16,6 +16,7 @@ import { inboxOwner, type InboxOwner } from './inbox-owner.ts';
 import { followsChain } from './order.ts';
 import { limitConfig, limitWait, limitReason, type LimitConfig, type LimitWait } from './parallel-limit.ts';
 import { overlapContext, overlapWait, overlapReason, type OverlapContext, type OverlapWait } from './overlap.ts';
+import { quietMinutes, quietText } from './quiet-run-view.ts';
 
 // ───────────────────────── 뿌리 원인 ─────────────────────────
 
@@ -56,7 +57,8 @@ export interface Blocker {
   text: string;
   inbox?: BlockerInbox;
   account?: { name: string | null; until: number | null };
-  run?: { stage: string; minutes: number; steps: number };
+  /** quiet_min: 마지막 활동 뒤 설정 quiet_run_min분을 넘게 조용하면 그 분(src/core/quiet-run-view.ts), 아니면 null. */
+  run?: { stage: string; minutes: number; steps: number; quiet_min: number | null };
   needs_decision?: boolean;
   /** 검증 차례: 앞에서 돌거나 기다리는 작업들. */
   ahead?: string[];
@@ -84,6 +86,10 @@ export interface BlockerContext {
   children: Map<string, TaskLite[]>;
   inbox: Map<string, BlockerInbox[]>;
   runs: Map<string, Row>;
+  /** 오래 조용한 실행의 문턱(설정 quiet_run_min, 0이면 끔). */
+  quietMin: number;
+  /** 검증 단계 작업 → 열린 조용함 항목(run_quiet)의 since(마지막 출력 시각). 검증 명령은 runs에 없고 엔진 메모리에만 있어 이것으로 잰다. */
+  verifyQuiet: Map<string, number>;
   started: Set<string>;
   engineOn: boolean;
   queue: { paused: boolean; actor_label: string | null; reason: string | null };
@@ -124,7 +130,12 @@ export function blockerContext(db: Db, at = now()): BlockerContext {
   }
   for (const list of inbox.values()) list.sort((a, b) => OWNER_RANK[a.owner] - OWNER_RANK[b.owner]);
   const runs = new Map<string, Row>();
-  for (const r of db.all("SELECT task_id, stage, started_at, steps FROM runs WHERE status = 'running' ORDER BY started_at")) runs.set(r.task_id, r);
+  for (const r of db.all("SELECT task_id, stage, started_at, activity_at, steps FROM runs WHERE status = 'running' ORDER BY started_at")) runs.set(r.task_id, r);
+  const verifyQuiet = new Map<string, number>();
+  for (const i of db.all("SELECT task_id, payload FROM inbox WHERE kind = 'run_quiet' AND status = 'pending' AND task_id IS NOT NULL")) {
+    const p = parseJson<Row>(i.payload, {});
+    if (p.stage === 'verify' && Number.isFinite(Number(p.since))) verifyQuiet.set(i.task_id, Number(p.since));
+  }
   // 이미 한 번 시작한(실행 기록이 있는) 작업은 앞 작업이 막지 않는다(orderState와 같다). 끝나지 않은 작업만 본다.
   const started = new Set<string>(db.all("SELECT DISTINCT r.task_id FROM runs r JOIN tasks t ON t.id = r.task_id WHERE t.status NOT IN ('done','cancelled')").map((r) => r.task_id));
   const accountOf = new Map<string, string | null>(db.all('SELECT p.id, a.name FROM profiles p LEFT JOIN accounts a ON a.id = p.account_id').map((r) => [r.id, r.name ?? null]));
@@ -132,6 +143,8 @@ export function blockerContext(db: Db, at = now()): BlockerContext {
   const limits = limitConfig(db, getSettings(db).repo_parallel);
   return {
     at, tasks, deps, children, inbox, runs, started,
+    quietMin: getSettings(db).quiet_run_min,
+    verifyQuiet,
     engineOn: Boolean(engineStatus(db).running),
     queue: { paused: q.paused, actor_label: q.actor_label, reason: q.reason },
     verifyParallel: getSettings(db).verify_parallel,
@@ -264,7 +277,10 @@ function walk(ctx: BlockerContext, id: string, path0: string[], seen: Set<string
       const minutes = r ? Math.max(0, Math.floor((ctx.at - r.started_at) / 60_000)) : 0;
       const steps = r?.steps ?? 0;
       const stage = r?.stage ?? t.stage;
-      return leaf(t, path, 'running', `실행 중 — ${STAGE_KO[stage] ?? stage} ${minutes}분째 · 도구 ${steps}번`, { run: { stage, minutes, steps } });
+      // 마지막 활동: 작업 · 검토 실행은 activity_at ?? started_at, 검증은 열린 조용함 항목의 since(src/core/quiet-run.ts와 같은 기준).
+      const last = r && (r.stage === 'work' || r.stage === 'review') ? (r.activity_at ?? r.started_at) : t.stage === 'verify' ? (ctx.verifyQuiet.get(id) ?? null) : null;
+      const quiet = quietMinutes({ last_activity: last, at: ctx.at, quiet_min: ctx.quietMin });
+      return leaf(t, path, 'running', `실행 중 — ${STAGE_KO[stage] ?? stage} ${minutes}분째 · 도구 ${steps}번${quiet !== null ? ` · ${quietText(quiet)}` : ''}`, { run: { stage, minutes, steps, quiet_min: quiet } });
     }
     case 'queued': {
       if (!ctx.started.has(id)) {
@@ -317,7 +333,7 @@ export interface StalledGroup {
   tasks: string[];
 }
 
-/** 서 있다고 보는 작업: 대기열 · 계정 대기 · 확인 필요, 그리고 결정을 기다리는 예정 작업. 실행 중인 작업은 진행 중이라 넣지 않는다. */
+/** 서 있다고 보는 작업: 대기열 · 계정 대기 · 확인 필요, 그리고 결정을 기다리는 예정 작업. 실행 중인 작업은 진행 중이라 넣지 않는다 — 다만 자기 실행이 오래 조용하면(run.quiet_min) 넣는다. */
 const STALLED = new Set(['queued', 'waiting', 'needs_user']);
 
 /**
@@ -331,9 +347,10 @@ export function stalledGroups(db: Db, ctx: BlockerContext = blockerContext(db)):
   const groups = new Map<string, StalledGroup>();
   for (const t of ctx.tasks.values()) {
     const decide = t.status === 'planned' && ctx.inbox.has(t.id);
-    if (!STALLED.has(t.status) && !decide) continue;
+    if (!STALLED.has(t.status) && !decide && t.status !== 'running') continue;
     const b = rootBlocker(db, t.id, ctx);
     if (!b) continue;
+    if (t.status === 'running' && (b.kind !== 'running' || b.run?.quiet_min == null)) continue;
     // 큐 멈춤 · 엔진 꺼짐은 어느 작업의 원인이 아니라 전체의 원인이다 — 작업마다 따로 묶지 않고 한 묶음으로 보인다.
     const key = GLOBAL_KINDS.has(b.kind) ? b.kind : `${b.kind}:${b.task_id}:${b.inbox?.id ?? ''}`;
     const g = groups.get(key) ?? groups.set(key, { blocker: b, tasks: [] }).get(key)!;

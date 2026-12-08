@@ -36,7 +36,7 @@ import {inboxPrimaryAction, splitTurnRows} from '../myTurn';
 import {elapsedText} from '../runTab';
 import {attemptKindsText} from '../../../src/core/attempt-kinds.ts';
 import {queuePaused, type QueueView} from '../queuePause';
-import {blockerView} from '../blocker';
+import {blockerView, quietRunLabel} from '../blocker';
 import {queueDeps, queueLine} from '../queueLine';
 
 const stripFake = (s: string) => (s ?? '').replace(/<fake>[\s\S]*?<\/fake>/g, '(fake 실행기 대본)').trim();
@@ -814,6 +814,7 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
                   .map((r: Row) => (
                     <Banner key={r.id} status="info" title={liveLine(r.activity, r.activity_at ?? r.started_at, r.steps)} />
                   ))}
+                {quietRunLabel(task as {id: string; status: string}) && <Banner status="warning" title={`${quietRunLabel(task as {id: string; status: string})} — 마지막 활동 뒤 출력 없음`} />}
                 {pending.map((item: Row, i: number) => (
                   <Banner key={item.id} status="warning" title={`확인 필요 — ${item.title}`} collapsible={{defaultIsOpen: true}}>
                     <VStack gap={3}>
@@ -990,11 +991,14 @@ const DONE_SHOWN = 8;
 
 /** 작업 줄의 제목 · 꼬리표(에이전트 · 내 차례)와 그 아래 흐린 한 줄. */
 function TaskTitle({t, line, turn}: {t: Row; line: ReactNode; turn: ReactNode}) {
+  // 오래 조용한 실행(서버가 blocker.run.quiet_min으로 잰 값): 표시 + 글 — 색만으로 전하지 않는다.
+  const quiet = quietRunLabel(t as {id: string; status: string});
   return (
     <VStack gap={0.5}>
       <HStack gap={2} vAlign="center" wrap="wrap">
         <Link href={`#/tasks/${t.id}`}>{t.title}</Link>
         {t.status === 'planned' && isAgentCreated(t) && <Badge variant="warning" label="에이전트" />}
+        {quiet && <Badge variant="warning" label={quiet} />}
         {turn}
       </HStack>
       {line && (

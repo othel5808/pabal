@@ -1,5 +1,6 @@
 // 웹의 "서 있는 까닭" 한 줄(개선 후보 6 — A). 화면 없이 시험한다(test/blockers.test.ts).
 // 서버 쪽 정본은 src/core/blockers.ts(rootBlocker)이고, 여기는 서버가 준 blocker를 글과 링크로 옮기기만 한다.
+import {quietText} from '../../src/core/quiet-run-view.ts';
 
 export interface BlockerLike {
   kind: string;
@@ -8,6 +9,8 @@ export interface BlockerLike {
   path: string[];
   text: string;
   inbox?: {id: string; owner: string} | null;
+  /** 실행 중이면 그 실행(quiet_min: 오래 조용한 분 — 서버가 src/core/quiet-run-view.ts로 잰 값). */
+  run?: {stage: string; minutes: number; steps: number; quiet_min?: number | null} | null;
 }
 
 export interface BlockerView {
@@ -42,4 +45,14 @@ export function blockerView(t: {status: string; blocker?: BlockerLike | null}, o
     linkLabel: b.inbox ? '확인 요청 보기' : b.task_id,
     userTurn: b.inbox?.owner === 'user',
   };
+}
+
+/**
+ * 작업 줄 · 상세에 붙일 "N분째 조용함"(오래 조용한 실행 경고 3/3). 자기 실행이 돌고 있고 서버가 잰 조용한 분이 있을 때만 —
+ * 다른 작업 때문에 서 있거나 끝난 작업이면 null. 글은 CLI와 같은 함수(quietText)로 만든다.
+ */
+export function quietRunLabel(t: {id: string; status: string; blocker?: BlockerLike | null}): string | null {
+  const b = t.blocker;
+  if (!b || t.status !== 'running' || b.kind !== 'running' || b.task_id !== t.id) return null;
+  return quietText(b.run?.quiet_min ?? null);
 }

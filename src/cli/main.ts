@@ -55,6 +55,7 @@ import { startOsNotifier } from '../core/osnotify.ts';
 import { closeMcp } from '../agent/mcp.ts';
 import { accountUsage, COST_NOTE, parseSince } from '../core/usage.ts';
 import { blockerLine, blockerListCell, fmtDuration, stalledGroups, taskTimes, GLOBAL_KINDS, STOOD_KEYS, TIME_LABEL, type StalledGroup } from '../core/blockers.ts';
+import { quietText } from '../core/quiet-run-view.ts';
 import { refreshAgyLimits } from '../engine/runners/agy.ts';
 import { serveApprove } from '../agent/cli-approve.ts';
 import { YOLO_ALLOWS_DATA_HOME } from '../agent/permissions.ts';
@@ -671,7 +672,7 @@ function showTask(d: Row): void {
   else console.log(`상태: ${statusText(d)}  ${dim(`(${d.status_reason})`)}`);
   if (d.status === 'planned') console.log(`만든 이: ${plannedBy(d)}   ${dim(`대기열로 넘기기: iris task ready ${d.id} --body <글>|@파일 (또는 --brief <파일>)`)}`);
   const liveRun = d.runs.filter((r: Row) => r.status === 'running').at(-1);
-  if (liveRun) console.log(`${c('34', '지금:')} ${liveRun.activity ?? '(아직 출력 없음)'}  ${dim(`도구 호출 ${liveRun.steps ?? 0}번 · 마지막 활동 ${ago(liveRun.activity_at ?? liveRun.started_at)} · 따라 보기: iris task logs ${d.id} -f`)}`);
+  if (liveRun) console.log(`${c('34', '지금:')} ${liveRun.activity ?? '(아직 출력 없음)'}  ${dim(`도구 호출 ${liveRun.steps ?? 0}번 · 마지막 활동 ${ago(liveRun.activity_at ?? liveRun.started_at)}${d.blocker?.run?.quiet_min != null ? ` · ${quietText(d.blocker.run.quiet_min)}` : ''} · 따라 보기: iris task logs ${d.id} -f`)}`);
   console.log(`프로젝트: ${d.project.name}   작업자: ${d.profile?.name}   종류: ${d.kind}${d.status === 'planned' ? '' : `   시도: ${d.attempt}${attemptKindsText(d.flags) ? ` (${attemptKindsText(d.flags)})` : ''}   리뷰 회차: ${d.review_round}`}`);
   if (d.branch) console.log(`브랜치: ${d.branch}  기준: ${d.project.base_branch}  head: ${d.head_sha?.slice(0, 8) ?? '-'}  반영: ${d.merged_sha ? c('32', d.merged_sha.slice(0, 8)) : '-'}`);
   if (d.wait_until) console.log(`자동 재개: ${fmtTime(d.wait_until)}`);
@@ -1594,7 +1595,7 @@ function printStalled(groups: StalledGroup[]): void {
   console.log(bold('서 있는 것') + dim(' (뿌리 원인별 — 앞 작업을 따라 내려간 맨 끝 원인)'));
   for (const g of groups) {
     const b = g.blocker;
-    const color = b.inbox?.owner === 'user' ? '35' : b.inbox ? '33' : b.kind === 'running' || b.kind === 'queued' ? '2' : '33';
+    const color = b.inbox?.owner === 'user' ? '35' : b.inbox ? '33' : b.run?.quiet_min != null ? '33' : b.kind === 'running' || b.kind === 'queued' ? '2' : '33';
     const ids = g.tasks.slice(0, STALLED_IDS_SHOWN).join(', ') + (g.tasks.length > STALLED_IDS_SHOWN ? ` 외 ${g.tasks.length - STALLED_IDS_SHOWN}개` : '');
     console.log(`  ${c(color, GLOBAL_KINDS.has(b.kind) ? b.text : `${b.task_id} ${clip(b.task_title ?? '', 24)}: ${b.text}`)}`);
     console.log(dim(`    → 이 때문에 서 있는 작업 ${g.tasks.length}개: ${ids}`));

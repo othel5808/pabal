@@ -28,7 +28,7 @@ import {clearInboxFocus, focusLookupPath, focusedInbox, mergeFocused, needsFocus
 const useFocusedInbox = () => useSyncExternalStore(subscribeInboxFocus, focusedInbox);
 
 const KIND: Record<string, string> = {
-  merge_approval: '반영 승인', attempts_exhausted: '시도 상한', protected_paths: '보호 경로', baseline_broken: '기준 실패', verify_timeout: '검증 시간 초과', review_limit: '리뷰 상한',
+  merge_approval: '반영 승인', attempts_exhausted: '시도 상한', protected_paths: '보호 경로', baseline_broken: '기준 실패', verify_timeout: '검증 시간 초과', review_limit: '리뷰 상한', run_quiet: '조용한 실행',
   review_unparsable: '리뷰 판정 없음', merge_blocked: '반영 막힘', account_auth: '계정 인증', config_error: '오류', calendar_login: '캘린더 로그인',
   calendar_write: '일정 쓰기', email_send: '메일 보내기', email_unknown: '보냈는지 모름', mail_login: '메일 로그인', worker_env_login: '작업자 환경 로그인',
   lesson_guard: '가드 제안', lesson_revert: '교훈 되돌리기', task_proposal: '작업 제안', schedule_proposal: '예약 제안', skill_proposal: '스킬 제안',
