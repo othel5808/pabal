@@ -21,6 +21,8 @@ export interface RunRequest {
   logPath: string;
   timeoutMs: number;
   signal: AbortSignal;
+  /** 앞 대화를 잇지 않고 새 대화로 시작한다(작업자를 바꾼 뒤 — src/core/task-pause.ts). 작업마다 세션을 이어 쓰는 native 실행기만 본다. */
+  freshSession?: boolean;
   /** 이 작업의 같은 단계 실행 순번(1부터). */
   seq: number;
   onSpawn?: (pid: number) => void;

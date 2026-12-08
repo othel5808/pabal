@@ -21,6 +21,7 @@ import { fireDueSchedules } from '../core/schedules.ts';
 import { limitAccountIds, longRunNote, recordRateLimits } from '../core/usage.ts';
 import { getSettings, readEngineLock, writeEngineLock, appVersion, LOCK_STALE_MS, DEFAULT_VERIFY_TIMEOUT_ASK_AT } from '../core/settings.ts';
 import { isQueuePaused, markPausedQueued } from '../core/queue-pause.ts';
+import { taskStartBlock, takeRunHints, PAUSE_RESUME_NOTE } from '../core/task-pause.ts';
 import { limitConfig, limitWait, limitReason, type LimitConfig, type LimitHolder } from '../core/parallel-limit.ts';
 import { overlapContext, overlapWait as overlapCheck, overlapReason, noteClaimed, refreshOverlapTask, changedFilesFlags, type OverlapContext } from '../core/overlap.ts';
 import { bumpAttemptKind, attemptKindsText, type AttemptKind } from '../core/attempt-kinds.ts';
@@ -102,6 +103,20 @@ export function bumpVerifyRetry(flags: Row, key: string): Row {
   for (const k of keys.slice(0, Math.max(0, keys.length - VERIFY_RETRY_KEEP))) delete table[k];
   return { verify_retries: table, verify_retry_sha: null, verify_retry_count: null };
 }
+/**
+ * 작업 실행을 시작할 때 세움 · 작업자 바꿈 표시(src/core/task-pause.ts — flags.pause_resumed · flags.worker_changed)를 어떻게 쓸지(순수 함수).
+ * fresh: 앞 대화를 잇지 않는다(작업자가 바뀜). continues: 앞 대화를 잇는다 — 같은 작업자의 native 실행만(작업마다 세션 하나를 이어 씀).
+ * note: 못 잇는 새 실행의 지시 맨 앞에 붙일 사정 글 — 도는 실행을 끊고 세웠다 이어 갔거나, 작업자가 바뀌었는데 앞서 돈 작업 실행이 있으면.
+ * marked: 지울 표시가 있는가.
+ */
+export function runHints(task: Row, profile: Row, ranBefore: boolean): { fresh: boolean; continues: boolean; note: string | null; marked: boolean } {
+  const resumed = task.flags?.pause_resumed === true;
+  const fresh = task.flags?.worker_changed === true;
+  const continues = profile.runner === 'native' && !fresh;
+  const note = !continues && (resumed || (fresh && ranBefore)) ? PAUSE_RESUME_NOTE : null;
+  return { fresh, continues, note, marked: resumed || fresh };
+}
+
 /** 스킬 자동 정리 주기의 기준 시각(돈 적이 없을 때 처음 켜진 것을 본 때)을 두는 meta 열쇠. */
 const CURATE_SINCE_KEY = 'skill_curate_since';
 /** 주기 정리가 실패하면 다시 해 볼 때까지 기다리는 시간. */
@@ -128,6 +143,11 @@ export class Engine {
   home: string;
   owner = `${process.pid}:${randomBytes(4).toString('hex')}`;
   active = new Map<string, AbortController>();
+  /**
+   * 작업 id → 이 실행을 집을 때의 세움 횟수(tasks.pause_seq, src/core/task-pause.ts). active와 같이 들고 같이 뺀다.
+   * 세우거나 작업자를 바꾸면 값이 늘어난다 — 틱 사이에 세웠다 바로 이어 가 상태가 다시 대기열이어도 값이 달라 이 실행을 끊는다(cutOff).
+   */
+  private runSeq = new Map<string, number>();
   private promises = new Set<Promise<void>>();
   /** 계정 → 시험 실행이 응답 없이 작업 탓으로 실패한 작업. 그 작업은 다른 작업이 먼저 시험할 때까지 기다린다. */
   private probeYield = new Map<string, string>();
@@ -213,7 +233,8 @@ export class Engine {
     if (this.db.get("SELECT 1 FROM tasks WHERE status = 'running' OR (status = 'done' AND chain_state = 'pending') LIMIT 1")) return true;
     // 큐가 멈춰 있으면 대기열 작업은 잡지 않으므로 할 일로 치지 않는다(drain이 멈춘 큐에서 끝나도록).
     if (isQueuePaused(this.db)) return false;
-    for (const r of this.db.all("SELECT id FROM tasks WHERE status = 'queued'")) {
+    // 세워 둔 작업(src/core/task-pause.ts)은 이어 가기 전까지 잡지 않으므로 할 일로 치지 않는다.
+    for (const r of this.db.all("SELECT id FROM tasks WHERE status = 'queued' AND pause IS NULL")) {
       const st = orderState(this.db, r.id);
       if (!st.blocked || st.cancelled.length) return true;
     }
@@ -269,11 +290,9 @@ export class Engine {
       if (!this.started) this.started = now();
       this.heartbeat();
 
-      // 밖에서(CLI·웹) 취소된 작업의 프로세스를 멈춘다. DB가 정본이다.
-      for (const [id, ac] of this.active) {
-        const s = this.db.get<{ status: string }>('SELECT status FROM tasks WHERE id = ?', id)?.status;
-        if (s !== 'running') ac.abort();
-      }
+      // 밖에서(CLI·웹) 취소 · 세운 작업의 프로세스를 멈춘다. DB가 정본이다.
+      // 상태만 보지 않는다 — 틱 사이에 세웠다 바로 이어 가면 상태가 다시 대기열이라도 세움 횟수가 집을 때와 달라 끊는다(cutOff).
+      for (const [id, ac] of this.active) if (this.cutOff(id)) ac.abort();
       // 감독이 보던 요청이 그 사이 처리됐으면(사용자가 먼저 고름 · 작업 취소) 감독 실행을 멈춘다.
       for (const [id, ac] of this.supervising) {
         if (this.db.get<{ status: string }>('SELECT status FROM inbox WHERE id = ?', id)?.status !== 'pending') ac.abort();
@@ -300,7 +319,8 @@ export class Engine {
         // 겹침 대기(src/core/overlap.ts)에 쓰는 것은 이 틱에서 처음 필요할 때 한 번 읽고, 집은 작업은 그 위에 고쳐 둔다.
         let overlap: OverlapContext | null = null;
         const overlapCtx = () => (overlap ??= overlapContext(this.db));
-        for (const row of this.db.all("SELECT id, project_id FROM tasks WHERE status = 'queued' ORDER BY priority DESC, created_at ASC")) {
+        // 세워 둔 작업(src/core/task-pause.ts)은 고르지 않는다. 같은 작업의 앞 실행이 아직 물러나지 않았으면(active) 다시 집지 않는다 — 앞 실행이 빠진 다음 틱에 새 실행이 시작된다.
+        for (const row of this.db.all("SELECT id, project_id FROM tasks WHERE status = 'queued' AND pause IS NULL ORDER BY priority DESC, created_at ASC")) {
           if (slots <= 0) break;
           if (this.active.has(row.id)) continue;
           if (!this.readyToStart(row.id)) continue;
@@ -309,14 +329,17 @@ export class Engine {
           if (this.overlapWait(row.id, overlapCtx())) continue;
           if (this.verifyWait(row.id)) continue;
           if (limits && this.parallelWait(row as LimitHolder, limits, holders)) continue;
-          if (!this.claim(row.id)) continue;
+          const seq = this.claim(row.id);
+          if (seq === null) continue;
           if (overlap) noteClaimed(overlap, row.id);
           if (limits) holders.push({ id: row.id, project_id: row.project_id });
           slots--;
           const ac = new AbortController();
           this.active.set(row.id, ac);
+          this.runSeq.set(row.id, seq);
           const p = this.process(row.id, ac).finally(() => {
             this.active.delete(row.id);
+            this.runSeq.delete(row.id);
             this.promises.delete(p);
           });
           this.promises.add(p);
@@ -403,15 +426,28 @@ export class Engine {
     return true;
   }
 
-  private claim(id: string): boolean {
+  /** 대기열 작업을 실행 중으로 선점한다. 잡았으면 그때의 세움 횟수(pause_seq), 못 잡았으면 null. */
+  private claim(id: string): number | null {
     // 감독이 아직 이 작업의 폴더에서 돌고 있으면(사용자가 먼저 골라 취소 중이어도) 끝나 정리될 때까지 기다린다 — 정리가 새 작업자의 변경을 지우지 않게.
-    if (this.supervisedTasks.has(id)) return false;
-    // 큐 멈춤 확인과 선점을 한 쓰기 트랜잭션에서 한다 — 틱이 "돎"을 읽은 뒤 다른 프로세스의 iris queue pause가 끝나도 새 단계를 시작하지 않는다.
+    if (this.supervisedTasks.has(id)) return null;
+    // 큐 멈춤 · 작업 세움 확인과 선점을 한 쓰기 트랜잭션에서 한다 — 틱이 "돎"을 읽은 뒤 다른 프로세스의 iris queue pause · task pause가 끝나도 새 단계를 시작하지 않는다.
     return this.db.tx(() => {
-      if (isQueuePaused(this.db)) return false;
+      if (taskStartBlock(this.db, id)) return null;
       const t = getTask(this.db, id);
-      return transition(this.db, id, { status: 'running', reason: `${STAGE_LABEL[t.stage as Stage]} 단계 시작`, actor: 'engine', from: ['queued'] });
+      if (!transition(this.db, id, { status: 'running', reason: `${STAGE_LABEL[t.stage as Stage]} 단계 시작`, actor: 'engine', from: ['queued'] })) return null;
+      return Number(t.pause_seq ?? 0);
     });
+  }
+
+  /**
+   * 이 엔진이 돌리는 작업의 실행이 더는 이어 가면 안 되는가: 상태가 실행 중이 아니거나(취소 · 세움 · 확인함에서 다시 시도), 세움 횟수가 집을 때와 다르다(세웠다 바로 이어 감 · 작업자 바꿈).
+   * 끊긴 실행은 결과 · 상태 옮김 · 다음 단계 · 리뷰 회차 · 시도 횟수를 쓰지 않고 물러난다. 이 엔진이 집지 않은 작업이면 상태만 본다.
+   */
+  private cutOff(id: string): boolean {
+    const row = this.db.get<{ status: string; pause_seq: number }>('SELECT status, pause_seq FROM tasks WHERE id = ?', id);
+    if (!row || row.status !== 'running') return true;
+    const seq = this.runSeq.get(id);
+    return seq !== undefined && Number(row.pause_seq ?? 0) !== seq;
   }
 
   /** 한도 해제 시각이 지난 계정은 "시험" 상태가 된다. 시험 호출은 한 번에 하나만 나간다(H-11). */
@@ -426,7 +462,8 @@ export class Engine {
     // 시험을 넘긴 작업은 다른 작업이 먼저 시험하게 맨 뒤로 미룬다. 다른 작업이 그 계정을 쓰지 않으면 그대로 다시 시험한다.
     const yielded = new Set(this.probeYield.values());
     const later: Row[] = [];
-    for (const t of this.db.all("SELECT * FROM tasks WHERE status = 'waiting' ORDER BY priority DESC, created_at ASC")) {
+    // 세워 둔 계정 대기 작업은 깨우지 않는다(시험 호출 자리를 차지하지 않게). 이어 가면 다음 틱부터 깨운다.
+    for (const t of this.db.all("SELECT * FROM tasks WHERE status = 'waiting' AND pause IS NULL ORDER BY priority DESC, created_at ASC")) {
       if (yielded.has(t.id)) later.push(t);
       else this.wake(t, probed);
     }
@@ -469,6 +506,13 @@ export class Engine {
       const t = getTask(this.db, id);
       if (t.status !== 'running') return;
       const project = getProject(this.db, t.project_id)!;
+      // 검증 · 리뷰 단계에서 세웠다 이어 간 것이면 그 단계를 처음부터 하므로 사정 글 표시는 쓸 데가 없다 — 지운다(뒤의 재작업 실행에 엉뚱하게 붙지 않게).
+      // 작업자 바뀜 표시(worker_changed)는 다음 작업 실행까지 둔다.
+      if (t.stage !== 'work' && t.flags?.pause_resumed) {
+        const { pause_resumed: _r, ...rest } = t.flags;
+        t.flags = rest;
+        setTaskFields(this.db, id, { flags: JSON.stringify(rest) });
+      }
       try {
         if (t.stage === 'work') await this.stageWork(t, project, ac.signal);
         else if (t.stage === 'verify') await this.stageVerify(t, project, ac.signal);
@@ -496,7 +540,8 @@ export class Engine {
         else transition(this.db, id, { status: 'queued', reason: '단계가 끊겨 다시 실행', actor: 'engine', from: ['running'] });
         return;
       }
-      if (after.status !== 'queued' || this.stopping || ac.signal.aborted) return;
+      // 세웠다 바로 이어 갔거나 작업자를 바꿨으면(세움 횟수가 다름) 상태가 대기열이어도 이 실행은 이어 가지 않는다 — 물러나면 다음 틱이 새 실행으로 집는다.
+      if (after.status !== 'queued' || this.stopping || ac.signal.aborted || this.seqMoved(id)) return;
       // 큐가 멈췄으면 다음 단계로 넘어가지 않고 대기열에 선다(재개하면 틱이 다시 집는다). 사유 글에만 멈춤을 붙인다 — 상태 값은 그대로.
       if (isQueuePaused(this.db)) {
         markPausedQueued(this.db);
@@ -509,8 +554,15 @@ export class Engine {
       // 그사이 프로젝트 · 저장소 동시 수를 줄여 상한을 넘었으면 슬롯을 놓고 기다린다(자신은 빼고 센다 — 상한이 그대로면 이어 간다).
       const limits = limitConfig(this.db, getSettings(this.db).repo_parallel);
       if (limits && this.parallelWait({ id, project_id: after.project_id }, limits, this.activeHolders())) return;
-      if (!this.claim(id)) return;
+      if (this.claim(id) === null) return;
     }
+  }
+
+  /** 세움 횟수가 이 실행을 집을 때와 다른가(상태와 관계없이). */
+  private seqMoved(id: string): boolean {
+    const seq = this.runSeq.get(id);
+    if (seq === undefined) return false;
+    return Number(this.db.get<{ pause_seq: number }>('SELECT pause_seq FROM tasks WHERE id = ?', id)?.pause_seq ?? 0) !== seq;
   }
 
   private profile(id: string): Row | null {
@@ -523,7 +575,7 @@ export class Engine {
   }
 
   private ask(t: Row, project: Row, a: { kind: string; title: string; body: string; options: InboxOption[]; reason: string }): void {
-    if (getTask(this.db, t.id).status !== 'running') return;
+    if (this.cutOff(t.id)) return;
     askUser(this.db, t, a);
     // 알림도 첫 줄이 용건(본문 첫 줄)이다. 프로젝트 · 작업, 제목 · 사유는 그 아래.
     this.notifyAsk(project, t, a.kind, a.title, askNotice(project, t, a.body, a.title, a.reason));
@@ -537,6 +589,8 @@ export class Engine {
 
   /** 시도 실패: 상한 안이면 피드백을 붙여 다시 작업, 넘으면 사용자 결정으로 넘긴다. 자동 완료는 없다. */
   private failAttempt(t: Row, project: Row, kind: AttemptKind, reason: string, feedback: string): void {
+    // 끊긴 실행(세움 · 취소 · 다시 시도)은 시도 횟수를 쓰지 않는다.
+    if (this.cutOff(t.id)) return;
     const attempt = t.attempt + 1;
     // 시도 상한과 판정은 attempt 하나로 한다. 종류별 셈(attempt_kinds)은 보이기만 한다.
     // 셈은 DB의 지금 flags에서 올린다(엔진이 들고 있는 t.flags가 그사이 다른 쓰기보다 낡았어도 덮어쓰지 않게).
@@ -704,7 +758,9 @@ export class Engine {
     emit(this.db, { type: 'run.leftover', actor: 'engine', task_id: ctx.task_id, project_id: ctx.project_id, message: leftoverMessage(procs, lead), data: { run_id: ctx.run_id, mark, procs } });
   }
 
-  private async runAgent(t: Row, project: Row, profile: Row, mode: 'work' | 'review', cwd: string, prompt: string, signal: AbortSignal, onStart?: (runId: string) => void): Promise<{ res: RunResult; account: Row | null } | null> {
+  private async runAgent(t: Row, project: Row, profile: Row, mode: 'work' | 'review', cwd: string, prompt: string, signal: AbortSignal, onStart?: (runId: string) => void, freshSession = false): Promise<{ res: RunResult; account: Row | null } | null> {
+    // 실행을 열기 전에 그 사이 세웠거나 취소됐으면(틱이 끊기 전) 실행기를 부르지 않고 물러난다.
+    if (signal.aborted || this.cutOff(t.id)) return null;
     const model = (mode === 'work' ? t.model : null) ?? profile.model ?? null;
     const got = this.acquire(t, profile, model);
     if (!got) return null;
@@ -767,7 +823,7 @@ export class Engine {
       onStart?.(runId);
       writePromptRecord(logPath, prompt);
       res = await runner.run({
-        mode, cwd, prompt, model, account: got.account, readLimits: !got.account && limitAccountIds(this.db, profile.runner, null).length > 0, profile, task: t, logPath, signal: runSignal, seq, sandbox,
+        mode, cwd, prompt, model, account: got.account, ...(freshSession ? { freshSession } : {}), readLimits: !got.account && limitAccountIds(this.db, profile.runner, null).length > 0, profile, task: t, logPath, signal: runSignal, seq, sandbox,
         onProgress: prog.onProgress,
         env: workerEnv(this.home, project.kind === 'git' ? project.path : null, { [RUN_MARK]: runId }),
         timeoutMs: project.stage_timeout_min * 60_000,
@@ -918,12 +974,19 @@ export class Engine {
       const files = tip ? g.changedFiles(cwd, tip, 'HEAD') : [];
       if (splitOutcome(t.id, files) === 'split') splitRework = splitBriefs(t.id, files);
     }
-    const prompt = buildWorkPrompt({ task: t, project, profile, lessons, advisories, comments, isGit: project.kind === 'git', rules: rules.text, common: common.text, split, splitRework });
+    // 세웠다 이어 감 · 작업자 바꿈(src/core/task-pause.ts의 표시). 앞 대화를 이을 수 있는 것은 같은 작업자의 native 실행뿐이다(작업마다 세션 하나를 이어 씀).
+    // 바깥 CLI 실행기(claude · codex · agy · shell)는 실행마다 새 대화라 잇지 못한다. 작업자가 바뀌었으면 native도 새 세션으로 시작한다.
+    // 못 잇는 새 실행이면 지시 맨 앞에 사정 글을 붙인다. 표시는 여기서 읽기만 하고, 실행기를 실제로 부를 때(onStart) 지운다 — 계정 대기로 미뤄져도 다음 실제 실행에 실리게.
+    const hints = runHints(t, profile, Boolean(this.db.get("SELECT 1 FROM runs WHERE task_id = ? AND stage = 'work' LIMIT 1", t.id)));
+    const body = buildWorkPrompt({ task: t, project, profile, lessons, advisories, comments, isGit: project.kind === 'git', rules: rules.text, common: common.text, split, splitRework });
+    const prompt = hints.note ? `${hints.note}\n\n${body}` : body;
     const out = await this.runAgent(t, project, profile, 'work', cwd, prompt, signal, (runId) => {
       rules.onStart(runId);
       common.onStart(runId);
       if (lessons.length) recordTaskUses(this.db, t.id, runId, lessons);
-    });
+      // 이 실행을 집은 뒤 또 세웠으면(세움 횟수가 다름) 표시는 다음 실행 몫으로 남긴다.
+      if (hints.marked) this.db.tx(() => { if (!this.seqMoved(t.id)) takeRunHints(this.db, t.id); });
+    }, hints.fresh);
     if (!out) return;
     const { res } = out;
     if (comments.length) this.db.run(`UPDATE comments SET consumed_at = ? WHERE id IN (${comments.map(() => '?').join(',')})`, now(), ...comments.map((c) => c.id));
@@ -1081,7 +1144,7 @@ export class Engine {
         let why = this.flakyReason(t, project, cmd, head, cur.r.timedOut, cur.failures);
         if (!why && isGit) {
           base = await this.baseline(t, project, baseTip!, cmd, signal);
-          if (signal.aborted || getTask(this.db, t.id).status !== 'running') return;
+          if (signal.aborted || this.cutOff(t.id)) return;
           if (base && !base.passed && this.passedOn(project, baseTip!, cmd)) why = `기준에서도 실패했지만 기준 커밋 ${baseTip!.slice(0, 8)}이(가) 이 명령을 통과한 기록이 있음`;
         }
         const first = cur.failures;
@@ -1114,7 +1177,7 @@ export class Engine {
       if (isGit) {
         // 기준 브랜치에서도 실패하는지 본다. 원래 깨져 있던 것을 작업자 탓으로 돌려 재시도를 태우지 않는다(N-08).
         if (base === undefined) base = await this.baseline(t, project, baseTip!, cmd, signal);
-        if (signal.aborted || getTask(this.db, t.id).status !== 'running') return;
+        if (signal.aborted || this.cutOff(t.id)) return;
         if (base && !base.passed) {
           if (t.flags.baseline_override) {
             emit(this.db, { type: 'verify.baseline', actor: 'engine', task_id: t.id, project_id: project.id, message: `\`${cmd}\`는 기준 브랜치에서도 실패 — 사용자 승인으로 넘어감`, data: {} });
@@ -1220,9 +1283,11 @@ export class Engine {
    * 엔진 틱이 멈추기 전에 실행이 스스로 끝난 경우다. 그렇다면 결과를 버린다고 사건(run.superseded)으로 남기고 true.
    */
   private superseded(t: Row, stage: string, data: Row): boolean {
+    // 세움 횟수도 본다(cutOff) — 틱 사이에 세웠다 바로 이어 간 경우 상태는 대기열이고, 작업자를 바꿨으면 그 뒤로도 값이 다르다.
+    if (!this.cutOff(t.id)) return false;
     const status = this.db.get<{ status: string }>('SELECT status FROM tasks WHERE id = ?', t.id)?.status;
-    if (status === 'running') return false;
-    emit(this.db, { type: 'run.superseded', actor: 'engine', task_id: t.id, project_id: t.project_id, message: `${STAGE_LABEL[stage as Stage] ?? stage} 실행이 스스로 끝났지만 그 사이 작업이 ${status === 'queued' ? '다시 대기열에 섬' : `실행 중이 아님(${status})`} → 이 실행의 결과와 후속 처리를 버림`, data: { stage, status: status ?? null, ...data } });
+    const moved = status === 'running' || this.seqMoved(t.id);
+    emit(this.db, { type: 'run.superseded', actor: 'engine', task_id: t.id, project_id: t.project_id, message: `${STAGE_LABEL[stage as Stage] ?? stage} 실행이 스스로 끝났지만 그 사이 작업이 ${moved ? '세워졌거나 작업자가 바뀜' : status === 'queued' ? '다시 대기열에 섬' : `실행 중이 아님(${status})`} → 이 실행의 결과와 후속 처리를 버림`, data: { stage, status: status ?? null, ...(moved ? { paused: true } : {}), ...data } });
     return true;
   }
 
@@ -1413,7 +1478,9 @@ export class Engine {
       }
     });
     // 리뷰어가 파일을 건드렸으면 되돌린다. 리뷰는 읽기 전용이다.
-    if (isGit && t.head_sha && existsSync(cwd) && (g.revParse(cwd, 'HEAD') !== t.head_sha || g.isDirty(cwd))) {
+    // 다만 리뷰 중에 세워 끊긴 실행이면(세움 횟수가 다름) 되돌리지 않는다 — 세우기는 작업 폴더의 파일을 아무것도 지우거나 되돌리지 않는다(사용자 결정 "정리기능 빼줘").
+    // 이어 가면 리뷰를 처음부터 하고, 그 실행이 끝날 때 지금처럼 리뷰어의 변경을 되돌린다.
+    if (isGit && t.head_sha && existsSync(cwd) && !this.seqMoved(t.id) && (g.revParse(cwd, 'HEAD') !== t.head_sha || g.isDirty(cwd))) {
       g.git(cwd, ['reset', '--hard', t.head_sha]);
       g.git(cwd, ['clean', '-fd']);
       emit(this.db, { type: 'review.reverted', actor: 'engine', task_id: t.id, project_id: project.id, message: '리뷰어가 작업 폴더를 바꿔서 리뷰 전 상태로 되돌림', data: {} });

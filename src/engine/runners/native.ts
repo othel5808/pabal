@@ -17,7 +17,8 @@ export function nativeRunner(db: Db): Runner {
       const log = (s: string) => appendFileSync(req.logPath, `${s}\n`);
       const review = req.mode === 'review';
       // 작업은 작업마다 세션 하나를 이어 쓰고, 리뷰는 회차마다 새 세션에서 본다(앞선 판단에 끌려가지 않게).
-      const existing = review ? undefined : db.get("SELECT id FROM sessions WHERE task_id = ? AND kind = 'task' AND profile_id = ? ORDER BY created_at LIMIT 1", req.task.id, req.profile.id);
+      // 작업자를 바꾼 뒤의 첫 실행(freshSession)은 앞 대화를 잇지 않고 새 세션을 만든다. 그 뒤로는 가장 최근 세션을 이어 쓴다.
+      const existing = review || req.freshSession ? undefined : db.get("SELECT id FROM sessions WHERE task_id = ? AND kind = 'task' AND profile_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", req.task.id, req.profile.id);
       const want = req.model ?? req.profile.model ?? null;
       if (existing) {
         // 확인함에서 모델만 바꿔 다시 맡겼으면 이어 쓰는 세션의 모델도 바꾼다(그래야 다음 호출 · runs.model이 새 모델이다).
