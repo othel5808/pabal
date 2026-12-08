@@ -14,7 +14,7 @@
 // 판정(touchesWait · filesWait)은 메모리 위의 순수 계산이다. 엔진(src/engine/engine.ts)과 뿌리 원인(src/core/blockers.ts)이
 // overlapContext로 한 번 읽은 것 위에서 같은 함수를 부른다. "같은 저장소"는 반영 차례와 같은 정규화(repoKey — git.repoIdentity)에 기준 브랜치를 더한 것이다.
 import type { Db, Row } from './db.ts';
-import { IrisError, globToRegExp, now, parseJson } from './util.ts';
+import { IrisError, globToRegExp, matchAny, now, parseJson } from './util.ts';
 import { getSettings } from './settings.ts';
 import { checkRepoPath } from '../engine/rules.ts';
 import { repoKey } from './parallel-limit.ts';
@@ -381,4 +381,41 @@ export function overlapPassStats(db: Db, at = now(), days = 7): OverlapPassStats
 /** 바뀐 파일 목록을 flags에 실을 꼴로: 상한까지의 목록과, 상한을 넘어 잘렸는지. */
 export function changedFilesFlags(files: string[]): { changed_files: string[]; changed_files_more: boolean } {
   return { changed_files: files.slice(0, CHANGED_FILES_MAX), changed_files_more: files.length > CHANGED_FILES_MAX };
+}
+
+// ───────────────────────── 적어 둔 영역 밖을 고침 ─────────────────────────
+// 고칠 영역(touches)은 차례를 정하는 데만 쓰인다. 작업이 실제로 바꾼 파일이 그 영역 밖이면 기록만 한다(막거나 되돌리지 않는다, 차례 판정도 그대로).
+// 엔진이 바뀐 파일을 기억할 때(작업 단계 끝 · 검증 들어갈 때) 견주어, 밖의 목록이 달라졌을 때만 사건 task.outside_touches를 남기고 flags.outside_touches에 적는다.
+
+/** 사건 · 보이기에 싣는 영역 밖 파일 수. 넘으면 수만 센다. 에이전트가 정한 값. */
+export const OUTSIDE_SHOWN = 5;
+
+/** 바뀐 파일 가운데 고칠 영역의 어느 글롭에도 맞지 않고 공용 파일도 아닌 것(바뀐 파일 순서). 영역이 없으면 빈 목록. */
+export function outsideTouches(touches: string[], files: string[], shared: string[]): string[] {
+  if (!touches.length) return [];
+  return files.filter((f) => !matchAny(touches, f) && !matchAny(shared, f));
+}
+
+/** 영역 밖 파일 목록을 사람 말로: 앞의 몇 개와 나머지 수. */
+export function outsideTouchesText(files: string[], count = files.length): string {
+  const shown = files.slice(0, OUTSIDE_SHOWN).join(', ');
+  return count > OUTSIDE_SHOWN ? `${shown} 외 ${count - OUTSIDE_SHOWN}개` : shown;
+}
+
+/**
+ * 영역 밖을 고친 것을 견주어 flags에 실을 꼴로. 영역을 적지 않았으면 null(대상 아님 · 손대지 않음).
+ * changed: 지난번(flags.outside_touches)과 목록이 다르다 — 엔진은 달라졌고 비지 않았을 때만 사건을 남긴다.
+ */
+export function outsideTouchesNote(flags: Row, files: string[], shared: string[]): { outside: string[]; flags: { outside_touches: string[] | null }; changed: boolean } | null {
+  const touches = strList(flags?.touches);
+  if (!touches.length) return null;
+  const outside = outsideTouches(touches, files, shared).slice(0, CHANGED_FILES_MAX);
+  const before = strList(flags?.outside_touches);
+  const changed = JSON.stringify(before) !== JSON.stringify(outside);
+  return { outside, flags: { outside_touches: outside.length ? outside : null }, changed };
+}
+
+/** 최근 며칠 사이 영역 밖을 고쳐 사건을 남긴 작업 수. */
+export function outsideTouchesStats(db: Db, at = now(), days = 7): number {
+  return db.get("SELECT count(DISTINCT task_id) AS n FROM events WHERE type = 'task.outside_touches' AND ts >= ? AND task_id IS NOT NULL", at - days * 86_400_000)?.n ?? 0;
 }

@@ -56,7 +56,7 @@ import { startOsNotifier } from '../core/osnotify.ts';
 import { closeMcp } from '../agent/mcp.ts';
 import { accountUsage, COST_NOTE, parseSince } from '../core/usage.ts';
 import { blockerLine, blockerListCell, fmtDuration, stalledGroups, taskTimes, GLOBAL_KINDS, STOOD_KEYS, TIME_LABEL, type StalledGroup } from '../core/blockers.ts';
-import { overlapPassStats, overlapPassWhyText } from '../core/overlap.ts';
+import { outsideTouchesStats, outsideTouchesText, overlapPassStats, overlapPassWhyText } from '../core/overlap.ts';
 import { quietText } from '../core/quiet-run-view.ts';
 import { refreshAgyLimits } from '../engine/runners/agy.ts';
 import { serveApprove } from '../agent/cli-approve.ts';
@@ -703,6 +703,8 @@ function showTask(d: Row): void {
   if (d.wait_until) console.log(`자동 재개: ${fmtTime(d.wait_until)}`);
   if (d.touches?.length) console.log(`고칠 영역: ${d.touches.join(', ')}${d.touches_from === 'brief' ? dim(' (지시서의 touches: 줄)') : ''}`);
   for (const p of Array.isArray(d.flags?.overlap_passed) ? d.flags.overlap_passed : []) console.log(c('33', `${p.with}와 같은 파일(${(p.globs ?? []).join(', ')})을 같이 고침 — ${overlapPassWhyText(p.why, p.max_min)}`));
+  const outside: string[] = Array.isArray(d.flags?.outside_touches) ? d.flags.outside_touches : [];
+  if (outside.length && d.touches?.length) console.log(c('33', `적어 둔 영역 밖을 고침: ${outsideTouchesText(outside)}`));
   printOrder(d);
   // 끝나지 않은 작업이면 항상 보인다. 자기 실행이 돌고 있는 것은 서 있는 것이 아니므로 "지금 상태"로 적는다.
   if (d.blocker) {
@@ -1697,7 +1699,7 @@ function statusCmd(db: Db, a: Args): void {
   const parallelWaiting = stalled.filter((g) => g.blocker.kind === 'parallel_limit');
   // 고치는 파일이 겹치는 작업을 기다리는 작업 수(src/core/overlap.ts) — 같은 계산에서 센다.
   const overlapWaiting = stalled.filter((g) => g.blocker.kind === 'overlap');
-  const state = { version: appVersion(), home: db.home, engine: engineStatus(db), settings: getSettings(db), summary: tk.summary(db), summary_paused: pausedCount(db), stalled, parallel_waiting: parallelWaiting.length, overlap_waiting: overlapWaiting.length, overlap_passed: overlapPassStats(db), deny: denySummary(db) };
+  const state = { version: appVersion(), home: db.home, engine: engineStatus(db), settings: getSettings(db), summary: tk.summary(db), summary_paused: pausedCount(db), stalled, parallel_waiting: parallelWaiting.length, overlap_waiting: overlapWaiting.length, overlap_passed: overlapPassStats(db), overlap_outside: outsideTouchesStats(db), deny: denySummary(db) };
   out(a, state, () => {
     const s = state.summary;
     yoloHead(db);
@@ -1719,7 +1721,11 @@ function statusCmd(db: Db, a: Args): void {
       console.log(c('33', `고치는 파일이 겹치는 작업을 기다리는 작업 ${overlapWaiting.length}개(영역 ${by('touches')} · 같은 파일 ${by('files')}) — 앞선 작업이 끝나거나 반영되면 돈다`));
     }
     const op = state.overlap_passed;
-    if (op.total) console.log(dim(`최근 7일 고칠 영역 표시를 넘겨 같이 돌린 작업 ${op.total}개(공용 파일 ${op.shared} · 상한 ${op.cap}) — 그 가운데 반영 때 어긋나 다시 작업 ${op.reworked}개`));
+    const overlapWeek = [
+      op.total ? `고칠 영역 표시를 넘겨 같이 돌린 작업 ${op.total}개(공용 파일 ${op.shared} · 상한 ${op.cap}) — 그 가운데 반영 때 어긋나 다시 작업 ${op.reworked}개` : '',
+      state.overlap_outside ? `영역 밖을 고친 작업 ${state.overlap_outside}개` : '',
+    ].filter(Boolean);
+    if (overlapWeek.length) console.log(dim(`최근 7일 ${overlapWeek.join(' · ')}`));
     printStalled(state.stalled);
     if (state.deny.rules || state.deny.sites) console.log(c('33', `막는 규칙 ${state.deny.rules}개 · 차단 사이트 ${state.deny.sites}개 — ${denyGapText(state.deny.gaps)}`));
     console.log(dim(`프로젝트 ${s.projects} · 프로필 ${s.profiles} · 계정 ${s.accounts}`));

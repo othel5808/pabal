@@ -23,7 +23,7 @@ import { getSettings, readEngineLock, writeEngineLock, appVersion, LOCK_STALE_MS
 import { isQueuePaused, markPausedQueued } from '../core/queue-pause.ts';
 import { taskStartBlock, takeRunHints, PAUSE_RESUME_NOTE } from '../core/task-pause.ts';
 import { limitConfig, limitWait, limitReason, type LimitConfig, type LimitHolder } from '../core/parallel-limit.ts';
-import { overlapContext, overlapWait as overlapCheck, overlapReason, noteClaimed, refreshOverlapTask, changedFilesFlags, overlapPassNotice, overlapPassWhyText, type OverlapContext, type OverlapPass } from '../core/overlap.ts';
+import { overlapContext, overlapWait as overlapCheck, overlapReason, noteClaimed, refreshOverlapTask, changedFilesFlags, outsideTouchesNote, outsideTouchesText, overlapPassNotice, overlapPassWhyText, type OverlapContext, type OverlapPass } from '../core/overlap.ts';
 import { bumpAttemptKind, attemptKindsText, type AttemptKind } from '../core/attempt-kinds.ts';
 import { newId } from '../core/util.ts';
 import { sh, pidAlive, type ExecResult as ShResult } from './exec.ts';
@@ -1050,7 +1050,10 @@ export class Engine {
       set.head_sha = g.revParse(cwd, 'HEAD');
       // 바뀐 파일(기준과의 갈림점 기준)을 기억해 둔다 — 검증 앞에서 같은 파일을 바꾼 다른 작업과 견준다(src/core/overlap.ts). 틱마다 git을 띄우지 않으려고.
       const tip = g.revParse(project.path, `refs/heads/${project.base_branch}`);
-      if (tip) changed = changedFilesFlags(g.changedFiles(cwd, tip, 'HEAD'));
+      if (tip) {
+        const files = g.changedFiles(cwd, tip, 'HEAD');
+        changed = { ...changedFilesFlags(files), ...(this.noteOutsideTouches(t, project, files) ?? {}) };
+      }
     }
     this.to(t, 'queued', 'verify', '작업자 실행 끝 → 시스템 검증', set, changed);
   }
@@ -1106,8 +1109,10 @@ export class Engine {
       const files = g.changedFiles(cwd, baseTip, head);
       // 다시 올린 뒤의 바뀐 파일로 고쳐 둔다(겹침 판정 — src/core/overlap.ts).
       const clipped = changedFilesFlags(files);
-      if (JSON.stringify(t.flags.changed_files ?? null) !== JSON.stringify(clipped.changed_files) || (t.flags.changed_files_more === true) !== clipped.changed_files_more) {
-        t.flags = { ...t.flags, ...clipped };
+      // 적어 둔 고칠 영역 밖을 고쳤는지도 다시 올린 뒤의 바뀐 파일로 견준다(기록만 — 막지 않는다).
+      const outside = this.noteOutsideTouches(t, project, files);
+      if (outside || JSON.stringify(t.flags.changed_files ?? null) !== JSON.stringify(clipped.changed_files) || (t.flags.changed_files_more === true) !== clipped.changed_files_more) {
+        t.flags = { ...t.flags, ...clipped, ...(outside ?? {}) };
         setTaskFields(this.db, t.id, { flags: JSON.stringify(t.flags) });
       }
       if (!files.length) {
@@ -1511,6 +1516,26 @@ export class Engine {
     }
     if (!fresh.length && flags.overlap_wait == null && flags.overlap_wait_since == null) return;
     setTaskFields(this.db, id, { flags: JSON.stringify({ ...flags, ...(fresh.length ? { overlap_passed: [...known, ...fresh] } : {}), overlap_wait: null, overlap_wait_since: null }) });
+  }
+
+  /**
+   * 바뀐 파일이 작업에 적어 둔 고칠 영역(flags.touches) 밖인지 견준다(src/core/overlap.ts의 outsideTouchesNote — 공용 파일은 밖으로 치지 않는다).
+   * 밖의 목록이 지난번과 달라졌으면 flags에 실을 값을 돌려주고, 비지 않았으면 사건 task.outside_touches를 남긴다. 같으면 null.
+   * 기록만 한다 — 작업을 막거나 되돌리거나 차례 판정을 바꾸지 않는다. 영역을 적지 않은 작업은 대상이 아니다.
+   */
+  private noteOutsideTouches(t: Row, project: Row, files: string[]): Row | null {
+    const flags = getTask(this.db, t.id).flags ?? {};
+    const shared: string[] = Array.isArray(project.shared_files) ? project.shared_files : parseJson<string[]>(project.shared_files, []);
+    const n = outsideTouchesNote(flags, files, shared);
+    if (!n || !n.changed) return null;
+    if (n.outside.length) {
+      emit(this.db, {
+        type: 'task.outside_touches', actor: 'engine', task_id: t.id, project_id: project.id,
+        message: `적어 둔 고칠 영역(${(flags.touches as string[]).join(', ')}) 밖을 고침: ${outsideTouchesText(n.outside)} — 기록만 함`,
+        data: { files: n.outside.slice(0, 10), count: n.outside.length, touches: flags.touches },
+      });
+    }
+    return n.flags;
   }
 
   /** 이 엔진이 돌리고 있는 작업들(전역 슬롯이 세는 것과 같다)과 그 프로젝트. */
