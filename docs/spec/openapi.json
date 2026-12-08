@@ -25351,6 +25351,11 @@
             "type": "integer",
             "description": "프로젝트 동시 수(이 프로젝트의 작업이 동시에 차지할 수 있는 단계 수, 0 = 상한 없음)"
           },
+          "shared_files": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "공용 파일 글롭(고칠 영역이 이 안에서만 겹치면 줄 세우지 않음, 기본 빈 목록)"
+          },
           "created_at": {
             "type": "integer",
             "description": "(밀리초 시각)"
@@ -25524,6 +25529,14 @@
             "description": "이 프로젝트의 작업이 동시에 차지할 수 있는 단계 수(작업 · 검증 · 리뷰 · 반영). 0~20, 0 = 상한 없음, 기본 0. 닿으면 그 작업은 대기열에서 건너뛰고 다음 작업이 돈다",
             "minimum": 0,
             "maximum": 20
+          },
+          "shared_files": {
+            "description": "공용 파일 글롭(저장소 안 상대 경로, 50개까지). 쉼표로 이은 글 · 목록 · \"none\" · null(비움). 두 작업의 고칠 영역이 이 안에서만 겹치면 줄 세우지 않는다",
+            "oneOf": [
+              { "type": "string" },
+              { "type": "array", "items": { "type": "string" } },
+              { "type": "null" }
+            ]
           },
           "chat_verify": {
             "type": "boolean",

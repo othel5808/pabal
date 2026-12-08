@@ -200,7 +200,8 @@ function queuedLeaf(ctx: BlockerContext, t: TaskLite, path: string[]): Blocker {
   if (ctx.queue.paused) return leaf(t, path, 'queue_paused', `큐 멈춤 — ${ctx.queue.actor_label ?? '?'}${ctx.queue.reason ? ` · ${ctx.queue.reason}` : ''} · 재개: iris queue resume`);
   // 엔진 overlapWait와 같은 판정(작업 단계는 고칠 영역, 검증 단계는 바뀐 파일). 확인 필요로 오래 선 앞선 작업은 엔진처럼 건너뛴다.
   const ow = overlapWait(ctx.overlap, t.id, (id) => depsClear(ctx, id)).wait;
-  if (ow) return leaf(t, path, 'overlap', overlapReason(ow), { overlap: ow });
+  // 보여 줄 때는 상한까지 남은 분을 붙인다(엔진이 적는 사유는 분마다 바뀌지 않게 남은 분이 없다).
+  if (ow) return leaf(t, path, 'overlap', overlapReason(ow, ctx.overlap.at), { overlap: ow });
   if (t.stage === 'verify') {
     // 엔진 verifyWait와 같은 규칙: 같은 저장소의 검증은 verify_parallel개까지, 먼저 검증 단계에 들어온 작업이 먼저.
     const path0 = ctx.projectPath.get(t.project_id);

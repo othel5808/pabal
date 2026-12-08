@@ -23,7 +23,7 @@ import { getSettings, readEngineLock, writeEngineLock, appVersion, LOCK_STALE_MS
 import { isQueuePaused, markPausedQueued } from '../core/queue-pause.ts';
 import { taskStartBlock, takeRunHints, PAUSE_RESUME_NOTE } from '../core/task-pause.ts';
 import { limitConfig, limitWait, limitReason, type LimitConfig, type LimitHolder } from '../core/parallel-limit.ts';
-import { overlapContext, overlapWait as overlapCheck, overlapReason, noteClaimed, refreshOverlapTask, changedFilesFlags, type OverlapContext } from '../core/overlap.ts';
+import { overlapContext, overlapWait as overlapCheck, overlapReason, noteClaimed, refreshOverlapTask, changedFilesFlags, overlapPassNotice, overlapPassWhyText, type OverlapContext, type OverlapPass } from '../core/overlap.ts';
 import { bumpAttemptKind, attemptKindsText, type AttemptKind } from '../core/attempt-kinds.ts';
 import { newId } from '../core/util.ts';
 import { sh, pidAlive, type ExecResult as ShResult } from './exec.ts';
@@ -989,9 +989,13 @@ export class Engine {
     // 세웠다 이어 감 · 작업자 바꿈(src/core/task-pause.ts의 표시). 앞 대화를 이을 수 있는 것은 같은 작업자의 native 실행뿐이다(작업마다 세션 하나를 이어 씀).
     // 바깥 CLI 실행기(claude · codex · agy · shell)는 실행마다 새 대화라 잇지 못한다. 작업자가 바뀌었으면 native도 새 세션으로 시작한다.
     // 못 잇는 새 실행이면 지시 맨 앞에 사정 글을 붙인다. 표시는 여기서 읽기만 하고, 실행기를 실제로 부를 때(onStart) 지운다 — 계정 대기로 미뤄져도 다음 실제 실행에 실리게.
-    const hints = runHints(t, profile, Boolean(this.db.get("SELECT 1 FROM runs WHERE task_id = ? AND stage = 'work' LIMIT 1", t.id)));
+    const hadWork = Boolean(this.db.get("SELECT 1 FROM runs WHERE task_id = ? AND stage = 'work' LIMIT 1", t.id));
+    const hints = runHints(t, profile, hadWork);
+    // 고칠 영역이 겹치는 작업을 넘겨 같이 시작했으면(공용 파일 · 기다림 상한 — src/core/overlap.ts) 첫 작업 실행의 지시 앞에 사정을 알린다.
+    const passed: OverlapPass[] = Array.isArray(t.flags?.overlap_passed) ? t.flags.overlap_passed : [];
+    const notice = passed.length && !hadWork ? `${overlapPassNotice(passed)}\n\n` : '';
     const body = buildWorkPrompt({ task: t, project, profile, lessons, advisories, comments, isGit: project.kind === 'git', rules: rules.text, common: common.text, split, splitRework });
-    const prompt = hints.note ? `${hints.note}\n\n${body}` : body;
+    const prompt = (hints.note ? `${hints.note}\n\n` : '') + notice + body;
     const out = await this.runAgent(t, project, profile, 'work', cwd, prompt, signal, (runId) => {
       rules.onStart(runId);
       common.onStart(runId);
@@ -1360,6 +1364,9 @@ export class Engine {
    * 작업은 대기열에 그대로 있고 실행 슬롯을 잡지 않는다. 사유 · 사건(task.overlap)은 사유가 바뀔 때만 쓴다(verifyWait · parallelWait와 같다).
    * 확인 필요로 오래 선 앞선 작업을 건너뛰었으면 그 작업마다 한 번 task.overlap_waived를 남긴다(flags.overlap_waived).
    * 기다리는 동안 flags.overlap_wait에 상대를 적어 둔다 — verifyWait가 이 작업을 앞선 검증 차례로 세지 않게. 풀리면 지운다.
+   * 영역으로 기다리기 시작한 때는 flags.overlap_wait_since에 적는다(상한 overlap_wait_max_min을 서버를 다시 띄워도 이어 세게). 풀리면 지운다.
+   * 공용 파일뿐이라서 · 상한이 지나서 넘긴 앞선 작업은 상대마다 한 번 task.overlap_passed를 남기고 flags.overlap_passed에 적는다
+   * — 작업 단계의 첫 실행 지시 앞에 사정 문단(overlapPassNotice)을 붙이고 iris task show · status가 보인다.
    */
   private overlapWait(id: string, ctx: OverlapContext): boolean {
     // 짧은 칸만 읽는다(틱마다 대기열 작업마다 부른다 — 본문 · 결과 글은 읽지 않는다).
@@ -1373,8 +1380,18 @@ export class Engine {
       return !st.blocked && !st.cancelled.length;
     });
     let flags: Row = t.flags;
+    const passedKnown: OverlapPass[] = Array.isArray(flags.overlap_passed) ? flags.overlap_passed : [];
+    const passedFresh = (r.passed ?? []).filter((p) => !passedKnown.some((k) => k.with === p.with));
+    for (const p of passedFresh) {
+      emit(this.db, {
+        type: 'task.overlap_passed', actor: 'engine', task_id: id, project_id: t.project_id,
+        message: `${p.with}와 고칠 영역(${p.globs.join(', ')})이 겹치지만 ${overlapPassWhyText(p.why, ctx.waitMaxMin)} — 기다리지 않고 같이 시작`,
+        data: { with: p.with, why: p.why, globs: p.globs, ...(p.why === 'cap' ? { max_min: ctx.waitMaxMin } : {}) },
+      });
+    }
+    if (passedFresh.length) flags = { ...flags, overlap_passed: [...passedKnown, ...passedFresh.map((p) => ({ ...p, ...(p.why === 'cap' ? { max_min: ctx.waitMaxMin } : {}) }))] };
     if (!r.wait && !r.waived.length) {
-      if (flags.overlap_wait) setTaskFields(this.db, id, { flags: JSON.stringify({ ...flags, overlap_wait: null }) });
+      if (flags.overlap_wait || flags.overlap_wait_since != null || passedFresh.length) setTaskFields(this.db, id, { flags: JSON.stringify({ ...flags, overlap_wait: null, overlap_wait_since: null }) });
       return false;
     }
     const known: string[] = Array.isArray(flags.overlap_waived) ? flags.overlap_waived : [];
@@ -1388,14 +1405,17 @@ export class Engine {
     }
     if (fresh.length) flags = { ...flags, overlap_waived: [...known, ...fresh] };
     if (!r.wait) {
-      if (fresh.length || flags.overlap_wait) setTaskFields(this.db, id, { flags: JSON.stringify({ ...flags, overlap_wait: null }) });
+      if (fresh.length || passedFresh.length || flags.overlap_wait || flags.overlap_wait_since != null) setTaskFields(this.db, id, { flags: JSON.stringify({ ...flags, overlap_wait: null, overlap_wait_since: null }) });
       return false;
     }
     const w = r.wait;
-    const reason = overlapReason(w);
+    const reason = overlapReason(w, undefined, ctx.waitMaxMin);
     const mark = { kind: w.kind, with: w.with };
     const markChanged = JSON.stringify(flags.overlap_wait ?? null) !== JSON.stringify(mark);
-    if (t.status_reason !== reason || markChanged || fresh.length) {
+    // 영역으로 기다리기 시작한 때(처음 한 번). 같은 파일(B) 기다림은 상한이 없다.
+    const sinceNew = w.kind === 'touches' && typeof flags.overlap_wait_since !== 'number';
+    if (sinceNew) flags = { ...flags, overlap_wait_since: ctx.at };
+    if (t.status_reason !== reason || markChanged || fresh.length || sinceNew) {
       setTaskFields(this.db, id, { ...(t.status_reason !== reason ? { status_reason: reason } : {}), flags: JSON.stringify({ ...flags, overlap_wait: mark }) });
     }
     if (t.status_reason !== reason) {

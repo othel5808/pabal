@@ -1218,6 +1218,10 @@ const MIGRATIONS: string[] = [
   ALTER TABLE tasks ADD COLUMN pause TEXT;
   ALTER TABLE tasks ADD COLUMN pause_seq INTEGER NOT NULL DEFAULT 0;
   `,
+  // 공용 파일(src/core/overlap.ts): 고칠 영역이 이 글롭들 안에서만 겹치면 줄 세우지 않는다. JSON 문자열 목록, 기본 빈 목록.
+  `
+  ALTER TABLE projects ADD COLUMN shared_files TEXT NOT NULL DEFAULT '[]';
+  `,
 ];
 
 function migrate(db: Db): void {

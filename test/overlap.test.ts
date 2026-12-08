@@ -186,7 +186,7 @@ test('① ② 영역이 겹치는 두 작업은 같이 돌지 않음(먼저 만�
     assert.equal(getTask(w.db, b.id).status, 'queued', '겹치는 b는 기다린다');
     assert.equal(getTask(w.db, c.id).status, 'running', '겹치지 않는 작업은 같이 돈다');
     assert.equal(getTask(w.db, d.id).status, 'running', '고칠 영역이 없는 작업은 지금과 같다');
-    assert.equal(getTask(w.db, b.id).status_reason, `겹치는 영역(src/a/x.ts)을 고치는 ${a.id}가 끝나기를 기다림`);
+    assert.equal(getTask(w.db, b.id).status_reason, `겹치는 영역(src/a/x.ts)을 고치는 ${a.id}가 끝나기를 기다림 — 30분 기다려도 끝나지 않으면 같이 시작`);
     const bl = rootBlocker(w.db, b.id)!;
     assert.equal(bl.kind, 'overlap');
     assert.match(bl.text, new RegExp(`겹치는 영역\\(src/a/x\\.ts\\)을 고치는 ${a.id}`));
@@ -204,7 +204,7 @@ test('① ② 영역이 겹치는 두 작업은 같이 돌지 않음(먼저 만�
     assert.match(getTask(w.db, b.id).status_reason, /^큐 멈춤 · 겹치는 영역/);
     resumeQueue(w.db, { actor: 'user:cli' });
     await w.engine.tick();
-    assert.equal(getTask(w.db, b.id).status_reason, `겹치는 영역(src/a/x.ts)을 고치는 ${a.id}가 끝나기를 기다림`);
+    assert.equal(getTask(w.db, b.id).status_reason, `겹치는 영역(src/a/x.ts)을 고치는 ${a.id}가 끝나기를 기다림 — 30분 기다려도 끝나지 않으면 같이 시작`);
     assert.equal(events(w, 'task.overlap', b.id).length, 1);
     writeFileSync(hold, '1');
     await w.engine.drain();

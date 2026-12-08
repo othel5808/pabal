@@ -56,6 +56,7 @@ import { startOsNotifier } from '../core/osnotify.ts';
 import { closeMcp } from '../agent/mcp.ts';
 import { accountUsage, COST_NOTE, parseSince } from '../core/usage.ts';
 import { blockerLine, blockerListCell, fmtDuration, stalledGroups, taskTimes, GLOBAL_KINDS, STOOD_KEYS, TIME_LABEL, type StalledGroup } from '../core/blockers.ts';
+import { overlapPassStats, overlapPassWhyText } from '../core/overlap.ts';
 import { quietText } from '../core/quiet-run-view.ts';
 import { refreshAgyLimits } from '../engine/runners/agy.ts';
 import { serveApprove } from '../agent/cli-approve.ts';
@@ -275,6 +276,7 @@ ${bold('구성')}
                    [--profile <기본 작업자>] [--reviewer <리뷰어>] [--protect <glob>]... [--max-attempts N] [--max-review-rounds N] [--webhook <URL>] [--timeout-min N] [--chat-verify on|off]
                    --webhook <URL>: Iris가 밖으로 알리는 쪽(작업이 끝나면 POST). 밖에서 신호를 받아 작업을 만드는 들어오는 웹훅은 iris webhook
                    [--parallel N]   이 프로젝트의 작업이 동시에 차지할 단계 수(0 ~ 20, 기본 0 = 상한 없음). 닿으면 그 작업은 건너뛰고 다음 작업이 돈다
+                   [--shared-files '<글롭>,…'|none]   공용 파일(저장소 안 상대 경로 글롭, 50개까지, 기본 없음). 두 작업의 고칠 영역이 이 안에서만 겹치면 줄 세우지 않고 같이 시작
                    [--max-steps N]   작업 단계 실행 한 번의 걸음(도구 호출 수) 상한(0 ~ 5000, 기본 250, 0 = 상한 없음). 넘으면 실행을 끊고 시도 하나를 쓴다. 리뷰 · 감독 · 대화에는 걸지 않는다
                    [--hide <경로>]...   큐 작업의 작업자·리뷰어가 읽지 못하게 숨길 경로(macOS 샌드박스). "!경로"는 숨긴 폴더 안에서 열어 둘 곳. 비우려면 --hide ""
                    [--rules-file <경로>]   작업 기준 문서(저장소 뿌리 기준 상대 경로, git만). 기준 브랜치의 글을 작업 · 검토 지시문에 싣는다. 지우려면 none
@@ -296,6 +298,7 @@ ${bold('구성')}
                 [--stale-inbox-min N]   작업에 묶인 결정과 에이전트 몫이 N분(기본 30) 넘게 서 있으면 알림(그 뒤 한 시간에 한 번까지). 0이면 끔
                 [--quiet-run-min N] [--quiet-run-repeat-min N]   큐 실행(작업 · 검증 · 검토)이 마지막 활동 뒤 N분(기본 20, 0이면 끔) 조용하면 확인함에 항목을 엶 /
                                         같은 실행이 또 조용해졌을 때 다시 열기까지의 간격(분, 기본 60). 둘 다 0 ~ 1440
+                [--overlap-wait-max-min N]   고칠 영역이 겹쳐 기다리는 작업이 N분(기본 30, 0 ~ 1440, 0이면 상한 없음) 지나면 기다리지 않고 같이 시작
                 [--split-nudge-steps N] 대화의 한 요청에서 도구 호출이 N번(기본 40)에 닿으면 남은 일을 todo로 나누고 delegate로 맡기라고 한 번 알림(2N에서 한 번 더). 0이면 끔
                 [--delegate-stall-min N] 하위 에이전트(delegate)에서 진전(모델 응답 · 도구 호출 · 도구 결과)이 N분(기본 10) 없으면 멈추고 부모에게 오류로 돌려줌. 0이면 끔
                 [--delegate-max-min N] 하위 에이전트 하나의 전체 시간 상한(분, 기본 60). 0이면 끔
@@ -409,6 +412,8 @@ ${bold('작업')}
   iris task add --project <프로젝트> "<제목>" [--body <글>|@파일] [--profile <프로필>] [--kind change|report] [--key <멱등키>] [--model <m>] [--priority N] [--fixes-baseline] [--no-split] [--touches '<글롭>[,<글롭>…]'] [--as user|agent]
                                     --touches: 고칠 영역(저장소 안 상대 경로 글롭, 20개까지). 같은 저장소 · 기준 브랜치에서 영역이 겹치는 작업과는 작업 단계를 같이 돌지 않는다
                                     (이미 시작한 쪽 · 둘 다 시작 전이면 먼저 만든 쪽이 먼저. 앞선 쪽이 확인 필요로 stale_inbox_min분(0이면 60분) 넘게 서면 기다리지 않음).
+                                    겹침이 모두 프로젝트의 공용 파일(--shared-files) 안이면 기다리지 않고, 기다린 지 overlap_wait_max_min분(기본 30)이 지나면 같이 시작한다.
+                                    순서가 꼭 필요한 작업은 --touches가 아니라 --after(앞 작업)로 건다
                                     --brief 지시서는 첫 20줄 안의 "touches: <글롭>, <글롭>" 줄을 읽는다(--touches가 먼저)
   iris task add --project <프로젝트> "<제목>" --planned [--note <글>|@파일] [--needs-decision "<물음>"] [--touches '<글롭>,…'] [--as user|agent]
                   [--why "<무슨 문제>"] [--to-check "<확인할 것>"] [--criteria "<고르는 기준>"] [--option "<이름>::<고르면>"]… [--recommend <번호>] [--recommend-why "<까닭>"]
@@ -645,7 +650,7 @@ function projectInput(a: Args): cfg.ProjectInput {
     protected: list(a, 'protect'), max_attempts: num(a, 'max-attempts'), max_review_rounds: num(a, 'max-review-rounds'), notify_webhook: nullable(a, 'webhook'), stage_timeout_min: num(a, 'timeout-min'), max_steps: num(a, 'max-steps'), parallel: num(a, 'parallel'),
     chat_verify: onOff(str(a, 'chat-verify'), 'chat-verify'), hide_paths: list(a, 'hide'), rules_file: nullable(a, 'rules-file'), common_brief: nullable(a, 'common-brief'),
     supervisor_profile: nullable(a, 'supervisor'), supervisor_auto: str(a, 'supervisor-auto'), supervisor_max: num(a, 'supervisor-max'),
-    split: str(a, 'split'),
+    split: str(a, 'split'), shared_files: str(a, 'shared-files'),
   };
 }
 
@@ -670,7 +675,7 @@ function projectCmd(db: Db, a: Args): void {
   if (!ref) throw new IrisError('bad_args', '프로젝트 이름이나 ID를 주세요.');
   if (sub === 'set') {
     const p = cfg.updateProject(db, ref, projectInput(a), ACTOR);
-    return out(a, cfg.inflateProject(p, true), () => console.log(`프로젝트를 바꿨습니다: ${p.name}${str(a, 'rules-file') !== undefined ? ` · 기준 문서: ${p.rules_file ?? '없음'}` : ''}${str(a, 'common-brief') !== undefined ? ` · 공통 지시문: ${p.common_brief ?? '없음'}` : ''}${[str(a, 'supervisor'), str(a, 'supervisor-auto'), str(a, 'supervisor-max')].some((v) => v !== undefined) ? ` · 감독: ${supervisorLine(db, p)}` : ''}${str(a, 'split') !== undefined ? ` · 나누기: ${p.split === 'auto' ? '자동(큰 작업은 지시서로 나눠 이어 올림)' : '끔'}` : ''}`));
+    return out(a, cfg.inflateProject(p, true), () => console.log(`프로젝트를 바꿨습니다: ${p.name}${str(a, 'rules-file') !== undefined ? ` · 기준 문서: ${p.rules_file ?? '없음'}` : ''}${str(a, 'common-brief') !== undefined ? ` · 공통 지시문: ${p.common_brief ?? '없음'}` : ''}${[str(a, 'supervisor'), str(a, 'supervisor-auto'), str(a, 'supervisor-max')].some((v) => v !== undefined) ? ` · 감독: ${supervisorLine(db, p)}` : ''}${str(a, 'split') !== undefined ? ` · 나누기: ${p.split === 'auto' ? '자동(큰 작업은 지시서로 나눠 이어 올림)' : '끔'}` : ''}${str(a, 'shared-files') !== undefined ? ` · 공용 파일: ${p.shared_files.length ? p.shared_files.join(', ') : '없음'}` : ''}`));
   }
   if (sub === 'rm') {
     cfg.removeProject(db, ref, ACTOR);
@@ -692,6 +697,7 @@ function showTask(d: Row): void {
   if (d.branch) console.log(`브랜치: ${d.branch}  기준: ${d.project.base_branch}  head: ${d.head_sha?.slice(0, 8) ?? '-'}  반영: ${d.merged_sha ? c('32', d.merged_sha.slice(0, 8)) : '-'}`);
   if (d.wait_until) console.log(`자동 재개: ${fmtTime(d.wait_until)}`);
   if (d.touches?.length) console.log(`고칠 영역: ${d.touches.join(', ')}${d.touches_from === 'brief' ? dim(' (지시서의 touches: 줄)') : ''}`);
+  for (const p of Array.isArray(d.flags?.overlap_passed) ? d.flags.overlap_passed : []) console.log(c('33', `${p.with}와 같은 파일(${(p.globs ?? []).join(', ')})을 같이 고침 — ${overlapPassWhyText(p.why, p.max_min)}`));
   printOrder(d);
   // 끝나지 않은 작업이면 항상 보인다. 자기 실행이 돌고 있는 것은 서 있는 것이 아니므로 "지금 상태"로 적는다.
   if (d.blocker) {
@@ -1669,7 +1675,7 @@ function statusCmd(db: Db, a: Args): void {
   const parallelWaiting = stalled.filter((g) => g.blocker.kind === 'parallel_limit');
   // 고치는 파일이 겹치는 작업을 기다리는 작업 수(src/core/overlap.ts) — 같은 계산에서 센다.
   const overlapWaiting = stalled.filter((g) => g.blocker.kind === 'overlap');
-  const state = { version: appVersion(), home: db.home, engine: engineStatus(db), settings: getSettings(db), summary: tk.summary(db), summary_paused: pausedCount(db), stalled, parallel_waiting: parallelWaiting.length, overlap_waiting: overlapWaiting.length, deny: denySummary(db) };
+  const state = { version: appVersion(), home: db.home, engine: engineStatus(db), settings: getSettings(db), summary: tk.summary(db), summary_paused: pausedCount(db), stalled, parallel_waiting: parallelWaiting.length, overlap_waiting: overlapWaiting.length, overlap_passed: overlapPassStats(db), deny: denySummary(db) };
   out(a, state, () => {
     const s = state.summary;
     yoloHead(db);
@@ -1690,6 +1696,8 @@ function statusCmd(db: Db, a: Args): void {
       const by = (kind: string) => overlapWaiting.filter((g) => g.blocker.overlap?.kind === kind).length;
       console.log(c('33', `고치는 파일이 겹치는 작업을 기다리는 작업 ${overlapWaiting.length}개(영역 ${by('touches')} · 같은 파일 ${by('files')}) — 앞선 작업이 끝나거나 반영되면 돈다`));
     }
+    const op = state.overlap_passed;
+    if (op.total) console.log(dim(`최근 7일 고칠 영역 표시를 넘겨 같이 돌린 작업 ${op.total}개(공용 파일 ${op.shared} · 상한 ${op.cap}) — 그 가운데 반영 때 어긋나 다시 작업 ${op.reworked}개`));
     printStalled(state.stalled);
     if (state.deny.rules || state.deny.sites) console.log(c('33', `막는 규칙 ${state.deny.rules}개 · 차단 사이트 ${state.deny.sites}개 — ${denyGapText(state.deny.gaps)}`));
     console.log(dim(`프로젝트 ${s.projects} · 프로필 ${s.profiles} · 계정 ${s.accounts}`));
@@ -2039,8 +2047,8 @@ export async function main(argv: string[]): Promise<void> {
         // 스킬 자동 정리 설정도 사용자만(코어 updateSettings가 사용자 이름표가 아니면 거절).
         const sc = { skill_curate: onOff(str(a, 'skill-curate'), 'skill-curate'), skill_stale_days: num(a, 'skill-stale-days'), skill_archive_days: num(a, 'skill-archive-days'), skill_curate_every_days: num(a, 'skill-curate-every-days') };
         const userOnly = io !== undefined || bk !== undefined || Object.values(cp).some((v) => v !== undefined) || Object.values(sc).some((v) => v !== undefined);
-        const s = updateSettings(db, { max_parallel: num(a, 'max-parallel'), verify_parallel: num(a, 'verify-parallel'), repo_parallel: num(a, 'repo-parallel'), verify_retry_max: num(a, 'verify-retry-max'), review_parse_retries: num(a, 'review-parse-retries'), verify_timeout_ask_at: num(a, 'verify-timeout-ask-at'), limit_wait_min: num(a, 'limit-wait-min'), learning: str(a, 'learning') as any, search: str(a, 'search') as any, searxng_url: su === undefined ? undefined : su === 'none' ? null : su, os_notify: str(a, 'os-notify') as any, media_url: mu === undefined ? undefined : mu === 'none' ? null : mu, calendar_sync_min: num(a, 'calendar-sync-min'), mail_sync_min: num(a, 'mail-sync-min'), mail_recent_days: num(a, 'mail-recent-days'), mail_recent_count: num(a, 'mail-recent-count'), stale_inbox_min: num(a, 'stale-inbox-min'), quiet_run_min: num(a, 'quiet-run-min'), quiet_run_repeat_min: num(a, 'quiet-run-repeat-min'), morning_brief: onOff(str(a, 'morning-brief'), 'morning-brief'), morning_brief_time: str(a, 'morning-brief-time'), morning_brief_until: str(a, 'morning-brief-until'), morning_brief_agent: onOff(str(a, 'morning-brief-agent'), 'morning-brief-agent'), calendar_conflicts: onOff(str(a, 'calendar-conflicts'), 'calendar-conflicts'), mail_todo_suggest: onOff(str(a, 'mail-todo-suggest'), 'mail-todo-suggest'), mail_todo_agent: onOff(str(a, 'mail-todo-agent'), 'mail-todo-agent'), assistant_profile: str(a, 'assistant-profile') === undefined ? undefined : str(a, 'assistant-profile') === 'none' ? null : str(a, 'assistant-profile'), split_nudge_steps: num(a, 'split-nudge-steps'), delegate_stall_min: num(a, 'delegate-stall-min'), delegate_max_min: num(a, 'delegate-max-min'), guard_min_tasks: num(a, 'guard-min-tasks'), inbox_owner: io === undefined ? undefined : inboxOwnerPatch(getSettings(db).inbox_owner, io), backup_keep: bk, ...cp, ...sc }, userOnly ? noteActor(a) : ACTOR);
-        out(a, s, () => console.log(`동시 실행 ${s.max_parallel}개 · 같은 저장소의 검증 동시 ${s.verify_parallel}개 · 같은 저장소의 작업 동시 ${s.repo_parallel ? `${s.repo_parallel}개` : '상한 없음'} · 흔들린 검증 다시 돌리기 커밋당 ${s.verify_retry_max}번 · 시간 초과뿐인 검증 실패는 ${s.verify_timeout_ask_at}번째에 물음 · 리뷰 판정 못 얻으면 ${s.review_parse_retries}번 다시 돌린 뒤 물음 · 한도 해제 시각을 모를 때 대기 ${s.limit_wait_min}분 · 회고 학습 ${s.learning} · 웹 검색 ${s.search === 'off' ? '끔' : s.searxng_url ? `검색 서버 ${s.searxng_url}` : '계정 공급자의 내장 검색(Anthropic 계정일 때만)'} · OS 알림 ${s.os_notify === 'off' ? '끔' : s.os_notify === 'inbox' ? '확인이 필요할 때만' : '확인 필요 + 끝났을 때'} · 미디어 생성 ${s.media_url ? `켬(${s.media_url})` : '끔'} · 캘린더 동기화 ${s.calendar_sync_min}분마다 · 메일 동기화 ${s.mail_sync_min}분마다(처음에는 최근 ${s.mail_recent_days}일 · ${s.mail_recent_count}통까지) · 오래 선 결정 알림 ${s.stale_inbox_min ? `${s.stale_inbox_min}분` : '끔'} · 조용한 실행 경고 ${s.quiet_run_min ? `${s.quiet_run_min}분(다시 열기 간격 ${s.quiet_run_repeat_min}분)` : '끔'} · 아침 요약 ${s.morning_brief ? `${s.morning_brief_time}(늦으면 ${s.morning_brief_until}까지)${s.morning_brief_agent ? ' · 도우미가 다듬음' : ''}` : '끔'} · 일정 충돌 알림 ${s.calendar_conflicts ? '켬' : '끔'} · 메일 할 일 제안 ${s.mail_todo_suggest ? (s.mail_todo_agent ? '켬(도우미 판단)' : '켬(규칙)') : '끔'} · 도우미 프로필 ${s.assistant_profile ?? '없음'} · 나누기 알림 ${s.split_nudge_steps ? `${s.split_nudge_steps}걸음` : '끔'} · 하위 에이전트 진전 없음 ${s.delegate_stall_min ? `${s.delegate_stall_min}분` : '끔'} · 시간 상한 ${s.delegate_max_min ? `${s.delegate_max_min}분` : '끔'} · 가드 후보는 ${s.guard_min_tasks}개 작업 · 대화부터 · 확인함 몫 덮어쓰기 ${Object.entries(s.inbox_owner).map(([k, v]) => `${k}=${v}`).join(',') || '없음(기본 표대로)'} · ${checkpointSettingsLine(db)} · 백업 보관 ${s.backup_keep}개 · 스킬 자동 정리 ${s.skill_curate ? `켬(묵힘 ${s.skill_stale_days}일 · 보관 ${s.skill_archive_days}일 · ${s.skill_curate_every_days}일마다)` : '끔'}`));
+        const s = updateSettings(db, { max_parallel: num(a, 'max-parallel'), verify_parallel: num(a, 'verify-parallel'), repo_parallel: num(a, 'repo-parallel'), verify_retry_max: num(a, 'verify-retry-max'), review_parse_retries: num(a, 'review-parse-retries'), verify_timeout_ask_at: num(a, 'verify-timeout-ask-at'), limit_wait_min: num(a, 'limit-wait-min'), learning: str(a, 'learning') as any, search: str(a, 'search') as any, searxng_url: su === undefined ? undefined : su === 'none' ? null : su, os_notify: str(a, 'os-notify') as any, media_url: mu === undefined ? undefined : mu === 'none' ? null : mu, calendar_sync_min: num(a, 'calendar-sync-min'), mail_sync_min: num(a, 'mail-sync-min'), mail_recent_days: num(a, 'mail-recent-days'), mail_recent_count: num(a, 'mail-recent-count'), stale_inbox_min: num(a, 'stale-inbox-min'), quiet_run_min: num(a, 'quiet-run-min'), quiet_run_repeat_min: num(a, 'quiet-run-repeat-min'), overlap_wait_max_min: num(a, 'overlap-wait-max-min'), morning_brief: onOff(str(a, 'morning-brief'), 'morning-brief'), morning_brief_time: str(a, 'morning-brief-time'), morning_brief_until: str(a, 'morning-brief-until'), morning_brief_agent: onOff(str(a, 'morning-brief-agent'), 'morning-brief-agent'), calendar_conflicts: onOff(str(a, 'calendar-conflicts'), 'calendar-conflicts'), mail_todo_suggest: onOff(str(a, 'mail-todo-suggest'), 'mail-todo-suggest'), mail_todo_agent: onOff(str(a, 'mail-todo-agent'), 'mail-todo-agent'), assistant_profile: str(a, 'assistant-profile') === undefined ? undefined : str(a, 'assistant-profile') === 'none' ? null : str(a, 'assistant-profile'), split_nudge_steps: num(a, 'split-nudge-steps'), delegate_stall_min: num(a, 'delegate-stall-min'), delegate_max_min: num(a, 'delegate-max-min'), guard_min_tasks: num(a, 'guard-min-tasks'), inbox_owner: io === undefined ? undefined : inboxOwnerPatch(getSettings(db).inbox_owner, io), backup_keep: bk, ...cp, ...sc }, userOnly ? noteActor(a) : ACTOR);
+        out(a, s, () => console.log(`동시 실행 ${s.max_parallel}개 · 같은 저장소의 검증 동시 ${s.verify_parallel}개 · 같은 저장소의 작업 동시 ${s.repo_parallel ? `${s.repo_parallel}개` : '상한 없음'} · 흔들린 검증 다시 돌리기 커밋당 ${s.verify_retry_max}번 · 시간 초과뿐인 검증 실패는 ${s.verify_timeout_ask_at}번째에 물음 · 리뷰 판정 못 얻으면 ${s.review_parse_retries}번 다시 돌린 뒤 물음 · 한도 해제 시각을 모를 때 대기 ${s.limit_wait_min}분 · 회고 학습 ${s.learning} · 웹 검색 ${s.search === 'off' ? '끔' : s.searxng_url ? `검색 서버 ${s.searxng_url}` : '계정 공급자의 내장 검색(Anthropic 계정일 때만)'} · OS 알림 ${s.os_notify === 'off' ? '끔' : s.os_notify === 'inbox' ? '확인이 필요할 때만' : '확인 필요 + 끝났을 때'} · 미디어 생성 ${s.media_url ? `켬(${s.media_url})` : '끔'} · 캘린더 동기화 ${s.calendar_sync_min}분마다 · 메일 동기화 ${s.mail_sync_min}분마다(처음에는 최근 ${s.mail_recent_days}일 · ${s.mail_recent_count}통까지) · 오래 선 결정 알림 ${s.stale_inbox_min ? `${s.stale_inbox_min}분` : '끔'} · 조용한 실행 경고 ${s.quiet_run_min ? `${s.quiet_run_min}분(다시 열기 간격 ${s.quiet_run_repeat_min}분)` : '끔'} · 고칠 영역 기다림 상한 ${s.overlap_wait_max_min ? `${s.overlap_wait_max_min}분` : '없음'} · 아침 요약 ${s.morning_brief ? `${s.morning_brief_time}(늦으면 ${s.morning_brief_until}까지)${s.morning_brief_agent ? ' · 도우미가 다듬음' : ''}` : '끔'} · 일정 충돌 알림 ${s.calendar_conflicts ? '켬' : '끔'} · 메일 할 일 제안 ${s.mail_todo_suggest ? (s.mail_todo_agent ? '켬(도우미 판단)' : '켬(규칙)') : '끔'} · 도우미 프로필 ${s.assistant_profile ?? '없음'} · 나누기 알림 ${s.split_nudge_steps ? `${s.split_nudge_steps}걸음` : '끔'} · 하위 에이전트 진전 없음 ${s.delegate_stall_min ? `${s.delegate_stall_min}분` : '끔'} · 시간 상한 ${s.delegate_max_min ? `${s.delegate_max_min}분` : '끔'} · 가드 후보는 ${s.guard_min_tasks}개 작업 · 대화부터 · 확인함 몫 덮어쓰기 ${Object.entries(s.inbox_owner).map(([k, v]) => `${k}=${v}`).join(',') || '없음(기본 표대로)'} · ${checkpointSettingsLine(db)} · 백업 보관 ${s.backup_keep}개 · 스킬 자동 정리 ${s.skill_curate ? `켬(묵힘 ${s.skill_stale_days}일 · 보관 ${s.skill_archive_days}일 · ${s.skill_curate_every_days}일마다)` : '끔'}`));
       } else throw new IrisError('bad_args', `모르는 명령: ${cmd}. iris help 를 보세요.`);
     } finally {
       try {
