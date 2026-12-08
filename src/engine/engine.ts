@@ -36,7 +36,7 @@ import { notify } from './notify.ts';
 import { askBody, askNotice } from './ask-body.ts';
 import { buildWorkPrompt, buildReviewPrompt, buildSupervisePrompt, parseVerdict } from './prompt.ts';
 import { loadRules, rulesSection, rulesSummary, droppedNote, readFromBase, commonSection, commonCutNote } from './rules.ts';
-import { orderState, loadBrief, spawnChain, splitOutcome, splitBriefs } from '../core/order.ts';
+import { orderState, loadBrief, peekBriefTouches, spawnChain, splitOutcome, splitBriefs } from '../core/order.ts';
 import { sandboxRequirement, writeProfile } from './sandbox.ts';
 import type { Runner, RunRequest, RunResult } from './runners/types.ts';
 import { claudeRunner } from './runners/claude.ts';
@@ -1376,13 +1376,14 @@ export class Engine {
    * 공용 파일뿐이라서 · 상한이 지나서 넘긴 앞선 작업은 상대마다 한 번 task.overlap_passed를 남기고 flags.overlap_passed에 적는다
    * — 작업 단계의 첫 실행 지시 앞에 사정 문단(overlapPassNotice)을 붙이고 iris task show · status가 보인다.
    */
-  private overlapWait(id: string, ctx: OverlapContext, probe = false): { wait: true } | { wait: false; passed: OverlapPass[] } {
+  private overlapWait(id: string, ctx: OverlapContext, probe = false, peekTouches?: string[]): { wait: true } | { wait: false; passed: OverlapPass[] } {
     // 짧은 칸만 읽는다(틱마다 대기열 작업마다 부른다 — 본문 · 결과 글은 읽지 않는다).
     const row = this.db.get('SELECT id, project_id, status_reason, flags FROM tasks WHERE id = ?', id);
     if (!row) return { wait: false, passed: [] };
     const t: Row = { ...row, flags: parseJson<Row>(row.flags, {}) };
     // 이 틱에서 방금 읽힌 지시서의 touches: 줄(readyToStart)까지 보게 이 작업의 칸은 지금 값으로 고쳐 둔다.
-    refreshOverlapTask(ctx, t);
+    // peekTouches(기다리는 동안 임시로 읽은 지시서의 영역)는 판정에만 쓰고 flags에는 싣지 않는다.
+    refreshOverlapTask(ctx, peekTouches ? { ...t, flags: { ...t.flags, touches: peekTouches } } : t);
     const r = overlapCheck(ctx, id, (other) => {
       const st = orderState(this.db, other);
       return !st.blocked && !st.cancelled.length;
@@ -1445,18 +1446,23 @@ export class Engine {
 
   /**
    * 시작할 수 없는 동안(실행 슬롯이 다 참 · 큐 멈춤) 작업 단계 작업의 영역 기다림이 시작된 때만 적는다 — 시작 · 넘김 확정 · 사유 글 · 확인함 묻기는 하지 않는다.
-   * 슬롯만 찬 동안(loadBrief)에는 지시문 파일(--brief)을 여기서 읽어 지시서의 touches: 줄도 영역으로 본다(시작을 따질 때 읽는 것과 같다 — 한 번 읽으면 다시 읽지 않는다).
-   * 못 읽으면 조용히 넘어간다(시작을 따지는 틱의 readyToStart가 확인함에 묻는다). 큐가 멈춘 동안에는 지시문을 읽지 않는다 — 멈춘 사이 지시서를 고칠 수 있게.
+   * 슬롯만 찬 동안에는 지시문 파일(--brief)의 touches: 줄을 임시로 읽어(peekBriefTouches — 저장하지 않는다) 영역으로 본다.
+   * 본문 · 영역은 실제로 시작할 때 readyToStart의 loadBrief가 그때의 최신 지시서로 확정한다 — 기다리는 사이 지시서를 고쳐도 새 것으로 돈다.
+   * 못 읽으면 조용히 넘어간다(시작을 따지는 틱이 확인함에 묻는다). 큐가 멈춘 동안에는 지시문을 읽지 않는다.
    */
-  private overlapProbe(id: string, ctx: OverlapContext, loadBriefFile: boolean): void {
+  private overlapProbe(id: string, ctx: OverlapContext, readBriefFile: boolean): void {
     const row = this.db.get<{ stage: string; brief_path: string | null; flags: string | null }>('SELECT stage, brief_path, flags FROM tasks WHERE id = ?', id);
     if (!row || row.stage !== 'work') return;
     const st = orderState(this.db, id);
     if (st.blocked || st.cancelled.length) return;
+    let touches: string[] | undefined;
     if (row.brief_path && !parseJson<Row>(row.flags, {}).brief_sha) {
-      if (!loadBriefFile || !loadBrief(this.db, id).ok) return;
+      if (!readBriefFile) return;
+      const peek = peekBriefTouches(this.db, id);
+      if (!peek.ok) return;
+      if (peek.touches) touches = peek.touches;
     }
-    this.overlapWait(id, ctx, true);
+    this.overlapWait(id, ctx, true, touches);
   }
 
   /**

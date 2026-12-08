@@ -334,6 +334,22 @@ export function loadBrief(db: Db, taskId: string, actor = 'engine'): { ok: true 
   return { ok: true };
 }
 
+/**
+ * 기다리는 동안(실행 슬롯이 다 참) 영역 판정에 쓸 지시서의 `touches:` 줄만 기준 브랜치에서 임시로 읽는다 — 아무것도 저장하지 않는다.
+ * 본문 · 영역은 작업이 실제로 시작될 때 loadBrief가 그때의 최신 지시서로 확정한다. 사람이 준 영역이 있으면 null(그쪽이 먼저다).
+ * 못 읽으면 { ok: false } — 시작을 따지는 틱의 loadBrief가 확인함에 묻는다.
+ */
+export function peekBriefTouches(db: Db, taskId: string): { ok: true; touches: string[] | null } | { ok: false } {
+  const t = getTask(db, taskId);
+  if (!t.brief_path || t.flags.brief_sha) return { ok: true, touches: null };
+  if (Array.isArray(t.flags.touches) || t.flags.touches_from === 'user') return { ok: true, touches: null };
+  const project = briefProject(db, t);
+  if (!project) return { ok: false };
+  const f = readFromBase(project, t.brief_path);
+  if (!f.ok || f.text.length > BRIEF_LIMIT) return { ok: false };
+  return { ok: true, touches: briefTouches(f.text).touches };
+}
+
 /** 작업을 만들 때 미리 보일 제목: 기준 브랜치에 지금 그 파일이 있으면 첫 "# " 줄, 없으면 경로(시작할 때 다시 정한다). */
 export function briefTitle(project: Row, path: string): string {
   const f = readFromBase(project, path);
