@@ -258,8 +258,9 @@ test('엔진: 세운 대기 작업 · 계정 대기 작업은 시작하지 않�
   }
 });
 
-test('엔진: 리뷰 중에 세우면 리뷰 실행이 끊기고 작업 폴더를 되돌리지 않으며(리뷰 회차 그대로), 이어 가면 리뷰를 처음부터 한다', async () => {
-  const w = world({ verify: [] });
+test('엔진: 리뷰 중에 세우면 리뷰 실행이 끊기고 작업 폴더를 되돌리지 않으며(리뷰 회차 그대로), 이어 가면 리뷰를 처음부터 하고 끝난 뒤에도 그 변경을 되돌리지 않는다', async () => {
+  // 반영 승인을 받는 프로젝트 — 리뷰가 끝난 뒤 승인을 기다리는 동안 작업 폴더가 남아 있어 리뷰 뒤의 파일을 볼 수 있다.
+  const w = world({ verify: [], merge_policy: 'approval' });
   const never = join(gateDir(), 'never');
   try {
     const { account: racc } = addAccount(w.db, { name: 'acc-review', runner: 'fake' }, 'test');
@@ -272,6 +273,7 @@ test('엔진: 리뷰 중에 세우면 리뷰 실행이 끊기고 작업 폴더�
     const wt = getTask(w.db, t.id).worktree as string;
     // 리뷰가 도는 동안 작업 폴더에 생긴 커밋 안 한 파일 — 세워도 지우지 않는다.
     writeFileSync(join(wt, 'note.txt'), 'keep\n');
+    writeFileSync(join(wt, 'r.txt'), 'changed\n');
     pauseTask(w.db, t.id, { actor: 'user:cli' });
     await tickUntil(w, () => !engineHas(w, t.id));
     assert.equal(reviewRuns()[0]!.status, 'cancelled');
@@ -282,10 +284,15 @@ test('엔진: 리뷰 중에 세우면 리뷰 실행이 끊기고 작업 폴더�
     assert.equal(mid.review_round, 0, '리뷰 회차가 늘지 않는다');
     assert.equal(mid.attempt, 0);
     resumeTask(w.db, t.id, { actor: 'user:cli' });
-    await tickUntil(w, () => getTask(w.db, t.id).status === 'done');
+    await tickUntil(w, () => getTask(w.db, t.id).status === 'needs_user');
+    assert.equal(getTask(w.db, t.id).stage, 'merge', '이어 간 리뷰가 통과해 반영 승인을 기다린다');
     assert.equal(reviewRuns().length, 2, '리뷰를 처음부터 다시 한다');
     assert.equal(workRuns(w, t.id).length, 1);
     assert.equal(getTask(w.db, t.id).review_round, 1);
+    // 이어 간 리뷰가 끝난 뒤에도 세우기 전부터 있던 변경(비추적 · 추적)을 지우거나 되돌리지 않는다.
+    assert.equal(readFileSync(join(wt, 'note.txt'), 'utf8'), 'keep\n', '이어 간 리뷰가 끝나도 비추적 파일이 남는다');
+    assert.equal(readFileSync(join(wt, 'r.txt'), 'utf8'), 'changed\n', '이어 간 리뷰가 끝나도 추적 파일의 변경이 남는다');
+    assert.ok(!w.db.get("SELECT 1 FROM events WHERE task_id = ? AND type = 'review.reverted'", t.id));
   } finally {
     writeFileSync(never, '');
     await w.engine.stop();

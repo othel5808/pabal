@@ -1468,6 +1468,9 @@ export class Engine {
       stat: isGit ? g.diffStat(cwd, baseTip!) : '',
       fork: fork?.slice(0, 8) ?? null,
     });
+    // 리뷰를 시작할 때 이미 작업 폴더에 커밋 안 한 변경이 있거나 HEAD가 다르면(리뷰 중에 세웠다 이어 간 경우 등) 끝난 뒤 되돌리지 않는다.
+    // 되돌리면 세우기 전부터 있던 변경까지 지운다 — 세우기 · 이어 가기는 작업 폴더의 파일을 아무것도 지우거나 되돌리지 않는다(사용자 결정 "정리기능 빼줘").
+    const keepWorkspace = isGit && Boolean(t.head_sha) && existsSync(cwd) && (g.revParse(cwd, 'HEAD') !== t.head_sha || g.isDirty(cwd));
     const out = await this.runAgent(t, project, reviewer, 'review', cwd, prompt, signal, (runId) => {
       rules.onStart(runId);
       if (userSec.text) {
@@ -1479,8 +1482,11 @@ export class Engine {
     });
     // 리뷰어가 파일을 건드렸으면 되돌린다. 리뷰는 읽기 전용이다.
     // 다만 리뷰 중에 세워 끊긴 실행이면(세움 횟수가 다름) 되돌리지 않는다 — 세우기는 작업 폴더의 파일을 아무것도 지우거나 되돌리지 않는다(사용자 결정 "정리기능 빼줘").
-    // 이어 가면 리뷰를 처음부터 하고, 그 실행이 끝날 때 지금처럼 리뷰어의 변경을 되돌린다.
-    if (isGit && t.head_sha && existsSync(cwd) && !this.seqMoved(t.id) && (g.revParse(cwd, 'HEAD') !== t.head_sha || g.isDirty(cwd))) {
+    // 이어 가면 리뷰를 처음부터 하고, 그 리뷰를 시작할 때 이미 변경이 있었으면(keepWorkspace) 끝난 뒤에도 되돌리지 않는다.
+    const changedNow = isGit && t.head_sha && existsSync(cwd) && !this.seqMoved(t.id) && (g.revParse(cwd, 'HEAD') !== t.head_sha || g.isDirty(cwd));
+    if (changedNow && keepWorkspace) {
+      emit(this.db, { type: 'review.revert_skipped', actor: 'engine', task_id: t.id, project_id: project.id, message: '리뷰를 시작할 때 이미 작업 폴더에 변경이 있어(세웠다 이어 간 경우 등) 리뷰 뒤에 되돌리지 않음 — 그 변경을 지우지 않는다', data: {} });
+    } else if (changedNow) {
       g.git(cwd, ['reset', '--hard', t.head_sha]);
       g.git(cwd, ['clean', '-fd']);
       emit(this.db, { type: 'review.reverted', actor: 'engine', task_id: t.id, project_id: project.id, message: '리뷰어가 작업 폴더를 바꿔서 리뷰 전 상태로 되돌림', data: {} });
