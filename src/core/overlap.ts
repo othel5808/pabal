@@ -246,6 +246,18 @@ export function refreshOverlapTask(ctx: OverlapContext, t: Row): void {
   o.wait_since = typeof t.flags?.overlap_wait_since === 'number' ? t.flags.overlap_wait_since : null;
 }
 
+/**
+ * 한 작업의 고칠 영역만 바꿔 본 판정용 맥락(원래 맥락은 그대로 둔다). 아직 읽지 않은 지시문 파일(--brief)의 touches: 줄을
+ * 임시로 읽어(peekBriefTouches) 엔진과 같은 영역으로 판정할 때 쓴다 — 엔진이 refreshOverlapTask에 peekTouches를 주는 것과 같은 값.
+ */
+export function withTouches(ctx: OverlapContext, id: string, touches: string[]): OverlapContext {
+  const o = ctx.tasks.get(id);
+  if (!o) return ctx;
+  const tasks = new Map(ctx.tasks);
+  tasks.set(id, { ...o, touches: [...touches] });
+  return { ...ctx, tasks };
+}
+
 /** 먼저 만들었는가(시각, 같으면 만든 차례). */
 const before = (a: OverlapTask, b: OverlapTask) => a.created_at < b.created_at || (a.created_at === b.created_at && a.seq < b.seq);
 

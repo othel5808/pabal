@@ -310,6 +310,13 @@ test('실행 슬롯이 남아도 영역으로 기다리는 --brief 작업은 본
     assert.equal(typeof getTask(w.db, b.id).flags.overlap_wait_since, 'number');
     assert.equal(getTask(w.db, b.id).flags.brief_sha, undefined, '기다리는 동안 지시서 본문을 확정하지 않는다');
     assert.doesNotMatch(getTask(w.db, b.id).body ?? '', /옛 본문/);
+    // 뿌리 원인(iris status)도 엔진처럼 지시서의 영역을 임시로 읽어 같은 겹침 대기와 남은 분을 보인다.
+    const rb = rootBlocker(w.db, b.id)!;
+    assert.equal(rb.kind, 'overlap', `엔진과 같은 대기 사유: ${rb.text}`);
+    assert.equal(rb.overlap?.with, a.id);
+    assert.match(rb.text, /\d+분 뒤 기다리지 않고 시작/);
+    assert.equal(getTask(w.db, b.id).flags.brief_sha, undefined, '뿌리 원인을 구해도 지시서 본문을 확정하지 않는다');
+    assert.equal(getTask(w.db, b.id).flags.touches, undefined, '뿌리 원인을 구해도 영역을 저장하지 않는다');
     writeFileSync(join(w.repo, 'b.md'), `# 비\ntouches: src/a/x.ts\n\n새 본문\n${script}\n`);
     gitIn(w.repo, 'commit', '-q', '-am', '지시서 고침');
     w.db.run('UPDATE tasks SET flags = json_set(flags, \'$.overlap_wait_since\', ?) WHERE id = ?', Date.now() - 31 * 60_000, b.id);

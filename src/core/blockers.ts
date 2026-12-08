@@ -13,9 +13,9 @@ import { emit } from './events.ts';
 import { getSettings, engineStatus } from './settings.ts';
 import { queueState } from './queue-pause.ts';
 import { inboxOwner, type InboxOwner } from './inbox-owner.ts';
-import { followsChain } from './order.ts';
+import { followsChain, peekBriefTouches } from './order.ts';
 import { limitConfig, limitWait, limitReason, type LimitConfig, type LimitWait } from './parallel-limit.ts';
-import { overlapContext, overlapWait, overlapReason, type OverlapContext, type OverlapWait } from './overlap.ts';
+import { overlapContext, overlapWait, overlapReason, withTouches, type OverlapContext, type OverlapWait } from './overlap.ts';
 import { quietMinutes, quietText } from './quiet-run-view.ts';
 import { taskPauseInfo, pauseLine, type TaskPauseInfo } from './task-pause.ts';
 
@@ -80,7 +80,7 @@ const hhmm = (ms: number) => new Date(ms).toLocaleTimeString('ko-KR', { hour: '2
 interface TaskLite {
   id: string; title: string; status: string; stage: string; status_reason: string; chain_state: string | null; then_briefs: string | null;
   chain_parent: string | null; chain_seq: number | null; flags: string; wait_until: number | null; profile_id: string; project_id: string;
-  verify_since: number | null; created_at: number; pause: string | null;
+  verify_since: number | null; created_at: number; pause: string | null; brief_path: string | null;
 }
 
 export interface BlockerContext {
@@ -104,6 +104,11 @@ export interface BlockerContext {
   holders: TaskLite[];
   /** 겹침 대기 판정에 쓰는 것(엔진과 같은 overlapWait를 부른다). */
   overlap: OverlapContext;
+  /**
+   * 아직 읽지 않은 지시문 파일(--brief)의 touches: 줄을 임시로 읽는다(peekBriefTouches — 저장하지 않는다, 작업마다 한 번만 읽고 기억).
+   * 엔진이 시작을 따질 때(readyToStart) 같은 값으로 영역을 보므로 뿌리 원인도 이것으로 판정한다. 없거나 못 읽으면 null.
+   */
+  briefTouches: (id: string) => string[] | null;
   projectPath: Map<string, string>;
   accountOf: Map<string, string | null>;
 }
@@ -116,7 +121,7 @@ export function blockerContext(db: Db, at = now()): BlockerContext {
   const tasks = new Map<string, TaskLite>();
   const children = new Map<string, TaskLite[]>();
   for (const t of db.all<TaskLite>(
-    `SELECT id, title, status, stage, status_reason, chain_state, then_briefs, chain_parent, chain_seq, flags, wait_until, profile_id, project_id, verify_since, created_at, pause FROM tasks`,
+    `SELECT id, title, status, stage, status_reason, chain_state, then_briefs, chain_parent, chain_seq, flags, wait_until, profile_id, project_id, verify_since, created_at, pause, brief_path FROM tasks`,
   )) {
     tasks.set(t.id, t);
     if (t.chain_parent) (children.get(t.chain_parent) ?? children.set(t.chain_parent, []).get(t.chain_parent)!).push(t);
@@ -155,6 +160,16 @@ export function blockerContext(db: Db, at = now()): BlockerContext {
     limits,
     holders: limits ? [...tasks.values()].filter((t) => t.status === 'running') : [],
     overlap: overlapContext(db, at),
+    briefTouches: (() => {
+      const seen = new Map<string, string[] | null>();
+      return (id: string) => {
+        if (!seen.has(id)) {
+          const p = peekBriefTouches(db, id);
+          seen.set(id, p.ok ? p.touches : null);
+        }
+        return seen.get(id)!;
+      };
+    })(),
     projectPath: new Map(db.all('SELECT id, path FROM projects').map((p) => [p.id, p.path])),
     accountOf,
   };
@@ -199,9 +214,12 @@ function queuedLeaf(ctx: BlockerContext, t: TaskLite, path: string[]): Blocker {
   if (!ctx.engineOn) return leaf(t, path, 'engine_off', '엔진이 꺼져 있음 — iris serve로 시작');
   if (ctx.queue.paused) return leaf(t, path, 'queue_paused', `큐 멈춤 — ${ctx.queue.actor_label ?? '?'}${ctx.queue.reason ? ` · ${ctx.queue.reason}` : ''} · 재개: iris queue resume`);
   // 엔진 overlapWait와 같은 판정(작업 단계는 고칠 영역, 검증 단계는 바뀐 파일). 확인 필요로 오래 선 앞선 작업은 엔진처럼 건너뛴다.
-  const ow = overlapWait(ctx.overlap, t.id, (id) => depsClear(ctx, id)).wait;
+  // 아직 읽지 않은 지시문 파일(--brief)이면 엔진처럼 지시서의 touches: 줄을 임시로 읽어 이 작업의 영역으로 본다.
+  const peek = t.stage === 'work' && t.brief_path && !parseJson<Row>(t.flags, {}).brief_sha ? ctx.briefTouches(t.id) : null;
+  const octx = peek ? withTouches(ctx.overlap, t.id, peek) : ctx.overlap;
+  const ow = overlapWait(octx, t.id, (id) => depsClear(ctx, id)).wait;
   // 보여 줄 때는 상한까지 남은 분을 붙인다(엔진이 적는 사유는 분마다 바뀌지 않게 남은 분이 없다).
-  if (ow) return leaf(t, path, 'overlap', overlapReason(ow, ctx.overlap.at), { overlap: ow });
+  if (ow) return leaf(t, path, 'overlap', overlapReason(ow, octx.at), { overlap: ow });
   if (t.stage === 'verify') {
     // 엔진 verifyWait와 같은 규칙: 같은 저장소의 검증은 verify_parallel개까지, 먼저 검증 단계에 들어온 작업이 먼저.
     const path0 = ctx.projectPath.get(t.project_id);
