@@ -300,6 +300,39 @@ test('엔진: 리뷰 중에 세우면 리뷰 실행이 끊기고 작업 폴더�
   }
 });
 
+test('엔진: 리뷰 중 남은 커밋 안 한 변경은 세웠다 이어 가 자동 반영이 끝나고 완료 뒤 정리가 돌아도 지우지 않는다', async () => {
+  // 자동 반영 프로젝트 — 리뷰 통과 → 반영 → 완료 → 완료 뒤 작업 폴더 정리까지 간다.
+  const w = world({ verify: [] });
+  const never = join(gateDir(), 'never');
+  try {
+    const { account: racc } = addAccount(w.db, { name: 'acc-review', runner: 'fake' }, 'test');
+    const reviewer = addProfile(w.db, { name: 'reviewer', runner: 'fake', account: racc.id }, 'test');
+    w.db.run('UPDATE projects SET reviewer_profile_id = ? WHERE id = ?', reviewer.id, w.project.id);
+    const t = createTask(w.db, { project: 'demo', title: 'RV2', body: fake({ work: [{ write: { 'r.txt': '1' } }], review: [{ hold: never }, { verdict: 'pass' }] }) }, 'test').task;
+    const reviewRuns = () => w.db.all("SELECT * FROM runs WHERE task_id = ? AND stage = 'review' ORDER BY started_at, rowid", t.id);
+    await tickUntil(w, () => reviewRuns().length === 1 && reviewRuns()[0]!.status === 'running');
+    const wt = getTask(w.db, t.id).worktree as string;
+    writeFileSync(join(wt, 'note.txt'), 'keep\n');
+    writeFileSync(join(wt, 'r.txt'), 'changed\n');
+    pauseTask(w.db, t.id, { actor: 'user:cli' });
+    await tickUntil(w, () => !engineHas(w, t.id));
+    resumeTask(w.db, t.id, { actor: 'user:cli' });
+    // 완료되고, 완료 뒤 정리가 이 작업을 지나갈 때까지(작업 줄의 작업 폴더 칸이 빔).
+    await tickUntil(w, () => getTask(w.db, t.id).status === 'done' && getTask(w.db, t.id).worktree === null);
+    const done = getTask(w.db, t.id);
+    assert.ok(done.merged_sha, '자동 반영까지 끝났다');
+    assert.equal(gitIn(w.repo, 'show', 'main:r.txt'), '1', '반영된 것은 리뷰를 거친 커밋뿐이다');
+    // 세우기 전부터 있던 변경(비추적 · 추적)은 완료 뒤 정리에도 지워지지 않는다.
+    assert.equal(readFileSync(join(wt, 'note.txt'), 'utf8'), 'keep\n', '비추적 파일이 남는다');
+    assert.equal(readFileSync(join(wt, 'r.txt'), 'utf8'), 'changed\n', '추적 파일의 변경이 남는다');
+    assert.ok(w.db.get("SELECT 1 FROM events WHERE task_id = ? AND type = 'workspace.kept'", t.id), '남긴 까닭이 사건으로 남는다');
+  } finally {
+    writeFileSync(never, '');
+    await w.engine.stop();
+    w.cleanup();
+  }
+});
+
 test('runHints: 앞 대화를 잇는 것은 같은 작업자의 native뿐이고, 못 잇는 새 실행에만 사정 글을 붙인다', () => {
   const t = (flags: Row) => ({ flags });
   const native = { runner: 'native' };
