@@ -168,3 +168,47 @@ test('API: POST /api/inbox/:id/recommend', async () => {
     w.cleanup();
   }
 });
+
+test('API: Origin 없이(에이전트 셸의 curl 등) 붙인 추천은 에이전트, 웹 화면(같은 출처 Origin)에서 붙인 추천은 사용자로 나온다', async () => {
+  const w = world();
+  try {
+    const { item } = limitItem(w);
+    const app = createApp(w.db, { webDir: '/nonexistent' });
+    const { port } = await app.listen();
+    try {
+      const post = (body: unknown, headers: Record<string, string> = {}) => fetch(`http://127.0.0.1:${port}/api/inbox/${item.id}/recommend`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+      const a = await (await post({ choice: 'approve', why: '남은 것은 표현뿐' })).json();
+      assert.deepEqual(a.recommends.map((r: any) => r.by), ['agent']);
+      const u = await post({ choice: 'another_round', why: '한 번 더' }, { origin: `http://127.0.0.1:${port}` });
+      const uj = await u.json();
+      assert.equal(u.status, 200, JSON.stringify(uj));
+      assert.deepEqual(uj.recommends.map((r: any) => r.by), ['user']);
+    } finally {
+      await app.close();
+    }
+  } finally {
+    w.cleanup();
+  }
+});
+
+const DECISION = { picks: [{ label: 'A안', effect: 'A로 간다' }, { label: 'B안', effect: 'B로 간다' }], recommend: 1, recommend_why: 'A가 쉽다' };
+
+test('결정 요청의 추천은 실제로 올린 쪽으로 나온다 — 사용자가 올리면 사용자, 누가 올렸는지 모르는 예전 요청은 불명', () => {
+  const w = world();
+  try {
+    const { task } = createTask(w.db, { project: 'demo', title: '사용자 예정', planned: true, needs_decision: '어느 안?', decision: DECISION } as any, 'user:cli');
+    const v = listInbox(w.db).find((x) => x.task_id === task.id)!;
+    assert.deepEqual(v.recommends.map((r: any) => [r.by, r.pick]), [['user', 1]]);
+    assert.match(cli(w, ['inbox', 'show', v.id]).stdout, /추천 · 사용자: 1\) A안 — A가 쉽다/);
+    assert.doesNotMatch(cli(w, ['inbox', 'show', v.id]).stdout, /추천 · 에이전트/);
+    // 붙인 쪽을 남기기 전의 요청(payload.decision에 recommend_actor 없음)은 불명.
+    const { task: t2 } = createTask(w.db, { project: 'demo', title: '예전 예정', planned: true, needs_decision: '어느 쪽?', decision: DECISION } as any, AGENT_NOTE_ACTOR);
+    const old = listInbox(w.db).find((x) => x.task_id === t2.id)!;
+    w.db.run('UPDATE inbox SET payload = ? WHERE id = ?', JSON.stringify({ decision: DECISION }), old.id);
+    const ov = view(w, old.id);
+    assert.deepEqual(ov.recommends.map((r: any) => r.by), ['unknown']);
+    assert.match(cli(w, ['inbox', 'show', old.id]).stdout, /추천 · 불명: 1\) A안/);
+  } finally {
+    w.cleanup();
+  }
+});

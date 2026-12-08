@@ -8,7 +8,7 @@ import { parseJson } from './util.ts';
 import { inflateProfile } from './config.ts';
 import { pickAccount } from './routing.ts';
 import type { InboxOption } from './tasks.ts';
-import { planDecisionView } from './tasks.ts';
+import { planDecisionView, recommendAuthor } from './tasks.ts';
 
 export const RUNNER_LABEL: Record<string, string> = { native: 'native', claude: 'Claude Code', codex: 'Codex', agy: 'agy', shell: 'shell', fake: 'fake' };
 const STAGE_KO: Record<string, string> = { work: '작업', verify: '검증', review: '리뷰', merge: '반영' };
@@ -342,12 +342,12 @@ function viewPayload(p: unknown, dropDecision: boolean): unknown {
   return Object.keys(out).length ? out : null;
 }
 
-/** 추천 하나: 누가(agent · user = CLI · API로 붙인 쪽, advice = 감독 의견) · 어느 선택지(choice, 결정 요청의 선택지면 pick 번호) · 까닭. */
-export interface InboxRecommend { by: 'agent' | 'user' | 'advice'; choice: string; pick: number | null; label: string; why: string | null; actor: string | null }
+/** 추천 하나: 누가(agent · user = 붙인 처리자, unknown = 붙인 쪽을 모름, advice = 감독 의견) · 어느 선택지(choice, 결정 요청의 선택지면 pick 번호) · 까닭. */
+export interface InboxRecommend { by: 'agent' | 'user' | 'unknown' | 'advice'; choice: string; pick: number | null; label: string; why: string | null; actor: string | null }
 
 /**
  * 추천을 한 자리로 모은다(붙인 쪽 · 까닭과 함께, 순서: 결정 요청의 추천 · 붙인 추천 · 감독 의견).
- * 결정 요청의 추천(1단계 payload.decision.recommend)은 요청을 올린 쪽이 붙인 것이라 agent로 둔다.
+ * 결정 요청의 추천(1단계 payload.decision.recommend)은 요청을 올린 처리자(recommend_actor)가 붙인 것 — 남기기 전의 요청은 unknown.
  * 표시일 뿐이다 — 고르는 것은 사람(또는 지금 규칙의 감독 자동 적용)이다.
  */
 export function inboxRecommends(i: Row, decision: Row | null): InboxRecommend[] {
@@ -355,10 +355,13 @@ export function inboxRecommends(i: Row, decision: Row | null): InboxRecommend[] 
   const options = (i.options ?? []) as Row[];
   const label = (id: string) => String(options.find((o) => o.id === id)?.label ?? id);
   const rec = decision ? (decision.picks as Row[]).find((p) => p.recommended) : null;
-  if (rec) out.push({ by: 'agent', choice: 'answer', pick: Number(rec.n), label: String(rec.label), why: decision!.recommend_why ?? null, actor: null });
+  if (rec) {
+    const d = (i.payload && typeof i.payload === 'object' ? (i.payload as Row).decision : null) as Row | null;
+    out.push({ by: recommendAuthor(d?.recommend_actor), choice: 'answer', pick: Number(rec.n), label: String(rec.label), why: decision!.recommend_why ?? null, actor: typeof d?.recommend_actor === 'string' ? d.recommend_actor : null });
+  }
   const p = i.payload && typeof i.payload === 'object' ? (i.payload as Row).recommend : null;
   if (p && typeof p.choice === 'string' && options.some((o) => o.id === p.choice)) {
-    out.push({ by: p.by === 'user' ? 'user' : 'agent', choice: p.choice, pick: null, label: label(p.choice), why: p.why ?? null, actor: p.actor ?? null });
+    out.push({ by: recommendAuthor(p.actor), choice: p.choice, pick: null, label: label(p.choice), why: p.why ?? null, actor: p.actor ?? null });
   }
   const a = i.advice;
   if (a?.status === 'ok' && a.recommend) out.push({ by: 'advice', choice: String(a.recommend), pick: null, label: String(a.recommend_label ?? label(a.recommend)), why: a.why ?? null, actor: a.profile ? `supervisor:${a.profile}` : null });

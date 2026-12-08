@@ -40,7 +40,8 @@ test('결정 요청의 선택지: 선택지마다 단추 하나(결정 답하기
   const c = inboxChoices(decisionItem({ picks, recommend: 2, recommend_why: '바꾸는 곳이 가장 적다' }));
   assert.deepEqual(c.main.map(o => [o.key, o.choice, o.pick, o.label, o.effect, o.recommended]), [
     ['pick:1', 'answer', 1, '공용 파일은 줄 세우지 않기', '공용 파일만 겹쳐도 같이 돈다', null],
-    ['pick:2', 'answer', 2, '영역 표시로는 줄 세우지 않기', '영역 표시를 무시한다', 'agent'],
+    // recommends 없는 자료(예전 서버)는 추천을 붙인 쪽을 알 수 없다 — 불명(3/3 검토 지적: 올린 쪽을 에이전트로 지어내지 않는다).
+    ['pick:2', 'answer', 2, '영역 표시로는 줄 세우지 않기', '영역 표시를 무시한다', 'unknown'],
     ['pick:3', 'answer', 3, '영역을 좁게 적기', '코드는 그대로', null],
   ]);
   assert.equal(c.main[1]!.why, '바꾸는 곳이 가장 적다');

@@ -1200,6 +1200,8 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
 /** 결정 요청의 짜임: 물음 → 무슨 문제 · 확인할 것 · 기준 → 선택지(번호 · 이름 · 고르면, 추천 표시) → 추천 까닭. 물음은 한 번만. */
 function printDecision(i: Row): void {
   const d = i.decision as { question: string; why: string | null; check: string | null; criteria: string | null; picks: { n: number; label: string; effect: string; recommended: boolean }[]; recommend_why: string | null };
+  // 추천을 붙인 쪽은 recommends(viewInbox)의 결정 요청 칸(pick 있음)에서 — 모르면 불명.
+  const recBy = String(((i.recommends ?? []) as Row[]).find((r) => r.pick !== null)?.by ?? 'unknown');
   const ind = (s: string) => s.replace(/\n/g, '\n    ');
   console.log(`\n${bold('물음')}  ${ind(d.question)}`);
   if (d.why) console.log(`${dim('무슨 문제')}  ${ind(d.why)}`);
@@ -1209,13 +1211,13 @@ function printDecision(i: Row): void {
     console.log(dim('── 결정 선택지'));
     for (const p of d.picks) console.log(`  ${p.n}) ${p.label} — ${p.effect}${p.recommended ? `  ${c('32', '[추천]')}` : ''}`);
     const rec = d.picks.find((p) => p.recommended);
-    if (rec) console.log(`  ${c('32', '추천 · 에이전트')}: ${rec.n}) ${rec.label}${d.recommend_why ? ` — ${d.recommend_why}` : ''}`);
+    if (rec) console.log(`  ${c('32', `추천 · ${RECOMMEND_BY[recBy] ?? recBy}`)}: ${rec.n}) ${rec.label}${d.recommend_why ? ` — ${d.recommend_why}` : ''}`);
   }
   console.log('');
 }
 
 /** 에이전트(또는 사용자)가 붙인 추천: "추천 · 에이전트: <이름> (<선택>) — <까닭>". 결정 요청의 추천과 감독 의견은 제 자리(printDecision · printAdvice)에 보인다. */
-const RECOMMEND_BY: Record<string, string> = { agent: '에이전트', user: '사용자', advice: '감독' };
+const RECOMMEND_BY: Record<string, string> = { agent: '에이전트', user: '사용자', unknown: '불명', advice: '감독' };
 function printRecommends(i: Row): void {
   for (const r of ((i.recommends ?? []) as Row[]).filter((x) => x.pick === null && x.by !== 'advice')) {
     console.log(`${c('32', `추천 · ${RECOMMEND_BY[r.by] ?? r.by}`)}: ${r.label} (${r.choice})${r.why ? ` — ${r.why}` : ''}`);

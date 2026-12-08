@@ -55,3 +55,13 @@ test('결정 요청: recommends의 pick 번호로 선택지 단추에 에이전�
   assert.deepEqual(c.main.map(o => [o.key, o.recommended, o.why]), [['pick:1', null, null], ['pick:2', 'agent', 'B가 작다']]);
   assert.equal(recommendBadge(c.main[1]!), '추천 · 에이전트');
 });
+
+test('붙인 쪽을 모르는 추천은 "추천 · 불명", 사용자가 붙인 추천은 "추천 · 사용자"', () => {
+  const unknown = inboxChoices(item({ recommends: [{ by: 'unknown', choice: 'approve', pick: null, why: null }] }));
+  assert.equal(recommendBadge(unknown.main.find(o => o.recommended)!), '추천 · 불명');
+  const user = inboxChoices(item({ recommends: [{ by: 'user', choice: 'approve', pick: null, why: null }] }));
+  assert.equal(recommendBadge(user.main.find(o => o.recommended)!), '추천 · 사용자');
+  // 예전 서버 자료(recommends 없음)의 결정 요청 추천: 붙인 쪽을 알 수 없어 불명.
+  const old = inboxChoices(item({ kind: 'plan_decision', recommends: undefined, options: [{ id: 'answer', label: '결정 답하기', effect: '' }], decision: { question: '?', picks: [{ n: 1, label: 'A', effect: 'a', recommended: true }], recommend_why: null } }));
+  assert.deepEqual(old.main.filter(o => o.recommended).map(o => o.by), [['unknown']]);
+});

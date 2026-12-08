@@ -25280,9 +25280,10 @@
                 "enum": [
                   "agent",
                   "user",
+                  "unknown",
                   "advice"
                 ],
-                "description": "붙인 쪽: agent(에이전트 — 결정 요청을 올린 쪽 포함) · user(사용자) · advice(감독)"
+                "description": "붙인 쪽: agent(에이전트 — Origin 없이 부른 API 포함) · user(사용자 — 웹 화면 포함) · unknown(모름 — 붙인 쪽을 남기기 전에 올린 결정 요청) · advice(감독). 결정 요청의 추천은 그 요청을 올린 처리자"
               },
               "choice": {
                 "type": "string",

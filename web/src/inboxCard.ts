@@ -113,9 +113,9 @@ export function inboxCardView(item: Item): CardView {
   return v;
 }
 
-/** 추천을 붙인 쪽: agent(에이전트 — 결정 요청을 올린 쪽 포함) · user(사용자) · advice(감독 의견). */
-export type RecommendBy = 'agent' | 'user' | 'advice';
-const RECOMMEND_BY_KO: Record<RecommendBy, string> = {agent: '에이전트', user: '사용자', advice: '감독'};
+/** 추천을 붙인 쪽: agent(에이전트) · user(사용자) · unknown(붙인 쪽을 모름 — 예전 결정 요청) · advice(감독 의견). */
+export type RecommendBy = 'agent' | 'user' | 'unknown' | 'advice';
+const RECOMMEND_BY_KO: Record<RecommendBy, string> = {agent: '에이전트', user: '사용자', unknown: '불명', advice: '감독'};
 
 /** 단추 하나: 처리 선택지(choice)에 결정 요청이면 선택지 번호(pick). recommended: 누가 권했나(여럿이면 첫째 — 모두는 by). */
 export interface Choice {
@@ -140,12 +140,12 @@ export const isHardToUndo = (o: Item): boolean => o.id === 'cancel';
  * 단추 묶음: main(늘 보이는 선택지 단추), other("다르게 답하기" 안 — 결정 요청의 메모로 답하기), hard(되돌리기 어려운 것),
  * memo(메모 칸을 둘지: 메모가 쓰이는 선택지가 main에 있을 때. other 안에는 늘 둔다).
  */
-/** 화면 자료의 추천 목록(서버 viewInbox의 recommends). 없으면(예전 서버 · 시험 자료) 감독 의견과 결정 요청의 추천에서 만든다. */
+/** 화면 자료의 추천 목록(서버 viewInbox의 recommends). 없으면(예전 서버 · 시험 자료) 감독 의견과 결정 요청의 추천에서 만든다 — 결정 요청의 추천은 붙인 쪽을 알 수 없어 불명. */
 export function itemRecommends(item: Item): {by: RecommendBy; choice: string; pick: number | null; why: string | null}[] {
   if (Array.isArray(item.recommends)) return item.recommends.map((r: Item) => ({by: r.by, choice: String(r.choice), pick: r.pick ?? null, why: clean(r.why)}));
   const out: {by: RecommendBy; choice: string; pick: number | null; why: string | null}[] = [];
   const rec = (item.decision?.picks ?? []).find((p: Item) => p.recommended);
-  if (rec) out.push({by: 'agent', choice: 'answer', pick: Number(rec.n), why: clean(item.decision.recommend_why)});
+  if (rec) out.push({by: 'unknown', choice: 'answer', pick: Number(rec.n), why: clean(item.decision.recommend_why)});
   if (item.advice?.status === 'ok' && item.advice.recommend) out.push({by: 'advice', choice: String(item.advice.recommend), pick: null, why: clean(item.advice.why)});
   return out;
 }

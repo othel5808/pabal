@@ -138,6 +138,8 @@ function sendFile(req: IncomingMessage, res: ServerResponse, file: string, name:
 }
 
 const ACTOR = 'user:web';
+/** Origin 없이 추천 API를 부른 쪽(에이전트 셸의 curl · fetch) — 에이전트 이름표(decisions.ts AGENT_NOTE_ACTOR와 같은 ext-agent: 앞머리). */
+const RECOMMEND_API_AGENT = 'ext-agent:api';
 
 /**
  * 할 일 요청 본문의 글 칸 하나. 없으면 undefined, null은 nullable일 때만 받고(빈 값), 그 밖의 문자열 아닌 값은 400.
@@ -701,7 +703,8 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     pick: typeof body.pick === 'number' || typeof body.pick === 'string' ? body.pick : undefined,
   }));
   // 추천 하나(선택지 id)와 까닭 — 표시일 뿐 처리하지 않는다. choice: null이면 지운다.
-  route('POST', '/api/inbox/:id/recommend', ({ params, body }) => tk.recommendInbox(db, params[0]!, body.choice === null ? null : String(body.choice ?? ''), typeof body.why === 'string' ? body.why : undefined, ACTOR));
+  // 붙인 쪽: 웹 화면(Origin 있음)이면 사용자(ACTOR), Origin 없이 부르면(에이전트 셸의 curl · fetch) 에이전트(RECOMMEND_API_AGENT). 표시에만 쓰인다.
+  route('POST', '/api/inbox/:id/recommend', ({ params, body, req }) => tk.recommendInbox(db, params[0]!, body.choice === null ? null : String(body.choice ?? ''), typeof body.why === 'string' ? body.why : undefined, req.headers.origin ? ACTOR : RECOMMEND_API_AGENT));
   route('POST', '/api/inbox/:id/dismiss', ({ params }) => tk.dismissInbox(db, params[0]!, ACTOR));
 
   // ── 학습·일정·이벤트 ──

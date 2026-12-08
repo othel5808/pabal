@@ -244,7 +244,8 @@ export function planDecisionQuestion(body: string): string {
 export function addPlanDecision(db: Db, task: Row, q: string, actor: string, ask: DecisionAsk | null = null): string | null {
   return addInbox(db, {
     kind: 'plan_decision', task_id: task.id, project_id: task.project_id, title: `결정 필요 — ${task.title}`, body: planDecisionBody(q), dedupe_key: `plan_decision:${task.id}`,
-    options: PLAN_DECISION_OPTIONS, payload: ask ? { decision: ask } : null,
+    // 추천이 있으면 붙인 쪽(올린 처리자)을 함께 남긴다 — 화면에 "추천 · 사용자 / 에이전트"(모르면 불명)로 보인다.
+    options: PLAN_DECISION_OPTIONS, payload: ask ? { decision: ask.recommend ? { ...ask, recommend_actor: actor } : ask } : null,
   }, actor);
 }
 
@@ -253,7 +254,7 @@ export function addPlanDecision(db: Db, task: Row, q: string, actor: string, ask
 /** 결정 물음의 선택지 하나: 이름(짧게)과 "고르면 어떻게 되는가" 한 줄. 처리 선택지(결정 답하기 · 예정 취소)가 아니라 "결정 답하기"의 내용이다. */
 export interface DecisionPick { label: string; effect: string }
 /** 결정 물음의 짜임. 모두 선택. recommend는 picks의 1부터 센 번호(감독 의견의 advice.recommend — 선택지 id — 와는 다른 자리다). */
-export interface DecisionAsk { why?: string; check?: string; criteria?: string; picks?: DecisionPick[]; recommend?: number; recommend_why?: string }
+export interface DecisionAsk { why?: string; check?: string; criteria?: string; picks?: DecisionPick[]; recommend?: number; recommend_why?: string; /** 저장 때만: 추천을 붙인 처리자(addPlanDecision이 채운다 — 입력으로 받지 않는다). */ recommend_actor?: string }
 
 export const DECISION_PICKS_MIN = 2;
 export const DECISION_PICKS_MAX = 8;
@@ -350,6 +351,13 @@ export function planDecisionView(item: Row): Row {
     picks: (ask.picks ?? []).map((x, i) => ({ n: i + 1, label: x.label, effect: x.effect, recommended: ask.recommend === i + 1 })),
     recommend_why: ask.recommend_why ?? null,
   };
+}
+
+/** 추천을 붙인 쪽: user: → user, 에이전트(ext-agent: · 예전 operator: · Iris 안의 agent:) → agent, 그 밖 · 모름 → unknown. */
+export function recommendAuthor(actor: unknown): 'user' | 'agent' | 'unknown' {
+  if (typeof actor !== 'string') return 'unknown';
+  if (byUser(actor)) return 'user';
+  return ['ext-agent:', 'operator:', 'agent:'].some((x) => actor.startsWith(x)) ? 'agent' : 'unknown';
 }
 
 /** 예정 작업의 제목 · 메모를 고치거나 결정 필요 물음을 붙인다. 대기 중 결정을 지우거나 푸는 길은 없다(확인함에서만). */
@@ -979,7 +987,7 @@ export function recommendInbox(db: Db, inboxId: string, choice: string | null, w
       const w = String(why ?? '').replace(/\s+/g, ' ').trim();
       if (!w) throw new IrisError('bad_args', '추천 까닭(--why)을 한 줄로 주세요.');
       if (w.length > INBOX_RECOMMEND_WHY_MAX) throw new IrisError('bad_args', `추천 까닭은 ${INBOX_RECOMMEND_WHY_MAX}자 안으로 주세요.`);
-      payload.recommend = { choice, why: w, by: byUser(actor) ? 'user' : 'agent', actor, at: now() };
+      payload.recommend = { choice, why: w, by: recommendAuthor(actor), actor, at: now() };
       message = `추천: ${item.title} → ${opt.label}`;
     }
     db.run('UPDATE inbox SET payload = ? WHERE id = ?', Object.keys(payload).length ? JSON.stringify(payload) : null, inboxId);
