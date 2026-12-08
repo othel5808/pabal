@@ -484,7 +484,7 @@ test('CLI task edit: 제목 · 메모 고치기, --note none으로 지우기, --
     const ib = pendingOf(w.db, t.id);
     assert.equal(ib.length, 1);
     assert.equal(ib[0].kind, 'plan_decision');
-    assert.equal(out.trim(), `예정 작업을 고쳤습니다: ${t.id} — 결정 필요\n결정 필요: 확인함 ${ib[0].id}에 올렸습니다 → iris inbox show ${ib[0].id}`);
+    assert.equal(out.trim(), `예정 작업을 고쳤습니다: ${t.id} — 결정 필요\n결정 필요: 확인함 ${ib[0].id}에 올렸습니다 → iris inbox show ${ib[0].id}\n선택지와 추천을 주면 눌러서 답할 수 있습니다 — --option "<이름>::<고르면>"(여러 번) --recommend <번호> --recommend-why "<까닭>"`);
     assert.match(listLine(w, t.id), /결정 필요\s.*결정 필요: 어느 안\?/);
     const dup = cli(w, ['task', 'edit', t.id, '--needs-decision', '또?']);
     assert.notEqual(dup.status, 0);

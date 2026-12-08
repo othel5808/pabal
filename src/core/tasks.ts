@@ -76,6 +76,8 @@ export interface TaskInput {
   note?: string | null;
   /** 예정 작업에 묶어 확인함에 올릴 물음(plan_decision). 예정에서만. */
   needs_decision?: string | null;
+  /** 결정 물음의 짜임(무슨 문제 · 확인할 것 · 기준 · 선택지 · 추천). needs_decision과 함께만. 검사는 checkDecisionAsk. */
+  decision?: unknown;
   /** 고칠 영역: 저장소 안 상대 경로 글롭(쉼표로 이은 글 또는 목록, 최대 20개 — src/core/overlap.ts). 겹치는 작업과 작업 단계를 같이 돌지 않는다. */
   touches?: string | string[] | null;
 }
@@ -148,6 +150,8 @@ export function createTask(db: Db, input: TaskInput, actor: string): { task: Row
   // "없음"(none)으로 정한 것도 사람의 지정이다 — 지시서의 touches: 줄을 싣지 않는다(order.ts loadBrief).
   else if (input.touches === null || touchesIsNone(input.touches)) flags.touches_from = 'user'; // API의 touches: null도 지움 지정이다(주지 않음은 undefined)
   const question = input.planned && input.needs_decision ? input.needs_decision.trim() : null;
+  const ask = checkDecisionAsk(input.decision);
+  if (ask && !question) throw new IrisError('bad_task', '결정의 짜임(문제 · 기준 · 선택지 · 추천)은 예정 작업의 결정 물음(--needs-decision)과 함께 줍니다.');
   if (input.planned) {
     flags.planned = true;
     if (input.note?.trim()) flags.plan_note = input.note.trim();
@@ -156,14 +160,14 @@ export function createTask(db: Db, input: TaskInput, actor: string): { task: Row
   return db.tx(() => {
     if (input.key) {
       const ex = db.get('SELECT * FROM tasks WHERE idem_key = ?', input.key);
-      if (ex) return input.planned ? plannedDuplicate(db, inflateTask(ex), input.note, question) : { task: inflateTask(ex), duplicate: true };
+      if (ex) return input.planned ? plannedDuplicate(db, inflateTask(ex), input.note, question, ask) : { task: inflateTask(ex), duplicate: true };
     } else if (!input.force) {
       // 예정 작업과 일반 작업은 서로의 중복으로 보지 않는다(본문이 빈 일반 작업이 예정 작업으로 돌아오지 않게).
       const ex = db.get(
         `SELECT * FROM tasks WHERE project_id = ? AND title = ? AND body = ? AND brief_path IS ? AND status NOT IN ('done','cancelled') AND status ${input.planned ? "= 'planned'" : "!= 'planned'"}`,
         project.id, title, body, briefPath,
       );
-      if (ex) return input.planned ? plannedDuplicate(db, inflateTask(ex), input.note, question) : { task: inflateTask(ex), duplicate: true };
+      if (ex) return input.planned ? plannedDuplicate(db, inflateTask(ex), input.note, question, ask) : { task: inflateTask(ex), duplicate: true };
     }
     const id = newId('t');
     if (autoSplit) thenBriefs = { ...checkThenBriefs(db, splitGlob(id), { model: input.model ?? null }), auto: true };
@@ -181,7 +185,7 @@ export function createTask(db: Db, input: TaskInput, actor: string): { task: Row
     const extra = [after.length ? `앞 작업 ${after.map((r) => `${r.id}${r.chain ? '+' : ''}`).join(', ')}` : null, briefPath ? `지시문 ${briefPath}` : null, thenBriefs ? (thenBriefs.auto ? `크면 ${thenBriefs.glob}로 나눠 이어 올림` : `반영되면 ${thenBriefs.glob} 이어 올림`) : null].filter(Boolean).join(' · ');
     emit(db, { type: 'task.created', actor, task_id: id, project_id: project.id, message: `${input.planned ? '예정 작업' : '작업'} 생성: ${input.event_label ?? title} → ${profile.name}${extra ? ` (${extra})` : ''}`, data: { profile_id: profile.id, kind, after, brief: briefPath, then_briefs: thenBriefs, ...(input.planned ? { planned: true } : {}) } });
     const task = getTask(db, id);
-    const inbox_id = question ? addPlanDecision(db, task, question, actor) : null;
+    const inbox_id = question ? addPlanDecision(db, task, question, actor, ask) : null;
     return { task, duplicate: false, ...(question ? { inbox_id } : {}) };
   });
 }
@@ -207,11 +211,13 @@ function clipOneLine(s: string, n: number): string {
  * 예정 작업을 다시 올렸는데 이미 같은 작업이 있을 때. 요청한 메모 · 결정 필요가 그 작업에 이미 그대로 있으면 멱등으로 돌려주고,
  * 아니면 조용히 버리지 않고 거절한다(붙이는 길은 editPlannedTask 하나로 둔다).
  */
-function plannedDuplicate(db: Db, ex: Row, note: string | null | undefined, question: string | null): { task: Row; duplicate: boolean; inbox_id?: string | null } {
+function plannedDuplicate(db: Db, ex: Row, note: string | null | undefined, question: string | null, ask: DecisionAsk | null = null): { task: Row; duplicate: boolean; inbox_id?: string | null } {
   const want = note?.trim() || null;
   const noteOk = !want || (ex.status === 'planned' && ex.plan_note === want);
-  const pending = question ? db.get<{ id: string; body: string }>("SELECT id, body FROM inbox WHERE task_id = ? AND kind = 'plan_decision' AND status = 'pending'", ex.id) : null;
-  const decisionOk = !question || (ex.status === 'planned' && pending != null && planDecisionQuestion(pending.body) === question);
+  const pending = question ? db.get<{ id: string; body: string; payload: string | null }>("SELECT id, body, payload FROM inbox WHERE task_id = ? AND kind = 'plan_decision' AND status = 'pending'", ex.id) : null;
+  // 짜임도 같아야 멱등이다(다른 선택지를 조용히 버리지 않게).
+  const sameAsk = (p: string | null) => JSON.stringify(parseJson<Row | null>(p, null)?.decision ?? null) === JSON.stringify(ask);
+  const decisionOk = !question || (ex.status === 'planned' && pending != null && planDecisionQuestion(pending.body) === question && sameAsk(pending.payload));
   if (!noteOk || !decisionOk) {
     const what = [!noteOk ? '메모' : null, !decisionOk ? '결정 필요' : null].filter(Boolean).join(' · ');
     throw new IrisError('duplicate_planned', `같은 예정 작업이 이미 있습니다(${ex.id}, 지금: ${statusKo(ex.status)}) — 새 ${what}을(를) 버리지 않으려고 만들지 않았습니다. ${ex.status === 'planned' ? `task edit ${ex.id}로 붙이세요.` : '새 제목으로 올리세요.'}`, 409);
@@ -231,16 +237,123 @@ export function planDecisionQuestion(body: string): string {
   return body.startsWith(`${PLAN_DECISION_LEAD}\n\n`) ? body.slice(PLAN_DECISION_LEAD.length + 2) : body;
 }
 
-/** 예정 작업에 묶인 "결정 필요" 확인 요청(plan_decision)을 만든다. 같은 작업의 대기 요청이 있으면 null. */
-export function addPlanDecision(db: Db, task: Row, q: string, actor: string): string | null {
+/**
+ * 예정 작업에 묶인 "결정 필요" 확인 요청(plan_decision)을 만든다. 같은 작업의 대기 요청이 있으면 null.
+ * ask(짜임)는 요청의 payload.decision에 둔다 — 본문에는 되풀이하지 않는다(화면 자료는 viewInbox의 decision 한 자리).
+ */
+export function addPlanDecision(db: Db, task: Row, q: string, actor: string, ask: DecisionAsk | null = null): string | null {
   return addInbox(db, {
     kind: 'plan_decision', task_id: task.id, project_id: task.project_id, title: `결정 필요 — ${task.title}`, body: planDecisionBody(q), dedupe_key: `plan_decision:${task.id}`,
-    options: PLAN_DECISION_OPTIONS,
+    options: PLAN_DECISION_OPTIONS, payload: ask ? { decision: ask } : null,
   }, actor);
 }
 
+// ───────────────────────── 결정 물음의 짜임 ─────────────────────────
+
+/** 결정 물음의 선택지 하나: 이름(짧게)과 "고르면 어떻게 되는가" 한 줄. 처리 선택지(결정 답하기 · 예정 취소)가 아니라 "결정 답하기"의 내용이다. */
+export interface DecisionPick { label: string; effect: string }
+/** 결정 물음의 짜임. 모두 선택. recommend는 picks의 1부터 센 번호(감독 의견의 advice.recommend — 선택지 id — 와는 다른 자리다). */
+export interface DecisionAsk { why?: string; check?: string; criteria?: string; picks?: DecisionPick[]; recommend?: number; recommend_why?: string }
+
+export const DECISION_PICKS_MIN = 2;
+export const DECISION_PICKS_MAX = 8;
+const PICK_LABEL_MAX = 60;
+const PICK_EFFECT_MAX = 300;
+const ASK_TEXT_MAX = 1000;
+const RECOMMEND_WHY_MAX = 300;
+/** 물음만 주고 선택지를 주지 않은 결정 요청에 권하는 한 줄(막지 않는다). */
+export const DECISION_PICKS_HINT = '선택지와 추천을 주면 눌러서 답할 수 있습니다';
+
+/** --option "<이름>::<고르면>"을 푼다(첫 "::"에서 나눈다). */
+export function parseDecisionOption(s: string): DecisionPick {
+  const at = String(s ?? '').indexOf('::');
+  const label = at < 0 ? '' : s.slice(0, at).trim();
+  const effect = at < 0 ? '' : s.slice(at + 2).trim();
+  if (!label || !effect) throw new IrisError('bad_task', `선택지는 "<이름>::<고르면>" 꼴로 주세요(이름과 고르면 글 모두 필요): ${clipOneLine(String(s ?? ''), 60)}`);
+  return { label, effect };
+}
+
+/** 한 줄 글 값 검사. 비면 undefined. */
+function askLine(v: unknown, what: string, max: number, oneLine: boolean): string | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'string') throw new IrisError('bad_task', `${what}은(는) 글이어야 합니다.`);
+  const t = v.trim();
+  if (!t) return undefined;
+  if (oneLine && LINE_BREAK.test(t)) throw new IrisError('bad_task', `${what}은(는) 한 줄로 써 주세요.`);
+  if (t.length > max) throw new IrisError('bad_task', `${what}이(가) 너무 깁니다(${max}자까지).`);
+  return t;
+}
+
+/** 결정 물음의 짜임을 검사해 다듬는다. 줄 것이 하나도 없으면 null. 잘못된 값은 bad_task. */
+export function checkDecisionAsk(x: unknown): DecisionAsk | null {
+  if (x === undefined || x === null) return null;
+  if (typeof x !== 'object' || Array.isArray(x)) throw new IrisError('bad_task', '결정의 짜임(decision)은 객체여야 합니다.');
+  const v = x as Row;
+  const out: DecisionAsk = {};
+  const why = askLine(v.why, '무슨 문제인가(--why)', ASK_TEXT_MAX, false);
+  const check = askLine(v.check, '확인할 것(--to-check)', ASK_TEXT_MAX, false);
+  const criteria = askLine(v.criteria, '고르는 기준(--criteria)', ASK_TEXT_MAX, false);
+  if (why) out.why = why;
+  if (check) out.check = check;
+  if (criteria) out.criteria = criteria;
+  if (v.picks !== undefined && v.picks !== null) {
+    if (!Array.isArray(v.picks)) throw new IrisError('bad_task', '선택지(picks)는 목록이어야 합니다.');
+    const picks = v.picks.map((p: unknown, n: number) => {
+      const r = (p && typeof p === 'object' ? p : {}) as Row;
+      const label = askLine(r.label, `선택지 ${n + 1}의 이름`, PICK_LABEL_MAX, true);
+      const effect = askLine(r.effect, `선택지 ${n + 1}의 고르면 글`, PICK_EFFECT_MAX, true);
+      if (!label || !effect) throw new IrisError('bad_task', `선택지 ${n + 1}에 이름과 고르면 글이 모두 필요합니다("<이름>::<고르면>").`);
+      return { label, effect };
+    });
+    if (picks.length) {
+      if (picks.length < DECISION_PICKS_MIN || picks.length > DECISION_PICKS_MAX) throw new IrisError('bad_task', `선택지는 ${DECISION_PICKS_MIN} ~ ${DECISION_PICKS_MAX}개로 주세요(지금 ${picks.length}개).`);
+      const seen = new Set<string>();
+      for (const p of picks) {
+        if (seen.has(p.label)) throw new IrisError('bad_task', `선택지 이름이 겹칩니다: ${p.label}`);
+        seen.add(p.label);
+      }
+      out.picks = picks;
+    }
+  }
+  if (v.recommend !== undefined && v.recommend !== null) {
+    const n = typeof v.recommend === 'string' && v.recommend.trim() ? Number(v.recommend) : v.recommend;
+    if (!out.picks) throw new IrisError('bad_task', '추천(--recommend)은 선택지(--option)와 함께 줍니다.');
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > out.picks.length) throw new IrisError('bad_task', `추천(--recommend)은 선택지 번호(1 ~ ${out.picks.length})여야 합니다.`);
+    out.recommend = n;
+  }
+  const rw = askLine(v.recommend_why, '추천 까닭(--recommend-why)', RECOMMEND_WHY_MAX, true);
+  if (rw) {
+    if (out.recommend === undefined) throw new IrisError('bad_task', '추천 까닭(--recommend-why)은 추천(--recommend)과 함께 줍니다.');
+    out.recommend_why = rw;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+/** 선택지 번호로 답할 때의 결정 내용: "이름 — 고르면"(+ 덧붙인 메모는 다음 줄). */
+function pickNote(ask: DecisionAsk | null, pick: unknown, memo: string | undefined): string {
+  const picks = ask?.picks ?? [];
+  if (!picks.length) throw new IrisError('bad_choice', '이 결정 요청에는 선택지가 없습니다 — 결정 내용을 메모(--note)에 적어 답하세요.');
+  const n = Number(pick);
+  if (!Number.isInteger(n) || n < 1 || n > picks.length) throw new IrisError('bad_choice', `선택지 번호(--pick)는 1 ~ ${picks.length} 중 하나여야 합니다.`);
+  const p = picks[n - 1]!;
+  const m = memo?.trim();
+  return `${p.label} — ${p.effect}${m ? `\n${m}` : ''}`;
+}
+
+/** 화면 자료: 결정 물음의 짜임 한 자리. 물음은 본문 앞줄을 뗀 원문, 선택지 없는 예전 요청은 picks: []. */
+export function planDecisionView(item: Row): Row {
+  const p = item.payload && typeof item.payload === 'object' ? item.payload : parseJson<Row | null>(item.payload ?? null, null);
+  const ask = (p?.decision ?? {}) as DecisionAsk;
+  return {
+    question: planDecisionQuestion(String(item.body ?? '')),
+    why: ask.why ?? null, check: ask.check ?? null, criteria: ask.criteria ?? null,
+    picks: (ask.picks ?? []).map((x, i) => ({ n: i + 1, label: x.label, effect: x.effect, recommended: ask.recommend === i + 1 })),
+    recommend_why: ask.recommend_why ?? null,
+  };
+}
+
 /** 예정 작업의 제목 · 메모를 고치거나 결정 필요 물음을 붙인다. 대기 중 결정을 지우거나 푸는 길은 없다(확인함에서만). */
-export function editPlannedTask(db: Db, taskId: string, patch: { title?: string; note?: string | null; needs_decision?: string; touches?: string | string[] | null }, actor: string): { task: Row; inbox_id: string | null } {
+export function editPlannedTask(db: Db, taskId: string, patch: { title?: string; note?: string | null; needs_decision?: string; decision?: unknown; touches?: string | string[] | null }, actor: string): { task: Row; inbox_id: string | null } {
   return db.tx(() => {
     const t = getTask(db, taskId);
     // 고칠 영역만 바꾸는 것은 끝나지 않은 작업이면 상태와 무관하게 된다(이미 시작한 작업은 다음 판정부터 — 지금 도는 실행을 끊지 않는다). 다른 칸은 예정 작업만.
@@ -248,6 +361,8 @@ export function editPlannedTask(db: Db, taskId: string, patch: { title?: string;
     if (onlyTouches ? t.status === 'done' || t.status === 'cancelled' : t.status !== 'planned') {
       throw new IrisError('bad_state', onlyTouches ? `끝난 작업의 고칠 영역은 바꾸지 않습니다(지금: ${statusKo(t.status)}).` : `예정 상태의 작업만 고칠 수 있습니다(지금: ${statusKo(t.status)}).`, 409);
     }
+    const ask = checkDecisionAsk(patch.decision);
+    if (ask && patch.needs_decision === undefined) throw new IrisError('bad_task', '결정의 짜임(문제 · 기준 · 선택지 · 추천)은 결정 물음(--needs-decision)과 함께 줍니다.');
     if (patch.title === undefined && patch.note === undefined && patch.needs_decision === undefined && patch.touches === undefined) throw new IrisError('bad_args', '바꿀 것이 없습니다(제목 · 메모 · 결정 필요 · 고칠 영역 중 하나를 주세요).');
     const set: Row = {};
     const changed: string[] = [];
@@ -286,7 +401,7 @@ export function editPlannedTask(db: Db, taskId: string, patch: { title?: string;
       changed.push('결정 필요');
     }
     setTaskFields(db, taskId, set);
-    if (patch.needs_decision !== undefined) inbox_id = addPlanDecision(db, getTask(db, taskId), patch.needs_decision.trim(), actor);
+    if (patch.needs_decision !== undefined) inbox_id = addPlanDecision(db, getTask(db, taskId), patch.needs_decision.trim(), actor, ask);
     emit(db, { type: 'task.edited', actor, task_id: taskId, project_id: t.project_id, message: `${t.status === 'planned' ? '예정 작업' : '작업'} 고침: ${changed.join(' · ')}`, data: { fields: changed, ...(inbox_id ? { inbox_id } : {}) } });
     return { task: getTask(db, taskId), inbox_id };
   });
@@ -846,6 +961,8 @@ export interface ResolveOptions {
   model?: string | null;
   /** 에이전트(ext-agent:cli)가 사용자 말을 옮겨 처리할 때 그 원문(CLI --on-behalf). inbox.relayed_words에 남는다. 서버 API는 받지 않는다. */
   relayed_words?: string | null;
+  /** 결정 요청(plan_decision)의 "결정 답하기"에서 고른 선택지 번호(1부터). 그 이름 · 고르면 글이 결정 내용(메모)이 되고, 준 메모는 그 뒤에 붙는다. */
+  pick?: number | string | null;
 }
 
 /** 작업자 바꾸기 요청을 검사한다. 바꿀 것이 없으면 null. 거절은 예외(같은 트랜잭션이라 요청은 대기로 남는다). */
@@ -920,6 +1037,11 @@ export function resolveInbox(db: Db, inboxId: string, choice: string, note: stri
     // 사용자 몫(inbox-owner.ts)은 사용자 또는 사용자 말 옮김만 닫는다.
     // yolo가 켜져 있으면 작업에 묶인 사용자 몫 요청(YOLO_EXEMPT 밖)은 풀린다 — 그렇게 닫으면 기록에 yolo로 남긴다.
     const yolo = assertMayResolve(db, item, actor, relayed);
+    // 선택지로 답하기: 새 처리 길이 아니라 "결정 답하기 + 메모"와 같은 길 — 고른 선택지 글로 메모를 만든다.
+    if (ro.pick !== undefined && ro.pick !== null && ro.pick !== '') {
+      if (item.kind !== 'plan_decision' || choice !== 'answer') throw new IrisError('bad_choice', '선택지 번호(--pick)는 결정 요청의 "결정 답하기"(answer)에서만 씁니다.');
+      note = pickNote(parseJson<Row | null>(item.payload, null)?.decision ?? null, ro.pick, note);
+    }
     if (item.kind === 'plan_decision' && choice === 'answer' && !note?.trim() && relayed === null) throw new IrisError('bad_choice', '결정 내용을 메모(--note)에 적어 주세요.');
     if (isReviewDecisionAsk(item) && choice === 'another_round' && !note?.trim() && relayed === null) throw new IrisError('bad_choice', '정한 것을 메모(--note)에 적어 주세요 — 검토자가 정할 일로 표시한 요청은 정한 것 없이 다시 고치게 할 수 없습니다.');
     const change = workerChange(db, item, choice, ro);

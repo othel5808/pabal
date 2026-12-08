@@ -116,7 +116,7 @@ interface Args {
   flags: Record<string, string | boolean | string[]>;
 }
 
-const MULTI = new Set(['verify', 'protect', 'hide', 'fallback', 'arg', 'user', 'env', 'image', 'file', 'perm', 'event']);
+const MULTI = new Set(['verify', 'protect', 'hide', 'fallback', 'arg', 'user', 'env', 'image', 'file', 'perm', 'event', 'option']);
 const BOOL = new Set(['json', 'help', 'force', 'no-common', 'no-split', 'no-engine', 'open', 'all', 'follow', 'fixes-baseline', 'once', 'yes', 'apply', 'tools-only', 'raw', 'clear', 'unread', 'threads', 'sent', 'show', 'live', 'prompt', 'as-advised', 'accounts', 'planned', 'refresh', 'yolo', 'with-secrets', 'check', 'dry-run']);
 
 /** 명세 시험(test/spec-cli.test.ts)이 옵션 값의 꼴(값 없는 옵션 · 여러 번 주는 옵션)을 읽는 내보내기. 동작에는 쓰지 않는다. */
@@ -406,8 +406,10 @@ ${bold('작업')}
                                     (이미 시작한 쪽 · 둘 다 시작 전이면 먼저 만든 쪽이 먼저. 앞선 쪽이 확인 필요로 stale_inbox_min분(0이면 60분) 넘게 서면 기다리지 않음).
                                     --brief 지시서는 첫 20줄 안의 "touches: <글롭>, <글롭>" 줄을 읽는다(--touches가 먼저)
   iris task add --project <프로젝트> "<제목>" --planned [--note <글>|@파일] [--needs-decision "<물음>"] [--touches '<글롭>,…'] [--as user|agent]
-                                    예정: 제목 · 메모만 올려 둔다(엔진은 돌리지 않음). 물음을 주면 확인함에 "결정 필요"(plan_decision)로 올린다
-  iris task edit <id> [--title <글>] [--note <글>|@파일|none] [--needs-decision "<물음>"] [--touches '<글롭>,…'|none] [--as user|agent]
+                  [--why "<무슨 문제>"] [--to-check "<확인할 것>"] [--criteria "<고르는 기준>"] [--option "<이름>::<고르면>"]… [--recommend <번호>] [--recommend-why "<까닭>"]
+                                    예정: 제목 · 메모만 올려 둔다(엔진은 돌리지 않음). 물음을 주면 확인함에 "결정 필요"(plan_decision)로 올린다.
+                                    --why 이하는 결정 물음의 짜임(모두 선택, --needs-decision과 함께): 선택지 2 ~ 8개, 추천은 선택지 번호
+  iris task edit <id> [--title <글>] [--note <글>|@파일|none] [--needs-decision "<물음>" [--why …] [--to-check …] [--criteria …] [--option …]… [--recommend N] [--recommend-why …]] [--touches '<글롭>,…'|none] [--as user|agent]
                                     예정 작업 고치기(답을 기다리는 결정은 확인함에서만 푼다). --touches만 주면 끝나지 않은 작업 무엇이든 고칠 영역을 바꾼다(none: 지움)
   iris task ready <id> (--body <글>|@파일 | --brief <파일>) [--title <글>] [--profile <p>] [--model <m>] [--priority N] [--after <id>]
                   [--then-briefs <glob>] [--then-project <p>] [--then-model <m>] [--then-max N] [--fixes-baseline] [--no-common] [--no-split] [--touches '<글롭>,…'|none] [--as user|agent]
@@ -433,6 +435,7 @@ ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
   iris inbox [--all] [--yolo]       --yolo: yolo 모드로 처리된 것만(목록 줄의 처리자에 "(yolo)")
   iris inbox show <id>
   iris inbox resolve <id> <선택> [--note <메모>] [--as user|agent | --on-behalf "<사용자 말>"] [--profile <프로필>] [--model <모델>|default]   작업이 다시 도는 선택지에서 작업자를 바꿔 맡기기
+  iris inbox resolve <id> answer --pick <번호> [--note <덧붙일 메모>] [--as user|agent | --on-behalf "<사용자 말>"]   결정 요청을 선택지로 답하기(이름 · 고르면 글이 결정 내용이 됨)
   iris inbox resolve <id> --as-advised [--note <고친 메모>] [--as user|agent | --on-behalf "<사용자 말>"]   감독 의견대로: 권하는 선택지를 메모 초안(또는 고친 메모)과 함께 적용
   iris inbox dismiss <id> [--as user|agent]       "방금 처리한 것"에서 치우기(처리됨 목록에는 남음)
   --as agent (또는 환경 변수 IRIS_ACTOR=agent): 에이전트(사용자를 대신해 CLI로 Iris를 부리는 AI — 이 작업의 작업자 · 검토자, Iris 안의 대화 에이전트가 아니다)가 남기는 글 · 처리. 작업자 · 검토자에게 "사용자 결정"이 아니라 "에이전트 의견"으로 실림.
@@ -801,6 +804,17 @@ async function follow(path: string, readable = false): Promise<void> {
 }
 
 const decisionLine = (inboxId: string) => `결정 필요: 확인함 ${inboxId}에 올렸습니다 → iris inbox show ${inboxId}`;
+/** 결정 물음의 짜임 옵션(--why · --to-check · --criteria · --option(여러 번) · --recommend · --recommend-why). 하나도 없으면 undefined. 검사는 createTask · editPlannedTask(checkDecisionAsk). */
+const DECISION_FLAGS = ['why', 'to-check', 'criteria', 'option', 'recommend', 'recommend-why'];
+function decisionFlags(a: Args): Row | undefined {
+  const picks = list(a, 'option');
+  const d = { why: str(a, 'why'), check: str(a, 'to-check'), criteria: str(a, 'criteria'), picks: picks?.map(tk.parseDecisionOption), recommend: str(a, 'recommend'), recommend_why: str(a, 'recommend-why') };
+  return Object.values(d).some((v) => v !== undefined) ? d : undefined;
+}
+/** 물음만 주고 선택지를 주지 않은 결정 요청이면 권하는 한 줄(막지 않는다). */
+function decisionHint(a: Args, inboxId: string | null | undefined): void {
+  if (inboxId && !list(a, 'option')?.length) console.log(dim(`${tk.DECISION_PICKS_HINT} — --option "<이름>::<고르면>"(여러 번) --recommend <번호> --recommend-why "<까닭>"`));
+}
 
 /** iris task add --planned: 제목 · 메모만 예정으로 올린다(엔진은 돌리지 않는다). 처리자는 noteActor(--on-behalf는 막힘). */
 function plannedAdd(db: Db, a: Args, title: string | undefined): void {
@@ -809,12 +823,13 @@ function plannedAdd(db: Db, a: Args, title: string | undefined): void {
   const r = tk.createTask(db, {
     project: str(a, 'project') ?? '', title, body: readText(str(a, 'body')), brief: str(a, 'brief'), profile: str(a, 'profile'), kind: str(a, 'kind'), key: str(a, 'key'), model: str(a, 'model'), priority: num(a, 'priority'),
     force: Boolean(a.flags.force), after: str(a, 'after'), then_briefs: str(a, 'then-briefs'),
-    planned: true, note: note === undefined ? undefined : readText(note), needs_decision: str(a, 'needs-decision'), touches: str(a, 'touches'),
+    planned: true, note: note === undefined ? undefined : readText(note), needs_decision: str(a, 'needs-decision'), decision: decisionFlags(a), touches: str(a, 'touches'),
   }, actor);
   return out(a, r, () => {
     if (r.duplicate) console.log(c('33', `같은 예정 작업이 이미 있습니다: ${r.task.id} (${STATUS_KO[r.task.status] ?? r.task.status}). 새로 만들지 않았습니다.`));
     else console.log(`예정 작업으로 올렸습니다: ${bold(r.task.id)} — 엔진은 돌리지 않습니다. 지시서가 준비되면 iris task ready ${r.task.id}`);
     if (r.inbox_id) console.log(decisionLine(r.inbox_id));
+    if (!r.duplicate) decisionHint(a, r.inbox_id);
   });
 }
 
@@ -833,7 +848,7 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
     const title = ref ?? str(a, 'title');
     if (!title && !str(a, 'brief')) throw new IrisError('bad_args', '작업 제목을 주세요: iris task add --project <p> "<제목>" (또는 --brief <저장소 안 파일>)');
     if (a.flags.planned) return plannedAdd(db, a, title);
-    if (a.flags.note !== undefined || a.flags['needs-decision'] !== undefined) throw new IrisError('bad_args', '--note · --needs-decision 은 예정 작업(--planned)과 함께 씁니다.');
+    if (a.flags.note !== undefined || a.flags['needs-decision'] !== undefined || DECISION_FLAGS.some((k) => a.flags[k] !== undefined)) throw new IrisError('bad_args', '--note · --needs-decision(과 결정의 짜임 옵션)은 예정 작업(--planned)과 함께 씁니다.');
     const r = tk.createTask(db, {
       project: str(a, 'project') ?? '', title, body: readText(str(a, 'body')), profile: str(a, 'profile'), kind: str(a, 'kind'), key: str(a, 'key'), model: str(a, 'model'), priority: num(a, 'priority'),
       force: Boolean(a.flags.force), fixes_baseline: Boolean(a.flags['fixes-baseline']),
@@ -918,7 +933,7 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
     const note = str(a, 'note');
     const patch = {
       title: str(a, 'title'), note: note === undefined ? undefined : note === '' || note === 'none' ? null : readText(note), needs_decision: str(a, 'needs-decision'),
-      touches: str(a, 'touches'),
+      decision: decisionFlags(a), touches: str(a, 'touches'),
     };
     const r = tk.editPlannedTask(db, ref, patch, actor);
     const touches: string[] = Array.isArray(r.task.flags.touches) ? r.task.flags.touches : [];
@@ -926,6 +941,7 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
     return out(a, r, () => {
       console.log(`${r.task.status === 'planned' ? '예정 작업' : '작업'}을 고쳤습니다: ${r.task.id} — ${what}`);
       if (r.inbox_id) console.log(decisionLine(r.inbox_id));
+      decisionHint(a, r.inbox_id);
     });
   }
   if (sub === 'ready') {
@@ -1033,14 +1049,16 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
     return out(a, i, () => {
       console.log(`${bold(i.title)}  ${dim(i.id)}  ${i.status === 'pending' ? c('35', '대기 중') : dim(`처리됨: ${i.resolution} · 처리: ${i.resolver_label ?? i.resolved_by} (${fmtTime(i.resolved_at)})`)}`);
       printOrigin(i.origin);
-      console.log(`\n${i.body}\n`);
+      if (i.decision) printDecision(i);
+      else console.log(`\n${i.body}\n`);
       printAdvice(i);
       console.log(dim('── 선택지'));
       for (const o of i.options) {
         console.log(`  ${bold(o.id)}  ${o.label} — ${o.effect}${i.status === 'pending' && o.note ? dim(`\n        메모: ${o.note}`) : ''}`);
         if (o.next) console.log(`        ${o.next.runs_model ? '→ ' : dim('→ ')}${o.next.runs_model ? o.next.text : dim(o.next.text)}${i.status === 'pending' && o.next.worker_changeable ? dim('  (작업자를 바꾸려면 --profile <프로필> [--model <모델>])') : ''}`);
       }
-      if (i.status === 'pending') console.log(dim(`\n처리: iris inbox resolve ${i.id} <선택> [--note 메모]${i.kind === 'plan_decision' ? '' : ' [--profile <프로필>] [--model <모델>]'} [--as agent | --on-behalf "<사용자 말>"]${i.advice?.status === 'ok' && i.advice.recommend ? `\n의견대로: iris inbox resolve ${i.id} --as-advised [--note <고친 메모>] [--as agent | --on-behalf "<사용자 말>"]` : ''}`));
+      if (i.status === 'pending' && i.decision?.picks.length) console.log(dim(`\n선택지로 답하기: iris inbox resolve ${i.id} answer --pick <번호> [--note 덧붙일 메모] [--as agent | --on-behalf "<사용자 말>"]`));
+      if (i.status === 'pending') console.log(dim(`${i.decision?.picks.length ? '' : '\n'}처리: iris inbox resolve ${i.id} <선택> [--note 메모]${i.kind === 'plan_decision' ? '' : ' [--profile <프로필>] [--model <모델>]'} [--as agent | --on-behalf "<사용자 말>"]${i.advice?.status === 'ok' && i.advice.recommend ? `\n의견대로: iris inbox resolve ${i.id} --as-advised [--note <고친 메모>] [--as agent | --on-behalf "<사용자 말>"]` : ''}`));
       else {
         if (i.resolved_note) console.log(`\n메모${who(i.note_author) ? ` ${who(i.note_author)}` : ''}: ${i.resolved_note}`);
         if (i.outcome) console.log(`${i.resolved_note ? '' : '\n'}결과: ${i.outcome}`);
@@ -1061,7 +1079,7 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
     if (!choice) throw new IrisError('bad_args', '선택을 주세요: iris inbox resolve <id> <선택>  (감독 의견대로면 --as-advised)');
     // --profile · --model: 작업자를 바꿔 다시 맡기기(작업이 다시 도는 선택지에서만). --model default면 프로필 기본 모델.
     const model = str(a, 'model');
-    const i = tk.resolveInbox(db, ref, choice, str(a, 'note'), noteActor(a, { relay: true }), { profile: str(a, 'profile'), model: model === undefined ? undefined : model === 'default' ? null : model, relayed_words: relayedWords(a) });
+    const i = tk.resolveInbox(db, ref, choice, str(a, 'note'), noteActor(a, { relay: true }), { profile: str(a, 'profile'), model: model === undefined ? undefined : model === 'default' ? null : model, relayed_words: relayedWords(a), pick: str(a, 'pick') });
     // 에이전트의 일정 쓰기를 승인했으면 이 프로세스에서 바로 실행한다(서버가 꺼져 있어도 된다. 같은 요청은 한 번만 실행된다).
     if (i.kind === 'calendar_write' && choice === 'approve') {
       await runApprovedCalendarWrites(db);
@@ -1089,6 +1107,23 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
 }
 
 /** 감독 의견(src/core/supervise.ts). 의견이 없으면 아무것도 찍지 않는다. */
+/** 결정 요청의 짜임: 물음 → 무슨 문제 · 확인할 것 · 기준 → 선택지(번호 · 이름 · 고르면, 추천 표시) → 추천 까닭. 물음은 한 번만. */
+function printDecision(i: Row): void {
+  const d = i.decision as { question: string; why: string | null; check: string | null; criteria: string | null; picks: { n: number; label: string; effect: string; recommended: boolean }[]; recommend_why: string | null };
+  const ind = (s: string) => s.replace(/\n/g, '\n    ');
+  console.log(`\n${bold('물음')}  ${ind(d.question)}`);
+  if (d.why) console.log(`${dim('무슨 문제')}  ${ind(d.why)}`);
+  if (d.check) console.log(`${dim('확인할 것')}  ${ind(d.check)}`);
+  if (d.criteria) console.log(`${dim('고르는 기준')}  ${ind(d.criteria)}`);
+  if (d.picks.length) {
+    console.log(dim('── 결정 선택지'));
+    for (const p of d.picks) console.log(`  ${p.n}) ${p.label} — ${p.effect}${p.recommended ? `  ${c('32', '[추천]')}` : ''}`);
+    const rec = d.picks.find((p) => p.recommended);
+    if (rec) console.log(`  ${c('32', '추천')}: ${rec.n}) ${rec.label}${d.recommend_why ? ` — ${d.recommend_why}` : ''}`);
+  }
+  console.log('');
+}
+
 function printAdvice(i: Row): void {
   const a: Row | null = i.advice;
   if (!a) return;

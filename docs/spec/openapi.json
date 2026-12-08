@@ -6219,6 +6219,56 @@
                     "type": "string",
                     "description": "새 결정 물음(답을 기다리는 결정이 없을 때만). null은 무시"
                   },
+                  "decision": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "description": "결정 물음의 짜임(모두 선택, `needs_decision`과 함께만). 잘못된 값은 400 `bad_task`",
+                    "properties": {
+                      "why": {
+                        "type": "string",
+                        "description": "무슨 문제인가(1000자까지)"
+                      },
+                      "check": {
+                        "type": "string",
+                        "description": "확인할 것(1000자까지)"
+                      },
+                      "criteria": {
+                        "type": "string",
+                        "description": "고르는 기준(1000자까지)"
+                      },
+                      "picks": {
+                        "type": "array",
+                        "description": "결정 선택지 2 ~ 8개",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "label": {
+                              "type": "string",
+                              "description": "이름(한 줄, 60자까지)"
+                            },
+                            "effect": {
+                              "type": "string",
+                              "description": "고르면 어떻게 되는가(한 줄, 300자까지)"
+                            }
+                          },
+                          "required": [
+                            "label",
+                            "effect"
+                          ]
+                        }
+                      },
+                      "recommend": {
+                        "type": "integer",
+                        "description": "추천하는 선택지 번호(1부터). `picks`와 함께만. 표시일 뿐 저절로 고르지 않는다"
+                      },
+                      "recommend_why": {
+                        "type": "string",
+                        "description": "추천 까닭 한 줄(300자까지). `recommend`와 함께만"
+                      }
+                    }
+                  },
                   "touches": {
                     "type": [
                       "string",
@@ -12903,6 +12953,13 @@
                   "as_advised": {
                     "const": true,
                     "description": "감독 의견대로"
+                  },
+                  "pick": {
+                    "type": [
+                      "integer",
+                      "string"
+                    ],
+                    "description": "결정 요청(`plan_decision`)의 `answer`에서 고른 결정 선택지 번호(`decision.picks[].n`). 그 이름 · 고르면 글이 결정 내용이 되고 `note`는 그 뒤에 붙는다"
                   },
                   "profile": {
                     "type": "string",
@@ -23847,6 +23904,56 @@
             ],
             "description": "예정 작업에 붙일 결정 물음(확인함 `plan_decision`이 열린다)"
           },
+          "decision": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "결정 물음의 짜임(모두 선택, `needs_decision`과 함께만). 잘못된 값은 400 `bad_task`",
+            "properties": {
+              "why": {
+                "type": "string",
+                "description": "무슨 문제인가(1000자까지)"
+              },
+              "check": {
+                "type": "string",
+                "description": "확인할 것(1000자까지)"
+              },
+              "criteria": {
+                "type": "string",
+                "description": "고르는 기준(1000자까지)"
+              },
+              "picks": {
+                "type": "array",
+                "description": "결정 선택지 2 ~ 8개",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "label": {
+                      "type": "string",
+                      "description": "이름(한 줄, 60자까지)"
+                    },
+                    "effect": {
+                      "type": "string",
+                      "description": "고르면 어떻게 되는가(한 줄, 300자까지)"
+                    }
+                  },
+                  "required": [
+                    "label",
+                    "effect"
+                  ]
+                }
+              },
+              "recommend": {
+                "type": "integer",
+                "description": "추천하는 선택지 번호(1부터). `picks`와 함께만. 표시일 뿐 저절로 고르지 않는다"
+              },
+              "recommend_why": {
+                "type": "string",
+                "description": "추천 까닭 한 줄(300자까지). `recommend`와 함께만"
+              }
+            }
+          },
           "touches": {
             "type": [
               "string",
@@ -24050,6 +24157,86 @@
               "null"
             ],
             "description": "\"방금 처리한 것\"에서 치운 시각(밀리초 시각)"
+          },
+          "decision": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "결정 요청(`plan_decision`)의 짜임 한 자리 — 그 밖의 종류는 null. 짜임은 `payload`에 되풀이하지 않는다",
+            "properties": {
+              "question": {
+                "type": "string",
+                "description": "물음 원문(본문 앞줄을 뗀 것)"
+              },
+              "why": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "무슨 문제인가"
+              },
+              "check": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "확인할 것"
+              },
+              "criteria": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "고르는 기준"
+              },
+              "picks": {
+                "type": "array",
+                "description": "결정 선택지(없는 예전 요청은 빈 목록 — 메모로 답한다)",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "n": {
+                      "type": "integer",
+                      "description": "번호(1부터, resolve의 `pick`)"
+                    },
+                    "label": {
+                      "type": "string",
+                      "description": "이름"
+                    },
+                    "effect": {
+                      "type": "string",
+                      "description": "고르면 어떻게 되는가"
+                    },
+                    "recommended": {
+                      "type": "boolean",
+                      "description": "추천인가"
+                    }
+                  },
+                  "required": [
+                    "n",
+                    "label",
+                    "effect",
+                    "recommended"
+                  ]
+                }
+              },
+              "recommend_why": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "추천 까닭"
+              }
+            },
+            "required": [
+              "question",
+              "why",
+              "check",
+              "criteria",
+              "picks",
+              "recommend_why"
+            ]
           },
           "advice": {
             "type": [

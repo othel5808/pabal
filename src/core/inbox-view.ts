@@ -8,6 +8,7 @@ import { parseJson } from './util.ts';
 import { inflateProfile } from './config.ts';
 import { pickAccount } from './routing.ts';
 import type { InboxOption } from './tasks.ts';
+import { planDecisionView } from './tasks.ts';
 
 export const RUNNER_LABEL: Record<string, string> = { native: 'native', claude: 'Claude Code', codex: 'Codex', agy: 'agy', shell: 'shell', fake: 'fake' };
 const STAGE_KO: Record<string, string> = { work: '작업', verify: '검증', review: '리뷰', merge: '반영' };
@@ -341,5 +342,8 @@ export function viewInbox(db: Db, i: Row): Row {
   const task_now = tid ? db.get("SELECT id, title, status, stage, status_reason, merged_sha, profile_id, model, (SELECT count(*) FROM inbox i2 WHERE i2.task_id = tasks.id AND i2.status = 'pending') AS pending_inbox FROM tasks WHERE id = ?", tid) ?? null : null;
   const origin = inboxOrigin(db, i);
   const options = (i.options as Row[]).map((o) => ({ ...o, next: optionNext(db, i, o.id, origin) }));
-  return { ...i, options, origin, task_now, ...(task_now ? { task_now: { ...task_now, done: task_now.status === 'done' || task_now.status === 'cancelled', worker: actorOf(db, task_now.profile_id, task_now.model ?? null) } } : {}) };
+  // 결정 요청의 짜임(물음 · 문제 · 확인할 것 · 기준 · 선택지 · 추천)은 decision 한 자리에만 — payload에 되풀이하지 않는다. 다른 종류는 null.
+  const decision = i.kind === 'plan_decision' ? planDecisionView(i) : null;
+  const payload = decision && i.payload && typeof i.payload === 'object' ? (({ decision: _d, ...rest }) => (Object.keys(rest).length ? rest : null))(i.payload as Row) : i.payload;
+  return { ...i, payload, decision, options, origin, task_now, ...(task_now ? { task_now: { ...task_now, done: task_now.status === 'done' || task_now.status === 'cancelled', worker: actorOf(db, task_now.profile_id, task_now.model ?? null) } } : {}) };
 }

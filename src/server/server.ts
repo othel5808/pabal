@@ -354,12 +354,13 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('GET', '/api/tasks/:id', ({ params }) => tk.taskDetail(db, params[0]!));
   // 예정(planned) 작업 고치기: 주어진 필드만 넘긴다(note: null은 메모 지움). touches만 주면 끝나지 않은 작업의 고칠 영역.
   route('PATCH', '/api/tasks/:id', ({ params, body }) => {
-    const patch: { title?: string; note?: string | null; needs_decision?: string; touches?: string | string[] | null } = {};
+    const patch: { title?: string; note?: string | null; needs_decision?: string; decision?: unknown; touches?: string | string[] | null } = {};
     if (body.title !== undefined) patch.title = String(body.title);
     // 고칠 영역만 주면 끝나지 않은 작업 무엇이든(예정이 아니어도) 바꾼다. null · 'none'이면 지움.
     if (body.touches !== undefined) patch.touches = body.touches;
     if (body.note !== undefined) patch.note = body.note === null ? null : String(body.note);
     if (body.needs_decision !== undefined && body.needs_decision !== null) patch.needs_decision = String(body.needs_decision);
+    if (body.decision !== undefined) patch.decision = body.decision;
     return tk.editPlannedTask(db, params[0]!, patch, ACTOR);
   });
   // 예정 작업에 지시서(본문 또는 지시문 파일)를 붙여 대기열로.
@@ -687,6 +688,7 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('POST', '/api/inbox/:id/resolve', ({ params, body }) => body.as_advised === true ? resolveAsAdvised(db, params[0]!, ACTOR, typeof body.note === 'string' ? body.note : undefined) : tk.resolveInbox(db, params[0]!, body.choice, body.note || undefined, ACTOR, {
     profile: typeof body.profile === 'string' ? body.profile : undefined,
     model: body.model === undefined ? undefined : body.model === null ? null : String(body.model),
+    pick: typeof body.pick === 'number' || typeof body.pick === 'string' ? body.pick : undefined,
   }));
   route('POST', '/api/inbox/:id/dismiss', ({ params }) => tk.dismissInbox(db, params[0]!, ACTOR));
 
