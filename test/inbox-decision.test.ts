@@ -81,6 +81,10 @@ test('짜임을 준 결정 요청: viewInbox가 decision을 내보내고, 물음
     assert.ok(!item.decision.question.includes('결정해 주세요'));
     assert.ok(!item.decision.question.includes('설정 고치기'));
     assert.equal(item.payload, null);
+    // 물음도 decision.question 한 자리에만 — 화면 자료의 본문에는 되풀이하지 않는다(저장된 본문은 그대로).
+    assert.equal(item.body, '');
+    assert.ok(!JSON.stringify({ ...item, decision: undefined, origin: undefined, task_now: undefined }).includes('어느 안으로 할까?'));
+    assert.ok(String(w.db.get('SELECT body FROM inbox WHERE id = ?', r.inbox_id)?.body).includes('어느 안으로 할까?'));
     assert.ok(!item.body.includes(ASK.why));
     assert.ok(!item.body.includes('설정 파일만 고친다'));
     // 처리 선택지(결정 답하기 · 예정 취소)는 그대로다.
@@ -96,6 +100,7 @@ test('선택지 없는 예전 꼴의 결정 요청: picks: []이고 지금처럼
     const r = createTask(w.db, { project: 'demo', title: '예전 꼴', planned: true, needs_decision: 'A안 vs B안?' }, 'user:test');
     const item = listInbox(w.db).find((i) => i.id === r.inbox_id)!;
     assert.deepEqual(item.decision, { question: 'A안 vs B안?', why: null, check: null, criteria: null, picks: [], recommend_why: null });
+    assert.equal(item.body, '');
     assert.equal(code(() => resolveInbox(w.db, r.inbox_id!, 'answer', undefined, 'user:test', { pick: 1 })), 'bad_choice');
     const done = resolveInbox(w.db, r.inbox_id!, 'answer', 'A안', 'user:test');
     assert.equal(done.resolved_note, 'A안');

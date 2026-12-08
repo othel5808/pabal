@@ -691,7 +691,7 @@ function showTask(d: Row): void {
   const answered = d.status === 'planned' ? d.inbox.filter((i: Row) => i.kind === 'plan_decision' && i.status === 'resolved' && i.resolution === 'answer') : [];
   if (answered.length) {
     console.log(`\n${dim('── 답한 결정')}`);
-    for (const i of answered) console.log(`  물음: ${tk.planDecisionQuestion(String(i.body)).replace(/\n/g, '\n    ')}\n  답: ${String(i.resolved_note?.trim() || i.relayed_words || '').replace(/\n/g, '\n    ')}  ${dim(`(${i.resolver_label ?? i.resolved_by})`)}`);
+    for (const i of answered) console.log(`  물음: ${String(i.decision?.question ?? tk.planDecisionQuestion(String(i.body))).replace(/\n/g, '\n    ')}\n  답: ${String(i.resolved_note?.trim() || i.relayed_words || '').replace(/\n/g, '\n    ')}  ${dim(`(${i.resolver_label ?? i.resolved_by})`)}`);
   }
   if (d.body) console.log(`\n${dim('── 요청')}\n${d.body.replace(/<fake>[\s\S]*?<\/fake>/g, '(fake 대본)').trim()}`);
   if (d.evidence.length) {

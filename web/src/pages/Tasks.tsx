@@ -818,8 +818,8 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
                 {pending.map((item: Row, i: number) => (
                   <Banner key={item.id} status="warning" title={`확인 필요 — ${item.title}`} collapsible={{defaultIsOpen: true}}>
                     <VStack gap={3}>
-                      <CopyableProse text={item.body ?? ''} render={t => <Prose text={t} />} />
-                      {item.body && <CopyMenu source={item.body} label="요청 내용 복사" />}
+                      <CopyableProse text={item.decision?.question ?? item.body ?? ''} render={t => <Prose text={t} />} />
+                      {(item.decision?.question ?? item.body) && <CopyMenu source={item.decision?.question ?? item.body} label="요청 내용 복사" />}
                       <Divider />
                       {/* 채운 단추는 서랍에 하나: 맨 위 확인 요청의 첫 선택지(inboxPrimaryAction). 감독 의견대로 단추는 내 차례 칸에서만 보인다. */}
                       <InboxActions item={item} onDone={detail.reload} primary={i === 0 ? firstOption(item) : null} />

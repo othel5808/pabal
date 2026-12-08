@@ -342,8 +342,10 @@ export function viewInbox(db: Db, i: Row): Row {
   const task_now = tid ? db.get("SELECT id, title, status, stage, status_reason, merged_sha, profile_id, model, (SELECT count(*) FROM inbox i2 WHERE i2.task_id = tasks.id AND i2.status = 'pending') AS pending_inbox FROM tasks WHERE id = ?", tid) ?? null : null;
   const origin = inboxOrigin(db, i);
   const options = (i.options as Row[]).map((o) => ({ ...o, next: optionNext(db, i, o.id, origin) }));
-  // 결정 요청의 짜임(물음 · 문제 · 확인할 것 · 기준 · 선택지 · 추천)은 decision 한 자리에만 — payload에 되풀이하지 않는다. 다른 종류는 null.
+  // 결정 요청의 짜임(물음 · 문제 · 확인할 것 · 기준 · 선택지 · 추천)은 decision 한 자리에만 — payload · body에 되풀이하지 않는다. 다른 종류는 null.
+  // 물음은 저장된 본문에서 읽어 decision.question으로 옮기고 화면 자료의 body는 비운다(저장된 본문 · 예전 요청은 그대로 — 예전 요청도 decision.question에서 읽는다).
   const decision = i.kind === 'plan_decision' ? planDecisionView(i) : null;
   const payload = decision && i.payload && typeof i.payload === 'object' ? (({ decision: _d, ...rest }) => (Object.keys(rest).length ? rest : null))(i.payload as Row) : i.payload;
-  return { ...i, payload, decision, options, origin, task_now, ...(task_now ? { task_now: { ...task_now, done: task_now.status === 'done' || task_now.status === 'cancelled', worker: actorOf(db, task_now.profile_id, task_now.model ?? null) } } : {}) };
+  const body = decision ? '' : i.body;
+  return { ...i, body, payload, decision, options, origin, task_now, ...(task_now ? { task_now: { ...task_now, done: task_now.status === 'done' || task_now.status === 'cancelled', worker: actorOf(db, task_now.profile_id, task_now.model ?? null) } } : {}) };
 }

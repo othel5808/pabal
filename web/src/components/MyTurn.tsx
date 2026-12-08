@@ -550,8 +550,8 @@ function InboxCard({item, fresh, onDone, onDismiss, isOpen: openProp, onOpenChan
           <AdviceBlock key={`${item.id}:${item.advice?.at ?? ''}`} item={item} onDone={onDone} isPrimary={primary === 'advice'} />
           <Collapsible defaultIsOpen={pending} chevronPosition="start" trigger={<Text type="supporting" color="secondary">요청 내용</Text>}>
             <VStack gap={1}>
-              <CopyableProse text={item.body ?? ''} render={t => <Prose text={t} />} />
-              {item.body && <CopyMenu source={item.body} label="요청 내용 복사" />}
+              <CopyableProse text={item.decision?.question ?? item.body ?? ''} render={t => <Prose text={t} />} />
+              {(item.decision?.question ?? item.body) && <CopyMenu source={item.decision?.question ?? item.body} label="요청 내용 복사" />}
             </VStack>
           </Collapsible>
           {pending ? <InboxActions item={item} onDone={onDone} primary={primary === 'advice' ? null : primary} /> : <Resolved item={item} />}
