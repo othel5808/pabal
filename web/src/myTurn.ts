@@ -109,6 +109,12 @@ export function primaryInboxId(rows: Item[], opened: string[], quiet = false): s
 export function inboxPrimaryAction(item: Item): string | null {
   if (item.status !== 'pending') return null;
   if (item.advice?.status === 'ok' && item.advice.recommend) return 'advice';
+  // 선택지가 있는 결정 요청(1단계의 decision.picks): 추천 선택지 단추('pick:<번호>'), 추천이 없으면 채우지 않는다.
+  const picks: Item[] = item.decision?.picks ?? [];
+  if (picks.length) {
+    const rec = picks.find(p => p.recommended);
+    return rec ? `pick:${rec.n}` : null;
+  }
   const first = (item.options ?? [])[0];
   return first && first.id !== 'cancel' ? String(first.id) : null;
 }

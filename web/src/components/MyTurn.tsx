@@ -1,6 +1,6 @@
 // 확인 요청을 그리고 처리하는 부품들과, 작업 화면 맨 위의 "내 차례" 묶음 · 아래쪽의 "처리한 확인 요청" 칸(테두리 상자 없이 선으로 나눈 줄).
 // 사용자가 답해야 진행되는 것이 한 곳(작업 화면)에 모인다. 응답이 없어도 만료되지 않는다. 셈 · 나눔은 myTurn.ts(순수 모듈)에 있다.
-import {useEffect, useRef, useState, useSyncExternalStore, type ReactNode} from 'react';
+import {Fragment, useEffect, useRef, useState, useSyncExternalStore, type ReactNode} from 'react';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
@@ -17,9 +17,10 @@ import {Tooltip} from '@astryxdesign/core/Tooltip';
 import {api, useData, type Row} from '../api';
 import {ModelPicker} from './ModelPicker';
 import {Pick, RowGroup, Rows, StatusBadge, Time, useNarrow} from '../ui';
-import {CopyMenu, CopyableProse} from '../copy';
+import {CopyMenu} from '../copy';
 import {resolverView} from '../actors';
 import {inboxPath, isYoloResolved} from '../yolo';
+import {inboxCardView, inboxChoices, isHardToUndo, noArrows, statusLine, type CardView, type Choice} from '../inboxCard';
 import {HANDLED_VIEWS, inboxPrimaryAction, myTurnGroups, myTurnTaskIds, primaryInboxId, type MyTurnGroups} from '../myTurn';
 import {showsRunCounts} from '../plannedTasks.ts';
 import {clearInboxFocus, focusLookupPath, focusedInbox, mergeFocused, needsFocusLookup, subscribeInboxFocus} from '../webNotify';
@@ -133,92 +134,151 @@ export function Prose({text}: {text: string}) {
 }
 
 /**
- * 선택지 단추와 메모 입력. 고르면 바로 처리한다. 각 선택이 무엇을 일으키는지, 메모가 무엇으로 쓰이는지 함께 보여 준다.
- * primary: 채울 선택지 id(null이면 채우지 않는다 — 화면의 채운 단추가 다른 곳에 있을 때). 주지 않으면 첫 선택지를 채운다(대화 · 메일 화면).
+ * 선택지 단추와 메모 입력. 위에서 아래로: 선택지 단추(고르면 한 줄 · 추천 표시 · 까닭) · 메모(메모가 쓰이는 선택지가 있을 때만) ·
+ * 다르게 답하기(결정 요청의 메모로 답하기 — 선택지 없는 예전 요청이면 펴진 채로) · 되돌리기 어려운 것(덜 눈에 띄게, 누르면 한 번 더 묻는다) ·
+ * 자세히(선택지마다 메모가 쓰이는 곳 · 이어서 하는 쪽, 그리고 extra). 단추를 나누는 것은 inboxCard.ts(inboxChoices)가 한다.
+ * primary: 채울 단추 key(null이면 채우지 않는다 — 화면의 채운 단추가 다른 곳에 있을 때, 'advice'면 감독이 권한 선택지).
+ * 주지 않으면 첫 단추를 채운다(대화 · 메일 화면).
  */
-export function InboxActions({item, onDone, primary}: {item: Row; onDone?: (resolved: Row) => void; primary?: string | null}) {
+export function InboxActions({item, onDone, primary, extra}: {item: Row; onDone?: (resolved: Row) => void; primary?: string | null; extra?: ReactNode}) {
   const [note, setNote] = useState('');
   const [error, setError] = useState<string | null>(null);
+  // 되돌리기 어려운 선택지를 눌렀을 때 한 번 더 묻는 중인 것.
+  const [confirming, setConfirming] = useState<Choice | null>(null);
   // 작업자를 바꿔 다시 맡기기: null이면 지금 그대로(서버에 보내지 않는다).
   const [profile, setProfile] = useState<string | null>(null);
   const [model, setModel] = useState<string | null>(null);
+  const isNarrow = useNarrow();
   const options: Row[] = item.options;
+  const view = inboxCardView(item);
+  const {main, other, hard, memo} = inboxChoices(item);
   const empty = !note.trim();
-  const required = options.filter(o => o.note_required);
-  const blocked = empty ? required : [];
-  const changeable = options.filter(o => o.next?.worker_changeable);
-  const resolve = async (choice: string) => {
+  const changeable = options.filter(o => o.next?.worker_changeable && !isHardToUndo(o));
+  const filled = (c: Choice, i: number) =>
+    primary === undefined ? i === 0 : primary === 'advice' ? c.recommended === 'advice' : c.key === primary;
+  const resolve = async (c: Choice) => {
     setError(null);
-    const o = options.find(x => x.id === choice);
-    const worker = o?.next?.worker_changeable ? {profile: profile ?? undefined, model: model === null ? undefined : model.trim() || null} : {};
+    const o = c.option;
+    const worker = o.next?.worker_changeable ? {profile: profile ?? undefined, model: model === null ? undefined : model.trim() || null} : {};
     try {
-      const r = await api('POST', `/api/inbox/${item.id}/resolve`, {choice, note: note.trim() || undefined, ...worker});
+      const r = await api('POST', `/api/inbox/${item.id}/resolve`, {choice: c.choice, note: note.trim() || undefined, ...(c.pick !== null ? {pick: c.pick} : {}), ...worker});
       onDone?.(r);
     } catch (e) {
       setError((e as Error).message);
     }
   };
+  // 메모가 있어야 누를 수 있는 단추(선택지 번호로 답하는 단추는 고른 글이 결정 내용이라 메모가 없어도 된다).
+  const blocked = (c: Choice) => c.pick === null && Boolean(c.option.note_required) && empty;
+  const memoFor = [...main, ...hard].filter(c => c.option.note || c.option.note_required);
+  const button = (c: Choice, variant: 'primary' | 'secondary') => (
+    <Button
+      label={c.label}
+      variant={variant}
+      width={isNarrow ? '100%' : undefined}
+      isDisabled={blocked(c)}
+      tooltip={blocked(c) ? '메모를 먼저 적어 주세요' : undefined}
+      clickAction={() => resolve(c)}
+    />
+  );
   return (
     <VStack gap={3}>
       {error && <Banner status="error" title={error} />}
-      <VStack gap={2}>
-        {options.map(o => (
-          <VStack key={o.id} gap={0.5}>
-            <Text type="supporting" color="secondary" display="block">
-              <Text type="supporting" weight="semibold" color="primary">
-                {o.label}
-              </Text>
-              {` — ${o.effect}`}
-            </Text>
-            {o.note && (
-              <Text type="supporting" color="secondary" display="block">
-                {`메모가 쓰이는 곳: ${o.note}`}
-              </Text>
-            )}
-            {o.next && <NextLine next={o.next} changed={o.next.worker_changeable && (profile !== null || model !== null)} />}
-          </VStack>
-        ))}
-      </VStack>
+      {main.length > 0 && (
+        <VStack gap={2}>
+          {main.map((c, i) => (
+            <HStack key={c.key} gap={2} vAlign="center" wrap="wrap">
+              {button(c, filled(c, i) ? 'primary' : 'secondary')}
+              <StackItem size="fill">
+                <VStack gap={0}>
+                  <HStack gap={1} vAlign="center" wrap="wrap">
+                    {c.recommended && <Badge label={c.recommended === 'advice' ? '추천 · 감독' : '추천'} variant="neutral" />}
+                    <Text type="supporting" color="secondary" wordBreak="break-word">
+                      {c.effect}
+                    </Text>
+                  </HStack>
+                  {c.why && (
+                    <Text type="supporting" color="secondary" display="block" wordBreak="break-word">
+                      {`까닭: ${c.why}`}
+                    </Text>
+                  )}
+                </VStack>
+              </StackItem>
+            </HStack>
+          ))}
+        </VStack>
+      )}
+      {memo && (
+        <TextInput
+          label="메모"
+          isOptional={!main.some(c => c.option.note_required)}
+          description={`${memoFor.map(c => `「${c.label}」`).join(' · ')}에 쓰입니다.${main.some(blocked) ? ' 메모를 적어야 누를 수 있는 선택지가 있습니다.' : ''}`}
+          value={note}
+          onChange={setNote}
+          placeholder={item.kind === 'lesson_guard' ? '예: npm run lint' : '예: 테스트는 고치지 말고 구현만 수정'}
+        />
+      )}
       {changeable.length > 0 && (
         <WorkerPicker item={item} options={changeable} profile={profile} model={model} onProfile={setProfile} onModel={setModel} />
       )}
-      <TextInput
-        label="메모"
-        isOptional={required.length === 0}
-        description={[
-          required.length ? `${required.map(o => `「${o.label}」`).join(' · ')}을(를) 고르려면 메모가 있어야 합니다.` : '',
-          options.some(o => o.note) ? '선택지마다 메모가 쓰이는 곳이 위에 적혀 있습니다.' : '',
-        ].filter(Boolean).join(' ') || undefined}
-        value={note}
-        onChange={setNote}
-        placeholder={item.kind === 'lesson_guard' ? '예: npm run lint' : '예: 테스트는 고치지 말고 구현만 수정'}
-      />
-      <HStack gap={2} wrap="wrap">
-        {options.map((o, i) => (
-          <Button
-            key={o.id}
-            label={o.label}
-            variant={o.id === 'cancel' ? 'destructive' : (primary === undefined ? i === 0 : o.id === primary) ? 'primary' : 'secondary'}
-            isDisabled={blocked.includes(o)}
-            tooltip={blocked.includes(o) ? '메모를 먼저 적어 주세요' : undefined}
-            clickAction={() => resolve(o.id)}
-          />
-        ))}
-      </HStack>
-      {blocked.length > 0 && (
-        <Text type="supporting" color="secondary">
-          {`${blocked.map(o => `「${o.label}」`).join(' · ')}은(는) 메모를 적어야 누를 수 있습니다.`}
-        </Text>
+      {other.length > 0 && (
+        <Collapsible defaultIsOpen={view.otherOpen} chevronPosition="start" trigger={<Text type="supporting" weight="semibold">다르게 답하기</Text>}>
+          <VStack gap={2}>
+            <TextInput label="결정 내용" value={note} onChange={setNote} placeholder="정한 것을 적어 주세요" />
+            <HStack gap={2} wrap="wrap">
+              {other.map(c => (
+                <Fragment key={c.key}>{button(c, (primary === undefined ? main.length === 0 : c.key === primary) ? 'primary' : 'secondary')}</Fragment>
+              ))}
+            </HStack>
+          </VStack>
+        </Collapsible>
       )}
+      {hard.length > 0 && !confirming && (
+        <HStack gap={2} hAlign="end" wrap="wrap">
+          {hard.map(c => (
+            <Button key={c.key} label={c.label} variant="ghost" size="sm" clickAction={() => setConfirming(c)} />
+          ))}
+        </HStack>
+      )}
+      {confirming && (
+        <VStack gap={2}>
+          <Banner status="warning" title={`${confirming.label}할까요?`} description={confirming.effect} />
+          <TextInput label="메모" isOptional value={note} onChange={setNote} description={confirming.option.note ?? '기록에만 남습니다.'} />
+          <HStack gap={2} wrap="wrap">
+            <Button label={`${confirming.label}하기`} variant="destructive" width={isNarrow ? '100%' : undefined} clickAction={() => resolve(confirming)} />
+            <Button label="그만두기" variant="secondary" width={isNarrow ? '100%' : undefined} onClick={() => setConfirming(null)} />
+          </HStack>
+        </VStack>
+      )}
+      <Collapsible defaultIsOpen={false} chevronPosition="start" trigger={<Text type="supporting" color="secondary">자세히</Text>}>
+        <VStack gap={2}>
+          {extra}
+          {options.map(o => (
+            <VStack key={o.id} gap={0.5}>
+              <Text type="supporting" color="secondary" display="block" wordBreak="break-word">
+                <Text type="supporting" weight="semibold" color="primary">
+                  {o.label}
+                </Text>
+                {` — ${o.effect}`}
+              </Text>
+              {o.note && (
+                <Text type="supporting" color="secondary" display="block" wordBreak="break-word">
+                  {`메모가 쓰이는 곳: ${o.note}`}
+                </Text>
+              )}
+              {o.next && <NextLine next={o.next} changed={o.next.worker_changeable && (profile !== null || model !== null)} />}
+            </VStack>
+          ))}
+        </VStack>
+      </Collapsible>
     </VStack>
   );
 }
 
-/** 선택지를 고르면 누가 이어서 하나(서버가 엔진과 같은 곳에서 읽은 값). 모델이 돌지 않으면 그렇게 적혀 온다. */
+/** 선택지를 고르면 누가 이어서 하나(서버가 엔진과 같은 곳에서 읽은 값). 모델이 돌지 않으면 그렇게 적혀 온다. 화살표는 "다음에"로 잇는다. */
 function NextLine({next, changed}: {next: Row; changed?: boolean}) {
   return (
-    <Text type="supporting" color={next.runs_model ? 'primary' : 'secondary'} display="block" wordBreak="break-word">
-      {`다음에: ${next.text}${changed ? ' (아래에서 고른 작업자로 바뀜)' : ''}`}
+    <Text type="supporting" color="secondary" display="block" wordBreak="break-word">
+      {`이어서: ${noArrows(next.text)}${changed ? ' (위에서 고른 작업자로 바뀜)' : ''}`}
     </Text>
   );
 }
@@ -296,7 +356,7 @@ function actorText(a: Row | null | undefined): string {
 }
 
 /** 요청이 "어디서 온 것인가" — 서버(inbox-view.ts)가 지금의 작업 · 교훈 · 대화에서 읽어 붙인 값. 자세한 부분은 접어 둔다. */
-export function InboxOrigin({origin, isPending = true}: {origin: Row | undefined; isPending?: boolean}) {
+export function InboxOrigin({origin, isPending = true, heading = ''}: {origin: Row | undefined; isPending?: boolean; heading?: string}) {
   if (!origin) return null;
   const t: Row | null = origin.task;
   const l: Row | null = origin.lesson;
@@ -311,7 +371,7 @@ export function InboxOrigin({origin, isPending = true}: {origin: Row | undefined
             </Text>
           )}
           <Text type="supporting" color="secondary" display="block" wordBreak="break-word">
-            {`${t.status === 'planned' ? '상태: 예정' : `${isPending ? '멈춘 단계' : '지금 단계'}: ${t.stage_label}`}${t.status_reason ? ` — ${t.status_reason}` : ''}`}
+            {statusLine(t, heading, isPending)}
           </Text>
           <Text type="supporting" color="secondary" display="block" wordBreak="break-word">
             {`작업자 ${actorText(t.worker)}${t.reviewer ? ` · 검토자 ${actorText(t.reviewer)}` : ' · 검토자 없음'}`}
@@ -443,60 +503,141 @@ export function Resolved({item}: {item: Row}) {
   );
 }
 
-/** 요청 제목 아래의 흐린 한 줄: "프로젝트 · 작업 제목"(작업에 묶이지 않았으면 나온 곳). */
-function OriginTitle({item}: {item: Row}) {
+/**
+ * 한 줄 사정: "프로젝트 · 어느 작업(링크) · 언제"(작업에 묶이지 않았으면 나온 곳), 에이전트 몫이면 그 표시.
+ * 작업자 · 검토자 · 상태 · 하는 일 · 종류 · 누구 몫인지의 까닭은 "더 보기"로 편다(지금 있는 정보는 다 펴면 보인다).
+ */
+function ContextLine({item, heading}: {item: Row; heading: string}) {
+  const [isOpen, setOpen] = useState(false);
   const o: Row | undefined = item.origin;
   const project = o?.project?.name ?? item.project_name;
   const t: Row | null = o?.task ?? null;
-  if (t)
-    return (
-      <Text type="supporting" color="secondary" wordBreak="break-word">
-        {project ? `${project} · ` : ''}
-        {t.deleted ? `작업 ${t.id}(지워짐)` : <Link href={`#/tasks/${t.id}`}>{t.title}</Link>}
-      </Text>
-    );
-  if (item.task_id)
-    return (
-      <Text type="supporting" color="secondary" wordBreak="break-word">
-        {project ? `${project} · ` : ''}
-        <Link href={`#/tasks/${item.task_id}`}>{item.task_title ?? item.task_id}</Link>
-      </Text>
-    );
-  const line = o?.line ?? project;
-  return line ? (
-    <Text type="supporting" color="secondary" wordBreak="break-word">
-      {line}
-    </Text>
-  ) : null;
+  const pending = item.status === 'pending';
+  const where = t ? (
+    <>
+      {project ? `${project} · ` : ''}
+      {t.deleted ? `작업 ${t.id}(지워짐)` : <Link href={`#/tasks/${t.id}`}>{t.title}</Link>}
+    </>
+  ) : item.task_id ? (
+    <>
+      {project ? `${project} · ` : ''}
+      <Link href={`#/tasks/${item.task_id}`}>{item.task_title ?? item.task_id}</Link>
+    </>
+  ) : (
+    o?.line ?? project ?? null
+  );
+  const owner = OWNER[item.owner as string];
+  return (
+    <VStack gap={1}>
+      <HStack gap={2} vAlign="center" wrap="wrap">
+        {item.owner === 'agent' && owner && <Badge label={owner.label} variant={owner.variant} />}
+        {where && (
+          <Text type="supporting" color="secondary" wordBreak="break-word">
+            {where}
+          </Text>
+        )}
+        <Time ms={item.created_at} />
+        <Button label={isOpen ? '접기' : '더 보기'} variant="ghost" size="sm" onClick={() => setOpen(!isOpen)} />
+      </HStack>
+      {isOpen && (
+        <VStack gap={1}>
+          <Text type="supporting" color="secondary" display="block" wordBreak="break-word">
+            {[`종류: ${KIND[item.kind] ?? item.kind}`, owner ? `${owner.label}${item.owner_reason ? ` — ${item.owner_reason}` : ''}` : ''].filter(Boolean).join(' · ')}
+          </Text>
+          <InboxOrigin origin={item.origin} isPending={pending} heading={heading} />
+        </VStack>
+      )}
+    </VStack>
+  );
 }
 
-/** 누구 몫인지(서버가 붙인 owner: user | agent | notice)와 그 까닭 한 줄(owner_reason). */
+/** 누구 몫인지(서버가 붙인 owner: user | agent | notice)의 이름. 사용자 몫은 "내 차례" 칸이 이미 말하므로 한 줄 사정에는 에이전트 몫만 표시한다. */
 const OWNER: Record<string, {label: string; variant: 'warning' | 'neutral'}> = {
   user: {label: '내가 정할 것', variant: 'warning'},
   agent: {label: '에이전트가 처리할 수 있음', variant: 'neutral'},
   notice: {label: '알림', variant: 'neutral'},
 };
 
-function OwnerLine({item}: {item: Row}) {
-  const o = OWNER[item.owner as string];
-  if (!o) return null;
+/** 이름 붙은 짧은 글 한 줄(무슨 문제 · 확인할 것 · 기준). */
+function Fact({label, text}: {label: string; text: string | null}) {
+  if (!text) return null;
   return (
-    <HStack gap={2} vAlign="center" wrap="wrap">
-      <Badge label={o.label} variant={o.variant} />
-      {item.owner_reason && (
-        <StackItem size="fill">
-          <Text type="supporting" color="secondary" wordBreak="break-word" maxLines={2}>
-            {item.owner_reason}
-          </Text>
-        </StackItem>
+    <VStack gap={0.5}>
+      <Text type="supporting" weight="semibold">
+        {label}
+      </Text>
+      <Prose text={text} />
+    </VStack>
+  );
+}
+
+/** 무슨 문제 · 확인할 것 · 기준 · 남은 결함(처음 몇 줄) — 있는 것만. 물음의 나머지 줄과 정해진 꼴이 아닌 본문도 여기. */
+function CardFacts({v}: {v: CardView}) {
+  return (
+    <>
+      {v.questionRest && <Prose text={v.questionRest} />}
+      {v.extraBody && <Prose text={v.extraBody} />}
+      <Fact label="무슨 문제" text={v.problem} />
+      <Fact label="확인할 것" text={v.check} />
+      <Fact label="고르는 기준" text={v.criteria} />
+      <Fact label="확인하지 못한 것" text={v.unknown} />
+      {v.detailShort.length > 0 && (
+        <VStack gap={0}>
+          {v.detailShort.map((l, i) => (
+            <Text key={i} type="supporting" display="block" wordBreak="break-word">
+              {l}
+            </Text>
+          ))}
+          {v.detailMore > 0 && (
+            <Text type="supporting" color="secondary" display="block">
+              {`나머지 ${v.detailMore}줄은 자세히에 있습니다.`}
+            </Text>
+          )}
+        </VStack>
       )}
-    </HStack>
+    </>
+  );
+}
+
+/** "자세히" 안에 같이 넣는 것: 원래 제목 · 앞서 한 일 · 자세한 글 전체 · 감독 의견 전체 · 요청 원문 복사. */
+function CardMore({item, v, onDone}: {item: Row; v: CardView; onDone?: (resolved: Row) => void}) {
+  const source = item.decision?.question ?? item.body ?? '';
+  return (
+    <VStack gap={2}>
+      {v.titleNote && (
+        <Text type="supporting" color="secondary" display="block" wordBreak="break-word">
+          {`제목: ${v.titleNote}`}
+        </Text>
+      )}
+      {v.before && (
+        <Text type="supporting" color="secondary" display="block" wordBreak="break-word">
+          {`앞서 한 일: ${v.before}`}
+        </Text>
+      )}
+      {v.detail && v.detailMore > 0 && <Prose text={v.detail} />}
+      {item.advice && <AdviceBlock key={`${item.id}:${item.advice?.at ?? ''}`} item={item} onDone={onDone} />}
+      {source && <CopyMenu source={source} label="요청 내용 복사" />}
+    </VStack>
   );
 }
 
 /**
- * 확인 요청 한 줄(테두리 상자 없이 — 줄 사이는 Rows의 선이 가른다). 첫 줄: 종류(대기 중이면 주황) · 요청 제목과 나온 곳 · 시각 · "정하기".
- * 대기 중인 요청은 "정하기"를 누르면 그 아래에 내용 · 감독 의견 · 선택지가 펼쳐진다. 처리된 요청은 결과를 늘 펼쳐 보인다.
+ * 대기 중인 요청의 본문 — 물음 아래부터: 무슨 문제 · 확인할 것 · 기준 · 선택지 단추 · 다르게 답하기 · 되돌리기 어려운 것 · 자세히.
+ * 내 차례 줄과 작업 상세 서랍이 같이 쓴다(물음 한 줄 · 한 줄 사정은 그리는 쪽이 둔다).
+ */
+export function InboxBody({item, onDone, primary}: {item: Row; onDone?: (resolved: Row) => void; primary?: string | null}) {
+  const v = inboxCardView(item);
+  return (
+    <VStack gap={3}>
+      <CardFacts v={v} />
+      <InboxActions item={item} onDone={onDone} primary={primary} extra={<CardMore item={item} v={v} onDone={onDone} />} />
+    </VStack>
+  );
+}
+
+/**
+ * 확인 요청 한 줄(테두리 상자 없이 — 줄 사이는 Rows의 선이 가른다). 위에서 아래로: 물음 한 줄 · 한 줄 사정, 펼치면 무슨 문제 · 기준 · 선택지 단추.
+ * 대기 중인 요청은 "정하기"를 누르면 그 아래가 펼쳐진다. 처리된 요청은 결과를 늘 보이고 물음의 사정은 "자세히"로 접는다.
  * emphasis: 이 요청이 화면의 채운 단추를 받는가(myTurn.ts primaryInboxId). 접혀 있으면 "정하기"가, 펼쳐 있으면 그 안의 한 단추(inboxPrimaryAction)가 채워진다.
  */
 function InboxCard({item, fresh, onDone, onDismiss, isOpen: openProp, onOpenChange, emphasis = false}: {
@@ -524,38 +665,43 @@ function InboxCard({item, fresh, onDone, onDismiss, isOpen: openProp, onOpenChan
     ref.current?.scrollIntoView({block: 'start', behavior: 'smooth'});
     clearInboxFocus();
   }, [focused]);
-  const showBody = !pending || isOpen;
+  const v = inboxCardView(item);
   return (
     <VStack ref={ref} gap={3}>
-      <HStack gap={2} vAlign="center" wrap="wrap">
-        <Badge label={KIND[item.kind] ?? item.kind} variant={pending ? 'warning' : 'neutral'} />
+      <HStack gap={2} vAlign="start">
+        {!pending && <Badge label={KIND[item.kind] ?? item.kind} variant="neutral" />}
         {!pending && <Badge label={item.task_now?.done ? '처리됨 · 끝남' : '처리됨'} variant={item.task_now?.done ? 'neutral' : 'success'} />}
         <StackItem size="fill">
-          <VStack gap={0}>
+          <VStack gap={0.5}>
             <Text weight="semibold" wordBreak="break-word">
-              {item.title}
+              {v.heading}
             </Text>
-            <OriginTitle item={item} />
+            <ContextLine item={item} heading={v.heading} />
           </VStack>
         </StackItem>
-        <Time ms={item.created_at} />
-        {pending && <Button label={isOpen ? '접기' : '정하기'} variant={emphasis && !isOpen ? 'primary' : 'secondary'} size="sm" onClick={() => setOpen(!isOpen)} />}
+        {pending && (
+          <StackItem size="static">
+            <Button label={isOpen ? '접기' : '정하기'} variant={emphasis && !isOpen ? 'primary' : 'secondary'} size="sm" onClick={() => setOpen(!isOpen)} />
+          </StackItem>
+        )}
       </HStack>
-      {showBody && (
+      {pending && isOpen && (
         <VStack gap={3}>
-          {lit && pending && <Banner status="info" title="알림에서 연 요청입니다" />}
+          {lit && <Banner status="info" title="알림에서 연 요청입니다" />}
+          <InboxBody item={item} onDone={onDone} primary={primary} />
+        </VStack>
+      )}
+      {!pending && (
+        <VStack gap={3}>
           {fresh && <Banner status="success" title="방금 처리했습니다" description={item.outcome ?? undefined} />}
-          <OwnerLine item={item} />
-          <InboxOrigin origin={item.origin} isPending={pending} />
-          <AdviceBlock key={`${item.id}:${item.advice?.at ?? ''}`} item={item} onDone={onDone} isPrimary={primary === 'advice'} />
-          <Collapsible defaultIsOpen={pending} chevronPosition="start" trigger={<Text type="supporting" color="secondary">요청 내용</Text>}>
-            <VStack gap={1}>
-              <CopyableProse text={item.decision?.question ?? item.body ?? ''} render={t => <Prose text={t} />} />
-              {(item.decision?.question ?? item.body) && <CopyMenu source={item.decision?.question ?? item.body} label="요청 내용 복사" />}
+          <Resolved item={item} />
+          <Collapsible defaultIsOpen={false} chevronPosition="start" trigger={<Text type="supporting" color="secondary">자세히</Text>}>
+            <VStack gap={2}>
+              <CardFacts v={v} />
+              <CardMore item={item} v={v} />
             </VStack>
           </Collapsible>
-          {pending ? <InboxActions item={item} onDone={onDone} primary={primary === 'advice' ? null : primary} /> : <Resolved item={item} />}
-          {!pending && onDismiss && !item.dismissed_at && (
+          {onDismiss && !item.dismissed_at && (
             <HStack gap={2} hAlign="end">
               <Button label="치우기" variant="secondary" size="sm" tooltip="방금 처리한 것에서 빼고 처리됨 보기에만 둡니다" clickAction={onDismiss} />
             </HStack>

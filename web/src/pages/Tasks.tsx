@@ -30,7 +30,8 @@ import {Block, COST_NOTE, FormDialog, Mono, Page, RowGroup, STAGE, STATUS, Stage
 import {CopyMenu, CopyableProse} from '../copy';
 import {relTime} from '../relTime';
 import {actorText, decisionView, eventActorText} from '../actors';
-import {AuthorBadge, HandledBlock, InboxActions, MyTurnBlock, Prose, Resolved, useTurn} from '../components/MyTurn';
+import {AuthorBadge, HandledBlock, InboxBody, MyTurnBlock, Prose, Resolved, useTurn} from '../components/MyTurn';
+import {inboxCardView} from '../inboxCard';
 import {commentBlockView, hasPendingDecision, isAgentCreated, newTaskSubtitle, plannedSummaryLine, queueSummaryText, runStartedAt, showsRunCounts, splitQueueTasks} from '../plannedTasks.ts';
 import {inboxPrimaryAction, splitTurnRows} from '../myTurn';
 import {elapsedText} from '../runTab';
@@ -907,14 +908,9 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
                   ))}
                 {quietRunLabel(task as {id: string; status: string}) && <Banner status="warning" title={`${quietRunLabel(task as {id: string; status: string})} — 마지막 활동 뒤 출력 없음`} />}
                 {pending.map((item: Row, i: number) => (
-                  <Banner key={item.id} status="warning" title={`확인 필요 — ${item.title}`} collapsible={{defaultIsOpen: true}}>
-                    <VStack gap={3}>
-                      <CopyableProse text={item.decision?.question ?? item.body ?? ''} render={t => <Prose text={t} />} />
-                      {(item.decision?.question ?? item.body) && <CopyMenu source={item.decision?.question ?? item.body} label="요청 내용 복사" />}
-                      <Divider />
-                      {/* 채운 단추는 서랍에 하나: 맨 위 확인 요청의 첫 선택지(inboxPrimaryAction). 감독 의견대로 단추는 내 차례 칸에서만 보인다. */}
-                      <InboxActions item={item} onDone={detail.reload} primary={i === 0 ? firstOption(item) : null} />
-                    </VStack>
+                  <Banner key={item.id} status="warning" title={inboxCardView(item).heading} collapsible={{defaultIsOpen: true}}>
+                    {/* 채운 단추는 서랍에 하나: 맨 위 확인 요청의 첫 선택지(추천이 있으면 추천 — inboxPrimaryAction). 감독 의견대로 단추는 자세히 안에 있다. */}
+                    <InboxBody item={item} onDone={detail.reload} primary={i === 0 ? firstOption(item) : null} />
                   </Banner>
                 ))}
                 {answered.length > 0 && (
@@ -925,7 +921,7 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
                           <HStack gap={2} vAlign="center" wrap="wrap">
                             <Time ms={item.resolved_at ?? item.created_at} />
                             <Text weight="semibold" wordBreak="break-word">
-                              {item.title}
+                              {inboxCardView(item).heading}
                             </Text>
                           </HStack>
                           <Resolved item={item} />
