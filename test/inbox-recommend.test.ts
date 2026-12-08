@@ -151,7 +151,7 @@ test('API: POST /api/inbox/:id/recommend', async () => {
   const w = world();
   try {
     const { item } = limitItem(w);
-    const app = createApp(w.db, { webDir: '/nonexistent' });
+    const app = createApp(w.db, { port: 0, webDir: '/nonexistent' });
     const { port } = await app.listen();
     try {
       const post = (body: unknown) => fetch(`http://127.0.0.1:${port}/api/inbox/${item.id}/recommend`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -173,7 +173,7 @@ test('API: Origin 없이(에이전트 셸의 curl 등) 붙인 추천은 에이�
   const w = world();
   try {
     const { item } = limitItem(w);
-    const app = createApp(w.db, { webDir: '/nonexistent' });
+    const app = createApp(w.db, { port: 0, webDir: '/nonexistent' });
     const { port } = await app.listen();
     try {
       const post = (body: unknown, headers: Record<string, string> = {}) => fetch(`http://127.0.0.1:${port}/api/inbox/${item.id}/recommend`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
