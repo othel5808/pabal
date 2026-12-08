@@ -1531,8 +1531,8 @@ export class Engine {
     if (n.outside.length) {
       emit(this.db, {
         type: 'task.outside_touches', actor: 'engine', task_id: t.id, project_id: project.id,
-        message: `적어 둔 고칠 영역(${(flags.touches as string[]).join(', ')}) 밖을 고침: ${outsideTouchesText(n.outside)} — 기록만 함`,
-        data: { files: n.outside.slice(0, 10), count: n.outside.length, touches: flags.touches },
+        message: `적어 둔 고칠 영역(${(flags.touches as string[]).join(', ')}) 밖을 고침: ${outsideTouchesText(n.outside, n.count)} — 기록만 함`,
+        data: { files: n.outside.slice(0, 10), count: n.count, touches: flags.touches },
       });
     }
     return n.flags;

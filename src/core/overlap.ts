@@ -13,6 +13,7 @@
 //
 // 판정(touchesWait · filesWait)은 메모리 위의 순수 계산이다. 엔진(src/engine/engine.ts)과 뿌리 원인(src/core/blockers.ts)이
 // overlapContext로 한 번 읽은 것 위에서 같은 함수를 부른다. "같은 저장소"는 반영 차례와 같은 정규화(repoKey — git.repoIdentity)에 기준 브랜치를 더한 것이다.
+import { createHash } from 'node:crypto';
 import type { Db, Row } from './db.ts';
 import { IrisError, globToRegExp, matchAny, now, parseJson } from './util.ts';
 import { getSettings } from './settings.ts';
@@ -402,17 +403,34 @@ export function outsideTouchesText(files: string[], count = files.length): strin
   return count > OUTSIDE_SHOWN ? `${shown} 외 ${count - OUTSIDE_SHOWN}개` : shown;
 }
 
+/** 영역 밖 파일 전체 목록의 지문. flags에는 상한까지만 싣으므로, 잘린 뒤쪽의 변화는 이것으로 알아챈다. */
+function outsideSig(files: string[]): string {
+  return createHash('sha256').update(files.join('\0')).digest('hex');
+}
+
 /**
  * 영역 밖을 고친 것을 견주어 flags에 실을 꼴로. 영역을 적지 않았으면 null(대상 아님 · 손대지 않음).
- * changed: 지난번(flags.outside_touches)과 목록이 다르다 — 엔진은 달라졌고 비지 않았을 때만 사건을 남긴다.
+ * flags: 목록은 상한(CHANGED_FILES_MAX)까지, 전체 수(outside_touches_count)와 전체 목록의 지문(outside_touches_sig)을 같이 싣는다.
+ * changed: 지난번과 전체 목록이 다르다(지문으로 견준다. 지문이 없던 옛 기록은 목록으로) — 엔진은 달라졌고 비지 않았을 때만 사건을 남긴다.
  */
-export function outsideTouchesNote(flags: Row, files: string[], shared: string[]): { outside: string[]; flags: { outside_touches: string[] | null }; changed: boolean } | null {
+export function outsideTouchesNote(flags: Row, files: string[], shared: string[]): {
+  outside: string[]; count: number;
+  flags: { outside_touches: string[] | null; outside_touches_count: number | null; outside_touches_sig: string | null };
+  changed: boolean;
+} | null {
   const touches = strList(flags?.touches);
   if (!touches.length) return null;
-  const outside = outsideTouches(touches, files, shared).slice(0, CHANGED_FILES_MAX);
-  const before = strList(flags?.outside_touches);
-  const changed = JSON.stringify(before) !== JSON.stringify(outside);
-  return { outside, flags: { outside_touches: outside.length ? outside : null }, changed };
+  const all = outsideTouches(touches, files, shared);
+  const sig = all.length ? outsideSig(all) : null;
+  const before: string | null = typeof flags?.outside_touches_sig === 'string'
+    ? flags.outside_touches_sig
+    : (strList(flags?.outside_touches).length ? outsideSig(strList(flags?.outside_touches)) : null);
+  const outside = all.slice(0, CHANGED_FILES_MAX);
+  return {
+    outside, count: all.length,
+    flags: { outside_touches: all.length ? outside : null, outside_touches_count: all.length || null, outside_touches_sig: sig },
+    changed: before !== sig,
+  };
 }
 
 /** 최근 며칠 사이 영역 밖을 고쳐 사건을 남긴 작업 수. */

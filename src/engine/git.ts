@@ -12,11 +12,12 @@ export interface GitResult {
 // 시스템이 하는 git 동작은 사용자 설정(서명·훅)에 좌우되지 않게 한다.
 const SYS_ENV = { GIT_AUTHOR_NAME: 'iris', GIT_AUTHOR_EMAIL: 'iris@localhost', GIT_COMMITTER_NAME: 'iris', GIT_COMMITTER_EMAIL: 'iris@localhost', GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true' };
 
-export function git(cwd: string, args: string[], env: Record<string, string> = {}): GitResult {
+/** raw: 출력을 다듬지 않고 그대로 돌려준다(-z 출력처럼 앞뒤 공백도 경로의 일부일 때). */
+export function git(cwd: string, args: string[], env: Record<string, string> = {}, raw = false): GitResult {
   const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'advice.detachedHead=false', ...args], {
     cwd, encoding: 'utf8', env: { ...process.env, ...SYS_ENV, ...env }, maxBuffer: 64 * 1024 * 1024,
   });
-  return { ok: r.status === 0, code: r.status ?? -1, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim() || (r.error?.message ?? '') };
+  return { ok: r.status === 0, code: r.status ?? -1, out: raw ? (r.stdout ?? '') : (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim() || (r.error?.message ?? '') };
 }
 
 export function revParse(cwd: string, ref: string): string | null {
@@ -65,9 +66,10 @@ export function commitAll(cwd: string, message: string): string | null {
   return r.ok ? revParse(cwd, 'HEAD') : null;
 }
 
+/** base...head에서 바뀐 파일의 실제 경로. -z로 읽는다 — 기본 설정(core.quotepath)의 이스케이프 꼴("\355\225\234…")로는 글롭 · 다른 목록과 견줄 수 없다. */
 export function changedFiles(cwd: string, base: string, head = 'HEAD'): string[] {
-  const r = git(cwd, ['diff', '--name-only', `${base}...${head}`]);
-  return r.ok && r.out ? r.out.split('\n') : [];
+  const r = git(cwd, ['diff', '--name-only', '-z', `${base}...${head}`], {}, true);
+  return r.ok ? r.out.split('\0').filter(Boolean) : [];
 }
 
 export function diffStat(cwd: string, base: string, head = 'HEAD'): string {

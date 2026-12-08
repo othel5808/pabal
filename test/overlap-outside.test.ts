@@ -8,7 +8,10 @@ import { world, fake, type World } from './helpers.ts';
 import { createTask, getTask } from '../src/core/tasks.ts';
 import { updateProject } from '../src/core/config.ts';
 import { listEvents } from '../src/core/events.ts';
-import { outsideTouches, outsideTouchesStats } from '../src/core/overlap.ts';
+import { outsideTouches, outsideTouchesNote, outsideTouchesStats, CHANGED_FILES_MAX } from '../src/core/overlap.ts';
+import { changedFiles } from '../src/engine/git.ts';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 
 const BIN = join(import.meta.dirname, '..', 'bin', 'iris.mjs');
 function iris(home: string, args: string[]) {
@@ -71,6 +74,53 @@ test('엔진: 공용 파일은 영역 밖으로 치지 않는다 · 영역 밖�
     assert.equal(getTask(w.db, t.id).status, 'done');
     assert.equal(events(w, 'task.outside_touches', t.id).length, 0);
     assert.doesNotMatch(iris(w.db.home, ['status']).stdout, /영역 밖을 고친/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('영역 밖 파일이 상한(1,000개)을 넘어도 전체 수를 세고, 잘린 부분의 목록 변화도 알아챈다', () => {
+  const many = Array.from({ length: CHANGED_FILES_MAX + 5 }, (_, i) => `x/${String(i).padStart(5, '0')}.ts`);
+  const first = outsideTouchesNote({ touches: ['src/a.ts'] }, many, [])!;
+  assert.equal(first.changed, true);
+  assert.equal(first.count, CHANGED_FILES_MAX + 5, '전체 수');
+  assert.equal(first.flags.outside_touches!.length, CHANGED_FILES_MAX);
+  assert.equal(first.flags.outside_touches_count, CHANGED_FILES_MAX + 5);
+  const flags = { touches: ['src/a.ts'], ...first.flags };
+  assert.equal(outsideTouchesNote(flags, many, [])!.changed, false, '같은 목록이면 되풀이하지 않는다');
+  const tail = [...many.slice(0, -1), 'x/zzzzz.ts'];
+  assert.equal(outsideTouchesNote(flags, tail, [])!.changed, true, '잘린 뒤쪽만 달라져도 알아챈다');
+  const more = [...many, 'x/zzzzz.ts'];
+  const n = outsideTouchesNote(flags, more, [])!;
+  assert.equal(n.changed, true, '잘린 뒤쪽에 하나 더해져도 알아챈다');
+  assert.equal(n.count, CHANGED_FILES_MAX + 6);
+});
+
+test('바뀐 파일은 git의 이스케이프 꼴이 아니라 실제 경로로 읽는다(한글 파일 이름)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'iris-outside-'));
+  try {
+    const g = (...a: string[]) => spawnSync('git', ['-c', 'core.quotepath=true', ...a], { cwd: dir, encoding: 'utf8' });
+    g('init', '-q', '-b', 'main');
+    writeFileSync(join(dir, 'base.txt'), '0');
+    g('add', '-A'); g('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'base');
+    writeFileSync(join(dir, '한글.ts'), '1');
+    writeFileSync(join(dir, 'a b.ts'), '1');
+    writeFileSync(join(dir, ' lead.ts'), '1');
+    g('add', '-A'); g('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'k');
+    assert.deepEqual(changedFiles(dir, 'HEAD~1', 'HEAD').sort(), [' lead.ts', 'a b.ts', '한글.ts'].sort());
+    assert.deepEqual(outsideTouches(['한글.ts', 'a b.ts', ' lead.ts'], changedFiles(dir, 'HEAD~1', 'HEAD'), []), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('엔진: 한글 파일 이름을 영역에 정확히 적고 그것만 고치면 영역 밖으로 치지 않는다', async () => {
+  const w = world({ verify: ['true'] });
+  try {
+    const t = createTask(w.db, { project: 'demo', title: 'k', body: fake({ work: [{ write: { 'src/한글.ts': '1' } }] }), touches: 'src/한글.ts' }, 'test').task;
+    await w.engine.drain();
+    assert.equal(getTask(w.db, t.id).status, 'done');
+    assert.equal(events(w, 'task.outside_touches', t.id).length, 0);
   } finally {
     w.cleanup();
   }

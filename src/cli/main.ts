@@ -704,7 +704,7 @@ function showTask(d: Row): void {
   if (d.touches?.length) console.log(`고칠 영역: ${d.touches.join(', ')}${d.touches_from === 'brief' ? dim(' (지시서의 touches: 줄)') : ''}`);
   for (const p of Array.isArray(d.flags?.overlap_passed) ? d.flags.overlap_passed : []) console.log(c('33', `${p.with}와 같은 파일(${(p.globs ?? []).join(', ')})을 같이 고침 — ${overlapPassWhyText(p.why, p.max_min)}`));
   const outside: string[] = Array.isArray(d.flags?.outside_touches) ? d.flags.outside_touches : [];
-  if (outside.length && d.touches?.length) console.log(c('33', `적어 둔 영역 밖을 고침: ${outsideTouchesText(outside)}`));
+  if (outside.length && d.touches?.length) console.log(c('33', `적어 둔 영역 밖을 고침: ${outsideTouchesText(outside, typeof d.flags?.outside_touches_count === 'number' ? d.flags.outside_touches_count : outside.length)}`));
   printOrder(d);
   // 끝나지 않은 작업이면 항상 보인다. 자기 실행이 돌고 있는 것은 서 있는 것이 아니므로 "지금 상태"로 적는다.
   if (d.blocker) {
