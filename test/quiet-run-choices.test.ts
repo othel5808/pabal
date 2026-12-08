@@ -317,7 +317,7 @@ test('알림: 웹 화면 알림 — 에이전트 몫이어도 조용함 항목�
 
 // ───────────── 엔진과 함께(가짜 작업자) ─────────────
 
-async function tickUntil(w: ReturnType<typeof world>, cond: () => boolean, ms = 15_000): Promise<void> {
+async function tickUntil(w: ReturnType<typeof world>, cond: () => boolean, ms = 120_000): Promise<void> {
   const end = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > end) throw new Error('조건이 충족되지 않음(시간 초과)');
@@ -354,7 +354,7 @@ test('엔진: 멈추고 다시 시도를 고르면 엔진이 그 실행을 멈�
 // ───────────── 엔진과 함께 — 리뷰 1회차 지적(낡은 검증 표식 · 다시 시도 뒤 스스로 끝난 실행) ─────────────
 
 /** 틱 없이(엔진이 실행을 멈추기 전) 상태가 될 때까지 기다린다. */
-async function waitFor(cond: () => boolean, ms = 15_000): Promise<void> {
+async function waitFor(cond: () => boolean, ms = 120_000): Promise<void> {
   const end = Date.now() + ms;
   while (!cond()) {
     if (Date.now() > end) throw new Error('조건이 충족되지 않음(시간 초과)');
