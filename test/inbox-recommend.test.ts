@@ -169,7 +169,7 @@ test('API: POST /api/inbox/:id/recommend', async () => {
   }
 });
 
-test('API: Origin 없이(에이전트 셸의 curl 등) 붙인 추천은 에이전트, 웹 화면(같은 출처 Origin)에서 붙인 추천은 사용자로 나온다', async () => {
+test('API: Origin 없이(에이전트 셸의 curl 등) 붙인 추천은 에이전트, 같은 출처 Origin을 붙여 부르면 붙인 쪽을 가릴 수 없어 불명 — 사용자로 나오지 않는다', async () => {
   const w = world();
   try {
     const { item } = limitItem(w);
@@ -182,7 +182,9 @@ test('API: Origin 없이(에이전트 셸의 curl 등) 붙인 추천은 에이�
       const u = await post({ choice: 'another_round', why: '한 번 더' }, { origin: `http://127.0.0.1:${port}` });
       const uj = await u.json();
       assert.equal(u.status, 200, JSON.stringify(uj));
-      assert.deepEqual(uj.recommends.map((r: any) => r.by), ['user']);
+      // 웹 화면에는 추천을 붙이는 단추가 없고 Origin은 누구나 붙일 수 있다 — 에이전트가 붙여도 사용자 추천으로 보이면 안 된다.
+      assert.deepEqual(uj.recommends.map((r: any) => r.by), ['unknown']);
+      assert.ok(!uj.recommends.some((r: any) => String(r.actor).startsWith('user:')), JSON.stringify(uj.recommends));
     } finally {
       await app.close();
     }
