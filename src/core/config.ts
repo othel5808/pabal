@@ -513,6 +513,8 @@ export function addProject(db: Db, input: ProjectInput, actor: string): Row {
   if (input.supervisor_auto !== undefined) supervisorAuto(input.supervisor_auto);
   const split = input.split !== undefined ? splitFor(kind, input.split) : 'off';
   const parallel = input.parallel !== undefined ? projectParallel(input.parallel) : 0;
+  // 값 검사는 프로젝트를 넣기 전에 한다 — 잘못된 값이면 프로젝트가 남지 않게.
+  const sharedFiles = input.shared_files !== undefined ? parseSharedFiles(input.shared_files) : [];
   const id = newId('proj');
   const ts = now();
   db.run(
@@ -530,7 +532,7 @@ export function addProject(db: Db, input: ProjectInput, actor: string): Row {
   if (commonBrief) db.run('UPDATE projects SET common_brief = ? WHERE id = ?', commonBrief, id);
   if (split !== 'off') db.run('UPDATE projects SET split = ? WHERE id = ?', split, id);
   if (parallel) db.run('UPDATE projects SET parallel = ? WHERE id = ?', parallel, id);
-  if (input.shared_files !== undefined && parseSharedFiles(input.shared_files).length) db.run('UPDATE projects SET shared_files = ? WHERE id = ?', JSON.stringify(parseSharedFiles(input.shared_files)), id);
+  if (sharedFiles.length) db.run('UPDATE projects SET shared_files = ? WHERE id = ?', JSON.stringify(sharedFiles), id);
   if (supId || input.supervisor_auto !== undefined || input.supervisor_max !== undefined)
     db.run('UPDATE projects SET supervisor_profile_id = ?, supervisor_auto = ?, supervisor_max = ? WHERE id = ?', supId, input.supervisor_auto !== undefined ? supervisorAuto(input.supervisor_auto) : 'off', input.supervisor_max !== undefined ? intIn(input.supervisor_max, 0, 20, '감독이 스스로 돌려보내는 횟수(supervisor_max)') : 2, id);
   emit(db, { type: 'project.added', actor, project_id: id, message: `프로젝트 추가: ${name} (${kind}${base ? `, 기준 ${base}` : ''})`, data: {} });

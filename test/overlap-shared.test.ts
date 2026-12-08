@@ -6,7 +6,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { world, fake, tmp, type World } from './helpers.ts';
-import { getProject, updateProject } from '../src/core/config.ts';
+import { addProject, getProject, updateProject } from '../src/core/config.ts';
 import { createTask, getTask } from '../src/core/tasks.ts';
 import { getSettings, updateSettings } from '../src/core/settings.ts';
 import { listEvents } from '../src/core/events.ts';
@@ -218,6 +218,70 @@ test('넘긴 일이 없으면 status에 그 줄을 내지 않는다', () => {
   const w = world();
   try {
     assert.doesNotMatch(iris(w.db.home, ['status']).stdout, /넘겨 같이 돌린/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('실행 슬롯이 다 찬 동안에도 영역 기다림이 시작된 때를 적는다', async () => {
+  const w = world({ verify: ['true'] });
+  const hold = join(tmp('hold'), 'go');
+  try {
+    updateSettings(w.db, { max_parallel: 1 }, 'test');
+    const a = held(w, 'a', hold, 'src/a/**');
+    await until(w, 'a 시작', () => getTask(w.db, a.id).status === 'running');
+    const b = held(w, 'b', hold, 'src/a/x.ts');
+    await w.engine.tick();
+    assert.equal(getTask(w.db, b.id).status, 'queued');
+    assert.equal(typeof getTask(w.db, b.id).flags.overlap_wait_since, 'number', '슬롯과 무관하게 기다리기 시작한 때를 적는다');
+    assert.equal(events(w, 'task.overlap_passed', b.id).length, 0);
+  } finally {
+    writeFileSync(hold, '1');
+    await w.engine.drain();
+    w.cleanup();
+  }
+});
+
+test('넘김은 실제로 시작할 때 확정한다 — 동시 수에 막혀 시작하지 못하면 사건 · 표시가 없고 상한을 처음부터 세지 않는다', async () => {
+  const w = world({ verify: ['true'] });
+  const hold = join(tmp('hold'), 'go');
+  try {
+    updateSettings(w.db, { max_parallel: 5 }, 'test');
+    updateProject(w.db, 'demo', { shared_files: ['README.md'], parallel: 1 }, 'test');
+    const a = held(w, 'a', hold, 'README.md, src/a/**');
+    await until(w, 'a 시작', () => getTask(w.db, a.id).status === 'running');
+    const b = held(w, 'b', hold, 'README.md, src/b/**');
+    const c = held(w, 'c', hold, 'src/a/x.ts');
+    const longAgo = Date.now() - 31 * 60_000;
+    w.db.run('UPDATE tasks SET flags = json_set(flags, \'$.overlap_wait_since\', ?) WHERE id = ?', longAgo, c.id);
+    await w.engine.tick();
+    await w.engine.tick();
+    assert.equal(getTask(w.db, b.id).status, 'queued', '프로젝트 동시 수에 막힘');
+    assert.equal(getTask(w.db, c.id).status, 'queued');
+    assert.equal(events(w, 'task.overlap_passed', b.id).length, 0, '시작하지 않았으면 넘김 사건이 없다');
+    assert.equal(events(w, 'task.overlap_passed', c.id).length, 0);
+    assert.equal(getTask(w.db, b.id).flags.overlap_passed, undefined);
+    assert.equal(getTask(w.db, c.id).flags.overlap_wait_since, longAgo, '상한으로 넘길 수 있는 동안 기다리기 시작한 때를 지우지 않는다');
+    assert.doesNotMatch(iris(w.db.home, ['task', 'show', b.id]).stdout, /같이 고침/);
+    assert.doesNotMatch(iris(w.db.home, ['status']).stdout, /넘겨 같이 돌린/);
+    updateProject(w.db, 'demo', { parallel: 0 }, 'test');
+    await until(w, 'b · c 시작', () => getTask(w.db, b.id).status === 'running' && getTask(w.db, c.id).status === 'running');
+    assert.equal(events(w, 'task.overlap_passed', b.id).length, 1);
+    assert.equal(events(w, 'task.overlap_passed', c.id)[0]?.data.why, 'cap');
+    assert.equal(getTask(w.db, c.id).flags.overlap_wait_since, null, '시작하면 지운다');
+  } finally {
+    writeFileSync(hold, '1');
+    await w.engine.drain();
+    w.cleanup();
+  }
+});
+
+test('project add: 공용 파일 값이 잘못되면 프로젝트를 만들지 않는다', () => {
+  const w = world();
+  try {
+    const dir = tmp('plain');
+    assert.throws(() => addProject(w.db, { name: 'bad-shared', path: dir, shared_files: '../x' } as any, 'test'), /공용 파일/);
+    assert.equal(w.db.get("SELECT 1 FROM projects WHERE name = 'bad-shared'"), undefined);
   } finally {
     w.cleanup();
   }

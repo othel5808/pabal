@@ -188,7 +188,7 @@ export interface OverlapResult {
 }
 
 export type OverlapPassWhy = 'shared' | 'cap';
-export interface OverlapPass { with: string; why: OverlapPassWhy; globs: string[] }
+export interface OverlapPass { with: string; why: OverlapPassWhy; globs: string[]; /** 상한으로 넘겼을 때 그때의 상한(분) — 엔진이 적는다. */ max_min?: number }
 
 const NONE: OverlapResult = { wait: null, waived: [] };
 

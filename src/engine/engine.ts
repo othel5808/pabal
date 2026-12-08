@@ -326,10 +326,11 @@ export class Engine {
           if (!this.readyToStart(row.id)) continue;
           // 겹침 대기는 앞 작업 대기(readyToStart — 지시서의 touches: 줄도 여기서 읽힌다) 다음, 검증 차례 · 동시 수 앞이다:
           // 차례 · 자리가 나도 시작하면 안 되는 대기라 그것부터 보고, 겹침으로 기다리는 검증 작업은 다른 작업의 검증 차례를 막지 않는다(verifyWait).
-          if (this.overlapWait(row.id, overlapCtx())) continue;
+          const ov = this.overlapWait(row.id, overlapCtx());
+          if (ov.wait) continue;
           if (this.verifyWait(row.id)) continue;
           if (limits && this.parallelWait(row as LimitHolder, limits, holders)) continue;
-          const seq = this.claim(row.id);
+          const seq = this.claim(row.id, ov.passed);
           if (seq === null) continue;
           if (overlap) noteClaimed(overlap, row.id);
           if (limits) holders.push({ id: row.id, project_id: row.project_id });
@@ -343,6 +344,15 @@ export class Engine {
             this.promises.delete(p);
           });
           this.promises.add(p);
+        }
+      } else if (!this.stopping) {
+        // 실행 슬롯이 다 찼거나 큐가 멈췄어도 영역 기다림이 시작된 때는 적어 둔다 — 자리가 난 뒤에 이미 기다린 시간이 상한에 들게(시작 · 넘김 확정은 하지 않는다).
+        let overlap: OverlapContext | null = null;
+        for (const row of this.db.all("SELECT id FROM tasks WHERE status = 'queued' AND stage = 'work' ORDER BY priority DESC, created_at ASC")) {
+          if (this.active.has(row.id)) continue;
+          const st = orderState(this.db, row.id);
+          if (st.blocked || st.cancelled.length) continue;
+          this.overlapWait(row.id, (overlap ??= overlapContext(this.db)), true);
         }
       }
       // 대화 턴은 큐 작업을 집은 뒤에 돌린다. 집힌 작업은 이 자리까지 실행(runs)을 기록해 두므로, 시험 상태 계정에 턴이 같이 나가지 않는다(H-11).
@@ -427,7 +437,7 @@ export class Engine {
   }
 
   /** 대기열 작업을 실행 중으로 선점한다. 잡았으면 그때의 세움 횟수(pause_seq), 못 잡았으면 null. */
-  private claim(id: string): number | null {
+  private claim(id: string, passed: OverlapPass[] = []): number | null {
     // 감독이 아직 이 작업의 폴더에서 돌고 있으면(사용자가 먼저 골라 취소 중이어도) 끝나 정리될 때까지 기다린다 — 정리가 새 작업자의 변경을 지우지 않게.
     if (this.supervisedTasks.has(id)) return null;
     // 큐 멈춤 · 작업 세움 확인과 선점을 한 쓰기 트랜잭션에서 한다 — 틱이 "돎"을 읽은 뒤 다른 프로세스의 iris queue pause · task pause가 끝나도 새 단계를 시작하지 않는다.
@@ -435,6 +445,8 @@ export class Engine {
       if (taskStartBlock(this.db, id)) return null;
       const t = getTask(this.db, id);
       if (!transition(this.db, id, { status: 'running', reason: `${STAGE_LABEL[t.stage as Stage]} 단계 시작`, actor: 'engine', from: ['queued'] })) return null;
+      // 겹침 넘김은 실제로 시작할 때 확정한다(src/core/overlap.ts — 작업 단계를 처음 시작할 때만 생긴다).
+      if (t.stage === 'work') this.commitOverlapPass(id, passed);
       return Number(t.pause_seq ?? 0);
     });
   }
@@ -560,13 +572,14 @@ export class Engine {
         return;
       }
       // 같은 파일을 바꾼 작업이 먼저 검증 · 리뷰 · 반영에 들어가 있으면 슬롯을 놓고 그 작업이 반영되기를 기다린다(틱이 다시 집는다).
-      if (this.overlapWait(id, overlapContext(this.db))) return;
+      const ov = this.overlapWait(id, overlapContext(this.db));
+      if (ov.wait) return;
       // 같은 저장소의 다른 검증이 돌고 있으면 슬롯을 놓고 대기열에서 차례를 기다린다(틱이 다시 집는다).
       if (this.verifyWait(id)) return;
       // 그사이 프로젝트 · 저장소 동시 수를 줄여 상한을 넘었으면 슬롯을 놓고 기다린다(자신은 빼고 센다 — 상한이 그대로면 이어 간다).
       const limits = limitConfig(this.db, getSettings(this.db).repo_parallel);
       if (limits && this.parallelWait({ id, project_id: after.project_id }, limits, this.activeHolders())) return;
-      if (this.claim(id) === null) return;
+      if (this.claim(id, ov.passed) === null) return;
     }
   }
 
@@ -1368,10 +1381,10 @@ export class Engine {
    * 공용 파일뿐이라서 · 상한이 지나서 넘긴 앞선 작업은 상대마다 한 번 task.overlap_passed를 남기고 flags.overlap_passed에 적는다
    * — 작업 단계의 첫 실행 지시 앞에 사정 문단(overlapPassNotice)을 붙이고 iris task show · status가 보인다.
    */
-  private overlapWait(id: string, ctx: OverlapContext): boolean {
+  private overlapWait(id: string, ctx: OverlapContext, probe = false): { wait: true } | { wait: false; passed: OverlapPass[] } {
     // 짧은 칸만 읽는다(틱마다 대기열 작업마다 부른다 — 본문 · 결과 글은 읽지 않는다).
     const row = this.db.get('SELECT id, project_id, status_reason, flags FROM tasks WHERE id = ?', id);
-    if (!row) return false;
+    if (!row) return { wait: false, passed: [] };
     const t: Row = { ...row, flags: parseJson<Row>(row.flags, {}) };
     // 이 틱에서 방금 읽힌 지시서의 touches: 줄(readyToStart)까지 보게 이 작업의 칸은 지금 값으로 고쳐 둔다.
     refreshOverlapTask(ctx, t);
@@ -1380,42 +1393,50 @@ export class Engine {
       return !st.blocked && !st.cancelled.length;
     });
     let flags: Row = t.flags;
+    // 넘김(공용 파일 · 상한)은 여기서 적지 않는다 — 실제로 시작할 때(claim) 확정한다. 검증 차례 · 동시 수에 막혀 시작하지 못한 작업이 "같이 시작"으로 세지지 않게.
     const passedKnown: OverlapPass[] = Array.isArray(flags.overlap_passed) ? flags.overlap_passed : [];
-    const passedFresh = (r.passed ?? []).filter((p) => !passedKnown.some((k) => k.with === p.with));
-    for (const p of passedFresh) {
-      emit(this.db, {
-        type: 'task.overlap_passed', actor: 'engine', task_id: id, project_id: t.project_id,
-        message: `${p.with}와 고칠 영역(${p.globs.join(', ')})이 겹치지만 ${overlapPassWhyText(p.why, ctx.waitMaxMin)} — 기다리지 않고 같이 시작`,
-        data: { with: p.with, why: p.why, globs: p.globs, ...(p.why === 'cap' ? { max_min: ctx.waitMaxMin } : {}) },
-      });
-    }
-    if (passedFresh.length) flags = { ...flags, overlap_passed: [...passedKnown, ...passedFresh.map((p) => ({ ...p, ...(p.why === 'cap' ? { max_min: ctx.waitMaxMin } : {}) }))] };
-    if (!r.wait && !r.waived.length) {
-      if (flags.overlap_wait || flags.overlap_wait_since != null || passedFresh.length) setTaskFields(this.db, id, { flags: JSON.stringify({ ...flags, overlap_wait: null, overlap_wait_since: null }) });
-      return false;
-    }
-    const known: string[] = Array.isArray(flags.overlap_waived) ? flags.overlap_waived : [];
-    const fresh = r.waived.filter((w) => !known.includes(w));
-    for (const w of fresh) {
-      emit(this.db, {
-        type: 'task.overlap_waived', actor: 'engine', task_id: id, project_id: t.project_id,
-        message: `겹치는 영역을 고치는 ${w}가 확인 필요로 ${ctx.staleMin}분 넘게 서 있어 기다리지 않고 시작`,
-        data: { with: w, stale_min: ctx.staleMin },
-      });
-    }
-    if (fresh.length) flags = { ...flags, overlap_waived: [...known, ...fresh] };
+    const passed = (r.passed ?? []).filter((p) => !passedKnown.some((k) => k.with === p.with)).map((p) => ({ ...p, ...(p.why === 'cap' ? { max_min: ctx.waitMaxMin } : {}) }));
     if (!r.wait) {
-      if (fresh.length || passedFresh.length || flags.overlap_wait || flags.overlap_wait_since != null) setTaskFields(this.db, id, { flags: JSON.stringify({ ...flags, overlap_wait: null, overlap_wait_since: null }) });
-      return false;
+      if (probe) return { wait: false, passed };
+      const known: string[] = Array.isArray(flags.overlap_waived) ? flags.overlap_waived : [];
+      const fresh = r.waived.filter((w) => !known.includes(w));
+      for (const w of fresh) {
+        emit(this.db, {
+          type: 'task.overlap_waived', actor: 'engine', task_id: id, project_id: t.project_id,
+          message: `겹치는 영역을 고치는 ${w}가 확인 필요로 ${ctx.staleMin}분 넘게 서 있어 기다리지 않고 시작`,
+          data: { with: w, stale_min: ctx.staleMin },
+        });
+      }
+      if (fresh.length) flags = { ...flags, overlap_waived: [...known, ...fresh] };
+      // 기다림 표시는 지운다(검증 차례를 막지 않게). 기다리기 시작한 때는 넘김이 남아 있으면 시작할 때까지 둔다 — 시작하지 못하고 다시 기다려도 상한을 처음부터 세지 않게.
+      const keepSince = passed.length > 0 || (r.passed ?? []).length > 0;
+      const clearSince = !keepSince && flags.overlap_wait_since != null;
+      if (fresh.length || flags.overlap_wait || clearSince) setTaskFields(this.db, id, { flags: JSON.stringify({ ...flags, overlap_wait: null, ...(clearSince ? { overlap_wait_since: null } : {}) }) });
+      return { wait: false, passed };
     }
     const w = r.wait;
+    if (probe) {
+      // 자리가 없거나 큐가 멈춘 동안은 기다리기 시작한 때만 적는다 — 사유 글(큐 멈춤 등)과 사건은 시작을 따지는 틱이 쓴다.
+      if (w.kind === 'touches' && typeof flags.overlap_wait_since !== 'number') setTaskFields(this.db, id, { flags: JSON.stringify({ ...flags, overlap_wait_since: ctx.at }) });
+      return { wait: true };
+    }
     const reason = overlapReason(w, undefined, ctx.waitMaxMin);
     const mark = { kind: w.kind, with: w.with };
     const markChanged = JSON.stringify(flags.overlap_wait ?? null) !== JSON.stringify(mark);
     // 영역으로 기다리기 시작한 때(처음 한 번). 같은 파일(B) 기다림은 상한이 없다.
     const sinceNew = w.kind === 'touches' && typeof flags.overlap_wait_since !== 'number';
     if (sinceNew) flags = { ...flags, overlap_wait_since: ctx.at };
-    if (t.status_reason !== reason || markChanged || fresh.length || sinceNew) {
+    const knownWaived: string[] = Array.isArray(flags.overlap_waived) ? flags.overlap_waived : [];
+    const freshWaived = r.waived.filter((x) => !knownWaived.includes(x));
+    for (const x of freshWaived) {
+      emit(this.db, {
+        type: 'task.overlap_waived', actor: 'engine', task_id: id, project_id: t.project_id,
+        message: `겹치는 영역을 고치는 ${x}가 확인 필요로 ${ctx.staleMin}분 넘게 서 있어 기다리지 않고 시작`,
+        data: { with: x, stale_min: ctx.staleMin },
+      });
+    }
+    if (freshWaived.length) flags = { ...flags, overlap_waived: [...knownWaived, ...freshWaived] };
+    if (t.status_reason !== reason || markChanged || freshWaived.length || sinceNew) {
       setTaskFields(this.db, id, { ...(t.status_reason !== reason ? { status_reason: reason } : {}), flags: JSON.stringify({ ...flags, overlap_wait: mark }) });
     }
     if (t.status_reason !== reason) {
@@ -1424,7 +1445,28 @@ export class Engine {
         data: w.kind === 'touches' ? { kind: 'touches', with: w.with, globs: w.globs } : { kind: 'files', with: w.with, files: w.files.slice(0, 50) },
       });
     }
-    return true;
+    return { wait: true };
+  }
+
+  /**
+   * 실제로 시작한 작업의 겹침 넘김을 확정한다(claim의 같은 트랜잭션 안에서 부른다): 상대마다 한 번 task.overlap_passed를 남기고
+   * flags.overlap_passed에 적는다. 넘긴 것이 있든 없든 시작했으니 영역 기다림 표시 · 시작한 때는 지운다.
+   */
+  private commitOverlapPass(id: string, passed: OverlapPass[]): void {
+    const row = this.db.get('SELECT project_id, flags FROM tasks WHERE id = ?', id);
+    if (!row) return;
+    const flags = parseJson<Row>(row.flags, {});
+    const known: OverlapPass[] = Array.isArray(flags.overlap_passed) ? flags.overlap_passed : [];
+    const fresh = passed.filter((p) => !known.some((k) => k.with === p.with));
+    for (const p of fresh) {
+      emit(this.db, {
+        type: 'task.overlap_passed', actor: 'engine', task_id: id, project_id: row.project_id,
+        message: `${p.with}와 고칠 영역(${p.globs.join(', ')})이 겹치지만 ${overlapPassWhyText(p.why, p.max_min)} — 기다리지 않고 같이 시작`,
+        data: { with: p.with, why: p.why, globs: p.globs, ...(p.why === 'cap' ? { max_min: p.max_min } : {}) },
+      });
+    }
+    if (!fresh.length && flags.overlap_wait == null && flags.overlap_wait_since == null) return;
+    setTaskFields(this.db, id, { flags: JSON.stringify({ ...flags, ...(fresh.length ? { overlap_passed: [...known, ...fresh] } : {}), overlap_wait: null, overlap_wait_since: null }) });
   }
 
   /** 이 엔진이 돌리고 있는 작업들(전역 슬롯이 세는 것과 같다)과 그 프로젝트. */
