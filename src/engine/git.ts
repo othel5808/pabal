@@ -1,7 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 export interface GitResult {
   ok: boolean;
@@ -27,95 +26,6 @@ export function revParse(cwd: string, ref: string): string | null {
 
 export function isDirty(cwd: string): boolean {
   return git(cwd, ['status', '--porcelain']).out !== '';
-}
-
-/** 작업 폴더 한때의 상태: 실제 색인(staged) 트리와 작업 폴더 내용(추적 안 된 파일 포함, 무시 파일 빼고) 트리. */
-export interface WorktreeSnapshot {
-  index: string;
-  tree: string;
-}
-
-/**
- * 작업 폴더의 지금 상태를 색인 · 작업 폴더 따로 트리로 잡아 둔다. 실제 색인과 작업 폴더는 건드리지 않는다
- * (색인은 사본으로, 작업 폴더는 임시 색인으로 잡는다). 못 잡으면(충돌 중인 색인 등) null.
- */
-export function snapshotWorktree(cwd: string): WorktreeSnapshot | null {
-  const dir = mkdtempSync(join(tmpdir(), 'iris-snap-'));
-  try {
-    const idx = git(cwd, ['rev-parse', '--path-format=absolute', '--git-path', 'index']);
-    if (!idx.ok || !idx.out) return null;
-    const copy = join(dir, 'real-index');
-    if (existsSync(idx.out)) copyFileSync(idx.out, copy);
-    else if (!git(cwd, ['read-tree', 'HEAD'], { GIT_INDEX_FILE: copy }).ok) return null;
-    const index = git(cwd, ['write-tree'], { GIT_INDEX_FILE: copy });
-    if (!index.ok || !index.out) return null;
-    const env = { GIT_INDEX_FILE: join(dir, 'index') };
-    if (!git(cwd, ['read-tree', 'HEAD'], env).ok) return null;
-    if (!git(cwd, ['add', '-A', '--', '.'], env).ok) return null;
-    const tree = git(cwd, ['write-tree'], env);
-    return tree.ok && tree.out ? { index: index.out, tree: tree.out } : null;
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-export function sameSnapshot(a: WorktreeSnapshot | null, b: WorktreeSnapshot | null): boolean {
-  return Boolean(a && b && a.index === b.index && a.tree === b.tree);
-}
-
-/**
- * 작업 폴더를 head 커밋 + snapshotWorktree가 잡은 상태로 되돌린다(snap이 null이면 head 그대로). 파일을 지우는 되돌리기
- * (reset --hard · read-tree -u)는 쓰지 않는다 — 그 길은 버린 실행이 add -f로 추적한 무시된 파일까지 지운다.
- *  1. HEAD만 head로 옮긴다(파일 · 색인은 그대로).
- *  2. 색인을 그때 작업 폴더 내용(snap.tree, 없으면 head)으로 놓고 그 파일들을 작업 폴더에 다시 쓴다 — 그때 추적되던 파일과
- *     그때 있던 무시 안 된 파일(스냅샷에 잡힌 것)이 그때 내용으로 돌아온다.
- *  3. 추적 안 된 파일은 "그때 없었고(색인에 없음) 지금 있으며 무시되지 않는 것"만 지운다(clean, -x 없음). 그때의 .gitignore가
- *     2에서 돌아온 뒤라 그때 무시되던 파일은 지우지 않는다. 버린 실행이 새로 만든 .gitignore에 가려진 파일이 있을 수 있어 한 번 더 한다.
- *  4. 색인만 그때 색인(staged)으로 — 작업 폴더는 건드리지 않는다.
- * 무시된 파일은 어떤 경우에도 지우거나 덮어쓰지 않는다. 한계: 버린 실행이 무시된 파일의 "내용"을 바꾼 것은 되돌리지 않는다
- * (무시된 폴더는 커서 시작 때 통째로 잡아 두지 않는다).
- * 2에서 덮어쓸 파일과 3에서 지울 파일은 먼저 keepDir에 같은 상대 경로로 복사해 둔다 — 실행 중 사용자가 만들거나 고친 파일은
- * 실행이 만든 것과 구별할 수 없으므로, 작업 폴더에서는 빼되(다음 실행에 섞이지 않게) 잃지 않게 한다. 보관할 것이 없으면 폴더를 만들지 않는다.
- * 하나라도 복사하지 못하면 그 자리에서 멈추고 던진다(그 뒤의 덮어쓰기 · 지우기는 하지 않는다). 보관한 상대 경로 목록을 돌려준다.
- */
-export function restoreWorktree(cwd: string, head: string, snap: WorktreeSnapshot | null, keepDir: string): string[] {
-  const kept: string[] = [];
-  const keep = (paths: string[]): void => {
-    for (const p of paths) {
-      const src = join(cwd, p);
-      let st;
-      try {
-        st = lstatSync(src);
-      } catch {
-        continue; // 이미 없음(실행이 지운 추적 파일) — 잃을 것이 없다
-      }
-      if (!st.isFile() && !st.isSymbolicLink()) continue;
-      const dst = join(keepDir, p);
-      mkdirSync(dirname(dst), { recursive: true });
-      rmSync(dst, { force: true });
-      if (st.isSymbolicLink()) symlinkSync(readlinkSync(src), dst);
-      else copyFileSync(src, dst);
-      kept.push(p);
-    }
-  };
-  const list = (args: string[]): string[] => {
-    const r = git(cwd, args);
-    if (!r.ok) throw new Error(`git ${args[0]} 실패: ${r.err}`);
-    return r.out.split('\0').filter(Boolean);
-  };
-  const clean = (): void => {
-    keep(list(['ls-files', '--others', '--exclude-standard', '-z']));
-    git(cwd, ['clean', '-fdq']);
-  };
-  git(cwd, ['reset', '-q', '--soft', head]);
-  git(cwd, ['read-tree', snap ? snap.tree : head]);
-  keep(list(['diff', '--name-only', '--no-renames', '-z']));
-  git(cwd, ['checkout-index', '-a', '-f']);
-  clean();
-  clean();
-  git(cwd, ['read-tree', snap ? snap.index : head]);
-  git(cwd, ['update-index', '-q', '--refresh']);
-  return kept;
 }
 
 export function mergeBase(cwd: string, a: string, b: string): string | null {

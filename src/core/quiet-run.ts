@@ -31,7 +31,7 @@ const STAGE_KO: Record<QuietStage, string> = { work: '작업', verify: '검증',
  */
 export const QUIET_OPTIONS: InboxOption[] = [
   { id: 'wait', label: '계속 기다림', effect: '이 항목만 닫고 실행은 그대로 둡니다. 같은 실행이 또 조용해지면 되풀이 간격 뒤에 다시 엽니다.' },
-  { id: 'restart', label: '이 실행을 멈추고 다시 시도', effect: '지금 실행을 멈추고 같은 단계를 다시 대기열에 올립니다(시도 횟수는 세지 않음). 검증 단계면 작업자 없이 검증만 다시 돌립니다.' },
+  { id: 'restart', label: '이 실행을 멈추고 다시 시도', effect: '지금 실행을 멈추고 같은 단계를 다시 대기열에 올립니다(시도 횟수는 세지 않음, 작업 폴더의 파일은 지우지 않음). 검증 단계면 작업자 없이 검증만 다시 돌립니다.' },
   { id: 'cancel', label: '작업 취소', effect: '작업을 취소하고 작업 폴더와 브랜치를 지웁니다.' },
 ];
 
@@ -52,14 +52,6 @@ export function quietRunGone(db: Db, payload: Row, task: Row): string | null {
   }
   const run = payload.run_id ? db.get<{ status: string }>('SELECT status FROM runs WHERE id = ?', payload.run_id) : null;
   return run?.status === 'running' ? null : '그 실행은 이미 끝남';
-}
-
-/**
- * 이 실행(작업 · 검토의 run id)의 조용함 항목에서 "멈추고 다시 시도"를 골랐는가. 엔진 틱이 그 실행을 멈췄을 때(abort) 버린 실행이
- * 작업 폴더에 남긴 변경을 지울지 가르는 데 쓴다 — 다른 까닭(취소 · 엔진 종료)으로 멈춘 실행은 지금처럼 둔다.
- */
-export function restartChosen(db: Db, runId: string): boolean {
-  return Boolean(db.get("SELECT 1 FROM inbox WHERE kind = ? AND dedupe_key = ? AND status = 'resolved' AND resolution = 'restart' LIMIT 1", QUIET_KIND, dedupeKey(runId)));
 }
 
 /** 감시하는 실행 하나. key는 실행을 가리키는 값 — 작업 · 검토는 run id, 검증은 표식(mark). */

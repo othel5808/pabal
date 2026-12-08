@@ -9,7 +9,7 @@
 //   steps(도구 호출 진행 알림을 그만큼 보냄), usage{input, cacheWrite, cacheRead, output} · cost(달러) — 결과에 실어 보낼 사용량,
 //   rateLimits[{window, utilization, resets_at, status, observed_at}] — 결과에 실어 보낼 계정 한도 관측(Claude CLI의 rate_limit_event를 읽은 꼴),
 //   log[줄] — 실행 로그에 그대로 덧붙일 줄(CLI의 JSON 줄을 흉내 냄),
-//   early{경로:내용} — 시작하자마자(hold · sleep 전에) 작업 폴더에 씀(멈춘 실행이 남긴 변경을 엔진이 지우는지 보는 시험용)
+//   early{경로:내용} — 시작하자마자(hold · sleep 전에) 작업 폴더에 씀(멈춘 실행이 남긴 파일이 다시 시도 뒤에도 남는지 보는 시험용)
 // supervise(멈춤 감독, n번째 감독 실행 — 마지막 것이 반복): advice{class, recommend, note, why, user_summary, always_block}(JSON 블록으로 냄) | raw(그대로 냄),
 //   write{경로:내용}(시작하자마자 작업 폴더에 씀 — 엔진이 되돌리는지 보는 시험용), exit("rate_limit"|"auth"|"error"),
 //   sleep · hold(위와 같음), linger(취소된 뒤에도 그만큼 더 살아 있다가 끝남 — 늦게 끝나는 프로세스를 흉내 냄)
