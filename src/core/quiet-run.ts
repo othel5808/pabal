@@ -119,7 +119,9 @@ function clip(s: string, n: number): string {
 export function quietRunTick(db: Db, o: { at: number; verify: QuietRun[] }): { opened: string[]; closed: { id: string; why: 'active' | 'ended' }[] } {
   const s = getSettings(db);
   const live = new Map<string, QuietRun>();
-  for (const r of [...runningQueueRuns(db), ...o.verify]) live.set(r.key, r);
+  // 엔진이 넘긴 검증 실행도 세워 둔 작업 것이면 뺀다(세운 직후 엔진이 아직 끊기 전 — 조용하다고 알리지 않는다).
+  const paused = new Set(db.all<{ id: string }>('SELECT id FROM tasks WHERE pause IS NOT NULL').map((r) => r.id));
+  for (const r of [...runningQueueRuns(db), ...o.verify.filter((v) => !paused.has(v.task_id))]) live.set(r.key, r);
   const opened: string[] = [];
   const closed: { id: string; why: 'active' | 'ended' }[] = [];
 

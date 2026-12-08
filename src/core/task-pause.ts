@@ -13,7 +13,8 @@ import type { Db, Row } from './db.ts';
 import { IrisError, fmtTime, now, parseJson } from './util.ts';
 import { emit } from './events.ts';
 import { inboxResolver } from './decisions.ts';
-import { resolveRef, checkModelName } from './config.ts';
+import { resolveRef } from './config.ts';
+import { assertRunnerModel } from './models.ts';
 import { getTask, transition, setTaskFields, addComment, assertWorkerProfile, reassignWorker, TASK_STATUS_KO } from './tasks.ts';
 import { queueState, QUEUE_PAUSED_MARK } from './queue-pause.ts';
 import { QUIET_KIND } from './quiet-run.ts';
@@ -130,7 +131,7 @@ export function resumeTask(db: Db, id: string, o: { actor: string; note?: string
 /**
  * 돌고 있지 않은 작업(예정 · 대기열 · 계정 대기 · 확인 필요 · 세운 것)의 작업자 · 모델을 바꾼다(다음 실행부터, 한 작업씩).
  * profile을 주지 않으면 지금 프로필. model: undefined면 같은 프로필일 때 지금 모델 · 다른 프로필이면 그 프로필의 모델, 'none' · 빈 값이면 지움.
- * 검사는 기존 것을 탄다: 프로필이 있는지(resolveRef), 검토자 · 감독과의 독립(assertWorkerProfile), 모델 이름 모양(checkModelName).
+ * 검사는 기존 것을 탄다: 프로필이 있는지(resolveRef), 검토자 · 감독과의 독립(assertWorkerProfile), 모델을 그 실행기에서 쓸 수 있는지(assertRunnerModel — 모양 · 실행기의 아는 목록).
  * 바뀌면 세움 횟수를 늘리고(엔진이 혹시 도는 앞 실행을 끊게) 앞 대화를 잇지 않는다는 표시(flags.worker_changed)를 남긴다.
  */
 export function reassignTask(db: Db, id: string, o: { actor: string; profile?: string | null; model?: string | null }): { task: Row; changed: boolean } {
@@ -148,7 +149,7 @@ export function reassignTask(db: Db, id: string, o: { actor: string; profile?: s
     if (o.model === undefined) model = profile.id === t.profile_id ? (t.model ?? null) : null;
     else {
       const m = String(o.model ?? '').trim();
-      model = !m || m === 'none' ? null : checkModelName(m);
+      model = !m || m === 'none' ? null : assertRunnerModel(db, profile, m);
     }
     const what = reassignWorker(db, t, profile, model, o.actor, {
       via: '작업 고침에서',

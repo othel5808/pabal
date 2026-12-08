@@ -126,3 +126,28 @@ test('확인함의 작업자 바꾸기(another_round)는 사건 글 끝이 그�
     w.cleanup();
   }
 });
+
+test('모델은 그 실행기에서 쓸 수 있는 것만 받는다 — 다른 실행기의 모델 · 아는 목록에 없는 이름은 거절', () => {
+  const w = world();
+  try {
+    const ca = addAccount(w.db, { name: 'acc-cl', runner: 'claude' }, 'test').account;
+    addProfile(w.db, { name: 'cl', runner: 'claude', account: ca.id }, 'test');
+    const aa = addAccount(w.db, { name: 'acc-agy', runner: 'agy' }, 'test').account;
+    addProfile(w.db, { name: 'ag', runner: 'agy', account: aa.id }, 'test');
+    const q = task(w, 'q');
+    // Claude Code에 Codex 모델 — 거절, 아무것도 바뀌지 않는다.
+    assert.throws(() => reassignTask(w.db, q.id, { profile: 'cl', model: 'gpt-6.1-sol', actor: 'user:cli' }), /쓸 수 있는 목록에 없습니다.*iris model list --runner claude/);
+    assert.equal(getTask(w.db, q.id).profile_id, w.worker.id);
+    assert.equal(reassigned(w, q.id).length, 0);
+    // Claude Code 목록의 이름은 받는다.
+    assert.equal(reassignTask(w.db, q.id, { profile: 'cl', model: 'opus', actor: 'user:cli' }).task.model, 'opus');
+    // agy: 조회해 둔 목록도 쓴 모델도 없으면 거절, 같은 실행기의 프로필에 적힌 모델이면 받는다.
+    assert.throws(() => reassignTask(w.db, q.id, { profile: 'ag', model: 'agy-x', actor: 'user:cli' }), /쓸 수 있는 목록에 없습니다.*--refresh/);
+    addProfile(w.db, { name: 'ag2', runner: 'agy', account: aa.id, model: 'agy-x' }, 'test');
+    assert.equal(reassignTask(w.db, q.id, { profile: 'ag', model: 'agy-x', actor: 'user:cli' }).task.model, 'agy-x');
+    // 모델 지우기(none)는 실행기와 관계없이 된다.
+    assert.equal(reassignTask(w.db, q.id, { model: 'none', actor: 'user:cli' }).task.model, null);
+  } finally {
+    w.cleanup();
+  }
+});

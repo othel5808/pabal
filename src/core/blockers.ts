@@ -357,7 +357,8 @@ export const GLOBAL_KINDS: ReadonlySet<BlockerKind> = new Set<BlockerKind>(['que
 export function stalledGroups(db: Db, ctx: BlockerContext = blockerContext(db)): StalledGroup[] {
   const groups = new Map<string, StalledGroup>();
   for (const t of ctx.tasks.values()) {
-    const decide = t.status === 'planned' && ctx.inbox.has(t.id);
+    // 세워 둔 예정 작업도 서 있는 것이다(확인 요청이 없어도 "세워 둠"이 까닭으로 보이게).
+    const decide = t.status === 'planned' && (ctx.inbox.has(t.id) || Boolean(t.pause));
     if (!STALLED.has(t.status) && !decide && t.status !== 'running') continue;
     const b = rootBlocker(db, t.id, ctx);
     if (!b) continue;

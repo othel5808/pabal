@@ -293,3 +293,35 @@ test('세운 확인 필요 작업에 확인함에서 답해 대기열로 가도 
     w.cleanup();
   }
 });
+
+test('조용한 실행: 엔진이 넘긴 검증 실행도 세운 작업 것이면 경고를 열지 않는다(세운 직후 엔진이 아직 끊기 전)', () => {
+  const w = world();
+  try {
+    const t = task(w, 'a');
+    run(w, t.id, 'verify');
+    const v = { key: `verify:${t.id}`, stage: 'verify' as const, task_id: t.id, project_id: w.project.id, run_id: null as unknown as string, mark: null, command: 'npm test', started_at: T0, last_activity: T0, stage_timeout_min: 60 };
+    pauseTask(w.db, t.id, { actor: 'user:cli' });
+    assert.equal(quietRunTick(w.db, { at: T0 + 200 * m, verify: [v] }).opened.length, 0);
+    assert.equal(w.db.get('SELECT COUNT(*) AS n FROM inbox WHERE kind = ? AND task_id = ?', QUIET_KIND, t.id)!.n, 0);
+    // 이어 간 뒤 같은 검증이 조용하면 다시 연다(세움만 걸렀다는 확인).
+    resumeTask(w.db, t.id, { actor: 'user:cli' });
+    assert.equal(quietRunTick(w.db, { at: T0 + 200 * m, verify: [v] }).opened.length, 1);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('서 있는 것: 확인 요청이 없는 예정 작업도 세우면 "세워 둠" 묶음에 나온다', () => {
+  const w = world();
+  try {
+    engineOn(w);
+    const p = createTask(w.db, { project: 'demo', title: '예정', planned: true }, 'test').task;
+    assert.equal(stalledGroups(w.db).some((g) => g.tasks.includes(p.id)), false, '세우기 전 확인 요청 없는 예정 작업은 서 있는 것이 아니다');
+    pauseTask(w.db, p.id, { actor: 'user:cli', reason: '나중에' });
+    const g = stalledGroups(w.db).find((x) => x.tasks.includes(p.id));
+    assert.equal(g?.blocker.kind, 'task_paused');
+    assert.match(g!.blocker.text, /^세워 둠 — .* · 나중에/);
+  } finally {
+    w.cleanup();
+  }
+});
