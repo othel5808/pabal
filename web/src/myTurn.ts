@@ -115,6 +115,9 @@ export function inboxPrimaryAction(item: Item): string | null {
     const rec = picks.find(p => p.recommended);
     return rec ? `pick:${rec.n}` : null;
   }
+  // 에이전트(또는 사용자)가 붙인 추천(iris inbox recommend): 되돌리기 어려운 것(취소)이 아니면 그 단추를 채운다 — 누르는 것은 사람이다.
+  const rec = (Array.isArray(item.recommends) ? item.recommends : []).find((r: Item) => r.by !== 'advice' && r.pick == null && r.choice !== 'cancel' && (item.options ?? []).some((o: Item) => o.id === r.choice));
+  if (rec) return String(rec.choice);
   const first = (item.options ?? [])[0];
   return first && first.id !== 'cancel' ? String(first.id) : null;
 }

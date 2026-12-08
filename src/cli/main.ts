@@ -418,7 +418,11 @@ ${bold('작업')}
   iris task add --project <프로젝트> "<제목>" --planned [--note <글>|@파일] [--needs-decision "<물음>"] [--touches '<글롭>,…'] [--as user|agent]
                   [--why "<무슨 문제>"] [--to-check "<확인할 것>"] [--criteria "<고르는 기준>"] [--option "<이름>::<고르면>"]… [--recommend <번호>] [--recommend-why "<까닭>"]
                                     예정: 제목 · 메모만 올려 둔다(엔진은 돌리지 않음). 물음을 주면 확인함에 "결정 필요"(plan_decision)로 올린다.
-                                    --why 이하는 결정 물음의 짜임(모두 선택, --needs-decision과 함께): 선택지 2 ~ 8개, 추천은 선택지 번호
+                                    --why 이하는 결정 물음의 짜임(모두 선택, --needs-decision과 함께): 선택지 2 ~ 8개, 추천은 선택지 번호.
+                                    선택지를 주면 내 차례에서 단추를 눌러 답한다(주지 않으면 메모로 답함). 보기:
+                                      iris task add --project demo "로그인 고치기" --planned --needs-decision "어느 안으로 고칠까?" \\
+                                        --why "두 안이 같은 파일을 다르게 고친다" --criteria "되돌리기 쉬운 쪽" \\
+                                        --option "A안::설정 파일만 고친다" --option "B안::코드와 설정을 같이 고친다" --recommend 1 --recommend-why "되돌리기 가장 쉽다"
   iris task edit <id> [--title <글>] [--note <글>|@파일|none] [--needs-decision "<물음>" [--why …] [--to-check …] [--criteria …] [--option …]… [--recommend N] [--recommend-why …]] [--touches '<글롭>,…'|none] [--as user|agent]
                                     예정 작업 고치기(답을 기다리는 결정은 확인함에서만 푼다). --touches만 주면 끝나지 않은 작업 무엇이든 고칠 영역을 바꾼다(none: 지움)
   iris task ready <id> (--body <글>|@파일 | --brief <파일>) [--title <글>] [--profile <p>] [--model <m>] [--priority N] [--after <id>]
@@ -452,6 +456,7 @@ ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
   iris inbox resolve <id> <선택> [--note <메모>] [--as user|agent | --on-behalf "<사용자 말>"] [--profile <프로필>] [--model <모델>|default]   작업이 다시 도는 선택지에서 작업자를 바꿔 맡기기
   iris inbox resolve <id> answer --pick <번호> [--note <덧붙일 메모>] [--as user|agent | --on-behalf "<사용자 말>"]   결정 요청을 선택지로 답하기(이름 · 고르면 글이 결정 내용이 됨)
   iris inbox resolve <id> --as-advised [--note <고친 메모>] [--as user|agent | --on-behalf "<사용자 말>"]   감독 의견대로: 권하는 선택지를 메모 초안(또는 고친 메모)과 함께 적용
+  iris inbox recommend <id> <선택> --why "<까닭>" [--as user|agent]   추천 하나와 까닭을 붙인다(표시만 — 처리하지 않음, 사용자 몫 요청에도 붙음). --clear: 지움
   iris inbox dismiss <id> [--as user|agent]       "방금 처리한 것"에서 치우기(처리됨 목록에는 남음)
   --as agent (또는 환경 변수 IRIS_ACTOR=agent): 에이전트(사용자를 대신해 CLI로 Iris를 부리는 AI — 이 작업의 작업자 · 검토자, Iris 안의 대화 에이전트가 아니다)가 남기는 글 · 처리. 작업자 · 검토자에게 "사용자 결정"이 아니라 "에이전트 의견"으로 실림.
     task say · task retry · task cancel · task pause · task resume · task add(예정 · 보통) · task after · task edit · task ready · task done · inbox resolve · inbox dismiss에 쓰임. 에이전트 CLI(Claude Code · Codex · agy) 안에서 부르면 주지 않아도 에이전트로 남는다.
@@ -1130,6 +1135,7 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
       if (i.decision) printDecision(i);
       else console.log(`\n${i.body}\n`);
       printAdvice(i);
+      printRecommends(i);
       console.log(dim('── 선택지'));
       for (const o of i.options) {
         console.log(`  ${bold(o.id)}  ${o.label} — ${o.effect}${i.status === 'pending' && o.note ? dim(`\n        메모: ${o.note}`) : ''}`);
@@ -1177,6 +1183,12 @@ async function inboxCmd(db: Db, a: Args): Promise<void> {
       if (i.task_now) console.log(`작업 지금: ${taskNowLine(i.task_now)}`);
     });
   }
+  if (sub === 'recommend') {
+    // 추천은 표시일 뿐 — 요청을 닫지 않는다(사용자 몫 요청에도 붙는다). --clear면 지운다.
+    if (a.flags.clear ? choice : !choice) throw new IrisError('bad_args', '쓰는 법: iris inbox recommend <id> <선택> --why "<까닭>"   (지우기: iris inbox recommend <id> --clear)');
+    const i = tk.recommendInbox(db, ref, a.flags.clear ? null : choice!, str(a, 'why'), noteActor(a));
+    return out(a, i, () => console.log(a.flags.clear ? `추천을 지웠습니다: ${i.title}` : `추천을 붙였습니다: ${i.title} → ${choice} — 표시만 하며 처리되지 않습니다.`));
+  }
   if (sub === 'dismiss') {
     const i = tk.dismissInbox(db, ref, noteActor(a));
     return out(a, i, () => console.log(`치웠습니다: ${i.title} — 처리됨 목록(iris inbox --all)에는 남습니다.`));
@@ -1197,9 +1209,17 @@ function printDecision(i: Row): void {
     console.log(dim('── 결정 선택지'));
     for (const p of d.picks) console.log(`  ${p.n}) ${p.label} — ${p.effect}${p.recommended ? `  ${c('32', '[추천]')}` : ''}`);
     const rec = d.picks.find((p) => p.recommended);
-    if (rec) console.log(`  ${c('32', '추천')}: ${rec.n}) ${rec.label}${d.recommend_why ? ` — ${d.recommend_why}` : ''}`);
+    if (rec) console.log(`  ${c('32', '추천 · 에이전트')}: ${rec.n}) ${rec.label}${d.recommend_why ? ` — ${d.recommend_why}` : ''}`);
   }
   console.log('');
+}
+
+/** 에이전트(또는 사용자)가 붙인 추천: "추천 · 에이전트: <이름> (<선택>) — <까닭>". 결정 요청의 추천과 감독 의견은 제 자리(printDecision · printAdvice)에 보인다. */
+const RECOMMEND_BY: Record<string, string> = { agent: '에이전트', user: '사용자', advice: '감독' };
+function printRecommends(i: Row): void {
+  for (const r of ((i.recommends ?? []) as Row[]).filter((x) => x.pick === null && x.by !== 'advice')) {
+    console.log(`${c('32', `추천 · ${RECOMMEND_BY[r.by] ?? r.by}`)}: ${r.label} (${r.choice})${r.why ? ` — ${r.why}` : ''}`);
+  }
 }
 
 function printAdvice(i: Row): void {

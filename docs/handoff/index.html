@@ -2119,7 +2119,7 @@ iris inbox ; iris inbox resolve &lt;확인함 ID&gt; &lt;선택지&gt; [--note &
 <h1>명세 — API · CLI</h1>
 <p class="meta">이 탭은 <code>docs/spec/openapi.json</code> · <code>docs/spec/cli.json</code>에서 만들어 낸다(<code>scripts/spec-page.ts</code>). 여기를 손으로 고치지 말고 명세 파일을 고친 뒤 <code>npm run spec:page</code>를 돌린다. 어긋나면 <code>test/spec-page.test.ts</code>가 떨어진다. 코드가 정본이고 명세는 그 사본이다.</p>
 <ul><li><a href="#spec-api">API</a> — <a href="#spec-auth">인증</a> · <a href="#spec-common-errors">공통 오류</a> · <a href="#spec-paths">경로</a> · <a href="#spec-schemas">스키마</a></li><li><a href="#spec-cli">CLI</a> — <a href="#spec-cli-actor">이름표</a> · <a href="#spec-cli-global">모든 명령의 옵션</a> · <a href="#spec-cli-exit">끝남 코드</a> · <a href="#spec-cmds">명령</a></li></ul>
-<h2 id="spec-api">API <span class="meta">(Iris 서버 API 0.0.1 · OpenAPI 3.1.0 · 경로 158개 · 동작 196개)</span></h2>
+<h2 id="spec-api">API <span class="meta">(Iris 서버 API 0.0.1 · OpenAPI 3.1.0 · 경로 159개 · 동작 197개)</span></h2>
 <p>Iris 서버(<code>iris serve</code>, <code>src/server/server.ts</code> <code>createApp</code>)의 HTTP API. 코드가 정본이고 이 파일은 그 사본이다.<br>경로 목록(방법 + 경로)은 시험(<code>test/spec-openapi.test.ts</code>)이 서버의 등록부(<code>createApp(…).routes()</code>)와 양쪽으로 맞춰 본다. 요청 · 응답 필드는 손으로 맞춘 것이다.</p>
 <p>공통:</p>
 <ul><li>요청 본문은 JSON(<code>content-type: application/json</code>)이다. GET · DELETE가 아닌 요청이 JSON이 아니면 415 <code>bad_content_type</code>(파일 올리기는 예외). 본문은 2,000,000바이트까지(대화 메시지는 30,000,000), 넘으면 413 <code>too_large</code>. 객체가 아닌 JSON은 <code>{}</code>로 읽는다.</li><li>처리 함수가 아무것도 돌려주지 않으면 <code>{&quot;ok&quot;: true}</code>.</li><li>오류는 늘 <code>{&quot;error&quot;: {&quot;code&quot;, &quot;message&quot;}}</code>(스키마 <code>Error</code>). 상태 코드는 오류를 던진 곳이 정한다(<code>IrisError(code, message, status)</code>, 정하지 않으면 400). 코드 → 상태를 한곳에서 대응하는 함수는 없다 — 동작마다 적었다. <code>IrisError</code>가 아닌 예외는 500 <code>internal</code>.</li><li>웹의 처리자 이름표는 늘 사용자(<code>user:web</code>)다. 그래서 에이전트 이름표에만 나는 오류(<code>forbidden</code> · <code>user_owned</code> 403)는 이 API에서 나지 않는다.</li><li>시각은 따로 적지 않으면 1970년부터의 밀리초(정수)다.</li><li>모든 요청에 먼저 걸리는 검사: Host(루프백에 열렸는데 Host가 루프백이 아니면 403 <code>bad_host</code>) → Origin(다른 사이트면 403 <code>cross_site</code>) → 토큰(401 <code>unauthorized</code>) → 일부 경로의 Origin 필수(403 <code>origin_required</code>).</li></ul>
@@ -4725,7 +4725,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 증거가 없다</td></tr></tbody></table></div>
 </div></details>
 </details>
-<details class="sp-fold" id="spec-tag-10"><summary><strong>확인함</strong> <span class="meta">3개 · 사용자 · 에이전트에게 묻는 요청과 알림</span></summary>
+<details class="sp-fold" id="spec-tag-10"><summary><strong>확인함</strong> <span class="meta">4개 · 사용자 · 에이전트에게 묻는 요청과 알림</span></summary>
 <details class="sp-op" id="spec-op-listInbox"><summary><span class="sp-method">GET</span> <code>/api/inbox</code> <span class="sp-sum">확인함 목록</span></summary>
 <div class="sp-op-body">
 <p>확인함 목록, 새것부터(200개까지 — <code>limit</code> · <code>before</code>로 나눠 읽는다, <code>recent</code>는 처리 시각 순 20개까지). 항목마다 몫(<code>owner</code>) · 처리자(<code>resolver</code> · <code>resolver_label</code>) · yolo 표시(<code>resolved_yolo</code>).</p>
@@ -4937,6 +4937,121 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 }</code></pre>
 <h4>오류</h4>
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_choice</code> — 없는 선택지 · 메모가 필요한데 없음 · 작업자를 바꿀 수 없는 선택지 등<br><code>no_advice</code> — <code>as_advised</code>인데 쓸 감독 의견 · 권하는 선택지가 없다<br><code>no_assignee</code> — 다시 맡길 작업자가 없다<br><code>not_independent</code> — 바꾼 작업자가 검토자 · 감독과 같다</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 요청 · 프로필 · 프로젝트 · 묶인 대상이 없다</td></tr><tr><td><code>409</code></td><td><code>already_resolved</code> — 이미 처리됐다<br><code>bad_state</code> — 묶인 작업이 이 선택지를 받을 상태가 아니다</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-recommendInbox"><summary><span class="sp-method">POST</span> <code>/api/inbox/{id}/recommend</code> <span class="sp-sum">대기 중인 요청에 추천 하나와 까닭을 붙인다(표시만)</span></summary>
+<div class="sp-op-body">
+<p>대기 중인 요청에 그 요청의 선택지 id 하나와 까닭 한 줄을 추천으로 붙인다. 표시일 뿐이다 — 요청을 닫지 않고, 감독 의견(<code>advice</code>) · 감독 자동 적용과 따로다. 사용자 몫 요청에도 붙인다. 다시 붙이면 바뀌고, <code>choice: null</code>이면 지운다. 결과는 응답의 <code>recommends</code>에 보인다.</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)</td></tr></tbody></table></div>
+<p>본문(필수)</p>
+<p class="meta">내용 형식 <code>application/json</code></p>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>choice</code></td><td>string | null</td><td>필수</td><td>추천할 선택지 id(null이면 지움)</td></tr><tr><td><code>why</code></td><td>string</td><td></td><td>까닭 한 줄(300자까지, 붙일 때 필수)</td></tr></tbody></table></div>
+<h4>응답</h4>
+<h5><code>200</code> 추천을 붙인(지운) 요청</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>스키마 <a href="#spec-schema-InboxItem">InboxItem</a></p>
+<h5>보기</h5><pre><code>{
+  &quot;id&quot;: &quot;i_abcd1234&quot;,
+  &quot;kind&quot;: &quot;merge_approval&quot;,
+  &quot;task_id&quot;: &quot;t_abcd1234&quot;,
+  &quot;project_id&quot;: &quot;proj_abcd1234&quot;,
+  &quot;account_id&quot;: null,
+  &quot;title&quot;: &quot;반영 승인: 로그인 화면 고치기&quot;,
+  &quot;body&quot;: &quot;검증을 통과했습니다. 반영할까요?&quot;,
+  &quot;options&quot;: [
+    {
+      &quot;id&quot;: &quot;approve&quot;,
+      &quot;label&quot;: &quot;반영&quot;,
+      &quot;effect&quot;: &quot;merge&quot;,
+      &quot;next&quot;: {
+        &quot;runs_model&quot;: false,
+        &quot;text&quot;: &quot;모델이 돌지 않음 — 기준 브랜치에 반영합니다&quot;,
+        &quot;steps&quot;: [],
+        &quot;worker_changeable&quot;: false
+      }
+    },
+    {
+      &quot;id&quot;: &quot;reject&quot;,
+      &quot;label&quot;: &quot;다시 작업&quot;,
+      &quot;effect&quot;: &quot;rework&quot;,
+      &quot;note_required&quot;: true,
+      &quot;next&quot;: {
+        &quot;runs_model&quot;: true,
+        &quot;text&quot;: &quot;작업자가 다시 작업합니다&quot;,
+        &quot;steps&quot;: [
+          &quot;work&quot;,
+          &quot;verify&quot;,
+          &quot;review&quot;
+        ],
+        &quot;worker_changeable&quot;: true
+      }
+    }
+  ],
+  &quot;status&quot;: &quot;pending&quot;,
+  &quot;dedupe_key&quot;: null,
+  &quot;resolution&quot;: null,
+  &quot;resolved_note&quot;: null,
+  &quot;resolved_by&quot;: null,
+  &quot;created_at&quot;: 1764979200000,
+  &quot;resolved_at&quot;: null,
+  &quot;session_id&quot;: null,
+  &quot;payload&quot;: null,
+  &quot;outcome&quot;: null,
+  &quot;outcome_refs&quot;: null,
+  &quot;dismissed_at&quot;: null,
+  &quot;advice&quot;: null,
+  &quot;stale_notified_at&quot;: null,
+  &quot;relayed_words&quot;: null,
+  &quot;resolved_yolo&quot;: false,
+  &quot;owner&quot;: &quot;agent&quot;,
+  &quot;owner_reason&quot;: &quot;기본 몫&quot;,
+  &quot;note_author&quot;: null,
+  &quot;resolver&quot;: null,
+  &quot;resolver_label&quot;: null,
+  &quot;origin&quot;: {
+    &quot;type&quot;: &quot;task&quot;,
+    &quot;project&quot;: {
+      &quot;id&quot;: &quot;proj_abcd1234&quot;,
+      &quot;name&quot;: &quot;demo&quot;
+    },
+    &quot;task&quot;: {
+      &quot;id&quot;: &quot;t_abcd1234&quot;,
+      &quot;title&quot;: &quot;로그인 화면 고치기&quot;
+    },
+    &quot;lesson&quot;: null,
+    &quot;session&quot;: null,
+    &quot;account&quot;: null,
+    &quot;connection&quot;: null,
+    &quot;target&quot;: null
+  },
+  &quot;task_now&quot;: {
+    &quot;id&quot;: &quot;t_abcd1234&quot;,
+    &quot;title&quot;: &quot;로그인 화면 고치기&quot;,
+    &quot;status&quot;: &quot;needs_user&quot;,
+    &quot;stage&quot;: &quot;merge&quot;,
+    &quot;status_reason&quot;: &quot;반영 승인 대기&quot;,
+    &quot;merged_sha&quot;: null,
+    &quot;profile_id&quot;: &quot;prof_abcd1234&quot;,
+    &quot;model&quot;: null,
+    &quot;pending_inbox&quot;: 1,
+    &quot;done&quot;: false,
+    &quot;worker&quot;: &quot;worker&quot;
+  },
+  &quot;task_title&quot;: &quot;로그인 화면 고치기&quot;,
+  &quot;project_name&quot;: &quot;demo&quot;,
+  &quot;session_title&quot;: null,
+  &quot;recommends&quot;: [
+    {
+      &quot;by&quot;: &quot;agent&quot;,
+      &quot;choice&quot;: &quot;another_round&quot;,
+      &quot;pick&quot;: null,
+      &quot;label&quot;: &quot;한 번 더 고치기&quot;,
+      &quot;why&quot;: &quot;남은 결함 하나가 작고 고치는 길이 분명하다&quot;,
+      &quot;actor&quot;: &quot;ext-agent:cli&quot;
+    }
+  ]
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_choice</code> — 이 요청의 선택지가 아니다<br><code>bad_args</code> — 까닭이 없거나 길다</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 요청이 없다</td></tr><tr><td><code>409</code></td><td><code>already_resolved</code> — 이미 처리됐다</td></tr></tbody></table></div>
 </div></details>
 <details class="sp-op" id="spec-op-dismissInbox"><summary><span class="sp-method">POST</span> <code>/api/inbox/{id}/dismiss</code> <span class="sp-sum">처리한 요청을 &quot;방금 처리한 것&quot;에서 치운다</span></summary>
 <div class="sp-op-body">
@@ -11095,7 +11210,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 </div></details>
 <details class="sp-op" id="spec-schema-InboxItem"><summary><code>InboxItem</code> <span class="sp-sum">확인함 요청 한 줄. 사용자 몫 요청은 웹(사용자)이 닫는다.</span></summary><div class="sp-op-body">
 
-<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>string</td><td>필수</td><td>요청 ID(<code>i_…</code>)</td></tr><tr><td><code>kind</code></td><td>string</td><td>필수</td><td>종류(<code>plan_decision</code> · <code>merge_approval</code> · <code>review_limit</code> 등, <code>src/core/inbox-owner.ts</code> <code>INBOX_OWNERS</code>)</td></tr><tr><td><code>task_id</code></td><td>string | null</td><td></td><td>묶인 작업</td></tr><tr><td><code>project_id</code></td><td>string | null</td><td></td><td>프로젝트</td></tr><tr><td><code>account_id</code></td><td>string | null</td><td></td><td>계정</td></tr><tr><td><code>title</code></td><td>string</td><td>필수</td><td>제목</td></tr><tr><td><code>body</code></td><td>string | null</td><td></td><td>본문</td></tr><tr><td><code>options</code></td><td>array&lt;<a href="#spec-schema-InboxOption">InboxOption</a>&gt;</td><td></td><td>선택지</td></tr><tr><td><code>status</code></td><td>string<br>값: <code>&quot;pending&quot;</code> · <code>&quot;resolved&quot;</code></td><td>필수</td><td>상태</td></tr><tr><td><code>dedupe_key</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>resolution</code></td><td>string | null</td><td></td><td>고른 선택지 ID(작업 취소 · 재시도로 닫히면 <code>task_cancelled</code> · <code>retry</code>)</td></tr><tr><td><code>resolved_note</code></td><td>string | null</td><td></td><td>처리 메모</td></tr><tr><td><code>resolved_by</code></td><td>string | null</td><td></td><td>처리자 이름표</td></tr><tr><td><code>created_at</code></td><td>integer</td><td></td><td>만든 시각(밀리초 시각)</td></tr><tr><td><code>resolved_at</code></td><td>integer | null</td><td></td><td>처리 시각(밀리초 시각)</td></tr><tr><td><code>session_id</code></td><td>string | null</td><td></td><td>대화</td></tr><tr><td><code>payload</code></td><td>object | null</td><td></td><td>종류별 자료</td></tr><tr><td><code>outcome</code></td><td>string | null</td><td></td><td>처리 결과 글</td></tr><tr><td><code>outcome_refs</code></td><td>object | null</td><td></td><td>처리로 생긴 것(작업 ID 등)</td></tr><tr><td><code>dismissed_at</code></td><td>integer | null</td><td></td><td>&quot;방금 처리한 것&quot;에서 치운 시각(밀리초 시각)</td></tr><tr><td><code>decision</code></td><td>object | null</td><td></td><td>결정 요청(<code>plan_decision</code>)의 짜임 한 자리 — 그 밖의 종류는 null. 짜임은 <code>payload</code>에 되풀이하지 않는다</td></tr><tr><td><code>decision.question</code></td><td>string</td><td>필수</td><td>물음 원문(본문 앞줄을 뗀 것)</td></tr><tr><td><code>decision.why</code></td><td>string | null</td><td>필수</td><td>무슨 문제인가</td></tr><tr><td><code>decision.check</code></td><td>string | null</td><td>필수</td><td>확인할 것</td></tr><tr><td><code>decision.criteria</code></td><td>string | null</td><td>필수</td><td>고르는 기준</td></tr><tr><td><code>decision.picks</code></td><td>array&lt;object&gt;</td><td>필수</td><td>결정 선택지(없는 예전 요청은 빈 목록 — 메모로 답한다)</td></tr><tr><td><code>decision.picks[].n</code></td><td>integer</td><td>필수</td><td>번호(1부터, resolve의 <code>pick</code>)</td></tr><tr><td><code>decision.picks[].label</code></td><td>string</td><td>필수</td><td>이름</td></tr><tr><td><code>decision.picks[].effect</code></td><td>string</td><td>필수</td><td>고르면 어떻게 되는가</td></tr><tr><td><code>decision.picks[].recommended</code></td><td>boolean</td><td>필수</td><td>추천인가</td></tr><tr><td><code>decision.recommend_why</code></td><td>string | null</td><td>필수</td><td>추천 까닭</td></tr><tr><td><code>advice</code></td><td>object | null</td><td></td><td>감독 의견(<code>class</code>: fix · decide · unclear, 권하는 선택지 · 메모 초안)</td></tr><tr><td><code>stale_notified_at</code></td><td>integer | null</td><td></td><td>오래 선 알림 시각(밀리초 시각)</td></tr><tr><td><code>relayed_words</code></td><td>string | null</td><td></td><td>에이전트가 옮긴 사용자 말</td></tr><tr><td><code>resolved_yolo</code></td><td>boolean</td><td></td><td>yolo로 풀려 처리됨</td></tr><tr><td><code>owner</code></td><td>string<br>값: <code>&quot;user&quot;</code> · <code>&quot;agent&quot;</code> · <code>&quot;notice&quot;</code></td><td>필수</td><td>몫: 사용자 · 에이전트 · 알림</td></tr><tr><td><code>owner_reason</code></td><td>string</td><td></td><td>몫의 까닭(기본 · 설정 <code>inbox_owner</code>)</td></tr><tr><td><code>note_author</code></td><td>string | null</td><td></td><td>메모를 쓴 쪽</td></tr><tr><td><code>resolver</code></td><td>string | null<br>값: <code>&quot;user&quot;</code> · <code>&quot;agent&quot;</code> · <code>&quot;relay&quot;</code> · <code>&quot;other&quot;</code> · <code>null</code></td><td></td><td>처리한 쪽(대기 중이면 null)</td></tr><tr><td><code>resolver_label</code></td><td>string | null</td><td></td><td>처리한 쪽의 보이는 이름</td></tr><tr><td><code>origin</code></td><td>object</td><td></td><td>어디서 온 요청인가(머리)</td></tr><tr><td><code>origin.type</code></td><td>string</td><td></td><td>어디서 왔나(task · session · lesson · account · connection · other)</td></tr><tr><td><code>origin.project</code></td><td>any</td><td></td><td></td></tr><tr><td><code>origin.task</code></td><td>any</td><td></td><td></td></tr><tr><td><code>origin.lesson</code></td><td>any</td><td></td><td></td></tr><tr><td><code>origin.session</code></td><td>any</td><td></td><td></td></tr><tr><td><code>origin.account</code></td><td>any</td><td></td><td></td></tr><tr><td><code>origin.connection</code></td><td>any</td><td></td><td></td></tr><tr><td><code>origin.target</code></td><td>any</td><td></td><td></td></tr><tr><td><code>task_now</code></td><td>object | null</td><td></td><td>묶인 작업의 지금 상태</td></tr><tr><td><code>task_now.id</code></td><td>string</td><td></td><td></td></tr><tr><td><code>task_now.title</code></td><td>string</td><td></td><td></td></tr><tr><td><code>task_now.status</code></td><td>string</td><td></td><td></td></tr><tr><td><code>task_now.stage</code></td><td>string</td><td></td><td></td></tr><tr><td><code>task_now.status_reason</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>task_now.merged_sha</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>task_now.profile_id</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>task_now.model</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>task_now.pending_inbox</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>task_now.done</code></td><td>boolean</td><td></td><td>끝났는지</td></tr><tr><td><code>task_now.worker</code></td><td>string</td><td></td><td>작업자 보이는 이름</td></tr><tr><td><code>task_title</code></td><td>string | null</td><td></td><td>작업 제목(목록에서만)</td></tr><tr><td><code>project_name</code></td><td>string | null</td><td></td><td>프로젝트 이름(목록에서만)</td></tr><tr><td><code>session_title</code></td><td>string | null</td><td></td><td>대화 제목(목록에서만)</td></tr></tbody></table></div>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>string</td><td>필수</td><td>요청 ID(<code>i_…</code>)</td></tr><tr><td><code>kind</code></td><td>string</td><td>필수</td><td>종류(<code>plan_decision</code> · <code>merge_approval</code> · <code>review_limit</code> 등, <code>src/core/inbox-owner.ts</code> <code>INBOX_OWNERS</code>)</td></tr><tr><td><code>task_id</code></td><td>string | null</td><td></td><td>묶인 작업</td></tr><tr><td><code>project_id</code></td><td>string | null</td><td></td><td>프로젝트</td></tr><tr><td><code>account_id</code></td><td>string | null</td><td></td><td>계정</td></tr><tr><td><code>title</code></td><td>string</td><td>필수</td><td>제목</td></tr><tr><td><code>body</code></td><td>string | null</td><td></td><td>본문</td></tr><tr><td><code>options</code></td><td>array&lt;<a href="#spec-schema-InboxOption">InboxOption</a>&gt;</td><td></td><td>선택지</td></tr><tr><td><code>status</code></td><td>string<br>값: <code>&quot;pending&quot;</code> · <code>&quot;resolved&quot;</code></td><td>필수</td><td>상태</td></tr><tr><td><code>dedupe_key</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>resolution</code></td><td>string | null</td><td></td><td>고른 선택지 ID(작업 취소 · 재시도로 닫히면 <code>task_cancelled</code> · <code>retry</code>)</td></tr><tr><td><code>resolved_note</code></td><td>string | null</td><td></td><td>처리 메모</td></tr><tr><td><code>resolved_by</code></td><td>string | null</td><td></td><td>처리자 이름표</td></tr><tr><td><code>created_at</code></td><td>integer</td><td></td><td>만든 시각(밀리초 시각)</td></tr><tr><td><code>resolved_at</code></td><td>integer | null</td><td></td><td>처리 시각(밀리초 시각)</td></tr><tr><td><code>session_id</code></td><td>string | null</td><td></td><td>대화</td></tr><tr><td><code>payload</code></td><td>object | null</td><td></td><td>종류별 자료</td></tr><tr><td><code>outcome</code></td><td>string | null</td><td></td><td>처리 결과 글</td></tr><tr><td><code>outcome_refs</code></td><td>object | null</td><td></td><td>처리로 생긴 것(작업 ID 등)</td></tr><tr><td><code>dismissed_at</code></td><td>integer | null</td><td></td><td>&quot;방금 처리한 것&quot;에서 치운 시각(밀리초 시각)</td></tr><tr><td><code>decision</code></td><td>object | null</td><td></td><td>결정 요청(<code>plan_decision</code>)의 짜임 한 자리 — 그 밖의 종류는 null. 짜임은 <code>payload</code>에 되풀이하지 않는다</td></tr><tr><td><code>decision.question</code></td><td>string</td><td>필수</td><td>물음 원문(본문 앞줄을 뗀 것)</td></tr><tr><td><code>decision.why</code></td><td>string | null</td><td>필수</td><td>무슨 문제인가</td></tr><tr><td><code>decision.check</code></td><td>string | null</td><td>필수</td><td>확인할 것</td></tr><tr><td><code>decision.criteria</code></td><td>string | null</td><td>필수</td><td>고르는 기준</td></tr><tr><td><code>decision.picks</code></td><td>array&lt;object&gt;</td><td>필수</td><td>결정 선택지(없는 예전 요청은 빈 목록 — 메모로 답한다)</td></tr><tr><td><code>decision.picks[].n</code></td><td>integer</td><td>필수</td><td>번호(1부터, resolve의 <code>pick</code>)</td></tr><tr><td><code>decision.picks[].label</code></td><td>string</td><td>필수</td><td>이름</td></tr><tr><td><code>decision.picks[].effect</code></td><td>string</td><td>필수</td><td>고르면 어떻게 되는가</td></tr><tr><td><code>decision.picks[].recommended</code></td><td>boolean</td><td>필수</td><td>추천인가</td></tr><tr><td><code>decision.recommend_why</code></td><td>string | null</td><td>필수</td><td>추천 까닭</td></tr><tr><td><code>recommends</code></td><td>array&lt;object&gt;</td><td></td><td>추천을 한 자리로 모은 것(결정 요청의 추천 · CLI · API로 붙인 추천 · 감독 의견 순). 표시일 뿐 저절로 고르지 않는다</td></tr><tr><td><code>recommends[].by</code></td><td>string<br>값: <code>&quot;agent&quot;</code> · <code>&quot;user&quot;</code> · <code>&quot;advice&quot;</code></td><td>필수</td><td>붙인 쪽: agent(에이전트 — 결정 요청을 올린 쪽 포함) · user(사용자) · advice(감독)</td></tr><tr><td><code>recommends[].choice</code></td><td>string</td><td>필수</td><td>선택지 id(결정 요청의 선택지면 <code>answer</code>)</td></tr><tr><td><code>recommends[].pick</code></td><td>integer | null</td><td>필수</td><td>결정 요청의 선택지 번호(그 밖에는 null)</td></tr><tr><td><code>recommends[].label</code></td><td>string</td><td>필수</td><td>선택지 이름</td></tr><tr><td><code>recommends[].why</code></td><td>string | null</td><td>필수</td><td>까닭 한 줄</td></tr><tr><td><code>recommends[].actor</code></td><td>string | null</td><td>필수</td><td>붙인 이(처리자 이름표 · <code>supervisor:&lt;프로필&gt;</code>), 모르면 null</td></tr><tr><td><code>advice</code></td><td>object | null</td><td></td><td>감독 의견(<code>class</code>: fix · decide · unclear, 권하는 선택지 · 메모 초안)</td></tr><tr><td><code>stale_notified_at</code></td><td>integer | null</td><td></td><td>오래 선 알림 시각(밀리초 시각)</td></tr><tr><td><code>relayed_words</code></td><td>string | null</td><td></td><td>에이전트가 옮긴 사용자 말</td></tr><tr><td><code>resolved_yolo</code></td><td>boolean</td><td></td><td>yolo로 풀려 처리됨</td></tr><tr><td><code>owner</code></td><td>string<br>값: <code>&quot;user&quot;</code> · <code>&quot;agent&quot;</code> · <code>&quot;notice&quot;</code></td><td>필수</td><td>몫: 사용자 · 에이전트 · 알림</td></tr><tr><td><code>owner_reason</code></td><td>string</td><td></td><td>몫의 까닭(기본 · 설정 <code>inbox_owner</code>)</td></tr><tr><td><code>note_author</code></td><td>string | null</td><td></td><td>메모를 쓴 쪽</td></tr><tr><td><code>resolver</code></td><td>string | null<br>값: <code>&quot;user&quot;</code> · <code>&quot;agent&quot;</code> · <code>&quot;relay&quot;</code> · <code>&quot;other&quot;</code> · <code>null</code></td><td></td><td>처리한 쪽(대기 중이면 null)</td></tr><tr><td><code>resolver_label</code></td><td>string | null</td><td></td><td>처리한 쪽의 보이는 이름</td></tr><tr><td><code>origin</code></td><td>object</td><td></td><td>어디서 온 요청인가(머리)</td></tr><tr><td><code>origin.type</code></td><td>string</td><td></td><td>어디서 왔나(task · session · lesson · account · connection · other)</td></tr><tr><td><code>origin.project</code></td><td>any</td><td></td><td></td></tr><tr><td><code>origin.task</code></td><td>any</td><td></td><td></td></tr><tr><td><code>origin.lesson</code></td><td>any</td><td></td><td></td></tr><tr><td><code>origin.session</code></td><td>any</td><td></td><td></td></tr><tr><td><code>origin.account</code></td><td>any</td><td></td><td></td></tr><tr><td><code>origin.connection</code></td><td>any</td><td></td><td></td></tr><tr><td><code>origin.target</code></td><td>any</td><td></td><td></td></tr><tr><td><code>task_now</code></td><td>object | null</td><td></td><td>묶인 작업의 지금 상태</td></tr><tr><td><code>task_now.id</code></td><td>string</td><td></td><td></td></tr><tr><td><code>task_now.title</code></td><td>string</td><td></td><td></td></tr><tr><td><code>task_now.status</code></td><td>string</td><td></td><td></td></tr><tr><td><code>task_now.stage</code></td><td>string</td><td></td><td></td></tr><tr><td><code>task_now.status_reason</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>task_now.merged_sha</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>task_now.profile_id</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>task_now.model</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>task_now.pending_inbox</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>task_now.done</code></td><td>boolean</td><td></td><td>끝났는지</td></tr><tr><td><code>task_now.worker</code></td><td>string</td><td></td><td>작업자 보이는 이름</td></tr><tr><td><code>task_title</code></td><td>string | null</td><td></td><td>작업 제목(목록에서만)</td></tr><tr><td><code>project_name</code></td><td>string | null</td><td></td><td>프로젝트 이름(목록에서만)</td></tr><tr><td><code>session_title</code></td><td>string | null</td><td></td><td>대화 제목(목록에서만)</td></tr></tbody></table></div>
 </div></details>
 <details class="sp-op" id="spec-schema-Project"><summary><code>Project</code> <span class="sp-sum">프로젝트(<code>verify</code> · <code>protected</code> · <code>hide_paths</code>는 풀어서, 웹훅은 가려서).</span></summary><div class="sp-op-body">
 
@@ -11714,7 +11829,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 
 <div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>string</td><td>필수</td><td>받는 곳 id(<code>whk_…</code>)</td></tr><tr><td><code>name</code></td><td>string</td><td>필수</td><td>이름 — 받는 주소 <code>/hooks/in/&lt;이름&gt;</code>에 들어간다</td></tr><tr><td><code>project_id</code></td><td>string</td><td>필수</td><td>작업을 만들 프로젝트 id</td></tr><tr><td><code>project_name</code></td><td>string</td><td>필수</td><td>프로젝트 이름</td></tr><tr><td><code>title_tpl</code></td><td>string</td><td>필수</td><td>작업 제목 틀</td></tr><tr><td><code>body_tpl</code></td><td>string</td><td>필수</td><td>작업 본문 틀(받은 내용은 본문 맨 아래 &quot;밖에서 온 자료&quot; 구획에 따로 실린다)</td></tr><tr><td><code>events</code></td><td>array&lt;string&gt; | null</td><td>필수</td><td>받을 이벤트 종류(null이면 모두)</td></tr><tr><td><code>scheme</code></td><td>string<br>값: <code>&quot;generic&quot;</code> · <code>&quot;github&quot;</code> · <code>&quot;gitlab&quot;</code></td><td>필수</td><td>서명 방식</td></tr><tr><td><code>enabled</code></td><td>boolean</td><td>필수</td><td>켜짐</td></tr><tr><td><code>created_at</code></td><td>integer</td><td>필수</td><td>만든 때(ms)</td></tr><tr><td><code>last_received_at</code></td><td>integer | null</td><td>필수</td><td>마지막으로 받은(작업을 만든) 때(ms)</td></tr><tr><td><code>received_count</code></td><td>integer</td><td>필수</td><td>받은 수</td></tr><tr><td><code>rejected_count</code></td><td>integer</td><td>필수</td><td>거절한 수(서명 · 한도 · 중복 · 이벤트 종류 · 꺼짐 · 비밀값 없음)</td></tr><tr><td><code>has_secret</code></td><td>boolean</td><td>필수</td><td>이 컴퓨터의 보관소에 비밀값이 있는지(값은 싣지 않는다)</td></tr><tr><td><code>updated_at</code></td><td>integer | null</td><td>필수</td><td>마지막으로 바꾼 때(ms — 만들기 · 고치기 · 켜고 끄기 · rotate). 이 칸이 생기기 전에 만든 받는 곳은 null</td></tr><tr><td><code>updated_via</code></td><td>string | null<br>값: <code>&quot;web&quot;</code> · <code>&quot;cli&quot;</code> · <code>null</code></td><td>필수</td><td>마지막으로 바꾼 길: <code>web</code>(웹 화면) | <code>cli</code>(터미널의 iris webhook). 모르면 null — 만든 적 없는 받는 곳을 알아보는 데 쓴다</td></tr></tbody></table></div>
 </div></details>
-<h2 id="spec-cli">CLI <span class="meta">(iris 0.0.1 · 명령 40개 · 하위 명령 160개)</span></h2>
+<h2 id="spec-cli">CLI <span class="meta">(iris 0.0.1 · 명령 40개 · 하위 명령 161개)</span></h2>
 <p>Iris 명령줄. 읽기 · 쓰기는 데이터 홈의 저장소(DB)에 직접 하고, 실행은 엔진(iris serve)이 맡는다. 옵션은 --이름 값 또는 --이름=값으로 준다(값 없는 옵션은 type bool). 같은 옵션을 여러 번 줄 수 있는 것은 type list, 그 밖의 옵션을 여러 번 주면 마지막 값이 남는다. -- 뒤는 모두 위치 인자다. 명령줄은 모르는 옵션을 거절하지 않고 무시한다(이 명세에 없는 옵션은 아무 일도 하지 않는다).</p>
 <h3 id="spec-cli-conventions">적는 법</h3>
 <div class="table"><table><thead><tr><th>이름</th><th>뜻</th></tr></thead><tbody><tr><td><code>types.bool</code></td><td>값 없이 준다(--json). --이름=값으로 주면 그 글자가 값이 된다.</td></tr><tr><td><code>types.list</code></td><td>여러 번 줄 수 있다(--verify a --verify b).</td></tr><tr><td><code>types.string</code></td><td>값 하나.</td></tr><tr><td><code>types.number</code></td><td>값 하나, 숫자로 읽는다.</td></tr><tr><td><code>text_file</code></td><td>값이 @로 시작하면 그 파일의 내용을 읽는 옵션이 있다(description에 &quot;@파일&quot;로 적었다).</td></tr><tr><td><code>clear</code></td><td>&quot;none&quot;이나 빈 글(&quot;&quot;)을 주면 값을 비우는 옵션이 있다(description에 적었다).</td></tr><tr><td><code>hidden</code></td><td>hidden: true는 도움말(iris help)에 --이름 글자로 나오지 않는 옵션 · 명령이다.</td></tr><tr><td><code>rejected</code></td><td>rejected가 있는 옵션은 코드가 읽기는 하지만 주면 늘 오류로 거절하는 것이다(까닭을 적었다). --on-behalf는 rejected 대신 handling으로 적는다.</td></tr><tr><td><code>handling</code></td><td>handling은 --on-behalf에만 붙는다. accepted: 받는다. rejected: 코드가 읽지만 주면 오류(bad_args)로 거절한다. conditional: 다른 옵션과 함께일 때만 읽어 그때 거절하고, 아니면 무시된다. 어느 쪽인지는 handling_rule에 적었다. 명세에 없는 명령에 주면 읽지 않아 무시된다(actor_rules).</td></tr><tr><td><code>json</code></td><td>json: true면 --json을 주었을 때 결과를 JSON으로 낸다(사람이 읽는 출력 대신).</td></tr><tr><td><code>actor</code></td><td>actor — 이 명령이 기록에 남기는 처리자 이름표. note: --as user|agent · IRIS_ACTOR · 에이전트 CLI 안(환경 변수)을 본다(아래 actor_rules). user: 늘 사용자(user:cli). none: 기록을 남기지 않는 읽기 명령이거나 처리자가 없다.</td></tr></tbody></table></div>
@@ -12088,6 +12203,17 @@ iris inbox resolve &lt;id&gt; --as-advised [--note &lt;고친 메모&gt;] [--as 
 <h4>덧붙임</h4>
 <p>에이전트의 일정 쓰기 · 메일 보내기를 approve하면 이 프로세스에서 바로 실행한다(서버가 꺼져 있어도 된다).</p>
 <h5>보기</h5><pre><code>iris inbox resolve i_abc123 approve --note &quot;좋아요&quot;</code></pre>
+</div></details>
+<details class="sp-op" id="spec-cmd-inbox-recommend"><summary><code>iris inbox recommend</code> <span class="sp-sum">대기 중인 요청에 추천 하나(선택지 id)와 까닭을 붙인다 — 표시만 하고 처리하지 않음(사용자 몫 요청에도 붙음).</span></summary><div class="sp-op-body">
+<h5>쓰는 법</h5><pre><code>iris inbox recommend &lt;id&gt; &lt;선택&gt; --why &quot;&lt;까닭&gt;&quot; [--as user|agent]  |  iris inbox recommend &lt;id&gt; --clear</code></pre>
+<h4>위치 인자</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>필수</td><td>확인 요청 ID</td></tr><tr><td><code>선택</code></td><td></td><td>추천할 선택지 id(--clear면 주지 않음)</td></tr></tbody></table></div>
+<h4>옵션</h4>
+<div class="table"><table><thead><tr><th>옵션</th><th>값의 형</th><th>기본값</th><th>뜻</th></tr></thead><tbody><tr><td><code>--why</code></td><td>string<br><code>&lt;까닭&gt;</code></td><td></td><td>추천 까닭 한 줄(300자까지, 붙일 때 필수).</td></tr><tr><td><code>--clear</code></td><td>bool</td><td></td><td>붙인 추천을 지운다.</td></tr><tr><td><code>--as</code></td><td>string<br><code>user|agent</code></td><td></td><td>처리자 이름표(user 또는 agent). 주지 않으면 IRIS_ACTOR → 에이전트 CLI 안이면 agent → user 순(actor_rules).</td></tr><tr><td><code>--on-behalf</code></td><td>string<br><code>&lt;사용자 말&gt;</code></td><td></td><td>받지 않는다 — 주면 오류(bad_args).<br><code>--on-behalf</code> 다루기: <code>rejected</code> — 오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다.</td></tr></tbody></table></div>
+<ul><li>이름표(<code>--as</code>): 먹는다 — <code>--as user|agent</code> · <code>IRIS_ACTOR</code> · 에이전트 CLI 안인지를 본다. <code>--on-behalf</code>: <code>rejected</code>(옵션 표)</li><li><code>--json</code>: 결과를 JSON으로 낸다</li></ul>
+<h4>덧붙임</h4>
+<p>추천은 감독 의견(advice)과 따로 저장되고 감독 자동 적용의 조건을 바꾸지 않는다. inbox show · 웹 내 차례에 &quot;추천 · 에이전트&quot;로 보인다.</p>
+<h5>보기</h5><pre><code>iris inbox recommend i_abc123 another_round --why &quot;남은 결함 하나가 작고 고치는 길이 분명하다&quot;</code></pre>
 </div></details>
 <details class="sp-op" id="spec-cmd-inbox-dismiss"><summary><code>iris inbox dismiss</code> <span class="sp-sum">&quot;방금 처리한 것&quot;에서 치운다(처리됨 목록에는 남음).</span></summary><div class="sp-op-body">
 <h5>쓰는 법</h5><pre><code>iris inbox dismiss &lt;id&gt; [--as user|agent]</code></pre>

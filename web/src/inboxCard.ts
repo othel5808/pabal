@@ -113,15 +113,22 @@ export function inboxCardView(item: Item): CardView {
   return v;
 }
 
-/** 단추 하나: 처리 선택지(choice)에 결정 요청이면 선택지 번호(pick). recommended: 누가 권했나(agent = 요청을 올린 쪽, advice = 감독). */
+/** 추천을 붙인 쪽: agent(에이전트 — 결정 요청을 올린 쪽 포함) · user(사용자) · advice(감독 의견). */
+export type RecommendBy = 'agent' | 'user' | 'advice';
+const RECOMMEND_BY_KO: Record<RecommendBy, string> = {agent: '에이전트', user: '사용자', advice: '감독'};
+
+/** 단추 하나: 처리 선택지(choice)에 결정 요청이면 선택지 번호(pick). recommended: 누가 권했나(여럿이면 첫째 — 모두는 by). */
 export interface Choice {
   key: string;
   choice: string;
   pick: number | null;
   label: string;
   effect: string;
-  recommended: 'agent' | 'advice' | null;
+  recommended: RecommendBy | null;
   why: string | null;
+  /** 이 단추를 권한 쪽 모두(에이전트가 앞) · 쪽마다 까닭. */
+  by: RecommendBy[];
+  reasons: {by: RecommendBy; why: string | null}[];
   /** 원래 선택지(메모가 쓰이는 곳 · 이어서 하는 쪽 · 메모 필수). */
   option: Item;
 }
@@ -133,17 +140,34 @@ export const isHardToUndo = (o: Item): boolean => o.id === 'cancel';
  * 단추 묶음: main(늘 보이는 선택지 단추), other("다르게 답하기" 안 — 결정 요청의 메모로 답하기), hard(되돌리기 어려운 것),
  * memo(메모 칸을 둘지: 메모가 쓰이는 선택지가 main에 있을 때. other 안에는 늘 둔다).
  */
+/** 화면 자료의 추천 목록(서버 viewInbox의 recommends). 없으면(예전 서버 · 시험 자료) 감독 의견과 결정 요청의 추천에서 만든다. */
+export function itemRecommends(item: Item): {by: RecommendBy; choice: string; pick: number | null; why: string | null}[] {
+  if (Array.isArray(item.recommends)) return item.recommends.map((r: Item) => ({by: r.by, choice: String(r.choice), pick: r.pick ?? null, why: clean(r.why)}));
+  const out: {by: RecommendBy; choice: string; pick: number | null; why: string | null}[] = [];
+  const rec = (item.decision?.picks ?? []).find((p: Item) => p.recommended);
+  if (rec) out.push({by: 'agent', choice: 'answer', pick: Number(rec.n), why: clean(item.decision.recommend_why)});
+  if (item.advice?.status === 'ok' && item.advice.recommend) out.push({by: 'advice', choice: String(item.advice.recommend), pick: null, why: clean(item.advice.why)});
+  return out;
+}
+
+/** 단추의 추천 표시: "추천 · 에이전트", 둘이면 "추천 · 에이전트 · 감독". */
+export const recommendBadge = (c: Pick<Choice, 'by'>): string => ['추천', ...c.by.map(b => RECOMMEND_BY_KO[b] ?? b)].join(' · ');
+
 export function inboxChoices(item: Item): {main: Choice[]; other: Choice[]; hard: Choice[]; memo: boolean} {
   const options: Item[] = item.options ?? [];
-  const a: Item | null = item.advice?.status === 'ok' && item.advice.recommend ? item.advice : null;
-  const of = (o: Item): Choice => ({key: String(o.id), choice: String(o.id), pick: null, label: o.label, effect: o.effect ?? '', recommended: a?.recommend === o.id ? 'advice' : null, why: a?.recommend === o.id ? clean(a?.why) : null, option: o});
+  const recs = itemRecommends(item);
+  const recOf = (choice: string, pick: number | null) => {
+    const rs = recs.filter(r => r.choice === choice && r.pick === pick);
+    return {recommended: rs[0]?.by ?? null, why: rs[0]?.why ?? null, by: rs.map(r => r.by), reasons: rs.map(r => ({by: r.by, why: r.why}))};
+  };
+  const of = (o: Item): Choice => ({key: String(o.id), choice: String(o.id), pick: null, label: o.label, effect: o.effect ?? '', ...recOf(String(o.id), null), option: o});
   const hard = options.filter(isHardToUndo).map(of);
   const rest = options.filter(o => !isHardToUndo(o));
   const d: Item | null = item.decision ?? null;
   if (d) {
     const answer = rest.find(o => o.id === 'answer');
     const picks: Item[] = answer ? d.picks ?? [] : [];
-    const main = picks.map(p => ({key: `pick:${p.n}`, choice: 'answer', pick: Number(p.n), label: p.label, effect: p.effect, recommended: p.recommended ? ('agent' as const) : null, why: p.recommended ? clean(d.recommend_why) : null, option: answer!}));
+    const main = picks.map(p => ({key: `pick:${p.n}`, choice: 'answer', pick: Number(p.n), label: p.label, effect: p.effect, ...recOf('answer', Number(p.n)), option: answer!}));
     const other = rest.filter(o => o.id === 'answer').map(of);
     return {main, other, hard, memo: false};
   }
@@ -153,7 +177,7 @@ export function inboxChoices(item: Item): {main: Choice[]; other: Choice[]; hard
 
 /** 감독이 권한 선택지가 되돌리기 어려운 것(작업 취소 등)이면 그 단추 — "의견대로" 적용도 한 번 더 묻는다. 아니면 null. */
 export function adviceConfirm(item: Item): Choice | null {
-  return inboxChoices(item).hard.find(c => c.recommended === 'advice') ?? null;
+  return inboxChoices(item).hard.find(c => c.by.includes('advice')) ?? null;
 }
 
 /** 펴 보는 상태 줄. 물음과 같은 글이 든 사유("결정 필요: <물음>")는 다시 보이지 않는다. */

@@ -263,6 +263,7 @@ const REJECTED_RUNS: Record<string, string[]> = {
   'task after': ['task', 'after', 't_x', 't_y'],
   'task retry': ['task', 'retry', 't_x'],
   'inbox dismiss': ['inbox', 'dismiss', 'i_x'],
+  'inbox recommend': ['inbox', 'recommend', 'i_x', 'approve', '--why', 'x'],
   'yolo on': ['yolo', 'on'],
   'yolo off': ['yolo', 'off'],
   'deny add': ['deny', 'add', 'rm -rf *'],

@@ -20,7 +20,7 @@ import {Pick, RowGroup, Rows, StatusBadge, Time, useNarrow} from '../ui';
 import {CopyMenu} from '../copy';
 import {resolverView} from '../actors';
 import {inboxPath, isYoloResolved} from '../yolo';
-import {adviceConfirm, inboxCardView, inboxChoices, isHardToUndo, noArrows, statusLine, type CardView, type Choice} from '../inboxCard';
+import {adviceConfirm, inboxCardView, inboxChoices, isHardToUndo, noArrows, recommendBadge, statusLine, type CardView, type Choice} from '../inboxCard';
 import {HANDLED_VIEWS, inboxPrimaryAction, myTurnGroups, myTurnTaskIds, primaryInboxId, type MyTurnGroups} from '../myTurn';
 import {showsRunCounts} from '../plannedTasks.ts';
 import {clearInboxFocus, focusLookupPath, focusedInbox, mergeFocused, needsFocusLookup, subscribeInboxFocus} from '../webNotify';
@@ -146,6 +146,13 @@ export function Prose({text}: {text: string}) {
   );
 }
 
+/** 추천 까닭 줄: 권한 쪽이 하나면 "까닭: …", 여럿이면 쪽마다 "까닭(에이전트): …". */
+function whyLines(c: Choice): string[] {
+  const rs = c.reasons.filter(r => r.why);
+  if (c.by.length <= 1) return rs.map(r => `까닭: ${r.why}`);
+  return rs.map(r => `까닭(${recommendBadge({by: [r.by]}).replace(/^추천 · /, '')}): ${r.why}`);
+}
+
 /**
  * 선택지 단추와 메모 입력. 위에서 아래로: 선택지 단추(고르면 한 줄 · 추천 표시 · 까닭) · 메모(메모가 쓰이는 선택지가 있을 때만) ·
  * 다르게 답하기(결정 요청의 메모로 답하기 — 선택지 없는 예전 요청이면 펴진 채로) · 되돌리기 어려운 것(덜 눈에 띄게, 누르면 한 번 더 묻는다) ·
@@ -168,7 +175,7 @@ export function InboxActions({item, onDone, primary, extra}: {item: Row; onDone?
   const empty = !note.trim();
   const changeable = options.filter(o => o.next?.worker_changeable && !isHardToUndo(o));
   const filled = (c: Choice, i: number) =>
-    primary === undefined ? i === 0 : primary === 'advice' ? c.recommended === 'advice' : c.key === primary;
+    primary === undefined ? i === 0 : primary === 'advice' ? c.by.includes('advice') : c.key === primary;
   const resolve = async (c: Choice) => {
     setError(null);
     const o = c.option;
@@ -204,16 +211,16 @@ export function InboxActions({item, onDone, primary, extra}: {item: Row; onDone?
               <StackItem size="fill">
                 <VStack gap={0}>
                   <HStack gap={1} vAlign="center" wrap="wrap">
-                    {c.recommended && <Badge label={c.recommended === 'advice' ? '추천 · 감독' : '추천'} variant="neutral" />}
+                    {c.recommended && <Badge label={recommendBadge(c)} variant="neutral" />}
                     <Text type="supporting" color="secondary" wordBreak="break-word">
                       {c.effect}
                     </Text>
                   </HStack>
-                  {c.why && (
-                    <Text type="supporting" color="secondary" display="block" wordBreak="break-word">
-                      {`까닭: ${c.why}`}
+                  {whyLines(c).map(line => (
+                    <Text key={line} type="supporting" color="secondary" display="block" wordBreak="break-word">
+                      {line}
                     </Text>
-                  )}
+                  ))}
                 </VStack>
               </StackItem>
             </HStack>
@@ -249,12 +256,12 @@ export function InboxActions({item, onDone, primary, extra}: {item: Row; onDone?
         <VStack gap={1}>
           {hard.map(c => (
             <HStack key={c.key} gap={2} vAlign="center" hAlign="end" wrap="wrap">
-              {c.recommended && <Badge label={c.recommended === 'advice' ? '추천 · 감독' : '추천'} variant="neutral" />}
-              {c.why && (
-                <Text type="supporting" color="secondary" wordBreak="break-word">
-                  {`까닭: ${c.why}`}
+              {c.recommended && <Badge label={recommendBadge(c)} variant="neutral" />}
+              {whyLines(c).map(line => (
+                <Text key={line} type="supporting" color="secondary" wordBreak="break-word">
+                  {line}
                 </Text>
-              )}
+              ))}
               <Button label={c.label} variant="ghost" size="sm" clickAction={() => setConfirming(c)} />
             </HStack>
           ))}

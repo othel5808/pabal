@@ -9,7 +9,7 @@ import { parseAfter, insertDeps, checkThenBriefs, briefTitle, withOrder, orderDe
 import { rootBlocker, taskTimeline, withBlockers } from './blockers.ts';
 import { checkRepoPath } from '../engine/rules.ts';
 import { parseTouches, touchesIsNone } from './overlap.ts';
-import { reviewDecisionsInfo, noteAuthor, agentNoteChunk, inboxResolver, checkRelayedWords, quoted, DECISION_HEAD, AGENT_NOTE_HEAD, RELAYED_DECISION_HEAD, AGENT_NOTE_ACTOR } from './decisions.ts';
+import { byUser, reviewDecisionsInfo, noteAuthor, agentNoteChunk, inboxResolver, checkRelayedWords, quoted, DECISION_HEAD, AGENT_NOTE_HEAD, RELAYED_DECISION_HEAD, AGENT_NOTE_ACTOR } from './decisions.ts';
 import { flakyStats } from './flaky.ts';
 import { longRunNote } from './usage.ts';
 import { getSettings } from './settings.ts';
@@ -951,6 +951,41 @@ export function dismissInbox(db: Db, inboxId: string, actor: string): Row {
     emit(db, { type: 'inbox.dismissed', actor, task_id: item.task_id, project_id: item.project_id, message: `처리한 확인 요청을 치움: ${item.title}`, data: { inbox_id: inboxId } });
   }
   return withTaskNow(db, inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!, getSettings(db).inbox_owner));
+}
+
+const INBOX_RECOMMEND_WHY_MAX = 300;
+
+/**
+ * 대기 중인 확인 요청에 추천 하나(그 요청의 선택지 id)와 까닭 한 줄을 붙인다. choice가 null이면 지운다.
+ * 추천은 표시일 뿐이다: 요청을 닫지 않고, 감독 의견(advice) 자리 · 감독 자동 적용(supervise.ts autoDecision)과 따로다.
+ * 닫는 것이 아니므로 사용자 몫 요청에도 붙인다(닫는 규칙은 resolveInbox 그대로). 저장은 payload.recommend 한 자리 —
+ * 화면 자료는 viewInbox의 recommends(에이전트 추천 · 감독 의견 · 결정 요청의 추천을 모은 것)로 낸다.
+ */
+export function recommendInbox(db: Db, inboxId: string, choice: string | null, why: string | null | undefined, actor: string): Row {
+  return db.tx(() => {
+    const item = db.get('SELECT * FROM inbox WHERE id = ?', inboxId);
+    if (!item) throw new IrisError('not_found', `확인 요청을 찾을 수 없습니다: ${inboxId}`, 404);
+    if (item.status !== 'pending') throw new IrisError('already_resolved', '이미 처리된 확인 요청에는 추천을 붙이지 않습니다.', 409);
+    const payload: Row = parseJson<Row | null>(item.payload, null) ?? {};
+    let message: string;
+    if (choice === null) {
+      if (!payload.recommend) return withTaskNow(db, inflateInbox(item, getSettings(db).inbox_owner));
+      delete payload.recommend;
+      message = `추천 지움: ${item.title}`;
+    } else {
+      const options = parseJson<InboxOption[]>(item.options, []);
+      const opt = options.find((o) => o.id === choice);
+      if (!opt) throw new IrisError('bad_choice', `이 요청의 선택지가 아닙니다: ${clipOneLine(String(choice), 40)} — 고를 수 있는 것: ${options.map((o) => o.id).join(', ')}`);
+      const w = String(why ?? '').replace(/\s+/g, ' ').trim();
+      if (!w) throw new IrisError('bad_args', '추천 까닭(--why)을 한 줄로 주세요.');
+      if (w.length > INBOX_RECOMMEND_WHY_MAX) throw new IrisError('bad_args', `추천 까닭은 ${INBOX_RECOMMEND_WHY_MAX}자 안으로 주세요.`);
+      payload.recommend = { choice, why: w, by: byUser(actor) ? 'user' : 'agent', actor, at: now() };
+      message = `추천: ${item.title} → ${opt.label}`;
+    }
+    db.run('UPDATE inbox SET payload = ? WHERE id = ?', Object.keys(payload).length ? JSON.stringify(payload) : null, inboxId);
+    emit(db, { type: 'inbox.recommended', actor, task_id: item.task_id, project_id: item.project_id, message, data: { inbox_id: inboxId, choice } });
+    return withTaskNow(db, inflateInbox(db.get('SELECT * FROM inbox WHERE id = ?', inboxId)!, getSettings(db).inbox_owner));
+  });
 }
 
 /** 처리할 때 함께 줄 수 있는 것: 작업자를 바꿔 다시 맡기기(사용자 조작으로만 — 화면 · CLI · API). */

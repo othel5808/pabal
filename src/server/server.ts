@@ -700,6 +700,8 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
     model: body.model === undefined ? undefined : body.model === null ? null : String(body.model),
     pick: typeof body.pick === 'number' || typeof body.pick === 'string' ? body.pick : undefined,
   }));
+  // 추천 하나(선택지 id)와 까닭 — 표시일 뿐 처리하지 않는다. choice: null이면 지운다.
+  route('POST', '/api/inbox/:id/recommend', ({ params, body }) => tk.recommendInbox(db, params[0]!, body.choice === null ? null : String(body.choice ?? ''), typeof body.why === 'string' ? body.why : undefined, ACTOR));
   route('POST', '/api/inbox/:id/dismiss', ({ params }) => tk.dismissInbox(db, params[0]!, ACTOR));
 
   // ── 학습·일정·이벤트 ──

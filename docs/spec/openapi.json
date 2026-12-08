@@ -13806,6 +13806,199 @@
         }
       }
     },
+    "/api/inbox/{id}/recommend": {
+      "post": {
+        "operationId": "recommendInbox",
+        "tags": [
+          "확인함"
+        ],
+        "summary": "대기 중인 요청에 추천 하나와 까닭을 붙인다(표시만)",
+        "description": "대기 중인 요청에 그 요청의 선택지 id 하나와 까닭 한 줄을 추천으로 붙인다. 표시일 뿐이다 — 요청을 닫지 않고, 감독 의견(`advice`) · 감독 자동 적용과 따로다. 사용자 몫 요청에도 붙인다. 다시 붙이면 바뀌고, `choice: null`이면 지운다. 결과는 응답의 `recommends`에 보인다.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "choice": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "추천할 선택지 id(null이면 지움)"
+                  },
+                  "why": {
+                    "type": "string",
+                    "description": "까닭 한 줄(300자까지, 붙일 때 필수)"
+                  }
+                },
+                "required": [
+                  "choice"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "추천을 붙인(지운) 요청",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxItem"
+                },
+                "example": {
+                  "id": "i_abcd1234",
+                  "kind": "merge_approval",
+                  "task_id": "t_abcd1234",
+                  "project_id": "proj_abcd1234",
+                  "account_id": null,
+                  "title": "반영 승인: 로그인 화면 고치기",
+                  "body": "검증을 통과했습니다. 반영할까요?",
+                  "options": [
+                    {
+                      "id": "approve",
+                      "label": "반영",
+                      "effect": "merge",
+                      "next": {
+                        "runs_model": false,
+                        "text": "모델이 돌지 않음 — 기준 브랜치에 반영합니다",
+                        "steps": [],
+                        "worker_changeable": false
+                      }
+                    },
+                    {
+                      "id": "reject",
+                      "label": "다시 작업",
+                      "effect": "rework",
+                      "note_required": true,
+                      "next": {
+                        "runs_model": true,
+                        "text": "작업자가 다시 작업합니다",
+                        "steps": [
+                          "work",
+                          "verify",
+                          "review"
+                        ],
+                        "worker_changeable": true
+                      }
+                    }
+                  ],
+                  "status": "pending",
+                  "dedupe_key": null,
+                  "resolution": null,
+                  "resolved_note": null,
+                  "resolved_by": null,
+                  "created_at": 1764979200000,
+                  "resolved_at": null,
+                  "session_id": null,
+                  "payload": null,
+                  "outcome": null,
+                  "outcome_refs": null,
+                  "dismissed_at": null,
+                  "advice": null,
+                  "stale_notified_at": null,
+                  "relayed_words": null,
+                  "resolved_yolo": false,
+                  "owner": "agent",
+                  "owner_reason": "기본 몫",
+                  "note_author": null,
+                  "resolver": null,
+                  "resolver_label": null,
+                  "origin": {
+                    "type": "task",
+                    "project": {
+                      "id": "proj_abcd1234",
+                      "name": "demo"
+                    },
+                    "task": {
+                      "id": "t_abcd1234",
+                      "title": "로그인 화면 고치기"
+                    },
+                    "lesson": null,
+                    "session": null,
+                    "account": null,
+                    "connection": null,
+                    "target": null
+                  },
+                  "task_now": {
+                    "id": "t_abcd1234",
+                    "title": "로그인 화면 고치기",
+                    "status": "needs_user",
+                    "stage": "merge",
+                    "status_reason": "반영 승인 대기",
+                    "merged_sha": null,
+                    "profile_id": "prof_abcd1234",
+                    "model": null,
+                    "pending_inbox": 1,
+                    "done": false,
+                    "worker": "worker"
+                  },
+                  "task_title": "로그인 화면 고치기",
+                  "project_name": "demo",
+                  "session_title": null,
+                  "recommends": [
+                    {
+                      "by": "agent",
+                      "choice": "another_round",
+                      "pick": null,
+                      "label": "한 번 더 고치기",
+                      "why": "남은 결함 하나가 작고 고치는 길이 분명하다",
+                      "actor": "ext-agent:cli"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`bad_choice` — 이 요청의 선택지가 아니다\n`bad_args` — 까닭이 없거나 길다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "`not_found` — 요청이 없다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`already_resolved` — 이미 처리됐다",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/inbox/{id}/dismiss": {
       "post": {
         "operationId": "dismissInbox",
@@ -25076,6 +25269,61 @@
               "recommend_why"
             ]
           },
+        "recommends": {
+          "type": "array",
+          "description": "추천을 한 자리로 모은 것(결정 요청의 추천 · CLI · API로 붙인 추천 · 감독 의견 순). 표시일 뿐 저절로 고르지 않는다",
+          "items": {
+            "type": "object",
+            "properties": {
+              "by": {
+                "type": "string",
+                "enum": [
+                  "agent",
+                  "user",
+                  "advice"
+                ],
+                "description": "붙인 쪽: agent(에이전트 — 결정 요청을 올린 쪽 포함) · user(사용자) · advice(감독)"
+              },
+              "choice": {
+                "type": "string",
+                "description": "선택지 id(결정 요청의 선택지면 `answer`)"
+              },
+              "pick": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "결정 요청의 선택지 번호(그 밖에는 null)"
+              },
+              "label": {
+                "type": "string",
+                "description": "선택지 이름"
+              },
+              "why": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "까닭 한 줄"
+              },
+              "actor": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "붙인 이(처리자 이름표 · `supervisor:<프로필>`), 모르면 null"
+              }
+            },
+            "required": [
+              "by",
+              "choice",
+              "pick",
+              "label",
+              "why",
+              "actor"
+            ]
+          }
+        },
           "advice": {
             "type": [
               "object",

@@ -2166,6 +2166,54 @@
           "notes": "에이전트의 일정 쓰기 · 메일 보내기를 approve하면 이 프로세스에서 바로 실행한다(서버가 꺼져 있어도 된다)."
         },
         {
+          "name": "recommend",
+          "summary": "대기 중인 요청에 추천 하나(선택지 id)와 까닭을 붙인다 — 표시만 하고 처리하지 않음(사용자 몫 요청에도 붙음).",
+          "usage": "iris inbox recommend <id> <선택> --why \"<까닭>\" [--as user|agent]  |  iris inbox recommend <id> --clear",
+          "positionals": [
+            {
+              "name": "id",
+              "required": true,
+              "description": "확인 요청 ID"
+            },
+            {
+              "name": "선택",
+              "required": false,
+              "description": "추천할 선택지 id(--clear면 주지 않음)"
+            }
+          ],
+          "options": [
+            {
+              "name": "why",
+              "type": "string",
+              "value": "<까닭>",
+              "description": "추천 까닭 한 줄(300자까지, 붙일 때 필수)."
+            },
+            {
+              "name": "clear",
+              "type": "bool",
+              "description": "붙인 추천을 지운다."
+            },
+            {
+              "name": "as",
+              "type": "string",
+              "value": "user|agent",
+              "description": "처리자 이름표(user 또는 agent). 주지 않으면 IRIS_ACTOR → 에이전트 CLI 안이면 agent → user 순(actor_rules)."
+            },
+            {
+              "name": "on-behalf",
+              "type": "string",
+              "value": "<사용자 말>",
+              "description": "받지 않는다 — 주면 오류(bad_args).",
+              "handling": "rejected",
+              "handling_rule": "오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다."
+            }
+          ],
+          "json": true,
+          "actor": "note",
+          "example": "iris inbox recommend i_abc123 another_round --why \"남은 결함 하나가 작고 고치는 길이 분명하다\"",
+          "notes": "추천은 감독 의견(advice)과 따로 저장되고 감독 자동 적용의 조건을 바꾸지 않는다. inbox show · 웹 내 차례에 \"추천 · 에이전트\"로 보인다."
+        },
+        {
           "name": "dismiss",
           "summary": "\"방금 처리한 것\"에서 치운다(처리됨 목록에는 남음).",
           "usage": "iris inbox dismiss <id> [--as user|agent]",

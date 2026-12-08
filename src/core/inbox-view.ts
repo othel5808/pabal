@@ -333,6 +333,38 @@ export function optionNext(db: Db, item: Row, choice: string, origin: Row): Row 
   return NONE('사람이 고른 대로 기록 · 설정만 바뀝니다');
 }
 
+/** 화면 자료의 payload: 추천(recommend)과 — 결정 요청이면 — 짜임(decision)을 뺀다. 다 빠지면 null. */
+function viewPayload(p: unknown, dropDecision: boolean): unknown {
+  if (!p || typeof p !== 'object') return p;
+  const { recommend, decision, ...rest } = p as Row;
+  if (recommend === undefined && (!dropDecision || decision === undefined)) return p;
+  const out: Row = dropDecision || decision === undefined ? rest : { ...rest, decision };
+  return Object.keys(out).length ? out : null;
+}
+
+/** 추천 하나: 누가(agent · user = CLI · API로 붙인 쪽, advice = 감독 의견) · 어느 선택지(choice, 결정 요청의 선택지면 pick 번호) · 까닭. */
+export interface InboxRecommend { by: 'agent' | 'user' | 'advice'; choice: string; pick: number | null; label: string; why: string | null; actor: string | null }
+
+/**
+ * 추천을 한 자리로 모은다(붙인 쪽 · 까닭과 함께, 순서: 결정 요청의 추천 · 붙인 추천 · 감독 의견).
+ * 결정 요청의 추천(1단계 payload.decision.recommend)은 요청을 올린 쪽이 붙인 것이라 agent로 둔다.
+ * 표시일 뿐이다 — 고르는 것은 사람(또는 지금 규칙의 감독 자동 적용)이다.
+ */
+export function inboxRecommends(i: Row, decision: Row | null): InboxRecommend[] {
+  const out: InboxRecommend[] = [];
+  const options = (i.options ?? []) as Row[];
+  const label = (id: string) => String(options.find((o) => o.id === id)?.label ?? id);
+  const rec = decision ? (decision.picks as Row[]).find((p) => p.recommended) : null;
+  if (rec) out.push({ by: 'agent', choice: 'answer', pick: Number(rec.n), label: String(rec.label), why: decision!.recommend_why ?? null, actor: null });
+  const p = i.payload && typeof i.payload === 'object' ? (i.payload as Row).recommend : null;
+  if (p && typeof p.choice === 'string' && options.some((o) => o.id === p.choice)) {
+    out.push({ by: p.by === 'user' ? 'user' : 'agent', choice: p.choice, pick: null, label: label(p.choice), why: p.why ?? null, actor: p.actor ?? null });
+  }
+  const a = i.advice;
+  if (a?.status === 'ok' && a.recommend) out.push({ by: 'advice', choice: String(a.recommend), pick: null, label: String(a.recommend_label ?? label(a.recommend)), why: a.why ?? null, actor: a.profile ? `supervisor:${a.profile}` : null });
+  return out;
+}
+
 /**
  * 목록 · 상세에 보낼 모양: 요청 + task_now(지금 작업 상태) + origin(머리) + 선택지마다 next(이어서 하는 쪽).
  * inflateInbox를 거친 값을 받는다.
@@ -345,7 +377,9 @@ export function viewInbox(db: Db, i: Row): Row {
   // 결정 요청의 짜임(물음 · 문제 · 확인할 것 · 기준 · 선택지 · 추천)은 decision 한 자리에만 — payload · body에 되풀이하지 않는다. 다른 종류는 null.
   // 물음은 저장된 본문에서 읽어 decision.question으로 옮기고 화면 자료의 body는 비운다(저장된 본문 · 예전 요청은 그대로 — 예전 요청도 decision.question에서 읽는다).
   const decision = i.kind === 'plan_decision' ? planDecisionView(i) : null;
-  const payload = decision && i.payload && typeof i.payload === 'object' ? (({ decision: _d, ...rest }) => (Object.keys(rest).length ? rest : null))(i.payload as Row) : i.payload;
+  // 저장 자리(payload.decision · payload.recommend)는 화면 자료에서 되풀이하지 않는다 — decision · recommends 한 자리에만.
+  const payload = viewPayload(i.payload, decision !== null);
   const body = decision ? '' : i.body;
-  return { ...i, body, payload, decision, options, origin, task_now, ...(task_now ? { task_now: { ...task_now, done: task_now.status === 'done' || task_now.status === 'cancelled', worker: actorOf(db, task_now.profile_id, task_now.model ?? null) } } : {}) };
+  const recommends = inboxRecommends(i, decision);
+  return { ...i, body, payload, decision, options, recommends, origin, task_now, ...(task_now ? { task_now: { ...task_now, done: task_now.status === 'done' || task_now.status === 'cancelled', worker: actorOf(db, task_now.profile_id, task_now.model ?? null) } } : {}) };
 }
