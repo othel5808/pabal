@@ -20,7 +20,7 @@ import {Pick, RowGroup, Rows, StatusBadge, Time, useNarrow} from '../ui';
 import {CopyMenu} from '../copy';
 import {resolverView} from '../actors';
 import {inboxPath, isYoloResolved} from '../yolo';
-import {inboxCardView, inboxChoices, isHardToUndo, noArrows, statusLine, type CardView, type Choice} from '../inboxCard';
+import {adviceConfirm, inboxCardView, inboxChoices, isHardToUndo, noArrows, statusLine, type CardView, type Choice} from '../inboxCard';
 import {HANDLED_VIEWS, inboxPrimaryAction, myTurnGroups, myTurnTaskIds, primaryInboxId, type MyTurnGroups} from '../myTurn';
 import {showsRunCounts} from '../plannedTasks.ts';
 import {clearInboxFocus, focusLookupPath, focusedInbox, mergeFocused, needsFocusLookup, subscribeInboxFocus} from '../webNotify';
@@ -51,8 +51,12 @@ function AdviceBlock({item, onDone, isPrimary}: {item: Row; onDone?: (resolved: 
   const a: Row | null = item.advice;
   const [note, setNote] = useState<string>(a?.note ?? '');
   const [error, setError] = useState<string | null>(null);
+  // 권한 선택지가 되돌리기 어려운 것(작업 취소 등)이면 "의견대로"도 한 번 더 묻는다.
+  const [confirming, setConfirming] = useState(false);
+  const isNarrow = useNarrow();
   if (!a) return null;
   const pending = item.status === 'pending';
+  const hard = adviceConfirm(item);
   const who = [a.profile, a.runner, a.model].filter(Boolean).join(' · ');
   const cls = ADVICE_CLASS[a.class as string];
   const apply = async () => {
@@ -107,10 +111,19 @@ function AdviceBlock({item, onDone, isPrimary}: {item: Row; onDone?: (resolved: 
         </Text>
       )}
       {error && <Banner status="error" title={error} />}
-      {pending && a.status === 'ok' && a.recommend && (
+      {pending && a.status === 'ok' && a.recommend && !confirming && (
         <HStack gap={2}>
-          <Button label={`의견대로 — ${a.recommend_label ?? a.recommend}`} variant={isPrimary ? 'primary' : 'secondary'} clickAction={apply} />
+          <Button label={`의견대로 — ${a.recommend_label ?? a.recommend}`} variant={isPrimary && !hard ? 'primary' : 'secondary'} clickAction={hard ? () => setConfirming(true) : apply} />
         </HStack>
+      )}
+      {pending && hard && confirming && (
+        <VStack gap={2}>
+          <Banner status="warning" title={`감독 의견대로 ${hard.label}할까요?`} description={hard.effect} />
+          <HStack gap={2} wrap="wrap">
+            <Button label={`${hard.label}하기`} variant="destructive" width={isNarrow ? '100%' : undefined} clickAction={apply} />
+            <Button label="그만두기" variant="secondary" width={isNarrow ? '100%' : undefined} onClick={() => setConfirming(false)} />
+          </HStack>
+        </VStack>
       )}
     </VStack>
   );
@@ -233,11 +246,19 @@ export function InboxActions({item, onDone, primary, extra}: {item: Row; onDone?
         </Collapsible>
       )}
       {hard.length > 0 && !confirming && (
-        <HStack gap={2} hAlign="end" wrap="wrap">
+        <VStack gap={1}>
           {hard.map(c => (
-            <Button key={c.key} label={c.label} variant="ghost" size="sm" clickAction={() => setConfirming(c)} />
+            <HStack key={c.key} gap={2} vAlign="center" hAlign="end" wrap="wrap">
+              {c.recommended && <Badge label={c.recommended === 'advice' ? '추천 · 감독' : '추천'} variant="neutral" />}
+              {c.why && (
+                <Text type="supporting" color="secondary" wordBreak="break-word">
+                  {`까닭: ${c.why}`}
+                </Text>
+              )}
+              <Button label={c.label} variant="ghost" size="sm" clickAction={() => setConfirming(c)} />
+            </HStack>
           ))}
-        </HStack>
+        </VStack>
       )}
       {confirming && (
         <VStack gap={2}>
@@ -507,7 +528,7 @@ export function Resolved({item}: {item: Row}) {
  * 한 줄 사정: "프로젝트 · 어느 작업(링크) · 언제"(작업에 묶이지 않았으면 나온 곳), 에이전트 몫이면 그 표시.
  * 작업자 · 검토자 · 상태 · 하는 일 · 종류 · 누구 몫인지의 까닭은 "더 보기"로 편다(지금 있는 정보는 다 펴면 보인다).
  */
-function ContextLine({item, heading}: {item: Row; heading: string}) {
+export function ContextLine({item, heading}: {item: Row; heading: string}) {
   const [isOpen, setOpen] = useState(false);
   const o: Row | undefined = item.origin;
   const project = o?.project?.name ?? item.project_name;
@@ -636,32 +657,30 @@ export function InboxBody({item, onDone, primary}: {item: Row; onDone?: (resolve
 }
 
 /**
- * 확인 요청 한 줄(테두리 상자 없이 — 줄 사이는 Rows의 선이 가른다). 위에서 아래로: 물음 한 줄 · 한 줄 사정, 펼치면 무슨 문제 · 기준 · 선택지 단추.
- * 대기 중인 요청은 "정하기"를 누르면 그 아래가 펼쳐진다. 처리된 요청은 결과를 늘 보이고 물음의 사정은 "자세히"로 접는다.
- * emphasis: 이 요청이 화면의 채운 단추를 받는가(myTurn.ts primaryInboxId). 접혀 있으면 "정하기"가, 펼쳐 있으면 그 안의 한 단추(inboxPrimaryAction)가 채워진다.
+ * 확인 요청 한 줄(테두리 상자 없이 — 줄 사이는 Rows의 선이 가른다). 위에서 아래로: 물음 한 줄 · 한 줄 사정 · 무슨 문제 · 기준 · 선택지 단추.
+ * 대기 중인 요청은 처음부터 다 보인다(누를 것 없이 한 번 눌러 답한다). 처리된 요청은 결과를 늘 보이고 물음의 사정은 "자세히"로 접는다.
+ * emphasis: 이 요청이 화면의 채운 단추를 받는가(myTurn.ts primaryInboxId) — 받으면 그 안의 한 단추(inboxPrimaryAction)가 채워진다.
  */
-function InboxCard({item, fresh, onDone, onDismiss, isOpen: openProp, onOpenChange, emphasis = false}: {
+function InboxCard({item, fresh, onDone, onDismiss, onOpenChange, emphasis = false}: {
   item: Row;
   fresh?: boolean;
   onDone?: (resolved: Row) => void;
   onDismiss?: () => void;
-  isOpen?: boolean;
+  /** 알림을 눌러 이 요청으로 왔을 때 알린다(채운 단추가 이 요청으로 온다 — useTurn의 opened). */
   onOpenChange?: (open: boolean) => void;
   emphasis?: boolean;
 }) {
   const pending = item.status === 'pending';
-  const [openSelf, setOpenSelf] = useState(false);
-  const isOpen = openProp ?? openSelf;
-  const setOpen = (v: boolean) => (onOpenChange ? onOpenChange(v) : setOpenSelf(v));
-  const primary = emphasis && isOpen ? inboxPrimaryAction(item) : null;
-  // 웹 화면의 알림을 눌러 온 요청이면 그 줄을 펼쳐 그리로 내려가 표시한다. 한 번 내려가면 고른 것을 지운다(다시 들어와도 또 내려가지 않게) — 표시는 이 줄에 남는다.
+  // 대기 중인 요청은 문제 · 선택지 단추가 늘 펴져 있다(한 번 눌러 답한다). 채운 단추는 화면에 하나 — 이 요청이 받으면 그 안의 한 단추.
+  const primary = emphasis ? inboxPrimaryAction(item) : null;
+  // 웹 화면의 알림을 눌러 온 요청이면 그리로 내려가 표시하고 채운 단추를 이 요청으로 옮긴다. 한 번 내려가면 고른 것을 지운다(다시 들어와도 또 내려가지 않게) — 표시는 이 줄에 남는다.
   const ref = useRef<HTMLElement>(null);
   const focused = useFocusedInbox() === item.id;
   const [lit, setLit] = useState(false);
   useEffect(() => {
     if (!focused) return;
     setLit(true);
-    setOpen(true);
+    onOpenChange?.(true);
     ref.current?.scrollIntoView({block: 'start', behavior: 'smooth'});
     clearInboxFocus();
   }, [focused]);
@@ -679,13 +698,8 @@ function InboxCard({item, fresh, onDone, onDismiss, isOpen: openProp, onOpenChan
             <ContextLine item={item} heading={v.heading} />
           </VStack>
         </StackItem>
-        {pending && (
-          <StackItem size="static">
-            <Button label={isOpen ? '접기' : '정하기'} variant={emphasis && !isOpen ? 'primary' : 'secondary'} size="sm" onClick={() => setOpen(!isOpen)} />
-          </StackItem>
-        )}
       </HStack>
-      {pending && isOpen && (
+      {pending && (
         <VStack gap={3}>
           {lit && <Banner status="info" title="알림에서 연 요청입니다" />}
           <InboxBody item={item} onDone={onDone} primary={primary} />
@@ -728,7 +742,7 @@ export interface TurnState {
 export function useTurn(quiet = false): TurnState {
   // 이 화면에서 방금 처리한 요청. 대기 목록에서 빠져도 그 자리에 결과를 보인다(화면을 떠나면 비운다).
   const [fresh, setFresh] = useState<Record<string, Row>>({});
-  // 펼친 요청 id(펼친 차례 — 마지막이 최근). 채운 단추는 이 가운데 마지막 대기 요청, 없으면 맨 위 대기 요청 하나에만 간다.
+  // 알림으로 연 요청 id(연 차례 — 마지막이 최근). 채운 단추는 이 가운데 마지막 대기 요청, 없으면 맨 위 대기 요청 하나에만 간다.
   const [opened, setOpened] = useState<string[]>([]);
   const setItemOpen = (id: string, open: boolean) => setOpened(o => [...o.filter(x => x !== id), ...(open ? [id] : [])]);
   const [error, setError] = useState<string | null>(null);
@@ -798,7 +812,6 @@ export function useTurn(quiet = false): TurnState {
         fresh={Boolean(fresh[item.id])}
         onDone={onDone}
         onDismiss={() => dismiss(item.id)}
-        isOpen={opened.includes(String(item.id))}
         onOpenChange={open => setItemOpen(String(item.id), open)}
         emphasis={primaryId === item.id}
       />

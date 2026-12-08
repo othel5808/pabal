@@ -2,7 +2,7 @@
 // 물음 한 줄 · 무슨 문제 · 확인할 것 · 기준 · 선택지(추천) · 되돌리기 어려운 선택지 · 같은 글 겹침 빼기. 브라우저 · 서버를 띄우지 않는다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { inboxCardView, inboxChoices, noArrows, splitQuestion, statusLine, stripTitle } from '../web/src/inboxCard.ts';
+import { adviceConfirm, inboxCardView, inboxChoices, noArrows, splitQuestion, statusLine, stripTitle } from '../web/src/inboxCard.ts';
 import { inboxPrimaryAction } from '../web/src/myTurn.ts';
 
 const DECISION_OPTIONS = [
@@ -129,6 +129,18 @@ test('감독 의견이 권하는 선택지에 "추천 · 감독" 표시와 까�
   // 감독 의견이 실패했거나 권한 것이 선택지에 없으면 표시하지 않는다.
   assert.deepEqual(inboxChoices(reviewItem({ advice: { status: 'failed', recommend: 'approve' } })).main.filter(o => o.recommended), []);
   assert.deepEqual(inboxChoices(reviewItem({ advice: { status: 'ok', recommend: 'nope' } })).main.filter(o => o.recommended), []);
+});
+
+test('감독이 되돌리기 어려운 선택지(작업 취소)를 권하면: 그 단추에 "추천 · 감독"과 까닭, "의견대로"도 한 번 더 묻는다', () => {
+  const item = reviewItem({ advice: { status: 'ok', recommend: 'cancel', why: '요청 자체가 틀렸다' } });
+  const c = inboxChoices(item);
+  assert.deepEqual(c.hard.map(o => [o.choice, o.recommended, o.why]), [['cancel', 'advice', '요청 자체가 틀렸다']]);
+  assert.deepEqual(c.main.filter(o => o.recommended), [], '되돌리기 어려운 것은 늘 보이는 단추로 올리지 않는다');
+  const confirm = adviceConfirm(item);
+  assert.equal(confirm?.choice, 'cancel', '의견대로 적용도 확인을 거친다');
+  // 되돌릴 수 있는 선택지를 권했거나 감독 의견이 없으면 묻지 않는다.
+  assert.equal(adviceConfirm(reviewItem({ advice: { status: 'ok', recommend: 'another_round', why: 'x' } })), null);
+  assert.equal(adviceConfirm(reviewItem()), null);
 });
 
 test('본문이 정해진 꼴이 아니면(대화의 질문 등) 본문을 그대로 보이고, 제목과 같으면 한 번만', () => {

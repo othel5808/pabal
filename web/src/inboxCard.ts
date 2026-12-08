@@ -151,6 +151,11 @@ export function inboxChoices(item: Item): {main: Choice[]; other: Choice[]; hard
   return {main, other: [], hard, memo: main.some(c => c.option.note || c.option.note_required)};
 }
 
+/** 감독이 권한 선택지가 되돌리기 어려운 것(작업 취소 등)이면 그 단추 — "의견대로" 적용도 한 번 더 묻는다. 아니면 null. */
+export function adviceConfirm(item: Item): Choice | null {
+  return inboxChoices(item).hard.find(c => c.recommended === 'advice') ?? null;
+}
+
 /** 펴 보는 상태 줄. 물음과 같은 글이 든 사유("결정 필요: <물음>")는 다시 보이지 않는다. */
 export function statusLine(t: Item, heading: string, isPending: boolean): string {
   const head = t.status === 'planned' ? '상태: 예정' : `${isPending ? '멈춘 단계' : '지금 단계'}: ${t.stage_label}`;

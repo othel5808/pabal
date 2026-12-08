@@ -30,7 +30,7 @@ import {Block, COST_NOTE, FormDialog, Mono, Page, RowGroup, STAGE, STATUS, Stage
 import {CopyMenu, CopyableProse} from '../copy';
 import {relTime} from '../relTime';
 import {actorText, decisionView, eventActorText} from '../actors';
-import {AuthorBadge, HandledBlock, InboxBody, MyTurnBlock, Prose, Resolved, useTurn} from '../components/MyTurn';
+import {AuthorBadge, ContextLine, HandledBlock, InboxBody, MyTurnBlock, Prose, Resolved, useTurn} from '../components/MyTurn';
 import {inboxCardView} from '../inboxCard';
 import {commentBlockView, hasPendingDecision, isAgentCreated, newTaskSubtitle, plannedSummaryLine, queueSummaryText, runStartedAt, showsRunCounts, splitQueueTasks} from '../plannedTasks.ts';
 import {inboxPrimaryAction, splitTurnRows} from '../myTurn';
@@ -907,12 +907,19 @@ function TaskDrawer({taskId, onClose}: {taskId: string | null; onClose: () => vo
                     <Banner key={r.id} status="info" title={liveLine(r.activity, r.activity_at ?? r.started_at, r.steps)} />
                   ))}
                 {quietRunLabel(task as {id: string; status: string}) && <Banner status="warning" title={`${quietRunLabel(task as {id: string; status: string})} — 마지막 활동 뒤 출력 없음`} />}
-                {pending.map((item: Row, i: number) => (
-                  <Banner key={item.id} status="warning" title={inboxCardView(item).heading} collapsible={{defaultIsOpen: true}}>
-                    {/* 채운 단추는 서랍에 하나: 맨 위 확인 요청의 첫 선택지(추천이 있으면 추천 — inboxPrimaryAction). 감독 의견대로 단추는 자세히 안에 있다. */}
-                    <InboxBody item={item} onDone={detail.reload} primary={i === 0 ? firstOption(item) : null} />
-                  </Banner>
-                ))}
+                {pending.map((item: Row, i: number) => {
+                  const heading = inboxCardView(item).heading;
+                  return (
+                    <Banner key={item.id} status="warning" title={heading} collapsible={{defaultIsOpen: true}}>
+                      {/* 내 차례와 같은 짜임: 한 줄 사정(프로젝트 · 작업 · 언제, 더 보기로 작업자 · 검토자 · 상태 · 하는 일) 다음에 문제 · 선택지 단추.
+                          채운 단추는 서랍에 하나: 맨 위 확인 요청의 첫 선택지(추천이 있으면 추천 — inboxPrimaryAction). 감독 의견대로 단추는 자세히 안에 있다. */}
+                      <VStack gap={3}>
+                        <ContextLine item={item} heading={heading} />
+                        <InboxBody item={item} onDone={detail.reload} primary={i === 0 ? firstOption(item) : null} />
+                      </VStack>
+                    </Banner>
+                  );
+                })}
                 {answered.length > 0 && (
                   <Collapsible defaultIsOpen={false} chevronPosition="start" trigger={<Text type="label">{`이 작업에서 답한 확인 요청 ${answered.length}개`}</Text>}>
                     <VStack gap={3}>
