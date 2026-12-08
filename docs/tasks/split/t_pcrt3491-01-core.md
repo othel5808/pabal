@@ -81,12 +81,14 @@ touches: src/core/task-pause.ts, src/core/tasks.ts, src/core/blockers.ts, src/co
 
 ## 이 단계가 맡는 것
 1. **세움 상태를 담을 자리.** 서버를 다시 띄워도 남아야 한다. DB 마이그레이션이 필요하면 맨 끝에 더한다(기존 것 고치지 않음). 담을 것: 세운 때 · 처리자 · 까닭 · 세울 때의 상태와 단계.
+   - **세움 횟수 칸(이름 권고 `pause_seq`, 정수, 처음 0)을 함께 둔다.** 세울 때마다 1 늘고, 이어 가기 · 작업자 바꾸기 · 취소로 줄거나 지워지지 않는다(작업자 바꾸기도 1 늘린다). 엔진(02)이 실행을 시작할 때 이 값을 적어 두고, 값이 바뀌면 그 실행을 끊는 데 쓴다. 까닭: 1회차 리뷰 지적 — 엔진은 틱마다 "상태가 running이 아닌가"만 보고 실행을 끊는데, 엔진 틱 전에 세웠다 바로 이어 가면(또는 세움 상태를 running으로 남기는 설계면) 상태만으로는 세움이 보이지 않아 기존 실행이 계속 돈다. 세움 칸은 이어 가면 비워지므로 그것으로도 알 수 없다. 늘기만 하는 값이라야 "그 사이 세운 적이 있다"가 남는다.
    - 주 세션의 권고(바꿔도 됨, 까닭을 보고에): 상태 값(`STATUSES`)을 새로 만들지 않고 세움 칸을 따로 둔다 — 큐 전체 멈춤(`src/core/queue-pause.ts`)도 상태 값을 새로 만들지 않았다. 도는 작업을 세우면 상태를 같은 단계의 대기열(queued)로 돌리고 세움 칸을 채운다. 다른 상태(예정 · 대기열 · 계정 대기 · 확인 필요)는 상태를 그대로 두고 세움 칸만 채운다. 새 상태 값이 더 깔끔하다고 보면 그쪽으로 하되 상태를 보는 곳 전체를 고쳐야 하므로 보고에 적는다.
 2. **새 모듈 `src/core/task-pause.ts`** (이름은 권고):
    - `pauseTask(db, id, { reason, actor })` — 끝남 · 취소 · 이미 세움은 알기 쉬운 말로 거절(IrisError). 반영(merge) 단계가 돌고 있으면 **거절**을 권한다("반영 중이라 세우지 않습니다 — 끝난 뒤 다시"). 검증 · 리뷰 중에 세우면 이어 갈 때 그 단계를 처음부터. 작업 폴더 · 브랜치 · 시도 횟수(attempt) · 리뷰 회차를 건드리지 않는다. 사건 `task.paused`.
    - `resumeTask(db, id, { note, actor })` — 세워 둔 단계부터 대기열에 다시 선다. 시도 횟수 · 리뷰 회차가 늘지 않는다. `--note`가 있으면 기존 추가 지시(`task say`가 쓰는 길)와 같은 곳에 실린다. 이어 가는 실행에 붙일 사정 글("세웠다 이어 감 — 작업 폴더에 남은 것부터 확인")을 엔진이 꺼내 쓸 수 있게 표시를 남긴다(엔진 연결은 02 단계). 사건 `task.resumed`.
    - 상태를 읽는 함수(예: `taskPauseInfo(task)` → `{ since, actor, actor_label, reason, stage } | null`) — CLI · 웹이 쓴다. 처리자 이름표는 `inboxResolver`(`src/core/decisions.ts`)를 큐 멈춤처럼 쓴다.
    - 권한은 큐 전체 멈춤과 같다(사용자 · 에이전트 모두).
+   - **이어 가기 · 작업자 바꾸기는 앞 실행이 아직 끝나지 않았어도 받는다.** 세운 직후(엔진이 아직 앞 실행을 끊기 전)에 이어 가기나 작업자 바꾸기가 와도 거절하지 않는다 — 앞 실행을 끊고 끝난 뒤에 새 실행을 시작하는 순서는 엔진(02)이 보장한다. 코어는 세움 횟수 칸을 줄이거나 지우지 않는 것만 지킨다.
 3. **세운 작업의 취소**: `cancelTask`가 세운 작업도 취소한다(세움 칸은 그대로 두어도 되고 지워도 된다 — 끝난 작업에서 세움 표시가 보이지 않게).
 4. **작업자 바꾸기**: 이미 있는 `reassignWorker`(`src/core/tasks.ts`, 확인함 another_round에서 쓰는 것) · `assertWorkerProfile` · 모델 검사(`src/core/models.ts` 등 기존 것)를 다시 써서 `reassignTask(db, id, { profile, model, actor })`(이름 권고)를 만든다. 돌고 있지 않은 작업(예정 · 대기열 · 계정 대기 · 확인 필요 · 세운 것)만. 돌고 있으면 "먼저 세우세요: iris task pause <id>"로 거절. 바꾸기 전 · 뒤가 사건(`task.reassigned`, 기존 꼴)에 남고 `getTask`/작업 보기에서 볼 수 있게. 작업자가 바뀌면 앞 대화를 잇지 않는다는 표시를 남긴다(엔진이 02에서 씀). `reassignWorker`의 사건 글 끝 "— 확인 요청에서"는 부른 곳에 맞게 바꿀 수 있게 고친다.
    - 기존 `editPlannedTask`(`iris task edit`)는 예정 작업만 받는다. `--profile`/`--model`은 다른 상태에서도 받아야 하므로 고칠 영역(touches)처럼 따로 길을 낸다.
@@ -107,7 +109,7 @@ touches: src/core/task-pause.ts, src/core/tasks.ts, src/core/blockers.ts, src/co
 `src/core/queue-pause.ts`, `src/core/tasks.ts`(`cancelTask` · `retryTask` · 상태 옮김 함수 · `reassignWorker` · `workerChange` · `assertWorkerProfile` · `editPlannedTask`), `src/core/blockers.ts`, `src/core/overlap.ts`, `src/core/parallel-limit.ts`, `src/core/wait.ts`, `src/core/quiet-run.ts`, `src/core/db.ts`(마이그레이션), 시험 `test/queue-pause*.test.ts`.
 
 ## 시험
-`test/task-pause.test.ts` · `test/task-reassign.test.ts`(이름 권고): 각 상태에서 세움 · 거절 문구, 반영 중 거절, 시도 횟수 · 리뷰 회차 그대로, 서버 재시작(DB 다시 열기) 뒤에도 세움 유지, 세운 작업 취소, 서 있는 까닭과 뒤 작업 뿌리 원인, 동시 실행 수 미차지, wait · 조용한 실행, 큐 멈춤과 함께, 작업자 바꾸기의 허용 상태 · 도는 작업 거절 · 독립 규칙 거절 · 없는 프로필 거절 · 사건 전후 값. 세움 → 작업자 바꾸기 → 이어 감 흐름(코어 수준).
+`test/task-pause.test.ts` · `test/task-reassign.test.ts`(이름 권고): 각 상태에서 세움 · 거절 문구, 반영 중 거절, 시도 횟수 · 리뷰 회차 그대로, 서버 재시작(DB 다시 열기) 뒤에도 세움 유지, 세운 작업 취소, 서 있는 까닭과 뒤 작업 뿌리 원인, 동시 실행 수 미차지, wait · 조용한 실행, 큐 멈춤과 함께, 작업자 바꾸기의 허용 상태 · 도는 작업 거절 · 독립 규칙 거절 · 없는 프로필 거절 · 사건 전후 값. 세움 → 작업자 바꾸기 → 이어 감 흐름(코어 수준). 세움 횟수 칸: 세움마다 늘고 이어 감 · 작업자 바꾸기 · 취소 · DB 다시 열기 뒤에도 줄지 않음, 세운 직후 이어 감 · 작업자 바꾸기가 거절되지 않음.
 
 ## 보고에 적을 것
-뒤 단계가 쓸 함수 이름과 꼴, 세움 상태를 어디에 담았는지, 겹침 · wait · 큐 멈춤을 어떻게 정했는지.
+뒤 단계가 쓸 함수 이름과 꼴, 세움 상태와 세움 횟수 칸을 어디에 담았는지, 겹침 · wait · 큐 멈춤을 어떻게 정했는지.
