@@ -2119,7 +2119,7 @@ iris inbox ; iris inbox resolve &lt;확인함 ID&gt; &lt;선택지&gt; [--note &
 <h1>명세 — API · CLI</h1>
 <p class="meta">이 탭은 <code>docs/spec/openapi.json</code> · <code>docs/spec/cli.json</code>에서 만들어 낸다(<code>scripts/spec-page.ts</code>). 여기를 손으로 고치지 말고 명세 파일을 고친 뒤 <code>npm run spec:page</code>를 돌린다. 어긋나면 <code>test/spec-page.test.ts</code>가 떨어진다. 코드가 정본이고 명세는 그 사본이다.</p>
 <ul><li><a href="#spec-api">API</a> — <a href="#spec-auth">인증</a> · <a href="#spec-common-errors">공통 오류</a> · <a href="#spec-paths">경로</a> · <a href="#spec-schemas">스키마</a></li><li><a href="#spec-cli">CLI</a> — <a href="#spec-cli-actor">이름표</a> · <a href="#spec-cli-global">모든 명령의 옵션</a> · <a href="#spec-cli-exit">끝남 코드</a> · <a href="#spec-cmds">명령</a></li></ul>
-<h2 id="spec-api">API <span class="meta">(Iris 서버 API 0.0.1 · OpenAPI 3.1.0 · 경로 155개 · 동작 193개)</span></h2>
+<h2 id="spec-api">API <span class="meta">(Iris 서버 API 0.0.1 · OpenAPI 3.1.0 · 경로 158개 · 동작 196개)</span></h2>
 <p>Iris 서버(<code>iris serve</code>, <code>src/server/server.ts</code> <code>createApp</code>)의 HTTP API. 코드가 정본이고 이 파일은 그 사본이다.<br>경로 목록(방법 + 경로)은 시험(<code>test/spec-openapi.test.ts</code>)이 서버의 등록부(<code>createApp(…).routes()</code>)와 양쪽으로 맞춰 본다. 요청 · 응답 필드는 손으로 맞춘 것이다.</p>
 <p>공통:</p>
 <ul><li>요청 본문은 JSON(<code>content-type: application/json</code>)이다. GET · DELETE가 아닌 요청이 JSON이 아니면 415 <code>bad_content_type</code>(파일 올리기는 예외). 본문은 2,000,000바이트까지(대화 메시지는 30,000,000), 넘으면 413 <code>too_large</code>. 객체가 아닌 JSON은 <code>{}</code>로 읽는다.</li><li>처리 함수가 아무것도 돌려주지 않으면 <code>{&quot;ok&quot;: true}</code>.</li><li>오류는 늘 <code>{&quot;error&quot;: {&quot;code&quot;, &quot;message&quot;}}</code>(스키마 <code>Error</code>). 상태 코드는 오류를 던진 곳이 정한다(<code>IrisError(code, message, status)</code>, 정하지 않으면 400). 코드 → 상태를 한곳에서 대응하는 함수는 없다 — 동작마다 적었다. <code>IrisError</code>가 아닌 예외는 500 <code>internal</code>.</li><li>웹의 처리자 이름표는 늘 사용자(<code>user:web</code>)다. 그래서 에이전트 이름표에만 나는 오류(<code>forbidden</code> · <code>user_owned</code> 403)는 이 API에서 나지 않는다.</li><li>시각은 따로 적지 않으면 1970년부터의 밀리초(정수)다.</li><li>모든 요청에 먼저 걸리는 검사: Host(루프백에 열렸는데 Host가 루프백이 아니면 403 <code>bad_host</code>) → Origin(다른 사이트면 403 <code>cross_site</code>) → 토큰(401 <code>unauthorized</code>) → 일부 경로의 Origin 필수(403 <code>origin_required</code>).</li></ul>
@@ -3553,7 +3553,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>immutable</code> — <code>path</code>가 저장된 것과 다르다<br><code>bad_name</code> — 이름이 비었거나 내부 ID처럼 보인다<br><code>bad_project</code> — 기준 브랜치가 없다 · git이 아닌데 규칙 파일 · 공통 지시문 · <code>split: auto</code><br><code>bad_value</code> — 반영 방식 · 웹훅(http(s) 아님) · 정수 범위 · 글 목록 · 감독 자동 · split 값 · 경로<br><code>not_independent</code> — 검토자 · 감독이 기본 작업자와 같다, 또는 감독이 이 프로젝트의 열린 작업의 작업자다</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 프로젝트 · 프로필이 없다</td></tr><tr><td><code>409</code></td><td><code>duplicate</code> — 같은 이름이 있다</td></tr></tbody></table></div>
 </div></details>
 </details>
-<details class="sp-fold" id="spec-tag-9"><summary><strong>작업</strong> <span class="meta">13개 · 큐 작업 · 실행 기록 · 증거</span></summary>
+<details class="sp-fold" id="spec-tag-9"><summary><strong>작업</strong> <span class="meta">16개 · 큐 작업 · 실행 기록 · 증거</span></summary>
 <details class="sp-op" id="spec-op-listTasks"><summary><span class="sp-method">GET</span> <code>/api/tasks</code> <span class="sp-sum">작업 목록</span></summary>
 <div class="sp-op-body">
 <p>새것부터. 끝나지 않은 작업마다 뿌리 원인(blocker)을 붙인다(목록 전체에 대해 한 번 읽어 계산).</p>
@@ -4046,6 +4046,480 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 }</code></pre>
 <h4>오류</h4>
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 작업이 없다</td></tr><tr><td><code>409</code></td><td><code>task_closed</code> — 이미 끝났다(완료 · 취소). <code>needs_confirm</code> — 실행 중인 작업인데 <code>confirm: true</code>가 없다(작업 · 실행 기록은 그대로)</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-pauseTask"><summary><span class="sp-method">POST</span> <code>/api/tasks/{id}/pause</code> <span class="sp-sum">작업 하나를 세운다</span></summary>
+<div class="sp-op-body">
+<p>작업 하나를 세운다(처리자는 웹의 사용자). 도는 작업은 실행을 멈추고 같은 단계의 대기열(<code>queued</code>)에 세워 둔다 — 작업 폴더 · 브랜치 · 커밋 · 커밋 안 한 변경 · 시도 횟수 · 리뷰 회차는 그대로(파일을 지우거나 되돌리지 않는다), 검증 · 리뷰 중이었으면 이어 갈 때 그 단계를 처음부터. 시작 전 작업(예정 · 대기열 · 계정 대기 · 확인 필요)은 상태 그대로 이어 가기 전까지 시작하지 않는다. 세운 동안 동시 실행 수를 차지하지 않고, 서 있는 까닭(<code>blocker.kind: task_paused</code>)으로 보이며, 취소는 된다. 사건 <code>task.paused</code>.</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)</td></tr></tbody></table></div>
+<p>본문(선택)</p>
+<p class="meta">내용 형식 <code>application/json</code></p>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>reason</code></td><td>string</td><td></td><td>세우는 까닭(500자까지)</td></tr></tbody></table></div>
+<h5>보기</h5><pre><code>{
+  &quot;reason&quot;: &quot;계정 한도 참&quot;
+}</code></pre>
+<h4>응답</h4>
+<h5><code>200</code> 세운 작업의 상세(<code>pause_info</code> 채움)</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>스키마 <a href="#spec-schema-TaskDetail">TaskDetail</a></p>
+<h5>보기</h5><pre><code>{
+  &quot;id&quot;: &quot;t_abcd1234&quot;,
+  &quot;project_id&quot;: &quot;proj_abcd1234&quot;,
+  &quot;profile_id&quot;: &quot;prof_abcd1234&quot;,
+  &quot;title&quot;: &quot;로그인 화면 고치기&quot;,
+  &quot;body&quot;: &quot;…지시서 본문…&quot;,
+  &quot;kind&quot;: &quot;change&quot;,
+  &quot;status&quot;: &quot;queued&quot;,
+  &quot;stage&quot;: &quot;work&quot;,
+  &quot;status_reason&quot;: &quot;세워 둠 — 사용자(웹) · 계정 한도 참&quot;,
+  &quot;attempt&quot;: 0,
+  &quot;review_round&quot;: 0,
+  &quot;priority&quot;: 0,
+  &quot;idem_key&quot;: null,
+  &quot;model&quot;: null,
+  &quot;branch&quot;: null,
+  &quot;worktree&quot;: null,
+  &quot;base_sha&quot;: null,
+  &quot;head_sha&quot;: null,
+  &quot;merged_sha&quot;: null,
+  &quot;feedback&quot;: null,
+  &quot;result&quot;: null,
+  &quot;flags&quot;: {},
+  &quot;wait_until&quot;: null,
+  &quot;schedule_id&quot;: null,
+  &quot;created_by&quot;: &quot;user:web&quot;,
+  &quot;created_at&quot;: 1764979200000,
+  &quot;updated_at&quot;: 1764979200000,
+  &quot;finished_at&quot;: null,
+  &quot;brief_path&quot;: null,
+  &quot;brief_project_id&quot;: null,
+  &quot;then_briefs&quot;: null,
+  &quot;chain_state&quot;: null,
+  &quot;chain_parent&quot;: null,
+  &quot;chain_seq&quot;: null,
+  &quot;verify_since&quot;: null,
+  &quot;plan_note&quot;: null,
+  &quot;project&quot;: {
+    &quot;id&quot;: &quot;proj_abcd1234&quot;,
+    &quot;name&quot;: &quot;demo&quot;,
+    &quot;kind&quot;: &quot;git&quot;,
+    &quot;base_branch&quot;: &quot;main&quot;,
+    &quot;merge_policy&quot;: &quot;approval&quot;,
+    &quot;verify&quot;: [
+      &quot;npm test&quot;
+    ],
+    &quot;protected&quot;: []
+  },
+  &quot;profile&quot;: {
+    &quot;id&quot;: &quot;prof_abcd1234&quot;,
+    &quot;name&quot;: &quot;worker&quot;,
+    &quot;runner&quot;: &quot;claude&quot;,
+    &quot;model&quot;: null
+  },
+  &quot;runs&quot;: [],
+  &quot;evidence&quot;: [],
+  &quot;findings&quot;: [],
+  &quot;comments&quot;: [],
+  &quot;next_run&quot;: {
+    &quot;decisions&quot;: [],
+    &quot;agent_notes&quot;: [],
+    &quot;supervisor_notes&quot;: [],
+    &quot;comments&quot;: []
+  },
+  &quot;review_decisions&quot;: {
+    &quot;loaded&quot;: null,
+    &quot;next&quot;: 0,
+    &quot;dropped&quot;: 0,
+    &quot;total&quot;: 0
+  },
+  &quot;flaky_tests&quot;: [],
+  &quot;inbox&quot;: [],
+  &quot;pending_inbox&quot;: 0,
+  &quot;events&quot;: [
+    {
+      &quot;id&quot;: 1201,
+      &quot;ts&quot;: 1764979200000,
+      &quot;type&quot;: &quot;task.status&quot;,
+      &quot;actor&quot;: &quot;engine&quot;,
+      &quot;task_id&quot;: &quot;t_abcd1234&quot;,
+      &quot;project_id&quot;: &quot;proj_abcd1234&quot;,
+      &quot;message&quot;: &quot;작업 상태: running&quot;,
+      &quot;data&quot;: {
+        &quot;status&quot;: &quot;running&quot;
+      }
+    }
+  ],
+  &quot;after&quot;: [],
+  &quot;order_text&quot;: null,
+  &quot;before&quot;: [],
+  &quot;chain&quot;: [],
+  &quot;chain_info&quot;: null,
+  &quot;blocker&quot;: {
+    &quot;kind&quot;: &quot;inbox&quot;,
+    &quot;task_id&quot;: &quot;t_efgh5678&quot;,
+    &quot;task_title&quot;: &quot;앞 작업&quot;,
+    &quot;path&quot;: [
+      &quot;t_abcd1234&quot;,
+      &quot;t_efgh5678&quot;
+    ],
+    &quot;text&quot;: &quot;확인 요청 \&quot;3번 시도했지만 통과하지 못함\&quot; — 에이전트 몫 · 12분째 (ibx_abcd1234)&quot;,
+    &quot;inbox&quot;: {
+      &quot;id&quot;: &quot;ibx_abcd1234&quot;,
+      &quot;kind&quot;: &quot;attempts_exhausted&quot;,
+      &quot;title&quot;: &quot;3번 시도했지만 통과하지 못함&quot;,
+      &quot;owner&quot;: &quot;agent&quot;,
+      &quot;waited_min&quot;: 12
+    }
+  },
+  &quot;times&quot;: {
+    &quot;by&quot;: [
+      {
+        &quot;key&quot;: &quot;start_wait&quot;,
+        &quot;label&quot;: &quot;시작 대기&quot;,
+        &quot;ms&quot;: 900000
+      }
+    ],
+    &quot;total_ms&quot;: 900000,
+    &quot;open&quot;: true,
+    &quot;text&quot;: &quot;시작 대기 15분 (모두 15분, 지금까지)&quot;
+  },
+  &quot;pause_info&quot;: {
+    &quot;since&quot;: 1764979200000,
+    &quot;actor&quot;: &quot;user:web&quot;,
+    &quot;actor_label&quot;: &quot;사용자(웹)&quot;,
+    &quot;reason&quot;: &quot;계정 한도 참&quot;,
+    &quot;status&quot;: &quot;running&quot;,
+    &quot;stage&quot;: &quot;work&quot;
+  },
+  &quot;reassigns&quot;: [],
+  &quot;pause&quot;: {
+    &quot;since&quot;: 1764979200000,
+    &quot;actor&quot;: &quot;user:web&quot;,
+    &quot;reason&quot;: &quot;계정 한도 참&quot;,
+    &quot;status&quot;: &quot;running&quot;,
+    &quot;stage&quot;: &quot;work&quot;
+  },
+  &quot;pause_seq&quot;: 1
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_value</code> — 까닭이 글이 아니거나 500자를 넘는다</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 작업이 없다</td></tr><tr><td><code>409</code></td><td><code>task_closed</code> — 이미 끝났다(완료 · 취소). <code>already_paused</code> — 이미 세워 둔 작업이다. <code>merging</code> — 반영 실행이 도는 중이다(끝난 뒤 다시)</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-resumeTask"><summary><span class="sp-method">POST</span> <code>/api/tasks/{id}/resume</code> <span class="sp-sum">세운 작업을 이어 간다</span></summary>
+<div class="sp-op-body">
+<p>세운 작업을 이어 간다(처리자는 웹의 사용자): 세움 칸을 비워 세운 단계부터 다시 대기열에 선다. 같은 작업 폴더에서 이어 가고, 시도 횟수 · 리뷰 회차는 늘지 않는다. <code>note</code>는 추가 지시(코멘트)로 다음 작업 실행에 실린다. 큐가 멈춰 있으면 큐를 재개한 뒤 시작한다. 사건 <code>task.resumed</code>.</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)</td></tr></tbody></table></div>
+<p>본문(선택)</p>
+<p class="meta">내용 형식 <code>application/json</code></p>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>note</code></td><td>string</td><td></td><td>추가 지시</td></tr></tbody></table></div>
+<h5>보기</h5><pre><code>{
+  &quot;note&quot;: &quot;작업 폴더에 남은 변경부터 확인&quot;
+}</code></pre>
+<h4>응답</h4>
+<h5><code>200</code> 이어 간 작업의 상세(<code>pause_info: null</code>)</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<p>스키마 <a href="#spec-schema-TaskDetail">TaskDetail</a></p>
+<h5>보기</h5><pre><code>{
+  &quot;id&quot;: &quot;t_abcd1234&quot;,
+  &quot;project_id&quot;: &quot;proj_abcd1234&quot;,
+  &quot;profile_id&quot;: &quot;prof_abcd1234&quot;,
+  &quot;title&quot;: &quot;로그인 화면 고치기&quot;,
+  &quot;body&quot;: &quot;…지시서 본문…&quot;,
+  &quot;kind&quot;: &quot;change&quot;,
+  &quot;status&quot;: &quot;queued&quot;,
+  &quot;stage&quot;: &quot;work&quot;,
+  &quot;status_reason&quot;: null,
+  &quot;attempt&quot;: 0,
+  &quot;review_round&quot;: 0,
+  &quot;priority&quot;: 0,
+  &quot;idem_key&quot;: null,
+  &quot;model&quot;: null,
+  &quot;branch&quot;: null,
+  &quot;worktree&quot;: null,
+  &quot;base_sha&quot;: null,
+  &quot;head_sha&quot;: null,
+  &quot;merged_sha&quot;: null,
+  &quot;feedback&quot;: null,
+  &quot;result&quot;: null,
+  &quot;flags&quot;: {},
+  &quot;wait_until&quot;: null,
+  &quot;schedule_id&quot;: null,
+  &quot;created_by&quot;: &quot;user:web&quot;,
+  &quot;created_at&quot;: 1764979200000,
+  &quot;updated_at&quot;: 1764979200000,
+  &quot;finished_at&quot;: null,
+  &quot;brief_path&quot;: null,
+  &quot;brief_project_id&quot;: null,
+  &quot;then_briefs&quot;: null,
+  &quot;chain_state&quot;: null,
+  &quot;chain_parent&quot;: null,
+  &quot;chain_seq&quot;: null,
+  &quot;verify_since&quot;: null,
+  &quot;plan_note&quot;: null,
+  &quot;project&quot;: {
+    &quot;id&quot;: &quot;proj_abcd1234&quot;,
+    &quot;name&quot;: &quot;demo&quot;,
+    &quot;kind&quot;: &quot;git&quot;,
+    &quot;base_branch&quot;: &quot;main&quot;,
+    &quot;merge_policy&quot;: &quot;approval&quot;,
+    &quot;verify&quot;: [
+      &quot;npm test&quot;
+    ],
+    &quot;protected&quot;: []
+  },
+  &quot;profile&quot;: {
+    &quot;id&quot;: &quot;prof_abcd1234&quot;,
+    &quot;name&quot;: &quot;worker&quot;,
+    &quot;runner&quot;: &quot;claude&quot;,
+    &quot;model&quot;: null
+  },
+  &quot;runs&quot;: [],
+  &quot;evidence&quot;: [],
+  &quot;findings&quot;: [],
+  &quot;comments&quot;: [],
+  &quot;next_run&quot;: {
+    &quot;decisions&quot;: [],
+    &quot;agent_notes&quot;: [],
+    &quot;supervisor_notes&quot;: [],
+    &quot;comments&quot;: []
+  },
+  &quot;review_decisions&quot;: {
+    &quot;loaded&quot;: null,
+    &quot;next&quot;: 0,
+    &quot;dropped&quot;: 0,
+    &quot;total&quot;: 0
+  },
+  &quot;flaky_tests&quot;: [],
+  &quot;inbox&quot;: [],
+  &quot;pending_inbox&quot;: 0,
+  &quot;events&quot;: [
+    {
+      &quot;id&quot;: 1201,
+      &quot;ts&quot;: 1764979200000,
+      &quot;type&quot;: &quot;task.status&quot;,
+      &quot;actor&quot;: &quot;engine&quot;,
+      &quot;task_id&quot;: &quot;t_abcd1234&quot;,
+      &quot;project_id&quot;: &quot;proj_abcd1234&quot;,
+      &quot;message&quot;: &quot;작업 상태: running&quot;,
+      &quot;data&quot;: {
+        &quot;status&quot;: &quot;running&quot;
+      }
+    }
+  ],
+  &quot;after&quot;: [],
+  &quot;order_text&quot;: null,
+  &quot;before&quot;: [],
+  &quot;chain&quot;: [],
+  &quot;chain_info&quot;: null,
+  &quot;blocker&quot;: {
+    &quot;kind&quot;: &quot;inbox&quot;,
+    &quot;task_id&quot;: &quot;t_efgh5678&quot;,
+    &quot;task_title&quot;: &quot;앞 작업&quot;,
+    &quot;path&quot;: [
+      &quot;t_abcd1234&quot;,
+      &quot;t_efgh5678&quot;
+    ],
+    &quot;text&quot;: &quot;확인 요청 \&quot;3번 시도했지만 통과하지 못함\&quot; — 에이전트 몫 · 12분째 (ibx_abcd1234)&quot;,
+    &quot;inbox&quot;: {
+      &quot;id&quot;: &quot;ibx_abcd1234&quot;,
+      &quot;kind&quot;: &quot;attempts_exhausted&quot;,
+      &quot;title&quot;: &quot;3번 시도했지만 통과하지 못함&quot;,
+      &quot;owner&quot;: &quot;agent&quot;,
+      &quot;waited_min&quot;: 12
+    }
+  },
+  &quot;times&quot;: {
+    &quot;by&quot;: [
+      {
+        &quot;key&quot;: &quot;start_wait&quot;,
+        &quot;label&quot;: &quot;시작 대기&quot;,
+        &quot;ms&quot;: 900000
+      }
+    ],
+    &quot;total_ms&quot;: 900000,
+    &quot;open&quot;: true,
+    &quot;text&quot;: &quot;시작 대기 15분 (모두 15분, 지금까지)&quot;
+  },
+  &quot;pause_info&quot;: null,
+  &quot;reassigns&quot;: []
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 작업이 없다</td></tr><tr><td><code>409</code></td><td><code>task_closed</code> — 이미 끝났다(완료 · 취소). <code>not_paused</code> — 세워 둔 작업이 아니다</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-op-reassignTask"><summary><span class="sp-method">POST</span> <code>/api/tasks/{id}/reassign</code> <span class="sp-sum">돌고 있지 않은 작업의 작업자 · 모델을 바꾼다</span></summary>
+<div class="sp-op-body">
+<p>돌고 있지 않은 작업(예정 · 대기열 · 계정 대기 · 확인 필요 · 세운 것) 하나의 작업자 · 모델을 바꾼다(처리자는 웹의 사용자, 다음 실행부터). 프로필이 있는지 · 검토자 · 감독과의 독립 규칙 · 모델을 그 실행기에서 쓸 수 있는지를 기존 검사로 확인한다. 작업자가 바뀌면 앞 대화는 잇지 않고 같은 작업 폴더에서 새 실행으로 이어 간다. 바꾸기 전 · 뒤가 사건 <code>task.reassigned</code>와 응답의 <code>task.reassigns</code>에 남는다. 도는 작업은 409 <code>task_running</code>(먼저 세운다).</p>
+<h4>요청</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>자리</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>경로 변수</td><td>string</td><td>필수</td><td>대상의 ID(작업 · 실행 · 요청 등은 ID만, 계정 · 프로필 · 프로젝트는 ID 또는 이름)</td></tr></tbody></table></div>
+<p>본문(필수)</p>
+<p class="meta">내용 형식 <code>application/json</code></p>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>profile</code></td><td>string</td><td></td><td>새 작업자 프로필(이름 또는 ID). 주지 않으면 지금 프로필</td></tr><tr><td><code>model</code></td><td>string | null</td><td></td><td>새 모델. null · &quot;none&quot;이면 지움. 주지 않으면 같은 프로필일 때 지금 모델, 다른 프로필이면 그 프로필의 모델</td></tr></tbody></table></div>
+<h5>보기</h5><pre><code>{
+  &quot;profile&quot;: &quot;claude-b&quot;
+}</code></pre>
+<h4>응답</h4>
+<h5><code>200</code> 바뀌었는지와 작업 상세</h5><p class="meta">내용 형식 <code>application/json</code></p>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>changed</code></td><td>boolean</td><td>필수</td><td>바뀐 것이 있는가(같으면 false, 사건도 남지 않음)</td></tr><tr><td><code>task</code></td><td><a href="#spec-schema-TaskDetail">TaskDetail</a></td><td>필수</td><td></td></tr></tbody></table></div>
+<h5>보기</h5><pre><code>{
+  &quot;changed&quot;: true,
+  &quot;task&quot;: {
+    &quot;id&quot;: &quot;t_abcd1234&quot;,
+    &quot;project_id&quot;: &quot;proj_abcd1234&quot;,
+    &quot;profile_id&quot;: &quot;prof_abcd1234&quot;,
+    &quot;title&quot;: &quot;로그인 화면 고치기&quot;,
+    &quot;body&quot;: &quot;…지시서 본문…&quot;,
+    &quot;kind&quot;: &quot;change&quot;,
+    &quot;status&quot;: &quot;queued&quot;,
+    &quot;stage&quot;: &quot;work&quot;,
+    &quot;status_reason&quot;: &quot;세워 둠 — 사용자(웹) · 계정 한도 참&quot;,
+    &quot;attempt&quot;: 0,
+    &quot;review_round&quot;: 0,
+    &quot;priority&quot;: 0,
+    &quot;idem_key&quot;: null,
+    &quot;model&quot;: null,
+    &quot;branch&quot;: null,
+    &quot;worktree&quot;: null,
+    &quot;base_sha&quot;: null,
+    &quot;head_sha&quot;: null,
+    &quot;merged_sha&quot;: null,
+    &quot;feedback&quot;: null,
+    &quot;result&quot;: null,
+    &quot;flags&quot;: {},
+    &quot;wait_until&quot;: null,
+    &quot;schedule_id&quot;: null,
+    &quot;created_by&quot;: &quot;user:web&quot;,
+    &quot;created_at&quot;: 1764979200000,
+    &quot;updated_at&quot;: 1764979200000,
+    &quot;finished_at&quot;: null,
+    &quot;brief_path&quot;: null,
+    &quot;brief_project_id&quot;: null,
+    &quot;then_briefs&quot;: null,
+    &quot;chain_state&quot;: null,
+    &quot;chain_parent&quot;: null,
+    &quot;chain_seq&quot;: null,
+    &quot;verify_since&quot;: null,
+    &quot;plan_note&quot;: null,
+    &quot;project&quot;: {
+      &quot;id&quot;: &quot;proj_abcd1234&quot;,
+      &quot;name&quot;: &quot;demo&quot;,
+      &quot;kind&quot;: &quot;git&quot;,
+      &quot;base_branch&quot;: &quot;main&quot;,
+      &quot;merge_policy&quot;: &quot;approval&quot;,
+      &quot;verify&quot;: [
+        &quot;npm test&quot;
+      ],
+      &quot;protected&quot;: []
+    },
+    &quot;profile&quot;: {
+      &quot;id&quot;: &quot;prof_abcd1234&quot;,
+      &quot;name&quot;: &quot;worker&quot;,
+      &quot;runner&quot;: &quot;claude&quot;,
+      &quot;model&quot;: null
+    },
+    &quot;runs&quot;: [],
+    &quot;evidence&quot;: [],
+    &quot;findings&quot;: [],
+    &quot;comments&quot;: [],
+    &quot;next_run&quot;: {
+      &quot;decisions&quot;: [],
+      &quot;agent_notes&quot;: [],
+      &quot;supervisor_notes&quot;: [],
+      &quot;comments&quot;: []
+    },
+    &quot;review_decisions&quot;: {
+      &quot;loaded&quot;: null,
+      &quot;next&quot;: 0,
+      &quot;dropped&quot;: 0,
+      &quot;total&quot;: 0
+    },
+    &quot;flaky_tests&quot;: [],
+    &quot;inbox&quot;: [],
+    &quot;pending_inbox&quot;: 0,
+    &quot;events&quot;: [
+      {
+        &quot;id&quot;: 1201,
+        &quot;ts&quot;: 1764979200000,
+        &quot;type&quot;: &quot;task.status&quot;,
+        &quot;actor&quot;: &quot;engine&quot;,
+        &quot;task_id&quot;: &quot;t_abcd1234&quot;,
+        &quot;project_id&quot;: &quot;proj_abcd1234&quot;,
+        &quot;message&quot;: &quot;작업 상태: running&quot;,
+        &quot;data&quot;: {
+          &quot;status&quot;: &quot;running&quot;
+        }
+      }
+    ],
+    &quot;after&quot;: [],
+    &quot;order_text&quot;: null,
+    &quot;before&quot;: [],
+    &quot;chain&quot;: [],
+    &quot;chain_info&quot;: null,
+    &quot;blocker&quot;: {
+      &quot;kind&quot;: &quot;inbox&quot;,
+      &quot;task_id&quot;: &quot;t_efgh5678&quot;,
+      &quot;task_title&quot;: &quot;앞 작업&quot;,
+      &quot;path&quot;: [
+        &quot;t_abcd1234&quot;,
+        &quot;t_efgh5678&quot;
+      ],
+      &quot;text&quot;: &quot;확인 요청 \&quot;3번 시도했지만 통과하지 못함\&quot; — 에이전트 몫 · 12분째 (ibx_abcd1234)&quot;,
+      &quot;inbox&quot;: {
+        &quot;id&quot;: &quot;ibx_abcd1234&quot;,
+        &quot;kind&quot;: &quot;attempts_exhausted&quot;,
+        &quot;title&quot;: &quot;3번 시도했지만 통과하지 못함&quot;,
+        &quot;owner&quot;: &quot;agent&quot;,
+        &quot;waited_min&quot;: 12
+      }
+    },
+    &quot;times&quot;: {
+      &quot;by&quot;: [
+        {
+          &quot;key&quot;: &quot;start_wait&quot;,
+          &quot;label&quot;: &quot;시작 대기&quot;,
+          &quot;ms&quot;: 900000
+        }
+      ],
+      &quot;total_ms&quot;: 900000,
+      &quot;open&quot;: true,
+      &quot;text&quot;: &quot;시작 대기 15분 (모두 15분, 지금까지)&quot;
+    },
+    &quot;pause_info&quot;: {
+      &quot;since&quot;: 1764979200000,
+      &quot;actor&quot;: &quot;user:web&quot;,
+      &quot;actor_label&quot;: &quot;사용자(웹)&quot;,
+      &quot;reason&quot;: &quot;계정 한도 참&quot;,
+      &quot;status&quot;: &quot;running&quot;,
+      &quot;stage&quot;: &quot;work&quot;
+    },
+    &quot;reassigns&quot;: [
+      {
+        &quot;at&quot;: 1764979260000,
+        &quot;actor&quot;: &quot;user:web&quot;,
+        &quot;actor_label&quot;: &quot;사용자(웹)&quot;,
+        &quot;via&quot;: &quot;작업 고침에서&quot;,
+        &quot;inbox_id&quot;: null,
+        &quot;from&quot;: {
+          &quot;profile_id&quot;: &quot;prof_abcd1234&quot;,
+          &quot;profile_name&quot;: &quot;claude-a&quot;,
+          &quot;model&quot;: null
+        },
+        &quot;to&quot;: {
+          &quot;profile_id&quot;: &quot;prof_efgh5678&quot;,
+          &quot;profile_name&quot;: &quot;claude-b&quot;,
+          &quot;model&quot;: null
+        }
+      }
+    ],
+    &quot;pause&quot;: {
+      &quot;since&quot;: 1764979200000,
+      &quot;actor&quot;: &quot;user:web&quot;,
+      &quot;reason&quot;: &quot;계정 한도 참&quot;,
+      &quot;status&quot;: &quot;running&quot;,
+      &quot;stage&quot;: &quot;work&quot;
+    },
+    &quot;pause_seq&quot;: 1
+  }
+}</code></pre>
+<h4>오류</h4>
+<div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>bad_args</code> — 프로필도 모델도 주지 않았다. <code>bad_value</code> — 모델 이름이 맞지 않거나 그 실행기에서 쓸 수 없다. 검토자 · 감독과 같은 계정이라 독립 규칙을 어긴다</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>404</code></td><td><code>not_found</code> — 작업 · 프로필이 없다</td></tr><tr><td><code>409</code></td><td><code>task_closed</code> — 이미 끝났다(완료 · 취소). <code>task_running</code> — 실행 중이다(먼저 세운다: POST /api/tasks/{id}/pause)</td></tr></tbody></table></div>
 </div></details>
 <details class="sp-op" id="spec-op-retryTask"><summary><span class="sp-method">POST</span> <code>/api/tasks/{id}/retry</code> <span class="sp-sum">작업을 다시 돌린다</span></summary>
 <div class="sp-op-body">
@@ -10543,7 +11017,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <div class="table"><table><thead><tr><th>상태</th><th><code>IrisError</code> 코드 · 때</th></tr></thead><tbody><tr><td><code>400</code></td><td><code>files_bad_query</code> — 찾는 말이 없음 · 두 글자 미만 · 200글자 초과 · NUL · <code>files_bad_path</code> — 절대 경로 · <code>..</code> 등 받지 않는 경로 · <code>files_not_a_dir</code> — 폴더가 아님</td></tr><tr><td><code>401</code></td><td><code>unauthorized</code> — 토큰으로 열린 서버에 토큰 없이 · 틀린 토큰으로 불렀다. <span class="meta">(공통 Unauthorized)</span></td></tr><tr><td><code>403</code></td><td><code>files_outside_root</code> — 링크를 푼 실제 경로가 뿌리 밖 · <code>files_root_unviewable</code> — 데이터 홈 자체 · 그 위 · 데이터 홈 안(기본 작업 폴더 밖)인 프로젝트</td></tr><tr><td><code>404</code></td><td><code>files_unknown_root</code> — 없는 뿌리 id · <code>files_root_missing</code> — 뿌리 폴더가 없음 · <code>files_not_found</code> — 없는 경로</td></tr></tbody></table></div>
 </div></details>
 </details>
-<h3 id="spec-schemas">스키마 <span class="meta">(163개)</span></h3>
+<h3 id="spec-schemas">스키마 <span class="meta">(165개)</span></h3>
 <details class="sp-op" id="spec-schema-Error"><summary><code>Error</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
 
 <div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>error</code></td><td>object</td><td>필수</td><td></td></tr><tr><td><code>error.code</code></td><td>string</td><td>필수</td><td><code>IrisError</code> 코드(기계가 가르는 값)</td></tr><tr><td><code>error.message</code></td><td>string</td><td>필수</td><td>사람이 읽는 글(한국어)</td></tr></tbody></table></div>
@@ -10581,10 +11055,18 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 
 <div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>by</code></td><td>array&lt;<a href="#spec-schema-TaskTimeBucket">TaskTimeBucket</a>&gt;</td><td>필수</td><td>칸별 시간, 큰 것부터(0인 칸은 뺌)</td></tr><tr><td><code>total_ms</code></td><td>integer</td><td>필수</td><td>모두(밀리초)</td></tr><tr><td><code>open</code></td><td>boolean</td><td>필수</td><td>끝나지 않아 지금까지로 셌는가</td></tr><tr><td><code>text</code></td><td>string</td><td>필수</td><td>사람이 읽는 한 줄</td></tr></tbody></table></div>
 </div></details>
+<details class="sp-op" id="spec-schema-TaskPauseInfo"><summary><code>TaskPauseInfo</code> <span class="sp-sum">작업 하나를 세워 둔 정보(src/core/task-pause.ts taskPauseInfo). 세워 두지 않았으면 이 칸 자리에 null</span></summary><div class="sp-op-body">
+
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>since</code></td><td>integer</td><td>필수</td><td>세운 시각(밀리초 시각)</td></tr><tr><td><code>actor</code></td><td>string</td><td>필수</td><td>처리자 이름표(user:web · user:cli · ext-agent:cli 등)</td></tr><tr><td><code>actor_label</code></td><td>string</td><td>필수</td><td>사람이 읽는 처리자(사용자(웹) · 에이전트 등)</td></tr><tr><td><code>reason</code></td><td>string | null</td><td>필수</td><td>세운 까닭</td></tr><tr><td><code>status</code></td><td>string</td><td>필수</td><td>세울 때의 상태(도는 작업이었으면 running)</td></tr><tr><td><code>stage</code></td><td>string</td><td>필수</td><td>세울 때의 단계</td></tr></tbody></table></div>
+</div></details>
+<details class="sp-op" id="spec-schema-TaskReassignRecord"><summary><code>TaskReassignRecord</code> <span class="sp-sum">작업자 바꾸기 전 · 뒤 한 건(사건 task.reassigned에서)</span></summary><div class="sp-op-body">
+
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>at</code></td><td>integer</td><td></td><td>바꾼 시각(밀리초 시각)</td></tr><tr><td><code>actor</code></td><td>string</td><td></td><td>처리자 이름표</td></tr><tr><td><code>actor_label</code></td><td>string</td><td></td><td>사람이 읽는 처리자</td></tr><tr><td><code>via</code></td><td>string | null</td><td></td><td>부른 곳(작업 고침에서 · 확인 요청에서)</td></tr><tr><td><code>inbox_id</code></td><td>string | null</td><td></td><td>확인 요청에서 바꿨으면 그 요청 ID</td></tr><tr><td><code>from</code></td><td>object</td><td></td><td>바꾸기 전</td></tr><tr><td><code>from.profile_id</code></td><td>string</td><td></td><td>프로필 ID</td></tr><tr><td><code>from.profile_name</code></td><td>string | null</td><td></td><td>프로필 이름(지워졌으면 null)</td></tr><tr><td><code>from.model</code></td><td>string | null</td><td></td><td>모델(null이면 프로필 · 실행기 기본)</td></tr><tr><td><code>to</code></td><td>object</td><td></td><td>바꾼 뒤</td></tr><tr><td><code>to.profile_id</code></td><td>string</td><td></td><td>프로필 ID</td></tr><tr><td><code>to.profile_name</code></td><td>string | null</td><td></td><td>프로필 이름(지워졌으면 null)</td></tr><tr><td><code>to.model</code></td><td>string | null</td><td></td><td>모델(null이면 프로필 · 실행기 기본)</td></tr></tbody></table></div>
+</div></details>
 <details class="sp-op" id="spec-schema-TaskListItem"><summary><code>TaskListItem</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
 
 <p class="meta"><a href="#spec-schema-Task">Task</a>의 필드에 아래 것을 합쳐 편 표</p>
-<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>string</td><td>필수</td><td>작업 ID(<code>t_…</code>)</td></tr><tr><td><code>project_id</code></td><td>string</td><td>필수</td><td>프로젝트 ID</td></tr><tr><td><code>profile_id</code></td><td>string | null</td><td></td><td>작업자 프로필 ID</td></tr><tr><td><code>title</code></td><td>string</td><td>필수</td><td>제목(한 줄)</td></tr><tr><td><code>body</code></td><td>string | null</td><td></td><td>지시서 본문(지시문 파일을 쓰면 시작할 때 읽어 채운다)</td></tr><tr><td><code>kind</code></td><td>string<br>값: <code>&quot;change&quot;</code> · <code>&quot;report&quot;</code></td><td></td><td>바꾸는 작업 · 보고만 하는 작업</td></tr><tr><td><code>status</code></td><td>string<br>값: <code>&quot;planned&quot;</code> · <code>&quot;queued&quot;</code> · <code>&quot;running&quot;</code> · <code>&quot;waiting&quot;</code> · <code>&quot;needs_user&quot;</code> · <code>&quot;done&quot;</code> · <code>&quot;cancelled&quot;</code></td><td>필수</td><td>상태</td></tr><tr><td><code>stage</code></td><td>string<br>값: <code>&quot;work&quot;</code> · <code>&quot;verify&quot;</code> · <code>&quot;review&quot;</code> · <code>&quot;merge&quot;</code></td><td>필수</td><td>단계</td></tr><tr><td><code>status_reason</code></td><td>string | null</td><td></td><td>상태의 까닭</td></tr><tr><td><code>attempt</code></td><td>integer</td><td></td><td>작업 시도 횟수</td></tr><tr><td><code>review_round</code></td><td>integer</td><td></td><td>검토 차례</td></tr><tr><td><code>priority</code></td><td>number</td><td></td><td>우선순위(클수록 먼저)</td></tr><tr><td><code>idem_key</code></td><td>string | null</td><td></td><td>같은 작업을 두 번 만들지 않게 하는 열쇠</td></tr><tr><td><code>model</code></td><td>string | null</td><td></td><td>작업자 모델(비면 프로필의 것)</td></tr><tr><td><code>branch</code></td><td>string | null</td><td></td><td>작업 브랜치</td></tr><tr><td><code>worktree</code></td><td>string | null</td><td></td><td>작업 폴더</td></tr><tr><td><code>base_sha</code></td><td>string | null</td><td></td><td>기준 커밋</td></tr><tr><td><code>head_sha</code></td><td>string | null</td><td></td><td>작업 끝 커밋</td></tr><tr><td><code>merged_sha</code></td><td>string | null</td><td></td><td>반영된 커밋</td></tr><tr><td><code>feedback</code></td><td>string | null</td><td></td><td>다음 실행에 줄 되먹임</td></tr><tr><td><code>result</code></td><td>string | null</td><td></td><td>결과 글</td></tr><tr><td><code>flags</code></td><td>object</td><td></td><td>작업 표시들(JSON 객체, <code>plan_note</code> · <code>baseline_expected</code> 등)</td></tr><tr><td><code>wait_until</code></td><td>integer | null</td><td></td><td>이때까지 기다림(밀리초 시각)</td></tr><tr><td><code>schedule_id</code></td><td>string | null</td><td></td><td>만든 예약 실행</td></tr><tr><td><code>created_by</code></td><td>string</td><td></td><td>만든 이 이름표(<code>user:web</code> · <code>user:cli</code> · <code>agent:…</code>)</td></tr><tr><td><code>created_at</code></td><td>integer</td><td></td><td>만든 시각(밀리초 시각)</td></tr><tr><td><code>updated_at</code></td><td>integer</td><td></td><td>바뀐 시각(밀리초 시각)</td></tr><tr><td><code>finished_at</code></td><td>integer | null</td><td></td><td>끝난 시각(밀리초 시각)</td></tr><tr><td><code>brief_path</code></td><td>string | null</td><td></td><td>지시문 파일(저장소 기준 상대 경로)</td></tr><tr><td><code>brief_project_id</code></td><td>string | null</td><td></td><td>지시문을 읽을 프로젝트</td></tr><tr><td><code>then_briefs</code></td><td>object | null</td><td></td><td>반영 뒤 이어 올릴 지시문 설정(글롭 · 프로젝트 · 모델 · 최대 수)</td></tr><tr><td><code>chain_state</code></td><td>string | null</td><td></td><td>이어 올리기 상태</td></tr><tr><td><code>chain_parent</code></td><td>string | null</td><td></td><td>이어 올린 원래 작업</td></tr><tr><td><code>chain_seq</code></td><td>integer | null</td><td></td><td>이어 올린 차례</td></tr><tr><td><code>verify_since</code></td><td>integer | null</td><td></td><td>검증 시작 시각(밀리초 시각)</td></tr><tr><td><code>pause</code></td><td>object | null</td><td></td><td>작업 하나를 세워 둔 동안만 채움: <code>{ since(밀리초 시각), actor, reason, status, stage }</code> — 세운 때 · 처리자 · 까닭 · 세울 때의 상태와 단계. 이어 가거나 끝나면 null</td></tr><tr><td><code>pause.since</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>pause.actor</code></td><td>string</td><td></td><td></td></tr><tr><td><code>pause.reason</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>pause.status</code></td><td>string</td><td></td><td></td></tr><tr><td><code>pause.stage</code></td><td>string</td><td></td><td></td></tr><tr><td><code>pause_seq</code></td><td>integer</td><td></td><td>세움 횟수. 세우거나 작업자를 바꿀 때마다 1 늘고 줄지 않는다(엔진이 도는 실행을 끊을지 판정하는 데 씀)</td></tr><tr><td><code>plan_note</code></td><td>string | null</td><td></td><td>예정 작업의 메모(<code>flags.plan_note</code>)</td></tr><tr><td><code>project_name</code></td><td>string</td><td></td><td>프로젝트 이름</td></tr><tr><td><code>profile_name</code></td><td>string | null</td><td></td><td>프로필 이름</td></tr><tr><td><code>pending_inbox</code></td><td>integer</td><td></td><td>답을 기다리는 확인함 요청 수</td></tr><tr><td><code>run_activity</code></td><td>string | null</td><td></td><td>도는 실행의 지금 하는 일</td></tr><tr><td><code>run_activity_at</code></td><td>integer | null</td><td></td><td>그 시각(밀리초 시각)</td></tr><tr><td><code>run_steps</code></td><td>integer | null</td><td></td><td>도는 실행의 걸음 수</td></tr><tr><td><code>after</code></td><td>array&lt;<a href="#spec-schema-DepView">DepView</a>&gt;</td><td></td><td>앞 작업</td></tr><tr><td><code>order_text</code></td><td>string | null</td><td></td><td>순서를 사람이 읽는 글</td></tr><tr><td><code>chain_info</code></td><td>object | null</td><td></td><td>이어 올리기 정보</td></tr><tr><td><code>blocker</code></td><td><a href="#spec-schema-TaskBlocker">TaskBlocker</a> | null</td><td></td><td>지금 서 있는 뿌리 원인(끝난 작업은 null)</td></tr></tbody></table></div>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>string</td><td>필수</td><td>작업 ID(<code>t_…</code>)</td></tr><tr><td><code>project_id</code></td><td>string</td><td>필수</td><td>프로젝트 ID</td></tr><tr><td><code>profile_id</code></td><td>string | null</td><td></td><td>작업자 프로필 ID</td></tr><tr><td><code>title</code></td><td>string</td><td>필수</td><td>제목(한 줄)</td></tr><tr><td><code>body</code></td><td>string | null</td><td></td><td>지시서 본문(지시문 파일을 쓰면 시작할 때 읽어 채운다)</td></tr><tr><td><code>kind</code></td><td>string<br>값: <code>&quot;change&quot;</code> · <code>&quot;report&quot;</code></td><td></td><td>바꾸는 작업 · 보고만 하는 작업</td></tr><tr><td><code>status</code></td><td>string<br>값: <code>&quot;planned&quot;</code> · <code>&quot;queued&quot;</code> · <code>&quot;running&quot;</code> · <code>&quot;waiting&quot;</code> · <code>&quot;needs_user&quot;</code> · <code>&quot;done&quot;</code> · <code>&quot;cancelled&quot;</code></td><td>필수</td><td>상태</td></tr><tr><td><code>stage</code></td><td>string<br>값: <code>&quot;work&quot;</code> · <code>&quot;verify&quot;</code> · <code>&quot;review&quot;</code> · <code>&quot;merge&quot;</code></td><td>필수</td><td>단계</td></tr><tr><td><code>status_reason</code></td><td>string | null</td><td></td><td>상태의 까닭</td></tr><tr><td><code>attempt</code></td><td>integer</td><td></td><td>작업 시도 횟수</td></tr><tr><td><code>review_round</code></td><td>integer</td><td></td><td>검토 차례</td></tr><tr><td><code>priority</code></td><td>number</td><td></td><td>우선순위(클수록 먼저)</td></tr><tr><td><code>idem_key</code></td><td>string | null</td><td></td><td>같은 작업을 두 번 만들지 않게 하는 열쇠</td></tr><tr><td><code>model</code></td><td>string | null</td><td></td><td>작업자 모델(비면 프로필의 것)</td></tr><tr><td><code>branch</code></td><td>string | null</td><td></td><td>작업 브랜치</td></tr><tr><td><code>worktree</code></td><td>string | null</td><td></td><td>작업 폴더</td></tr><tr><td><code>base_sha</code></td><td>string | null</td><td></td><td>기준 커밋</td></tr><tr><td><code>head_sha</code></td><td>string | null</td><td></td><td>작업 끝 커밋</td></tr><tr><td><code>merged_sha</code></td><td>string | null</td><td></td><td>반영된 커밋</td></tr><tr><td><code>feedback</code></td><td>string | null</td><td></td><td>다음 실행에 줄 되먹임</td></tr><tr><td><code>result</code></td><td>string | null</td><td></td><td>결과 글</td></tr><tr><td><code>flags</code></td><td>object</td><td></td><td>작업 표시들(JSON 객체, <code>plan_note</code> · <code>baseline_expected</code> 등)</td></tr><tr><td><code>wait_until</code></td><td>integer | null</td><td></td><td>이때까지 기다림(밀리초 시각)</td></tr><tr><td><code>schedule_id</code></td><td>string | null</td><td></td><td>만든 예약 실행</td></tr><tr><td><code>created_by</code></td><td>string</td><td></td><td>만든 이 이름표(<code>user:web</code> · <code>user:cli</code> · <code>agent:…</code>)</td></tr><tr><td><code>created_at</code></td><td>integer</td><td></td><td>만든 시각(밀리초 시각)</td></tr><tr><td><code>updated_at</code></td><td>integer</td><td></td><td>바뀐 시각(밀리초 시각)</td></tr><tr><td><code>finished_at</code></td><td>integer | null</td><td></td><td>끝난 시각(밀리초 시각)</td></tr><tr><td><code>brief_path</code></td><td>string | null</td><td></td><td>지시문 파일(저장소 기준 상대 경로)</td></tr><tr><td><code>brief_project_id</code></td><td>string | null</td><td></td><td>지시문을 읽을 프로젝트</td></tr><tr><td><code>then_briefs</code></td><td>object | null</td><td></td><td>반영 뒤 이어 올릴 지시문 설정(글롭 · 프로젝트 · 모델 · 최대 수)</td></tr><tr><td><code>chain_state</code></td><td>string | null</td><td></td><td>이어 올리기 상태</td></tr><tr><td><code>chain_parent</code></td><td>string | null</td><td></td><td>이어 올린 원래 작업</td></tr><tr><td><code>chain_seq</code></td><td>integer | null</td><td></td><td>이어 올린 차례</td></tr><tr><td><code>verify_since</code></td><td>integer | null</td><td></td><td>검증 시작 시각(밀리초 시각)</td></tr><tr><td><code>pause</code></td><td>object | null</td><td></td><td>작업 하나를 세워 둔 동안만 채움: <code>{ since(밀리초 시각), actor, reason, status, stage }</code> — 세운 때 · 처리자 · 까닭 · 세울 때의 상태와 단계. 이어 가거나 끝나면 null</td></tr><tr><td><code>pause.since</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>pause.actor</code></td><td>string</td><td></td><td></td></tr><tr><td><code>pause.reason</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>pause.status</code></td><td>string</td><td></td><td></td></tr><tr><td><code>pause.stage</code></td><td>string</td><td></td><td></td></tr><tr><td><code>pause_seq</code></td><td>integer</td><td></td><td>세움 횟수. 세우거나 작업자를 바꿀 때마다 1 늘고 줄지 않는다(엔진이 도는 실행을 끊을지 판정하는 데 씀)</td></tr><tr><td><code>plan_note</code></td><td>string | null</td><td></td><td>예정 작업의 메모(<code>flags.plan_note</code>)</td></tr><tr><td><code>pause_info</code></td><td><a href="#spec-schema-TaskPauseInfo">TaskPauseInfo</a> | null</td><td></td><td>세워 둔 동안 누가 · 언제 · 까닭(사람이 읽는 처리자 포함). 세워 두지 않았으면 null</td></tr><tr><td><code>project_name</code></td><td>string</td><td></td><td>프로젝트 이름</td></tr><tr><td><code>profile_name</code></td><td>string | null</td><td></td><td>프로필 이름</td></tr><tr><td><code>pending_inbox</code></td><td>integer</td><td></td><td>답을 기다리는 확인함 요청 수</td></tr><tr><td><code>run_activity</code></td><td>string | null</td><td></td><td>도는 실행의 지금 하는 일</td></tr><tr><td><code>run_activity_at</code></td><td>integer | null</td><td></td><td>그 시각(밀리초 시각)</td></tr><tr><td><code>run_steps</code></td><td>integer | null</td><td></td><td>도는 실행의 걸음 수</td></tr><tr><td><code>after</code></td><td>array&lt;<a href="#spec-schema-DepView">DepView</a>&gt;</td><td></td><td>앞 작업</td></tr><tr><td><code>order_text</code></td><td>string | null</td><td></td><td>순서를 사람이 읽는 글</td></tr><tr><td><code>chain_info</code></td><td>object | null</td><td></td><td>이어 올리기 정보</td></tr><tr><td><code>blocker</code></td><td><a href="#spec-schema-TaskBlocker">TaskBlocker</a> | null</td><td></td><td>지금 서 있는 뿌리 원인(끝난 작업은 null)</td></tr></tbody></table></div>
 </div></details>
 <details class="sp-op" id="spec-schema-Run"><summary><code>Run</code> <span class="sp-sum">실행 한 번(runs 테이블).</span></summary><div class="sp-op-body">
 
@@ -10601,7 +11083,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 <details class="sp-op" id="spec-schema-TaskDetail"><summary><code>TaskDetail</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
 
 <p class="meta"><a href="#spec-schema-Task">Task</a>의 필드에 아래 것을 합쳐 편 표</p>
-<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>string</td><td>필수</td><td>작업 ID(<code>t_…</code>)</td></tr><tr><td><code>project_id</code></td><td>string</td><td>필수</td><td>프로젝트 ID</td></tr><tr><td><code>profile_id</code></td><td>string | null</td><td></td><td>작업자 프로필 ID</td></tr><tr><td><code>title</code></td><td>string</td><td>필수</td><td>제목(한 줄)</td></tr><tr><td><code>body</code></td><td>string | null</td><td></td><td>지시서 본문(지시문 파일을 쓰면 시작할 때 읽어 채운다)</td></tr><tr><td><code>kind</code></td><td>string<br>값: <code>&quot;change&quot;</code> · <code>&quot;report&quot;</code></td><td></td><td>바꾸는 작업 · 보고만 하는 작업</td></tr><tr><td><code>status</code></td><td>string<br>값: <code>&quot;planned&quot;</code> · <code>&quot;queued&quot;</code> · <code>&quot;running&quot;</code> · <code>&quot;waiting&quot;</code> · <code>&quot;needs_user&quot;</code> · <code>&quot;done&quot;</code> · <code>&quot;cancelled&quot;</code></td><td>필수</td><td>상태</td></tr><tr><td><code>stage</code></td><td>string<br>값: <code>&quot;work&quot;</code> · <code>&quot;verify&quot;</code> · <code>&quot;review&quot;</code> · <code>&quot;merge&quot;</code></td><td>필수</td><td>단계</td></tr><tr><td><code>status_reason</code></td><td>string | null</td><td></td><td>상태의 까닭</td></tr><tr><td><code>attempt</code></td><td>integer</td><td></td><td>작업 시도 횟수</td></tr><tr><td><code>review_round</code></td><td>integer</td><td></td><td>검토 차례</td></tr><tr><td><code>priority</code></td><td>number</td><td></td><td>우선순위(클수록 먼저)</td></tr><tr><td><code>idem_key</code></td><td>string | null</td><td></td><td>같은 작업을 두 번 만들지 않게 하는 열쇠</td></tr><tr><td><code>model</code></td><td>string | null</td><td></td><td>작업자 모델(비면 프로필의 것)</td></tr><tr><td><code>branch</code></td><td>string | null</td><td></td><td>작업 브랜치</td></tr><tr><td><code>worktree</code></td><td>string | null</td><td></td><td>작업 폴더</td></tr><tr><td><code>base_sha</code></td><td>string | null</td><td></td><td>기준 커밋</td></tr><tr><td><code>head_sha</code></td><td>string | null</td><td></td><td>작업 끝 커밋</td></tr><tr><td><code>merged_sha</code></td><td>string | null</td><td></td><td>반영된 커밋</td></tr><tr><td><code>feedback</code></td><td>string | null</td><td></td><td>다음 실행에 줄 되먹임</td></tr><tr><td><code>result</code></td><td>string | null</td><td></td><td>결과 글</td></tr><tr><td><code>flags</code></td><td>object</td><td></td><td>작업 표시들(JSON 객체, <code>plan_note</code> · <code>baseline_expected</code> 등)</td></tr><tr><td><code>wait_until</code></td><td>integer | null</td><td></td><td>이때까지 기다림(밀리초 시각)</td></tr><tr><td><code>schedule_id</code></td><td>string | null</td><td></td><td>만든 예약 실행</td></tr><tr><td><code>created_by</code></td><td>string</td><td></td><td>만든 이 이름표(<code>user:web</code> · <code>user:cli</code> · <code>agent:…</code>)</td></tr><tr><td><code>created_at</code></td><td>integer</td><td></td><td>만든 시각(밀리초 시각)</td></tr><tr><td><code>updated_at</code></td><td>integer</td><td></td><td>바뀐 시각(밀리초 시각)</td></tr><tr><td><code>finished_at</code></td><td>integer | null</td><td></td><td>끝난 시각(밀리초 시각)</td></tr><tr><td><code>brief_path</code></td><td>string | null</td><td></td><td>지시문 파일(저장소 기준 상대 경로)</td></tr><tr><td><code>brief_project_id</code></td><td>string | null</td><td></td><td>지시문을 읽을 프로젝트</td></tr><tr><td><code>then_briefs</code></td><td>object | null</td><td></td><td>반영 뒤 이어 올릴 지시문 설정(글롭 · 프로젝트 · 모델 · 최대 수)</td></tr><tr><td><code>chain_state</code></td><td>string | null</td><td></td><td>이어 올리기 상태</td></tr><tr><td><code>chain_parent</code></td><td>string | null</td><td></td><td>이어 올린 원래 작업</td></tr><tr><td><code>chain_seq</code></td><td>integer | null</td><td></td><td>이어 올린 차례</td></tr><tr><td><code>verify_since</code></td><td>integer | null</td><td></td><td>검증 시작 시각(밀리초 시각)</td></tr><tr><td><code>pause</code></td><td>object | null</td><td></td><td>작업 하나를 세워 둔 동안만 채움: <code>{ since(밀리초 시각), actor, reason, status, stage }</code> — 세운 때 · 처리자 · 까닭 · 세울 때의 상태와 단계. 이어 가거나 끝나면 null</td></tr><tr><td><code>pause.since</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>pause.actor</code></td><td>string</td><td></td><td></td></tr><tr><td><code>pause.reason</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>pause.status</code></td><td>string</td><td></td><td></td></tr><tr><td><code>pause.stage</code></td><td>string</td><td></td><td></td></tr><tr><td><code>pause_seq</code></td><td>integer</td><td></td><td>세움 횟수. 세우거나 작업자를 바꿀 때마다 1 늘고 줄지 않는다(엔진이 도는 실행을 끊을지 판정하는 데 씀)</td></tr><tr><td><code>plan_note</code></td><td>string | null</td><td></td><td>예정 작업의 메모(<code>flags.plan_note</code>)</td></tr><tr><td><code>project</code></td><td>object</td><td></td><td>프로젝트 요약</td></tr><tr><td><code>project.id</code></td><td>string</td><td></td><td></td></tr><tr><td><code>project.name</code></td><td>string</td><td></td><td></td></tr><tr><td><code>project.kind</code></td><td>string<br>값: <code>&quot;git&quot;</code> · <code>&quot;dir&quot;</code></td><td></td><td></td></tr><tr><td><code>project.base_branch</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>project.merge_policy</code></td><td>string</td><td></td><td></td></tr><tr><td><code>project.verify</code></td><td>array&lt;string&gt;</td><td></td><td></td></tr><tr><td><code>project.protected</code></td><td>array&lt;string&gt;</td><td></td><td></td></tr><tr><td><code>profile</code></td><td>object | null</td><td></td><td>작업자 프로필 요약</td></tr><tr><td><code>profile.id</code></td><td>string</td><td></td><td></td></tr><tr><td><code>profile.name</code></td><td>string</td><td></td><td></td></tr><tr><td><code>profile.runner</code></td><td>string</td><td></td><td></td></tr><tr><td><code>profile.model</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>runs</code></td><td>array&lt;<a href="#spec-schema-Run">Run</a> &amp; object&gt;</td><td></td><td>실행 기록</td></tr><tr><td><code>runs[].id</code></td><td>string</td><td>필수</td><td>실행 ID</td></tr><tr><td><code>runs[].task_id</code></td><td>string</td><td>필수</td><td>작업 ID</td></tr><tr><td><code>runs[].stage</code></td><td>string<br>값: <code>&quot;work&quot;</code> · <code>&quot;verify&quot;</code> · <code>&quot;review&quot;</code> · <code>&quot;merge&quot;</code></td><td>필수</td><td>단계</td></tr><tr><td><code>runs[].attempt</code></td><td>integer</td><td></td><td>시도</td></tr><tr><td><code>runs[].profile_id</code></td><td>string | null</td><td></td><td>프로필</td></tr><tr><td><code>runs[].account_requested</code></td><td>string | null</td><td></td><td>요청한 계정</td></tr><tr><td><code>runs[].account_used</code></td><td>string | null</td><td></td><td>쓴 계정</td></tr><tr><td><code>runs[].model</code></td><td>string | null</td><td></td><td>모델</td></tr><tr><td><code>runs[].pid</code></td><td>integer | null</td><td></td><td>프로세스 번호</td></tr><tr><td><code>runs[].status</code></td><td>string<br>값: <code>&quot;running&quot;</code> · <code>&quot;ok&quot;</code> · <code>&quot;failed&quot;</code> · <code>&quot;interrupted&quot;</code> · <code>&quot;cancelled&quot;</code></td><td>필수</td><td>상태</td></tr><tr><td><code>runs[].exit_code</code></td><td>integer | null</td><td></td><td>끝남 코드</td></tr><tr><td><code>runs[].failure_class</code></td><td>string | null</td><td></td><td>실패 갈래</td></tr><tr><td><code>runs[].summary</code></td><td>string | null</td><td></td><td>요약</td></tr><tr><td><code>runs[].cost_usd</code></td><td>number | null</td><td></td><td>비용(달러)</td></tr><tr><td><code>runs[].log_path</code></td><td>string | null</td><td></td><td>로그 파일</td></tr><tr><td><code>runs[].started_at</code></td><td>integer</td><td></td><td>시작(밀리초 시각)</td></tr><tr><td><code>runs[].ended_at</code></td><td>integer | null</td><td></td><td>끝(밀리초 시각)</td></tr><tr><td><code>runs[].activity</code></td><td>string | null</td><td></td><td>지금 하는 일</td></tr><tr><td><code>runs[].activity_at</code></td><td>integer | null</td><td></td><td>그 시각(밀리초 시각)</td></tr><tr><td><code>runs[].steps</code></td><td>integer</td><td></td><td>걸음 수</td></tr><tr><td><code>runs[].tokens_in</code></td><td>integer | null</td><td></td><td>입력 토큰</td></tr><tr><td><code>runs[].tokens_cache_write</code></td><td>integer | null</td><td></td><td>캐시 쓰기 토큰</td></tr><tr><td><code>runs[].tokens_cache_read</code></td><td>integer | null</td><td></td><td>캐시 읽기 토큰</td></tr><tr><td><code>runs[].tokens_out</code></td><td>integer | null</td><td></td><td>출력 토큰</td></tr><tr><td><code>runs[].full_test_note</code></td><td>string | null</td><td></td><td>전체 시험 되풀이 알림</td></tr><tr><td><code>runs[].account_requested_name</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>runs[].account_used_name</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>runs[].long_note</code></td><td>string | null</td><td></td><td>오래 걸림 알림</td></tr><tr><td><code>runs[].profile_name</code></td><td>string | null</td><td></td><td>그 실행의 작업자 프로필 이름(웹의 취소 확인에 보인다)</td></tr><tr><td><code>evidence</code></td><td>array&lt;<a href="#spec-schema-Evidence">Evidence</a>&gt;</td><td></td><td>증거</td></tr><tr><td><code>findings</code></td><td>array&lt;object&gt;</td><td></td><td>검토 지적</td></tr><tr><td><code>findings[].id</code></td><td>string</td><td></td><td></td></tr><tr><td><code>findings[].task_id</code></td><td>string</td><td></td><td></td></tr><tr><td><code>findings[].round</code></td><td>integer</td><td></td><td>검토 차례</td></tr><tr><td><code>findings[].severity</code></td><td>string</td><td></td><td>무게</td></tr><tr><td><code>findings[].text</code></td><td>string</td><td></td><td>지적</td></tr><tr><td><code>findings[].status</code></td><td>string</td><td></td><td>상태</td></tr><tr><td><code>findings[].resolved_round</code></td><td>integer | null</td><td></td><td></td></tr><tr><td><code>findings[].created_at</code></td><td>integer</td><td></td><td>(밀리초 시각)</td></tr><tr><td><code>comments</code></td><td>array&lt;<a href="#spec-schema-Comment">Comment</a> &amp; object&gt;</td><td></td><td>댓글</td></tr><tr><td><code>comments[].id</code></td><td>string</td><td>필수</td><td>댓글 ID(<code>c_…</code>)</td></tr><tr><td><code>comments[].task_id</code></td><td>string</td><td>필수</td><td>작업</td></tr><tr><td><code>comments[].author</code></td><td>string</td><td></td><td>쓴 이 이름표</td></tr><tr><td><code>comments[].body</code></td><td>string</td><td>필수</td><td>본문</td></tr><tr><td><code>comments[].created_at</code></td><td>integer</td><td></td><td>쓴 시각(밀리초 시각)</td></tr><tr><td><code>comments[].consumed_at</code></td><td>integer | null</td><td></td><td>다음 실행에 실린 시각(아직이면 null)(밀리초 시각)</td></tr><tr><td><code>comments[].note_author</code></td><td>string<br>값: <code>&quot;user&quot;</code> · <code>&quot;agent&quot;</code> · <code>&quot;other&quot;</code></td><td></td><td>쓴 쪽</td></tr><tr><td><code>next_run</code></td><td>object</td><td></td><td>다음 실행에 실릴 것</td></tr><tr><td><code>next_run.decisions</code></td><td>array&lt;string&gt;</td><td></td><td>다음 실행에 실릴 사용자 결정</td></tr><tr><td><code>next_run.agent_notes</code></td><td>array&lt;string&gt;</td><td></td><td>에이전트 의견</td></tr><tr><td><code>next_run.supervisor_notes</code></td><td>array&lt;string&gt;</td><td></td><td>감독 의견</td></tr><tr><td><code>next_run.comments</code></td><td>array&lt;<a href="#spec-schema-Comment">Comment</a>&gt;</td><td></td><td>아직 실리지 않은 댓글</td></tr><tr><td><code>review_decisions</code></td><td>object</td><td></td><td>검토자에게 실린 결정 수</td></tr><tr><td><code>review_decisions.loaded</code></td><td>integer | null</td><td></td><td></td></tr><tr><td><code>review_decisions.next</code></td><td>any</td><td></td><td></td></tr><tr><td><code>review_decisions.dropped</code></td><td>any</td><td></td><td></td></tr><tr><td><code>review_decisions.total</code></td><td>any</td><td></td><td></td></tr><tr><td><code>flaky_tests</code></td><td>array&lt;object&gt;</td><td></td><td>흔들린 시험</td></tr><tr><td><code>flaky_tests[].name</code></td><td>string</td><td></td><td>시험 이름</td></tr><tr><td><code>flaky_tests[].count</code></td><td>integer</td><td></td><td>흔들린 횟수</td></tr><tr><td><code>flaky_tests[].this_task</code></td><td>boolean</td><td></td><td>이 작업에서</td></tr><tr><td><code>inbox</code></td><td>array&lt;<a href="#spec-schema-InboxItem">InboxItem</a>&gt;</td><td></td><td>이 작업의 확인함 요청</td></tr><tr><td><code>pending_inbox</code></td><td>integer</td><td></td><td>답을 기다리는 수</td></tr><tr><td><code>events</code></td><td>array&lt;<a href="#spec-schema-Event">Event</a>&gt;</td><td></td><td>이 작업의 사건</td></tr><tr><td><code>after</code></td><td>array&lt;<a href="#spec-schema-DepView">DepView</a>&gt;</td><td></td><td>앞 작업</td></tr><tr><td><code>order_text</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>before</code></td><td>array&lt;object&gt;</td><td></td><td>이 작업을 기다리는 작업</td></tr><tr><td><code>chain</code></td><td>array&lt;object&gt;</td><td></td><td>이어 올린 작업들</td></tr><tr><td><code>chain[].id</code></td><td>string</td><td></td><td></td></tr><tr><td><code>chain[].title</code></td><td>string</td><td></td><td></td></tr><tr><td><code>chain[].status</code></td><td>string</td><td></td><td></td></tr><tr><td><code>chain[].chain_seq</code></td><td>integer | null</td><td></td><td></td></tr><tr><td><code>chain_info</code></td><td>object | null</td><td></td><td></td></tr><tr><td><code>blocker</code></td><td><a href="#spec-schema-TaskBlocker">TaskBlocker</a> | null</td><td></td><td>지금 서 있는 뿌리 원인(끝난 작업은 null)</td></tr><tr><td><code>times</code></td><td><a href="#spec-schema-TaskTimes">TaskTimes</a></td><td></td><td></td></tr><tr><td><code>touches</code></td><td>array&lt;string&gt;</td><td></td><td>고칠 영역(flags.touches). 없으면 빈 목록</td></tr><tr><td><code>touches_from</code></td><td>string | null<br>값: <code>&quot;user&quot;</code> · <code>&quot;brief&quot;</code> · <code>null</code></td><td></td><td>고칠 영역을 어디서 받았는지: user 사람이 줌(--touches · API · 웹) · brief 지시서의 touches: 줄 · 없으면 null</td></tr></tbody></table></div>
+<div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>string</td><td>필수</td><td>작업 ID(<code>t_…</code>)</td></tr><tr><td><code>project_id</code></td><td>string</td><td>필수</td><td>프로젝트 ID</td></tr><tr><td><code>profile_id</code></td><td>string | null</td><td></td><td>작업자 프로필 ID</td></tr><tr><td><code>title</code></td><td>string</td><td>필수</td><td>제목(한 줄)</td></tr><tr><td><code>body</code></td><td>string | null</td><td></td><td>지시서 본문(지시문 파일을 쓰면 시작할 때 읽어 채운다)</td></tr><tr><td><code>kind</code></td><td>string<br>값: <code>&quot;change&quot;</code> · <code>&quot;report&quot;</code></td><td></td><td>바꾸는 작업 · 보고만 하는 작업</td></tr><tr><td><code>status</code></td><td>string<br>값: <code>&quot;planned&quot;</code> · <code>&quot;queued&quot;</code> · <code>&quot;running&quot;</code> · <code>&quot;waiting&quot;</code> · <code>&quot;needs_user&quot;</code> · <code>&quot;done&quot;</code> · <code>&quot;cancelled&quot;</code></td><td>필수</td><td>상태</td></tr><tr><td><code>stage</code></td><td>string<br>값: <code>&quot;work&quot;</code> · <code>&quot;verify&quot;</code> · <code>&quot;review&quot;</code> · <code>&quot;merge&quot;</code></td><td>필수</td><td>단계</td></tr><tr><td><code>status_reason</code></td><td>string | null</td><td></td><td>상태의 까닭</td></tr><tr><td><code>attempt</code></td><td>integer</td><td></td><td>작업 시도 횟수</td></tr><tr><td><code>review_round</code></td><td>integer</td><td></td><td>검토 차례</td></tr><tr><td><code>priority</code></td><td>number</td><td></td><td>우선순위(클수록 먼저)</td></tr><tr><td><code>idem_key</code></td><td>string | null</td><td></td><td>같은 작업을 두 번 만들지 않게 하는 열쇠</td></tr><tr><td><code>model</code></td><td>string | null</td><td></td><td>작업자 모델(비면 프로필의 것)</td></tr><tr><td><code>branch</code></td><td>string | null</td><td></td><td>작업 브랜치</td></tr><tr><td><code>worktree</code></td><td>string | null</td><td></td><td>작업 폴더</td></tr><tr><td><code>base_sha</code></td><td>string | null</td><td></td><td>기준 커밋</td></tr><tr><td><code>head_sha</code></td><td>string | null</td><td></td><td>작업 끝 커밋</td></tr><tr><td><code>merged_sha</code></td><td>string | null</td><td></td><td>반영된 커밋</td></tr><tr><td><code>feedback</code></td><td>string | null</td><td></td><td>다음 실행에 줄 되먹임</td></tr><tr><td><code>result</code></td><td>string | null</td><td></td><td>결과 글</td></tr><tr><td><code>flags</code></td><td>object</td><td></td><td>작업 표시들(JSON 객체, <code>plan_note</code> · <code>baseline_expected</code> 등)</td></tr><tr><td><code>wait_until</code></td><td>integer | null</td><td></td><td>이때까지 기다림(밀리초 시각)</td></tr><tr><td><code>schedule_id</code></td><td>string | null</td><td></td><td>만든 예약 실행</td></tr><tr><td><code>created_by</code></td><td>string</td><td></td><td>만든 이 이름표(<code>user:web</code> · <code>user:cli</code> · <code>agent:…</code>)</td></tr><tr><td><code>created_at</code></td><td>integer</td><td></td><td>만든 시각(밀리초 시각)</td></tr><tr><td><code>updated_at</code></td><td>integer</td><td></td><td>바뀐 시각(밀리초 시각)</td></tr><tr><td><code>finished_at</code></td><td>integer | null</td><td></td><td>끝난 시각(밀리초 시각)</td></tr><tr><td><code>brief_path</code></td><td>string | null</td><td></td><td>지시문 파일(저장소 기준 상대 경로)</td></tr><tr><td><code>brief_project_id</code></td><td>string | null</td><td></td><td>지시문을 읽을 프로젝트</td></tr><tr><td><code>then_briefs</code></td><td>object | null</td><td></td><td>반영 뒤 이어 올릴 지시문 설정(글롭 · 프로젝트 · 모델 · 최대 수)</td></tr><tr><td><code>chain_state</code></td><td>string | null</td><td></td><td>이어 올리기 상태</td></tr><tr><td><code>chain_parent</code></td><td>string | null</td><td></td><td>이어 올린 원래 작업</td></tr><tr><td><code>chain_seq</code></td><td>integer | null</td><td></td><td>이어 올린 차례</td></tr><tr><td><code>verify_since</code></td><td>integer | null</td><td></td><td>검증 시작 시각(밀리초 시각)</td></tr><tr><td><code>pause</code></td><td>object | null</td><td></td><td>작업 하나를 세워 둔 동안만 채움: <code>{ since(밀리초 시각), actor, reason, status, stage }</code> — 세운 때 · 처리자 · 까닭 · 세울 때의 상태와 단계. 이어 가거나 끝나면 null</td></tr><tr><td><code>pause.since</code></td><td>integer</td><td></td><td></td></tr><tr><td><code>pause.actor</code></td><td>string</td><td></td><td></td></tr><tr><td><code>pause.reason</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>pause.status</code></td><td>string</td><td></td><td></td></tr><tr><td><code>pause.stage</code></td><td>string</td><td></td><td></td></tr><tr><td><code>pause_seq</code></td><td>integer</td><td></td><td>세움 횟수. 세우거나 작업자를 바꿀 때마다 1 늘고 줄지 않는다(엔진이 도는 실행을 끊을지 판정하는 데 씀)</td></tr><tr><td><code>plan_note</code></td><td>string | null</td><td></td><td>예정 작업의 메모(<code>flags.plan_note</code>)</td></tr><tr><td><code>pause_info</code></td><td><a href="#spec-schema-TaskPauseInfo">TaskPauseInfo</a> | null</td><td></td><td>세워 둔 동안 누가 · 언제 · 까닭(사람이 읽는 처리자 포함). 세워 두지 않았으면 null</td></tr><tr><td><code>reassigns</code></td><td>array&lt;<a href="#spec-schema-TaskReassignRecord">TaskReassignRecord</a>&gt;</td><td></td><td>작업자 바꾸기 기록(오래된 것부터)</td></tr><tr><td><code>project</code></td><td>object</td><td></td><td>프로젝트 요약</td></tr><tr><td><code>project.id</code></td><td>string</td><td></td><td></td></tr><tr><td><code>project.name</code></td><td>string</td><td></td><td></td></tr><tr><td><code>project.kind</code></td><td>string<br>값: <code>&quot;git&quot;</code> · <code>&quot;dir&quot;</code></td><td></td><td></td></tr><tr><td><code>project.base_branch</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>project.merge_policy</code></td><td>string</td><td></td><td></td></tr><tr><td><code>project.verify</code></td><td>array&lt;string&gt;</td><td></td><td></td></tr><tr><td><code>project.protected</code></td><td>array&lt;string&gt;</td><td></td><td></td></tr><tr><td><code>profile</code></td><td>object | null</td><td></td><td>작업자 프로필 요약</td></tr><tr><td><code>profile.id</code></td><td>string</td><td></td><td></td></tr><tr><td><code>profile.name</code></td><td>string</td><td></td><td></td></tr><tr><td><code>profile.runner</code></td><td>string</td><td></td><td></td></tr><tr><td><code>profile.model</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>runs</code></td><td>array&lt;<a href="#spec-schema-Run">Run</a> &amp; object&gt;</td><td></td><td>실행 기록</td></tr><tr><td><code>runs[].id</code></td><td>string</td><td>필수</td><td>실행 ID</td></tr><tr><td><code>runs[].task_id</code></td><td>string</td><td>필수</td><td>작업 ID</td></tr><tr><td><code>runs[].stage</code></td><td>string<br>값: <code>&quot;work&quot;</code> · <code>&quot;verify&quot;</code> · <code>&quot;review&quot;</code> · <code>&quot;merge&quot;</code></td><td>필수</td><td>단계</td></tr><tr><td><code>runs[].attempt</code></td><td>integer</td><td></td><td>시도</td></tr><tr><td><code>runs[].profile_id</code></td><td>string | null</td><td></td><td>프로필</td></tr><tr><td><code>runs[].account_requested</code></td><td>string | null</td><td></td><td>요청한 계정</td></tr><tr><td><code>runs[].account_used</code></td><td>string | null</td><td></td><td>쓴 계정</td></tr><tr><td><code>runs[].model</code></td><td>string | null</td><td></td><td>모델</td></tr><tr><td><code>runs[].pid</code></td><td>integer | null</td><td></td><td>프로세스 번호</td></tr><tr><td><code>runs[].status</code></td><td>string<br>값: <code>&quot;running&quot;</code> · <code>&quot;ok&quot;</code> · <code>&quot;failed&quot;</code> · <code>&quot;interrupted&quot;</code> · <code>&quot;cancelled&quot;</code></td><td>필수</td><td>상태</td></tr><tr><td><code>runs[].exit_code</code></td><td>integer | null</td><td></td><td>끝남 코드</td></tr><tr><td><code>runs[].failure_class</code></td><td>string | null</td><td></td><td>실패 갈래</td></tr><tr><td><code>runs[].summary</code></td><td>string | null</td><td></td><td>요약</td></tr><tr><td><code>runs[].cost_usd</code></td><td>number | null</td><td></td><td>비용(달러)</td></tr><tr><td><code>runs[].log_path</code></td><td>string | null</td><td></td><td>로그 파일</td></tr><tr><td><code>runs[].started_at</code></td><td>integer</td><td></td><td>시작(밀리초 시각)</td></tr><tr><td><code>runs[].ended_at</code></td><td>integer | null</td><td></td><td>끝(밀리초 시각)</td></tr><tr><td><code>runs[].activity</code></td><td>string | null</td><td></td><td>지금 하는 일</td></tr><tr><td><code>runs[].activity_at</code></td><td>integer | null</td><td></td><td>그 시각(밀리초 시각)</td></tr><tr><td><code>runs[].steps</code></td><td>integer</td><td></td><td>걸음 수</td></tr><tr><td><code>runs[].tokens_in</code></td><td>integer | null</td><td></td><td>입력 토큰</td></tr><tr><td><code>runs[].tokens_cache_write</code></td><td>integer | null</td><td></td><td>캐시 쓰기 토큰</td></tr><tr><td><code>runs[].tokens_cache_read</code></td><td>integer | null</td><td></td><td>캐시 읽기 토큰</td></tr><tr><td><code>runs[].tokens_out</code></td><td>integer | null</td><td></td><td>출력 토큰</td></tr><tr><td><code>runs[].full_test_note</code></td><td>string | null</td><td></td><td>전체 시험 되풀이 알림</td></tr><tr><td><code>runs[].account_requested_name</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>runs[].account_used_name</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>runs[].long_note</code></td><td>string | null</td><td></td><td>오래 걸림 알림</td></tr><tr><td><code>runs[].profile_name</code></td><td>string | null</td><td></td><td>그 실행의 작업자 프로필 이름(웹의 취소 확인에 보인다)</td></tr><tr><td><code>evidence</code></td><td>array&lt;<a href="#spec-schema-Evidence">Evidence</a>&gt;</td><td></td><td>증거</td></tr><tr><td><code>findings</code></td><td>array&lt;object&gt;</td><td></td><td>검토 지적</td></tr><tr><td><code>findings[].id</code></td><td>string</td><td></td><td></td></tr><tr><td><code>findings[].task_id</code></td><td>string</td><td></td><td></td></tr><tr><td><code>findings[].round</code></td><td>integer</td><td></td><td>검토 차례</td></tr><tr><td><code>findings[].severity</code></td><td>string</td><td></td><td>무게</td></tr><tr><td><code>findings[].text</code></td><td>string</td><td></td><td>지적</td></tr><tr><td><code>findings[].status</code></td><td>string</td><td></td><td>상태</td></tr><tr><td><code>findings[].resolved_round</code></td><td>integer | null</td><td></td><td></td></tr><tr><td><code>findings[].created_at</code></td><td>integer</td><td></td><td>(밀리초 시각)</td></tr><tr><td><code>comments</code></td><td>array&lt;<a href="#spec-schema-Comment">Comment</a> &amp; object&gt;</td><td></td><td>댓글</td></tr><tr><td><code>comments[].id</code></td><td>string</td><td>필수</td><td>댓글 ID(<code>c_…</code>)</td></tr><tr><td><code>comments[].task_id</code></td><td>string</td><td>필수</td><td>작업</td></tr><tr><td><code>comments[].author</code></td><td>string</td><td></td><td>쓴 이 이름표</td></tr><tr><td><code>comments[].body</code></td><td>string</td><td>필수</td><td>본문</td></tr><tr><td><code>comments[].created_at</code></td><td>integer</td><td></td><td>쓴 시각(밀리초 시각)</td></tr><tr><td><code>comments[].consumed_at</code></td><td>integer | null</td><td></td><td>다음 실행에 실린 시각(아직이면 null)(밀리초 시각)</td></tr><tr><td><code>comments[].note_author</code></td><td>string<br>값: <code>&quot;user&quot;</code> · <code>&quot;agent&quot;</code> · <code>&quot;other&quot;</code></td><td></td><td>쓴 쪽</td></tr><tr><td><code>next_run</code></td><td>object</td><td></td><td>다음 실행에 실릴 것</td></tr><tr><td><code>next_run.decisions</code></td><td>array&lt;string&gt;</td><td></td><td>다음 실행에 실릴 사용자 결정</td></tr><tr><td><code>next_run.agent_notes</code></td><td>array&lt;string&gt;</td><td></td><td>에이전트 의견</td></tr><tr><td><code>next_run.supervisor_notes</code></td><td>array&lt;string&gt;</td><td></td><td>감독 의견</td></tr><tr><td><code>next_run.comments</code></td><td>array&lt;<a href="#spec-schema-Comment">Comment</a>&gt;</td><td></td><td>아직 실리지 않은 댓글</td></tr><tr><td><code>review_decisions</code></td><td>object</td><td></td><td>검토자에게 실린 결정 수</td></tr><tr><td><code>review_decisions.loaded</code></td><td>integer | null</td><td></td><td></td></tr><tr><td><code>review_decisions.next</code></td><td>any</td><td></td><td></td></tr><tr><td><code>review_decisions.dropped</code></td><td>any</td><td></td><td></td></tr><tr><td><code>review_decisions.total</code></td><td>any</td><td></td><td></td></tr><tr><td><code>flaky_tests</code></td><td>array&lt;object&gt;</td><td></td><td>흔들린 시험</td></tr><tr><td><code>flaky_tests[].name</code></td><td>string</td><td></td><td>시험 이름</td></tr><tr><td><code>flaky_tests[].count</code></td><td>integer</td><td></td><td>흔들린 횟수</td></tr><tr><td><code>flaky_tests[].this_task</code></td><td>boolean</td><td></td><td>이 작업에서</td></tr><tr><td><code>inbox</code></td><td>array&lt;<a href="#spec-schema-InboxItem">InboxItem</a>&gt;</td><td></td><td>이 작업의 확인함 요청</td></tr><tr><td><code>pending_inbox</code></td><td>integer</td><td></td><td>답을 기다리는 수</td></tr><tr><td><code>events</code></td><td>array&lt;<a href="#spec-schema-Event">Event</a>&gt;</td><td></td><td>이 작업의 사건</td></tr><tr><td><code>after</code></td><td>array&lt;<a href="#spec-schema-DepView">DepView</a>&gt;</td><td></td><td>앞 작업</td></tr><tr><td><code>order_text</code></td><td>string | null</td><td></td><td></td></tr><tr><td><code>before</code></td><td>array&lt;object&gt;</td><td></td><td>이 작업을 기다리는 작업</td></tr><tr><td><code>chain</code></td><td>array&lt;object&gt;</td><td></td><td>이어 올린 작업들</td></tr><tr><td><code>chain[].id</code></td><td>string</td><td></td><td></td></tr><tr><td><code>chain[].title</code></td><td>string</td><td></td><td></td></tr><tr><td><code>chain[].status</code></td><td>string</td><td></td><td></td></tr><tr><td><code>chain[].chain_seq</code></td><td>integer | null</td><td></td><td></td></tr><tr><td><code>chain_info</code></td><td>object | null</td><td></td><td></td></tr><tr><td><code>blocker</code></td><td><a href="#spec-schema-TaskBlocker">TaskBlocker</a> | null</td><td></td><td>지금 서 있는 뿌리 원인(끝난 작업은 null)</td></tr><tr><td><code>times</code></td><td><a href="#spec-schema-TaskTimes">TaskTimes</a></td><td></td><td></td></tr><tr><td><code>touches</code></td><td>array&lt;string&gt;</td><td></td><td>고칠 영역(flags.touches). 없으면 빈 목록</td></tr><tr><td><code>touches_from</code></td><td>string | null<br>값: <code>&quot;user&quot;</code> · <code>&quot;brief&quot;</code> · <code>null</code></td><td></td><td>고칠 영역을 어디서 받았는지: user 사람이 줌(--touches · API · 웹) · brief 지시서의 touches: 줄 · 없으면 null</td></tr></tbody></table></div>
 </div></details>
 <details class="sp-op" id="spec-schema-TaskInput"><summary><code>TaskInput</code> <span class="sp-sum"></span></summary><div class="sp-op-body">
 
@@ -11232,7 +11714,7 @@ data: {&quot;sid&quot;:&quot;s_efgh5678&quot;,&quot;ev&quot;:{&quot;type&quot;:&
 
 <div class="table"><table><thead><tr><th>필드</th><th>형</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>string</td><td>필수</td><td>받는 곳 id(<code>whk_…</code>)</td></tr><tr><td><code>name</code></td><td>string</td><td>필수</td><td>이름 — 받는 주소 <code>/hooks/in/&lt;이름&gt;</code>에 들어간다</td></tr><tr><td><code>project_id</code></td><td>string</td><td>필수</td><td>작업을 만들 프로젝트 id</td></tr><tr><td><code>project_name</code></td><td>string</td><td>필수</td><td>프로젝트 이름</td></tr><tr><td><code>title_tpl</code></td><td>string</td><td>필수</td><td>작업 제목 틀</td></tr><tr><td><code>body_tpl</code></td><td>string</td><td>필수</td><td>작업 본문 틀(받은 내용은 본문 맨 아래 &quot;밖에서 온 자료&quot; 구획에 따로 실린다)</td></tr><tr><td><code>events</code></td><td>array&lt;string&gt; | null</td><td>필수</td><td>받을 이벤트 종류(null이면 모두)</td></tr><tr><td><code>scheme</code></td><td>string<br>값: <code>&quot;generic&quot;</code> · <code>&quot;github&quot;</code> · <code>&quot;gitlab&quot;</code></td><td>필수</td><td>서명 방식</td></tr><tr><td><code>enabled</code></td><td>boolean</td><td>필수</td><td>켜짐</td></tr><tr><td><code>created_at</code></td><td>integer</td><td>필수</td><td>만든 때(ms)</td></tr><tr><td><code>last_received_at</code></td><td>integer | null</td><td>필수</td><td>마지막으로 받은(작업을 만든) 때(ms)</td></tr><tr><td><code>received_count</code></td><td>integer</td><td>필수</td><td>받은 수</td></tr><tr><td><code>rejected_count</code></td><td>integer</td><td>필수</td><td>거절한 수(서명 · 한도 · 중복 · 이벤트 종류 · 꺼짐 · 비밀값 없음)</td></tr><tr><td><code>has_secret</code></td><td>boolean</td><td>필수</td><td>이 컴퓨터의 보관소에 비밀값이 있는지(값은 싣지 않는다)</td></tr><tr><td><code>updated_at</code></td><td>integer | null</td><td>필수</td><td>마지막으로 바꾼 때(ms — 만들기 · 고치기 · 켜고 끄기 · rotate). 이 칸이 생기기 전에 만든 받는 곳은 null</td></tr><tr><td><code>updated_via</code></td><td>string | null<br>값: <code>&quot;web&quot;</code> · <code>&quot;cli&quot;</code> · <code>null</code></td><td>필수</td><td>마지막으로 바꾼 길: <code>web</code>(웹 화면) | <code>cli</code>(터미널의 iris webhook). 모르면 null — 만든 적 없는 받는 곳을 알아보는 데 쓴다</td></tr></tbody></table></div>
 </div></details>
-<h2 id="spec-cli">CLI <span class="meta">(iris 0.0.1 · 명령 40개 · 하위 명령 158개)</span></h2>
+<h2 id="spec-cli">CLI <span class="meta">(iris 0.0.1 · 명령 40개 · 하위 명령 160개)</span></h2>
 <p>Iris 명령줄. 읽기 · 쓰기는 데이터 홈의 저장소(DB)에 직접 하고, 실행은 엔진(iris serve)이 맡는다. 옵션은 --이름 값 또는 --이름=값으로 준다(값 없는 옵션은 type bool). 같은 옵션을 여러 번 줄 수 있는 것은 type list, 그 밖의 옵션을 여러 번 주면 마지막 값이 남는다. -- 뒤는 모두 위치 인자다. 명령줄은 모르는 옵션을 거절하지 않고 무시한다(이 명세에 없는 옵션은 아무 일도 하지 않는다).</p>
 <h3 id="spec-cli-conventions">적는 법</h3>
 <div class="table"><table><thead><tr><th>이름</th><th>뜻</th></tr></thead><tbody><tr><td><code>types.bool</code></td><td>값 없이 준다(--json). --이름=값으로 주면 그 글자가 값이 된다.</td></tr><tr><td><code>types.list</code></td><td>여러 번 줄 수 있다(--verify a --verify b).</td></tr><tr><td><code>types.string</code></td><td>값 하나.</td></tr><tr><td><code>types.number</code></td><td>값 하나, 숫자로 읽는다.</td></tr><tr><td><code>text_file</code></td><td>값이 @로 시작하면 그 파일의 내용을 읽는 옵션이 있다(description에 &quot;@파일&quot;로 적었다).</td></tr><tr><td><code>clear</code></td><td>&quot;none&quot;이나 빈 글(&quot;&quot;)을 주면 값을 비우는 옵션이 있다(description에 적었다).</td></tr><tr><td><code>hidden</code></td><td>hidden: true는 도움말(iris help)에 --이름 글자로 나오지 않는 옵션 · 명령이다.</td></tr><tr><td><code>rejected</code></td><td>rejected가 있는 옵션은 코드가 읽기는 하지만 주면 늘 오류로 거절하는 것이다(까닭을 적었다). --on-behalf는 rejected 대신 handling으로 적는다.</td></tr><tr><td><code>handling</code></td><td>handling은 --on-behalf에만 붙는다. accepted: 받는다. rejected: 코드가 읽지만 주면 오류(bad_args)로 거절한다. conditional: 다른 옵션과 함께일 때만 읽어 그때 거절하고, 아니면 무시된다. 어느 쪽인지는 handling_rule에 적었다. 명세에 없는 명령에 주면 읽지 않아 무시된다(actor_rules).</td></tr><tr><td><code>json</code></td><td>json: true면 --json을 주었을 때 결과를 JSON으로 낸다(사람이 읽는 출력 대신).</td></tr><tr><td><code>actor</code></td><td>actor — 이 명령이 기록에 남기는 처리자 이름표. note: --as user|agent · IRIS_ACTOR · 에이전트 CLI 안(환경 변수)을 본다(아래 actor_rules). user: 늘 사용자(user:cli). none: 기록을 남기지 않는 읽기 명령이거나 처리자가 없다.</td></tr></tbody></table></div>
@@ -11482,12 +11964,12 @@ iris task add --project &lt;프로젝트&gt; &quot;&lt;제목&gt;&quot; --planne
 <ul><li>이름표(<code>--as</code>): 없음 — 처리자를 기록하지 않는다. <code>--on-behalf</code>: 읽지 않는다(주어도 무시)</li><li><code>--json</code>: JSON 출력 없음</li></ul>
 <h5>보기</h5><pre><code>iris task logs t_abc123 -f</code></pre>
 </div></details>
-<details class="sp-op" id="spec-cmd-task-edit"><summary><code>iris task edit</code> <span class="sp-sum">예정 작업을 고친다(답을 기다리는 결정은 확인함에서만 푼다). --touches만 주면 끝나지 않은 작업 무엇이든 고칠 영역을 바꾼다.</span></summary><div class="sp-op-body">
-<h5>쓰는 법</h5><pre><code>iris task edit &lt;id&gt; [--title &lt;글&gt;] [--note &lt;글&gt;|@파일|none] [--needs-decision &quot;&lt;물음&gt;&quot;] [--touches &lt;글롭&gt;,…|none] [--as user|agent]</code></pre>
+<details class="sp-op" id="spec-cmd-task-edit"><summary><code>iris task edit</code> <span class="sp-sum">예정 작업을 고친다(답을 기다리는 결정은 확인함에서만 푼다). --touches만 주면 끝나지 않은 작업 무엇이든 고칠 영역을 바꾼다. --profile · --model은 돌고 있지 않은 작업(예정 · 대기열 · 계정 대기 · 확인 필요 · 세운 것)의 작업자 · 모델을 바꾼다(다음 실행부터, 앞 대화는 잇지 않음, 사건 task.reassigned에 전 · 뒤). 도는 작업은 &quot;먼저 세우세요: iris task pause &lt;id&gt;&quot;로 거절(409), 다른 칸과 함께 주면 거절(bad_args).</span></summary><div class="sp-op-body">
+<h5>쓰는 법</h5><pre><code>iris task edit &lt;id&gt; [--title &lt;글&gt;] [--note &lt;글&gt;|@파일|none] [--needs-decision &quot;&lt;물음&gt;&quot;] [--touches &lt;글롭&gt;,…|none] [--as user|agent] | iris task edit &lt;id&gt; --profile &lt;프로필&gt; [--model &lt;모델&gt;|none] [--as user|agent]</code></pre>
 <h4>위치 인자</h4>
-<div class="table"><table><thead><tr><th>이름</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>필수</td><td>예정 작업 ID</td></tr></tbody></table></div>
+<div class="table"><table><thead><tr><th>이름</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>필수</td><td>작업 ID(예정 작업 고침은 예정 작업, 작업자 바꾸기는 돌고 있지 않은 작업)</td></tr></tbody></table></div>
 <h4>옵션</h4>
-<div class="table"><table><thead><tr><th>옵션</th><th>값의 형</th><th>기본값</th><th>뜻</th></tr></thead><tbody><tr><td><code>--as</code></td><td>string<br><code>user|agent</code></td><td></td><td>처리자 이름표(user 또는 agent). 주지 않으면 IRIS_ACTOR → 에이전트 CLI 안이면 agent → user 순(actor_rules).</td></tr><tr><td><code>--needs-decision</code></td><td>string<br><code>&lt;물음&gt;</code></td><td></td><td>확인함에 올릴 새 물음(답을 기다리는 결정은 확인함에서만 푼다).</td></tr><tr><td><code>--why</code></td><td>string<br><code>&lt;무슨 문제&gt;</code></td><td></td><td>결정 물음의 짜임: 무슨 문제인가(두세 줄, 1000자까지). --needs-decision과 함께만.</td></tr><tr><td><code>--to-check</code></td><td>string<br><code>&lt;확인할 것&gt;</code></td><td></td><td>결정 물음의 짜임: 사용자가 확인할 것(1000자까지). --needs-decision과 함께만. (--check는 다른 명령의 값 없는 옵션이라 이 이름을 쓴다.)</td></tr><tr><td><code>--criteria</code></td><td>string<br><code>&lt;고르는 기준&gt;</code></td><td></td><td>결정 물음의 짜임: 고르는 기준(1000자까지). --needs-decision과 함께만.</td></tr><tr><td><code>--option</code></td><td>list<br><code>&lt;이름&gt;::&lt;고르면&gt;</code></td><td></td><td>결정 선택지 하나(여러 번, 2 ~ 8개): 이름(한 줄, 60자까지)과 &quot;고르면 어떻게 되는가&quot; 한 줄(300자까지). 확인함에서 이것을 골라 답한다(inbox resolve &lt;id&gt; answer --pick &lt;번호&gt;). --needs-decision과 함께만.</td></tr><tr><td><code>--recommend</code></td><td>string<br><code>&lt;번호&gt;</code></td><td></td><td>추천하는 선택지 번호(1부터). --option과 함께만. 표시일 뿐 저절로 고르지 않는다.</td></tr><tr><td><code>--recommend-why</code></td><td>string<br><code>&lt;까닭&gt;</code></td><td></td><td>추천 까닭 한 줄(300자까지). --recommend와 함께만.</td></tr><tr><td><code>--note</code></td><td>string<br><code>&lt;글&gt;|@파일|none</code></td><td></td><td>새 메모. @파일이면 그 파일. none 또는 &quot;&quot;면 지운다.</td></tr><tr><td><code>--on-behalf</code></td><td>string<br><code>&lt;사용자 말&gt;</code></td><td></td><td>받지 않는다 — 주면 오류(bad_args).<br><code>--on-behalf</code> 다루기: <code>rejected</code> — 오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다.</td></tr><tr><td><code>--title</code></td><td>string<br><code>&lt;글&gt;</code></td><td></td><td>새 제목.</td></tr><tr><td><code>--touches</code></td><td>string<br><code>&lt;글롭&gt;[,&lt;글롭&gt;…]|none</code></td><td></td><td>고칠 영역을 바꾼다(none: 지움). 이것만 주면 예정이 아니어도 끝나지 않은 작업이면 바꾼다 — 다른 옵션과 함께 주면 예정 작업만.</td></tr></tbody></table></div>
+<div class="table"><table><thead><tr><th>옵션</th><th>값의 형</th><th>기본값</th><th>뜻</th></tr></thead><tbody><tr><td><code>--as</code></td><td>string<br><code>user|agent</code></td><td></td><td>처리자 이름표(user 또는 agent). 주지 않으면 IRIS_ACTOR → 에이전트 CLI 안이면 agent → user 순(actor_rules).</td></tr><tr><td><code>--model</code></td><td>string<br><code>&lt;모델&gt;|none</code></td><td></td><td>새 모델(그 실행기에서 쓸 수 있는지 확인한다). none이면 지움. --profile 없이 주면 지금 프로필의 모델만 바꾼다.</td></tr><tr><td><code>--needs-decision</code></td><td>string<br><code>&lt;물음&gt;</code></td><td></td><td>확인함에 올릴 새 물음(답을 기다리는 결정은 확인함에서만 푼다).</td></tr><tr><td><code>--why</code></td><td>string<br><code>&lt;무슨 문제&gt;</code></td><td></td><td>결정 물음의 짜임: 무슨 문제인가(두세 줄, 1000자까지). --needs-decision과 함께만.</td></tr><tr><td><code>--to-check</code></td><td>string<br><code>&lt;확인할 것&gt;</code></td><td></td><td>결정 물음의 짜임: 사용자가 확인할 것(1000자까지). --needs-decision과 함께만. (--check는 다른 명령의 값 없는 옵션이라 이 이름을 쓴다.)</td></tr><tr><td><code>--criteria</code></td><td>string<br><code>&lt;고르는 기준&gt;</code></td><td></td><td>결정 물음의 짜임: 고르는 기준(1000자까지). --needs-decision과 함께만.</td></tr><tr><td><code>--option</code></td><td>list<br><code>&lt;이름&gt;::&lt;고르면&gt;</code></td><td></td><td>결정 선택지 하나(여러 번, 2 ~ 8개): 이름(한 줄, 60자까지)과 &quot;고르면 어떻게 되는가&quot; 한 줄(300자까지). 확인함에서 이것을 골라 답한다(inbox resolve &lt;id&gt; answer --pick &lt;번호&gt;). --needs-decision과 함께만.</td></tr><tr><td><code>--recommend</code></td><td>string<br><code>&lt;번호&gt;</code></td><td></td><td>추천하는 선택지 번호(1부터). --option과 함께만. 표시일 뿐 저절로 고르지 않는다.</td></tr><tr><td><code>--recommend-why</code></td><td>string<br><code>&lt;까닭&gt;</code></td><td></td><td>추천 까닭 한 줄(300자까지). --recommend와 함께만.</td></tr><tr><td><code>--note</code></td><td>string<br><code>&lt;글&gt;|@파일|none</code></td><td></td><td>새 메모. @파일이면 그 파일. none 또는 &quot;&quot;면 지운다.</td></tr><tr><td><code>--on-behalf</code></td><td>string<br><code>&lt;사용자 말&gt;</code></td><td></td><td>받지 않는다 — 주면 오류(bad_args).<br><code>--on-behalf</code> 다루기: <code>rejected</code> — 오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다.</td></tr><tr><td><code>--profile</code></td><td>string<br><code>&lt;프로필&gt;</code></td><td></td><td>새 작업자 프로필(이름 또는 ID). 프로필이 있는지 · 검토자 · 감독과의 독립 규칙을 확인한다. 모델을 주지 않으면 그 프로필의 모델.</td></tr><tr><td><code>--title</code></td><td>string<br><code>&lt;글&gt;</code></td><td></td><td>새 제목.</td></tr><tr><td><code>--touches</code></td><td>string<br><code>&lt;글롭&gt;[,&lt;글롭&gt;…]|none</code></td><td></td><td>고칠 영역을 바꾼다(none: 지움). 이것만 주면 예정이 아니어도 끝나지 않은 작업이면 바꾼다 — 다른 옵션과 함께 주면 예정 작업만.</td></tr></tbody></table></div>
 <ul><li>이름표(<code>--as</code>): 먹는다 — <code>--as user|agent</code> · <code>IRIS_ACTOR</code> · 에이전트 CLI 안인지를 본다. <code>--on-behalf</code>: <code>rejected</code>(옵션 표)</li><li><code>--json</code>: 결과를 JSON으로 낸다</li></ul>
 <h5>보기</h5><pre><code>iris task edit t_abc123 --note &quot;범위를 줄인다&quot;</code></pre>
 </div></details>
@@ -11528,6 +12010,24 @@ iris task add --project &lt;프로젝트&gt; &quot;&lt;제목&gt;&quot; --planne
 <div class="table"><table><thead><tr><th>옵션</th><th>값의 형</th><th>기본값</th><th>뜻</th></tr></thead><tbody><tr><td><code>--as</code></td><td>string<br><code>user|agent</code></td><td></td><td>처리자 이름표(user 또는 agent). 주지 않으면 IRIS_ACTOR → 에이전트 CLI 안이면 agent → user 순(actor_rules).</td></tr><tr><td><code>--on-behalf</code></td><td>string<br><code>&lt;사용자 말&gt;</code></td><td></td><td>받지 않는다 — 주면 오류(bad_args).<br><code>--on-behalf</code> 다루기: <code>rejected</code> — 오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다.</td></tr><tr><td><code>--reason</code></td><td>string<br><code>&lt;사유&gt;</code></td><td></td><td>취소 사유.</td></tr><tr><td><code>--yes</code></td><td>bool</td><td></td><td>실행 중(running)인 작업을 취소한다는 확인. 없으면 실행 중인 작업은 취소하지 않고 단계 · 실행이 시작된 지 몇 분 · 도구 호출 수 · 작업자 프로필을 보인 뒤 오류(needs_confirm)로 끝난다. 대기열 · 예정 · 확인 필요 작업에는 필요 없다. 대화형 물음은 없다.</td></tr></tbody></table></div>
 <ul><li>이름표(<code>--as</code>): 먹는다 — <code>--as user|agent</code> · <code>IRIS_ACTOR</code> · 에이전트 CLI 안인지를 본다. <code>--on-behalf</code>: <code>rejected</code>(옵션 표)</li><li><code>--json</code>: 결과를 JSON으로 낸다</li></ul>
 <h5>보기</h5><pre><code>iris task cancel t_abc123 --reason &quot;필요 없어짐&quot; --yes</code></pre>
+</div></details>
+<details class="sp-op" id="spec-cmd-task-pause"><summary><code>iris task pause</code> <span class="sp-sum">작업 하나를 세운다. 도는 작업은 실행을 멈추고 같은 단계의 대기열에 세워 둔다(작업 폴더 · 브랜치 · 커밋 · 커밋 안 한 변경 · 시도 횟수 · 리뷰 회차는 그대로 — 파일을 지우거나 되돌리지 않는다). 시작 전 작업(예정 · 대기열 · 계정 대기 · 확인 필요)은 상태 그대로 이어 가기 전까지 시작하지 않는다. 반영 중 · 끝난 · 취소된 · 이미 세운 작업은 거절(409). 사용자 · 에이전트 모두 할 수 있고 사건 task.paused에 처리자가 남는다.</span></summary><div class="sp-op-body">
+<h5>쓰는 법</h5><pre><code>iris task pause &lt;id&gt; [--reason &lt;글&gt;] [--as user|agent]</code></pre>
+<h4>위치 인자</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>필수</td><td>작업 ID</td></tr></tbody></table></div>
+<h4>옵션</h4>
+<div class="table"><table><thead><tr><th>옵션</th><th>값의 형</th><th>기본값</th><th>뜻</th></tr></thead><tbody><tr><td><code>--as</code></td><td>string<br><code>user|agent</code></td><td></td><td>처리자 이름표(user 또는 agent). 주지 않으면 IRIS_ACTOR → 에이전트 CLI 안이면 agent → user 순(actor_rules).</td></tr><tr><td><code>--on-behalf</code></td><td>string<br><code>&lt;사용자 말&gt;</code></td><td></td><td>받지 않는다 — 주면 오류(bad_args).<br><code>--on-behalf</code> 다루기: <code>rejected</code> — 오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다.</td></tr><tr><td><code>--reason</code></td><td>string<br><code>&lt;글&gt;</code></td><td></td><td>세우는 까닭(500자까지). 상태 · 목록 · 보기 · 서 있는 것에 &quot;세워 둠 — 누가 · 언제 · 까닭&quot;으로 보인다.</td></tr></tbody></table></div>
+<ul><li>이름표(<code>--as</code>): 먹는다 — <code>--as user|agent</code> · <code>IRIS_ACTOR</code> · 에이전트 CLI 안인지를 본다. <code>--on-behalf</code>: <code>rejected</code>(옵션 표)</li><li><code>--json</code>: 결과를 JSON으로 낸다</li></ul>
+<h5>보기</h5><pre><code>iris task pause t_abc123 --reason &quot;계정 한도 참 — 다른 계정으로 옮김&quot;</code></pre>
+</div></details>
+<details class="sp-op" id="spec-cmd-task-resume"><summary><code>iris task resume</code> <span class="sp-sum">세운 작업을 이어 간다: 세운 단계부터 다시 대기열에 선다(같은 작업 폴더, 시도 횟수 · 리뷰 회차는 늘지 않는다). 세운 작업이 아니면 거절(409). 큐가 멈춰 있으면 큐를 재개한 뒤 시작한다. 사건 task.resumed에 처리자가 남는다.</span></summary><div class="sp-op-body">
+<h5>쓰는 법</h5><pre><code>iris task resume &lt;id&gt; [--note &lt;지시&gt;] [--as user|agent]</code></pre>
+<h4>위치 인자</h4>
+<div class="table"><table><thead><tr><th>이름</th><th>필수</th><th>뜻</th></tr></thead><tbody><tr><td><code>id</code></td><td>필수</td><td>작업 ID</td></tr></tbody></table></div>
+<h4>옵션</h4>
+<div class="table"><table><thead><tr><th>옵션</th><th>값의 형</th><th>기본값</th><th>뜻</th></tr></thead><tbody><tr><td><code>--as</code></td><td>string<br><code>user|agent</code></td><td></td><td>처리자 이름표(user 또는 agent). 주지 않으면 IRIS_ACTOR → 에이전트 CLI 안이면 agent → user 순(actor_rules).</td></tr><tr><td><code>--on-behalf</code></td><td>string<br><code>&lt;사용자 말&gt;</code></td><td></td><td>받지 않는다 — 주면 오류(bad_args).<br><code>--on-behalf</code> 다루기: <code>rejected</code> — 오류(bad_args) — --on-behalf는 iris inbox resolve에서만 받는다. 처리자 이름표를 읽는 자리에서 무엇을 바꾸기 전에 막히므로 아무것도 바뀌지 않는다.</td></tr><tr><td><code>--note</code></td><td>string<br><code>&lt;지시&gt;</code></td><td></td><td>추가 지시. task say와 같이 다음 작업 실행에 실린다.</td></tr></tbody></table></div>
+<ul><li>이름표(<code>--as</code>): 먹는다 — <code>--as user|agent</code> · <code>IRIS_ACTOR</code> · 에이전트 CLI 안인지를 본다. <code>--on-behalf</code>: <code>rejected</code>(옵션 표)</li><li><code>--json</code>: 결과를 JSON으로 낸다</li></ul>
+<h5>보기</h5><pre><code>iris task resume t_abc123 --note &quot;작업 폴더에 남은 변경부터 확인&quot;</code></pre>
 </div></details>
 <details class="sp-op" id="spec-cmd-task-after"><summary><code>iris task after</code> <span class="sp-sum">아직 시작하지 않은 작업의 앞 작업을 바꾼다.</span></summary><div class="sp-op-body">
 <h5>쓰는 법</h5><pre><code>iris task after &lt;id&gt; &lt;앞 작업&gt;[,&lt;앞 작업&gt;…] | iris task after &lt;id&gt; --clear [--as user|agent]</code></pre>

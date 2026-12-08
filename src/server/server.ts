@@ -15,6 +15,7 @@ import * as tk from '../core/tasks.ts';
 import { resolveAsAdvised, yoloSupervisorGaps } from '../core/supervise.ts';
 import { setYolo, yoloState, yoloUnlockedKinds } from '../core/yolo.ts';
 import { pauseQueue, queueState, resumeQueue } from '../core/queue-pause.ts';
+import { pauseTask, resumeTask, reassignTask, withPauseInfo, taskDetailView } from '../core/task-pause.ts';
 import { YOLO_EXEMPT_GROUPS } from '../core/inbox-owner.ts';
 import { setTaskAfter } from '../core/order.ts';
 import * as sch from '../core/schedules.ts';
@@ -349,9 +350,9 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   route('DELETE', '/api/projects/:id', ({ params }) => (cfg.removeProject(db, params[0]!, ACTOR), { ok: true }));
 
   // ── 작업 ──
-  route('GET', '/api/tasks', ({ query }) => tk.listTasks(db, { status: query.get('status') ?? undefined, project: query.get('project') ?? undefined, open: query.get('open') === '1', limit: Number(query.get('limit') ?? 300) }));
+  route('GET', '/api/tasks', ({ query }) => tk.listTasks(db, { status: query.get('status') ?? undefined, project: query.get('project') ?? undefined, open: query.get('open') === '1', limit: Number(query.get('limit') ?? 300) }).map(withPauseInfo));
   route('POST', '/api/tasks', ({ body }) => tk.createTask(db, body as tk.TaskInput, ACTOR));
-  route('GET', '/api/tasks/:id', ({ params }) => tk.taskDetail(db, params[0]!));
+  route('GET', '/api/tasks/:id', ({ params }) => taskDetailView(db, params[0]!));
   // 예정(planned) 작업 고치기: 주어진 필드만 넘긴다(note: null은 메모 지움). touches만 주면 끝나지 않은 작업의 고칠 영역.
   route('PATCH', '/api/tasks/:id', ({ params, body }) => {
     const patch: { title?: string; note?: string | null; needs_decision?: string; decision?: unknown; touches?: string | string[] | null } = {};
@@ -368,6 +369,15 @@ export function createApp(db: Db, opts: ServerOptions = {}): { server: Server; l
   // 예정 작업을 완료로 닫기(엔진 밖에서 끝낸 일). 결과 메모는 선택.
   route('POST', '/api/tasks/:id/done', ({ params, body }) => tk.finishPlannedTask(db, params[0]!, body.note === undefined || body.note === null ? undefined : String(body.note), ACTOR));
   route('POST', '/api/tasks/:id/cancel', ({ params, body }) => (tk.cancelTask(db, params[0]!, body.reason ?? '', ACTOR, { confirmed: body.confirm === true, howToConfirm: '실행 중인 작업을 취소하려면 본문에 confirm: true를 주세요.' }), tk.getTask(db, params[0]!)));
+  // ── 작업 하나 세우기 · 이어 가기 · 작업자 바꾸기(src/core/task-pause.ts) ── 처리자는 웹의 사용자(ACTOR). 권한은 큐 멈춤과 같다(Origin을 보지 않는다 — CLI는 사용자 · 에이전트 모두).
+  // 응답은 작업 상세(taskDetailView — pause_info · reassigns 포함). 거절(끝남 · 이미 세움 · 반영 중 · 세운 작업 아님 · 실행 중)은 409.
+  route('POST', '/api/tasks/:id/pause', ({ params, body }) => (pauseTask(db, params[0]!, { actor: ACTOR, reason: body.reason }), taskDetailView(db, params[0]!)));
+  route('POST', '/api/tasks/:id/resume', ({ params, body }) => (resumeTask(db, params[0]!, { actor: ACTOR, note: typeof body.note === 'string' ? body.note : null }), taskDetailView(db, params[0]!)));
+  // 작업자 바꾸기: profile(이름 또는 ID) · model(글 · null · 'none'은 지움, 주지 않으면 같은 프로필일 때 지금 모델). 돌고 있지 않은 작업 하나에만.
+  route('POST', '/api/tasks/:id/reassign', ({ params, body }) => {
+    const r = reassignTask(db, params[0]!, { actor: ACTOR, profile: typeof body.profile === 'string' ? body.profile : null, model: body.model === undefined ? undefined : body.model === null ? null : String(body.model) });
+    return { changed: r.changed, task: taskDetailView(db, r.task.id) };
+  });
   route('POST', '/api/tasks/:id/retry', ({ params, body }) => (tk.retryTask(db, params[0]!, body.note, ACTOR), tk.getTask(db, params[0]!)));
   route('POST', '/api/tasks/:id/after', ({ params, body }) => (setTaskAfter(db, params[0]!, body.after ?? null, ACTOR), tk.taskDetail(db, params[0]!)));
   route('POST', '/api/tasks/:id/comments', ({ params, body }) => tk.addComment(db, params[0]!, body.body, ACTOR));

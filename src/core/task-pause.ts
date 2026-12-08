@@ -15,7 +15,7 @@ import { emit } from './events.ts';
 import { inboxResolver } from './decisions.ts';
 import { resolveRef } from './config.ts';
 import { assertRunnerModel } from './models.ts';
-import { getTask, transition, setTaskFields, addComment, assertWorkerProfile, reassignWorker, TASK_STATUS_KO } from './tasks.ts';
+import { getTask, transition, setTaskFields, addComment, assertWorkerProfile, reassignWorker, taskDetail, TASK_STATUS_KO } from './tasks.ts';
 import { queueState, QUEUE_PAUSED_MARK } from './queue-pause.ts';
 import { QUIET_KIND } from './quiet-run.ts';
 
@@ -157,6 +157,52 @@ export function reassignTask(db: Db, id: string, o: { actor: string; profile?: s
     });
     return { task: getTask(db, id), changed: what !== '' };
   });
+}
+
+/** 작업 응답(CLI --json · API)에 붙일 세움 정보: pause_info = 사람이 읽는 처리자까지 든 TaskPauseInfo, 세워 두지 않았으면 null(3/4 — CLI · API). */
+export function withPauseInfo<T extends { pause?: unknown }>(t: T): T & { pause_info: TaskPauseInfo | null } {
+  return { ...t, pause_info: taskPauseInfo(t) };
+}
+
+export interface ReassignRecord {
+  at: number;
+  actor: string;
+  actor_label: string;
+  /** 부른 곳(작업 고침에서 · 확인 요청에서). */
+  via: string | null;
+  inbox_id: string | null;
+  from: { profile_id: string; profile_name: string | null; model: string | null };
+  to: { profile_id: string; profile_name: string | null; model: string | null };
+}
+
+/** 작업자 바꾸기 전 · 뒤의 기록(사건 task.reassigned에서, 오래된 것부터). task show · 웹 작업 상세가 쓴다. */
+export function reassignHistory(db: Db, taskId: string): ReassignRecord[] {
+  const names = new Map(db.all<{ id: string; name: string }>('SELECT id, name FROM profiles').map((p) => [p.id, p.name]));
+  const side = (x: unknown) => {
+    const r = (x && typeof x === 'object' ? x : {}) as Row;
+    const id = String(r.profile_id ?? '');
+    return { profile_id: id, profile_name: names.get(id) ?? null, model: typeof r.model === 'string' ? r.model : null };
+  };
+  return db.all("SELECT ts, actor, data FROM events WHERE task_id = ? AND type = 'task.reassigned' ORDER BY id", taskId).map((e) => {
+    const d = parseJson<Row>(e.data, {});
+    return {
+      at: Number(e.ts), actor: String(e.actor), actor_label: actorLabel(String(e.actor)),
+      via: typeof d.via === 'string' ? d.via : d.inbox_id ? '확인 요청에서' : null, inbox_id: typeof d.inbox_id === 'string' ? d.inbox_id : null,
+      from: side(d.from), to: side(d.to),
+    };
+  });
+}
+
+/** 작업 상세(taskDetail) + 세움 정보(pause_info) + 작업자 바꾸기 기록(reassigns). iris task show --json · GET /api/tasks/:id가 같은 꼴을 쓴다. */
+export function taskDetailView(db: Db, id: string): Row {
+  const d = taskDetail(db, id);
+  return { ...withPauseInfo(d), reassigns: reassignHistory(db, d.id) };
+}
+
+/** 작업자 바꾸기 한 줄: "<전>(<모델>) → <뒤>(<모델>)". */
+export function reassignLine(r: ReassignRecord): string {
+  const one = (s: ReassignRecord['from']) => `${s.profile_name ?? s.profile_id}${s.model ? `(${s.model})` : ''}`;
+  return `${one(r.from)} → ${one(r.to)}`;
 }
 
 /**

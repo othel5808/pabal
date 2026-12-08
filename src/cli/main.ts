@@ -17,6 +17,7 @@ import { setTaskAfter } from '../core/order.ts';
 import { resolveAsAdvised, CLASS_KO, yoloSupervisorGaps } from '../core/supervise.ts';
 import { setYolo, yoloState, yoloHeadLine, yoloUntilText, yoloUnlockedKinds } from '../core/yolo.ts';
 import { pauseQueue, queueHeadLine, queueState, resumeQueue } from '../core/queue-pause.ts';
+import { pauseTask, resumeTask, reassignTask, taskPauseInfo, pauseLine, withPauseInfo, taskDetailView, reassignLine, type ReassignRecord } from '../core/task-pause.ts';
 import { sessionActivityText } from '../core/session-activity-text.ts';
 import { needsEngine, parseWaitUntil, resolveWaitScope, waitReason, waitSnapshot, waitingEntered, WAIT_POLL_MS, WAIT_REASON_KO, WAIT_TIMEOUT_EXIT, type WaitSnapshot } from '../core/wait.ts';
 import { AGENT_NOTE_ACTOR, inAgentShell, checkRelayedWords, inboxResolver } from '../core/decisions.ts';
@@ -209,7 +210,11 @@ function table(headers: string[], rows: string[][]): void {
 const plannedText = (t: Row) => (Number(t.pending_inbox) > 0 ? '결정 필요' : STATUS_KO.planned!);
 /** 예정 작업의 사유가 상태 글("결정 필요" 등)로 시작하는가 — 그러면 상태 글을 한 번만 찍는다. */
 const plannedReasonHasLabel = (t: Row): boolean => t.status === 'planned' && typeof t.status_reason === 'string' && t.status_reason.startsWith(plannedText(t));
-const statusText = (t: Row) => {
+/** 세워 둔 작업인가(작업 행의 pause, 또는 iris wait 사진의 paused). */
+const isPausedRow = (t: Row): boolean => t.paused === true || taskPauseInfo(t) !== null;
+const statusText = (t: Row): string => {
+  // 세워 둔 작업: "세워 둠(<지금 상태>)" — 도는 작업을 세우면 같은 단계의 대기열로 돌아가므로, 상태만 보면 세운 것을 알 수 없다.
+  if (isPausedRow(t) && t.status !== 'done' && t.status !== 'cancelled') return c('33', `세워 둠(${t.status === 'planned' ? plannedText(t) : `${STATUS_KO[t.status]}·${STAGE_KO[t.stage]}`})`);
   if (t.status === 'planned') return c(Number(t.pending_inbox) > 0 ? '35' : STATUS_COLOR.planned!, plannedText(t));
   return c(STATUS_COLOR[t.status] ?? '0', t.status === 'done' || t.status === 'cancelled' ? STATUS_KO[t.status]! : `${STATUS_KO[t.status]}·${STAGE_KO[t.stage]}`);
 };
@@ -419,6 +424,11 @@ ${bold('작업')}
   iris task show <id> | diff <id> | logs <id> [--run <run id>] [-f] [--raw] [--prompt]
                                     task show: 끝나지 않은 작업이면 "지금 서 있는 까닭"(앞 작업을 따라 내려간 맨 끝 원인과 그 길) · "시간"(상태별 누적, 큰 것부터)
   iris task times [--project <p>] [--since 7d|<시각>] [--json]   그 기간에 끝난 작업들의 상태별 시간 합계 · 비율과 가장 오래 선 작업 다섯
+  iris task pause <id> [--reason <글>] [--as user|agent]   작업 하나 세우기. 도는 작업은 실행을 멈추고(작업 폴더 · 브랜치 · 커밋 · 커밋 안 한 변경은 그대로) 같은 단계의 대기열에 세워 둔다.
+                                    시작 전 작업(예정 · 대기열 · 계정 대기 · 확인 필요)은 상태 그대로 시작만 하지 않는다. 반영 중 · 끝난 작업은 거절. 동시 실행 수를 차지하지 않고 서버를 다시 띄워도 유지
+  iris task resume <id> [--note <지시>] [--as user|agent]   세운 작업 이어 가기: 세운 단계부터 다시 대기열에(같은 작업 폴더 · 시도 횟수 · 리뷰 회차 그대로). --note는 다음 작업 실행에 실림
+  iris task edit <id> --profile <프로필> [--model <모델>|none] [--as user|agent]   돌고 있지 않은 작업(예정 · 대기열 · 계정 대기 · 확인 필요 · 세운 것)의 작업자 · 모델 바꾸기(다음 실행부터, 앞 대화는 잇지 않음).
+                                    도는 작업은 먼저 iris task pause. 다른 칸(--title 등)과 함께 주면 거절. --model만 주면 지금 프로필의 모델만 바꾼다
   iris task say <id> "<추가 지시>" [--as user|agent] | cancel <id> [--reason <사유>] [--yes] [--as user|agent] | retry <id> [--note <지시>] [--as user|agent]
     task cancel: 실행 중인 작업은 --yes가 있어야 취소한다(없으면 무엇이 도는지 — 단계 · 실행 시작 뒤 몇 분 · 도구 호출 수 · 작업자 — 를 보이고 오류 needs_confirm). 대기열 · 예정 · 확인 필요 작업은 묻지 않는다
   iris task after <id> <앞 작업>[,<앞 작업>…] | after <id> --clear [--as user|agent]     아직 시작하지 않은 작업의 앞 작업 바꾸기(--then-briefs를 건 작업은 + 없이도 그것이 이어 올린 것까지, <id>+는 예전 표기)
@@ -439,7 +449,7 @@ ${bold('확인함')} (사용자가 결정할 일은 모두 여기 모입니다)
   iris inbox resolve <id> --as-advised [--note <고친 메모>] [--as user|agent | --on-behalf "<사용자 말>"]   감독 의견대로: 권하는 선택지를 메모 초안(또는 고친 메모)과 함께 적용
   iris inbox dismiss <id> [--as user|agent]       "방금 처리한 것"에서 치우기(처리됨 목록에는 남음)
   --as agent (또는 환경 변수 IRIS_ACTOR=agent): 에이전트(사용자를 대신해 CLI로 Iris를 부리는 AI — 이 작업의 작업자 · 검토자, Iris 안의 대화 에이전트가 아니다)가 남기는 글 · 처리. 작업자 · 검토자에게 "사용자 결정"이 아니라 "에이전트 의견"으로 실림.
-    task say · task retry · task cancel · task add(예정 · 보통) · task after · task edit · task ready · task done · inbox resolve · inbox dismiss에 쓰임. 에이전트 CLI(Claude Code · Codex · agy) 안에서 부르면 주지 않아도 에이전트로 남는다.
+    task say · task retry · task cancel · task pause · task resume · task add(예정 · 보통) · task after · task edit · task ready · task done · inbox resolve · inbox dismiss에 쓰임. 에이전트 CLI(Claude Code · Codex · agy) 안에서 부르면 주지 않아도 에이전트로 남는다.
     사람이 그 안에서 직접 칠 때는 --as user. 그 밖(에이전트 CLI 밖)에서 주지 않으면 사용자로 남는다. 신원 확인이 아니라 붙이는 이름표다.
   --on-behalf "<사용자 말 원문>": 사용자가 말로 정한 것을 에이전트가 대신 처리할 때(inbox resolve에서만). 처리자는 에이전트, 원문이 함께 남는다(2000자까지).
   사용자 몫(내가 정할 것 — 기본 표는 src/core/inbox-owner.ts, 바꾸려면 iris settings --inbox-owner)인 요청은 사용자(--as user · 웹 · Discord)나 --on-behalf로만 처리된다.
@@ -671,7 +681,9 @@ function projectCmd(db: Db, a: Args): void {
 
 function showTask(d: Row): void {
   console.log(`${bold(d.title)}  ${dim(d.id)}`);
-  if (plannedReasonHasLabel(d)) console.log(`상태: ${statusText(d)}${d.status_reason.slice(plannedText(d).length)}`);
+  const paused = taskPauseInfo(d);
+  if (paused) console.log(`상태: ${statusText(d)}  ${c('33', pauseLine(paused))}  ${dim(`이어 가기: iris task resume ${d.id}`)}`);
+  else if (plannedReasonHasLabel(d)) console.log(`상태: ${statusText(d)}${d.status_reason.slice(plannedText(d).length)}`);
   else console.log(`상태: ${statusText(d)}  ${dim(`(${d.status_reason})`)}`);
   if (d.status === 'planned') console.log(`만든 이: ${plannedBy(d)}   ${dim(`대기열로 넘기기: iris task ready ${d.id} --body <글>|@파일 (또는 --brief <파일>)`)}`);
   const liveRun = d.runs.filter((r: Row) => r.status === 'running').at(-1);
@@ -687,6 +699,11 @@ function showTask(d: Row): void {
     console.log(selfRun ? `지금 상태: ${blockerLine(d.blocker)}` : c('33', `지금 서 있는 까닭: ${blockerLine(d.blocker)}`));
   }
   if (d.times) console.log(`시간: ${d.times.text}`);
+  const reassigns = (d.reassigns ?? []) as ReassignRecord[];
+  if (reassigns.length) {
+    console.log(`\n${dim('── 작업자 바꾸기')}`);
+    for (const r of reassigns) console.log(`  ${fmtTime(r.at).slice(5, 16)}  ${reassignLine(r)}  ${dim(`${r.actor_label}${r.via ? ` · ${r.via}` : ''}`)}`);
+  }
   if (d.plan_note) console.log(`\n${dim('── 메모')}\n${d.plan_note}`);
   const answered = d.status === 'planned' ? d.inbox.filter((i: Row) => i.kind === 'plan_decision' && i.status === 'resolved' && i.resolution === 'answer') : [];
   if (answered.length) {
@@ -836,10 +853,10 @@ function plannedAdd(db: Db, a: Args, title: string | undefined): void {
 async function taskCmd(db: Db, a: Args): Promise<void> {
   const [sub, ref, extra] = a._.slice(1);
   if (!sub || sub === 'list') {
-    const rows = tk.listTasks(db, { project: str(a, 'project'), status: str(a, 'status'), open: !a.flags.all && !str(a, 'status'), limit: num(a, 'limit') });
+    const rows = tk.listTasks(db, { project: str(a, 'project'), status: str(a, 'status'), open: !a.flags.all && !str(a, 'status'), limit: num(a, 'limit') }).map(withPauseInfo);
     return out(a, rows, () => {
       queueHead(db);
-      table(['ID', '상태', '프로젝트', '작업자', '제목', '순서', '사유', '갱신'], rows.map((t) => [t.id, statusText(t), t.project_name, t.profile_name, clip(t.title, 34), clip(orderCell(t), 48), clip(blockerListCell(t) ?? (t.status === 'planned' ? plannedReason(t) : t.status === 'running' && t.run_activity ? `지금: ${t.run_activity} (${t.run_steps ?? 0}번째 도구 · ${ago(t.run_activity_at ?? t.updated_at)})` : t.status_reason), 60), fmtTime(t.updated_at).slice(5, 16)]));
+      table(['ID', '상태', '프로젝트', '작업자', '제목', '순서', '사유', '갱신'], rows.map((t) => [t.id, statusText(t), t.project_name, t.profile_name, clip(t.title, 34), clip(orderCell(t), 48), clip(blockerListCell(t) ?? (t.pause_info ? pauseLine(t.pause_info) : null) ?? (t.status === 'planned' ? plannedReason(t) : t.status === 'running' && t.run_activity ? `지금: ${t.run_activity} (${t.run_steps ?? 0}번째 도구 · ${ago(t.run_activity_at ?? t.updated_at)})` : t.status_reason), 60), fmtTime(t.updated_at).slice(5, 16)]));
       if (!a.flags.all && !str(a, 'status')) console.log(dim('끝난 작업까지 보려면 --all'));
     });
   }
@@ -887,9 +904,11 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
   if (sub === 'times') return taskTimesCmd(db, a);
   if (!ref) throw new IrisError('bad_args', '작업 ID를 주세요.');
   if (sub === 'show') {
-    const d = tk.taskDetail(db, ref);
+    const d = taskDetailView(db, ref);
     return out(a, d, () => showTask(d));
   }
+  if (sub === 'pause') return taskPauseCmd(db, a, ref);
+  if (sub === 'resume') return taskResumeCmd(db, a, ref);
   if (sub === 'diff') {
     const t = tk.getTask(db, ref);
     const p = cfg.getProject(db, t.project_id)!;
@@ -929,7 +948,17 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
   }
   if (sub === 'edit') {
     // 예정 작업 고치기. --note none 또는 ""면 메모를 지운다. 답을 기다리는 결정을 지우거나 푸는 옵션은 없다(확인함에서만).
+    // --profile · --model: 돌고 있지 않은 작업의 작업자 바꾸기(src/core/task-pause.ts reassignTask). 다른 칸과 섞으면 거절한다 —
+    // 예정 작업 고침과 작업자 바꾸기는 적용되는 상태가 달라, 섞으면 한쪽만 되고 한쪽은 거절되는 반쪽 결과가 생긴다.
     const actor = noteActor(a);
+    const profile = str(a, 'profile');
+    const model = str(a, 'model');
+    if (profile !== undefined || model !== undefined) {
+      const given: [string, string | undefined][] = [['--title', str(a, 'title')], ['--note', str(a, 'note')], ['--needs-decision', str(a, 'needs-decision')], ['--touches', str(a, 'touches')]];
+      const mixed = given.filter(([, v]) => v !== undefined).map(([k]) => k);
+      if (mixed.length) throw new IrisError('bad_args', `작업자 바꾸기(--profile · --model)는 다른 칸과 함께 주지 않습니다(함께 준 것: ${mixed.join(' · ')}). 따로 부르세요.`);
+      return taskReassignCmd(db, a, ref, actor, profile, model);
+    }
     const note = str(a, 'note');
     const patch = {
       title: str(a, 'title'), note: note === undefined ? undefined : note === '' || note === 'none' ? null : readText(note), needs_decision: str(a, 'needs-decision'),
@@ -985,6 +1014,49 @@ async function taskCmd(db: Db, a: Args): Promise<void> {
     return out(a, tk.getTask(db, ref), () => console.log('작업을 다시 큐에 넣었습니다.'));
   }
   throw new IrisError('bad_args', `모르는 명령: task ${sub}`);
+}
+
+/** 이어 가기 · 작업자 바꾸기 안내 줄. */
+const resumeHint = (id: string) => `이어 가기: iris task resume ${id} [--note <지시>] · 작업자 바꾸기: iris task edit ${id} --profile <프로필>`;
+
+/** iris task pause <id> [--reason <글>]: 작업 하나를 세운다(src/core/task-pause.ts pauseTask). 처리자는 noteActor — 큐 멈춤과 같이 사용자 · 에이전트 모두. */
+function taskPauseCmd(db: Db, a: Args, ref: string): void {
+  const actor = noteActor(a);
+  const before = tk.getTask(db, ref);
+  const t = withPauseInfo(pauseTask(db, ref, { actor, reason: str(a, 'reason') }));
+  return out(a, t, () => {
+    console.log(`세웠습니다: ${t.id}  ${c('33', pauseLine(t.pause_info!))}`);
+    if (before.status === 'running') {
+      const stage = STAGE_KO[before.stage] ?? before.stage;
+      console.log(`${stage} 실행을 멈춥니다. 작업 폴더 · 브랜치 · 커밋 · 커밋 안 한 변경은 그대로 둡니다(지우거나 되돌리지 않음). ${before.stage === 'work' ? '이어 가면 같은 작업 폴더에서 이어 합니다.' : `이어 가면 ${stage} 단계를 처음부터 다시 합니다.`}`);
+    } else console.log(`${t.status === 'planned' ? STATUS_KO.planned : `${STATUS_KO[t.status]}·${STAGE_KO[t.stage]}`} 상태 그대로 — 이어 가기 전까지 시작하지 않습니다. 동시 실행 수를 차지하지 않습니다.`);
+    if (queueState(db).paused) console.log(c('33', '큐도 멈춰 있습니다 — 이어 가도 큐를 재개(iris queue resume)해야 시작합니다.'));
+    console.log(dim(resumeHint(t.id)));
+  });
+}
+
+/** iris task resume <id> [--note <지시>]: 세운 작업을 이어 간다(src/core/task-pause.ts resumeTask). 시도 횟수 · 리뷰 회차는 늘지 않는다. */
+function taskResumeCmd(db: Db, a: Args, ref: string): void {
+  const note = str(a, 'note');
+  const t = withPauseInfo(resumeTask(db, ref, { actor: noteActor(a), note: note ?? null }));
+  return out(a, t, () => {
+    console.log(`이어 갑니다: ${t.id} — ${t.status === 'queued' ? `${STAGE_KO[t.stage] ?? t.stage} 단계부터 대기열에 섭니다` : `${t.status === 'planned' ? STATUS_KO.planned : STATUS_KO[t.status]} 상태로 돌아갑니다`}(시도 횟수 · 리뷰 회차는 그대로).`);
+    if (note?.trim()) console.log('추가 지시를 남겼습니다 — 다음 작업 실행에 실립니다.');
+    if (queueState(db).paused) console.log(c('33', `${queueHeadLine(db)} — 큐를 재개(iris queue resume)한 뒤 시작합니다.`));
+    if (!engineStatus(db).running && t.status === 'queued') warn(['엔진이 꺼져 있습니다. `iris serve` 를 실행해야 작업이 진행됩니다.']);
+  });
+}
+
+/** iris task edit <id> --profile <프로필> [--model <모델>|none]: 돌고 있지 않은 작업의 작업자 · 모델 바꾸기(src/core/task-pause.ts reassignTask, 한 작업씩). */
+function taskReassignCmd(db: Db, a: Args, ref: string, actor: string, profile: string | undefined, model: string | undefined): void {
+  const r = reassignTask(db, ref, { actor, profile: profile ?? null, model });
+  const d = taskDetailView(db, r.task.id);
+  return out(a, { task: d, changed: r.changed }, () => {
+    const last = (d.reassigns as ReassignRecord[]).at(-1);
+    if (!r.changed) console.log(`바뀐 것이 없습니다 — 작업자 ${d.profile?.name ?? d.profile_id}${d.model ? `(${d.model})` : ''} 그대로.`);
+    else console.log(`작업자를 바꿨습니다: ${d.id} — ${last ? reassignLine(last) : `${d.profile?.name}`}. 다음 실행부터 새 작업자가 맡습니다(앞 대화는 잇지 않고 같은 작업 폴더에서 새 실행).`);
+    if (d.pause_info) console.log(dim(`세워 둔 작업입니다 — 이어 가기: iris task resume ${d.id}`));
+  });
 }
 
 /** iris task times [--project <p>] [--since 7d]: 그 기간에 끝난 작업들의 상태별 시간 합계 · 비율과 가장 오래 선 작업. */
@@ -1588,20 +1660,23 @@ async function waitCmd(db: Db, a: Args): Promise<void> {
   }
 }
 
+/** 세워 둔 작업 수(끝나지 않은 것 — 끝나면 세움 칸이 비워진다). 위 상태별 수와 겹쳐 센다(세운 대기열 작업은 대기열에도 든다). */
+const pausedCount = (db: Db): number => Number(db.get("SELECT COUNT(*) AS n FROM tasks WHERE pause IS NOT NULL AND status NOT IN ('done','cancelled')")?.n ?? 0);
+
 function statusCmd(db: Db, a: Args): void {
   const stalled = stalledGroups(db);
   // 동시 수 상한(프로젝트 · 저장소)에 닿아 기다리는 작업 수 — "서 있는 것"의 같은 계산에서 센다(두 숫자가 어긋나지 않게). 원인 작업 하나가 한 묶음이다.
   const parallelWaiting = stalled.filter((g) => g.blocker.kind === 'parallel_limit');
   // 고치는 파일이 겹치는 작업을 기다리는 작업 수(src/core/overlap.ts) — 같은 계산에서 센다.
   const overlapWaiting = stalled.filter((g) => g.blocker.kind === 'overlap');
-  const state = { version: appVersion(), home: db.home, engine: engineStatus(db), settings: getSettings(db), summary: tk.summary(db), stalled, parallel_waiting: parallelWaiting.length, overlap_waiting: overlapWaiting.length, deny: denySummary(db) };
+  const state = { version: appVersion(), home: db.home, engine: engineStatus(db), settings: getSettings(db), summary: tk.summary(db), summary_paused: pausedCount(db), stalled, parallel_waiting: parallelWaiting.length, overlap_waiting: overlapWaiting.length, deny: denySummary(db) };
   out(a, state, () => {
     const s = state.summary;
     yoloHead(db);
     queueHead(db);
     console.log(`${bold('iris')} ${state.version}   홈: ${state.home}`);
     console.log(`엔진: ${state.engine.running ? c('32', `실행 중 (pid ${state.engine.pid}, 버전 ${state.engine.version}, 동시 ${state.settings.max_parallel}개)`) : c('33', '꺼짐 — `iris serve` 로 시작')}`);
-    console.log(`작업: ${c('34', `실행 ${s.tasks.running}`)} · 대기열 ${s.tasks.queued} · 예정 ${s.tasks.planned}${s.planned_needs_decision ? c('35', `(결정 필요 ${s.planned_needs_decision})`) : ''} · ${c('33', `계정 대기 ${s.tasks.waiting}`)} · ${c('35', `확인 필요 ${s.tasks.needs_user}`)} · ${c('32', `완료 ${s.tasks.done}`)} · 취소 ${s.tasks.cancelled}`);
+    console.log(`작업: ${c('34', `실행 ${s.tasks.running}`)} · 대기열 ${s.tasks.queued} · 예정 ${s.tasks.planned}${s.planned_needs_decision ? c('35', `(결정 필요 ${s.planned_needs_decision})`) : ''} · ${c('33', `계정 대기 ${s.tasks.waiting}`)} · ${c('35', `확인 필요 ${s.tasks.needs_user}`)}${state.summary_paused ? ` · ${c('33', `세워 둠 ${state.summary_paused}`)}` : ''} · ${c('32', `완료 ${s.tasks.done}`)} · 취소 ${s.tasks.cancelled}`);
     console.log(`확인함: ${s.inbox_pending ? c('35', `${s.inbox_pending}건 대기 — iris inbox`) : '비어 있음'}${s.inbox_agent ? dim(` (에이전트가 처리할 수 있는 것 ${s.inbox_agent}건 따로)`) : ''}${s.inbox_notice ? dim(` (알림 ${s.inbox_notice}건 따로)`) : ''}   막힌 계정: ${s.accounts_blocked ? c('31', String(s.accounts_blocked)) : '0'}`);
     const waiting = tk.decisionsWaitingText(s.decisions_waiting);
     if (waiting) console.log(c('35', waiting));

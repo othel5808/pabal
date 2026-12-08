@@ -258,6 +258,8 @@ const REJECTED_RUNS: Record<string, string[]> = {
   'task say': ['task', 'say', 't_x', '말'],
   'task done': ['task', 'done', 't_x'],
   'task cancel': ['task', 'cancel', 't_x'],
+  'task pause': ['task', 'pause', 't_x'],
+  'task resume': ['task', 'resume', 't_x'],
   'task after': ['task', 'after', 't_x', 't_y'],
   'task retry': ['task', 'retry', 't_x'],
   'inbox dismiss': ['inbox', 'dismiss', 'i_x'],
