@@ -312,17 +312,21 @@ export class Engine {
       // 큐 멈춤(src/core/queue-pause.ts): 새 단계를 시작하지 않는다. 돌고 있는 실행은 그대로 끝까지 가고, 대화 턴(아래)은 그대로 돈다.
       const paused = isQueuePaused(this.db);
       if (paused) markPausedQueued(this.db);
-      if (slots > 0 && !this.stopping && !paused) {
+      if (!this.stopping) {
         // 프로젝트 · 저장소 동시 수(src/core/parallel-limit.ts): 상한에 닿은 작업은 건너뛰고 다음 작업을 본다(대기열 순서는 그대로). 상한이 없으면 null — 지금과 같다.
-        const limits = limitConfig(this.db, getSettings(this.db).repo_parallel);
+        const limits = slots > 0 && !paused ? limitConfig(this.db, getSettings(this.db).repo_parallel) : null;
         const holders = limits ? this.activeHolders() : [];
         // 겹침 대기(src/core/overlap.ts)에 쓰는 것은 이 틱에서 처음 필요할 때 한 번 읽고, 집은 작업은 그 위에 고쳐 둔다.
         let overlap: OverlapContext | null = null;
         const overlapCtx = () => (overlap ??= overlapContext(this.db));
         // 세워 둔 작업(src/core/task-pause.ts)은 고르지 않는다. 같은 작업의 앞 실행이 아직 물러나지 않았으면(active) 다시 집지 않는다 — 앞 실행이 빠진 다음 틱에 새 실행이 시작된다.
         for (const row of this.db.all("SELECT id, project_id FROM tasks WHERE status = 'queued' AND pause IS NULL ORDER BY priority DESC, created_at ASC")) {
-          if (slots <= 0) break;
           if (this.active.has(row.id)) continue;
+          // 실행 슬롯이 다 찼거나(이 틱에서 찬 것도) 큐가 멈췄으면 시작하지 않고 영역 기다림이 시작된 때만 적어 둔다 — 자리가 난 뒤에 이미 기다린 시간이 상한에 들게.
+          if (slots <= 0 || paused) {
+            this.overlapProbe(row.id, overlapCtx(), !paused);
+            continue;
+          }
           if (!this.readyToStart(row.id)) continue;
           // 겹침 대기는 앞 작업 대기(readyToStart — 지시서의 touches: 줄도 여기서 읽힌다) 다음, 검증 차례 · 동시 수 앞이다:
           // 차례 · 자리가 나도 시작하면 안 되는 대기라 그것부터 보고, 겹침으로 기다리는 검증 작업은 다른 작업의 검증 차례를 막지 않는다(verifyWait).
@@ -344,15 +348,6 @@ export class Engine {
             this.promises.delete(p);
           });
           this.promises.add(p);
-        }
-      } else if (!this.stopping) {
-        // 실행 슬롯이 다 찼거나 큐가 멈췄어도 영역 기다림이 시작된 때는 적어 둔다 — 자리가 난 뒤에 이미 기다린 시간이 상한에 들게(시작 · 넘김 확정은 하지 않는다).
-        let overlap: OverlapContext | null = null;
-        for (const row of this.db.all("SELECT id FROM tasks WHERE status = 'queued' AND stage = 'work' ORDER BY priority DESC, created_at ASC")) {
-          if (this.active.has(row.id)) continue;
-          const st = orderState(this.db, row.id);
-          if (st.blocked || st.cancelled.length) continue;
-          this.overlapWait(row.id, (overlap ??= overlapContext(this.db)), true);
         }
       }
       // 대화 턴은 큐 작업을 집은 뒤에 돌린다. 집힌 작업은 이 자리까지 실행(runs)을 기록해 두므로, 시험 상태 계정에 턴이 같이 나가지 않는다(H-11).
@@ -1446,6 +1441,22 @@ export class Engine {
       });
     }
     return { wait: true };
+  }
+
+  /**
+   * 시작할 수 없는 동안(실행 슬롯이 다 참 · 큐 멈춤) 작업 단계 작업의 영역 기다림이 시작된 때만 적는다 — 시작 · 넘김 확정 · 사유 글 · 확인함 묻기는 하지 않는다.
+   * 슬롯만 찬 동안(loadBrief)에는 지시문 파일(--brief)을 여기서 읽어 지시서의 touches: 줄도 영역으로 본다(시작을 따질 때 읽는 것과 같다 — 한 번 읽으면 다시 읽지 않는다).
+   * 못 읽으면 조용히 넘어간다(시작을 따지는 틱의 readyToStart가 확인함에 묻는다). 큐가 멈춘 동안에는 지시문을 읽지 않는다 — 멈춘 사이 지시서를 고칠 수 있게.
+   */
+  private overlapProbe(id: string, ctx: OverlapContext, loadBriefFile: boolean): void {
+    const row = this.db.get<{ stage: string; brief_path: string | null; flags: string | null }>('SELECT stage, brief_path, flags FROM tasks WHERE id = ?', id);
+    if (!row || row.stage !== 'work') return;
+    const st = orderState(this.db, id);
+    if (st.blocked || st.cancelled.length) return;
+    if (row.brief_path && !parseJson<Row>(row.flags, {}).brief_sha) {
+      if (!loadBriefFile || !loadBrief(this.db, id).ok) return;
+    }
+    this.overlapWait(id, ctx, true);
   }
 
   /**

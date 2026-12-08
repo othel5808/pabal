@@ -242,6 +242,49 @@ test('실행 슬롯이 다 찬 동안에도 영역 기다림이 시작된 때를
   }
 });
 
+test('같은 틱에서 앞 작업이 마지막 슬롯을 잡아도 뒤 작업의 영역 기다림 시작 때를 적는다', async () => {
+  const w = world({ verify: ['true'] });
+  const hold = join(tmp('hold'), 'go');
+  try {
+    updateSettings(w.db, { max_parallel: 1 }, 'test');
+    const a = held(w, 'a', hold, 'src/a/**');
+    const b = held(w, 'b', hold, 'src/a/x.ts');
+    await w.engine.tick();
+    assert.equal(getTask(w.db, a.id).status, 'running');
+    assert.equal(getTask(w.db, b.id).status, 'queued');
+    assert.equal(typeof getTask(w.db, b.id).flags.overlap_wait_since, 'number', '슬롯이 이 틱에서 찼어도 기다리기 시작한 때를 적는다');
+  } finally {
+    writeFileSync(hold, '1');
+    await w.engine.drain();
+    w.cleanup();
+  }
+});
+
+test('실행 슬롯이 다 찬 동안 올린 --brief 작업도 지시서의 touches: 줄로 기다리기 시작한 때를 적는다', async () => {
+  const hold = join(tmp('hold'), 'go');
+  const script = fake({ work: [{ hold, write: { 'b.txt': '1' } }] });
+  const w = world({ verify: ['true'] }, { 'README.md': 'hello\n', 'b.md': `# 비\ntouches: src/a/x.ts\n\n${script}\n` });
+  try {
+    updateSettings(w.db, { max_parallel: 1 }, 'test');
+    const a = held(w, 'a', hold, 'src/a/**');
+    await until(w, 'a 시작', () => getTask(w.db, a.id).status === 'running');
+    const b = createTask(w.db, { project: 'demo', brief: 'b.md' }, 'test').task;
+    await w.engine.tick();
+    assert.equal(getTask(w.db, b.id).status, 'queued');
+    assert.deepEqual(getTask(w.db, b.id).flags.touches, ['src/a/x.ts'], '슬롯이 찬 동안에도 지시서의 영역을 읽는다');
+    assert.equal(typeof getTask(w.db, b.id).flags.overlap_wait_since, 'number');
+    // 슬롯을 늘리면 이미 기다린 시간이 상한에 든다.
+    w.db.run('UPDATE tasks SET flags = json_set(flags, \'$.overlap_wait_since\', ?) WHERE id = ?', Date.now() - 31 * 60_000, b.id);
+    updateSettings(w.db, { max_parallel: 2 }, 'test');
+    await until(w, 'b 시작', () => getTask(w.db, b.id).status === 'running');
+    assert.equal(events(w, 'task.overlap_passed', b.id)[0]?.data.why, 'cap');
+  } finally {
+    writeFileSync(hold, '1');
+    await w.engine.drain();
+    w.cleanup();
+  }
+});
+
 test('넘김은 실제로 시작할 때 확정한다 — 동시 수에 막혀 시작하지 못하면 사건 · 표시가 없고 상한을 처음부터 세지 않는다', async () => {
   const w = world({ verify: ['true'] });
   const hold = join(tmp('hold'), 'go');
