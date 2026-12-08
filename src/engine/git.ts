@@ -28,6 +28,12 @@ export function isDirty(cwd: string): boolean {
   return git(cwd, ['status', '--porcelain']).out !== '';
 }
 
+/** 커밋 안 한 변경 · 비추적 파일 · .gitignore 대상 파일까지 무엇이든 남아 있는가(isDirty는 무시 대상을 보지 않는다). */
+export function hasLeftovers(cwd: string): boolean {
+  const r = git(cwd, ['status', '--porcelain', '--ignored', '--untracked-files=all']);
+  return !r.ok || r.out !== '';
+}
+
 export function mergeBase(cwd: string, a: string, b: string): string | null {
   const r = git(cwd, ['merge-base', a, b]);
   return r.ok ? r.out : null;

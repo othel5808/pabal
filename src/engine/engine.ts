@@ -490,8 +490,20 @@ export class Engine {
   }
 
   private cleanupWorkspaces(): void {
-    for (const t of this.db.all("SELECT t.id, t.worktree, t.branch, t.status, t.merged_sha, p.path, p.merge_policy FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.status IN ('done','cancelled') AND t.worktree IS NOT NULL")) {
+    for (const t of this.db.all("SELECT t.id, t.project_id, t.worktree, t.branch, t.status, t.merged_sha, t.pause_seq, t.flags, p.path, p.merge_policy FROM tasks t JOIN projects p ON p.id = t.project_id WHERE t.status IN ('done','cancelled') AND t.worktree IS NOT NULL")) {
       if (this.active.has(t.id)) continue;
+      // 세우거나 작업자를 바꾼 적 있는 작업(src/core/task-pause.ts — pause_seq > 0)이 끝났는데 작업 폴더에 무엇이든(커밋 안 한 변경 · 비추적 · 무시 대상) 남아 있으면 지우지 않는다.
+      // 세워 끊긴 실행 · 세운 동안 생긴 파일은 반영(커밋된 것만)에 실리지 않으므로, 지우면 세우기 · 이어 가기가 파일을 지운 것이 된다(사용자 결정 "정리기능 빼줘").
+      // 취소는 사용자가 버린 것이라 원래대로 지운다. 남긴 폴더는 작업에 적힌 그대로 두고 사건으로 한 번 알린다.
+      if (t.status === 'done' && Number(t.pause_seq ?? 0) > 0) {
+        const flags = parseJson<Row>(t.flags, {});
+        if (flags.worktree_kept) continue;
+        if (existsSync(t.worktree) && g.hasLeftovers(t.worktree)) {
+          this.db.tx(() => setTaskFields(this.db, t.id, { flags: JSON.stringify({ ...getTask(this.db, t.id).flags, worktree_kept: true }) }));
+          emit(this.db, { type: 'workspace.kept', actor: 'engine', task_id: t.id, project_id: t.project_id, message: `세웠던 작업의 작업 폴더에 반영되지 않은 파일이 남아 있어 지우지 않음 — ${t.worktree} (확인한 뒤 직접 지운다)`, data: { worktree: t.worktree, branch: t.branch } });
+          continue;
+        }
+      }
       // 반영된 브랜치와 취소된 브랜치는 지운다. 정책이 none이라 남긴 브랜치는 둔다.
       const dropBranch = t.status === 'cancelled' || Boolean(t.merged_sha) || t.merge_policy !== 'none';
       g.removeWorktree(t.path, t.worktree, dropBranch ? t.branch : null);

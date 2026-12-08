@@ -90,7 +90,7 @@ test('엔진: 도는 작업을 세우면 실행이 끊기고(시도 횟수 그�
     assert.equal(workRuns(w, a.id).length, 1);
 
     resumeTask(w.db, a.id, { actor: 'user:cli', note: '이어서 해라' });
-    // 이어 가는 순간과 이어 간 실행이 시작된 뒤에도 무시 대상 파일이 그대로다(완료 뒤 작업 폴더 정리는 원래 동작 그대로 — 범위 밖).
+    // 이어 가는 순간과 이어 간 실행이 시작된 뒤에도 무시 대상 파일이 그대로다.
     assert.equal(readFileSync(join(wt, 'ignored.log'), 'utf8'), 'ignored\n', '이어 갈 때 무시 대상 파일을 지우지 않는다');
     await tickUntil(w, () => workRuns(w, a.id).length === 2, oneAtATime(w, a.id));
     assert.equal(readFileSync(join(wt, 'ignored.log'), 'utf8'), 'ignored\n', '이어 간 실행이 시작돼도 무시 대상 파일이 남는다');
@@ -108,6 +108,9 @@ test('엔진: 도는 작업을 세우면 실행이 끊기고(시도 횟수 그�
     assert.equal(gitIn(w.repo, 'show', 'main:mine.txt'), 'mine');
     assert.equal(gitIn(w.repo, 'show', 'main:README.md'), 'edited');
     assert.equal(gitIn(w.repo, 'show', 'main:a.txt'), 'A');
+    // 완료 뒤 작업 폴더 정리를 지나도 세운 작업의 폴더에 남은 무시 대상 파일을 지우지 않는다.
+    for (let i = 0; i < 3; i++) await w.engine.tick();
+    assert.equal(readFileSync(join(wt, 'ignored.log'), 'utf8'), 'ignored\n', '완료 뒤에도 무시 대상 파일이 남는다');
   } finally {
     writeFileSync(never, '');
     await w.engine.stop();
@@ -264,9 +267,8 @@ test('엔진: 세운 대기 작업 · 계정 대기 작업은 시작하지 않�
   }
 });
 
-test('엔진: 리뷰 중에 세우면 리뷰 실행이 끊기고 작업 폴더를 되돌리지 않으며(리뷰 회차 그대로), 이어 가면 리뷰를 처음부터 하고 끝난 뒤에도 그 변경을 되돌리지 않는다', async () => {
-  // 반영 승인을 받는 프로젝트 — 리뷰가 끝난 뒤 승인을 기다리는 동안 작업 폴더가 남아 있어 리뷰 뒤의 파일을 볼 수 있다.
-  const w = world({ verify: [], merge_policy: 'approval' }, { 'README.md': 'hello\n', '.gitignore': 'ignored.log\n' });
+test('엔진: 리뷰 중에 세우면 리뷰 실행이 끊기고 작업 폴더를 되돌리지 않으며(리뷰 회차 그대로), 이어 가 자동 반영 · 완료 뒤 정리까지 가도 그 변경(추적 · 비추적 · 무시 대상)이 남는다', async () => {
+  const w = world({ verify: [] }, { 'README.md': 'hello\n', '.gitignore': 'ignored.log\n' });
   const never = join(gateDir(), 'never');
   try {
     const { account: racc } = addAccount(w.db, { name: 'acc-review', runner: 'fake' }, 'test');
@@ -292,18 +294,39 @@ test('엔진: 리뷰 중에 세우면 리뷰 실행이 끊기고 작업 폴더�
     assert.equal(mid.review_round, 0, '리뷰 회차가 늘지 않는다');
     assert.equal(mid.attempt, 0);
     resumeTask(w.db, t.id, { actor: 'user:cli' });
-    await tickUntil(w, () => getTask(w.db, t.id).status === 'needs_user');
-    assert.equal(getTask(w.db, t.id).stage, 'merge', '이어 간 리뷰가 통과해 반영 승인을 기다린다');
+    await tickUntil(w, () => getTask(w.db, t.id).status === 'done');
     assert.equal(reviewRuns().length, 2, '리뷰를 처음부터 다시 한다');
     assert.equal(workRuns(w, t.id).length, 1);
     assert.equal(getTask(w.db, t.id).review_round, 1);
-    // 이어 간 리뷰가 끝난 뒤에도 세우기 전부터 있던 변경(비추적 · 추적)을 지우거나 되돌리지 않는다.
-    assert.equal(readFileSync(join(wt, 'note.txt'), 'utf8'), 'keep\n', '이어 간 리뷰가 끝나도 비추적 파일이 남는다');
-    assert.equal(readFileSync(join(wt, 'r.txt'), 'utf8'), 'changed\n', '이어 간 리뷰가 끝나도 추적 파일의 변경이 남는다');
-    assert.equal(readFileSync(join(wt, 'ignored.log'), 'utf8'), 'ignored\n', '이어 간 리뷰가 끝나도 무시 대상 파일이 남는다');
+    assert.equal(gitIn(w.repo, 'show', 'main:r.txt'), '1', '반영은 커밋된 것만');
+    // 완료 뒤 작업 폴더 정리(틱마다 돈다)를 몇 번 지나도 세우기 전부터 있던 변경(비추적 · 추적 · 무시 대상)을 지우거나 되돌리지 않는다.
+    for (let i = 0; i < 3; i++) await w.engine.tick();
+    assert.equal(readFileSync(join(wt, 'note.txt'), 'utf8'), 'keep\n', '완료 뒤에도 비추적 파일이 남는다');
+    assert.equal(readFileSync(join(wt, 'r.txt'), 'utf8'), 'changed\n', '완료 뒤에도 추적 파일의 변경이 남는다');
+    assert.equal(readFileSync(join(wt, 'ignored.log'), 'utf8'), 'ignored\n', '완료 뒤에도 무시 대상 파일이 남는다');
     assert.ok(!w.db.get("SELECT 1 FROM events WHERE task_id = ? AND type = 'review.reverted'", t.id));
+    assert.equal(getTask(w.db, t.id).worktree, wt, '남긴 작업 폴더는 작업에 그대로 적혀 있다');
+    const kept = w.db.all("SELECT * FROM events WHERE task_id = ? AND type = 'workspace.kept'", t.id);
+    assert.equal(kept.length, 1, '남겼다는 사건은 한 번만');
+    assert.ok(String(kept[0].message).includes(wt), '사건에 남긴 폴더가 적힌다');
   } finally {
     writeFileSync(never, '');
+    await w.engine.stop();
+    w.cleanup();
+  }
+});
+
+test('엔진: 세운 적 없는 작업은 완료 뒤 작업 폴더를 원래대로 지우고, 세웠던 작업도 남은 것이 없으면 지운다', async () => {
+  const w = world({ verify: [] }, { 'README.md': 'hello\n', '.gitignore': 'ignored.log\n' });
+  try {
+    const plain = createTask(w.db, { project: 'demo', title: 'P', body: fake({ work: [{ write: { 'p.txt': 'p' } }] }) }, 'test').task;
+    const paused = createTask(w.db, { project: 'demo', title: 'Z', body: fake({ work: [{ write: { 'z.txt': 'z' } }] }) }, 'test').task;
+    pauseTask(w.db, paused.id, { actor: 'user:cli' });
+    resumeTask(w.db, paused.id, { actor: 'user:cli' });
+    await tickUntil(w, () => getTask(w.db, plain.id).status === 'done' && getTask(w.db, paused.id).status === 'done');
+    await tickUntil(w, () => getTask(w.db, plain.id).worktree === null && getTask(w.db, paused.id).worktree === null);
+    assert.ok(!w.db.get("SELECT 1 FROM events WHERE type = 'workspace.kept'"));
+  } finally {
     await w.engine.stop();
     w.cleanup();
   }
